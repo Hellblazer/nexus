@@ -22,9 +22,9 @@ related_issues: [nexus-mm7xj, nexus-kp0xx]
 
 A lab panel on chas (labrun-916r, the "midnite" panel) shows what waits on Sam:
 the open asks on the threads board and the due dates of board threads. It reads
-the board with a read-only token (nexus-kp0xx, scope `board-read`) by polling the
+the board with a read-only credential (the `board-read` scope from nexus-kp0xx) by polling the
 engine once a minute: `GET /v1/memory/list?project=threads`, then `GET
-/v1/memory/get` for changed titles and for the answer record of each open ask.
+/v1/memory/get` for changed titles and for the answer record of each open ask. Per the kp0xx ledger (`docs/wire-contract-pending.md:76` on origin/develop), `board-read` replaces a copy of a tenant token, so the panel's credential before its switch is a tenant token copy. Whether the panel already holds a `board-read` token was not checked.
 Sam's design intent is that a reader like this is driven by the tuple space
 (the engine's shared message store, RDR-205), not by polling. RDR-205 left any
 wrapping of scratch, memory or plans to an RDR of its own (rdr-205 :537-539,
@@ -68,7 +68,7 @@ the rule this RDR meets; RDR-220 and RDR-252 are the nearest precedents.
 | RDR-209 (closed), heat-based graduation | Constraint | Every tracked memory read bumps `access_count` (`MemoryRepository.java:1262`, `:1278`). A notice on that write would make a reader's own read post a notice that wakes it again, so access tracking posts nothing (264-research-3). Heat is otherwise untouched: the reader's `/get` calls are the ones it makes today, and the `board-read` `/get` records no access (nexus-kp0xx wire entry). |
 | RDR-207 (closed), summarization at the expiry boundary | Constraint | Expiry quarantines a row instead of deleting it, and every read hides a quarantined row. For a board reader a quarantine is a delete and a restore is an upsert; the design maps them so. |
 | RDR-245 (closed), structured asks; RDR-253 (accepted), session identity | Origin of the two projects | RDR-245 created the `asks` answer records on the `threads` board. RDR-253 added engine-side writes to `threads`: the retitle on identity promote and rename, and the delete of an identity's entry when it is tombstoned or purged (264-research-2). Those writes have no client, which is Gap 2. |
-| nexus-kp0xx (bead, not an RDR; closed; on develop since 2026-12-05, engine commit `1de72d4a2d`) | Prerequisite | It adds the `board-read` token scope this RDR widens. This RDR builds on its `BoardReadGuard` and `AuthFilter` branch and cannot land before it (Prerequisites). |
+| nexus-kp0xx (bead, not an RDR; closed; on develop since 2026-12-05, engine commit `1de72d4a2d`) | Prerequisite | It adds the `board-read` token scope this RDR widens. This RDR builds on its `BoardReadGuard` and its board-read check in `AuthFilter` (on develop, `AuthFilter.java:348-356`), and cannot land before it (Prerequisites). |
 
 ## Context
 
@@ -140,7 +140,7 @@ lacks it.
 - *Quarantine* (RDR-207) marks a memory row hidden from every read without
   deleting it; *restore* clears the mark.
 - Token scopes: `AuthFilter` maps each bearer to a tenant and a scope. Narrow
-  scopes (`board-ci`, and `board-read` on the kp0xx branch) are checked at the
+  scopes (`board-ci`, and `board-read`, which kp0xx put on develop at `AuthFilter.java:348-356`) are checked at the
   filter by method and path, and again in the handler.
 - Release: an engine change ships as an `engine-service-v*` tag through the
   `engine-release` skill, separately from the conexus client release. This RDR
@@ -150,8 +150,8 @@ lacks it.
 
 ### Investigation
 
-Read the engine at develop `b68827992c` (the worktree's base), the kp0xx branch
-at `189c297b63` through `git show`, RDR-205, RDR-209, RDR-211 and RDR-220, and
+Read the engine at develop `b68827992c` (the worktree's base), the kp0xx commit `1de72d4a2d` on origin/develop (its branch tip was `189c297b63`)
+read through `git show`, RDR-205, RDR-209, RDR-211 and RDR-220, and
 the tuple templates under `service/src/main/resources/tuples/templates/`. Ran
 `nx memory list` against the live tenant for row counts. Records, in T2 project
 `nexus_rdr`:
@@ -182,7 +182,7 @@ the tuple templates under `service/src/main/resources/tuples/templates/`. Ran
 | Engine `MemoryRepository`, `IdentityBoard`, `IdentityFenceReads`, `TenantImportLoad` | Yes | Every runtime write to `nexus.memory` (264-research-2, -3) |
 | Engine `TupleRepository`, `TupleWaitRegistry`, `TupleHandler` | Yes | `drainReplaceWithin` writes inside a caller's transaction; `rd` and its cursor; 25 s timeout cap; 1 s re-run timer; 16 global park slots (264-research-4, -6) |
 | Engine `TemplateRegistry`, `TemplateSchema`, `TupleLimits` | Yes | Classpath template list; segment-count resolution; pinned key values; 256-byte field and 4096-byte body limits (264-research-5) |
-| kp0xx `BoardReadGuard`, `AuthFilter` | Yes, on the branch | Method and URI checks only; the body is never read (264-research-9) |
+| kp0xx `BoardReadGuard`, `AuthFilter` | Yes, on develop (`AuthFilter.java:348-356`; 264-research-21) | Method and URI checks only; the body is never read (264-research-9) |
 | Postgres sequences and savepoints | No (general Postgres behaviour) | A sequence value is not returned on rollback, and values are allocated before commit; a savepoint rollback leaves the outer transaction usable. Inferred, not read; the savepoint behaviour has an in-repo precedent (264-research-4). |
 
 ### Key Discoveries
@@ -224,8 +224,8 @@ the tuple templates under `service/src/main/resources/tuples/templates/`. Ran
   a rule that needs only one guarantee: at least one notice naming the title
   of each committed write (264-research-15).
 - **Verified**: within one subspace, `rd` and `wait` return the visible rows
-  after the cursor in `(created_at, id)` order, and `created_at` is stamped at
-  insert, before commit, so that order is not commit order (264-research-16).
+  after the cursor in `(created_at, id)` order, and `created_at` is the transaction start
+  (264-research-16), so the notices of one write tie and order is not commit order.
 - **Verified**: `board-read`'s guard sees method and URI only; a subspace in a
   POST body has to be checked in the tuple handler (264-research-9).
 - **Verified**: `MemoryRepository.java` is exactly at the 1500-line cap and
@@ -247,10 +247,8 @@ the tuple templates under `service/src/main/resources/tuples/templates/`. Ran
   savepoint, and on a failure rolls back to it and lets the caller's
   transaction go on (`IdentityBoard.java:81-91`; 264-research-4). Phase 1
   Step 4 tests it for the notice. — **Method**: Source Search
-- [x] Every write that changes what a board reader sees is in the census. —
-  **Status**: Verified for develop `b68827992c` (264-research-2, -3). A path
-  added later is caught by the reflection test in Phase 1 Step 4, which fails
-  on any public `MemoryRepository` method it cannot classify. —
+- [x] Every write that changes what a board reader sees is in the census.
+  **Status**: Verified for the current census (develop `b68827992c`; 264-research-2, -3, -17). The `nexus.memory` writers in `service/src/main` are `MemoryRepository` (upsert, delete, deleteById, expire, reap, restore, insertSummary, mergeMemories, replaceMemory, putOrMerge, importRow, importBatch), `IdentityBoard` (retitle, retitleKeepingTaken, deleteEntries), `IdentityFenceReads` (the identity stamp), and `TenantImportLoad` (one generic `INSERT ... SELECT` per registry table, with `memory` among them: the registry entry is `data("memory")` at `TenantExport.java:486`). A writer added later is caught by the source scan and the reflection test in Phase 1 Step 4, which fail on any writer they cannot classify.
   **Method**: Source Search
 - [ ] A since-cursor reader that repeats a short look-back read catches the
   notices the cursor skips. — **Status**: Unverified. It holds when the
@@ -332,7 +330,7 @@ Expired rows stop being readable at once and are deleted by the 6-hour sweep
 retention plus one sweep interval) holds with the 180-day default.
 
 Why `max_live_rows: 5000`: it bounds a runaway writer. Live rows are the
-unexpired ones, so 5000 means 5000 board writes in 10 minutes. A write past
+unexpired ones. The cap counts per subspace, which is per project (`TupleRepository.java:781-792`), so it allows 5000 live notices for `threads` and 5000 for `asks`: 5000 board writes to one project in any 600-second window. A write past
 the cap still commits; only its notice is dropped and logged (below).
 
 #### The notice
@@ -470,14 +468,14 @@ The exceptions, each covered by the reader's reconcile:
   reader through its own reads), the identity stamp (`identity` is not a
   field `/get` returns; `MemoryHandler.java:950-967`), the rollup mark, `reap`
   (it removes rows already hidden, whose delete notice went out at
-  quarantine), and Liquibase changesets.
+  quarantine), the tenant reset route (below), and Liquibase changesets.
+
+The tenant reset route (`POST /v1/_test/tenant-reset`) is also by design. It is registered only with `NX_TEST_TENANT_RESET_ROUTE=1` (`NexusService.java:1072-1076`), and the engine writes no `nexus.memory` row in it: the harness deletes its rows and calls the route after the DELETE (`TenantResetHandler.java:24-25`). The route aborts the tenant's parked waits (`TupleRepository.java:354-360`) and clears its TokenCache, which closes the old bearer (`NexusService.java:1091-1092`).
 
 The order, as a fact and not a promise: within one subspace, `rd` and `wait`
 return the notices visible to the reading statement that sort after the since
-cursor, in ascending `(created_at, id)` order, where `created_at` is stamped
-when the notice is inserted, inside the write's transaction and before its
-commit; this is insert-stamp order among the rows visible at read time, not
-commit order (`TupleRepository.java:1336-1343`, `:1381-1383`, `:1310-1313`,
+cursor, in ascending `(created_at, id)` order, where `created_at` is the transaction start
+(`current_timestamp`, 264-research-16; the rendering is inferred, not read), so the notices of one write tie on `created_at`, and the id, a hash over a random nonce, breaks each tie arbitrarily. Order is defined only across writes: this is transaction-start order among the rows visible at read time, not commit order (`TupleRepository.java:1336-1343`, `:1381-1383`, `:1310-1313`,
 `:702`; 264-research-16). A notice can therefore become visible after one with
 a later `created_at` that the reader has already passed, and the cursor never
 returns it. The reader's 60 s look-back read bounds that: it returns again
@@ -536,6 +534,14 @@ once a minute per tenant), the `max_live_rows` count, and the insert itself
   `TupleRepository` (for example `TupleWritesWithin`), with `writeOut` and the
   preparation it needs made package-private. The exact split is the
   implementer's; the rule is that neither file grows.
+
+Wiring, as the current code stands (264-research-18, -25):
+
+- `MemoryRepository` is built in `NexusService.java:702` (`new MemoryRepository(tenantScope)`) and in nine test classes. Its constructor gains the notice poster, so ten construction sites change: that one and nine in `service/src/test` (`MemoryRepositoryReplacesTest`, `MemoryRepositoryTest`, `TenantPoolingIsolationTest`, `PgBouncerTenantIsolationTest`, `MemorySearchPageTest`, `MemoryRepositoryQuarantineTest`, `MemoryRepositoryWritePathQuarantineTest`, `MemoryRepositoryQuarantineReadPathTest`, `db/MemorySearchPageStatementsTest`). The javadoc at `MemoryRepository.java:42` is not a site.
+- The tuple repository is built later, by `TupleRepository.fromEnv` at `NexusService.java:896`, and `tupleRepo` is null at `:901` when the tuple engine is off. The poster therefore cannot be built from `tupleRepo` at line 702. The implementer either builds the tuple repository earlier or passes a holder that `NexusService` fills at `:896`. With no tuple engine the poster is absent and notices are skipped.
+- `IdentityBoard`'s static methods (`retitleKeepingTaken`, `retitle`, `deleteEntries`) take the poster as an argument. Their callers are `IdentityRetention.java:77-78` and `IdentityRepository.java:297` and `:701`, and `IdentityRetention` is built at `IdentityRepository.java:94`, so those signatures and constructors change.
+- The memory write methods that post notices return the subspaces they posted to, so the caller signals after commit. Today they return `long`, `boolean`, `int`, `List<Long>`, a record or `void` (`MemoryRepository.java:95`, `:646`, `:657`, `:685`, `:759`, `:952`, `:1040`, `:1163`, `:1320`, `:1363`).
+- The import move: `MemoryHandler.java:747` (`importRow`) and `:817` (`importBatch`), and the `ImportRow` and `parseImportRow` uses at `:745`, `:790`, `:800`, `:802`, `:886` and `:924`, move with `MemoryImports`. The 17 test lines in five test files that call `importRow` change with them. This RDR edits the callers and keeps no delegating stubs in `MemoryRepository`.
 
 Interfaces (illustrative; verify signatures during implementation):
 
@@ -808,9 +814,8 @@ fallback and until this ships.
   default, shared with session channel waits.
   **Mitigation**: one `/wait` per reader for both subspaces; a full engine
   answers 429 and the reader backs off; `NX_TUPLE_PARK_CAP_GLOBAL` can be raised.
-- **Risk**: a new write path added to `MemoryRepository` later posts nothing.
-  **Mitigation**: the reflection test fails on any public method it cannot
-  classify (Phase 1 Step 4).
+- **Risk**: a new write path added to `MemoryRepository`, `IdentityBoard` or another class that writes `nexus.memory` later posts nothing.
+  **Mitigation**: the source scan and the reflection test fail on any `nexus.memory` writer they cannot classify (Phase 1 Step 4).
 - **Risk**: access tracking posting notices would make every reader's read wake
   it again.
   **Mitigation**: access tracking is on the no-notice list and a test asserts a
@@ -840,10 +845,7 @@ fallback and until this ships.
 ### Prerequisites
 
 - [ ] All Critical Assumptions verified, or assigned a measurement in Phase 1 Step 4 (the look-back window and the write-path cost)
-- [ ] nexus-kp0xx merged to develop (this RDR extends its `BoardReadGuard`
-  and `AuthFilter` branch). Its engine tag is held behind catalog-054-1 by
-  `scripts/release-holds.txt` (kp0xx wire entry); this RDR adds no changeset,
-  but it ships no earlier than kp0xx's tag.
+- [x] nexus-kp0xx merged to develop: `1de72d4a2d` is an ancestor of `origin/develop` (264-research-21). This RDR extends its `BoardReadGuard` and its board-read check in `AuthFilter` (`AuthFilter.java:348-356`). This RDR adds no changeset, but it ships no earlier than the first engine tag that carries `service-tokens-008`, which is after the `catalog-054-1` hold lifts (Activation Step 1).
 
 ### Minimum Viable Validation
 
@@ -852,8 +854,7 @@ One engine test against Postgres: a `board-read` token parks
 tenant token then does `POST /v1/memory/put` to `threads`, a put with
 `replaces` (a rename) in `threads`, and a delete in `asks`; the parked call
 returns within one second of the first commit, and the reader, following its
-cursor, sees exactly: upsert, delete of the old title, upsert of the new title,
-delete, with the right titles and full-precision `ts`. The same token's
+cursor, sees, per commit, the set {delete of the old title, upsert of the new title} from the rename and then the delete in `asks`, with the right titles and full-precision `ts`. Order is asserted only across the two commits. The same token's
 `/v1/tuples/out`, its `/rd` on any other subspace, and a `/wait` with
 `announce` are refused with 403.
 
@@ -863,8 +864,8 @@ delete, with the right titles and full-precision `ts`. The same token's
 
 Move the import methods and `ImportRow` out of `MemoryRepository` into
 `MemoryImports`, and `drainReplaceWithin` with its helpers' visibility into a
-new class beside `TupleRepository`. Pure moves: the existing tests of import,
-the aspect drain and the tuple repository pass unchanged before anything else
+new class beside `TupleRepository`. The gate is that the existing tests pass with call-site edits only, with no assertion changes: the tests of import,
+the aspect drain and the tuple repository pass after their call sites move, before anything else
 lands.
 
 #### Step 2: Template, tests first
@@ -883,14 +884,14 @@ unchanged. Then the guard.
 
 Tests against Postgres, one per row of the "Which writes post which notices"
 table, each driving the path (through the HTTP route where one exists) and
-reading the subspace: the expected notices, their order, and their fields.
+reading the subspace: the expected notices as a set per write, their order only across writes, and their fields.
 Then the negative cases: a write to another project posts nothing; a `/get`
 (access tracking), the identity stamp, `insertSummary`, `reap` and a tenant
 import post nothing; a write rolled back after its notice leaves no notice; a
 notice failure (forced by a test hook, and by a full `max_live_rows`) commits
 the write, posts nothing and logs `memory_notice_failed`; a long title posts
 `title_omitted`. A reflection test, after `MemoryRepositoryQuarantineReadPathTest`,
-lists `MemoryRepository`'s public methods and fails on any method that is
+runs a source scan of `service/src/main` for every class that references the `MEMORY` table (the census in Critical Assumption 3), and reflects on the public methods of `MemoryRepository` and `MemoryImports`; it fails on any `nexus.memory` writer that is
 neither a read, a notice-posting write with a case above, nor a named exempt
 write. The same step measures two numbers and records them in the bead: the
 added time of a `threads` put with notices against one without, and the
@@ -917,7 +918,7 @@ template, a new admitted scope on two tuple routes, a new 403 code), and
 
 #### Activation Step 1: Engine release
 
-Cut and deploy through the `engine-release` skill, after kp0xx's tag. No
+Cut and deploy through the `engine-release` skill, in the first engine tag that carries `service-tokens-008`, after the `catalog-054-1` release hold lifts. The hold is the `scripts/release-holds.txt` line for `catalog-054-1` (on origin/develop), held until every Phase 3 bead is deployed on both production tenants. No
 client release is needed.
 
 #### Activation Step 2: The panel switches
@@ -943,7 +944,7 @@ None.
   notice in `notice/memory/threads` with the title and the row's `timestamp`
   at microsecond precision; a parked `rd` returns within one second.
 - **Scenario**: put with `replaces` in `threads` — **Verify**: a delete of the
-  old title, then an upsert of the new one.
+  old title and an upsert of the new one, as a set from one write.
 - **Scenario**: identity rename and promote that retitle a board entry, and a
   promote refused as `title_taken` — **Verify**: delete plus upsert for the
   first two; nothing for the refusal.
@@ -984,8 +985,8 @@ None.
   leaves at least one notice naming each title it changed; the exceptions
   (failed notice insert, tenant import, the by-design list) leave none and
   the failure leaves its log line.
-- **Scenario**: a new public write method added to `MemoryRepository` without a
-  classification — **Verify**: the reflection test fails naming it.
+- **Scenario**: a new `nexus.memory` writer, a public write method on `MemoryRepository` or a new class that writes the table, added without a
+  classification: **Verify**: the source scan or the reflection test fails naming it.
 - **Scenario**: put, merge and put-or-merge to `threads` — **Verify**: each
   upsert notice's `ts` equals the row's `timestamp` read from the table in
   SQL, to the microsecond, and cut to seconds equals the `timestamp` of
@@ -1005,8 +1006,8 @@ None.
 1. **Scenario**: the Minimum Viable Validation.
    **Expected**: passes against Postgres in the engine suite.
 2. **Scenario**: every Test Plan case.
-   **Expected**: passes; the reflection test classifies every public
-   `MemoryRepository` method.
+   **Expected**: passes; the source scan and the reflection test classify
+   every `nexus.memory` writer.
 3. **Scenario**: the deployed engine with the panel reading.
    **Expected**: over the first week the panel's hourly reconcile finds no
    change the notices missed, or each one it finds is explained by a
@@ -1106,7 +1107,7 @@ record alone.
 | Template load list `TemplateRegistry.java:96-101`; resolve by segment count; key pinned to listed values; `max_live_rows`; claim-log boot check | nexus engine | Source Search (264-research-5, -8) |
 | `enforceMaxLiveRows` count inside the insert's transaction | nexus engine | Source Search (264-research-8) |
 | Row `timestamp` column and per-path write sites; `RETURNING timestamp` on upsert, import and `reap` statements | jOOQ over Postgres (`nexus.memory`) | Source Search (264-research-14); the added `RETURNING` on the remaining statements is new code, tested in Phase 1 Step 4 |
-| `BoardReadGuard.admits(method, URI)` (`BoardReadGuard.java:52`), called at `AuthFilter.java:349-356` | nexus engine, develop (kp0xx landed 2026-12-05) | Source Search (264-research-9 on the kp0xx branch; re-read on origin/develop 2026-12-06 with `git grep`) |
+| `BoardReadGuard.admits(method, URI)` (`BoardReadGuard.java:52`), called at `AuthFilter.java:348-356` on develop | nexus engine, develop (kp0xx landed 2026-12-05) | Source Search (264-research-9 on the kp0xx branch; re-read on origin/develop 2026-12-06 with `git grep`) |
 | `BoardCiGuard.reservedDimRefusal` in `TupleHandler.handleOut` (template refusal shape) | nexus engine | Source Search (264-research-5) |
 | `OwnerStamper.post` engine-written tuple with a random nonce | nexus engine | Source Search (264-research-4) |
 | `currentOffsetDateTime()` renders as Postgres `current_timestamp` (transaction start) | jOOQ, Postgres | Docs Only for the rendering; the repository's own javadoc and `TupleAnnounceTest.java:425` agree (264-research-16) |
@@ -1120,8 +1121,8 @@ it. It is one engine test against Postgres: a `board-read` token parks
 `POST /v1/tuples/wait` on `notice/memory/threads` and `notice/memory/asks`; a
 tenant token puts to `threads`, renames a row with a put carrying `replaces`,
 and deletes an `asks` row; the proof is the parked call returning within one
-second of the first commit and the reader seeing exactly upsert, delete of the
-old title, upsert of the new title, delete, with the right titles and
+second of the first commit and the reader seeing, per commit, the set {delete of the
+old title, upsert of the new title} and then the `asks` delete, with the right titles and
 full-precision `ts`, plus 403 for the same token's `/out`, its `/rd` on another
 subspace, and a `/wait` with `announce`. It depends on Steps 2 to 5 of Phase 1
 and on kp0xx being merged (Prerequisites). The Test Plan lists the remaining
@@ -1133,12 +1134,12 @@ Validation and is not a substitute for it.
 - **Versioning**: the change is additive on the wire (a new template, two newly
   admitted `board-read` routes, a new 403 code `reserved_template`), recorded in
   the wire ledger entry (Phase 1 Step 6). No client or API version changes. It
-  ships in an engine tag no earlier than kp0xx's.
+  ships in the first engine tag that carries `service-tokens-008`, after the `catalog-054-1` hold lifts.
 - **Build tool compatibility**: N/A. No new dependency (New Dependencies:
   None); the build is the engine's existing Maven build.
 - **Licensing**: N/A. No third-party code or library is added.
 - **Deployment model**: engine-service release through the `engine-release`
-  skill, after kp0xx's tag, with no client release (Phase 2 Activation Step 1).
+  skill, in the first tag carrying `service-tokens-008` after the `catalog-054-1` hold lifts, with no client release (Phase 2 Activation Step 1).
   Both modes (local and cloud) run the same engine, so the behaviour is the
   same in each. Rollback is an engine rollback; nothing in the database needs
   undoing (Failure Modes).
@@ -1156,8 +1157,7 @@ Validation and is not a substitute for it.
   in 264-research-9 keeps another tenant from reading it.
 - **Memory management**: N/A for the engine heap; the cost is database rows.
   Notices live 600 s and stay in `nexus.tuples` until the 6-hour sweep, bounded
-  by `max_live_rows: 5000` per ten minutes, so at most about 180,000 rows
-  between sweeps, and each is under the 4096-byte body limit (264-research-5,
+  by `max_live_rows: 5000` per subspace in any 600 s window. At the cap rate that is about 180,000 physical rows per subspace between two 6-hour sweeps (5000 per 600 s over 36 windows), and about 360,000 across both subspaces, because the cap counts only live rows and only the sweep removes dead ones, and each is under the 4096-byte body limit (264-research-5,
   -8). The daily write rate is unmeasured (264-research-10). A reader's batch
   is at most 300 notices per subspace per call.
 
@@ -1180,7 +1180,7 @@ to Prior RDRs table carries several lines that restate the Research Findings.
 - `docs/rdr/rdr-211-board-queue-and-lock-tuple-templates.md` :60-61; `docs/rdr/rdr-220-ci-status-from-github-webhooks-to-the-tuple-space.md`; `docs/rdr/rdr-209-heat-based-graduation-between-memory-tiers.md`
 - Engine source at develop `b68827992c`: `service/src/main/java/dev/nexus/service/db/MemoryRepository.java`, `IdentityBoard.java`, `IdentityFenceReads.java`, `IdentityRepository.java`, `IdentityRetention.java`, `TenantImportLoad.java`, `TenantExport.java`, `TupleRepository.java`, `TupleWaitRegistry.java`, `TupleLimits.java`; `http/MemoryHandler.java`, `http/TupleHandler.java`, `http/BoardCiGuard.java`; `tuples/TemplateRegistry.java`, `tuples/TemplateSchema.java`; `board/OwnerStamper.java`; `NexusService.java`; `resources/tuples/templates/board.yaml`, `board-ci.yaml`; `resources/db/changelog/memory-001-baseline.xml`, `tuples-001-baseline.xml`
 - `service/src/test/java/dev/nexus/service/TupleAnnounceTest.java:425` (the late-commit skip), `MemoryRepositoryQuarantineReadPathTest.java` (the reflection-derived path test)
-- nexus-kp0xx at `origin/feature/nexus-kp0xx-board-read-scope` `189c297b63`: `BoardReadGuard.java`, `AuthFilter.java:337-347`, `docs/wire-contract-pending.md` board-read entry
+- nexus-kp0xx, merged to develop as `1de72d4a2d` (its branch was `origin/feature/nexus-kp0xx-board-read-scope` `189c297b63`): `BoardReadGuard.java`, `AuthFilter.java:348-356` on develop (the branch lines were 337-347), `docs/wire-contract-pending.md` board-read entry
 - `scripts/file_size_ratchet.py`, `scripts/file-size-exceptions.txt`
 - T2 `nexus_rdr/264-research-1` to `264-research-16`
 - Beads: nexus-mm7xj (this RDR), nexus-kp0xx (the board-read scope)
