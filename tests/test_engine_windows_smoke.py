@@ -916,12 +916,17 @@ def test_the_p35b_continue_list_is_allowed_pending_on_a_fresh_boot_when_the_tree
     assert es.P35B_CONTINUE_LIST.is_file() == bool(ids)
 
 
-_P41_VALIDATE_WAITS = [f"vectors-088-{n}" for n in (13, 14, 15, 16, 17, 18, 19, 21)]
+# P4.1 A1's eight VALIDATE changesets, then step 4's ten per-table changesets (Phase E; the eleventh, the retired queue's, records on a fresh install)
+_P41_STEP4_WAITS = [f"rdr229-p41-step4-{t}" for t in (
+    "taxonomy_centroids", "document_aspects", "topics", "taxonomy_meta", "document_highlights", "canary_query_ring", "catalog_documents",
+    "chash_remap", "pdf_pipeline", "reembed_jobs")]
+_P41_VALIDATE_WAITS = [f"vectors-088-{n}" for n in (13, 14, 15, 16, 17, 18, 19, 21)] + _P41_STEP4_WAITS
 
 
 def test_the_p41_a1_validate_waits_are_allowed_pending_on_a_fresh_boot() -> None:
     """nexus-p2m1x.35: RDR-229 P4.1 A1's VALIDATE changesets wait, behind CONTINUE preconditions, for their stamp move's on_complete, so a
-    fresh install's first boot leaves exactly these eight unrecorded. The smoke passes that, and a fresh set missing one more fails."""
+    fresh install's first boot leaves exactly these eight unrecorded, and step 4's ten per-table changesets (Phase E) wait on their
+    stamp move and the drop move. The smoke passes that, and a fresh set missing one more fails."""
     ids = es.changeset_ids(CHANGELOG)
     assert set(es.continue_list_ids(es.P41_CONTINUE_LIST)) == set(_P41_VALIDATE_WAITS)
     assert set(_P41_VALIDATE_WAITS) <= set(es.FRESH_BOOT_PENDING)
