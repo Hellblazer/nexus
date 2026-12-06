@@ -199,7 +199,7 @@ public final class CollectionRegistry {
 
     /** The one definition of "live" for a label read: the row names no successor ({@link #labelResolutionOrder}). */
     public static Condition notSuperseded() {
-        return CATALOG_COLLECTIONS.SUPERSEDED_BY_ID.isNull();
+        return CATALOG_COLLECTIONS.SUPERSEDED_BY.eq("").and(CATALOG_COLLECTIONS.SUPERSEDED_BY_ID.isNull());
     }
 
     // ---- the id-keyed API (RDR-229 P3.5a) -------------------------------------------------------------------------------
