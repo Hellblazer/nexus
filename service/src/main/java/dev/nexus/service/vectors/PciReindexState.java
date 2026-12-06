@@ -133,7 +133,8 @@ final class PciReindexState {
                 lastRedReindex.get(name), backedOff(name, now),
                 PciReindexPolicy.installReference(s.dimension(), anchorsByDimension.get(s.dimension())),
                 result != null && result.state() == PciCanary.State.RED && result.redQueries() != null
-                    ? PciQueryRing.queryIds(result.redQueries()) : null));
+                    ? PciQueryRing.queryIds(result.redQueries()) : null,
+                result == null ? null : result.reason(), result == null ? null : result.detail()));
             previousRows.put(name, reading.rows());
         }
         forgetAllBut(snapshotIndexes);
@@ -244,6 +245,14 @@ final class PciReindexState {
         }
         reindexes.incrementAndGet();
         lastReindexAt = now;
+    }
+
+    /**
+     * The remedy touched {@code index} at {@code now}, whatever came of it (a rollback that failed does not finish a REINDEX): the
+     * red-canary 24 hour floor counts from here, so a rollback that keeps failing is tried once a day, not every pass.
+     */
+    void redAttempted(String index, Instant now) {
+        lastRedReindex.put(index, now);
     }
 
     /** The re-measure after a red-canary REINDEX of {@code index} was still red. */

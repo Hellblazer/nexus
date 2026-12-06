@@ -29,8 +29,14 @@ final class PciRedRemedy {
         }
     }
 
+    /** The reason a rollback that landed leaves in {@code red_unfixed}, followed by the numbers the rebuild tried. */
+    static final String ROLLED_BACK = "rebuild_unused_rolled_back";
+
+    /** The reason of a rollback that could not run, followed by the outcome (for example {@code busy}). */
+    static final String ROLLBACK_FAILED = "rebuild_unused_rollback_";
+
     /** The build's own parameters: what an index with no {@code build} in its anchor is taken to have. */
-    private static final PciCatalog.BuildParams DEFAULTS =
+    static final PciCatalog.BuildParams DEFAULTS =
         new PciCatalog.BuildParams(PciBuilderSession.BUILD_M, PciBuilderSession.BUILD_EF_CONSTRUCTION);
 
     /**

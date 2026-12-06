@@ -67,6 +67,7 @@ ChashVectorConcurrencyTest	startDedicated	SIZED	outgrows the default tmpfs; need
 ChunkLiveOwnersRecallExtendedIntegrationTest	startDedicated	SIZED	outgrows the default tmpfs; needs a 4g tmpfs and 6g container
 PciIndexBytesPerRowChurnMeasurementTest	startDedicated	SIZED	outgrows the default tmpfs; needs an 8g tmpfs and 12g container (70k rows of 1024 dimensions under two HNSW indexes)
 PciRedRemedyMeasurementTest	startDedicated	SIZED	outgrows the default tmpfs; needs an 8g tmpfs and 12g container (110,000 rows of 1024 dimensions under an HNSW index built at several parameter pairs)
+PciRedRemedyPlannerMeasurementTest	startDedicated	SIZED	outgrows the default tmpfs; needs an 8g tmpfs and 12g container (110,000 rows at 768 and 1024 dimensions, an HNSW index built at two parameter pairs per size)
 ShortPageCountMeasurementTest	startDedicated	SIZED	outgrows the default tmpfs; needs a 6g tmpfs and 10g container (220,000 chunks of 384 dimensions under an HNSW index, a trigram and a full-text index)
 PgBouncerTenantIsolationTest	newContainer	NETWORK	attaches the Postgres container to a Docker network shared with a PgBouncer container
 PlpgsqlCheckGateTest	newContainer	IMAGE	builds its own container from a different image (plpgsql_check)

@@ -89,6 +89,19 @@ class PciReindexStateTest {
     }
 
     @Test
+    void theCandidate_carriesTheCanarysReasonAndDetail_soARoutedExactReadIsNotAPlannerSkip() {
+        var state = new PciReindexState();
+        var routed = new Result(new PciCanary.Target("nexus.chunks_x", "t", "m", "c", NAME), "daily", State.UNMEASURED,
+            PciCanary.INDEX_NOT_USED, 10, null, null, 0, NOW, null, PciCanary.ROUTED_EXACT);
+
+        var c = pass(state, 1000, NOW, n -> routed).get(0);
+
+        assertThat(c.canaryReason()).isEqualTo(PciCanary.INDEX_NOT_USED);
+        assertThat(c.canaryDetail()).isEqualTo(PciCanary.ROUTED_EXACT);
+        assertThat(pass(state, 1000, NOW.plusSeconds(60), n -> null).get(0).canaryDetail()).as("no result, no detail").isNull();
+    }
+
+    @Test
     void anIndexOwedItsAnchor_isNoCandidate_untilTheAnchorIsWritten() {
         var state = new PciReindexState();
         pass(state, 1000, NOW, n -> null);
