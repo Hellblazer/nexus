@@ -291,6 +291,28 @@ class Rdr229P41Step5RegistryImportSharedLabelTest {
         }
     }
 
+    /**
+     * A tombstone whose successor label is in neither the file nor the registry names its own row (the "retired, no successor" convention), through the batch and the single-row
+     * path, and the placeholder 0 the INSERT carries is never left on a row.
+     */
+    @Test
+    void aTombstoneWhoseSuccessorIsNowhereNamesItsOwnRowAndLeavesNoPlaceholder() {
+        String t = tenant();
+        String gone = "knowledge__a5-gone" + SUFFIX;
+        String viaBatch = "knowledge__a5-nb" + SUFFIX;
+        String viaSingle = "knowledge__a5-ns" + SUFFIX;
+        repo.importCollectionsBatchReport(t, List.of(row(viaBatch, "o1", gone)));
+        repo.importCollection(t, row(viaSingle, "o2", gone));
+        for (String label : List.of(viaBatch, viaSingle)) {
+            var r = world.su(ctx -> ctx.select(CATALOG_COLLECTIONS.COLLECTION_ID, CATALOG_COLLECTIONS.SUPERSEDED_BY_ID).from(CATALOG_COLLECTIONS)
+                .where(CATALOG_COLLECTIONS.TENANT_ID.eq(t)).and(CATALOG_COLLECTIONS.NAME.eq(label)).fetchOne());
+            assertThat(r).as("%s imported", label).isNotNull();
+            assertThat(r.value2()).as("%s names its own row", label).isEqualTo(r.value1());
+        }
+        long placeholders = world.su(ctx -> (long) ctx.fetchCount(CATALOG_COLLECTIONS, CATALOG_COLLECTIONS.TENANT_ID.eq(t).and(CATALOG_COLLECTIONS.SUPERSEDED_BY_ID.eq(0L))));
+        assertThat(placeholders).as("no row keeps the INSERT's placeholder").isZero();
+    }
+
     @Test
     void twoRowsOfOneLabelAndStateAreRefusedByName() {
         String t = tenant();
