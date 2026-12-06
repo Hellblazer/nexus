@@ -144,7 +144,7 @@ class Rdr229P35cIdReadersPinTest {
         List<String> java = resource("rdr229/p35c-java-reader-dispositions.tsv");
         List<String> sql = resource("rdr229/p35b-reader-dispositions.tsv");
         String src = mainSource();
-        assertThat(censusRows(census).size()).as("non-vacuity: the census readers are read (floor 294: 295 measured on the stage B + P4.1 combined tree, 297 on the stage B merge tree; 318 on 0dc6a1ea4e and 300 under Sam's 2026-12-06 floor ruling before the dead rename bodies and the A3b chunk reads left; ruling stageb-shrink-floors, Sam 2026-12-06)").isGreaterThanOrEqualTo(294);
+        assertThat(censusRows(census).size()).as("non-vacuity: the census readers are read (floor 290: 291 measured on the Phase F tree after the shared-label writers read by id (nexus-p2m1x.35, same rule: a floor just under the count the tree measures); 295 measured on the stage B + P4.1 combined tree, 297 on the stage B merge tree; 318 on 0dc6a1ea4e and 300 under Sam's 2026-12-06 floor ruling before the dead rename bodies and the A3b chunk reads left; ruling stageb-shrink-floors, Sam 2026-12-06)").isGreaterThanOrEqualTo(290);
         assertThat(java.size()).as("non-vacuity: the Java dispositions are read (floor 172: 174 measured on the stage B merge tree, was 200 at the base and 192 on 0dc6a1ea4e; ruling stageb-shrink-floors, Sam 2026-12-06)").isGreaterThan(172);
         assertThat(sql.stream().filter(r -> r.split("\t", -1)[3].equals("name-kept")).count())
             .as("non-vacuity: the name-kept SQL functions are read").isEqualTo(38);

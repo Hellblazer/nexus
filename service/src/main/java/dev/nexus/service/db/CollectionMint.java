@@ -240,7 +240,9 @@ public final class CollectionMint {
             // another row took the label between the draw and this insert: the transaction is gone, so refusingRace names
             // the holder from a new one (the driver's key detail is withheld from a role under row-level security)
             // the label is taken by a live row (the id-only live-label index; before the key swap, the name key as well) or the drawn id is (the key)
-            if (violates(e, "catalog_collections_pk") || violates(e, LiveLabelIndexProbe.INDEX)) {
+            // From step 5 the key is (tenant_id, collection_id) and the older unique (tenant_id, collection_id) stays beside it
+            // (vectors-068, the composite FKs' target); a drawn id another row holds meets whichever of the two the engine checks first.
+            if (violates(e, "catalog_collections_pk") || violates(e, ID_UNIQUE_CONSTRAINT) || violates(e, LiveLabelIndexProbe.INDEX)) {
                 throw new LabelLost(choice.label(), tupleText(contentType, owner, model.model(), version));
             }
             throw e;
@@ -413,6 +415,9 @@ public final class CollectionMint {
                 + (holder == null ? "a tuple that is no longer visible" : holder) + "; try again");
         }
     }
+
+    /** The unique constraint on {@code (tenant_id, collection_id)} that vectors-068 added and step 5 keeps. */
+    private static final String ID_UNIQUE_CONSTRAINT = "catalog_collections_tenant_collection_id_key";
 
     private static boolean violates(Throwable e, String constraint) {
         for (Throwable t = e; t != null; t = t.getCause()) {
