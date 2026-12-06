@@ -42,9 +42,11 @@ import dev.nexus.service.db.PgSession;
  * <p><b>What the evidence does not say.</b>
  * <ul>
  *   <li>The tests' red comes from a weak build (m 4, ef_construction 8). Production's index was built at the defaults and stayed red
- *       after its REINDEX, so the fixture does not model production's failure. The default-path test runs the rebuild at 32/200, but on
- *       8000 rows, where the planner does not use an index of m 20 or more, so its re-measure reads unmeasured
- *       ({@code index_not_used}); the tests that assert a cure rebuild at 16/100. What is unmeasured is a cure at 32/200. The 110 thousand row
+ *       after its REINDEX, so the fixture does not model production's failure. The default-path test runs the rebuild at 32/200 on
+ *       8000 rows, where the planner does not use the index, so it asserts the rollback and the hold; the tests that assert a cure
+ *       rebuild at 16/100. What is unmeasured is a cure at 32/200. Planner use at 32/200 (ef 600, the canary's own EXPLAIN check,
+ *       synthetic data): used at 50,000 rows at 768 and 1024 dimensions and at 110,000 rows at 1024; not used at 20,000 rows at
+ *       either dimension nor at 110,000 rows at 768. 16/64 is used at all six. The 110 thousand row
  *       measurement timed {@code CREATE INDEX}, not {@code ALTER INDEX} and {@code REINDEX}, through the test helper, which sets
  *       no {@code maintenance_work_mem}, so the builder's {@code PciBuildMemory} value was not in play.</li>
  *   <li>32/200 is a prior, not a result. The production read found document-vector recall 1.0 and ring recall 0.954 at (16,64),
