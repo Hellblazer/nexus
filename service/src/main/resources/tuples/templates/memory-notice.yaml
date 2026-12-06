@@ -56,7 +56,7 @@ doc:
       upsert: the note was written; re-read the title
       delete: the note is gone from reads
       reconcile: the engine could not post every notice; re-list the project, title is null
-  body: a JSON object with project, title (null on reconcile), op, and ts (null on reconcile); a notice names the note and carries no content
+  body: a JSON object with project, title (null on reconcile), op, and ts (null on reconcile, otherwise ISO-8601 UTC with six fractional digits); a title too long for the body limit is null with title_omitted true, and the reader re-lists the project as it does for a reconcile; a notice names the note and carries no content
   example:
     subspace: notice/memory/threads
     nonce: 00000000-0000-0000-0000-000000000005
@@ -64,4 +64,4 @@ doc:
       project: threads
     dims:
       op: upsert
-    body: {"project":"threads","title":"example-session","op":"upsert","ts":"2026-01-01T00:00:00Z"}
+    body: {"project":"threads","title":"example-session","op":"upsert","ts":"2026-01-01T00:00:00.000000Z"}
