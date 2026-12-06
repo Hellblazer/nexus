@@ -270,6 +270,14 @@ public final class TupleHandler implements HttpHandler {
         }
         Map<String, Object> body = readBody(ex);
         String subspace = requireString(body, "subspace");
+        // RDR-264 Step 3: an engine-only template is not a client's to write, whatever the credential; judged first,
+        // so a board-ci token gets this code and not the scope refusal below, which has none.
+        String resolved = repo.resolveTemplateName(subspace);
+        if (ReservedTemplateGuard.isReserved(resolved)) {
+            log.info("event=tuples_out_denied subspace={} reason=reserved_template", subspace);
+            HttpUtil.send(ex, 403, ReservedTemplateGuard.refusalBody(resolved));
+            return;
+        }
         // nexus-r3ur5: a board-ci-scoped credential may write ONLY the
         // board/ci/<topic> template — the security-critical narrowing this scope
         // exists for. Checked by the RESOLVED template name, not the raw subspace
@@ -523,6 +531,12 @@ public final class TupleHandler implements HttpHandler {
         String claimant = requireString(body, "claimant");
         fence.mailboxClaimById(ex, tenant, claimId);
         TupleRepository.ReplySpec reply = parseReply(body.get("reply"));
+        String replyTemplate = reply == null ? null : repo.resolveTemplateName(reply.subspace());
+        if (ReservedTemplateGuard.isReserved(replyTemplate)) {   // RDR-264 Step 3: refused before repo.ackWithReply, so the claim stays
+            log.info("event=tuples_ack_denied subspace={} reason=reserved_template", reply.subspace());
+            HttpUtil.send(ex, 403, ReservedTemplateGuard.refusalBody(replyTemplate));
+            return;
+        }
         if (reply != null && BOARD_CI_TEMPLATE_NAME.equals(repo.resolveTemplateName(reply.subspace()))) {
             String reserved = BoardCiGuard.reservedDimRefusal(reply.dims());   // a reply is a client write too
             if (reserved != null) {
