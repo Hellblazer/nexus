@@ -256,6 +256,26 @@ class Rdr229StageBLedgerReadsTest {
         assertLabels(done);
     }
 
+    /**
+     * The repeat of a marker or an error message (what a runner's every tick does for a cutover that is blocked or already past a step) is
+     * answered by an existence read of the job. That read must not select the row whole, which names the dropped name columns (42703).
+     */
+    @Test
+    @Order(4)
+    void aRepeatedCutoverMarkerAndLastErrorAreAnsweredWithoutAWholeRowRead() {
+        var repo = new ReembedJobRepository(store.scope(), Gate3.never());
+        repo.applyTransition(TENANT, JOB_RUNNING_A_TO_B, "running", null, "cutover", Transition.NONE).orElseThrow();
+
+        assertThat(repo.setCutoverStep(TENANT, JOB_RUNNING_A_TO_B, ReembedJobRepository.CUTOVER_SUPERSEDED)).isTrue();
+        assertThat(repo.setCutoverStep(TENANT, JOB_RUNNING_A_TO_B, ReembedJobRepository.CUTOVER_SUPERSEDED))
+            .as("the marker is already there: the job exists in cutover at that step").isTrue();
+        assertThat(repo.setLastError(TENANT, JOB_RUNNING_A_TO_B, "cutover", "blocked on parity")).isTrue();
+        assertThat(repo.setLastError(TENANT, JOB_RUNNING_A_TO_B, "cutover", "blocked on parity"))
+            .as("the message is already stored: the job exists in cutover").isTrue();
+        assertThat(repo.setLastError(TENANT, JOB_RUNNING_A_TO_B, "paused", "x")).as("the job is not paused").isFalse();
+        assertThat(repo.setCutoverStep(TENANT, UUID.randomUUID(), ReembedJobRepository.CUTOVER_SUPERSEDED)).as("no such job").isFalse();
+    }
+
     private void assertLabels(Job job) {
         assertThat(job.sourceCollection()).isEqualTo(E);
         assertThat(job.targetCollection()).isEqualTo(C);

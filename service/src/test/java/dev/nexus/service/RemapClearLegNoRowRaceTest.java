@@ -82,6 +82,56 @@ class RemapClearLegNoRowRaceTest extends Rdr229P35cRestFixture {
         aLegWithNoRow(false);
     }
 
+    /** What a reader shows for a collection whose registry row is gone: the stand-in that names its id (a client echoes it back). */
+    private static String standIn(long id) {
+        return "(deleted collection " + id + ")";
+    }
+
+    /**
+     * A deleted leg stays clearable (linda, nexus-p2m1x.34 review (a)): a client reads the leg's stand-in from the entries and passes it back to
+     * clear_leg; the stand-in carries the id, so the entries of the deleted collection are found and cleared, and a collection registered
+     * under the old label afterwards is not touched.
+     */
+    @Test
+    void aDeletedTargetLegIsClearedByTheStandInTheEntriesReadShows() throws Exception {
+        String other = register(TENANT, "code", "rcs-o");
+        String label = register(TENANT, "code", "rcs-l");
+        String oldId = "r21-standin-t-" + seq.incrementAndGet();
+        var repo = new RemapRepository(tenantScope, LATCHED);
+        repo.recordBatch(TENANT, List.of(fact(other, oldId, label)));
+        long id = registryId(TENANT, label);
+        deleteRegistryRow(TENANT, label);
+        su(ctx -> {
+            PgContainerHelper.insertCollection(ctx, TENANT, label);   // the label is taken again, by a new collection with its own id
+            return null;
+        });
+
+        String shown = repo.entriesForCollection(TENANT, other).stream()
+            .filter(m -> m.get("old_id").equals(oldId)).findFirst().orElseThrow().get("target_collection");
+        assertThat(shown).as("setup: the deleted target reads as its stand-in").isEqualTo(standIn(id));
+
+        assertThat(repo.clearLeg(TENANT, other, shown)).as("the stand-in names the deleted leg by its id").isEqualTo(1);
+        assertThat(entries(oldId)).isZero();
+    }
+
+    @Test
+    void aDeletedSourceLegIsListedAndClearedByItsStandIn() throws Exception {
+        String other = register(TENANT, "code", "rcs-o2");
+        String label = register(TENANT, "code", "rcs-l2");
+        String oldId = "r21-standin-s-" + seq.incrementAndGet();
+        var repo = new RemapRepository(tenantScope, LATCHED);
+        repo.recordBatch(TENANT, List.of(fact(label, oldId, other)));
+        long id = registryId(TENANT, label);
+        deleteRegistryRow(TENANT, label);
+
+        assertThat(repo.sourceCollections(TENANT)).as("the deleted source is listed under its stand-in").contains(standIn(id));
+        assertThat(repo.entriesForCollection(TENANT, standIn(id))).extracting(m -> m.get("old_id")).containsExactly(oldId);
+        assertThat(repo.count(TENANT, standIn(id))).isEqualTo(1);
+
+        assertThat(repo.clearLeg(TENANT, standIn(id), other)).isEqualTo(1);
+        assertThat(entries(oldId)).isZero();
+    }
+
     /** A leg that HAS a row clears its current entries, and a dangling old-id entry of a deleted collection with the same label is not among them. */
     @Test
     void aLegWithARegistryRowClearsItsCurrentEntriesAndLeavesTheDanglingOnes() throws Exception {
