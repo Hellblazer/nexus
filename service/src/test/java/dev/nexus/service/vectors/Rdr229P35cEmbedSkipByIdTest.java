@@ -83,7 +83,7 @@ class Rdr229P35cEmbedSkipByIdTest {
     }
 
     @Test
-    void aRepeatUpsertUnderTheRenamedLabelEmbedsNothingFromTheLatch_andTheNameReadBeforeItIsBlind() throws Exception {
+    void aRepeatUpsertUnderTheRenamedLabelEmbedsNothingFromTheLatch() throws Exception {
         tenantScope.withTenant(TENANT, ctx -> {
             PgContainerHelper.insertCollection(ctx, TENANT, COLL);
             return null;
@@ -98,15 +98,6 @@ class Rdr229P35cEmbedSkipByIdTest {
         var latched = new PgVectorRepository(tenantScope, embedder, embedder, () -> true);
         latched.upsertChunks(TENANT, RENAMED, List.of(chash), List.of("the same text"), List.of(Map.of("v", "2")));
         assertThat(embedder.callCount()).as("from gate 3 the existence read finds the row by its id: nothing is embedded again").isEqualTo(afterSeed);
-
-        var byName = new PgVectorRepository(tenantScope, embedder, embedder, dev.nexus.service.datamove.Gate3.never());
-        try {
-            byName.upsertChunks(TENANT, RENAMED, List.of(chash), List.of("the same text"), List.of(Map.of("v", "3")));
-        } catch (RuntimeException expected) {
-            // the name read found no row, so the write tried to insert a second row for the one id: the id unique refuses it, after the embed
-        }
-        assertThat(embedder.callCount()).as("control: the name read before the latch finds nothing under the new label and embeds again")
-            .isGreaterThan(afterSeed);
     }
 
     private static final class CountingEmbedder implements dev.nexus.service.vectors.Embedder {

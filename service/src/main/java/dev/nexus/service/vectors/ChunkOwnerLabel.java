@@ -85,9 +85,9 @@ final class ChunkOwnerLabel {
     }
 
     /**
-     * {@link #ownerLateral()} that ranks the chunk's OWN collection's manifest row first by id once {@code gate3} holds (RDR-229
-     * P3.5c, item 6): {@code m.collection_id = chunks.collection_id}, so a one-row rename that leaves the chunk's own name stale
-     * still prefers its own collection. A chunk whose id is NULL has no own collection and takes the lowest doc id.
+     * {@link #ownerLateral()} that ranks the chunk's OWN collection's manifest row first by id (RDR-229 P3.5c, item 6; id-only
+     * since P4.0 stage B, {@code gate3} is unused): {@code m.collection_id = chunks.collection_id}, so a one-row rename that leaves
+     * the chunk's own name stale still prefers its own collection. A chunk whose id is NULL has no own collection and takes the lowest doc id.
      */
     static Table<?> ownerLateral(Gate3 gate3) {
         var m = CATALOG_DOCUMENT_CHUNKS;
@@ -100,8 +100,7 @@ final class ChunkOwnerLabel {
                .and(m.CHASH.eq(CHUNKS.CHASH))
                .and(m.EMBEDDING_MODEL.eq(CHUNKS.EMBEDDING_MODEL))
                .and(d.DELETED_AT.isNull())
-               .orderBy(DSL.case_().when(gate3.holds() ? m.COLLECTION_ID.eq(CHUNKS.COLLECTION_ID)
-                                                        : m.COLLECTION.eq(CHUNKS.COLLECTION), 0).otherwise(1), m.DOC_ID)
+               .orderBy(DSL.case_().when(m.COLLECTION_ID.eq(CHUNKS.COLLECTION_ID), 0).otherwise(1), m.DOC_ID)
                .limit(1)).as(ALIAS);
     }
 

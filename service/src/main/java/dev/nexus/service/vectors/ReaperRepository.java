@@ -10,8 +10,11 @@ import dev.nexus.service.db.TenantScope;
 import org.jooq.Condition;
 import org.jooq.Field;
 import org.jooq.impl.DSL;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.time.Duration;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -57,6 +60,21 @@ public class ReaperRepository {   // not final: ChunkReaperIntegrationTest raise
      */
     public record Expiry(long expired, long protectedCount) {}
 
+    private static final Logger log = LoggerFactory.getLogger(ReaperRepository.class);
+
+    /** The most NULL-id chunk rows one pass counts (a count of rows the pass skips, not a limit on what it reads). */
+    private static final int NULL_ID_COUNT_CAP = 10_000;
+
+    private static final AtomicLong NULL_ID_ROWS_SKIPPED = new AtomicLong();
+
+    /**
+     * Chunk rows with no collection id that a pass before gate 3 did not list (RDR-229 P4.0 stage B): a NULL id is no collection, so a collection
+     * that holds only such rows is not visited, and its orphans wait for the stamp. Summed over passes, for a test and the log line.
+     */
+    public static long nullIdRowsSkipped() {
+        return NULL_ID_ROWS_SKIPPED.get();
+    }
+
     private final TenantScope tenantScope;
     private final Gate3 gate3;
 
@@ -83,18 +101,24 @@ public class ReaperRepository {   // not final: ChunkReaperIntegrationTest raise
     public List<String> collectionsWithChunks(String tenant, Duration statementTimeout) {
         return tenantScope.withTenant(tenant, ctx -> {
             PgSession.setStatementAndLockBounds(ctx, (int) statementTimeout.toMillis(), 2_000);
-            if (gateNow().holds()) {
-                // From gate 3: every distinct collection_id the tenant's chunks hold, each under the registry row's current name
-                // (by id, no live filter: an id to its label), or, for an id no registry row holds (dangling), under the stored
-                // chunks.collection of that id's rows (one per id: min). A NULL id is no collection, never a '' name. One registry
-                // probe per id (GROUP BY), not per chunk row, under this statement bound. Two ids that share a label list it once.
-                return CollectionKey.distinctLabelsKeepingDangling(ctx, tenant, CHUNKS, CHUNKS.TENANT_ID.eq(tenant),
-                    CHUNKS.COLLECTION_ID, CHUNKS.COLLECTION);
+            // Every distinct collection_id the tenant's chunks hold, each under the registry row's current name (by id, no live
+            // filter: an id to its label). A NULL id is no collection, and an id no registry row holds (dangling) has no label to
+            // list: the chunk row's own name column that used to name it is P4.1 step 2's to drop. One registry probe per id
+            // (a join over the distinct ids), not per chunk row, under this statement bound. Two ids that share a label list it once.
+            List<String> labels = CollectionKey.distinctLabels(ctx, tenant, CHUNKS, CHUNKS.TENANT_ID.eq(tenant), CHUNKS.COLLECTION_ID).stream()
+                .distinct().toList();
+            // Before gate 3 a chunk row can still lack its id (the stamp is not done), and the pass above does not list it. Counted, so the
+            // skip is visible: the reaper is delete-only, so listing fewer collections reaps less and never more, and the rows are listed once
+            // the stamp gives them an id.
+            if (!gateNow().holds()) {
+                int unlisted = ctx.fetchCount(DSL.selectOne().from(CHUNKS)
+                    .where(CHUNKS.TENANT_ID.eq(tenant)).and(CHUNKS.COLLECTION_ID.isNull()).limit(NULL_ID_COUNT_CAP));
+                if (unlisted > 0) {
+                    NULL_ID_ROWS_SKIPPED.addAndGet(unlisted);
+                    log.info("event=reaper_null_id_rows_skipped tenant={} rows={} capped={}", tenant, unlisted, unlisted >= NULL_ID_COUNT_CAP);
+                }
             }
-            return ctx.selectDistinct(CHUNKS.COLLECTION).from(CHUNKS)
-                .where(CHUNKS.TENANT_ID.eq(tenant))
-                .orderBy(CHUNKS.COLLECTION)
-                .fetch(CHUNKS.COLLECTION);
+            return labels;
         });
     }
 
@@ -156,7 +180,7 @@ public class ReaperRepository {   // not final: ChunkReaperIntegrationTest raise
                .from(CHUNKS)
                .leftJoin(ChunkOwnerLabel.ownerLateral(g)).on(DSL.trueCondition())
                .where(CHUNKS.TENANT_ID.eq(tenant)
-                   .and(CollectionSelector.collectionIs(g, tenant, CHUNKS.COLLECTION, CHUNKS.COLLECTION_ID, collection))
+                   .and(IdOnly.collectionIs(tenant, CHUNKS.COLLECTION_ID, collection))
                    .and(CHUNKS.CHASH.in(keys)))
                .orderBy(CHUNKS.CHASH)
                .fetch(r -> new ChunkLabel(HexFormat.of().formatHex(r.value1()),
@@ -201,7 +225,7 @@ public class ReaperRepository {   // not final: ChunkReaperIntegrationTest raise
             // No ORDER BY: SELECT DISTINCT cannot order by an expression it rebinds. Sorted below instead.
             return ctx.selectDistinct(origin).from(CHUNKS)
                 .where(CHUNKS.TENANT_ID.eq(tenant)
-                    .and(CollectionSelector.collectionIs(gateNow(), tenant, CHUNKS.COLLECTION, CHUNKS.COLLECTION_ID,
+                    .and(IdOnly.collectionIs(tenant, CHUNKS.COLLECTION_ID,
                         quarantineCollection))
                     .and(engineOwned).and(origin.isNotNull()))
                 .fetch(origin).stream().sorted().toList();
@@ -244,17 +268,15 @@ public class ReaperRepository {   // not final: ChunkReaperIntegrationTest raise
         Condition clientMoved = DSL.not(DSL.condition(reaperOwnsQuarantinedRow(CHUNKS.METADATA)));
         return tenantScope.withTenant(tenant, ctx -> {
             PgSession.setStatementAndLockBounds(ctx, statementTimeoutMs, 2_000);
-            Gate3 g = gateNow();
-            // The quarantine collection's own registry row: by the chunk's id from gate 3 (the rows are already selected by that id),
-            // by name before. The origin is a label the chunk's metadata tag carries, so it resolves against the registry's name.
+            // The quarantine collection's own registry row: by the chunk's id (the rows are already selected by that id). The origin
+            // is a label the chunk's metadata tag carries, so it resolves against the registry's name.
             Condition quarantineRow = CATALOG_COLLECTIONS.TENANT_ID.eq(tenant)
-                .and(g.holds() ? CATALOG_COLLECTIONS.COLLECTION_ID.eq(CHUNKS.COLLECTION_ID)
-                               : CATALOG_COLLECTIONS.NAME.eq(quarantineCollection))
+                .and(CATALOG_COLLECTIONS.COLLECTION_ID.eq(CHUNKS.COLLECTION_ID))
                 .and(CATALOG_COLLECTIONS.CONTENT_TYPE.eq(contentType))
                 .and(CATALOG_COLLECTIONS.LIFECYCLE_STATE.eq("quarantine"));
             return ctx.selectDistinct(origin).from(CHUNKS)
                 .where(CHUNKS.TENANT_ID.eq(tenant)
-                    .and(CollectionSelector.collectionIs(g, tenant, CHUNKS.COLLECTION, CHUNKS.COLLECTION_ID, quarantineCollection))
+                    .and(IdOnly.collectionIs(tenant, CHUNKS.COLLECTION_ID, quarantineCollection))
                     .and(clientMoved).and(origin.isNotNull())
                     .and(DSL.exists(DSL.selectOne().from(CATALOG_COLLECTIONS).where(quarantineRow)))
                     // a live registered origin; or, RDR-229 P3.7 (linda 2026-11-23), a marker row (origin_collection_id the JSON null: the origin had

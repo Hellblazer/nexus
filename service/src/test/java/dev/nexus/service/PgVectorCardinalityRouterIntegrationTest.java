@@ -279,7 +279,17 @@ class PgVectorCardinalityRouterIntegrationTest {
      * {@link #aSmallCollectionAboveT_onTheDefaultRepoWalksAtWidestAndNeedsNoFallback_theServingWalkStillFallsBack}.
      */
     private PgVectorRepository servingRepo() {
-        return new PgVectorRepository(new TenantScope(ds), embedder, embedder, (model, tenant, collection) -> true);
+        return new PgVectorRepository(new TenantScope(ds), embedder, embedder, new PciIndexSet() {
+            @Override
+            public boolean hasValidIndex(String model, String tenant, String collection) {
+                return true;
+            }
+
+            @Override
+            public boolean hasValidIdIndex(String model, String tenant, long collectionId) {
+                return true;   // P4.0 stage B: a read selects by id, so the router asks the id-predicate index
+            }
+        });
     }
 
     /**
@@ -544,7 +554,7 @@ class PgVectorCardinalityRouterIntegrationTest {
     }
 
     /** Records every question the router asked, and answers from a fixed set of collection names. */
-    private static final class StubIndexes implements PciIndexSet {
+    private final class StubIndexes implements PciIndexSet {
         final List<String> asked = new ArrayList<>();
         final java.util.Set<String> valid;
 
@@ -556,6 +566,12 @@ class PgVectorCardinalityRouterIntegrationTest {
         public boolean hasValidIndex(String model, String tenant, String collection) {
             asked.add(model + "|" + tenant + "|" + collection);
             return valid.contains(collection);
+        }
+
+        /** P4.0 stage B: a read selects by id, so the router asks by id; the stub answers for the collection that id is. */
+        @Override
+        public boolean hasValidIdIndex(String model, String tenant, long collectionId) {
+            return hasValidIndex(model, tenant, registeredName(tenant, collectionId));
         }
     }
 
@@ -794,17 +810,19 @@ class PgVectorCardinalityRouterIntegrationTest {
     private void createPciIndex(String tenant, String collection) throws Exception {
         String model = registeredModel(tenant, collection);
         assertThat(model).isEqualTo(MODEL_384);
+        long id = registeredId(tenant, collection);
         try (Connection su = pg.createConnection("")) {
-            PgContainerHelper.createLeafHnswIndex(su, "nexus", leafName(model, tenant),
-                PciCatalog.indexName(model, tenant, collection), "embedding_384", collection);
+            PgContainerHelper.createLeafHnswIndexOnId(su, "nexus", leafName(model, tenant),
+                PciCatalog.indexNameById(model, tenant, id), "embedding_384", id);
         }
     }
 
     private void dropPciIndex(String tenant, String collection) throws Exception {
         String model = registeredModel(tenant, collection);
+        long id = registeredId(tenant, collection);
         try (Connection su = pg.createConnection("")) {
             PgContainerHelper.dropIndexIfExists(su,
-                DSL.name("nexus", PciCatalog.indexName(model, tenant, collection)));
+                DSL.name("nexus", PciCatalog.indexNameById(model, tenant, id)));
         }
     }
 
@@ -847,7 +865,7 @@ class PgVectorCardinalityRouterIntegrationTest {
                 .isNotEmpty().containsOnly(Integer.toString(WIDEST));
 
             assertThat(sweep.refresh()).isTrue();
-            assertThat(sweep.status().valid()).as("exactly the one index built here").isEqualTo(1);
+            assertThat(sweep.status().validId()).as("exactly the one id-predicate index built here").isEqualTo(1);
 
             assertThat(efFor(probe, r, x -> x.searchWithTokens(TENANT_X, QUERY, List.of(X_HNSW1), K, null, false)))
                 .as("X_HNSW1 has a valid index: serving").isNotEmpty().containsOnly(Integer.toString(EF_FLOOR));
@@ -869,9 +887,9 @@ class PgVectorCardinalityRouterIntegrationTest {
         createPciIndex(TENANT_X, X_HNSW1);
         try {
             assertThat(sweep.refresh()).as("create(ds, settings) reads the catalog").isTrue();
-            assertThat(sweep.status().valid()).as("exactly the one index built here").isEqualTo(1);
-            assertThat(sweep.hasValidIndex(registeredModel(TENANT_X, X_HNSW1), TENANT_X, X_HNSW1)).isTrue();
-            assertThat(sweep.hasValidIndex(registeredModel(TENANT_X, X_HNSW2), TENANT_X, X_HNSW2)).isFalse();
+            assertThat(sweep.status().validId()).as("exactly the one id-predicate index built here").isEqualTo(1);
+            assertThat(sweep.hasValidIdIndex(registeredModel(TENANT_X, X_HNSW1), TENANT_X, registeredId(TENANT_X, X_HNSW1))).isTrue();
+            assertThat(sweep.hasValidIdIndex(registeredModel(TENANT_X, X_HNSW2), TENANT_X, registeredId(TENANT_X, X_HNSW2))).isFalse();
         } finally {
             dropPciIndex(TENANT_X, X_HNSW1);
         }
@@ -907,21 +925,22 @@ class PgVectorCardinalityRouterIntegrationTest {
         var a = PciIndexSweep.withPeriod(catalogReader(), SWEEP_SETTINGS, java.time.Duration.ofMillis(100));
         var b = PciIndexSweep.withPeriod(catalogReader(), SWEEP_SETTINGS, java.time.Duration.ofMillis(100));
         String model = registeredModel(TENANT_X, X_HNSW1);
+        long id = registeredId(TENANT_X, X_HNSW1);
         a.start();
         b.start();
         try {
             awaitTrue(() -> a.status().everRead() && b.status().everRead(), "both engines' first read");
-            assertThat(a.hasValidIndex(model, TENANT_X, X_HNSW1)).isFalse();
-            assertThat(b.hasValidIndex(model, TENANT_X, X_HNSW1)).isFalse();
+            assertThat(a.hasValidIdIndex(model, TENANT_X, id)).isFalse();
+            assertThat(b.hasValidIdIndex(model, TENANT_X, id)).isFalse();
 
             createPciIndex(TENANT_X, X_HNSW1);
             try {
-                awaitTrue(() -> a.hasValidIndex(model, TENANT_X, X_HNSW1) && b.hasValidIndex(model, TENANT_X, X_HNSW1),
+                awaitTrue(() -> a.hasValidIdIndex(model, TENANT_X, id) && b.hasValidIdIndex(model, TENANT_X, id),
                     "both engines to see the new index");
             } finally {
                 dropPciIndex(TENANT_X, X_HNSW1);
             }
-            awaitTrue(() -> !a.hasValidIndex(model, TENANT_X, X_HNSW1) && !b.hasValidIndex(model, TENANT_X, X_HNSW1),
+            awaitTrue(() -> !a.hasValidIdIndex(model, TENANT_X, id) && !b.hasValidIdIndex(model, TENANT_X, id),
                 "both engines to see the drop");
         } finally {
             a.stop();
@@ -953,6 +972,31 @@ class PgVectorCardinalityRouterIntegrationTest {
             assertThat(reads).as("and none of them read the catalog").hasValue(1);
         } finally {
             dropPciIndex(TENANT_X, X_HNSW1);
+        }
+    }
+
+    /** The registry id of {@code collection}: the id the statement selects by and the id-predicate index is built on. */
+    private long registeredId(String tenant, String collection) {
+        try (Connection su = pg.createConnection("")) {
+            return DSL.using(su, SQLDialect.POSTGRES).select(CATALOG_COLLECTIONS.COLLECTION_ID)
+                .from(CATALOG_COLLECTIONS)
+                .where(CATALOG_COLLECTIONS.TENANT_ID.eq(tenant)).and(CATALOG_COLLECTIONS.NAME.eq(collection))
+                .and(CATALOG_COLLECTIONS.SUPERSEDED_BY_ID.isNull())
+                .fetchSingle().value1();
+        } catch (java.sql.SQLException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    /** The label of the live collection {@code id} is, in {@code tenant}. */
+    private String registeredName(String tenant, long id) {
+        try (Connection su = pg.createConnection("")) {
+            return DSL.using(su, SQLDialect.POSTGRES).select(CATALOG_COLLECTIONS.NAME)
+                .from(CATALOG_COLLECTIONS)
+                .where(CATALOG_COLLECTIONS.TENANT_ID.eq(tenant)).and(CATALOG_COLLECTIONS.COLLECTION_ID.eq(id))
+                .fetchSingle().value1();
+        } catch (java.sql.SQLException e) {
+            throw new IllegalStateException(e);
         }
     }
 

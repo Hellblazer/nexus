@@ -52,7 +52,7 @@ final class RestoreOriginMarker {
             return;
         }
         Condition cond = CHUNKS.TENANT_ID.eq(tenant)
-            .and(CollectionSelector.collectionIn(gate3, tenant, CHUNKS.COLLECTION, CHUNKS.COLLECTION_ID, siblings))
+            .and(IdOnly.collectionIn(tenant, CHUNKS.COLLECTION_ID, siblings))
             .and(ID_KEY_TYPE.eq("null"))
             .and(LABEL_TAG.in(labels));
         if (chashes != null) {

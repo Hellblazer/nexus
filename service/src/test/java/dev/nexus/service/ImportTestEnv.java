@@ -136,7 +136,7 @@ final class ImportTestEnv implements AutoCloseable {
      * That is the tripwire: when Phase C redefines the bodies, the inventory stops naming them and this fails, saying to delete this
      * workaround rather than leave a drop that no longer drops anything real.
      */
-    private static void dropStaleTriggers(Connection su) throws Exception {
+    static void dropStaleTriggers(Connection su) throws Exception {
         DSLContext ctx = DSL.using(su, SQLDialect.POSTGRES);
         java.util.Set<String> stale = new java.util.HashSet<>();
         for (var body : Rdr229PostDropSchemaFixture.staleBodies(ctx)) {

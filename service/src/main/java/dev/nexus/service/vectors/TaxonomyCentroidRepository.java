@@ -92,6 +92,9 @@ public final class TaxonomyCentroidRepository {
      * ({@link CollectionSelector}); before it the name path is exactly as it was. {@link Gate3#never()} when the
      * constructor takes none.
      */
+    /** The centroid name column, by string: it exists only before P4.1 step 2, and is read only while gate 3 has not latched. */
+    private static final Field<String> PRE_LATCH_NAME = DSL.field(DSL.name("nexus", "taxonomy_centroids", "collection"), String.class);
+
     private final Gate3 gate3;
     private final TaxonomyIdKey idKey;
 
@@ -170,20 +173,25 @@ public final class TaxonomyCentroidRepository {
                 // nexus-2qryr, RDR-225: a re-embed under a new model deletes the row stored under the
                 // old one (an upsert cannot move a row across partitions) before the new one is written.
                 // The collection's own rows are found by its id (a rename in place leaves their name column at the old label, so a match by
-                // the current label misses them): the row of this topic under another model is replaced by the write below. A row of this
-                // topic under the same model is the upsert's own conflict row, which it updates in place.
+                // the current label misses them and the upsert below would meet the leaf's id unique index), by name only for a row the stamp
+                // has not reached: the row of this topic under another model, or under a stale label, is replaced by the write below.
+                final boolean byId = gate3.holds();
+                // Before gate 3 the name key arbitrates the upsert below, so a row of this id under another label is deleted here too (it would
+                // trip the id unique); that name is read by string, since it is a column P4.1 step 2 drops and the arm is not taken once the
+                // latch holds (the id key arbitrates then, and sets the name itself).
+                org.jooq.Condition otherModelOrLabel = byId ? ct.embeddingModel().ne(model)
+                    : ct.embeddingModel().ne(model).or(PRE_LATCH_NAME.ne(label));
                 ctx.deleteFrom(ct.table())
                    .where(ct.tenantId().eq(tenant)
                        .and(ownedBy(ct, collectionRow.collectionId()))
                        .and(ct.topicId().eq(r.topicId()))
-                       .and(ct.embeddingModel().ne(model)))
+                       .and(otherModelOrLabel))
                    .execute();
                 // RDR-229 P3.1 stage 2b (nexus-p2m1x.17): the collection's registry id, read in this transaction,
                 // set beside the name on insert and on the conflict arm. taxonomy_centroids carries NOT VALID
                 // CHECKs (the name and id both set or both unset; collection_id NOT NULL), evaluated on every row
                 // version, so a centroid without the id is refused (23514), and so is the conflict update of one
                 // the stamp has not reached.
-                final boolean byId = gate3.holds();
                 final Long collectionId = collectionRow.collectionId();   // the locked row's id, I7 and I8
                 // The name key arbitrates until gate 3 holds, the id key (tenant_id, collection_id, topic_id,
                 // embedding_model: P3.3c's parent UNIQUE) from then on. RDR-229 #7 (nexus-p2m1x.20): either arbiter leaves

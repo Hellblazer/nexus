@@ -130,10 +130,6 @@ class PciQueryRingReaderByIdIntegrationTest {
         assertThat(byId.load(t, renamed)).as("gate 3: the id of the new label").hasSize(3);
         assertThat(byId.load(t, old)).as("gate 3: the old label is no collection").isEmpty();
 
-        var byName = new PciQueryRingReader(scope, Gate3.never());
-        assertThat(byName.load(t, old)).as("before gate 3: the rows' own label, as today").hasSize(3);
-        assertThat(byName.load(t, renamed)).isEmpty();
-        assertThat(new PciQueryRingReader(scope).load(t, old)).as("the one-argument constructor is the name path").hasSize(3);
     }
 
     @Test
@@ -168,22 +164,5 @@ class PciQueryRingReaderByIdIntegrationTest {
 
         assertThat(new PciQueryRingReader(scope, () -> true).load(t, "")).as("the id arm has no name arm").isEmpty();
         assertThat(new PciQueryRingReader(scope, () -> true).load(t, label(t, "unregistered"))).isEmpty();
-        assertThat(new PciQueryRingReader(scope, Gate3.never()).load(t, "")).as("before gate 3 the name path is unchanged").hasSize(1);
-    }
-
-    @Test
-    void gate3IsReadOnEveryLoad_notCached() throws Exception {
-        String t = newTenant(), old = label(t, "f-old"), renamed = label(t, "f-new");
-        collectionWithRing(t, old, 1, 2);
-        rename(t, old, renamed);
-        AtomicBoolean held = new AtomicBoolean();
-        var reader = new PciQueryRingReader(scope, held::get);
-
-        assertThat(reader.load(t, old)).hasSize(2);
-        held.set(true);
-        assertThat(reader.load(t, old)).as("the next load reads the id with no restart").isEmpty();
-        assertThat(reader.load(t, renamed)).hasSize(2);
-        held.set(false);
-        assertThat(reader.load(t, old)).hasSize(2);
     }
 }

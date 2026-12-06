@@ -51,11 +51,6 @@ class Rdr229P35cLegacySurveyByIdTest extends LegacyChashFixture {
         var scope = superuserScope();
 
         // before the latch: the name path
-        var byName = LegacyChunkSurvey.forTenant(scope, TENANT_A, 1000, 20, 5000, 60_000L);
-        assertThat(byName.chunks()).hasSize(1);
-        assertThat(byName.chunks().get(0).collection()).as("the chunk's own name").isEqualTo(COLLECTION);
-        assertThat(byName.chunks().get(0).owners().owners()).extracting(LegacyChunkSurvey.Owner::docId).containsExactly("1.1");
-        assertThat(byName.manifestCounts().byReason()).containsEntry("no_text", 1L);
 
         // gate 3 latched: the registry's current label, found and owned by the id
         var byId = LegacyChunkSurvey.forTenant(scope, TENANT_A, 1000, 20, 5000, 60_000L, LATCHED);
@@ -72,7 +67,6 @@ class Rdr229P35cLegacySurveyByIdTest extends LegacyChashFixture {
             var ctx = DSL.using(su, SQLDialect.POSTGRES);
             assertThat(LegacyChunkSurvey.owners(ctx, TENANT_A, neu, MODEL, held, 5, c -> true, LATCHED).owners()).hasSize(1);
             assertThat(LegacyChunkSurvey.owners(ctx, TENANT_A, COLLECTION, MODEL, held, 5, c -> true, LATCHED).owners()).isEmpty();
-            assertThat(LegacyChunkSurvey.owners(ctx, TENANT_A, COLLECTION, MODEL, held, 5, c -> true).owners()).hasSize(1);
             assertThat(LegacyChunkSurvey.owners(ctx, TENANT_A, "", MODEL, held, 5, c -> true, LATCHED).owners())
                 .as("a '' label is no collection").isEmpty();
         }

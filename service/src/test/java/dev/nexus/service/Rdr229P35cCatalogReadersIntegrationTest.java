@@ -413,13 +413,9 @@ class Rdr229P35cCatalogReadersIntegrationTest extends AtomicWriteTestBase {
             }
             assertThat(n).as("setup: a manifest row is written under the new label").isEqualTo(1);
         }
-        var byName = new dev.nexus.service.db.ManifestForeignCollectionReads(
-            new CatalogRepository(tenantScope, () -> false, dev.nexus.service.db.RenameGuard.open()));
         var byId = new dev.nexus.service.db.ManifestForeignCollectionReads(gated);
         latched.set(true);
 
-        assertThat(byName.list(TENANT, 10).documents()).as("before gate 3 the two names differ: the document is listed")
-            .extracting(d -> d.tumbler()).contains(r.doc());
         assertThat(byId.list(TENANT, 10).documents()).as("from gate 3 both rows are the one collection: not listed")
             .extracting(d -> d.tumbler()).doesNotContain(r.doc());
     }

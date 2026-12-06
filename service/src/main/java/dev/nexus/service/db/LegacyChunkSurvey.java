@@ -6,6 +6,7 @@ import static dev.nexus.service.jooq.nexus.Tables.CATALOG_DOCUMENTS;
 import static dev.nexus.service.jooq.nexus.Tables.CATALOG_DOCUMENT_CHUNKS;
 
 import dev.nexus.service.datamove.Gate3;
+import dev.nexus.service.vectors.CollectionSelector;
 import org.jooq.Condition;
 import org.jooq.DSLContext;
 import org.jooq.Field;
@@ -168,14 +169,12 @@ public final class LegacyChunkSurvey {
         return counts(ctx, rel, scope, cap, Gate3.never());
     }
 
-    /** As {@link #counts(DSLContext, Table, Condition, int)}, keyed by the collection's id from gate 3. */
+    /** As {@link #counts(DSLContext, Table, Condition, int)}, keyed by the collection's id ({@code gate3} is unused: ids only, P4.0 stage B). */
     public static Counts counts(DSLContext ctx, Table<?> rel, Condition scope, int cap, Gate3 gate3) {
-        CollectionKey k = CollectionKey.of(gate3);
         Field<byte[]> chash = chashOf();
         Field<String> reason = reasonOf(chash, textOf());
         Field<String> tenantKey = DSL.field(DSL.name("tenant_id"), SQLDataType.CLOB);
-        Field<?> collectionKey = k.key(DSL.field(DSL.name("collection"), SQLDataType.CLOB),
-            DSL.field(DSL.name("collection_id"), SQLDataType.BIGINT));
+        Field<?> collectionKey = DSL.field(DSL.name("collection_id"), SQLDataType.BIGINT);
         Field<String> modelKey = DSL.field(DSL.name("embedding_model"), SQLDataType.CLOB);
         // the first cap bad rows in key order: the same sample every call, never whichever rows the scan met first
         return tally(ctx.select(reason).from(rel).where(scope.and(width(chash).ne(CHASH_BYTES)))
@@ -192,32 +191,30 @@ public final class LegacyChunkSurvey {
     }
 
     /**
-     * As {@link #chunks(DSLContext, Table, Condition, int)}, keyed by the collection's id from gate 3: the key order is
+     * As {@link #chunks(DSLContext, Table, Condition, int)}, keyed by the collection's id: the key order is
      * {@code (tenant_id, collection_id, chash, model)} and {@link Bad#collection()} is the registry's current label of the id
-     * (null for a row with no id, never its {@code ''} name). The relation is aliased so the label's subselect can name the
-     * row's own tenant and id; {@code scope} is on the outer query and keeps its unqualified columns.
+     * (null for a row with no id). The relation is aliased so the label's subselect can name the
+     * row's own tenant and id; {@code scope} is on the outer query and keeps its unqualified columns. {@code gate3} is unused: ids
+     * only (P4.0 stage B; P4.1 step 2 drops the name column this once read).
      */
     public static List<Bad> chunks(DSLContext ctx, Table<?> rel, Condition scope, int cap, Gate3 gate3) {
-        CollectionKey k = CollectionKey.of(gate3);
-        Table<?> from = k.byId() ? rel.as("lcs") : rel;
+        Table<?> from = rel.as("lcs");
         Field<byte[]> chash = chashOf();
         Field<String> reason = reasonOf(chash, textOf());
         Field<String> tenant = DSL.field(DSL.name("tenant_id"), SQLDataType.CLOB);
-        Field<String> collection = DSL.field(DSL.name("collection"), SQLDataType.CLOB);
         Field<Long> collectionId = DSL.field(DSL.name("collection_id"), SQLDataType.BIGINT);
-        Field<String> label = k.label(DSL.field(DSL.name("lcs", "tenant_id"), SQLDataType.CLOB), collection,
+        Field<String> label = CollectionSelector.labelOf(DSL.field(DSL.name("lcs", "tenant_id"), SQLDataType.CLOB),
             DSL.field(DSL.name("lcs", "collection_id"), SQLDataType.BIGINT)).as("collection_label");
         Field<String> model = DSL.field(DSL.name("embedding_model"), SQLDataType.CLOB);
         Field<Long> idOut = DSL.field(DSL.name("lcs", "collection_id"), SQLDataType.BIGINT);
-        var rows = ctx.select(tenant, k.byId() ? label : collection, model, chash, reason.as("reason"),
-                k.byId() ? idOut : DSL.castNull(Long.class)).from(from)
+        var rows = ctx.select(tenant, label, model, chash, reason.as("reason"), idOut).from(from)
             .where(scope.and(width(chash).ne(CHASH_BYTES)))
-            .orderBy(tenant, k.key(collection, collectionId), chash, model).limit(plusOne(cap));
+            .orderBy(tenant, collectionId, chash, model).limit(plusOne(cap));
         List<Bad> out = new ArrayList<>();
         for (Record r : rows.fetch()) {
-            out.add(new Bad(r.get(tenant), r.get(k.byId() ? label : collection), r.get(model),
+            out.add(new Bad(r.get(tenant), r.get(label), r.get(model),
                 HexFormat.of().formatHex(r.get(chash)), r.get("reason", String.class), Owners.unknown(),
-                k.byId() ? r.get(5, Long.class) : null));
+                r.get(5, Long.class)));
         }
         return out;
     }
@@ -240,12 +237,11 @@ public final class LegacyChunkSurvey {
 
     /** As {@link #manifestCounts(DSLContext, String, int)}; the manifest row meets its chunk on the collection's id from gate 3. */
     public static Counts manifestCounts(DSLContext ctx, String tenant, int cap, Gate3 gate3) {
-        CollectionKey k = CollectionKey.of(gate3);
         var m = CATALOG_DOCUMENT_CHUNKS;
         var c = dev.nexus.service.jooq.nexus.Tables.CHUNKS;
         Field<String> reason = manifestReason();
         return tally(ctx.select(reason).from(m).leftJoin(c)
-            .on(c.TENANT_ID.eq(m.TENANT_ID)).and(k.same(c.COLLECTION, c.COLLECTION_ID, m.COLLECTION, m.COLLECTION_ID))
+            .on(c.TENANT_ID.eq(m.TENANT_ID)).and(c.COLLECTION_ID.eq(m.COLLECTION_ID))
             .and(c.EMBEDDING_MODEL.eq(m.EMBEDDING_MODEL)).and(c.CHASH.eq(m.CHASH))
             .where(m.TENANT_ID.eq(tenant)).and(width(m.CHASH).ne(CHASH_BYTES)).orderBy(m.DOC_ID, m.POSITION).limit(plusOne(cap)).fetch(reason), cap);
     }
@@ -261,12 +257,11 @@ public final class LegacyChunkSurvey {
 
     /** As {@link #manifestDocs(DSLContext, String, int)}; the manifest row meets its chunk on the collection's id from gate 3. */
     public static Map<String, DocList> manifestDocs(DSLContext ctx, String tenant, int cap, Gate3 gate3) {
-        CollectionKey ck = CollectionKey.of(gate3);
         var m = CATALOG_DOCUMENT_CHUNKS;
         var c = dev.nexus.service.jooq.nexus.Tables.CHUNKS;
         var d = CATALOG_DOCUMENTS;
         var q = ctx.selectDistinct(manifestReason().as("reason"), m.DOC_ID.as("doc_id"), d.TITLE.as("title")).from(m).leftJoin(c)
-            .on(c.TENANT_ID.eq(m.TENANT_ID)).and(ck.same(c.COLLECTION, c.COLLECTION_ID, m.COLLECTION, m.COLLECTION_ID))
+            .on(c.TENANT_ID.eq(m.TENANT_ID)).and(c.COLLECTION_ID.eq(m.COLLECTION_ID))
             .and(c.EMBEDDING_MODEL.eq(m.EMBEDDING_MODEL)).and(c.CHASH.eq(m.CHASH))
             .leftJoin(d).on(d.TENANT_ID.eq(m.TENANT_ID)).and(d.TUMBLER.eq(m.DOC_ID))
             .where(m.TENANT_ID.eq(tenant)).and(width(m.CHASH).ne(CHASH_BYTES)).asTable("q");
@@ -393,10 +388,9 @@ public final class LegacyChunkSurvey {
      */
     public static Owners owners(DSLContext ctx, String tenant, String collection, String model, byte[] chash, int cap, Gate gate,
                                 Gate3 gate3) {
-        CollectionKey k = CollectionKey.of(gate3);
         return ownersOf(ctx, tenant, model, chash, cap, gate,
-            (m, d) -> k.eq(tenant, m.COLLECTION, m.COLLECTION_ID, collection),
-            (m, d) -> k.eq(tenant, d.PHYSICAL_COLLECTION, d.PHYSICAL_COLLECTION_ID, collection));
+            (m, d) -> m.COLLECTION_ID.eq(CollectionIds.idOf(tenant, collection)),
+            (m, d) -> d.PHYSICAL_COLLECTION_ID.eq(CollectionIds.idOf(tenant, collection)));
     }
 
     /**

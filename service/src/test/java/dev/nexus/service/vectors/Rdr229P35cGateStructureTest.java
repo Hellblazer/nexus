@@ -49,7 +49,12 @@ class Rdr229P35cGateStructureTest {
         "TopicRouteArm.java", 3,
         "PgVectorRepository.java", 2);
 
-    private static final Pattern GUARD_TOKEN = Pattern.compile("\\bbyId\\b|\\.byId\\(\\)|\\bgate3\\.holds\\(\\)");
+    /**
+     * A member is guarded when it tests the gate, or (RDR-229 P4.0 stage B) states that it is id-only: the boot floor serves no collection
+     * route before gate 3 has latched, so the chunk-family readers call the twin unconditionally and say so with this marker.
+     */
+    private static final Pattern GUARD_TOKEN = Pattern.compile(
+        "\\bbyId\\b|\\.byId\\(\\)|\\bgate3\\.holds\\(\\)|P4\\.0 stage B: id-only");
 
     private static List<Path> mainFiles() throws IOException {
         try (Stream<Path> s = Files.walk(MAIN)) {

@@ -223,7 +223,6 @@ class Rdr229P35cReadersByIdTest extends AtomicWriteTestBase {
     void chashAndReaperRepositories_readTheIdFromGate3() throws Exception {
         var chashByName = new ChashRepository(tenantScope);
         var chashById = new ChashRepository(tenantScope, LATCHED);
-        var reaperByName = new ReaperRepository(tenantScope);
         var reaperById = new ReaperRepository(tenantScope, LATCHED);
         String old = register("ch");
         Chash chash = Chash.ofText("p35c-chash-" + seq.incrementAndGet());
@@ -276,7 +275,7 @@ class Rdr229P35cReadersByIdTest extends AtomicWriteTestBase {
         }
         assertThat(chashById.distinctCollections(TENANT)).as("a dangling id has no label to be listed under").contains(live).doesNotContain(ghost);
         assertThat(new ReaperRepository(tenantScope, LATCHED).collectionsWithChunks(TENANT, Duration.ofSeconds(30)))
-            .as("the reaper lists it too").contains(live, ghost);
+            .as("the reaper reads the registry: a dangling id has no label to list under (P4.0 stage B: no name column)").contains(live).doesNotContain(ghost);
     }
 
     // ---- ReembedJobRepository, ReembedSourceReader --------------------------------------------------------------
