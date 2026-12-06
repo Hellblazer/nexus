@@ -23,7 +23,7 @@ class NoticeMemoryClientWriteRefusedWaitTest extends MemoryNoticeHttpHarness {
 
     private static final String THREADS = "notice/memory/threads";
 
-    private static Map<String, Object> wait(String subspace, Map<String, Object> announce) {
+    private static Map<String, Object> spec(String subspace, Map<String, Object> announce) {
         Map<String, Object> spec = new java.util.LinkedHashMap<>();
         spec.put("subspace", subspace);
         spec.put("keys_pattern", Map.of());
@@ -31,7 +31,11 @@ class NoticeMemoryClientWriteRefusedWaitTest extends MemoryNoticeHttpHarness {
         if (announce != null) {
             spec.put("announce", announce);
         }
-        return Map.of("subspaces", List.of(spec), "timeout_s", 0);
+        return spec;
+    }
+
+    private static Map<String, Object> wait(String subspace, Map<String, Object> announce) {
+        return Map.of("subspaces", List.of(spec(subspace, announce)), "timeout_s", 0);
     }
 
     /** announced_at and announce_count of every row of the subspace, and the tuple_deliveries rows of the tenant. */
@@ -76,6 +80,32 @@ class NoticeMemoryClientWriteRefusedWaitTest extends MemoryNoticeHttpHarness {
         assertRefused(r);
         assertThat(stamps(THREADS)).as("no tuple_deliveries row, no row stamp").isEqualTo(before);
         assertThat(before.deliveries()).isZero();
+    }
+
+    @Test
+    void anAnnounceOnTheNoticeSubspaceInALaterSpecIsRefusedWhateverTheSpecBeforeItIs() {
+        String to = unique("announce-multi");
+        Resp sent = post(null, "/v1/tuples/out", Map.of("subspace", "mailbox/" + to, "keys", Map.of("to", to),
+            "dims", Map.of("from", "someone"), "body", "hello", "nonce", unique("n")));
+        assertThat(sent.status()).as(sent.raw()).isEqualTo(200);
+        put("threads", unique("announce-multi"));
+        String mailbox = "mailbox/" + to;
+        Stamps threadsBefore = stamps(THREADS);
+        Stamps mailboxBefore = stamps(mailbox);
+        assertThat(threadsBefore.stamped()).isZero();
+        assertThat(mailboxBefore.stamped()).isZero();
+
+        for (Map<String, Object> announce : List.of(Map.<String, Object>of("interval_s", 1, "max", 5),
+                Map.<String, Object>of("interval_s", 1, "max", 5, "subscriber", "panel"))) {
+            Resp r = post(null, "/v1/tuples/wait",
+                Map.of("subspaces", List.of(spec(mailbox, null), spec(THREADS, announce)), "timeout_s", 0));
+
+            assertRefused(r);
+            assertThat(stamps(THREADS)).as("no row or delivery on the notice subspace, announce " + announce)
+                .isEqualTo(threadsBefore);
+            assertThat(stamps(mailbox)).as("none on the benign spec's subspace either, announce " + announce)
+                .isEqualTo(mailboxBefore);
+        }
     }
 
     @Test
