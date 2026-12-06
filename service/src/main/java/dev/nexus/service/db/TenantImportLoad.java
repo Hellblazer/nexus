@@ -311,9 +311,13 @@ final class TenantImportLoad {
         // rule favours (newer extracted_at, then smaller source_path, what aspects-duplicates keeps) is loaded and the rest are dropped from
         // the staged copy, counted under the table's dropped rows and logged. The store is never touched.
         long dedupedAspects = 0;
+        // RDR-229 P4.1 step 4: the target no longer has document_aspects.collection, so it is not a load column, but the stage holds every column of the file: the rows are
+        // keyed by the file's collection_id when it carries one, else by its label (a file from before the ids), whichever the target keeps.
+        List<String> fileColumnNames = tp.fileColumns().stream().map(TenantExport.Column::name).toList();
         if ("document_aspects".equals(e.name())
-                && tp.loadColumns().containsAll(List.of("collection", "doc_id", "extracted_at", "source_path"))) {
-            dedupedAspects = AspectDocIdReplace.dedupeStaged(ctx, TenantImportStaging.stageTable(st), tp.loadColumns().contains("collection_id"));
+                && tp.loadColumns().containsAll(List.of("doc_id", "extracted_at", "source_path"))
+                && (fileColumnNames.contains("collection_id") || fileColumnNames.contains("collection"))) {
+            dedupedAspects = AspectDocIdReplace.dedupeStaged(ctx, TenantImportStaging.stageTable(st), fileColumnNames.contains("collection_id"));
             if (dedupedAspects > 0) {
                 log.info("event=tenant_import_aspect_duplicates_dropped tenant={} rows={}", tenant, dedupedAspects);
             }
