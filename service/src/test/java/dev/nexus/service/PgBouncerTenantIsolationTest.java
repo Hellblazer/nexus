@@ -135,7 +135,7 @@ class PgBouncerTenantIsolationTest {
         cfg.addDataSourceProperty("prepareThreshold", "0");
         ds = new HikariDataSource(cfg);
 
-        repo = new MemoryRepository(new TenantScope(ds));
+        repo = new MemoryRepository(new TenantScope(ds), dev.nexus.service.db.MemoryNotices.none());
     }
 
     @AfterAll

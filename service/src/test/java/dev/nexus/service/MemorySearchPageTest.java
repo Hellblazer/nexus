@@ -89,8 +89,8 @@ class MemorySearchPageTest {
         cfg.setAutoCommit(true);
         svcDs = new com.zaxxer.hikari.HikariDataSource(cfg);
         scope = new TenantScope(svcDs);
-        repo = new MemoryRepository(scope);
-        imports = new MemoryImports(scope);
+        repo = new MemoryRepository(scope, dev.nexus.service.db.MemoryNotices.none());
+        imports = new MemoryImports(scope, dev.nexus.service.db.MemoryNotices.none());
         service = new NexusService(0, TOKEN, svcDs);
         service.start();
         http = TestHttp.client();
