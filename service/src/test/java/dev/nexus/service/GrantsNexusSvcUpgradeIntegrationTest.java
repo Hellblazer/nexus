@@ -266,6 +266,9 @@ class GrantsNexusSvcUpgradeIntegrationTest {
         // name: datamoves-001 is the registry itself, taken out above; and grants-nexus-svc.xml, which names data_moves in its REVOKE, is the
         // file this test is ABOUT: the test swaps in that file's old text itself below, and the new text is what the upgrade boot applies.
         // The registering includes alone are also read from ShippedMoveRegistrations, which pins what the scan must at least hold.
+        // The scan reads the forward text only: a <rollback> block is not applied by the walk, so a rollback guard that reads the
+        // registry (the P4.1 registration guard of vectors-090 and vectors-093, 6bf12e7560, behind to_regclass) does not make its include
+        // unborn. Read whole, the guard stripped vectors-093 and the old walk made no arm table, which the assertions below need.
         Pattern touchesRegistry = Pattern.compile("\\bdata_moves\\b", Pattern.CASE_INSENSITIVE);
         List<String> stripped = new ArrayList<>();
         Matcher includes = Pattern.compile("<include\\s+file=\"([^\"]+)\"\\s*/>").matcher(master.replaceAll("(?s)<!--.*?-->", ""));
@@ -274,7 +277,7 @@ class GrantsNexusSvcUpgradeIntegrationTest {
             if (file.equals(GRANTS_FILE) || stripped.contains(file)) {
                 continue;
             }
-            if (touchesRegistry.matcher(read(file).replaceAll("(?s)<!--.*?-->", "")).find()) {
+            if (touchesRegistry.matcher(read(file).replaceAll("(?s)<!--.*?-->", "").replaceAll("(?s)<rollback>.*?</rollback>", "")).find()) {
                 stripped.add(file);
             }
         }
@@ -307,6 +310,9 @@ class GrantsNexusSvcUpgradeIntegrationTest {
         // THE RULE for a future changeset (linda 2026-11-24): any changeset whose bodies name collection_id (the column vectors-068 adds)
         // joins this list, because the old walk runs without it; a real upgrade is unaffected (master order applies 068 first). A miss
         // fails the old walk at that changeset, and the non-vacuity assertion below names every entry, so the list cannot shrink unnoticed.
+        //
+        // RDR-229 P4.1 (nexus-p2m1x.35): vectors-090's name-from-id trigger bodies name collection_id, so THE RULE puts it here. The scan
+        // stripped it only through its rollback's registry guard until the scan read the forward text alone.
         for (String unborn : List.of("db/changelog/vectors-068-collection-id-expand.xml",
                 "db/changelog/vectors-069-collection-id-dual-write-functions.xml",
                 "db/changelog/collections-001-tuple-unique-index.xml",
@@ -316,7 +322,8 @@ class GrantsNexusSvcUpgradeIntegrationTest {
                 "db/changelog/vectors-078-rdr229-p35b-readers-continue.xml",
                 "db/changelog/vectors-083-restore-by-origin-id.xml",
                 "db/changelog/vectors-084-rdr229-ann-query-by-id.xml",
-                "db/changelog/vectors-086-reaper-expiry-by-origin-id.xml")) {
+                "db/changelog/vectors-086-reaper-expiry-by-origin-id.xml",
+                "db/changelog/vectors-090-rdr229-p41-name-from-id-triggers.xml")) {
             if (!stripped.contains(unborn)) {
                 stripped.add(unborn);
             }
@@ -332,7 +339,10 @@ class GrantsNexusSvcUpgradeIntegrationTest {
                 "db/changelog/vectors-081-rdr229-validation-bounds.xml",
                 "db/changelog/vectors-083-restore-by-origin-id.xml",
                 "db/changelog/vectors-086-reaper-expiry-by-origin-id.xml",
-                "db/changelog/catalog-052-residue-moves-supersede.xml");
+                "db/changelog/catalog-052-residue-moves-supersede.xml",
+                "db/changelog/vectors-090-rdr229-p41-name-from-id-triggers.xml");
+        assertThat(stripped).as("the arming changeset is born in the old state: its only registry read is its rollback's guard")
+            .doesNotContain("db/changelog/vectors-093-rdr229-p41-arming.xml");
         for (String registering : stripped) {
             String include = "<include file=\"" + registering + "\"/>";
             assertThat(master).as("the master includes " + registering).contains(include);
