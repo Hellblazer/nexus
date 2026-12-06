@@ -138,7 +138,8 @@ class Rdr229P40StageBLifeReadsTest {
     @Test
     void post5_readSharedForWriteAndRequireIdForWriteAnswerTheLiveRows() {
         var rows = CollectionRegistry.readSharedForWrite(post5(), T, List.of("shared", "other"));
-        assertThat(rows).extracting(CollectionRow::collectionId).containsExactlyInAnyOrder(LIVE_SHARED, LIVE_OTHER);
+        // a shared label names two rows (the live one and its tombstone): the read holds every row of the label, the live ones among them
+        assertThat(rows).extracting(CollectionRow::collectionId).contains(LIVE_SHARED, LIVE_OTHER);
         assertThat(post5().transactionResult(cfg -> CollectionRegistry.requireIdForWrite(DSL.using(cfg), T, LIVE_SHARED)).label()).isEqualTo("shared");
     }
 
@@ -147,6 +148,7 @@ class Rdr229P40StageBLifeReadsTest {
         DSLContext ctx = post5();
         assertThat(CompletionCheck.readLatch(ctx, CompletionCheck.GATE3)).as("non-vacuity: the latch row is there, so the probe runs").isPresent();
         assertThat(LabelReserved.probes()).as("non-vacuity: the policy still lists probes").isNotEmpty();
+        assertThat(LabelReserved.presentProbes(ctx)).as("every name column is dropped on POST5, so there is no stale name to reserve a label").isEmpty();
         assertThat(LabelReserved.isReserved(ctx, T, "shared", null)).isFalse();
         assertThat(LabelReserved.isReserved(ctx, T, "other", LIVE_SHARED)).isFalse();
     }
@@ -159,10 +161,34 @@ class Rdr229P40StageBLifeReadsTest {
         assertThat(CollectionPurgeScope.resolve(ctx, true, T, "shared", null).id()).as("a delete of a shared label scopes to the live row").isEqualTo(LIVE_SHARED);
         assertThat(CollectionPurgeScope.resolve(ctx, true, T, "solo", null).id()).as("no live row: the newest tombstone").isEqualTo(TOMB_SOLO);
         assertThat(CollectionRehomeScope.resolve(ctx, true, T, "shared", "other").targetId(ctx, T)).isEqualTo(LIVE_OTHER);
-        assertThat(CollectionDeleteFence.lockOriginAndSiblings(ctx, T, "shared", null, Gate3.never()))
-            .extracting(CollectionRow::collectionId).as("the live row of the shared label is the one locked").contains(LIVE_SHARED);
+    }
+
+    @Test
+    void post5_aLabelResolvesToAnIdWithNoSupersededByColumnAnywhere_theLiveRowOverATombstoneThatSharesIt() {
+        DSLContext ctx = post5();
+        assertThat(ctx.select(CollectionIds.idOf(DSL.val(T), DSL.val("shared"))).fetchOne(0, Long.class))
+            .as("idOf: the live row first, whatever the tombstone's id").isEqualTo(LIVE_SHARED);
+        assertThat(ctx.select(CollectionIds.idOf(DSL.val(T), DSL.val("solo"))).fetchOne(0, Long.class))
+            .as("idOf: no live row, the newest tombstone").isEqualTo(TOMB_SOLO);
+        assertThat(ctx.select(CollectionIds.idOf(DSL.val(T), DSL.val("nope"))).fetchOne(0, Long.class)).as("an unregistered label").isNull();
+        Long stamped = ctx.transactionResult(cfg -> CollectionIds.stampHistory(DSL.using(cfg), T, "shared"));
+        assertThat(stamped).as("stampHistory").isEqualTo(LIVE_SHARED);
+        Long required = ctx.transactionResult(cfg -> CollectionIds.require(DSL.using(cfg), T, "shared"));
+        assertThat(required).as("require").isEqualTo(LIVE_SHARED);
+        assertThat(CollectionRegistry.labelResolutionOrder()).isNotEmpty();
+        assertThat(ctx.select(CATALOG_COLLECTIONS.COLLECTION_ID).from(CATALOG_COLLECTIONS)
+            .where(CATALOG_COLLECTIONS.TENANT_ID.eq(T)).and(CATALOG_COLLECTIONS.NAME.eq("shared"))
+            .orderBy(CollectionRegistry.labelResolutionOrder()).limit(1).fetchOne(0, Long.class)).isEqualTo(LIVE_SHARED);
+        assertThat(ctx.select(CATALOG_COLLECTIONS.COLLECTION_ID).from(CATALOG_COLLECTIONS)
+            .where(CATALOG_COLLECTIONS.TENANT_ID.eq(T)).and(CATALOG_COLLECTIONS.NAME.eq("shared"))
+            .orderBy(dev.nexus.service.vectors.CollectionSelector.liveFirst(), CATALOG_COLLECTIONS.COLLECTION_ID.desc()).limit(1)
+            .fetchOne(0, Long.class)).as("CollectionSelector.liveFirst: the vector engine's label order").isEqualTo(LIVE_SHARED);
+        // the quarantine reads resolve the origin's label by the same idOf
         assertThat(QuarantineOrigin.countRowsOf(ctx, T, "shared")).isZero();
         assertThat(QuarantineOrigin.holdsRowsOf(ctx, T, "shared", Gate3.never())).isFalse();
+        List<CollectionRow> locked = ctx.transactionResult(cfg -> CollectionDeleteFence.lockOriginAndSiblings(DSL.using(cfg), T, "shared", null, Gate3.never()));
+        assertThat(locked)
+            .extracting(CollectionRow::collectionId).as("the live row of the shared label is the origin that is locked").contains(LIVE_SHARED);
     }
 
     @Test
@@ -188,6 +214,9 @@ class Rdr229P40StageBLifeReadsTest {
         assertThat(QuarantineOrigin.isLiveRegistered(ctx, T, "gone")).isFalse();
 
         CompletionCheck.insertLatch(ctx, CompletionCheck.GATE3, "test", false);
+        var present = LabelReserved.presentProbes(ctx).stream().map(LabelReserved.Probe::table).toList();
+        assertThat(present).as("the chunk family's name columns are dropped on POST2: their probes are skipped; the other tables' stay")
+            .doesNotContain("chunks", "chunk_orphaned_at").contains("document_aspects", "taxonomy_meta");
         assertThat(LabelReserved.isReserved(ctx, T, "kept", null))
             .as("the probe runs (it reads the latch row just written) over the tables that still have a name column, and finds no stale name").isFalse();
     }
