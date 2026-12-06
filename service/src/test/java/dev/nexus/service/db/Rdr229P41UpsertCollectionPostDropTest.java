@@ -15,10 +15,11 @@ import java.util.HashMap;
 import java.util.Map;
 
 /**
- * RDR-229 P4.1 A3a (nexus-p2m1x.35): {@link CatalogRepository#upsertCollection} on POST5, where {@code catalog_collections.superseded_by} is gone. The
- * INSERT's column list and the revive arm's SET used to name the column. The store is the real POST5 ({@link PostDropWriterEnv#startLatched}: no
- * stand-in column, the latch row there), so a statement that names the column fails 42703, as does the ON CONFLICT arbiter and any registry or label read
- * that still names it; a converted one writes {@code superseded_by_id} alone.
+ * RDR-229 P4.1 A3a (nexus-p2m1x.35): {@link CatalogRepository#upsertCollection} and the two collection imports
+ * ({@link CatalogRepository#importCollection}, {@link CatalogRepository#importCollectionsBatchReport}) on POST5, where {@code catalog_collections.superseded_by} is gone. The
+ * INSERT's column list and the revive arm's SET (and each import's INSERT column list) used to name the column. The store is the real POST5
+ * ({@link PostDropWriterEnv#startLatched}: no stand-in column, the latch row there), so a statement that names the column fails 42703, as does the ON CONFLICT
+ * arbiter and any registry or label read that still names it; a converted one writes {@code superseded_by_id} alone.
  */
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class Rdr229P41UpsertCollectionPostDropTest {
@@ -88,6 +89,8 @@ class Rdr229P41UpsertCollectionPostDropTest {
     @Test
     void aTombstonesLabel_isTakenByANewLiveRow_andTheTombstoneStaysRetired() {
         // POST5 has no name key (RDR-229 G15): only the live-label arbiter conflicts, so a label held by a tombstone alone is a NEW row, not a revive.
+        // RDR-229 § label uniqueness (docs/rdr/rdr-229-collection-name-becomes-a-label.md): "From P4.1, a superseded (tombstoned) row keeps its label for
+        // history and releases it, so the label can be reused."
         String name = label("reuse");
         long id = world.registry(TENANT, name, "reuse-owner-1");
         world.su(ctx -> ctx.update(CATALOG_COLLECTIONS).set(CATALOG_COLLECTIONS.SUPERSEDED_BY_ID, id)
@@ -100,5 +103,45 @@ class Rdr229P41UpsertCollectionPostDropTest {
         Long tombstoneSuccessor = world.su(ctx -> ctx.select(CATALOG_COLLECTIONS.SUPERSEDED_BY_ID).from(CATALOG_COLLECTIONS)
             .where(CATALOG_COLLECTIONS.COLLECTION_ID.eq(id)).fetchOne(CATALOG_COLLECTIONS.SUPERSEDED_BY_ID));
         assertThat(tombstoneSuccessor).as("the tombstone is untouched").isEqualTo(id);
+    }
+
+    private Long idOf(String name) {
+        return world.su(ctx -> ctx.select(CATALOG_COLLECTIONS.COLLECTION_ID).from(CATALOG_COLLECTIONS)
+            .where(CATALOG_COLLECTIONS.TENANT_ID.eq(TENANT)).and(CATALOG_COLLECTIONS.NAME.eq(name))
+            .orderBy(CATALOG_COLLECTIONS.COLLECTION_ID.desc()).limit(1).fetchOne(CATALOG_COLLECTIONS.COLLECTION_ID));
+    }
+
+    @Test
+    void importCollection_aNewRow_isInsertedLive_withoutNamingTheColumn() {
+        String name = label("impone");
+        repo.importCollection(TENANT, body(name, "impone-owner"));
+        assertThat(rowsOf(name)).isEqualTo(1);
+        assertThat(successorIdOf(name)).as("live").isNull();
+    }
+
+    @Test
+    void importCollection_aTombstoneNamingALiveRow_isStampedWithThatRowsId() {
+        String live = label("implive");
+        String old = label("impold");
+        repo.upsertCollection(TENANT, body(live, "implive-owner"));
+        Map<String, Object> tomb = body(old, "impold-owner");
+        tomb.put("superseded_by", live);
+        repo.importCollection(TENANT, tomb);
+        assertThat(successorIdOf(old)).as("the successor's id, by the stamp").isEqualTo(idOf(live));
+    }
+
+    @Test
+    void importCollectionsBatch_newRows_areInsertedLive_andATombstoneIsStamped() {
+        String live = label("impbl");
+        String plain = label("impbp");
+        String old = label("impbo");
+        Map<String, Object> tomb = body(old, "impbo-owner");
+        tomb.put("superseded_by", live);
+        var result = repo.importCollectionsBatchReport(TENANT,
+            java.util.List.of(body(live, "impbl-owner"), body(plain, "impbp-owner"), tomb));
+        assertThat(result.imported()).isEqualTo(3);
+        assertThat(successorIdOf(live)).as("live").isNull();
+        assertThat(successorIdOf(plain)).as("live").isNull();
+        assertThat(successorIdOf(old)).as("the successor's id, by the stamp").isEqualTo(idOf(live));
     }
 }
