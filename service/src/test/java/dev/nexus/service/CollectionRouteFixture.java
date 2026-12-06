@@ -177,6 +177,8 @@ final class CollectionRouteFixture implements AutoCloseable {
         pg = PgContainerHelper.start();
         try (Connection su = pg.createConnection("")) {
             PgContainerHelper.applyProductSchema(su);
+            // RDR-229 P4.1 A3b: the taxonomy writers arbitrate on the id keys alone, latched or not
+            TaxonomyIdArbiterFixture.ensure(su);
         }
         try (Connection su = pg.createConnection("")) {
             su.setAutoCommit(true);
@@ -245,10 +247,7 @@ final class CollectionRouteFixture implements AutoCloseable {
             .on(dev.nexus.service.jooq.nexus.Tables.CHUNKS, dev.nexus.service.jooq.nexus.Tables.CHUNKS.TENANT_ID,
                 dev.nexus.service.jooq.nexus.Tables.CHUNKS.COLLECTION_ID, dev.nexus.service.jooq.nexus.Tables.CHUNKS.CHASH,
                 dev.nexus.service.jooq.nexus.Tables.CHUNKS.EMBEDDING_MODEL).execute();
-        ctx.createUniqueIndexIfNotExists("idx_fixture_centroids_id_uq")
-            .on(dev.nexus.service.jooq.nexus.Tables.TAXONOMY_CENTROIDS, dev.nexus.service.jooq.nexus.Tables.TAXONOMY_CENTROIDS.TENANT_ID,
-                dev.nexus.service.jooq.nexus.Tables.TAXONOMY_CENTROIDS.COLLECTION_ID, dev.nexus.service.jooq.nexus.Tables.TAXONOMY_CENTROIDS.TOPIC_ID,
-                dev.nexus.service.jooq.nexus.Tables.TAXONOMY_CENTROIDS.EMBEDDING_MODEL).execute();
+        TaxonomyIdArbiterFixture.ensure(ctx);   // taxonomy_centroids' parent unique and taxonomy_meta's, the same names as at construction
         for (var spec : dev.nexus.service.datamove.IdUniqueIndexPass.SPECS) {
             if (!spec.unique()) continue;
             List<org.jooq.Field<?>> cols = java.util.Arrays.stream(spec.columns().split(",\\s*"))

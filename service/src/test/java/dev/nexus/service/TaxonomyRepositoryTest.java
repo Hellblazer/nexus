@@ -131,6 +131,7 @@ class TaxonomyRepositoryTest {
 
         try (Connection su = pg.createConnection("")) {
             PgContainerHelper.applyProductSchema(su);
+            TaxonomyIdArbiterFixture.ensure(su);
         }
         try (Connection su = pg.createConnection("")) {
             // topics_id_seq UPDATE (g37fr FINDING 2, mirrors production's

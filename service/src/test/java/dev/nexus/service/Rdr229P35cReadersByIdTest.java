@@ -49,6 +49,14 @@ import java.util.Map;
  */
 class Rdr229P35cReadersByIdTest extends AtomicWriteTestBase {
 
+    /** RDR-229 P4.1 A3b: the taxonomy writers arbitrate on the id keys, whose unique indexes production builds after boot (idempotent, so per test: the base class's container starts in its own BeforeAll). */
+    @org.junit.jupiter.api.BeforeEach
+    void taxonomyIdArbiters() throws Exception {
+        try (Connection su = pg.createConnection("")) {
+            TaxonomyIdArbiterFixture.ensure(su);
+        }
+    }
+
     private static final String MODEL = "minilm-l6-v2-384";
     private static final Gate3 LATCHED = () -> true;
 

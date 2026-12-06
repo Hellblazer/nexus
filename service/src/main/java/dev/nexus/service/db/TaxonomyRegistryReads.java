@@ -101,14 +101,6 @@ final class TaxonomyRegistryReads {
             return collectionId != null ? collectionId : row.map(CollectionRow::collectionId).orElse(null);
         }
 
-        /**
-         * What the topic's {@code collection} column takes in an UPDATE: the locked row's CURRENT label (a one-row rename leaves the column at
-         * the old one), else the column as it is (a topic in no collection, or whose label no row holds).
-         */
-        org.jooq.Field<String> nameToWrite() {
-            return liveRow().<org.jooq.Field<String>>map(r -> org.jooq.impl.DSL.val(r.label())).orElse(TOPICS.COLLECTION);
-        }
-
         /** The home's CURRENT label: the locked row's, else the name the topic bears. */
         String currentLabel() {
             return liveRow().map(CollectionRow::label).orElse(label);

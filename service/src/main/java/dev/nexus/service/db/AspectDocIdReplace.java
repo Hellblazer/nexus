@@ -260,35 +260,6 @@ final class AspectDocIdReplace {
     }
 
     /**
-     * A collection rename onto a collection that already holds rows of the same documents: for each document held on both sides the row
-     * that {@link #beats} the other stays and the other is deleted, so the rename's UPDATE never meets the unique index. The caller has
-     * already deleted every new-side row whose source_path an old-side row holds (the source side wins a same-path collision, nexus-v7mn),
-     * so this decides only between rows at different paths. Label-keyed, as the name-path rename is. Returns the rows deleted.
-     */
-    static int resolveRenameCollisions(DSLContext ctx, String tenant, String oldColl, String newColl) {
-        var o = DOCUMENT_ASPECTS.as("rename_old");
-        var n = DOCUMENT_ASPECTS.as("rename_new");
-        // RDR-229 P4.1: the label columns are named untyped; this runs only on the name-keyed rename arm, which a store without the
-        // column never reaches (RenameGuard turns the rename into a no-op once the registry holds the label).
-        Field<String> oColl = DSL.field(DSL.name("rename_old", "collection"), String.class);
-        Field<String> nColl = DSL.field(DSL.name("rename_new", "collection"), String.class);
-        // the new side's row loses to an old side's row that beats it
-        int deleted = ctx.deleteFrom(n)
-            .where(n.TENANT_ID.eq(tenant).and(nColl.eq(newColl))
-                .and(DSL.exists(ctx.selectOne().from(o)
-                    .where(o.TENANT_ID.eq(tenant).and(oColl.eq(oldColl)).and(o.DOC_ID.eq(n.DOC_ID))
-                        .and(beats(o.EXTRACTED_AT, o.SOURCE_PATH, n.EXTRACTED_AT, n.SOURCE_PATH))))))
-            .execute();
-        // a new-side row that is left beats or ties every old row of its document: those old rows go
-        deleted += ctx.deleteFrom(o)
-            .where(o.TENANT_ID.eq(tenant).and(oColl.eq(oldColl))
-                .and(DSL.exists(ctx.selectOne().from(n)
-                    .where(n.TENANT_ID.eq(tenant).and(nColl.eq(newColl)).and(n.DOC_ID.eq(o.DOC_ID))))))
-            .execute();
-        return deleted;
-    }
-
-    /**
      * A tenant load's staged {@code document_aspects} rows with one row per document of one collection: the row that {@link #beats}
      * the others is kept, the rest are deleted from the STAGING table (never from the store), and the count is returned for the report.
      * A row with no {@code collection_id} in a file that carries the column is outside the rule, as it is outside the unique index.

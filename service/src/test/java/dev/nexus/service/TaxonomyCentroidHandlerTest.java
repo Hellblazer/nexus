@@ -58,6 +58,7 @@ class TaxonomyCentroidHandlerTest {
 
         try (Connection su = pg.createConnection("")) {
             PgContainerHelper.applyProductSchema(su);
+            TaxonomyIdArbiterFixture.ensure(su);
         }
         try (Connection su = pg.createConnection("")) {
             PgContainerHelper.bootstrapServiceRole(su, SVC_ROLE, SVC_PASS);

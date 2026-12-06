@@ -140,12 +140,18 @@ class TaxonomyWritersRegistryReadTest {
         assertThat(r.status()).as("setup: " + r.body()).isEqualTo(200);
     }
 
-    private record TopicRow(String label, String collection, Long collectionId, String reviewStatus) {
+    /** The stored name column is not part of the contract: the writers name the id alone (RDR-229 P4.1 A3b), so a row's name is whatever the W-B trigger set at insert. */
+    private record TopicRow(String label, Long collectionId, String reviewStatus) {
+    }
+
+    /** The stored name column of a topic: the writers no longer touch it, so it stays what the insert's trigger set. */
+    private String topicName(long id) {
+        return fx.asSuperuser(ctx -> ctx.select(TOPICS.COLLECTION).from(TOPICS).where(TOPICS.ID.eq(id)).fetchOne(TOPICS.COLLECTION));
     }
 
     private TopicRow topicRow(long id) {
-        return fx.asSuperuser(ctx -> ctx.select(TOPICS.LABEL, TOPICS.COLLECTION, TOPICS.COLLECTION_ID, TOPICS.REVIEW_STATUS).from(TOPICS)
-            .where(TOPICS.ID.eq(id)).fetchOptional().map(r -> new TopicRow(r.value1(), r.value2(), r.value3(), r.value4())).orElse(null));
+        return fx.asSuperuser(ctx -> ctx.select(TOPICS.LABEL, TOPICS.COLLECTION_ID, TOPICS.REVIEW_STATUS).from(TOPICS)
+            .where(TOPICS.ID.eq(id)).fetchOptional().map(r -> new TopicRow(r.value1(), r.value2(), r.value3())).orElse(null));
     }
 
     private int count(org.jooq.Table<?> table, org.jooq.Condition where) {
@@ -263,9 +269,8 @@ class TaxonomyWritersRegistryReadTest {
         Resp r = fx.post("/v1/taxonomy/topics/update_label", "{\"topic_id\":" + g.renamedTopic + ",\"label\":\"relabelled\"}");
 
         assertThat(r.status()).as(r.body()).isEqualTo(200);
-        assertThat(topicRow(g.renamedTopic)).as("the topic took its new label, kept the id of its collection (not the id its stale name now"
-            + " resolves to) and is filed under the collection's CURRENT label").isEqualTo(new TopicRow("relabelled", g.current, g.x, "pending"));
-        assertThat(topicRow(g.holderTopic)).as("the new holder's topic is untouched").isEqualTo(new TopicRow("holder-topic", g.old, g.y, "pending"));
+        assertThat(topicRow(g.renamedTopic)).as("the topic took its new label and kept the id of its collection (not the id its stale name now resolves to)").isEqualTo(new TopicRow("relabelled", g.x, "pending"));
+        assertThat(topicRow(g.holderTopic)).as("the new holder's topic is untouched").isEqualTo(new TopicRow("holder-topic", g.y, "pending"));
     }
 
     @Timeout(180)
@@ -277,8 +282,8 @@ class TaxonomyWritersRegistryReadTest {
 
         assertThat(r.status()).as(r.body()).isEqualTo(200);
         assertThat(topicRow(g.renamedTopic)).as("renamed, accepted, and still its own collection's")
-            .isEqualTo(new TopicRow("renamed-by-hand", g.current, g.x, "accepted"));
-        assertThat(topicRow(g.holderTopic)).as("the new holder's topic is untouched").isEqualTo(new TopicRow("holder-topic", g.old, g.y, "pending"));
+            .isEqualTo(new TopicRow("renamed-by-hand", g.x, "accepted"));
+        assertThat(topicRow(g.holderTopic)).as("the new holder's topic is untouched").isEqualTo(new TopicRow("holder-topic", g.y, "pending"));
     }
 
     @Timeout(180)
@@ -289,8 +294,8 @@ class TaxonomyWritersRegistryReadTest {
         Resp r = fx.post("/v1/taxonomy/topics/mark_reviewed", "{\"topic_id\":" + g.renamedTopic + ",\"status\":\"deleted\"}");
 
         assertThat(r.status()).as(r.body()).isEqualTo(200);
-        assertThat(topicRow(g.renamedTopic)).as("reviewed, and still its own collection's").isEqualTo(new TopicRow("renamed-topic", g.current, g.x, "deleted"));
-        assertThat(topicRow(g.holderTopic)).as("the new holder's topic is untouched").isEqualTo(new TopicRow("holder-topic", g.old, g.y, "pending"));
+        assertThat(topicRow(g.renamedTopic)).as("reviewed, and still its own collection's").isEqualTo(new TopicRow("renamed-topic", g.x, "deleted"));
+        assertThat(topicRow(g.holderTopic)).as("the new holder's topic is untouched").isEqualTo(new TopicRow("holder-topic", g.y, "pending"));
     }
 
     /**
@@ -316,7 +321,7 @@ class TaxonomyWritersRegistryReadTest {
         Resp r = fx.post("/v1/taxonomy/topics/update_label", "{\"topic_id\":" + t + ",\"label\":\"relabelled\"}");
 
         assertThat(r.status()).as("not a 23514: %s", r.body()).isEqualTo(200);
-        assertThat(topicRow(t)).as("and filed under the collection's current label").isEqualTo(new TopicRow("relabelled", fx.labelOf(x), x, "pending"));
+        assertThat(topicRow(t)).as("the topic took its new label and kept its id").isEqualTo(new TopicRow("relabelled", x, "pending"));
     }
 
     @Timeout(180)
@@ -328,7 +333,7 @@ class TaxonomyWritersRegistryReadTest {
         Resp r = fx.post("/v1/taxonomy/topics/rename", "{\"topic_id\":" + t + ",\"label\":\"renamed-by-hand\"}");
 
         assertThat(r.status()).as("not a 23514: %s", r.body()).isEqualTo(200);
-        assertThat(topicRow(t)).isEqualTo(new TopicRow("renamed-by-hand", fx.labelOf(x), x, "accepted"));
+        assertThat(topicRow(t)).isEqualTo(new TopicRow("renamed-by-hand", x, "accepted"));
     }
 
     @Timeout(180)
@@ -340,7 +345,7 @@ class TaxonomyWritersRegistryReadTest {
         Resp r = fx.post("/v1/taxonomy/topics/mark_reviewed", "{\"topic_id\":" + t + ",\"status\":\"deleted\"}");
 
         assertThat(r.status()).as("not a 23514: %s", r.body()).isEqualTo(200);
-        assertThat(topicRow(t)).isEqualTo(new TopicRow("orphaned-label-topic", fx.labelOf(x), x, "deleted"));
+        assertThat(topicRow(t)).isEqualTo(new TopicRow("orphaned-label-topic", x, "deleted"));
     }
 
     /**
@@ -648,7 +653,7 @@ class TaxonomyWritersRegistryReadTest {
         assertThat(List.of(u.status(), rn.status(), mr.status(), d.status(), m.status()))
             .as("no 409 collection_superseded: %s", List.of(u.body(), rn.body(), mr.body(), d.body(), m.body())).containsOnly(200);
         assertThat(topicRow(update).label()).isEqualTo("relabelled");
-        assertThat(topicRow(update).collection()).as("a retired row's tombstone label is never restamped onto the topic").isEqualTo(home);
+        assertThat(topicName(update)).as("a retired row's tombstone label is never restamped onto the topic").isEqualTo(home);
         assertThat(topicRow(rename)).extracting(TopicRow::label, TopicRow::reviewStatus).containsExactly("renamed-by-hand", "accepted");
         assertThat(topicRow(review).reviewStatus()).isEqualTo("deleted");
         assertThat(topicRow(delete)).as("deleted").isNull();
@@ -725,7 +730,7 @@ class TaxonomyWritersRegistryReadTest {
         String doc = doc("pdc");
         projection(t, doc, 0.9, b);
         String c = oneRowRename(b);
-        assertThat(topicRow(t).collection()).as("setup: the topic's name column is still the old label").isEqualTo(b);
+        assertThat(topicName(t)).as("setup: the topic's name column is still the old label").isEqualTo(b);
         assertThat(sourceName(doc, t)).as("setup: so is the assignment's").isEqualTo(b);
 
         Resp r = fx.post("/v1/taxonomy/assignments/purge_doc", "{\"project\":" + json(c) + ",\"title\":\"" + doc + "\"}");
@@ -743,7 +748,7 @@ class TaxonomyWritersRegistryReadTest {
         long t = topic(b, "own-topic");
         projection(t, doc("pcc"), 0.9, b);
         String c = oneRowRename(b);
-        assertThat(topicRow(t).collection()).as("setup: the name column is still the old label").isEqualTo(b);
+        assertThat(topicName(t)).as("setup: the name column is still the old label").isEqualTo(b);
 
         Resp r = fx.post("/v1/taxonomy/purge_collection", "{\"collection\":" + json(c) + "}");
 
