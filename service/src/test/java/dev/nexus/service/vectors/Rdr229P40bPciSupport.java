@@ -1,0 +1,134 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (c) 2026 Hal Hildebrand. All rights reserved.
+package dev.nexus.service.vectors;
+
+import dev.nexus.service.PgContainerHelper;
+import dev.nexus.service.db.Chash;
+import dev.nexus.service.jooq.binding.Vector;
+import org.jooq.DSLContext;
+import org.jooq.JSONB;
+
+import java.time.OffsetDateTime;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+
+import static dev.nexus.service.jooq.nexus.Tables.CHUNKS;
+
+/**
+ * RDR-229 P4.0 stage B (nexus-p2m1x.34): the clustered collection and the ring the two PCI worker ITs share ({@code Rdr229P40StageBPciWorkersIntegrationTest},
+ * {@code Rdr229P40StageBPciCanaryTombstoneIntegrationTest}), after {@code PciIdCanaryIntegrationTest}: enough rows, in clusters, that the planner takes
+ * the HNSW index and the canary's queries find their neighbours.
+ */
+final class Rdr229P40bPciSupport {
+
+    static final String M384 = "minilm-l6-v2-384";
+    static final int QUERIES = 10;
+    /** Enough rows that the planner prefers the HNSW index to a sequential scan of the leaf. */
+    static final int ROWS = 12000;
+    static final int CLUSTERS = 20;
+    private static final float[][] CENTRES = centres();
+
+    private Rdr229P40bPciSupport() { /* static */ }
+
+    private static float[][] centres() {
+        var rnd = new java.util.Random(229);
+        float[][] out = new float[CLUSTERS][384];
+        for (float[] c : out) {
+            for (int d = 0; d < c.length; d++) {
+                c[d] = (float) rnd.nextGaussian();
+            }
+        }
+        return out;
+    }
+
+    /** A unit vector near cluster {@code c}. */
+    static float[] near(java.util.Random rnd, int c, double spread) {
+        float[] v = new float[384];
+        double norm = 0;
+        for (int d = 0; d < v.length; d++) {
+            v[d] = (float) (CENTRES[c][d] + spread * rnd.nextGaussian());
+            norm += (double) v[d] * v[d];
+        }
+        float scale = (float) (1.0 / Math.sqrt(norm));
+        for (int d = 0; d < v.length; d++) {
+            v[d] *= scale;
+        }
+        return v;
+    }
+
+    static float[] query(int i) {
+        return near(new java.util.Random(7000L + i), i % CLUSTERS, 0.35);
+    }
+
+    static List<PciQueryRingReader.RingEntry> ring() {
+        List<PciQueryRingReader.RingEntry> out = new ArrayList<>();
+        for (int i = 0; i < QUERIES; i++) {
+            out.add(new PciQueryRingReader.RingEntry(M384, query(i), OffsetDateTime.now()));
+        }
+        return out;
+    }
+
+    /**
+     * Gives the registered collection {@code coll} {@code rows} clustered rows, each owned by a catalog document (the search returns only owned
+     * chunks), with {@code collection_id} set when {@code collectionId} is not null (a stamped store refuses a name beside a NULL id).
+     */
+    static void seedClustered(DSLContext su, String tenant, String coll, Long collectionId, int rows) {
+        var rnd = new java.util.Random(31);
+        String[] hex = new String[rows];
+        for (int from = 0; from < rows; from += 250) {
+            var step = su.insertInto(CHUNKS, CHUNKS.TENANT_ID, CHUNKS.COLLECTION, CHUNKS.CHASH, CHUNKS.EMBEDDING_MODEL, CHUNKS.CHUNK_TEXT,
+                CHUNKS.EMBEDDING_384, CHUNKS.METADATA, CHUNKS.COLLECTION_ID);
+            for (int i = from; i < Math.min(rows, from + 250); i++) {
+                hex[i] = Chash.ofText(tenant + "/" + coll + "/" + i).toHex();
+                step = step.values(tenant, coll, Chash.fromHex(hex[i]).toBytes(), M384, "row " + i,
+                    Vector.of(near(rnd, i % CLUSTERS, 0.35)), JSONB.jsonb("{}"), collectionId);
+            }
+            step.onConflictDoNothing().execute();
+        }
+        if (collectionId != null) {
+            // The stamp's own physical state: an upgraded install's rows were each rewritten once when the stamp set their id, so the leaf holds the
+            // dead versions too, and the planner prices its sequential scan against the HNSW index as it does there (PciIdCanaryIntegrationTest's
+            // rows are inserted unstamped and stamped by an UPDATE, which is why its canary finds the index and a freshly inserted, stamped leaf does not).
+            su.update(CHUNKS).set(CHUNKS.COLLECTION_ID, collectionId)
+                .where(CHUNKS.TENANT_ID.eq(tenant)).and(CHUNKS.COLLECTION.eq(coll)).execute();
+        }
+        for (int from = 0; from < rows; from += 4000) {
+            PgContainerHelper.ownChunks(su, tenant, coll, Arrays.copyOfRange(hex, from, Math.min(rows, from + 4000)));
+        }
+    }
+
+    /** What the canary's statement does for {@code target}: routed exact or HNSW, the ef, and the plan, for the message of a failure that is a defect of the harness. */
+    static String diagnose(PciCanary.Statements statements, PciCanary.Target target) {
+        try {
+            PciCanary.Leg leg = statements.hnsw(target, query(0), 10, true);
+            return "routedExact=" + leg.routedExact() + " ef=" + leg.efSearch() + " hits=" + leg.hits().size() + " plan=" + leg.plan();
+        } catch (RuntimeException e) {
+            return "the statement threw " + e;
+        }
+    }
+
+    /** The definitions of the chunk leaves' indexes, for the message of a failure that is a defect of the harness. */
+    static String leafIndexes(java.sql.Connection su) {
+        try {
+            return org.jooq.impl.DSL.using(su, org.jooq.SQLDialect.POSTGRES)
+                .select(org.jooq.impl.DSL.field(org.jooq.impl.DSL.name("indexname"), String.class), org.jooq.impl.DSL.field(org.jooq.impl.DSL.name("indexdef"), String.class))
+                .from(org.jooq.impl.DSL.table(org.jooq.impl.DSL.name("pg_catalog", "pg_indexes")))
+                .where(org.jooq.impl.DSL.field(org.jooq.impl.DSL.name("tablename"), String.class).like("chunks\\_%"))
+                .fetch().map(r -> r.value1() + " :: " + r.value2()).toString();
+        } catch (RuntimeException e) {
+            return "the index list threw " + e;
+        }
+    }
+
+    /** The server log lines, from {@code offset} on, that say a column or function the SQL names is not there (SQLSTATE 42703 and 42883). */
+    static List<String> missingNameErrors(String serverLog, int offset) {
+        List<String> out = new ArrayList<>();
+        for (String line : serverLog.substring(Math.min(offset, serverLog.length())).split("\n")) {
+            if (line.contains("ERROR:") && line.contains("does not exist") && (line.contains("column") || line.contains("function"))) {
+                out.add(line.strip());
+            }
+        }
+        return out;
+    }
+}

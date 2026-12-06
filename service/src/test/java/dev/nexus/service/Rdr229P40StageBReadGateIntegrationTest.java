@@ -129,6 +129,7 @@ class Rdr229P40StageBReadGateIntegrationTest {
         store.restartEngine();
         JsonNode status = Rdr229P40bRoutes.awaitFloor(store, FLOOR_WAIT);
         List<String> problems = new ArrayList<>(Rdr229P40bRoutes.floorProblems(status));
+        problems.addAll(Rdr229P40bRoutes.completionProblems(status));
         problems.addAll(workerProblems(status));
 
         // every route is called whether or not the floor held: a floor that is not up answers 503 boot_floor, and that is the finding
@@ -154,12 +155,19 @@ class Rdr229P40StageBReadGateIntegrationTest {
         if (!mismatches.isEmpty() || !problems.isEmpty() || exportProblem != null) {
             System.err.println("p40b_gate " + shape + " server log: " + Rdr229P40bRoutes.distinct(missingNames.stream().map(l -> l.length() > 200 ? l.substring(0, 200) : l).toList()));
         }
-        assertThat(problems).as(shape + ": the boot floor, the completion check and the workers: " + status.path("boot_floor") + " " + status.path("rdr229_completion")
-            + " boot_work=" + status.path("boot_work")).isEmpty();
         List<String> shown = mismatches.entrySet().stream().map(e -> e.getKey() + ": " + e.getValue()).limit(40).toList();
-        assertThat(mismatches.size()).as(shape + ": " + mismatches.size() + " of " + rows.size() + " read routes answer otherwise than the latched store does (the server log has "
-            + missingNames.size() + " missing column or function errors); the first " + shown.size() + ": " + Rdr229P40bRoutes.join(shown)).isZero();
-        assertThat(exportProblem).as(shape + ": the tenant export").isNull();
+        List<String> failures = new ArrayList<>();
+        if (!problems.isEmpty()) {
+            failures.add("the boot floor, the completion check and the workers: " + problems + " (floor " + status.path("boot_floor") + ", boot_work=" + status.path("boot_work") + ")");
+        }
+        if (!mismatches.isEmpty()) {
+            failures.add(mismatches.size() + " of " + rows.size() + " read routes answer otherwise than the latched store does (the server log has " + missingNames.size()
+                + " missing column or function errors); the first " + shown.size() + ": " + Rdr229P40bRoutes.join(shown));
+        }
+        if (exportProblem != null) {
+            failures.add("the tenant export: " + exportProblem);
+        }
+        assertThat(failures).as(shape + " gate").isEmpty();
     }
 
     /** What the status says about the workers: nothing that needs an operator, and no boot work stuck at no progress with a total. */

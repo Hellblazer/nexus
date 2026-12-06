@@ -177,7 +177,7 @@ NOT_READ	/v1/admin/catalog-ttl-check/census	admin	root-scope constraint census o
 NOT_READ	/v1/admin/chunk-keys/add-constraints	admin	root-scope ADD CONSTRAINT job: a write
 NOT_READ	/v1/admin/chunk-keys/sweep	admin	root-scope chunk-key sweep job: a write
 NOT_READ	/v1/admin/chunk-keys/validate-constraints	admin	root-scope VALIDATE CONSTRAINT job: a write
-NOT_READ	/v1/admin/chunks-leaves	gap	reads the chunks leaf bloat sweep, which the engine harness does not start (503: the sweep is not running yet); the sweep is a PCI worker and is listed in the hand-back
+NOT_READ	/v1/admin/chunks-leaves	gap	serves the chunks leaf bloat sweep's cache, which the engine harness does not start (503 until a sweep has read); the sweep is driven at POST2 and POST5 by Rdr229P40StageBPciWorkersIntegrationTest (LeafBloatSweep.refresh, status().everRead())
 NOT_READ	/v1/aspects/delete	write	POST handler Aspect: writes
 NOT_READ	/v1/aspects/highlights/delete	write	POST handler Aspect: writes
 NOT_READ	/v1/aspects/highlights/import	write	POST handler Aspect: writes

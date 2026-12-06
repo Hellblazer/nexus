@@ -329,9 +329,21 @@ final class Rdr229P40bRoutes {
 
     /**
      * What the completion check still lists as incomplete: the stamp moves and id CHECKs a drop removes together with the name column they
-     * stamp ("a CHECK goes with its name column"), so on a post-drop store the check reads them as missing. Reported, not asserted: whether the
-     * post-drop completion result must list none is P4.1's decision, and the floor holds either way (the status says so).
+     * stamp ("a CHECK goes with its name column"), so a check that has not learned the post-drop schema reads them as missing. Linda's ruling
+     * (2026-12-06): on a post-drop store both lists are empty, which the completion package makes true; the gate asserts it.
      */
+    static List<String> completionProblems(JsonNode status) {
+        List<String> out = new ArrayList<>();
+        JsonNode c = status.path("rdr229_completion");
+        if (c.path("labels_incomplete").size() != 0) {
+            out.add("rdr229_completion.labels_incomplete is " + c.path("labels_incomplete"));
+        }
+        if (c.path("checks_missing").size() != 0) {
+            out.add("rdr229_completion.checks_missing is " + c.path("checks_missing"));
+        }
+        return out;
+    }
+
     static String completionNotes(JsonNode status) {
         JsonNode c = status.path("rdr229_completion");
         return "labels_incomplete=" + c.path("labels_incomplete").size() + " checks_missing=" + c.path("checks_missing").size();
