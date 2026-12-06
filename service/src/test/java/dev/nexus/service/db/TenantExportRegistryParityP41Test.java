@@ -92,13 +92,16 @@ class TenantExportRegistryParityP41Test {
     }
 
     /**
-     * {@code triggers} of {@code table} less its W-B name-fill trigger when a step-4 changeset drops it with the name column: the trigger is live until the changeset
-     * applies and is gone after, so an entry cannot declare it either way (nexus-p2m1x.35, final-commit list e).
+     * The live {@code triggers} of {@code table} as its entry declares them, once step 4 may have applied (nexus-p2m1x.35, final-commit list e): the W-B name-fill
+     * trigger of a step-4 table is live until the changeset applies and gone after, so no entry declares it and the live one is not counted; and
+     * {@code catalog_documents_owner_to_collection} fires {@code UPDATE OF physical_collection_id} where vectors-078-4 (P3.5b form A, which the step-4 changeset's
+     * RESTRICT drop needs applied first) rewrote it from {@code UPDATE OF physical_collection}, the text the entry declares.
      */
     static Map<String, String> withoutStep4NameFillTrigger(String table, Map<String, String> triggers) {
         if (!step4Tables().contains(table)) return triggers;
         Map<String, String> out = new TreeMap<>(triggers);
         out.remove("trg_" + table + "_name_from_id");
+        out.computeIfPresent("catalog_documents_owner_to_collection", (k, v) -> v.replace("UPDATE OF physical_collection_id,", "UPDATE OF physical_collection,"));
         return out;
     }
 
@@ -124,6 +127,17 @@ class TenantExportRegistryParityP41Test {
         extra.put("trg_topics_other", "BEFORE INSERT FOR EACH ROW");
         planted.put("topics", new LiveTable("topics", topics.columns(), topics.primaryKey(), topics.foreignKeys(), extra, topics.uniqueKeys()));
         assertThat(TenantExportRegistryParityTest.triggerMismatches(planted, TenantExport.TABLES)).singleElement().asString().startsWith("topics:");
+        // vectors-078-4's rewrite of the owner trigger to the id column is the same trigger as the entry's; another column is not
+        LiveTable docs = this.live.get("catalog_documents");
+        Map<String, String> rewritten = new TreeMap<>(docs.triggers());
+        String declaredFiring = rewritten.get("catalog_documents_owner_to_collection");
+        assertThat(declaredFiring).as("non-vacuity: the booted store has the owner trigger").contains("UPDATE OF physical_collection,");
+        rewritten.put("catalog_documents_owner_to_collection", declaredFiring.replace("physical_collection,", "physical_collection_id,"));
+        Map<String, LiveTable> afterForm = new TreeMap<>(this.live);
+        afterForm.put("catalog_documents", new LiveTable("catalog_documents", docs.columns(), docs.primaryKey(), docs.foreignKeys(), rewritten, docs.uniqueKeys()));
+        assertThat(TenantExportRegistryParityTest.triggerMismatches(afterForm, TenantExport.TABLES)).as("the id form is the declared trigger").isEmpty();
+        rewritten.put("catalog_documents_owner_to_collection", declaredFiring.replace("physical_collection,", "deleted_at,"));
+        assertThat(TenantExportRegistryParityTest.triggerMismatches(afterForm, TenantExport.TABLES)).singleElement().asString().startsWith("catalog_documents:");
     }
 
     @Test
