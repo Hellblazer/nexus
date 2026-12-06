@@ -45,8 +45,8 @@ class Rdr229P41Step4ReleaseHoldGuardTest {
         assertThat(held).as("non-vacuity: the holds file was read").isNotEmpty();
         assertThat(stepFourIds()).as("non-vacuity: the eleven step-4 ids").hasSize(11);
         if (Rdr229P41Step4FullWalkIntegrationTest.REPORT_MODE) {
-            assertThat(held).as("step 4 leaves %d function names that read a dropped column (Rdr229P41Step4FullWalkIntegrationTest.FUNCTION_ALLOWANCE): no step-4 hold may go "
-                + "until the readers are rewritten and REPORT_MODE is false", Rdr229P41Step4FullWalkIntegrationTest.FUNCTION_ALLOWANCE.size())
+            assertThat(held).as("step 4 leaves %d function names (the pin file) that read a dropped column (Rdr229P41Step4FullWalkIntegrationTest.FUNCTION_ALLOWANCE): no step-4 hold may go "
+                + "until the readers are dropped or rewritten and REPORT_MODE is false", Rdr229P41Step4FullWalkIntegrationTest.FUNCTION_ALLOWANCE.size())
                 .containsAll(stepFourIds());
         }
     }
