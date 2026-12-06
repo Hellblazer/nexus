@@ -136,8 +136,21 @@ class PciRedRemedyMeasurementTest extends PciIdIndexSupport {
             var ring = queries.stream().limit(PciCanaryPolicy.MAX_QUERIES)
                 .map(v -> new PciQueryRingReader.RingEntry(MODEL, v, java.time.OffsetDateTime.now())).toList();
             var canary = new PciCanary((tg, c) -> ring, repo.canaryStatements(PciRedRemedyIntegrationTest.LATCHED));
-            var reading = canary.run(new PciCanary.Target("nexus." + leaf, tenant, MODEL, collection, index, collectionId), "probe");
+            var target = new PciCanary.Target("nexus." + leaf, tenant, MODEL, collection, index, collectionId);
+            var reading = canary.run(target, "probe");
             out("canary m=%d efc=%d %s", m, efc, PciCanary.line(reading));
+            // The plan pin at this size (nexus-p2m1x.35). On the 3000-row PciPlanAndRecallIntegrationTest fixture the by-id statement reads
+            // a 750-row page exact through the id key (cid_uq) and sorts; on a collection this big it must walk the id index, at the
+            // serving page and at the canary's widest page. An exact read here would be a cost-based flip, a performance regression.
+            var statements = repo.canaryStatements(PciRedRemedyIntegrationTest.LATCHED);
+            PciCanary.Leg serving = statements.hnsw(target, queries.get(0), K, true);
+            PciCanary.Leg wide = statements.hnsw(target, queries.get(0), PciCanaryEfDiagnosis.WIDE_PAGE, true);
+            out("plan m=%d efc=%d rows=%d page=%d id_index=%s page=%d id_index=%s", m, efc, ROWS, K, serving.plan().contains(index),
+                PciCanaryEfDiagnosis.WIDE_PAGE, wide.plan().contains(index));
+            org.assertj.core.api.Assertions.assertThat(serving.routedExact()).as("the router walks HNSW at %d rows", ROWS).isFalse();
+            org.assertj.core.api.Assertions.assertThat(serving.plan()).as("page %d over %d rows plans the id index", K, ROWS).contains(index);
+            org.assertj.core.api.Assertions.assertThat(wide.plan()).as("page %d over %d rows plans the id index", PciCanaryEfDiagnosis.WIDE_PAGE, ROWS)
+                .contains(index);
             double[] recall = {0};
             double[] hnsw = timed(repo, tenant, collection, truth, recall);
             out("hnsw m=%d efc=%d build=%.1fs size=%d bytes (%.1f MiB, %.0f B/row) p50=%.1f ms p95=%.1f ms mean_recall@%d=%.4f", m, efc,
