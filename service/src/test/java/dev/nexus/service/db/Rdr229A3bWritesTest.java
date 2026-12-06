@@ -164,10 +164,18 @@ class Rdr229A3bWritesTest {
         long y = idOf(post, Y);
         int moved = new ChashRepository(post.scope(), Gate3.never()).renameCollection(TENANT, X, Y);
         assertThat(moved).isEqualTo(2);
-        assertThat(su(post, ctx -> ctx.fetchCount(CHUNKS, CHUNKS.TENANT_ID.eq(TENANT), CHUNKS.COLLECTION_ID.eq(x)))).isZero();
-        assertThat(su(post, ctx -> ctx.fetchCount(CHUNKS, CHUNKS.TENANT_ID.eq(TENANT), CHUNKS.COLLECTION_ID.eq(y)))).isEqualTo(2);
-        assertThat(su(post, ctx -> ctx.fetchCount(CATALOG_DOCUMENT_CHUNKS, CATALOG_DOCUMENT_CHUNKS.TENANT_ID.eq(TENANT),
-            CATALOG_DOCUMENT_CHUNKS.COLLECTION_ID.eq(y)))).as("the manifest rows follow").isEqualTo(2);
+        assertThat(chunksOf(post, x)).isZero();
+        assertThat(chunksOf(post, y)).isEqualTo(2);
+        assertThat(manifestRowsOf(post, y)).as("the manifest rows follow").isEqualTo(2);
+    }
+
+    private static int chunksOf(PostDropStore store, long id) {
+        return su(store, ctx -> ctx.fetchCount(CHUNKS, CHUNKS.TENANT_ID.eq(TENANT), CHUNKS.COLLECTION_ID.eq(id)));
+    }
+
+    private static int manifestRowsOf(PostDropStore store, long id) {
+        return su(store, ctx -> ctx.fetchCount(CATALOG_DOCUMENT_CHUNKS, CATALOG_DOCUMENT_CHUNKS.TENANT_ID.eq(TENANT),
+            CATALOG_DOCUMENT_CHUNKS.COLLECTION_ID.eq(id)));
     }
 
     // -- the pre-drop store: the name column is still filled, now by the W-B trigger -------------------------------------
@@ -218,12 +226,13 @@ class Rdr229A3bWritesTest {
     void beforeTheDropARenamedCollectionsChunksAndManifestRowsHoldTheNewLabel() {
         int moved = new ChashRepository(pre.scope(), Gate3.never()).renameCollection(TENANT, X, Y);
         assertThat(moved).isEqualTo(2);
-        assertThat(su(pre, ctx -> ctx.selectDistinct(CHUNKS.COLLECTION).from(CHUNKS)
-            .where(CHUNKS.TENANT_ID.eq(TENANT)).and(CHUNKS.COLLECTION_ID.eq(CollectionIds.idOf(TENANT, Y))).fetch(CHUNKS.COLLECTION)))
-            .containsExactly(Y);
-        assertThat(su(pre, ctx -> ctx.selectDistinct(CATALOG_DOCUMENT_CHUNKS.COLLECTION).from(CATALOG_DOCUMENT_CHUNKS)
-            .where(CATALOG_DOCUMENT_CHUNKS.TENANT_ID.eq(TENANT))
-            .and(CATALOG_DOCUMENT_CHUNKS.COLLECTION_ID.eq(CollectionIds.idOf(TENANT, Y))).fetch(CATALOG_DOCUMENT_CHUNKS.COLLECTION)))
-            .containsExactly(Y);
+        long y = idOf(pre, Y);
+        List<String> chunkNames = su(pre, ctx -> ctx.selectDistinct(CHUNKS.COLLECTION).from(CHUNKS)
+            .where(CHUNKS.TENANT_ID.eq(TENANT)).and(CHUNKS.COLLECTION_ID.eq(y)).fetch(CHUNKS.COLLECTION));
+        List<String> manifestNames = su(pre, ctx -> ctx.selectDistinct(CATALOG_DOCUMENT_CHUNKS.COLLECTION).from(CATALOG_DOCUMENT_CHUNKS)
+            .where(CATALOG_DOCUMENT_CHUNKS.TENANT_ID.eq(TENANT)).and(CATALOG_DOCUMENT_CHUNKS.COLLECTION_ID.eq(y))
+            .fetch(CATALOG_DOCUMENT_CHUNKS.COLLECTION));
+        assertThat(chunkNames).containsExactly(Y);
+        assertThat(manifestNames).containsExactly(Y);
     }
 }
