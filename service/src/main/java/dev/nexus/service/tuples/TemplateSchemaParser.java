@@ -103,7 +103,8 @@ final class TemplateSchemaParser {
         Map<String, Long> retentionBySuffix = parseRetentionBySuffix(source, doc);
 
         return new TemplateSchema(name, nameSegments, keys, keyValues, dimensions, idFrom, idDims, take,
-                retentionSeconds, maxBodyBytes, lock, maxLiveRows, claimLogTtlSeconds, retentionBySuffix, null);
+                retentionSeconds, maxBodyBytes, lock, maxLiveRows, claimLogTtlSeconds, retentionBySuffix,
+                false, null);
     }
 
     /**

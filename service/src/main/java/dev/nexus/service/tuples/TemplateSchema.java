@@ -131,6 +131,7 @@ public record TemplateSchema(
         Long maxLiveRows,
         Long claimLogTtlSeconds,
         Map<String, Long> retentionBySuffix,
+        boolean replaceRestartsClock,
         TemplateDoc doc) {
 
     public TemplateSchema {
@@ -179,14 +180,16 @@ public record TemplateSchema(
     /** The same template carrying {@code doc}. */
     public TemplateSchema withDoc(TemplateDoc newDoc) {
         return new TemplateSchema(name, nameSegments, keys, keyValues, dimensions, idFrom, idDims, take,
-                retentionSeconds, maxBodyBytes, lock, maxLiveRows, claimLogTtlSeconds, retentionBySuffix, newDoc);
+                retentionSeconds, maxBodyBytes, lock, maxLiveRows, claimLogTtlSeconds, retentionBySuffix,
+                replaceRestartsClock, newDoc);
     }
 
     /** The same template with no {@code doc}: what a non-classpath template falls back to when its
      *  doc block fails (RDR-239 S3). */
     public TemplateSchema withoutDoc() {
         return new TemplateSchema(name, nameSegments, keys, keyValues, dimensions, idFrom, idDims, take,
-                retentionSeconds, maxBodyBytes, lock, maxLiveRows, claimLogTtlSeconds, retentionBySuffix, null);
+                retentionSeconds, maxBodyBytes, lock, maxLiveRows, claimLogTtlSeconds, retentionBySuffix,
+                replaceRestartsClock, null);
     }
 
     /** True when {@link #name} carries no {@code <param>} segment (a literal name). */
