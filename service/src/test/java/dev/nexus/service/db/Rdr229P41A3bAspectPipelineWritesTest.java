@@ -57,11 +57,12 @@ class Rdr229P41A3bAspectPipelineWritesTest {
         store.su(ctx -> {
             PgContainerHelper.insertCollection(ctx, TENANT, C1);
             PgContainerHelper.insertCollection(ctx, TENANT, C2);
+            PgContainerHelper.insertCollection(ctx, TENANT, "");   // a no-collection highlight names the registry's '' row (the id of '' resolves to NULL)
             for (String p : PHASES) {
                 for (String g : GATES) {
                     PgContainerHelper.insertCollection(ctx, TENANT, renameOld(p, g));
                     PgContainerHelper.insertCollection(ctx, TENANT, renameNew(p, g));
-                    for (int n = 0; n < 8; n++) {
+                    for (int n = 0; n < 12; n++) {
                         PgContainerHelper.insertCatalogDocument(ctx, TENANT, doc(p, g, n));
                     }
                 }
@@ -197,7 +198,54 @@ class Rdr229P41A3bAspectPipelineWritesTest {
             assertThat(repo.importHighlightsBatch(TENANT, List.of(highlight(d2, C2, "nx://hl/" + s + "/2", "b2 again")))).isEqualTo(1);
             assertHighlightRow(phase, d2, C2, "b2 again");
             assertThat(repo.deleteHighlight(TENANT, d3)).as("the highlight's collection is read by id").isTrue();
+            noCollectionHighlights(phase, g, repo, s);
         }
+    }
+
+    /**
+     * A highlight with no collection has no id for the W-B trigger to fill the name from. While document_highlights.collection exists (NOT NULL,
+     * hygiene-001) the writer names it '' itself, a constant, which the name/id CHECK accepts with a NULL id; once the column is dropped the row is
+     * the id alone. Rows are read back by their typed id and, where the column exists, the untyped name.
+     */
+    private void noCollectionHighlights(String phase, String g, AspectRepository repo, String s) throws Exception {
+        String d8 = doc(phase, g, 8), d9 = doc(phase, g, 9), d10 = doc(phase, g, 10), d11 = doc(phase, g, 11);
+        var none = highlight(d8, null, "nx://hl/" + s + "/8", "no collection");
+        none.remove("collection");
+        assertThat(repo.upsertHighlight(TENANT, none)).isTrue();
+        assertBlankHighlight(phase, d8, "no collection");
+        assertThat(repo.importHighlight(TENANT, highlight(d9, "", "nx://hl/" + s + "/9", "blank import"))).isEqualTo(1);
+        assertBlankHighlight(phase, d9, "blank import");
+        assertThat(repo.importHighlightsBatch(TENANT, List.of(highlight(d10, "", "nx://hl/" + s + "/10", "blank batch"),
+            highlight(d11, C1, "nx://hl/" + s + "/11", "real batch")))).isEqualTo(2);
+        assertBlankHighlight(phase, d10, "blank batch");
+        assertHighlightRow(phase, d11, C1, "real batch");
+        // the re-home into a blank collection, and out of it again
+        assertThat(repo.upsertHighlight(TENANT, highlight(d11, "", "nx://hl/" + s + "/11", "re-homed blank"))).isTrue();
+        assertBlankHighlight(phase, d11, "re-homed blank");
+        assertThat(repo.upsertHighlight(TENANT, highlight(d11, C2, "nx://hl/" + s + "/11", "re-homed out"))).isTrue();
+        assertHighlightRow(phase, d11, C2, "re-homed out");
+    }
+
+    private void assertBlankHighlight(String phase, String docId, String highlights) throws Exception {
+        var row = store.su(ctx -> ctx.select(DOCUMENT_HIGHLIGHTS.COLLECTION_ID, DOCUMENT_HIGHLIGHTS.HIGHLIGHTS_MD).from(DOCUMENT_HIGHLIGHTS)
+            .where(DOCUMENT_HIGHLIGHTS.TENANT_ID.eq(TENANT)).and(DOCUMENT_HIGHLIGHTS.DOC_ID.eq(docId)).fetchOne());
+        assertThat(row).as("the no-collection highlight of " + docId).isNotNull();
+        assertThat(row.value1()).as("collection_id of " + docId).isNull();
+        assertThat(row.value2()).isEqualTo(highlights);
+        if (!"post5".equals(phase)) {
+            String name = store.su(ctx -> ctx.select(DSL.field(DSL.name("collection"), String.class)).from(DOCUMENT_HIGHLIGHTS)
+                .where(DOCUMENT_HIGHLIGHTS.TENANT_ID.eq(TENANT)).and(DOCUMENT_HIGHLIGHTS.DOC_ID.eq(docId)).fetchOne(0, String.class));
+            assertThat(name).as("the writer names the unset collection '' itself while the column exists").isEqualTo("");
+        }
+    }
+
+    @Test @Order(5)
+    void preDrop_theNameIdCheckAcceptsEmptyNameWithNullId() throws Exception {
+        String def = store.su(ctx -> ctx.select(DSL.function("pg_get_constraintdef", String.class, DSL.field(DSL.name("oid"), Long.class)))
+            .from(DSL.table(DSL.name("pg_catalog", "pg_constraint")))
+            .where(DSL.field(DSL.name("conname"), String.class).eq("document_highlights_collection_id_check")).fetchOne(0, String.class));
+        System.out.println("document_highlights_collection_id_check = " + def);
+        assertThat(def).contains("NULLIF").contains("collection_id IS NULL");
     }
 
     private void assertHighlightRow(String phase, String docId, String collection, String highlights) throws Exception {
