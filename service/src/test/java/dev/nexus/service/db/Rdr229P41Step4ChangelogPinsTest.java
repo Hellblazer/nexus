@@ -97,6 +97,14 @@ public class Rdr229P41Step4ChangelogPinsTest {
             assertThat(c.onError()).as(c.id()).isEqualTo("CONTINUE");
             assertThat(c.preConditions().getElementsByTagName("sqlCheck").getLength()).as("%s: one check", c.id()).isEqualTo(1);
             assertThat(c.checkText()).as(c.id()).startsWith("SELECT CASE WHEN");
+            // the three tables the catalog-052 residue moves' templates name wait while one of those moves is open (complete = CompletionCheck's rule: completed, or superseded by a complete move)
+            boolean residueTable = List.of("rdr229-p41-step4-catalog_documents", "rdr229-p41-step4-document_aspects", "rdr229-p41-step4-document_highlights").contains(c.id());
+            if (residueTable) {
+                assertThat(c.checkText()).as("%s waits on the residue moves", c.id()).contains("r.label LIKE 'rdr229-p31-residue-%'").contains("WITH RECURSIVE done(label)")
+                    .contains("m.supersedes");
+            } else {
+                assertThat(c.checkText()).as("%s names no residue move", c.id()).doesNotContain("rdr229-p31-residue");
+            }
             assertThat(c.sql().strip()).as("%s: a 5 s lock_timeout first", c.id()).startsWith("SET LOCAL lock_timeout = '5s';");
             assertThat(c.rollback()).as("%s has a rollback", c.id()).isNotBlank();
             assertThat(c.comment()).as("%s states its data effect (test_changelog_data_effect_lint)", c.id()).contains("DATA EFFECT");
