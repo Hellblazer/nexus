@@ -104,6 +104,9 @@ class PciLeafIndexIntegrationTest {
 
     @BeforeEach
     void captureLogs() {
+        // nexus-enew7: incidental. The scripted canary here reads red, and the shipped REBUILD default would add the remedy's own
+        // rebuild to the reindex counter (the per-pass limit test counts it); the leaf-index rules do not depend on a remedy.
+        PciRedRemedyPolicy.overrideForTests(PciRedRemedyPolicy.Choice.of(PciRedRemedyPolicy.Remedy.NONE));
         appender = new ListAppender<>();
         appender.start();
         for (Class<?> c : List.of(PciReconciler.class, PciBuilderSession.class)) {
@@ -116,6 +119,7 @@ class PciLeafIndexIntegrationTest {
     @AfterEach
     @SuppressWarnings("deprecation")
     void removeTenants() throws Exception {
+        PciRedRemedyPolicy.resetForTests();
         for (Class<?> c : List.of(PciReconciler.class, PciBuilderSession.class)) {
             ((ch.qos.logback.classic.Logger) LoggerFactory.getLogger(c)).detachAppender(appender);
         }
