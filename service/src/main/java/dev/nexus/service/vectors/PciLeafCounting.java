@@ -60,9 +60,7 @@ final class PciLeafCounting {
      */
     static int count(DSLContext tx, int dim, String collection, String model, String tenant, int cap, Gate3 gate3) {
         if (!gate3.holds()) {
-            Integer n = PgVectorRepository.probeSelectedRowsQuery(tx, dim, CollectionSelector.byName(java.util.List.of(collection)), model, tenant, cap)
-                .fetchOne(0, Integer.class);
-            return n == null ? 0 : n;
+            return countByName(tx, dim, collection, model, tenant, cap);
         }
         DimTables.ChunkTable ch = DimTables.CHUNKS.get(dim);
         Integer n = tx.selectCount()
@@ -85,7 +83,7 @@ final class PciLeafCounting {
      */
     static int count(DSLContext tx, int dim, String collection, Long collectionId, String model, String tenant, int cap, Gate3 gate3) {
         if (!gate3.holds()) {
-            return count(tx, dim, collection, model, tenant, cap, Gate3.never());
+            return countByName(tx, dim, collection, model, tenant, cap);
         }
         if (collectionId == null) {
             return 0;
@@ -99,6 +97,13 @@ final class PciLeafCounting {
                 .and(ch.collectionId().eq(collectionId))
                 .limit(cap + 1)
                 .asTable("probe"))
+            .fetchOne(0, Integer.class);
+        return n == null ? 0 : n;
+    }
+
+    /** The name path: the probe's statement over the name predicate. */
+    private static int countByName(DSLContext tx, int dim, String collection, String model, String tenant, int cap) {
+        Integer n = PgVectorRepository.probeSelectedRowsQuery(tx, dim, CollectionSelector.byName(java.util.List.of(collection)), model, tenant, cap)
             .fetchOne(0, Integer.class);
         return n == null ? 0 : n;
     }
