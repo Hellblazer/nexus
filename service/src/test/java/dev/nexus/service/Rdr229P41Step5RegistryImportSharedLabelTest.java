@@ -6,7 +6,9 @@ import static dev.nexus.service.jooq.nexus.Tables.CATALOG_COLLECTIONS;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import dev.nexus.service.db.CatalogRepository;
+import dev.nexus.service.datamove.Rdr229PostDropSchemaFixture.Shape;
 import dev.nexus.service.db.ImportLabelRefusals;
+import dev.nexus.service.db.TenantScope;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -113,6 +115,82 @@ class Rdr229P41Step5RegistryImportSharedLabelTest {
         assertThat(rowsOf(t, x).values()).containsExactlyInAnyOrder(true, false);
         repo.importCollection(t, row(x, "o1", ""));
         assertThat(rowsOf(t, x)).as("the live row, sent again, is skipped").hasSize(2);
+    }
+
+    /** tamsin's blocker: two tombstones of one label are normal after step 5 (create, delete, create, delete), and they refuse their own state alone, never the label's live row. */
+    @Test
+    void twoTombstonesOfALabelInTheFileRefuseOnlyTheTombstonesAndTheLiveRowImports() {
+        String t = tenant();
+        String foo = "knowledge__a5-ft" + SUFFIX;
+        String y = "knowledge__a5-fy" + SUFFIX;
+        repo.importCollectionsBatchReport(t, List.of(row(y, "o2", "")));
+        var result = repo.importCollectionsBatchReport(t, List.of(row(foo, "o1", y), row(foo, "o3", y), row(foo, "o4", "")));
+        assertThat(rowsOf(t, foo).values()).as("the live row imported, the tombstones did not").containsExactly(false);
+        assertThat(result.imported()).as("the live row and nothing of the refused state").isEqualTo(1);
+        assertThat(result.refused()).as("the tombstones are refused, as one (label, state), by name").singleElement().satisfies(r -> {
+            assertThat(r.name()).isEqualTo(foo);
+            assertThat(r.rule()).isEqualTo(ImportLabelRefusals.DUPLICATE_RULE);
+            assertThat(r.reason()).startsWith("tombstones");
+        });
+    }
+
+    @Test
+    void aRegistryHoldingTwoTombstonesOfALabelRefusesTheTombstoneAndStillTakesTheLiveRow() {
+        String t = tenant();
+        String foo = "knowledge__a5-gt" + SUFFIX;
+        String y = "knowledge__a5-gy" + SUFFIX;
+        repo.importCollectionsBatchReport(t, List.of(row(foo, "o1", y), row(y, "o2", "")));
+        world.su(ctx -> {
+            Rdr229P41Step4RestoreIdsTest.cloneRegistryRowAsTombstone(ctx, t, rowsOf(t, foo).keySet().iterator().next());
+            return null;
+        });
+        assertThat(rowsOf(t, foo).values()).as("non-vacuity: two tombstones of the label").containsExactly(true, true);
+        var result = repo.importCollectionsBatchReport(t, List.of(row(foo, "o1", y), row(foo, "o5", "")));
+        assertThat(rowsOf(t, foo).values()).as("the live row landed beside the two tombstones").containsExactlyInAnyOrder(true, true, false);
+        assertThat(result.refused()).singleElement().satisfies(r -> {
+            assertThat(r.name()).isEqualTo(foo);
+            assertThat(r.rule()).isEqualTo(ImportLabelRefusals.DUPLICATE_RULE);
+            assertThat(r.reason()).startsWith("tombstones");
+        });
+    }
+
+    @Test
+    void theSingleRowImportOfALiveRowIsNotRefusedWhenTheRegistryHoldsTwoTombstonesOfItsLabel() {
+        String t = tenant();
+        String foo = "knowledge__a5-ht" + SUFFIX;
+        String y = "knowledge__a5-hy" + SUFFIX;
+        repo.importCollectionsBatchReport(t, List.of(row(foo, "o1", y), row(y, "o2", "")));
+        world.su(ctx -> {
+            Rdr229P41Step4RestoreIdsTest.cloneRegistryRowAsTombstone(ctx, t, rowsOf(t, foo).keySet().iterator().next());
+            return null;
+        });
+        repo.importCollection(t, row(foo, "o6", ""));
+        assertThat(rowsOf(t, foo).values()).containsExactlyInAnyOrder(true, true, false);
+    }
+
+    /** Before step 5 the registry keys a label once: the last row of a label in the file wins and existence is by name, as before this change. */
+    @Test
+    void beforeStep5TheLastRowOfALabelWinsAndExistenceIsByName() throws Exception {
+        ImportTestEnv pre = ImportTestEnv.startPostDrop(Shape.POST4);
+        try {
+            var repo4 = new CatalogRepository(new TenantScope(pre.ds), () -> true, LatchedRename.guard());
+            String t = "p41-a5-pre";
+            pre.su(ctx -> {
+                PgContainerHelper.ensureTenantPartitions(ctx, t);
+                return null;
+            });
+            String x = "knowledge__a5-px" + SUFFIX;
+            var result = repo4.importCollectionsBatchReport(t, List.of(row(x, "o1", ""), row(x, "o3", "")));
+            assertThat(result.refused()).isEmpty();
+            var owners = pre.su(ctx -> ctx.select(CATALOG_COLLECTIONS.OWNER_ID).from(CATALOG_COLLECTIONS).where(CATALOG_COLLECTIONS.TENANT_ID.eq(t))
+                .and(CATALOG_COLLECTIONS.NAME.eq(x)).fetch(CATALOG_COLLECTIONS.OWNER_ID));
+            assertThat(owners).as("one row of the label: the last occurrence").containsExactly("o3");
+            repo4.importCollectionsBatchReport(t, List.of(row(x, "o9", "")));
+            long rows = pre.su(ctx -> (long) ctx.fetchCount(CATALOG_COLLECTIONS, CATALOG_COLLECTIONS.TENANT_ID.eq(t).and(CATALOG_COLLECTIONS.NAME.eq(x))));
+            assertThat(rows).as("an existing name is skipped, by name").isEqualTo(1);
+        } finally {
+            pre.close();
+        }
     }
 
     @Test
