@@ -786,3 +786,44 @@ def _r7_read_probe(verb: str, path: str, field: str, extra: dict[str, object]) -
 R7_READ_PROBES: dict[str, tuple[str, str, str]] = {
     f"{verb} {path}": _r7_read_probe(verb, path, field, extra) for verb, path, field, extra in _R7_READS
 }
+
+
+# RDR-264 (nexus-mm7xj): the board write notices. Each probe is an ordinary client read of the engine's notice subspace or of
+# the memory project list; none writes anything, and an empty subspace is a pass (the probe asserts the route answers, not
+# that a notice exists).
+NOTICE_RD = r"""
+from nexus.db.t2.http_tuple_store import HttpTupleStore
+rows = HttpTupleStore().rd("notice/memory/threads", {}, n=1, timeout_s=0)
+assert isinstance(rows, list), "POST /v1/tuples/rd did not answer a list"
+print("notice rd rows:", len(rows))
+"""
+
+NOTICE_WAIT = r"""
+from nexus.db.t2.http_tuple_store import HttpTupleStore
+from nexus.db.t2.records import WaitSpec
+results = HttpTupleStore().wait([WaitSpec(subspace="notice/memory/threads", keys_pattern={}, n=1)], timeout_s=0)
+assert isinstance(results, list), "POST /v1/tuples/wait did not answer a list"
+print("notice wait results:", len(results))
+"""
+
+PARK_STATS = r"""
+from nexus.db.t2.http_tuple_store import HttpTupleStore
+stats = HttpTupleStore().park_stats()
+assert stats.max_global >= 0, "park_stats answered no max_global"
+print("park stats max_global:", stats.max_global)
+"""
+
+MEMORY_LIST = r"""
+from nexus.db.t2.http_memory_store import HttpMemoryStore
+rows = HttpMemoryStore().list_entries("threads", limit=1)
+assert isinstance(rows, list), "GET /v1/memory/list did not answer a list"
+print("memory list threads rows:", len(rows))
+"""
+
+#: route -> (step name, snippet, stdout the probe prints), keyed as the ledger names the route.
+NOTICE_PROBES: dict[str, tuple[str, str, str]] = {
+    "POST /v1/tuples/rd": ("route-notice-rd", NOTICE_RD, "notice rd rows:"),
+    "POST /v1/tuples/wait": ("route-notice-wait", NOTICE_WAIT, "notice wait results:"),
+    "GET /v1/tuples/park_stats": ("route-park-stats", PARK_STATS, "park stats max_global:"),
+    "GET /v1/memory/list": ("route-memory-list", MEMORY_LIST, "memory list threads rows:"),
+}
