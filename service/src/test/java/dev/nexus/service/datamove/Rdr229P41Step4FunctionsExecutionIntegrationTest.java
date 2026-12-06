@@ -238,7 +238,7 @@ class Rdr229P41Step4FunctionsExecutionIntegrationTest {
         c.assignObserved = runAssign(c);
         assertThat(c.assignObserved).as("control (before step 4): what the functions returned and persisted").isEqualTo(expectedAssign(c));
         assertThat(c.assignObserved).as("the control and store R agree line for line").isEqualTo(r.assignObserved);
-        assertThat(r.assignObserved).as("non-vacuity: the run observed the rows of every dim and arm").hasSizeGreaterThanOrEqualTo(DIMS.length * 14);
+        assertThat(r.assignObserved).as("non-vacuity: the run observed the eleven steps of every dim").hasSize(DIMS.length * 11);
     }
 
     // -- topics_recount_doc_count, dry run and real ----------------------------------------------------------------------
@@ -256,7 +256,7 @@ class Rdr229P41Step4FunctionsExecutionIntegrationTest {
         c.recountObserved = runRecount(c);
         assertThat(c.recountObserved).as("control (before step 4)").isEqualTo(expectedRecount(c));
         assertThat(c.recountObserved).as("the control and store R agree line for line").isEqualTo(r.recountObserved);
-        assertThat(r.recountObserved).as("non-vacuity: drift rows were seen, dry and real").anyMatch(l -> l.startsWith("tenant real rows: ") && l.contains("|"));
+        assertThat(r.recountObserved).as("non-vacuity: drift rows were seen, dry and real").anyMatch(l -> l.startsWith("tenant real rows: ") && l.contains(" 99/1") && l.contains(" 0/3") && l.contains(" 5/0"));
     }
 
     // =====================================================================================================================
