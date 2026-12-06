@@ -57,8 +57,16 @@ class PciLeafCountingByIdIntegrationTest extends PciIdIndexSupport {
     }
 
     private int count(String tenant, String collection, Gate3 gate3) throws Exception {
-        Integer n = counting(tenant, tx -> PciLeafCounting.count(tx, 384, collection, M384, tenant, CAP, gate3));
+        Long id = registryIdOf(tenant, collection);
+        Integer n = counting(tenant, tx -> PciLeafCounting.count(tx, 384, collection, id, M384, tenant, CAP, gate3));
         return n;
+    }
+
+    /** The registry's id of {@code label} now (the caller of the id overload holds the registry row); null for a label no row holds. */
+    private Long registryIdOf(String tenant, String label) throws Exception {
+        return asSuperuser(su -> su.select(CATALOG_COLLECTIONS.COLLECTION_ID).from(CATALOG_COLLECTIONS)
+            .where(CATALOG_COLLECTIONS.TENANT_ID.eq(tenant)).and(CATALOG_COLLECTIONS.NAME.eq(label))
+            .orderBy(CATALOG_COLLECTIONS.COLLECTION_ID.desc()).limit(1).fetchOne(CATALOG_COLLECTIONS.COLLECTION_ID));
     }
 
     /** The collection renamed in place: the id is kept, the chunk rows keep the old label. */
@@ -86,7 +94,8 @@ class PciLeafCountingByIdIntegrationTest extends PciIdIndexSupport {
     void theCapStillStopsTheCountOnTheIdPath() throws Exception {
         String tenant = newTenant("cnt-c");
         collection(tenant, name("cnt-c"), ROWS);
-        int byId = counting(tenant, tx -> PciLeafCounting.count(tx, 384, name("cnt-c"), M384, tenant, 3, HELD));
+        Long id = registryIdOf(tenant, name("cnt-c"));
+        int byId = counting(tenant, tx -> PciLeafCounting.count(tx, 384, name("cnt-c"), id, M384, tenant, 3, HELD));
         assertThat(byId).as("limit + 1 rows, as the name path stops").isEqualTo(4);
     }
 

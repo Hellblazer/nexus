@@ -160,7 +160,7 @@ class Rdr229P40StageBLifeReadsTest {
         assertThat(QuarantineOrigin.isLiveRegistered(ctx, T, "solo")).as("a tombstone is not live").isFalse();
         assertThat(CollectionPurgeScope.resolve(ctx, true, T, "shared", null).id()).as("a delete of a shared label scopes to the live row").isEqualTo(LIVE_SHARED);
         assertThat(CollectionPurgeScope.resolve(ctx, true, T, "solo", null).id()).as("no live row: the newest tombstone").isEqualTo(TOMB_SOLO);
-        assertThat(CollectionRehomeScope.resolve(ctx, true, T, "shared", "other").targetId(ctx, T)).isEqualTo(LIVE_OTHER);
+        assertThat(CollectionRehomeScope.resolve(ctx, T, "shared", "other").targetId()).isEqualTo(LIVE_OTHER);
     }
 
     @Test

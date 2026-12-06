@@ -150,33 +150,40 @@ class TaxonomyIdKeyLivePredicateTest {
 
     /**
      * The CHECK is there but not validated (the state a skip-upgrade install sits in until the stamp has run): it does not yet say that
-     * {@code superseded_by_id} alone names a tombstone, so the predicate stays two-column even with the latch held. Dropping the
-     * {@code convalidated} condition of the probe makes this read the tombstone.
+     * {@code superseded_by_id} alone names a tombstone, so the predicate stays two-column even with the latch row there. Dropping the
+     * {@code convalidated} condition of the rule makes this read the tombstone.
      */
     @Timeout(300)
     @org.junit.jupiter.api.Test
     void aNotValidCheckDoesNotMakeTheIdColumnAloneTheLivePredicate() {
-        su(ctx -> addCheck(ctx, false));
+        su(ctx -> {
+            addCheck(ctx, false);
+            latch(ctx, true);
+        });
+        RegistryLive.resetForTest();
         try {
-            var key = new TaxonomyIdKey(() -> true);
-            assertThat(render(key)).as("two-column: superseded_by is still read").contains("\"superseded_by\"");
+            assertThat(render()).as("two-column: superseded_by is still read").contains("\"superseded_by\"");
             var scope = new TenantScope(ds);
             assertThat(new TaxonomyRepository(scope, () -> true).getAllTopics(T, LIVE)).extracting(m -> m.get("id"))
                 .as("the live row's topic").containsExactly(liveTopic);
             assertThat(new TaxonomyCentroidRepository(scope, () -> true).getByCollection(T, LIVE)).extracting(CentroidRecord::topicId)
                 .containsExactly(liveTopic);
         } finally {
-            su(TaxonomyIdKeyLivePredicateTest::dropCheck);
+            su(ctx -> {
+                dropCheck(ctx);
+                latch(ctx, false);
+            });
+            RegistryLive.resetForTest();
         }
     }
 
     // -- latch held and CHECK validated: the column-free form --------------------------------------------------------------
 
     /**
-     * The one branch where the id column alone is the predicate: the latch holds AND the CHECK is validated. The tombstone carries its
+     * The one branch where the id column alone is the predicate: the latch row is there AND the CHECK is validated. The tombstone carries its
      * successor's id (a validated CHECK allows nothing else). Asserted on the rendered predicate (no {@code superseded_by} in it) and on
-     * the cache: once chosen, the instance stays column-free after the CHECK goes, while a fresh instance reads the column again; the latch
-     * alone, or the CHECK alone, does not choose it.
+     * the monotone answer: once chosen, a database stays column-free after the CHECK goes, until the cache is reset; the CHECK alone does not
+     * choose it.
      */
     @Timeout(300)
     @org.junit.jupiter.api.Test
@@ -185,11 +192,12 @@ class TaxonomyIdKeyLivePredicateTest {
             setTombstoneSuccessorId(ctx, succId);
             addCheck(ctx, true);
         });
+        RegistryLive.resetForTest();
         try {
-            var latched = new TaxonomyIdKey(() -> true);
-            var unlatched = new TaxonomyIdKey(Gate3.never());
-            assertThat(render(unlatched)).as("a validated CHECK without the latch: still two-column").contains("\"superseded_by\"");
-            assertThat(render(latched)).as("latch + validated CHECK: the id column alone").doesNotContain("\"superseded_by\"")
+            assertThat(render()).as("a validated CHECK without the latch row: still two-column").contains("\"superseded_by\"");
+            su(ctx -> latch(ctx, true));
+            RegistryLive.resetForTest();
+            assertThat(render()).as("latch row + validated CHECK: the id column alone").doesNotContain("\"superseded_by\"")
                 .contains("superseded_by_id");
             var scope = new TenantScope(ds);
             assertThat(new TaxonomyRepository(scope, () -> true).getAllTopics(T, LIVE)).extracting(m -> m.get("id"))
@@ -197,15 +205,19 @@ class TaxonomyIdKeyLivePredicateTest {
 
             su(ctx -> {
                 dropCheck(ctx);
+                latch(ctx, false);
                 setTombstoneSuccessorId(ctx, null);
             });
-            assertThat(render(latched)).as("remembered: the instance stays column-free once chosen").doesNotContain("\"superseded_by\"");
-            assertThat(render(new TaxonomyIdKey(() -> true))).as("a fresh instance sees no CHECK again").contains("\"superseded_by\"");
+            assertThat(render()).as("remembered: the database stays column-free once chosen").doesNotContain("\"superseded_by\"");
+            RegistryLive.resetForTest();
+            assertThat(render()).as("a reset sees no CHECK again").contains("\"superseded_by\"");
         } finally {
             su(ctx -> {
                 dropCheck(ctx);
+                latch(ctx, false);
                 setTombstoneSuccessorId(ctx, null);
             });
+            RegistryLive.resetForTest();
         }
     }
 
@@ -268,11 +280,22 @@ class TaxonomyIdKeyLivePredicateTest {
             .where(CATALOG_COLLECTIONS.TENANT_ID.eq(T)).and(CATALOG_COLLECTIONS.NAME.eq(name)).fetchOne(CATALOG_COLLECTIONS.COLLECTION_ID);
     }
 
-    /** The predicate {@code key} chooses now, rendered with its values inlined. */
-    private String render(TaxonomyIdKey key) {
+    /** The latch row of gate 3, there or not. */
+    private static void latch(DSLContext ctx, boolean present) {
+        var table = DSL.table(DSL.name("nexus", "rdr229_gate_latch"));
+        ctx.deleteFrom(table).execute();
+        if (present) {
+            ctx.insertInto(table).columns(DSL.field(DSL.name("gate"), String.class),
+                    DSL.field(DSL.name("latched_at"), java.time.OffsetDateTime.class), DSL.field(DSL.name("engine_version"), String.class))
+                .values("gate3", java.time.OffsetDateTime.now(), "test").execute();
+        }
+    }
+
+    /** The live predicate now, rendered with its values inlined, against the live database (the form is chosen at render). */
+    private String render() {
         try (Connection c = pg.createConnection("")) {
             DSLContext ctx = DSL.using(c, SQLDialect.POSTGRES);
-            return ctx.renderInlined(key.live(ctx, CATALOG_COLLECTIONS.as("x")));
+            return ctx.renderInlined(TaxonomyIdKey.live(CATALOG_COLLECTIONS.as("x")));
         } catch (java.sql.SQLException e) {
             throw new IllegalStateException(e);
         }

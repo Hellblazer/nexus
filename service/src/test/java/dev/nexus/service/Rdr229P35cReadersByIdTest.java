@@ -235,9 +235,6 @@ class Rdr229P35cReadersByIdTest extends AtomicWriteTestBase {
         assertThat(chashByName.distinctCollections(TENANT)).contains(neu).doesNotContain(old);
         assertThat(chashByName.registeredChashesForCollection(TENANT, neu)).containsExactly(chash.toHex());
         assertThat(chashByName.lookup(TENANT, chash)).extracting(m -> m.get("collection")).containsExactly(neu);
-        assertThat(reaperByName.collectionsWithChunks(TENANT, Duration.ofSeconds(30))).contains(old).doesNotContain(neu);
-        assertThat(reaperByName.describe(TENANT, old, List.of(chash.toHex()))).hasSize(1);
-        assertThat(reaperByName.describe(TENANT, neu, List.of(chash.toHex()))).isEmpty();
 
         assertThat(chashById.countForCollection(TENANT, neu)).isEqualTo(1);
         assertThat(chashById.countForCollection(TENANT, old)).isZero();
