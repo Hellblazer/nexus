@@ -63,6 +63,7 @@ class TenantExportForStoreTest {
         ExportTable declared = entry("topics");
         List<String> live = new ArrayList<>(columnsOf(declared));
         live.remove("collection");
+        live.remove("collection_id");
         assertThat(live).doesNotContain("collection_id");
         assertThat(namesColumn(TenantExport.forStore(declared, live), "collection")).as("no id twin to name instead: the gap stays visible").isTrue();
     }
