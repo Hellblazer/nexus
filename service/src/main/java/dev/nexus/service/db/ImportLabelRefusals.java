@@ -106,7 +106,14 @@ public final class ImportLabelRefusals {
      * the label's other state still imports (RDR-229 P4.1, restore-ids, A5). The refusal names the label and the state; the rest of the batch goes on.
      */
     void refuseDuplicate(String label, boolean tombstone, String reason) {
-        byState.put(label + "\u0000" + (tombstone ? "t" : "l"), new Refusal(printable(label == null ? "" : label), DUPLICATE_RULE,
+        refuseState(label, tombstone, DUPLICATE_RULE, reason);
+    }
+
+    /** The rule of a tombstone the registry cannot take beside a live row of its label (see {@link CatalogRepository}'s collection import). */
+    public static final String TOMBSTONE_BESIDE_LIVE_RULE = "tombstone_beside_live";
+
+    void refuseState(String label, boolean tombstone, String rule, String reason) {
+        byState.put(label + "\u0000" + (tombstone ? "t" : "l"), new Refusal(printable(label == null ? "" : label), rule,
             printable((tombstone ? "tombstones: " : "live rows: ") + reason)));
     }
 
