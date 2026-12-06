@@ -8,7 +8,7 @@ You fix the finding of lesson 3 with `/conexus:rdr-fix 001`, steps 1 to 4, and t
 2. Read the sources with tools, and show the output:
 
    ```text
-   grep -n "LIMIT" "<sandbox>/greet"
+   grep -n "^LIMIT" "<sandbox>/greet"
    grep -n "cuts every greeting at" "<sandbox>/docs/rdr/001-where-greet-reads-its-greeting-from.md"
    ```
 
@@ -29,6 +29,8 @@ You fix the finding of lesson 3 with `/conexus:rdr-fix 001`, steps 1 to 4, and t
    git -C "<sandbox>" commit -m "RDR 001: state the greeting limit once" -- docs/rdr/001-where-greet-reads-its-greeting-from.md
    ```
 
+6. Fill the entry's `commits:` field now that the commit exists. Read the new short hash with `git -C "<sandbox>" log -1 --format=%h`, read the record `001-research-3`, and write it back under the same title with one added line, `commits: <hash>`.
+
 Then stop, and say that the gate preamble and the fix check of step 5 are lesson 5's.
 
 ## Check
@@ -37,11 +39,15 @@ Run:
 
 ```text
 git -C "<sandbox>" log --oneline -2
-grep -n "cuts every greeting at" "<sandbox>/docs/rdr/001-where-greet-reads-its-greeting-from.md"
+git -C "<sandbox>" show -U0 --format= HEAD
 nx memory get --project "<sandbox>_rdr" --title 001-research-3
 ```
 
-Pass is all of these: the `diff --stat` you showed names one file and says `1 insertion(+), 1 deletion(-)`, so the diff touched only a named site (more than that fails the lesson: undo it with the Undo below and redo step 4); the log's top line is the new commit; `grep` prints lines 72 and 115 both with `40`; the record `001-research-3` exists, and in this transcript it was written before the edit. Then write `lesson_done: 4` and `next: 5`.
+Pass on the free path is all of these: the `diff --stat` you showed names one file and says `1 insertion(+), 1 deletion(-)`; the `show -U0` hunk header is `@@ -115 +115 @@`, the one site that was wrong, and the changed line says 40; the log's top line is the new commit; the record `001-research-3` exists and its `commits:` line names that commit's hash. In this transcript the record was written before the edit, which is what "the entry precedes the commit" means.
+
+Pass on the paid path is the same, with the Critical the critic raised in place of the planted one: the `show -U0` hunk headers fall only on lines that the Critical's `Sites:` line names, and the entry quoted its sources before the edit.
+
+A diff that touches any other line fails the lesson: undo it with the Undo below and redo step 4. Then write `lesson_done: 4` and `next: 5`.
 
 ## Why
 
@@ -53,4 +59,4 @@ Before the commit: `git -C "<sandbox>" checkout -- docs/rdr/001-where-greet-read
 
 ## Deeper
 
-[Working with RDRs](https://hellblazer.github.io/nexus/rdr.html) explains why a fix goes through its own record and a fix check before the next gate.
+[Working with RDRs](https://hellblazer.github.io/nexus/rdr.html) describes the fix step: the research entry recorded before the edit, and one fix check for each fix round.

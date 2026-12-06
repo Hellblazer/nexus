@@ -14,7 +14,9 @@ RDR-258 Phase 3, nexus-2jomg.4).
 Every tracked ``.md`` under a plugin's ``skills/``, ``agents/``, ``commands/`` or ``resources/``
 (conexus, sn, prose-edit, tool-spill; resources hold what agents read at dispatch, such as
 ``agent-shared/CONTEXT_PROTOCOL.md``) is loaded into a model's context when it is used, so its size is tokens
-spent per use. ``tests/fixtures/context-budgets.txt`` (under ``tests/`` so a plugin growth commit stays eligible for
+spent per use. The one exception is ``EXCLUDED_PREFIXES``: the tutorial's lesson files (``conexus/skills/tutorial/lessons/``
+and ``conexus/skills/tutorial/rdr/``, with its TRACK.md and fixtures) are read one at a time, on demand, and never loaded
+together, so they are in neither the total nor the ceilings file (``conexus/skills/tutorial/SKILL.md`` stays counted). ``tests/fixtures/context-budgets.txt`` (under ``tests/`` so a plugin growth commit stays eligible for
 the plugin-only fast lane, which refuses ``scripts/``) lists each as ``<path> <bytes>``, the size it had at the last
 review (its baseline), and carries ``@alarm_total_bytes <N>``: Sam's alarm line (2026-11-28: 850,000) on the TOTAL. Every
 run prints ``context_budget value= baseline= vs_baseline= delta= trend(10)= alarm_line= verdict:``
@@ -55,6 +57,13 @@ CEILINGS: str = "tests/fixtures/context-budgets.txt"
 ALARM_KEY: str = "@alarm_total_bytes"
 REPORT_HEADER: str = "CONTEXT_BUDGET_REPORT"
 HISTORY_KEYS: tuple[str, ...] = ("bytes",)
+#: Path prefixes left out of the total and out of the ceilings file (Sam, 2026-12-06). Those files are read singly, on demand, by
+#: the tutorial skill when a learner reaches that lesson, and are never loaded together, so their sum is not tokens spent in one
+#: context. ``conexus/skills/tutorial/SKILL.md`` is not under either prefix and stays counted. A prefix ends in ``/``.
+EXCLUDED_PREFIXES: tuple[str, ...] = (
+    "conexus/skills/tutorial/lessons/",  # the nexus tutorial's lessons
+    "conexus/skills/tutorial/rdr/",  # the RDR track: its lessons, TRACK.md and its fixtures/
+)
 
 EXIT_OK: int = 0
 #: A report: the total is above its baseline, or an item is listed, and nothing fails. ``check`` exits 0 for it; ``check --report-exit``
@@ -84,7 +93,7 @@ class Findings:
 
 
 def measure(root: Path) -> dict[str, int]:
-    """Byte size of every tracked in-scope markdown file, keyed by repo-relative path."""
+    """Byte size of every tracked in-scope markdown file, keyed by repo-relative path, less ``EXCLUDED_PREFIXES``."""
     globs = [f"{p}/{k}/**.md" for p in PLUGINS for k in KINDS]
     out = subprocess.run(
         ["git", "-C", str(root), "ls-files", "-z", "--", *globs], check=True, capture_output=True
@@ -93,7 +102,7 @@ def measure(root: Path) -> dict[str, int]:
     return {
         p: len((root / p).read_bytes().replace(b"\r\n", b"\n"))
         for p in sorted(out.split("\0"))
-        if p and (root / p).is_file()
+        if p and not p.startswith(EXCLUDED_PREFIXES) and (root / p).is_file()
     }
 
 

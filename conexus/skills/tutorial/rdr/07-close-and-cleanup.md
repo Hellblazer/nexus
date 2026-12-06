@@ -4,22 +4,23 @@
 
 You close the fixture copy, RDR 002, as abandoned, and then remove everything the track made. The Abandoned close flow of `/conexus:rdr-close` dispatches no critic and has no bead gate. The Implemented flow would add a critic run, a bead gate and a post-mortem stored in T3; this lesson takes none of them, and runs no `bd` command. `<sandbox>` is the last `sandbox_dir:` line of the note.
 
-1. Run `/conexus:rdr-close 002`, with reason Abandoned. Give the free-text reason `tutorial: the fixture copy is closed`. Decline the post-mortem, so nothing is written to T3. Let the skill record the reason in the T2 record `002`, and run `nx rdr set-status 002 abandoned`. It prints `set 002-where-greet-reads-its-greeting-from.md status -> abandoned`.
-2. Before the skill's step 5, the reindex, run its diff check. It is the check in the Implemented flow's Step 4 of the rdr-close skill, which the Abandoned flow's step 5 reuses. Run that skill's first fenced block as one shell call from `<sandbox>`: type `docs/rdr` where it sets `RDR_DIR`, and `002` where it says `NNN`. Show its output. For this file it prints:
+1. Run steps 1 to 4 of the Abandoned flow of `/conexus:rdr-close 002`, and then stop. Step 1: reason Abandoned, with the free-text reason `tutorial: the fixture copy is closed`. Step 2: decline the post-mortem, so nothing is written to T3. Step 3: let the skill record the reason in the T2 record `002`. Step 4: it runs `nx rdr set-status 002 abandoned`, which prints `set 002-where-greet-reads-its-greeting-from.md status -> abandoned`.
+2. Do not run steps 5 to 7 yet. Step 5 is the reindex, and it depends on whether the file's body changed. Find out with the check in the Implemented flow's Step 4 of the rdr-close skill, which the Abandoned flow's step 5 points to: run the block there that begins `RDR_DIR=docs/rdr`, as one shell call from `<sandbox>`, with `002` typed where it says `NNN`. Show its output. For this file it prints:
 
    ```text
    FILE: docs/rdr/002-where-greet-reads-its-greeting-from.md
    FRONTMATTER ONLY: skip the reindex
    ```
 
-   `FRONTMATTER ONLY` means step 5 is skipped, and nothing is reindexed. `BODY CHANGED` or `STOP` means stop here: report the line it printed, fail the Check, and never run `nx index rdr`, because that writes to T3, which the track never does.
-3. Show the status before cleanup:
+   `FRONTMATTER ONLY` passes: skip steps 5 to 7. Step 6 archives a post-mortem and there is none, and step 7 is a note that `set-status` already updated the index row. Nothing is reindexed. `BODY CHANGED` or `STOP` means stop the lesson here: report the line it printed, fail the Check, and never run `nx index rdr`, because that writes to T3, which the track never does.
+3. Show the status, and compare T3 with the baseline of lesson 1a. Both come before cleanup, which removes the directory that holds the baseline:
 
    ```text
    grep -n "^status:" "<sandbox>/docs/rdr/002-where-greet-reads-its-greeting-from.md"
+   nx collection list | diff "<sandbox>/.git/t3-baseline.txt" -
    ```
 
-   It reads `status: abandoned`.
+   The first reads `status: abandoned`. The second prints nothing when T3 is unchanged. If you took a paid path in lesson 3 or 5, a difference may come from a real critic run: report it, and note that cleanup does not remove it.
 4. Clean up. Run the skill's `cleanup` on the note, the same walk `/conexus:tutorial rdr cleanup` runs: the T2 titles first, newest `created:` line first, each deleted by its exact title and only in `<sandbox>_rdr` or `<sandbox>`, and the directory last. The directory is this session's own, so after the last step it no longer exists. Say so: start a new session before you run anything that reads the current directory. If a command fails because the current directory is gone, run it as `cd "$HOME" && <command>`.
 
 ## Check
@@ -30,10 +31,11 @@ Run these, with the absolute path, once cleanup has ended:
 nx memory list --project "<sandbox>_rdr"
 nx memory list --project "<sandbox>"
 ls -d "<sandbox>"
+nx collection list
 nx memory get --project rdr-tutorial --title "<note title>" | grep -c "^created:"
 ```
 
-`<note title>` is the title the skill's title rule gave the progress note. Pass is all of these: the first two print `No entries found.`; the third says the path does not exist; the last prints `0`, so every `created:` line is gone; and the `status: abandoned` line was shown before cleanup. Then write `lesson_done: 7`. No lesson is left: say so, and offer `/conexus:tutorial rdr reset`, which removes the note.
+`<note title>` is the title the skill's title rule gave the progress note. Pass is all of these: the first two print `No entries found.`; the third says the path does not exist; the list of collections is the baseline of lesson 1a, as step 3's empty comparison showed; the last prints `0`, so every `created:` line is gone; and the `status: abandoned` line was shown before cleanup. Then write `lesson_done: 7`. No lesson is left: say so, and offer `/conexus:tutorial rdr reset`, which removes the note.
 
 ## Why
 
@@ -45,4 +47,4 @@ Nothing to undo after cleanup. If it stopped part-way, run `/conexus:tutorial rd
 
 ## Deeper
 
-[Working with RDRs](https://hellblazer.github.io/nexus/rdr.html) describes the close flows, including the post-mortem and the bead gate that this lesson left out.
+[Working with RDRs](https://hellblazer.github.io/nexus/rdr.html) describes the close step and the `abandoned` status, and says what closing an implemented RDR adds: a post-mortem, and re-indexing when the text changed.
