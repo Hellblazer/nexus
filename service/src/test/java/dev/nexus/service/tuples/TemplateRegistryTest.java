@@ -50,8 +50,9 @@ class TemplateRegistryTest {
         // RDR-235 E3 added the literal aspects (sorts first).
         // nexus-onjvw retired ledger/<session_id>: it is not here, and not a resolvable subspace.
         // nexus-hczdo.2.1 (RDR-253 Phase 2 step 7) retired directory/<name> the same way.
+        // RDR-265 (nexus-9hs8z.1) added the literal session/state (sorts after queue/<name>).
         assertEquals(List.of("aspects", "board/<topic>", "board/ci/<topic>",
-                "lock/<resource>", "mailbox/<address>", "queue/<name>"), names);
+                "lock/<resource>", "mailbox/<address>", "queue/<name>", "session/state"), names);
         assertNull(TemplateRegistry.loadAtBoot(null, null, SWEEP_INTERVAL_SECONDS).resolve("ledger/some-session"),
                 "the retired ledger subspace resolves to no template");
         assertNull(TemplateRegistry.loadAtBoot(null, null, SWEEP_INTERVAL_SECONDS).resolve("directory/some-name"),
@@ -97,7 +98,7 @@ class TemplateRegistryTest {
     void everyShippedTemplateCarriesAValidatedDocBlock() {
         TemplateRegistry registry = TemplateRegistry.loadAtBoot(null, null, SWEEP_INTERVAL_SECONDS);
         List<TemplateSchema> templates = registry.templates();
-        assertEquals(6, templates.size());
+        assertEquals(7, templates.size());
         int examined = 0;
         for (TemplateSchema t : templates) {
             TemplateDoc doc = t.doc();
@@ -111,7 +112,7 @@ class TemplateRegistryTest {
                     t.name() + "'s example subspace resolves to another template");
             examined++;
         }
-        assertEquals(6, examined);
+        assertEquals(7, examined);
     }
 
     // ── registry() digest ───────────────────────────────────────────────
@@ -322,8 +323,9 @@ class TemplateRegistryTest {
         // override either.
         TemplateRegistry registry = TemplateRegistry.loadAtBoot(null, null, SWEEP_INTERVAL_SECONDS);
         // 8 since RDR-235 E3 added the literal aspects (its own 100-day claim-log TTL);
-        // 7 again since nexus-onjvw retired ledger/<session_id>; 6 since nexus-hczdo.2.1 retired directory/<name>.
-        assertEquals(6, registry.templates().size());
+        // 7 again since nexus-onjvw retired ledger/<session_id>; 6 since nexus-hczdo.2.1 retired directory/<name>;
+        // 7 since nexus-9hs8z.1 added session/state (RDR-265).
+        assertEquals(7, registry.templates().size());
     }
 
     @Test
@@ -628,8 +630,9 @@ class TemplateRegistryTest {
         // 7, not 4: RDR-211 Phase 1 Step 2 (bead nexus-rplay.8) added board/<topic>,
         // lock/<resource>, queue/<name> beside the three bundled resource templates;
         // 8 since RDR-220 added board/ci/<topic>; 9 since RDR-235 E3 added aspects;
-        // 8 again since nexus-onjvw retired ledger/<session_id>; 7 since nexus-hczdo.2.1 retired directory/<name>.
-        assertEquals(7, registry.templates().size());
+        // 8 again since nexus-onjvw retired ledger/<session_id>; 7 since nexus-hczdo.2.1 retired directory/<name>;
+        // 8 since nexus-9hs8z.1 added session/state (RDR-265).
+        assertEquals(8, registry.templates().size());
         assertTrue(registry.templates().stream().anyMatch(t -> t.name().equals("test/<id>")));
     }
 
@@ -981,7 +984,7 @@ class TemplateRegistryTest {
                 box[0] = TemplateRegistry.loadAtBoot(dir.toString(), null, SWEEP_INTERVAL_SECONDS));
         assertEquals(1, warnings.size(), warnings.toString());
         assertNull(box[0].byName("alpha/<x>").doc());
-        assertEquals(7, box[0].templates().size());
+        assertEquals(8, box[0].templates().size());
     }
 
     // M1: a directory template that shadows a classpath template's example owner
