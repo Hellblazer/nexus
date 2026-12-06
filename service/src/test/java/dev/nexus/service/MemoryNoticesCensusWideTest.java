@@ -41,18 +41,30 @@ class MemoryNoticesCensusWideTest extends MemoryNoticeHarness {
         return out;
     }
 
-    private Set<String> noticeTitles(String t) {
-        Set<String> out = new HashSet<>();
+    /** How many notices each project's subspace holds now: the baseline a write's own notices are counted after. */
+    private Map<String, Integer> noticeCounts(String t) {
+        Map<String, Integer> out = new java.util.LinkedHashMap<>();
         for (String project : List.of("threads", "asks")) {
-            notices(t, project).stream().filter(n -> n.title() != null).forEach(n -> out.add(project + "/" + n.title()));
+            out.put(project, notices(t, project).size());
         }
         return out;
     }
 
-    /** Runs {@code write}; every title whose row changed must have gained a notice. */
+    /** The titles named by notices posted after {@code baseline} (a title an earlier write named does not count for this one). */
+    private Set<String> noticeTitlesAfter(String t, Map<String, Integer> baseline) {
+        Set<String> out = new HashSet<>();
+        for (var e : baseline.entrySet()) {
+            var all = notices(t, e.getKey());
+            all.subList(e.getValue(), all.size()).stream().filter(n -> n.title() != null)
+                .forEach(n -> out.add(e.getKey() + "/" + n.title()));
+        }
+        return out;
+    }
+
+    /** Runs {@code write}; every title whose row changed must have gained a notice of this write. */
     private void check(String label, String t, Runnable write) {
         Map<String, String> before = snapshot(t);
-        int noticesBefore = notices(t, "threads").size() + notices(t, "asks").size();
+        Map<String, Integer> noticesBefore = noticeCounts(t);
         write.run();
         Map<String, String> after = snapshot(t);
         Set<String> changed = new HashSet<>();
@@ -67,13 +79,10 @@ class MemoryNoticesCensusWideTest extends MemoryNoticeHarness {
             }
         }
         assertThat(changed).as(label + ": the write changed at least one row (a vacuous check proves nothing)").isNotEmpty();
-        Set<String> named = new HashSet<>();
-        var all = new java.util.ArrayList<>(notices(t, "threads"));
-        all.addAll(notices(t, "asks"));
-        assertThat(all.size()).as(label + ": it posted").isGreaterThan(noticesBefore);
-        // a notice of this write names its title: titles are unique per label, so the whole subspace is searched
-        named.addAll(noticeTitles(t));
-        assertThat(named).as(label + ": every changed row is named by a notice").containsAll(changed);
+        assertThat(noticeCounts(t).values().stream().mapToInt(Integer::intValue).sum())
+            .as(label + ": it posted").isGreaterThan(noticesBefore.values().stream().mapToInt(Integer::intValue).sum());
+        assertThat(noticeTitlesAfter(t, noticesBefore)).as(label + ": every changed row is named by a notice this write posted")
+            .containsAll(changed);
     }
 
     @Test
