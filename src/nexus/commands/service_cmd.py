@@ -96,7 +96,10 @@ def _print_issued(result: dict[str, object]) -> None:
                    "tenant token; issuable by the operator or by a tenant for itself. "
                    "'board-read' issues a read-only credential: it may ONLY GET "
                    "/v1/memory/list, /get and /all for the threads and asks projects "
-                   "(what `nx ask list` reads), same issuing rule as board-ci. "
+                   "(what `nx ask list` reads), and POST /v1/tuples/rd and /wait on the "
+                   "notice/memory/threads and notice/memory/asks subspaces (the write "
+                   "notices of those two projects; two parked calls at a time), "
+                   "same issuing rule as board-ci. "
                    "'data' tokens are minted only by POST /v1/data-tokens/mint, never issued here.")
 def issue(tenant: str, label: str | None, ttl_seconds: int | None, scope: str | None) -> None:
     """Issue a new bound token for TENANT. Printed once; only the hash is stored."""

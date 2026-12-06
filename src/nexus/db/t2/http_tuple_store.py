@@ -272,6 +272,12 @@ class ParkCapExceededError(TupleError):
     code = "ParkCapExceeded"
 
 
+class BoardReadParkCapError(TupleError):
+    """A ``board-read`` bearer's third parked ``rd``/``wait`` call (RDR-264 Step 5): 429, back off and retry."""
+
+    code = "BoardReadParkCap"
+
+
 class MaxLiveRowsExceededError(TupleError):
     """``out`` refused because the subspace already holds its template's
     ``max_live_rows`` ceiling of live rows (``consumed_at IS NULL AND
@@ -335,6 +341,7 @@ _ERROR_CLASSES_BY_CODE: dict[str, type[TupleError]] = {
         ClaimOwnershipError,
         ClaimTaskMismatchError,
         ParkCapExceededError,
+        BoardReadParkCapError,
         MaxLiveRowsExceededError,
         NonceReuseConflictError,
         TtlTooLongError,
