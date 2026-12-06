@@ -290,10 +290,11 @@ public class ReaperRepository {   // not final: ChunkReaperIntegrationTest raise
                     // no registry row when it was quarantined), registered or not: the function expires those past retention by tag and the null id
                     .and(DSL.exists(DSL.selectOne().from(CATALOG_COLLECTIONS)
                         .where(CATALOG_COLLECTIONS.TENANT_ID.eq(CHUNKS.TENANT_ID)
-                            .and(CATALOG_COLLECTIONS.NAME.eq(origin))
+                            // RDR-229 P4.1 A5: the row the label resolves to (the live holder, else the newest tombstone: a collection superseded and
+                            // not registered again still lists its quarantined rows, as before step 5), not any row of the label: a retired row keeps
+                            // lifecycle_state 'live' and can share the label with a holder that is not
+                            .and(CATALOG_COLLECTIONS.COLLECTION_ID.eq(dev.nexus.service.db.CollectionIds.idOf(CHUNKS.TENANT_ID, origin)))
                             .and(CATALOG_COLLECTIONS.CONTENT_TYPE.eq(contentType))
-                            // RDR-229 P4.1 A5: the origin is the label's live holder; a retired row keeps lifecycle_state 'live' and can share the label
-                            .and(dev.nexus.service.db.RegistryLive.ofRegistry())
                             .and(CATALOG_COLLECTIONS.LIFECYCLE_STATE.eq("live"))))
                         .or(RestoreOriginMarker.isNullMarker())))
                 .fetch(origin).stream().sorted().toList();
