@@ -411,9 +411,7 @@ class Rdr229PostDropSchemaFixtureTest {
 
         // the name-fill triggers go with their table's name column: step 2 (item 6) drops the chunk family's (vectors-079's three and the four W-B
         // triggers), step 4 the other eleven tables' W-B triggers, so POST2 still has those eleven (a restore into it fires them) and POST5 has none
-        List<String> eleven = List.of("aspect_extraction_queue", "canary_query_ring", "catalog_documents", "chash_remap", "document_aspects",
-            "document_highlights", "pdf_pipeline", "reembed_jobs", "taxonomy_centroids", "taxonomy_meta", "topics").stream()
-            .map(t -> t + "_name_from_id").toList();
+        List<String> eleven = Rdr229PostDropSchemaFixture.elevenNameFromIdFunctions();
         if (shape == Shape.POST2) {
             assertThat(nameFillTriggerFunctions(ctx)).as("POST2: the eleven tables' W-B triggers survive step 2, the chunk family's are gone")
                 .containsExactlyInAnyOrderElementsOf(eleven.stream().filter(f -> PgCatalogProbes.tableExists(ctx, "nexus", f.substring(0, f.length() - "_name_from_id".length()))).toList())
@@ -492,12 +490,13 @@ class Rdr229PostDropSchemaFixtureTest {
             .findFirst().orElse(null);
     }
 
-    /** The identities of {@link Rdr229PostDropSchemaFixture#staleBodies}, in order. */
-    /** The stale names less the W-B name-from-id functions: at POST2 the eleven tables' triggers survive and step 4 drops them with their function, so those leave the list. */
+    /** The stale names less the eleven tables' W-B name-from-id functions: at POST2 their triggers survive and step 4 drops them with their function, so those leave the list. */
     private static List<String> survivingStep4(List<String> names) {
-        return names.stream().filter(n -> !n.contains("_name_from_id(")).toList();
+        List<String> eleven = Rdr229PostDropSchemaFixture.elevenNameFromIdFunctions();
+        return names.stream().filter(n -> eleven.stream().noneMatch(f -> n.startsWith(f + "("))).toList();
     }
 
+    /** The identities of {@link Rdr229PostDropSchemaFixture#staleBodies}, in order. */
     private static List<String> staleNames(Connection su) {
         return Rdr229PostDropSchemaFixture.staleBodies(ctx(su)).stream().map(Rdr229PostDropSchemaFixture.StaleBody::function).toList();
     }

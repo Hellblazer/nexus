@@ -60,9 +60,10 @@ import java.util.stream.Collectors;
  * P4.1's registration requires); in step 2, the two views {@code live_chunks} and {@code collection_vector_stats} are redefined without
  * the name arm and WITH {@code security_invoker = true} (the standing rule, RDR-154; a plain CREATE OR REPLACE would reset it), the
  * chunk-family name FKs drop, {@code fk_catalog_chunks_chunk_id} takes the name {@code fk_catalog_chunks_chunk} and becomes DEFERRABLE
- * INITIALLY IMMEDIATE, the name-fill triggers and their functions drop ({@link #NAME_FILL_FUNCTION_PATTERNS}), the four columns drop with
+ * INITIALLY IMMEDIATE, the chunk family's name-fill triggers and their functions drop ({@link #NAME_FILL_FUNCTION_PATTERNS}; only those four
+ * tables': the eleven others' W-B triggers survive step 2, as in the real one), the four columns drop with
  * RESTRICT, {@code chunk_orphaned_at} promotes its id twin to the primary key under the twin's own name, and
- * {@code catalog_document_chunks.collection_id} is NOT NULL; in step 4, the name-fill triggers drop again (the W-B hook), each table's
+ * {@code catalog_document_chunks.collection_id} is NOT NULL; in step 4, the eleven tables' name-fill triggers, which POST2 still carries (the W-B hook; a restore into POST2 fires them), drop, each table's
  * columns drop with RESTRICT, the tables whose name key was a primary key take the id twin as the primary key under the twin's own name
  * ({@code taxonomy_meta}, {@code canary_query_ring}, {@code chash_remap}), and {@code taxonomy_centroids} gets a plain primary key on its id
  * key in place of the id UNIQUE; in step 5, the registry's {@code superseded_by} drops, the live-label and live-tuple indexes are
@@ -79,8 +80,7 @@ import java.util.stream.Collectors;
  * delete of this fixture, and the vectors-085 gc and reaper bodies fail when they reach a row</b>; on an empty store a sweep never reaches
  * its body, so a green sweep there proves nothing. A stage B IT on this fixture is limited to read routes and read workers; the SQL half
  * (write routes, gc, reaper) is a Phase C IT. Also absent: the 38 name-kept functions and the {@code hybrid_search} and
- * {@code taxonomy_ann_query} text overloads (step 5 item 6; a caller of them is green here and 42883 on a real post-drop store), the
- * W-B name-fill triggers (A3a) on the eleven tables that keep their name column at POST2 (they stay at POST2, as in a real step 2, and drop in step 4), the {@code catalog_documents}
+ * {@code taxonomy_ann_query} text overloads (step 5 item 6; a caller of them is green here and 42883 on a real post-drop store), the {@code catalog_documents}
  * id indexes and the id NOT NULL CHECKs (A1; NULL ids are accepted here), the promoted-key awareness of {@code partition_ensure_leaf} and
  * the leaf pass (A2: the post5 centroid primary key is a constraint the pre-A2 leaf code does not read, so a post5 leg that creates a tenant
  * leaf or runs the leaf pass runs pre-A2 behaviour), the {@code rdr229-p41-drop} data move row, and a partial step-4 state (one CONTINUE
@@ -430,6 +430,20 @@ public final class Rdr229PostDropSchemaFixture {
         return List.copyOf(out);
     }
 
+    /** Step 4's tables: the NAME_ID tables of the drop list outside the chunk family, in drop-list order (the registry is step 5's). */
+    public static List<String> elevenTables() {
+        return elevenTables(dropList());
+    }
+
+    static List<String> elevenTables(List<DropColumn> list) {
+        return list.stream().map(DropColumn::table).filter(t -> !CHUNK_FAMILY.contains(t) && !t.equals(REGISTRY)).distinct().toList();
+    }
+
+    /** The W-B name-from-id function of each of the eleven tables ({@code <table>_name_from_id}); the ones POST2 keeps and step 4 drops. */
+    public static List<String> elevenNameFromIdFunctions() {
+        return elevenTables().stream().map(t -> t + "_name_from_id").toList();
+    }
+
     /** One application of the DDL, over one connection and one drop list. */
     private static final class Shaper {
         private static final Table<?> PG_CONSTRAINT = DSL.table(DSL.name("pg_catalog", "pg_constraint")).as("k");
@@ -576,7 +590,7 @@ public final class Rdr229PostDropSchemaFixture {
 
         /** Design section 6 step 4: the eleven tables, one CONTINUE changeset each in the design; here one pass. */
         void step4ElevenTables() throws Exception {
-            List<String> eleven = columnsOf.keySet().stream().filter(t -> !CHUNK_FAMILY.contains(t) && !t.equals(REGISTRY)).toList();
+            List<String> eleven = elevenTables(list);
             Set<String> hadNamePrimaryKey = tablesWhoseNameKeyIsThePrimaryKey(new LinkedHashSet<>(eleven));
             dropNameFillTriggers(new LinkedHashSet<>(eleven));   // a name-fill trigger on one of the eleven would 42703 every insert once its column is gone
             for (String table : eleven) {
