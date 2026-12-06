@@ -66,6 +66,7 @@ class Rdr229AspOpsDualWriteTest {
         pg = PgContainerHelper.start();
         try (Connection su = pg.createConnection("")) {
             PgContainerHelper.applyProductSchema(su);
+            dev.nexus.service.AspectIdTwinIndexFixture.ensure(su);
         }
         try (Connection su = pg.createConnection("")) {
             PgContainerHelper.bootstrapServiceRole(su, SVC_ROLE, SVC_PASS);
@@ -205,11 +206,14 @@ class Rdr229AspOpsDualWriteTest {
     }
 
     @Test
-    void upsertHighlight_withNoCollection_isTheEmptyNameAndGivesANullId() throws Exception {
+    void upsertHighlight_withNoCollection_isRefusedByTheNotNullNameWhileTheColumnExists() throws Exception {
+        // RDR-229 P4.1 A3b: the write names the id alone and an unset collection has no id for the W-B trigger to fill the name from,
+        // so while document_highlights.collection exists (hygiene-001 made it NOT NULL) the insert is refused (23502). This pins the open
+        // gap: it flips when the column is made nullable ahead of its drop, or the trigger sets '' for a NULL id.
         Map<String, Object> m = highlight("1.1.5", COLL);
         m.remove("collection");
-        new AspectRepository(scope).upsertHighlight(T, m);
-        assertThat(highlightId("1.1.5")).as("'' means unset in the CHECK: the id is NULL").isNull();
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> new AspectRepository(scope).upsertHighlight(T, m))
+            .hasMessageContaining("violates not-null constraint");
     }
 
     @Test

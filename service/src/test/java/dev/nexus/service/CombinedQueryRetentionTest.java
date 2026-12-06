@@ -86,6 +86,7 @@ class CombinedQueryRetentionTest {
         pg = PgContainerHelper.start();
         try (Connection su = pg.createConnection("")) {
             PgContainerHelper.applyProductSchema(su);
+            dev.nexus.service.AspectIdTwinIndexFixture.ensure(su);
         }
         var cfg = new HikariConfig();
         cfg.setJdbcUrl(pg.getJdbcUrl());

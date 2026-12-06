@@ -28,6 +28,7 @@ import static dev.nexus.service.jooq.nexus.Tables.DOCUMENT_HIGHLIGHTS;
 import static dev.nexus.service.jooq.nexus.Tables.PDF_PIPELINE;
 import static dev.nexus.service.jooq.nexus.Tables.REEMBED_JOBS;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * RDR-229 P3.1 stage 2b, the ASPECTS and OPS families (nexus-p2m1x.17): every UPDATE that names no collection column
@@ -63,6 +64,7 @@ class Rdr229AspOpsUnstampedUpdateTest {
         pg = PgContainerHelper.start();
         try (Connection su = pg.createConnection("")) {
             PgContainerHelper.applyProductSchema(su);
+            dev.nexus.service.AspectIdTwinIndexFixture.ensure(su);
         }
         try (Connection su = pg.createConnection("")) {
             PgContainerHelper.bootstrapServiceRole(su, SVC_ROLE, SVC_PASS);
@@ -141,11 +143,12 @@ class Rdr229AspOpsUnstampedUpdateTest {
             .fetchOne(DOCUMENT_ASPECTS.COLLECTION_ID));
     }
 
+    /** RDR-229 P4.1 A3b: an update names no collection column, so it no longer stamps a row's id: an unstamped row is left as it was. */
     @Test
-    void setSalientSentences_stampsAnUnstampedRow() throws Exception {
+    void setSalientSentences_leavesAnUnstampedRowsIdAlone() throws Exception {
         seedUnstampedAspect("ss.pdf", "1.1.4");
-        assertThat(new AspectRepository(scope).setSalientSentences(T, "1.1.4", "[\"s\"]")).isEqualTo(1);
-        assertThat(aspectId("ss.pdf")).isEqualTo(collId);
+        new AspectRepository(scope).setSalientSentences(T, "1.1.4", "[\"s\"]");
+        assertThat(aspectId("ss.pdf")).as("the update does not stamp").isNull();
     }
 
     /** RDR-229 P4.1: a collection label names the rows that carry its id; a row with no id is not addressed by the label (the name column is gone). */
@@ -157,7 +160,8 @@ class Rdr229AspOpsUnstampedUpdateTest {
     }
 
     @Test
-    void upsertAspect_conflictBranch_stampsAnUnstampedRow() throws Exception {
+    void upsertAspect_ontoAnUnstampedRow_isRefusedByTheNameKeyWhileItExists() throws Exception {
+        // A3b: the id arbiter does not see a row whose id is NULL, so the insert meets the name key (kept until P4.1's drop): refused, not stamped
         seedUnstampedAspect("cf.pdf", "1.1.3");
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("collection", COLL);
@@ -168,12 +172,12 @@ class Rdr229AspOpsUnstampedUpdateTest {
         m.put("extractor_name", "x");
         m.put("doc_id", "1.1.3");
         m.put("source_uri", "file:///cf.pdf");
-        new AspectRepository(scope).upsertAspect(T, m);
-        assertThat(aspectId("cf.pdf")).isEqualTo(collId);
+        assertThatThrownBy(() -> new AspectRepository(scope).upsertAspect(T, m)).hasMessageContaining("document_aspects_tenant_col_path_uq");
+        assertThat(aspectId("cf.pdf")).isNull();
     }
 
     @Test
-    void importAspectsBatch_conflictBranch_stampsAnUnstampedRow() throws Exception {
+    void importAspectsBatch_ontoAnUnstampedRow_isRefusedByTheNameKeyWhileItExists() throws Exception {
         seedUnstampedAspect("cfb.pdf", "1.1.1");
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("collection", COLL);
@@ -184,8 +188,8 @@ class Rdr229AspOpsUnstampedUpdateTest {
         m.put("extractor_name", "x");
         m.put("doc_id", "1.1.1");
         m.put("source_uri", "file:///cfb.pdf");
-        new AspectRepository(scope).importAspectsBatch(T, List.of(m));
-        assertThat(aspectId("cfb.pdf")).isEqualTo(collId);
+        assertThatThrownBy(() -> new AspectRepository(scope).importAspectsBatch(T, List.of(m))).hasMessageContaining("document_aspects_tenant_col_path_uq");
+        assertThat(aspectId("cfb.pdf")).isNull();
     }
 
     // ── document_highlights ─────────────────────────────────────────────────────

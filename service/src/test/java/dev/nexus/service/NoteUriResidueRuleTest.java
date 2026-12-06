@@ -59,6 +59,7 @@ class NoteUriResidueRuleTest {
         pg = PgContainerHelper.start();
         try (Connection su = pg.createConnection("")) {
             PgContainerHelper.applyProductSchema(su);
+            dev.nexus.service.AspectIdTwinIndexFixture.ensure(su);
             // the name path is retired: a rename is the one-row rename, past the gate 3 latch
             su.setAutoCommit(true);
             LatchedRename.latch(DSL.using(su, SQLDialect.POSTGRES), false);   // production shape: the chunk name keys stay until P4.1
