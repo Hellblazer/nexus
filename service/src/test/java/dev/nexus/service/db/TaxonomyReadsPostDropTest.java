@@ -518,7 +518,8 @@ class TaxonomyReadsPostDropTest {
      * A static initializer that resolves a jOOQ column (as {@code META_NAME_KEY} did, by the string name of {@code taxonomy_meta.collection})
      * throws when P4.1 regenerates the classes without it, and NexusService then cannot build the repository for any route. Building the
      * repositories and reading on POST5 (the tests above) runs their class initialization, but the regenerated classes do not exist here, so
-     * this pins the cause: none of the four classes holds a jOOQ field, table or condition in a static field.
+     * this pins the cause: none of the five classes (the four taxonomy readers and {@code TaxonomyIdKey}) holds a jOOQ field, table or
+     * condition in a static field.
      */
     @Test
     void noTaxonomyReaderHoldsAJooqColumnInAStaticField() {
