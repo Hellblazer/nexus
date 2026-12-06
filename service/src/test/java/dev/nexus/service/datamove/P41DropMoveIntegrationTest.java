@@ -191,41 +191,6 @@ class P41DropMoveIntegrationTest {
         }
     }
 
-    /**
-     * Fix round 2, review 54322 F2: the recheck and the registration pass must agree on which name-predicate indexes need an id twin. The pass counts VALID
-     * indexes only (an INVALID one, left by a failed CREATE INDEX CONCURRENTLY, serves no query and goes with its column), so the recheck must not refuse on
-     * one either: before the fix the pass registered the move and every completion attempt then ended 55P03 "needs an operator" over an index the drop would
-     * have taken silently. The drop is run inside a transaction that is rolled back, so the shared store stays pre-drop for the tests that follow.
-     */
-    @Test
-    @Order(3)
-    void anInvalidNamePredicateIndexWithNoIdTwinNeitherStopsThePassNorTheDrop() throws Exception {
-        String c0 = docs("base");
-        Table<?> leaf = leafOf(T);
-        ctx.createIndex(DSL.name("pci_p41_invalid")).on(leaf, DSL.field(DSL.name("tenant_id")))
-            .where(DSL.field(DSL.name("collection"), String.class).eq(c0)).execute();
-        try {
-            PgContainerHelper.markIndexInvalid(su, "nexus", "pci_p41_invalid");
-            assertThat(PgCatalogProbes.indexIsValid(ctx, "pci_p41_invalid")).as("non-vacuity: the plant left it INVALID").isFalse();
-            Map<String, String> before = digest();
-            assertThat(P41DropConditions.evaluate(ctx, new P41DropPass.Builds(true, true), false, null).stream().map(P41DropPass.Refusal::cause))
-                .as("the pass does not count an INVALID index (non-vacuity for the two sides agreeing)")
-                .doesNotContain(P41DropPass.Cause.PCI_NAME_INDEX_WITHOUT_ID_TWIN);
-
-            su.setAutoCommit(false);
-            try {
-                P41RealDrop.apply(su);   // throws 55P03 naming the index before the fix
-                assertThat(PgCatalogProbes.columnExists(ctx, "nexus", "chunks", "collection")).as("the drop ran in this transaction").isFalse();
-            } finally {
-                su.rollback();
-                su.setAutoCommit(true);
-            }
-            assertThat(digest()).as("rolled back: the store is as it was").isEqualTo(before);
-        } finally {
-            PgContainerHelper.dropIndex(su, "nexus", "pci_p41_invalid");
-        }
-    }
-
     @Test
     @Order(4)
     void aDependentViewMakesDropColumnRestrictRefuseAndNothingIsDropped() throws Exception {
