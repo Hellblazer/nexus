@@ -7,6 +7,7 @@ import org.jooq.exception.DataAccessException;
 import org.jooq.impl.DSL;
 import org.jooq.impl.SQLDataType;
 
+import dev.nexus.service.PgCatalogProbes;
 import java.sql.Connection;
 import java.sql.SQLException;
 
@@ -26,19 +27,31 @@ public final class P41RealDrop {
     /** The store must be the stamped pre-drop store ({@link Rdr229PostDropSchemaFixture#bootPreDropStore}); the recheck refuses otherwise (55P03). */
     public static void apply(Connection su) throws SQLException {
         var ctx = DSL.using(su, SQLDialect.POSTGRES);
-        setBuilds(ctx, P41DropBuilds.ON);
+        setBuilds(ctx, P41DropBuilds.value());
         try {
             MoveSql.runOnComplete(su, P41DropMove.onComplete());
         } finally {
             try {
-                setBuilds(ctx, "");
+                setBuilds(ctx, DSL.inline(""));
             } catch (DataAccessException aborted) {
                 // the transaction is aborted: its rollback reverts the setting with it
             }
         }
     }
 
-    private static void setBuilds(org.jooq.DSLContext ctx, String value) {
-        ctx.select(DSL.function("set_config", SQLDataType.VARCHAR, DSL.val(P41DropBuilds.SETTING), DSL.val(value), DSL.inline(false))).fetch();
+    /**
+     * {@link #apply} unless an earlier step of the same store already ran it (the name column of {@code chunks} is gone): a class whose second leg goes on from the
+     * first one's store, and that can also run alone, calls this. Returns whether the drop ran here.
+     */
+    public static boolean applyIfPending(Connection su) throws SQLException {
+        if (!PgCatalogProbes.columnExists(DSL.using(su, SQLDialect.POSTGRES), "nexus", "chunks", "collection")) {
+            return false;
+        }
+        apply(su);
+        return true;
+    }
+
+    private static void setBuilds(org.jooq.DSLContext ctx, org.jooq.Field<String> value) {
+        ctx.select(DSL.function("set_config", SQLDataType.VARCHAR, DSL.val(P41DropBuilds.SETTING), value, DSL.inline(false))).fetch();
     }
 }

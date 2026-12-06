@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+    nexus-p2m1x.35 (review 54471 (d)): sets nexus.p41_drop_builds = 'on' as the default of a role and of a database, the way an administrator's ALTER ROLE / ALTER DATABASE
+    would, so P41DropMoveBuildsThroughWorkerIntegrationTest can prove that a default does not open the drop move's item 0 gate. Run by that test through
+    PgContainerHelper.runSuperuserTestChangelog; jOOQ OSS has no ALTER ROLE. The role is DmlUtilsTestFixtures.ADMIN, the database the one the changelog runs in.
+-->
+<databaseChangeLog
+    xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+    xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+        http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-4.4.xsd">
+
+    <changeSet id="p41-builds-defaults" author="nexus-p2m1x.35" runAlways="true">
+        <sql splitStatements="false" stripComments="false">
+ALTER ROLE nexus_admin_dmlutils SET nexus.p41_drop_builds = 'on';
+DO $d$
+BEGIN
+    EXECUTE format('ALTER DATABASE %I SET nexus.p41_drop_builds = ''on''', current_database());
+END
+$d$;
+        </sql>
+    </changeSet>
+</databaseChangeLog>

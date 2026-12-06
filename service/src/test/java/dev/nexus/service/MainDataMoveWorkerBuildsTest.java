@@ -16,6 +16,7 @@ import dev.nexus.service.db.BackendReaper;
 import dev.nexus.service.db.DmlUtilsInstaller;
 import java.sql.Connection;
 import java.time.Duration;
+import java.util.List;
 import java.util.function.Supplier;
 import org.jooq.DSLContext;
 import org.jooq.Record;
@@ -29,12 +30,12 @@ import org.testcontainers.containers.PostgreSQLContainer;
 /**
  * RDR-229 P4.1 (nexus-p2m1x.35, fix round 3: critic S1, review S4): the worker half of the drop move's gate, booted the way the engine boots it. The
  * drop's {@code on_complete} refuses unless the worker that runs it declares {@code Builds(true, true)}, and the engine's worker gets its declaration through
- * {@code Main.startDataMoveWorker} into {@code DataMoveWorker.create} into {@code new VerifyingFinisher(builds)}. The other tests of the gate build their worker
+ * {@code Main.startDataMoves} into {@code DataMoveWorker.create} into {@code new VerifyingFinisher(builds)}. The other tests of the gate build their worker
  * by hand with the finisher they want, so a break anywhere on that path left them green: this one goes through the engine's own factory.
  *
  * <p>The row is registered with no pass on the stamped pre-drop store, and the started worker (its own thread, a fast schedule) is waited for. A declared build
- * completes it and drops the name column; the engine's own production overload, which reads {@link NamePathRetired#builds()}, does what that
- * declaration says (refuses while {@code PRESENT} is false, completes once it is true); a worker made without a declaration (the five-argument create)
+ * completes it and drops the name column; the engine's own source, {@link NamePathRetired#builds()}, is what the pass and the worker both act on,
+ * and a flipped source reaches both (the pass is built by the same factory, never with a literal); a worker made without a declaration (the five-argument create)
  * never completes it.
  */
 class MainDataMoveWorkerBuildsTest {
@@ -46,6 +47,8 @@ class MainDataMoveWorkerBuildsTest {
     private DSLContext ctx;
     private AdminConnection admin;
     private DataMoveWorker worker;
+    private P41DropPass pass;
+    private final java.util.function.Supplier<P41DropPass.Builds> realSource = Main.buildsSource;
 
     @BeforeEach
     void boot() throws Exception {
@@ -61,6 +64,10 @@ class MainDataMoveWorkerBuildsTest {
 
     @AfterEach
     void stop() throws Exception {
+        Main.buildsSource = realSource;
+        if (pass != null) {
+            pass.close();
+        }
         if (worker != null) {
             worker.close();
         }
@@ -107,11 +114,48 @@ class MainDataMoveWorkerBuildsTest {
         assertThat(PgCatalogProbes.columnExists(ctx, "nexus", "chunks", "collection")).as("its real on_complete dropped the name column").isFalse();
     }
 
+    /**
+     * folio 54471 item 5: the engine starts the worker and the pass through {@code Main.startDataMoves}, which reads {@code Main.buildsSource} once. Flipped to a declared
+     * build, BOTH act on it: the pass reports it and the worker completes the row. Flipped to anything else, both report that and the worker refuses. A pass built with a
+     * literal {@code Builds(false, false)} (or a worker given a different value) fails here whatever the constants say.
+     */
     @Test
-    void theEnginesProductionOverloadDoesWhatNamePathRetiredBuildsSays() throws Exception {
+    void theEngineStartsThePassAndTheWorkerFromTheOneDeclarationItsSourceGives() throws Exception {
+        for (var declared : List.of(new P41DropPass.Builds(false, false), new P41DropPass.Builds(true, false), new P41DropPass.Builds(false, true))) {
+            Main.buildsSource = () -> declared;
+            var started = Main.startDataMoves(admin, new DmlUtilsInstaller(true), appName(), true, fast(), VERSION);
+            try {
+                assertThat(started.builds()).isEqualTo(declared);
+                assertThat(started.pass()).as("the pass started").isNotNull();
+                assertThat(started.pass().builds()).as("the pass was given the source's value %s", declared).isEqualTo(declared);
+                Record r = await(() -> row().get(DATA_MOVES.TRANSIENT_RETRIES) != null && row().get(DATA_MOVES.TRANSIENT_RETRIES) >= 1, "the worker's refusal under " + declared);
+                assertThat(r.get(DATA_MOVES.COMPLETED_AT)).as("the worker was given the source's value %s: not both facts, so the row's own gate refuses", declared).isNull();
+                assertThat(PgCatalogProbes.columnExists(ctx, "nexus", "chunks", "collection")).isTrue();
+            } finally {
+                started.worker().close();
+                started.pass().close();
+            }
+            ctx.update(DATA_MOVES).set(DATA_MOVES.TRANSIENT_RETRIES, 0).set(DATA_MOVES.LAST_TRANSIENT, (String) null).set(DATA_MOVES.LAST_TRANSIENT_AT, (java.time.OffsetDateTime) null).where(DATA_MOVES.LABEL.eq(P41DropMove.LABEL)).execute();
+        }
+        Main.buildsSource = () -> new P41DropPass.Builds(true, true);
+        var started = Main.startDataMoves(admin, new DmlUtilsInstaller(true), appName(), true, fast(), VERSION);
+        worker = started.worker();
+        pass = started.pass();
+        assertThat(pass.builds()).isEqualTo(new P41DropPass.Builds(true, true));
+        Record r = await(() -> row().get(DATA_MOVES.COMPLETED_AT) != null, "the worker to complete the drop row under a declared build");
+        assertThat(r.get(DATA_MOVES.FAILED_AT)).as("never failed: %s", r.get(DATA_MOVES.FAILURE)).isNull();
+        assertThat(PgCatalogProbes.columnExists(ctx, "nexus", "chunks", "collection")).as("the declared build dropped the name column").isFalse();
+    }
+
+    /** With the engine's own source (no flip) the declaration is {@code NamePathRetired.builds()}, and both halves act on it. */
+    @Test
+    void theEnginesOwnSourceIsNamePathRetiredBuilds_andBothHalvesActOnIt() throws Exception {
+        assertThat(Main.buildsSource.get()).isEqualTo(NamePathRetired.builds());
         boolean declared = NamePathRetired.builds().namePathRetired() && NamePathRetired.builds().b3Present();
-        worker = Main.startDataMoveWorker(admin, new DmlUtilsInstaller(true), appName(), true);
-        assertThat(worker).isNotNull();
+        var started = Main.startDataMoves(admin, new DmlUtilsInstaller(true), appName(), true, fast(), VERSION);
+        worker = started.worker();
+        pass = started.pass();
+        assertThat(pass.builds()).isEqualTo(NamePathRetired.builds());
 
         Record r = await(() -> row().get(DATA_MOVES.COMPLETED_AT) != null || row().get(DATA_MOVES.TRANSIENT_RETRIES) != null && row().get(DATA_MOVES.TRANSIENT_RETRIES) >= 1,
             "the production worker's first attempt on the row");

@@ -6,10 +6,14 @@ This is the operator's half of the arming Sam ruled on 2026-12-05 (ask `rdr229-p
 phases (E and F), so "every table" is true only once those have run. Once it completes, the way back is a
 point-in-time restore and nothing else (`docs/runbooks/rdr-229-p31-rollback.md` ends at its registration). On an install whose deploy
 sets `NX_IRREVERSIBLE_MOVE_ARM_REQUIRED`, the engine registers that move only after a row for it exists in
-`nexus.irreversible_move_arms`. Writing the row is the arm. In this release no engine registers the move at all: the registration pass
-refuses until the engine's build declares P4.0 stage B (`NamePathRetired.PRESENT`, false in this tree), so nothing below is live yet. Once a
-release declares it, an install that does not set `NX_IRREVERSIBLE_MOVE_ARM_REQUIRED` (a local one, CI) registers the move by itself when every other
-condition holds, and this runbook does not apply to it.
+`nexus.irreversible_move_arms`. Writing the row is the arm. The setting reads as **on** for `1`, `true`, `on` or `yes`, and as **off** for unset, blank, `0`, `false`, `off` or `no`
+(case does not matter, surrounding spaces are stripped, `MoveArming.armRequired`). Any other value is neither: the engine still boots, the registration pass refuses with
+`ARM_SETTING_INVALID`, and `/v1/status` leaves the key out (step 0).
+
+In this release no engine registers the move at all: the registration pass refuses until the engine's build declares P4.0 stage B (`NamePathRetired.PRESENT`, false in this tree)
+and the B3 requirements (`NamePathRetired.B3_PRESENT`, true in this tree), so nothing below is live yet. The refusals `NAME_PATH_NOT_RETIRED` and `B3_CONSTANT_ABSENT` have no
+operator remedy: they name a build constant, and only a release that sets it clears them. Once a release declares both, an install that does not set `NX_IRREVERSIBLE_MOVE_ARM_REQUIRED`
+(a local one, CI) registers the move by itself when every other condition holds, and this runbook does not apply to it.
 
 There is no `nx` verb and no HTTP route that writes the row. It is SQL, run as `nexus_admin`.
 
@@ -27,7 +31,8 @@ curl -s https://<engine host>/v1/status | jq .irreversible_move_arm_required
 - `true`: the engine waits for an arm row. Go on.
 - `false`: the engine would register the drop by itself. **Stop.** The held changeset (`vectors-093-1`) must not ship, or the drop
   registers at the engine's first boot that meets the other conditions, with no restore point taken.
-- key absent: the engine predates the field. Treat as `false`.
+- key absent: the engine predates the field, **or** its setting is neither on nor off (`ARM_SETTING_INVALID`: the route leaves the key out rather than guess). Treat as `false`, and
+  read the engine's deploy value before going on: a value from the list above makes the key appear.
 
 ## Step 1: check the drop is not already registered
 
@@ -42,6 +47,16 @@ Zero rows: go on. One row: the move is registered and the rollback window is clo
 Take a pgBackRest backup (or name a restore target) of the cloud database now, and note it: its backup label or the timestamp to
 restore to. This is the point the whole drop is undone to, so take it after the last change you want kept and before step 3. The
 table refuses a blank `restore_point`, so the row cannot be written without one.
+
+## Step 2b: check the arm table exists
+
+```sql
+SELECT 1 FROM public.databasechangelog WHERE id = 'vectors-093-1' AND exectype IN ('EXECUTED', 'RERAN', 'MARK_RAN');
+```
+
+One row: go on. Zero rows: `nexus.irreversible_move_arms` was never created on this store (the engine has not run changeset `vectors-093-1`), so the step 3 INSERT fails
+with 42P01, and the registering pass reports `ARMING_CHANGESET_UNRECORDED` (the same query, `armingChangesetRecorded`). Start an engine of this build so it runs its
+migrations, then check again.
 
 ## Step 3: write the arm row
 
@@ -66,12 +81,17 @@ SELECT label, registered_at, completed_at FROM nexus.data_moves WHERE label = 'r
 ```
 
 One row means the drop has registered and runs from here under the move worker. If after several minutes there is none, the pass is
-refusing for another reason: the engine logs one line per refusal naming the cause (a gate not latched, an index not valid, a
-predecessor move not complete). Fix that cause; the arm row stays valid.
+refusing for another reason (`P41DropPass.Cause` has 18; the ones an operator meets first: `ARMING_CHANGESET_UNRECORDED` (step 2b), `ARM_SETTING_INVALID` (the deploy value is
+neither on nor off), `ARM_ROW_ABSENT` (the setting requires a row and step 3 wrote none for this label), `GATE3_NOT_LATCHED`, `ID_UNIQUE_INDEX_NOT_VALID`, `REEMBED_MOVE_INCOMPLETE`;
+`NAME_PATH_NOT_RETIRED` and `B3_CONSTANT_ABSENT` have no remedy short of a release). The pass logs one WARN `event=p41_drop_refused cause=<cause> detail="..."` per distinct (cause, detail) per engine boot, and nothing on
+the later ticks that find the same thing, so search the engine log from the last boot, not the last few minutes. The cause names what is wrong (a gate not latched, an index not
+valid, a predecessor move not complete). Fix that cause; the arm row stays valid.
 
 ## Taking it back
 
-Before step 4's row appears, delete the arm row to stop the registration:
+Before step 4's row appears, delete the arm row to stop the registration. This is a race, not a guarantee: the pass reads the arm row without a lock, and while it is refused it ticks
+once a minute (`REFUSED_POLL`), so the window is about one minute at best, and a delete that commits after the pass has read the row and before it inserts the move does not stop
+that tick. Check step 4's query after the delete; if the row is there, the registration won, and the only ways back are the pause and the restore point below.
 
 ```sql
 DELETE FROM nexus.irreversible_move_arms WHERE move_label = 'rdr229-p41-drop';
@@ -95,22 +115,27 @@ start against the store.** Such an engine still reads and writes the collection 
 
 - **The row is registered and open.** What this tree's code does, and what it cannot say. The row carries its own `on_complete`, and a worker works every open row of
   `nexus.data_moves` with no filter on the label. The text opens with a stage-B gate: it refuses with 55P03 ("the engine running this move does not carry P4.0
-  stage B ...") unless the transaction carries `nexus.p41_drop_builds = 'on'`, which only a worker built with stage B sets, and only for a move whose text reads
-  it. In this tree a worker that declares no builds (the five-argument create), an engine built with neither stage-B fact, a row an administrator inserted by hand
+  stage B ...") unless the transaction carries `nexus.p41_drop_builds = 'on:<pid>'` (the backend pid of the session that runs the text; the worker sets it with a transaction-local
+  `set_config`), which only a worker built with stage B sets, and only for a move whose text carries the gate block. The gate compares the whole value, so a role or database default of
+  the setting (`ALTER ROLE ... SET`, `ALTER DATABASE ... SET`) does not open it: `current_setting` does read such a default, but no default can name the pid of a session that
+  has not connected yet. (`pg_settings.source` cannot tell a default from a transaction-local value, since a custom setting has no `pg_settings` row; the pid is why the gate does not need it.) In this tree a worker that declares no builds (the five-argument create), an engine built missing either stage-B fact (`NamePathRetired.PRESENT` or `B3_PRESENT`), a row an administrator inserted by hand
   and a worker of a mixed fleet that lacks the code all end at that text: it refuses, changes nothing, writes no `failed_at`, and retries at the backoff, and this
   tree's failure handler flags the move "needs an operator" at the third attempt. The binaries from before this change are not in this tree. Whether one of them
   reaches the third attempt, and whether it ends in-flight index builds before each attempt (this tree's worker does not for this move: it waits for them,
   `ChunkFamily.waitsForIndexBuilds`), is unknown here. Treat an older engine serving this store as a risk of both. A stage-B engine's worker completes the move when
   it reaches the row. Do not leave an older engine serving.
 - **A row registered before the gate.** The row's text is stored at registration and `registerIfAbsent` does nothing once the row exists, so a row a build without
-  the gate registered keeps a text that nothing checks. The registration pass does not call such a row armed: while the row is open and its `on_complete` does not read
-  `nexus.p41_drop_builds` it reports `ROW_TEXT_LACKS_BUILDS_GATE` (log event `p41_drop_refused`) at every boot. No such row can exist outside a development database
-  while `NamePathRetired.PRESENT` is false. The way out is the replacement path below (a new move that supersedes it).
+  the gate registered keeps a text that nothing checks. The registration pass does not call such a row armed: while a worker can still run the row (not complete, not failed, and no other row's `supersedes` names it; a **paused** row counts, since
+  a pause is a hold) and its `on_complete` does not carry the gate block of `p41-drop-on-complete.sql` exactly (a comment that names `nexus.p41_drop_builds` does not count) it reports
+  `ROW_TEXT_LACKS_BUILDS_GATE` (log event `p41_drop_refused`) at every boot. No such row can exist outside a development database while `NamePathRetired.PRESENT` is false. The way out is the
+  replacement path below: a new move whose `supersedes` names `rdr229-p41-drop` takes the row out of the worker's open set, and the pass then finds the row and reports nothing. A failed row is
+  out of it as well. Un-pausing does not clear the refusal.
 - **The row is complete.** The columns the older engine queries are gone (42703). The gate does not help here; only the restore point does.
 
 Do not flip the engine tag back, and do not run the P3.1 down-step: every rollback guard (the P3.1 down-step and re-add, and the
 `<rollback>` blocks of vectors-068, vectors-088, vectors-090, vectors-091, vectors-092 and vectors-093) refuses with SQLSTATE 55000 as soon as a row labelled
-`rdr229-p41-drop` exists, in any state, completed or failed or open. That refusal is the point of the guards, not a fault. (vectors-091, 092 and 093 matter because a
+`rdr229-p41-drop` exists, in any state, completed or failed or open. That refusal is the point of the guards, not a fault. The guards stop a rollback or a down-step. Nothing stops an older engine from
+starting against the store; that is held by what you deploy. (vectors-091, 092 and 093 matter because a
 rollback runs the newest changesets first: without their guards a rollback would delete the reembed move's row and the jobs' source models before vectors-090 refused.)
 
 The way back is the point-in-time restore of step 2, and only that. Restore the database to the backup label or timestamp you noted
@@ -133,32 +158,43 @@ SELECT application_name, count(*) AS backends, min(backend_start) AS since
 ```
 
 The engine sets this itself: it names every connection of its pool `nexus-service/<release>/<nonce>` (`BackendReaper.newApplicationName`, set on the pool in `Main`).
-`<release>` is the engine's stamped release (`dev` when it carries none) and `<nonce>` is eight hex digits per boot, so one row is one boot of one engine. The engine's singleton-lock
-session carries the same name with `/singleton-lock`. Every release in the list must be one that ships stage B (the release notes name it). A session that is not yours (a `psql`, a
+`<release>` is the engine's stamped release (`dev` when it carries none) and `<nonce>` is eight hex digits per boot, so one boot of one engine is **two** rows: the pool's, and the
+singleton-lock session's, which carries the same name with `/singleton-lock`. Every release in the list must be one that ships stage B (the release notes name it). A session that is not yours (a `psql`, a
 backup) and whose name does not begin `nexus-service/` may be an engine from before the engine named its connections: find its host before arming.
 
-A local install runs one engine: the engine singleton lock (`EngineSingletonLock`, nexus-5tykh) refuses a second engine on the same database, unless the operator opted out of the lock
-or a pooler is configured. The check there is the one row of the engine you started.
+The engine singleton lock (`EngineSingletonLock`, nexus-5tykh) is on by default on every install, cloud included: it refuses a second engine on the same database unless the operator set
+`NX_ENGINE_SINGLETON_LOCK=off` or a pooler is configured (`NX_PGBOUNCER_ADMIN_URL`, where the lock is skipped with a WARN). Where it is on, the check is the two rows of the one engine; a
+third row of another release is a second engine that opted out.
 
 ## The move is paged or failed
 
 The move's `on_complete` runs in one transaction and rolls back whole on any error, so a refusal changes nothing. The page
-(`/v1/status` `boot_work`, `nx doctor`) names the cause. Read the SQLSTATE in the recorded error:
+(`/v1/status` `boot_work`, `nx doctor`) shows the SQLSTATE, the step, `bound_ms` and the retries, and not the message: the route is unauthenticated, so the message
+(which can name an object or a key) is kept off it (`MoveReasons`, `StatusHandler`). The full text is in the engine log: `event=data_move_blocked` and
+`event=data_move_needs_operator` carry it as `reason=`, `event=data_move_failed` as `error=` (`MoveEvents`). It is also in the table, read as `nexus_admin`:
+`nexus.data_moves.last_transient` while the move is retrying, `nexus.data_moves.failure` once it has failed. Read the SQLSTATE from the page, then the message from there:
 
-- **55P03, a precondition is not met.** The message names it: the engine running the move does not carry stage B (the gate above: its worker did not set
-  `nexus.p41_drop_builds`; an engine of the stage-B build completes the move, and an older engine must not be serving), an id unique index absent or INVALID, a
+- **55P03, a precondition is not met.** The message (in the log or the table, not on the page) names it: the engine running the move does not carry stage B (the gate above: its worker did not set
+  `nexus.p41_drop_builds` to `on:<its pid>`; an engine of the stage-B build completes the move, and an older engine must not be serving), an id unique index absent or INVALID, a
   supporting index missing for an id key (the message lists the key), a stamp or id `NOT NULL` CHECK missing or not validated (it lists each by name), a name-key index
   with no id twin (a VALID `pci_` index over a name predicate with no VALID id twin; an INVALID one is not counted, as the registration pass does not count it).
-  Nothing is lost by waiting; the move retries at its backoff (30 s, doubling to 15 min) and is flagged "needs an operator" from the third failure. Clear the named
-  precondition: the engine's own index pass builds the id indexes (restart the engine, or wait for its next pass), and the stamp moves or the CHECK validation clear the
-  others. The next retry completes the move; no reset is needed.
-  A refusal the move's own text raises (the gate, the recheck) waited on no lock, so the page and the `data_move_needs_operator` event name no bound (`bound_ms` is `-`);
-  a bound is named only when the server's own lock timeout or statement timeout fired.
+  Nothing is lost by waiting; the move retries at its backoff (30 s, doubling to 15 min) and is flagged "needs an operator" from the third failure. The rechecks of the text (item 1) that raise it are, in order:
+  an id key with no supporting index; a chunk leaf with no valid unique id key; `idx_chunk_orphaned_at_id_chash_uq` missing or invalid; one of the four id foreign keys missing or not
+  validated (`fk_catalog_chunks_chunk_id`, `chunk_orphaned_at_chunk_id_fk`, `topic_assignments_chunk_id_fk`, `chunks_collection_id_fk`); one of the five id indexes of `IdUniqueIndexPass`
+  missing, not valid or not ready; a stamp or id `NOT NULL` CHECK missing or not validated.
+  Clear the named one. The engine's own index pass builds the id **indexes** (restart the engine, or wait for its next pass), and the stamp moves or a CHECK validation clear the CHECKs.
+  The four id foreign keys are not the index pass's: they come from changesets the engine runs at boot (self-retrying, so a restart of an engine that carries them tries again). A foreign key
+  present but NOT VALID is validated by hand, `ALTER TABLE nexus.<table> VALIDATE CONSTRAINT <name>` as `nexus_admin`; one that is absent means its changeset has not run, so read
+  `databasechangelog` and the engine's migration log for it rather than creating it by hand. The next retry completes the move; no reset is needed.
+  Two kinds of 55P03 look alike. A refusal the move's own text raises (the gate, the recheck) has " refused: " in its message and waited on no lock, so the page and the
+  `data_move_needs_operator` event name no bound (`bound_ms` is `-` in the log and null on `/v1/status`). A real lock timeout, a wait of 700 ms behind a lock holder that ran out,
+  carries `bound_ms` 700 and no " refused: ". Read the message in the log or the table first: a timeout needs no precondition fixed, only the holder gone (a long transaction, a
+  DDL), and it retries by itself.
 - **2BP01, an object depends on a name column.** An operator's view, rule or policy, a trigger whose column list or `WHEN` names the column, or a foreign key of another table that
   references it sits over `chunks.collection`, `catalog_document_chunks.collection`, `chunk_orphaned_at.collection` or `topic_assignments.source_collection`. The error names the
   object, and the move is flagged "needs an operator" on the first failure, because it will not go away by itself. A probe reads
   the dependencies before any table lock is taken, so waiting here does not stall writers. Drop the object (`DROP VIEW ...`); the
-  next tick completes the move. Re-create the object over the id column afterwards if you still need it. An index is not a cause: an index, CHECK or key over a dropped column
+  first retry after it is the move's 30 s backoff (not the next tick), and that attempt completes the move. Re-create the object over the id column afterwards if you still need it. An index is not a cause: an index, CHECK or key over a dropped column
   depends on it automatically and is dropped with it, silently. `DROP COLUMN ... RESTRICT` refuses only an object that depends on the column by a normal dependency, and the
   probe reads `pg_depend` for exactly those.
 - **57014, the statement timed out.** The attempt ran past the move's `statement_timeout_ms` (1400 ms, registered with the move;
@@ -167,7 +203,9 @@ The move's `on_complete` runs in one transaction and rolls back whole on any err
   rule is to raise `statement_timeout_ms` alone to 4000 after two timeouts and record why. The registered row cannot be edited: RDR-246 does not edit a registered parameter, and
   the engine's registration (`registerIfAbsent`, `ON CONFLICT (label) DO NOTHING`) does nothing once the row exists, so a new engine release does not change it either. The path is a
   superseding move (below), with `statement_timeout_ms` set to 4000.
-- **P0001, the move failed.** A post-condition at the end of the move (item 10 of its text) raises a plain exception, and the worker writes `failed_at`. (A missing supporting
+- **Any other SQLSTATE, the move failed.** In `on_complete` only 55P03, 57014 (and the other timeout and shutdown states 57P01 to 57P03), 40P01, 40001, a connection error (class 08)
+  or a resource error (class 53) are retried, and 2BP01 for this move as above; every other state is permanent (`DataMoveFailureClassifier`). The usual one is **P0001**: a post-condition
+  at the end of the move (item 10 of its text) raises a plain exception. The worker writes `failed_at`. (A missing supporting
   index and a name-key index with no id twin are not this: both are 55P03 above.) A failed move stays failed across restarts and is not
   retried. Its row still exists, so **it blocks every rollback guard** as above. The fix is the one RDR-246 gives for any failed move
   ("Changing a move"): a new changeset whose one INSERT registers a replacement move and names the failed label in `supersedes`.
@@ -186,6 +224,10 @@ and never by prefix:
 - the retry of 2BP01 as "needs an operator" (`DataMoveFailureClassifier.operatorObject`): without it 2BP01 is a permanent failure and the move needs another superseding move;
 - finishing on an empty store with no worker libraries (`DataMoveWorker.EMPTY_STORE_FINISHABLE`).
 
-The engine release that registers the replacement must add its label to those three; a replacement registered by SQL alone runs without them. The stage-B gate is the exception:
+The engine release that registers the replacement must add its label to those three; a replacement registered by SQL alone runs without them. One consequence needs a decision
+before a SQL-only replacement at `statement_timeout_ms` 4000: a move outside `ChunkFamily.waitsForIndexBuilds` ends in-flight index builds at each attempt, and its completion lock wait is half the
+statement bound (2000 ms; a move that waits is held to 900 ms, `VerifyingFinisher.WAITING_LOCK_TIMEOUT_CEILING_MS`). 2000 ms is past PostgreSQL's 1 s `deadlock_timeout`, so a `CREATE INDEX CONCURRENTLY`
+that starts inside that wait can be chosen as the deadlock victim. The engine does not cap this for any other label (it is every chunk-family move's behaviour, not this move's), so
+prefer the engine-release route above, which gives the replacement the wait and the 900 ms cap. The stage-B gate is the exception:
 it is keyed on the move's text, so a replacement that carries this engine's `on_complete` is still gated, and a replacement whose text lacks the gate is not this move's text and is
 not covered by this runbook.

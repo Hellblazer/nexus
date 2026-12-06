@@ -75,6 +75,7 @@ class CompletionCheckPostDropBootTest {
     @Order(1)
     void onPost2TheRestartedEngineSamplesEveryLabelCompleteAndLiftsTheFloor() throws Exception {
         try (Connection su = store.superuser()) {
+            dev.nexus.service.datamove.P41RealDrop.applyIfPending(su);   // the drop move's real on_complete first (the redefined function bodies and the chunk family's names); the fixture's shape goes on top of it. Leg 2 goes on from leg 1's store, so it is already done there.
             Rdr229PostDropSchemaFixture.apply(Shape.POST2, su);
         }
         store.restartEngine();
@@ -89,6 +90,7 @@ class CompletionCheckPostDropBootTest {
     void onPost5TheRestartedEngineSamplesEveryLabelCompleteAndLiftsTheFloor() throws Exception {
         store.stopEngine();
         try (Connection su = store.superuser()) {
+            dev.nexus.service.datamove.P41RealDrop.applyIfPending(su);   // the drop move's real on_complete first (the redefined function bodies and the chunk family's names); the fixture's shape goes on top of it. Leg 2 goes on from leg 1's store, so it is already done there.
             Rdr229PostDropSchemaFixture.apply(Shape.POST5, su);
         }
         store.restartEngine();
