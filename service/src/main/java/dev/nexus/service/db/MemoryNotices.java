@@ -4,6 +4,7 @@ package dev.nexus.service.db;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import org.jooq.Condition;
 import org.jooq.DSLContext;
 import org.jooq.Field;
 import org.jooq.exception.DataAccessException;
@@ -27,6 +28,8 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BiFunction;
 import java.util.function.Supplier;
 
+import static dev.nexus.service.jooq.nexus.Tables.TUPLES;
+
 /**
  * RDR-264 Step 4: the engine's write notices for the T2 projects {@code threads} and {@code asks}. A write that changes
  * what a board reader sees posts one notice per changed title to {@code notice/memory/<project>}, from inside its own
@@ -44,6 +47,8 @@ public final class MemoryNotices {
     /** {@code ts} as a notice shows it: ISO-8601 UTC with six fractional digits, the column's precision. */
     private static final DateTimeFormatter TS =
         DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss.SSSSSS'Z'").withZone(ZoneOffset.UTC);
+    /** The name of the notice template (the one {@code max_live_rows} count that skips its reconcile rows). */
+    static final String NOTICE_TEMPLATE = "notice/memory/<project>";
     /** The projects a board reader watches. */
     private static final Set<String> PROJECTS = Set.of("threads", "asks");
 
@@ -98,11 +103,6 @@ public final class MemoryNotices {
         return new MemoryNotices(() -> null);
     }
 
-    /** The key of the advisory lock that serialises the reconcile notice of one subspace ({@link BoardTopicLock}'s two-key form). */
-    public static String reconcileLockKey(String subspace) {
-        return subspace + "/reconcile";
-    }
-
     public static String subspaceOf(String project) {
         return "notice/memory/" + project;
     }
@@ -117,6 +117,10 @@ public final class MemoryNotices {
      * returns the subspaces it wrote (empty when it wrote none). The notices go in under one savepoint, in the order
      * given, each stamped {@code clock_timestamp()} at its own insert.
      *
+     * <p>A subspace at its {@code max_live_rows} refuses a notice with {@link MaxLiveRowsExceededException}: that is not a
+     * failure. The write stops posting to that subspace in this transaction, logs {@code event=memory_notice_cap
+     * reason=cap} once, and posts one {@code reconcile} notice for the project in its place ({@link #reconcile}).
+     *
      * <p>This method catches exactly two things: a {@link TupleException} (the declared tuple refusals) and a database
      * error ({@link DataAccessException}), raised by a notice insert or by the {@link Probe}. Either one rolls back to
      * the savepoint (the notices of this call go with it), logs {@code event=memory_notice_failed}, and returns, so the
@@ -130,24 +134,89 @@ public final class MemoryNotices {
         }
         TupleWritesWithin within = new TupleWritesWithin(repo);
         Set<String> posted = new LinkedHashSet<>();
+        Set<String> stopped = new LinkedHashSet<>();   // the projects whose subspace refused a notice: no more are posted to it
         Savepoint sp = ctx.connectionResult(c -> c.setSavepoint());
         Change current = null;
         try {
             for (Change c : changes) {
-                if (!watches(c.project())) {
+                if (!watches(c.project()) || stopped.contains(c.project())) {
                     continue;
                 }
                 current = c;
-                insert(ctx, within, tenant, c, false);
-                posted.add(subspaceOf(c.project()));
+                try {
+                    insert(ctx, within, tenant, c, false);
+                    posted.add(subspaceOf(c.project()));
+                } catch (MaxLiveRowsExceededException e) {
+                    // Raised before the insert, so nothing is half written and the savepoint holds the notices so far.
+                    stopped.add(c.project());
+                    logCap(tenant, c.project(), "cap");
+                    probe.afterCapRefusal(subspaceOf(c.project()));
+                }
             }
             ctx.connection(c -> c.releaseSavepoint(sp));
-            return posted;
         } catch (TupleException | DataAccessException e) {
             ctx.connection(c -> c.rollback(sp));
             logFailed(tenant, current, e);
             return Set.of();
         }
+        for (String project : stopped) {
+            if (reconcile(ctx, within, tenant, project)) {
+                posted.add(subspaceOf(project));
+            }
+        }
+        return posted;
+    }
+
+    /** The key of the advisory lock that serialises the reconcile notice of one subspace ({@link BoardTopicLock}'s two-key form). */
+    public static String reconcileLockKey(String subspace) {
+        return subspace + "/reconcile";
+    }
+
+    /** The {@code op} dimension of a notice is {@code reconcile}. */
+    static Condition isReconcile() {
+        return DSL.jsonbGetAttributeAsText(TUPLES.DIMS, "op").eq("reconcile");
+    }
+
+    /**
+     * The live-row count of {@code max_live_rows} skips the reconcile rows, in the notice template only (no other template
+     * has an {@code op} dimension), so the cap bounds the upsert and delete notices and a live reconcile row adds one.
+     */
+    static Condition countsTowardCap(String template) {
+        return NOTICE_TEMPLATE.equals(template)
+            ? DSL.coalesce(DSL.jsonbGetAttributeAsText(TUPLES.DIMS, "op"), "").ne("reconcile") : DSL.noCondition();
+    }
+
+    /**
+     * One {@code reconcile} notice for the project, in its own savepoint: it takes {@code pg_advisory_xact_lock} on (tenant,
+     * subspace, reconcile) under {@code lock_timeout = 2s} (and restores the prior setting once it holds the lock, since a
+     * RELEASE SAVEPOINT keeps a SET LOCAL), deletes the live reconcile row, and inserts the new one, exempt from the cap,
+     * with a new nonce. Two writers at the cap at once serialise on the lock, so at most one reconcile row is live. A
+     * failure (the lock wait included) rolls back to the savepoint and is logged as {@code memory_notice_failed}; the
+     * write is not refused. Answers whether the notice went in.
+     */
+    private boolean reconcile(DSLContext ctx, TupleWritesWithin within, String tenant, String project) {
+        String subspace = subspaceOf(project);
+        Change c = new Change(project, null, Op.RECONCILE, null);
+        Savepoint sp = ctx.connectionResult(x -> x.setSavepoint());
+        try {
+            String prior = ctx.select(DSL.function("current_setting", String.class, DSL.val("lock_timeout"))).fetchOne(0, String.class);
+            setLockTimeout(ctx, "2s");
+            BoardTopicLock.lock(ctx, tenant, reconcileLockKey(subspace));
+            setLockTimeout(ctx, prior);
+            ctx.deleteFrom(TUPLES).where(TUPLES.TENANT_ID.eq(tenant)).and(TUPLES.SUBSPACE.eq(subspace)).and(isReconcile()).execute();
+            insert(ctx, within, tenant, c, true);
+            ctx.connection(x -> x.releaseSavepoint(sp));
+            return true;
+        } catch (TupleException | DataAccessException e) {
+            ctx.connection(x -> x.rollback(sp));
+            logFailed(tenant, c, e);
+            return false;
+        }
+    }
+
+    /** {@code SET LOCAL lock_timeout}: {@code set_config(..., true)} binds the value, which {@code SET LOCAL} cannot. */
+    private static void setLockTimeout(DSLContext ctx, String value) {
+        ctx.select(DSL.function("set_config", String.class, DSL.val("lock_timeout"), DSL.val(value), DSL.val(true))).fetch();
     }
 
     /**
@@ -210,6 +279,10 @@ public final class MemoryNotices {
         } catch (JsonProcessingException e) {
             throw new IllegalStateException(e);
         }
+    }
+
+    private static void logCap(String tenant, String project, String reason) {
+        log.warn("event=memory_notice_cap tenant={} project={} subspace={} reason={}", tenant, project, subspaceOf(project), reason);
     }
 
     private static void logFailed(String tenant, Change c, RuntimeException e) {

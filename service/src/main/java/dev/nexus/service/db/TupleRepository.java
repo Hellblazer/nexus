@@ -789,7 +789,8 @@ public final class TupleRepository {
         if (maxLiveRows == null) {
             return;
         }
-        Condition live = TUPLES.CONSUMED_AT.isNull().and(TUPLES.EXPIRES_AT.gt(DSL.currentOffsetDateTime()));
+        Condition live = TUPLES.CONSUMED_AT.isNull().and(TUPLES.EXPIRES_AT.gt(DSL.currentOffsetDateTime()))
+                .and(MemoryNotices.countsTowardCap(p.template().name()));   // RDR-264: the notice template's reconcile rows are not counted
         Integer liveCount = ctx.selectCount().from(TUPLES)
                 .where(TUPLES.TENANT_ID.eq(tenant).and(TUPLES.SUBSPACE.eq(p.subspace())).and(live))
                 .fetchOne(0, Integer.class);
