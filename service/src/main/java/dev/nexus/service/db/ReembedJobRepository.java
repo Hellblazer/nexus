@@ -412,7 +412,7 @@ public final class ReembedJobRepository {
      * that job. A target that is the SOURCE of a job still in a lock state is being drained by it; filling it from
      * another job would race the drain. Either is {@link JobLockHeld} naming that job.
      */
-    private void requireNotHeldFromTheOtherSide(DSLContext ctx, String tenant, String source, String target) {
+    void requireNotHeldFromTheOtherSide(DSLContext ctx, String tenant, String source, String target) {
         var intoSource = ctx.select(REEMBED_JOBS.JOB_ID, REEMBED_JOBS.STATE).from(REEMBED_JOBS)
             .where(REEMBED_JOBS.TENANT_ID.eq(tenant))
             .and(ck().eqHistory(tenant, REEMBED_JOBS.TARGET_COLLECTION, REEMBED_JOBS.TARGET_COLLECTION_ID, source))
