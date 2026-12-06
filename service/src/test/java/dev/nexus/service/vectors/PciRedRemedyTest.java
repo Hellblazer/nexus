@@ -36,7 +36,7 @@ class PciRedRemedyTest {
     /**
      * Sam chose option 1 of ask canary-remedy-pick: a read-only production read decides the remedy. The read (T2
      * conexus/canary-1-87-pci-read-2026-12-06) found code__1-87's leaf at (16,64) with ring recall 0.954 at ef 600 and 0.966 at
-     * ef 1000, document-vector recall 1.0, and exact routing at 565 ms p50 against 14 to 19 ms. REBUILD at (32,200) ships.
+     * ef 1000, document-vector recall 1.0, and exact routing at 565 ms p50 warm (14.3 s for the cold first query). REBUILD at (32,200) ships.
      */
     @Test
     void theChoicePoint_shipsRebuildAt32And200_byDefault() {
