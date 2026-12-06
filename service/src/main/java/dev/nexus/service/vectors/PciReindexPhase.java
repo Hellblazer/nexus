@@ -174,22 +174,27 @@ final class PciReindexPhase {
     }
 
     /**
-     * REINDEX {@code subject}'s index for {@code r}, then its fresh anchor, then (a bulk delete) the leaf's VACUUM, then
-     * the canary again.
-     *
-     * @return whether the REINDEX finished
+     * The registry's current label for {@code collectionId} on {@code leaf}, as the pass's counting transaction read it into
+     * {@code idLabels} (keyed by {@link PciCatalog#idKey}), or null when it read none. The canary's id targets are named by it.
      */
-    boolean reindexOne(PciBuilderSession.Pass pass, PciReindexState.Subject subject, Reindex r) {
-        return reindexOne(pass, subject, r, null);
+    static String idLabel(Map<String, String> idLabels, Leaf leaf, long collectionId) {
+        return idLabels == null ? null : idLabels.get(PciCatalog.idKey(leaf.model(), leaf.tenant(), collectionId));
     }
 
     /**
-     * As above, with {@code idLabel}: the registry's current label for an id index's collection, read by the pass's counting transaction
-     * (null for a name index, or an id the pass did not read). The REINDEX names an id index's collection {@code "#id:<id>"}
-     * ({@link PciReindexState#collectionLabel}), which is no registry label; the canary's id target resolves its label to the id as the
-     * serving path does, so it is given this one, and an id index with none is not re-measured, as {@code runCanaries} skips it.
+     * REINDEX {@code subject}'s index for {@code r}, then its fresh anchor, then (a bulk delete) the leaf's VACUUM, then
+     * the canary again.
+     *
+     * <p>{@code idLabels} are the registry labels the pass's counting transaction read, by {@link PciCatalog#idKey} (null reads as
+     * none). The REINDEX names an id index's collection {@code "#id:<id>"} ({@link PciReindexState#collectionLabel}), which is no
+     * registry label; the canary's id target resolves its label to the id as the serving path does, so it is given the label read for
+     * the subject's id, and an id index with none is not re-measured, as {@code runCanaries} skips it.
+     *
+     * @return whether the REINDEX finished
      */
-    boolean reindexOne(PciBuilderSession.Pass pass, PciReindexState.Subject subject, Reindex r, String idLabel) {
+    boolean reindexOne(PciBuilderSession.Pass pass, PciReindexState.Subject subject, Reindex r, Map<String, String> idLabels) {
+        Long subjectId = subject.index().collectionId();
+        String idLabel = subjectId == null ? null : idLabel(idLabels, subject.leaf(), subjectId);
         if (r.trigger() == PciReconcilePlanner.Trigger.REBUILD_ROLLBACK) {
             return retryRollback(pass, subject, r, idLabel);
         }
@@ -231,7 +236,7 @@ final class PciReindexPhase {
                         remeasure(pass, subject, r, wasRed, id, measured);
                     } else {
                         log.info("event=pci_canary_skipped stage=after_reindex index={} reason=no_label detail=\"the pass read no "
-                            + "registry label for the id; the next scheduled run measures it\"", name);
+                            + "registry label for the id; a scheduled run measures it once a pass reads its label again\"", name);
                     }
                 }
                 return true;
