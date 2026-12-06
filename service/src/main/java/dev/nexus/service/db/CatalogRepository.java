@@ -13745,6 +13745,7 @@ public final class CatalogRepository {
         if (rows == null || rows.isEmpty()) return new ImportCollectionsResult(0, List.of(), List.of());
         var freshRows = new java.util.concurrent.atomic.AtomicReference<List<Map<String, Object>>>(List.of());
         return CollectionMint.refusingRace(tenantScope, tenant, () -> tenantScope.withTenant(tenant, ctx -> {
+            lockCollectionImport(ctx, tenant);
             var refusals = new ImportLabelRefusals();
             for (var coll : rows) CollectionMint.refuseSuppliedId(coll);
             // RDR-229 P4.1 step 5 (restore-ids, A5): once the registry is id-only a tombstone and a live row may share a label, so the collapse is by (label, state) and a label
@@ -13815,6 +13816,7 @@ public final class CatalogRepository {
             if (idOnly) fresh.stream().filter(CatalogRepository::isTombstoneRow).forEach(c -> tombstonedLabels.add(s(c, "name")));
             List<Map<String, Object>> liveAfterTombstone = fresh.stream().filter(c -> !isTombstoneRow(c) && tombstonedLabels.contains(s(c, "name"))).toList();
             List<Map<String, Object>> firstPass = fresh.stream().filter(c -> !liveAfterTombstone.contains(c)).toList();
+            var stampedTombstones = new ArrayList<Object[]>();
             for (List<Map<String, Object>> pass : List.of(firstPass, liveAfterTombstone))
             for (int start = 0; start < pass.size(); start += chunkSize) {
                 var batch = pass.subList(start, Math.min(start + chunkSize, pass.size()));
@@ -13832,21 +13834,36 @@ public final class CatalogRepository {
                 for (Map<String, Object> coll : batch) {
                     insert = insert.values(importInsertValues(tenant, coll, idOnly));
                 }
-                var landed = insert.onConflict(CATALOG_COLLECTIONS.TENANT_ID, CATALOG_COLLECTIONS.NAME)
+                var landedRows = insert.onConflict(CATALOG_COLLECTIONS.TENANT_ID, CATALOG_COLLECTIONS.NAME)
                       .where(CollectionIdReads.liveLabelConflict())  // RDR-229 G15 (see upsertCollection)
                       .doNothing()
-                      .returning(CATALOG_COLLECTIONS.NAME)
-                      .fetch(CATALOG_COLLECTIONS.NAME);
+                      .returning(CATALOG_COLLECTIONS.NAME, CATALOG_COLLECTIONS.COLLECTION_ID)
+                      .fetch();
+                List<String> landed = landedRows.map(r -> r.get(CATALOG_COLLECTIONS.NAME));
                 // RDR-229 P3.1: rows inserted live above; the tombstones are stamped once the whole chunk is in, so a
                 // successor in the same chunk (after its predecessor) resolves, and a missing one gives the row's own id.
-                for (Map<String, Object> coll : batch) {
-                    if (landed.contains(s(coll, "name"))) {
-                        CollectionTombstones.stampTombstone(ctx, tenant, s(coll, "name"), nne(s(coll, "superseded_by")));
+                if (idOnly) {
+                    // a label can be shared now: the row just written is found by the id the INSERT returned (one row per label and state in a pass), and stamped again after the
+                    // last pass, so a successor inserted later in the batch (a live row of a label whose tombstone went in first) is the one it names
+                    var idByName = new java.util.HashMap<String, Long>();   // a label lands once per pass: a pass holds one row of it
+                    for (var r : landedRows) idByName.put(r.get(CATALOG_COLLECTIONS.NAME), r.get(CATALOG_COLLECTIONS.COLLECTION_ID));
+                    for (Map<String, Object> coll : batch) {
+                        Long id = isTombstoneRow(coll) ? idByName.get(s(coll, "name")) : null;
+                        if (id == null) continue;
+                        CollectionTombstones.stampTombstoneById(ctx, tenant, id, nne(s(coll, "superseded_by")));
+                        stampedTombstones.add(new Object[] {id, nne(s(coll, "superseded_by"))});
+                    }
+                } else {
+                    for (Map<String, Object> coll : batch) {
+                        if (landed.contains(s(coll, "name"))) {
+                            CollectionTombstones.stampTombstone(ctx, tenant, s(coll, "name"), nne(s(coll, "superseded_by")));
+                        }
                     }
                 }
                 // and the tombstones of the tenant that already name one of the rows that landed point at them now
                 CollectionTombstones.repointTombstonesNaming(ctx, tenant, landed);
             }
+            for (Object[] t : stampedTombstones) CollectionTombstones.stampTombstoneById(ctx, tenant, (Long) t[0], (String) t[1]);
             corrected.forEach(name -> logStateCorrected(tenant, name));
             var refused = refusals.inSentOrder(rows.stream().map(c -> s(c, "name")).toList());
             refused.forEach(r -> log.warn("event=collection_import_label_refused tenant={} rule={} label_chars={}",
@@ -13859,6 +13876,14 @@ public final class CatalogRepository {
     private static void logStateCorrected(String tenant, String name) {
         log.warn("event=collection_import_state_corrected tenant={} name={} from=live to=quarantine "
                  + "reason=prefix-evidence", tenant, name);
+    }
+
+    /**
+     * One collection import at a time per tenant (a transaction-scoped advisory lock keyed by a stable hash of the tenant): after step 5 no name key serialises two imports of one
+     * file, and the existence read is READ COMMITTED, so two of them could both find a tombstone absent and both insert it (restore-ids, A5 review I1).
+     */
+    private static void lockCollectionImport(DSLContext ctx, String tenant) {
+        ctx.execute("select pg_advisory_xact_lock(hashtextextended(?, 0))", "nexus.collection_import:" + tenant);
     }
 
     /** True when a registry row sent on the label-only wire is a tombstone: it names a successor. */
@@ -13897,6 +13922,16 @@ public final class CatalogRepository {
                     refusals.refuseDuplicate(r.value1(), Boolean.TRUE.equals(r.value2()), "the registry already holds " + r.value3()
                         + " of this label and state; the import cannot tell which one the row is without an id");
                 }
+            }
+        }
+        // a tombstone cannot be inserted beside a live row of its label (it goes in live first and meets the live-label index, which would drop it): it is refused by name,
+        // never counted as imported and lost (restore-ids, A5 review I2). The pair in one file is handled by inserting the tombstone first.
+        for (var r : rows) {
+            if (!isTombstoneRow(r)) continue;
+            String label = s(r, "name");
+            if (out.contains(label + "\u0000l") && !out.contains(label + "\u0000t")) {
+                refusals.refuseState(label, true, ImportLabelRefusals.TOMBSTONE_BESIDE_LIVE_RULE,
+                    "the registry holds a live row of this label, and a tombstone of it cannot be added beside it without an id");
             }
         }
         return out;
@@ -13939,6 +13974,7 @@ public final class CatalogRepository {
     }
 
     private void doImportCollection(DSLContext ctx, String tenant, Map<String, Object> coll) {
+        lockCollectionImport(ctx, tenant);
         CollectionMint.refuseSuppliedId(coll);
         // ON CONFLICT DO NOTHING: an import never overwrites an existing row (see this
         // method's caller's javadoc for why the old conditional stub-upgrade DO UPDATE
@@ -13964,8 +14000,8 @@ public final class CatalogRepository {
             var duplicates = new ImportLabelRefusals();
             Set<String> held = existingRowsByState(ctx, tenant, List.of(coll), duplicates);
             if (duplicates.refusesState(existenceKey(true, coll))) {
-                throw new IllegalArgumentException("collection '" + s(coll, "name") + "' is refused (" + ImportLabelRefusals.DUPLICATE_RULE
-                    + "): the registry holds two rows of this label and state, and the import cannot tell which one the row is without an id");
+                var refusal = duplicates.inSentOrder(List.of(s(coll, "name"))).get(0);
+                throw new IllegalArgumentException("collection '" + s(coll, "name") + "' is refused (" + refusal.rule() + "): " + refusal.reason());
             }
             if (held.contains(existenceKey(true, coll))) {
                 return;

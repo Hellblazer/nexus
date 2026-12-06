@@ -327,6 +327,25 @@ public final class CollectionTombstones {
     }
 
     /**
+     * {@link #stampTombstone} for the row of {@code id} (RDR-229 P4.1 step 5, restore-ids, A5): once a label can be shared the row just written cannot be found by its name, so the
+     * collection import stamps the tombstone by the id the INSERT returned. Id-only registry only. The successor is the live row of {@code supersededBy}, else its newest
+     * tombstone other than this row, else this row's own id ("retired, no successor"); the import calls it again after the whole batch is in, so a successor that was
+     * inserted later (a live row of a label whose tombstone went in first) is the one found.
+     */
+    static void stampTombstoneById(DSLContext ctx, String tenant, long id, String supersededBy) {
+        if (supersededBy == null || supersededBy.isEmpty()) return;
+        WriteRegistryMemo.forget(ctx);
+        var s = CATALOG_COLLECTIONS.as("succ");
+        Field<Long> successor = DSL.field(DSL.select(s.COLLECTION_ID).from(s)
+            .where(s.TENANT_ID.eq(tenant)).and(s.NAME.eq(supersededBy)).and(s.COLLECTION_ID.ne(id))
+            .orderBy(CollectionIdReads.liveFirst(s)).limit(1));
+        ctx.update(CATALOG_COLLECTIONS)
+            .set(CATALOG_COLLECTIONS.SUPERSEDED_BY_ID, DSL.coalesce(successor, DSL.val(id)))
+            .where(CATALOG_COLLECTIONS.TENANT_ID.eq(tenant)).and(CATALOG_COLLECTIONS.COLLECTION_ID.eq(id))
+            .execute();
+    }
+
+    /**
      * A registration of {@code names} in {@code tenant}: a tombstone whose {@code superseded_by} names one of them and whose id is NULL
      * (before the stamp, while the CHECK is NOT VALID) or dangling (its own id, "retired, no successor", included) takes that row's id. One whose id
      * still names a live collection already has a true successor; a label that passes to a new collection never steals the tombstones of the one
