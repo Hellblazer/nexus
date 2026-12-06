@@ -9,7 +9,7 @@ service/src/main/java/dev/nexus/service/db/CatalogRepository.java 15193
 service/src/main/java/dev/nexus/service/db/SchemaMigrator.java 1515
 service/src/main/java/dev/nexus/service/db/TaxonomyRepository.java 3220
 service/src/main/java/dev/nexus/service/db/TelemetryRepository.java 2950
-service/src/main/java/dev/nexus/service/db/TupleRepository.java 3587
+service/src/main/java/dev/nexus/service/db/TupleRepository.java 3554
 service/src/main/java/dev/nexus/service/http/CatalogHandler.java 4152
 service/src/main/java/dev/nexus/service/http/ChunkKeysAdminHandler.java 1535
 service/src/main/java/dev/nexus/service/http/TelemetryHandler.java 1646
