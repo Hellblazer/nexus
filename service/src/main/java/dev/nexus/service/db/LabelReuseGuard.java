@@ -11,11 +11,12 @@ import java.util.Set;
  * RDR-229 P4.1 step 5 (nexus-p2m1x.35; ask {@code p41-label-reuse-scope}, option A): a label held by a RETIRED registry row that still has content does not
  * become the label of a live row. Once the name key is gone ({@link CollectionMint#nameKeyExists}) a tombstone and a live row may share a label, and twelve
  * client sites send a retired row's label back (A8, T2 {@code nexus/rdr229-p41-a8-label-roundtrip-2026-12-06}); they would reach the new holder. So a registration
- * that would make the label live (a mint, an upsert of a label only a tombstone holds) first asks this guard, and a rename onto the label is held to the same
- * rule by {@link CollectionRenameChecks} (a populated retired target is refused there, for every collection-scoped table).
+ * that would make the label live (a mint, an upsert of a label only a tombstone holds) first asks this guard. A rename onto the label is covered by a stricter
+ * refusal of its own, {@link CollectionRenameChecks} ({@link CatalogRepository.CollectionMergeRefused}, a 409): a retired target with a row in ANY collection-scoped
+ * table, audit trails included, is refused there, so the rename path does not call this guard.
  *
- * <p><b>Content</b> is a row under a retired row's {@code collection_id} in {@code chunks}, {@code catalog_documents} (its physical collection) or
- * {@code topics}, counted by the entries of {@link CatalogRepository#COLLECTION_SCOPED_TABLES}; a retired row with none is emptied, and its label may be reused.
+ * <p><b>Content</b> is a row under a retired row's {@code collection_id} in {@code chunks}, {@code catalog_document_chunks} (manifest rows),
+ * {@code catalog_documents} (its physical collection) or {@code topics}, counted by the entries of {@link CatalogRepository#COLLECTION_SCOPED_TABLES}; a retired row with none is emptied, and its label may be reused.
  *
  * <p><b>The lock.</b> The retired rows of the label are taken {@code FOR UPDATE} (one id-ordered statement, {@link RegistryRowLocks#forUpdateByLabelIfPresent}) before
  * the count. Every writer of a child row holds the registry row {@code FOR KEY SHARE} through its foreign key, which {@code FOR UPDATE} conflicts with, so no
@@ -25,8 +26,8 @@ import java.util.Set;
  */
 final class LabelReuseGuard {
 
-    /** The {@link CatalogRepository#COLLECTION_SCOPED_TABLES} keys that are content (ask p41-label-reuse-scope: chunks, catalog documents or topics). */
-    private static final Set<String> CONTENT = Set.of("chunks", "catalog_documents", "topics");
+    /** The {@link CatalogRepository#COLLECTION_SCOPED_TABLES} keys that are content (ask p41-label-reuse-scope, with bob's ruling: chunks, manifest rows, catalog documents or topics). */
+    private static final Set<String> CONTENT = Set.of("chunks", "catalog_document_chunks", "catalog_documents", "topics");
 
     private LabelReuseGuard() { /* static */ }
 

@@ -4,6 +4,7 @@ package dev.nexus.service;
 
 import static dev.nexus.service.jooq.nexus.Tables.CATALOG_COLLECTIONS;
 import static dev.nexus.service.jooq.nexus.Tables.CATALOG_DOCUMENTS;
+import static dev.nexus.service.jooq.nexus.Tables.CATALOG_DOCUMENT_CHUNKS;
 import static dev.nexus.service.jooq.nexus.Tables.CHUNKS;
 import static dev.nexus.service.jooq.nexus.Tables.TOPICS;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -101,11 +102,20 @@ class Rdr229P41Step5LabelReuseGuardIntegrationTest {
         return id;
     }
 
-    private enum Content { CHUNK, DOCUMENT, TOPIC }
+    private enum Content { CHUNK, MANIFEST, DOCUMENT, TOPIC }
 
     private void content(long id, Content kind) {
         switch (kind) {
             case CHUNK -> env.chunk(TENANT, id, String.format("%064x", id));
+            case MANIFEST -> {
+                // a manifest row under the retired id and nothing else: the document it names is held by no collection (its physical collection is NULL)
+                String doc = "1.2." + id;
+                env.document(TENANT, doc);
+                env.su(ctx -> ctx.insertInto(CATALOG_DOCUMENT_CHUNKS).set(CATALOG_DOCUMENT_CHUNKS.TENANT_ID, TENANT).set(CATALOG_DOCUMENT_CHUNKS.DOC_ID, doc)
+                    .set(CATALOG_DOCUMENT_CHUNKS.POSITION, 0).set(CATALOG_DOCUMENT_CHUNKS.CHUNK_INDEX, 0)
+                    .set(CATALOG_DOCUMENT_CHUNKS.CHASH, dev.nexus.service.db.Chash.fromHex(String.format("%064x", id)).toBytes())
+                    .set(CATALOG_DOCUMENT_CHUNKS.COLLECTION_ID, id).set(CATALOG_DOCUMENT_CHUNKS.EMBEDDING_MODEL, MODEL).execute());
+            }
             case DOCUMENT -> env.su(ctx -> ctx.insertInto(CATALOG_DOCUMENTS).set(CATALOG_DOCUMENTS.TENANT_ID, TENANT).set(CATALOG_DOCUMENTS.TUMBLER, "1.1." + id)
                 .set(CATALOG_DOCUMENTS.TITLE, "held by " + id).set(CATALOG_DOCUMENTS.PHYSICAL_COLLECTION_ID, id).execute());
             case TOPIC -> env.su(ctx -> ctx.insertInto(TOPICS).set(TOPICS.TENANT_ID, TENANT).set(TOPICS.LABEL, "topic of " + id)
@@ -116,6 +126,7 @@ class Rdr229P41Step5LabelReuseGuardIntegrationTest {
     private int contentRows(long id) {
         return env.su(ctx -> ctx.fetchCount(CHUNKS, CHUNKS.TENANT_ID.eq(TENANT).and(CHUNKS.COLLECTION_ID.eq(id)))
             + ctx.fetchCount(CATALOG_DOCUMENTS, CATALOG_DOCUMENTS.TENANT_ID.eq(TENANT).and(CATALOG_DOCUMENTS.PHYSICAL_COLLECTION_ID.eq(id)))
+            + ctx.fetchCount(CATALOG_DOCUMENT_CHUNKS, CATALOG_DOCUMENT_CHUNKS.TENANT_ID.eq(TENANT).and(CATALOG_DOCUMENT_CHUNKS.COLLECTION_ID.eq(id)))
             + ctx.fetchCount(TOPICS, TOPICS.TENANT_ID.eq(TENANT).and(TOPICS.COLLECTION_ID.eq(id))));
     }
 
@@ -256,7 +267,12 @@ class Rdr229P41Step5LabelReuseGuardIntegrationTest {
             .satisfies(e -> {
                 var refused = (LabelHeldByRetiredContentException) e;
                 assertThat(refused.retiredCollectionIds()).containsExactly(retiredId);
-                assertThat(refused.contentTable()).isEqualTo(kind == Content.CHUNK ? "chunks" : kind == Content.DOCUMENT ? "catalog_documents" : "topics");
+                assertThat(refused.contentTable()).isEqualTo(switch (kind) {
+                    case CHUNK -> "chunks";
+                    case MANIFEST -> "catalog_document_chunks";
+                    case DOCUMENT -> "catalog_documents";
+                    case TOPIC -> "topics";
+                });
             });
 
         assertThat(rowsOfLabel(label)).as("no row was written").isEqualTo(rowsBefore);
@@ -267,6 +283,11 @@ class Rdr229P41Step5LabelReuseGuardIntegrationTest {
     @Test
     void anUpsertOfALabelARetiredRowWithChunksBears_isRefusedByName() {
         upsertOfALabelARetiredRowWithContentBears_isRefused(Content.CHUNK, "b1");
+    }
+
+    @Test
+    void anUpsertOfALabelARetiredRowWhoseOnlyContentIsManifestRowsBears_isRefusedByName() {
+        upsertOfALabelARetiredRowWithContentBears_isRefused(Content.MANIFEST, "b7");
     }
 
     @Test
