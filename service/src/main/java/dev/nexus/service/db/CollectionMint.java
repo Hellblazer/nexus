@@ -247,6 +247,11 @@ public final class CollectionMint {
             }
             throw e;
         }
+        if (inserted == 1) {
+            // a retired row with content that bears the drawn label (one that came to bear it after the draw) is refused, the insert rolled back
+            // (RDR-229 P4.1 step 5, ask p41-label-reuse-scope); the draw already skips every committed row's label
+            LabelReuseGuard.requireReusable(ctx, tenant, choice.label());
+        }
         Map<String, Object> row = minted(liveRow(ctx, tenant, contentType, owner, requestedModel, version, gate3), inserted,
             contentType, owner, requestedModel, version);
         // a lost race answers the winner's row, which gets the display_name this request carries, as a found row does

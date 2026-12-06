@@ -418,6 +418,8 @@ public final class HttpUtil {
      *       is not a live row, or the old one still is. Nothing was changed.</li>
      *   <li>{@code label_reserved} (409): a label a collection was renamed away from, which stays reserved until P4.1 drops the name columns
      *       ({@link #LABEL_RESERVED_REASON}, RDR-229 P3.7); the body carries {@code label}. Nothing was written.</li>
+     *   <li>{@code label_held_by_retired_content} (409): a registration of a label that a retired collection still holding content bears
+     *       ({@link #LABEL_HELD_BY_RETIRED_CONTENT_REASON}, RDR-229 P4.1 step 5); the body carries {@code label} and {@code retired_collection_ids}. Nothing was written.</li>
      *   <li>{@code restore_origin_unregistered} (409): a restore ({@code restore-rereferenced}, bounded or not, or {@code quarantine-restore}) from
      *       gate 3 named quarantined chunks tagged with the origin's label whose {@code origin_collection_id} is the JSON null marker, an origin
      *       that had no registry row when they were quarantined ({@link #RESTORE_ORIGIN_UNREGISTERED_REASON}, RDR-229 P3.7); the body carries
@@ -710,6 +712,18 @@ public final class HttpUtil {
                 "{\"error\":" + jsonString(labelReserved.getMessage())
                 + ",\"reason\":\"" + LABEL_RESERVED_REASON + "\""
                 + ",\"label\":" + jsonString(labelReserved.label())
+                + "}");
+            return true;
+        }
+        // RDR-229 P4.1 step 5 (ask p41-label-reuse-scope, option A): a retired collection that still has content bears the label; refused before anything is written.
+        var heldByRetired = labelHeldByRetiredContent(e);
+        if (heldByRetired != null) {
+            log.warn("event={}_label_held_by_retired_content {} label={} table={}", event, context, heldByRetired.label(), heldByRetired.contentTable());
+            send(exchange, 409,
+                "{\"error\":" + jsonString(heldByRetired.getMessage())
+                + ",\"reason\":\"" + LABEL_HELD_BY_RETIRED_CONTENT_REASON + "\""
+                + ",\"label\":" + jsonString(heldByRetired.label())
+                + ",\"retired_collection_ids\":" + heldByRetired.retiredCollectionIds()
                 + "}");
             return true;
         }
@@ -1087,6 +1101,19 @@ public final class HttpUtil {
     static dev.nexus.service.db.LabelReservedException labelReserved(Throwable t) {
         for (Throwable c = t; c != null; c = c.getCause()) {
             if (c instanceof dev.nexus.service.db.LabelReservedException r) {
+                return r;
+            }
+        }
+        return null;
+    }
+
+    /** {@code reason} of the 409 for a label a retired collection that still has content bears (RDR-229 P4.1 step 5, ask p41-label-reuse-scope). Wire contract. */
+    static final String LABEL_HELD_BY_RETIRED_CONTENT_REASON = "label_held_by_retired_content";
+
+    /** The {@link dev.nexus.service.db.LabelHeldByRetiredContentException} in {@code t}'s cause chain, or null. */
+    static dev.nexus.service.db.LabelHeldByRetiredContentException labelHeldByRetiredContent(Throwable t) {
+        for (Throwable c = t; c != null; c = c.getCause()) {
+            if (c instanceof dev.nexus.service.db.LabelHeldByRetiredContentException r) {
                 return r;
             }
         }

@@ -93,4 +93,13 @@ final class RegistryRowLocks {
     static String heldKey(long collectionId) {
         return "~held#" + collectionId;
     }
+
+    /**
+     * Every row (live or retired) that bears {@code label}, {@code FOR UPDATE}, in {@code collection_id} order, tolerant as {@link #keyShareIfPresent}: the
+     * label-reuse guard ({@link LabelReuseGuard}) holds the retired rows of a label while it counts their content, so no writer of a child row
+     * (each takes the registry row FOR KEY SHARE) lands content under one in between.
+     */
+    static List<CollectionRow> forUpdateByLabelIfPresent(DSLContext ctx, String tenant, String label) {
+        return lockIfPresent(ctx, tenant, List.of(), List.of(label), true);
+    }
 }

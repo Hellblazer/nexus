@@ -248,6 +248,25 @@ class HttpUtilTest {
         assertThat(ex.status).isEqualTo(-1);
     }
 
+    // ── RDR-229 P4.1 step 5 (ask p41-label-reuse-scope): a label a retired collection with content bears ──
+
+    @Test
+    void sendTypedDbError_labelHeldByRetiredContent_sendsATyped409NamingTheLabelAndTheRetiredIds() throws Exception {
+        CapturingExchange ex = new CapturingExchange();
+        Throwable wrapped = new RuntimeException("jOOQ wrapper",
+            new dev.nexus.service.db.LabelHeldByRetiredContentException("knowledge__x__m__v1", java.util.List.of(7L, 9L), "chunks"));
+
+        boolean handled = HttpUtil.sendTypedDbError(ex, wrapped, log, "test_handler", "op=/collections/upsert");
+
+        assertThat(handled).as("claimed here, not the caller's 500").isTrue();
+        assertThat(ex.status).isEqualTo(409);
+        assertThat(ex.bodyString())
+            .contains("\"reason\":\"label_held_by_retired_content\"")
+            .contains("\"label\":\"knowledge__x__m__v1\"")
+            .contains("\"retired_collection_ids\":[7, 9]")
+            .contains("\"error\":\"the label 'knowledge__x__m__v1' is held by a retired collection that still has content (chunks)");
+    }
+
     // ── minimal capturing HttpExchange (mirrors AspectHandlerEnqueueErrorTest) ─
 
     private static final class CapturingExchange extends HttpExchange {

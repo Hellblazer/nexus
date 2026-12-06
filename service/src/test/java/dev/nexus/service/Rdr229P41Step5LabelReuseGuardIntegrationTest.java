@@ -1,0 +1,371 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (c) 2026 Hal Hildebrand. All rights reserved.
+package dev.nexus.service;
+
+import static dev.nexus.service.jooq.nexus.Tables.CATALOG_COLLECTIONS;
+import static dev.nexus.service.jooq.nexus.Tables.CATALOG_DOCUMENTS;
+import static dev.nexus.service.jooq.nexus.Tables.CHUNKS;
+import static dev.nexus.service.jooq.nexus.Tables.TOPICS;
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+import dev.nexus.service.db.CatalogRepository;
+import dev.nexus.service.db.LabelHeldByRetiredContentException;
+import org.jooq.DSLContext;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.TestInstance;
+
+import java.sql.Statement;
+import java.time.OffsetDateTime;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.Map;
+
+/**
+ * RDR-229 P4.1 step 5, DRAFT pending board ask {@code p41-label-reuse-scope} option A (nexus-p2m1x.35): on the schema step 5 leaves a tombstone and a live row may
+ * share a label, and twelve client sites send a retired row's label back (A8). So a label held by a RETIRED row that still has content (a chunk, a catalog document
+ * or a topic under its id) is not given to a live row; a retired holder that has been emptied releases it.
+ * <ul>
+ *   <li>(a) a mint: the draw skips every label a row holds, so a committed retired holder is never drawn onto; the guard covers the window after the draw. The window is
+ *       reached here by a trigger that makes the retired row appear while the mint's INSERT runs.</li>
+ *   <li>(b) the upsert of a label only a tombstone holds, with every kind of content, with two retired holders of one label, and with a live row present.</li>
+ *   <li>(c) a rename onto the label, through the repository's real rename path: refused by {@code CollectionRenameChecks} (the shared target checks and the delete's
+ *       belt) and already so before the guard, so these tests pin it.</li>
+ * </ul>
+ */
+@TestInstance(TestInstance.Lifecycle.PER_CLASS)
+class Rdr229P41Step5LabelReuseGuardIntegrationTest {
+
+    private static final String TENANT = "step5-reuse";
+    private static final String MODEL = "bge-base-en-v15-768";
+
+    private PostDropWriterEnv env;
+    private CatalogRepository repo;
+    private int seq;
+
+    @BeforeAll
+    void start() throws Exception {
+        env = PostDropWriterEnv.startLatched();
+        repo = new CatalogRepository(env.scope, () -> true, LatchedRename.guard());
+        env.su(ctx -> {
+            PgContainerHelper.ensureTenantPartitions(ctx, TENANT);
+            return null;
+        });
+    }
+
+    @AfterAll
+    void stop() {
+        if (env != null) env.close();
+    }
+
+    // -- fixtures ---------------------------------------------------------------------------------------------------------
+
+    private String label(String tag) {
+        return "knowledge__" + tag + (seq++) + "__" + MODEL + "__v1";
+    }
+
+    private static long idBase = 740_000L;
+
+    private static synchronized long nextId() {
+        return idBase++;
+    }
+
+    private static void row(DSLContext ctx, long id, String name, String owner, Long successor) {
+        var insert = ctx.insertInto(CATALOG_COLLECTIONS)
+            .set(CATALOG_COLLECTIONS.TENANT_ID, TENANT).set(CATALOG_COLLECTIONS.COLLECTION_ID, id).set(CATALOG_COLLECTIONS.NAME, name)
+            .set(CATALOG_COLLECTIONS.CONTENT_TYPE, "knowledge").set(CATALOG_COLLECTIONS.OWNER_ID, owner)
+            .set(CATALOG_COLLECTIONS.EMBEDDING_MODEL, MODEL).set(CATALOG_COLLECTIONS.MODEL_VERSION, "v1")
+            .set(CATALOG_COLLECTIONS.LIFECYCLE_STATE, "live");
+        if (successor != null) insert.set(CATALOG_COLLECTIONS.SUPERSEDED_BY_ID, successor);
+        insert.execute();
+    }
+
+    /** A retired row of {@code label}: no successor, so it names itself. Returns its id. */
+    private long retired(String label, String owner) {
+        long id = nextId();
+        env.su(ctx -> {
+            row(ctx, id, label, owner, id);
+            return null;
+        });
+        return id;
+    }
+
+    private long live(String label, String owner) {
+        long id = nextId();
+        env.su(ctx -> {
+            row(ctx, id, label, owner, null);
+            return null;
+        });
+        return id;
+    }
+
+    private enum Content { CHUNK, DOCUMENT, TOPIC }
+
+    private void content(long id, Content kind) {
+        switch (kind) {
+            case CHUNK -> env.chunk(TENANT, id, String.format("%064x", id));
+            case DOCUMENT -> env.su(ctx -> ctx.insertInto(CATALOG_DOCUMENTS).set(CATALOG_DOCUMENTS.TENANT_ID, TENANT).set(CATALOG_DOCUMENTS.TUMBLER, "1.1." + id)
+                .set(CATALOG_DOCUMENTS.TITLE, "held by " + id).set(CATALOG_DOCUMENTS.PHYSICAL_COLLECTION_ID, id).execute());
+            case TOPIC -> env.su(ctx -> ctx.insertInto(TOPICS).set(TOPICS.TENANT_ID, TENANT).set(TOPICS.LABEL, "topic of " + id)
+                .set(TOPICS.COLLECTION_ID, id).set(TOPICS.CREATED_AT, OffsetDateTime.now()).execute());
+        }
+    }
+
+    private int contentRows(long id) {
+        return env.su(ctx -> ctx.fetchCount(CHUNKS, CHUNKS.TENANT_ID.eq(TENANT).and(CHUNKS.COLLECTION_ID.eq(id)))
+            + ctx.fetchCount(CATALOG_DOCUMENTS, CATALOG_DOCUMENTS.TENANT_ID.eq(TENANT).and(CATALOG_DOCUMENTS.PHYSICAL_COLLECTION_ID.eq(id)))
+            + ctx.fetchCount(TOPICS, TOPICS.TENANT_ID.eq(TENANT).and(TOPICS.COLLECTION_ID.eq(id))));
+    }
+
+    private int rowsOfLabel(String label) {
+        return env.su(ctx -> ctx.fetchCount(CATALOG_COLLECTIONS, CATALOG_COLLECTIONS.TENANT_ID.eq(TENANT).and(CATALOG_COLLECTIONS.NAME.eq(label))));
+    }
+
+    private int liveRowsOfLabel(String label) {
+        return env.su(ctx -> ctx.fetchCount(CATALOG_COLLECTIONS, CATALOG_COLLECTIONS.TENANT_ID.eq(TENANT).and(CATALOG_COLLECTIONS.NAME.eq(label))
+            .and(CATALOG_COLLECTIONS.SUPERSEDED_BY_ID.isNull())));
+    }
+
+    private Long liveIdOf(String label) {
+        return env.su(ctx -> ctx.select(CATALOG_COLLECTIONS.COLLECTION_ID).from(CATALOG_COLLECTIONS)
+            .where(CATALOG_COLLECTIONS.TENANT_ID.eq(TENANT)).and(CATALOG_COLLECTIONS.NAME.eq(label)).and(CATALOG_COLLECTIONS.SUPERSEDED_BY_ID.isNull())
+            .fetchOne(CATALOG_COLLECTIONS.COLLECTION_ID));
+    }
+
+    private Long successorOf(long id) {
+        return env.su(ctx -> ctx.select(CATALOG_COLLECTIONS.SUPERSEDED_BY_ID).from(CATALOG_COLLECTIONS)
+            .where(CATALOG_COLLECTIONS.TENANT_ID.eq(TENANT)).and(CATALOG_COLLECTIONS.COLLECTION_ID.eq(id)).fetchOne(CATALOG_COLLECTIONS.SUPERSEDED_BY_ID));
+    }
+
+    private static Map<String, Object> attrs(String owner) {
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("content_type", "knowledge");
+        m.put("owner_id", owner);
+        m.put("embedding_model", MODEL);
+        m.put("model_version", "v1");
+        return m;
+    }
+
+    private static Map<String, Object> named(String label, String owner) {
+        Map<String, Object> m = new HashMap<>(attrs(owner));
+        m.put("name", label);
+        return m;
+    }
+
+    // -- (a) a mint ---------------------------------------------------------------------------------------------------------
+
+    /**
+     * Makes a retired row of {@code label} appear while a mint's INSERT of the live row of that label runs: an AFTER INSERT trigger, owned by the superuser,
+     * writes the tombstone (and, when asked, a catalog document under it) in the mint's own transaction. This is the window between the mint's draw and its end,
+     * which a committed row cannot reach (the draw skips every label a row holds).
+     */
+    private void plantRetiredHolderOnInsertOf(String label, long retiredId, boolean withContent) {
+        String doc = withContent
+            ? "INSERT INTO nexus.catalog_documents (tenant_id, tumbler, title, physical_collection_id) VALUES (NEW.tenant_id, '1.1." + retiredId + "', 'shadow', " + retiredId + ");"
+            : "";
+        String function = "CREATE OR REPLACE FUNCTION nexus.p41_reuse_guard_shadow() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER AS $f$ BEGIN "
+            + "INSERT INTO nexus.catalog_collections (tenant_id, collection_id, name, content_type, owner_id, embedding_model, model_version, lifecycle_state, superseded_by_id) "
+            + "VALUES (NEW.tenant_id, " + retiredId + ", NEW.name, 'knowledge', 'shadow-owner', NEW.embedding_model, 'v1', 'live', NEW.collection_id); "
+            + doc + " RETURN NULL; END $f$";
+        String trigger = "CREATE TRIGGER p41_reuse_guard_shadow AFTER INSERT ON nexus.catalog_collections FOR EACH ROW "
+            + "WHEN (NEW.name = '" + label + "' AND NEW.superseded_by_id IS NULL) EXECUTE FUNCTION nexus.p41_reuse_guard_shadow()";
+        sql(function);
+        sql(trigger);
+    }
+
+    private void unplant() {
+        sql("DROP TRIGGER IF EXISTS p41_reuse_guard_shadow ON nexus.catalog_collections");
+    }
+
+    private void sql(String statement) {
+        env.su(ctx -> {
+            ctx.connection(c -> {
+                try (Statement s = c.createStatement()) {
+                    s.execute(statement);
+                }
+            });
+            return null;
+        });
+    }
+
+    @Test
+    void aMint_whoseDrawnLabelAnotherRetiredRowWithContentComesToBear_isRefusedByName_andWritesNothing() {
+        long next = env.su(CollectionMintSupport::nextSequenceValue);
+        String label = "c" + next;
+        long retiredId = -next - 3;
+        plantRetiredHolderOnInsertOf(label, retiredId, true);
+        try {
+            assertThatThrownBy(() -> repo.mintCollection(TENANT, attrs("a1-mint"), true))
+                .isInstanceOf(LabelHeldByRetiredContentException.class)
+                .hasMessageContaining(label)
+                .satisfies(e -> {
+                    var refused = (LabelHeldByRetiredContentException) e;
+                    assertThat(refused.label()).isEqualTo(label);
+                    assertThat(refused.retiredCollectionIds()).containsExactly(retiredId);
+                    assertThat(refused.contentTable()).isEqualTo("catalog_documents");
+                });
+        } finally {
+            unplant();
+        }
+        assertThat(rowsOfLabel(label)).as("the mint's transaction rolled back: neither the live row nor the retired one the trigger wrote").isZero();
+        assertThat(contentRows(retiredId)).isZero();
+    }
+
+    @Test
+    void aMint_whoseDrawnLabelAnotherRetiredRowWithNoContentComesToBear_succeeds() {
+        long next = env.su(CollectionMintSupport::nextSequenceValue);
+        String label = "c" + next;
+        long retiredId = -next - 3;
+        plantRetiredHolderOnInsertOf(label, retiredId, false);
+        Map<String, Object> minted;
+        try {
+            minted = repo.mintCollection(TENANT, attrs("a2-mint"), true);
+        } finally {
+            unplant();
+        }
+        assertThat(minted.get("name")).isEqualTo(label);
+        assertThat(rowsOfLabel(label)).as("the emptied retired row and the new live row").isEqualTo(2);
+        assertThat(liveRowsOfLabel(label)).isEqualTo(1);
+    }
+
+    @Test
+    void aMint_neverDrawsALabelACommittedRetiredRowWithContentBears_itSkipsToTheNextId() {
+        long next = env.su(CollectionMintSupport::nextSequenceValue);
+        String taken = "c" + next;
+        long retiredId = retired(taken, "a3-old");
+        content(retiredId, Content.CHUNK);
+        Map<String, Object> minted = repo.mintCollection(TENANT, attrs("a3-mint"), true);
+        assertThat(minted.get("name")).as("the label a retired row bears is skipped, whatever it holds").isNotEqualTo(taken).isEqualTo("c" + (next + 1));
+        assertThat(rowsOfLabel(taken)).as("the retired row alone holds it").isEqualTo(1);
+        assertThat(contentRows(retiredId)).isEqualTo(1);
+    }
+
+    // -- (b) the upsert of a label only a tombstone holds ---------------------------------------------------------------------
+
+    private void upsertOfALabelARetiredRowWithContentBears_isRefused(Content kind, String tag) {
+        String label = label(tag);
+        long retiredId = retired(label, tag + "-old");
+        content(retiredId, kind);
+        int rowsBefore = rowsOfLabel(label);
+
+        assertThatThrownBy(() -> repo.upsertCollection(TENANT, named(label, tag + "-new"), true))
+            .isInstanceOf(LabelHeldByRetiredContentException.class)
+            .hasMessageContaining(label)
+            .satisfies(e -> {
+                var refused = (LabelHeldByRetiredContentException) e;
+                assertThat(refused.retiredCollectionIds()).containsExactly(retiredId);
+                assertThat(refused.contentTable()).isEqualTo(kind == Content.CHUNK ? "chunks" : kind == Content.DOCUMENT ? "catalog_documents" : "topics");
+            });
+
+        assertThat(rowsOfLabel(label)).as("no row was written").isEqualTo(rowsBefore);
+        assertThat(liveRowsOfLabel(label)).as("the label still resolves to no live row").isZero();
+        assertThat(contentRows(retiredId)).as("the retired holder's content is untouched").isEqualTo(1);
+    }
+
+    @Test
+    void anUpsertOfALabelARetiredRowWithChunksBears_isRefusedByName() {
+        upsertOfALabelARetiredRowWithContentBears_isRefused(Content.CHUNK, "b1");
+    }
+
+    @Test
+    void anUpsertOfALabelARetiredRowWithDocumentsBears_isRefusedByName() {
+        upsertOfALabelARetiredRowWithContentBears_isRefused(Content.DOCUMENT, "b2");
+    }
+
+    @Test
+    void anUpsertOfALabelARetiredRowWithTopicsBears_isRefusedByName() {
+        upsertOfALabelARetiredRowWithContentBears_isRefused(Content.TOPIC, "b3");
+    }
+
+    @Test
+    void anUpsertOfALabelARetiredRowEmptiedBears_isANewLiveRow_andTheTombstoneIsUntouched() {
+        String label = label("b4");
+        long retiredId = retired(label, "b4-old");
+
+        repo.upsertCollection(TENANT, named(label, "b4-new"), true);
+
+        assertThat(rowsOfLabel(label)).as("the tombstone and the new live row").isEqualTo(2);
+        assertThat(liveRowsOfLabel(label)).isEqualTo(1);
+        assertThat(successorOf(retiredId)).as("the tombstone is as it was").isEqualTo(retiredId);
+    }
+
+    @Test
+    void anUpsertOfALabelTwoRetiredRowsBear_isRefusedWhenTheOlderHoldsContentAndTheNewestIsEmpty() {
+        String label = label("b5");
+        long older = retired(label, "b5-old-1");
+        long newest = retired(label, "b5-old-2");
+        content(older, Content.CHUNK);
+
+        assertThatThrownBy(() -> repo.upsertCollection(TENANT, named(label, "b5-new"), true))
+            .isInstanceOf(LabelHeldByRetiredContentException.class)
+            .satisfies(e -> assertThat(((LabelHeldByRetiredContentException) e).retiredCollectionIds()).containsExactly(older, newest));
+        assertThat(liveRowsOfLabel(label)).isZero();
+        assertThat(contentRows(older)).isEqualTo(1);
+    }
+
+    @Test
+    void anUpsertOfALabelALiveRowBears_reRegistersIt_whateverATombstoneOfTheLabelHolds() {
+        String label = label("b6");
+        long retiredId = retired(label, "b6-old");
+        content(retiredId, Content.CHUNK);
+        long liveId = live(label, "b6-live");
+
+        repo.upsertCollection(TENANT, named(label, "b6-live"), true);
+
+        assertThat(liveRowsOfLabel(label)).as("the live row stays the one live holder").isEqualTo(1);
+        assertThat(liveIdOf(label)).isEqualTo(liveId);
+        assertThat(contentRows(retiredId)).isEqualTo(1);
+    }
+
+    // -- (c) a rename onto the label ------------------------------------------------------------------------------------------
+
+    @Test
+    void aRenameOntoALabelARetiredRowWithContentBears_isRefused_andChangesNothing() {
+        String target = label("c1-target");
+        String source = label("c1-source");
+        long retiredId = retired(target, "c1-old");
+        content(retiredId, Content.CHUNK);
+        long sourceId = live(source, "c1-src");
+
+        assertThatThrownBy(() -> repo.renameCollection(TENANT, source, target))
+            .isInstanceOf(CatalogRepository.CollectionMergeRefused.class).hasMessageContaining(target).hasMessageContaining("retired");
+
+        assertThat(rowsOfLabel(target)).as("the retired holder alone").isEqualTo(1);
+        assertThat(rowsOfLabel(source)).as("the source keeps its label").isEqualTo(1);
+        assertThat(liveRowsOfLabel(target)).isZero();
+        assertThat(contentRows(retiredId)).isEqualTo(1);
+        assertThat(sourceId).isPositive();
+    }
+
+    @Test
+    void aRenameOntoALabelARetiredRowEmptiedBears_succeeds() {
+        String target = label("c2-target");
+        String source = label("c2-source");
+        retired(target, "c2-old");
+        long sourceId = live(source, "c2-src");
+
+        repo.renameCollection(TENANT, source, target);
+
+        assertThat(liveIdOf(target)).as("the renamed collection now holds the label").isEqualTo(sourceId);
+        assertThat(rowsOfLabel(source)).isZero();
+    }
+
+    @Test
+    void aRenameOntoALabelTwoRetiredRowsBear_isRefusedWhenTheOlderHoldsContentAndTheNewestIsEmpty() {
+        String target = label("c3-target");
+        String source = label("c3-source");
+        long older = retired(target, "c3-old-1");
+        retired(target, "c3-old-2");
+        content(older, Content.DOCUMENT);
+        live(source, "c3-src");
+
+        assertThatThrownBy(() -> repo.renameCollection(TENANT, source, target))
+            .isInstanceOf(CatalogRepository.CollectionMergeRefused.class);
+
+        assertThat(rowsOfLabel(target)).as("both retired rows are still there").isEqualTo(2);
+        assertThat(rowsOfLabel(source)).isEqualTo(1);
+        assertThat(contentRows(older)).isEqualTo(1);
+    }
+}
