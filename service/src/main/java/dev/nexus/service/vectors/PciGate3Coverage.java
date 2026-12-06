@@ -87,6 +87,17 @@ final class PciGate3Coverage implements CompletionCheck.Gate3Source {
 
     private record Reg(String name, long id, boolean live, boolean superseded) { }
 
+    /**
+     * The registry rows of one (model, tenant): by id, one entry per row, and by label, one entry per label (RDR-229 P4.1 A5: a tombstone can share
+     * its label with the live holder once step 5 swaps the key, so a label never stands for two rows here). The label's entry is its live holder's, else
+     * the newest tombstone's.
+     */
+    private record Registry(Map<String, Reg> byName, Map<Long, Reg> byId) {
+        boolean isEmpty() {
+            return byId.isEmpty();
+        }
+    }
+
     private record Found(Set<String> keys, Instant at) { }
 
     private final Supplier<PciCatalog.Snapshot> catalog;
@@ -123,7 +134,7 @@ final class PciGate3Coverage implements CompletionCheck.Gate3Source {
         Set<String> required = new TreeSet<>();
         Set<String> covered = new TreeSet<>();
         Set<String> invalid = new TreeSet<>();
-        Map<Leaf, Map<String, Reg>> registries = new HashMap<>();
+        Map<Leaf, Registry> registries = new HashMap<>();
         for (Leaf leaf : snapshot.leaves()) {
             if (leaf.model() == null || leaf.tenant() == null) {
                 continue;
@@ -142,15 +153,14 @@ final class PciGate3Coverage implements CompletionCheck.Gate3Source {
             if (names.isEmpty() && validIds.isEmpty() && invalidIds.isEmpty()) {
                 continue;
             }
-            Map<String, Reg> registry = registry(ctx, leaf.model(), leaf.tenant());
+            Registry registry = registry(ctx, leaf.model(), leaf.tenant());
             registries.put(leaf, registry);
             if (!names.isEmpty() && registry.isEmpty()) {
                 return Optional.empty();   // the registry was not visible: unknown, not "nothing to cover"
             }
-            Map<Long, Reg> byId = new HashMap<>();
-            registry.values().forEach(r -> byId.put(r.id(), r));
+            Map<Long, Reg> byId = registry.byId();
             for (String name : names) {
-                Reg r = registry.get(name);
+                Reg r = registry.byName().get(name);
                 if (r == null || !r.live() || r.superseded()) {
                     continue;   // going away by the planner's own rules, or not the planner's to index
                 }
@@ -192,17 +202,20 @@ final class PciGate3Coverage implements CompletionCheck.Gate3Source {
         return Optional.of(new CompletionCheck.IdIndexCoverage(required, covered, invalid, false, false, anyInvalid));
     }
 
-    private static void put(Map<String, Reg> out, String name, Long id, String state, boolean superseded) {
+    private static void put(Registry out, String name, Long id, String state, boolean superseded) {
         if (id != null) {
-            out.put(name, new Reg(name, id, "live".equals(state), superseded));
+            Reg r = new Reg(name, id, "live".equals(state), superseded);
+            out.byId().put(id, r);
+            // the label's entry: a live row over a tombstone, else the newer row
+            out.byName().merge(name, r, (a, b) -> a.superseded() != b.superseded() ? (a.superseded() ? b : a) : (a.id() >= b.id() ? a : b));
         }
     }
 
     /** The registry rows of (tenant, model) by name, read with the tenant bound on the check's session and cleared after. */
-    private static Map<String, Reg> registry(DSLContext ctx, String model, String tenant) {
+    private static Registry registry(DSLContext ctx, String model, String tenant) {
         bindTenant(ctx, tenant);
         try {
-            Map<String, Reg> out = new HashMap<>();
+            Registry out = new Registry(new HashMap<>(), new HashMap<>());
             // RDR-229 P4.0 stage B (nexus-p2m1x.34): two arms. A tombstone is read as one by superseded_by_id once superseded_by is gone (P4.1 step 5
             // drops it) or its CHECK is VALID behind the latch (the two then agree); before that, by superseded_by as before. The superseded_by arm
             // runs only before the latch or while the column exists, so a store past the drop never names it.
@@ -239,7 +252,7 @@ final class PciGate3Coverage implements CompletionCheck.Gate3Source {
      * ({@code held}). A kept positive answer is reused until {@link #SCAN_TTL} or until every collection in it has got an index; a negative or
      * unknown answer is never kept. Throws (the clause is unknown) when a leaf has rows the registry read cannot see, or the budget runs out.
      */
-    private Set<String> unindexedAtThreshold(DSLContext ctx, PciCatalog.Snapshot snapshot, Map<Leaf, Map<String, Reg>> known, Set<String> held) {
+    private Set<String> unindexedAtThreshold(DSLContext ctx, PciCatalog.Snapshot snapshot, Map<Leaf, Registry> known, Set<String> held) {
         Found kept = unindexed;
         Instant now = clock.instant();
         if (kept != null && Duration.between(kept.at(), now).compareTo(SCAN_TTL) < 0) {
@@ -266,7 +279,7 @@ final class PciGate3Coverage implements CompletionCheck.Gate3Source {
                 if (dim == null) {
                     continue;
                 }
-                Map<String, Reg> registry = known.containsKey(leaf) ? known.get(leaf) : registry(tx, leaf.model(), leaf.tenant());
+                Registry registry = known.containsKey(leaf) ? known.get(leaf) : registry(tx, leaf.model(), leaf.tenant());
                 if (registry.isEmpty()) {
                     if (leafHasRows(tx, leaf)) {
                         throw new IllegalStateException("a leaf holds rows and the registry shows none of its tenant: not visible, so unknown");
@@ -279,7 +292,7 @@ final class PciGate3Coverage implements CompletionCheck.Gate3Source {
                 int occupied = 0;
                 List<Reg> qualifying = new ArrayList<>();
                 Map<String, Integer> counted = new HashMap<>();
-                for (Reg r : registry.values()) {
+                for (Reg r : registry.byId().values()) {
                     String key = PciCatalog.idKey(leaf.model(), leaf.tenant(), r.id());
                     if (!r.live() || r.superseded()) {
                         continue;
