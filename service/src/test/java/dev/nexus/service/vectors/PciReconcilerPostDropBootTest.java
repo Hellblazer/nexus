@@ -143,11 +143,14 @@ class PciReconcilerPostDropBootTest {
         assertThat(before.validIdIndexed()).doesNotContain(key);
 
         PassReport pass = null;
+        int builds = 0;
         for (int attempt = 0; attempt < 3 && !coverage().map(c -> c.validIdIndexed().contains(key)).orElse(false); attempt++) {
             pass = reconciler.reconcileOnce();
+            builds += pass.builds();
+            assertThat(pass.failedBuilds()).as("no build failed in the pass").isZero();
         }
         assertThat(pass).as("a pass ran").isNotNull();
-        assertThat(pass.failedBuilds()).as("no id build failed").isZero();
+        assertNoNameBuildsAndNoNameIndexReachedTheLedger(builds);
         assertThat(coverage().orElseThrow().validIdIndexed()).as("the id build proceeded: the live collection has a VALID id index").contains(key);
         assertThat(coverage().orElseThrow().uncovered()).as("nothing the planner would build is left uncovered").isEmpty();
 
@@ -160,6 +163,20 @@ class PciReconcilerPostDropBootTest {
         assertThat(after).as("the engine's own sample after the build").isNotNull();
         assertThat(after.gate3Why()).as("gate 3 has no reason to refuse once the real source covers every required id index").isEmpty();
         assertThat(after.gate3()).as("gate 3 holds live on the real source").isTrue();
+    }
+
+    /**
+     * With gate 3 latched and the id readers present, {@code PciReconcilePlanner#planWithIds} plans no name Build, and a name-predicate index (the
+     * only one {@code PciAnchorReads#countRows}, {@code writtenSince} and the builder's name template serve) cannot exist on a shape that dropped
+     * the name column. The real passes above built {@code builds} indexes: every one is an id index, none is a name index, and the leaf holds no
+     * name-parsed index for the anchor ledger to read.
+     */
+    private void assertNoNameBuildsAndNoNameIndexReachedTheLedger(int builds) {
+        var indexes = new PciCatalog(ds).read().leaves().stream().flatMap(l -> l.indexes().stream()).toList();   // every leaf the store has
+        long idIndexes = indexes.stream().filter(PciCatalog.Index::idParsed).count();
+        assertThat(indexes.stream().filter(PciCatalog.Index::parsed).count()).as("no name-predicate index stands on any leaf").isZero();
+        assertThat(builds).as("non-vacuity: the real passes built").isGreaterThanOrEqualTo(1);
+        assertThat(idIndexes).as("and every build is an id index that stands (the plan held no name Build)").isGreaterThanOrEqualTo(builds);
     }
 
     private void dropTheIdIndexPost2Built() throws Exception {
