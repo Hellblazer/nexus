@@ -128,11 +128,11 @@ final class CatalogIdStamps {
      * also hold the source's id and must keep it, so the chunk's own id is the test.
      */
     static void repairCascadedIdsFrom(DSLContext ctx, String tenant, Long sourceId, Long targetId, String targetLabel) {
-        // The rows whose chunk MOVED (it is at the target and no longer at the source), given the target's label and id: the foreign keys that
-        // cascade the label (topic_assignments_chunk_fk) stay until P4.1, and a row they did not carry keeps the source's label.
+        // The rows whose chunk MOVED (it is at the target and no longer at the source), given the target's id: the name follows by the W-B
+        // trigger (the stored name of the row's chunk, which the re-home just moved to the target's label). targetLabel is no longer written.
         var c = CHUNKS.as("rcc");
         var gone = CHUNKS.as("rcg");
-        ctx.update(TOPIC_ASSIGNMENTS).set(TOPIC_ASSIGNMENTS.SOURCE_COLLECTION_ID, targetId).set(TOPIC_ASSIGNMENTS.SOURCE_COLLECTION, targetLabel)
+        ctx.update(TOPIC_ASSIGNMENTS).set(TOPIC_ASSIGNMENTS.SOURCE_COLLECTION_ID, targetId)
             .where(TOPIC_ASSIGNMENTS.TENANT_ID.eq(tenant)).and(TOPIC_ASSIGNMENTS.SOURCE_COLLECTION_ID.eq(sourceId))
             .and(DSL.exists(DSL.selectOne().from(c).where(c.TENANT_ID.eq(tenant))
                 .and(c.CHASH.eq(TOPIC_ASSIGNMENTS.DOC_ID)).and(c.COLLECTION_ID.eq(targetId))))
@@ -141,7 +141,7 @@ final class CatalogIdStamps {
             .execute();
         var o = CHUNKS.as("rco");
         var ogone = CHUNKS.as("rcq");
-        ctx.update(CHUNK_ORPHANED_AT).set(CHUNK_ORPHANED_AT.COLLECTION_ID, targetId).set(CHUNK_ORPHANED_AT.COLLECTION, targetLabel)
+        ctx.update(CHUNK_ORPHANED_AT).set(CHUNK_ORPHANED_AT.COLLECTION_ID, targetId)
             .where(CHUNK_ORPHANED_AT.TENANT_ID.eq(tenant)).and(CHUNK_ORPHANED_AT.COLLECTION_ID.eq(sourceId))
             .and(DSL.exists(DSL.selectOne().from(o).where(o.TENANT_ID.eq(tenant))
                 .and(o.CHASH.eq(CHUNK_ORPHANED_AT.CHASH)).and(o.COLLECTION_ID.eq(targetId))))
