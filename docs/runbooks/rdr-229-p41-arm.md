@@ -60,6 +60,15 @@ One row: go on. Zero rows: `nexus.irreversible_move_arms` was never created on t
 with 42P01, and the registering pass reports `ARMING_CHANGESET_UNRECORDED` (the same query, `armingChangesetRecorded`). Start an engine of this build so it runs its
 migrations, then check again.
 
+## Step 2c: check the client floor (the L4 ack of step 5)
+
+The drop move's completion lets the next engine boot apply step 5 (changeset `vectors-095`, `rdr229-p41-step5-catalog_collections`), after which a retired collection and a live
+one can share a label and a model, and the collection and stats listings carry both rows. A client that builds a name-to-row map from those listings and was not rekeyed by
+`collection_id` merges them into one. **The engine enforces no client floor**, so this is a check by hand, and it is the ack condition of the wire-contract entry for step 5
+(`docs/wire-contract-pending.md`): the client release carrying the `collection_id` rekey (client half `879dcd58b0`) is published and is the floor of every client that reaches the
+engine. Do not write the arm row (step 3) until that release is out and its floor is in place on every client of this store. Step 5 is held by its own line in
+`scripts/release-holds.txt`, with four conditions for lifting it (§ Step 5, below); this is the third of them.
+
 ## Step 3: write the arm row
 
 Arming states that every engine serving this store runs P4.0 stage B and the B3 requirements. Check that first (§ Every engine serving this store, below);
@@ -136,7 +145,9 @@ start against the store.** Such an engine still reads and writes the collection 
 
 Do not flip the engine tag back, and do not run the P3.1 down-step: every rollback guard (the P3.1 down-step and re-add, and the
 `<rollback>` blocks of vectors-068, vectors-088, vectors-090, vectors-091, vectors-092 and vectors-093) refuses with SQLSTATE 55000 as soon as a row labelled
-`rdr229-p41-drop` exists, in any state, completed or failed or open. That refusal is the point of the guards, not a fault. The guards stop a rollback or a down-step. Nothing stops an older engine from
+`rdr229-p41-drop` exists, in any state, completed or failed or open. The rollbacks of vectors-094 (step 4's eleven changesets) and vectors-095 (step 5) are not that guard: step 4 and
+step 5 run only after the drop move has completed, so a blanket refusal on the drop move's row would refuse every time. The rollback of vectors-095 refuses with 55000 once a label
+is shared by more than one registry row, and restores the old registry keys while it is not (§ Step 5). That refusal is the point of the guards, not a fault. The guards stop a rollback or a down-step. Nothing stops an older engine from
 starting against the store; that is held by what you deploy. (vectors-091, 092 and 093 matter because a
 rollback runs the newest changesets first: without their guards a rollback would delete the reembed move's row and the jobs' source models before vectors-090 refused.)
 
@@ -156,6 +167,28 @@ has ruled that they need not (ask `linda/p41-gate-admin-paths`, 2026-12-06, "acc
 
 Why they are accepted: each needs administrator rights over the engine's database, and an administrator with those rights can already drop the name columns directly. The gate is a
 guard against an engine of the wrong build, not against the database's owner.
+
+## Step 5: label reuse (`vectors-095`)
+
+Step 5 applies on a boot after the drop move and step 4's eleven changesets (`vectors-094`) have completed. It drops `catalog_collections.superseded_by`, the name-model UNIQUE, the name
+primary key and 44 name-path functions, and keys the registry by `(tenant_id, collection_id)`. From then a retired collection and a live one can share a label and a model. Its changeset
+waits (CONTINUE, retried each boot, nothing recorded) until a precondition holds; the wait is visible on `/v1/status` `rdr229_completion.p41` (`missing` lists the ids not yet applied) and in
+`nx doctor`'s RDR-229 P4.1 row.
+
+It is held out of every engine tag by its own line in `scripts/release-holds.txt`, which is lifted only when all four hold:
+
+1. **restore-ids is merged.** The registry export pages on `collection_id` once step 5 applies.
+2. **A5 is done.** linda's 19 label-keyed sites that still need an id are fixed, her 44 unsure sites are triaged, and phase F's census diffs clean against T2
+   `nexus/rdr229-p41-a5-label-census-2026-12-06`.
+3. **The L4 client floor is in place** (step 2c): the client release carrying the `collection_id` rekey is the floor of every client that reaches the engine. The engine does not enforce it.
+4. **The registry import is id-aware** (restore-ids, not Phase F). After step 5 the by-label registry import collapses a tombstone and a live row that share a label into one, and skips a
+   live import onto a label that only a tombstone holds.
+
+**What the rollback restores.** The `<rollback>` of `vectors-095` is a 55000 refusal, not the drop-move guard of the older changesets, and it depends on label reuse. If any
+`(tenant_id, name)` is borne by more than one registry row it raises (`rollback refused`) and changes nothing; from then the point-in-time restore of step 2 is the only way back. Otherwise it
+re-adds `superseded_by` (a tombstone's successor name, filled from `superseded_by_id`; a row that names no successor keeps its own name; a live row `''`), restores the name primary key
+and the name-model UNIQUE, and puts the CHECK that ties the two columns together back. It does **not** restore the 44 functions or the index predicates that read the old key; those come
+back with the older engine's own changesets or the restore point.
 
 ## Every engine serving this store
 
