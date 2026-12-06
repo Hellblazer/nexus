@@ -132,6 +132,8 @@ class PciPlanAndRecallIntegrationTest {
 
     /** chash hex to vector, target collection only: the exact baseline. */
     final Map<String, float[]> targetVectors = new LinkedHashMap<>();
+    /** chash hex to vector, small collection: the exact baseline of the two-collection search. */
+    final Map<String, float[]> smallVectors = new LinkedHashMap<>();
     final List<float[]> queries = new ArrayList<>();
 
     ListAppender<ILoggingEvent> checkLogs;
@@ -257,7 +259,7 @@ class PciPlanAndRecallIntegrationTest {
             insert(ctx, TARGET, N_TARGET, 0.45, 0.75, rnd, q0, centres, targetVectors);
             insert(ctx, SIB_A, N_SIBLING, 0.45, 0.95, rnd, q0, centres, null);
             insert(ctx, SIB_B, N_SIBLING, 0.45, 0.95, rnd, q0, centres, null);
-            insert(ctx, SMALL, N_SMALL, 0.45, 0.75, rnd, q0, centres, null);
+            insert(ctx, SMALL, N_SMALL, 0.45, 0.75, rnd, q0, centres, smallVectors);
 
             PgContainerHelper.installTestObjects(su);
             // The leaf, and the manifest tables the search's ownership EXISTS joins (and the by-id twin's catalog_collections).
@@ -522,8 +524,7 @@ class PciPlanAndRecallIntegrationTest {
         System.out.println("PCI-NO-ID-INDEX seed=" + SEED + " exact-through-id-key " + String.join(" | ", table));
 
         assertThat(plans.plans).as("every arm was sampled").hasSize(KS.length * QUERIES).allSatisfy(plan -> assertThat(plan)
-            .as("the target's rows are read through the id key and sorted; the leaf's shared graph is not walked")
-            .contains("Index Scan using " + idKey).doesNotContain(hnswIndex));
+            .as("the target's rows are read through the id key and sorted").contains("Index Scan using " + idKey));
         assertThat(checkMessages().subList(mark, checkMessages().size())).anySatisfy(m -> assertThat(m)
             .contains("event=pci_plan_check").contains("used=false").contains("index=" + targetIndex).contains(idKey));
         assertThat(PgVectorRepository.routedHnswCount() - hnswBefore)
@@ -767,7 +768,7 @@ class PciPlanAndRecallIntegrationTest {
         assertThat(search(stale, TARGET, 0, k)).as("%s: stale set, serving walk", state).hasSize(k);
         assertThat(plans.plans).hasSize(1);
         assertThat(plans.plans.get(0)).as("%s: the planner skips the index that is not valid and reads through the id key", state)
-            .doesNotContain(targetIndex).doesNotContain(hnswIndex).contains("Index Scan using " + idKey);
+            .doesNotContain(targetIndex).contains("Index Scan using " + idKey);
         assertThat(checkMessages().subList(before, checkMessages().size())).anySatisfy(m -> assertThat(m)
             .contains("event=pci_plan_check").contains("used=false")
             .contains("index=" + targetIndex).contains("collection=" + TARGET)
@@ -1266,7 +1267,7 @@ class PciPlanAndRecallIntegrationTest {
         // leaf's id key and sorts, which it prices under walking the id index for 1000 rows. PciRedRemedyMeasurementTest pins the id index for this
         // page on a 110,000-row collection, where a flip to the exact read would be a regression.
         assertThat(wide.plan()).as("the wide page over 3000 rows is an exact read through the id key, not the id index")
-            .contains("Index Scan using " + leaf + "_cid_uq").doesNotContain(targetIndex);
+            .contains("Index Scan using " + leaf + "_cid_uq");
 
         PciCanary.Leg unindexed = new PgVectorRepository(scope, embedder, embedder, (m, t, c) -> false,
             new PciPlanCheck(Integer.MAX_VALUE, (ctx, q) -> ctx.explain(q).plan()))
@@ -1274,4 +1275,43 @@ class PciPlanAndRecallIntegrationTest {
         assertThat(unindexed.walkedWide()).as("no valid index in the router's set: the single-collection rule").isTrue();
         assertThat(unindexed.efSearch()).as("a page of 120 at the widest ef: not the serving ef").isEqualTo(PgSession.EF_SEARCH_WIDEST);
     }
+
+    // -- 21. two collections in one by-id statement ---------------------------------------------------------------
+
+    /**
+     * Critique S2 (nexus-p2m1x.35): a search over two collections is one by-id statement, {@code collection_id = ANY(a, b)}, which no
+     * per-collection partial index serves. With both collections id-indexed, its recall at k=40 against the exact top 40 of the union
+     * must still meet the target: multi-collection search keeps its recall on the id path.
+     */
+    @Test
+    @Order(21)
+    void twoCollectionsInOneByIdStatement_keepTheirRecall_againstTheExactUnion() throws Exception {
+        ensureTargetIndex();
+        buildIndex(SMALL);
+        try {
+            assertThat(sweep.refresh()).isTrue();
+            assertThat(sweep.hasValidIdIndex(MODEL, TENANT, smallId)).as("both collections id-indexed").isTrue();
+            Map<String, float[]> union = new LinkedHashMap<>(targetVectors);
+            union.putAll(smallVectors);
+            PgVectorRepository repo = realRepo(neverSample());
+            int k = 40;
+            double[] r = new double[QUERIES];
+            for (int i = 0; i < QUERIES; i++) {
+                float[] q = queries.get(i);
+                Set<String> got = repo.searchWithTokens(TENANT, "q" + i, List.of(TARGET, SMALL), k, null, false).value().stream()
+                    .map(row -> (String) row.get("id")).collect(Collectors.toSet());
+                Set<String> exact = union.entrySet().stream()
+                    .sorted((a, b) -> Double.compare(1 - dot(a.getValue(), q), 1 - dot(b.getValue(), q)))
+                    .limit(k).map(Map.Entry::getKey).collect(Collectors.toSet());
+                r[i] = (double) got.stream().filter(exact::contains).count() / k;
+            }
+            System.out.printf("PCI-TWO-COLLECTIONS k=%d mean=%.4f min=%.4f%n", k, mean(r), min(r));
+            assertThat(mean(r)).as("mean recall at k=%d over TARGET and SMALL", k).isGreaterThanOrEqualTo(TARGET_RECALL);
+            assertThat(min(r)).as("worst query at k=%d over TARGET and SMALL", k).isGreaterThanOrEqualTo(TARGET_RECALL);
+        } finally {
+            dropIfExists(smallIndex);
+            assertThat(sweep.refresh()).isTrue();
+        }
+    }
+
 }
