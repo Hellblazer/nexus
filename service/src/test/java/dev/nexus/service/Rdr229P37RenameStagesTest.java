@@ -13,13 +13,13 @@ import org.junit.jupiter.api.TestInstance;
 import org.junit.jupiter.api.TestMethodOrder;
 
 import java.time.Duration;
-import java.util.List;
 
 /**
  * RDR-229 P3.7 (nexus-p2m1x.27), the rename's stages on one install, in the order the engine really reaches them (see
- * {@link Rdr229RenameRestartPrecondition}): before gate 3, which on a fresh or half-stamped store is the whole of boot 1 (the rename is the name path
- * and rewrites the fourteen tables, as today); then, after the restart, from the gate 3 latch until the name-key drop move completes (refused,
- * naming the move); and a dip of the live gate 3 inside that window (still refused, never the name path). The refusal value {@code restart} is
+ * {@link Rdr229RenameRestartPrecondition}): before gate 3, which on a fresh or half-stamped store is the whole of boot 1 (refused, naming the
+ * latch: P4.0 stage B, nexus-p2m1x.34, retired the name path, so a rename before the latch has nothing to run); then, after the restart, from the
+ * gate 3 latch until the name-key drop move completes (refused, naming the move); and a dip of the live gate 3 inside that window (still refused,
+ * never a name path). The refusal value {@code restart} is
  * not a stage of this chain: it is reached only when a listed P3.5b changeset fails to apply, which {@link Rdr229P37RestartValueTest} builds.
  *
  * <p>How each stage is reached. Stage 1 is boot 1 (gate 3 cannot hold there: its id-unique-index changesets were skipped by the first walk). For stage 2
@@ -30,21 +30,6 @@ import java.util.List;
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 @TestMethodOrder(MethodOrderer.OrderAnnotation.class)
 class Rdr229P37RenameStagesTest {
-
-    /** The tables the name path rewrites that this fixture seeds, by name column. */
-    private static final List<Rdr229RenameChecks.Site> REWRITTEN = List.of(
-        new Rdr229RenameChecks.Site("chunks", "collection", "collection_id"),
-        new Rdr229RenameChecks.Site("catalog_document_chunks", "collection", "collection_id"),
-        new Rdr229RenameChecks.Site("topics", "collection", "collection_id"),
-        new Rdr229RenameChecks.Site("taxonomy_meta", "collection", "collection_id"),
-        new Rdr229RenameChecks.Site("taxonomy_centroids", "collection", "collection_id"),
-        new Rdr229RenameChecks.Site("topic_assignments", "source_collection", "source_collection_id"),
-        new Rdr229RenameChecks.Site("document_aspects", "collection", "collection_id"),
-        new Rdr229RenameChecks.Site("document_highlights", "collection", "collection_id"),
-        new Rdr229RenameChecks.Site("catalog_documents", "physical_collection", "physical_collection_id"),
-        new Rdr229RenameChecks.Site("relevance_log", "collection", "collection_id"),
-        new Rdr229RenameChecks.Site("search_telemetry", "collection", "collection_id"),
-        new Rdr229RenameChecks.Site("hook_failures", "collection", "collection_id"));
 
     private Rdr229RenameEngine engine;
 
@@ -76,10 +61,10 @@ class Rdr229P37RenameStagesTest {
 
     // ---- stage 1: before gate 3 (boot 1) ------------------------------------------------------------------------------------
 
-    /** Until gate 3 the rename keeps its fourteen-table rewrite (item 6, "Readers during the stamp"); in boot 1 gate 3 cannot hold. */
+    /** Until gate 3 latches there is no rename: the name path is retired, so boot 1 refuses it naming the latch and writes nothing. */
     @Test
     @Order(10)
-    void beforeGate3_aRenameStillDoesTheFourteenTableRewrite() throws Exception {
+    void beforeGate3_aRenameIsRefusedNamingTheLatch_andWritesNothing() throws Exception {
         String tenant = "p37-w1";
         String token = engine.newTenant(tenant);
         String oldName = coll("p37w1", 1);
@@ -89,20 +74,18 @@ class Rdr229P37RenameStagesTest {
             return null;
         });
         long idBefore = engine.su(ctx -> Rdr229RenameChecks.registryId(ctx, tenant, oldName));
+        long chunksBefore = engine.su(ctx -> Rdr229RenameChecks.naming(ctx, tenant, "chunks", "collection", oldName));
         assertThat(engine.completion().gate3()).as("non-vacuity: gate 3 does not hold in boot 1").isFalse();
         assertThat(engine.boots()).as("non-vacuity: this is boot 1").isEqualTo(1);
 
         var r = engine.rename(token, oldName, newName);
 
-        assertThat(r.status()).as("the rename route: " + r).isEqualTo(200);
-        for (var site : REWRITTEN) {
-            assertThat(engine.<Long>su(ctx -> Rdr229RenameChecks.naming(ctx, tenant, site.table(), site.nameColumn(), oldName)))
-                .as(site.table() + " no longer names the old label").isZero();
-            assertThat(engine.<Long>su(ctx -> Rdr229RenameChecks.naming(ctx, tenant, site.table(), site.nameColumn(), newName)))
-                .as(site.table() + " names the new label: the row was rewritten").isPositive();
-        }
+        assertThat(r.refused()).as("a rename before gate 3 is refused 409 rename_refused: " + r).isTrue();
+        assertThat(r.missing()).as("the error names the latch").isEqualTo("gate3_latch");
+        assertThat(r.body()).as("with the stated reason").contains("a collection rename is refused until gate 3 has latched");
+        assertNothingWritten(tenant, oldName, idBefore, chunksBefore, "");
         assertThat(engine.<Long>su(ctx -> Rdr229RenameChecks.registryId(ctx, tenant, newName)))
-            .as("the name path inserts a new registry row, so the collection has a new id").isNotNull().isNotEqualTo(idBefore);
+            .as("and the new label was never registered").isNull();
         assertThat(engine.moveRows(Rdr229RenameEngine.DROP_LABEL))
             .as("nothing registers the name-key drop move before gate 3 (the production registration pass has run throughout)").isZero();
     }

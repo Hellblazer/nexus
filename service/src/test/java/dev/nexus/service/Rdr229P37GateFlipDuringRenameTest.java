@@ -17,16 +17,17 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 
 /**
- * RDR-229 P3.7 (nexus-p2m1x.27), the RDR's name-path rename that is open when gate 3 flips in process (fix check 50164fafab10, A O-5), on a
- * booted engine over HTTP, in boot 2 (the boot in which gate 3 can latch: boot 1's walk skipped the changesets its id indexes wait for) with the PCI
- * input of gate 3 closed and no data-move worker. A name-path rename is held at its source registry row by a session of the test, after it has taken
- * {@code RenameLatchLock} shared. Gate 3's input then opens and the completion check's latch write queues for the lock exclusive. The latch
- * row must not exist while the rename is in flight (the rename is one transaction that decided from the row it read under the lock), the rename
- * must finish on the name path (200, a new registry id), and only then does the latch row land, after which the next rename is refused.
+ * RDR-229 P3.7 (nexus-p2m1x.27), the RDR's rename that is open when gate 3 moves in process (fix check 50164fafab10, A O-5), on a booted engine over
+ * HTTP. P4.0 stage B (nexus-p2m1x.34) retired the name path, so the rename in flight is the one-row rename on a LATCHED store: the engine is brought to
+ * the latch (gate 3 latched, the name-key drop move complete). A one-row rename is held at its source registry row by a session of the test, after it
+ * has taken {@code RenameLatchLock} shared. The live gate 3 then dips (its PCI input closes, the completion check samples it) while the rename is
+ * still in flight. The rename must finish on the one-row path (200, the id it had, {@code ids_stable} true): the latch row decides, the live signal
+ * does not, and a dip in the middle of a rename does not send it anywhere else. The latch row is the same one before and after (it never unsets), and
+ * the next rename runs the one-row path too.
  *
- * <p>No timing is assumed: the test goes on when {@code pg_locks} shows the rename holding the shared lock and the latch write waiting for the
- * exclusive one. Both sides are bounded at 10 s in the engine ({@code CollectionTombstones.ROW_LOCK_TIMEOUT_MS},
- * {@code CompletionCheck.LATCH_LOCK_TIMEOUT_MS}); each wait here is bounded well under that.
+ * <p>No timing is assumed: the test goes on when {@code pg_locks} shows the rename holding the shared lock, and when the completion check's sample
+ * shows the live gate 3 down. The rename's row-lock bound is raised to 60 s for the test ({@code CollectionOneRowRenameTestSupport}) so the hold cannot
+ * turn into a 503 {@code rename_busy} on a slow box; each wait here has its own, shorter deadline.
  */
 class Rdr229P37GateFlipDuringRenameTest {
 
@@ -49,17 +50,13 @@ class Rdr229P37GateFlipDuringRenameTest {
     }
 
     @Test
-    void aNamePathRenameOpenWhenGate3Flips_finishesOnTheNamePath_thenTheLatchLands_andTheNextRenameIsRefused() throws Exception {
-        try (var engine = new Rdr229RenameEngine().gate3(false)) {
-            engine.boot();
-            Rdr229RenameRestartPrecondition.awaitStampMovesComplete(engine);
-            // boot 2, the boot in which gate 3 can latch, with the PCI input closed and no worker: everything gate 3 needs but that input is in place
-            engine.workerAtBoot(false);
-            engine.restart();
-            assertThat(Rdr229RenameEngine.await(Duration.ofSeconds(60), () -> engine.completion().gate2()))
-                .as("non-vacuity: gates 1 and 2 hold in boot 2").isTrue();
-            assertThat(Rdr229RenameEngine.await(Duration.ofSeconds(90), () -> engine.<Boolean>su(dev.nexus.service.datamove.IdUniqueIndexPass::allValid)))
-                .as("non-vacuity: the id-unique-index pass built what gate 3 waits for, so only the closed PCI input keeps gate 3 from holding").isTrue();
+    void aOneRowRenameOpenWhenTheLiveGate3Dips_finishesOnTheOneRowPath_andTheLatchRowStays() throws Exception {
+        try (var engine = new Rdr229RenameEngine();
+             var bound = dev.nexus.service.db.CollectionOneRowRenameTestSupport.rowLockTimeoutMs("60000")) {
+            Rdr229RenameRestartPrecondition.reach(engine).reached().require();   // latched, the drop move complete, readiness complete
+            assertThat(engine.completion().gate3Latched()).as("non-vacuity: gate 3 is latched").isTrue();
+            assertThat(latchRows(engine)).as("non-vacuity: the latch row is there").isEqualTo(1);
+            assertThat(engine.completion().gate3()).as("non-vacuity: the live gate 3 holds before the dip").isTrue();
             String tenant = "p37-flip";
             String token = engine.newTenant(tenant);
             String old = coll("p37flip", 1);
@@ -70,10 +67,8 @@ class Rdr229P37GateFlipDuringRenameTest {
                 return null;
             });
             long idBefore = engine.su(ctx -> Rdr229RenameChecks.registryId(ctx, tenant, old));
-            assertThat(latchRows(engine)).as("non-vacuity: gate 3 has not latched").isZero();
 
             CompletableFuture<Rdr229RenameEngine.Renamed> rename;
-            CompletableFuture<Object> flip;
             try (Connection holder = engine.pg.createConnection("")) {
                 holder.setAutoCommit(false);
                 DSL.using(holder, SQLDialect.POSTGRES).select(CATALOG_COLLECTIONS.NAME).from(CATALOG_COLLECTIONS)
@@ -89,19 +84,11 @@ class Rdr229P37GateFlipDuringRenameTest {
                     assertThat(Rdr229RenameEngine.await(Duration.ofSeconds(8), () -> advisoryOn(engine, "ShareLock", true) >= 1))
                         .as("the rename holds RenameLatchLock shared and waits at the held source row").isTrue();
 
-                    engine.gate3(true);
-                    flip = CompletableFuture.supplyAsync(() -> {
-                        // the latch write runs inside refresh() (Gate3LatchWriter.IMMEDIATE) and queues on RenameLatchLock; the loop covers a sample
-                        // that ran before the input read open
-                        long deadline = System.nanoTime() + Duration.ofSeconds(60).toNanos();
-                        while (latchRows(engine) == 0 && System.nanoTime() < deadline) {
-                            engine.completionCheck().refresh();
-                        }
-                        return null;
-                    });
-                    assertThat(Rdr229RenameEngine.await(Duration.ofSeconds(8), () -> advisoryOn(engine, "ExclusiveLock", false) >= 1))
-                        .as("gate 3 holds and the latch write waits for the rename in flight").isTrue();
-                    assertThat(latchRows(engine)).as("no latch row while the name-path rename is in flight").isZero();
+                    engine.gate3(false);   // an id index goes INVALID: the live gate 3 dips while the rename is in flight
+                    assertThat(Rdr229RenameEngine.await(Duration.ofSeconds(8), () -> !engine.completion().gate3()))
+                        .as("the live gate 3 dipped [" + engine.completion().gate3Why() + "]").isTrue();
+                    assertThat(engine.completion().gate3Latched()).as("while the latch holds").isTrue();
+                    assertThat(latchRows(engine)).as("the latch row is still the one row").isEqualTo(1);
                     assertThat(rename.isDone()).as("the rename is still held at its source row").isFalse();
                 } finally {
                     holder.rollback();
@@ -109,17 +96,16 @@ class Rdr229P37GateFlipDuringRenameTest {
             }
 
             var renamed = rename.get(30, TimeUnit.SECONDS);
-            flip.get(30, TimeUnit.SECONDS);
-            assertThat(renamed.status()).as("the rename that was open when gate 3 flipped finished on the name path: " + renamed).isEqualTo(200);
+            assertThat(renamed.status()).as("the rename that was open when the live gate 3 dipped finished on the one-row path: " + renamed).isEqualTo(200);
+            assertThat(engine.body(renamed).path("ids_stable").asBoolean(false)).as("the id survived: stable").isTrue();
             assertThat(engine.<Long>su(ctx -> Rdr229RenameChecks.registryId(ctx, tenant, coll("p37flip", 2))))
-                .as("the name path gives the collection a new id").isNotNull().isNotEqualTo(idBefore);
-            assertThat(Rdr229RenameEngine.await(Duration.ofSeconds(30), () -> latchRows(engine) == 1))
-                .as("the latch row lands once the rename is done").isTrue();
+                .as("the one-row path keeps the collection's id").isEqualTo(idBefore);
+            assertThat(engine.<Long>su(ctx -> Rdr229RenameChecks.registryId(ctx, tenant, old)))
+                .as("and leaves no tombstone under the old label").isNull();
+            assertThat(latchRows(engine)).as("the latch row stays one row").isEqualTo(1);
 
-            var refused = engine.rename(token, next, coll("p37flip2", 2));
-            assertThat(refused.refused()).as("from the latch on, a rename is refused 409 rename_refused: " + refused).isTrue();
-            assertThat(refused.missing()).as("naming the move: it is registered and no worker runs it").isEqualTo("name_key_drop_move");
-            assertThat(engine.<Long>su(ctx -> Rdr229RenameChecks.registryId(ctx, tenant, next))).as("and wrote nothing").isNotNull();
+            var again = engine.rename(token, next, coll("p37flip2", 2));
+            assertThat(again.status()).as("the next rename, with the live gate 3 still down, is the one-row rename too: " + again).isEqualTo(200);
         }
     }
 }

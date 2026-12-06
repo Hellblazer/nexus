@@ -22,12 +22,15 @@ import java.util.Map;
 /**
  * RDR-229 (bead nexus-p2m1x.14), catalog-051-2 meets rename: renaming a legacy slug collection whose documents name an
  * owner that a THIRD live collection already holds (same content type, model and version) keeps the new row's slug and
- * raises no error, whether or not the partial UNIQUE index on the tuple exists. The source is not the holder here, so the
- * rename-side re-derivation (renameCollectionTxn, after the source is retired) finds the tuple still held and the guard
- * skips the rewrite.
+ * raises no error, whether or not the partial UNIQUE index on the tuple exists.
+ *
+ * <p>P4.0 stage B (nexus-p2m1x.34) retired the name path, whose rename-side re-derivation (the documents' owner, read after the source was
+ * retired) was what the third collection's tuple guarded. The one-row rename, on the latched store this class builds, re-derives nothing from the
+ * documents: the row takes the client's owner, keeps its {@code collection_id}, and leaves no tombstone. The case still has a subject: the
+ * documents' owner (the third collection's) must never reach the renamed row, with the index there to refuse it if it did.
  *
  * <p>The sibling case, where the SOURCE is the only holder, is
- * {@code CatalogRepositoryTest#collectionOwner_renamedRepoCollectionTakesTheDocumentsOwner}.
+ * {@code CatalogRepositoryRenameTest#collectionOwner_renamedRepoCollectionKeepsItsSettledDocumentOwner}.
  */
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 @TestMethodOrder(MethodOrderer.OrderAnnotation.class)
@@ -57,7 +60,10 @@ class Catalog051RenameGuardTest {
         config.setMaximumPoolSize(4);
         config.setAutoCommit(true);
         svcDs = new com.zaxxer.hikari.HikariDataSource(config);
-        repo = new CatalogRepository(new TenantScope(svcDs));
+        try (Connection su = pg.createConnection("")) {
+            LatchedRename.latch(org.jooq.impl.DSL.using(su, org.jooq.SQLDialect.POSTGRES));
+        }
+        repo = new CatalogRepository(new TenantScope(svcDs), () -> true, LatchedRename.guard());
     }
 
     @AfterAll
@@ -89,13 +95,15 @@ class Catalog051RenameGuardTest {
         putDoc(tenant, tumbler, src);
         assertThat(ownerOf(tenant, src)).as("guard: the third collection holds the tuple, so the source keeps its slug")
             .isEqualTo("old-" + tag + "aa00bb");
+        Object idBefore = repo.getCollection(tenant, src).get("collection_id");
 
         repo.renameCollection(tenant, src, neu, null, "code", "new-" + tag + "cc22dd");
 
-        assertThat(ownerOf(tenant, neu)).as("the renamed row keeps its slug: the third collection still holds %s", owner)
+        assertThat(ownerOf(tenant, neu)).as("the renamed row takes the client's slug, not the documents' %s, which the third collection still holds", owner)
             .isEqualTo("new-" + tag + "cc22dd");
         assertThat(ownerOf(tenant, holder)).isEqualTo(owner);
-        assertThat(repo.getCollection(tenant, src).get("superseded_by")).as("the source was retired").isEqualTo(neu);
+        assertThat(repo.getCollection(tenant, neu).get("collection_id")).as("the one-row rename keeps the row's id").isEqualTo(idBefore);
+        assertThat(repo.getCollection(tenant, src)).as("and leaves nothing under the old label: no tombstone").isNull();
     }
 
     private void register(String tenant, String name, String owner) {

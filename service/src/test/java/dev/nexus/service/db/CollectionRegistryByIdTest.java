@@ -270,24 +270,36 @@ class CollectionRegistryByIdTest {
     }
 
     /**
-     * RDR line 2662: "until then a rename gives the collection a new id". After a name-path rename the old id is the
-     * tombstone and the new label has its own id, so a client holding the old id reaches the retired row, never the new one.
+     * RDR line 2662: "until then a rename gives the collection a new id". P4.0 stage B (nexus-p2m1x.34) retired that name path: the only rename is
+     * the one-row rename, past the latch, which keeps the id. After it the old id reaches the renamed row (live, under the new label), and the old
+     * label has no row at all: no tombstone is left for a client holding the old id to reach. The store is latched for the rename and the latch row
+     * is taken away again after it, so the class's other tests meet the store they were written for.
      */
     @Test
-    void afterANamePathRename_theOldIdIsTheTombstone_andTheNewLabelHasANewId() throws Exception {
+    void afterAOneRowRename_theOldIdIsTheRenamedRow_andNoTombstoneIsLeft() throws Exception {
         String from = seeded(TENANT, "ren-from");
         String to = "docs__ren-to-" + (n++) + "__minilm-l6-v2-384__v1";
         long oldId = idOf(TENANT, from);
-        catalog.renameCollection(TENANT, from, to);
+        try (Connection su = pg.createConnection("")) {
+            dev.nexus.service.LatchedRename.latch(DSL.using(su, SQLDialect.POSTGRES));
+        }
+        try {
+            new CatalogRepository(scope, () -> true, dev.nexus.service.LatchedRename.guard()).renameCollection(TENANT, from, to);
 
-        var reg = new CollectionRegistry();
-        CollectionRow tomb = byId(reg, TENANT, oldId);
-        CollectionRow renamed = byLabel(reg, TENANT, to);
+            var reg = new CollectionRegistry();
+            CollectionRow viaId = byId(reg, TENANT, oldId);
+            CollectionRow viaLabel = byLabel(reg, TENANT, to);
 
-        assertThat(tomb.isSuperseded()).as("the old id reaches the tombstone").isTrue();
-        assertThat(tomb.supersededBy()).isEqualTo(to);
-        assertThat(renamed.collectionId()).as("the new label's own id").isNotEqualTo(oldId);
-        assertThat(renamed.isSuperseded()).isFalse();
+            assertThat(viaId.isSuperseded()).as("the old id reaches a live row, not a tombstone").isFalse();
+            assertThat(viaId.label()).as("under the new label").isEqualTo(to);
+            assertThat(viaLabel.collectionId()).as("the new label has the same id: a one-row rename keeps it").isEqualTo(oldId);
+            assertThat(viaLabel).as("the two keys name one row").isEqualTo(viaId);
+            assertThat(catalog.getCollection(TENANT, from)).as("nothing is left under the old label").isNull();
+        } finally {
+            try (Connection su = pg.createConnection("")) {
+                dev.nexus.service.LatchedRename.unlatch(DSL.using(su, SQLDialect.POSTGRES));
+            }
+        }
     }
 
     // ---- what the registry does not decide --------------------------------------------------------------------------------
