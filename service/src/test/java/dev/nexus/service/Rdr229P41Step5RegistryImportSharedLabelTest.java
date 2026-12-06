@@ -193,20 +193,35 @@ class Rdr229P41Step5RegistryImportSharedLabelTest {
         }
     }
 
-    /** I2: a tombstone sent for a label the registry holds only live is refused by name, never dropped by the live-label index and counted as imported. */
+    /**
+     * I2: a tombstone sent for a label the registry holds live imports as a tombstone beside it (it is inserted already stamped, so it never sits live and never meets the
+     * live-label index): the live row is untouched, the tombstone names its successor, and the row counts as imported.
+     */
     @Test
-    void aTombstoneForALabelTheRegistryHoldsLiveIsRefusedByNameNotDropped() {
+    void aTombstoneForALabelTheRegistryHoldsLiveImportsBesideItAndNamesItsSuccessor() {
         String t = tenant();
         String x = "knowledge__a5-bx" + SUFFIX;
         String y = "knowledge__a5-by" + SUFFIX;
         repo.importCollectionsBatchReport(t, List.of(row(x, "o1", ""), row(y, "o2", "")));
-        var result = repo.importCollectionsBatchReport(t, List.of(row(x, "o1", y)));
-        assertThat(result.imported()).as("a refused row is not counted as imported").isZero();
-        assertThat(result.refused()).singleElement().satisfies(r -> {
-            assertThat(r.name()).isEqualTo(x);
-            assertThat(r.rule()).isEqualTo(ImportLabelRefusals.TOMBSTONE_BESIDE_LIVE_RULE);
-        });
-        assertThat(rowsOf(t, x).values()).as("nothing was added").containsExactly(false);
+        Map<Long, Boolean> before = rowsOf(t, x);
+        assertThat(before.values()).containsExactly(false);
+        long liveX = before.keySet().iterator().next();
+        var result = repo.importCollectionsBatchReport(t, List.of(row(x, "o7", y)));
+        assertThat(result.refused()).isEmpty();
+        assertThat(result.imported()).isEqualTo(1);
+        Map<Long, Boolean> after = rowsOf(t, x);
+        assertThat(after.values()).as("the tombstone landed beside the live row").containsExactlyInAnyOrder(true, false);
+        assertThat(after.get(liveX)).as("the live row is untouched (still live)").isFalse();
+        Long yId = world.su(ctx -> ctx.select(CATALOG_COLLECTIONS.COLLECTION_ID).from(CATALOG_COLLECTIONS).where(CATALOG_COLLECTIONS.TENANT_ID.eq(t))
+            .and(CATALOG_COLLECTIONS.NAME.eq(y)).fetchOne(CATALOG_COLLECTIONS.COLLECTION_ID));
+        Long successor = world.su(ctx -> ctx.select(CATALOG_COLLECTIONS.SUPERSEDED_BY_ID).from(CATALOG_COLLECTIONS).where(CATALOG_COLLECTIONS.TENANT_ID.eq(t))
+            .and(CATALOG_COLLECTIONS.NAME.eq(x)).and(CATALOG_COLLECTIONS.COLLECTION_ID.ne(liveX)).fetchOne(CATALOG_COLLECTIONS.SUPERSEDED_BY_ID));
+        assertThat(successor).as("the tombstone names y's row, not the preset").isEqualTo(yId);
+        // and the single-row import does the same for a second label
+        String z = "knowledge__a5-bz" + SUFFIX;
+        repo.importCollection(t, row(z, "o8", ""));
+        repo.importCollection(t, row(z, "o9", y));
+        assertThat(rowsOf(t, z).values()).as("the single-row import: a tombstone beside the live row, the live row still live").containsExactlyInAnyOrder(true, false);
     }
 
     /** I3 and I5: a tombstone re-sent ALONE against a registry that holds only that tombstone is skipped (no duplicate); against two tombstones it is refused by its state. */
