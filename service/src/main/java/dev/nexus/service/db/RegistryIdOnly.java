@@ -11,14 +11,13 @@ import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * RDR-229 P4.1 A3b (nexus-p2m1x.35): the one answer to "does the registry take its successor by {@code superseded_by_id} alone now?", the
- * switch of every writer of {@code catalog_collections.superseded_by} (and of the reads that drive those writes). Before it, a writer sets the
- * text and the id (the two-column reads still run); after it, the id alone, and the column is neither read nor written.
+ * switch of every writer of {@code catalog_collections.superseded_by} (and of the reads that drive those writes). While the column exists, a writer
+ * sets the text and the id (the two-column reads still run); once it is gone, the id alone.
  *
- * <p><b>The rule</b>, read from the database: the {@code superseded_by} column is absent, or the gate 3 latch row is present and the registry's
- * {@value CompletionCheck#SUPERSEDED_BY_CHECK} is gone. A CHECK that is still there ties the two columns both ways ({@code (superseded_by = '') =
- * (superseded_by_id IS NULL)}), so while it stands an id-only tombstone write fails 23514, valid or not; the readers' rule (latch plus a VALID
- * CHECK) does not carry over to a writer. A {@code true} is kept per database, because none of the three facts goes back; a {@code false}
- * is read again on every call.
+ * <p><b>The rule</b>, read from the database: the {@code superseded_by} column is absent, and nothing else. The latch row and the registry CHECK
+ * ({@value CompletionCheck#SUPERSEDED_BY_CHECK}) are not read: a hand downstep can leave the latch row there and the CHECK gone while the column
+ * still stands, and writers that stopped writing the text then would make a new tombstone read as live to the readers that still read it. A
+ * {@code true} is kept per database, because the column does not come back; a {@code false} is read again on every call.
  *
  * <p>Replace {@link #now} with a delegation to the merged signal; every site calls it and nothing else decides.
  */
@@ -43,8 +42,7 @@ public final class RegistryIdOnly {
         if (database != null && TRUE_BY_DATABASE.containsKey(database)) {
             return true;
         }
-        boolean idOnly = !columnExists(ctx)
-            || (CompletionCheck.readLatch(ctx, CompletionCheck.GATE3).isPresent() && !checkExists(ctx));
+        boolean idOnly = !columnExists(ctx);
         if (idOnly && database != null) {
             TRUE_BY_DATABASE.put(database, Boolean.TRUE);
         }
@@ -67,17 +65,5 @@ public final class RegistryIdOnly {
             .and(DSL.field(DSL.name("c", "relname"), String.class).eq(TABLE))
             .and(DSL.field(DSL.name("a", "attname"), String.class).eq(COLUMN))
             .and(DSL.field(DSL.name("a", "attisdropped"), Boolean.class).isFalse()));
-    }
-
-    private static boolean checkExists(DSLContext ctx) {
-        var con = DSL.table(DSL.name("pg_catalog", "pg_constraint")).as("con");
-        var c = DSL.table(DSL.name("pg_catalog", "pg_class")).as("c");
-        var n = DSL.table(DSL.name("pg_catalog", "pg_namespace")).as("n");
-        return ctx.fetchExists(DSL.selectOne().from(con)
-            .join(c).on(DSL.field(DSL.name("c", "oid")).eq(DSL.field(DSL.name("con", "conrelid"))))
-            .join(n).on(DSL.field(DSL.name("n", "oid")).eq(DSL.field(DSL.name("c", "relnamespace"))))
-            .where(DSL.field(DSL.name("n", "nspname"), String.class).eq("nexus"))
-            .and(DSL.field(DSL.name("c", "relname"), String.class).eq(TABLE))
-            .and(DSL.field(DSL.name("con", "conname"), String.class).eq(CompletionCheck.SUPERSEDED_BY_CHECK)));
     }
 }
