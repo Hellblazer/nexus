@@ -375,6 +375,12 @@ public final class PipelineRepository {
                 throw new PipelineConflictException(contentHash, row.value3(),
                     Duration.between(updatedAt, now), STALE_THRESHOLD);
             }
+            // Also reached when an unstamped row (collection_id NULL) holds the
+            // key: the resolve reads by id only, so it never finds that row and
+            // the insert keeps colliding with it. Accepted (RDR-229 P4.1 stage
+            // B): stage B ships with P4.0's boot floor, so no route reads
+            // before the gate-3 latch, and a create meets an unstamped
+            // pipeline row only on a store the floor would not have served.
             throw new IllegalStateException(
                 "pipeline create for " + ref.describe() + " lost the insert race twice");
         });
