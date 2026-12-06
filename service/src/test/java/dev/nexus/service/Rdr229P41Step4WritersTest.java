@@ -54,6 +54,16 @@ class Rdr229P41Step4WritersTest {
     private static final String B1 = "knowledge__p41s4w-b1__bge-base-en-v15-768__v1";
     private static final String B2 = "knowledge__p41s4w-b2__bge-base-en-v15-768__v1";
 
+    private record Side(PostDropWriterEnv env, String l1, String l2, long i1, long i2) { }
+
+    private Side after() {
+        return new Side(world, C1, C2, c1, c2);
+    }
+
+    private Side before() {
+        return new Side(beforeStep4, B1, B2, b1, b2);
+    }
+
     private PostDropWriterEnv world;
     private PostDropWriterEnv beforeStep4;
     private long c1;
@@ -69,7 +79,7 @@ class Rdr229P41Step4WritersTest {
         beforeStep4 = PostDropWriterEnv.startPost2();
         b1 = beforeStep4.collection(TENANT, B1);
         b2 = beforeStep4.collection(TENANT, B2);
-        world.su(ctx -> {
+        for (PostDropWriterEnv env : List.of(world, beforeStep4)) env.su(ctx -> {
             for (int i = 0; i < 12; i++) {
                 ctx.insertInto(CATALOG_DOCUMENTS).set(CATALOG_DOCUMENTS.TENANT_ID, TENANT).set(CATALOG_DOCUMENTS.TUMBLER, "9.1." + i)
                     .set(CATALOG_DOCUMENTS.TITLE, "doc " + i).execute();
@@ -140,72 +150,88 @@ class Rdr229P41Step4WritersTest {
 
     @Test
     void theAspectWritersWriteByTheCollectionId() {
-        var repo = new AspectRepository(world.scope, (Gate3) () -> true);
-        repo.upsertAspect(TENANT, aspect(C1, "up", "9.1.0", "first"));
-        repo.upsertAspect(TENANT, aspect(C1, "up", "9.1.0", "second"));
-        assertThat(repo.importAspect(TENANT, aspect(C2, "imp", "9.1.1", "imported"))).isEqualTo(1);
-        assertThat(repo.importAspectsBatch(TENANT, List.of(aspect(C1, "b1", "9.1.2", "b1"), aspect(C2, "b2", "9.1.3", "b2")))).isEqualTo(2);
-        assertThat(repo.setSalientSentencesByKey(TENANT, C1, "up", "[\"key\"]")).isEqualTo(1);
-        Map<String, Long> ids = world.su(ctx -> {
+        theAspectWritersWriteByTheCollectionIdOn(after());
+    }
+
+    private void theAspectWritersWriteByTheCollectionIdOn(Side s) {
+        var repo = new AspectRepository(s.env.scope, (Gate3) () -> true);
+        repo.upsertAspect(TENANT, aspect(s.l1, "up", "9.1.0", "first"));
+        repo.upsertAspect(TENANT, aspect(s.l1, "up", "9.1.0", "second"));
+        assertThat(repo.importAspect(TENANT, aspect(s.l2, "imp", "9.1.1", "imported"))).isEqualTo(1);
+        assertThat(repo.importAspectsBatch(TENANT, List.of(aspect(s.l1, "b1", "9.1.2", "b1"), aspect(s.l2, "b2", "9.1.3", "b2")))).isEqualTo(2);
+        assertThat(repo.setSalientSentencesByKey(TENANT, s.l1, "up", "[\"key\"]")).isEqualTo(1);
+        Map<String, Long> ids = s.env.su(ctx -> {
             Map<String, Long> m = new LinkedHashMap<>();
             ctx.select(DOCUMENT_ASPECTS.SOURCE_PATH, DOCUMENT_ASPECTS.COLLECTION_ID).from(DOCUMENT_ASPECTS).where(DOCUMENT_ASPECTS.TENANT_ID.eq(TENANT))
                 .fetch().forEach(r -> m.put(r.value1(), r.value2()));
             return m;
         });
-        assertThat(ids).containsEntry("up", c1).containsEntry("imp", c2).containsEntry("b1", c1).containsEntry("b2", c2);
+        assertThat(ids).containsEntry("up", s.i1).containsEntry("imp", s.i2).containsEntry("b1", s.i1).containsEntry("b2", s.i2);
     }
 
     @Test
     void theHighlightWritersWriteByTheCollectionId() {
-        var repo = new AspectRepository(world.scope, (Gate3) () -> true);
-        assertThat(repo.upsertHighlight(TENANT, highlight("9.1.4", C1, "nx://hl/0", "first"))).isTrue();
-        assertThat(repo.upsertHighlight(TENANT, highlight("9.1.4", C2, "nx://hl/0", "re-homed"))).isTrue();
-        assertThat(repo.importHighlight(TENANT, highlight("9.1.5", C1, "nx://hl/1", "imported"))).isEqualTo(1);
-        assertThat(repo.importHighlightsBatch(TENANT, List.of(highlight("9.1.6", C1, "nx://hl/2", "b2"), highlight("9.1.7", C2, "nx://hl/3", "b3")))).isEqualTo(2);
-        Map<String, Long> ids = world.su(ctx -> {
+        theHighlightWritersWriteByTheCollectionIdOn(after());
+    }
+
+    private void theHighlightWritersWriteByTheCollectionIdOn(Side s) {
+        var repo = new AspectRepository(s.env.scope, (Gate3) () -> true);
+        assertThat(repo.upsertHighlight(TENANT, highlight("9.1.4", s.l1, "nx://hl/0", "first"))).isTrue();
+        assertThat(repo.upsertHighlight(TENANT, highlight("9.1.4", s.l2, "nx://hl/0", "re-homed"))).isTrue();
+        assertThat(repo.importHighlight(TENANT, highlight("9.1.5", s.l1, "nx://hl/1", "imported"))).isEqualTo(1);
+        assertThat(repo.importHighlightsBatch(TENANT, List.of(highlight("9.1.6", s.l1, "nx://hl/2", "b2"), highlight("9.1.7", s.l2, "nx://hl/3", "b3")))).isEqualTo(2);
+        Map<String, Long> ids = s.env.su(ctx -> {
             Map<String, Long> m = new LinkedHashMap<>();
             ctx.select(DOCUMENT_HIGHLIGHTS.DOC_ID, DOCUMENT_HIGHLIGHTS.COLLECTION_ID).from(DOCUMENT_HIGHLIGHTS).where(DOCUMENT_HIGHLIGHTS.TENANT_ID.eq(TENANT))
                 .fetch().forEach(r -> m.put(r.value1(), r.value2()));
             return m;
         });
-        assertThat(ids).containsEntry("9.1.4", c2).containsEntry("9.1.5", c1).containsEntry("9.1.6", c1).containsEntry("9.1.7", c2);
+        assertThat(ids).containsEntry("9.1.4", s.i2).containsEntry("9.1.5", s.i1).containsEntry("9.1.6", s.i1).containsEntry("9.1.7", s.i2);
     }
 
     @Test
     void thePipelineWritersWriteByTheCollectionId() {
-        var repo = new PipelineRepository(world.scope, (Gate3) () -> true);
-        var ref = PipelineRepository.PipelineRef.byDocument("h-1", C1, "/p/1.pdf");
-        var created = repo.create(TENANT, "h-1", "/p/1.pdf", C1, true);
+        thePipelineWritersWriteByTheCollectionIdOn(after());
+    }
+
+    private void thePipelineWritersWriteByTheCollectionIdOn(Side s) {
+        var repo = new PipelineRepository(s.env.scope, (Gate3) () -> true);
+        var ref = PipelineRepository.PipelineRef.byDocument("h-1", s.l1, "/p/1.pdf");
+        var created = repo.create(TENANT, "h-1", "/p/1.pdf", s.l1, true);
         assertThat(created.status()).isEqualTo("created");
         repo.updateProgress(TENANT, ref, Map.of("pages_extracted", 3));
         repo.markCompleted(TENANT, ref);
-        var byHash = repo.create(TENANT, "hh-1", "/p/hh-1.pdf", C2, false);
-        Map<Long, Long> ids = world.su(ctx -> {
+        var byHash = repo.create(TENANT, "hh-1", "/p/hh-1.pdf", s.l2, false);
+        Map<Long, Long> ids = s.env.su(ctx -> {
             Map<Long, Long> m = new LinkedHashMap<>();
             ctx.select(PDF_PIPELINE.PIPELINE_ID, PDF_PIPELINE.COLLECTION_ID).from(PDF_PIPELINE).where(PDF_PIPELINE.TENANT_ID.eq(TENANT))
                 .fetch().forEach(r -> m.put(r.value1(), r.value2()));
             return m;
         });
-        assertThat(ids).containsEntry(created.pipelineId(), c1).containsEntry(byHash.pipelineId(), c2);
+        assertThat(ids).containsEntry(created.pipelineId(), s.i1).containsEntry(byHash.pipelineId(), s.i2);
     }
 
     // -- the taxonomy ------------------------------------------------------------------------------------------------------------
 
     @Test
     void theTaxonomyWritersWriteByTheCollectionId() {
-        var repo = new TaxonomyRepository(world.scope, (Gate3) () -> true);
-        var centroids = new TaxonomyCentroidRepository(world.scope, (Gate3) () -> true);
-        long topic = repo.insertTopic(TENANT, "s4w-topic", null, C1, 0, null, null);
-        repo.recordDiscoverCount(TENANT, C1, 5, TS);
-        centroids.upsertCentroids(TENANT, List.of(new CentroidRecord(C1, topic, new float[768], "label-1", 1)));
-        Long topicCid = world.su(ctx -> ctx.select(TOPICS.COLLECTION_ID).from(TOPICS).where(TOPICS.ID.eq(topic)).fetchOne(TOPICS.COLLECTION_ID));
-        Long metaCid = world.su(ctx -> ctx.select(TAXONOMY_META.COLLECTION_ID).from(TAXONOMY_META).where(TAXONOMY_META.TENANT_ID.eq(TENANT))
-            .and(TAXONOMY_META.COLLECTION_ID.eq(c1)).fetchOne(TAXONOMY_META.COLLECTION_ID));
-        Long centroidCid = world.su(ctx -> ctx.select(TAXONOMY_CENTROIDS.COLLECTION_ID).from(TAXONOMY_CENTROIDS).where(TAXONOMY_CENTROIDS.TENANT_ID.eq(TENANT))
+        theTaxonomyWritersWriteByTheCollectionIdOn(after());
+    }
+
+    private void theTaxonomyWritersWriteByTheCollectionIdOn(Side s) {
+        var repo = new TaxonomyRepository(s.env.scope, (Gate3) () -> true);
+        var centroids = new TaxonomyCentroidRepository(s.env.scope, (Gate3) () -> true);
+        long topic = repo.insertTopic(TENANT, "s4w-topic", null, s.l1, 0, null, null);
+        repo.recordDiscoverCount(TENANT, s.l1, 5, TS);
+        centroids.upsertCentroids(TENANT, List.of(new CentroidRecord(s.l1, topic, new float[768], "label-1", 1)));
+        Long topicCid = s.env.su(ctx -> ctx.select(TOPICS.COLLECTION_ID).from(TOPICS).where(TOPICS.ID.eq(topic)).fetchOne(TOPICS.COLLECTION_ID));
+        Long metaCid = s.env.su(ctx -> ctx.select(TAXONOMY_META.COLLECTION_ID).from(TAXONOMY_META).where(TAXONOMY_META.TENANT_ID.eq(TENANT))
+            .and(TAXONOMY_META.COLLECTION_ID.eq(s.i1)).fetchOne(TAXONOMY_META.COLLECTION_ID));
+        Long centroidCid = s.env.su(ctx -> ctx.select(TAXONOMY_CENTROIDS.COLLECTION_ID).from(TAXONOMY_CENTROIDS).where(TAXONOMY_CENTROIDS.TENANT_ID.eq(TENANT))
             .and(TAXONOMY_CENTROIDS.TOPIC_ID.eq(topic)).fetchOne(TAXONOMY_CENTROIDS.COLLECTION_ID));
-        assertThat(topicCid).isEqualTo(c1);
-        assertThat(metaCid).isEqualTo(c1);
-        assertThat(centroidCid).isEqualTo(c1);
+        assertThat(topicCid).isEqualTo(s.i1);
+        assertThat(metaCid).isEqualTo(s.i1);
+        assertThat(centroidCid).isEqualTo(s.i1);
     }
 
     // -- the catalog documents, the remap, the reembed jobs --------------------------------------------------------------------------
@@ -401,25 +427,129 @@ class Rdr229P41Step4WritersTest {
         assertThat(registered).as("the two register-many documents are on the collection's id").isEqualTo(2);
     }
 
+    /**
+     * The engine's own gate (Main builds it from the boot latch and the completion check) has latched, instead of the lambda every other test passes: the writers that rely on
+     * monotonicity ({@code Gate3}: once true, true for the life of the install) run the keep expressions and the id writes through it.
+     */
+    @Test
+    void theWritersRunThroughARealLatchedGate() {
+        var boot = dev.nexus.service.datamove.Gate3Latch.of(true, false);
+        Gate3 real = boot::latched;
+        assertThat(real.holds()).isTrue();
+        var repo = new CatalogRepository(world.scope, real, LatchedRename.guard());
+        for (int i = 1; i <= 3; i++) {
+            Map<String, Object> d = new LinkedHashMap<>();
+            d.put("tumbler", "6.2." + i);
+            d.put("title", "doc " + i);
+            d.put("physical_collection", C1);
+            repo.upsertDocument(TENANT, d);
+        }
+        assertThat(repo.setAlias(TENANT, "6.2.2", "6.2.1")).isEqualTo(1);
+        assertThat(repo.updateDocument(TENANT, "6.2.1", Map.of("physical_collection", C2))).isEqualTo(1);
+        assertThat(repo.deleteDocument(TENANT, "6.2.3")).isEqualTo(1);
+        var topics = new TaxonomyRepository(world.scope, real);
+        long topic = topics.insertTopic(TENANT, "real-gate-topic", null, C1, 0, null, null);
+        Map<String, Long> ids = world.su(ctx -> {
+            Map<String, Long> m = new LinkedHashMap<>();
+            ctx.select(CATALOG_DOCUMENTS.TUMBLER, CATALOG_DOCUMENTS.PHYSICAL_COLLECTION_ID).from(CATALOG_DOCUMENTS).where(CATALOG_DOCUMENTS.TENANT_ID.eq(TENANT))
+                .and(CATALOG_DOCUMENTS.TUMBLER.like("6.2.%")).fetch().forEach(r -> m.put(r.value1(), r.value2()));
+            return m;
+        });
+        assertThat(ids).containsEntry("6.2.1", c2).containsEntry("6.2.2", c1).containsEntry("6.2.3", c1);
+        Long topicCid = world.su(ctx -> ctx.select(TOPICS.COLLECTION_ID).from(TOPICS).where(TOPICS.ID.eq(topic)).fetchOne(TOPICS.COLLECTION_ID));
+        assertThat(topicCid).isEqualTo(c1);
+    }
+
+    /**
+     * nexus-8ps97's dedupe of a file that holds two aspect rows for one document (an install from before the unique index) must run when the target no longer has
+     * {@code document_aspects.collection}: the file's rows are keyed by the file's collection id. A file from the store before step 4, with the duplicates, restores onto the
+     * store after it, one row for the document (the keep rule: newer extracted_at, then the smaller source_path), never a unique violation that fails the restore.
+     */
+    @Test
+    void aFileWithTwoAspectRowsForOneDocumentRestoresDeduplicatedAfterStep4() throws Exception {
+        String src = "p41-s4w-dup-src";
+        String token = beforeStep4.env.newTenant(src);
+        beforeStep4.collection(src, B1);
+        beforeStep4.su(ctx -> {
+            ctx.insertInto(CATALOG_DOCUMENTS).set(CATALOG_DOCUMENTS.TENANT_ID, src).set(CATALOG_DOCUMENTS.TUMBLER, "8.1.1").set(CATALOG_DOCUMENTS.TITLE, "d").execute();
+            long cid = dev.nexus.service.db.CollectionIds.require(ctx, src, B1);
+            ctx.execute("drop index if exists nexus.idx_doc_aspects_id_doc_id_uq");   // the install the file comes from predates it
+            ctx.execute("insert into nexus.document_aspects (tenant_id, collection_id, source_path, extracted_at, model_version, extractor_name, source_uri, doc_id)"
+                + " values (?, ?, '/dup/a.md', '2026-06-01T10:00:00Z', 'v1', 'ex', 'file:///dup/a.md', '8.1.1')", src, cid);
+            ctx.execute("insert into nexus.document_aspects (tenant_id, collection_id, source_path, extracted_at, model_version, extractor_name, source_uri, doc_id)"
+                + " values (?, ?, '/dup/b.md', '2026-06-02T10:00:00Z', 'v1', 'ex', 'file:///dup/b.md', '8.1.1')", src, cid);
+            return null;
+        });
+        var file = beforeStep4.env.export(token);
+        beforeStep4.su(ctx -> {
+            ctx.execute("delete from nexus.document_aspects where tenant_id = ?", src);
+            ctx.execute("create unique index if not exists idx_doc_aspects_id_doc_id_uq on nexus.document_aspects (tenant_id, collection_id, doc_id)");
+            return null;
+        });
+        assertThat(file.rows("document_aspects")).as("non-vacuity: the file holds both rows").isEqualTo(2);
+        String dst = "p41-s4w-dup-dst";
+        var end = world.env.restore(world.env.newTenant(dst), file);
+        assertThat(end.path("status").asText()).as(end.toString()).isEqualTo("committed");
+        List<String> paths = world.su(ctx -> ctx.select(DOCUMENT_ASPECTS.SOURCE_PATH).from(DOCUMENT_ASPECTS).where(DOCUMENT_ASPECTS.TENANT_ID.eq(dst)).fetch(DOCUMENT_ASPECTS.SOURCE_PATH));
+        assertThat(paths).as("one row for the document: the newer one").containsExactly("/dup/b.md");
+    }
+
+    /**
+     * Before step 4 (the store carries this release but the step-4 changesets have not run): every writer family writes its rows by id and the W-B trigger fills the name column
+     * beside it, so the name and the id agree for every table a writer test covers.
+     */
+    @Test
+    void everyWriterFamilyLeavesTheNameBesideTheIdBeforeStep4() throws Exception {
+        Side s = before();
+        theAspectWritersWriteByTheCollectionIdOn(s);
+        theHighlightWritersWriteByTheCollectionIdOn(s);
+        thePipelineWritersWriteByTheCollectionIdOn(s);
+        theTaxonomyWritersWriteByTheCollectionIdOn(s);
+        theRemapWriterWritesBothCollectionsByTheIdFamilyOn(s);
+        theReembedJobWriterWritesBothCollectionsByTheIdFamilyOn(s);
+        catalogDocumentWrites(beforeStep4, b1, b2, B1, B2, true, "9.3b");
+        int checkedPairs = 0;
+        for (String[] r : Rdr229CompleteStamps.checkRows()) {
+            if (!r[4].equals("NAME_ID") || !List.of("document_aspects", "document_highlights", "pdf_pipeline", "topics", "taxonomy_meta", "taxonomy_centroids", "catalog_documents",
+                    "chash_remap", "reembed_jobs").contains(r[0])) continue;
+            String table = r[0], nameCol = r[1], idCol = r[2];
+            long rows = beforeStep4.su(ctx -> ctx.fetchOne("select count(*) from nexus." + table + " where tenant_id = ? and " + idCol + " is not null", TENANT).get(0, Long.class));
+            long disagree = beforeStep4.su(ctx -> ctx.fetchOne("select count(*) from nexus." + table + " x where x.tenant_id = ? and x." + idCol + " is not null and coalesce(x." + nameCol
+                + ", '') <> coalesce((select c.name from nexus.catalog_collections c where c.tenant_id = x.tenant_id and c.collection_id = x." + idCol + "), '')", TENANT).get(0, Long.class));
+            assertThat(rows).as("non-vacuity: %s.%s holds rows with an id", table, idCol).isPositive();
+            assertThat(disagree).as("%s.%s agrees with %s", table, nameCol, idCol).isZero();
+            checkedPairs++;
+        }
+        assertThat(checkedPairs).as("the NAME_ID pairs of the nine tables with a writer test (catalog_documents, chash_remap and reembed_jobs have two or one)").isGreaterThanOrEqualTo(9);
+    }
+
     @Test
     void theRemapWriterWritesBothCollectionsByTheId() {
-        var repo = new RemapRepository(world.scope, (Gate3) () -> true);
-        assertThat(repo.recordBatch(TENANT, List.of(new RemapRepository.RemapEntry(C1, "old-1", hex("new-1"), C2, "test")))).isEqualTo(1);
-        var row = world.su(ctx -> ctx.select(CHASH_REMAP.SOURCE_COLLECTION_ID, CHASH_REMAP.TARGET_COLLECTION_ID).from(CHASH_REMAP)
+        theRemapWriterWritesBothCollectionsByTheIdFamilyOn(after());
+    }
+
+    private void theRemapWriterWritesBothCollectionsByTheIdFamilyOn(Side s) {
+        var repo = new RemapRepository(s.env.scope, (Gate3) () -> true);
+        assertThat(repo.recordBatch(TENANT, List.of(new RemapRepository.RemapEntry(s.l1, "old-1", hex("new-1"), s.l2, "test")))).isEqualTo(1);
+        var row = s.env.su(ctx -> ctx.select(CHASH_REMAP.SOURCE_COLLECTION_ID, CHASH_REMAP.TARGET_COLLECTION_ID).from(CHASH_REMAP)
             .where(CHASH_REMAP.TENANT_ID.eq(TENANT)).and(CHASH_REMAP.OLD_ID.eq("old-1")).fetchOne());
-        assertThat(row.value1()).isEqualTo(c1);
-        assertThat(row.value2()).isEqualTo(c2);
+        assertThat(row.value1()).isEqualTo(s.i1);
+        assertThat(row.value2()).isEqualTo(s.i2);
     }
 
     @Test
     void theReembedJobWriterWritesBothCollectionsByTheId() {
-        var repo = new ReembedJobRepository(world.scope, (Gate3) () -> true);
-        var job = repo.start(TENANT, C1, C2, null, false, false);
-        var row = world.su(ctx -> ctx.select(REEMBED_JOBS.SOURCE_COLLECTION_ID, REEMBED_JOBS.TARGET_COLLECTION_ID).from(REEMBED_JOBS)
+        theReembedJobWriterWritesBothCollectionsByTheIdFamilyOn(after());
+    }
+
+    private void theReembedJobWriterWritesBothCollectionsByTheIdFamilyOn(Side s) {
+        var repo = new ReembedJobRepository(s.env.scope, (Gate3) () -> true);
+        var job = repo.start(TENANT, s.l1, s.l2, null, false, false);
+        var row = s.env.su(ctx -> ctx.select(REEMBED_JOBS.SOURCE_COLLECTION_ID, REEMBED_JOBS.TARGET_COLLECTION_ID).from(REEMBED_JOBS)
             .where(REEMBED_JOBS.TENANT_ID.eq(TENANT)).and(REEMBED_JOBS.JOB_ID.eq(job.jobId())).fetchOne());
-        assertThat(row.value1()).isEqualTo(c1);
-        assertThat(row.value2()).isEqualTo(c2);
-        int registryRows = world.su(ctx -> ctx.fetchCount(CATALOG_COLLECTIONS, CATALOG_COLLECTIONS.TENANT_ID.eq(TENANT)));
+        assertThat(row.value1()).isEqualTo(s.i1);
+        assertThat(row.value2()).isEqualTo(s.i2);
+        int registryRows = s.env.su(ctx -> ctx.fetchCount(CATALOG_COLLECTIONS, CATALOG_COLLECTIONS.TENANT_ID.eq(TENANT)));
         assertThat(registryRows).as("non-vacuity: the registry rows are there").isEqualTo(2);
     }
 
