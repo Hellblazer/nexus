@@ -9,10 +9,13 @@ import dev.nexus.service.db.PgSession;
  * {@link PciCanaryPolicy} and {@link PciReindexPolicy}: changing the remedy, or a number it uses, is a change to this file
  * and no other. Nothing here reads configuration.
  *
- * <p><b>The choice point is {@link #REMEDY}.</b> It is {@link Remedy#NONE}, today's behaviour: the anchor records
- * {@code red_unfixed} and the engine stops rebuilding the index. A production read of the canary's per-query recall on
- * {@code pci_aaa60129} (the step 1 diagnosis lines) says which of the other two ships; setting {@link #REMEDY} is the whole
- * change.
+ * <p><b>The choice point is {@link #REMEDY}.</b> It is {@link Remedy#REBUILD}. Sam chose it on a read-only production read
+ * (T2 {@code conexus/canary-1-87-pci-read-2026-12-06}): the leaf of {@code code__1-87}, about 110,847 rows, sat at (16,64) with
+ * ring recall 0.954 at ef 600 and 0.966 at ef 1000, where the ring holds served search vectors; recall over the document vectors
+ * was 1.0; and exact routing cost 565 ms p50 against 14 to 19 ms for the graph, so {@link Remedy#EXACT_ROUTE} was not chosen.
+ * Setting {@link #REMEDY} is the whole change; {@link Remedy#NONE} is the earlier behaviour (the anchor records
+ * {@code red_unfixed} and the engine stops rebuilding the index) and stays selectable through
+ * {@link #overrideForTests}.
  *
  * <ul>
  *   <li>{@link Remedy#REBUILD}: rebuild once at {@link #REBUILD_M} and {@link #REBUILD_EF_CONSTRUCTION}
@@ -35,8 +38,9 @@ import dev.nexus.service.db.PgSession;
  *       a test: they rebuild at 16/100, because at 8000 rows the planner does not use an index of m 20 or more. The 110 thousand row
  *       measurement timed {@code CREATE INDEX}, not {@code ALTER INDEX} and {@code REINDEX}, through the test helper, which sets
  *       no {@code maintenance_work_mem}, so the builder's {@code PciBuildMemory} value was not in play.</li>
- *   <li>32/200 is a prior, not a result. That the production queries sit off the documents' manifold is a hypothesis until the
- *       step 1 production read. 16/200 is the cheaper measured alternative (168 s, recall 1.0000).</li>
+ *   <li>32/200 is a prior, not a result. The production read found document-vector recall 1.0 and ring recall 0.954 at (16,64),
+ *       which fits queries off the documents' manifold, but no production index has been rebuilt at 32/200 yet, and that the
+ *       rebuild cures the ring is unmeasured. 16/200 is the cheaper measured alternative (168 s, recall 1.0000).</li>
  *   <li>The 50,000 row bound is extrapolated from 110,000 rows. A routed collection's router probe counts up to the bound plus one
  *       rows on every search (not measured), and its canary reads unmeasured from then on. With {@code NX_SEARCH_EXACT_MAX_ROWS=0} a
  *       routed collection still routes. At 110,000 rows {@link Remedy#EXACT_ROUTE} always ends {@code too_large_for_exact}.</li>
@@ -53,7 +57,7 @@ final class PciRedRemedyPolicy {
     enum Remedy { NONE, REBUILD, EXACT_ROUTE }
 
     /** The choice point: what the engine does for an index the REINDEX left red. */
-    static final Remedy REMEDY = Remedy.NONE;
+    static final Remedy REMEDY = Remedy.REBUILD;
 
     /**
      * The HNSW {@code m} of the rebuild (the build's is {@link PciBuilderSession#BUILD_M}). Measured, 110,000 rows at 1024
@@ -74,7 +78,7 @@ final class PciRedRemedyPolicy {
      * 110,000 rows (p50 897.5 ms, p95 1061.7 ms, against 16 to 20 ms for HNSW), so 50,000 rows is about 0.4 s a query
      * (extrapolated, not measured). Above that Remedy A applies: a 110 thousand row collection like the production one is the
      * rebuild's case, not the route's. The bound is below the router's own ceiling ({@link PgSession#SEARCH_EXACT_MAX_ROWS_MAX}).
-     * It is a latency-for-correctness trade, and the production read and Sam decide whether the remedy ships.
+     * It is a latency-for-correctness trade; the production read measured it at 565 ms p50 for the 110,847 row leaf and Sam did not ship it.
      */
     static final int EXACT_ROUTE_MAX_ROWS = 50_000;
 
