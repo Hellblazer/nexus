@@ -192,7 +192,7 @@ ops	pdf_pipeline	service/src/main/java/dev/nexus/service/db/PipelineRepository.j
 ops	pdf_pipeline	service/src/main/java/dev/nexus/service/db/PipelineRepository.java	508	update	jooq	-	collection_id	yes		unproven	markFailed
 ops	pdf_pipeline	service/src/main/java/dev/nexus/service/db/PipelineRepository.java	733	update	jooq	-	collection_id	yes		unproven	resetUploaded
 ops	pdf_pipeline	service/src/main/java/dev/nexus/service/db/PipelineRepository.java	804	update	jooq	-	collection_id	yes		unproven	clearOrphanWal
-ops	reembed_jobs	rdr229-reembed-source-model [vectors-091-reembed-source-model.xml:66]	63	update	data_move	-	source_collection_id,target_collection_id	yes	sets source_collection_id,target_collection_id	move	
+ops	reembed_jobs	rdr229-reembed-source-model [vectors-091-reembed-source-model.xml:73]	70	update	data_move	-	source_collection_id,target_collection_id	yes	sets source_collection_id,target_collection_id	move	
 ops	reembed_jobs	rdr229-stamp-reembed_jobs [vectors-070-collection-id-stamp-moves.xml:152]	149	update	data_move	-	source_collection_id,target_collection_id	yes	sets source_collection_id,target_collection_id	move	
 ops	reembed_jobs	service/src/main/java/dev/nexus/service/db/ReembedJobRepository.java	398	insert	jooq	-	source_collection_id,target_collection_id	yes		require	startMarking
 ops	reembed_jobs	service/src/main/java/dev/nexus/service/db/ReembedJobRepository.java	516	update	jooq	-	source_collection_id,target_collection_id	yes		unproven	applyTransition
