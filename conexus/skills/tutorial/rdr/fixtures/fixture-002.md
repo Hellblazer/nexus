@@ -1,6 +1,6 @@
 ---
 title: "Where greet reads its greeting from (fixture)"
-id: RDR-002
+id: "002"
 type: Feature
 status: draft
 priority: medium
@@ -11,7 +11,7 @@ accepted_date:
 related_issues: []
 ---
 
-# RDR-002: Where greet reads its greeting from (fixture)
+# RDR 002: Where greet reads its greeting from (fixture)
 
 > Revise during planning; lock at implementation.
 > If wrong, abandon code and iterate RDR.

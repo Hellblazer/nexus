@@ -1,4 +1,4 @@
-# Fixture critique, round 1, for RDR-001
+# Fixture critique, round 1, for RDR 001
 
 This is a fixture. No critic ran for it. The tutorial ships it so that the free path can show how a gate reads a critique. It is not a judgement of your draft.
 

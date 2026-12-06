@@ -441,7 +441,9 @@ def test_fixture_002_is_the_draft_with_the_contradiction_resolved() -> None:
     text = _fx("fixture-002.md")
     front = _frontmatter_of(text)
     assert "reviewed-by: self" in front
-    assert "id: RDR-002" in front and "status: draft" in front
+    # plugin text names no RDR-NNN id (the wording lint), so the copy's id is the bare number; the code that reads it
+    # takes ``rdr-0*N`` or falls back to the file name, and the file name carries the number
+    assert 'id: "002"' in front and "status: draft" in front
     assert any(ln.startswith("title:") and "fixture" in ln.lower() for ln in front)
     assert not any(ln.startswith("accepted_date: 20") for ln in front)
     body = "\n".join(text.splitlines()[len(front) :])

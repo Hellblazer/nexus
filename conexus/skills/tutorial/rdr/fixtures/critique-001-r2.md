@@ -1,4 +1,4 @@
-# Fixture critique, round 2, for RDR-001
+# Fixture critique, round 2, for RDR 001
 
 This is a fixture. No critic ran for it. It stands for the round after the limit is fixed at one value, and the tutorial ships it so that the free path can show the verdict and the fix check. It is not a judgement of your draft.
 
