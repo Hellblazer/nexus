@@ -181,7 +181,7 @@ class Rdr229P41Step4RestoreIdsTest {
     }
 
     /** The registry row {@code live} cloned with every column but its id, as a tombstone naming {@code live} as successor; returns its id. */
-    private static long cloneRegistryRowAsTombstone(DSLContext ctx, String tenant, long live) {
+    static long cloneRegistryRowAsTombstone(DSLContext ctx, String tenant, long live) {
         List<String> cols = ctx.fetch("""
             select column_name from information_schema.columns where table_schema = 'nexus' and table_name = 'catalog_collections'
             and is_generated = 'NEVER' and column_name not in ('collection_id', 'superseded_by_id') order by ordinal_position""").getValues(0, String.class);
