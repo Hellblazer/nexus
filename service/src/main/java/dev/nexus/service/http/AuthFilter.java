@@ -348,8 +348,10 @@ public final class AuthFilter extends Filter {
         // nexus-kp0xx (choke point, same shape as board-ci above): a board-read credential reads the threads board and
         // the ask answer records and nothing else. BoardReadGuard judges the parsed request (method, exact path, the
         // one project as a query parameter, no id lookup); MemoryHandler re-checks it as defense in depth layer 2.
+        // RDR-264 Step 5: it also admits POST /v1/tuples/rd and /wait with no query string; TupleHandler, which reads
+        // the body, refuses everything but the two notice subspaces.
         if (dev.nexus.service.db.TokenStore.SCOPE_BOARD_READ.equals(scope)
-                && !BoardReadGuard.admits(exchange.getRequestMethod(), exchange.getRequestURI())) {
+                && !BoardReadGuard.admitsRequest(exchange.getRequestMethod(), exchange.getRequestURI())) {
             log.debug("event=auth_rejected path={} method={} reason=board_read_scope_surface_forbidden",
                 LogText.escapeControl(exchange.getRequestURI().getPath()),
                 LogText.escapeControl(exchange.getRequestMethod()));

@@ -6,6 +6,7 @@ import java.net.URI;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
@@ -26,6 +27,11 @@ import java.util.Set;
  *   <li>a parameter the route does not take. The handler ignores unknown keys, so a key outside the route's own
  *       set could only be a probe or a future route's parameter on an older reading of this guard.</li>
  * </ul>
+ *
+ * <p>RDR-264 Step 5 adds the two tuple routes {@code POST /v1/tuples/rd} and {@code /wait}, for the notice subspaces
+ * of {@link #NOTICE_SUBSPACES} only. The route is judged by {@link #admitsRequest} (what {@code AuthFilter} calls) and the
+ * body by {@link #admitsTupleBody} ({@code TupleHandler}, which reads it); {@link #admits} stays the memory routes' predicate,
+ * so {@code MemoryHandler}'s own re-check is not widened.
  */
 final class BoardReadGuard {
 
@@ -36,6 +42,21 @@ final class BoardReadGuard {
     /** The projects a board-read credential reads: the threads board and the ask answer records. */
     static final Set<String> PROJECTS = Set.of("threads", "asks");
 
+    /** RDR-264 Step 5: the two tuple routes a board-read bearer may POST, with no query string. */
+    static final String PATH_RD = "/v1/tuples/rd";
+    static final String PATH_WAIT = "/v1/tuples/wait";
+    private static final Set<String> TUPLE_ROUTES = Set.of(PATH_RD, PATH_WAIT);
+
+    /**
+     * RDR-264 Step 5: the notice subspaces a board-read bearer may read, each with the value of the {@code project} key its
+     * notices carry. A subspace is matched by string equality, never by template resolution, and a {@code keys_pattern} may
+     * only be absent or exactly {@code {"project": <that value>}}. A small explicit table, so a later reader of another
+     * notice subspace is one more row and not another comparison.
+     */
+    static final Map<String, String> NOTICE_SUBSPACES = Map.of(
+        "notice/memory/threads", "threads",
+        "notice/memory/asks", "asks");
+
     private static final Map<String, Set<String>> PARAMS_BY_PATH = Map.of(
         PATH_LIST, Set.of("project", "agent", "limit"),
         PATH_GET, Set.of("project", "title"),
@@ -43,7 +64,8 @@ final class BoardReadGuard {
 
     /** The 403 body of a refused request: it names the scope, so a client can say why a write failed. */
     static final String REFUSAL_BODY = "{\"error\":\"forbidden: a 'board-read' credential is read-only: it may only GET "
-        + "/v1/memory/list, /v1/memory/get and /v1/memory/all for the projects threads and asks\"}";
+        + "/v1/memory/list, /v1/memory/get and /v1/memory/all for the projects threads and asks, and POST "
+        + "/v1/tuples/rd and /v1/tuples/wait on the subspaces notice/memory/threads and notice/memory/asks\"}";
 
     private BoardReadGuard() {
     }
@@ -71,19 +93,50 @@ final class BoardReadGuard {
         return !PATH_GET.equals(path) || (params.get("title") != null && !params.get("title").isBlank());
     }
 
-    /** True when a board-read bearer may POST this tuple route (no query string). */
+    /** True when a board-read bearer may POST this tuple route: {@code /rd} or {@code /wait}, with no query string. */
     static boolean admitsTupleRoute(String method, URI uri) {
-        return false;
+        String path = uri.getPath();
+        return "POST".equals(method) && uri.getRawQuery() == null && path != null && TUPLE_ROUTES.contains(path);
     }
 
-    /** What {@code AuthFilter} admits: the memory routes of {@link #admits} and the tuple routes. */
+    /** What {@code AuthFilter} admits: the memory routes of {@link #admits} (which {@code MemoryHandler} also uses, and
+     *  which stays memory only) and the two tuple routes. */
     static boolean admitsRequest(String method, URI uri) {
-        return admits(method, uri);
+        return admits(method, uri) || admitsTupleRoute(method, uri);
     }
 
-    /** True when the body of a {@code /rd} or {@code /wait} names only what a board-read bearer may read. */
+    /**
+     * True when the body of {@code op} ({@code "/rd"} or {@code "/wait"}) names only what a board-read bearer may read: for
+     * {@code /rd} the body's own subspace, for {@code /wait} every spec in {@code subspaces} (at least one), each under
+     * {@link #admitsSubspaceAndPattern}, and no spec carrying an {@code announce} key (announce mode writes delivery rows, which
+     * a read-only credential must not do; the raw key is judged, so {@code "announce": null} counts). {@code timeout_s} is the
+     * repository's own check and is not judged here.
+     */
     static boolean admitsTupleBody(String op, Map<String, Object> body) {
-        return false;
+        if ("/rd".equals(op)) {
+            return admitsSubspaceAndPattern(body);
+        }
+        if (!"/wait".equals(op) || !(body.get("subspaces") instanceof List<?> specs) || specs.isEmpty()) {
+            return false;
+        }
+        for (Object spec : specs) {
+            if (!(spec instanceof Map<?, ?> m) || m.containsKey("announce") || !admitsSubspaceAndPattern(m)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static boolean admitsSubspaceAndPattern(Map<?, ?> spec) {
+        if (!(spec.get("subspace") instanceof String subspace)) {
+            return false;
+        }
+        String project = NOTICE_SUBSPACES.get(subspace);
+        if (project == null) {
+            return false;
+        }
+        Object pattern = spec.get("keys_pattern");
+        return pattern == null || (pattern instanceof Map<?, ?> m && m.size() == 1 && project.equals(m.get("project")));
     }
 
     /**
