@@ -204,8 +204,7 @@ public final class CollectionMint {
                         // AND lifecycle_state <> 'quarantine') and the id-only one P4.1 builds (superseded_by_id IS NULL AND ...): an
                         // ON CONFLICT predicate needs only to imply the index's own, so the one statement infers its arbiter on either
                         // index (linda 2026-11-23; pinned by Rdr229P35cSharedLabelAndHistoryTest on the id-only index).
-                        .where(RegistryLive.liveArbiter()
-                            .and(CATALOG_COLLECTIONS.LIFECYCLE_STATE.ne(DSL.inline("quarantine"))))
+                        .where(liveTupleArbiter())
                         .doNothing().execute());
                 } catch (DataAccessException e) {
                     if (!NO_MATCHING_INDEX.equals(sqlStateOf(e))) {
@@ -348,6 +347,15 @@ public final class CollectionMint {
     static long drawId(DSLContext ctx, String tenant) {
         return MintedLabel.choose(() -> ctx.fetchValue(DSL.function("nextval", Long.class, SEQUENCE)), id -> idTaken(ctx, id),
             label -> false, colliding -> healSequence(ctx, tenant, colliding)).collectionId();
+    }
+
+    /**
+     * The inference predicate of the mint's {@code ON CONFLICT} on the live-tuple index: {@link RegistryLive#liveArbiter} (the live-label index's own
+     * predicate, which excludes no quarantine row) and the quarantine term only the tuple index carries. {@code RegistryLiveArbiterIndexTest} reads
+     * both indexes' predicates from {@code pg_indexes} and holds this and the label arbiter to the rows each constrains.
+     */
+    static org.jooq.Condition liveTupleArbiter() {
+        return RegistryLive.liveArbiter().and(CATALOG_COLLECTIONS.LIFECYCLE_STATE.ne(DSL.inline("quarantine")));
     }
 
     /** The SQLSTATE of "there is no unique or exclusion constraint matching the ON CONFLICT specification". */
