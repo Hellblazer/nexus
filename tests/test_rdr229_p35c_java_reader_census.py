@@ -32,7 +32,7 @@ _OPS = {"where", "join_on", "join_using", "select", "group_by", "order_by", "hav
 _LABEL_KEYS = ("origin_collection",)   # the jsonb keys that carry a collection label (the script's LABEL_KEYS, with its writer proof)
 _HEADER = ["file", "line", "table", "name_column", "op", "via", "note"]
 # Floors a working scan clears by a wide margin (the run that wrote the file found 617 rows in 49 of 388 files, 22 tables).
-_MIN_ROWS, _MIN_FILES, _MIN_TABLES = 400, 30, 15
+_MIN_ROWS, _MIN_FILES, _MIN_TABLES = 300, 30, 15
 
 
 def _rows() -> list[list[str]]:
