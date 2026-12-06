@@ -199,6 +199,13 @@ one does not.
 
 Each template also carries a doc block: what it is for, who writes and reads it, what its fields and values mean, and a worked example. `nx tuple dictionary [NAME]` prints it next to the live census of that template's subspaces, and the `tuple_registry` MCP tool returns it with `doc=True`. That block is where a template's meaning is written down, mailbox `kind` values included; the skills still restate call shapes beside it.
 
+## Board write notices: `memory_notice_failed` and `memory_notice_cap`
+
+The engine posts one notice to `notice/memory/<project>` for each committed write to a `threads` or `asks` memory note (RDR-264). A notice never fails the write it follows, so the two things that go wrong show only in the engine log, as WARN lines:
+
+- **Diagnosing `event=memory_notice_failed`** (fields `tenant`, `project`, `op`, `reason`). A notice insert, or the reconcile notice (`op=reconcile`), failed or waited out its 2 s `lock_timeout`. The write committed; every notice of that one call was rolled back together, and a reconcile that was due for it is not posted. A reader sees the change at its next reconcile (a reader reconciles when it starts, and on any reconcile notice). `reason` names the exception class and message: a lock-timeout reason is contention on the tenant's `tuple_tenants` row or the subspace's reconcile lock, so look for a burst of writers in one tenant; anything else is a real fault, so read the message.
+- **Diagnosing `event=memory_notice_cap`** (fields `tenant`, `project`, `subspace`, `reason`). The write stopped posting upsert and delete notices to that subspace and posted one `reconcile` notice in their place, which tells the reader to re-list the project. `reason=cap`: the subspace holds `max_live_rows` (5,000) live notices, so readers are not draining them within the ten-minute retention, or a burst outran them; check that the board reader is running. `reason=write_limit`: one write changed more than 500 titles in the project (a large import or merge); the 501st and later titles got no notice of their own. Neither is a fault by itself; a steady stream of `cap` lines is the one to chase.
+
 ## `NX_TUPLE_TEMPLATE_DIR` must be unset in production
 
 One test-only path exists beside the resource files: the engine also loads
