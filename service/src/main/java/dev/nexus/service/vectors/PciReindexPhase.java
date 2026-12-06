@@ -361,12 +361,17 @@ final class PciReindexPhase {
             return new Rebuilt(false, null, "rebuild_" + outcome.name().toLowerCase(java.util.Locale.ROOT),
                 PciRedRemedy.retryable(outcome));
         }
+        PciCatalog.Anchor prior = marks.anchor(leaf, name);
+        PciCatalog.BuildParams priorBuild = prior == null ? null : prior.buildParams();
         marks.noteBuild(leaf, name, params);
         state.finished(name, PciReconcilePlanner.Trigger.RED_CANARY, clock.instant(), true);
         if (!writeAnchor(pass, leaf, subject.dimension(), new Build(name, r.collection(), id))) {
             state.anchorOwed(name, leaf, subject.dimension(), r.collection(), id);
         }
         PciCanary.Result again = canary.remeasure(target, sample);
+        if (again.state() == PciCanary.State.UNMEASURED && PciCanary.INDEX_NOT_USED.equals(again.reason())) {
+            return rollback(pass, subject, r, target, sample, id, params, priorBuild);
+        }
         if (again.state() == PciCanary.State.GREEN) {
             log.info("event=pci_red_remedied remedy=rebuild index={} leaf={} collection={} m={} ef_construction={} "
                 + "mean_recall={} min_recall={}", name, PciReconciler.leafId(leaf), r.collection(), params.m(),
@@ -377,5 +382,45 @@ final class PciReindexPhase {
         return new Rebuilt(false, red ? again : null, red
             ? "rebuild_exhausted m=" + params.m() + " ef_construction=" + params.efConstruction()
             : "rebuild_remeasure_" + again.state().wire());
+    }
+
+    /**
+     * The planner does not use the index the remedy just built ({@code index_not_used} on the re-measure), so every search over
+     * the collection would scan: put the index back at what it had, the anchor's earlier {@code build} or, when the anchor held
+     * none, the build's own parameters ({@link PciRedRemedy#DEFAULTS}), with the same {@code ALTER INDEX} and
+     * {@code REINDEX CONCURRENTLY} the remedy used, and re-measure. The engine does not read reloptions, so "what it had" is what
+     * the anchor says; an index someone built at other parameters comes back at the defaults. The index ends held as
+     * {@code red_unfixed} with the reason {@code rebuild_unused_rolled_back}, so the remedy is not tried at the same size again.
+     * If the rollback itself fails the index stands unused, and the reason says so.
+     */
+    private Rebuilt rollback(PciBuilderSession.Pass pass, PciReindexState.Subject subject, Reindex r, PciCanary.Target target,
+                             List<float[]> sample, Long id, PciCatalog.BuildParams tried, PciCatalog.BuildParams priorBuild) {
+        Leaf leaf = subject.leaf();
+        String name = r.name();
+        PciCatalog.BuildParams back = priorBuild != null ? priorBuild : PciRedRemedy.DEFAULTS;
+        String reason = "rebuild_unused_rolled_back m=" + tried.m() + " ef_construction=" + tried.efConstruction();
+        log.warn("event=pci_red_remedy_rollback index={} leaf={} collection={} tried_m={} tried_ef_construction={} m={} "
+            + "ef_construction={} detail=\"the planner does not use the rebuilt index; restoring the earlier parameters\"", name,
+            PciReconciler.leafId(leaf), r.collection(), tried.m(), tried.efConstruction(), back.m(), back.efConstruction());
+        state.running(name);
+        DdlOutcome outcome;
+        try {
+            outcome = rebuilder.rebuild(pass, leaf, subject.index(), back);
+        } finally {
+            state.running(null);
+        }
+        if (outcome != DdlOutcome.DONE) {
+            log.warn("event=pci_red_remedy_rollback_failed index={} leaf={} outcome={} detail=\"the index stands at m={} "
+                + "ef_construction={}, which the planner does not use\"", name, PciReconciler.leafId(leaf), outcome, tried.m(),
+                tried.efConstruction());
+            return new Rebuilt(false, null, "rebuild_unused_rollback_" + outcome.name().toLowerCase(java.util.Locale.ROOT));
+        }
+        marks.noteBuild(leaf, name, priorBuild);
+        state.finished(name, PciReconcilePlanner.Trigger.RED_CANARY, clock.instant(), true);
+        if (!writeAnchor(pass, leaf, subject.dimension(), new Build(name, r.collection(), id))) {
+            state.anchorOwed(name, leaf, subject.dimension(), r.collection(), id);
+        }
+        PciCanary.Result restored = canary.remeasure(target, sample);
+        return new Rebuilt(false, restored.state() == PciCanary.State.RED ? restored : null, reason);
     }
 }

@@ -30,7 +30,7 @@ final class PciRedRemedy {
     }
 
     /** The build's own parameters: what an index with no {@code build} in its anchor is taken to have. */
-    private static final PciCatalog.BuildParams DEFAULTS =
+    static final PciCatalog.BuildParams DEFAULTS =
         new PciCatalog.BuildParams(PciBuilderSession.BUILD_M, PciBuilderSession.BUILD_EF_CONSTRUCTION);
 
     /**

@@ -24,7 +24,11 @@ import dev.nexus.service.db.PgSession;
  *   <li>{@link Remedy#REBUILD}: rebuild once at {@link #REBUILD_M} and {@link #REBUILD_EF_CONSTRUCTION}
  *       ({@link PciBuilderSession.Pass#rebuildAt}), record the parameters in the anchor, and re-measure. Green ends it; red
  *       again is held as {@code red_unfixed} with the reason {@code rebuild_exhausted}, visible today only in the engine log
- *       ({@code pci_red_after_reindex} WARN) and in the anchor. Whether the rebuild cures the ring is unmeasured.
+ *       ({@code pci_red_after_reindex} WARN) and in the anchor. Whether the rebuild cures the ring is unmeasured. When the
+ *       re-measure reads {@code unmeasured index_not_used} (the planner does not use the rebuilt graph, which at 32/200 depends on
+ *       the collection's size and dimension, see {@code PciRedRemedyPlannerMeasurementTest}), the index is put back at the anchor's
+ *       earlier build or the build's own 16/64 and held with the reason {@code rebuild_unused_rolled_back}. Each REINDEX the
+ *       remedy runs (the rebuild, the rollback) counts in {@code maintenance.reindexes} and {@code last_reindex_at}.
  *   <li>{@link Remedy#EXACT_ROUTE}: record an {@code exact_route} in the anchor ({@link PciExactRoute}), so the search router
  *       sends a statement over this collection exact up to {@link #EXACT_ROUTE_MAX_ROWS} rows. A collection over that bound
  *       records {@code red_unfixed} with the reason {@code too_large_for_exact}.
