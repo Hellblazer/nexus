@@ -138,10 +138,10 @@ class Rdr229P41Step5ChangesetIntegrationTest {
         assertThat(constraints.get("catalog_collections_pk")).as("the primary key is the id key, under the same name").isEqualTo("PRIMARY KEY (tenant_id, collection_id)");
 
         String label = PgCatalogProbes.indexDef(r, SCHEMA, "idx_catalog_collections_live_label");
-        assertThat(label).as("the live-label index is re-created under the same name").isNotNull().startsWith("CREATE UNIQUE INDEX idx_catalog_collections_live_label")
+        assertThat(label).as("the live-label index is re-created under the same name").isNotNull().startsWith("CREATE UNIQUE").contains("INDEX idx_catalog_collections_live_label ON nexus.catalog_collections")
             .endsWith("USING btree (tenant_id, name) WHERE (superseded_by_id IS NULL)");
         String tuple = PgCatalogProbes.indexDef(r, SCHEMA, "catalog_collections_live_tuple_uq");
-        assertThat(tuple).as("the live-tuple index is re-created under the same name").isNotNull().startsWith("CREATE UNIQUE INDEX catalog_collections_live_tuple_uq")
+        assertThat(tuple).as("the live-tuple index is re-created under the same name").isNotNull().startsWith("CREATE UNIQUE").contains("INDEX catalog_collections_live_tuple_uq ON nexus.catalog_collections")
             .endsWith("(tenant_id, content_type, owner_id, embedding_model, model_version) WHERE ((superseded_by_id IS NULL) AND (lifecycle_state <> 'quarantine'::text))");
         assertThat(PgCatalogProbes.indexIsValid(r, "idx_catalog_collections_live_label")).isTrue();
         assertThat(PgCatalogProbes.indexIsValid(r, "catalog_collections_live_tuple_uq")).isTrue();
@@ -249,7 +249,7 @@ class Rdr229P41Step5ChangesetIntegrationTest {
     void noSqlLanguageFunctionOfTheStoreFailsToRecompileAfterStep4AndStep5() throws Exception {
         suR.setAutoCommit(true);
         PgContainerHelper.runSuperuserTestChangelog(suR, "db/changelog-test/db.changelog-test-step5-recompile-probe.xml",
-            "databasechangelog_test_step5_recompile_probe", Map.of("probe", PROBE));
+            "databasechangelog_test_step5_recompile_probe", Map.of());
         Integer checked = r.select(DSL.function(DSL.name(PROBE, "recompile"), SQLDataType.INTEGER)).fetchOne(0, Integer.class);
         var rows = DSL.table(DSL.name(PROBE, "recompile_result"));
         Field<String> signature = DSL.field(DSL.name("signature"), String.class);
