@@ -353,8 +353,10 @@ run. Any other failure on it (another status, a blind tap, no HTTP, a route neve
 PASS on it fails the run ("expected red but passed": remove the flag). `nx identity show` of a missing seat answers 404 through
 the client (`GET /v1/identity/alias/<name>`), which is why the show step pins 404 when the create step is red. After Step 6's
 deploy relay confirms the tag is live, rerun it without those flags and with `--require-deployed` (`--release vX.Y.Z`
-for the client's own ledger entries), which fails on any route the cloud still lacks: that rerun is the real test, and it
-gates the client tag push. Paste both reports, from the
+for the client's own ledger entries), which fails on any route the cloud still lacks: that rerun is the real test. It
+gates the client tag push when every paired ledger entry is `[additive]` (the engine deploys first); when a
+non-additive entry holds the deploy for the client tag, it runs right after the deploy and a red is a release fault
+(release skill Step 6f). Paste both reports, from the
 `examined` line to the verdict line, onto the cut bead.
 
 ### 3j. PRE-TAG: every cloud-leg route against the candidate engine (BLOCKING; local, no cloud, no window)
