@@ -2,9 +2,9 @@
 # owner: engine
 # guards: nexus-0miq7.7, RDR-205; docs/tuple-space.md,service/src/main/java/dev/nexus/service/db
 # class: U
-"""nexus-0miq7.7: one source for the fourteen RDR-205-family typed tuple-space errors.
+"""nexus-0miq7.7: one source for the fifteen RDR-205-family typed tuple-space errors.
 
-Three places name the fourteen ``TupleException`` subtypes and their HTTP
+Three places name the fifteen ``TupleException`` subtypes and their HTTP
 status, and all three must agree:
 
 1. The engine — ``service/src/main/java/dev/nexus/service/db/*Exception.java``
