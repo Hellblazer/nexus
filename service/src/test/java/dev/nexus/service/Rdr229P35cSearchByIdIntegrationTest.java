@@ -736,7 +736,7 @@ class Rdr229P35cSearchByIdIntegrationTest extends AtomicWriteTestBase {
         rename(oldName, newName);
 
         assertThat(latched.count(TENANT, newName)).isEqualTo(2);
-        assertThat(never.count(TENANT, newName)).as("the name path finds no centroid named the new label").isZero();
+        assertThat(never.count(TENANT, newName)).as("the centroid readers select by id whatever the latch says (RDR-229 P4.0 stage B)").isEqualTo(2);
         var mine = latched.getByCollection(TENANT, newName);
         assertThat(mine).extracting(TaxonomyCentroidRepository.CentroidRecord::topicId).containsExactly(11L, 12L);
         assertThat(mine).extracting(TaxonomyCentroidRepository.CentroidRecord::collection).containsOnly(newName);
