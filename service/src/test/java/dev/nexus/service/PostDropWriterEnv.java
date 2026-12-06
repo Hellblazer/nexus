@@ -30,18 +30,48 @@ public final class PostDropWriterEnv implements AutoCloseable {
     final ImportTestEnv env;
     public final TenantScope scope;
 
-    private PostDropWriterEnv(ImportTestEnv env) {
+    private PostDropWriterEnv(ImportTestEnv env, boolean registryTextStandIn) {
         this.env = env;
         this.scope = new TenantScope(env.ds);
-        // The registry's own reads still select catalog_collections.superseded_by (CollectionRegistry, another session's rows for this
-        // step), and POST5 drops it. The column goes back here, bare and nullable, so the writers under test can run; nothing of this
-        // step's writers reads or writes it. Delete this when the registry reads are by id alone.
-        su(ctx -> ctx.alterTable(CATALOG_COLLECTIONS)
-            .addColumn(DSL.field(DSL.name("superseded_by"), SQLDataType.VARCHAR)).execute());
+        if (registryTextStandIn) {
+            // The registry's own reads still select catalog_collections.superseded_by (CollectionRegistry, another session's rows for this
+            // step), and POST5 drops it. The column goes back here, bare and nullable, so the writers under test can run; nothing of this
+            // step's writers reads or writes it. Delete this when the registry reads are by id alone.
+            su(ctx -> ctx.alterTable(CATALOG_COLLECTIONS)
+                .addColumn(DSL.field(DSL.name("superseded_by"), SQLDataType.VARCHAR)).execute());
+        }
     }
 
     public static PostDropWriterEnv start() throws Exception {
-        return new PostDropWriterEnv(ImportTestEnv.startPostDrop(Rdr229PostDropSchemaFixture.Shape.POST5));
+        return new PostDropWriterEnv(ImportTestEnv.startPostDrop(Rdr229PostDropSchemaFixture.Shape.POST5), true);
+    }
+
+    /**
+     * POST5 with the registry's text column back as a read-only stand-in (a GENERATED column: {@code ''} for a live row, {@code 'retired'} for one with
+     * a {@code superseded_by_id}; {@code db.changelog-test-rdr229-registry-text-readonly.xml}), for a path whose reads of it (the registry's,
+     * another branch's) must run to reach the statements under test. A statement that writes the column fails 428C9.
+     */
+    public static PostDropWriterEnv startWithRegistryText() throws Exception {
+        PostDropWriterEnv e = new PostDropWriterEnv(ImportTestEnv.startPostDrop(Rdr229PostDropSchemaFixture.Shape.POST5), false);
+        try (Connection c = e.env.pg.createConnection("")) {
+            PgContainerHelper.runSuperuserTestChangelog(c, "db/changelog-test/db.changelog-test-rdr229-registry-text-readonly.xml",
+                "databasechangelog_test_rdr229_registry_text", java.util.Map.of());
+        }
+        return e;
+    }
+
+    /** A live registry row by id-era columns only, the way a stamped store holds it: its own owner, and no text column to set. */
+    public long registry(String tenant, String name, String owner) {
+        return su(ctx -> {
+            ctx.insertInto(CATALOG_COLLECTIONS)
+                .set(CATALOG_COLLECTIONS.TENANT_ID, tenant).set(CATALOG_COLLECTIONS.NAME, name)
+                .set(CATALOG_COLLECTIONS.CONTENT_TYPE, "knowledge").set(CATALOG_COLLECTIONS.OWNER_ID, owner)
+                .set(CATALOG_COLLECTIONS.EMBEDDING_MODEL, "minilm-l6-v2-384").set(CATALOG_COLLECTIONS.MODEL_VERSION, "v1")
+                .set(CATALOG_COLLECTIONS.LIFECYCLE_STATE, "live").execute();
+            return ctx.select(CATALOG_COLLECTIONS.COLLECTION_ID).from(CATALOG_COLLECTIONS)
+                .where(CATALOG_COLLECTIONS.TENANT_ID.eq(tenant)).and(CATALOG_COLLECTIONS.NAME.eq(name))
+                .fetchOne(CATALOG_COLLECTIONS.COLLECTION_ID);
+        });
     }
 
     /** Runs {@code body} on a superuser connection (autocommit), for seeding and for reading rows past RLS. */
