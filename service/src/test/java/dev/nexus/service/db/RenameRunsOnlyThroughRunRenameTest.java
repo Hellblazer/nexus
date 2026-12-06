@@ -258,12 +258,15 @@ class RenameRunsOnlyThroughRunRenameTest {
         // the pin that retag is declared once and called only inside runRename.
         // 39 outside sites became 38 when the catalog's re-home went id-only (bcf0cc9e51): rehomeCollection's per-table
         // .set(t.collection(), target) is gone, and its allowlist line with it; the rows move by .set(t.collectionId(), targetId) alone.
-        assertThat(inside).as("the primitives' own name writes, inside runRename: exact").isEqualTo(7);
+        // 7 became 5 when the aspects' rename went id-only (the two name sets of the aspect and highlight rename bodies are gone, AspectRepository 5 to 3 name sets);
+        // 38 became 34: the rename name path is retired, the highlight move's name write in CatalogMoves went id-only (life, 4dc641545e), and the rest
+        // were measured against the allowlist site by site (every outside site is listed, none is unlisted).
+        assertThat(inside).as("the primitives' own name writes, inside runRename: exact").isEqualTo(5);
         NameWrites retag = writes(Pattern.compile("\\bretag\\("), code(MAIN.resolve("dev/nexus/service/db/TelemetryRepository.java")));
         assertThat(retag.inside()).as("TelemetryRepository.retag is called by the rename's two tables, inside its runRename call").isEqualTo(2);
         assertThat(retag.outside().keySet()).as("and nowhere else: the one text outside runRename is its own declaration")
             .hasSize(1).allMatch(site -> site.contains("DSLContext ctx"));
-        assertThat(outside.values().stream().mapToInt(Integer::intValue).sum()).as("sites outside runRename: exact").isEqualTo(38);
+        assertThat(outside.values().stream().mapToInt(Integer::intValue).sum()).as("sites outside runRename: exact").isEqualTo(34);
         assertThat(unlisted(outside, allowed)).as("a name-column write outside runRename that is not on the allowlist").isEmpty();
     }
 

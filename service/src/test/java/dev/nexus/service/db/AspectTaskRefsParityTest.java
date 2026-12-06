@@ -75,7 +75,7 @@ class AspectTaskRefsParityTest {
         "CatalogRepository#rehomeStatus"));
 
     /** The non-vacuity floor: the census names ten sites. */
-    private static final int MIN_SITES = 9;   // nine census methods since the catalog name body (renameCollectionTxn) was retired (P4.0 stage B)
+    private static final int MIN_SITES = 9;   // nine census methods since the catalog name body (renameCollectionTxn) was retired (P4.0 stage B); the id-keyed statements count as the name-keyed ones did
 
     // nexus-hbnml: the sites were keyed on ASPECT_EXTRACTION_QUEUE until that table was retired. The tasks that
     // replaced its rows travel with document_aspects everywhere (every site that rewrites, deletes or counts a
@@ -91,7 +91,13 @@ class AspectTaskRefsParityTest {
             + "|\\.set\\s*\\(\\s*DOCUMENT_ASPECTS\\s*\\.\\s*COLLECTION\\b"
             + "|\\.where\\s*\\(\\s*scope\\s*\\.\\s*aspects\\s*\\(\\s*\\)"
             // RDR-229 P3.5c: the id-keyed read, CollectionKey.eq over the name and id columns (the name column before gate 3, the id from it)
-            + "|\\bk\\s*\\.\\s*eq\\s*\\(\\s*tenant\\s*,\\s*DOCUMENT_ASPECTS\\s*\\.\\s*COLLECTION\\b");
+            + "|\\bk\\s*\\.\\s*eq\\s*\\(\\s*tenant\\s*,\\s*DOCUMENT_ASPECTS\\s*\\.\\s*COLLECTION\\b"
+            // RDR-229 P4.0 stage B (nexus-p2m1x.34): the same statements keyed by the id column once the reads went id-only: the id the
+            // collection's label resolves to (.eq over COLLECTION_ID, IdOnlyReads' idIs), or the id a rename sets from the new label. A set of
+            // COLLECTION_ID from the row's own id (an owner stamp, the aspect upsert) is not collection-keyed and is not a site.
+            + "|DOCUMENT_ASPECTS\\s*\\.\\s*COLLECTION_ID\\s*\\.\\s*eq\\s*\\("
+            + "|\\bidIs\\s*\\(\\s*tenant\\s*,\\s*DOCUMENT_ASPECTS\\s*\\.\\s*COLLECTION_ID\\b"
+            + "|\\.set\\s*\\(\\s*DOCUMENT_ASPECTS\\s*\\.\\s*COLLECTION_ID\\s*,\\s*CollectionIds\\s*\\.\\s*idOf\\b");
     private static final Pattern ASPECTS_ROW_KEY = Pattern.compile(
         "DOCUMENT_ASPECTS\\s*\\.\\s*SOURCE_PATH\\s*\\.\\s*eq\\s*\\(");
     private static final Pattern REGISTRY_LOOP = Pattern.compile(

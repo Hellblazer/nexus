@@ -50,7 +50,7 @@ class Rdr229P41ChunkReadsRetiredScanTest {
         "vectors/TaxonomyCentroidRepository.java|.columns(ct.tenantId(), ct.collection(), ct.topicId(), ct.embeddingModel(),",
         "vectors/TaxonomyCentroidRepository.java|: upsert.onConflict(ct.tenantId(), ct.collection(), ct.topicId(), ct.embeddingModel()))",
         "vectors/TaxonomyCentroidRepository.java|onConflict = onConflict.set(ct.collection(), DSL.excluded(ct.collection()));",
-        "db/ManifestFill.java|.set(t.COLLECTION_ID, CatalogIdStamps.keep(t.COLLECTION_ID, t.TENANT_ID, t.COLLECTION))",
+        "db/ManifestFill.java|.set(t.COLLECTION_ID, CatalogIdStamps.keep(t.COLLECTION_ID, t.TENANT_ID, t.COLLECTION, gate3))",
         "db/ManifestReplace.java|.set(CATALOG_DOCUMENT_CHUNKS.COLLECTION, v.field(\"collection\", String.class))");
 
     @Test

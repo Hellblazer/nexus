@@ -329,12 +329,12 @@ class Rdr229AspOpsUnstampedUpdateTest {
             ReembedJobRepository.Transition.disposition("kept_tombstoned"));
 
         unstamp(id);
-        assertThat(repo.startMarking(T, tgt, src, null, false, false, true).revived()).isPresent();   // the way back marks the earlier job
+        // the earlier job is matched by its ends' ids (ReembedJobHold.endIs), so with the ends NULL no job is found to mark: the mark waits for the move
+        assertThat(repo.startMarking(T, tgt, src, null, false, false, true).revived()).isEmpty();
         assertEndsStayNull(id, "markRevivedIn");
         assertTheMoveFillsTheEnds(id, src, tgt);
 
-        // the mark took the disposition; put kept_tombstoned back (the repository's own transition, from done)
-        // to reach reenter from a done job.
+        // reenter, on a second job that is done with kept_tombstoned
         var again = unstampedJob("docs__aspopsu-e2src__bge-base-en-v15-768__v1", "docs__aspopsu-e2tgt__minilm-l6-v2-384__v1");
         repo.applyTransition(T, again.jobId(), ReembedJobRepository.PLANNED, null, ReembedJobRepository.DONE,
             ReembedJobRepository.Transition.disposition("kept_tombstoned"));

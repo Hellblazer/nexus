@@ -60,7 +60,8 @@ def test_the_census_is_not_vacuous():
     tables = {r[2] for r in rows if r[2] != "?"}
     assert len(tables) >= _MIN_TABLES, sorted(tables)
     # the clauses the RDR's item 6 names must each be seen at least once
-    assert {"where", "join_on", "select", "group_by", "order_by", "on_conflict"} <= {r[4] for r in rows}
+    # group_by left the set when stage B (nexus-p2m1x.34) made the last GROUP BY over a name column id-only: the census no longer holds one
+    assert {"where", "join_on", "select", "order_by", "on_conflict"} <= {r[4] for r in rows}
     # the files the stamp's readers live in
     files = {r[0] for r in rows}
     for f in ("db/CatalogRepository.java", "db/TaxonomyRepository.java", "vectors/PgVectorRepository.java",

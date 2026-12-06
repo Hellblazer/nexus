@@ -91,9 +91,12 @@ class Rdr229P35cDispositionSitesTest {
             if (!readsThroughTheGate(lines, Integer.parseInt(c[1]))) unswitched.add(site);
         }
         assertThat(retiredSeen).as("every retired site names an id-group census line of these files").isEqualTo(retiredSites);
-        // 29 id-group census lines at this tip: 11 read through the gate, 18 retired (DepartedWriterSpans 12, QuarantineOrigin 6). Was > 25 of 29.
-        assertThat(retiredSeen).as("the retired sites, counted").hasSize(18);
-        assertThat(checked).as("non-vacuity: the id groups were examined").isGreaterThanOrEqualTo(11);
+        // 4 id-group census lines at this tip: 1 reads through the gate, 3 retired (DepartedWriterSpans 3, the departed-span key by id). It was 29 (11 and 18)
+        // before the stage B merge regenerated the census: the reads of QuarantineOrigin, DepartedWriterSpans and the rest of these files that went id-only
+        // no longer read a name column, so they are no census rows, and their dispositions were pruned (cabe392636). The census is the oracle, so the
+        // count fell with the reads, not with the scan; the floor is the lines that are left, and a sweep that finds none still fails.
+        assertThat(retiredSeen).as("the retired sites, counted").hasSize(3);
+        assertThat(checked).as("non-vacuity: the id groups were examined").isGreaterThanOrEqualTo(1);
         assertThat(unswitched).as("census lines of an id group that do not read through the gate").isEmpty();
     }
 }
