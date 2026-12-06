@@ -22,7 +22,8 @@ import static org.assertj.core.api.Assertions.assertThat;
  * of labels on the wire, but what it matches must not be a stored name from gate 3. After a one-row rename a document keeps its old
  * {@code physical_collection}, so a filter that names the new label and is compared with that column misses the renamed
  * collection's documents. From gate 3 the engine resolves each label to its registry id and matches the document's
- * {@code physical_collection_id}; before it, the name match is unchanged.
+ * {@code physical_collection_id}. RDR-229 P4.0 stage B (nexus-p2m1x.34, 4ab9d71a22) took the name match out: the scope matches by the id
+ * whatever the gate, because the boot floor serves no collection route before gate 3 latches and P4.1 drops the stored name.
  *
  * <p>The one-row rename is simulated as {@code CollectionDeleteScopeByIdTest} does it (P3.7's move is not on this base): the registry
  * row takes the new label, the documents keep the old one.
@@ -102,8 +103,9 @@ class TraverseScopeAfterOneRowRenameTest {
         assertThat(traversed(seed, x)).as("gate 3: the old label names no registry row, so it admits no collection")
             .containsExactly(seed);
 
+        // stage B: there is no name arm left for the gate to select; the stored name x is never read
         fx.gate3.set(false);
-        assertThat(traversed(seed, x)).as("gate 3 off: the name match, as before").containsExactlyInAnyOrder(seed, doc);
-        assertThat(traversed(seed, y)).as("gate 3 off: the stored name is still x").containsExactly(seed);
+        assertThat(traversed(seed, y)).as("gate 3 off: still the id, so the new label finds the document").containsExactlyInAnyOrder(seed, doc);
+        assertThat(traversed(seed, x)).as("gate 3 off: the stored name x is not matched").containsExactly(seed);
     }
 }
