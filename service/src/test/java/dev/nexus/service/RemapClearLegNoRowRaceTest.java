@@ -132,6 +132,27 @@ class RemapClearLegNoRowRaceTest extends Rdr229P35cRestFixture {
         assertThat(entries(oldId)).isZero();
     }
 
+    /** The id form clears a leg whose collections are both deleted, and only that pair: a sibling leg of the same source stays. */
+    @Test
+    void clearLegById_clearsADeletedPairByItsIdsAndLeavesTheSiblingLeg() throws Exception {
+        String sibling = register(TENANT, "code", "rci-s");
+        String src = register(TENANT, "code", "rci-a");
+        String tgt = register(TENANT, "code", "rci-b");
+        String gone = "r21-byid-g-" + seq.incrementAndGet();
+        String kept = "r21-byid-k-" + seq.incrementAndGet();
+        var repo = new RemapRepository(tenantScope, LATCHED);
+        repo.recordBatch(TENANT, List.of(fact(src, gone, tgt), fact(src, kept, sibling)));
+        long srcId = registryId(TENANT, src);
+        long tgtId = registryId(TENANT, tgt);
+        deleteRegistryRow(TENANT, src);
+        deleteRegistryRow(TENANT, tgt);
+
+        assertThat(repo.clearLegById(TENANT, srcId, tgtId)).isEqualTo(1);
+        assertThat(entries(gone)).isZero();
+        assertThat(entries(kept)).as("the sibling leg of the same source").isEqualTo(1);
+        assertThat(repo.clearLegById(TENANT, srcId, tgtId)).as("nothing left to clear").isZero();
+    }
+
     /** A leg that HAS a row clears its current entries, and a dangling old-id entry of a deleted collection with the same label is not among them. */
     @Test
     void aLegWithARegistryRowClearsItsCurrentEntriesAndLeavesTheDanglingOnes() throws Exception {

@@ -231,26 +231,48 @@ public final class RemapRepository {
     public int clearLeg(String tenant, String sourceCollection, String targetCollection) {
         requireNonBlank(sourceCollection, "source_collection");
         requireNonBlank(targetCollection, "target_collection");
+        // a leg that is a deleted collection's stand-in (what the reads show for it) names its id; no registry row exists to lock or to read
+        Long sourceStandIn = LedgerLabels.standInId(sourceCollection);
+        Long targetStandIn = LedgerLabels.standInId(targetCollection);
         int deleted = tenantScope.withTenant(tenant, ctx -> {
-            // P3.5a: a request naming either leg by id reads that id first, FOR KEY SHARE, in this transaction
-            CollectionRegistry.requireAllForWrite(ctx, tenant, java.util.List.of(sourceCollection, targetCollection));   // both legs, id order
-            // each leg by the id of the row the request names (a row renamed in place since the route boundary resolved its id bears another
-            // label, and the id is the identity); a leg whose collection is gone has no row to name, and the ledger keeps no label for
-            // it after P4.1, so it matches no rows
-            var sourceRow = RequestedCollectionRead.require(ctx, tenant, sourceCollection);
-            var targetRow = RequestedCollectionRead.require(ctx, tenant, targetCollection);
-            if (sourceRow.isEmpty() || targetRow.isEmpty()) {
-                return 0;
+            // P3.5a: a request naming either live leg reads that leg first, FOR KEY SHARE, in this transaction
+            var labelled = new java.util.ArrayList<String>();
+            if (sourceStandIn == null) labelled.add(sourceCollection);
+            if (targetStandIn == null) labelled.add(targetCollection);
+            if (!labelled.isEmpty()) {
+                CollectionRegistry.requireAllForWrite(ctx, tenant, labelled);   // the live legs, id order
             }
-            return ctx.deleteFrom(CHASH_REMAP)
-               .where(CHASH_REMAP.TENANT_ID.eq(tenant))
-               .and(CHASH_REMAP.SOURCE_COLLECTION_ID.eq(sourceRow.get().collectionId()))
-               .and(CHASH_REMAP.TARGET_COLLECTION_ID.eq(targetRow.get().collectionId()))
-               .execute();
+            // each live leg by the id of the row the request names (a row renamed in place since the route boundary resolved its id bears another
+            // label, and the id is the identity); a leg whose collection is gone has no row to name and clears nothing unless it is named by id
+            Long sourceId = sourceStandIn != null ? sourceStandIn
+                : RequestedCollectionRead.require(ctx, tenant, sourceCollection).map(CollectionRow::collectionId).orElse(null);
+            Long targetId = targetStandIn != null ? targetStandIn
+                : RequestedCollectionRead.require(ctx, tenant, targetCollection).map(CollectionRow::collectionId).orElse(null);
+            return sourceId == null || targetId == null ? 0 : deleteLeg(ctx, tenant, sourceId, targetId);
         });
         log.info("event=remap_clear_leg tenant={} source={} target={} deleted={}",
                 tenant, sourceCollection, targetCollection, deleted);
         return deleted;
+    }
+
+    /**
+     * {@link #clearLeg} for a leg named by collection id: the only way to name the leg of a collection whose registry row is deleted
+     * (a ledger row keeps its id and no label), and the same as the label form for a live one. Takes no registry lock: an id is never
+     * reused, so the rows it names cannot be another collection's.
+     */
+    public int clearLegById(String tenant, long sourceCollectionId, long targetCollectionId) {
+        int deleted = tenantScope.withTenant(tenant, ctx -> deleteLeg(ctx, tenant, sourceCollectionId, targetCollectionId));
+        log.info("event=remap_clear_leg tenant={} source_id={} target_id={} deleted={}",
+                tenant, sourceCollectionId, targetCollectionId, deleted);
+        return deleted;
+    }
+
+    private static int deleteLeg(org.jooq.DSLContext ctx, String tenant, long sourceId, long targetId) {
+        return ctx.deleteFrom(CHASH_REMAP)
+           .where(CHASH_REMAP.TENANT_ID.eq(tenant))
+           .and(CHASH_REMAP.SOURCE_COLLECTION_ID.eq(sourceId))
+           .and(CHASH_REMAP.TARGET_COLLECTION_ID.eq(targetId))
+           .execute();
     }
 
     /**

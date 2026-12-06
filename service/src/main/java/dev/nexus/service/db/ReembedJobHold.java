@@ -41,6 +41,7 @@ final class ReembedJobHold {
      * {@link #endIs(Field, long)} for a caller that still passes the end's name column and the collection's label ({@code CollectionDeleteFence}):
      * neither is rendered, since the job keeps no name after P4.1, so the caller's reference to the column is its own to retire.
      */
+    // stage-B compile shim: delete at merge (lifecycle package owns CollectionDeleteFence)
     static Condition endIs(Field<Long> idColumn, Field<String> labelColumn, String tenant, long id, String label) {
         return endIs(idColumn, id);
     }

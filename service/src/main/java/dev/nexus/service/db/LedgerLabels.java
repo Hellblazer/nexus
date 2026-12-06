@@ -6,6 +6,9 @@ import org.jooq.Condition;
 import org.jooq.Field;
 import org.jooq.impl.DSL;
 
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
 import static dev.nexus.service.jooq.nexus.Tables.CATALOG_COLLECTIONS;
 
 /**
@@ -35,9 +38,24 @@ final class LedgerLabels {
             .where(c.TENANT_ID.eq(tenant)).and(c.COLLECTION_ID.eq(id)).and(c.SUPERSEDED_BY_ID.isNull())));
     }
 
-    /** The row's collection is the one {@code label} names now (the live row first, else the newest tombstone); no row for the label matches nothing. */
+    /**
+     * The row's collection is the one {@code label} names now (the live row first, else the newest tombstone); no row for the label matches nothing.
+     * A {@link #shown stand-in} names its id, so a deleted collection's rows are still found by the label a reader showed for them.
+     */
     static Condition is(String tenant, Field<Long> id, String label) {
-        return id.eq(CollectionIds.idOf(tenant, label));
+        Long standIn = standInId(label);
+        return standIn != null ? id.eq(standIn) : id.eq(CollectionIds.idOf(tenant, label));
+    }
+
+    private static final Pattern STAND_IN = Pattern.compile("\\(deleted collection ([0-9]{1,18})\\)");
+
+    /** The id a {@link #shown stand-in} names, or null when {@code label} is not one (a real label never is: it has no space or parenthesis). */
+    static Long standInId(String label) {
+        if (label == null) {
+            return null;
+        }
+        Matcher m = STAND_IN.matcher(label);
+        return m.matches() ? Long.valueOf(m.group(1)) : null;
     }
 
     /**
