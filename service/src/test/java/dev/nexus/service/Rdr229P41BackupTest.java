@@ -6,6 +6,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import dev.nexus.service.datamove.Rdr229PostDropSchemaFixture.Shape;
+import org.jooq.Condition;
 import org.jooq.impl.DSL;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
@@ -482,6 +483,79 @@ class Rdr229P41BackupTest {
         Map<Long, Long> toDst = new TreeMap<>();
         srcId.forEach((n, id) -> toDst.put(id, byName.get(n)[0]));
         assertEveryIdColumnLandsOnItsOwnCollection(file, dst, toDst, byName.get(tomb)[0]);
+    }
+
+    // ── a pre-P4.1 file onto post2: the eleven tables' W-B triggers survive step 2 and fire on the restore ──────────
+
+    /**
+     * Post2 keeps the eleven non-chunk tables' name columns and their vectors-090 {@code *_name_from_id} triggers (a real step 2 drops
+     * only the chunk family's; step 4 drops these). A restore INSERTs into those tables, so those triggers fire on it. This restores a
+     * pre-P4.1 file (names and ids) onto post2 and asserts it commits and that every restored row of three trigger-bearing tables
+     * ({@code document_aspects}, {@code catalog_documents}, {@code topics}) has its registry row's name in its name column.
+     *
+     * <p>Who fills the name differs by table, and only one table makes the trigger the filler. For {@code document_aspects} and
+     * {@code topics} the file's names are blank and {@code RestoreIdFill.fillIds} gives a mapped row its collection's current name before the load
+     * (the trigger then fires, finds a name, and does nothing, so it is exercised for "does not fail", not for the fill). {@code catalog_documents}
+     * is the one table of the three whose name column the plan lets a file lack (the others' are key or reference columns, refused as in the test
+     * above): the file here omits {@code physical_collection}, the load takes the column's default {@code ''}, and the trigger is the only thing
+     * that sets the name from {@code physical_collection_id}.
+     */
+    @Test
+    void aPreP41FileRestoresOntoPost2WhereTheElevenTablesNameFromIdTriggersFireAndTheNameIsTheRegistrys() throws Exception {
+        String src = "t-p41-bk-post2-src";
+        String token = pre.newTenant(src);
+        List<String> failures = new ArrayList<>();
+        pre.su(ctx -> {
+            TenantExportBatteryTest.Seed.rows(ctx, src, 1, failures);
+            return null;
+        });
+        assertThat(failures).as("the seed").isEmpty();
+        // table, name column, id column: three tables whose trigger fires on INSERT (document_aspects, catalog_documents, topics)
+        List<String[]> triggered = List.of(new String[] {"document_aspects", "collection", "collection_id"},
+            new String[] {"catalog_documents", "physical_collection", "physical_collection_id"},
+            new String[] {"topics", "collection", "collection_id"});
+        ImportTestEnv.BackupFile file = pre.export(token);
+        Map<String, Long> fileRows = new LinkedHashMap<>();
+        for (String[] t : triggered) {
+            assertThat(has(file, t[0], t[1]) && has(file, t[0], t[2])).as("non-vacuity: the pre-P4.1 file carries %s.%s and %s", t[0], t[1], t[2]).isTrue();
+            if (t[0].equals("catalog_documents")) {
+                file = file.withoutColumn(t[0], t[1]);   // the trigger is the only thing that can set this name
+                assertThat(has(file, t[0], t[1])).as("the file lacks %s.%s", t[0], t[1]).isFalse();
+            } else {
+                int nameAt = file.columnIndex(t[0], t[1]);
+                file = editRows(file, t[0], rows -> rows.stream().map(r -> with(r, nameAt, new byte[0])).toList());
+                assertThat(allRows(file, t[0]).stream().map(r -> text(r, nameAt)).distinct().toList()).as("the file's names are blank").containsExactly("");
+            }
+            fileRows.put(t[0], (long) allRows(file, t[0]).size());
+            assertThat(fileRows.get(t[0])).as("non-vacuity: %s rows in the file", t[0]).isPositive();
+        }
+        for (String[] t : triggered) {
+            long triggers = post2.su(ctx -> (long) ctx.fetchCount(DSL.table(DSL.name("pg_catalog", "pg_trigger")).as("g")
+                .join(DSL.table(DSL.name("pg_catalog", "pg_proc")).as("p")).on(DSL.field(DSL.name("p", "oid")).eq(DSL.field(DSL.name("g", "tgfoid")))),
+                DSL.field(DSL.name("p", "proname"), String.class).eq(t[0] + "_name_from_id")
+                    .and(DSL.field(DSL.name("g", "tgisinternal"), Boolean.class).isFalse())));
+            assertThat(triggers).as("non-vacuity: post2 carries the W-B trigger of %s", t[0]).isPositive();
+        }
+
+        String dst = "t-p41-bk-post2-dst";
+        JsonNode end = post2.restore(post2.newTenant(dst), file);
+        assertThat(end.get("status").asText()).as(end.toString()).isEqualTo("committed");
+
+        for (String[] t : triggered) {
+            long[] counts = post2.su(ctx -> {
+                var row = DSL.table(DSL.name("nexus", t[0])).as("t");
+                var reg = DSL.table(DSL.name("nexus", "catalog_collections")).as("r");
+                Condition ofTenant = DSL.field(DSL.name("t", "tenant_id"), String.class).eq(dst);
+                long total = ctx.fetchCount(row, ofTenant);
+                long named = ctx.fetchCount(row.join(reg).on(DSL.field(DSL.name("r", "tenant_id"), String.class).eq(DSL.field(DSL.name("t", "tenant_id"), String.class))
+                        .and(DSL.field(DSL.name("r", "collection_id"), Long.class).eq(DSL.field(DSL.name("t", t[2]), Long.class)))),
+                    ofTenant.and(DSL.field(DSL.name("t", t[1]), String.class).eq(DSL.field(DSL.name("r", "name"), String.class)))
+                        .and(DSL.field(DSL.name("t", t[1]), String.class).ne("")));
+                return new long[] {total, named};
+            });
+            assertThat(counts[0]).as("%s: every row of the file restored", t[0]).isEqualTo(fileRows.get(t[0]));
+            assertThat(counts[1]).as("%s: every restored row's %s is its registry row's name (not blank)", t[0], t[1]).isEqualTo(counts[0]);
+        }
     }
 
     // ── S5b: a post-P4.1 file onto a store that still has the name columns is refused ──────────
