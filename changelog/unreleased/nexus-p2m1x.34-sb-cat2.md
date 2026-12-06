@@ -1,3 +1,0 @@
-### Changed
-
-- **The catalog repository reads every collection by its registry id, so the engine runs on the schema RDR-229 P4.1 leaves (P4.0 stage B).** The collection list, the tuple lookup, the document label readers, the re-home scope and status, the emptiness checks behind rename and delete, and the re-embed hold message no longer name a name column or `catalog_collections.superseded_by`. They read `collection_id` and `superseded_by_id`, with no branch on the gate 3 latch, because the boot floor serves no collection route before it. `COLLECTION_SCOPED_TABLES` entries carry the id column; only the four history tables keep a name column, which a re-home still writes. A collection import no longer writes `superseded_by` into a new row (the column default stands).

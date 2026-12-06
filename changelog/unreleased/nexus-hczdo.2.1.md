@@ -1,3 +1,0 @@
-### Removed
-
-- **The engine retires the `directory/<name>` tuple template and refuses `address_kind: session` on `mailbox/<address>`.** conexus 8.6 stopped writing both (mail goes to an identity, and the session-name lease is gone), so the engine now drops the RDR-208 session-directory template, `directory.yaml`, and takes `session` out of the mailbox template's `address_kind` values, which are `agent` and `identity`. A `directory/...` subspace is an unknown subspace and a mailbox tuple with `address_kind: session` is a schema violation. Leftover `directory/` rows are not migrated: they expire within their 7-day retention and the sweep purges them. A client older than 8.6 that still sends either is refused (RDR-253 Phase 2 step 7, nexus-hczdo.2.1).

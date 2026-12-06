@@ -1,5 +1,22 @@
 # Changelog
 
+## [8.7.0] - 2026-12-06
+
+Plugin version aligned with conexus 8.7.0. These plugin changes become live at this pin; the list below is the ledger `conexus/PENDING_RELEASE.md` carried.
+
+- `conexus/skills/tutorial/SKILL.md` -- new `tutorial` skill: the start-order loop, rules, progress note and cleanup guards, team lessons, agent-delegating sections (RDR-262 Phase 1)
+- `conexus/skills/tutorial/lessons/01-setup-and-tiers.md` -- lesson 1, setup check and the three tiers (RDR-262 Phase 1)
+- `conexus/skills/tutorial/lessons/02-memory-in-practice.md` -- lesson 2, memory in practice (RDR-262 Phase 1)
+- `conexus/skills/tutorial/lessons/03-agents-and-a-shared-brief.md` -- lesson 3, agents and a shared brief (RDR-262 Phase 1)
+- `conexus/skills/tutorial/lessons/04-a-second-session-and-mail.md` -- lesson 4, a second session and mail (RDR-262 Phase 1)
+- `conexus/skills/tutorial/lessons/05-the-board-and-asks.md` -- lesson 5, the board and asks (RDR-262 Phase 1)
+- `conexus/skills/tutorial/lessons/06-guardrails.md` -- lesson 6, guardrails: the sandbox, a temporary repository and the strictest-wins settings rule (RDR-262 Phase 1)
+- `conexus/skills/tutorial/lessons/07-review-discipline.md` -- lesson 7, review discipline: two reviewer agents on an exercise input (RDR-262 Phase 1)
+- `conexus/skills/tutorial/lessons/08-team-lessons.md` -- lesson 8, team lessons from `.nexus/tutorial/`, and removing the sandbox (RDR-262 Phase 1)
+- `conexus/registry.yaml` -- `tutorial` under `standalone_skills` (RDR-262 Phase 1)
+- `conexus/README.md` -- skill count 40 to 41 (RDR-262 Phase 1)
+- `conexus/skills/mailbox/SKILL.md` -- the template line says `session` is retired with `instance` (client stopped sending it in v8.6.0, the engine refuses it); it ships with the engine half of this paired release (RDR-253 Phase 2 step 7, nexus-hczdo.2.1)
+
 ## [8.6.0] - 2026-12-03
 
 Plugin version aligned with conexus 8.6.0. These plugin changes become live at this pin; the list below is the ledger `conexus/PENDING_RELEASE.md` carried.
