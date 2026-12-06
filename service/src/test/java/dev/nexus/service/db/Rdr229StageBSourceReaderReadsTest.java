@@ -25,6 +25,10 @@ import static org.assertj.core.api.Assertions.assertThat;
  * P4.1 step 5. The reads span the manifest, the documents' home, aspects, highlights, topics, assignments and chunks, so each of those
  * tables' name column is gone here; every predicate is the collection's id, whatever gate 3 says.
  *
+ * <p>{@code planCounts} and {@code deleteCounts} ask {@code QuarantineOrigin} for the source's quarantine rows, which reads the registry's
+ * {@code superseded_by}, and that is another package's to retire: they are tested on the schema after step 2, where it is still there
+ * ({@link Rdr229StageBSourceReaderPost2Test}).
+ *
  * <p>The rows (see {@link StageBSeeds#documents}): A holds chunks c1, c2, c3 and the documents {@code own-sbs-alpha} (live, manifest
  * c1, c2), {@code d-nm} (live, no manifest), {@code d-else} (live, manifest names B only) and {@code d-tomb} (deleted, manifest c3);
  * B holds c1 and c4.
@@ -50,14 +54,6 @@ class Rdr229StageBSourceReaderReadsTest {
 
     private List<ReembedSourceReader> readers() {
         return GATES.stream().map(g -> new ReembedSourceReader(store.scope(), g)).toList();
-    }
-
-    /**
-     * The two counts that ask {@code QuarantineOrigin} for the source's quarantine rows run with gate 3 latched: QuarantineOrigin's name arm
-     * (gate 3 not held) is another package's to retire, and reads {@code chunks.collection}.
-     */
-    private ReembedSourceReader latched() {
-        return new ReembedSourceReader(store.scope(), () -> true);
     }
 
     @Test
@@ -103,39 +99,6 @@ class Rdr229StageBSourceReaderReadsTest {
             assertThat(parity.manifestDocIds()).isEqualTo("d-tomb, own-" + A);
             assertThat(parity.homedDocIds()).isEqualTo("d-else, d-nm, own-" + A);
             assertThat(parity.holds()).as("the source still has manifest rows and documents").isFalse();
-        }
-    }
-
-    @Test
-    void planCountsCoverTheDocumentsTheChunksAndWhatTheDeleteWouldTake() {
-        for (var r : List.of(latched())) {
-            var plan = r.planCounts(TENANT, A);
-            assertThat(plan.documents()).isEqualTo(2);
-            assertThat(plan.tombstonedDocuments()).isEqualTo(1);
-            assertThat(plan.chunks()).as("c1 and c2, owned by the live document").isEqualTo(2);
-            assertThat(plan.ownerlessChunks()).as("c3 is named by the deleted document only").isEqualTo(1);
-            assertThat(plan.tokenEstimate()).isEqualTo(2);
-            assertThat(plan.quarantineRows()).isZero();
-            assertThat(plan.foreignTopicAssignments()).as("B's chunk assigned to A's topic").isEqualTo(1);
-            assertThat(plan.topicLinks()).isZero();
-            assertThat(plan.unmatchedSatelliteRows()).as("the deleted document's aspect and highlight").isEqualTo(2);
-            assertThat(plan.liveHomedElsewhere()).as("d-else is homed at A and named in B only").isEqualTo(1);
-
-            var none = r.planCounts(TENANT, C);
-            assertThat(none.documents()).isZero();
-            assertThat(none.chunks()).isZero();
-            assertThat(none.foreignTopicAssignments()).isZero();
-        }
-    }
-
-    @Test
-    void deleteCountsAreWhatTheSourcesDeleteTakesBesidesItsOwnDocumentsAndChunks() {
-        for (var r : List.of(latched())) {
-            var counts = r.deleteCounts(TENANT, A);
-            assertThat(counts.quarantineRows()).isZero();
-            assertThat(counts.foreignTopicAssignments()).isEqualTo(1);
-            assertThat(counts.topicLinks()).isZero();
-            assertThat(counts.unmatchedSatelliteRows()).isEqualTo(2);
         }
     }
 

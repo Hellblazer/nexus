@@ -180,24 +180,29 @@ class ReembedRenameRefusalTest {
         assert409Naming(rename(tgt, name("elsewhere")), job);
     }
 
+    /**
+     * A job holds a collection by its id. A job whose ends' registry rows are gone (a source the job's own cutover deleted) keeps the ids and, from
+     * P4.1 (nexus-p2m1x.34 stage B), no names, so it holds no label: a rename onto one of those labels is a rename onto a name no collection has.
+     */
     @Test
-    void renamingOntoAnUnregisteredNameAJobHolds_isRefused409NamingTheJob() throws Exception {
+    void renamingOntoTheLabelOfAnEndWhoseRegistryRowIsGone_isNotHeldByTheJob() throws Exception {
         String src = name("src");
         String tgt = name("tgt");
         String free = name("free");
+        String free2 = name("free2");
         register(free);
-        Job job = startJob(src, tgt);
-        // A job row carries both ends' registry ids, so start registered both names (RDR-229 P3.1). What this test is about
-        // is a name the job holds that the registry does NOT: the two registry rows go away after the start, as a source the
-        // job's own cutover deleted does, and the job still holds both names.
+        register(free2);
+        startJob(src, tgt);
+        // A job row carries both ends' registry ids, so start registered both names (RDR-229 P3.1). The two registry rows go away after the
+        // start, as a source the job's own cutover deleted does.
         try (Connection su = pg.createConnection("")) {
             su.setAutoCommit(true);
             DSL.using(su, SQLDialect.POSTGRES).deleteFrom(CATALOG_COLLECTIONS)
                 .where(CATALOG_COLLECTIONS.TENANT_ID.eq(TENANT)).and(CATALOG_COLLECTIONS.NAME.in(src, tgt)).execute();
         }
 
-        assert409Naming(rename(free, tgt), job);
-        assert409Naming(rename(free, src), job);
+        assertThat(rename(free, tgt).statusCode()).as("the job holds the deleted collection's id, not the label").isEqualTo(200);
+        assertThat(rename(free2, src).statusCode()).isEqualTo(200);
     }
 
     @Test

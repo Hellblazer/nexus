@@ -1379,12 +1379,12 @@ class ReembedRoutesTest {
     /**
      * RDR-229 P4.1 A8, I3. Gate 3 has latched, the kept source's target was deleted (the source reads as retired with no successor: the marker),
      * and the target's LABEL is taken by another collection. The handler must still find the job (the job's target is matched by the id the
-     * job recorded: a null there reads the live row of the label and says the source is not a kept source at all) and the re-entry is refused
-     * by the repository, which locks both ends by their stored ids, with its own body {error, job_id}: the handler's target check reads the
-     * label, which the retaking collection satisfies, and does not answer for it.
+     * job recorded: a null there reads the live row of the label and says the source is not a kept source at all) and the re-entry is refused.
+     * P4.0 stage B: the job keeps its target's id and no label, so the target reads as a stand-in for the deleted collection, which no registry row
+     * answers to, and the handler refuses first, naming it; the collection that retook the label is never the target. Nothing changes.
      */
     @Test
-    void aKeptSourceWhoseTargetLabelWasRetakenIsRefusedWithTheRepositorysBody() throws Exception {
+    void aKeptSourceWhoseTargetLabelWasRetakenIsRefusedNamingTheDeletedTarget() throws Exception {
         Tn t = tenant("retaken");
         UUID first = keptTombstonedLeg(t);
         Long targetId = job(t, first).targetCollectionId();
@@ -1409,10 +1409,9 @@ class ReembedRoutesTest {
             var r = post(t, "/jobs", startBody(t.src()));
 
             assertThat(r.statusCode()).as(r.body()).isEqualTo(409);
-            assertThat(json(r)).as("the repository's body, and only it").containsOnlyKeys("error", "job_id")
-                .containsEntry("job_id", first.toString())
-                .containsEntry("error", "job " + first + " cannot be re-entered: its target " + t.tgt()
-                    + " is no longer registered; the source is not re-entered");
+            assertThat(json(r)).containsEntry("job_id", first.toString());
+            assertThat(json(r).get("error").toString()).as("the deleted target is named by its stand-in, and the retaking collection is not it")
+                .contains("(deleted collection ").contains("is no longer registered; the source is not re-entered").doesNotContain(t.tgt());
             assertThat(job(t, first).state()).as("nothing changed").isEqualTo("done");
         } finally {
             latched.set(false);

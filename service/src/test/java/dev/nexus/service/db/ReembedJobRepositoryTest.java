@@ -171,8 +171,8 @@ class ReembedJobRepositoryTest {
                     assertThat(e.existingState()).isEqualTo(lockState);
                     assertThat(e.getMessage()).contains(holder.jobId().toString()).contains(SRC);
                 });
-            assertThat(repo.listByStates(t, List.of(PLANNED, RUNNING, PAUSED, CUTOVER, FAILED)))
-                .as("the refused start wrote nothing").containsExactly(holder);
+            assertThat(repo.listByStates(t, List.of(PLANNED, RUNNING, PAUSED, CUTOVER, FAILED))).extracting(Job::jobId)
+                .as("the refused start wrote nothing (the holder now reads under the registry's renamed label, its id's)").containsExactly(holder.jobId());
         }
     }
 
@@ -204,8 +204,8 @@ class ReembedJobRepositoryTest {
             assertThatThrownBy(() -> repo.start(t, renamed, TGT, null, false, false))
                 .as("the twin refuses the second active job for the collection, and the refusal names the holder")
                 .isInstanceOfSatisfying(JobLockHeld.class, e -> assertThat(e.existingJobId()).isEqualTo(holder.jobId()));
-            assertThat(repo.listByStates(t, List.of(PLANNED, RUNNING, PAUSED, CUTOVER, FAILED)))
-                .as("the refused start wrote nothing").containsExactly(holder);
+            assertThat(repo.listByStates(t, List.of(PLANNED, RUNNING, PAUSED, CUTOVER, FAILED))).extracting(Job::jobId)
+                .as("the refused start wrote nothing (the holder now reads under the registry's renamed label, its id's)").containsExactly(holder.jobId());
         } finally {
             try (Connection su = pg.createConnection("")) {
                 var ctx = DSL.using(su, SQLDialect.POSTGRES);

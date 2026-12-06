@@ -80,7 +80,8 @@ class Rdr229StageBLedgerReadsTest {
             var rows = new RemapRepository(store.scope(), g).entriesForCollection(TENANT, A);
             assertThat(rows).extracting(r -> r.get("old_id")).containsExactly("o1", "o2", "o5");
             assertThat(rows).extracting(r -> r.get("new_chash")).containsExactly(c(1).toHex(), c(2).toHex(), c(5).toHex());
-            assertThat(rows).extracting(r -> r.get("target_collection")).as("a deleted target has no label").containsExactly(B, B, "");
+            assertThat(rows).extracting(r -> r.get("target_collection")).as("a deleted target has no label: the stand-in names its id")
+                .containsExactly(B, B, deleted(D));
             assertThat(rows).extracting(r -> r.get("target_collection_id"))
                 .containsExactly(String.valueOf(id.get(B)), String.valueOf(id.get(B)), String.valueOf(id.get(D)));
             assertThat(rows).extracting(r -> r.get("target_gone")).containsExactly("false", "false", "true");
@@ -115,10 +116,10 @@ class Rdr229StageBLedgerReadsTest {
 
     @Test
     @Order(1)
-    void remapSourceCollectionsAreTheLabelsOfTheDistinctSourceIdsAndOneBlankForAGoneSource() {
+    void remapSourceCollectionsAreTheLabelsOfTheDistinctSourceIdsAndTheStandInForAGoneSource() {
         for (Gate3 g : GATES) {
             assertThat(new RemapRepository(store.scope(), g).sourceCollections(TENANT))
-                .as("D is gone, so its facts are listed under no label").containsExactly("", A, B);
+                .as("D is gone, so its facts are listed under the stand-in for its id").containsExactly(deleted(D), A, B);
         }
     }
 
@@ -145,7 +146,7 @@ class Rdr229StageBLedgerReadsTest {
         for (Gate3 g : GATES) {
             Job job = new ReembedJobRepository(store.scope(), g).get(TENANT, JOB_DONE_C_TO_D).orElseThrow();
             assertThat(job.sourceCollection()).isEqualTo(C);
-            assertThat(job.targetCollection()).isEmpty();
+            assertThat(job.targetCollection()).isEqualTo(deleted(D));
             assertThat(job.targetCollectionId()).isEqualTo(id.get(D));
             assertThat(job.sourceGone()).isFalse();
             assertThat(job.targetGone()).isTrue();
@@ -176,6 +177,11 @@ class Rdr229StageBLedgerReadsTest {
             assertThat(held("sbs-none", "sbs-none2")).as("a label with no registry row holds nothing").isEmpty();
             assertThat(held(D, "sbs-none")).as("a deleted collection's label names no id, so its dangling rows hold nothing").isEmpty();
         }
+    }
+
+    /** What a reader shows for a collection whose registry row is deleted ({@code LedgerLabels#shown}): never a label, always the id. */
+    private String deleted(String label) {
+        return "(deleted collection " + id.get(label) + ")";
     }
 
     private Set<UUID> held(String from, String to) {
