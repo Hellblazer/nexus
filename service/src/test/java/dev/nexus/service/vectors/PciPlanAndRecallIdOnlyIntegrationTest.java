@@ -189,6 +189,7 @@ class PciPlanAndRecallIdOnlyIntegrationTest {
             String leafHnsw = fx.leafHnswIndex();
             String chosen = plan.contains(leafHnsw) ? "the leaf's own HNSW walk (" + leafHnsw + "), filtered to both ids"
                 : plan.contains(fx.leaf + "_cid_uq") ? "an exact read through the id key (" + fx.leaf + "_cid_uq) and a sort"
+                : plan.contains("Seq Scan on " + fx.leaf) ? "an exact read: a sequential scan of the leaf (" + fx.leaf + ") and a sort"
                 : "another plan, see PCI-TWO-COLLECTIONS plan";
 
             Map<String, float[]> union = new LinkedHashMap<>(fx.targetVectors);
