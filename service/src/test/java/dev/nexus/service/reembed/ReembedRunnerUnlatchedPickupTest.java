@@ -4,6 +4,7 @@ package dev.nexus.service.reembed;
 
 import dev.nexus.service.PgCatalogProbes;
 import dev.nexus.service.Rdr229CompleteStamps;
+import dev.nexus.service.db.CollectionIds;
 import dev.nexus.service.db.ReembedJobRepository.Job;
 import org.jooq.Field;
 import org.jooq.impl.DSL;
@@ -29,10 +30,10 @@ class ReembedRunnerUnlatchedPickupTest extends ReembedFixture {
 
     private static final List<String> JOB_TABLES = List.of("reembed_jobs");
 
-    /** The id twins of {@code tables} (every table of the P3.1 list when null) NULLed for the tenant, their CHECKs dropped first. */
+    /** The id twins of {@code tables} (every NAME_ID table of the P3.1 list but chunks when null; chunks keep theirs, a partition's guard cannot be dropped) NULLed for the tenant, their CHECKs dropped first. */
     private void unstamp(String tenant, Set<String> tables) throws IOException {
         for (String[] r : Rdr229CompleteStamps.checkRows()) {
-            if (!(r[4].equals("NAME_ID") || r[4].equals("NOT_NULL")) || (tables != null && !tables.contains(r[0]))) {
+            if (!r[4].equals("NAME_ID") || r[0].equals("chunks") || (tables != null && !tables.contains(r[0]))) {
                 continue;
             }
             su(ctx -> {
@@ -41,9 +42,8 @@ class ReembedRunnerUnlatchedPickupTest extends ReembedFixture {
                 }
                 var table = DSL.table(DSL.name("nexus", r[0]));
                 ctx.alterTable(table).dropConstraintIfExists(DSL.name(r[3])).execute();
-                if (r[0].equals("reembed_jobs")) {   // P3.x's own NOT NULL guards of the two ids, which the list does not carry
-                    ctx.alterTable(table).dropConstraintIfExists(DSL.name(r[0] + "_" + r[2] + "_not_null")).execute();
-                }
+                // P3.x's own NOT NULL guard of the id, which the list carries only for chunks and taxonomy_centroids
+                ctx.alterTable(table).dropConstraintIfExists(DSL.name(r[0] + "_" + r[2] + "_not_null")).execute();
                 Field<Long> id = DSL.field(DSL.name("nexus", r[0], r[2]), Long.class);
                 ctx.update(table).set(id, DSL.castNull(Long.class))
                     .where(DSL.field(DSL.name("nexus", r[0], "tenant_id"), String.class).eq(tenant)).execute();
@@ -86,19 +86,25 @@ class ReembedRunnerUnlatchedPickupTest extends ReembedFixture {
     }
 
     /**
-     * Nothing is stamped yet (job, documents, manifest rows, chunks): whatever the runner does, no document is lost, and a job that
-     * finishes has moved every document it reports.
+     * The job is stamped but the documents and manifest rows of its source are not (the stamp moves run table by table): the source's
+     * documents are invisible to a read by id, which must not read as "nothing left to move": the runner must not finish the job, supersede
+     * the source or delete it. Whatever it does, no document is lost, and a job that finishes has moved every document it reports.
      */
     @Test
-    void aStoreWithNothingStampedYetNeverLosesADocument() throws Exception {
-        Fx fx = pair("unl-all");
+    void aStampedJobOverUnstampedDocumentsNeverLosesADocument() throws Exception {
+        Fx fx = pair("unl-docs");
         List<String> docs = seedDocs(fx, 3, 2);
         Job started = startJob(fx, null, false);
-        unstamp(fx.tenant(), null);
+        unstamp(fx.tenant(), null);   // the ledger tables too: only the registry ids of the job are put back below
+        su(ctx -> ctx.update(DSL.table(DSL.name("nexus", "reembed_jobs")))
+            .set(DSL.field(DSL.name("nexus", "reembed_jobs", "source_collection_id"), Long.class), CollectionIds.idOf(fx.tenant(), fx.src()))
+            .set(DSL.field(DSL.name("nexus", "reembed_jobs", "target_collection_id"), Long.class), CollectionIds.idOf(fx.tenant(), fx.tgt()))
+            .where(DSL.field(DSL.name("nexus", "reembed_jobs", "tenant_id"), String.class).eq(fx.tenant())).execute());
 
         runner(fx, ONE_DOC_PER_BATCH).tick();
 
         Job after = job(fx, started.jobId());
+        assertThat(after.sourceCollectionId()).as("setup: the job is stamped").isNotNull();
         assertThat(after.state()).as("state after the tick (documents moved %d, last error %s)", after.documentsMoved(), after.lastError())
             .isNotEqualTo(FAILED);
         if (DONE.equals(after.state())) {
