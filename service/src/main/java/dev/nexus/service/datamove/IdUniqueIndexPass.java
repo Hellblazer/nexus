@@ -50,7 +50,8 @@ import java.util.function.Consumer;
  * <p><b>The supporting indexes.</b> Beside the arbiters, the plain (tenant_id, id) indexes that support P3.3a's id-twin foreign keys where no
  * arbiter's leading columns already do: out of the boot walk by linda's ruling (2026-11-22), because an upgrade boot may write at most
  * 64 MiB and the RDR builds no index on a user-data-growing table inside it. The retired queue's applies only where its table exists with
- * its id column. A unique violation can only come from an arbiter.
+ * its id column. Four more are id twins of name indexes that go with their name column at P4.1 (RDR-229 P4.1 step 0, A1): catalog_documents' two partial ones and
+ * idx_catalog_chunks_collection_id above, and topic_assignments' {@code idx_ta_tenant_by_source_id}, the twin of {@code idx_ta_tenant_by_source}. A unique violation can only come from an arbiter.
  *
  * <p><b>A duplicate is corruption, not data.</b> Before P3.7 each collection name maps to exactly one id and each table's name-keyed unique
  * already forbids the duplicate, so a unique violation (23505) on one of these builds means the table is corrupt. The pass then drops the
@@ -147,7 +148,7 @@ public final class IdUniqueIndexPass implements AutoCloseable {
     }
 
     /**
-     * The arbiters ({@link ArbiterTwins#builtByThePass}), then the seven supporting indexes. The topics and reembed_jobs predicates are exact; the topics one is exactly the upsert's ({@code ON CONFLICT (tenant_id, collection_id, label) WHERE parent_id IS NULL}),
+     * The arbiters ({@link ArbiterTwins#builtByThePass}), then the eight supporting indexes. The topics and reembed_jobs predicates are exact; the topics one is exactly the upsert's ({@code ON CONFLICT (tenant_id, collection_id, label) WHERE parent_id IS NULL}),
      * or PostgreSQL cannot infer the index as its arbiter.
      */
     public static final List<Spec> SPECS = java.util.stream.Stream.concat(
@@ -157,6 +158,10 @@ public final class IdUniqueIndexPass implements AutoCloseable {
         // the RDR's no-index-builds-at-boot rule forbid) that no arbiter already covers with its leading (tenant_id, id) columns:
         // document_aspects, taxonomy_meta and canary_query_ring are covered; topics' arbiter is partial, which IdKeyIndexCensus does not count.
         Spec.support("topic_assignments", "idx_ta_tenant_source_collection_id", "tenant_id, source_collection_id", false),
+        // the id twin of idx_ta_tenant_by_source (tenant_id, assigned_by, source_collection), which goes with the name column at P4.1 step 2 (RDR-229 P4.1 step 0, A1, linda's
+        // ruling 2026-12-05): GET /v1/taxonomy/projection_counts groups the 'projection' rows by collection and reads these three columns only, an index-only scan
+        // here and a seq scan of topic_assignments without it. Not a foreign key's supporting index: the one above is.
+        Spec.support("topic_assignments", "idx_ta_tenant_by_source_id", "tenant_id, assigned_by, source_collection_id", false),
         Spec.support("topics", "idx_topics_tenant_collection_id", "tenant_id, collection_id", false),
         Spec.support("document_highlights", "idx_doc_highlights_collection_id", "tenant_id, collection_id", false),
         Spec.support("aspect_extraction_queue", "idx_aspect_queue_collection_id", "tenant_id, collection_id", true),

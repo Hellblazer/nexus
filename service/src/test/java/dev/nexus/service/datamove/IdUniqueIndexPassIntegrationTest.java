@@ -436,6 +436,32 @@ class IdUniqueIndexPassIntegrationTest extends DataMoveIntegrationBase {
         }
     }
 
+    /**
+     * RDR-229 P4.1 step 0, A1 (nexus-p2m1x.35; linda's ruling 2026-12-05, T2 nexus rdr229-p41-plan-2026-12-05, Amendments): topic_assignments' idx_ta_tenant_by_source
+     * (tenant_id, assigned_by, source_collection) dies with the name column at P4.1 step 2, and its reader (GET /v1/taxonomy/projection_counts) would seq scan.
+     * The pass builds its id twin, a plain index of the same shape; gate 3 and P41DropPass's registration read {@link IdUniqueIndexPass#allValid}, so the twin is
+     * in the census by being in SPECS.
+     */
+    @Test
+    void theTopicAssignmentsByAssignerTwinIsBuiltOnTheIdColumn_andTheCensusRequiresIt() {
+        String twin = "idx_ta_tenant_by_source_id";
+        assertThat(IdUniqueIndexPass.SPECS.stream().map(IdUniqueIndexPass.Spec::index)).as("the census lists the twin").contains(twin);
+        var spec = spec(twin);
+        assertThat(spec.table()).isEqualTo("topic_assignments");
+        assertThat(spec.unique()).as("plain, as its name twin is").isFalse();
+        assertThat(spec.optional()).as("topic_assignments is never absent").isFalse();
+        assertThat(IdUniqueIndexPass.allValid(ctx())).as("premise: the twin does not exist, so the census does not read true").isFalse();
+
+        var r = pass(new BootWorkRegistry(Clock.systemUTC()), true).runOnce();
+
+        assertThat(r.corrupt()).isEmpty();
+        assertThat(PgCatalogProbes.indexDef(ctx(), "nexus", twin)).startsWith("CREATE ").doesNotContain("UNIQUE")
+            .endsWith("INDEX " + twin + " ON nexus.topic_assignments USING btree (tenant_id, assigned_by, source_collection_id)");
+        assertThat(IdUniqueIndexPass.valid(ctx(), spec)).as("the twin is VALID").isTrue();
+        assertThat(IdUniqueIndexPass.allValid(ctx())).as("gate 3's read, with it built").isTrue();
+        assertThat(pass(new BootWorkRegistry(Clock.systemUTC()), true).runOnce().built()).as("a second pass builds nothing").isZero();
+    }
+
     /** The state a killed build leaves (an INVALID index of the name) is dropped and built again. */
     @Test
     void anInvalidLeftoverIsDroppedAndRebuilt() throws Exception {
