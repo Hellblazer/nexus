@@ -116,28 +116,7 @@ class PciReindexNameIndexLatchIntegrationTest {
     @Timeout(value = 300, unit = TimeUnit.SECONDS)
     @SuppressWarnings("deprecation")
     void aNameIndexReindex_isReMeasuredBeforeTheLatch_andNotAfterIt_andNeverLogsACanaryFailure() throws Exception {
-        try (Connection owner = adminDs.getConnection()) {
-            owner.setAutoCommit(true);
-            dev.nexus.service.jooq.nexus.Routines.createTenantPartitions(DSL.using(owner, SQLDialect.POSTGRES).configuration(), "nexus.chunks", TENANT, true, true);
-        }
-        try (Connection su = pg.createConnection("")) {
-            su.setAutoCommit(true);
-            DSLContext ctx = DSL.using(su, SQLDialect.POSTGRES);
-            PgContainerHelper.insertCollection(ctx, TENANT, COLL, M384);
-            Long cid = CollectionIds.require(ctx, TENANT, COLL);
-            var step = ctx.insertInto(CHUNKS, CHUNKS.TENANT_ID, CHUNKS.COLLECTION, CHUNKS.CHASH, CHUNKS.EMBEDDING_MODEL, CHUNKS.CHUNK_TEXT, CHUNKS.EMBEDDING_384,
-                CHUNKS.METADATA, CHUNKS.COLLECTION_ID);
-            for (int i = 0; i < 250; i++) {
-                float[] v = new float[384];
-                v[i % 384] = 1f;
-                v[(i * 7 + 1) % 384] += 0.5f;
-                step = step.values(TENANT, COLL, Chash.ofText(TENANT + "/" + COLL + "/" + i).toBytes(), M384, "row " + i, Vector.of(v), JSONB.jsonb("{}"), cid);
-            }
-            step.onConflictDoNothing().execute();
-        }
-        try (var pass = new PciBuilderSession(pg.getJdbcUrl(), ADMIN_ROLE, ADMIN_PASS, NONCE, ON).open()) {
-            assertThat(pass.build(leaf(), 384, COLL)).as("a NAME index is built").isEqualTo(PciBuilderSession.DdlOutcome.DONE);
-        }
+        built();
         PciCatalog.Leaf leaf = leaf();
         var idx = leaf.indexes().stream().filter(i -> i.parsed() && i.valid()).findFirst().orElseThrow();
         assertThat(idx.collectionId()).as("non-vacuity: the index is a name index").isNull();
@@ -174,6 +153,96 @@ class PciReindexNameIndexLatchIntegrationTest {
         } finally {
             logger.detachAppender(appender);
         }
+    }
+
+
+
+    /**
+     * A rollback owed (the remedy's rebuild stands and the canary read it unused) is retried with no REINDEX first. For a NAME index after the latch the
+     * canary refuses its target, so the retry restores the build's numbers and does not measure: the same rule as the DONE path of {@code reindexOne}. Before
+     * the latch, and for an id index, it measures as before.
+     */
+    @Test
+    @Timeout(value = 300, unit = TimeUnit.SECONDS)
+    void aRollbackRetryOfANameIndex_restoresTheNumbersButIsNotMeasuredAfterTheLatch_andIsBefore() throws Exception {
+        built();
+        PciCatalog.Leaf leaf = leaf();
+        var idx = leaf.indexes().stream().filter(i -> i.parsed() && i.valid()).findFirst().orElseThrow();
+        assertThat(idx.collectionId()).as("non-vacuity: the index is a name index").isNull();
+
+        var runner = new LatchAwareRunner();
+        var schedule = new PciCanarySchedule(runner, Clock.systemUTC(), System::nanoTime);
+        var reindex = new PciReconcilePlanner.Reindex(idx.name(), COLL, PciReconcilePlanner.Trigger.REBUILD_ROLLBACK, 1000);
+        var subject = new PciReindexState.Subject(leaf, 384, idx, new PciReconciler.IndexReading(null, 1000, 250, 0, Instant.now()));
+        var state = new PciReindexState();
+        var phase = new PciReindexPhase(state, schedule, Clock.systemUTC(), (pass, l, dim, build, after) -> true, (pass, l, index, collection, at, queries) -> true);
+        var restored = new CopyOnWriteArrayList<PciCatalog.BuildParams>();
+        phase.rebuilderForTests((pass, l, index, params) -> {
+            restored.add(params);
+            return PciBuilderSession.DdlOutcome.DONE;
+        });
+
+        var appender = new ListAppender<ILoggingEvent>();
+        appender.start();
+        var logger = (ch.qos.logback.classic.Logger) LoggerFactory.getLogger(PciReindexPhase.class);
+        logger.setLevel(Level.DEBUG);
+        logger.addAppender(appender);
+        try {
+            // before the latch: restored and measured, with a name target
+            phase.idCanaryWhen(() -> false);
+            try (PciBuilderSession.Pass pass = new PciBuilderSession(pg.getJdbcUrl(), ADMIN_ROLE, ADMIN_PASS, NONCE, ON).open()) {
+                assertThat(phase.reindexOne(pass, subject, reindex, null)).as("the retry ran").isTrue();
+            }
+            assertThat(restored).as("before the latch the numbers are restored").hasSize(1);
+            assertThat(runner.measured).as("and the name index is measured").hasSize(1);
+
+            // after the latch: restored, not measured, no failure logged, and the retry still reports that it ran
+            runner.latched = true;
+            phase.idCanaryWhen(() -> true);
+            try (PciBuilderSession.Pass pass = new PciBuilderSession(pg.getJdbcUrl(), ADMIN_ROLE, ADMIN_PASS, NONCE, ON).open()) {
+                assertThat(phase.reindexOne(pass, subject, reindex, null)).as("the retry ran: the numbers are back").isTrue();
+            }
+            assertThat(restored).as("after the latch the numbers are restored").hasSize(2);
+            assertThat(runner.measured).as("and the name index is not measured: the canary would refuse its target").hasSize(1);
+            assertThat(appender.list.stream().filter(e -> e.getFormattedMessage().contains("rollback_retry_failed")).count()).as("no retry_failed").isZero();
+            assertThat(failures(appender)).as("no pci_canary_failed").isZero();
+            assertThat(state.backedOff(idx.name(), Instant.now())).as("the retry did not back the index off").isFalse();
+        } finally {
+            logger.detachAppender(appender);
+        }
+    }
+
+    private boolean built;
+
+    /** The tenant, its collection with 250 rows, and a NAME index over it, built once for the class. */
+    @SuppressWarnings("deprecation")
+    private synchronized void built() throws Exception {
+        if (built) {
+            return;
+        }
+        try (Connection owner = adminDs.getConnection()) {
+            owner.setAutoCommit(true);
+            dev.nexus.service.jooq.nexus.Routines.createTenantPartitions(DSL.using(owner, SQLDialect.POSTGRES).configuration(), "nexus.chunks", TENANT, true, true);
+        }
+        try (Connection su = pg.createConnection("")) {
+            su.setAutoCommit(true);
+            DSLContext ctx = DSL.using(su, SQLDialect.POSTGRES);
+            PgContainerHelper.insertCollection(ctx, TENANT, COLL, M384);
+            Long cid = CollectionIds.require(ctx, TENANT, COLL);
+            var step = ctx.insertInto(CHUNKS, CHUNKS.TENANT_ID, CHUNKS.COLLECTION, CHUNKS.CHASH, CHUNKS.EMBEDDING_MODEL, CHUNKS.CHUNK_TEXT, CHUNKS.EMBEDDING_384,
+                CHUNKS.METADATA, CHUNKS.COLLECTION_ID);
+            for (int i = 0; i < 250; i++) {
+                float[] v = new float[384];
+                v[i % 384] = 1f;
+                v[(i * 7 + 1) % 384] += 0.5f;
+                step = step.values(TENANT, COLL, Chash.ofText(TENANT + "/" + COLL + "/" + i).toBytes(), M384, "row " + i, Vector.of(v), JSONB.jsonb("{}"), cid);
+            }
+            step.onConflictDoNothing().execute();
+        }
+        try (var pass = new PciBuilderSession(pg.getJdbcUrl(), ADMIN_ROLE, ADMIN_PASS, NONCE, ON).open()) {
+            assertThat(pass.build(leaf(), 384, COLL)).as("a NAME index is built").isEqualTo(PciBuilderSession.DdlOutcome.DONE);
+        }
+        built = true;
     }
 
     private static long failures(ListAppender<ILoggingEvent> appender) {
