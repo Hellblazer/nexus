@@ -275,7 +275,9 @@ class RenameRunsOnlyThroughRunRenameTest {
         assertThat(inside).as("the primitives' own name writes, inside runRename: exact").isEqualTo(0);
         assertThat(code(MAIN.resolve("dev/nexus/service/db/TelemetryRepository.java"))).as("the telemetry name body's helper is deleted with the body")
             .doesNotContain("retag(");
-        assertThat(outside.values().stream().mapToInt(Integer::intValue).sum()).as("sites outside runRename: exact").isEqualTo(15);
+        // 15 became 12 when the aspect and highlight writers went id-only (A3b, nexus-p2m1x.35): the highlight upserts and imports no longer write
+        // document_highlights.collection, 3 sites, and their allowlist line with them.
+        assertThat(outside.values().stream().mapToInt(Integer::intValue).sum()).as("sites outside runRename: exact").isEqualTo(12);
         assertThat(unlisted(outside, allowed)).as("a name-column write outside runRename that is not on the allowlist").isEmpty();
     }
 

@@ -5,7 +5,6 @@
 # and the DimTables / CollectionScopedTable accessor form .set(<t>.collection(), ...), and fails when a file's count for a site differs
 # from this list. A label-changing site belongs inside runRename, not here. Out of scope for the scan: writes built with DSL.field(name) and raw SQL in string literals.
 # Format: <file> | <count> | <site text> | <reason>
-AspectRepository.java | 3 | .set(DOCUMENT_HIGHLIGHTS.COLLECTION, EX_HL_COLLECTION) | highlight upserts and imports: the row's own collection on insert or conflict, not a rename
 CatalogRepository.java | 3 | .set(CATALOG_DOCUMENTS.PHYSICAL_COLLECTION, EX_DOC_PCOLL) | document upserts and imports: the document's own collection
 CatalogRepository.java | 1 | .set(GC_AUDIT.COLLECTION, auditLabel) | the gc audit row names the collection it audited, by the current label of the registry row the delete locked
 CatalogMoves.java | 1 | .set(DOCUMENT_HIGHLIGHTS.COLLECTION, label) | rekeyHighlights from gate 3 writes the locked registry row's current label beside its id (a label copy, no rename)

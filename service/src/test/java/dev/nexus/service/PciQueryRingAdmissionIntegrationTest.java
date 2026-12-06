@@ -86,6 +86,7 @@ class PciQueryRingAdmissionIntegrationTest {
         pg = PgContainerHelper.start();
         try (Connection su = pg.createConnection("")) {
             PgContainerHelper.applyProductSchema(su);
+            dev.nexus.service.AspectIdTwinIndexFixture.ensure(su);
         }
         try (Connection su = pg.createConnection("")) {
             su.setAutoCommit(true);
