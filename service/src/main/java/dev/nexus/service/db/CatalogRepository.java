@@ -10421,7 +10421,7 @@ public final class CatalogRepository {
             }
             return ctx.select(CATALOG_COLLECTIONS.NAME, CATALOG_COLLECTIONS.CONTENT_TYPE, CATALOG_COLLECTIONS.OWNER_ID, CATALOG_COLLECTIONS.EMBEDDING_MODEL, CATALOG_COLLECTIONS.MODEL_VERSION,
                            CATALOG_COLLECTIONS.DISPLAY_NAME,
-                           CatalogIdOnly.successor(), F_COL_SUPAT, F_COL_CRTAT,
+                           CollectionIdReads.successor(gate3), F_COL_SUPAT, F_COL_CRTAT,
                            CATALOG_COLLECTIONS.DIMENSION, CATALOG_COLLECTIONS.LIFECYCLE_STATE, CATALOG_COLLECTIONS.ASPECTS_ENABLED,
                            CATALOG_COLLECTIONS.COLLECTION_ID, CATALOG_COLLECTIONS.SUPERSEDED_BY_ID)
                        .from(CATALOG_COLLECTIONS).where(cond).orderBy(CATALOG_COLLECTIONS.NAME).fetch()
@@ -11003,7 +11003,7 @@ public final class CatalogRepository {
         return tenantScope.withTenant(tenant, ctx -> {
             var r = ctx.select(CATALOG_COLLECTIONS.NAME, CATALOG_COLLECTIONS.CONTENT_TYPE, CATALOG_COLLECTIONS.OWNER_ID, CATALOG_COLLECTIONS.EMBEDDING_MODEL, CATALOG_COLLECTIONS.MODEL_VERSION,
                                CATALOG_COLLECTIONS.DISPLAY_NAME,
-                               CatalogIdOnly.successor(), F_COL_SUPAT, F_COL_CRTAT,
+                               CollectionIdReads.successor(gate3), F_COL_SUPAT, F_COL_CRTAT,
                                CATALOG_COLLECTIONS.LIFECYCLE_STATE, CATALOG_COLLECTIONS.COLLECTION_ID,
                                CATALOG_COLLECTIONS.SUPERSEDED_BY_ID)
                        .from(CATALOG_COLLECTIONS)
@@ -12362,7 +12362,7 @@ public final class CatalogRepository {
     public GhostSweepResult sweepGhostsAndMarkDormant(String tenant, boolean dryRun) {
         List<SweptRow> rows = CollectionRegistry.evictingTenantIfItThrows(tenant, !dryRun, () -> tenantScope.withTenant(tenant, ctx -> {
             var nameAndState = ctx.select(CATALOG_COLLECTIONS.NAME, CATALOG_COLLECTIONS.LIFECYCLE_STATE,
-                    CatalogIdOnly.successor(), CATALOG_COLLECTIONS.COLLECTION_ID)
+                    CollectionIdReads.successor(gate3), CATALOG_COLLECTIONS.COLLECTION_ID)
                 .from(CATALOG_COLLECTIONS)
                 .fetch();
             java.util.Set<String> registered = new java.util.HashSet<>();
