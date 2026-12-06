@@ -9147,7 +9147,7 @@ def tuple_out(
             "Caller-minted nonce, its own parameter: never a key or a dim. Required "
             "when the template's id_from is keys+nonce (mailbox/<address>, "
             "board/<topic>, board/ci/<topic>, queue/<name>, "
-            "aspects); omit "
+            "aspects, session/state); omit "
             "for a keys-only one (lock/<resource>). An id ingredient only, never echoed "
             "back on a read."
         ),

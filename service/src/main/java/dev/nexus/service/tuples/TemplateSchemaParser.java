@@ -23,7 +23,8 @@ final class TemplateSchemaParser {
 
     private static final Set<String> TOP_LEVEL_FIELDS = Set.of(
             "name", "keys", "dimensions", "id_from", "id_dims", "take", "retention_seconds",
-            "max_body_bytes", "lock", "max_live_rows", "claim_log_ttl_seconds", "retention_by_suffix", "doc");
+            "max_body_bytes", "lock", "max_live_rows", "claim_log_ttl_seconds", "retention_by_suffix",
+            "replace_restarts_clock", "doc");
 
     /** Closed field set of the {@code doc} block (RDR-239 Technical Design item 1). */
     private static final Set<String> DOC_FIELDS =
@@ -101,10 +102,42 @@ final class TemplateSchemaParser {
         Long maxLiveRows = parseMaxLiveRows(source, doc);
         Long claimLogTtlSeconds = parseClaimLogTtlSeconds(source, doc);
         Map<String, Long> retentionBySuffix = parseRetentionBySuffix(source, doc);
+        boolean replaceRestartsClock = parseReplaceRestartsClock(source, doc, idFrom, lock, take);
 
         return new TemplateSchema(name, nameSegments, keys, keyValues, dimensions, idFrom, idDims, take,
                 retentionSeconds, maxBodyBytes, lock, maxLiveRows, claimLogTtlSeconds, retentionBySuffix,
-                false, null);
+                replaceRestartsClock, null);
+    }
+
+    /**
+     * {@code replace_restarts_clock} (RDR-265, bead nexus-9hs8z.1): optional boolean, default {@code false}. It is
+     * accepted only on a template whose rows are replaced by name and never claimed: {@code id_from: keys+nonce},
+     * {@code lock} false and {@code take} disabled. The check is here, at load, so a template that could restart a
+     * claimed or lock row's clock never boots.
+     */
+    private static boolean parseReplaceRestartsClock(String source, Map<String, Object> doc,
+                                                     TemplateSchema.IdFrom idFrom, boolean lock,
+                                                     TemplateSchema.Take take) {
+        if (!doc.containsKey("replace_restarts_clock") || doc.get("replace_restarts_clock") == null) {
+            return false;
+        }
+        if (!(doc.get("replace_restarts_clock") instanceof Boolean flag)) {
+            throw breach(source, "replace_restarts_clock", "must be a boolean");
+        }
+        if (!flag) {
+            return false;
+        }
+        if (idFrom != TemplateSchema.IdFrom.KEYS_NONCE) {
+            throw breach(source, "replace_restarts_clock",
+                    "is allowed only with id_from: keys+nonce (got '" + idFrom.wire() + "')");
+        }
+        if (lock) {
+            throw breach(source, "replace_restarts_clock", "is not allowed on a template with lock: true");
+        }
+        if (take.enabled()) {
+            throw breach(source, "replace_restarts_clock", "is not allowed on a template with take.enabled: true");
+        }
+        return true;
     }
 
     /**

@@ -1,0 +1,64 @@
+# RDR-265 Phase 1 Step 1 (bead nexus-9hs8z.1): the current state of each
+# Claude session, one row per session, replaced in place as the state
+# changes. A literal name, so it resolves before any parameterised template.
+#
+# keys: [session] -- the session's name. id_from: keys+nonce with the nonce
+# fixed to "state" by the writer, so the tuple id names the session and a
+# second post for the same session replaces the first (out mode=replace).
+#
+# take is disabled: a reader never claims a row, it reads the board with rd
+# or wait. That is also what replace_restarts_clock requires (the parser
+# refuses the flag on a template with take enabled, with lock true, or with an
+# id_from other than keys+nonce).
+#
+# replace_restarts_clock: true -- a replace of a LIVE row sets created_at and
+# expires_at to the replace's own clock, so retention is 48 hours from the
+# last change, not from the first post, and a reader's `since` cursor sees the
+# replaced row as new. Templates without the flag keep today's behaviour,
+# where a live replace leaves both alone. The engine half is nexus-9hs8z.2;
+# this file only declares it.
+#
+# retention_seconds: 172800 (48 h): the row of a session that has stopped
+# posting leaves the board two days after its last change. max_body_bytes:
+# 1024 holds the one JSON object of the body. max_live_rows: 300 is the
+# default read cap, so one rd reads every live session row of a tenant.
+#
+# claim_log_ttl_seconds is left unset: nothing is ever claimed, so the claim
+# log gets no row, and the engine's 180-day default clears the boot check
+# (this template's 172,800 s retention plus one 21,600 s sweep interval).
+#
+# The doc block has no see_also: TemplateDocLintTest checks that a cited RDR
+# has its file under docs/rdr, and RDR-265 is not on this tree yet.
+name: session/state
+
+keys:
+  - session
+
+id_from: keys+nonce
+
+take:
+  enabled: false
+
+retention_seconds: 172800
+
+replace_restarts_clock: true
+
+max_body_bytes: 1024
+
+max_live_rows: 300
+
+doc:
+  summary: The current state of each Claude session, one row per session, replaced in place on every change and read-only for readers; a panel reads the whole board with one rd.
+  writers:
+    - Unverified: the session state hook, by tuple_out mode=replace with the nonce fixed to state, only when the user's conexus.json sets session_state_post; no code in this repository posts to session/state yet
+  readers:
+    - Unverified: a read-only board panel reads every live row with rd or parks a wait on the subspace with a since cursor; no code in this repository reads session/state yet
+  fields:
+    session: the session's name, the key that names its one row
+  body: one JSON object up to 1024 bytes, with session, state (needs, waiting, held, working or clear), seen, since and seq
+  example:
+    subspace: session/state
+    nonce: state
+    keys:
+      session: example-session
+    body: {"session":"example-session","state":"waiting","seen":false,"since":"2026-01-01T00:00:00Z","seq":1767225600000}
