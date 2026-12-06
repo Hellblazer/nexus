@@ -318,10 +318,12 @@ public final class ReembedHandler implements HttpHandler {
         if (!pending && !kept) {
             return null;
         }
-        if (catalog.getCollection(tenant, j.sourceCollection()) == null) {
+        // by the id the job stored (RDR-229 P4.1 A5): the source a job retired may share its label with a new live collection
+        if ((j.sourceCollectionId() != null ? catalog.getCollectionById(tenant, j.sourceCollectionId())
+                : catalog.getCollection(tenant, j.sourceCollection())) == null) {
             return null;
         }
-        ReembedSourceReader.DeleteCounts n = reader.deleteCounts(tenant, j.sourceCollection());
+        ReembedSourceReader.DeleteCounts n = reader.deleteCounts(tenant, j.sourceCollection(), j.sourceCollectionId());
         return orderedMap(
             "quarantine_rows", n.quarantineRows(),
             "foreign_topic_assignments", n.foreignTopicAssignments(),
