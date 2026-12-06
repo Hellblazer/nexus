@@ -516,7 +516,7 @@ class Rdr229P35cIdAddressedRenameRaceTest {
         assertThat(r.json().path("count").asInt()).as("the renamed row's two chunks, not the new holder's three: %s", r.body()).isEqualTo(2);
     }
 
-    /** S and T are documents of X; T holds the new URI and has a highlights row, which the move re-keys to S's collection: X, under its current label. */
+    /** S and T are documents of X; T holds the new URI and has a highlights row, which the move re-keys to S's collection: X, by id. */
     @Test
     void documentMove_underAnIdRenamedInTheGap_rekeysTheHighlightsToTheRenamedRowAndNotTheNewHolder() {
         String b = registered("dm");
@@ -550,9 +550,10 @@ class Rdr229P35cIdAddressedRenameRaceTest {
         Resp r = fx.post("/v1/catalog/documents/move",
             "{\"tumbler\":" + json(s) + ",\"new_source_uri\":\"file:///new/i7.pdf\",\"new_file_path\":\"/new/i7.pdf\",\"dry_run\":false}");
         assertThat(r.status()).as("the move goes ahead by id: %s", r.body()).isEqualTo(200);
-        var moved = rowsOf(fx, "document_highlights", List.of("collection", "doc_id"), "collection_id", x);
-        assertThat(moved).as("non-vacuity: the highlights now belong to S, in X").extracting(row -> String.valueOf(row.get("doc_id"))).contains(s);
-        assertThat(moved.stream().map(row -> String.valueOf(row.get("collection"))).toList()).as("I8: under the current label %s", c).allMatch(c::equals);
+        var moved = rowsOf(fx, "document_highlights", List.of("collection_id", "doc_id"), "collection_id", x);
+        assertThat(moved).as("non-vacuity: the highlights now belong to S, in X (by id)").extracting(row -> String.valueOf(row.get("doc_id"))).contains(s);
+        // I8 (the label the row is filed under) was the move's own write of the name column, which P4.1 step 4 drops (nexus-p2m1x.35): the row is X's by its id, the registry's
+        // current label for X is what a reader resolves, and the move writes no name
         assertThat(rowsOf(fx, "document_highlights", List.of("collection"), "collection_id", y)).as("I7: the new holder got none").isEmpty();
     }
 }
