@@ -116,7 +116,7 @@ public final class P41DropPass implements AutoCloseable {
         W_B_TRIGGER_MISSING,
         /** {@code rdr229-reembed-source-model} is not complete (it reads the columns step 4 drops). */
         REEMBED_MOVE_INCOMPLETE,
-        /** The drop move's row exists, is not complete, and its {@code on_complete} does not read {@value P41DropBuilds#SETTING}: a row an older build registered, gated by nothing. */
+        /** The drop move's row exists, is not complete, and its {@code on_complete} does not carry the item 0 gate block ({@value P41DropBuilds#SETTING}): a row an older build registered, gated by nothing. Only for a row a worker can still run: a failed row, or one a later row supersedes, is not reported. */
         ROW_TEXT_LACKS_BUILDS_GATE
     }
 
@@ -202,6 +202,11 @@ public final class P41DropPass implements AutoCloseable {
         }
     }
 
+    /** The build declaration this pass was given (what it reads as the engine's build). */
+    public Builds builds() {
+        return builds;
+    }
+
     /** Starts the production schedule: the first tick at once, then {@link #PERIOD} after a tick that did not refuse and {@link #REFUSED_POLL} after one that did. Never throws into the executor. */
     public synchronized void start() {
         if (scheduler != null) {
@@ -278,11 +283,11 @@ public final class P41DropPass implements AutoCloseable {
                     return Outcome.MIGRATING;
                 }
                 int rowState = P41DropConditions.moveState(ctx, P41DropMove.LABEL);
-                if (rowState == 1 && !rowTextCarriesTheBuildsGate(ctx)) {
+                if (rowState == 1 && aWorkerWillRunTheRow(ctx) && !rowTextCarriesTheBuildsGate(ctx)) {
                     // registerIfAbsent is ON CONFLICT DO NOTHING: a row a build without the gate registered keeps its text for ever, and its worker runs that
                     // text. The pass does not call that row armed; it says so, every boot, until an operator supersedes it (runbook, "a row registered before the gate").
                     List<Refusal> refusals = List.of(new Refusal(Cause.ROW_TEXT_LACKS_BUILDS_GATE, P41DropMove.LABEL
-                        + " exists and is not complete, and its on_complete does not read " + P41DropBuilds.SETTING + ": no worker's build is checked before it runs"));
+                        + " exists and is not complete, and its on_complete does not carry the item 0 gate block (" + P41DropBuilds.SETTING + "): no worker's build is checked before it runs"));
                     lastRefusals = refusals;
                     logRefusals(refusals);
                     conn.rollback();
@@ -315,11 +320,26 @@ public final class P41DropPass implements AutoCloseable {
         }
     }
 
-    /** Whether the stored {@code on_complete} of the drop move's row reads the setting a declaring worker grants (the text is what every worker runs). */
+    /**
+     * Whether a worker can still run the drop row's text: the row is not complete, not failed and no other row's {@code supersedes} names it (the worker's own
+     * open set, {@code DataMoveRegistry}). A paused row counts: a pause is a hold and {@code paused_at = NULL} resumes it. A failed or superseded row is never
+     * retried, so its text is not a risk and replacing the row is how an operator clears the refusal (runbook).
+     */
+    private static boolean aWorkerWillRunTheRow(DSLContext ctx) {
+        var m = dev.nexus.service.jooq.nexus.Tables.DATA_MOVES;
+        var r = ctx.select(m.FAILED_AT).from(m).where(m.LABEL.eq(P41DropMove.LABEL)).fetchOne();
+        if (r == null || r.value1() != null) {
+            return false;
+        }
+        return !ctx.fetchExists(m, m.SUPERSEDES.eq(P41DropMove.LABEL));
+    }
+
+    /** Whether the stored {@code on_complete} of the drop move's row carries the item 0 gate block of {@code p41-drop-on-complete.sql} exactly (a comment that names the setting does not count; the text is what every worker runs). */
     private static boolean rowTextCarriesTheBuildsGate(DSLContext ctx) {
         String text = ctx.select(dev.nexus.service.jooq.nexus.Tables.DATA_MOVES.ON_COMPLETE).from(dev.nexus.service.jooq.nexus.Tables.DATA_MOVES)
             .where(dev.nexus.service.jooq.nexus.Tables.DATA_MOVES.LABEL.eq(P41DropMove.LABEL)).fetchOne(dev.nexus.service.jooq.nexus.Tables.DATA_MOVES.ON_COMPLETE);
-        return text != null && text.contains(P41DropBuilds.SETTING);
+        String gate = P41DropBuilds.gateBlock(P41DropMove.onComplete());
+        return text != null && gate != null && text.contains(gate);
     }
 
     /** One WARN per cause and detail per boot; the later ticks that find the same thing log nothing. */

@@ -18,14 +18,40 @@ import org.jooq.impl.SQLDataType;
  *
  * <p>The setting is transaction-local ({@code set_config(..., true)}): it ends with the transaction that runs {@code on_complete}, so it cannot leak to
  * another move or to a later attempt, and a session of an operator never carries it.
+ *
+ * <p>The value is {@code on:<pid>}, the backend pid of the session that runs the text, and the text compares with that pid. {@code current_setting} also reads
+ * the defaults of a role ({@code ALTER ROLE ... SET}) and of a database, which a worker that never set anything would read as set, and {@code pg_settings} lists no
+ * row for a custom setting nobody has declared, so its {@code source} cannot tell a default from a {@code set_config} (measured on PG 17: no row at all, in a session
+ * that has set the value, and one with the role default). A default cannot name the pid of a session that has not connected yet.
  */
 final class P41DropBuilds {
 
     /** The transaction-local setting {@code p41-drop-on-complete.sql} reads. */
     static final String SETTING = "nexus.p41_drop_builds";
 
-    /** The value that lets the drop run. */
-    static final String ON = "on";
+    /** The prefix of the value that lets the drop run: the value is {@code on:} and the session's backend pid. */
+    static final String ON = "on:";
+
+    /** The value of the setting for the session that evaluates it: {@code on:} and its backend pid. */
+    static org.jooq.Field<String> value() {
+        return DSL.inline("on:").concat(DSL.function("pg_backend_pid", SQLDataType.INTEGER).cast(SQLDataType.VARCHAR));
+    }
+
+    /** The statement of {@code move}'s text that reads the gate: {@code DO $p41builds$ ... $p41builds$;}, or null when the text has none. */
+    static String gateBlock(String onComplete) {
+        if (onComplete == null) {
+            return null;
+        }
+        int from = onComplete.indexOf(GATE_OPEN);
+        if (from < 0) {
+            return null;
+        }
+        int close = onComplete.indexOf(GATE_CLOSE, from + GATE_OPEN.length());
+        return close < 0 ? null : onComplete.substring(from, close + GATE_CLOSE.length());
+    }
+
+    private static final String GATE_OPEN = "DO $p41builds$";
+    private static final String GATE_CLOSE = "$p41builds$;";
 
     private P41DropBuilds() { /* static */ }
 
@@ -43,6 +69,6 @@ final class P41DropBuilds {
         if (move.onComplete() == null || !move.onComplete().contains(SETTING) || !declared(builds)) {
             return;
         }
-        tx.select(DSL.function("set_config", SQLDataType.VARCHAR, DSL.val(SETTING), DSL.val(ON), DSL.inline(true))).fetch();
+        tx.select(DSL.function("set_config", SQLDataType.VARCHAR, DSL.val(SETTING), value(), DSL.inline(true))).fetch();
     }
 }

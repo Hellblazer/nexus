@@ -330,12 +330,55 @@ class P41DropPassIntegrationTest {
         assertThat(pass.lastRefusals()).extracting(P41DropPass.Refusal::cause).containsExactly(Cause.ROW_TEXT_LACKS_BUILDS_GATE);
         assertThat(pass.runOnce()).as("and it stays refused: the pass is not finished").isEqualTo(Outcome.REFUSED);
 
+        // a comment that names the setting is not the gate: the exact item 0 block must be in the text (review 54471 (b))
+        String block = P41DropBuilds.gateBlock(gated);
+        assertThat(block).as("non-vacuity: the registered text carries the item 0 block").isNotNull().contains("$p41builds$").isNotEqualTo(gated);
+        s.ctx.update(DATA_MOVES).set(DATA_MOVES.ON_COMPLETE, gated.replace(block, "/* the item 0 gate reads " + P41DropBuilds.SETTING + " here */"))
+            .where(DATA_MOVES.LABEL.eq(P41DropMove.LABEL)).execute();
+        P41DropPass commentOnly = s.pass();
+        assertThat(commentOnly.runOnce()).as("a text that only mentions the setting in a comment").isEqualTo(Outcome.REFUSED);
+        assertThat(commentOnly.lastRefusals()).extracting(P41DropPass.Refusal::cause).containsExactly(Cause.ROW_TEXT_LACKS_BUILDS_GATE);
+
         s.ctx.update(DATA_MOVES).set(DATA_MOVES.ON_COMPLETE, gated).where(DATA_MOVES.LABEL.eq(P41DropMove.LABEL)).execute();
         assertThat(s.pass().runOnce()).as("with the gate in the text it is the row it always was").isEqualTo(Outcome.PRESENT);
 
         s.ctx.update(DATA_MOVES).set(DATA_MOVES.ON_COMPLETE, "select 1").set(DATA_MOVES.COMPLETED_AT, java.time.OffsetDateTime.now())
             .where(DATA_MOVES.LABEL.eq(P41DropMove.LABEL)).execute();
         assertThat(s.pass().runOnce()).as("a complete row has nothing left to gate").isEqualTo(Outcome.PRESENT);
+    }
+
+    /**
+     * The refusal is for a row a worker can still run (review 54471 M8). A failed row is never retried and a superseded row is not in the worker's open set, so the
+     * replacement the runbook names clears the refusal; a paused row is only held, so it stays refused.
+     */
+    @Test
+    void aRowWhoseTextLacksTheGate_isRefusedWhilePausedAndNotOnceFailedOrSuperseded() throws Exception {
+        Store s = fresh();
+        assertRegisteredOnce(s, s.pass());
+        String gated = s.ctx.select(DATA_MOVES.ON_COMPLETE).from(DATA_MOVES).where(DATA_MOVES.LABEL.eq(P41DropMove.LABEL)).fetchOne(DATA_MOVES.ON_COMPLETE);
+        s.ctx.update(DATA_MOVES).set(DATA_MOVES.ON_COMPLETE, gated.replace(P41DropBuilds.SETTING, "nexus.some_other_setting"))
+            .where(DATA_MOVES.LABEL.eq(P41DropMove.LABEL)).execute();
+        assertThat(s.pass().runOnce()).as("non-vacuity: open, it is refused").isEqualTo(Outcome.REFUSED);
+
+        s.ctx.update(DATA_MOVES).set(DATA_MOVES.PAUSED_AT, java.time.OffsetDateTime.now()).set(DATA_MOVES.PAUSED_BY, "test")
+            .where(DATA_MOVES.LABEL.eq(P41DropMove.LABEL)).execute();
+        assertThat(s.pass().runOnce()).as("paused is a hold, not an undo: a resume would run the text").isEqualTo(Outcome.REFUSED);
+        s.ctx.update(DATA_MOVES).setNull(DATA_MOVES.PAUSED_AT).setNull(DATA_MOVES.PAUSED_BY).where(DATA_MOVES.LABEL.eq(P41DropMove.LABEL)).execute();
+
+        var replacement = s.ctx.fetchOne(DATA_MOVES, DATA_MOVES.LABEL.eq(P41DropMove.LABEL)).copy();
+        replacement.setLabel(P41DropMove.LABEL + "-2");
+        replacement.setSupersedes(P41DropMove.LABEL);
+        replacement.setOnComplete(gated);
+        s.ctx.executeInsert(replacement);
+        P41DropPass superseded = s.pass();
+        assertThat(superseded.runOnce()).as("a row a replacement supersedes is not in the worker's open set").isEqualTo(Outcome.PRESENT);
+        assertThat(superseded.lastRefusals()).isEmpty();
+        s.ctx.deleteFrom(DATA_MOVES).where(DATA_MOVES.LABEL.eq(P41DropMove.LABEL + "-2")).execute();
+        assertThat(s.pass().runOnce()).as("non-vacuity: without the replacement it is refused again").isEqualTo(Outcome.REFUSED);
+
+        s.ctx.update(DATA_MOVES).set(DATA_MOVES.FAILED_AT, java.time.OffsetDateTime.now()).set(DATA_MOVES.FAILURE, "test")
+            .where(DATA_MOVES.LABEL.eq(P41DropMove.LABEL)).execute();
+        assertThat(s.pass().runOnce()).as("a failed row is never retried").isEqualTo(Outcome.PRESENT);
     }
 
     @Test

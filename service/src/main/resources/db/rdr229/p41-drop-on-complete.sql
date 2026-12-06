@@ -17,12 +17,12 @@
 -- ===== item 0: the engine that runs this text carries stage B (fix round 2, confirm 54310 S1) =====
 -- After the drop an engine without P4.0 stage B and the .34 B3 requirements reads columns that are gone. The row is run by whichever engine's worker reaches it
 -- (a rollback after the registration, an older engine of a mixed fleet, a row an administrator inserted), and the only text every one of them runs is this one.
--- A worker built with both facts (P41DropPass.Builds) sets the transaction-local setting below, for this move only (P41DropBuilds); an older worker has no code that
--- sets it, so it refuses here. 55P03, like every other prerequisite of this move: the row stays open, is retried at the backoff and flagged needs-an-operator at the
+-- A worker built with both facts (P41DropPass.Builds) sets the transaction-local setting below to 'on:' and its backend pid, for this move only (P41DropBuilds); an older worker has no code that
+-- sets it, so it refuses here. The pid is what tells a set_config of this session from a default: current_setting also reads ALTER ROLE / ALTER DATABASE defaults, and a default cannot name the pid of a session that has not connected yet. 55P03, like every other prerequisite of this move: the row stays open, is retried at the backoff and flagged needs-an-operator at the
 -- third try, never failed (P0001 would be a permanent failure, and a stage-B engine's worker would then have to clear it by hand before completing the move).
 DO $p41builds$
 BEGIN
-    IF pg_catalog.current_setting('nexus.p41_drop_builds', true) IS DISTINCT FROM 'on' THEN
+    IF pg_catalog.current_setting('nexus.p41_drop_builds', true) IS DISTINCT FROM 'on:' || pg_catalog.pg_backend_pid()::pg_catalog.text THEN
         RAISE EXCEPTION 'rdr229 p41 drop refused: the engine running this move does not carry P4.0 stage B and the B3 requirements (its worker did not set nexus.p41_drop_builds); an engine of that build completes the move, and no engine of an older build may be serving this store when it does'
             USING ERRCODE = 'lock_not_available';
     END IF;

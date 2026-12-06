@@ -724,7 +724,13 @@ public final class Main {
         // nexus-f3yqd.2.13 (RDR-246): the data-move worker works the open moves of nexus.data_moves, one at a time, on its
         // own admin connections, after the listener is bound. It reads the library install the migration above recorded.
         // Never takes the engine down: a worker that cannot start is logged and the engine serves without it.
-        var dataMoveWorker = startDataMoveWorker(adminConnection, dmlUtilsInstaller, applicationName, singletonLock != null);
+        // RDR-229 P4.1: the worker and the drop move's registration pass are started together, from ONE build declaration (startDataMoves): the pass registers the move only on an
+        // engine that carries P4.0 stage B (NamePathRetired.PRESENT, held by Rdr229NamePathRetiredPinTest) and the B3 requirements on the completion check and the floor
+        // (NamePathRetired.B3_PRESENT), and the worker grants the move's on_complete its setting on the same two facts. It reads every condition itself and refuses, naming the cause, until they hold.
+        var dataMoves = startDataMoves(adminConnection, dmlUtilsInstaller, applicationName, singletonLock != null,
+            dev.nexus.service.datamove.DataMoveWorker.Settings.fromEnv(System::getenv), dev.nexus.service.http.VersionHandler.resolveReleaseVersion());
+        var dataMoveWorker = dataMoves.worker();
+        var p41DropPass = dataMoves.pass();
         // nexus-f3yqd.2.17: each open or failed move is an entry of /v1/status boot_work, sampled on its own thread
         // because the worker's is in a CALL for hours; nx doctor turns a blocked: or failed: one into a red row.
         var moveBootWork = startMoveBootWork(bootWork, dataMoveWorker, adminConnection);
@@ -761,11 +767,6 @@ public final class Main {
         var leafIndexPass = startLeafIndexPass(bootWork, adminConnection, completionCheck);
         // RDR-229 P3.7: the name-key drop move is registered by an engine pass once the completion check's latest read says gate 3 is latched (the check stays read only).
         var nameKeyDropPass = startNameKeyDropPass(adminConnection, completionCheck);
-        // RDR-229 P4.1 (nexus-p2m1x.35, Phase B): the irreversible drop move's registration pass. It reads every condition itself and refuses, naming the cause, until they hold.
-        // RDR-229 P4.1: the drop pass registers only on an engine that carries P4.0 stage B (NamePathRetired.PRESENT, held by Rdr229NamePathRetiredPinTest) and the B3 requirements
-        // on the completion check and the floor (NamePathRetired.B3_PRESENT). NamePathRetiredWiringTest fails if either constant is true without the tests that prove it.
-        var p41DropPass = dev.nexus.service.datamove.P41DropPass.startForEngine(adminConnection, dev.nexus.service.http.VersionHandler.resolveReleaseVersion(),
-            dev.nexus.service.datamove.NamePathRetired.builds());
         // nexus-p2m1x.22 (RDR-229 P3.4): the id-keyed UNIQUE arbiters the id-keyed upserts need and the id twins' supporting indexes, after the engine serves, once gate 2 of
         // the completion check holds (its latest read; no check, no pass). Gate 3 requires them.
         var idUniqueIndexPass = startIdUniqueIndexPass(bootWork, adminConnection, completionCheck);
@@ -889,21 +890,31 @@ public final class Main {
     }
 
     /**
-     * Starts the data-move worker, or returns null when it cannot start. Any failure here is logged and swallowed: the
-     * engine serves whether or not a move can run, and every registered move then shows as not worked.
+     * The one source of the build declaration the engine hands out: {@code NamePathRetired.builds()}. {@link #startDataMoves} reads it once and gives that value to the
+     * pass and to the worker; a test replaces it to flip what the engine declares, and restores it.
      */
-    static dev.nexus.service.datamove.DataMoveWorker startDataMoveWorker(
-            dev.nexus.service.db.AdminConnection admin, dev.nexus.service.db.DmlUtilsInstaller installer,
-            String engineApplicationName, boolean singletonLockHeld) {
-        // the same declaration the drop pass gets (RDR-229 P4.1 fix round 2): the worker grants the drop move's on_complete its setting only on a declared build
-        return startDataMoveWorker(admin, installer, engineApplicationName, singletonLockHeld,
-            dev.nexus.service.datamove.DataMoveWorker.Settings.fromEnv(System::getenv), dev.nexus.service.datamove.NamePathRetired.builds());
+    static volatile java.util.function.Supplier<dev.nexus.service.datamove.P41DropPass.Builds> buildsSource = dev.nexus.service.datamove.NamePathRetired::builds;
+
+    /** The engine's data-move worker and the drop move's registration pass (either may be null: each is logged and swallowed when it cannot start), and the one declaration both were given. */
+    record DataMoves(dev.nexus.service.datamove.DataMoveWorker worker, dev.nexus.service.datamove.P41DropPass pass,
+                     dev.nexus.service.datamove.P41DropPass.Builds builds) { }
+
+    /**
+     * Starts the worker and the drop pass from one declaration, read once from {@link #buildsSource}. The engine calls this and nothing else to start either, so neither
+     * can be given a Builds of its own (fix round 3, folio 54471 item 5): {@code MainDataMoveWorkerBuildsTest} flips the source and checks that the pass and the worker
+     * both act on the flipped value.
+     */
+    static DataMoves startDataMoves(dev.nexus.service.db.AdminConnection admin, dev.nexus.service.db.DmlUtilsInstaller installer, String engineApplicationName,
+            boolean singletonLockHeld, dev.nexus.service.datamove.DataMoveWorker.Settings settings, String releaseVersion) {
+        var builds = buildsSource.get();
+        var worker = startDataMoveWorker(admin, installer, engineApplicationName, singletonLockHeld, settings, builds);
+        var pass = dev.nexus.service.datamove.P41DropPass.startForEngine(admin, releaseVersion, builds);
+        return new DataMoves(worker, pass, builds);
     }
 
     /**
-     * The engine's worker factory with its schedule and its build declaration supplied: what {@link #startDataMoveWorker(dev.nexus.service.db.AdminConnection,
-     * dev.nexus.service.db.DmlUtilsInstaller, String, boolean)} calls with the environment's settings and {@code NamePathRetired.builds()}. A test boots the worker through
-     * here with a fast schedule and a declared build (fix round 3: the worker's half of the drop move's gate has a behaviour test, not a text pin).
+     * Starts the data-move worker with its schedule and its build declaration supplied, or returns null when it cannot start. Any failure here is logged and swallowed: the
+     * engine serves whether or not a move can run, and every registered move then shows as not worked. {@link #startDataMoves} calls it.
      */
     static dev.nexus.service.datamove.DataMoveWorker startDataMoveWorker(
             dev.nexus.service.db.AdminConnection admin, dev.nexus.service.db.DmlUtilsInstaller installer,

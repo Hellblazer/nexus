@@ -201,6 +201,11 @@ public final class PciReconcilePlanner {
         BULK_DELETE("bulk_delete"),
         /** The recall canary is red on at least {@link PciReindexPolicy#RED_CANARY_MIN_QUERIES} queries. */
         RED_CANARY("red_canary"),
+        /**
+         * The engine's rebuild at {@link PciRedRemedyPolicy}'s numbers stands and the canary reads it unused
+         * ({@code unmeasured index_not_used}): its rollback did not land. Retried, with no REINDEX first (nexus-enew7).
+         */
+        REBUILD_ROLLBACK("rebuild_rollback"),
         /** A leaf's own HNSW index grew to {@link PciReindexPolicy#LEAF_SIZE_RATIO} of the reference (RDR-230 P2.3). */
         LEAF_SIZE("leaf_size");
 

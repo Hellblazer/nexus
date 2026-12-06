@@ -132,6 +132,8 @@ final class PciCanary implements PciCanarySchedule.Runner {
 
     static final String NO_QUERIES = "no_queries";
     static final String INDEX_NOT_USED = "index_not_used";
+    /** The {@link Result#detail} of an {@link #INDEX_NOT_USED} result whose statement the router sent exact, not the planner away. */
+    static final String ROUTED_EXACT = "routed_exact";
     static final String ERROR = "error";
 
     /**
@@ -239,7 +241,7 @@ final class PciCanary implements PciCanarySchedule.Runner {
                     boolean explain = qi == 0 && ki == 0;
                     Leg leg = statements.hnsw(target, q, PciCanaryPolicy.KS.get(ki), explain);
                     if (leg.routedExact()) {
-                        return notUsed(target, trigger, n, "routed_exact");
+                        return notUsed(target, trigger, n, ROUTED_EXACT);
                     }
                     if (explain) {
                         if (leg.plan() == null) {

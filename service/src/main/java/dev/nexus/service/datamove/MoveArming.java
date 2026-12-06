@@ -28,7 +28,7 @@ public final class MoveArming {
     /** The arm table in schema {@code nexus} (changeset {@value #CHANGESET_ID}): one row per armed move label. */
     public static final String TABLE = "irreversible_move_arms";
 
-    /** The changeset that creates {@value #TABLE}; held in {@code scripts/release-holds.txt}. */
+    /** The changeset that creates {@value #TABLE}; released inert; the hold on {@code NamePathRetired.PRESENT=true} in {@code scripts/release-holds.txt} guards the drop. */
     public static final String CHANGESET_ID = "vectors-093-1";
 
     private MoveArming() { /* static */ }

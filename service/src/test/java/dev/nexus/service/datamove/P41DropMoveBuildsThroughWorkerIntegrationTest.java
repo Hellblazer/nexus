@@ -119,6 +119,33 @@ class P41DropMoveBuildsThroughWorkerIntegrationTest {
         assertThat(PgCatalogProbes.columnExists(ctx, "nexus", "chunks", "collection")).as("the drop ran").isFalse();
     }
 
+    /**
+     * {@code current_setting} reads the defaults of a role and of a database as well as a {@code set_config}: {@code ALTER ROLE ... SET} on the role the worker connects
+     * as (or {@code ALTER DATABASE}) would open the gate to a worker that never declared anything, an older engine's included (review 54471 (d)). The value the gate wants
+     * is {@code on:} and the pid of the evaluating session, which a default cannot name. A worker without the grant is refused whatever the defaults say, and a declaring
+     * worker still completes the row.
+     */
+    @Test
+    void aRoleOrDatabaseDefaultOfTheSettingDoesNotOpenTheGate() throws Exception {
+        PgContainerHelper.runSuperuserTestChangelog(su, "db/changelog-test/db.changelog-test-p41-builds-defaults.xml", "databasechangelog_test_p41_builds_defaults",
+            java.util.Map.of());
+        try (Connection fresh = java.sql.DriverManager.getConnection(su.getMetaData().getURL(), DmlUtilsTestFixtures.ADMIN, DmlUtilsTestFixtures.ADMIN_PASSWORD)) {
+            assertThat(settingOn(DSL.using(fresh, SQLDialect.POSTGRES))).as("non-vacuity: a new session of the worker's role reads the default as set").isEqualTo("on");
+        }
+        var w = workerOf(new VerifyingFinisher());
+        w.runCycle();
+        Record r = row();
+        assertThat(r.get(DATA_MOVES.COMPLETED_AT)).as("a worker that never declared its builds does not complete the row (failure: %s)", r.get(DATA_MOVES.FAILURE)).isNull();
+        assertThat(r.get(DATA_MOVES.LAST_TRANSIENT)).as("it is refused by the row's own gate").contains("stage B").contains("55P03");
+        assertThat(PgCatalogProbes.columnExists(ctx, "nexus", "chunks", "collection")).as("nothing was dropped").isTrue();
+
+        w.close();
+        clock.advance(Duration.ofHours(1));
+        var stageB = workerOf(new VerifyingFinisher(new P41DropPass.Builds(true, true)));
+        stageB.runCycle();
+        assertThat(row().get(DATA_MOVES.COMPLETED_AT)).as("a worker that declares both facts completes it with the defaults in place").isNotNull();
+    }
+
     /** What an older engine's worker does with the same row, at the SQL: there is no setting, so the text refuses by itself. */
     @Test
     void theOnCompleteTextRefusesOnItsOwn_andDropsNothing() throws Exception {
@@ -164,12 +191,14 @@ class P41DropMoveBuildsThroughWorkerIntegrationTest {
         DataMove move = DataMoveRegistry.reload(ctx, P41DropMove.LABEL).orElseThrow();
         try (Connection session = pg.createConnection("")) {
             DSLContext s = DSL.using(session, SQLDialect.POSTGRES);
-            String inside = s.transactionResult(cfg -> {
+            String[] inside = new String[2];
+            s.transaction(cfg -> {
                 P41DropBuilds.grant(cfg.dsl(), move, new P41DropPass.Builds(true, true));
-                return settingOn(cfg.dsl());
+                inside[0] = settingOn(cfg.dsl());
+                inside[1] = "on:" + cfg.dsl().select(DSL.function("pg_backend_pid", Integer.class)).fetchOne(0, Integer.class);
             });
-            assertThat(inside).as("non-vacuity: the grant set it inside the transaction").isEqualTo(P41DropBuilds.ON);
-            assertThat(settingOn(s)).as("the same session, once the transaction has committed: the value ended with it").isNotEqualTo(P41DropBuilds.ON);
+            assertThat(inside[0]).as("non-vacuity: the grant set it inside the transaction, to on: and this session's backend pid").isEqualTo(inside[1]);
+            assertThat(settingOn(s)).as("the same session, once the transaction has committed: the value ended with it").isNotEqualTo(inside[1]);
         }
     }
 

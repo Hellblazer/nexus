@@ -172,6 +172,9 @@ final class PciReindexPhase {
      * @return whether the REINDEX finished
      */
     boolean reindexOne(PciBuilderSession.Pass pass, PciReindexState.Subject subject, Reindex r) {
+        if (r.trigger() == PciReconcilePlanner.Trigger.REBUILD_ROLLBACK) {
+            return retryRollback(pass, subject, r);
+        }
         Leaf leaf = subject.leaf();
         String name = r.name();
         // Red counts only when it met the floor that makes a red actionable: a red on fewer queries is shown, and is
@@ -221,6 +224,43 @@ final class PciReindexPhase {
                 name, outcome);
         }
         return false;
+    }
+
+    /**
+     * An earlier rollback did not land: the index stands at the remedy's rebuild, which the planner does not use
+     * ({@link PciReindexPolicy#rollbackOwed}). No REINDEX first: put it back at the build's own numbers
+     * ({@link PciRedRemedy#DEFAULTS}; the anchor holds no earlier {@code build} to restore, since the rebuild's anchor replaced it) and
+     * re-measure. Green is cured; red is held as the first rollback would have held it; anything else records nothing, and the index
+     * is no longer at the remedy's numbers, so this trigger does not fire again.
+     *
+     * @return whether the rollback's REINDEX finished
+     */
+    private boolean retryRollback(PciBuilderSession.Pass pass, PciReindexState.Subject subject, Reindex r) {
+        Leaf leaf = subject.leaf();
+        String name = r.name();
+        Long id = subject.index().collectionId();
+        PciCatalog.BuildParams tried = PciRedRemedyPolicy.current().rebuildAt();
+        log.info("event=pci_red_remedy_rollback_retry index={} leaf={} collection={} detail=\"an earlier rollback did not land; the "
+            + "index is still at the remedy's numbers, which the planner does not use\"", name, PciReconciler.leafId(leaf),
+            r.collection());
+        state.redAttempted(name, clock.instant());
+        Rebuilt done;
+        try {
+            var target = new PciCanary.Target(PciReconciler.leafId(leaf), leaf.tenant(), leaf.model(), r.collection(), name, id);
+            done = rollback(pass, subject, r, target, null, id, tried, null);
+        } catch (RuntimeException e) {
+            log.warn("event=pci_red_remedy_rollback_retry_failed index={} error={}", name, PciQueryRing.sanitize(e));
+            return false;
+        }
+        boolean ran = done.reason() == null || !done.reason().startsWith(PciRedRemedy.ROLLBACK_FAILED);
+        if (!done.cured() && done.after() != null) {
+            state.stillRed(name);
+            log.warn("event=pci_red_after_reindex leaf={} index={} collection={} queries={} detail=\"still red after the "
+                + "rollback; no red-canary REINDEX while the index, the red queries and the collection's size are unchanged\" "
+                + "reason=\"{}\"", PciReconciler.leafId(leaf), name, r.collection(), done.after().queries(), done.reason());
+            markRedUnfixed(pass, leaf, subject.index(), r, done.after(), done.reason());
+        }
+        return ran;
     }
 
     private void vacuumLeaf(PciBuilderSession.Pass pass, Leaf leaf) {
@@ -361,12 +401,17 @@ final class PciReindexPhase {
             return new Rebuilt(false, null, "rebuild_" + outcome.name().toLowerCase(java.util.Locale.ROOT),
                 PciRedRemedy.retryable(outcome));
         }
+        PciCatalog.Anchor prior = marks.anchor(leaf, name);
+        PciCatalog.BuildParams priorBuild = prior == null ? null : prior.buildParams();
         marks.noteBuild(leaf, name, params);
         state.finished(name, PciReconcilePlanner.Trigger.RED_CANARY, clock.instant(), true);
         if (!writeAnchor(pass, leaf, subject.dimension(), new Build(name, r.collection(), id))) {
             state.anchorOwed(name, leaf, subject.dimension(), r.collection(), id);
         }
         PciCanary.Result again = canary.remeasure(target, sample);
+        if (again.state() == PciCanary.State.UNMEASURED && PciCanary.INDEX_NOT_USED.equals(again.reason())) {
+            return rollback(pass, subject, r, target, sample, id, params, priorBuild);
+        }
         if (again.state() == PciCanary.State.GREEN) {
             log.info("event=pci_red_remedied remedy=rebuild index={} leaf={} collection={} m={} ef_construction={} "
                 + "mean_recall={} min_recall={}", name, PciReconciler.leafId(leaf), r.collection(), params.m(),
@@ -377,5 +422,59 @@ final class PciReindexPhase {
         return new Rebuilt(false, red ? again : null, red
             ? "rebuild_exhausted m=" + params.m() + " ef_construction=" + params.efConstruction()
             : "rebuild_remeasure_" + again.state().wire());
+    }
+
+    /**
+     * The planner does not use the index the remedy just built ({@code index_not_used} on the re-measure), so every search over
+     * the collection would scan: put the index back at what it had, the anchor's earlier {@code build} or, when the anchor held
+     * none, the build's own parameters ({@link PciRedRemedy#DEFAULTS}), with the same {@code ALTER INDEX} and
+     * {@code REINDEX CONCURRENTLY} the remedy used, and re-measure. The engine does not read reloptions, so "what it had" is what
+     * the anchor says; an index someone built at other parameters comes back at the defaults. The retry after a rollback that did not land
+     * ({@link #retryRollback}) passes no prior build, because the rebuild's anchor replaced it, so it always restores the defaults, (16,64).
+     *
+     * <p>Green is cured and nothing is held (a fresh graph at the earlier numbers reads green: more likely build variance than a
+     * weaker graph curing it). Anything else ends held as {@code red_unfixed} with the reason {@code rebuild_unused_rolled_back},
+     * which lifts on the collection's growth ({@link PciReindexPolicy#RED_UNFIXED_GROWTH_PERCENT}%) or a rebuild, not on a new red
+     * query: the planner skipping the rebuilt index is a fact about the size. If the rollback itself fails the index stands unused,
+     * the hold (written when the pass is still live) says {@code rebuild_unused_rollback_<outcome>}, and
+     * {@link PciReindexPolicy#rollbackOwed} fires the next day so {@link #retryRollback} tries again, with or without that hold.
+     */
+    private Rebuilt rollback(PciBuilderSession.Pass pass, PciReindexState.Subject subject, Reindex r, PciCanary.Target target,
+                             List<float[]> sample, Long id, PciCatalog.BuildParams tried, PciCatalog.BuildParams priorBuild) {
+        Leaf leaf = subject.leaf();
+        String name = r.name();
+        PciCatalog.BuildParams back = priorBuild != null ? priorBuild : PciRedRemedy.DEFAULTS;
+        String reason = PciRedRemedy.ROLLED_BACK + " m=" + tried.m() + " ef_construction=" + tried.efConstruction();
+        log.warn("event=pci_red_remedy_rollback index={} leaf={} collection={} tried_m={} tried_ef_construction={} m={} "
+            + "ef_construction={} detail=\"the planner does not use the rebuilt index; restoring the earlier parameters\"", name,
+            PciReconciler.leafId(leaf), r.collection(), tried.m(), tried.efConstruction(), back.m(), back.efConstruction());
+        state.running(name);
+        DdlOutcome outcome;
+        try {
+            outcome = rebuilder.rebuild(pass, leaf, subject.index(), back);
+        } finally {
+            state.running(null);
+        }
+        if (outcome != DdlOutcome.DONE) {
+            log.warn("event=pci_red_remedy_rollback_failed index={} leaf={} outcome={} detail=\"the index stands at m={} "
+                + "ef_construction={}, which the planner does not use\"", name, PciReconciler.leafId(leaf), outcome, tried.m(),
+                tried.efConstruction());
+            state.redAttempted(name, clock.instant());   // a rollback that cannot run is tried again a day on, not every pass
+            return new Rebuilt(false, null, PciRedRemedy.ROLLBACK_FAILED + outcome.name().toLowerCase(java.util.Locale.ROOT));
+        }
+        marks.noteBuild(leaf, name, priorBuild);
+        state.finished(name, PciReconcilePlanner.Trigger.RED_CANARY, clock.instant(), true);
+        if (!writeAnchor(pass, leaf, subject.dimension(), new Build(name, r.collection(), id))) {
+            state.anchorOwed(name, leaf, subject.dimension(), r.collection(), id);
+        }
+        PciCanary.Result restored = canary.remeasure(target, sample);
+        if (restored.state() == PciCanary.State.GREEN) {
+            // The earlier parameters read green on a fresh graph (an index someone built below the build's own numbers): cured, not held.
+            log.info("event=pci_red_remedied remedy=rebuild_rolled_back index={} leaf={} collection={} m={} ef_construction={} "
+                + "mean_recall={} min_recall={}", name, PciReconciler.leafId(leaf), r.collection(), back.m(), back.efConstruction(),
+                restored.meanRecall(), restored.minRecall());
+            return new Rebuilt(true, restored, null);
+        }
+        return new Rebuilt(false, restored.state() == PciCanary.State.RED ? restored : null, reason);
     }
 }

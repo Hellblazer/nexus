@@ -12,6 +12,7 @@ import java.util.OptionalLong;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /** RDR-230 Technical Design 3: the install reference a size rule compares an adopted index against. */
+@NoRedRemedy   // the red_unfixed tests pin step 1's hold; with a remedy in force a hold without an outcome lifts (PciRedRemedyTest)
 class PciReindexPolicyTest {
 
     private static PciCatalog.Anchor built(long rows, long bytes) {

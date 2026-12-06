@@ -34,6 +34,12 @@ final class TenantKeyedStateTablesRdr229 {
             + "written on the pass's own thread under its pass lock");
         notKeyed.put("LeafIndexPass.beforeDdl", LEAF_INDEX_PASS_ENGINE_WIDE + "a test seam: a consumer that sees each DDL statement "
             + "(its kind, relation and text) before the pass sends it; null in production");
+        notKeyed.put("Main.buildsSource", "the engine's one build declaration (NamePathRetired.builds(), constants of the build); a test replaces it to flip what the pass and the worker are given; "
+            + "holds no tenant or collection value");
+        notKeyed.put("ManifestReplace.idOrderChosenForTests", "a test seam: a Consumer the replace calls with the boolean chunk-lock order it chose (the P4.1 drop-transition test reads it); "
+            + "null in production, holds no tenant or collection value");
+        notKeyed.put("ManifestReplace.atEntryForTests", "a test seam: a Runnable the replace calls on entry, before it has read or locked anything (the P4.1 drop-transition test lets "
+            + "the drop complete there); null in production, holds no tenant or collection value");
         notKeyed.put("ManifestReplace.afterManifestLockForTests", "a test seam: a Runnable the replace calls right after it locks the stored "
             + "manifest rows (the P4.1 drop-transition test parks the drop behind that lock); null in production, holds no tenant or collection value");
         notKeyed.put("LeafIndexCatalog.Tree.models", LEAF_INDEX_PASS_ENGINE_WIDE + "a snapshot of one table's model partitions, "
