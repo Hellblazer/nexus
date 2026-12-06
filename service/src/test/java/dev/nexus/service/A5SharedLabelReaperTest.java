@@ -36,38 +36,58 @@ class A5SharedLabelReaperTest extends SharedLabelTestBase {
         return new ReaperRepository(tenantScope, () -> true);
     }
 
-    private void setState(long id, String state) throws Exception {
-        su(d -> d.update(CATALOG_COLLECTIONS).set(CATALOG_COLLECTIONS.LIFECYCLE_STATE, state)
-            .where(CATALOG_COLLECTIONS.TENANT_ID.eq(TENANT)).and(CATALOG_COLLECTIONS.COLLECTION_ID.eq(id)).execute());
+    /** A quarantine collection holding one client-moved row per origin label (tagged only with the label, as a client's move writes it). */
+    private String quarantineOf(String tag, String... origins) throws Exception {
+        String q = "quarantine-" + label(tag);
+        registerCollection(q);
+        List<String> hexes = new java.util.ArrayList<>();
+        List<Map<String, Object>> metas = new java.util.ArrayList<>();
+        for (String o : origins) {
+            hexes.add(dev.nexus.service.db.Chash.ofText(tag + " " + o).toHex());
+            metas.add(Map.<String, Object>of("origin_collection", o));
+        }
+        su(d -> {
+            PgContainerHelper.insertChunks(d, TENANT, q, hexes, hexes.stream().map(h -> "row " + h.substring(0, 6)).toList(),
+                hexes.stream().map(h -> new float[384]).toList(), metas);
+            return null;
+        });
+        return q;
     }
 
+    /**
+     * The live row's state is set BEFORE the tombstone is built, so the tombstone is the physically last tuple: a read that keeps the last row per label
+     * (the put of every row of the tenant) keeps the tombstone's "live", which is what this fails on.
+     */
     @Test
     void lifecycleStatesAnswersTheLiveHoldersStateOfASharedLabel() throws Exception {
-        Shared s = sharedLabel("a5lc", "a5lc-owner-t", "a5lc-owner-l");
-        setState(s.liveId(), "dormant");
+        Shared s = sharedLabel("a5lc", "a5lc-owner-t", "a5lc-owner-l", "dormant");
 
         assertThat(reaper().lifecycleStates(TENANT)).containsEntry(s.label(), "dormant");
     }
 
     @Test
     void anOriginWhoseLiveHolderIsNotLiveIsNotListedForClientExpiry() throws Exception {
-        Shared notLive = sharedLabel("a5co-nl", "a5co-owner-t1", "a5co-owner-l1");
-        setState(notLive.liveId(), "dormant");   // the tombstone still says live
+        Shared notLive = sharedLabel("a5co-nl", "a5co-owner-t1", "a5co-owner-l1", "dormant");   // the tombstone still says live
         Shared live = sharedLabel("a5co-lv", "a5co-owner-t2", "a5co-owner-l2");   // control: a live holder lists
-        String q = "quarantine-" + label("a5co-q");
-        registerCollection(q);
-        su(d -> {
-            PgContainerHelper.insertChunks(d, TENANT, q,
-                List.of(dev.nexus.service.db.Chash.ofText("a5co 1 " + notLive.label()).toHex(),
-                    dev.nexus.service.db.Chash.ofText("a5co 2 " + live.label()).toHex()),
-                List.of("a5co 1", "a5co 2"), List.of(new float[384], new float[384]),
-                List.of(Map.<String, Object>of("origin_collection", notLive.label()),
-                    Map.<String, Object>of("origin_collection", live.label())));
-            return null;
-        });
+        String q = quarantineOf("a5co-q", notLive.label(), live.label());
 
         assertThat(reaper().clientMovedOrigins(TENANT, q, "knowledge", 20_000))
             .as("only the origin whose live holder is live; the retired row's state is not the label's")
             .containsExactly(live.label());
+    }
+
+    /**
+     * An origin whose only row is a tombstone (a collection superseded and not re-registered) is still listed, as before step 5: the engine's expiry
+     * function still accepts it, and its quarantined rows must expire. The retire does not change lifecycle_state, so the tombstone says "live".
+     */
+    @Test
+    void anOriginHeldOnlyByATombstoneIsStillListedForClientExpiry() throws Exception {
+        String origin = label("a5co-to");
+        retire(registerLive(origin, "a5co-owner-only"));
+        String q = quarantineOf("a5co-tq", origin);
+
+        assertThat(reaper().clientMovedOrigins(TENANT, q, "knowledge", 20_000))
+            .as("a retired origin with no live holder keeps its quarantined rows expiring")
+            .containsExactly(origin);
     }
 }

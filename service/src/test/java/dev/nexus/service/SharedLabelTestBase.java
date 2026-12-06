@@ -54,11 +54,15 @@ public abstract class SharedLabelTestBase extends AtomicWriteTestBase {
     }
 
     protected long registerLive(String name, String owner, String contentType, String model) throws Exception {
+        return registerLive(name, owner, contentType, model, "live");
+    }
+
+    protected long registerLive(String name, String owner, String contentType, String model, String lifecycleState) throws Exception {
         return su(d -> d.insertInto(CATALOG_COLLECTIONS)
             .set(CATALOG_COLLECTIONS.TENANT_ID, TENANT).set(CATALOG_COLLECTIONS.NAME, name)
             .set(CATALOG_COLLECTIONS.CONTENT_TYPE, contentType).set(CATALOG_COLLECTIONS.OWNER_ID, owner)
             .set(CATALOG_COLLECTIONS.EMBEDDING_MODEL, model).set(CATALOG_COLLECTIONS.MODEL_VERSION, "v1")
-            .set(CATALOG_COLLECTIONS.LIFECYCLE_STATE, "live").set(CATALOG_COLLECTIONS.SUPERSEDED_BY, "")
+            .set(CATALOG_COLLECTIONS.LIFECYCLE_STATE, lifecycleState).set(CATALOG_COLLECTIONS.SUPERSEDED_BY, "")
             .returning(CATALOG_COLLECTIONS.COLLECTION_ID).fetchOne().getCollectionId());
     }
 
@@ -87,9 +91,29 @@ public abstract class SharedLabelTestBase extends AtomicWriteTestBase {
 
     protected Shared sharedLabel(String tag, String tombOwner, String tombContentType, String liveOwner, String liveContentType)
             throws Exception {
+        return sharedLabel(tag, tombOwner, tombContentType, liveOwner, liveContentType, "live");
+    }
+
+    /** {@link #sharedLabel} whose live holder has {@code liveState}, set when it is registered so the tombstone is still the last tuple. */
+    protected Shared sharedLabel(String tag, String tombOwner, String liveOwner, String liveState) throws Exception {
+        return sharedLabel(tag, tombOwner, "knowledge", liveOwner, "knowledge", liveState);
+    }
+
+    protected Shared sharedLabel(String tag, String tombOwner, String tombContentType, String liveOwner, String liveContentType,
+                                 String liveState) throws Exception {
+        return sharedLabelOfModels(tag, tombOwner, tombContentType, MODEL, liveOwner, liveContentType, MODEL, liveState);
+    }
+
+    /** {@link #sharedLabel} with a registered embedding model per row, so a read that picks the wrong row is told apart by the model it reads. */
+    protected Shared sharedLabelOfModels(String tag, String tombOwner, String tombModel, String liveOwner, String liveModel) throws Exception {
+        return sharedLabelOfModels(tag, tombOwner, "knowledge", tombModel, liveOwner, "knowledge", liveModel, "live");
+    }
+
+    private Shared sharedLabelOfModels(String tag, String tombOwner, String tombContentType, String tombModel, String liveOwner,
+                                       String liveContentType, String liveModel, String liveState) throws Exception {
         String name = label(tag);
-        long live = registerLive(name, liveOwner, liveContentType, MODEL);
-        long tomb = registerLive(label(tag + "tmp"), tombOwner, tombContentType, MODEL);
+        long live = registerLive(name, liveOwner, liveContentType, liveModel, liveState);
+        long tomb = registerLive(label(tag + "tmp"), tombOwner, tombContentType, tombModel);
         su(d -> d.update(CATALOG_COLLECTIONS).set(CATALOG_COLLECTIONS.NAME, name)
             .set(CATALOG_COLLECTIONS.SUPERSEDED_BY, "retired-" + tomb).set(CATALOG_COLLECTIONS.SUPERSEDED_BY_ID, tomb)
             .where(CATALOG_COLLECTIONS.TENANT_ID.eq(TENANT)).and(CATALOG_COLLECTIONS.COLLECTION_ID.eq(tomb)).execute());
