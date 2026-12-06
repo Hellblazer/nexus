@@ -641,6 +641,7 @@ asks, guardrails and team lessons belong to the tutorial. Its eight lessons:
    and an expectation and a falsifier written before acting on a result. It
    links to the RDR material and does not teach RDR authoring, which the
    course and the website own.
+   RDR-263 adds the RDR tutorial track, `/conexus:tutorial rdr`, which teaches the loop.
 8. Team lessons: how a repository adds its own lessons in `.nexus/tutorial/`,
    which the tutorial offers after the shipped ones.
 
