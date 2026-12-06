@@ -14,6 +14,8 @@ import dev.nexus.service.TestHttp;
 import dev.nexus.service.db.IdentityFenceReads;
 import dev.nexus.service.db.IdentityRepository;
 import dev.nexus.service.db.IdentityTokenStore;
+import dev.nexus.service.db.MemoryNotices;
+import dev.nexus.service.db.TupleRepository;
 import dev.nexus.service.db.TenantScope;
 import dev.nexus.service.db.TokenStore;
 import org.jooq.JSONB;
@@ -92,7 +94,17 @@ public final class IdentityTestEnv implements AutoCloseable {
     private final HttpServer server;
     private final HttpClient http = TestHttp.client();
 
+    /** The poster the identity paths post their board notices through (RDR-264); {@link MemoryNotices#none()} unless started with notices. */
+    public final MemoryNotices notices;
+    /** Each wake the poster sent, as {@code tenant|subspace}, in order (RDR-264). */
+    public final List<String> signals = java.util.Collections.synchronizedList(new java.util.ArrayList<>());
+    private final TupleRepository tupleRepo;
+
     private IdentityTestEnv(int pruneBatch, int pruneMaxBatches) throws Exception {
+        this(pruneBatch, pruneMaxBatches, false);
+    }
+
+    private IdentityTestEnv(int pruneBatch, int pruneMaxBatches, boolean withNotices) throws Exception {
         pg = PgContainerHelper.start();
         try (Connection su = pg.createConnection("")) {
             PgContainerHelper.applyProductSchema(su);
@@ -105,7 +117,20 @@ public final class IdentityTestEnv implements AutoCloseable {
         cfg.setAutoCommit(true);
         ds = new HikariDataSource(cfg);
         scope = new TenantScope(ds);
-        repo = new IdentityRepository(scope, clock, pruneBatch, pruneMaxBatches);
+        if (withNotices) {
+            tupleRepo = TupleRepository.fromEnv(scope, dev.nexus.service.tuples.TemplateRegistry.loadAtBoot(null, null,
+                dev.nexus.service.NexusService.SWEEP_INTERVAL_HOURS * 3600L));
+            notices = new MemoryNotices(() -> tupleRepo, new MemoryNotices.Probe() {
+                @Override
+                public void onSignal(String tenant, String subspace) {
+                    signals.add(tenant + "|" + subspace);
+                }
+            });
+        } else {
+            tupleRepo = null;
+            notices = MemoryNotices.none();
+        }
+        repo = new IdentityRepository(scope, clock, pruneBatch, pruneMaxBatches, notices);
         tokens = new TokenStore(ds, clock).identityTokens();
         var fence = new IdentityFence(new IdentityFenceReads(scope));
         server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
@@ -134,6 +159,34 @@ public final class IdentityTestEnv implements AutoCloseable {
 
     public static IdentityTestEnv start() throws Exception {
         return new IdentityTestEnv(5000, 20);
+    }
+
+    /** An environment whose identity paths post board notices through a real tuple repository (RDR-264 Step 4). */
+    public static IdentityTestEnv startWithNotices() throws Exception {
+        return new IdentityTestEnv(5000, 20, true);
+    }
+
+    /** The notices of {@code project} in {@code tenant}: {@code op|title|ts}, then the instant stamped, oldest first. */
+    public List<String[]> notices(String tenant, String project) {
+        return scope.withTenant(tenant, ctx -> ctx.select(TUPLES.BODY, TUPLES.CREATED_AT).from(TUPLES)
+            .where(TUPLES.TENANT_ID.eq(tenant)).and(TUPLES.SUBSPACE.eq("notice/memory/" + project))
+            .orderBy(TUPLES.CREATED_AT, TUPLES.ID).fetch(r -> {
+                try {
+                    var b = MAPPER.readTree(r.value1());
+                    return new String[] {b.get("op").asText(), b.get("title").isNull() ? null : b.get("title").asText(),
+                        b.get("ts").isNull() ? null : b.get("ts").asText(), r.value2().toString()};
+                } catch (Exception e) {
+                    throw new IllegalStateException(e);
+                }
+            }));
+    }
+
+    /** The stored {@code timestamp} of a threads row, rendered as a notice renders it. */
+    public String threadsTs(String tenant, String title) {
+        return scope.withTenant(tenant, ctx -> ctx.select(MEMORY.TIMESTAMP).from(MEMORY)
+            .where(MEMORY.TENANT_ID.eq(tenant)).and(MEMORY.PROJECT.eq("threads")).and(MEMORY.TITLE.eq(title))
+            .fetchOne(r -> java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss.SSSSSS'Z'")
+                .withZone(ZoneOffset.UTC).format(r.value1())));
     }
 
     /** An environment whose retention prune takes {@code pruneBatch} rows a statement and {@code pruneMaxBatches} a pass. */
@@ -352,6 +405,7 @@ public final class IdentityTestEnv implements AutoCloseable {
     @Override
     public void close() throws Exception {
         server.stop(0);
+        if (tupleRepo != null) tupleRepo.shutdown();
         ds.close();
         pg.stop();
     }
