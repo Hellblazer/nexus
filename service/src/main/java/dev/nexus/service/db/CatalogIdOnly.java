@@ -49,14 +49,15 @@ final class CatalogIdOnly {
     /**
      * What {@code superseded_by} says on the wire for a registry row ({@link CollectionIdReads#successor}'s meaning, from the id alone): {@code ''}
      * for a live row; {@link CollectionIdReads#NO_SUCCESSOR_LABEL} for a tombstone that names no live successor (its own id, or an id no row holds);
-     * else the successor's current label.
+     * else the successor's current label. The marker is inlined, as a literal of {@link CollectionIdReads#NO_SUCCESSOR_LABEL}, not bound: {@link CollectionIdReads#successor} renders this form or the column
+     * by the database's state, and the two must bind alike.
      */
     static Field<String> successor() {
         var t = CATALOG_COLLECTIONS;
         var c = CATALOG_COLLECTIONS.as("cis");
         return DSL.when(t.SUPERSEDED_BY_ID.isNull(), DSL.inline(""))
-            .when(t.SUPERSEDED_BY_ID.eq(t.COLLECTION_ID), DSL.val(CollectionIdReads.NO_SUCCESSOR_LABEL))
+            .when(t.SUPERSEDED_BY_ID.eq(t.COLLECTION_ID), DSL.inline("retired_no_successor"))
             .otherwise(DSL.coalesce(DSL.field(DSL.select(c.NAME).from(c)
-                .where(c.TENANT_ID.eq(t.TENANT_ID).and(c.COLLECTION_ID.eq(t.SUPERSEDED_BY_ID)))), DSL.val(CollectionIdReads.NO_SUCCESSOR_LABEL)));
+                .where(c.TENANT_ID.eq(t.TENANT_ID).and(c.COLLECTION_ID.eq(t.SUPERSEDED_BY_ID)))), DSL.inline("retired_no_successor")));
     }
 }

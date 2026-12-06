@@ -5,6 +5,7 @@ package dev.nexus.service;
 import static dev.nexus.service.jooq.nexus.Tables.CATALOG_COLLECTIONS;
 import static dev.nexus.service.jooq.nexus.Tables.REEMBED_JOBS;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatCode;
 
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
@@ -42,8 +43,8 @@ import java.util.function.Function;
  * under {@code lookup} each selected the dropped column and failed 42703. The row's {@code supersededBy} is derived from {@code superseded_by_id}: the
  * successor's label, and empty for a live row.
  *
- * <p>The store is a stamped one (the P4.1 starting point, {@code bootPreDropStore}), then {@link Shape#POST5}; the latch always holds there, so the
- * process's signal is bound to true, as {@code NexusService} binds the real one.
+ * <p>The store is a stamped one (the P4.1 starting point, {@code bootPreDropStore}), then {@link Shape#POST5}. Nothing is bound or primed: the form
+ * {@link RegistryLive} picks comes from the database, which has no {@code superseded_by} column.
  */
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class RegistryLivePost5Test {
@@ -99,13 +100,12 @@ class RegistryLivePost5Test {
         config.setAutoCommit(true);
         svcDs = new HikariDataSource(config);
         scope = new TenantScope(svcDs);
-        RegistryLive.bind(() -> true);   // the latch always holds once the column is gone
+        RegistryLive.resetForTest();   // nothing is bound or primed: the form comes from the database alone
         CollectionRegistry.evictAll();
     }
 
     @AfterAll
     void stop() {
-        RegistryLive.bind(Gate3.never());
         CollectionRegistry.evictAll();
         if (svcDs != null) svcDs.close();
         if (pg != null) pg.stop();
@@ -118,6 +118,21 @@ class RegistryLivePost5Test {
         } catch (java.sql.SQLException e) {
             throw new IllegalStateException(e);
         }
+    }
+
+    /** A POST5 store with no binding at all gets the id-only form, on each way a statement reaches the database. */
+    @Test
+    void aStoreWithNoBindingGetsTheIdOnlyForm_onADataSourceAndOnAConnection() {
+        assertThat(this.<Boolean>su(ctx -> RegistryLive.idOnly(ctx))).as("a plain connection").isTrue();
+        assertThat(scope.<Boolean>withTenant(TENANT, ctx -> RegistryLive.idOnly(ctx))).as("a tenant scope's transaction").isTrue();
+        DSLContext overDataSource = DSL.using(svcDs, SQLDialect.POSTGRES);
+        assertThat(RegistryLive.idOnly(overDataSource)).as("a DataSource").isTrue();
+        // the statement the readers build is rendered by the database it runs on: no column that is not there
+        String sql = su(ctx -> ctx.select(CATALOG_COLLECTIONS.COLLECTION_ID).from(CATALOG_COLLECTIONS).where(CollectionRegistry.notSuperseded()).getSQL());
+        assertThat(sql).contains("superseded_by_id").doesNotContain("\"superseded_by\"");
+        // run over the pool with no tenant stamped (RLS shows no row), so what is asserted is that the statement runs: no 42703 on the missing column
+        assertThatCode(() -> overDataSource.select(CATALOG_COLLECTIONS.COLLECTION_ID).from(CATALOG_COLLECTIONS)
+            .where(CATALOG_COLLECTIONS.TENANT_ID.eq(TENANT)).and(CollectionRegistry.notSuperseded()).fetch()).doesNotThrowAnyException();
     }
 
     @Test

@@ -32,7 +32,7 @@ final class RegistryRowRead {
 
     /** {@code SELECT <the registry row's columns> FROM catalog_collections [LEFT JOIN its successor row]}, ready for the embedding-models join; {@code modelDimension} null leaves that column out. */
     static SelectJoinStep<Record> select(DSLContext ctx, Field<Integer> modelDimension) {
-        boolean idOnly = RegistryLive.idOnly();
+        boolean idOnly = RegistryLive.idOnly(ctx);
         Field<String> supersededBy = idOnly
             ? DSL.when(CATALOG_COLLECTIONS.SUPERSEDED_BY_ID.isNull(), DSL.inline(""))
                 .otherwise(DSL.coalesce(SUCCESSOR.NAME, DSL.concat(DSL.inline("#"), CATALOG_COLLECTIONS.SUPERSEDED_BY_ID.cast(String.class))))

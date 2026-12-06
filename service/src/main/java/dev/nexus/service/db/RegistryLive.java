@@ -4,58 +4,260 @@ package dev.nexus.service.db;
 
 import static dev.nexus.service.jooq.nexus.Tables.CATALOG_COLLECTIONS;
 
-import dev.nexus.service.datamove.Gate3;
+import dev.nexus.service.datamove.CompletionCheck;
 import dev.nexus.service.jooq.nexus.tables.CatalogCollections;
 import org.jooq.Condition;
+import org.jooq.Configuration;
+import org.jooq.ConnectionProvider;
+import org.jooq.DSLContext;
+import org.jooq.Field;
+import org.jooq.RenderContext;
+import org.jooq.SQLDialect;
+import org.jooq.Table;
+import org.jooq.impl.CustomCondition;
+import org.jooq.impl.DSL;
+import org.jooq.impl.DataSourceConnectionProvider;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
-import java.util.Objects;
+import javax.sql.DataSource;
+import java.sql.Connection;
+import java.sql.SQLException;
+import java.util.Collections;
+import java.util.Map;
+import java.util.WeakHashMap;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.Supplier;
 
 /**
- * RDR-229 P4.0 stage B (nexus-p2m1x.34, cat2): the one definition of a live registry row, in the form this engine can run.
+ * RDR-229 P4.0 stage B (nexus-p2m1x.34, cat2): the one definition of a live registry row, in the form the database the statement runs against can run.
  *
  * <p>A registry row is live when it names no successor. Before gate 3 has latched, the registry CHECK that makes {@code superseded_by_id IS NULL}
  * exactly {@code superseded_by = ''} may be absent or {@code NOT VALID}, so a tombstone whose id the stamp has not reached (superseded_by set,
  * superseded_by_id NULL) reads live by the id alone; the workers that run whatever the boot floor says (the re-embed runner, the ghost sweep, the
- * registry's cache-miss reads) must keep the two-column form there. From the latch the CHECK holds (the completion check refuses to latch while it
- * is missing or not valid), and P4.1 drops {@code superseded_by} after the latch (design draft R-1), so the id form is the only one that can run
- * once the column is gone. That is the rule of the completion package's {@code registryIdOnly}, reduced by the latch: id-only exactly when gate 3 has
- * latched.
+ * registry's cache-miss reads) keep the two-column form there. P4.1 drops {@code superseded_by} after the latch (design draft R-1), so once the column
+ * is gone the id form is the only one that can run.
  *
- * <p>The condition is built in jOOQ statements with no connection in hand, in a dozen static readers, so the signal is the process's own, bound once
- * by {@code NexusService} to the {@link Gate3} it gives every repository and read as a volatile on each call: no query per row, and a latch that
- * lands while the engine runs takes effect on the next statement (it is monotone). Unbound it is a signal that never latches, the two-column form every
- * pre-P4.0 test store has. A test that needs the id form on a store that has not latched binds {@code () -> true} and unbinds after.
+ * <p>The id-only form applies when {@code superseded_by} is absent, OR when the gate 3 latch row is present AND the CHECK
+ * {@value #SUPERSEDED_BY_CHECK} is VALID (the completion check's own rule, linda 2026-12-06: it refuses to latch while the CHECK is missing or not
+ * valid, and a validated CHECK makes the one column exact). The signal is read from the database, never bound by the process: a dozen static
+ * readers build jOOQ statements with no connection in hand, so the conditions here ({@link #of}) are rendered lazily and pick their form when the
+ * statement renders, from the {@link Configuration} it renders against.
+ *
+ * <p>The answer is cached per database, and monotone: the latch never unsets and the dropped column never returns, so once it is true it stays true
+ * and costs a volatile read. While it is false (or not yet column-free) it is read again at most once a second. The cache key is the {@link DataSource} when the
+ * configuration is over one (no connection is taken to find it), and the JDBC URL of the connection the configuration holds otherwise (a transaction's
+ * own connection, which the read then shares). One thread reads at a time; the others take the last answer rather than wait for a second pooled
+ * connection while holding their own (the first read of a database waits up to {@value #COLD_WAIT_MS} ms for it). A configuration with no
+ * connection (a statement rendered for its text) gets the two-column form.
+ *
+ * <p>Both forms carry no bind value ({@code ''} is inlined), so a statement that renders under one form and binds under the other (a latch that lands
+ * between the two passes) still binds correctly.
+ *
+ * <p>Merge note for the completion package: its {@code CompletionCheck.registryIdOnly(DSLContext)} is this rule, read on one session; it delegates
+ * to {@link #idOnly(DSLContext)} (or this to it) so there is one definition.
  */
 public final class RegistryLive {
 
-    /** The signal while none is bound: gate 3 has not latched, as far as this process knows. */
-    private static final Gate3 UNBOUND = () -> false;
+    private static final Logger log = LoggerFactory.getLogger(RegistryLive.class);
 
-    private static volatile Gate3 gate3 = UNBOUND;
+    /** The CHECK that makes {@code superseded_by_id IS NULL} exactly {@code superseded_by = ''}. */
+    public static final String SUPERSEDED_BY_CHECK = CompletionCheck.SUPERSEDED_BY_CHECK;
+
+    static final long COLD_WAIT_MS = 5_000L;
+    private static final long RECHECK_NANOS = TimeUnit.SECONDS.toNanos(1);
+
+    /** What a database can run, weakest first; each step is permanent. */
+    enum Form {
+        /** {@code superseded_by} is read beside the id. */
+        TWO_COLUMN,
+        /** The latch row is there and the CHECK is valid: the id alone is exact, the column is still there (P4.1 has not run). */
+        ID_ONLY,
+        /** {@code superseded_by} is gone. */
+        NO_COLUMN
+    }
+
+    /** One database's answer. */
+    private static final class State {
+        final ReentrantLock lock = new ReentrantLock();
+        volatile Form form = Form.TWO_COLUMN;
+        /** A read has completed (true or false). */
+        volatile boolean read;
+        volatile long checkedAt;
+    }
+
+    private static final Map<DataSource, State> BY_DATA_SOURCE = Collections.synchronizedMap(new WeakHashMap<>());
+    private static final Map<String, State> BY_URL = new ConcurrentHashMap<>();
+
+    private static final Table<?> PG_CLASS = DSL.table(DSL.name("pg_catalog", "pg_class")).as("c");
+    private static final Table<?> PG_NAMESPACE = DSL.table(DSL.name("pg_catalog", "pg_namespace")).as("n");
+    private static final Table<?> PG_ATTRIBUTE = DSL.table(DSL.name("pg_catalog", "pg_attribute")).as("a");
+    private static final Table<?> PG_CONSTRAINT = DSL.table(DSL.name("pg_catalog", "pg_constraint")).as("k");
+    private static final Table<?> LATCH = DSL.table(DSL.name("nexus", "rdr229_gate_latch"));
 
     private RegistryLive() {
     }
 
-    /** Binds the process's gate 3 signal; the service does this once, before it serves or runs a worker. */
-    public static void bind(Gate3 signal) {
-        gate3 = Objects.requireNonNull(signal, "signal");
+    /** Whether registry liveness is read by {@code superseded_by_id} alone on the database {@code ctx} runs against (cached; see the class comment). */
+    public static boolean idOnly(DSLContext ctx) {
+        return idOnly(ctx.configuration());
     }
 
-    /** Unbinds {@code signal} if it is still the bound one (a service that stops leaves another service's binding alone). */
-    public static void unbind(Gate3 signal) {
-        if (gate3 == signal) {
-            gate3 = UNBOUND;
+    /** As {@link #idOnly(DSLContext)}, over a configuration. */
+    public static boolean idOnly(Configuration configuration) {
+        return form(configuration) != Form.TWO_COLUMN;
+    }
+
+    /**
+     * Whether the {@code superseded_by} column is gone from the database {@code ctx} runs against (P4.1 has run): a write that keeps the column's text
+     * current has nothing to write. Until then the column is maintained beside the id, even where reads go by the id alone.
+     */
+    public static boolean columnGone(DSLContext ctx) {
+        return form(ctx.configuration()) == Form.NO_COLUMN;
+    }
+
+    private static Form form(Configuration configuration) {
+        ConnectionProvider provider = configuration.connectionProvider();
+        if (provider instanceof DataSourceConnectionProvider dataSourceProvider && dataSourceProvider.dataSource() != null) {
+            State state = BY_DATA_SOURCE.computeIfAbsent(dataSourceProvider.dataSource(), k -> new State());
+            if (state.form == Form.NO_COLUMN) {
+                return state.form;
+            }
+            return refresh(state, () -> {
+                Connection own = provider.acquire();
+                try {
+                    return read(DSL.using(own, SQLDialect.POSTGRES));
+                } finally {
+                    provider.release(own);
+                }
+            });
+        }
+        Connection held;
+        try {
+            held = provider.acquire();
+        } catch (RuntimeException e) {   // no connection (a statement rendered for its text)
+            return Form.TWO_COLUMN;
+        }
+        try {
+            State state = BY_URL.computeIfAbsent(held.getMetaData().getURL(), k -> new State());
+            if (state.form == Form.NO_COLUMN) {
+                return state.form;
+            }
+            return refresh(state, () -> read(DSL.using(held, SQLDialect.POSTGRES)));
+        } catch (SQLException | RuntimeException e) {
+            return Form.TWO_COLUMN;
+        } finally {
+            try {
+                provider.release(held);
+            } catch (RuntimeException ignored) {
+                // the provider owns the connection's life
+            }
         }
     }
 
-    /** Whether registry liveness is read by {@code superseded_by_id} alone now. */
-    public static boolean idOnly() {
-        return gate3.holds();
+    private static Form refresh(State state, Supplier<Form> reader) {
+        if (state.read && System.nanoTime() - state.checkedAt < RECHECK_NANOS) {
+            return state.form;
+        }
+        boolean locked;
+        try {
+            locked = state.read ? state.lock.tryLock() : state.lock.tryLock(COLD_WAIT_MS, TimeUnit.MILLISECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return state.form;
+        }
+        if (!locked) {
+            return state.form;
+        }
+        try {
+            if (state.form == Form.NO_COLUMN) {
+                return state.form;
+            }
+            if (state.read && System.nanoTime() - state.checkedAt < RECHECK_NANOS) {
+                return state.form;
+            }
+            try {
+                Form value = reader.get();
+                state.read = true;
+                state.checkedAt = System.nanoTime();
+                if (value.compareTo(state.form) > 0) {   // monotone: neither the latch nor the dropped column comes back
+                    state.form = value;
+                }
+                return state.form;
+            } catch (RuntimeException e) {
+                state.checkedAt = System.nanoTime();
+                log.warn("event=registry_live_read_failed cause=\"{}\"", e.toString());
+                return state.form;
+            }
+        } finally {
+            state.lock.unlock();
+        }
     }
 
-    /** {@code c} names no successor: the id alone from the latch, else the two columns. */
+    /**
+     * The rule, read now on {@code ctx}'s session: the registry table's {@code superseded_by} column is gone, or the gate 3 latch row exists and
+     * {@value #SUPERSEDED_BY_CHECK} is VALID. No registry table at all is the two-column form. Never fails the transaction it runs inside: the
+     * catalog reads cannot, and the latch table is read only when it exists and the session may read it.
+     */
+    static Form read(DSLContext ctx) {
+        Field<Object> classOid = DSL.field(DSL.name("c", "oid"));
+        Field<Object> namespaceOid = DSL.field(DSL.name("n", "oid"));
+        Field<Object> relnamespace = DSL.field(DSL.name("c", "relnamespace"));
+        Condition inRegistry = DSL.field(DSL.name("n", "nspname"), String.class).eq("nexus")
+            .and(DSL.field(DSL.name("c", "relname"), String.class).eq("catalog_collections"));
+        var registryPresent = DSL.selectOne().from(PG_CLASS).join(PG_NAMESPACE).on(namespaceOid.eq(relnamespace)).where(inRegistry);
+        var columnPresent = DSL.selectOne().from(PG_ATTRIBUTE).join(PG_CLASS).on(classOid.eq(DSL.field(DSL.name("a", "attrelid"))))
+            .join(PG_NAMESPACE).on(namespaceOid.eq(relnamespace)).where(inRegistry)
+            .and(DSL.field(DSL.name("a", "attname"), String.class).eq("superseded_by"))
+            .and(DSL.field(DSL.name("a", "attisdropped"), Boolean.class).isFalse());
+        var checkValid = DSL.selectOne().from(PG_CONSTRAINT).join(PG_CLASS).on(classOid.eq(DSL.field(DSL.name("k", "conrelid"))))
+            .join(PG_NAMESPACE).on(namespaceOid.eq(relnamespace)).where(inRegistry)
+            .and(DSL.field(DSL.name("k", "conname"), String.class).eq(SUPERSEDED_BY_CHECK))
+            .and(DSL.field(DSL.name("k", "convalidated"), Boolean.class).isTrue());
+        var row = ctx.select(DSL.field(DSL.exists(registryPresent)), DSL.field(DSL.exists(columnPresent)), DSL.field(DSL.exists(checkValid)))
+            .fetchOne();
+        if (!Boolean.TRUE.equals(row.value1())) {
+            return Form.TWO_COLUMN;
+        }
+        if (!Boolean.TRUE.equals(row.value2())) {
+            return Form.NO_COLUMN;
+        }
+        return Boolean.TRUE.equals(row.value3()) && latchRowPresent(ctx) ? Form.ID_ONLY : Form.TWO_COLUMN;
+    }
+
+    /** The gate 3 latch row exists. A table the session cannot read, or none, is no latch. */
+    private static boolean latchRowPresent(DSLContext ctx) {
+        boolean table = Boolean.TRUE.equals(ctx.select(DSL.field(DSL.function("to_regclass", Object.class, DSL.inline("nexus.rdr229_gate_latch")).isNotNull()))
+            .fetchOne(0, Boolean.class));
+        if (!table) {
+            return false;
+        }
+        boolean readable = Boolean.TRUE.equals(ctx.select(DSL.function("has_table_privilege", Boolean.class, DSL.inline("nexus.rdr229_gate_latch"), DSL.inline("SELECT")))
+            .fetchOne(0, Boolean.class));
+        return readable && ctx.fetchExists(DSL.selectOne().from(LATCH).where(DSL.field(DSL.name("gate"), String.class).eq(CompletionCheck.GATE3)));
+    }
+
+    /** Forgets every database's answer. For tests that rebuild a database under the same URL; production never calls it (the answer is monotone). */
+    public static void resetForTest() {
+        BY_DATA_SOURCE.clear();
+        BY_URL.clear();
+    }
+
+    /**
+     * {@code c} names no successor, in the form its database can run, chosen when the statement renders: the id alone from the latch (or once the
+     * column is gone), {@code superseded_by = '' AND superseded_by_id IS NULL} before it.
+     */
     public static Condition of(CatalogCollections c) {
-        return idOnly() ? c.SUPERSEDED_BY_ID.isNull() : c.SUPERSEDED_BY.eq("").and(c.SUPERSEDED_BY_ID.isNull());
+        return CustomCondition.of(ctx -> {
+            if (!(ctx instanceof RenderContext)) {
+                return;   // the bind pass: neither form carries a bind value
+            }
+            ctx.visit(idOnly(ctx.configuration())
+                ? c.SUPERSEDED_BY_ID.isNull()
+                : c.SUPERSEDED_BY.eq(DSL.inline("")).and(c.SUPERSEDED_BY_ID.isNull()));
+        });
     }
 
     /** {@link #of(CatalogCollections)} over the registry table itself. */

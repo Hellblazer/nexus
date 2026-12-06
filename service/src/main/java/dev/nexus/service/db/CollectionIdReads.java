@@ -10,7 +10,10 @@ import static dev.nexus.service.jooq.nexus.Tables.CHUNKS;
 import dev.nexus.service.datamove.Gate3;
 import org.jooq.Condition;
 import org.jooq.Field;
+import org.jooq.RenderContext;
+import org.jooq.impl.CustomField;
 import org.jooq.impl.DSL;
+import org.jooq.impl.SQLDataType;
 
 import java.util.Collection;
 
@@ -62,7 +65,7 @@ public final class CollectionIdReads {
     static java.util.List<org.jooq.OrderField<?>> liveFirst(dev.nexus.service.jooq.nexus.tables.CatalogCollections t) {
         // every constant inline: a statement that uses this in a jOOQ batch template (CatalogIdStamps.keep inside CatalogMoves.rewrite's batch) must
         // carry no bind value of its own, or the batch's bind() leaves the template's parameters unset ("No value specified for parameter 4")
-        return java.util.List.of(DSL.when(t.SUPERSEDED_BY.eq(DSL.inline("")).and(t.SUPERSEDED_BY_ID.isNull()), DSL.inline(1)).otherwise(DSL.inline(0)).desc(),
+        return java.util.List.of(DSL.when(RegistryLive.of(t), DSL.inline(1)).otherwise(DSL.inline(0)).desc(),
             t.COLLECTION_ID.desc());
     }
 
@@ -109,12 +112,25 @@ public final class CollectionIdReads {
      * successor and its own id, so each column alone misses one kind of tombstone).
      */
     static Condition live(Gate3 gate3, Field<String> supersededBy, Field<Long> supersededById) {
-        return gate3.holds() ? supersededBy.eq("").and(supersededById.isNull()) : supersededBy.eq("");
+        Condition gated = gate3.holds() ? supersededBy.eq(DSL.inline("")).and(supersededById.isNull()) : supersededBy.eq(DSL.inline(""));
+        return idOnlyOr(supersededById.isNull(), gated);
+    }
+
+    /**
+     * {@code idForm} when the database the statement renders against is id-only ({@link RegistryLive}: the {@code superseded_by} column is gone, or the
+     * latch row is there with its CHECK valid), else {@code gated}. Neither carries a bind value, so the render and bind passes agree.
+     */
+    private static Condition idOnlyOr(Condition idForm, Condition gated) {
+        return org.jooq.impl.CustomCondition.of(ctx -> {
+            if (ctx instanceof RenderContext) {
+                ctx.visit(RegistryLive.idOnly(ctx.configuration()) ? idForm : gated);
+            }
+        });
     }
 
     /** A registry row is a tombstone: the negation of {@link #live}. */
     static Condition tombstoned(Gate3 gate3, Field<String> supersededBy, Field<Long> supersededById) {
-        return gate3.holds() ? supersededById.isNotNull() : supersededBy.ne("");
+        return idOnlyOr(supersededById.isNotNull(), gate3.holds() ? supersededById.isNotNull() : supersededBy.ne(DSL.inline("")));
     }
 
     /**
@@ -135,14 +151,35 @@ public final class CollectionIdReads {
      */
     public static Field<String> successor(Gate3 gate3) {
         var t = CATALOG_COLLECTIONS;
-        if (!gate3.holds()) {
-            return t.SUPERSEDED_BY;
-        }
         var c = CATALOG_COLLECTIONS.as("cis");
-        return DSL.when(t.SUPERSEDED_BY_ID.isNull(), t.SUPERSEDED_BY)
-            .when(t.SUPERSEDED_BY_ID.eq(t.COLLECTION_ID), DSL.val(NO_SUCCESSOR_LABEL))
-            .otherwise(DSL.coalesce(DSL.field(DSL.select(c.NAME).from(c)
-                .where(c.TENANT_ID.eq(t.TENANT_ID).and(c.COLLECTION_ID.eq(t.SUPERSEDED_BY_ID)))), DSL.val(NO_SUCCESSOR_LABEL)));
+        // the form the in-process signal asks for; every constant inlined, so it binds as the id-only form does (the field picks one at render).
+        // The marker is the literal of NO_SUCCESSOR_LABEL: the inline-vs-bind rule admits only literals (the Rdr229P41WireRowsIntegrationTest pins the text)
+        Field<String> gated = !gate3.holds() ? t.SUPERSEDED_BY
+            : DSL.when(t.SUPERSEDED_BY_ID.isNull(), t.SUPERSEDED_BY)
+                .when(t.SUPERSEDED_BY_ID.eq(t.COLLECTION_ID), DSL.inline("retired_no_successor"))
+                .otherwise(DSL.coalesce(DSL.field(DSL.select(c.NAME).from(c)
+                    .where(c.TENANT_ID.eq(t.TENANT_ID).and(c.COLLECTION_ID.eq(t.SUPERSEDED_BY_ID)))), DSL.inline("retired_no_successor")));
+        return byDatabase(gated);
+    }
+
+    /**
+     * {@link #successor} for a reader that holds no gate: the stored column while the database has it beside the id, the label derived from the id once
+     * the database is id-only ({@link RegistryLive}).
+     */
+    static Field<String> successorByDatabase() {
+        return byDatabase(CATALOG_COLLECTIONS.SUPERSEDED_BY);
+    }
+
+    /**
+     * Whatever the process believes, a database whose registry is id-only (the column is gone, or the latch row is there with its CHECK valid:
+     * RegistryLive) has no column to read, and the id-only form is the only one that can run (RDR-229 P4.0 stage B, cat2); {@code gated} otherwise.
+     */
+    private static Field<String> byDatabase(Field<String> gated) {
+        return CustomField.of(DSL.name("superseded_by"), SQLDataType.VARCHAR, ctx -> {
+            if (ctx instanceof RenderContext) {
+                ctx.visit(RegistryLive.idOnly(ctx.configuration()) ? CatalogIdOnly.successor() : gated);
+            }
+        });
     }
 
     /**

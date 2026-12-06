@@ -97,7 +97,6 @@ class Rdr229P40CatalogReadsPostDropTest {
 
     @AfterAll
     void stop() {
-        RegistryLive.bind(Gate3.never());
         if (svcDs != null) svcDs.close();
         if (pg != null) pg.stop();
     }
@@ -115,6 +114,7 @@ class Rdr229P40CatalogReadsPostDropTest {
         try (Connection c = pg.createConnection("")) {
             Rdr229PostDropSchemaFixture.applyShapeOnly(shape, c);
         }
+        RegistryLive.resetForTest();   // the store's schema changed under the same URL: RegistryLive reads the database again (it re-reads a false answer once a second)
     }
 
     @Test @Order(1)
@@ -131,7 +131,6 @@ class Rdr229P40CatalogReadsPostDropTest {
     @Test @Order(3)
     void readsAfterEveryNameColumnAndSupersededByDrop() throws Exception {
         shape(Shape.POST5);
-        RegistryLive.bind(() -> true);   // the latch always holds once superseded_by is gone: the process signal the engine binds
         assertReads();
     }
 

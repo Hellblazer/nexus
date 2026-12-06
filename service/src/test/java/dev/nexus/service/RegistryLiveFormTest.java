@@ -20,6 +20,7 @@ import dev.nexus.service.db.ReembedJobRepository;
 import dev.nexus.service.db.TenantScope;
 import dev.nexus.service.jooq.nexus.tables.CatalogCollections;
 import org.jooq.DSLContext;
+import org.jooq.Field;
 import org.jooq.SQLDialect;
 import org.jooq.impl.DSL;
 import org.junit.jupiter.api.AfterAll;
@@ -47,7 +48,9 @@ import java.util.function.Function;
  *
  * <p>The store: the registry's name keys and the CHECK on its two columns are dropped (the state before the stamp and the P3.7 key drop), and the label
  * {@code SHARED} is held by a live row and by a NEWER tombstone with no id, so a reader that takes the newest row of the label, or that calls the
- * unstamped tombstone live, answers the wrong row. Ordered: unlatched first, then the same store at the id's latch, then POST5 ({@link RegistryLivePost5Test}, a stamped store). Every assertion reads a row.
+ * unstamped tombstone live, answers the wrong row. Nothing is bound: the form comes from the database, so the store is moved through its states. Ordered:
+ * unlatched first; the latch row with no CHECK; the latch row with the CHECK not valid; the latch row with the CHECK valid (the id form, reached by the
+ * bounded re-read, not a reset); then POST5 ({@link RegistryLivePost5Test}, a stamped store). Every assertion reads a row.
  */
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 @TestMethodOrder(MethodOrderer.OrderAnnotation.class)
@@ -59,6 +62,9 @@ class RegistryLiveFormTest {
     private static final String SHARED = "knowledge__rlfshared__minilm-l6-v2-384__v1";
     private static final String OTHER = "knowledge__rlfother__minilm-l6-v2-384__v1";
     private static final String DEAD = "knowledge__rlfdead__minilm-l6-v2-384__v1";
+
+    private static final org.jooq.Table<?> LATCH = DSL.table(DSL.name("nexus", "rdr229_gate_latch"));
+    private static final org.jooq.Field<String> LATCH_GATE = DSL.field(DSL.name("gate"), String.class);
 
     private PostgreSQLContainer<?> pg;
     private HikariDataSource svcDs;
@@ -119,19 +125,24 @@ class RegistryLiveFormTest {
         config.setAutoCommit(true);
         svcDs = new HikariDataSource(config);
         scope = new TenantScope(svcDs);
+        RegistryLive.resetForTest();
     }
 
     @AfterEach
-    void unbind() {
-        RegistryLive.bind(Gate3.never());
+    void evict() {
         CollectionRegistry.evictAll();
     }
 
     @AfterAll
     void stop() {
-        RegistryLive.bind(Gate3.never());
         if (svcDs != null) svcDs.close();
         if (pg != null) pg.stop();
+    }
+
+    /** {@code pg_constraint.convalidated} of the registry CHECK (typed DDL cannot say NOT VALID or VALIDATE; a superuser may write the catalog). */
+    private static void setValidated(DSLContext ctx, boolean validated) {
+        ctx.update(DSL.table(DSL.name("pg_catalog", "pg_constraint"))).set(DSL.field(DSL.name("convalidated"), Boolean.class), validated)
+            .where(DSL.field(DSL.name("conname"), String.class).eq("catalog_collections_superseded_by_id_check")).execute();
     }
 
     private <T> T su(Function<DSLContext, T> work) {
@@ -160,7 +171,7 @@ class RegistryLiveFormTest {
 
     @Test @Order(1)
     void unlatched_theUnstampedTombstoneIsNotLive_underEitherForm() {
-        RegistryLive.bind(Gate3.never());
+        assertThat(this.<Boolean>su(ctx -> RegistryLive.idOnly(ctx))).as("no latch row, no CHECK: the two-column form").isFalse();
         assertThat(liveIds()).as("notSuperseded").containsExactly(liveId, otherId);
         assertThat(liveIdsByAlias()).as("CollectionIds.live over an alias").containsExactly(liveId, otherId);
     }
@@ -171,9 +182,6 @@ class RegistryLiveFormTest {
         var row = CollectionRegistry.lookup(scope, TENANT, SHARED);
         assertThat(row.collectionId()).as("the live row, not the newer unstamped tombstone").isEqualTo(liveId);
         assertThat(row.supersededBy()).isEmpty();
-        // and what the cache then holds is that row: the latch flipping later changes no entry (the two forms agree once the CHECK holds)
-        RegistryLive.bind(() -> true);
-        assertThat(CollectionRegistry.lookup(scope, TENANT, SHARED).collectionId()).isEqualTo(liveId);
     }
 
     @Test @Order(3)
@@ -198,22 +206,69 @@ class RegistryLiveFormTest {
     /** The reason for the two-column form: the id alone calls that tombstone live, and the newer row wins the label. */
     @Test @Order(5)
     void theIdAloneWouldGetItWrong_untilTheStampIsDone() {
-        RegistryLive.bind(() -> true);
-        assertThat(liveIds()).as("id form on an unstamped store").containsExactly(liveId, otherId, tombstoneId);
-        CollectionRegistry.evictAll();
-        assertThat(CollectionRegistry.lookup(scope, TENANT, SHARED).collectionId()).as("the newest row wins the label").isEqualTo(tombstoneId);
+        var idAlone = su(ctx -> ctx.select(CATALOG_COLLECTIONS.COLLECTION_ID).from(CATALOG_COLLECTIONS)
+            .where(CATALOG_COLLECTIONS.TENANT_ID.eq(TENANT)).and(CATALOG_COLLECTIONS.SUPERSEDED_BY_ID.isNull())
+            .orderBy(CATALOG_COLLECTIONS.COLLECTION_ID).fetch(CATALOG_COLLECTIONS.COLLECTION_ID));
+        assertThat(idAlone).as("the id form on an unstamped store").containsExactly(liveId, otherId, tombstoneId);
+        assertThat(liveIds()).as("what the engine reads here").containsExactly(liveId, otherId);
     }
 
-    // ---- latched, and POST5 ---------------------------------------------------------------------------------------------
+    // ---- the latch, then the CHECK ------------------------------------------------------------------------------------
 
+    /** The latch row alone does not switch the form: the CHECK is what makes the id column exact. */
     @Test @Order(6)
-    void fromTheLatch_theIdAloneDecides() {
-        su(ctx -> ctx.update(CATALOG_COLLECTIONS).set(CATALOG_COLLECTIONS.SUPERSEDED_BY_ID, liveId)
-            .where(CATALOG_COLLECTIONS.TENANT_ID.eq(TENANT)).and(CATALOG_COLLECTIONS.COLLECTION_ID.eq(tombstoneId)).execute());   // the stamp reaches it
-        RegistryLive.bind(() -> true);
-        assertThat(RegistryLive.idOnly()).isTrue();
+    void aLatchRowWithNoCheck_keepsTheTwoColumnForm() {
+        su(ctx -> ctx.insertInto(LATCH).columns(LATCH_GATE, DSL.field(DSL.name("latched_at"), OffsetDateTime.class), DSL.field(DSL.name("engine_version"), String.class))
+            .values("gate3", OffsetDateTime.now(), "test").execute());
+        RegistryLive.resetForTest();
+        assertThat(this.<Boolean>su(ctx -> RegistryLive.idOnly(ctx))).isFalse();
+        assertThat(liveIds()).containsExactly(liveId, otherId);
+        assertThat(CollectionRegistry.lookup(scope, TENANT, SHARED).collectionId()).isEqualTo(liveId);
+    }
+
+    @Test @Order(7)
+    void aLatchRowAndACheckNotValid_keepsTheTwoColumnForm() {
+        su(ctx -> {
+            ctx.update(CATALOG_COLLECTIONS).set(CATALOG_COLLECTIONS.SUPERSEDED_BY_ID, liveId)
+                .where(CATALOG_COLLECTIONS.TENANT_ID.eq(TENANT)).and(CATALOG_COLLECTIONS.COLLECTION_ID.eq(tombstoneId)).execute();   // the stamp reaches it
+            // typed DDL has no NOT VALID: add it (it holds, the stamp has reached every row), then mark it not validated as the migration leaves it
+            Field<String> supersededBy = DSL.field(DSL.name("superseded_by"), String.class);
+            Field<Long> supersededById = DSL.field(DSL.name("superseded_by_id"), Long.class);
+            ctx.alterTable(DSL.table(DSL.name("nexus", "catalog_collections")))
+                .add(DSL.constraint(DSL.name("catalog_collections_superseded_by_id_check"))
+                    .check(supersededBy.eq("").and(supersededById.isNull()).or(supersededBy.ne("").and(supersededById.isNotNull())))).execute();
+            setValidated(ctx, false);
+            return null;
+        });
+        RegistryLive.resetForTest();
+        assertThat(this.<Boolean>su(ctx -> RegistryLive.idOnly(ctx))).isFalse();
+        assertThat(liveIds()).containsExactly(liveId, otherId);
+    }
+
+    /** The latch row and the CHECK valid: the id alone decides. Reached by the bounded re-read, with no reset. */
+    @Test @Order(8)
+    void fromTheLatchWithAValidCheck_theIdAloneDecides() throws Exception {
+        assertThat(this.<Boolean>su(ctx -> RegistryLive.idOnly(ctx))).as("read just now, and false").isFalse();
+        su(ctx -> {
+            setValidated(ctx, true);   // what VALIDATE CONSTRAINT leaves
+            return null;
+        });
+        long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(5);
+        while (!this.<Boolean>su(ctx -> RegistryLive.idOnly(ctx)) && System.nanoTime() < deadline) {
+            Thread.sleep(100);
+        }
+        assertThat(this.<Boolean>su(ctx -> RegistryLive.idOnly(ctx))).as("the re-read of a false answer finds the valid CHECK within the bound").isTrue();
         assertThat(liveIds()).containsExactly(liveId, otherId);
         assertThat(liveIdsByAlias()).containsExactly(liveId, otherId);
         assertThat(CollectionRegistry.lookup(scope, TENANT, SHARED).collectionId()).isEqualTo(liveId);
+        String sql = su(ctx -> ctx.select(CATALOG_COLLECTIONS.COLLECTION_ID).from(CATALOG_COLLECTIONS).where(CollectionRegistry.notSuperseded()).getSQL());
+        assertThat(sql).as("the rendered predicate no longer names the column").doesNotContain("\"superseded_by\"");
+    }
+
+    /** Once true it stays true: the latch never unsets, so a lost latch row does not send the statements back to a column P4.1 drops. */
+    @Test @Order(9)
+    void onceTrueItStaysTrue() {
+        su(ctx -> ctx.deleteFrom(LATCH).execute());
+        assertThat(this.<Boolean>su(ctx -> RegistryLive.idOnly(ctx))).isTrue();
     }
 }

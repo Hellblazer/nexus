@@ -100,7 +100,7 @@ final class CollectionRenameChecks {
         boolean liveTargetExists = ctx.fetchExists(
             ctx.selectOne().from(CATALOG_COLLECTIONS)
                .where(CATALOG_COLLECTIONS.NAME.eq(newName)
-                   .and(CATALOG_COLLECTIONS.SUPERSEDED_BY.eq(""))));
+                   .and(RegistryLive.ofRegistry())));   // the id alone from the latch (P4.1 drops superseded_by), the two columns before it
         // WHY THIS RE-CHECKS EMPTINESS BUT NOT IDENTITY, which looks asymmetric.
         // The handler checks both; this transaction re-checks only the first. That is
         // deliberate, and the reason lives in a DIFFERENT method, so state it here or
@@ -146,9 +146,11 @@ final class CollectionRenameChecks {
             }
         }
         if (targetRowExists && !liveTargetExists && expectedTargetSupersededBy != null) {
-            String actualTargetSupersededBy = ctx.select(CATALOG_COLLECTIONS.SUPERSEDED_BY)
+            // the column before the latch; from it the successor's label derived from the id (CollectionIdReads#successor picks the form by the database)
+            var supersededBy = CollectionIdReads.successorByDatabase();
+            String actualTargetSupersededBy = ctx.select(supersededBy)
                 .from(CATALOG_COLLECTIONS).where(CATALOG_COLLECTIONS.NAME.eq(newName))
-                .fetchOne(CATALOG_COLLECTIONS.SUPERSEDED_BY);
+                .fetchOne(supersededBy);
             if (!expectedTargetSupersededBy.equals(actualTargetSupersededBy)) {
                 throw new CatalogRepository.CollectionMergeRefused(
                     "target collection " + newName + " is retired by " + actualTargetSupersededBy

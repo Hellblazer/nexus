@@ -158,7 +158,7 @@ public final class CollectionOneRowRename implements OneRowRename {
         CollectionRegistry.forgetWriteMemo(ctx);   // a write of the registry row: a row this transaction read under the old label is not the row now
         int renamed = ctx.update(CATALOG_COLLECTIONS).set(set)
             .where(CATALOG_COLLECTIONS.TENANT_ID.eq(tenant).and(CATALOG_COLLECTIONS.COLLECTION_ID.eq(id))
-                .and(CATALOG_COLLECTIONS.NAME.eq(oldName)).and(CATALOG_COLLECTIONS.SUPERSEDED_BY.eq("")))
+                .and(CATALOG_COLLECTIONS.NAME.eq(oldName)).and(RegistryLive.ofRegistry()))   // live: the id alone from the latch (P4.1 drops superseded_by)
             .execute();
         if (renamed == 0) {
             throw new CatalogRepository.CollectionMergeRefused("renaming " + oldName + " to " + newName + ": " + oldName
@@ -169,11 +169,15 @@ public final class CollectionOneRowRename implements OneRowRename {
         CollectionMint.refuseHeldTuple(ctx, tenant, newName, contentType, owner, own.value4(), own.value5(), own.value6(), "", gate3);
 
         CollectionRegistry.forgetWriteMemo(ctx);   // the tuple check above may have read a row; the tombstones repointed here are rows of the registry too
-        ctx.update(CATALOG_COLLECTIONS).set(CATALOG_COLLECTIONS.SUPERSEDED_BY, newName)
-            .where(CATALOG_COLLECTIONS.TENANT_ID.eq(tenant).and(CATALOG_COLLECTIONS.SUPERSEDED_BY.eq(oldName))
-                // only the tombstones that point at THIS collection: a tombstone that names the old label but another id (a tombstone of an
-                // older collection of that label) is not this rename's to repoint (review comment 4)
-                .and(CATALOG_COLLECTIONS.SUPERSEDED_BY_ID.isNull().or(CATALOG_COLLECTIONS.SUPERSEDED_BY_ID.eq(id)))).execute();
+        if (!RegistryLive.columnGone(ctx)) {
+            // the tombstones' label text follows the rename; they name the row by its id, which this rename keeps, and the column is
+            // the one P4.1 drops: nothing to write once it is gone
+            ctx.update(CATALOG_COLLECTIONS).set(CATALOG_COLLECTIONS.SUPERSEDED_BY, newName)
+                .where(CATALOG_COLLECTIONS.TENANT_ID.eq(tenant).and(CATALOG_COLLECTIONS.SUPERSEDED_BY.eq(oldName))
+                    // only the tombstones that point at THIS collection: a tombstone that names the old label but another id (a tombstone of an
+                    // older collection of that label) is not this rename's to repoint (review comment 4)
+                    .and(CATALOG_COLLECTIONS.SUPERSEDED_BY_ID.isNull().or(CATALOG_COLLECTIONS.SUPERSEDED_BY_ID.eq(id)))).execute();
+        }
         CollectionTombstones.repointTombstonesNaming(ctx, tenant, List.of(newName));
 
         requireUrisFree(ctx, tenant, id, oldName, newName);
@@ -210,7 +214,8 @@ public final class CollectionOneRowRename implements OneRowRename {
      * aspect task naming the label is refused and nothing is deleted.
      */
     private static void deleteRetiredTarget(DSLContext ctx, dev.nexus.service.datamove.Gate3 gate3, String tenant, String oldName, String newName) {
-        var rows = ctx.select(CATALOG_COLLECTIONS.COLLECTION_ID, CATALOG_COLLECTIONS.SUPERSEDED_BY).from(CATALOG_COLLECTIONS)
+        var supersededBy = CollectionIdReads.successorByDatabase();   // the column, or its id-derived label once the database is id-only
+        var rows = ctx.select(CATALOG_COLLECTIONS.COLLECTION_ID, supersededBy).from(CATALOG_COLLECTIONS)
             .where(CATALOG_COLLECTIONS.TENANT_ID.eq(tenant).and(CATALOG_COLLECTIONS.NAME.eq(newName)))
             .orderBy(CATALOG_COLLECTIONS.COLLECTION_ID).fetch();
         if (rows.stream().anyMatch(r -> r.value2() == null || r.value2().isEmpty())) {
@@ -241,7 +246,7 @@ public final class CollectionOneRowRename implements OneRowRename {
                 CATALOG_COLLECTIONS.MODEL_VERSION, CATALOG_COLLECTIONS.LIFECYCLE_STATE)
             .from(CATALOG_COLLECTIONS)
             .where(CATALOG_COLLECTIONS.TENANT_ID.eq(tenant).and(CATALOG_COLLECTIONS.NAME.eq(oldName))
-                .and(CATALOG_COLLECTIONS.SUPERSEDED_BY.eq("")));
+                .and(RegistryLive.ofRegistry()));
         return forUpdate ? q.forUpdate().fetchOne() : q.fetchOne();
     }
 

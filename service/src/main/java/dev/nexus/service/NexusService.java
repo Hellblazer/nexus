@@ -688,8 +688,6 @@ public final class NexusService {
         final boolean tenantResetRoute = tenantResetRouteEnabled(env);
         this.tenantScope = new TenantScope(dataSource);
         this.gate3 = java.util.Objects.requireNonNull(gate3, "gate3");
-        // RDR-229 P4.0 stage B (cat2): the registry's liveness predicate is the id alone from the latch and two columns before it; the workers read it too
-        dev.nexus.service.db.RegistryLive.bind(gate3);
         this.dataSource = dataSource;
 
         // Token lifecycle (RDR-152 bead nexus-gmiaf.32.2): resolve bearer→tenant
@@ -2180,7 +2178,6 @@ public final class NexusService {
     /** Stop the HTTP server, TTL sweep scheduler, and purge-trash VACUUM
      *  executor immediately. */
     public void stop() {
-        dev.nexus.service.db.RegistryLive.unbind(gate3);
         sweepScheduler.shutdownNow();
         chunkKeysJobs.shutdown();
         reconcileJobs.shutdown();
