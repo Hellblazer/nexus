@@ -10631,6 +10631,14 @@ public final class CatalogRepository {
     private record DeleteOutcome(Map<String, Integer> counts, List<String> unregisteredSiblings,
                                  List<String> retiredRemoved) {}
 
+    /** The id of the live row that bears {@code name} when it is not {@code id}, else null: the label is then another collection's. */
+    private static Long otherLiveHolder(DSLContext ctx, String tenant, String name, Long id) {
+        return ctx.select(CATALOG_COLLECTIONS.COLLECTION_ID).from(CATALOG_COLLECTIONS)
+            .where(CATALOG_COLLECTIONS.TENANT_ID.eq(tenant)).and(CATALOG_COLLECTIONS.NAME.eq(name))
+            .and(RegistryLive.ofRegistry()).and(CATALOG_COLLECTIONS.COLLECTION_ID.ne(id))
+            .orderBy(CATALOG_COLLECTIONS.COLLECTION_ID.desc()).limit(1).fetchOne(CATALOG_COLLECTIONS.COLLECTION_ID);
+    }
+
     private DeleteOutcome deleteCollectionTxn(String tenant, String name, boolean keepQuarantine, Long onlyId, boolean refuseWhenBusy) {
         // nexus-wbfpw.66: DELETEs catalog_document_chunks rows (step 1b, and the fk-001 cascade of
         // step 6), which fires vectors-021-3's chunk-locking trigger; whole transaction retried on 40P01.
@@ -10654,7 +10662,16 @@ public final class CatalogRepository {
             // go with it, in this transaction. FIRST statement of the purge: the tuple row locks come before the
             // document_aspects delete at step 5 (the claim-fenced aspect write's own order). Deliberately not in
             // `counts`: the response's key set is a wire contract and the purge reports what it always did.
-            if (!scope.matchesNothing()) { AspectTaskRefs.deleteNaming(ctx, tenant, name); CollectionDeleteFence.lockForDelete(ctx, tenant, name, scope, keepQuarantine, onlyId, refuseWhenBusy, gate3); }
+            // RDR-229 P4.1 A5: a delete by id of a retired row whose label a new live row bears: the aspect tasks that name the label and the untagged rows of
+            // quarantine-<label> are found by the label alone, so they are the holder's, not this row's. They are left, and counted (the retired row's leftovers
+            // are orphaned and harmless).
+            Long otherHolder = scope.matchesNothing() || onlyId == null ? null : otherLiveHolder(ctx, tenant, name, scope.id());
+            if (otherHolder != null) {
+                log.info("event=reembed_source_delete_label_reused tenant={} label={} deleted_id={} live_holder_id={} aspect_tasks_skipped={} untagged_quarantine_rows_skipped={}",
+                    tenant, name, scope.id(), otherHolder, AspectTaskRefs.countNaming(ctx, tenant, name),
+                    QuarantineOrigin.untaggedByLabelRows(ctx, tenant, name, gate3, scope.id()));
+            }
+            if (!scope.matchesNothing()) { if (otherHolder == null) { AspectTaskRefs.deleteNaming(ctx, tenant, name); } CollectionDeleteFence.lockForDelete(ctx, tenant, name, scope, keepQuarantine, onlyId, refuseWhenBusy, gate3); }
 
             Map<String, Integer> counts = new LinkedHashMap<>();
             List<String> unregisteredSiblings = new ArrayList<>();
@@ -10699,7 +10716,7 @@ public final class CatalogRepository {
                 //     Without this the sibling was stranded: nothing expires rows whose origin is gone.
                 //     keepQuarantine: a caller that re-registers the same name at once (reindex) keeps them.
                 Map<String, Integer> fromSiblings = keepQuarantine || scope.matchesNothing()
-                    ? Map.of() : QuarantineOrigin.deleteRowsOf(ctx, tenant, name, gate3, scope.id());
+                    ? Map.of() : QuarantineOrigin.deleteRowsOf(ctx, tenant, name, gate3, scope.id(), otherHolder == null);
                 counts.put("quarantine_chunks", fromSiblings.values().stream().mapToInt(Integer::intValue).sum());
                 for (String sibling : fromSiblings.keySet()) {
                     if (!collectionHoldsContent(ctx, tenant, sibling)) {
