@@ -4,6 +4,7 @@ package dev.nexus.service.db;
 
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collection;
 import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -86,12 +87,15 @@ public final class TenantExport {
         }
     }
 
+    /** Stands for the registering engine's version in a retired entry's changeset: the entry names the family, not one engine's row. */
+    private static final String RETIRED_VERSION_ANY = "*";
+
     /**
-     * The {@code changeset_id} the chunk family's drop move will carry, in the run-time form of every engine-registered move
-     * ({@code engine:<label>:<engine version>}, as {@code NameKeyDropMove#changesetId} writes it): a retired entry names the move that
-     * removes its column, and the version is the registering engine's, so it is not known here.
+     * The {@code changeset_id} family the chunk family's drop move carries ({@code dev.nexus.service.datamove.P41DropMove}), in the run-time form of
+     * every engine-registered move ({@code engine:<label>:<engine version>}, as {@code P41DropMove#changesetId} writes it). The version is the
+     * registering engine's and is not known here, so the entry names the family with {@code *} for it; a retired entry's changeset is documentation.
      */
-    public static final String P41_DROP_CHANGESET = "engine:" + P41DropGuard.LABEL + ":<version>";
+    public static final String P41_DROP_CHANGESET = dev.nexus.service.datamove.P41DropMove.changesetId(RETIRED_VERSION_ANY);
 
     /**
      * What retires {@code catalog_collections.superseded_by} (step 5, the registry changeset) and each non-chunk table's name column
@@ -294,6 +298,42 @@ public final class TenantExport {
             named.addAll(notReferences);
             return named;
         }
+    }
+
+    /**
+     * The entry as it keys on a store whose live columns are {@code liveColumns} (RDR-229 P4.1). The chunk family's declared key names the
+     * collection by name; the drop move removes that column, and the key is then the collection id beside it ({@code chunks}:
+     * {@code tenant_id, collection_id, chash, embedding_model}, the UNIQUE key the drop leaves; {@code chunk_orphaned_at}: its new primary
+     * key). A key column whose name is not live and whose id twin is ({@link RestoreIdFill#idTwin}) is swapped for the twin, in place; any
+     * other key is returned as declared. The export's header, pages and cursors read the key through this; the import does not (it stages by the file's columns and fills the id twins itself, {@link RestoreIdFill}).
+     */
+    public static ExportTable keyedFor(ExportTable t, Collection<String> liveColumns) {
+        List<Column> key = new ArrayList<>();
+        boolean swapped = false;
+        for (Column c : t.primaryKey()) {
+            var twin = liveColumns.contains(c.name()) ? java.util.Optional.<String>empty() : RestoreIdFill.idTwin(t.name(), c.name());
+            if (twin.isPresent() && liveColumns.contains(twin.get())) {
+                key.add(new Column(twin.get(), "bigint"));
+                swapped = true;
+            } else {
+                key.add(c);
+            }
+        }
+        return !swapped ? t : new ExportTable(t.schema(), t.table(), t.exportClass(), t.reason(), key, t.reassignedId(), t.references(),
+            t.triggers(), t.loadsAfter(), t.triggerMaintained(), t.notReferences(), t.seededKeys());
+    }
+
+    /**
+     * The key {@code t} has once every collection-name column of it is gone: {@link #keyedFor} against a store that holds only the id twins.
+     * A cursor the declared key does not decode may still be a cursor of this one (the drop move changes the key's types), so the export route
+     * accepts either before it opens a read; the read itself decodes against the key of its own snapshot.
+     */
+    public static List<Column> idTwinKey(ExportTable t) {
+        List<String> twins = new ArrayList<>();
+        for (Column c : t.primaryKey()) {
+            RestoreIdFill.idTwin(t.name(), c.name()).ifPresent(twins::add);
+        }
+        return keyedFor(t, twins).primaryKey();
     }
 
     /** {@code memory}, or {@code t1.scratch} for a table outside the {@code nexus} schema. */

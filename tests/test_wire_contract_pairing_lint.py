@@ -616,6 +616,63 @@ def test_the_report_mode_is_quiet_when_the_ledger_is_clean(tmp_path: pathlib.Pat
     assert not summary.exists()
 
 
+# ---------------------------------------------------------------------------
+# The report-only duplicate check (RDR-258 rule (h); incident 2026-12-06, a407cbc45a
+# re-added a stale copy of the 8777703c6c entry): a warning line, never an exit code.
+# ---------------------------------------------------------------------------
+
+_DUP_WARNING = "duplicate ledger entry for"
+
+
+def _entry(sha: str, note: str) -> str:
+    return f"- `{sha}` -- bead nexus-x -- engine tag `engine-service-v9.9.9` -- {note} [additive]\n"
+
+
+def _run_check(repo: pathlib.Path, ledger: pathlib.Path, capsys: pytest.CaptureFixture[str]) -> tuple[int, str]:
+    code = wctp.check(ledger_path=ledger, repo_root=repo)
+    return code, capsys.readouterr().err
+
+
+def test_a_duplicated_unshipped_sha_is_warned_with_its_lines_and_the_exit_status_is_unchanged(
+    tmp_path: pathlib.Path, capsys: pytest.CaptureFixture[str],
+) -> None:
+    repo, ledger, sha = _undeclared_pair_repo(tmp_path)
+    ledger.write_text(f"## Unshipped\n\n{_entry(sha, 'the current entry')}{_entry(sha, 'a stale older copy')}\n## Shipped\n")
+    code, err = _run_check(repo, ledger, capsys)
+    assert code == 0
+    assert f"{_DUP_WARNING} {sha} in ## Unshipped" in err and "lines 3, 4" in err
+    assert not _FINDING_HEADER.search(err), "a duplicate is a warning, never an UNDECLARED/STALE finding"
+
+    # Same exit status as the ledger without the duplicate, in a failing state too: the pair is undeclared and the
+    # duplicated entry (the tagged base commit) is stale.
+    stale = _git_in(repo, "rev-parse", "v1.0.0")
+    ledger.write_text(f"## Unshipped\n\n{_entry(stale, 'one')}{_entry(stale, 'two')}\n## Shipped\n")
+    code, err = _run_check(repo, ledger, capsys)
+    assert code == 1 and f"{_DUP_WARNING} {stale}" in err and re.search(r"UNDECLARED \(1\)", err)
+    ledger.write_text(f"## Unshipped\n\n{_entry(stale, 'one')}\n## Shipped\n")
+    code, err = _run_check(repo, ledger, capsys)
+    assert code == 1 and _DUP_WARNING not in err and re.search(r"UNDECLARED \(1\)", err)
+
+
+def test_a_ledger_with_no_duplicate_is_not_warned(tmp_path: pathlib.Path, capsys: pytest.CaptureFixture[str]) -> None:
+    repo, ledger, sha = _undeclared_pair_repo(tmp_path)
+    ledger.write_text(f"## Unshipped\n\n{_entry(sha, 'the pair')}\n## Shipped\n")
+    code, err = _run_check(repo, ledger, capsys)
+    assert code == 0 and _DUP_WARNING not in err
+
+
+def test_a_sha_repeated_only_under_shipped_is_not_warned(tmp_path: pathlib.Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """Shipped is append-at-release and multi-bullet by design (one bullet per route of one commit)."""
+    repo, ledger, sha = _undeclared_pair_repo(tmp_path)
+    shipped = "- `{s}` -- bead nexus-x -- shipped in `v9.9.9` -- engine half engine-service-v9.9.9 -- [additive] {n}\n"
+    ledger.write_text(
+        f"## Unshipped\n\n{_entry(sha, 'the pair')}\n## Shipped\n\n{shipped.format(s='c' * 10, n='route one')}{shipped.format(s='c' * 10, n='route two')}"
+    )
+    assert len(wctp.parse_ledger(ledger).shipped) == 1, "non-vacuity: both Shipped bullets parse, onto one key"
+    code, err = _run_check(repo, ledger, capsys)
+    assert code == 0 and _DUP_WARNING not in err
+
+
 def test_the_pre_push_lint_sweep_reports_like_the_push_gate() -> None:
     """scripts/meta_tests.py runs the lint bucket's meta-tests before a develop push; it agrees with the push gate (report).
     No other caller sets the mode, so unset keeps blocking everywhere else."""

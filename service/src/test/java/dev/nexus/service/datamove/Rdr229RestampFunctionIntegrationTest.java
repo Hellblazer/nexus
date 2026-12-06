@@ -25,6 +25,7 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.sql.Connection;
 import java.time.OffsetDateTime;
+import java.util.List;
 
 /**
  * RDR-229 P3.1 (nexus-p2m1x.17), fix round A, critique S1 / code review F4: the way back from an orphan. A stamp move that
@@ -277,14 +278,19 @@ class Rdr229RestampFunctionIntegrationTest {
     /** The function carries its own copy of the list (the name and id columns and the constraints per table): the TSV is the one list, this pins them equal. */
     @Test
     void theFunctionsListIsTheSameAsP31ChecksTsv() throws IOException {
-        String xml = Files.readString(java.nio.file.Path.of("src", "main", "resources", "db", "changelog", "vectors-071-collection-id-restamp.xml"));
+        for (String file : List.of("vectors-071-collection-id-restamp.xml", "vectors-092-rdr229-p41-restamp-dropped-column.xml")) {
+            assertListIsTheTsv(Files.readString(java.nio.file.Path.of("src", "main", "resources", "db", "changelog", file)), file);
+        }
+    }
+
+    private static void assertListIsTheTsv(String xml, String file) {
         int examined = 0;
         for (var c : StampMoveSpecs.checks()) {
             if (!c.validated()) {
                 continue;   // a HISTORY column: no CHECK, no stamp
             }
             String tuple = "('" + c.table() + "', '" + c.nameColumn() + "', '" + c.idColumn() + "', '" + c.constraint() + "', '" + c.kind() + "')";
-            assertThat(xml).as("rdr229_restamp lists %s", tuple).contains(tuple);
+            assertThat(xml).as("%s lists %s", file, tuple).contains(tuple);
             examined++;
         }
         assertThat(examined).as("non-vacuity: every CHECK of the list").isEqualTo(20);

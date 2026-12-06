@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (c) 2026 Hal Hildebrand. All rights reserved.
 # owner: engine
-# guards: nexus-1vogq, RDR-191; service/src/main/java/dev/nexus/service/http,src/nexus/db,src/nexus/catalog
+# guards: nexus-1vogq, RDR-191, 2026-12-06-duplicate-A8-entry, a407cbc45a; service/src/main/java/dev/nexus/service/http,src/nexus/db,src/nexus/catalog
 # class: U
 """Both-halves wire-contract tripwire (nexus-1vogq).
 
@@ -88,6 +88,12 @@ On a RELEASE tree (``pyproject.toml``'s version newer than the newest published
 ``v*`` tag) it fails if ``## Unshipped`` still holds an entry whose commit is an
 ancestor of HEAD: those entries ship in this release and go STALE the moment the
 tag exists. On any other tree it prints NOT-APPLICABLE and exits 0.
+
+Report-only duplicate check (RDR-258 rule (h), incident 2026-12-06): a sha that
+appears on two bullets of ``## Unshipped`` prints a ``WARNING`` line naming the
+sha and its line numbers on stderr. It never changes the exit code. ``## Shipped``
+is not checked: it is append-at-release and multi-bullet by design, while
+Unshipped is where a rewrite leaves a stale copy.
 
 Exit codes: ``0`` ledger and detected state agree (nothing undeclared, nothing
 stale); ``1`` undeclared and/or stale entries found; ``2`` git state could not
@@ -540,6 +546,36 @@ def parse_ledger(path: pathlib.Path) -> Ledger:
     return ledger
 
 
+def duplicate_unshipped_entries(
+    path: pathlib.Path,
+) -> list[tuple[str, tuple[int, ...]]]:
+    """Report-only accounting check: ``(sha, line numbers)`` for every sha that
+    appears on more than one bullet of the ``## Unshipped`` section.
+
+    :func:`parse_ledger` keys entries by sha, so a second bullet for one commit
+    silently replaces the first and no other gate sees it. The 2026-12-06
+    incident: a407cbc45a rewrote the P4.3 line and re-added a stale older copy
+    of the 8777703c6c entry beside the current one. Exact sha match only; the
+    same commit under an abbreviated and a full sha is not caught.
+
+    ``## Shipped`` is not checked: it is append-at-release and multi-bullet by
+    design (one bullet per route or change of one commit), while Unshipped is
+    where a rewrite leaves a stale copy.
+    """
+    if not path.is_file():
+        return []
+    seen: dict[str, list[int]] = {}
+    in_unshipped = False
+    for lineno, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+        if line.startswith("## "):
+            in_unshipped = line.startswith("## Unshipped")
+        elif in_unshipped:
+            m = _UNSHIPPED_RE.match(line)
+            if m:
+                seen.setdefault(m.group(1), []).append(lineno)
+    return [(sha, tuple(linenos)) for sha, linenos in seen.items() if len(linenos) > 1]
+
+
 def _sha_declared(sha: str, ledger: Ledger) -> bool:
     """A flagged full 40-char sha is declared if any ledger key -- Unshipped
     OR Shipped -- is a prefix of it (ledger entries may use abbreviated shas).
@@ -665,6 +701,15 @@ def check(
         return 2
 
     ledger = parse_ledger(path)
+    # Report mode (RDR-258 rule (h)): a warning line, never an exit-code change.
+    for sha, linenos in duplicate_unshipped_entries(path):
+        print(
+            f"WARNING (report only, exit status unchanged): duplicate ledger "
+            f"entry for {sha} in ## Unshipped of {path}, lines "
+            f"{', '.join(map(str, linenos))}; keep the current one and delete "
+            "the stale copy.",
+            file=sys.stderr,
+        )
     result = evaluate(flagged, ledger, newest, repo_root=root)
     if result is GIT_UNAVAILABLE:
         print(

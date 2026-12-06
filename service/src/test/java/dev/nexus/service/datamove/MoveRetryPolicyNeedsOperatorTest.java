@@ -68,6 +68,18 @@ class MoveRetryPolicyNeedsOperatorTest {
     }
 
     @Test
+    void anImmediateFailure_latchesOnTheFirst_andEntersOnce() {
+        var runs = new MoveRetryPolicy.OnCompleteRuns();
+        var first = runs.record("m", 1, false, true);
+        assertThat(first.latched()).as("an operator's object in the way: flagged on the first occurrence").isTrue();
+        assertThat(first.latchedBefore()).isFalse();
+        var second = runs.record("m", 2, false, true);
+        assertThat(second.latchedBefore()).as("the second does not page again").isTrue();
+        runs.forget("m");
+        assertThat(runs.record("m", 1, false, false).latched()).as("a plain transient does not latch").isFalse();
+    }
+
+    @Test
     void theRunLatchesAtThree_andOnlyAGapOrAResetOrAForgetClearsIt() {
         var runs = new MoveRetryPolicy.OnCompleteRuns();
         assertThat(runs.record("m", 1, true).latched()).isFalse();

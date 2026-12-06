@@ -148,4 +148,66 @@ class BuildWaitTest {
 
         assertThat(finisher.buildWait.defer(LABEL, TWO, BuildWait.Path.BEFORE_LOCKS).reason()).contains("overdue");
     }
+
+    // ── RDR-229 P4.1 (nexus-p2m1x.35), Sam 2026-12-05, ask rdr229-p41-row23-wait, choice 1: the P4.1 drop move waits too ─────────────────
+
+    private static final String P41 = P41DropMove.LABEL;
+
+    /** A P4.1-labelled move whose on_complete names nexus.chunks, as the Phase C resource does: chunk-family by its text. */
+    private static DataMove p41Move(String label, int statementTimeoutMs) {
+        return new DataMove(label, "t", "nexus", "catalog_collections", 10_000, 8_000, statementTimeoutMs, "v",
+            "the on_complete text names nexus.chunks: it drops the name column of the chunk family", null, null, null, 0, null, null, DataMove.DEFAULT_VERIFY_STATEMENT_TIMEOUT_MS);
+    }
+
+    @Test
+    void theP41DropMove_isChunkFamilyByItsOnComplete_butWaitsForBuildsInsteadOfEndingThem() {
+        DataMove move = p41Move(P41, 1_400);
+
+        assertThat(ChunkFamily.touches(move)).as("non-vacuity: its on_complete names nexus.chunks, so it is chunk-family").isTrue();
+        assertThat(ChunkFamily.waitsForIndexBuilds(move)).as("row 23 ruling: its completion waits for an in-flight build").isTrue();
+        assertThat(ChunkFamily.endsIndexBuilds(move)).as("and so it ends none").isFalse();
+        assertThat(ChunkFamily.waitsForIndexBuilds(p41Move(NameKeyDropMove.LABEL, 1_400))).as("the name-key drop move still does").isTrue();
+    }
+
+    @Test
+    void theWaitIsNamedByLabel_notByPrefix_soAnotherMoveOfThatFamilyStillEndsBuilds() {
+        for (String other : List.of("rdr229-p41-drop-later", "rdr229-p41-dro", "rdr229-p41", "RDR229-P41-DROP")) {
+            DataMove move = p41Move(other, 1_400);
+            assertThat(ChunkFamily.waitsForIndexBuilds(move)).as("%s is not the drop move", other).isFalse();
+            assertThat(ChunkFamily.endsIndexBuilds(move)).as("%s ends builds as every other chunk-family move does", other).isTrue();
+        }
+    }
+
+    @Test
+    void theP41DropMovesLockWaitIsHeldUnderTheDeadlockCheck_atTheRaisedStatementBoundToo() {
+        assertThat(VerifyingFinisher.lockTimeoutMs(p41Move(P41, 1_400))).as("the move's own bound: half of 1400 ms, the plan's lock_timeout 700").isEqualTo(700);
+        assertThat(VerifyingFinisher.lockTimeoutMs(4_000)).as("non-vacuity: unclamped, half of the raised bound is past the deadlock check").isEqualTo(2_000);
+        assertThat(VerifyingFinisher.lockTimeoutMs(p41Move(P41, 4_000)))
+            .as("a move that waits for builds is held under the ceiling at the raise rule's 4000 ms (rule: raise this move's timeout alone)")
+            .isEqualTo(VerifyingFinisher.WAITING_LOCK_TIMEOUT_CEILING_MS);
+    }
+
+    @Test
+    void aP41DeferralIsAQuietNoteThenAWarnPastSixHours_withoutEndingAnythingOrTouchingTheOtherMovesRun() {
+        BuildWait w = waitAt(T0);
+        w.defer(NameKeyDropMove.LABEL, TWO, BuildWait.Path.BEFORE_LOCKS);
+
+        var first = new MoveFinisher.Result[1];
+        List<ILoggingEvent> quiet = capture(() -> first[0] = w.defer(P41, TWO, BuildWait.Path.BEFORE_LOCKS));
+        assertThat(first[0].outcome()).isEqualTo(MoveFinisher.Outcome.BLOCKED);
+        assertThat(first[0].failure()).as("no failure for the handler: nothing counted, nothing paged, no build ended").isNull();
+        assertThat(first[0].reason()).contains("deferred_minutes=0").doesNotContain("overdue");
+        assertThat(quiet.get(0).getLevel()).isEqualTo(Level.INFO);
+
+        at(w, T0.plus(BuildWait.OVERDUE_AFTER).plusSeconds(60));
+        var late = new MoveFinisher.Result[1];
+        List<ILoggingEvent> loud = capture(() -> late[0] = w.defer(P41, TWO, BuildWait.Path.LOCK_WAIT));
+        assertThat(late[0].reason()).contains("overdue").contains("pids=4101,4102");
+        assertThat(MoveReasons.classOf(late[0].reason())).isEqualTo(MoveReasons.WAITING_FOR_BUILDS_OVERDUE);
+        assertThat(loud.get(0).getLevel()).isEqualTo(Level.WARN);
+
+        w.clear(P41);
+        assertThat(w.age(P41)).as("a completed or failed attempt ends the run").isNull();
+        assertThat(w.age(NameKeyDropMove.LABEL)).as("the other move's run is its own").isEqualTo(BuildWait.OVERDUE_AFTER.plusSeconds(60));
+    }
 }

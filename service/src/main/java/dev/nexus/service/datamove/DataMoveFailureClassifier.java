@@ -147,6 +147,24 @@ final class DataMoveFailureClassifier {
      * @param recorded the chunk errors the run recorded since the pass began (empty outside a CALL)
      * @param detail   the worker's own account of the failure, used where the stage says nothing more precise
      */
+    static Verdict classify(String label, Stage stage, SQLException raised, List<DataMoveRuns.RunError> recorded, String detail) {
+        if (operatorObject(label, stage, raised == null ? null : raised.getSQLState())) {
+            return Verdict.transientFailure(detail).resting(raised.getSQLState());
+        }
+        return classify(stage, raised, recorded, detail);
+    }
+
+    /**
+     * RDR-229 P4.1 (nexus-p2m1x.35, linda 2026-12-06): the one place a dependent-objects error (2BP01) is not final. The drop move's
+     * {@code on_complete} drops the name columns with RESTRICT, so an object outside the list, an operator's view or index that names a dropped
+     * column, stops it with 2BP01. The transaction rolled back whole, and the operator can remove the object, so the move is retried and flagged
+     * ({@link MoveRetryPolicy.OnCompleteRuns}, immediate) and completes on the tick after the object is gone. Scoped to that move's
+     * {@code on_complete}: every other move and stage keeps 2BP01 permanent, and a post-condition defect (P0001) stays permanent too.
+     */
+    static boolean operatorObject(String label, Stage stage, String sqlstate) {
+        return stage == Stage.ON_COMPLETE && P41DropMove.LABEL.equals(label) && "2BP01".equals(sqlstate);
+    }
+
     static Verdict classify(Stage stage, SQLException raised, List<DataMoveRuns.RunError> recorded, String detail) {
         // the SQLSTATE a decision rests on is the recorded chunk error's when there is one (byRecorded), else what was raised
         return decide(stage, raised, recorded, detail).resting(raised == null ? null : raised.getSQLState());

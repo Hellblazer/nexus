@@ -48,6 +48,7 @@ import json
 import os
 import re
 import subprocess
+import time
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
@@ -190,6 +191,16 @@ def collection_id_for(tenant_expr: str, collection: str) -> str:
 #: retry and raises.
 _ID_TWIN_RACE: re.Pattern[str] = re.compile(r'duplicate key value violates unique constraint "\w+_(?:cid_uq|pkey)"')
 
+#: A seed's psql failure that is a deadlock (40P01). The seed's conflict arm sets ``collection_id`` (and ``collection`` once gate 3
+#: holds), columns of a unique key, so it locks each existing row FOR UPDATE, in chash order. A concurrent manifest INSERT's
+#: ``fk_catalog_chunks_chunk`` check locks the same rows FOR KEY SHARE in manifest order; the two conflict, so a seed of a chash
+#: another file's manifest is being written for can close a cycle (CI run 47634426350: two byte-identical files indexed by the
+#: indexer's thread pool). The engine runs both of its writers of these rows under DeadlockRetry; the seed does the same.
+_DEADLOCK: re.Pattern[str] = re.compile(r"ERROR:\s+deadlock detected")
+
+#: Attempts of one seed script against a retryable failure: DeadlockRetry.MAX_ATTEMPTS.
+_SEED_ATTEMPTS: int = 4
+
 
 #: The metadata keys only the engine's quarantine functions write; the plain seed function refuses a chunk that carries one.
 _QUARANTINE_KEYS = ("quarantined_at", "quarantined_by", "reaper_quarantined_at", "origin_collection", "origin_collection_id")
@@ -311,13 +322,19 @@ def seed_chunks_direct(
     cmd = [str(Path(state["pg_bin"]) / "psql"), "-h", "127.0.0.1", "-p", str(state["pg_port"]),
            "-U", "nexus_svc", "-d", state["pg_dbname"], "-v", "ON_ERROR_STOP=1", "-q", "-f", "-"]
     env = {**os.environ, "PGCLIENTENCODING": "UTF8"}
-    proc = subprocess.run(cmd, input=script, capture_output=True, text=True, encoding="utf-8", timeout=130, env=env)
-    if proc.returncode != 0 and _ID_TWIN_RACE.search(proc.stderr):
+    for attempt in range(1, _SEED_ATTEMPTS + 1):
+        proc = subprocess.run(cmd, input=script, capture_output=True, text=True, encoding="utf-8", timeout=130, env=env)
+        if proc.returncode == 0:
+            break
         # RDR-229 P3.3b: a chunks leaf holds the name key and its id twin (<leaf>_cid_uq). ON CONFLICT on the name
         # key absorbs a conflict only on that key, so a concurrent seed of the same row (the indexer writes files from
         # a thread pool; identical files share a chash) trips the twin as a plain 23505. The engine's
         # TwinKeyUpsert retries once for the same reason; by now the winner has committed, so the name key arbitrates.
-        proc = subprocess.run(cmd, input=script, capture_output=True, text=True, encoding="utf-8", timeout=130, env=env)
+        # A deadlock (see _DEADLOCK) rolled the whole script back, so running it again is safe.
+        retryable = _DEADLOCK.search(proc.stderr) is not None or (attempt == 1 and _ID_TWIN_RACE.search(proc.stderr) is not None)
+        if not retryable or attempt == _SEED_ATTEMPTS:
+            break
+        time.sleep(0.05 * attempt)
     if proc.returncode != 0:
         raise RuntimeError(
             f"seed_chunks_direct: psql failed ({proc.returncode}) for tenant {tenant!r} "

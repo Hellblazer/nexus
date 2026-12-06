@@ -1,0 +1,267 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+    Bead nexus-p2m1x.35 (RDR-229 P4.1 phase C, round 4): nexus.rdr229_restamp skips a probe row whose name column the live table no longer has, and refuses (naming the CHECK
+    to validate) when the table has lost any name column.
+    Found by the round-4 red test (P41DropMoveStep2LegsIntegrationTest): after the real drop, with chunks_collection_id_not_null NOT VALID,
+    rdr229_restamp('chunks') raised 42703 (column t.collection does not exist). The plan's K-note amendment (T2 53272) supersedes the earlier
+    "no redefinition" line: the function itself is fixed, in this plain changeset and not in the on_complete.
+
+    NUMBER (plan K6): every new P4.1 changeset file takes its number after the .34 (stage B) branches land, or is renumbered at merge. This file is
+    vectors-092, the next free number on this base (develop's vectors-091 is the P4.3 reembed changeset, vectors-091-reembed-source-model.xml; this file was vectors-091
+    until the rebase onto it). Every place that names the number, to change together:
+      1. this file's name, and its changeset id vectors-092-1 (and this header);
+      2. the include and its comment in db.changelog-master.xml;
+      3. changelog/unreleased/nexus-p2m1x.35-restamp.md;
+      4. Rdr229RestampFunctionIntegrationTest#theFunctionsListIsTheSameAsP31ChecksTsv (the List.of of the two changelog file names);
+      5. the javadoc of P41DropMoveStep2LegsIntegrationTest#rdr229RestampOnChunksWithItsIdNotNullCheckNotValidAfterTheDropRefusesAndNamesTheCheckToValidate;
+      6. the class javadoc of Rdr229RestampDroppedNameColumnIntegrationTest.
+-->
+<databaseChangeLog
+    xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+    xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+        http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-4.4.xsd">
+
+    <changeSet id="vectors-092-1" author="nexus-p2m1x.35">
+        <comment>nexus-p2m1x.35 (RDR-229 P4.1 step 0, phase C, round 4): nexus.rdr229_restamp(p_table text) (vectors-071-1's body) probes only the name columns the live table still has, and refuses when the table has lost ANY of them. After the P4.1 drop move the four chunk-family tables (chunks, catalog_document_chunks, chunk_orphaned_at, topic_assignments) have no name column; a NOT VALID listed CHECK of one of them that the drop leaves (chunks_collection_id_not_null is a NOT_NULL row of the function's list) got the call past its guard, and the probe loop then read the dropped column (t.collection) and raised 42703. The loop now skips a NAME_ID row whose name column is absent from the live table (a pg_attribute check on the table's own oid, dropped columns excluded) and remembers that it did. After the loop, if any row was skipped, the function answers 'not registered: &lt;table&gt; has lost a name column (P4.1 dropped it), so a rerun of its stamp move could not read the table by name; the CHECK still NOT VALID (&lt;names&gt;) needs VALIDATE CONSTRAINT, since its id column survives' and registers nothing. It refuses on ANY skipped row, not only when every row was skipped: on a two-name table (chash_remap, reembed_jobs) with one name column gone and the sibling CHECK NOT VALID, probing the surviving column would find no orphan and register a rerun whose vectors-070 template names both columns, which could not run. The names are the listed CHECKs of the table that are NOT VALID, read by the third guard (string_agg, in name order); that guard's own answer, 'no CHECK of &lt;table&gt; is NOT VALID', is unchanged. A table that still has all its name columns, a table with no NAME_ID row (catalog_collections), and every other answer of vectors-071-1 are unchanged. The list, the SECURITY INVOKER, the REVOKE from PUBLIC and the probe bound are vectors-071-1's. Function definition only; DATA EFFECT: none (the function is created, not called; no row of any table is read or written). A plain changeset outside the drop move's on_complete, so the on_complete's time budget is untouched. The rollback restores vectors-071-1's body verbatim.</comment>
+        <sql splitStatements="false" stripComments="false"><![CDATA[
+CREATE OR REPLACE FUNCTION nexus.rdr229_restamp(p_table text) RETURNS text
+LANGUAGE plpgsql SET search_path = pg_catalog, nexus AS $f$
+DECLARE
+    v_base   text := 'rdr229-stamp-' || p_table;
+    v_n      integer;
+    v_tail   text;
+    v_done   timestamptz;
+    v_orphan boolean;
+    r        record;
+    v_ms     bigint;
+    v_step   bigint;
+    v_blocks bigint;
+    v_from   bigint;
+    v_deadline timestamptz;
+    v_skipped boolean := false;
+    v_notvalid text;
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM nexus.data_moves m WHERE m.label = v_base) THEN
+        RETURN 'not registered: ' || v_base || ' is not a registered stamp move';
+    END IF;
+    SELECT count(*) INTO v_n FROM nexus.data_moves m WHERE starts_with(m.label, v_base || '-rerun-');
+    v_tail := CASE WHEN v_n = 0 THEN v_base ELSE v_base || '-rerun-' || v_n END;
+    SELECT m.completed_at INTO v_done FROM nexus.data_moves m WHERE m.label = v_tail;
+    IF v_done IS NULL THEN
+        RETURN 'not registered: ' || v_tail || ' has not completed (it is open, paused or failed); nx doctor says which';
+    END IF;
+    SELECT string_agg(k.conname::text, ', ' ORDER BY k.conname) INTO v_notvalid FROM pg_catalog.pg_constraint k
+                    JOIN (VALUES
+        ('catalog_collections', 'superseded_by', 'superseded_by_id', 'catalog_collections_superseded_by_id_check', 'SUPERSEDED'),
+        ('chunks', 'collection', 'collection_id', 'chunks_collection_id_check', 'NAME_ID'),
+        ('chunks', '-', 'collection_id', 'chunks_collection_id_not_null', 'NOT_NULL'),
+        ('taxonomy_centroids', 'collection', 'collection_id', 'taxonomy_centroids_collection_id_check', 'NAME_ID'),
+        ('taxonomy_centroids', '-', 'collection_id', 'taxonomy_centroids_collection_id_not_null', 'NOT_NULL'),
+        ('catalog_document_chunks', 'collection', 'collection_id', 'catalog_document_chunks_collection_id_check', 'NAME_ID'),
+        ('chunk_orphaned_at', 'collection', 'collection_id', 'chunk_orphaned_at_collection_id_check', 'NAME_ID'),
+        ('topic_assignments', 'source_collection', 'source_collection_id', 'topic_assignments_source_collection_id_check', 'NAME_ID'),
+        ('document_aspects', 'collection', 'collection_id', 'document_aspects_collection_id_check', 'NAME_ID'),
+        ('topics', 'collection', 'collection_id', 'topics_collection_id_check', 'NAME_ID'),
+        ('taxonomy_meta', 'collection', 'collection_id', 'taxonomy_meta_collection_id_check', 'NAME_ID'),
+        ('document_highlights', 'collection', 'collection_id', 'document_highlights_collection_id_check', 'NAME_ID'),
+        ('canary_query_ring', 'collection', 'collection_id', 'canary_query_ring_collection_id_check', 'NAME_ID'),
+        ('aspect_extraction_queue', 'collection', 'collection_id', 'aspect_extraction_queue_collection_id_check', 'NAME_ID'),
+        ('catalog_documents', 'physical_collection', 'physical_collection_id', 'catalog_documents_physical_collection_id_check', 'NAME_ID'),
+        ('chash_remap', 'source_collection', 'source_collection_id', 'chash_remap_source_collection_id_check', 'NAME_ID'),
+        ('chash_remap', 'target_collection', 'target_collection_id', 'chash_remap_target_collection_id_check', 'NAME_ID'),
+        ('pdf_pipeline', 'collection', 'collection_id', 'pdf_pipeline_collection_id_check', 'NAME_ID'),
+        ('reembed_jobs', 'source_collection', 'source_collection_id', 'reembed_jobs_source_collection_id_check', 'NAME_ID'),
+        ('reembed_jobs', 'target_collection', 'target_collection_id', 'reembed_jobs_target_collection_id_check', 'NAME_ID')
+                    ) AS t(tbl, name_column, id_column, conname, kind) ON t.conname = k.conname
+                   WHERE t.tbl = p_table AND k.conrelid = to_regclass('nexus.' || quote_ident(p_table)) AND NOT k.convalidated;
+    IF v_notvalid IS NULL THEN
+        RETURN 'not registered: no CHECK of ' || p_table || ' is NOT VALID (or the table has none), so there is nothing to finish';
+    END IF;
+    v_ms := COALESCE(NULLIF(current_setting('nexus.rdr229_restamp_probe_ms', true), '')::bigint, 60000);
+    v_step := GREATEST(COALESCE(NULLIF(current_setting('nexus.rdr229_restamp_probe_blocks', true), '')::bigint, 8192), 1);
+    v_deadline := clock_timestamp() + v_ms * interval '1 millisecond';
+    SELECT max(pg_relation_size(pt.relid) / current_setting('block_size')::bigint) INTO v_blocks
+      FROM pg_partition_tree(to_regclass('nexus.' || quote_ident(p_table))) pt WHERE pt.isleaf;
+    v_blocks := COALESCE(v_blocks, pg_relation_size(to_regclass('nexus.' || quote_ident(p_table))) / current_setting('block_size')::bigint);
+    FOR r IN SELECT DISTINCT t.name_column, t.id_column
+               FROM (VALUES
+        ('catalog_collections', 'superseded_by', 'superseded_by_id', 'catalog_collections_superseded_by_id_check', 'SUPERSEDED'),
+        ('chunks', 'collection', 'collection_id', 'chunks_collection_id_check', 'NAME_ID'),
+        ('chunks', '-', 'collection_id', 'chunks_collection_id_not_null', 'NOT_NULL'),
+        ('taxonomy_centroids', 'collection', 'collection_id', 'taxonomy_centroids_collection_id_check', 'NAME_ID'),
+        ('taxonomy_centroids', '-', 'collection_id', 'taxonomy_centroids_collection_id_not_null', 'NOT_NULL'),
+        ('catalog_document_chunks', 'collection', 'collection_id', 'catalog_document_chunks_collection_id_check', 'NAME_ID'),
+        ('chunk_orphaned_at', 'collection', 'collection_id', 'chunk_orphaned_at_collection_id_check', 'NAME_ID'),
+        ('topic_assignments', 'source_collection', 'source_collection_id', 'topic_assignments_source_collection_id_check', 'NAME_ID'),
+        ('document_aspects', 'collection', 'collection_id', 'document_aspects_collection_id_check', 'NAME_ID'),
+        ('topics', 'collection', 'collection_id', 'topics_collection_id_check', 'NAME_ID'),
+        ('taxonomy_meta', 'collection', 'collection_id', 'taxonomy_meta_collection_id_check', 'NAME_ID'),
+        ('document_highlights', 'collection', 'collection_id', 'document_highlights_collection_id_check', 'NAME_ID'),
+        ('canary_query_ring', 'collection', 'collection_id', 'canary_query_ring_collection_id_check', 'NAME_ID'),
+        ('aspect_extraction_queue', 'collection', 'collection_id', 'aspect_extraction_queue_collection_id_check', 'NAME_ID'),
+        ('catalog_documents', 'physical_collection', 'physical_collection_id', 'catalog_documents_physical_collection_id_check', 'NAME_ID'),
+        ('chash_remap', 'source_collection', 'source_collection_id', 'chash_remap_source_collection_id_check', 'NAME_ID'),
+        ('chash_remap', 'target_collection', 'target_collection_id', 'chash_remap_target_collection_id_check', 'NAME_ID'),
+        ('pdf_pipeline', 'collection', 'collection_id', 'pdf_pipeline_collection_id_check', 'NAME_ID'),
+        ('reembed_jobs', 'source_collection', 'source_collection_id', 'reembed_jobs_source_collection_id_check', 'NAME_ID'),
+        ('reembed_jobs', 'target_collection', 'target_collection_id', 'reembed_jobs_target_collection_id_check', 'NAME_ID')
+                    ) AS t(tbl, name_column, id_column, conname, kind)
+              WHERE t.tbl = p_table AND t.kind = 'NAME_ID'
+    LOOP
+        -- P4.1 drops the name columns of the four chunk-family tables; a row whose name column the live table no longer has is not probed.
+        IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_attribute a
+                        WHERE a.attrelid = to_regclass('nexus.' || quote_ident(p_table)) AND a.attname = r.name_column
+                          AND a.attnum > 0 AND NOT a.attisdropped) THEN
+            v_skipped := true;
+            CONTINUE;
+        END IF;
+        v_from := 0;
+        LOOP
+            IF clock_timestamp() >= v_deadline THEN
+                RETURN 'not registered: the orphan probe of ' || p_table || ' did not finish within ' || v_ms || ' ms (' || LEAST(v_from, v_blocks)
+                    || ' of ' || v_blocks || ' blocks read); nothing was registered. Run it again, or give this session a longer bound first: '
+                    || 'SET nexus.rdr229_restamp_probe_ms = ' || (v_ms * 5) || ';';
+            END IF;
+            EXECUTE format('SELECT EXISTS (SELECT 1 FROM nexus.%1$I t WHERE t.ctid >= %4$L::tid AND t.ctid < %5$L::tid '
+                           'AND NULLIF(t.%2$I, '''') IS NOT NULL AND t.%3$I IS NULL '
+                           'AND NOT EXISTS (SELECT 1 FROM nexus.catalog_collections cc WHERE cc.tenant_id = t.tenant_id AND cc.name = t.%2$I))',
+                           p_table, r.name_column, r.id_column, '(' || v_from || ',0)', '(' || (v_from + v_step) || ',0)') INTO v_orphan;
+            IF v_orphan THEN
+                RETURN 'not registered: ' || p_table || ' still has an orphan row (a ' || r.name_column || ' that names no registry row of its tenant); '
+                    || 'register that collection or delete the row, then run this again';
+            END IF;
+            v_from := v_from + v_step;
+            EXIT WHEN v_from >= v_blocks;
+        END LOOP;
+    END LOOP;
+    IF v_skipped THEN
+        RETURN 'not registered: ' || p_table || ' has lost a name column (P4.1 dropped it), so a rerun of its stamp move could not read the table by name; '
+            || 'the CHECK still NOT VALID (' || v_notvalid || ') needs VALIDATE CONSTRAINT, since its id column survives';
+    END IF;
+    INSERT INTO nexus.data_moves (label, template, driving_schema, driving_table, chunk_size, sleep_ms, statement_timeout_ms,
+                                  verification, on_complete, changeset_id, supersedes)
+    SELECT v_base || '-rerun-' || (v_n + 1), b.template, b.driving_schema, b.driving_table, b.chunk_size, b.sleep_ms,
+           b.statement_timeout_ms, b.verification, b.on_complete, b.changeset_id, v_tail
+      FROM nexus.data_moves b WHERE b.label = v_base;
+    RETURN 'registered: ' || v_base || '-rerun-' || (v_n + 1);
+END
+$f$;
+REVOKE ALL ON FUNCTION nexus.rdr229_restamp(text) FROM PUBLIC;
+        ]]></sql>
+        <rollback>
+            <sql splitStatements="false" stripComments="false"><![CDATA[
+CREATE OR REPLACE FUNCTION nexus.rdr229_restamp(p_table text) RETURNS text
+LANGUAGE plpgsql SET search_path = pg_catalog, nexus AS $f$
+DECLARE
+    v_base   text := 'rdr229-stamp-' || p_table;
+    v_n      integer;
+    v_tail   text;
+    v_done   timestamptz;
+    v_orphan boolean;
+    r        record;
+    v_ms     bigint;
+    v_step   bigint;
+    v_blocks bigint;
+    v_from   bigint;
+    v_deadline timestamptz;
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM nexus.data_moves m WHERE m.label = v_base) THEN
+        RETURN 'not registered: ' || v_base || ' is not a registered stamp move';
+    END IF;
+    SELECT count(*) INTO v_n FROM nexus.data_moves m WHERE starts_with(m.label, v_base || '-rerun-');
+    v_tail := CASE WHEN v_n = 0 THEN v_base ELSE v_base || '-rerun-' || v_n END;
+    SELECT m.completed_at INTO v_done FROM nexus.data_moves m WHERE m.label = v_tail;
+    IF v_done IS NULL THEN
+        RETURN 'not registered: ' || v_tail || ' has not completed (it is open, paused or failed); nx doctor says which';
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_constraint k
+                    JOIN (VALUES
+        ('catalog_collections', 'superseded_by', 'superseded_by_id', 'catalog_collections_superseded_by_id_check', 'SUPERSEDED'),
+        ('chunks', 'collection', 'collection_id', 'chunks_collection_id_check', 'NAME_ID'),
+        ('chunks', '-', 'collection_id', 'chunks_collection_id_not_null', 'NOT_NULL'),
+        ('taxonomy_centroids', 'collection', 'collection_id', 'taxonomy_centroids_collection_id_check', 'NAME_ID'),
+        ('taxonomy_centroids', '-', 'collection_id', 'taxonomy_centroids_collection_id_not_null', 'NOT_NULL'),
+        ('catalog_document_chunks', 'collection', 'collection_id', 'catalog_document_chunks_collection_id_check', 'NAME_ID'),
+        ('chunk_orphaned_at', 'collection', 'collection_id', 'chunk_orphaned_at_collection_id_check', 'NAME_ID'),
+        ('topic_assignments', 'source_collection', 'source_collection_id', 'topic_assignments_source_collection_id_check', 'NAME_ID'),
+        ('document_aspects', 'collection', 'collection_id', 'document_aspects_collection_id_check', 'NAME_ID'),
+        ('topics', 'collection', 'collection_id', 'topics_collection_id_check', 'NAME_ID'),
+        ('taxonomy_meta', 'collection', 'collection_id', 'taxonomy_meta_collection_id_check', 'NAME_ID'),
+        ('document_highlights', 'collection', 'collection_id', 'document_highlights_collection_id_check', 'NAME_ID'),
+        ('canary_query_ring', 'collection', 'collection_id', 'canary_query_ring_collection_id_check', 'NAME_ID'),
+        ('aspect_extraction_queue', 'collection', 'collection_id', 'aspect_extraction_queue_collection_id_check', 'NAME_ID'),
+        ('catalog_documents', 'physical_collection', 'physical_collection_id', 'catalog_documents_physical_collection_id_check', 'NAME_ID'),
+        ('chash_remap', 'source_collection', 'source_collection_id', 'chash_remap_source_collection_id_check', 'NAME_ID'),
+        ('chash_remap', 'target_collection', 'target_collection_id', 'chash_remap_target_collection_id_check', 'NAME_ID'),
+        ('pdf_pipeline', 'collection', 'collection_id', 'pdf_pipeline_collection_id_check', 'NAME_ID'),
+        ('reembed_jobs', 'source_collection', 'source_collection_id', 'reembed_jobs_source_collection_id_check', 'NAME_ID'),
+        ('reembed_jobs', 'target_collection', 'target_collection_id', 'reembed_jobs_target_collection_id_check', 'NAME_ID')
+                    ) AS t(tbl, name_column, id_column, conname, kind) ON t.conname = k.conname
+                   WHERE t.tbl = p_table AND k.conrelid = to_regclass('nexus.' || quote_ident(p_table)) AND NOT k.convalidated) THEN
+        RETURN 'not registered: no CHECK of ' || p_table || ' is NOT VALID (or the table has none), so there is nothing to finish';
+    END IF;
+    v_ms := COALESCE(NULLIF(current_setting('nexus.rdr229_restamp_probe_ms', true), '')::bigint, 60000);
+    v_step := GREATEST(COALESCE(NULLIF(current_setting('nexus.rdr229_restamp_probe_blocks', true), '')::bigint, 8192), 1);
+    v_deadline := clock_timestamp() + v_ms * interval '1 millisecond';
+    SELECT max(pg_relation_size(pt.relid) / current_setting('block_size')::bigint) INTO v_blocks
+      FROM pg_partition_tree(to_regclass('nexus.' || quote_ident(p_table))) pt WHERE pt.isleaf;
+    v_blocks := COALESCE(v_blocks, pg_relation_size(to_regclass('nexus.' || quote_ident(p_table))) / current_setting('block_size')::bigint);
+    FOR r IN SELECT DISTINCT t.name_column, t.id_column
+               FROM (VALUES
+        ('catalog_collections', 'superseded_by', 'superseded_by_id', 'catalog_collections_superseded_by_id_check', 'SUPERSEDED'),
+        ('chunks', 'collection', 'collection_id', 'chunks_collection_id_check', 'NAME_ID'),
+        ('chunks', '-', 'collection_id', 'chunks_collection_id_not_null', 'NOT_NULL'),
+        ('taxonomy_centroids', 'collection', 'collection_id', 'taxonomy_centroids_collection_id_check', 'NAME_ID'),
+        ('taxonomy_centroids', '-', 'collection_id', 'taxonomy_centroids_collection_id_not_null', 'NOT_NULL'),
+        ('catalog_document_chunks', 'collection', 'collection_id', 'catalog_document_chunks_collection_id_check', 'NAME_ID'),
+        ('chunk_orphaned_at', 'collection', 'collection_id', 'chunk_orphaned_at_collection_id_check', 'NAME_ID'),
+        ('topic_assignments', 'source_collection', 'source_collection_id', 'topic_assignments_source_collection_id_check', 'NAME_ID'),
+        ('document_aspects', 'collection', 'collection_id', 'document_aspects_collection_id_check', 'NAME_ID'),
+        ('topics', 'collection', 'collection_id', 'topics_collection_id_check', 'NAME_ID'),
+        ('taxonomy_meta', 'collection', 'collection_id', 'taxonomy_meta_collection_id_check', 'NAME_ID'),
+        ('document_highlights', 'collection', 'collection_id', 'document_highlights_collection_id_check', 'NAME_ID'),
+        ('canary_query_ring', 'collection', 'collection_id', 'canary_query_ring_collection_id_check', 'NAME_ID'),
+        ('aspect_extraction_queue', 'collection', 'collection_id', 'aspect_extraction_queue_collection_id_check', 'NAME_ID'),
+        ('catalog_documents', 'physical_collection', 'physical_collection_id', 'catalog_documents_physical_collection_id_check', 'NAME_ID'),
+        ('chash_remap', 'source_collection', 'source_collection_id', 'chash_remap_source_collection_id_check', 'NAME_ID'),
+        ('chash_remap', 'target_collection', 'target_collection_id', 'chash_remap_target_collection_id_check', 'NAME_ID'),
+        ('pdf_pipeline', 'collection', 'collection_id', 'pdf_pipeline_collection_id_check', 'NAME_ID'),
+        ('reembed_jobs', 'source_collection', 'source_collection_id', 'reembed_jobs_source_collection_id_check', 'NAME_ID'),
+        ('reembed_jobs', 'target_collection', 'target_collection_id', 'reembed_jobs_target_collection_id_check', 'NAME_ID')
+                    ) AS t(tbl, name_column, id_column, conname, kind)
+              WHERE t.tbl = p_table AND t.kind = 'NAME_ID'
+    LOOP
+        v_from := 0;
+        LOOP
+            IF clock_timestamp() >= v_deadline THEN
+                RETURN 'not registered: the orphan probe of ' || p_table || ' did not finish within ' || v_ms || ' ms (' || LEAST(v_from, v_blocks)
+                    || ' of ' || v_blocks || ' blocks read); nothing was registered. Run it again, or give this session a longer bound first: '
+                    || 'SET nexus.rdr229_restamp_probe_ms = ' || (v_ms * 5) || ';';
+            END IF;
+            EXECUTE format('SELECT EXISTS (SELECT 1 FROM nexus.%1$I t WHERE t.ctid >= %4$L::tid AND t.ctid < %5$L::tid '
+                           'AND NULLIF(t.%2$I, '''') IS NOT NULL AND t.%3$I IS NULL '
+                           'AND NOT EXISTS (SELECT 1 FROM nexus.catalog_collections cc WHERE cc.tenant_id = t.tenant_id AND cc.name = t.%2$I))',
+                           p_table, r.name_column, r.id_column, '(' || v_from || ',0)', '(' || (v_from + v_step) || ',0)') INTO v_orphan;
+            IF v_orphan THEN
+                RETURN 'not registered: ' || p_table || ' still has an orphan row (a ' || r.name_column || ' that names no registry row of its tenant); '
+                    || 'register that collection or delete the row, then run this again';
+            END IF;
+            v_from := v_from + v_step;
+            EXIT WHEN v_from >= v_blocks;
+        END LOOP;
+    END LOOP;
+    INSERT INTO nexus.data_moves (label, template, driving_schema, driving_table, chunk_size, sleep_ms, statement_timeout_ms,
+                                  verification, on_complete, changeset_id, supersedes)
+    SELECT v_base || '-rerun-' || (v_n + 1), b.template, b.driving_schema, b.driving_table, b.chunk_size, b.sleep_ms,
+           b.statement_timeout_ms, b.verification, b.on_complete, b.changeset_id, v_tail
+      FROM nexus.data_moves b WHERE b.label = v_base;
+    RETURN 'registered: ' || v_base || '-rerun-' || (v_n + 1);
+END
+$f$;
+REVOKE ALL ON FUNCTION nexus.rdr229_restamp(text) FROM PUBLIC;
+            ]]></sql>
+        </rollback>
+    </changeSet>
+
+</databaseChangeLog>

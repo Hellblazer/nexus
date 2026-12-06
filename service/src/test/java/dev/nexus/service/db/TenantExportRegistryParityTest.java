@@ -309,9 +309,11 @@ class TenantExportRegistryParityTest {
 
     static List<String> primaryKeyMismatches(Map<String, LiveTable> live, List<ExportTable> tables) {
         List<String> wrong = new ArrayList<>();
-        byName(tables).forEach((name, e) -> {
+        byName(tables).forEach((name, declared) -> {
             LiveTable t = live.get(name);
             if (t == null) return;
+            // RDR-229 P4.1: the entry keys on the id column where the name column is gone (TenantExport#keyedFor), as the export reads it
+            ExportTable e = TenantExport.keyedFor(declared, t.columns().keySet());
             List<Column> expected = new ArrayList<>();
             t.primaryKey().forEach(c -> expected.add(new Column(c, t.columns().get(c).type())));
             if (t.primaryKey().isEmpty()) {

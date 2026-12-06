@@ -103,17 +103,27 @@ final class ImportTestEnv implements AutoCloseable {
     }
 
     /**
-     * An engine on the schema RDR-229 P4.1 leaves, as {@link Rdr229PostDropSchemaFixture} shapes it (P41-A6; T2 nexus/rdr229-p41-plan-2026-12-05,
-     * Phase 0): a store the real boot walked and stamped ({@code bootPreDropStore}), then the fixture's {@code shape} by direct DDL, then
-     * {@link #dropStaleTriggers}. The shape-only opt-out of the fixture's latch check is the right one here: no engine of this env ever
+     * An engine on the schema RDR-229 P4.1 leaves (P41-A6/P41-C; T2 nexus/rdr229-p41-plan-2026-12-05): a store the real boot walked and stamped
+     * ({@code bootPreDropStore}), then the drop move's REAL {@code on_complete} ({@link P41RealDrop}: the chunk family's name columns, the surviving
+     * trigger bodies, the key rename), which is post2; post5 is then the fixture's shape on top of it (the other thirteen name columns and the
+     * registry's, which Phases E and F drop). The shape-only opt-out of the fixture's latch check is the right one here: no engine of this env ever
      * latched, and the subject is a restore onto the shape, not the engine's boot.
      */
     static ImportTestEnv startPostDrop(Rdr229PostDropSchemaFixture.Shape shape) throws Exception {
         PostgreSQLContainer<?> pg = BootedSchema.startContainer();
         try (Connection su = pg.createConnection("")) {
             Rdr229PostDropSchemaFixture.bootPreDropStore(su);
+            dev.nexus.service.datamove.P41RealDrop.apply(su);
             Rdr229PostDropSchemaFixture.applyShapeOnly(shape, su);
-            dropStaleTriggers(su);
+        }
+        return serve(pg, null, false);
+    }
+
+    /** The stamped pre-drop store ({@code bootPreDropStore}) served as it is, so a test can run the drop move's real {@code on_complete} itself, later. */
+    static ImportTestEnv startStampedPreDrop() throws Exception {
+        PostgreSQLContainer<?> pg = BootedSchema.startContainer();
+        try (Connection su = pg.createConnection("")) {
+            Rdr229PostDropSchemaFixture.bootPreDropStore(su);
         }
         return serve(pg, null, false);
     }

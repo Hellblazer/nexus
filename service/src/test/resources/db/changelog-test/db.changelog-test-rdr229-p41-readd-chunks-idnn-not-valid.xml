@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+    RDR-229 P4.1 Phase C round 4 (nexus-p2m1x.35, P41-C; Sam's rule nexus-zrcj7: no SQL strings in Java, tests included): puts the id NOT NULL
+    CHECK of nexus.chunks (chunks_collection_id_not_null, CHECK (collection_id IS NOT NULL), a P3.1 CHECK: the NOT_NULL row of p31-checks.tsv) back NOT VALID when the table lacks
+    it, for the nexus.rdr229_restamp test that runs after the drop move's real on_complete. jOOQ has no ADD CONSTRAINT ... NOT VALID. The caller drops
+    the constraint first (jOOQ can) and validates it afterwards (PgContainerHelper#validateConstraintStandalone). No parameters. Run as the
+    superuser on the test's own container. runAlways, bookkeeping in its own table.
+-->
+<databaseChangeLog
+    xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+    xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+        http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-4.4.xsd">
+
+    <changeSet id="rdr229-p41-readd-chunks-idnn" author="nexus-p2m1x.35" runAlways="true">
+        <preConditions onFail="MARK_RAN">
+            <sqlCheck expectedResult="0">
+                SELECT count(*) FROM pg_constraint
+                 WHERE conrelid = 'nexus.chunks'::regclass AND conname = 'chunks_collection_id_not_null'
+            </sqlCheck>
+        </preConditions>
+        <sql>ALTER TABLE nexus.chunks ADD CONSTRAINT chunks_collection_id_not_null CHECK (collection_id IS NOT NULL) NOT VALID</sql>
+    </changeSet>
+</databaseChangeLog>

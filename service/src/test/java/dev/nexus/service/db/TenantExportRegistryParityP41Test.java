@@ -11,6 +11,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import dev.nexus.service.PgContainerHelper;
 import dev.nexus.service.datamove.BootedSchema;
+import dev.nexus.service.datamove.P41RealDrop;
+import dev.nexus.service.datamove.Rdr229PostDropSchemaFixture;
 import dev.nexus.service.db.TenantExport.Column;
 import dev.nexus.service.db.TenantExport.ExportTable;
 import dev.nexus.service.db.TenantExportRegistryParityTest.LiveColumn;
@@ -142,6 +144,42 @@ class TenantExportRegistryParityP41Test {
         assertThat(primaryKeyMismatches(post, declared)).singleElement().asString().startsWith("chunks: live has no primary key");
         // the shape with a primary key is judged by it, as before
         assertThat(primaryKeyMismatches(live, TenantExport.TABLES)).isEmpty();
+    }
+
+    /**
+     * P41-C: on the store the drop move's REAL {@code on_complete} leaves, every entry keys on the key the live table has: the chunk family's
+     * name key is gone with its column, and {@link TenantExport#keyedFor} reads the id key in its place ({@code chunks}: the id UNIQUE with every
+     * column guaranteed, no primary key; {@code chunk_orphaned_at}: the primary key the move adds). The booted schema (before the drop) is judged
+     * by the name key, as it always was.
+     */
+    @Test
+    void onTheStoreTheRealDropMoveLeavesTheChunkFamilyKeysOnItsIdColumnsAndEveryEntryMatchesItsLiveKey() throws Exception {
+        PostgreSQLContainer<?> dropped = BootedSchema.startContainer();
+        try (Connection su = dropped.createConnection("")) {
+            Rdr229PostDropSchemaFixture.bootPreDropStore(su);
+            P41RealDrop.apply(su);
+            Map<String, LiveTable> post = TenantExportRegistryParityTest.readLiveRlsTables(DSL.using(su, SQLDialect.POSTGRES));
+            assertThat(post.get("chunks").columns()).as("non-vacuity: the name column went with the move").doesNotContainKey("collection");
+            assertThat(post.get("chunks").primaryKey()).as("chunks has no primary key after the move (Q1)").isEmpty();
+            assertThat(post.get("chunk_orphaned_at").primaryKey()).as("the move adds chunk_orphaned_at's id primary key")
+                .containsExactly("tenant_id", "collection_id", "chash");
+            Map<String, List<String>> keyed = new TreeMap<>();
+            for (ExportTable t : TenantExport.TABLES) {
+                LiveTable live = post.get(t.name());
+                if (live == null) continue;
+                keyed.put(t.name(), TenantExport.keyedFor(t, live.columns().keySet()).primaryKey().stream().map(Column::name).toList());
+            }
+            assertThat(keyed.get("chunks")).containsExactly("tenant_id", "collection_id", "chash", "embedding_model");
+            assertThat(keyed.get("chunk_orphaned_at")).containsExactly("tenant_id", "collection_id", "chash");
+            assertThat(keyed.get("catalog_document_chunks")).as("the manifest's key never named the collection")
+                .containsExactly("tenant_id", "doc_id", "position");
+            assertThat(primaryKeyMismatches(post, TenantExport.TABLES)).as("every entry's effective key is the live one").isEmpty();
+            // the declared (name) key on its own names a column this shape does not have: the keyed read is what makes it right
+            assertThat(TenantExport.exportable("chunks").orElseThrow().primaryKey()).extracting(Column::name)
+                .anySatisfy(n -> assertThat(post.get("chunks").columns()).as("declared key column %s", n).doesNotContainKey(n));
+        } finally {
+            dropped.stop();
+        }
     }
 
     private static final List<String> ID_KEY = List.of("tenant_id", "collection_id", "chash", "embedding_model");

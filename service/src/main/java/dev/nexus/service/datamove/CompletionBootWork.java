@@ -532,17 +532,35 @@ public final class CompletionBootWork implements AutoCloseable {
      * three gates, which are not work ({@link CompletionBootWork}): a restart is the one step an operator takes, and it is what the entry names.
      */
     private void publishRestartEntry(CompletionCheck.Result result) {
+        String what = null;
+        String why = "nothing is lost: the restart is the step that applies them";
         if (result.restartNeeded()) {
-            String what = "restart the engine once: it applies the P3.5b changesets that a collection rename waits for ("
+            what = "restart the engine once: it applies the P3.5b changesets that a collection rename waits for ("
                 + result.rename().missing().size() + " of " + result.rename().listed() + " not applied yet)";
+        } else if (result.p41RestartNeeded()) {
+            what = p41RestartText(result.rename().p41());
+            why = "nothing is lost: the drop of the collection-name columns has completed, and the restart is the step that applies the rest of P4.1";
+        }
+        if (what != null) {
             if (registry.snapshot().stream().anyMatch(e -> RESTART_ENTRY_ID.equals(e.id()))) {
                 registry.update(RESTART_ENTRY_ID, what, null, null, null);   // keeps startedAt: a sample is not a new run
             } else {
-                registry.register(RESTART_ENTRY_ID, what, null, null, null, true, "nothing is lost: the restart is the step that applies them");
+                registry.register(RESTART_ENTRY_ID, what, null, null, null, true, why);
             }
         } else {
             registry.finish(RESTART_ENTRY_ID);
         }
+    }
+
+    /** How many pending ids the entry names before it says "and N more": the text rides {@code /v1/status}, so it stays short. */
+    static final int P41_NAMED = 8;
+
+    /** RDR-229 P4.1 (Phase D): the entry that asks for the one restart after the drop move, naming the changesets that wait for it. */
+    static String p41RestartText(CompletionCheck.P41Restart p41) {
+        java.util.List<String> missing = p41.missing();
+        String named = String.join(", ", missing.subList(0, Math.min(P41_NAMED, missing.size())));
+        return "restart the engine once: it applies the P4.1 changesets that wait for the drop move (" + missing.size() + " of " + p41.listed()
+            + " not applied yet: " + named + (missing.size() > P41_NAMED ? " and " + (missing.size() - P41_NAMED) + " more" : "") + ")";
     }
 
     /** One table whose stamp is done and whose CHECK(s) are still NOT VALID: every such constraint of it, with the summed counts. */

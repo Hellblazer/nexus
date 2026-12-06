@@ -87,9 +87,11 @@ def test_cli_exits_1_naming_the_hold_and_0_when_clear(tmp_path: Path) -> None:
 def test_this_repos_holds_file_parses_and_holds_only_what_it_names() -> None:
     # vectors-030-1 was released for the RDR-225 engine cut (nexus-3wh8d.20: .19 closed, PITR-fork rehearsal
     # recorded in T2 nexus_rdr/225-rehearsal-2026-10-07, Sam's go). A new hold adds its line and updates this list.
-    # catalog-054-1 (RDR-229 P4.2, nexus-p2m1x.36) is held until every Phase 3 bead is deployed on both production tenants.
+    # catalog-054-1 (RDR-229 P4.2, nexus-p2m1x.36) was released on Sam's ruling (T2 nexus [53832]) after the production
+    # read showed every Phase 3 move complete on both tenants (T2 conexus [53828]).
     held = crh.check(REPO)
-    assert [h.changeset for h in held] == ["catalog-054-1"], held
+    # vectors-093-1 (RDR-229 P4.1 arming table, nexus-p2m1x.35) is held until the cloud deploy carries the arming setting ON (its line names the lift).
+    assert [h.changeset for h in held] == ["vectors-093-1"], held
 
 
 def test_a_changeset_mentioned_only_in_an_xml_comment_is_not_defined(tmp_path: Path) -> None:
@@ -99,3 +101,21 @@ def test_a_changeset_mentioned_only_in_an_xml_comment_is_not_defined(tmp_path: P
     root = _tree(tmp_path, "vectors-030-1 nexus-3wh8d.28 one-way walk\n", {"a.xml": commented})
     with pytest.raises(crh.HoldsError, match="vectors-030-1"):
         crh.check(root)
+
+
+_ARMING = "vectors-093-1"
+
+
+def test_deleting_the_arming_hold_line_releases_the_changeset(tmp_path: Path) -> None:
+    # nexus-p2m1x.35 (fix round 1, item 1): the documented lift is "delete the line in a reviewed commit". A tree that defines the
+    # arming changeset and carries no hold line for it is released: nothing held, exit 0. (A MUST_BE_HELD list made this exit 2 forever.)
+    root = _tree(tmp_path, "# nothing held\n", {"a.xml": _CL.format(id="other-1"), "b.xml": _CL.format(id=_ARMING)})
+    assert crh.check(root) == []
+    r = subprocess.run([sys.executable, str(SCRIPT), "--root", str(root)], capture_output=True, text=True)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "RELEASE_HOLDS_CLEAR" in r.stdout
+
+
+def test_the_arming_changeset_with_its_hold_line_is_held(tmp_path: Path) -> None:
+    root = _tree(tmp_path, f"{_ARMING} nexus-p2m1x.35 lift when the deploy has the setting on\n", {"b.xml": _CL.format(id=_ARMING)})
+    assert [h.changeset for h in crh.check(root)] == [_ARMING]

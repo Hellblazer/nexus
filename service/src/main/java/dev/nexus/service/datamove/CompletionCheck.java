@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Hal Hildebrand. All rights reserved.
 package dev.nexus.service.datamove;
 
+import dev.nexus.service.db.P41DropGuard;
 import dev.nexus.service.db.PgSession;
 import dev.nexus.service.vectors.LeafIndexPass;
 import dev.nexus.service.vectors.Rdr229SwapMove;
@@ -131,6 +132,22 @@ public final class CompletionCheck {
         return Map.copyOf(m);
     }
 
+    /**
+     * RDR-229 P4.1: the drop move renames the manifest's id key ({@link Rdr229SwapMove#MANIFEST_KEY_AFTER_P41_DROP}). Once the move's
+     * {@code completed_at} is set only the new name is read, so a completed move whose key kept the old name reads as missing; before it, the
+     * old name. There is no window between the two: the move is bounded (statement_timeout {@link P41DropMove#STATEMENT_TIMEOUT_MS}), so
+     * {@code VerifyingFinisher} runs its {@code on_complete} in the transaction that writes {@code completed_at}, and a bounded move's
+     * {@code completed_at} is written nowhere else. Any other key is returned as it is.
+     */
+    private static ConstraintRef p41ManifestKey(ConstraintRef ref, boolean p41Dropped) {
+        if (!p41Dropped || !ref.table().equals(MANIFEST_TABLE) || !ref.constraint().equals(Rdr229SwapMove.childKeyConstraint(MANIFEST_TABLE))) {
+            return ref;
+        }
+        return new ConstraintRef(ref.table(), Rdr229SwapMove.MANIFEST_KEY_AFTER_P41_DROP);
+    }
+
+    private static final String MANIFEST_TABLE = "catalog_document_chunks";
+
     /** The labels each gate reads. A later release adds its labels here (and to the test that pins the set). */
     public record ReadSet(List<String> gate1Labels, List<String> gate2Labels) {
         public ReadSet {
@@ -254,14 +271,20 @@ public final class CompletionCheck {
      * and {@code missing}: the P3.5b changeset ids the list names ({@link P35bChangesets}) and those {@code databasechangelog} does
      * not record as applied. A missing or empty list is refused: {@link #p35bApplied} is false then.
      */
-    public record RenameState(boolean dropMoveComplete, int listed, List<String> missing, boolean unreadable) {
+    public record RenameState(boolean dropMoveComplete, int listed, List<String> missing, boolean unreadable, P41Restart p41) {
         public RenameState {
             missing = List.copyOf(missing);
+            p41 = p41 == null ? P41Restart.NONE : p41;
+        }
+
+        /** A state that was read, with no P4.1 restart read. */
+        public RenameState(boolean dropMoveComplete, int listed, List<String> missing, boolean unreadable) {
+            this(dropMoveComplete, listed, missing, unreadable, P41Restart.NONE);
         }
 
         /** A state that was read. */
         public RenameState(boolean dropMoveComplete, int listed, List<String> missing) {
-            this(dropMoveComplete, listed, missing, false);
+            this(dropMoveComplete, listed, missing, false, P41Restart.NONE);
         }
 
         /**
@@ -276,6 +299,26 @@ public final class CompletionCheck {
         /** Every changeset of a non-empty list has applied. */
         public boolean p35bApplied() {
             return listed > 0 && missing.isEmpty();
+        }
+    }
+
+    /**
+     * RDR-229 P4.1 (nexus-p2m1x.35, Phase D, design step 3): the changesets that apply only at a boot after the drop move completes ({@link P41RestartChangesets}:
+     * step 4's per-table changesets and step 5's registry changeset) and which of them {@code databasechangelog} does not record as applied. {@code dropMoveComplete}:
+     * {@link P41DropMove#LABEL} has {@code completed_at}. An empty list means nothing is pending a restart; a restart cannot fix a list that is wrong, so
+     * there is no "missing list" state here.
+     */
+    public record P41Restart(boolean dropMoveComplete, int listed, List<String> missing) {
+        public P41Restart {
+            missing = List.copyOf(missing);
+        }
+
+        /** Not read, or built by hand: nothing pending. */
+        public static final P41Restart NONE = new P41Restart(false, 0, List.of());
+
+        /** The drop move has completed and a listed changeset has not applied: one restart applies it. */
+        public boolean pending() {
+            return dropMoveComplete && listed > 0 && !missing.isEmpty();
         }
     }
 
@@ -452,6 +495,14 @@ public final class CompletionCheck {
             return gate1 && rename.listed() > 0 && !rename.p35bApplied();
         }
 
+        /**
+         * RDR-229 P4.1 (Phase D): the drop move has completed and a changeset that applies only at a boot after it has not applied. Not read while the rename's
+         * own read failed ({@code rename.unreadable()}): an unreadable sample does not ask for a restart.
+         */
+        public boolean p41RestartNeeded() {
+            return !rename.unreadable() && rename.p41().pending();
+        }
+
         public List<LabelState> incomplete() {
             return labels.stream().filter(l -> !l.satisfied()).toList();
         }
@@ -619,6 +670,17 @@ public final class CompletionCheck {
     static Result evaluate(DSLContext ctx, ReadSet readSet, Gate3Source gate3, ViolatorCounter counter,
                            List<java.util.function.Predicate<DSLContext>> gate3Extras, LatchWriter latchWriter,
                            java.util.function.Supplier<Set<String>> p35b) {
+        return evaluate(ctx, readSet, gate3, counter, gate3Extras, latchWriter, p35b, P41RestartChangesets.resource());
+    }
+
+    /**
+     * As above, with the P4.1 changesets that wait for a boot after the drop move supplied by {@code p41} ({@link P41RestartChangesets#resource()} in
+     * production; a test passes its own list).
+     */
+    static Result evaluate(DSLContext ctx, ReadSet readSet, Gate3Source gate3, ViolatorCounter counter,
+                           List<java.util.function.Predicate<DSLContext>> gate3Extras, LatchWriter latchWriter,
+                           java.util.function.Supplier<Set<String>> p35b, java.util.function.Supplier<Set<String>> p41) {
+        Objects.requireNonNull(p41, "p41");
         Objects.requireNonNull(gate3Extras, "gate3Extras");
         Objects.requireNonNull(latchWriter, "latchWriter");
         Objects.requireNonNull(readSet, "readSet");
@@ -654,11 +716,12 @@ public final class CompletionCheck {
         boolean idOnly = registryIdOnly(ctx, tables, supersededByColumn, checkValidated.get(SUPERSEDED_BY_CHECK));
 
         List<Violators> violators = new ArrayList<>();
+        boolean p41Dropped = complete(ctx, P41DropGuard.LABEL, moves, new HashSet<>());   // once per pass: every label reads the same manifest key name
         Set<String> labelsRead = new LinkedHashSet<>(readSet.gate1Labels());
         labelsRead.addAll(readSet.gate2Labels());
         Map<String, LabelState> states = new LinkedHashMap<>();
         for (String label : labelsRead) {
-            states.put(label, labelState(ctx, label, moves, checksByTable, tables, checkValidated, twinValidated, nameColumns, counter, violators));
+            states.put(label, labelState(ctx, label, moves, checksByTable, tables, checkValidated, twinValidated, nameColumns, p41Dropped, counter, violators));
         }
 
         boolean gate1 = supersededByPresent
@@ -727,7 +790,7 @@ public final class CompletionCheck {
         }
         return new Result(gate1, gate2, gate3Holds, List.copyOf(states.values()), List.copyOf(checks), supersededByPresent,
             waiting, List.copyOf(violators), List.copyOf(uncovered), why, danglingTombstones(ctx, tables, null, idOnly), pciNotApplicable,
-            latch.isPresent(), idInvalid, latch.orElse(false), readRenameState(ctx, moves, p35b));
+            latch.isPresent(), idInvalid, latch.orElse(false), readRenameState(ctx, moves, p35b, p41));
     }
 
     /** The most quarantine chunks without the origin key the probe counts: it stops there (it needs existence, and a count to report). */
@@ -811,15 +874,17 @@ public final class CompletionCheck {
      * {@link #renameState} under {@link #READINESS_READ_TIMEOUT_MS}, total: any failure or timeout, of the list or of the database, is
      * {@link RenameState#UNREADABLE} and never an exception or a NONE (a sample that threw would leave the last answer standing; this one says so).
      */
-    private static RenameState readRenameState(DSLContext ctx, Map<String, Move> moves, java.util.function.Supplier<Set<String>> p35b) {
+    private static RenameState readRenameState(DSLContext ctx, Map<String, Move> moves, java.util.function.Supplier<Set<String>> p35b,
+                                               java.util.function.Supplier<Set<String>> p41) {
         Integer original = networkTimeoutOf(ctx);   // the session's own bound, read before setLocal binds the short one
         try {
             Set<String> listed = p35b.get();
+            Set<String> p41Listed = p41.get();
             return ctx.transactionResult(cfg -> {
                 DSLContext tx = cfg.dsl();
                 // PgSession.setLocal binds the matching network timeout with the statement bound (nexus-u9zkn)
                 PgSession.setLocal(tx, "statement_timeout", Long.toString(READINESS_READ_TIMEOUT_MS));
-                return renameState(tx, moves, listed);
+                return renameState(tx, moves, listed, p41Listed);
             });
         } catch (RuntimeException e) {
             log.warn("event=rdr229_rename_readiness_unreadable cause=\"{}\"", e.toString());
@@ -847,20 +912,28 @@ public final class CompletionCheck {
     }
 
     /** P3.7: the name-key drop move's completion (a label with no row is incomplete) and the P3.5b changesets not yet in databasechangelog. */
-    private static RenameState renameState(DSLContext ctx, Map<String, Move> moves, Set<String> listed) {
+    private static RenameState renameState(DSLContext ctx, Map<String, Move> moves, Set<String> listed, Set<String> p41Listed) {
         boolean dropped = complete(ctx, NameKeyDropMove.LABEL, moves, new HashSet<>());
+        boolean readable = ctx.fetchExists(DSL.selectOne().where(DSL.function("to_regclass", Object.class, DSL.val("public.databasechangelog")).isNotNull()));
+        P41Restart p41 = new P41Restart(complete(ctx, P41DropMove.LABEL, moves, new HashSet<>()), p41Listed.size(),
+            readable ? unapplied(ctx, p41Listed) : List.copyOf(new TreeSet<>(p41Listed)));
         if (listed.isEmpty()) {
-            return new RenameState(dropped, 0, List.of());
+            return new RenameState(dropped, 0, List.of(), false, p41);
+        }
+        return new RenameState(dropped, listed.size(), readable ? unapplied(ctx, listed) : List.copyOf(new TreeSet<>(listed)), false, p41);
+    }
+
+    /** The ids of {@code listed} that {@code databasechangelog} does not record as applied (EXECUTED, RERAN or MARK_RAN), sorted. */
+    private static List<String> unapplied(DSLContext ctx, Set<String> listed) {
+        if (listed.isEmpty()) {
+            return List.of();
         }
         Set<String> missing = new TreeSet<>(listed);
         var log = DSL.table(DSL.name("public", "databasechangelog"));
-        if (ctx.fetchExists(DSL.selectOne().where(DSL.function("to_regclass", Object.class, DSL.val("public.databasechangelog")).isNotNull()))) {
-            Field<String> id = DSL.field(DSL.name("id"), String.class);
-            Field<String> execType = DSL.field(DSL.name("exectype"), String.class);
-            missing.removeAll(ctx.select(id).from(log).where(id.in(listed)).and(execType.in("EXECUTED", "RERAN", "MARK_RAN"))
-                .fetch(id));
-        }
-        return new RenameState(dropped, listed.size(), List.copyOf(missing));
+        Field<String> id = DSL.field(DSL.name("id"), String.class);
+        Field<String> execType = DSL.field(DSL.name("exectype"), String.class);
+        missing.removeAll(ctx.select(id).from(log).where(id.in(listed)).and(execType.in("EXECUTED", "RERAN", "MARK_RAN")).fetch(id));
+        return List.copyOf(missing);
     }
 
     // ---- one label ---------------------------------------------------------------------------------------------------
@@ -868,9 +941,9 @@ public final class CompletionCheck {
     private static LabelState labelState(DSLContext ctx, String label, Map<String, Move> moves,
                                          Map<String, List<P31Checks.Row>> checksByTable, Set<String> tables,
                                          Map<String, Boolean> checkValidated, Map<String, Boolean> twinValidated,
-                                         Set<String> nameColumns, ViolatorCounter counter, List<Violators> violators) {
+                                         Set<String> nameColumns, boolean p41Dropped, ViolatorCounter counter, List<Violators> violators) {
         Optional<ConstraintRef> twin = FkTwins.byLabel(label).map(r -> new ConstraintRef(r.table(), r.twin()))
-            .or(() -> Optional.ofNullable(P33C_CONSTRAINTS.get(label)));
+            .or(() -> Optional.ofNullable(P33C_CONSTRAINTS.get(label)).map(r -> p41ManifestKey(r, p41Dropped)));
         String table = twin.map(ConstraintRef::table).orElseGet(() -> StampLabels.tableOf(label).orElse(null));
         Move row = moves.get(label);
 
@@ -1074,6 +1147,9 @@ public final class CompletionCheck {
             if (tables.contains(r.table())) {
                 tableOfTwin.put(r.constraint(), r.table());
             }
+        }
+        if (tables.contains(MANIFEST_TABLE)) {
+            tableOfTwin.put(Rdr229SwapMove.MANIFEST_KEY_AFTER_P41_DROP, MANIFEST_TABLE);   // P4.1: the key under the name the drop move gives it
         }
         Map<String, Boolean> out = new HashMap<>();
         if (tableOfTwin.isEmpty()) {

@@ -761,6 +761,11 @@ public final class Main {
         var leafIndexPass = startLeafIndexPass(bootWork, adminConnection, completionCheck);
         // RDR-229 P3.7: the name-key drop move is registered by an engine pass once the completion check's latest read says gate 3 is latched (the check stays read only).
         var nameKeyDropPass = startNameKeyDropPass(adminConnection, completionCheck);
+        // RDR-229 P4.1 (nexus-p2m1x.35, Phase B): the irreversible drop move's registration pass. It reads every condition itself and refuses, naming the cause, until they hold.
+        // TODO(nexus-p2m1x.34 stage B, G0): pass dev.nexus.service.datamove.NamePathRetired.PRESENT and the B3 constant here. Neither exists on this base, so both are false and the
+        // pass fails closed (it logs NAME_PATH_NOT_RETIRED and B3_CONSTANT_ABSENT and registers nothing). Wire them at the merge with the stage B completion branch.
+        var p41DropPass = dev.nexus.service.datamove.P41DropPass.startForEngine(adminConnection, dev.nexus.service.http.VersionHandler.resolveReleaseVersion(),
+            new dev.nexus.service.datamove.P41DropPass.Builds(false, false));
         // nexus-p2m1x.22 (RDR-229 P3.4): the id-keyed UNIQUE arbiters the id-keyed upserts need and the id twins' supporting indexes, after the engine serves, once gate 2 of
         // the completion check holds (its latest read; no check, no pass). Gate 3 requires them.
         var idUniqueIndexPass = startIdUniqueIndexPass(bootWork, adminConnection, completionCheck);
@@ -825,6 +830,9 @@ public final class Main {
             }
             if (nameKeyDropPass != null) {
                 nameKeyDropPass.close();
+            }
+            if (p41DropPass != null) {
+                p41DropPass.close();
             }
             if (idUniqueIndexPass != null) {
                 idUniqueIndexPass.close();   // a build in flight keeps running in Postgres
