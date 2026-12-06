@@ -286,8 +286,9 @@ final class PciReindexPhase {
         state.redAttempted(name, clock.instant());
         Rebuilt done;
         try {
-            // As the REINDEX's own re-measure ({@link #reindexOne}): a name index is measured before the latch and an id index once it holds. After the latch the
-            // canary refuses a name target, so the numbers are restored and nothing is measured (a null target).
+            // As the REINDEX's own re-measure (reindexOne): a name index is measured before the latch and an id index once it holds. The canary cannot measure the
+            // other two cases: a name index after the latch (selector() refuses a name target once gate 3 holds) and an id index before it (an id target throws
+            // unless gate 3 holds). In both the numbers are restored and nothing is measured (a null target).
             var target = (id != null) == idCanary.getAsBoolean()
                 ? new PciCanary.Target(PciReconciler.leafId(leaf), leaf.tenant(), leaf.model(), measured, name, id) : null;
             done = rollback(pass, subject, r, target, measured, null, id, tried, null);
@@ -511,7 +512,8 @@ final class PciReindexPhase {
             state.anchorOwed(name, leaf, subject.dimension(), canaryCollection(r, id, label), id);
         }
         if (target == null) {
-            // a name index after the latch (see retryRollback): the numbers are back, the canary cannot measure it, so nothing says it is cured or red
+            // a null target (see retryRollback): a name index after the latch, or an id index before it. The numbers are back, the canary cannot measure
+            // the index in either case, so nothing says it is cured or red
             return new Rebuilt(false, null, PciRedRemedy.ROLLED_BACK + "_unmeasured m=" + back.m() + " ef_construction=" + back.efConstruction());
         }
         PciCanary.Result restored = canary.remeasure(target, sample);
