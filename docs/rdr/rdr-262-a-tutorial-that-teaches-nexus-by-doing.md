@@ -271,7 +271,7 @@ tree while drafting and in each fix round.
 
 | Dependency | Source Searched? | Key Findings |
 | --- | --- | --- |
-| `scripts/context_budgets.py` | Yes | Counts every git-tracked `.md` matched by `<plugin>/skills/**.md` (and agents, commands, resources) at any depth (`KINDS`, line 49; `measure`, lines 83-87). The fixture already lists `conexus/skills/nexus/reference.md` and `writing-nx-skills/promotion.md`, files beside a SKILL.md. Lesson files count. |
+| `scripts/context_budgets.py` | Yes | Counts every git-tracked `.md` matched by `<plugin>/skills/**.md` (and agents, commands, resources) at any depth (`KINDS`, line 49; `measure`, lines 83-87). The fixture already lists `conexus/skills/nexus/reference.md` and `writing-nx-skills/promotion.md`, files beside a SKILL.md. The tutorial's lesson directories (`conexus/skills/tutorial/lessons/` and `conexus/skills/tutorial/rdr/`) are excluded from the total and from the fixture by `EXCLUDED_PREFIXES` (Sam, 2026-12-06, T2 `nexus/sam-ruling-context-budget-line-900k-2026-12-06`), because they are read singly on demand and never loaded together; `conexus/skills/tutorial/SKILL.md` still counts. |
 | `nx ask` (`src/nexus/commands/ask.py`) | Yes | Reads the board from T2 project `threads`, a constant (`THREADS_PROJECT`, line 47); writes answer records to T2 project `asks` (`ASKS_PROJECT`, line 48). Neither can be pointed at a sandbox project. |
 | `nx memory delete`, `nx scratch delete/clear`, `nx store delete`, `nx collection delete` | Yes | `memory.py:302`, `scratch.py:285` and `:307`, `store.py:739`, `collection.py:566` (262-research-6). |
 | `nx settings show` | Yes | "prints what applies in the directory you are in, and where each value came from" (`docs/settings.md:5`; `settings_cmd.py:88`). |
@@ -381,11 +381,12 @@ Two facts found while drafting, beyond the recorded findings:
 
 ### Critical Assumptions
 
-- [x] Lesson files under the skill directory count toward the context budget,
-  so the byte cost below is real. — **Status**: Verified: the budget counts
-  every tracked `.md` under `skills/` at any depth (Dependency Source
-  Verification, first row). A non-`.md` lesson file would escape the count;
-  the design forbids that. — **Method**: Source Search
+- [x] Lesson files under the skill directory are excluded from the context-budget
+  total, so only SKILL.md counts toward it; the lessons' byte cost below is a
+  per-read cost. — **Status**: Verified: the budget counts every tracked `.md`
+  under `skills/` at any depth, less the tutorial's lesson directories, which
+  `EXCLUDED_PREFIXES` leaves out (Sam, 2026-12-06, T2 `nexus/sam-ruling-context-budget-line-900k-2026-12-06`) (Dependency Source Verification, first
+  row). — **Method**: Source Search
 - [x] The website is the depth source for every lesson (D2, D6: "every link
   resolves to a file under web/"). — **Status**: False for one topic: lesson
   6's settings precedence has no `web/` page (the second added fact above).
@@ -661,9 +662,9 @@ conexus/skills/tutorial/
     08-team-lessons.md
 ```
 
-Lesson files are `.md` and are counted by the context budget (Critical
-Assumptions, first item); no lesson uses another extension to escape the
-count.
+Lesson files are `.md`, and the context budget leaves the tutorial's lesson
+directories out of its total (Sam, 2026-12-06, T2 `nexus/sam-ruling-context-budget-line-900k-2026-12-06`) (Critical Assumptions, first item); only
+SKILL.md counts toward it.
 
 SKILL.md frontmatter: `name: tutorial`; `description:` "Use when the user asks
 to learn nexus, to be taught or walked through nexus, or to resume, reset or
@@ -1159,9 +1160,9 @@ figures, not ceilings, and this RDR adds no size check of its own: the
 existing context budget already "reports a file that grew past its entry and
 fails only for a NEW context file or a total above the alarm line"
 (`tests/fixtures/context-budgets.txt:3`), the 850,000-byte total (`:6`).
-Against the budget figures (Key Discoveries, the context-budget finding), the
-total rises to about 784,544 bytes at the planned sizes, leaving about 65,456
-bytes below that alarm. The new files are recorded with `update-exceptions
+The lesson directories are excluded from that total (Sam, 2026-12-06, T2 `nexus/sam-ruling-context-budget-line-900k-2026-12-06`), so against the budget
+figures (Key Discoveries, the context-budget finding) only SKILL.md's planned
+6,000 bytes are added to it, and the 850,000-byte alarm keeps its headroom. SKILL.md is recorded with `update-exceptions
 --allow-raise`, with the reason in the commit message. In use, the cost typically grows with the lessons read: a
 Read result usually stays in the conversation until the session is compacted
 or cleared (inferred, not read), so a run holds SKILL.md and one lesson, about
@@ -1258,7 +1259,7 @@ The new test adds no lexicon scan of its own.
 | Provenance label for team lessons | RDR-259 project-text labels | Reuse the idea; the skill writes the label |
 | Command and tool checks | `test_cli_reference_coverage.py` Click walk; `test_conexus_readme_counts.py` `list_tools()` | Reuse their methods in the new test |
 | Audience checks | `test_plugin_text_operator_records_lint.py`, `test_user_wording_lexicon.py` | Reuse both as they are; the lexicon's skills scan already reads every file under `conexus/skills/` (`:502-523`) |
-| Budget | `scripts/context_budgets.py` | Reuse: record the new files with `--allow-raise`; it alone reports size |
+| Budget | `scripts/context_budgets.py` | Reuse: record SKILL.md with `--allow-raise`; it alone reports size, and it excludes the tutorial's lesson directories from its total (Sam, 2026-12-06) |
 | Skill registration and decay checks | `test_plugin_structure.py`, `test_doc_skill_decay_lint.py` | Reuse: register `tutorial` in `conexus/registry.yaml` (Step 1); lessons keep fenced shell blocks parseable and inline repo-path tokens real (check (b)) |
 | A first-run banner | none (retired) | Not rebuilt (D8) |
 
@@ -1548,8 +1549,8 @@ skill directory, add `tutorial` under `standalone_skills` in
 `tests/test_plugin_structure.py::test_every_skill_dir_has_registry_entry`
 requires of every skill directory (`:1791-1797`), and update the skill count
 in `conexus/README.md` (`tests/test_conexus_readme_counts.py:52-54` checks
-it). The same commit also records the new files' context-budget baseline
-with `scripts/context_budgets.py update-exceptions --allow-raise` and a
+it). The same commit also records the new SKILL.md's context-budget baseline (the
+lesson directories are excluded from the budget) with `scripts/context_budgets.py update-exceptions --allow-raise` and a
 reason in the commit message, and lists the new plugin files in
 `conexus/PENDING_RELEASE.md`, so these two push gates pass for each commit:
 the push script runs "`scripts/context_budgets.py check`" always and "the
@@ -1657,8 +1658,9 @@ None.
 - **Scenario**: a lesson lacks its Undo heading, or its headings are out of
   the Do, Check, Why, Undo, Deeper order — **Verify**: the shape check fails.
 - **Scenario**: a lesson grows past about 4,000 bytes — **Verify**:
-  `scripts/context_budgets.py` reports the growth; nothing fails unless the
-  budget total passes 850,000 bytes.
+  `scripts/context_budgets.py` does not count the lesson (the tutorial's lesson
+  directories are excluded from the total, Sam 2026-12-06); a lesson's size is
+  held by the shape check and the planned figure only.
 - **Scenario**: a lesson body contains a bead id or a person's name —
   **Verify**: the existing skills scan in `tests/test_user_wording_lexicon.py`
   fails.
@@ -1788,7 +1790,8 @@ None.
    after release.
    **Expected**: as stated under Minimum Viable Validation.
 4. **Scenario**: the context budget after the new files.
-   **Expected**: total about 784,544 bytes at the planned sizes, below the
+   **Expected**: the total rises only by SKILL.md's planned 6,000 bytes (the
+   lesson directories are excluded from it, Sam 2026-12-06), below the
    budget's 850,000-byte alarm.
 5. **Scenario**: one recorded hand run of all eight lessons and `cleanup`,
    before the release.
@@ -2019,3 +2022,4 @@ guessing. Nothing to trim before locking.
 - 2026-12-04: Stale routing, drift-test and assumption wording corrected to match the code as it stands (grant 3, bead nexus-c3y18.9): reply mail goes to `ask.identity`; D4 and the research note name the identity mailbox; the drift test's coverage; the `store_put` label assumption ticked; the `voyage` prefix read; `ask.py`, `core.py` and `docs/tuple-space.md` line cites re-read. No decision changed.
 - 2026-12-05: D4 changed by Sam's ruling, recorded on nexus-c3y18.10: each lesson's Why is taught in its opening reply, before the learner says go, and recalled in one line once the Check result is visible (`SKILL.md:36,39-40`). Reason: in the o33 eval runs (four rounds of three runs, 2 of 12 passed the Why grader) the model skipped a Why placed after the Check. Loop description, lesson format and the lessons-in-detail sentence amended to match; the heading order Do, Check, Why, Undo, Deeper in lesson files is unchanged.
 - 2026-12-05: Gate B findings fixed (bead nexus-c3y18.11, no decision changed): the one-line recall is no longer ordered against the `lesson_done:` write (the container hand run found it followed 0 of 4 times, so `SKILL.md` step 5 and the two other lines that said "after the Why recalled" dropped the constraint); three lesson Why sentences that spoke of what the Do made now read before the Do; the o33 grader reads the trace; the stand-in Critical Assumption is ticked with the spike outcome (`mock_calls` target, `./bin/nx` named in the prompt, the `Read` grant, the p16 sibling, the stateful memory stand-in); the Evals table rows and the D4 rationale restated for the Why-first order; every `SKILL.md:NN` cite after line 36 re-read against the file as it stands and moved by 7 lines (the loop's lesson steps and the line after them were rewritten after the cites were last read).
+- 2026-12-06: Wording to the context-budget exclusion (grant 3, bead nexus-c3y18.15.10): the tutorial's lesson directories (`conexus/skills/tutorial/lessons/`, `conexus/skills/tutorial/rdr/`) are excluded from the context-budget total, so only SKILL.md counts toward it (Sam 2026-12-06, T2 `nexus/sam-ruling-context-budget-line-900k-2026-12-06`).
