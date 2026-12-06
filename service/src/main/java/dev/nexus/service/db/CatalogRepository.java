@@ -13957,7 +13957,18 @@ public final class CatalogRepository {
         }
         CollectionLabel.requireStorable(s(coll, "name"));
         // An already registered name is a no-op: skip it before the version and state checks (see the batch).
-        if (!existingCollectionNames(ctx, tenant, List.of(s(coll, "name"))).isEmpty()) {
+        if (RegistryIdOnly.now(ctx)) {
+            // RDR-229 P4.1 step 5 (restore-ids, A5): a label held only as a tombstone does not skip a live row; the state decides, as in the batch
+            var duplicates = new ImportLabelRefusals();
+            Set<String> held = existingRowsByState(ctx, tenant, List.of(coll), duplicates);
+            if (duplicates.refuses(s(coll, "name"))) {
+                throw new IllegalArgumentException("collection '" + s(coll, "name") + "' is refused (" + ImportLabelRefusals.DUPLICATE_RULE
+                    + "): the registry holds two rows of this label and state, and the import cannot tell which one the row is without an id");
+            }
+            if (held.contains(existenceKey(true, coll))) {
+                return;
+            }
+        } else if (!existingCollectionNames(ctx, tenant, List.of(s(coll, "name"))).isEmpty()) {
             return;
         }
         CollectionRegistration.requireStatesAgreeWithNames(List.of(coll));
