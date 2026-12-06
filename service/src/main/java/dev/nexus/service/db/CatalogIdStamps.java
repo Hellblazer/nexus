@@ -122,7 +122,7 @@ final class CatalogIdStamps {
      * live row; for a tombstone its id as it stands, else the successor's registry id, else the row's own
      * {@code collection_id} (residual R7: a tombstone whose successor is gone reads "retired, no successor").
      */
-    static Field<Long> keepSupersededId() {
+    private static Field<Long> keepSupersededId() {
         var s = CATALOG_COLLECTIONS.as("sid");
         Field<Long> successor = DSL.field(DSL.select(s.COLLECTION_ID).from(s)
             .where(s.TENANT_ID.eq(CATALOG_COLLECTIONS.TENANT_ID)).and(s.NAME.eq(CATALOG_COLLECTIONS.SUPERSEDED_BY))
