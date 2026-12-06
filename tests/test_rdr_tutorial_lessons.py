@@ -515,7 +515,7 @@ def test_the_close_filter_prints_nothing_for_the_copys_two_flips(tmp_path: Path,
     Whatever the flips rewrite or insert in the frontmatter must be dropped by that command, or lesson 7 reads the diff
     as a body change and reindexes the copy."""
     from nexus.commands.rdr import _rewrite_frontmatter_status
-    from tests._rdr_close_pipeline import run_close_pipeline
+    from tests._rdr_close_pipeline import SKIP, run_close_pipeline
 
     root = _git_repo(tmp_path, monkeypatch)
     path = root / "docs" / "rdr" / "rdr-002-where-greet-reads-its-greeting-from.md"
@@ -535,14 +535,14 @@ def test_the_close_filter_prints_nothing_for_the_copys_two_flips(tmp_path: Path,
     _git_in(root, "add", str(path.relative_to(root)))  # staged, not committed
     # non-vacuity: the diff really holds the flip, so an empty filtered output means "dropped", not "nothing there"
     assert "+status: accepted" in raw_diff()
-    assert run_close_pipeline(root, "002") == "", "the accept flip alone"
+    assert run_close_pipeline(root, "002") == SKIP, "the accept flip alone"
 
     abandoned = _rewrite_frontmatter_status(accepted, "abandoned", "2026-12-06", "tutorial: the fixture copy is closed")
     assert "status: abandoned" in abandoned
     path.write_text(abandoned, encoding="utf-8")
     _git_in(root, "add", str(path.relative_to(root)))
     assert "+status: abandoned" in raw_diff()
-    assert run_close_pipeline(root, "002") == "", "accept then abandon, diffed against HEAD"
+    assert run_close_pipeline(root, "002") == SKIP, "accept then abandon, diffed against HEAD"
 
 
 def test_the_critiques_give_blocked_passed_passed_through_the_real_verdict_command(

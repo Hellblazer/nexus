@@ -9,9 +9,10 @@ read from the skill so a test that uses it follows the shipped text and cannot d
 replaced by the number of the file under test, ``$RDR_DIR`` is set in the environment (as the skill's Path Detection
 section sets it), and the block runs under ``sh`` in the repository's root.
 
-The block's signal is its output, not its exit status: nothing printed means frontmatter-only (skip the reindex), a
-changed line means the body changed, and a line starting ``STOP`` means the check could not be read (no single file, or
-no diff to read) and the caller must look.
+The block's signal is its output, not its exit status: ``FRONTMATTER ONLY`` means skip the reindex, ``BODY CHANGED`` plus
+the first changed line means reindex the file named on the ``FILE:`` line, and a line starting ``STOP`` means the check could not be read (no single file, or
+no diff to read) and the caller must look. The block prints the resolved path on a ``FILE:`` line, because the model runs
+each fenced block as its own shell call and no variable survives to the next one.
 """
 from __future__ import annotations
 
@@ -36,8 +37,16 @@ def check_block(number: str = "001") -> str:
     return re.sub(r"\bNNN\b", number, blocks[0])
 
 
-def run_close_pipeline(repo: Path, number: str = "001", rdr_dir: str = "docs/rdr") -> str:
-    """The block's output for *repo*; the empty string means 'frontmatter-only, skip the reindex'."""
+SKIP = "FRONTMATTER ONLY: skip the reindex\n"
+
+
+def run_close_check(repo: Path, number: str = "001", rdr_dir: str = "docs/rdr") -> str:
+    """The block's full output for *repo*: a ``FILE: <path>`` line, then one verdict line (or a ``STOP`` line)."""
     env = {**os.environ, "RDR_DIR": rdr_dir}
     done = subprocess.run(["sh", "-c", check_block(number)], cwd=repo, env=env, capture_output=True, text=True)
     return done.stdout
+
+
+def run_close_pipeline(repo: Path, number: str = "001", rdr_dir: str = "docs/rdr") -> str:
+    """The block's verdict, without the ``FILE:`` line: ``SKIP`` for frontmatter-only, ``BODY CHANGED: <diff line>`` or a ``STOP`` line."""
+    return "".join(ln for ln in run_close_check(repo, number, rdr_dir).splitlines(keepends=True) if not ln.startswith("FILE: "))

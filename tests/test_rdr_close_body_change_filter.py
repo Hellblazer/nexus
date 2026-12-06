@@ -20,7 +20,7 @@ from pathlib import Path
 
 import pytest
 
-from tests._rdr_close_pipeline import check_blocks, check_block, run_close_pipeline
+from tests._rdr_close_pipeline import SKIP, check_block, check_blocks, run_close_check, run_close_pipeline
 
 pytestmark = pytest.mark.lint
 
@@ -93,7 +93,7 @@ def test_the_skill_ships_exactly_one_check_and_no_hardcoded_directory_or_style()
 def test_a_frontmatter_only_status_flip_prints_nothing(tmp_path: Path, style: str, rdr_dir: str) -> None:
     path = _make(tmp_path, style, rdr_dir)
     _edit(path, "status: draft", "status: closed\nclosed_date: 2026-12-06\nclose_reason: shipped")
-    assert run_close_pipeline(tmp_path, rdr_dir=rdr_dir) == ""
+    assert run_close_pipeline(tmp_path, rdr_dir=rdr_dir) == SKIP
 
 
 @pytest.mark.parametrize("style", _STYLES)
@@ -101,36 +101,36 @@ def test_a_body_line_change_prints_that_line(tmp_path: Path, style: str) -> None
     path = _make(tmp_path, style)
     _edit(path, "Old body line.", "New body line.")
     out = run_close_pipeline(tmp_path)
-    assert out == "-Old body line.\n", out
+    assert out == "BODY CHANGED: -Old body line.\n", out
     assert "+++" not in out and "--- a/" not in out
 
 
 def test_a_body_change_alongside_a_status_flip_still_prints(one: Path) -> None:
     _edit(one, "status: draft", "status: closed")
     _edit(one, "## Problem", "## The problem")
-    assert run_close_pipeline(one.parent.parent.parent) == "-## Problem\n"
+    assert run_close_pipeline(one.parent.parent.parent) == "BODY CHANGED: -## Problem\n"
 
 
 def test_a_blank_date_key_filled_and_a_hyphenated_key_set_print_nothing(one: Path) -> None:
     root = one.parent.parent.parent
     _edit(one, "accepted_date:\n", "accepted_date: 2026-12-06\n")
-    assert run_close_pipeline(root) == ""
+    assert run_close_pipeline(root) == SKIP
     _edit(one, "reviewed-by: self", "reviewed-by:")
-    assert run_close_pipeline(root) == ""
+    assert run_close_pipeline(root) == SKIP
 
 
 def test_a_crlf_file_flip_prints_nothing(tmp_path: Path) -> None:
     path = _make(tmp_path, "rdr-001-a-decision.md", text=_RDR.replace("\n", "\r\n"))
     _edit(path, "accepted_date:\r\n", "accepted_date: 2026-12-06\r\n")
     _edit(path, "reviewed-by: self", "reviewed-by:")
-    assert run_close_pipeline(tmp_path) == ""
+    assert run_close_pipeline(tmp_path) == SKIP
 
 
 def test_a_changed_horizontal_rule_in_the_body_prints(tmp_path: Path) -> None:
     """A body ``---`` rule is a body change. An earlier stage of the filter dropped any ``---`` diff line."""
     path = _make(tmp_path, "rdr-001-a-decision.md")
     _edit(path, "\n---\n\nAfter", "\n***\n\nAfter")
-    assert run_close_pipeline(tmp_path) == "----\n"
+    assert run_close_pipeline(tmp_path) == "BODY CHANGED: ----\n"
 
 
 def test_a_body_line_that_looks_like_a_key_is_not_told_apart_from_frontmatter(tmp_path: Path) -> None:
@@ -141,10 +141,10 @@ def test_a_body_line_that_looks_like_a_key_is_not_told_apart_from_frontmatter(tm
     key-shaped line, alone, does not."""
     path = _make(tmp_path, "rdr-001-a-decision.md")
     _edit(path, "Old body line.", "note: a line that looks like a key")
-    assert run_close_pipeline(tmp_path) == "-Old body line.\n"
+    assert run_close_pipeline(tmp_path) == "BODY CHANGED: -Old body line.\n"
     _git(tmp_path, "commit", "-q", "-m", "keylike")
     _edit(path, "note: a line that looks like a key", "note:")
-    assert run_close_pipeline(tmp_path) == "", "a key-shaped body line, changed alone, is dropped"
+    assert run_close_pipeline(tmp_path) == SKIP, "a key-shaped body line, changed alone, is dropped"
 
 
 def test_no_change_at_all_stops_instead_of_skipping(tmp_path: Path) -> None:
@@ -186,3 +186,46 @@ def test_more_than_one_match_stops(tmp_path: Path) -> None:
     _make(tmp_path, "001-a-companion.md")
     out = run_close_pipeline(tmp_path)
     assert out.startswith("STOP") and "001-a-companion.md" in out and "rdr-001-a-decision.md" in out, out
+
+
+@pytest.mark.parametrize("style", _STYLES)
+@pytest.mark.parametrize("rdr_dir", ["docs/rdr", "design/rdrs"])
+def test_the_check_prints_the_resolved_path_on_its_own_line_first(tmp_path: Path, style: str, rdr_dir: str) -> None:
+    """Each fenced block of the skill is its own shell call, so a variable set in the check is gone by the reindex block:
+    the model must read the path from the output and type it."""
+    path = _make(tmp_path, style, rdr_dir)
+    _edit(path, "Old body line.", "New body line.")
+    out = run_close_check(tmp_path, rdr_dir=rdr_dir)
+    assert out.splitlines()[0] == f"FILE: {rdr_dir}/{style}", out
+    _edit(path, "New body line.", "Old body line.")
+    _edit(path, "status: draft", "status: closed")
+    assert run_close_check(tmp_path, rdr_dir=rdr_dir) == f"FILE: {rdr_dir}/{style}\n" + SKIP
+
+
+def test_no_file_prints_no_file_line(tmp_path: Path) -> None:
+    _make(tmp_path, "rdr-002-another.md")
+    assert "FILE:" not in run_close_check(tmp_path)
+
+
+def test_no_reindex_instruction_in_the_skill_names_a_shell_variable() -> None:
+    """The reindex runs in a later shell call than the check, where ``$f`` is empty. Every ``nx index rdr`` the skill tells
+    the model to run takes the literal path from the check's ``FILE:`` line."""
+    import re
+
+    skill = (Path(__file__).resolve().parent.parent / "conexus" / "skills" / "rdr-close" / "SKILL.md").read_text(encoding="utf-8")
+    uses = re.findall(r"nx index rdr[^`\n]*", skill)
+    assert len(uses) >= 5, uses  # the Step 4 command, its directory-form warning, the flows' references: not a vacuous scan
+    assert [u for u in uses if "$" in u] == [], uses
+    assert "`FILE:`" in skill and "literal path" in skill
+
+
+def test_an_empty_path_argument_is_refused_by_the_index_command_before_it_runs() -> None:
+    """If the model ever types ``nx index rdr ""`` the command's own path check refuses it (click: Path '' does not exist,
+    exit 2), so it cannot fall back to the whole-corpus form, which only the bare ``nx index rdr`` selects."""
+    from click.testing import CliRunner
+
+    from nexus.commands.index import index
+
+    result = CliRunner().invoke(index, ["rdr", ""])
+    assert result.exit_code == 2, result.output
+    assert "does not exist" in result.output
