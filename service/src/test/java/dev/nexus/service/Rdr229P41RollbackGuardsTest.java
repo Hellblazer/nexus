@@ -57,7 +57,7 @@ class Rdr229P41RollbackGuardsTest {
     }
 
     @ParameterizedTest(name = "{0}")
-    @CsvSource({F088 + ", 23", F090 + ", 15", F091 + ", 2", F092 + ", 1", F093 + ", 1"})
+    @CsvSource({F088 + ", 23", F090 + ", 15", F091 + ", 2", F092 + ", 2", F093 + ", 1"})
     void everyRollbackBeginsWithTheRegistrationGuard(String file, int changesets) throws Exception {
         String text = read(file).replaceAll("(?s)<!--.*?-->", "");
         assertThat(Pattern.compile("<changeSet\\b").matcher(text).results().count()).as("non-vacuity: the file's changesets").isEqualTo(changesets);
