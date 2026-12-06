@@ -1041,11 +1041,12 @@ def wait_for_service(
             time.sleep(0.1)
             continue
         # RDR-229 P4.0: the bind comes before the boot floor lifts, and until it has every collection route answers 503
-        # boot_floor, so a connect alone hands the test an engine that may still refuse it. Same budget as the connect.
-        from tests._boot_floor_wait import wait_past_boot_floor  # noqa: PLC0415 — deferred: the helper is only for the wait
+        # boot_floor, so a connect alone hands the test an engine that may still refuse it. The floor has its own budget, not
+        # what the connect left: under pool load it has lifted a minute after the bind.
+        from tests._boot_floor_wait import BOOT_FLOOR_BUDGET_S, wait_past_boot_floor  # noqa: PLC0415 — deferred: the helper is only for the wait
 
         try:
-            wait_past_boot_floor(host, port, timeout=max(deadline - time.monotonic(), 5.0))
+            wait_past_boot_floor(host, port, timeout=max(deadline - time.monotonic(), BOOT_FLOOR_BUDGET_S))
             return
         except TimeoutError as exc:
             floor_error = exc

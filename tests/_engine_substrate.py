@@ -1949,10 +1949,11 @@ def _bind_wait_phase(scanner: MigrationLogScanner) -> str:
 
 def _wait_past_boot_floor(port: int) -> None:
     """Bound is not served (RDR-229 P4.0, nexus-p2m1x.34): a fresh engine answers every collection route 503 ``boot_floor`` until it
-    has latched gate 3 (seconds, more under load), so the first request of a test raced it. Wait on ``GET /v1/status``."""
+    has latched gate 3 (seconds, more under load), so the first request of a test raced it. Wait on ``GET /v1/status``. The budget is
+    the boot's ceiling, not the stall window: with twelve engines booting on chas lab-l the floor lifted 64 s after the ready line."""
     from tests._boot_floor_wait import wait_past_boot_floor  # noqa: PLC0415 — deferred: test-only helper
 
-    wait_past_boot_floor("127.0.0.1", port, timeout=_ENGINE_STALL_S)
+    wait_past_boot_floor("127.0.0.1", port, timeout=_ENGINE_CEILING_S)
 
 
 def _wait_engine_ready(

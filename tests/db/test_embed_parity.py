@@ -331,7 +331,7 @@ def _start_service(pg: dict, token: str, voyage_key: str | None = None,
         # RDR-229 P4.0: the bind comes before the boot floor lifts; wait on /v1/status so the first request is not a 503.
         from tests._boot_floor_wait import wait_past_boot_floor  # noqa: PLC0415 — deferred: test-only helper
 
-        wait_past_boot_floor("127.0.0.1", svc_port, timeout=60.0)
+        wait_past_boot_floor("127.0.0.1", svc_port)
     except BaseException as exc:
         stop_group(proc, grace_s=5)
         if not isinstance(exc, TimeoutError):
