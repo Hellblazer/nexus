@@ -68,7 +68,7 @@ the rule this RDR meets; RDR-220 and RDR-252 are the nearest precedents.
 | RDR-209 (closed), heat-based graduation | Constraint | Every tracked memory read bumps `access_count` (`MemoryRepository.java:1262`, `:1278`). A notice on that write would make a reader's own read post a notice that wakes it again, so access tracking posts nothing (264-research-3). Heat is otherwise untouched: the reader's `/get` calls are the ones it makes today, and the `board-read` `/get` records no access (nexus-kp0xx wire entry). |
 | RDR-207 (closed), summarization at the expiry boundary | Constraint | Expiry quarantines a row instead of deleting it, and every read hides a quarantined row. For a board reader a quarantine is a delete and a restore is an upsert; the design maps them so. |
 | RDR-245 (closed), structured asks; RDR-253 (accepted), session identity | Origin of the two projects | RDR-245 created the `asks` answer records on the `threads` board. RDR-253 added engine-side writes to `threads`: the retitle on identity promote and rename, and the delete of an identity's entry when it is tombstoned or purged (264-research-2). Those writes have no client, which is Gap 2. |
-| nexus-kp0xx (bead, not an RDR; branch `feature/nexus-kp0xx-board-read-scope`, not on develop) | Prerequisite | It adds the `board-read` token scope this RDR widens. This RDR builds on its `BoardReadGuard` and `AuthFilter` branch and cannot land before it (Prerequisites). |
+| nexus-kp0xx (bead, not an RDR; closed; on develop since 2026-12-05, engine commit `1de72d4a2d`) | Prerequisite | It adds the `board-read` token scope this RDR widens. This RDR builds on its `BoardReadGuard` and `AuthFilter` branch and cannot land before it (Prerequisites). |
 
 ## Context
 
@@ -839,7 +839,7 @@ fallback and until this ships.
 
 ### Prerequisites
 
-- [ ] All Critical Assumptions verified
+- [ ] All Critical Assumptions verified, or assigned a measurement in Phase 1 Step 4 (the look-back window and the write-path cost)
 - [ ] nexus-kp0xx merged to develop (this RDR extends its `BoardReadGuard`
   and `AuthFilter` branch). Its engine tag is held behind catalog-054-1 by
   `scripts/release-holds.txt` (kp0xx wire entry); this RDR adds no changeset,
@@ -1027,49 +1027,152 @@ instead of a list call a minute.
 
 ### Contradiction Check
 
-[State any conflicts between Research Findings and
-the Proposed Solution. If none exist, state
-"No contradictions found between research findings,
-design principles, and proposed solution."]
+No conflict was found between a research record and a design statement, but
+four points need the reader's attention, and one is a tension inside the RDR.
+
+1. Prerequisites says "All Critical Assumptions verified", while two Critical
+   Assumptions (the look-back window and the write-path cost) are marked
+   Unverified and are measured in Phase 1 Step 4, which is implementation. The
+   Prerequisites line now reads "verified, or assigned a measurement in Phase 1
+   Step 4" and names the two, so the two statements agree.
+2. The look-back arithmetic (What a reader can rely on) says a 60 s look-back
+   with a look-back after every return, at most 25 s apart, catches a skipped
+   notice whose memory transaction lasted under 35 s. 264-research-6 and -16
+   establish that the skip exists and its cause. Nothing in the research
+   establishes how long a memory transaction runs on these projects, and the
+   planned measurement runs in a test, not against production load. The design
+   is consistent with the research; the safety margin is not yet known.
+3. Two research records cite different lines for the same clock call:
+   264-research-10 puts the upsert's `OffsetDateTime.now()` at
+   `MemoryRepository.java:1451`, 264-research-14 and the `ts` table in this RDR
+   put it at `:1460`. This does not change the design. Phase 1 Step 4's
+   equality test settles which line is right, and the citation should be
+   corrected then.
+4. The reader loop asks for `n: 300`. That equals the engine's default read cap
+   (`DEFAULT_READ_MAX`, `TupleRepository.java:96`, 264-research-16), so no
+   notice is cut off today. An operator who lowers `NX_TUPLE_READ_MAX` would
+   silently shorten a batch. The RDR does not say so; the reader's hourly
+   reconcile covers it.
+
+Two statements in the research are inferred, not read, and the design leans on
+them lightly: that `currentOffsetDateTime()` renders as the transaction start
+time (264-research-16; the in-repo test and javadoc agree), and Postgres
+sequence behaviour (264-research-7, used only to reject an option).
 
 ### Assumption Verification
 
-[Confirm all Critical Assumptions are verified. List
-any that remain unverified with a plan to verify
-before implementation begins.]
+Of the five Critical Assumptions, three are verified by source search
+(in-transaction tuple write, savepoint recovery, completeness of the write
+census; 264-research-2, -3, -4) and two are not:
+
+- **Look-back read catches skipped notices.** Unverified. The mechanism of the
+  skip is verified (264-research-6, -16, and `TupleAnnounceTest.java:425`); the
+  unknown is the longest memory transaction on `threads` and `asks`. Plan:
+  Phase 1 Step 4 measures it in the engine test, and the Test Plan's late-commit
+  scenario checks that the cursor read skips a late notice and the look-back
+  read returns it. Because a test transaction is not production load, the
+  consumer's first-week check (Validation, item 3: the hourly reconcile finds
+  nothing the notices missed, or each find is explained) is the production
+  confirmation. The 60 s window is the consumer's choice (264-research-13) and
+  can change without an engine change.
+- **Added cost on a write is small.** Unverified, by design: no target is set
+  (Performance Expectations). Plan: Phase 1 Step 4 measures a `threads` put with
+  and without notices and records both numbers in the bead before review.
+
+These two are measured during implementation, not before it begins; the
+Prerequisites checkbox says so and names them.
+
+Research records that are documented, not verified (classification
+`documented`, method `docs_only`): 264-research-1 (the consumer's constraints),
+264-research-13 (its answers to the first draft's questions), 264-research-15
+(its reader rule) and 264-research-12 (RDR-205, -211, -220 and -252 read as
+text). The first three are another team's stated needs and cannot be checked
+in this repository; they are checked by the consumer's adoption in Phase 2
+Activation Step 2. The fourth is checked by reading the cited RDR lines, which
+the gate reviewer can do directly. No Critical Assumption rests on a documented
+record alone.
 
 #### API Verification
 
 | API Call | Library | Verification |
 | --- | --- | --- |
-| [method/endpoint] | [library name] | Source Search / Spike / Docs Only |
+| `TupleRepository.drainReplaceWithin(DSLContext, ...)` and private `writeOut(ctx, ...)` (write a tuple in the caller's transaction) | nexus engine | Source Search (264-research-4) |
+| `TupleRepository.signalAvailable` after commit; `TupleWaitRegistry` one-second re-run timer | nexus engine | Source Search (264-research-4, -6) |
+| `IdentityBoard.retitleKeepingTaken` savepoint (set, roll back to, release) | nexus engine, jOOQ over Postgres | Source Search (264-research-4); notice-specific behaviour is tested in Phase 1 Step 4 |
+| `POST /v1/tuples/rd` with `since`, `order`, `timeout_s` | nexus engine (`TupleHandler`, `readQuery`) | Source Search (264-research-6, -16) |
+| `POST /v1/tuples/wait` over several subspaces, no `announce` | nexus engine | Source Search (264-research-6, -16); `board-read` admission is new and tested in Phase 1 Step 5 |
+| `NX_TUPLE_TIMEOUT_CAP_SECONDS` (25 s) and `TimeoutTooLong` 400; park slots (16) and 429 `ParkCapExceeded` | nexus engine | Source Search (264-research-6) |
+| `NX_TUPLE_READ_MAX` default 300 (the reader's `n: 300`) | nexus engine | Source Search (264-research-16; default confirmed in `TupleRepository.java:96`) |
+| Template load list `TemplateRegistry.java:96-101`; resolve by segment count; key pinned to listed values; `max_live_rows`; claim-log boot check | nexus engine | Source Search (264-research-5, -8) |
+| `enforceMaxLiveRows` count inside the insert's transaction | nexus engine | Source Search (264-research-8) |
+| Row `timestamp` column and per-path write sites; `RETURNING timestamp` on upsert, import and `reap` statements | jOOQ over Postgres (`nexus.memory`) | Source Search (264-research-14); the added `RETURNING` on the remaining statements is new code, tested in Phase 1 Step 4 |
+| `BoardReadGuard.admits(method, URI)` (`BoardReadGuard.java:52`), called at `AuthFilter.java:349-356` | nexus engine, develop (kp0xx landed 2026-12-05) | Source Search (264-research-9 on the kp0xx branch; re-read on origin/develop 2026-12-06 with `git grep`) |
+| `BoardCiGuard.reservedDimRefusal` in `TupleHandler.handleOut` (template refusal shape) | nexus engine | Source Search (264-research-5) |
+| `OwnerStamper.post` engine-written tuple with a random nonce | nexus engine | Source Search (264-research-4) |
+| `currentOffsetDateTime()` renders as Postgres `current_timestamp` (transaction start) | jOOQ, Postgres | Docs Only for the rendering; the repository's own javadoc and `TupleAnnounceTest.java:425` agree (264-research-16) |
+| Postgres sequence semantics (rolled-back values burn) | Postgres | Docs Only, used only to reject an option (264-research-7) |
+| `GET /v1/memory/list`, `/get` (reconcile; row read-back) | nexus engine | Spike for live row counts (264-research-10); Source Search for timestamp rendering (264-research-14) |
 
 ### Scope Verification
 
-[Confirm the Minimum Viable Validation is in scope
-and will be executed during implementation, not
-deferred. State the specific test or proof.]
+The Minimum Viable Validation is in scope and runs inside Phase 1, not after
+it. It is one engine test against Postgres: a `board-read` token parks
+`POST /v1/tuples/wait` on `notice/memory/threads` and `notice/memory/asks`; a
+tenant token puts to `threads`, renames a row with a put carrying `replaces`,
+and deletes an `asks` row; the proof is the parked call returning within one
+second of the first commit and the reader seeing exactly upsert, delete of the
+old title, upsert of the new title, delete, with the right titles and
+full-precision `ts`, plus 403 for the same token's `/out`, its `/rd` on another
+subspace, and a `/wait` with `announce`. It depends on Steps 2 to 5 of Phase 1
+and on kp0xx being merged (Prerequisites). The Test Plan lists the remaining
+cases; the Phase 2 week of live reading is not part of the Minimum Viable
+Validation and is not a substitute for it.
 
 ### Cross-Cutting Concerns
 
-[For each applicable concern, state how it is
-addressed in this RDR. Mark the rest N/A.]
-
-- **Versioning**: [How addressed | N/A]
-- **Build tool compatibility**: [How addressed | N/A]
-- **Licensing**: [How addressed | N/A]
-- **Deployment model**: [How addressed | N/A]
-- **IDE compatibility**: [How addressed | N/A]
-- **Incremental adoption**: [How addressed | N/A]
-- **Secret/credential lifecycle**: [Generation,
-  storage, rotation, override | N/A]
-- **Memory management**: [Peak memory estimation,
-  streaming strategy, cleanup | N/A]
+- **Versioning**: the change is additive on the wire (a new template, two newly
+  admitted `board-read` routes, a new 403 code `reserved_template`), recorded in
+  the wire ledger entry (Phase 1 Step 6). No client or API version changes. It
+  ships in an engine tag no earlier than kp0xx's.
+- **Build tool compatibility**: N/A. No new dependency (New Dependencies:
+  None); the build is the engine's existing Maven build.
+- **Licensing**: N/A. No third-party code or library is added.
+- **Deployment model**: engine-service release through the `engine-release`
+  skill, after kp0xx's tag, with no client release (Phase 2 Activation Step 1).
+  Both modes (local and cloud) run the same engine, so the behaviour is the
+  same in each. Rollback is an engine rollback; nothing in the database needs
+  undoing (Failure Modes).
+- **IDE compatibility**: N/A. No editor or IDE surface is touched.
+- **Incremental adoption**: the panel keeps polling until the engine tag is
+  deployed and falls back to polling on a 403 or 404 from the tuple routes
+  (reader's loop, step 7). Old clients are covered because the engine posts the
+  notices. Notices appear for every `threads` or `asks` write from the deploy
+  onward, with no per-reader switch.
+- **Secret/credential lifecycle**: no new credential. The existing `board-read`
+  token (kp0xx) is widened to two read-only tuple routes held to two named
+  subspaces; its issue, storage and rotation are kp0xx's and are unchanged. A
+  `board-read` token still cannot write (no `out`, no `announce`). Notices carry
+  titles but no content; a title can still be sensitive, and the tenant scoping
+  in 264-research-9 keeps another tenant from reading it.
+- **Memory management**: N/A for the engine heap; the cost is database rows.
+  Notices live 600 s and stay in `nexus.tuples` until the 6-hour sweep, bounded
+  by `max_live_rows: 5000` per ten minutes, so at most about 180,000 rows
+  between sweeps, and each is under the 4096-byte body limit (264-research-5,
+  -8). The daily write rate is unmeasured (264-research-10). A reader's batch
+  is at most 300 notices per subspace per call.
 
 ### Proportionality
 
-[Is the document right-sized for the change? Flag
-any sections that should be trimmed before locking.]
+The change is one template, one engine class (`MemoryNotices`), a small guard
+extension, and two file moves forced by the size cap, for a single consumer.
+The document is long for that: about 1,090 lines with 16 research records. The
+length is mostly in the write census, the `ts` table and the ordering and
+look-back reasoning, each of which a reviewer needs to check the guarantee, so
+none is padding. Candidates to trim before locking: the Test Plan repeats rows
+of "Which writes post which notices" and Phase 1 Step 4 in a third form; the
+Briefly Rejected list repeats three items already argued in Decision Rationale
+(announce mode, the sequence number, the tenant import); and the Relationship
+to Prior RDRs table carries several lines that restate the Research Findings.
 
 ## References
 
@@ -1079,7 +1182,7 @@ any sections that should be trimmed before locking.]
 - `service/src/test/java/dev/nexus/service/TupleAnnounceTest.java:425` (the late-commit skip), `MemoryRepositoryQuarantineReadPathTest.java` (the reflection-derived path test)
 - nexus-kp0xx at `origin/feature/nexus-kp0xx-board-read-scope` `189c297b63`: `BoardReadGuard.java`, `AuthFilter.java:337-347`, `docs/wire-contract-pending.md` board-read entry
 - `scripts/file_size_ratchet.py`, `scripts/file-size-exceptions.txt`
-- T2 `nexus_rdr/264-research-1` to `264-research-12`
+- T2 `nexus_rdr/264-research-1` to `264-research-16`
 - Beads: nexus-mm7xj (this RDR), nexus-kp0xx (the board-read scope)
 
 ## Revision History
