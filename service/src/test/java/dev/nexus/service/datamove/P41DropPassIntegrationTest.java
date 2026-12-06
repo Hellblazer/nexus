@@ -201,15 +201,19 @@ class P41DropPassIntegrationTest {
 
     /** The production worker (the one {@code BootedSchema} drives) completes the registered name-key drop move: its on_complete drops the name keys. */
     private static void completeNameKeyDrop(DSLContext ctx, AdminConnection admin) throws Exception {
+        completeMove(ctx, admin, NameKeyDropMove.LABEL);
+    }
+
+    private static void completeMove(DSLContext ctx, AdminConnection admin, String label) throws Exception {
         Clock clock = Clock.systemUTC();
         var installer = new DmlUtilsInstaller(true);
         try (var worker = new DataMoveWorker(admin, installer, new DataMoveWorker.Settings(Duration.ofMillis(50), Duration.ofMillis(10), 0),
             "p41-pass-test", clock, new MoveStates(clock), new DataMoveFailureHandler(admin, "p41-pass-test", clock), new VerifyingFinisher(), true)) {
             long deadline = System.nanoTime() + Duration.ofMinutes(2).toNanos();
-            while (ctx.fetchCount(DATA_MOVES, DATA_MOVES.LABEL.eq(NameKeyDropMove.LABEL), DATA_MOVES.COMPLETED_AT.isNotNull()) == 0) {
+            while (ctx.fetchCount(DATA_MOVES, DATA_MOVES.LABEL.eq(label), DATA_MOVES.COMPLETED_AT.isNotNull()) == 0) {
                 worker.runCycle();
                 if (System.nanoTime() > deadline) {
-                    throw new AssertionError("the name-key drop move did not complete in two minutes");
+                    throw new AssertionError(label + " did not complete in two minutes");
                 }
                 Thread.sleep(50);
             }
@@ -241,6 +245,25 @@ class P41DropPassIntegrationTest {
     /** The first id of the P3.5b changeset list, the one the plant removes from {@code databasechangelog}. */
     private static String aP35bChangeset() {
         return P35bChangesets.fromResource().stream().sorted().findFirst().orElseThrow();
+    }
+
+    /**
+     * The end of the path on a fresh install (RDR-229 P4.1, linda 2026-12-06): the registered move on an empty store with no worker libraries finishes
+     * on empty through the production worker and finisher, and Phase C's own {@code on_complete} drops the name columns.
+     */
+    @Test
+    void theRegisteredMove_onAnEmptyStoreWithNoWorkerLibraries_finishesOnEmpty_andTheNameColumnsAreGone() throws Exception {
+        Store s = fresh();
+        assertRegisteredOnce(s, s.pass());
+        assertThat(dev.nexus.service.PgCatalogProbes.columnExists(s.ctx, "nexus", "chunks", "collection")).as("non-vacuity: the name column is there").isTrue();
+        assertThat(s.ctx.fetchCount(DSL.table(DSL.name("nexus", "catalog_collections")))).as("non-vacuity: the registry is empty, a fresh install").isZero();
+        PgContainerHelper.setCompleteOnEmpty(s.su, true);
+
+        completeMove(s.ctx, s.admin, P41DropMove.LABEL);
+
+        assertThat(s.ctx.fetchCount(DATA_MOVES, DATA_MOVES.LABEL.eq(P41DropMove.LABEL), DATA_MOVES.COMPLETED_AT.isNotNull())).as("completed_at is set").isEqualTo(1);
+        assertThat(dev.nexus.service.PgCatalogProbes.columnExists(s.ctx, "nexus", "chunks", "collection")).as("chunks.collection is gone").isFalse();
+        assertThat(dev.nexus.service.PgCatalogProbes.columnExists(s.ctx, "nexus", "topic_assignments", "source_collection")).as("topic_assignments.source_collection is gone").isFalse();
     }
 
     // ── the control: all clear ───────────────────────────────────────────────────────────────────────────
