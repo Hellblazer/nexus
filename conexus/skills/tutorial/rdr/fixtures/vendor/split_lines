@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """split_lines: print the lines of a file, without the trailing empty lines.
 
 A vendored helper: it belongs to no program in the practice repository and is not changed here.
