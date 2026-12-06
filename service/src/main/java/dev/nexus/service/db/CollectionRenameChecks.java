@@ -54,6 +54,8 @@ final class CollectionRenameChecks {
             var src = ctx.select(CATALOG_COLLECTIONS.EMBEDDING_MODEL, CATALOG_COLLECTIONS.LIFECYCLE_STATE)
                 .from(CATALOG_COLLECTIONS)
                 .where(CATALOG_COLLECTIONS.TENANT_ID.eq(tenant)).and(CATALOG_COLLECTIONS.NAME.eq(oldName))
+                // RDR-229 P4.1 A5: the rename's source is the label's live holder; a tombstone may share the label once step 5 swaps the key
+                .and(RegistryLive.ofRegistry())
                 .fetchOne();
             if (src != null) {
                 String srcModel = src.value1();
@@ -150,6 +152,9 @@ final class CollectionRenameChecks {
             var supersededBy = CollectionIdReads.successor();
             String actualTargetSupersededBy = ctx.select(supersededBy)
                 .from(CATALOG_COLLECTIONS).where(CATALOG_COLLECTIONS.NAME.eq(newName))
+                // RDR-229 P4.1 A5: no live row holds the label here (liveTargetExists is false), so the rows are tombstones and more than one can
+                // share it; the one the rename revives is the newest (the live-first order picks it)
+                .orderBy(CollectionIdReads.liveFirst()).limit(1)
                 .fetchOne(supersededBy);
             if (!expectedTargetSupersededBy.equals(actualTargetSupersededBy)) {
                 throw new CatalogRepository.CollectionMergeRefused(

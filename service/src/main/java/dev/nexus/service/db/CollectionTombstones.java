@@ -275,6 +275,13 @@ public final class CollectionTombstones {
         Condition live = RegistryLive.ofRegistry();
         // "already this" by the successor's id, never by a label text that a later holder may bear
         Condition alreadyThis = CATALOG_COLLECTIONS.SUPERSEDED_BY_ID.eq(successorId);
+        if (sourceId == null) {
+            // RDR-229 P4.1 A5: a request by label means the label's live holder. A tombstone already at this target answers a retry only when no
+            // live row holds the label; with one, matching both would update two rows and the row count would stop meaning one.
+            var other = CATALOG_COLLECTIONS.as("holder");
+            alreadyThis = alreadyThis.and(DSL.notExists(DSL.selectOne().from(other)
+                .where(other.TENANT_ID.eq(tenant)).and(other.NAME.eq(name)).and(RegistryLive.of(other))));
+        }
         // RDR-229 P4.1 A3b: once the column is gone (RegistryLive.writeIdOnly) the retire writes the successor's id and no label text
         boolean idOnly = RegistryLive.writeIdOnly(ctx);
         WriteRegistryMemo.forget(ctx);   // P3.5a: the transaction retires the row itself
