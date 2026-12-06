@@ -62,9 +62,12 @@ class AspectTaskRefsParityTest {
     private static final Path DB = Path.of("src", "main", "java", "dev", "nexus", "service", "db");
     private static final List<String> SCANNED = List.of("CatalogRepository", "AspectRepository", "ReembedSourceReader");
 
-    /** The ten census sites of the RDR, as {@code File#method}. */
+    /**
+     * The census sites of the RDR that still exist, as {@code File#method}. {@code AspectRepository#renameAspectCollection} was one of the ten
+     * until its name body was deleted (P4.0 stage B: the verb is the one-row no-op and the rename's task rewrite is
+     * {@code CollectionOneRowRename.apply}'s, pinned by {@code AspectTaskRefsOneRowRenameTest}).
+     */
     private static final TreeSet<String> EXPECTED_METHODS = new TreeSet<>(List.of(
-        "AspectRepository#renameAspectCollection",
         "CatalogRepository#completeMove",
         "CatalogRepository#deleteCollectionTxn",
         "ReembedSourceReader#residue",
@@ -74,8 +77,8 @@ class AspectTaskRefsParityTest {
         "CatalogRepository#rehomeCollection",
         "CatalogRepository#rehomeStatus"));
 
-    /** The non-vacuity floor: the census names ten sites. */
-    private static final int MIN_SITES = 9;   // nine census methods since the catalog name body (renameCollectionTxn) was retired (P4.0 stage B)
+    /** The non-vacuity floor: the statements the scan sees in the eight census methods that remain (measured 6; 9 before the aspects rename's name body was deleted). */
+    private static final int MIN_SITES = 6;
 
     // nexus-hbnml: the sites were keyed on ASPECT_EXTRACTION_QUEUE until that table was retired. The tasks that
     // replaced its rows travel with document_aspects everywhere (every site that rewrites, deletes or counts a

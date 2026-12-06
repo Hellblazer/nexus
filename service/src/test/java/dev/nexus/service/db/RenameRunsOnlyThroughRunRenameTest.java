@@ -259,12 +259,15 @@ class RenameRunsOnlyThroughRunRenameTest {
         // RDR-229 P4.1: the topic and assignment re-home writes named no name column any more) and the aspects and telemetry name bodies were
         // deleted, and then 2 became 0 when ChashRepository.renameCollection's name body (its chunk and manifest re-home) was: no name write is left
         // inside a runRename call.
+        // 38 outside sites became 28 with the merge of the taxonomy writers' id-only conversion (A3b, nexus-p2m1x.35: the TaxonomyRepository and
+        // TaxonomyCentroidRepository name writes are gone, 9 sites, and their allowlist lines with them) and the document move's highlight re-key
+        // (CatalogMoves, 1 site, no longer writes the name).
         // 39 outside sites became 38 when the catalog's re-home went id-only (bcf0cc9e51): rehomeCollection's per-table
         // .set(t.collection(), target) is gone, and its allowlist line with it; the rows move by .set(t.collectionId(), targetId) alone.
         assertThat(inside).as("the primitives' own name writes, inside runRename: exact").isEqualTo(0);
         assertThat(code(MAIN.resolve("dev/nexus/service/db/TelemetryRepository.java"))).as("the telemetry name body's helper is deleted with the body")
             .doesNotContain("retag(");
-        assertThat(outside.values().stream().mapToInt(Integer::intValue).sum()).as("sites outside runRename: exact").isEqualTo(38);
+        assertThat(outside.values().stream().mapToInt(Integer::intValue).sum()).as("sites outside runRename: exact").isEqualTo(28);
         assertThat(unlisted(outside, allowed)).as("a name-column write outside runRename that is not on the allowlist").isEmpty();
     }
 
