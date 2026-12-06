@@ -159,6 +159,35 @@ public final class ReembedSourceReader {
         });
     }
 
+    /** The tables whose rows a job reads by the collection's id, with the name column and id column that name the collection (before P4.1). */
+    private static final String[][] STAMPED_READS = {
+        {"catalog_documents", "physical_collection", "physical_collection_id"},
+        {"catalog_document_chunks", "collection", "collection_id"},
+        {"chunks", "collection", "collection_id"}};
+
+    /**
+     * How many rows the job reads by id for the collection {@code label} names have a name and no id yet. Zero once gate 3 has latched: the
+     * stamp is complete and its CHECKs validated, and the name columns may be gone, so none is read. Before it, a worker (this one runs
+     * before the boot floor lifts) must not read such a row as absent: a source whose documents are not stamped looks empty to a read by
+     * id, and a runner that trusts it finishes the job and deletes the source. The columns are named untyped on purpose: the typed
+     * references to them go with the columns.
+     */
+    public long unstampedRows(String tenant, String label) {
+        if (gate3.holds()) {
+            return 0;
+        }
+        return scope.withTenant(tenant, ctx -> {
+            long n = 0;
+            for (String[] t : STAMPED_READS) {
+                n += ctx.fetchCount(DSL.table(DSL.name("nexus", t[0])),
+                    DSL.field(DSL.name("nexus", t[0], "tenant_id"), String.class).eq(tenant)
+                        .and(DSL.field(DSL.name("nexus", t[0], t[1]), String.class).eq(label))
+                        .and(DSL.field(DSL.name("nexus", t[0], t[2]), Long.class).isNull()));
+            }
+            return n;
+        });
+    }
+
     /** Whether {@code source} has any live candidate at all. */
     public boolean anyCandidate(String tenant, String source) {
         return !candidates(tenant, source, "", 1).isEmpty();

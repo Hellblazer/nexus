@@ -820,7 +820,7 @@ public final class ReembedJobRepository {
                 .and(REEMBED_JOBS.STATE.eq(CUTOVER))
                 .and(markerBehind)
                 .execute();
-            return set == 1 || ctx.fetchExists(ctx.selectFrom(REEMBED_JOBS)
+            return set == 1 || ctx.fetchExists(ctx.selectOne().from(REEMBED_JOBS)
                 .where(REEMBED_JOBS.TENANT_ID.eq(tenant))
                 .and(REEMBED_JOBS.JOB_ID.eq(jobId))
                 .and(REEMBED_JOBS.STATE.eq(CUTOVER))
@@ -849,7 +849,7 @@ public final class ReembedJobRepository {
                 .and(message == null ? REEMBED_JOBS.LAST_ERROR.isNotNull()
                     : REEMBED_JOBS.LAST_ERROR.isNull().or(REEMBED_JOBS.LAST_ERROR.ne(message)))
                 .execute();
-            return set == 1 || ctx.fetchExists(ctx.selectFrom(REEMBED_JOBS)
+            return set == 1 || ctx.fetchExists(ctx.selectOne().from(REEMBED_JOBS)
                 .where(REEMBED_JOBS.TENANT_ID.eq(tenant))
                 .and(REEMBED_JOBS.JOB_ID.eq(jobId))
                 .and(REEMBED_JOBS.STATE.eq(state)));
