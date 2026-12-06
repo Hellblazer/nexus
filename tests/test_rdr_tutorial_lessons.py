@@ -41,6 +41,10 @@ from tests.test_tutorial_lessons import HEADINGS, split_fences
 
 pytestmark = pytest.mark.lint
 
+_TEMPLATE_README = (
+    "# RDR Index\n\n## Index\n\n| ID | Title | Status | Type | Priority |\n|----|-------|--------|------|----------|\n"
+)
+
 _ID_TITLE = re.compile(r"^# Lesson (\d+[ab]?): \S", re.MULTILINE)
 
 
@@ -400,3 +404,30 @@ def test_t3_check_fails_only_on_a_new_collection_and_the_baseline_file_is_checke
     assert 'test -s "<sandbox>/.git/t3-baseline.txt"' in _lesson("1a")
     assert "same title and same tags (`rdr,research`)" in _lesson("4")
     assert "\n\n\n" not in _lesson("1a")
+
+
+def test_lesson_6_gives_the_readme_row_form_that_set_status_matches() -> None:
+    # `nx rdr set-status` finds a README row by the RDR's file name on the row; a row written without it is skipped,
+    # and the learner had to hand-edit it before the Check could pass. Run the real matcher on the row the lesson gives.
+    from nexus.commands.rdr import _update_readme_status_row  # noqa: PLC0415 - the matcher under test
+
+    text = _lesson("6")
+    rows = [ln.strip() for ln in text.splitlines() if ln.strip().startswith("| [002](")]
+    assert len(rows) == 1, "lesson 6 must show the 002 row as one fenced line"
+    row = rows[0]
+    assert "(002-where-greet-reads-its-greeting-from.md)" in row and "| Draft |" in row
+    assert "set-status" in text and "by the file name on the row" in text
+    assert "updated README index row -> Accepted" in text and "README index row not found" in text
+    import tempfile  # noqa: PLC0415
+
+    with tempfile.TemporaryDirectory() as d:
+        readme = Path(d) / "README.md"
+        readme.write_text(
+            _TEMPLATE_README + "| 001 | Where greet reads its greeting from | draft | Feature | Medium |\n" + row + "\n",
+            encoding="utf-8",
+        )
+        assert _update_readme_status_row(
+            readme, "002-where-greet-reads-its-greeting-from.md", "Accepted", frozenset({"draft", "accepted"})
+        )
+        assert "| Accepted |" in readme.read_text(encoding="utf-8").splitlines()[-1]
+
