@@ -286,8 +286,11 @@ final class PciReindexPhase {
         state.redAttempted(name, clock.instant());
         Rebuilt done;
         try {
-            var target = new PciCanary.Target(PciReconciler.leafId(leaf), leaf.tenant(), leaf.model(), measured, name, id);
-            done = rollback(pass, subject, r, target, null, id, tried, null);
+            // As the REINDEX's own re-measure ({@link #reindexOne}): a name index is measured before the latch and an id index once it holds. After the latch the
+            // canary refuses a name target, so the numbers are restored and nothing is measured (a null target).
+            var target = (id != null) == idCanary.getAsBoolean()
+                ? new PciCanary.Target(PciReconciler.leafId(leaf), leaf.tenant(), leaf.model(), measured, name, id) : null;
+            done = rollback(pass, subject, r, target, measured, null, id, tried, null);
         } catch (RuntimeException e) {
             log.warn("event=pci_red_remedy_rollback_retry_failed index={} error={}", name, PciQueryRing.sanitize(e));
             return false;
@@ -449,7 +452,7 @@ final class PciReindexPhase {
         }
         PciCanary.Result again = canary.remeasure(target, sample);
         if (again.state() == PciCanary.State.UNMEASURED && PciCanary.INDEX_NOT_USED.equals(again.reason())) {
-            return rollback(pass, subject, r, target, sample, id, params, priorBuild);
+            return rollback(pass, subject, r, target, target.collection(), sample, id, params, priorBuild);
         }
         if (again.state() == PciCanary.State.GREEN) {
             log.info("event=pci_red_remedied remedy=rebuild index={} leaf={} collection={} m={} ef_construction={} "
@@ -477,9 +480,10 @@ final class PciReindexPhase {
      * query: the planner skipping the rebuilt index is a fact about the size. If the rollback itself fails the index stands unused,
      * the hold (written when the pass is still live) says {@code rebuild_unused_rollback_<outcome>}, and
      * {@link PciReindexPolicy#rollbackOwed} fires the next day so {@link #retryRollback} tries again, with or without that hold.
+     * {@code label} is the registry label the anchor carries: the target's, or the retry's own read when its target is null.
      */
     private Rebuilt rollback(PciBuilderSession.Pass pass, PciReindexState.Subject subject, Reindex r, PciCanary.Target target,
-                             List<float[]> sample, Long id, PciCatalog.BuildParams tried, PciCatalog.BuildParams priorBuild) {
+                             String label, List<float[]> sample, Long id, PciCatalog.BuildParams tried, PciCatalog.BuildParams priorBuild) {
         Leaf leaf = subject.leaf();
         String name = r.name();
         PciCatalog.BuildParams back = priorBuild != null ? priorBuild : PciRedRemedy.DEFAULTS;
@@ -503,8 +507,12 @@ final class PciReindexPhase {
         }
         marks.noteBuild(leaf, name, priorBuild);
         state.finished(name, PciReconcilePlanner.Trigger.RED_CANARY, clock.instant(), true);
-        if (!writeAnchor(pass, leaf, subject.dimension(), new Build(name, canaryCollection(r, id, target.collection()), id))) {
-            state.anchorOwed(name, leaf, subject.dimension(), canaryCollection(r, id, target.collection()), id);
+        if (!writeAnchor(pass, leaf, subject.dimension(), new Build(name, canaryCollection(r, id, label), id))) {
+            state.anchorOwed(name, leaf, subject.dimension(), canaryCollection(r, id, label), id);
+        }
+        if (target == null) {
+            // a name index after the latch (see retryRollback): the numbers are back, the canary cannot measure it, so nothing says it is cured or red
+            return new Rebuilt(false, null, PciRedRemedy.ROLLED_BACK + "_unmeasured m=" + back.m() + " ef_construction=" + back.efConstruction());
         }
         PciCanary.Result restored = canary.remeasure(target, sample);
         if (restored.state() == PciCanary.State.GREEN) {
