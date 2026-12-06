@@ -373,6 +373,57 @@ class Rdr229P41BackupTest {
         assertThat(byName.get(successor)[1]).isEqualTo(-1L);
     }
 
+    // ── qkj8a: the collection import's label filter does not reach a whole-tenant restore ──────────────
+
+    /**
+     * nexus-qkj8a: a NEW row of the collection import (ETL) labelled {@code retired_no_successor} is refused under {@code not_reserved}
+     * ({@code CatalogRepository}'s import, through {@code CollectionLabel.importBreach}); the RDR says a whole-tenant restore is exempt. The
+     * restore (TenantImportPlan, RestoreIdFill, TenantImportLoad) never calls {@code CollectionLabel}, so there is no filter to run before
+     * or after the id fill: this pins the exemption against a later change that routes the restore's registry rows through the import's rule.
+     * A post-P4.1 file whose live registry row carries the wire's no-successor word as its label restores onto post5, committed, the row
+     * under that label with its own new id, and the children that name the row by id land on it.
+     */
+    @Test
+    void aWholeTenantRestoreImportsARegistryRowLabelledRetiredNoSuccessorTheCollectionImportRefuses() throws Exception {
+        String src = "t-p41-bk-reserved-src";
+        String token = pre.newTenant(src);
+        List<String> failures = new ArrayList<>();
+        pre.su(ctx -> {
+            TenantExportBatteryTest.Seed.rows(ctx, src, 1, failures);
+            return null;
+        });
+        assertThat(failures).as("the seed").isEmpty();
+        ImportTestEnv.BackupFile file = withoutDroppedColumns(pre.export(token));
+        String reserved = "retired_no_successor";
+        String live = TenantExportBatteryTest.Seed.collection(src, 768);
+        int nameAt = file.columnIndex("catalog_collections", "name");
+        int idAt = file.columnIndex("catalog_collections", "collection_id");
+        Long liveSrcId = null;
+        for (var r : allRows(file, "catalog_collections")) {
+            if (text(r, nameAt).equals(live)) liveSrcId = bigint(r, idAt);
+        }
+        assertThat(liveSrcId).as("non-vacuity: the seed's 768-dimension collection is in the file").isNotNull();
+        final long relabelledId = liveSrcId;
+        ImportTestEnv.BackupFile edited = editRows(file, "catalog_collections", rows -> rows.stream()
+            .map(r -> bigint(r, idAt) == relabelledId ? with(r, nameAt, reserved.getBytes(StandardCharsets.UTF_8)) : r).toList());
+        int chunkRefAt = edited.columnIndex("chunks", "collection_id");
+        long chunksOnIt = allRows(edited, "chunks").stream().filter(r -> relabelledId == bigint(r, chunkRefAt)).count();
+        assertThat(chunksOnIt).as("non-vacuity: the file's chunks sit on the relabelled row").isPositive();
+
+        String dst = "t-p41-bk-reserved-dst";
+        JsonNode end = post5.restore(post5.newTenant(dst), edited);
+
+        assertThat(end.get("status").asText()).as(end.toString()).isEqualTo("committed");
+        Long restoredId = post5.su(ctx -> ctx.select(DSL.field(DSL.name("collection_id"), Long.class))
+            .from(DSL.table(DSL.name("nexus", "catalog_collections")))
+            .where(DSL.field(DSL.name("tenant_id"), String.class).eq(dst)).and(DSL.field(DSL.name("name"), String.class).eq(reserved))
+            .fetchOne(DSL.field(DSL.name("collection_id"), Long.class)));
+        assertThat(restoredId).as("the registry row labelled %s was restored, not refused", reserved).isNotNull();
+        long landed = post5.su(ctx -> (long) ctx.fetchCount(DSL.table(DSL.name("nexus", "chunks")),
+            DSL.field(DSL.name("tenant_id"), String.class).eq(dst).and(DSL.field(DSL.name("collection_id"), Long.class).eq(restoredId))));
+        assertThat(landed).as("its chunks landed on it by id").isEqualTo(chunksOnIt);
+    }
+
     // ── S5a: a P3.x file (names AND ids) restored onto post5 ────────────────────────────────────
 
     /**
