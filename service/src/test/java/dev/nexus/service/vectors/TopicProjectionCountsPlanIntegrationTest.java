@@ -24,8 +24,15 @@ import static org.assertj.core.api.Assertions.assertThat;
 /**
  * RDR-229 P4.1 step 0, A1 (nexus-p2m1x.35; linda's ruling 2026-12-05): the plan of {@code GET /v1/taxonomy/projection_counts}
  * ({@link TaxonomyRepository#projectionCountsQuery}) on the id key it reads once gate 3 holds, over a topic_assignments table of 300k rows, ANALYZEd. The
- * name index {@code idx_ta_tenant_by_source (tenant_id, assigned_by, source_collection)} goes with the name column at P4.1 step 2; without its id twin
- * {@code idx_ta_tenant_by_source_id} (IdUniqueIndexPass) the statement reads the table (tamsin, 324k rows: 26.4 ms as a seq scan, 5.4 ms as an index-only scan).
+ * name index {@code idx_ta_tenant_by_source (tenant_id, assigned_by, source_collection)} goes with the name column at P4.1 step 2.
+ *
+ * <p><b>The baseline is production after step 2 without the twin</b>: every Spec of {@link IdUniqueIndexPass} built but the twin
+ * {@code idx_ta_tenant_by_source_id}, so the foreign key's index {@code idx_ta_tenant_source_collection_id} (which gate 3 requires) is there, and the name
+ * index gone. Its plan is what the test pins, and it is a seq scan, not a bitmap scan on the foreign key's index: that index leads with tenant_id, and a table
+ * that one tenant holds (here, and the cloud's: one tenant) gives it no selectivity, so the planner reads the table (tamsin, 324k rows: 26.4 ms, against 5.4 ms
+ * for the index-only scan on the twin). The 12.0 ms bitmap scan she measured is the pre-step-2 shape, where the name index still stands and serves the
+ * (tenant_id, assigned_by) prefix; a baseline with the name index present measures that, not this. With several comparable tenants the planner would take the
+ * foreign key's index by a bitmap scan; the twin is an index-only scan either way.
  *
  * <p>The reader reads the id key today, once gate 3 holds ({@code CollectionKey.of}); this test pins that form with gate 3 true, which is the form it keeps after
  * step 2. The plan is read as the engine reads it: the service role under row-level security, the tenant bound.
@@ -36,6 +43,7 @@ class TopicProjectionCountsPlanIntegrationTest extends PciIdIndexSupport {
 
     private static final Logger log = LoggerFactory.getLogger(TopicProjectionCountsPlanIntegrationTest.class);
     private static final String TWIN = "idx_ta_tenant_by_source_id";
+    private static final String NAME_INDEX = "idx_ta_tenant_by_source";
     private static final int ROWS = 300_000;
     private static final int COLLECTIONS = 5;
     private static final long FIRST_ID = 770_001L;
@@ -80,26 +88,56 @@ class TopicProjectionCountsPlanIntegrationTest extends PciIdIndexSupport {
         });
     }
 
+    private static final String FK_INDEX = "idx_ta_tenant_source_collection_id";
+    private static final java.util.regex.Pattern TOP_COST = java.util.regex.Pattern.compile("cost=[0-9.]+\\.\\.([0-9.]+)");
+
+    private boolean indexExists(String index) throws Exception {
+        return asSuperuser(su -> dev.nexus.service.PgCatalogProbes.indexExists(su, "nexus", index));
+    }
+
+    /** The planner's total cost of the plan's top node. */
+    private static double totalCost(String plan) {
+        var m = TOP_COST.matcher(plan);
+        assertThat(m.find()).as("the plan has a cost:%n%s", plan).isTrue();
+        return Double.parseDouble(m.group(1));
+    }
+
     @Test
-    void theProjectionCountsByIdRead_isAnIndexOnlyScanOnTheTwin_notAScanOfTheTable() throws Exception {
+    void theProjectionCountsByIdRead_isAnIndexOnlyScanOnTheTwin_andWithoutItAScanOfTheTable() throws Exception {
         String tenant = newTenant("tabysrc");
         try {
             seed(tenant);
-            String before = plan(tenant);
-            log.info("event=projection_counts_plan_pin shape=without_twin\n{}", before);
-            assertThat(before).as("control: with no twin the plan cannot use it:%n%s", before).doesNotContain(TWIN);
-
+            // production after gate 3 and P4.1 step 2, without the twin: every Spec of the pass is there, the foreign key's index among them, the name index gone with its
+            // column (idx_ta_tenant_by_source, which the id-key read would otherwise still use by its (tenant_id, assigned_by) prefix), the twin not
             var pass = new IdUniqueIndexPass(new AdminConnection(pg.getJdbcUrl(), ADMIN_ROLE, ADMIN_PASS), new BootWorkRegistry(Clock.systemUTC()), () -> true);
             pass.runOnce();
-            boolean built = asSuperuser(su -> dev.nexus.service.PgCatalogProbes.indexExists(su, "nexus", TWIN));
-            assertThat(built).as("non-vacuity: the pass built the twin").isTrue();
+            asSuperuser(su -> {
+                su.set(DSL.name("search_path"), DSL.inline("nexus")).execute();   // jOOQ renders an index name without its schema
+                su.dropIndexIfExists(DSL.name(TWIN)).execute();
+                su.dropIndex(DSL.name(NAME_INDEX)).execute();
+                return null;
+            });
+            assertThat(indexExists(FK_INDEX)).as("premise: the foreign key's index is there").isTrue();
+            assertThat(indexExists(TWIN)).as("premise: the twin is not").isFalse();
+            assertThat(indexExists(NAME_INDEX)).as("premise: nor is the name index").isFalse();
+            analyze();
+
+            String before = plan(tenant);
+            log.info("event=projection_counts_plan_pin shape=without_twin total_cost={}\n{}", totalCost(before), before);
+            assertThat(before).as("the baseline, with the foreign key's index there and the name index gone, reads the table: the tenant holds every row:%n%s", before)
+                .contains("Seq Scan on topic_assignments").doesNotContain(TWIN).doesNotContain("Index Only Scan");
+
+            pass.runOnce();
+            assertThat(indexExists(TWIN)).as("non-vacuity: the pass built the twin").isTrue();
             analyze();
 
             String after = plan(tenant);
-            log.info("event=projection_counts_plan_pin shape=with_twin\n{}", after);
+            log.info("event=projection_counts_plan_pin shape=with_twin total_cost={}\n{}", totalCost(after), after);
             assertThat(after).as("the id-key read is an index-only scan on the twin:%n%s", after)
                 .contains("Index Only Scan using " + TWIN + " on topic_assignments");
-            assertThat(after).as("and reads no heap scan of the table:%n%s", after).doesNotContain("Seq Scan on topic_assignments");
+            assertThat(after).as("and reads no heap scan of the table:%n%s", after).doesNotContain("Seq Scan on topic_assignments").doesNotContain("Bitmap Heap Scan");
+            log.info("event=projection_counts_plan_cost_ratio without_twin={} with_twin={} ratio={}", totalCost(before), totalCost(after), totalCost(before) / totalCost(after));
+            assertThat(totalCost(after)).as("the twin is cheaper than the foreign key's index, by the planner's own cost").isLessThan(totalCost(before));
         } finally {
             asSuperuser(su -> {
                 su.set(DSL.name("session_replication_role"), DSL.inline("replica")).execute();

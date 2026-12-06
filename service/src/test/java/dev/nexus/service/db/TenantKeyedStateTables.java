@@ -137,6 +137,9 @@ final class TenantKeyedStateTables {
             + "advisory lock for that transaction; never stored, so a tenant reset has nothing to drop");
         notKeyed.put("RestoreIdFill.Filled.map", "one restore load's source-to-target id map, a value returned from a table's fill and dropped when the load ends (RDR-229 P3.11); never cached");
         notKeyed.put("RestoreIdFill.Filled.relabelled", "one restore load's relabels, a value returned from the registry's fill and reported once (RDR-229 P3.11); never cached");
+        notKeyed.put("NonUniqueTwinCensus.P41_FULL", "P4.1's drop list, immutable, read once from p31-checks.tsv: table and column names, no tenant's data (RDR-229 P4.1 A1)");
+        notKeyed.put("NonUniqueTwinCensus.Plain.columns", "one index's deparsed column definitions, a value of one census call (RDR-229 P4.1 A1); never cached");
+        notKeyed.put("NonUniqueTwinCensus.Plain.options", "one index's sort options, a value of one census call (RDR-229 P4.1 A1); never cached");
         notKeyed.put("TenantImportSessions.servedModels", "the router's served-model supplier; holds no tenant's data");
         notKeyed.put("NexusService.chunkKeysCredentialLiveForTests", TEST_HOOK);
         notKeyed.put("EngineJobs.maxRuntime", "the wall-clock cap a job is started with (a configured duration, "

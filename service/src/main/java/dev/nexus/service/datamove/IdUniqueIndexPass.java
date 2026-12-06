@@ -50,7 +50,7 @@ import java.util.function.Consumer;
  * <p><b>The supporting indexes.</b> Beside the arbiters, the plain (tenant_id, id) indexes that support P3.3a's id-twin foreign keys where no
  * arbiter's leading columns already do: out of the boot walk by linda's ruling (2026-11-22), because an upgrade boot may write at most
  * 64 MiB and the RDR builds no index on a user-data-growing table inside it. The retired queue's applies only where its table exists with
- * its id column. Four more are id twins of name indexes that go with their name column at P4.1 (RDR-229 P4.1 step 0, A1): catalog_documents' two partial ones and
+ * its id column. Five more are id twins of name indexes that go with their name column at P4.1 (RDR-229 P4.1 step 0, A1): catalog_documents' two partial ones and its full one,
  * idx_catalog_chunks_collection_id above, and topic_assignments' {@code idx_ta_tenant_by_source_id}, the twin of {@code idx_ta_tenant_by_source}. A unique violation can only come from an arbiter.
  *
  * <p><b>A duplicate is corruption, not data.</b> Before P3.7 each collection name maps to exactly one id and each table's name-keyed unique
@@ -82,7 +82,7 @@ public final class IdUniqueIndexPass implements AutoCloseable {
     /** ASCII "iduqidxp". */
     public static final long LOCK_KEY = 0x6964757169647870L;
 
-    static final String WHAT = "building the unique id indexes the rename's upserts use";
+    static final String WHAT = "building the id indexes the rename's upserts and reads use";
     static final String UNIT = "indexes";
     static final String HELD_ON_STOP = "nothing is lost and nothing is running: this is a standing condition, which a restart does not clear; the corrupt rows "
         + "or the other index are the operator's to repair";
@@ -148,7 +148,7 @@ public final class IdUniqueIndexPass implements AutoCloseable {
     }
 
     /**
-     * The arbiters ({@link ArbiterTwins#builtByThePass}), then the eight supporting indexes. The topics and reembed_jobs predicates are exact; the topics one is exactly the upsert's ({@code ON CONFLICT (tenant_id, collection_id, label) WHERE parent_id IS NULL}),
+     * The arbiters ({@link ArbiterTwins#builtByThePass}), then the nine supporting indexes. The topics and reembed_jobs predicates are exact; the topics one is exactly the upsert's ({@code ON CONFLICT (tenant_id, collection_id, label) WHERE parent_id IS NULL}),
      * or PostgreSQL cannot infer the index as its arbiter.
      */
     public static final List<Spec> SPECS = java.util.stream.Stream.concat(
@@ -159,9 +159,11 @@ public final class IdUniqueIndexPass implements AutoCloseable {
         // document_aspects, taxonomy_meta and canary_query_ring are covered; topics' arbiter is partial, which IdKeyIndexCensus does not count.
         Spec.support("topic_assignments", "idx_ta_tenant_source_collection_id", "tenant_id, source_collection_id", false),
         // the id twin of idx_ta_tenant_by_source (tenant_id, assigned_by, source_collection), which goes with the name column at P4.1 step 2 (RDR-229 P4.1 step 0, A1, linda's
-        // ruling 2026-12-05): GET /v1/taxonomy/projection_counts groups the 'projection' rows by collection and reads these three columns only, an index-only scan
-        // here and a seq scan of topic_assignments without it. Not a foreign key's supporting index: the one above is. The pass builds it at run time by
-        // CREATE INDEX CONCURRENTLY after boot, with no write lock; gate 3 waits for it; its duration on the cloud is unmeasured (a Phase R item).
+        // ruling 2026-12-05): GET /v1/taxonomy/projection_counts groups the 'projection' rows by collection and reads these three columns only: an index-only scan
+        // here (5.4 ms at 324k rows, tamsin). Without it, once the name index is gone, the read has the foreign key's index above, which leads with tenant_id and so
+        // selects every row of a table one tenant holds: a seq scan (26.4 ms; TopicProjectionCountsPlanIntegrationTest pins both plans). Not a foreign key's supporting
+        // index: the one above is. The pass builds it at run time by CREATE INDEX CONCURRENTLY after boot, with no write lock; gate 3 waits for it; its duration on the
+        // cloud is unmeasured (a Phase R item).
         Spec.support("topic_assignments", "idx_ta_tenant_by_source_id", "tenant_id, assigned_by, source_collection_id", false),
         Spec.support("topics", "idx_topics_tenant_collection_id", "tenant_id, collection_id", false),
         Spec.support("document_highlights", "idx_doc_highlights_collection_id", "tenant_id, collection_id", false),
@@ -174,7 +176,13 @@ public final class IdUniqueIndexPass implements AutoCloseable {
         // reads need an index on the id). Built here and not by a changeset: catalog_documents grows with user data (RDR-246 rule 2).
         Spec.supportWhere("catalog_documents", "idx_catalog_documents_collection_id_live", "tenant_id, physical_collection_id", "deleted_at IS NULL"),
         Spec.supportWhere("catalog_documents", "idx_catalog_documents_collection_id_sensitive_live", "tenant_id, physical_collection_id",
-            "sensitive AND (deleted_at IS NULL)"))).toList();
+            "sensitive AND (deleted_at IS NULL)"),
+        // the id twin of idx_catalog_documents_collection (tenant_id, physical_collection; catalog-001), a FULL index with no predicate: the two partial twins above serve
+        // only a read that names deleted_at IS NULL, and three readers do not (critique C1(1), T2 nexus rdr229-p41-a1-twin-critique-2026-12-05): the hard delete of a
+        // collection's documents (CatalogRepository.deleteCollection through CollectionPurgeScope.documents), the one-row rename's source_uri rewrite
+        // (CollectionOneRowRename) and the re-embed source reader's tombstonedShape (ReembedSourceReader). Each reads the id key from gate 3 (CollectionPurgeScope.byId,
+        // PHYSICAL_COLLECTION_ID.eq(id) past the latch, CollectionKey), so with the name index gone with its column they would otherwise scan the tenant's documents.
+        Spec.support("catalog_documents", "idx_catalog_documents_collection_id", "tenant_id, physical_collection_id", false))).toList();
 
     /** Gate 2 of the completion check; production wires the completion reporter's latest read. */
     @FunctionalInterface

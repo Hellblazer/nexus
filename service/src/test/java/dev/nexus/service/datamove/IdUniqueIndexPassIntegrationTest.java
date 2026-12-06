@@ -377,7 +377,8 @@ class IdUniqueIndexPassIntegrationTest extends DataMoveIntegrationBase {
     @Test
     void theCatalogDocumentsIdIndexesAreBuiltWithTheNameIndexesPredicates_andGate3RequiresThem() {
         assertThat(IdUniqueIndexPass.SPECS.stream().map(IdUniqueIndexPass.Spec::index))
-            .contains("idx_catalog_documents_collection_id_live", "idx_catalog_documents_collection_id_sensitive_live");
+            .contains("idx_catalog_documents_collection_id_live", "idx_catalog_documents_collection_id_sensitive_live", "idx_catalog_documents_collection_id");
+        assertThat(PgCatalogProbes.indexExists(ctx(), "nexus", "idx_catalog_documents_collection_id")).as("premise: not built yet").isFalse();
         assertThat(PgCatalogProbes.indexExists(ctx(), "nexus", "idx_catalog_documents_collection_id_live")).as("premise: not built yet").isFalse();
         assertThat(PgCatalogProbes.indexExists(ctx(), "nexus", "idx_catalog_documents_collection_id_sensitive_live")).as("premise: not built yet").isFalse();
 
@@ -388,6 +389,9 @@ class IdUniqueIndexPassIntegrationTest extends DataMoveIntegrationBase {
             .endsWith("ON nexus.catalog_documents USING btree (tenant_id, physical_collection_id) WHERE (deleted_at IS NULL)");
         assertThat(PgCatalogProbes.indexDef(ctx(), "nexus", "idx_catalog_documents_collection_id_sensitive_live")).startsWith("CREATE ").doesNotContain("UNIQUE")
             .endsWith("ON nexus.catalog_documents USING btree (tenant_id, physical_collection_id) WHERE (sensitive AND (deleted_at IS NULL))");
+        assertThat(PgCatalogProbes.indexDef(ctx(), "nexus", "idx_catalog_documents_collection_id")).as("the full twin of catalog-001's name index: no predicate (critique C1(1))")
+            .startsWith("CREATE ").doesNotContain("UNIQUE").doesNotContain(" WHERE ")
+            .endsWith("INDEX idx_catalog_documents_collection_id ON nexus.catalog_documents USING btree (tenant_id, physical_collection_id)");
         assertThat(IdUniqueIndexPass.allValid(ctx())).as("gate 3's read, with them built").isTrue();
         assertThat(pass(new BootWorkRegistry(Clock.systemUTC()), true).runOnce().built()).as("a second pass builds nothing").isZero();
     }
@@ -439,12 +443,12 @@ class IdUniqueIndexPassIntegrationTest extends DataMoveIntegrationBase {
 
     /**
      * RDR-229 P4.1 step 0, A1 (nexus-p2m1x.35; linda's ruling 2026-12-05, T2 nexus rdr229-p41-plan-2026-12-05, Amendments): topic_assignments' idx_ta_tenant_by_source
-     * (tenant_id, assigned_by, source_collection) dies with the name column at P4.1 step 2, and its reader (GET /v1/taxonomy/projection_counts) would seq scan.
-     * The pass builds its id twin, a plain index of the same shape; gate 3 and P41DropPass's registration read {@link IdUniqueIndexPass#allValid}, so the twin is
-     * in the census by being in SPECS.
+     * (tenant_id, assigned_by, source_collection) dies with the name column at P4.1 step 2, and its reader (GET /v1/taxonomy/projection_counts) would scan the table (the foreign key's index leads with tenant_id, which one tenant's table does not narrow).
+     * The pass builds its id twin, a plain index of the same shape; gate 3 reads {@link IdUniqueIndexPass#allValid}, so the twin is in that census by being in SPECS, and Phase B's registration check (not yet written) is
+     * to call it too; {@link NonUniqueTwinCensus} is the census of the name indexes' twins.
      */
     @Test
-    void theTopicAssignmentsByAssignerTwinIsBuiltOnTheIdColumn_andTheCensusRequiresIt() {
+    void theTopicAssignmentsByAssignerTwinIsBuiltOnTheIdColumn_andTheCensusRequiresIt() throws Exception {
         String twin = "idx_ta_tenant_by_source_id";
         assertThat(IdUniqueIndexPass.SPECS.stream().map(IdUniqueIndexPass.Spec::index)).as("the census lists the twin").contains(twin);
         var spec = spec(twin);
@@ -461,6 +465,18 @@ class IdUniqueIndexPassIntegrationTest extends DataMoveIntegrationBase {
         assertThat(IdUniqueIndexPass.valid(ctx(), spec)).as("the twin is VALID").isTrue();
         assertThat(IdUniqueIndexPass.allValid(ctx())).as("gate 3's read, with it built").isTrue();
         assertThat(pass(new BootWorkRegistry(Clock.systemUTC()), true).runOnce().built()).as("a second pass builds nothing").isZero();
+
+        // non-vacuity: the census reads false for the twin alone, every other index being in place
+        asReplica(d -> {
+            d.set(DSL.name("search_path"), DSL.inline("nexus")).execute();
+            return d.dropIndex(DSL.name(twin)).execute();
+        });
+        assertThat(IdUniqueIndexPass.valid(ctx(), spec)).as("the twin is gone").isFalse();
+        assertThat(IdUniqueIndexPass.SPECS.stream().filter(sp -> !IdUniqueIndexPass.valid(ctx(), sp)).map(IdUniqueIndexPass.Spec::index).toList())
+            .as("it is the only index missing").containsExactly(twin);
+        assertThat(IdUniqueIndexPass.allValid(ctx())).as("so gate 3's read is false without the twin and only without it").isFalse();
+        assertThat(pass(new BootWorkRegistry(Clock.systemUTC()), true).runOnce().built()).as("the pass builds it again, and only it").isEqualTo(1);
+        assertThat(IdUniqueIndexPass.allValid(ctx())).isTrue();
     }
 
     /** The state a killed build leaves (an INVALID index of the name) is dropped and built again. */
