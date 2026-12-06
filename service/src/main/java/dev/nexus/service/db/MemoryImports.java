@@ -21,13 +21,12 @@ public final class MemoryImports {
 
     private final TenantScope tenantScope;
 
-    public MemoryImports(TenantScope tenantScope) {
-        this.tenantScope = tenantScope;
-    }
+    /** RDR-264: the poster of the notices every {@code threads} and {@code asks} write leaves. */
+    private final MemoryNotices notices;
 
-    /** RDR-264 Step 4 (red stub): the same imports with the notice poster. */
     public MemoryImports(TenantScope tenantScope, MemoryNotices notices) {
-        this(tenantScope);
+        this.tenantScope = tenantScope;
+        this.notices = notices;
     }
 
     /**

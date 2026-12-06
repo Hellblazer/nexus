@@ -39,7 +39,7 @@ import static org.jooq.impl.DSL.*;
  *
  * <p>Usage:
  * <pre>{@code
- *   MemoryRepository repo = new MemoryRepository(tenantScope);
+ *   MemoryRepository repo = new MemoryRepository(tenantScope, notices);
  *
  *   // insert
  *   long id = repo.upsert("my-tenant", "my-project", "my-title", "content", null, null, 30);
@@ -77,13 +77,12 @@ public final class MemoryRepository {
 
     private final TenantScope tenantScope;
 
-    public MemoryRepository(TenantScope tenantScope) {
-        this.tenantScope = tenantScope;
-    }
+    /** RDR-264: the poster of the notices every {@code threads} and {@code asks} write leaves. */
+    private final MemoryNotices notices;
 
-    /** RDR-264 Step 4 (red stub): the same repository with the notice poster. */
     public MemoryRepository(TenantScope tenantScope, MemoryNotices notices) {
-        this(tenantScope);
+        this.tenantScope = tenantScope;
+        this.notices = notices;
     }
 
     /**
@@ -105,8 +104,8 @@ public final class MemoryRepository {
                        String session,
                        String agent,
                        Integer ttlDays) {
-        return tenantScope.withTenant(tenant, ctx -> doUpsert(
-                ctx, tenant, project, title, content, tags, session, agent, ttlDays));
+        return notices.inTransaction(tenantScope, tenant, (ctx, changes) -> doUpsert(
+                ctx, changes, tenant, project, title, content, tags, session, agent, ttlDays));
     }
 
     /**
@@ -1135,7 +1134,7 @@ public final class MemoryRepository {
                     "replaces refused: quarantining '" + replacesTitle + "' affected " + quarantined
                     + " rows, expected 1 (nothing written)");
             }
-            long id = doUpsert(ctx, tenant, project, title, content, tags, session, agent, ttlDays);
+            long id = doUpsert(ctx, new ArrayList<>(), tenant, project, title, content, tags, session, agent, ttlDays);
             log.info("event=memory_replace tenant={} project={} replaced_title={} replaced_id={} id={} title={}",
                      tenant, project, replacesTitle, target.getId(), id, title);
             return new ReplaceResult(id, target.getId(), replacesTitle, replacedContent);
@@ -1220,7 +1219,7 @@ public final class MemoryRepository {
                 }
             }
             // Normal upsert
-            long rowId = doUpsert(ctx, tenant, project, title, content, tags, session, agent, ttlDays);
+            long rowId = doUpsert(ctx, new ArrayList<>(), tenant, project, title, content, tags, session, agent, ttlDays);
             return new long[]{rowId, 0L}; // 0 = inserted
         });
     }
@@ -1294,6 +1293,7 @@ public final class MemoryRepository {
     }
 
     private long doUpsert(DSLContext ctx,
+                           List<MemoryNotices.Change> changes,
                            String tenant,
                            String project,
                            String title,
@@ -1335,10 +1335,13 @@ public final class MemoryRepository {
                         // RDR-207 (bead .4): a write naming an existing title is a decision to keep it, so the
                         // conflict branch clears both quarantine stamps (and, RDR-253, the identity stamp).
                         .set(IdentityLine.overwriteClears())
-                        .returning(MEMORY.ID)
+                        .returning(MEMORY.ID, MEMORY.TIMESTAMP)
                         .fetchOne();
 
         long id = result != null ? result.getId() : -1L;
+        if (result != null) {
+            changes.add(new MemoryNotices.Change(project, title, MemoryNotices.Op.UPSERT, result.getTimestamp()));
+        }
         log.debug("event=memory_upsert tenant={} project={} title={} id={}", tenant, project, title, id);
         return id;
     }
