@@ -117,6 +117,7 @@ class PciReconcilerPostDropBootTest {
     @Order(2)
     void onPost5TheRealCoverageReadsTheRegistryAndTheIdBuildProceeds() throws Exception {
         store.stopEngine();
+        dropTheIdIndexPost2Built();   // POST5 starts as POST2 did: the live collection holds rows and no index, so the build is this test's own
         try (Connection su = store.superuser()) {
             Rdr229PostDropSchemaFixture.apply(Shape.POST5, su);
         }
@@ -159,6 +160,16 @@ class PciReconcilerPostDropBootTest {
         assertThat(after).as("the engine's own sample after the build").isNotNull();
         assertThat(after.gate3Why()).as("gate 3 has no reason to refuse once the real source covers every required id index").isEmpty();
         assertThat(after.gate3()).as("gate 3 holds live on the real source").isTrue();
+    }
+
+    private void dropTheIdIndexPost2Built() throws Exception {
+        String name = PciCatalog.indexNameById(MODEL, world.tenant(), world.liveId());
+        try (Connection su = store.superuser()) {
+            DSLContext ctx = DSL.using(su, SQLDialect.POSTGRES);
+            var found = ctx.fetch("select schemaname from pg_indexes where indexname = ?", name);
+            assertThat(found).as("POST2's test built the live collection's id index (non-vacuity of this setup)").hasSize(1);
+            ctx.execute("drop index " + found.get(0).get(0, String.class) + "." + name);
+        }
     }
 
     private Optional<CompletionCheck.IdIndexCoverage> coverage() throws Exception {
