@@ -62,6 +62,7 @@ public final class TaxonomyRepository {
 
     private final TenantScope tenantScope;
     private final Gate3 gate3;
+    private final TaxonomyIdKey idKey;
     /** RDR-229 P3.5a: the rename refusal this repository's rename consults first ({@link RenameGuard#open()} never refuses). */
     private final RenameGuard renameGuard;
     private final TaxonomyAnalytics analytics;
@@ -85,8 +86,9 @@ public final class TaxonomyRepository {
     /** The production constructor: the one gate-3 signal and the one rename guard ({@code NexusService} passes both). */
     public TaxonomyRepository(TenantScope tenantScope, Gate3 gate3, RenameGuard renameGuard) {
         this.tenantScope = tenantScope;
-        this.analytics = new TaxonomyAnalytics(tenantScope);
         this.gate3 = java.util.Objects.requireNonNull(gate3, "gate3");
+        this.idKey = new TaxonomyIdKey(gate3);
+        this.analytics = new TaxonomyAnalytics(tenantScope, idKey);
         this.renameGuard = java.util.Objects.requireNonNull(renameGuard, "renameGuard");
     }
 
@@ -98,12 +100,12 @@ public final class TaxonomyRepository {
     // RDR-229 P4.0 stage B (nexus-p2m1x.34): the readers below name a collection by its id column alone (TaxonomyIdKey), so none of their
     // statements names a drop-list column, whatever the latch says; the engine serves these routes only past the boot floor, which holds it.
 
-    private Condition topicsOf(String tenant, String c) {
-        return TaxonomyIdKey.eq(tenant, TOPICS.COLLECTION_ID, c);
+    private Condition topicsOf(DSLContext ctx, String tenant, String c) {
+        return idKey.eq(ctx, tenant, TOPICS.COLLECTION_ID, c);
     }
 
-    private Condition assignedFrom(String tenant, String c) {
-        return TaxonomyIdKey.eq(tenant, TOPIC_ASSIGNMENTS.SOURCE_COLLECTION_ID, c);
+    private Condition assignedFrom(DSLContext ctx, String tenant, String c) {
+        return idKey.eq(ctx, tenant, TOPIC_ASSIGNMENTS.SOURCE_COLLECTION_ID, c);
     }
 
     /** The column that identifies a projection's source collection in a count or a grouping: its id. */
@@ -364,7 +366,7 @@ public final class TaxonomyRepository {
             var q = ctx.select(topicFields(tenant))
                .from(TOPICS);
             if (collection != null && !collection.isBlank())
-                return q.where(topicsOf(tenant, collection))
+                return q.where(topicsOf(ctx, tenant, collection))
                         .orderBy(TOPICS.DOC_COUNT.desc())
                         .fetch()
                         .map(TaxonomyRepository::buildTopicMap);
@@ -380,7 +382,7 @@ public final class TaxonomyRepository {
             var q = ctx.select(topicFields(tenant))
                .from(TOPICS)
                .where(collection != null && !collection.isBlank()
-                   ? TOPICS.REVIEW_STATUS.eq("pending").and(topicsOf(tenant, collection))
+                   ? TOPICS.REVIEW_STATUS.eq("pending").and(topicsOf(ctx, tenant, collection))
                    : TOPICS.REVIEW_STATUS.eq("pending"))
                .orderBy(TOPICS.DOC_COUNT.desc())
                .limit(limit);
@@ -426,7 +428,7 @@ public final class TaxonomyRepository {
             var q = ctx.select(TOPICS.ID)
                 .from(TOPICS)
                 .where(collection != null && !collection.isBlank()
-                    ? TOPICS.LABEL.eq(label).and(topicsOf(tenant, collection))
+                    ? TOPICS.LABEL.eq(label).and(topicsOf(ctx, tenant, collection))
                     : TOPICS.LABEL.eq(label))
                 .limit(1);
             return q.fetch().stream().findFirst().map(r -> r.get(TOPICS.ID));
@@ -756,7 +758,7 @@ public final class TaxonomyRepository {
             .and(CATALOG_COLLECTIONS.COLLECTION_ID.eq(TOPICS.COLLECTION_ID))
             .where(TOPICS.TENANT_ID.eq(tenant))
             .and(TOPICS.ID.in(topicIds))
-            .and(CATALOG_COLLECTIONS.SUPERSEDED_BY_ID.isNotNull())
+            .and(org.jooq.impl.DSL.not(idKey.live(ctx, CATALOG_COLLECTIONS)))
             .fetch(TOPICS.ID));
     }
 
@@ -1201,7 +1203,7 @@ public final class TaxonomyRepository {
                 List<String> found = ctx.select(ChashHex.hex(CHUNKS.CHASH)).from(CHUNKS)
                         .where(CHUNKS.EMBEDDING_MODEL.eq(model)
                             .and(CHUNKS.TENANT_ID.eq(tenant))
-                            .and(TaxonomyIdKey.eq(tenant, CHUNKS.COLLECTION_ID, collection))
+                            .and(idKey.eq(ctx, tenant, CHUNKS.COLLECTION_ID, collection))
                             .and(ChashHex.hex(CHUNKS.CHASH).in(chashArr)))
                         .fetch(ChashHex.hex(CHUNKS.CHASH));
                 java.util.Set<String> foundSet = new java.util.HashSet<>(found);
@@ -1885,7 +1887,7 @@ public final class TaxonomyRepository {
             // by the collection's registry id: a one-row rename leaves a name column at the old label, so a match by the current label would read nothing
             var rows = ctx.select(TAXONOMY_META.LAST_DISCOVER_DOC_COUNT)
                 .from(TAXONOMY_META)
-                .where(TaxonomyIdKey.eq(tenant, TAXONOMY_META.COLLECTION_ID, collection))
+                .where(idKey.eq(ctx, tenant, TAXONOMY_META.COLLECTION_ID, collection))
                 .fetch();
             return rows.isEmpty() ? Optional.empty()
                 : Optional.of(rows.get(0).get(TAXONOMY_META.LAST_DISCOVER_DOC_COUNT));
@@ -1946,7 +1948,7 @@ public final class TaxonomyRepository {
                         TAXONOMY_META.LAST_DISCOVER_AT,
                         TAXONOMY_META.LAST_DISCOVER_DOC_COUNT)
                     .from(TAXONOMY_META)
-                    .where(TaxonomyIdKey.in(tenant, TAXONOMY_META.COLLECTION_ID, collections))
+                    .where(idKey.in(ctx, tenant, TAXONOMY_META.COLLECTION_ID, collections))
                     .and(TAXONOMY_META.LAST_DISCOVER_AT.isNotNull())
                     .fetch()) {
                 var m = new LinkedHashMap<String, Object>();
@@ -2065,7 +2067,7 @@ public final class TaxonomyRepository {
                .from(TOPIC_ASSIGNMENTS)
                .join(TOPICS).on(TOPICS.ID.eq(TOPIC_ASSIGNMENTS.TOPIC_ID))
                .where(TOPIC_ASSIGNMENTS.ASSIGNED_BY.eq("projection")
-                   .and(assignedFrom(tenant, collection))
+                   .and(assignedFrom(ctx, tenant, collection))
                    .and(TOPIC_ASSIGNMENTS.SIMILARITY.isNotNull()))
                .groupBy(TOPIC_ASSIGNMENTS.TOPIC_ID, TOPICS.LABEL)
                .orderBy(sum(TOPIC_ASSIGNMENTS.SIMILARITY).desc(), count().desc())
@@ -2084,7 +2086,7 @@ public final class TaxonomyRepository {
                 .from(TOPIC_ASSIGNMENTS)
                 .where(TOPIC_ASSIGNMENTS.ASSIGNED_BY.eq("projection")
                     .and(TOPIC_ASSIGNMENTS.DOC_ID.eq(docIdBytes(docId)))
-                    .and(assignedFrom(tenant, sourceCollection))
+                    .and(assignedFrom(ctx, tenant, sourceCollection))
                     .and(TOPIC_ASSIGNMENTS.SIMILARITY.isNotNull()))
                 .fetch();
             if (rows.isEmpty()) return Optional.<Double>empty();
@@ -2168,7 +2170,7 @@ public final class TaxonomyRepository {
                                            String collection, String label) {
         return ctx.select(TOPICS.ID).from(TOPICS)
                   .where(TOPICS.TENANT_ID.eq(tenant)
-                         .and(topicsOf(tenant, collection))
+                         .and(topicsOf(ctx, tenant, collection))
                          .and(TOPICS.LABEL.eq(label))
                          .and(TOPICS.PARENT_ID.isNull()))
                   .limit(1)

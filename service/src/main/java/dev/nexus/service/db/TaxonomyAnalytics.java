@@ -19,14 +19,16 @@ import static org.jooq.impl.DSL.*;
 final class TaxonomyAnalytics {
 
     private final TenantScope tenantScope;
+    private final TaxonomyIdKey idKey;
 
-    TaxonomyAnalytics(TenantScope tenantScope) {
+    TaxonomyAnalytics(TenantScope tenantScope, TaxonomyIdKey idKey) {
         this.tenantScope = tenantScope;
+        this.idKey = idKey;
     }
 
     /** The rows a projection took from the collection {@code c} names, by its id (RDR-229 P4.0 stage B: {@link TaxonomyIdKey}, no name column). */
-    private org.jooq.Condition assignedFrom(String tenant, String c) {
-        return TaxonomyIdKey.eq(tenant, TOPIC_ASSIGNMENTS.SOURCE_COLLECTION_ID, c);
+    private org.jooq.Condition assignedFrom(org.jooq.DSLContext ctx, String tenant, String c) {
+        return idKey.eq(ctx, tenant, TOPIC_ASSIGNMENTS.SOURCE_COLLECTION_ID, c);
     }
 
     /** The column that identifies a projection's source collection in a count or a grouping: its id. */
@@ -150,7 +152,7 @@ final class TaxonomyAnalytics {
                 var metaLabel = TaxonomyIdKey.label(tenant, TAXONOMY_META.COLLECTION_ID);
                 for (var r : ctx.select(metaLabel, TAXONOMY_META.LAST_DISCOVER_AT)
                         .from(TAXONOMY_META)
-                        .where(TaxonomyIdKey.in(tenant, TAXONOMY_META.COLLECTION_ID, contributing))
+                        .where(idKey.in(ctx, tenant, TAXONOMY_META.COLLECTION_ID, contributing))
                         .fetch()) {
                     OffsetDateTime at = r.get(TAXONOMY_META.LAST_DISCOVER_AT);
                     if (at != null) discoverAt.put(r.get(metaLabel), at);
@@ -206,7 +208,7 @@ final class TaxonomyAnalytics {
             var simRows = ctx.select(TOPIC_ASSIGNMENTS.SIMILARITY)
                 .from(TOPIC_ASSIGNMENTS)
                 .where(TOPIC_ASSIGNMENTS.ASSIGNED_BY.eq("projection")
-                    .and(assignedFrom(tenant, collection))
+                    .and(assignedFrom(ctx, tenant, collection))
                     .and(TOPIC_ASSIGNMENTS.SIMILARITY.isNotNull()))
                 .orderBy(TOPIC_ASSIGNMENTS.SIMILARITY.asc())
                 .fetch();
@@ -223,7 +225,7 @@ final class TaxonomyAnalytics {
                .from(TOPIC_ASSIGNMENTS)
                .join(TOPICS).on(TOPICS.ID.eq(TOPIC_ASSIGNMENTS.TOPIC_ID))
                .where(TOPIC_ASSIGNMENTS.ASSIGNED_BY.eq("projection")
-                   .and(assignedFrom(tenant, collection)))
+                   .and(assignedFrom(ctx, tenant, collection)))
                .groupBy(TOPIC_ASSIGNMENTS.TOPIC_ID, TOPICS.LABEL)
                .orderBy(count().desc())
                .limit(topN)

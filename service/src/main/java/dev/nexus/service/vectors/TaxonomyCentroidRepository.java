@@ -93,6 +93,7 @@ public final class TaxonomyCentroidRepository {
      * constructor takes none.
      */
     private final Gate3 gate3;
+    private final TaxonomyIdKey idKey;
 
     public TaxonomyCentroidRepository(TenantScope tenantScope) {
         this(tenantScope, Gate3.never());
@@ -102,6 +103,7 @@ public final class TaxonomyCentroidRepository {
     public TaxonomyCentroidRepository(TenantScope tenantScope, Gate3 gate3) {
         this.tenantScope = tenantScope;
         this.gate3 = java.util.Objects.requireNonNull(gate3, "gate3");
+        this.idKey = new TaxonomyIdKey(gate3);
     }
 
     /**
@@ -346,7 +348,7 @@ public final class TaxonomyCentroidRepository {
     public int count(String tenant, String collection) {
         DimTables.CentroidTable ct = DimTables.CENTROIDS.get(384);
         long total = tenantScope.withTenant(tenant, ctx -> collection != null
-            ? ctx.fetchCount(ct.table(), TaxonomyIdKey.eq(tenant, ct.collectionId(), collection))
+            ? ctx.fetchCount(ct.table(), idKey.eq(ctx, tenant, ct.collectionId(), collection))
             : ctx.fetchCount(ct.table()));
         if (total > Integer.MAX_VALUE) {
             throw new IllegalStateException("centroid count overflow: " + total);
@@ -403,7 +405,7 @@ public final class TaxonomyCentroidRepository {
      * shape the rebuild/project paths index into.
      */
     public List<CentroidRecord> getByCollection(String tenant, String collection) {
-        return fetchCentroids(tenant, ct -> TaxonomyIdKey.eq(tenant, ct.collectionId(), collection));
+        return fetchCentroids(tenant, (ctx, ct) -> idKey.eq(ctx, tenant, ct.collectionId(), collection));
     }
 
     /**
@@ -428,14 +430,14 @@ public final class TaxonomyCentroidRepository {
      * by name through {@link #getByCollection}.
      */
     public List<CentroidRecord> getForeignCentroids(String tenant, String collection) {
-        return fetchCentroids(tenant, ct ->
+        return fetchCentroids(tenant, (ctx, ct) ->
             // A tombstone is the row that names a successor by id; its centroids are not foreign. A collection that resolves to no id has
             // no centroids of its own, so every other centroid is foreign (IS DISTINCT FROM: a NULL own id differs from every id).
-            ct.collectionId().isDistinctFrom(TaxonomyIdKey.idOf(tenant, collection)).and(DSL.notExists(
+            ct.collectionId().isDistinctFrom(idKey.idOf(ctx, tenant, collection)).and(DSL.notExists(
                 DSL.selectOne().from(CATALOG_COLLECTIONS)
                    .where(CATALOG_COLLECTIONS.TENANT_ID.eq(ct.tenantId()))
                    .and(CATALOG_COLLECTIONS.COLLECTION_ID.eq(ct.collectionId()))
-                   .and(CATALOG_COLLECTIONS.SUPERSEDED_BY_ID.isNotNull()))));
+                   .and(DSL.not(idKey.live(ctx, CATALOG_COLLECTIONS))))));
     }
 
     /**
@@ -458,7 +460,7 @@ public final class TaxonomyCentroidRepository {
                 var rows = ctx.select(label, ct.topicId(), ct.embedding(),
                                       ct.label(), ct.docCount())
                               .from(ct.table())
-                              .where(predicate.apply(ct).and(ct.embedding().isNotNull()))
+                              .where(predicate.apply(ctx, ct).and(ct.embedding().isNotNull()))
                               .orderBy(label.asc(), ct.topicId().asc())
                               .fetch();
                 for (var rec : rows) {
@@ -478,7 +480,7 @@ public final class TaxonomyCentroidRepository {
     /** A centroid read's collection predicate over the id column. */
     @FunctionalInterface
     private interface CentroidPredicate {
-        org.jooq.Condition apply(DimTables.CentroidTable ct);
+        org.jooq.Condition apply(org.jooq.DSLContext ctx, DimTables.CentroidTable ct);
     }
 
     /** The registry's label of the centroid row's collection id: what a reader returns from gate 3, never the row's own name. */
