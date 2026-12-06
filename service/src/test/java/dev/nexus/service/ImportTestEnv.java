@@ -148,6 +148,22 @@ final class ImportTestEnv implements AutoCloseable {
             try (var admin = new com.zaxxer.hikari.HikariDataSource(cfg)) {
                 dev.nexus.service.db.SchemaMigrator.migrate(admin, new dev.nexus.service.db.DmlUtilsInstaller(true));
             }
+            // Fixture fidelity: every step-4 changeset is a CONTINUE one, so a changeset the migrator skipped would leave its columns in place and every writer test on this
+            // store would pass vacuously. The columns are gone and every changeset id is recorded.
+            DSLContext check = DSL.using(su, SQLDialect.POSTGRES);
+            java.util.Set<String> changesets = new java.util.TreeSet<>();
+            int checked = 0;
+            for (var r : dev.nexus.service.db.TenantExport.RETIRED) {
+                if (!r.changeset().startsWith(dev.nexus.service.db.TenantExport.P41_TABLE_CHANGESET_PREFIX)) continue;
+                changesets.add(r.changeset());
+                if (!PgCatalogProbes.tableExists(check, "nexus", r.table())) continue;   // aspect_extraction_queue is absent on the fixture
+                assertThat(PgCatalogProbes.columnExists(check, "nexus", r.table(), r.column())).as("step 4 dropped %s.%s", r.table(), r.column()).isFalse();
+                checked++;
+            }
+            assertThat(checked).as("non-vacuity: the step-4 name columns of the tables the fixture has (13 of the retired list, less the absent queue's)").isEqualTo(12);
+            var recorded = check.select(DSL.field(DSL.name("id"), String.class)).from(DSL.table(DSL.name("public", "databasechangelog")))
+                .where(DSL.field(DSL.name("id"), String.class).in(changesets)).fetch(DSL.field(DSL.name("id"), String.class));
+            assertThat(recorded).as("the eleven step-4 changesets are recorded in databasechangelog").containsExactlyInAnyOrderElementsOf(changesets).hasSize(11);
         }
         return serve(pg, null, false);
     }
