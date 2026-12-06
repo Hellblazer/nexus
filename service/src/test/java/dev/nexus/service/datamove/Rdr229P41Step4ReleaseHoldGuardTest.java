@@ -33,7 +33,7 @@ class Rdr229P41Step4ReleaseHoldGuardTest {
     static List<String> heldIds(List<String> lines) {
         List<String> held = new ArrayList<>();
         for (String line : lines) {
-            if (line.isBlank() || line.startsWith("#")) continue;
+            if (line.isBlank() || line.startsWith("#") || line.startsWith("const:")) continue;
             held.add(line.split("\\s+")[0]);
         }
         return held;
@@ -53,7 +53,7 @@ class Rdr229P41Step4ReleaseHoldGuardTest {
 
     @Test
     void theGuardReadsTheHoldsTheWayTheCheckerDoes() {
-        assertThat(heldIds(List.of("# comment", "", "rdr229-p41-step4-topics nexus-p2m1x.35 why", "vectors-093-1 bead why")))
+        assertThat(heldIds(List.of("# comment", "", "const:a/B.java:PRESENT=true bead why", "rdr229-p41-step4-topics nexus-p2m1x.35 why", "vectors-093-1 bead why")))
             .containsExactly("rdr229-p41-step4-topics", "vectors-093-1");
         assertThat(Rdr229P41Step4FullWalkIntegrationTest.FUNCTION_ALLOWANCE).as("non-vacuity: the reader pin has rows").isNotEmpty();
     }

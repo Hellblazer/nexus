@@ -4,9 +4,6 @@
 # form B: the object names a chunk-family table (read both shapes, plain changeset); A: CONTINUE-gated on the stamp moves.
 # parse: the body parses a collection name (split_part on '__', a 'quarantine-' prefix). Writes (INSERT column lists, SET targets) are P3.1's.
 kind	object	statement_at	create_line	name_column	form	parse	tables_named
-function	nexus.aspect_extraction_queue_name_from_id	vectors-090-rdr229-p41-name-from-id-triggers.xml:734	728	catalog_collections.name	A	-	catalog_collections
-function	nexus.aspect_extraction_queue_name_from_id	vectors-090-rdr229-p41-name-from-id-triggers.xml:734	728	collection	A	-	catalog_collections
-function	nexus.aspect_extraction_queue_name_from_id	vectors-090-rdr229-p41-name-from-id-triggers.xml:741	728	collection	A	-	-
 function	nexus.assign_from_chashes_1024	vectors-069-collection-id-dual-write-functions.xml:5376	5370	catalog_collections.name	B	-	catalog_collections
 function	nexus.assign_from_chashes_1024	vectors-069-collection-id-dual-write-functions.xml:5417	5370	catalog_collections.name	B	-	catalog_collections,chunks,taxonomy_centroids,topic_assignments
 function	nexus.assign_from_chashes_1024	vectors-069-collection-id-dual-write-functions.xml:5417	5370	collection	B	-	catalog_collections,chunks,taxonomy_centroids,topic_assignments
@@ -28,9 +25,6 @@ function	nexus.assign_from_chashes_768	vectors-069-collection-id-dual-write-func
 function	nexus.assign_from_chashes_768	vectors-069-collection-id-dual-write-functions.xml:5127	5080	superseded_by	B	-	catalog_collections,chunks,taxonomy_centroids,topic_assignments
 function	nexus.assign_from_chashes_768	vectors-069-collection-id-dual-write-functions.xml:5187	5080	catalog_collections.name	B	-	catalog_collections,chunks,taxonomy_centroids,topic_assignments
 function	nexus.assign_from_chashes_768	vectors-069-collection-id-dual-write-functions.xml:5187	5080	collection	B	-	catalog_collections,chunks,taxonomy_centroids,topic_assignments
-function	nexus.canary_query_ring_name_from_id	vectors-090-rdr229-p41-name-from-id-triggers.xml:489	483	catalog_collections.name	A	-	catalog_collections
-function	nexus.canary_query_ring_name_from_id	vectors-090-rdr229-p41-name-from-id-triggers.xml:489	483	collection	A	-	catalog_collections
-function	nexus.canary_query_ring_name_from_id	vectors-090-rdr229-p41-name-from-id-triggers.xml:496	483	collection	A	-	-
 function	nexus.canary_query_ring_upsert	vectors-069-collection-id-dual-write-functions.xml:7777	7738	catalog_collections.name	A	-	catalog_collections
 function	nexus.canary_query_ring_upsert	vectors-069-collection-id-dual-write-functions.xml:7784	7738	collection	A	-	canary_query_ring
 function	nexus.canary_query_ring_upsert	vectors-069-collection-id-dual-write-functions.xml:7791	7738	collection	A	-	canary_query_ring
@@ -52,9 +46,6 @@ function	nexus.catalog_document_chunks_name_from_chunk	vectors-079-child-row-nam
 function	nexus.catalog_document_chunks_name_from_id	vectors-090-rdr229-p41-name-from-id-triggers.xml:155	149	collection	B	-	chunks
 function	nexus.catalog_document_chunks_name_from_id	vectors-090-rdr229-p41-name-from-id-triggers.xml:168	149	catalog_collections.name	B	-	catalog_collections
 function	nexus.catalog_document_chunks_name_from_id	vectors-090-rdr229-p41-name-from-id-triggers.xml:173	149	collection	B	-	-
-function	nexus.catalog_documents_name_from_id	vectors-090-rdr229-p41-name-from-id-triggers.xml:532	526	catalog_collections.name	A	-	catalog_collections
-function	nexus.catalog_documents_name_from_id	vectors-090-rdr229-p41-name-from-id-triggers.xml:532	526	physical_collection	A	-	catalog_collections
-function	nexus.catalog_documents_name_from_id	vectors-090-rdr229-p41-name-from-id-triggers.xml:539	526	physical_collection	A	-	-
 function	nexus.catalog_documents_owner_to_collection	vectors-069-collection-id-dual-write-functions.xml:7585	7570	physical_collection	A	-	-
 function	nexus.catalog_documents_owner_to_collection	vectors-069-collection-id-dual-write-functions.xml:7590	7570	catalog_collections.name	A	-	catalog_collections
 function	nexus.catalog_documents_owner_to_collection	vectors-069-collection-id-dual-write-functions.xml:7590	7570	physical_collection	A	-	catalog_collections
@@ -86,12 +77,6 @@ function	nexus.chash_conformance_report	vectors-063-live-functions-read-collecti
 function	nexus.chash_conformance_report	vectors-063-live-functions-read-collection-row.xml:109	49	collection	B	-	catalog_collections,catalog_document_chunks,embedding_models
 function	nexus.chash_conformance_report	vectors-063-live-functions-read-collection-row.xml:134	49	catalog_collections.name	B	-	catalog_collections,catalog_document_chunks,embedding_models
 function	nexus.chash_conformance_report	vectors-063-live-functions-read-collection-row.xml:134	49	collection	B	-	catalog_collections,catalog_document_chunks,embedding_models
-function	nexus.chash_remap_name_from_id	vectors-090-rdr229-p41-name-from-id-triggers.xml:576	569	catalog_collections.name	A	-	catalog_collections
-function	nexus.chash_remap_name_from_id	vectors-090-rdr229-p41-name-from-id-triggers.xml:576	569	source_collection	A	-	catalog_collections
-function	nexus.chash_remap_name_from_id	vectors-090-rdr229-p41-name-from-id-triggers.xml:583	569	source_collection	A	-	-
-function	nexus.chash_remap_name_from_id	vectors-090-rdr229-p41-name-from-id-triggers.xml:587	569	catalog_collections.name	A	-	catalog_collections
-function	nexus.chash_remap_name_from_id	vectors-090-rdr229-p41-name-from-id-triggers.xml:587	569	target_collection	A	-	catalog_collections
-function	nexus.chash_remap_name_from_id	vectors-090-rdr229-p41-name-from-id-triggers.xml:593	569	target_collection	A	-	-
 function	nexus.chunk_is_reapable	vectors-021-chunk-is-reapable-function.xml:431	420	collection	B	-	chunk_orphaned_at
 function	nexus.chunk_is_reapable	vectors-021-chunk-is-reapable-function.xml:439	420	catalog_collections.name	B	-	catalog_collections,catalog_document_chunks
 function	nexus.chunk_is_reapable	vectors-021-chunk-is-reapable-function.xml:439	420	collection	B	-	catalog_collections,catalog_document_chunks
@@ -122,12 +107,6 @@ function	nexus.cross_preview_384	vectors-038-cross-pass-skips-superseded.xml:259
 function	nexus.cross_preview_768	vectors-038-cross-pass-skips-superseded.xml:487	466	catalog_collections.name	B	-	catalog_collections,chunks,taxonomy_centroids
 function	nexus.cross_preview_768	vectors-038-cross-pass-skips-superseded.xml:487	466	collection	B	-	catalog_collections,chunks,taxonomy_centroids
 function	nexus.cross_preview_768	vectors-038-cross-pass-skips-superseded.xml:487	466	superseded_by	B	-	catalog_collections,chunks,taxonomy_centroids
-function	nexus.document_aspects_name_from_id	vectors-090-rdr229-p41-name-from-id-triggers.xml:317	311	catalog_collections.name	A	-	catalog_collections
-function	nexus.document_aspects_name_from_id	vectors-090-rdr229-p41-name-from-id-triggers.xml:317	311	collection	A	-	catalog_collections
-function	nexus.document_aspects_name_from_id	vectors-090-rdr229-p41-name-from-id-triggers.xml:324	311	collection	A	-	-
-function	nexus.document_highlights_name_from_id	vectors-090-rdr229-p41-name-from-id-triggers.xml:446	440	catalog_collections.name	A	-	catalog_collections
-function	nexus.document_highlights_name_from_id	vectors-090-rdr229-p41-name-from-id-triggers.xml:446	440	collection	A	-	catalog_collections
-function	nexus.document_highlights_name_from_id	vectors-090-rdr229-p41-name-from-id-triggers.xml:453	440	collection	A	-	-
 function	nexus.document_restore	vectors-069-collection-id-dual-write-functions.xml:7537	7532	catalog_collections.name	A	-	catalog_collections,catalog_documents
 function	nexus.document_restore	vectors-069-collection-id-dual-write-functions.xml:7537	7532	physical_collection	A	-	catalog_collections,catalog_documents
 function	nexus.document_text	vectors-005-repoint-functions-views.xml:734	726	collection	B	-	catalog_document_chunks,catalog_documents,chunks
@@ -211,9 +190,6 @@ function	nexus.manifest_search_1024	vectors-058-short-lexical-substring-gate.xml
 function	nexus.manifest_search_384	vectors-058-short-lexical-substring-gate.xml:1005	1000	collection	B	-	catalog_document_chunks,catalog_documents,catalog_source_format,catalog_tag_set,chunk_live_owners,chunks,manifest_names_key
 function	nexus.manifest_search_768	vectors-058-short-lexical-substring-gate.xml:1153	1148	collection	B	-	catalog_document_chunks,catalog_documents,catalog_source_format,catalog_tag_set,chunk_live_owners,chunks,manifest_names_key
 function	nexus.manifest_verify	vectors-005-repoint-functions-views.xml:849	839	collection	B	-	catalog_document_chunks,catalog_documents,chunks
-function	nexus.pdf_pipeline_name_from_id	vectors-090-rdr229-p41-name-from-id-triggers.xml:629	623	catalog_collections.name	A	-	catalog_collections
-function	nexus.pdf_pipeline_name_from_id	vectors-090-rdr229-p41-name-from-id-triggers.xml:629	623	collection	A	-	catalog_collections
-function	nexus.pdf_pipeline_name_from_id	vectors-090-rdr229-p41-name-from-id-triggers.xml:636	623	collection	A	-	-
 function	nexus.plain_search_1024	vectors-055-sensitivity-exclude.xml:168	163	collection	B	-	catalog_document_chunks,catalog_documents,chunk_live_owners,chunks
 function	nexus.plain_search_384	vectors-055-sensitivity-exclude.xml:90	85	collection	B	-	catalog_document_chunks,catalog_documents,chunk_live_owners,chunks
 function	nexus.plain_search_768	vectors-055-sensitivity-exclude.xml:129	124	collection	B	-	catalog_document_chunks,catalog_documents,chunk_live_owners,chunks
@@ -267,12 +243,6 @@ function	nexus.reaper_quarantine_chunks	vectors-085-quarantine-tuple-guards.xml:
 function	nexus.reaper_quarantine_chunks	vectors-085-quarantine-tuple-guards.xml:1388	1207	catalog_collections.name	B	-	catalog_collections,chunk_is_reapable,chunks
 function	nexus.reaper_quarantine_chunks	vectors-085-quarantine-tuple-guards.xml:1388	1207	collection	B	-	catalog_collections,chunk_is_reapable,chunks
 function	nexus.reaper_quarantine_chunks	vectors-085-quarantine-tuple-guards.xml:1452	1207	catalog_collections.name	B	-	catalog_collections,gc_audit
-function	nexus.reembed_jobs_name_from_id	vectors-090-rdr229-p41-name-from-id-triggers.xml:673	666	catalog_collections.name	A	-	catalog_collections
-function	nexus.reembed_jobs_name_from_id	vectors-090-rdr229-p41-name-from-id-triggers.xml:673	666	source_collection	A	-	catalog_collections
-function	nexus.reembed_jobs_name_from_id	vectors-090-rdr229-p41-name-from-id-triggers.xml:680	666	source_collection	A	-	-
-function	nexus.reembed_jobs_name_from_id	vectors-090-rdr229-p41-name-from-id-triggers.xml:684	666	catalog_collections.name	A	-	catalog_collections
-function	nexus.reembed_jobs_name_from_id	vectors-090-rdr229-p41-name-from-id-triggers.xml:684	666	target_collection	A	-	catalog_collections
-function	nexus.reembed_jobs_name_from_id	vectors-090-rdr229-p41-name-from-id-triggers.xml:690	666	target_collection	A	-	-
 function	nexus.search_aspect_scoped_1024	vectors-055-sensitivity-exclude.xml:1886	1881	collection	B	-	catalog_document_chunks,catalog_documents,catalog_source_format,catalog_tag_set,chunks,document_aspects,manifest_names_key
 function	nexus.search_aspect_scoped_384	vectors-055-sensitivity-exclude.xml:1584	1579	collection	B	-	catalog_document_chunks,catalog_documents,catalog_source_format,catalog_tag_set,chunks,document_aspects,manifest_names_key
 function	nexus.search_aspect_scoped_768	vectors-055-sensitivity-exclude.xml:1735	1730	collection	B	-	catalog_document_chunks,catalog_documents,catalog_source_format,catalog_tag_set,chunks,document_aspects,manifest_names_key
@@ -305,15 +275,9 @@ function	nexus.taxonomy_ann_query_384	vectors-038-cross-pass-skips-superseded.xm
 function	nexus.taxonomy_ann_query_768	vectors-038-cross-pass-skips-superseded.xml:537	525	catalog_collections.name	A	-	catalog_collections,taxonomy_centroids
 function	nexus.taxonomy_ann_query_768	vectors-038-cross-pass-skips-superseded.xml:537	525	collection	A	-	catalog_collections,taxonomy_centroids
 function	nexus.taxonomy_ann_query_768	vectors-038-cross-pass-skips-superseded.xml:537	525	superseded_by	A	-	catalog_collections,taxonomy_centroids
-function	nexus.taxonomy_centroids_name_from_id	vectors-090-rdr229-p41-name-from-id-triggers.xml:112	106	catalog_collections.name	A	-	catalog_collections
-function	nexus.taxonomy_centroids_name_from_id	vectors-090-rdr229-p41-name-from-id-triggers.xml:112	106	collection	A	-	catalog_collections
-function	nexus.taxonomy_centroids_name_from_id	vectors-090-rdr229-p41-name-from-id-triggers.xml:119	106	collection	A	-	-
 function	nexus.taxonomy_coverage_counts_1024	taxonomy-023-coverage-counts-set-based.xml:132	127	collection	B	-	catalog_document_chunks,catalog_documents,chunks,taxonomy_centroids,topic_assignments,topics
 function	nexus.taxonomy_coverage_counts_384	taxonomy-023-coverage-counts-set-based.xml:38	33	collection	B	-	catalog_document_chunks,catalog_documents,chunks,taxonomy_centroids,topic_assignments,topics
 function	nexus.taxonomy_coverage_counts_768	taxonomy-023-coverage-counts-set-based.xml:85	80	collection	B	-	catalog_document_chunks,catalog_documents,chunks,taxonomy_centroids,topic_assignments,topics
-function	nexus.taxonomy_meta_name_from_id	vectors-090-rdr229-p41-name-from-id-triggers.xml:403	397	catalog_collections.name	A	-	catalog_collections
-function	nexus.taxonomy_meta_name_from_id	vectors-090-rdr229-p41-name-from-id-triggers.xml:403	397	collection	A	-	catalog_collections
-function	nexus.taxonomy_meta_name_from_id	vectors-090-rdr229-p41-name-from-id-triggers.xml:410	397	collection	A	-	-
 function	nexus.taxonomy_unassigned_chashes_1024	taxonomy-019-unassigned-chashes.xml:232	223	collection	B	-	catalog_document_chunks,chunks,taxonomy_centroids,topic_assignments,topics
 function	nexus.taxonomy_unassigned_chashes_384	taxonomy-019-unassigned-chashes.xml:132	123	collection	B	-	catalog_document_chunks,chunks,taxonomy_centroids,topic_assignments,topics
 function	nexus.taxonomy_unassigned_chashes_768	taxonomy-019-unassigned-chashes.xml:182	173	collection	B	-	catalog_document_chunks,chunks,taxonomy_centroids,topic_assignments,topics
@@ -361,9 +325,6 @@ function	nexus.topics_doc_count_recount_del	vectors-069-collection-id-dual-write
 function	nexus.topics_doc_count_recount_del	vectors-069-collection-id-dual-write-functions.xml:5911	5852	collection	B	-	catalog_collections,topic_assignments,topics
 function	nexus.topics_doc_count_recount_ins	vectors-069-collection-id-dual-write-functions.xml:5736	5660	catalog_collections.name	B	-	catalog_collections,topic_assignments,topics
 function	nexus.topics_doc_count_recount_ins	vectors-069-collection-id-dual-write-functions.xml:5736	5660	collection	B	-	catalog_collections,topic_assignments,topics
-function	nexus.topics_name_from_id	vectors-090-rdr229-p41-name-from-id-triggers.xml:360	354	catalog_collections.name	A	-	catalog_collections
-function	nexus.topics_name_from_id	vectors-090-rdr229-p41-name-from-id-triggers.xml:360	354	collection	A	-	catalog_collections
-function	nexus.topics_name_from_id	vectors-090-rdr229-p41-name-from-id-triggers.xml:367	354	collection	A	-	-
 function	nexus.topics_recount_doc_count	vectors-069-collection-id-dual-write-functions.xml:6022	6012	catalog_collections.name	A	-	catalog_collections,topics,topics_doc_count_drift
 function	nexus.topics_recount_doc_count	vectors-069-collection-id-dual-write-functions.xml:6022	6012	collection	A	-	catalog_collections,topics,topics_doc_count_drift
 function	nexus.topics_recount_doc_count	vectors-069-collection-id-dual-write-functions.xml:6039	6012	collection	A	-	-
