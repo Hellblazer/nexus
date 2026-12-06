@@ -106,7 +106,7 @@ public final class TaxonomyCentroidRepository {
     public TaxonomyCentroidRepository(TenantScope tenantScope, Gate3 gate3) {
         this.tenantScope = tenantScope;
         this.gate3 = java.util.Objects.requireNonNull(gate3, "gate3");
-        this.idKey = new TaxonomyIdKey(gate3);
+        this.idKey = new TaxonomyIdKey();
     }
 
     /**
@@ -445,7 +445,7 @@ public final class TaxonomyCentroidRepository {
                 DSL.selectOne().from(CATALOG_COLLECTIONS)
                    .where(CATALOG_COLLECTIONS.TENANT_ID.eq(ct.tenantId()))
                    .and(CATALOG_COLLECTIONS.COLLECTION_ID.eq(ct.collectionId()))
-                   .and(DSL.not(idKey.live(ctx, CATALOG_COLLECTIONS))))));
+                   .and(DSL.not(TaxonomyIdKey.live(CATALOG_COLLECTIONS))))));
     }
 
     /**

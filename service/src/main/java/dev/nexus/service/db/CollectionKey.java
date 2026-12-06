@@ -183,7 +183,7 @@ public final class CollectionKey {
         var c = CATALOG_COLLECTIONS.as("ckgone");
         // a LIVE registry row: a tombstone (superseded) is a collection that no longer exists under its label (linda 2026-11-23)
         return DSL.notExists(DSL.selectOne().from(c).where(c.TENANT_ID.eq(tenant)).and(c.COLLECTION_ID.eq(id))
-            .and(c.SUPERSEDED_BY.eq("")).and(c.SUPERSEDED_BY_ID.isNull()));
+            .and(RegistryLive.of(c)));
     }
 
     /**
@@ -209,7 +209,7 @@ public final class CollectionKey {
         var c = CATALOG_COLLECTIONS.as("ckll");
         // the LIVE row's name only: a tombstone's own name is the stored last label, which the row already carries
         return DSL.coalesce(DSL.field(DSL.select(c.NAME).from(c).where(c.TENANT_ID.eq(DSL.val(tenant))).and(c.COLLECTION_ID.eq(id))
-            .and(c.SUPERSEDED_BY.eq("")).and(c.SUPERSEDED_BY_ID.isNull())), name);
+            .and(RegistryLive.of(c))), name);
     }
 
     /** True when no LIVE registry row has the ledger row's id (the collection no longer exists, or is a tombstone); false before gate 3, where nothing is read by id. */

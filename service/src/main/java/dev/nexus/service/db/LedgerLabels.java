@@ -35,7 +35,7 @@ final class LedgerLabels {
     static Field<Boolean> gone(String tenant, Field<Long> id) {
         var c = CATALOG_COLLECTIONS.as("ledg");
         return DSL.field(DSL.notExists(DSL.selectOne().from(c)
-            .where(c.TENANT_ID.eq(tenant)).and(c.COLLECTION_ID.eq(id)).and(c.SUPERSEDED_BY_ID.isNull())));
+            .where(c.TENANT_ID.eq(tenant)).and(c.COLLECTION_ID.eq(id)).and(RegistryLive.of(c))));
     }
 
     /**

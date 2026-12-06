@@ -29,6 +29,7 @@ import java.util.WeakHashMap;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
 
 /**
@@ -56,8 +57,8 @@ import java.util.function.Supplier;
  * <p>Both forms carry no bind value ({@code ''} is inlined), so a statement that renders under one form and binds under the other (a latch that lands
  * between the two passes) still binds correctly.
  *
- * <p>Merge note for the completion package: its {@code CompletionCheck.registryIdOnly(DSLContext)} is this rule, read on one session; it delegates
- * to {@link #idOnly(DSLContext)} (or this to it) so there is one definition.
+ * <p>One definition (stage B merge): the completion check's own evaluation, which holds a table census, decides through {@link #rule}; no other
+ * class decides it. {@code RegistryLiveSingleDefinitionScanTest} fails on a hand-written live predicate elsewhere.
  */
 public final class RegistryLive {
 
@@ -218,13 +219,27 @@ public final class RegistryLive {
             .and(DSL.field(DSL.name("k", "convalidated"), Boolean.class).isTrue());
         var row = ctx.select(DSL.field(DSL.exists(registryPresent)), DSL.field(DSL.exists(columnPresent)), DSL.field(DSL.exists(checkValid)))
             .fetchOne();
-        if (!Boolean.TRUE.equals(row.value1())) {
+        return rule(Boolean.TRUE.equals(row.value1()), Boolean.TRUE.equals(row.value2()), Boolean.TRUE.equals(row.value3()), () -> latchRowPresent(ctx));
+    }
+
+    /**
+     * The rule itself, the one place it is written: no registry table is the two-column form; no {@code superseded_by} column is the id alone
+     * ({@link Form#NO_COLUMN}); otherwise the id alone only when {@code checkValid} and the latch row is there. {@code latchRowPresent} is asked last.
+     * The completion check, which holds its own table census for one evaluation, decides through this too ({@link #idOnly(boolean, boolean, boolean, BooleanSupplier)}).
+     */
+    static Form rule(boolean registryPresent, boolean columnPresent, boolean checkValid, BooleanSupplier latchRowPresent) {
+        if (!registryPresent) {
             return Form.TWO_COLUMN;
         }
-        if (!Boolean.TRUE.equals(row.value2())) {
+        if (!columnPresent) {
             return Form.NO_COLUMN;
         }
-        return Boolean.TRUE.equals(row.value3()) && latchRowPresent(ctx) ? Form.ID_ONLY : Form.TWO_COLUMN;
+        return checkValid && latchRowPresent.getAsBoolean() ? Form.ID_ONLY : Form.TWO_COLUMN;
+    }
+
+    /** {@link #rule} as a boolean, for a reader that has already read the registry's state (the completion check's census): not an independent definition. */
+    public static boolean idOnly(boolean registryPresent, boolean columnPresent, boolean checkValid, BooleanSupplier latchRowPresent) {
+        return rule(registryPresent, columnPresent, checkValid, latchRowPresent) != Form.TWO_COLUMN;
     }
 
     /** The gate 3 latch row exists. A table the session cannot read, or none, is no latch. */

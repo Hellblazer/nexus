@@ -87,7 +87,7 @@ public final class TaxonomyRepository {
     public TaxonomyRepository(TenantScope tenantScope, Gate3 gate3, RenameGuard renameGuard) {
         this.tenantScope = tenantScope;
         this.gate3 = java.util.Objects.requireNonNull(gate3, "gate3");
-        this.idKey = new TaxonomyIdKey(gate3);
+        this.idKey = new TaxonomyIdKey();
         this.analytics = new TaxonomyAnalytics(tenantScope, idKey);
         this.renameGuard = java.util.Objects.requireNonNull(renameGuard, "renameGuard");
     }
@@ -758,7 +758,7 @@ public final class TaxonomyRepository {
             .and(CATALOG_COLLECTIONS.COLLECTION_ID.eq(TOPICS.COLLECTION_ID))
             .where(TOPICS.TENANT_ID.eq(tenant))
             .and(TOPICS.ID.in(topicIds))
-            .and(org.jooq.impl.DSL.not(idKey.live(ctx, CATALOG_COLLECTIONS)))
+            .and(org.jooq.impl.DSL.not(TaxonomyIdKey.live(CATALOG_COLLECTIONS)))
             .fetch(TOPICS.ID));
     }
 

@@ -75,7 +75,7 @@ import java.util.TreeSet;
  * complete (the NOT NULL guard on the id still has to be there and valid), a listed CHECK on an absent column is not reported missing, the registry CHECK is not
  * missing once {@code superseded_by} is gone, the manifest's id key is accepted under the name step 2 renames it to, and the registry reads (live, dangling,
  * self-pointing tombstones) go by {@code superseded_by_id} once {@code superseded_by} is gone, or gate 3 has latched with the CHECK VALID
- * ({@link #registryIdOnly}).
+ * ({@link dev.nexus.service.db.RegistryLive}).
  *
  * Every gate also refuses while {@value #SUPERSEDED_BY_CHECK} is missing (linda's ruling 2026-11-21, item c): that CHECK
  * waits on D2's data (vectors-068-19) and lands on a later boot, and the switch must not run without it.
@@ -1160,17 +1160,6 @@ public final class CompletionCheck {
     }
 
     /**
-     * {@link #registryIdOnly(DSLContext, Set)} for a reader outside this package (the PCI reconciler's registry reads, RDR-229 P4.0 stage B,
-     * nexus-p2m1x.34), which has no table census: the registry is taken as present, the latch row is looked for by one {@code to_regclass}.
-     * Read on the reader's own session, per registry read.
-     */
-    public static boolean registryIdOnly(DSLContext ctx) {
-        boolean latchTable = Boolean.TRUE.equals(ctx.select(DSL.field(DSL.function("to_regclass", Object.class,
-            DSL.val("nexus.rdr229_gate_latch")).isNotNull())).fetchOne(0, Boolean.class));
-        return registryIdOnly(ctx, latchTable ? Set.of(REGISTRY_TABLE, "rdr229_gate_latch") : Set.of(REGISTRY_TABLE));
-    }
-
-    /**
      * Whether registry reads go by {@code superseded_by_id} alone (RDR-229 P4.0 stage B, design section 6 B3): when {@code superseded_by} is gone,
      * or when gate 3 has latched and {@value #SUPERSEDED_BY_CHECK} is VALID, which makes {@code superseded_by_id IS NULL} exactly
      * {@code superseded_by = ''}. Before both hold the two-column form stays.
@@ -1187,13 +1176,9 @@ public final class CompletionCheck {
 
     /** As above with the column's presence and the CHECK's {@code convalidated} (null: the CHECK is absent) already read. */
     private static boolean registryIdOnly(DSLContext ctx, Set<String> tables, boolean supersededByColumn, Boolean checkValidated) {
-        if (!tables.contains(REGISTRY_TABLE)) {
-            return false;
-        }
-        if (!supersededByColumn) {
-            return true;
-        }
-        return Boolean.TRUE.equals(checkValidated) && readLatch(ctx, tables, GATE3).isPresent();
+        // the rule is RegistryLive's alone; this holds only the census one evaluation already read
+        return dev.nexus.service.db.RegistryLive.idOnly(tables.contains(REGISTRY_TABLE), supersededByColumn, Boolean.TRUE.equals(checkValidated),
+            () -> readLatch(ctx, tables, GATE3).isPresent());
     }
 
     /** Whether {@code nexus.<table>.<column>} exists (a dropped column does not count). */
