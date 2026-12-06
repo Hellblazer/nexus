@@ -893,7 +893,7 @@ public final class CatalogRepository {
                .set(CATALOG_DOCUMENTS.DELETED_AT, (java.time.OffsetDateTime) null)
                .returningResult(CATALOG_DOCUMENTS.TUMBLER, ROW_INSERTED)
                .fetch();
-            raiseWrittenRows(ctx, tenant, incomingSensitive ? List.of(s(d, "tumbler")) : List.of(), SENS_REASON_UPSERT_RAISE);
+            raiseWrittenRows(ctx, tenant, incomingSensitive ? List.of(s(d, "tumbler")) : List.of(), SENS_REASON_UPSERT_RAISE, gate3);
             // nexus-rfvyy.6.24: a row this statement inserted (not updated) inherits from a sensitive tombstone
             // of its source_uri.
             if (Boolean.TRUE.equals(written.get(0).value2())) {
@@ -1185,7 +1185,7 @@ public final class CatalogRepository {
                                          .and(CATALOG_DOCUMENTS.DELETED_AT.isNull()))
                                   .fetchOne();
                 if (existing != null) {
-                    if (raiseOnMatch) raiseSensitivity(ctx, tenant, List.of(existing.value1()), SENS_REASON_REGISTER_RAISE);
+                    if (raiseOnMatch) raiseSensitivity(ctx, tenant, List.of(existing.value1()), SENS_REASON_REGISTER_RAISE, gate3);
                     return new RegisterOutcome(existing.value1(), false);
                 }
             }
@@ -1198,7 +1198,7 @@ public final class CatalogRepository {
                                          .and(CATALOG_DOCUMENTS.DELETED_AT.isNull()))
                                   .fetchOne();
                 if (existing != null) {
-                    if (raiseOnMatch) raiseSensitivity(ctx, tenant, List.of(existing.value1()), SENS_REASON_REGISTER_RAISE);
+                    if (raiseOnMatch) raiseSensitivity(ctx, tenant, List.of(existing.value1()), SENS_REASON_REGISTER_RAISE, gate3);
                     return new RegisterOutcome(existing.value1(), false);
                 }
             }
@@ -1293,7 +1293,7 @@ public final class CatalogRepository {
                 log.info("event=register_document_race_lost tenant={} source_uri={} winner={}",
                     tenant, srcUri, winner.value1());
                 // The winner is a live row we did not write: a flagged request still raises it.
-                if (raiseOnMatch) raiseSensitivity(ctx, tenant, List.of(winner.value1()), SENS_REASON_REGISTER_RAISE);
+                if (raiseOnMatch) raiseSensitivity(ctx, tenant, List.of(winner.value1()), SENS_REASON_REGISTER_RAISE, gate3);
                 return new RegisterOutcome(winner.value1(), false);
             }
             // nexus-rfvyy.6.23 (Sam 2026-11-05): a fresh row born flagged is audited too, so a later clear shows
@@ -1635,7 +1635,7 @@ public final class CatalogRepository {
             }
             // nexus-rfvyy.6.4: raise every live row a flagged request named (UPDATE ... WHERE NOT sensitive, one
             // statement, one audit row per row actually raised).
-            raiseSensitivity(ctx, tenant, raiseTargets, SENS_REASON_REGISTER_RAISE);
+            raiseSensitivity(ctx, tenant, raiseTargets, SENS_REASON_REGISTER_RAISE, gate3);
             // Fill intra-batch aliases from their winning row's final tumbler
             // and created flag (nexus-vfef0): an alias never ran its own
             // INSERT, so its created status mirrors whichever outcome the
@@ -2410,7 +2410,7 @@ public final class CatalogRepository {
         Object movedColl = fields.get("physical_collection");
         if (movedColl != null && !CatalogIdStamps.liveDocumentExists(ctx, tenant, target)) return null;   // unknown tumbler: no-op
         more = more.set(CATALOG_DOCUMENTS.PHYSICAL_COLLECTION_ID, movedColl != null
-            ? DSL.val(DocumentCollectionRef.idOf(ctx, tenant, fields, String.valueOf(movedColl)), Long.class) : CatalogIdStamps.keepDocumentId());
+            ? DSL.val(DocumentCollectionRef.idOf(ctx, tenant, fields, String.valueOf(movedColl)), Long.class) : CatalogIdStamps.keepDocumentId(gate3));
         // AND deleted_at IS NULL: refuse to update tombstoned documents
         return more.where(CATALOG_DOCUMENTS.TENANT_ID.eq(tenant)
                           .and(CATALOG_DOCUMENTS.TUMBLER.eq(target))
@@ -2526,7 +2526,7 @@ public final class CatalogRepository {
         return tenantScope.withTenant(tenant, ctx ->
             ctx.update(CATALOG_DOCUMENTS)
                .set(CATALOG_DOCUMENTS.DELETED_AT, DSL.currentOffsetDateTime())
-               .set(CATALOG_DOCUMENTS.PHYSICAL_COLLECTION_ID, CatalogIdStamps.keepDocumentId())
+               .set(CATALOG_DOCUMENTS.PHYSICAL_COLLECTION_ID, CatalogIdStamps.keepDocumentId(gate3))
                .where(CATALOG_DOCUMENTS.TUMBLER.eq(tumbler).and(CATALOG_DOCUMENTS.DELETED_AT.isNull()))
                .execute()
         );
@@ -2560,7 +2560,7 @@ public final class CatalogRepository {
         return tenantScope.withTenant(tenant, ctx ->
             new java.util.HashSet<>(ctx.update(CATALOG_DOCUMENTS)
                 .set(CATALOG_DOCUMENTS.DELETED_AT, DSL.currentOffsetDateTime())
-                .set(CATALOG_DOCUMENTS.PHYSICAL_COLLECTION_ID, CatalogIdStamps.keepDocumentId())
+                .set(CATALOG_DOCUMENTS.PHYSICAL_COLLECTION_ID, CatalogIdStamps.keepDocumentId(gate3))
                 .where(CATALOG_DOCUMENTS.TUMBLER.in(tumblers)
                        .and(CATALOG_DOCUMENTS.TENANT_ID.eq(tenant))
                        .and(CATALOG_DOCUMENTS.DELETED_AT.isNull()))
@@ -2613,7 +2613,7 @@ public final class CatalogRepository {
         return tenantScope.withTenant(tenant, ctx ->
             ctx.update(CATALOG_DOCUMENTS)
                .set(CATALOG_DOCUMENTS.DELETED_AT, (java.time.OffsetDateTime) null)
-               .set(CATALOG_DOCUMENTS.PHYSICAL_COLLECTION_ID, CatalogIdStamps.keepDocumentId())
+               .set(CATALOG_DOCUMENTS.PHYSICAL_COLLECTION_ID, CatalogIdStamps.keepDocumentId(gate3))
                .where(CATALOG_DOCUMENTS.TUMBLER.eq(tumbler).and(CATALOG_DOCUMENTS.DELETED_AT.isNotNull()))
                .execute()
         );
@@ -3724,7 +3724,7 @@ public final class CatalogRepository {
         return tenantScope.withTenant(tenant, ctx -> {
             lockDocumentRow(ctx, tenant, tumbler, true);
             return ctx.update(CATALOG_DOCUMENTS).set(CATALOG_DOCUMENTS.ALIAS_OF, nne(aliasOf))
-               .set(CATALOG_DOCUMENTS.PHYSICAL_COLLECTION_ID, CatalogIdStamps.keepDocumentId())
+               .set(CATALOG_DOCUMENTS.PHYSICAL_COLLECTION_ID, CatalogIdStamps.keepDocumentId(gate3))
                .where(CATALOG_DOCUMENTS.TUMBLER.eq(tumbler).and(CATALOG_DOCUMENTS.DELETED_AT.isNull())).execute();
         });
     }
@@ -4100,7 +4100,7 @@ public final class CatalogRepository {
                 // is defense in depth: both rows were already confirmed live above,
                 // in this same transaction's snapshot.
                 ctx.update(CATALOG_DOCUMENTS).set(CATALOG_DOCUMENTS.SOURCE_URI, "")
-                   .set(CATALOG_DOCUMENTS.PHYSICAL_COLLECTION_ID, CatalogIdStamps.keepDocumentId())
+                   .set(CATALOG_DOCUMENTS.PHYSICAL_COLLECTION_ID, CatalogIdStamps.keepDocumentId(gate3))
                    .where(CATALOG_DOCUMENTS.TENANT_ID.eq(tenant)
                           .and(CATALOG_DOCUMENTS.TUMBLER.eq(duplicateTumbler))
                           .and(CATALOG_DOCUMENTS.DELETED_AT.isNull()))
@@ -4108,14 +4108,14 @@ public final class CatalogRepository {
             }
             if (moveUri) {
                 ctx.update(CATALOG_DOCUMENTS).set(CATALOG_DOCUMENTS.SOURCE_URI, dupSourceUri)
-                   .set(CATALOG_DOCUMENTS.PHYSICAL_COLLECTION_ID, CatalogIdStamps.keepDocumentId())
+                   .set(CATALOG_DOCUMENTS.PHYSICAL_COLLECTION_ID, CatalogIdStamps.keepDocumentId(gate3))
                    .where(CATALOG_DOCUMENTS.TENANT_ID.eq(tenant)
                           .and(CATALOG_DOCUMENTS.TUMBLER.eq(canonicalTumbler))
                           .and(CATALOG_DOCUMENTS.DELETED_AT.isNull()))
                    .execute();
             }
             ctx.update(CATALOG_DOCUMENTS).set(CATALOG_DOCUMENTS.ALIAS_OF, canonicalTumbler)
-               .set(CATALOG_DOCUMENTS.PHYSICAL_COLLECTION_ID, CatalogIdStamps.keepDocumentId())
+               .set(CATALOG_DOCUMENTS.PHYSICAL_COLLECTION_ID, CatalogIdStamps.keepDocumentId(gate3))
                .where(CATALOG_DOCUMENTS.TENANT_ID.eq(tenant)
                       .and(CATALOG_DOCUMENTS.TUMBLER.eq(duplicateTumbler))
                       .and(CATALOG_DOCUMENTS.DELETED_AT.isNull()))
@@ -4126,8 +4126,8 @@ public final class CatalogRepository {
             // cover, so it adopts the canonical's flag; each row that actually changes gets its own audit row
             // (raiseSensitivity skips a row that already carries the flag). Both rows are locked FOR UPDATE above.
             if (Boolean.TRUE.equals(dup.value3()) || canonicalSensitive) {
-                raiseSensitivity(ctx, tenant, List.of(canonicalTumbler), SENS_REASON_MERGE + " duplicate=" + duplicateTumbler);
-                raiseSensitivity(ctx, tenant, List.of(duplicateTumbler), SENS_REASON_MERGE + " canonical=" + canonicalTumbler);
+                raiseSensitivity(ctx, tenant, List.of(canonicalTumbler), SENS_REASON_MERGE + " duplicate=" + duplicateTumbler, gate3);
+                raiseSensitivity(ctx, tenant, List.of(duplicateTumbler), SENS_REASON_MERGE + " canonical=" + canonicalTumbler, gate3);
             }
 
             LinkRemapCounts linkCounts = remapLinksForMerge(ctx, tenant, duplicateTumbler, canonicalTumbler);
@@ -4587,7 +4587,7 @@ public final class CatalogRepository {
             try {
                 updated = ctx.update(CATALOG_DOCUMENTS)
                     .set(CATALOG_DOCUMENTS.SOURCE_URI, docVals.field("new_uri", String.class))
-                    .set(CATALOG_DOCUMENTS.PHYSICAL_COLLECTION_ID, CatalogIdStamps.keepDocumentId())
+                    .set(CATALOG_DOCUMENTS.PHYSICAL_COLLECTION_ID, CatalogIdStamps.keepDocumentId(gate3))
                     .from(docVals)
                     .where(CATALOG_DOCUMENTS.TENANT_ID.eq(tenant)
                            .and(CATALOG_DOCUMENTS.TUMBLER.eq(docVals.field("tumbler", String.class)))
@@ -4640,7 +4640,7 @@ public final class CatalogRepository {
             var v = DSL.values(aspectRows.toArray(new org.jooq.Row2[0])).asTable("v", "id", "new_uri");
             ctx.update(DOCUMENT_ASPECTS)
                 .set(DOCUMENT_ASPECTS.SOURCE_URI, v.field("new_uri", String.class))
-                .set(DOCUMENT_ASPECTS.COLLECTION_ID, CatalogIdStamps.keepAspectId())
+                .set(DOCUMENT_ASPECTS.COLLECTION_ID, CatalogIdStamps.keepAspectId(gate3))
                 .from(v)
                 .where(DOCUMENT_ASPECTS.TENANT_ID.eq(tenant).and(DOCUMENT_ASPECTS.ID.eq(v.field("id", Long.class))))
                 .execute();
@@ -4659,7 +4659,7 @@ public final class CatalogRepository {
             var v = DSL.values(highlightRows.toArray(new org.jooq.Row2[0])).asTable("v", "id", "new_uri");
             ctx.update(DOCUMENT_HIGHLIGHTS)
                 .set(DOCUMENT_HIGHLIGHTS.SOURCE_URI, v.field("new_uri", String.class))
-                .set(DOCUMENT_HIGHLIGHTS.COLLECTION_ID, CatalogIdStamps.keepHighlightId())
+                .set(DOCUMENT_HIGHLIGHTS.COLLECTION_ID, CatalogIdStamps.keepHighlightId(gate3))
                 .from(v)
                 .where(DOCUMENT_HIGHLIGHTS.TENANT_ID.eq(tenant).and(DOCUMENT_HIGHLIGHTS.ID.eq(v.field("id", Long.class))))
                 .execute();
@@ -5670,7 +5670,7 @@ public final class CatalogRepository {
      * --force repairing chunk_count=0 ghosts) left indexed_at frozen at the
      * original ghost registration date — misleading repair provenance.
      */
-    private static void stampIndexedAt(DSLContext ctx, String tenant, String docId) {
+    private static void stampIndexedAt(DSLContext ctx, String tenant, String docId, Gate3 gate3) {
         // nexus-cefa1.2: indexed_at is timestamptz now (catalog-031-1-documents-temporal)
         // — bind OffsetDateTime.now(UTC) directly, no string formatting needed. MAX()'d
         // as a real timestamp by collection_health_meta, not lexicographically.
@@ -5686,7 +5686,7 @@ public final class CatalogRepository {
         ctx.update(CATALOG_DOCUMENTS)
            .set(CATALOG_DOCUMENTS.INDEXED_AT,
                 java.time.OffsetDateTime.now(java.time.ZoneOffset.UTC))
-           .set(CATALOG_DOCUMENTS.PHYSICAL_COLLECTION_ID, CatalogIdStamps.keepDocumentId())
+           .set(CATALOG_DOCUMENTS.PHYSICAL_COLLECTION_ID, CatalogIdStamps.keepDocumentId(gate3))
            .where(CATALOG_DOCUMENTS.TENANT_ID.eq(tenant))
            .and(CATALOG_DOCUMENTS.TUMBLER.eq(docId))
            .and(CATALOG_DOCUMENTS.DELETED_AT.isNull())
@@ -6507,7 +6507,7 @@ public final class CatalogRepository {
         final Gate3 spansGate = spans != null ? spans : DepartedWriterSpans.pinned(gate3);
         List<DepartedWriterSpans.Gone> diffed = ManifestReplace.replace(ctx, tenant, docId, collection, rows, spansGate);
         if (diffed != null) {
-            if (!rows.isEmpty()) stampIndexedAt(ctx, tenant, docId);
+            if (!rows.isEmpty()) stampIndexedAt(ctx, tenant, docId, spansGate);
             removed = priorRows == PRIOR_ROWS_UNREAD ? null : priorRows != null ? priorRows : diffed;
         } else {
             var removal = ctx.deleteFrom(CATALOG_DOCUMENT_CHUNKS).where(CATALOG_DOCUMENT_CHUNKS.DOC_ID.eq(docId));
@@ -6519,7 +6519,7 @@ public final class CatalogRepository {
                 removed = priorRows == PRIOR_ROWS_UNREAD ? null : priorRows;
             }
             if (!rows.isEmpty()) {
-                stampIndexedAt(ctx, tenant, docId);
+                stampIndexedAt(ctx, tenant, docId, spansGate);
                 // nexus-11gh6 §7d: routed through the single-homed insert helper.
                 // ONE multi-row PLAIN insert (not a per-row loop): PLAIN mode has
                 // no ON CONFLICT, so batching every row of ONE call into a single
@@ -6559,7 +6559,7 @@ public final class CatalogRepository {
         // replace above — TenantScope.withTenant wraps this in one txn).
         int updated = ctx.update(CATALOG_DOCUMENTS)
            .set(CATALOG_DOCUMENTS.CHUNK_COUNT, manifestRowCount(ctx, tenant, docId))
-           .set(CATALOG_DOCUMENTS.PHYSICAL_COLLECTION_ID, CatalogIdStamps.keepDocumentId())
+           .set(CATALOG_DOCUMENTS.PHYSICAL_COLLECTION_ID, CatalogIdStamps.keepDocumentId(gate3))
            .where(CATALOG_DOCUMENTS.TUMBLER.eq(docId)
                   .and(CATALOG_DOCUMENTS.DELETED_AT.isNull()))
            .execute();
@@ -7270,7 +7270,7 @@ public final class CatalogRepository {
                                 beforeHolder[0] = beforeRead;
                             }
                             if (completeHash != null) {
-                                stampCompleteIfVerified(ctx, tenant, docId, completeHash, rows.size(), docRefused);
+                                stampCompleteIfVerified(ctx, tenant, docId, completeHash, rows.size(), docRefused, attemptSpansGate);
                             }
                         } finally {
                             writeNanosTotal[0] += (System.nanoTime() - tWriteStart);
@@ -8330,7 +8330,7 @@ public final class CatalogRepository {
                 if (hook != null) hook.accept(ctx);
             }
             if (!toWrite.isEmpty()) {
-                stampIndexedAt(ctx, tenant, docId);
+                stampIndexedAt(ctx, tenant, docId, spansGate);
             }
             // nexus-11gh6 §7d: routed through the single-homed insert helper,
             // one row per call — this method does NOT dedupe by position
@@ -8362,7 +8362,7 @@ public final class CatalogRepository {
                 // throw rolls back the append written above in this same txn).
                 int updated = ctx.update(CATALOG_DOCUMENTS)
                    .set(CATALOG_DOCUMENTS.CHUNK_COUNT, manifestRowCount(ctx, tenant, docId))
-                   .set(CATALOG_DOCUMENTS.PHYSICAL_COLLECTION_ID, CatalogIdStamps.keepDocumentId())
+                   .set(CATALOG_DOCUMENTS.PHYSICAL_COLLECTION_ID, CatalogIdStamps.keepDocumentId(gate3))
                    .where(CATALOG_DOCUMENTS.TENANT_ID.eq(tenant)
                           .and(CATALOG_DOCUMENTS.TUMBLER.eq(docId))
                           .and(CATALOG_DOCUMENTS.DELETED_AT.isNull()))
@@ -8377,7 +8377,7 @@ public final class CatalogRepository {
             // collected, not thrown: the rows just written are correct.
             if (complete != null) {
                 stampCompleteIfVerified(ctx, tenant, docId, (String) complete.get("content_hash"),
-                        ((Number) complete.get("chunk_count")).intValue(), attemptRefused);
+                        ((Number) complete.get("chunk_count")).intValue(), attemptRefused, spansGate);
             }
             return null;
         }));
@@ -8796,7 +8796,7 @@ public final class CatalogRepository {
             // chunk_count was zeroed when the guard silently refused it.
             int updated = ctx.update(CATALOG_DOCUMENTS)
                .set(CATALOG_DOCUMENTS.CHUNK_COUNT, 0)
-               .set(CATALOG_DOCUMENTS.PHYSICAL_COLLECTION_ID, CatalogIdStamps.keepDocumentId())
+               .set(CATALOG_DOCUMENTS.PHYSICAL_COLLECTION_ID, CatalogIdStamps.keepDocumentId(gate3))
                .where(CATALOG_DOCUMENTS.TUMBLER.eq(docId)
                       .and(CATALOG_DOCUMENTS.DELETED_AT.isNull()))
                .execute();
@@ -9009,7 +9009,7 @@ public final class CatalogRepository {
                .set(CATALOG_DOCUMENTS.INDEX_RUN_ID, nne(runId))
                .set(CATALOG_DOCUMENTS.INDEX_STARTED_AT,
                     java.time.OffsetDateTime.now(java.time.ZoneOffset.UTC))
-               .set(CATALOG_DOCUMENTS.PHYSICAL_COLLECTION_ID, CatalogIdStamps.keepDocumentId())
+               .set(CATALOG_DOCUMENTS.PHYSICAL_COLLECTION_ID, CatalogIdStamps.keepDocumentId(gate3))
                .where(CATALOG_DOCUMENTS.TENANT_ID.eq(tenant).and(CATALOG_DOCUMENTS.TUMBLER.eq(docId))
                       .and(CATALOG_DOCUMENTS.DELETED_AT.isNull()))
                .execute();
@@ -9196,7 +9196,7 @@ public final class CatalogRepository {
                .set(CATALOG_DOCUMENTS.INDEX_STATE, "complete")
                .set(CATALOG_DOCUMENTS.INDEX_CONTENT_HASH, nne(contentHash))
                .set(CATALOG_DOCUMENTS.CHUNK_COUNT, chunkCount)
-               .set(CATALOG_DOCUMENTS.PHYSICAL_COLLECTION_ID, CatalogIdStamps.keepDocumentId())
+               .set(CATALOG_DOCUMENTS.PHYSICAL_COLLECTION_ID, CatalogIdStamps.keepDocumentId(gate3))
                .where(CATALOG_DOCUMENTS.TENANT_ID.eq(tenant).and(CATALOG_DOCUMENTS.TUMBLER.eq(docId))
                       .and(CATALOG_DOCUMENTS.DELETED_AT.isNull()))
                .execute();
@@ -9232,7 +9232,7 @@ public final class CatalogRepository {
         tenantScope.withTenant(tenant, ctx -> {
             int updated = ctx.update(CATALOG_DOCUMENTS)
                .set(CATALOG_DOCUMENTS.INDEX_STATE, "failed")
-               .set(CATALOG_DOCUMENTS.PHYSICAL_COLLECTION_ID, CatalogIdStamps.keepDocumentId())
+               .set(CATALOG_DOCUMENTS.PHYSICAL_COLLECTION_ID, CatalogIdStamps.keepDocumentId(gate3))
                .where(CATALOG_DOCUMENTS.TENANT_ID.eq(tenant).and(CATALOG_DOCUMENTS.TUMBLER.eq(docId))
                       .and(CATALOG_DOCUMENTS.DELETED_AT.isNull()))
                .execute();
@@ -9263,7 +9263,7 @@ public final class CatalogRepository {
      */
     private static void stampCompleteIfVerified(DSLContext ctx, String tenant, String docId,
                                                  String contentHash, int chunkCount,
-                                                 List<Map<String, Object>> refusedOut) {
+                                                 List<Map<String, Object>> refusedOut, Gate3 gate3) {
         // nexus-5xn3k.2 (stacked-review item 1): same lock as completeIndexRun.
         // Redundant in the ONLY current call site (writeManifestMany calls this
         // in the SAME ctx/transaction as writeManifestRows, which acquires the
@@ -9287,7 +9287,7 @@ public final class CatalogRepository {
         int updated = ctx.update(CATALOG_DOCUMENTS)
            .set(CATALOG_DOCUMENTS.INDEX_STATE, "complete")
            .set(CATALOG_DOCUMENTS.INDEX_CONTENT_HASH, nne(contentHash))
-           .set(CATALOG_DOCUMENTS.PHYSICAL_COLLECTION_ID, CatalogIdStamps.keepDocumentId())
+           .set(CATALOG_DOCUMENTS.PHYSICAL_COLLECTION_ID, CatalogIdStamps.keepDocumentId(gate3))
            .where(CATALOG_DOCUMENTS.TENANT_ID.eq(tenant).and(CATALOG_DOCUMENTS.TUMBLER.eq(docId))
                   .and(CATALOG_DOCUMENTS.DELETED_AT.isNull()))
            .execute();
@@ -9736,7 +9736,7 @@ public final class CatalogRepository {
                            .where(CATALOG_DOCUMENT_CHUNKS.DOC_ID.eq(docId).and(liveParentDoc(ctx, tenant)))
                            .fetchOne(0, Integer.class);
             return ctx.update(CATALOG_DOCUMENTS).set(CATALOG_DOCUMENTS.CHUNK_COUNT, count)
-                      .set(CATALOG_DOCUMENTS.PHYSICAL_COLLECTION_ID, CatalogIdStamps.keepDocumentId())
+                      .set(CATALOG_DOCUMENTS.PHYSICAL_COLLECTION_ID, CatalogIdStamps.keepDocumentId(gate3))
                       .where(CATALOG_DOCUMENTS.TUMBLER.eq(docId)
                              .and(CATALOG_DOCUMENTS.DELETED_AT.isNull())).execute();
         });
@@ -10824,7 +10824,7 @@ public final class CatalogRepository {
         CollectionRegistry.forgetWriteMemo(ctx);   // a write of the registry row: a row this transaction read is not the row now
         ctx.update(CATALOG_COLLECTIONS)
            .set(CATALOG_COLLECTIONS.OWNER_ID, CATALOG_COLLECTIONS.OWNER_ID)
-           .set(CATALOG_COLLECTIONS.SUPERSEDED_BY_ID, CatalogIdStamps.keepSupersededId())
+           .set(CATALOG_COLLECTIONS.SUPERSEDED_BY_ID, CatalogIdStamps.keepSupersededId(RegistryIdOnly.now(ctx)))
            .where(CATALOG_COLLECTIONS.TENANT_ID.eq(tenant))
            .and(CATALOG_COLLECTIONS.NAME.eq(name))
            .execute();
@@ -10960,7 +10960,7 @@ public final class CatalogRepository {
             CollectionRegistry.forgetWriteMemo(ctx);   // a write of the registry row
             return ctx.update(CATALOG_COLLECTIONS)
                .set(CATALOG_COLLECTIONS.ASPECTS_ENABLED, enabled)
-               .set(CATALOG_COLLECTIONS.SUPERSEDED_BY_ID, CatalogIdStamps.keepSupersededId())
+               .set(CATALOG_COLLECTIONS.SUPERSEDED_BY_ID, CatalogIdStamps.keepSupersededId(RegistryIdOnly.now(ctx)))
                .where(CATALOG_COLLECTIONS.TENANT_ID.eq(tenant)
                    .and(CATALOG_COLLECTIONS.COLLECTION_ID.eq(id)))
                .execute();
@@ -12432,7 +12432,7 @@ public final class CatalogRepository {
                             CollectionRegistry.forgetWriteMemo(ctx);   // a write of the registry row
                             ctx.update(CATALOG_COLLECTIONS)
                                .set(CATALOG_COLLECTIONS.LIFECYCLE_STATE, "dormant")
-                               .set(CATALOG_COLLECTIONS.SUPERSEDED_BY_ID, CatalogIdStamps.keepSupersededId())
+                               .set(CATALOG_COLLECTIONS.SUPERSEDED_BY_ID, CatalogIdStamps.keepSupersededId(RegistryIdOnly.now(ctx)))
                                .where(CATALOG_COLLECTIONS.NAME.eq(name))
                                .execute();
                         }
@@ -12446,7 +12446,7 @@ public final class CatalogRepository {
                             CollectionRegistry.forgetWriteMemo(ctx);   // a write of the registry row
                             var update = ctx.update(CATALOG_COLLECTIONS)
                                 .set(CATALOG_COLLECTIONS.LIFECYCLE_STATE, "live")
-                                .set(CATALOG_COLLECTIONS.SUPERSEDED_BY_ID, CatalogIdStamps.keepSupersededId());
+                                .set(CATALOG_COLLECTIONS.SUPERSEDED_BY_ID, CatalogIdStamps.keepSupersededId(RegistryIdOnly.now(ctx)));
                             if (storedDims.size() == 1 && storedDims.get(0) != null) {
                                 update.set(CATALOG_COLLECTIONS.DIMENSION,
                                     DSL.coalesce(CATALOG_COLLECTIONS.DIMENSION, storedDims.get(0)));
@@ -13305,7 +13305,7 @@ public final class CatalogRepository {
                       .returningResult(CATALOG_DOCUMENTS.TUMBLER, ROW_INSERTED)
                       .fetch();
                 raiseWrittenRows(ctx, tenant, batch.stream()
-                    .filter(CatalogRepository::sensitiveFlag).map(d -> s(d, "tumbler")).toList(), SENS_REASON_IMPORT_RAISE);
+                    .filter(CatalogRepository::sensitiveFlag).map(d -> s(d, "tumbler")).toList(), SENS_REASON_IMPORT_RAISE, gate3);
                 // nexus-rfvyy.6.24 / .6.23: the rows this statement inserted (not updated) inherit from a sensitive
                 // tombstone of their source_uri, and one born flagged by its request gets its first audit row.
                 var insertedTumblers = new java.util.HashSet<String>();
@@ -13377,7 +13377,7 @@ public final class CatalogRepository {
                // raise follows as raiseWrittenRows.
                .returningResult(CATALOG_DOCUMENTS.TUMBLER, ROW_INSERTED)
                .fetch();
-            raiseWrittenRows(ctx, tenant, incomingSensitive ? List.of(s(d, "tumbler")) : List.of(), SENS_REASON_IMPORT_RAISE);
+            raiseWrittenRows(ctx, tenant, incomingSensitive ? List.of(s(d, "tumbler")) : List.of(), SENS_REASON_IMPORT_RAISE, gate3);
             // nexus-rfvyy.6.24: a row this statement inserted (not updated) inherits from a sensitive tombstone
             // of its source_uri.
             if (Boolean.TRUE.equals(written.get(0).value2())) {
@@ -13993,11 +13993,11 @@ public final class CatalogRepository {
      * raises the flag on a tombstoned row too, either way the flag changed and the audit row is owed.
      */
     // TOMBSTONE-EXEMPT (nexus-rfvyy.6.6): touches live AND tombstoned rows on purpose, see the javadoc above.
-    private static void raiseWrittenRows(DSLContext ctx, String tenant, List<String> tumblers, String reason) {
+    private static void raiseWrittenRows(DSLContext ctx, String tenant, List<String> tumblers, String reason, Gate3 gate3) {
         if (tumblers.isEmpty()) return;
         var raised = ctx.update(CATALOG_DOCUMENTS)
             .set(CATALOG_DOCUMENTS.SENSITIVE, true)
-            .set(CATALOG_DOCUMENTS.PHYSICAL_COLLECTION_ID, CatalogIdStamps.keepDocumentId())
+            .set(CATALOG_DOCUMENTS.PHYSICAL_COLLECTION_ID, CatalogIdStamps.keepDocumentId(gate3))
             .where(CATALOG_DOCUMENTS.TENANT_ID.eq(tenant)
                    .and(CATALOG_DOCUMENTS.TUMBLER.in(tumblers))
                    .and(CATALOG_DOCUMENTS.SENSITIVE.isFalse()))
@@ -14048,7 +14048,7 @@ public final class CatalogRepository {
             if (pred != null && pred.sensitive()) {
                 String why = inheritReason + " predecessor=" + pred.tumbler();
                 if (flagged) recordSensitivityChange(ctx, tenant, e.getKey(), false, true, why);
-                else raiseSensitivity(ctx, tenant, List.of(e.getKey()), why);
+                else raiseSensitivity(ctx, tenant, List.of(e.getKey()), why, gate3);
             } else if (flagged) {
                 recordSensitivityChange(ctx, tenant, e.getKey(), false, true, setReason);
             }
@@ -14083,11 +14083,11 @@ public final class CatalogRepository {
      * writes nothing). Never lowers a flag.
      */
     static void raiseSensitivity(DSLContext ctx, String tenant,
-                                         java.util.Collection<String> tumblers, String reason) {
+                                         java.util.Collection<String> tumblers, String reason, Gate3 gate3) {
         if (tumblers.isEmpty()) return;
         var raised = ctx.update(CATALOG_DOCUMENTS)
             .set(CATALOG_DOCUMENTS.SENSITIVE, true)
-            .set(CATALOG_DOCUMENTS.PHYSICAL_COLLECTION_ID, CatalogIdStamps.keepDocumentId())
+            .set(CATALOG_DOCUMENTS.PHYSICAL_COLLECTION_ID, CatalogIdStamps.keepDocumentId(gate3))
             .where(CATALOG_DOCUMENTS.TENANT_ID.eq(tenant)
                    .and(CATALOG_DOCUMENTS.TUMBLER.in(tumblers))
                    .and(CATALOG_DOCUMENTS.SENSITIVE.isFalse())
@@ -14123,7 +14123,7 @@ public final class CatalogRepository {
         return tenantScope.withTenant(tenant, ctx -> {
             var changed = ctx.update(CATALOG_DOCUMENTS)
                 .set(CATALOG_DOCUMENTS.SENSITIVE, sensitive)
-                .set(CATALOG_DOCUMENTS.PHYSICAL_COLLECTION_ID, CatalogIdStamps.keepDocumentId())
+                .set(CATALOG_DOCUMENTS.PHYSICAL_COLLECTION_ID, CatalogIdStamps.keepDocumentId(gate3))
                 .where(CATALOG_DOCUMENTS.TENANT_ID.eq(tenant)
                        .and(CATALOG_DOCUMENTS.TUMBLER.in(tumblers))
                        .and(CATALOG_DOCUMENTS.DELETED_AT.isNull())
@@ -14489,7 +14489,7 @@ public final class CatalogRepository {
                          .fetchOne();
             if (hit != null) {
                 if (!hit.value1().startsWith(ownerDot)) return new ResolveOutcome(hit.value1(), false, true);
-                backfillTitleAndYear(ctx, tenant, hit.value1(), hit.value2(), hit.value3(), title, year, null);
+                backfillTitleAndYear(ctx, tenant, hit.value1(), hit.value2(), hit.value3(), title, year, null, gate3);
                 return new ResolveOutcome(hit.value1(), false, false);
             }
             if (titleFallback && !title.isEmpty()) {
@@ -14498,7 +14498,7 @@ public final class CatalogRepository {
                 if (!ghosts.isEmpty()) {
                     var ghost = ghosts.get(0);
                     backfillTitleAndYear(ctx, tenant, ghost.get(CATALOG_DOCUMENTS.TUMBLER), ghost.get(CATALOG_DOCUMENTS.TITLE),
-                        ghost.get(CATALOG_DOCUMENTS.YEAR), title, year, key);
+                        ghost.get(CATALOG_DOCUMENTS.YEAR), title, year, key, gate3);
                     return new ResolveOutcome(ghost.get(CATALOG_DOCUMENTS.TUMBLER), false, false);
                 }
             }
@@ -14543,7 +14543,7 @@ public final class CatalogRepository {
      * there is nothing to write.
      */
     private static void backfillTitleAndYear(DSLContext ctx, String tenant, String tumbler, String storedTitle,
-                                             Integer storedYear, String title, Integer year, String sourceUri) {
+                                             Integer storedYear, String title, Integer year, String sourceUri, Gate3 gate3) {
         boolean fillTitle = !title.isEmpty() && (storedTitle == null || storedTitle.isEmpty());
         boolean fillYear = year != null && year > 0 && (storedYear == null || storedYear == 0);
         if (!fillTitle && !fillYear && sourceUri == null) return;
@@ -14555,7 +14555,7 @@ public final class CatalogRepository {
             sets.put(CATALOG_DOCUMENTS.YEAR, DSL.coalesce(DSL.nullif(CATALOG_DOCUMENTS.YEAR, 0), DSL.val(year)));
         }
         if (sourceUri != null) sets.put(CATALOG_DOCUMENTS.SOURCE_URI, sourceUri);
-        sets.put(CATALOG_DOCUMENTS.PHYSICAL_COLLECTION_ID, CatalogIdStamps.keepDocumentId());
+        sets.put(CATALOG_DOCUMENTS.PHYSICAL_COLLECTION_ID, CatalogIdStamps.keepDocumentId(gate3));
         ctx.update(CATALOG_DOCUMENTS).set(sets)
            .where(CATALOG_DOCUMENTS.TENANT_ID.eq(tenant).and(CATALOG_DOCUMENTS.TUMBLER.eq(tumbler))
                   .and(CATALOG_DOCUMENTS.DELETED_AT.isNull())).execute();

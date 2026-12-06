@@ -342,7 +342,7 @@ public final class ChashRepository {
                .where(CATALOG_DOCUMENT_CHUNKS.TENANT_ID.eq(tenant)
                    .and(CATALOG_DOCUMENT_CHUNKS.COLLECTION_ID.eq(oldIdOf)))
                .execute();
-            CatalogIdStamps.repairCascadedIds(ctx, tenant, newCollection, newId);
+            CatalogIdStamps.repairCascadedIds(ctx, tenant, newCollection, newId, gate3);
             // nexus-wbfpw.68: quarantine rows tagged for oldCollection now name a collection that is gone;
             // retag them to newCollection (an audit row per sibling). The chunk count returned stays the
             // origin's own rows. NOT when oldCollection is still a live registered collection: then its

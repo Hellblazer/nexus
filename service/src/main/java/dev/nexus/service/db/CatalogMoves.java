@@ -385,7 +385,7 @@ public final class CatalogMoves {
             c.linksDropped += lc.dropped();
         }
         if (facts.sensitive()) {
-            CatalogRepository.raiseSensitivity(ctx, tenant, List.of(s), SENS_REASON_MOVE + " " + t);
+            CatalogRepository.raiseSensitivity(ctx, tenant, List.of(s), SENS_REASON_MOVE + " " + t, repo.gate3());
         }
         if (facts.aliased()) {
             ctx.update(CATALOG_DOCUMENTS).set(CATALOG_DOCUMENTS.ALIAS_OF, s)
