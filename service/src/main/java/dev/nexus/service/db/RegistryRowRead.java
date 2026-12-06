@@ -34,10 +34,11 @@ final class RegistryRowRead {
     /** {@code SELECT <the registry row's columns> FROM catalog_collections [LEFT JOIN its successor row]}, ready for the embedding-models join; {@code modelDimension} null leaves that column out. */
     static SelectJoinStep<Record> select(DSLContext ctx, Field<Integer> modelDimension) {
         boolean idOnly = RegistryLive.readIdOnly(ctx);
+        // the marker is the literal of CollectionIdReads.NO_SUCCESSOR_LABEL (the inline-vs-bind rule admits only literals; Rdr229P41WireRowsIntegrationTest pins the text)
         Field<String> supersededBy = idOnly
             ? DSL.when(CATALOG_COLLECTIONS.SUPERSEDED_BY_ID.isNull(), DSL.inline(""))
-                .when(CATALOG_COLLECTIONS.SUPERSEDED_BY_ID.eq(CATALOG_COLLECTIONS.COLLECTION_ID), DSL.inline(CollectionIdReads.NO_SUCCESSOR_LABEL))
-                .otherwise(DSL.coalesce(SUCCESSOR.NAME, DSL.inline(CollectionIdReads.NO_SUCCESSOR_LABEL)))
+                .when(CATALOG_COLLECTIONS.SUPERSEDED_BY_ID.eq(CATALOG_COLLECTIONS.COLLECTION_ID), DSL.inline("retired_no_successor"))
+                .otherwise(DSL.coalesce(SUCCESSOR.NAME, DSL.inline("retired_no_successor")))
                 .as("superseded_by")
             : CATALOG_COLLECTIONS.SUPERSEDED_BY;
         List<Field<?>> columns = new ArrayList<>(List.of(

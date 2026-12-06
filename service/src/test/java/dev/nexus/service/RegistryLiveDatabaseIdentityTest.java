@@ -9,6 +9,7 @@ import dev.nexus.service.db.RegistryLive;
 import org.jooq.DSLContext;
 import org.jooq.SQLDialect;
 import org.jooq.impl.DSL;
+import org.jooq.impl.SQLDataType;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -53,24 +54,38 @@ class RegistryLiveDatabaseIdentityTest {
         return c;
     }
 
-    private void admin(String sql) throws Exception {
-        try (Connection c = pg.createConnection(""); var st = c.createStatement()) {
-            st.execute(sql);
+    private void createDatabase(String database) throws Exception {
+        try (Connection c = pg.createConnection("")) {
+            DSL.using(c, SQLDialect.POSTGRES).createDatabase(DSL.name(database)).execute();
         }
     }
 
+    private void dropDatabaseIfExists(String database) throws Exception {
+        try (Connection c = pg.createConnection("")) {
+            DSL.using(c, SQLDialect.POSTGRES).dropDatabaseIfExists(DSL.name(database)).execute();
+        }
+    }
+
+    private static final org.jooq.Table<?> REGISTRY = DSL.table(DSL.name("nexus", "catalog_collections"));
+
     private void createRegistry(String database, boolean withSupersededByColumn) throws Exception {
-        try (Connection c = open(database); var st = c.createStatement()) {
-            st.execute("create schema nexus");
-            st.execute("create table nexus.catalog_collections (tenant_id text, name text, superseded_by_id bigint"
-                + (withSupersededByColumn ? ", superseded_by text not null default ''" : "") + ")");
+        try (Connection c = open(database)) {
+            DSLContext ctx = DSL.using(c, SQLDialect.POSTGRES);
+            ctx.createSchema(DSL.name("nexus")).execute();
+            var table = ctx.createTable(DSL.name("nexus", "catalog_collections"))
+                .column(DSL.name("tenant_id"), SQLDataType.CLOB)
+                .column(DSL.name("name"), SQLDataType.CLOB)
+                .column(DSL.name("superseded_by_id"), SQLDataType.BIGINT);
+            (withSupersededByColumn
+                ? table.column(DSL.name("superseded_by"), SQLDataType.CLOB.nullable(false).defaultValue(DSL.inline("")))
+                : table).execute();
         }
     }
 
     @Test
     void aDatabaseReplacedAtTheSameUrlDoesNotInheritTheOldOnesColumnGone() throws Exception {
-        admin("drop database if exists ident_a with (force)");
-        admin("create database ident_a");
+        dropDatabaseIfExists("ident_a");
+        createDatabase("ident_a");
         createRegistry("ident_a", false);   // P4.1 has run on this one: no superseded_by column
 
         try (Connection c = open("ident_a")) {
@@ -80,8 +95,8 @@ class RegistryLiveDatabaseIdentityTest {
         }
 
         // the same URL, a new database with the column (an earlier schema): no hook, no wait
-        admin("drop database ident_a with (force)");
-        admin("create database ident_a");
+        dropDatabaseIfExists("ident_a");
+        createDatabase("ident_a");
         createRegistry("ident_a", true);
 
         try (Connection c = open("ident_a")) {
@@ -93,16 +108,14 @@ class RegistryLiveDatabaseIdentityTest {
 
     @Test
     void aWriterSeesTheDropAtOnce_notAfterTheSecondTheReadersAnswerLives() throws Exception {
-        admin("drop database if exists ident_b with (force)");
-        admin("create database ident_b");
+        dropDatabaseIfExists("ident_b");
+        createDatabase("ident_b");
         createRegistry("ident_b", true);
 
         try (Connection c = open("ident_b")) {
             DSLContext ctx = DSL.using(c, SQLDialect.POSTGRES);
             assertThat(RegistryLive.writeIdOnly(ctx)).as("column present").isFalse();
-            try (var st = c.createStatement()) {
-                st.execute("alter table nexus.catalog_collections drop column superseded_by");
-            }
+            ctx.alterTable(REGISTRY).dropColumn(DSL.name("superseded_by")).execute();
             assertThat(RegistryLive.writeIdOnly(ctx)).as("the column dropped a moment ago: a write must not name it").isTrue();
         }
     }

@@ -321,7 +321,7 @@ public final class PdfStubMetadataReads {
             // by the registry row's own id (carried from the list), never the label resolved back to an id; a ref with no id resolves its label
             var statement = ref.id() != null
                 ? queryById(ctx, tenant, ref.id(), ref.embeddingModel(), limit + 1)
-                : query(ctx, tenant, ref.name(), ref.embeddingModel(), limit + 1);
+                : query(ctx, tenant, ref.name(), ref.embeddingModel(), limit + 1, gate3);
             for (var r : statement.fetch()) {
                 sources.merge(r.value1(), r.value2(), Integer::sum);
             }

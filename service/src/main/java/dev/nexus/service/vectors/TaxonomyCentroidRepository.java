@@ -93,7 +93,9 @@ public final class TaxonomyCentroidRepository {
      * constructor takes none.
      */
     /** The centroid name column, by string: it exists only before P4.1 step 2, and is read only while gate 3 has not latched. */
-    private static final Field<String> PRE_LATCH_NAME = DSL.field(DSL.name("nexus", "taxonomy_centroids", "collection"), String.class);
+    private static Field<String> preLatchName() {   // a method, not a static field: no jOOQ query part is held at class initialization (TaxonomyReadsPostDropTest)
+        return DSL.field(DSL.name("nexus", "taxonomy_centroids", "collection"), String.class);
+    }
 
     private final Gate3 gate3;
     private final TaxonomyIdKey idKey;
@@ -180,7 +182,7 @@ public final class TaxonomyCentroidRepository {
                 // trip the id unique); that name is read by string, since it is a column P4.1 step 2 drops and the arm is not taken once the
                 // latch holds (the id key arbitrates then, and sets the name itself).
                 org.jooq.Condition otherModelOrLabel = byId ? ct.embeddingModel().ne(model)
-                    : ct.embeddingModel().ne(model).or(PRE_LATCH_NAME.ne(label));
+                    : ct.embeddingModel().ne(model).or(preLatchName().ne(label));
                 ctx.deleteFrom(ct.table())
                    .where(ct.tenantId().eq(tenant)
                        .and(ownedBy(ct, collectionRow.collectionId()))

@@ -183,9 +183,11 @@ class PciReconcilerPostDropBootTest {
         String name = PciCatalog.indexNameById(MODEL, world.tenant(), world.liveId());
         try (Connection su = store.superuser()) {
             DSLContext ctx = DSL.using(su, SQLDialect.POSTGRES);
-            var found = ctx.fetch("select schemaname from pg_indexes where indexname = ?", name);
+            var indexes = DSL.table(DSL.name("pg_catalog", "pg_indexes"));
+            var found = ctx.select(DSL.field(DSL.name("schemaname"), String.class)).from(indexes)
+                .where(DSL.field(DSL.name("indexname"), String.class).eq(name)).fetch(DSL.field(DSL.name("schemaname"), String.class));
             assertThat(found).as("POST2's test built the live collection's id index (non-vacuity of this setup)").hasSize(1);
-            ctx.execute("drop index " + found.get(0).get(0, String.class) + "." + name);
+            ctx.dropIndex(DSL.name(found.get(0), name)).execute();
         }
     }
 
