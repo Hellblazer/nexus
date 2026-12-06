@@ -30,9 +30,9 @@ _IDS = ["1a", "1b", "2", "3", "4", "5", "6", "7"]
 
 # The change-7 sentence: asserted whole, so a reword that drops the switch-off fails here.
 _CHANGE_7 = (
-    "Under `rdr`, any clause in this skill that names a nexus lesson number does not apply; "
-    "the rest of that rule, and every sentence marked as under `rdr`, stands, "
-    "and `rdr/TRACK.md` states the track's own."
+    "Under `rdr`, any clause in this skill that names a nexus lesson number does not apply, "
+    "though the rest of the rule that holds the clause stands; every sentence marked as under `rdr` stands; "
+    "where this skill and `rdr/TRACK.md` differ, `rdr/TRACK.md` governs, and it states the track's own."
 )
 
 
@@ -76,32 +76,38 @@ def test_change_7_sentence_sits_in_the_rdr_argument_entry() -> None:
 # Every line of SKILL.md (other than the change-7 line) that names a nexus lesson number, by its first 48 characters.
 # The change-7 sentence works at clause level over exactly these lines. A new numbered-lesson line makes this set
 # differ and fails the test: read it, decide whether the sentence covers it, then add it here on purpose.
-_NUMBERED_LESSON_LINES = frozenset({
-    "Under `rdr`, the ids, the lesson files and the p",  # the pick paragraph (cost yes in lesson 3 or 7, expected skips)
-    "- Stay inside the sandbox (team lessons are the ",  # the two records of lesson 5, the mail rows of lessons 4 and 5
-    "- Mail goes to `mailbox/<identity id>`, the id `",  # a session with no identity skips lessons 4 and 5
-    "- The off-machine rule: in any mode other than l",  # lesson 2's search
-    "The listing reads `.nexus/tutorial/*.md` in the ",  # after lesson 8
-    "Lessons 3 and 7 start subagents with the Agent t",
-    "- T1 scratch: entries tagged `tutorial` (lessons",
-    "- T2 memory: the progress note in project `tutor",  # lesson 5's board entry and answer record
-    "- T3 knowledge: one `store_put` to the learner's",  # lesson 2
-})
+_NUMBERED = re.compile(r"\blessons? (?:\d|one|two|three|four|five|six|seven|eight|nine)\b", re.I)
+_NUMBERED_LESSON_LINES = {
+    "Under `rdr`, the ids, the lesson files and the p": 4,  # the pick paragraph (cost yes in lesson 3 or 7, expected skips)
+    "- Stay inside the sandbox (team lessons are the ": 2,  # the two records of lesson 5, the mail rows of lessons 4 and 5
+    "- Mail goes to `mailbox/<identity id>`, the id `": 1,  # a session with no identity skips lessons 4 and 5
+    "- The off-machine rule: in any mode other than l": 1,  # lesson 2's search
+    "The listing reads `.nexus/tutorial/*.md` in the ": 4,  # lesson 8, four mentions
+    "Lessons 3 and 7 start subagents with the Agent t": 1,
+    "- T1 scratch: entries tagged `tutorial` (lessons": 1,
+    "- T2 memory: the progress note in project `tutor": 1,  # lesson 5's board entry and answer record
+    "- T3 knowledge: one `store_put` to the learner's": 1,  # lesson 2
+}
+
+
+def test_the_pin_regex_reads_word_form_numbers() -> None:
+    assert _NUMBERED.search("see Lesson Three") and _NUMBERED.search("lessons 4 and 5")
+    assert not _NUMBERED.search("one lesson at a time") and not _NUMBERED.search("lesson_done: 3")
 
 
 def test_every_numbered_lesson_hit_is_pinned() -> None:
     """The audit pin: case-insensitive, and an exact set, so a new numbered-lesson rule fails here."""
     lines = _SKILL.read_text(encoding="utf-8").splitlines()
-    pat = re.compile(r"\blessons? \d", re.I)
-    hits = [ln for ln in lines if pat.search(ln) and _CHANGE_7 not in ln]
+    hits = [ln for ln in lines if _NUMBERED.search(ln) and _CHANGE_7 not in ln]
     assert hits, "no numbered-lesson line found: the scan is vacuous"
-    assert len(hits) == len(_NUMBERED_LESSON_LINES), len(hits)
-    assert {ln[:48] for ln in hits} == _NUMBERED_LESSON_LINES
+    # the line set AND each line's match count: a new numbered rule inside a pinned line changes its count
+    assert {ln[:48]: len(_NUMBERED.findall(ln)) for ln in hits} == _NUMBERED_LESSON_LINES
 
 
 def test_the_narrowed_sentence_leaves_the_off_machine_rule_and_the_rdr_additions_standing() -> None:
     text = _SKILL.read_text(encoding="utf-8")
     assert "any clause in this skill that names a nexus lesson number" in text
+    assert "though the rest of the rule that holds the clause stands" in text
     # the off-machine rule survives whole; only its clause naming lesson 2 is switched off
     assert "- The off-machine rule: in any mode other than local default, step (e) asks one yes" in text
     assert "Each paid step also gets its own yes when it comes: every subagent run" in text
@@ -111,11 +117,10 @@ def test_the_narrowed_sentence_leaves_the_off_machine_rule_and_the_rdr_additions
         "Under `rdr` the subagent runs are the RDR skills' own",
         "Under `rdr`, the ids, the lesson files and the pick rule come from `rdr/TRACK.md`",
     )
-    pat = re.compile(r"\blessons? \d", re.I)
     for a in additions:
         assert a in text, a
         sentence = next(s for s in re.split(r"(?<=[.;])\s", text) if a in s)
-        assert not pat.search(sentence), sentence
+        assert not _NUMBERED.search(sentence), sentence
 
 
 def test_guard_text_names_the_rdr_projects_prefix_and_note_project() -> None:
@@ -153,7 +158,6 @@ def test_a_no_to_a_paid_yes_is_the_free_path_and_still_writes_lesson_done() -> N
     assert "a no selects the free path" in text
     assert "the Check still runs" in text
     assert "`lesson_done:` is written" in text
-    assert "`lesson_done:` is withheld only after a skip, including a skip chosen after a failed Check" in text
     # the nexus decline rule must not be copied here
     assert "A learner who says no to the cost" not in text
     assert "A lesson that is declined or skipped writes no" not in text
@@ -175,3 +179,20 @@ def test_track_states_the_t2_bound_without_calling_it_exhaustive() -> None:
 
 def test_lesson_7_links_to_the_rdr_track() -> None:
     assert "/conexus:tutorial rdr" in _LESSON_7.read_text(encoding="utf-8")
+
+
+def test_track_governs_where_the_skill_differs() -> None:
+    """A no to a paid yes is not a 'declined lesson' under rdr: the skill says so in two places."""
+    text = _SKILL.read_text(encoding="utf-8")
+    assert "where this skill and `rdr/TRACK.md` differ, `rdr/TRACK.md` governs" in text
+    assert "which governs wherever this paragraph differs from it" in text
+    assert "a no to a paid yes (the free path runs and the lesson passes)" in text
+
+
+def test_lesson_done_is_withheld_when_the_check_is_not_passed() -> None:
+    text = _track()
+    assert (
+        "`lesson_done:` is withheld when the lesson does not pass its Check: a skip (including one chosen after a "
+        "failed Check), or a refusal or stop"
+    ) in text
+    assert "lesson 1b stops" in text

@@ -43,7 +43,7 @@ One `rdr:` line for each RDR number the track wrote: `001`, and `002` for the fi
 
 Cost-yes lessons: 3 (gate critic) and 5 (fix check and real re-gate).
 
-Each of them holds a paid yes, and a no selects the free path: the free path runs, the Check still runs, and `lesson_done:` is written. `lesson_done:` is withheld only after a skip, including a skip chosen after a failed Check; that lesson is offered again on resume.
+Each of them holds a paid yes, and a no selects the free path: the free path runs, the Check still runs, and `lesson_done:` is written. `lesson_done:` is withheld when the lesson does not pass its Check: a skip (including one chosen after a failed Check), or a refusal or stop (lesson 1b stops when the practice repository already holds records, and when the session was not started there). That lesson is offered again on resume.
 
 The track has no expected skip based on identity. That is a rule for writing its lessons: none may depend on a session identity, so the skill's identity skips for lessons 4 and 5 do not apply. An expected skip is only a part that a lesson's Check names as not applying; the Check passes and `lesson_done:` is written.
 
