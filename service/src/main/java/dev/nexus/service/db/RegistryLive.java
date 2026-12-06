@@ -231,6 +231,15 @@ public final class RegistryLive {
         Field<String> databaseOid = DSL.field(DSL.select(DSL.field(DSL.name("oid")).cast(String.class))
             .from(DSL.table(DSL.name("pg_catalog", "pg_database")))
             .where(DSL.field(DSL.name("datname"), String.class).eq(DSL.function("current_database", String.class))));
+        // A role whose EXECUTE on pg_postmaster_start_time() is revoked (a hardened cluster) must not fail this statement: it runs inside the
+        // caller's own transaction on a held connection, and a failed statement aborts it. The ACL is checked when the statement starts, whatever
+        // branch of an expression is taken, so the privilege is asked first, by a statement that cannot fail, and the start time left out when
+        // the role cannot run the function (the database's OID still tells a database dropped and re-created at the same URL from the old one).
+        boolean mayReadStart = Boolean.TRUE.equals(ctx.select(DSL.function("has_function_privilege", Boolean.class, DSL.inline("pg_catalog.pg_postmaster_start_time()"),
+            DSL.inline("EXECUTE"))).fetchOne(0, Boolean.class));
+        if (!mayReadStart) {
+            return ctx.select(DSL.concat(databaseOid, DSL.inline(":"))).fetchOne(0, String.class);
+        }
         Field<String> serverStart = DSL.function(DSL.name("pg_catalog", "pg_postmaster_start_time"), java.time.OffsetDateTime.class).cast(String.class);
         return ctx.select(DSL.concat(databaseOid, DSL.inline(":"), serverStart)).fetchOne(0, String.class);
     }
