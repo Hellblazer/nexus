@@ -26,6 +26,7 @@ import hashlib
 import json
 import os
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
@@ -331,9 +332,11 @@ def test_merge_chunk_metadata_direct_refuses_an_id_with_no_row(t2_service_env: s
 
 _DEADLOCK_COLL = "knowledge__chunkseed-deadlock__bge-base-en-v15-768__v1"
 _HOLDER_APP = "nx-seed-deadlock-holder"
+#: The advisory lock the holder takes once it holds the higher row (an arbitrary id this test owns).
+_HOLDER_SIGNAL: int = 740_291_155
 
 
-def test_a_seed_that_deadlocks_with_a_manifest_fk_check_is_retried(t2_service_env: str) -> None:
+def test_a_seed_that_deadlocks_with_a_manifest_fk_check_is_retried(t2_service_env: str, tmp_path: Path) -> None:
     """CI run 47634426350 (develop 860e9637b1): the indexer's thread pool wrote two
     byte-identical files; copy 2's seed (``seed_chunks_direct``) and copy 1's manifest INSERT
     (engine, ``fk_catalog_chunks_chunk``) deadlocked on the three shared chunk rows, and
@@ -359,6 +362,8 @@ def test_a_seed_that_deadlocks_with_a_manifest_fk_check_is_retried(t2_service_en
         # The holder's own deadlock check waits 30 s, so the seed's (the server's default) always runs first:
         # the detecting backend is the victim, and the victim must be the seed.
         "BEGIN;\nSET LOCAL deadlock_timeout = '30s';\n" + _row(hi)
+        # Signals "the higher row is held" through pg_locks, which the test reads by lock id, not by query text.
+        + f"SELECT pg_advisory_xact_lock({_HOLDER_SIGNAL});\n"
         + "DO $$ BEGIN\n"
           "  FOR i IN 1..800 LOOP\n"
           "    IF EXISTS (SELECT 1 FROM pg_locks WHERE locktype = 'transactionid' AND NOT granted\n"
@@ -369,24 +374,25 @@ def test_a_seed_that_deadlocks_with_a_manifest_fk_check_is_retried(t2_service_en
           "END $$;\n"
         + _row(lo) + "COMMIT;\n"
     )
+    # The script goes in a file, not a pipe: stdin is closed from the start, so communicate() has nothing to flush.
+    script = tmp_path / "holder.sql"
+    script.write_text(holder_sql, encoding="utf-8")
     holder = subprocess.Popen(
         [str(Path(state["pg_bin"]) / "psql"), "-h", "127.0.0.1", "-p", str(state["pg_port"]),
-         "-U", state["pg_user"], "-d", state["pg_dbname"], "-v", "ON_ERROR_STOP=1", "-q", "-f", "-"],
-        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8",
+         "-U", state["pg_user"], "-d", state["pg_dbname"], "-v", "ON_ERROR_STOP=1", "-q", "-f", str(script)],
+        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8",
         env={**os.environ, "PGCLIENTENCODING": "UTF8", "PGAPPNAME": _HOLDER_APP},
     )
     try:
-        assert holder.stdin is not None
-        holder.stdin.write(holder_sql)
-        holder.stdin.close()
-        # The holder holds the higher row once it is inside its wait loop.
-        for _ in range(400):
-            if _psql_rows(f"SELECT to_jsonb(count(*)) FROM pg_stat_activity WHERE application_name = '{_HOLDER_APP}' "
-                          "AND state = 'active' AND query LIKE 'DO %'") != [0]:
-                break
-            assert holder.poll() is None, holder.stderr.read() if holder.stderr else ""
-        else:
-            pytest.fail("the holder never reached its wait loop")
+        # The holder holds the higher row once its signal lock is granted; wait for that, bounded by the clock.
+        deadline = time.monotonic() + 60
+        while _psql_rows("SELECT to_jsonb(count(*)) FROM pg_locks WHERE locktype = 'advisory' AND granted "
+                         f"AND ((classid::bigint << 32) | objid::bigint) = {_HOLDER_SIGNAL}") == [0]:
+            if holder.poll() is not None:
+                pytest.fail(f"the holder exited before it held the row: {holder.stderr.read() if holder.stderr else ''}")
+            if time.monotonic() > deadline:
+                pytest.fail("the holder never held the higher row")
+            time.sleep(0.05)
 
         seed_chunks_direct(_DEADLOCK_COLL, [lo, hi], ["deadlock seed lo", "deadlock seed hi"],
                            [{"title": "second"}, {"title": "second"}])
