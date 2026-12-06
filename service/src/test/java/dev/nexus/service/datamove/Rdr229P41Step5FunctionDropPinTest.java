@@ -73,23 +73,37 @@ class Rdr229P41Step5FunctionDropPinTest {
         assertThat(statements).as("every DROP FUNCTION statement is one the pin parsed (schema-qualified, signature spelled, RESTRICT)").isEqualTo(44);
     }
 
+    private static final String FROZEN_ALLOWANCE = "/rdr229/p41-step5-allowance-frozen.tsv";
+
+    /**
+     * (1) Every function an allowance says is "dropped by step 5" is on the drop list. The sources are the step-4 pin's rows (the six search_topic ones, which this branch deleted),
+     * tamsin's recompile allowance (P41-R; not on this branch yet) and a frozen snapshot of that allowance's 41 rows. The test cannot pass on an empty source: the snapshot must hold 41
+     * identities, and when her file is present its rows must equal the snapshot, so a row added or removed there is read before it lands.
+     */
     @Test
     void everyAllowanceRowThatSaysDroppedByStep5IsOnTheDropList() {
         Set<String> list = identities(P41Step5Support.dropList());
+        Set<String> frozen = new TreeSet<>(P41Step5Support.lines(FROZEN_ALLOWANCE).stream().map(String::trim).toList());
+        assertThat(frozen).as("non-vacuity: the frozen snapshot of P41-R's allowance (nexus-p2m1x.35, tamsin's branch feature/nexus-p2m1x.35-p41-recompile) holds its 41 rows").hasSize(41);
+        assertThat(list).as("the drop list holds every function the allowance says is dropped by step 5 (frozen snapshot)").containsAll(frozen);
+
         Set<String> claimed = new TreeSet<>();
         for (String line : P41Step5Support.lines(STEP4_PIN)) {   // identity, table, column, disposition, reason
             String[] f = line.split("\t", -1);
             if (f[4].contains("dropped at step 5") || f[4].contains("dropped by step 5")) claimed.add(identityOf(f[0]));
         }
         if (P41Step5Support.present(RECOMPILE_ALLOWANCE)) {   // arm, function, caller, needle, reason (P41-R)
+            Set<String> hers = new TreeSet<>();
             for (String line : P41Step5Support.lines(RECOMPILE_ALLOWANCE)) {
                 String[] f = line.split("\t", -1);
                 if (f[0].equals("arm")) continue;
-                if (f[4].contains("dropped by step 5")) claimed.add(identityOf(f[1].replaceFirst("^nexus\\.", "")));
+                if (f[4].contains("dropped by step 5")) hers.add(identityOf(f[1].replaceFirst("^nexus\\.", "")));
             }
+            assertThat(hers).as("P41-R's allowance is on this tree: its rows that say dropped by step 5 equal the frozen snapshot (move the snapshot with it)").isEqualTo(frozen);
+            claimed.addAll(hers);
         }
         assertThat(list).as("the drop list holds every allowance row that is dropped by step 5").containsAll(claimed);
-        // the step-4 pin's six are on the frozen list whether or not its rows are still in the file (they leave it in this commit)
+        // the step-4 pin's six are on the frozen list whether or not its rows are still in the file (they leave it in the commit that adds this list)
         assertThat(P41Step5Support.dropList().stream().filter(o -> o.source().equals("step4")).map(Overload::name).collect(Collectors.toSet()))
             .containsExactlyInAnyOrder("search_topic_scoped_384", "search_topic_scoped_768", "search_topic_scoped_1024",
                 "search_topic_set_384", "search_topic_set_768", "search_topic_set_1024");
