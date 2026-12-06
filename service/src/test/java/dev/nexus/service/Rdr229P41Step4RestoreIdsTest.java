@@ -204,6 +204,41 @@ class Rdr229P41Step4RestoreIdsTest {
 
     }
 
+    /**
+     * linda's check: a restore never inserts a file's collection id as it is. The registry stage's ids are drawn from the registry's sequence ({@code RestoreIdFill#drawRegistryIds},
+     * {@code nextval}), so the sequence is past every id the restore wrote, and a collection minted afterwards gets a fresh id instead of a 23505 on
+     * {@code catalog_collections_tenant_collection_id_key}. The file comes from a store whose sequence sits exactly where the target's next mint would draw.
+     */
+    @Test
+    void aRestoreOfAFileWhoseIdsSitAtTheTargetsSequenceLeavesTheNextMintAFreshId() throws Exception {
+        ImportTestEnv source = ImportTestEnv.startPostDrop(Shape.POST5);
+        try {
+            long last = post5.su(ctx -> ctx.fetchOne("select last_value from " + "nexus.catalog_collections_collection_id_seq").get(0, Long.class));
+            source.su(ctx -> ctx.fetchOne("select setval('nexus.catalog_collections_collection_id_seq', ?, true)", last).get(0, Long.class));
+            String src = "t-p41-seq-src";
+            String token = source.newTenant(src);
+            String coll = TenantExportBatteryTest.Seed.collection(src, 768);
+            long srcId = source.su(ctx -> {
+                PgContainerHelper.insertCollection(ctx, src, coll, BGE);
+                return CollectionIds.require(ctx, src, coll);
+            });
+            assertThat(srcId).as("non-vacuity: the file's id is the one the target's next mint would draw").isEqualTo(last + 1);
+            ImportTestEnv.BackupFile file = source.export(token);
+
+            String dst = "t-p41-seq-dst";
+            JsonNode end = post5.restore(post5.newTenant(dst), file);
+            assertThat(end.path("status").asText()).as(end.toString()).isEqualTo("committed");
+            long restored = post5.su(ctx -> CollectionIds.require(ctx, dst, coll));
+            long minted = post5.su(ctx -> {
+                PgContainerHelper.insertCollection(ctx, dst, coll + "-minted", BGE);
+                return CollectionIds.require(ctx, dst, coll + "-minted");
+            });
+            assertThat(minted).as("the mint after the restore draws a fresh id").isGreaterThan(restored).isNotEqualTo(restored);
+        } finally {
+            source.close();
+        }
+    }
+
     /** The registry row {@code live} cloned with every column but its id, as a tombstone naming {@code live} as successor; returns its id. */
     static long cloneRegistryRowAsTombstone(DSLContext ctx, String tenant, long live) {
         List<String> cols = ctx.fetch("""
