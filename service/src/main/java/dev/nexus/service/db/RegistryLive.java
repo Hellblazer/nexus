@@ -48,8 +48,11 @@ import java.util.function.Supplier;
  * readers build jOOQ statements with no connection in hand, so the conditions here ({@link #of}) are rendered lazily and pick their form when the
  * statement renders, from the {@link Configuration} it renders against.
  *
- * <p>The shape is a re-reading cache here, not a value read once at boot (the design draft's {@code RegistryShape}), because it changes while the engine
- * serves: the drop move's completion removes {@code superseded_by} under a running process, and a boot-time value would go stale at that commit.
+ * <p>This replaces the design draft's {@code RegistryShape}, a value read once at boot. The column drop itself IS a boot event (step 5 is a Liquibase changeset, which
+ * runs before the server binds and behind the singleton lock), so a {@code NO_COLUMN} answer is never invalidated. What changes while the engine serves is the gate 3
+ * latch ({@code CompletionBootWork.onMoveCompleted}), which {@code readIdOnly} needs, so the cache re-reads until it has seen the latch and one class decides both
+ * questions. The writers' per-call re-read of a "not yet" answer buys nothing in production; it is kept for the tests that drop the column under a live engine and as
+ * defence against a manual drop.
  *
  * <p>The answer is cached per database, and monotone for that database: the latch never unsets and the dropped column never returns. It is read again
  * at most once a second, and every read also says which database it was (the server's start time and the database's OID); a later read that finds
@@ -129,8 +132,10 @@ public final class RegistryLive {
      * {@link #readIdOnly(DSLContext)}: with the latch row and a VALID CHECK reads go by the id alone, but the column is still there and the CHECK
      * {@value #SUPERSEDED_BY_CHECK} ties it to the id both ways, so writers keep writing both columns until the column drops. A writer that stopped
      * earlier would leave a new tombstone with its name set and its id NULL, read as live by the id; and with the CHECK gone by hand the same
-     * writer would leave readers on a name nobody maintains. The same cached read answers both, but a writer does not take a cached "not yet": the
-     * column's drop is one event and a write after it must not set a column that is not there, so a false is read again, whatever its age.
+     * writer would leave readers on a name nobody maintains. The same cached read answers both, but a writer asks again whatever the age of a cached "not yet", so a write
+     * after the drop does not set a column that is not there. It is asked, not guaranteed: while another thread holds the read (or after a failed read) the writer gets
+     * the last answer, for up to one read. That can only be the older form, which fails loud (42703, the transaction aborts) and never writes a wrong shape, because
+     * the answer is monotone and the CHECK ties the two columns until the drop.
      */
     public static boolean writeIdOnly(DSLContext ctx) {
         return form(ctx.configuration(), true) == Form.NO_COLUMN;
