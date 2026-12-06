@@ -42,7 +42,7 @@ class ReembedRunnerUnlatchedPickupTest extends ReembedFixture {
                 var table = DSL.table(DSL.name("nexus", r[0]));
                 ctx.alterTable(table).dropConstraintIfExists(DSL.name(r[3])).execute();
                 if (r[0].equals("reembed_jobs")) {   // P3.x's own NOT NULL guards of the two ids, which the list does not carry
-                    ctx.alterTable(table).dropConstraintIfExists(DSL.name(r[2] + "_not_null")).execute();
+                    ctx.alterTable(table).dropConstraintIfExists(DSL.name(r[0] + "_" + r[2] + "_not_null")).execute();
                 }
                 Field<Long> id = DSL.field(DSL.name("nexus", r[0], r[2]), Long.class);
                 ctx.update(table).set(id, DSL.castNull(Long.class))
