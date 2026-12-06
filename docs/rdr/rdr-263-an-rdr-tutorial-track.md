@@ -2,12 +2,12 @@
 title: "An RDR tutorial track: learning the RDR loop by doing it"
 id: RDR-263
 type: Feature
-status: draft
+status: accepted
 priority: medium
 author: Hal Hildebrand
 reviewed-by: self
 created: 2026-12-05
-accepted_date:
+accepted_date: 2026-12-06
 related_issues: [nexus-c3y18]
 ---
 
