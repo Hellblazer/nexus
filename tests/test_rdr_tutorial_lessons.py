@@ -791,7 +791,7 @@ def test_lesson_6_declines_the_planning_handoff_prints_the_chain_and_runs_no_bd(
     assert "sed -n '62,78p'" in text and "not run" in text
     assert "no `bd` command" in text
     assert "`**Step count detected:** 1`" in text
-    assert "`/conexus:create-plan`" in text
+    assert "the `strategic-planning` skill is the stand-alone planning route" in text and "create-plan" not in text
     assert "Leave the flip staged" in text and "do not commit it" in text
     assert "fixture-002.md" in text and "002-where-greet-reads-its-greeting-from.md" in text
 
