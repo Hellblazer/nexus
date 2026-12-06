@@ -298,7 +298,7 @@ public final class CollectionTombstones {
             .where(CATALOG_COLLECTIONS.TENANT_ID.eq(tenant)
                 .and(CATALOG_COLLECTIONS.NAME.eq(name))
                 // a request by id retires the row of that id and no other row that bears the label (row 16, code 5); a request by label
-                // relies on the registry's (tenant, name) primary key, which makes the label one row until P4.1 moves it
+                // takes the label's live holder (and answers a retry only where no live row holds it: alreadyThis above), as a tombstone may share the label from step 5
                 .and(sourceId == null ? DSL.trueCondition() : CATALOG_COLLECTIONS.COLLECTION_ID.eq(sourceId))
                 // nexus-cecqy / nexus-0svvu / nexus-2sovp: LOAD-BEARING, do not weaken or remove this conjunct.
                 // It is the one source of the DIFFERENT-target refusal: the loser of a concurrent supersede to
