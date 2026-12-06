@@ -18,10 +18,11 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import javax.sql.DataSource;
 
 /**
- * RDR-229 R7 follow-up (linda, row 21): {@code PipelineRepository#deleteForCollection} for a label with NO registry row finds the
- * pipeline runs by the name they recorded and an id no live registry row holds. Its tolerant registry read takes no lock when there is no
- * row, so the label can be registered by another request between that read and the DELETE; an {@code id = idOf(label)} arm would then
- * reach the NEW collection's runs without the key share a writer takes. The fix drops that arm: only the dangling-id runs match.
+ * RDR-229 R7 follow-up (linda, row 21): {@code PipelineRepository#deleteForCollection} for a label with NO registry row. Its tolerant
+ * registry read takes no lock when there is no row, so the label can be registered by another request between that read and the DELETE;
+ * an {@code id = idOf(label)} arm would then reach the NEW collection's runs without the key share a writer takes. So a label with no
+ * registry row matches no run. RDR-229 P4.1 (the name column is gone after the drop): it also no longer finds the dangling-id runs by the
+ * name they recorded, so those stay, with their id and no label.
  *
  * <p>The race is made deterministic with a DataSource wrapper that, on the first prepare of the DELETE (so after the tolerant read, before
  * the statement runs), registers the label as a new collection and files a run under it, on its own connection.
@@ -63,7 +64,7 @@ class PipelineDeleteNoRowRaceTest extends Rdr229P35cRestFixture {
     }
 
     @Test
-    void aLabelRegisteredBetweenTheTolerantReadAndTheDelete_keepsItsNewRuns_andTheDanglingOnesGo() throws Exception {
+    void aLabelRegisteredBetweenTheTolerantReadAndTheDelete_keepsItsNewRuns_andTheDanglingOnesStay() throws Exception {
         String label = register(TENANT, "code", "race");
         String oldHash = "p35c-race-old-" + seq.incrementAndGet();
         String newHash = "p35c-race-new-" + seq.incrementAndGet();
@@ -89,13 +90,13 @@ class PipelineDeleteNoRowRaceTest extends Rdr229P35cRestFixture {
 
         assertThat(registryId(TENANT, label)).as("the hook ran: the label is now a collection").isNotNull();
         assertThat(runs(newHash)).as("the new collection's run is untouched").isEqualTo(1);
-        assertThat(runs(oldHash)).as("the dangling-id run is deleted").isZero();
-        assertThat(removed).isEqualTo(1);
+        assertThat(runs(oldHash)).as("the dangling-id run is not found by a name: it stays").isEqualTo(1);
+        assertThat(removed).isZero();
     }
 
-    /** The unraced no-row cleanup is as before: the dangling-id runs go, and nothing else is touched. */
+    /** The unraced no-row cleanup removes nothing: a label with no registry row names no run, and nothing else is touched. */
     @Test
-    void withNoRaceTheDanglingRunsGo_andAnotherLabelsRunsStay() throws Exception {
+    void withNoRaceANoRowLabelRemovesNothing_andAnotherLabelsRunsStay() throws Exception {
         String label = register(TENANT, "code", "norace");
         String other = register(TENANT, "code", "other");
         String hash = "p35c-norace-" + seq.incrementAndGet();
@@ -105,8 +106,8 @@ class PipelineDeleteNoRowRaceTest extends Rdr229P35cRestFixture {
         latched.create(TENANT, otherHash, "/p35c/o.pdf", other, true);
         deleteRegistryRow(TENANT, label);
 
-        assertThat(latched.deleteForCollection(TENANT, label)).isEqualTo(1);
-        assertThat(runs(hash)).isZero();
+        assertThat(latched.deleteForCollection(TENANT, label)).isZero();
+        assertThat(runs(hash)).isEqualTo(1);
         assertThat(runs(otherHash)).isEqualTo(1);
     }
 }

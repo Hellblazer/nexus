@@ -224,7 +224,7 @@ class Rdr229P35cRestReadersByIdTest extends Rdr229P35cRestFixture {
         String neu = renameRegistryRow(TENANT, old);
 
         var before = stubEntry(new PdfStubMetadataReads(repo).read(TENANT, 10), neu);
-        assertThat(before.stubChunks()).as("by name the label of the list names no document").isZero();
+        assertThat(before.stubChunks()).as("RDR-229 P4.1: by id whatever gate 3 says, so the never-gate reader finds it too").isEqualTo(1);
         var after = stubEntry(new PdfStubMetadataReads(repo, LATCHED).read(TENANT, 10), neu);
         assertThat(after.stubChunks()).as("by id the stub chunk is found under the new label").isEqualTo(1);
         assertThat(after.examples()).containsExactly("file:///p35c/" + tumbler + ".pdf");
@@ -268,8 +268,8 @@ class Rdr229P35cRestReadersByIdTest extends Rdr229P35cRestFixture {
 
         var ref = PipelineRepository.PipelineRef.byDocument(hash, old, path);
         var refNew = PipelineRepository.PipelineRef.byDocument(hash, neu, path);
-        assertThat(byName.resolve(TENANT, ref)).as("by name").isNotNull();
-        assertThat(byName.resolve(TENANT, refNew)).isNull();
+        assertThat(byName.resolve(TENANT, ref)).as("RDR-229 P4.1: the stale name names nothing, whatever gate 3 says").isNull();
+        assertThat(byName.resolve(TENANT, refNew)).as("by id, under the registry's current label").isNotNull();
         assertThat(byId.resolve(TENANT, refNew)).as("by id, under the registry's current label").isNotNull();
         assertThat(byId.resolve(TENANT, ref)).as("the stale name no longer names the collection").isNull();
 
@@ -319,17 +319,24 @@ class Rdr229P35cRestReadersByIdTest extends Rdr229P35cRestFixture {
 
     // ---- PipelineRepository: the ledger rule -----------------------------------------------------------------
 
-    /** The client deletes the registry row first and then asks for the pipeline cleanup by name: the rows must still go. */
+    /**
+     * RDR-229 P4.1: pdf_pipeline's name column is gone after the drop, so a run whose registry row was deleted first is no longer found by
+     * the name it recorded: the label names nothing and the cleanup by that label removes nothing (the rows keep their id and are listed
+     * with no collection label, for the client's orphan scan).
+     */
     @Test
-    void pipelineRepository_deleteForCollectionStillFindsRowsOfADeletedRegistryRow() throws Exception {
+    void pipelineRepository_aDeletedRegistryRowsRunsAreNotFoundByItsLabel() throws Exception {
         String c = register(TENANT, "code", "pd");
         String hash = "p35c-ledger-" + seq.incrementAndGet();
         var byId = new PipelineRepository(tenantScope, LATCHED);
         assertThat(byId.create(TENANT, hash, "/p35c/l.pdf", c, true).status()).isEqualTo("created");
         deleteRegistryRow(TENANT, c);
         assertThat(byId.resolve(TENANT, PipelineRepository.PipelineRef.byDocument(hash, c, "/p35c/l.pdf")))
-            .as("a pipeline whose collection is gone is still found by its recorded name").isNotNull();
-        assertThat(byId.deleteForCollection(TENANT, c)).isEqualTo(1);
+            .as("a pipeline whose collection is gone has no label to be found by").isNull();
+        assertThat(byId.deleteForCollection(TENANT, c)).isZero();
+        var orphan = byId.listPipelines(TENANT).stream().filter(r -> hash.equals(r.get("content_hash"))).findFirst().orElseThrow();
+        assertThat(orphan.get("collection")).as("no registry row holds the id").isNull();
+        assertThat(orphan.get("collection_id")).isNotNull();
     }
 
     /** A label that passed to another live collection never reaches the old collection's pipeline rows. */

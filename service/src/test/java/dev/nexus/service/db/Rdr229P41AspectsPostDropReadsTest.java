@@ -105,7 +105,7 @@ class Rdr229P41AspectsPostDropReadsTest {
             assertThat(aspects.getHighlight(TENANT, D1).orElseThrow()).containsEntry("collection", C1).containsEntry("highlights_md", "hl " + D1);
             String uri2 = (String) aspects.getHighlight(TENANT, D2).orElseThrow().get("source_uri");
             assertThat(aspects.getHighlightBySourceUri(TENANT, uri2).orElseThrow()).containsEntry("collection", C2).containsEntry("doc_id", D2);
-            assertThat(aspects.listHighlights(TENANT, 0, 0)).extracting(r -> r.get("collection")).containsExactlyInAnyOrder(C1, C2);
+            assertThat(aspects.listHighlights(TENANT, 100, 0)).extracting(r -> r.get("collection")).containsExactlyInAnyOrder(C1, C2);
         }
     }
 
@@ -148,7 +148,7 @@ class Rdr229P41AspectsPostDropReadsTest {
         assertThat(aspects.listByCollection(TENANT, C1, 0, 0)).hasSize(2);
         assertThat(aspects.deleteHighlight(TENANT, D2)).as("the highlight's collection is read by id").isTrue();
         assertThat(aspects.deleteHighlight(TENANT, D2)).as("gone").isFalse();
-        assertThat(aspects.listHighlights(TENANT, 0, 0)).extracting(r -> r.get("doc_id")).containsExactly(D1);
+        assertThat(aspects.listHighlights(TENANT, 100, 0)).extracting(r -> r.get("doc_id")).containsExactly(D1);
         int left = store.<Integer>su(ctx -> ctx.fetchCount(DOCUMENT_ASPECTS));
         assertThat(left).as("the other collection's rows are untouched").isEqualTo(2);
     }
