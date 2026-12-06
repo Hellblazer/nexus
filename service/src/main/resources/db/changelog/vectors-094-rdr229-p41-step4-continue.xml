@@ -166,8 +166,14 @@ END
 $q$;
         ]]></sql>
         <rollback>
-            <sql splitStatements="true">
-ALTER TABLE nexus.aspect_extraction_queue ADD COLUMN IF NOT EXISTS collection text;
+            <sql splitStatements="false"><![CDATA[
+DO $q$
+BEGIN
+    IF to_regclass('nexus.aspect_extraction_queue') IS NOT NULL THEN
+        ALTER TABLE nexus.aspect_extraction_queue ADD COLUMN IF NOT EXISTS collection text;
+    END IF;
+END
+$q$;]]>
             </sql>
         </rollback>
     </changeSet>
