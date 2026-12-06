@@ -259,7 +259,7 @@ class Rdr229P41Step4FullWalkIntegrationTest {
         Set<String> foundNames = new TreeSet<>();
         found.keySet().forEach(identity -> foundNames.add(identity.substring(0, identity.indexOf('('))));
         report("pg_proc readers of a dropped column after step 4", foundNames, FUNCTION_ALLOWANCE.keySet());
-        found.forEach((identity, where) -> System.out.println("REPORT-DETAIL " + identity + " => " + where));
+        found.forEach((identity, where) -> where.forEach(w -> System.out.println("PINROW\t" + identity + "\t" + w.substring(0, w.indexOf(':')).replace('.', '\t'))));
         Map<String, List<String>> beforeFound = new TreeMap<>();
         functionsBefore.forEach((identity, def) -> {
             List<String> reads = readsOf(def.body(), tables, dropped);
@@ -338,7 +338,7 @@ class Rdr229P41Step4FullWalkIntegrationTest {
 
     /**
      * Where a function body (comments removed, split into statements at {@code ;}) names a step-4 table as a whole word and, in the same statement, one of that
-     * table's dropped columns as a whole word: bare, qualified by the table, or qualified by an alias the statement gives the table. Up to three snippets. A statement
+     * table's dropped columns as a whole word: bare, qualified by the table, or qualified by an alias the statement gives the table. One snippet per table and column. A statement
      * that does not name the table cannot read its column, so a body that names the column of another table (a parameter, a literal key) is not a hit unless it also
      * names the table beside it; a bare name in a statement that names the table is a hit, since SQL resolves it to a column of a table in that statement.
      */
@@ -348,7 +348,7 @@ class Rdr229P41Step4FullWalkIntegrationTest {
 
     static List<String> readsOf(String body, Map<String, List<String>> columnsOf, Set<String> tables, Set<String> dropped) {
         String code = body.replaceAll("(?s)/\\*.*?\\*/", " ").replaceAll("--[^\\n]*", " ").toLowerCase(java.util.Locale.ROOT);
-        List<String> out = new ArrayList<>();
+        Map<String, String> out = new TreeMap<>();
         for (String statement : code.split(";")) {
             for (String table : tables) {
                 if (!word(table).matcher(statement).find()) continue;
@@ -359,7 +359,7 @@ class Rdr229P41Step4FullWalkIntegrationTest {
                 }
                 for (String column : columnsOf.getOrDefault(table, List.of())) {
                     var m = word(column).matcher(statement);
-                    while (m.find() && out.size() < 3) {
+                    while (m.find()) {
                         String before = statement.substring(0, m.start());
                         boolean qualified = before.endsWith(".");
                         String qualifier = "";
@@ -368,13 +368,15 @@ class Rdr229P41Step4FullWalkIntegrationTest {
                             qualifier = q.find() ? q.group(1) : "";
                         }
                         if (!qualified || qualifiers.contains(qualifier)) {
-                            out.add(table + "." + column + ": " + statement.substring(Math.max(0, m.start() - 40), Math.min(statement.length(), m.end() + 40)).replaceAll("\\s+", " "));
+                            out.putIfAbsent(table + "." + column, statement.substring(Math.max(0, m.start() - 40), Math.min(statement.length(), m.end() + 40)).replaceAll("\\s+", " "));
                         }
                     }
                 }
             }
         }
-        return out;
+        List<String> rows = new ArrayList<>();
+        out.forEach((k, v) -> rows.add(k + ": " + v));
+        return rows;
     }
 
     private static Pattern word(String w) {
