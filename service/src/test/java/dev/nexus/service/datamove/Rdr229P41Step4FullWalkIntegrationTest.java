@@ -384,7 +384,7 @@ class Rdr229P41Step4FullWalkIntegrationTest {
         return rows;
     }
 
-    private static final Pattern STRING_LITERAL = Pattern.compile("'(?:[^']|'')*'");
+    private static final Pattern STRING_LITERAL = Pattern.compile("'(?:[^']++|'')*+'");
     private static final Pattern SQL_TEXT = Pattern.compile("^'\\s*(select|insert|update|delete|with|merge)\\b");
     private static final Pattern EXECUTES_OR_FORMATS = Pattern.compile("(?:execute\\s+(?:format\\s*\\(\\s*)?|format\\s*\\(\\s*)$");
 
