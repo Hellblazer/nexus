@@ -627,7 +627,11 @@ public final class PciBuilderSession {
                 log.warn("event=pci_ddl_rejected op=build reason=name_shape name={}", name);
                 return DdlOutcome.REJECTED;
             }
-            return run("build", BUILD_LOCK_TIMEOUT, owner.buildStatementTimeout, name, leaf, () -> {
+            // RDR-229 P4.1 A3b (nexus-p2m1x.35): the name-predicate build names the leaf's name column, which P4.1 step 2 drops. It keys on
+            // whether the column EXISTS on the leaf, read from the catalog on this session just before the statement: absent, the build is
+            // refused here and nothing is sent, instead of sent to fail with 42703 and be counted and backed off as a failed build.
+            java.util.function.Supplier<DdlOutcome> nameColumnCheck = collectionId != null ? () -> null : () -> nameColumnAbsent(leaf);
+            return run("build", BUILD_LOCK_TIMEOUT, owner.buildStatementTimeout, name, leaf, nameColumnCheck, () -> {
                 String sql = collectionId == null
                     ? render(BUILD_TEMPLATE, name, leaf.schema(), leaf.name(), column, collection)
                     : render(BUILD_BY_ID_TEMPLATE, name, leaf.schema(), leaf.name(), column, Long.toString(collectionId));
@@ -1012,6 +1016,27 @@ public final class PciBuilderSession {
         /** The REINDEX guard for the leaf's own HNSW index: what {@code ownsForComment(Leaf, LeafIndex)} accepts. */
         static boolean ownsForReindex(PciCatalog.Leaf leaf, PciCatalog.LeafIndex index) {
             return ownsForComment(leaf, index);
+        }
+
+        /** {@link DdlOutcome#REJECTED} when {@code leaf} has no {@code collection} column, else {@code null}: go on to the name-predicate build. */
+        private DdlOutcome nameColumnAbsent(PciCatalog.Leaf leaf) {
+            boolean present = ctx.fetchExists(ctx.selectOne()
+                .from(DSL.table(DSL.name("pg_catalog", "pg_attribute")).as("a"))
+                .join(DSL.table(DSL.name("pg_catalog", "pg_class")).as("c"))
+                .on(DSL.field(DSL.name("c", "oid")).eq(DSL.field(DSL.name("a", "attrelid"))))
+                .join(DSL.table(DSL.name("pg_catalog", "pg_namespace")).as("n"))
+                .on(DSL.field(DSL.name("n", "oid")).eq(DSL.field(DSL.name("c", "relnamespace"))))
+                .where(DSL.field(DSL.name("n", "nspname"), String.class).eq(leaf.schema()))
+                .and(DSL.field(DSL.name("c", "relname"), String.class).eq(leaf.name()))
+                .and(DSL.field(DSL.name("a", "attname"), String.class).eq("collection"))
+                .and(DSL.field(DSL.name("a", "attnum"), Integer.class).gt(0))
+                .and(DSL.field(DSL.name("a", "attisdropped"), Boolean.class).isFalse()));
+            if (present) {
+                return null;
+            }
+            log.warn("event=pci_ddl_rejected op=build reason=no_name_column leaf={}.{} detail=\"the leaf has no collection column; "
+                + "only the id-predicate index is built\"", leaf.schema(), leaf.name());
+            return DdlOutcome.REJECTED;
         }
 
         /** {@link DdlOutcome#STALE} when the leftover is valid or gone now, else {@code null}: go on to the DROP. */

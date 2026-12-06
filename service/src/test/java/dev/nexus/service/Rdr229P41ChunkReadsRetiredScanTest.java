@@ -45,9 +45,8 @@ class Rdr229P41ChunkReadsRetiredScanTest {
 
     /** WRITE and UPSERT-SET lines (file, trimmed line): P4.1 A3b's, not this package's. */
     static final Set<String> WRITES = Set.of(
-        "vectors/PgVectorRepository.java|.columns(ch.tenantId(), ch.collection(), ch.chash(), ch.embeddingModel(),",
-        "vectors/PgVectorRepository.java|: finalInsert.onConflict(ch.tenantId(), ch.collection(), ch.chash(), ch.embeddingModel()))",
-        "vectors/PgVectorRepository.java|upsert = upsert.set(ch.collection(), DSL.excluded(ch.collection()));",
+        // A3b (nexus-p2m1x.35): the one name arbiter of the chunk upsert, built by name, reachable only before gate 3 latches
+        "vectors/PgVectorRepository.java|private static final org.jooq.Field<String> CHUNK_NAME_KEY_COLUMN = DSL.field(DSL.name(\"collection\"), String.class);",
         "vectors/TaxonomyCentroidRepository.java|.columns(ct.tenantId(), ct.collection(), ct.topicId(), ct.embeddingModel(),",
         "vectors/TaxonomyCentroidRepository.java|: upsert.onConflict(ct.tenantId(), ct.collection(), ct.topicId(), ct.embeddingModel()))",
         "vectors/TaxonomyCentroidRepository.java|onConflict = onConflict.set(ct.collection(), DSL.excluded(ct.collection()));",
