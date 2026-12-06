@@ -785,9 +785,12 @@ class TestNamingScans:
         assert "tests/test_other_scan.py" not in _sel(scan_tree, [self.JAVA]).files
 
     def test_the_rule_survives_the_cap_and_stays_out_of_its_size(self, scan_tree: pathlib.Path) -> None:
+        """The scans are kept in the direct tier, and do not count toward the size the cutoff judges: with them
+        alone selected the cap is not reached, with a changed module that reaches tests it is, and they stay."""
         path = "service/src/test/java/dev/nexus/service/BoardReadTokenScopeTest.java"
         _write(scan_tree, path, "class X {}\n")
-        got = _sel(scan_tree, [path], cap_pct=1.0)
+        assert not _sel(scan_tree, [path], cap_pct=1.0).capped
+        got = _sel(scan_tree, [path, "src/nexus/c.py"], cap_pct=1.0)
         assert got.capped
         assert self.SCAN in got.files
 
@@ -798,24 +801,30 @@ class TestNamingScans:
         assert got.everything is None
         assert "tests/test_direct.py" not in got.files and "tests/test_none.py" not in got.files
 
-    @pytest.mark.parametrize("path", [
-        "service/src/main/java/dev/nexus/service/http/NewHandler.java",  # names no scan, no route, no census
-        "src/nexus/commands/newverb.py",
-        "deploy/x.yaml",
-    ])
-    def test_the_real_tree_selects_every_no_trigger_scan_for_a_file_none_of_them_names(self, path: str) -> None:
-        """78a8b679c5: a new engine test class named the manifest-check routes; the scan failed in CI shard 3/6.
-        A path no scan names, and a cap that forces the direct tier, so only the rule itself can select them."""
+    @staticmethod
+    def _real_scans() -> set[str]:
         # found by glob, never spelled: a scan's file name carries the very token it forbids, so a test that wrote the
         # names out would fail the scans it is testing
         scans = {f.relative_to(REPO_ROOT).as_posix() for f in (REPO_ROOT / "tests").glob("test_*_no_trigger.py")}
         assert len(scans) >= 3, sorted(scans)
+        return scans
+
+    def test_the_real_tree_selects_every_no_trigger_scan_for_a_java_file_none_of_them_names(self) -> None:
+        """78a8b679c5: a new engine test class named the manifest-check routes; the scan failed in CI shard 3/6.
+        A path no scan names, and a cap that forces the direct tier, so only the rule itself can select them."""
+        scans = self._real_scans()
+        path = "service/src/main/java/dev/nexus/service/http/NewHandler.java"
         got = sat.select(REPO_ROOT, [path], base="HEAD", use_meta=False, use_docs=False, cap_pct=1.0)
         assert got.capped
         assert scans <= set(got.files), sorted(scans - set(got.files))
-        idx = sat.build_index(REPO_ROOT)
-        found = {f for f, facts in idx.files.items() if facts.get("walks_engine_sources")}
+        found = {f for f, facts in sat.build_index(REPO_ROOT).files.items() if facts.get("walks_engine_sources")}
         assert scans <= found, sorted(scans - found)  # a floor: a new scan is found by its shape
+
+    @pytest.mark.parametrize("path", ["src/nexus/commands/newverb.py", "tests/test_brand_new_thing.py", "deploy/newthing.yaml"])
+    def test_the_real_tree_selects_every_no_trigger_scan_for_a_non_java_file_too(self, path: str) -> None:
+        got = sat.select(REPO_ROOT, [path], base="HEAD", use_meta=False, use_docs=False, cap_pct=1.0)
+        scans = self._real_scans()
+        assert scans <= set(got.files), sorted(scans - set(got.files))
 
     def test_the_real_tree_does_not_select_them_for_prose(self) -> None:
         got = sat.select(REPO_ROOT, ["docs/architecture.md"], base="HEAD", use_meta=False, use_docs=False).files
