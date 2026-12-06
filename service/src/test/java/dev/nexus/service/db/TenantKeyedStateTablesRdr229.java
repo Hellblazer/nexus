@@ -184,8 +184,6 @@ final class TenantKeyedStateTablesRdr229 {
         notKeyed.put("AspectDocCollectionLocks.Held.ids", REGISTRY_READ_PER_TRANSACTION + "the stored collection ids an aspect or "
             + "highlight write holds");
         notKeyed.put("TaxonomyRegistryReads.afterFirstReadHookForTests", "a test-only hook, null in production");
-        notKeyed.put("AspectDocCollectionLocks.Held.labels", REGISTRY_READ_PER_TRANSACTION + "the labels of unstamped rows the same "
-            + "write holds");
     }
 
     /** RDR-229 P3.7 row 23 (nexus-p2m1x.27): the name-key drop move's wait for in-flight index builds. */

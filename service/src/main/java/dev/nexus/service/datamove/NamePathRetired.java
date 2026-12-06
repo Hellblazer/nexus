@@ -26,4 +26,18 @@ public final class NamePathRetired {
     public static boolean present() {
         return PRESENT;
     }
+
+    /**
+     * True once the B3 requirements on the completion check and the floor hold in this engine (P4.1 design section 6, "The completion check and the floor after
+     * the drop"): the check reads column-aware and does not throw on a post-step-2 or post-step-5 schema; a stamp label whose name column is absent reads complete;
+     * the floor reads the gate 3 latch and the move and changeset records and never a live gate; the index-build gates read "the gate holds now, or gate 3 has
+     * latched". {@code NamePathRetiredWiringTest} holds the value to the tests that prove each ({@code CompletionBootWorkLatchedGatesTest},
+     * {@code CompletionCheckPostDropBootTest}, {@code BootFloorReadsLatchAndRecordsTest}, {@code PciReconcilerPostDropBootTest}).
+     */
+    public static final boolean B3_PRESENT = true;
+
+    /** {@link #B3_PRESENT}, read through a method. */
+    public static boolean b3Present() {
+        return B3_PRESENT;
+    }
 }

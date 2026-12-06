@@ -762,10 +762,10 @@ public final class Main {
         // RDR-229 P3.7: the name-key drop move is registered by an engine pass once the completion check's latest read says gate 3 is latched (the check stays read only).
         var nameKeyDropPass = startNameKeyDropPass(adminConnection, completionCheck);
         // RDR-229 P4.1 (nexus-p2m1x.35, Phase B): the irreversible drop move's registration pass. It reads every condition itself and refuses, naming the cause, until they hold.
-        // TODO(nexus-p2m1x.34 stage B, G0): pass dev.nexus.service.datamove.NamePathRetired.PRESENT and the B3 constant here. Neither exists on this base, so both are false and the
-        // pass fails closed (it logs NAME_PATH_NOT_RETIRED and B3_CONSTANT_ABSENT and registers nothing). Wire them at the merge with the stage B completion branch.
+        // RDR-229 P4.1: the drop pass registers only on an engine that carries P4.0 stage B (NamePathRetired.PRESENT, held by Rdr229NamePathRetiredPinTest) and the B3 requirements
+        // on the completion check and the floor (NamePathRetired.B3_PRESENT). NamePathRetiredWiringTest fails if either constant is true without the tests that prove it.
         var p41DropPass = dev.nexus.service.datamove.P41DropPass.startForEngine(adminConnection, dev.nexus.service.http.VersionHandler.resolveReleaseVersion(),
-            new dev.nexus.service.datamove.P41DropPass.Builds(false, false));
+            new dev.nexus.service.datamove.P41DropPass.Builds(dev.nexus.service.datamove.NamePathRetired.present(), dev.nexus.service.datamove.NamePathRetired.b3Present()));
         // nexus-p2m1x.22 (RDR-229 P3.4): the id-keyed UNIQUE arbiters the id-keyed upserts need and the id twins' supporting indexes, after the engine serves, once gate 2 of
         // the completion check holds (its latest read; no check, no pass). Gate 3 requires them.
         var idUniqueIndexPass = startIdUniqueIndexPass(bootWork, adminConnection, completionCheck);

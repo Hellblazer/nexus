@@ -427,6 +427,17 @@ final class TenantKeyedStateTables {
         notKeyed.put("AspectQueueDrain.Tally.perTenant", "per-tenant counts for the log lines of ONE run, built "
             + "and dropped inside run(); the drain runs once per boot and keeps nothing between runs");
         notKeyed.put("AspectQueueDrain.Tally.reasons", "reason to row count for ONE run; no tenant key");
+        notKeyed.put("ReaperRepository.NULL_ID_ROWS_SKIPPED", "a process-wide count of NULL-id chunk rows the reaper skipped, summed over passes for a test and the log line (RDR-229 P4.0 stage B); one counter, not keyed by tenant");
+        notKeyed.put("P41DropPass.lastRefusals", "the refusals of the drop pass's last read of its install-wide conditions (RDR-229 P4.1), for the status route; one list per install, not keyed by tenant");
+        notKeyed.put("P41DropPass.logged", "the refusal causes the drop pass has already logged, so each logs once per process (RDR-229 P4.1); install-wide, not keyed by tenant");
+        notKeyed.put("CompletionCheck.P41Restart.missing", "the P4.1 changesets that wait for a boot after the drop move, read for one completion sample (RDR-229 P4.1); a value in the sample, not state held between samples, and not keyed by tenant");
+        notKeyed.put("StatusHandler.environment", "the process environment reader the status route reports the arming setting through (RDR-229 P4.1); a function, not keyed by tenant");
+        notKeyed.put("StatusHandler.irreversibleMoveArmRequired", "a supplier of the engine's arming setting (RDR-229 P4.1); one install-wide boolean, not keyed by tenant");
+        notKeyed.put("CollectionDeleteFence.UNMATCHABLE", "a process-wide count of deletes of a label with no registry row that went through with no way to match a reembed job against them (RDR-229 P4.1: the job's label columns are dropped), for a test and the log; one counter, not keyed by tenant");
+        notKeyed.put("RegistryLive.State.form", "the registry's shape (two columns, id only, or no column) as this database last read it (RDR-229 P4.0 stage B); one install-wide value per database, not keyed by tenant");
+        notKeyed.put("RegistryLive.State.backends", "the backend pids that read the shape inside a transaction still open, so a later read does not trust a rolled-back one (RDR-229 P4.0 stage B); install-wide, not keyed by tenant");
+        notKeyed.put("RegistryLive.BY_DATA_SOURCE", "the shape state per data source (RDR-229 P4.0 stage B); a data source is an install, not a tenant");
+        notKeyed.put("RegistryLive.BY_URL", "the shape state per database URL (RDR-229 P4.0 stage B); a database is an install, not a tenant");
         notKeyed.put("StatusHandler.chunksTenantIsolationIntact", "a supplier of one process-wide policy check; "
             + "not keyed by tenant");
         notKeyed.put("TokenStore.tenantCreationBound", "attempt and timeout bounds for a token insert; "
