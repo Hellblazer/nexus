@@ -71,6 +71,21 @@ final class BoardReadGuard {
         return !PATH_GET.equals(path) || (params.get("title") != null && !params.get("title").isBlank());
     }
 
+    /** True when a board-read bearer may POST this tuple route (no query string). */
+    static boolean admitsTupleRoute(String method, URI uri) {
+        return false;
+    }
+
+    /** What {@code AuthFilter} admits: the memory routes of {@link #admits} and the tuple routes. */
+    static boolean admitsRequest(String method, URI uri) {
+        return admits(method, uri);
+    }
+
+    /** True when the body of a {@code /rd} or {@code /wait} names only what a board-read bearer may read. */
+    static boolean admitsTupleBody(String op, Map<String, Object> body) {
+        return false;
+    }
+
     /**
      * The query as the memory handler reads it (keys and values URL-decoded as UTF-8), or null when it cannot be
      * read the same way for sure: a key given more than once, or an escape that does not decode.
