@@ -9,11 +9,11 @@ subclasses ``RequestTooLargeError``, and is added to :data:`_ERROR_CLASSES_BY_CO
 """
 from __future__ import annotations
 
-# ── Typed errors (mirrors dev.nexus.service.db.TupleException's fourteen subtypes) ──
+# ── Typed errors (mirrors dev.nexus.service.db.TupleException's fifteen subtypes) ──
 
 
 class TupleError(RuntimeError):
-    """Base of the fourteen RDR-205-family typed tuple-space client errors.
+    """Base of the fifteen RDR-205-family typed tuple-space client errors.
 
     ``code`` matches the engine's ``TupleException#code()`` verbatim
     (e.g. ``"UnknownSubspace"``); the exception's message is the
