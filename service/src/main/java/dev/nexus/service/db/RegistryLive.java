@@ -48,6 +48,9 @@ import java.util.function.Supplier;
  * readers build jOOQ statements with no connection in hand, so the conditions here ({@link #of}) are rendered lazily and pick their form when the
  * statement renders, from the {@link Configuration} it renders against.
  *
+ * <p>The shape is a re-reading cache here, not a value read once at boot (the design draft's {@code RegistryShape}), because it changes while the engine
+ * serves: the drop move's completion removes {@code superseded_by} under a running process, and a boot-time value would go stale at that commit.
+ *
  * <p>The answer is cached per database, and monotone for that database: the latch never unsets and the dropped column never returns. It is read again
  * at most once a second, and every read also says which database it was (the server's start time and the database's OID); a later read that finds
  * another database under the same key (a container that took the port of one that is gone) discards the old answer, so nothing is inherited. A
