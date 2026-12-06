@@ -27,8 +27,9 @@ import static dev.nexus.service.jooq.nexus.Tables.CHUNKS;
  * nexus-enew7 step 2: the numbers behind {@link PciRedRemedyPolicy}. One leaf of {@code ROWS} (110 thousand by default) rows
  * at production's dimension (1024, {@code voyage-code-3}), the build time and index size at each parameter pair, the recall of
  * an HNSW search at ef 600 against the exact search, and the latency (p50, p95 over one seeded query set) of the exact search
- * against that HNSW search. A measurement, no assertion beyond "it ran": the table is the product, printed as
- * {@code ENEW7-MEASURE} lines.
+ * against that HNSW search. A measurement: the table is the product, printed as {@code ENEW7-MEASURE} lines. One assertion
+ * (nexus-p2m1x.35): at each pair the by-id statement plans the id index at the serving page ({@code K}) and at the canary's widest
+ * page; the mid-size check that CI runs is {@code PciIdCanaryIntegrationTest#atAMidSize_theCanarysWidestPage_plansTheIdIndex}.
  *
  * <p><b>Data.</b> {@link PciRedFixtureData} with seed {@value #SEED}: documents near a 24-dimensional subspace of the
  * 1024-dimensional space in 30 clusters, plus a little ambient noise; queries that keep {@value #OFF_SHARE} of their energy in

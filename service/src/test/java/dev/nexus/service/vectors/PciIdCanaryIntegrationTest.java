@@ -190,6 +190,42 @@ class PciIdCanaryIntegrationTest extends PciIdIndexSupport {
         assertThatRefused(repo, result.target());
     }
 
+    /** A mid size (critique S1): the production range starts here, between the 3000-row fixture and the 110,000-row measurement. */
+    private static final int MID_ROWS = 30_000;
+
+    /**
+     * Critique S1 (nexus-p2m1x.35): in the integration group, so CI runs it, the canary's widest page (WIDE_PAGE, 1000 rows) over a
+     * 30,000-row collection plans the id index. At 3000 rows the planner reads that page exact through the id key
+     * ({@code PciPlanAndRecallIntegrationTest}); at 110,000 it walks the index ({@code PciRedRemedyMeasurementTest}, hand-run). An
+     * exact read here would be a cost-based flip in the production range, a performance regression.
+     */
+    @Test
+    void atAMidSize_theCanarysWidestPage_plansTheIdIndex() throws Exception {
+        PgSession.overrideSearchExactMaxRowsForTests(100);   // the router sends the statement down HNSW, where an index can be used
+        String tenant = newTenant("midsize");
+        String coll = name("midsize");
+        long id = clustered(tenant, coll, MID_ROWS);
+        try (java.sql.Connection su = pg.createConnection("")) {
+            su.setAutoCommit(true);
+            for (String table : List.of("chunks", "catalog_documents", "catalog_document_chunks", "catalog_collections")) {
+                PgContainerHelper.analyzeTable(su, org.jooq.impl.DSL.table(org.jooq.impl.DSL.name("nexus", table)));
+            }
+        }
+        PciSettings s = settings(16);
+        try (var pass = new PciBuilderSession(pg.getJdbcUrl(), ADMIN_ROLE, ADMIN_PASS, NONCE, s).open()) {
+            assertThat(pass.buildById(leaf(tenant), 384, id)).isEqualTo(PciBuilderSession.DdlOutcome.DONE);
+        }
+        PciIndexSweep sweep = PciIndexSweep.create(svcDs, s);
+        sweep.refresh();
+        String idIndex = PciCatalog.indexNameById(M384, tenant, id);
+        assertThat(validIdIndexed(tenant)).containsExactly(id);
+        var target = new PciCanary.Target(PciReconciler.leafId(leaf(tenant)), tenant, M384, coll, idIndex, id);
+
+        PciCanary.Leg wide = repository(sweep).canaryStatements(() -> true).hnsw(target, query(0), PciCanaryEfDiagnosis.WIDE_PAGE, true);
+        assertThat(wide.routedExact()).isFalse();
+        assertThat(wide.plan()).as("page %d over %d rows plans the id index", PciCanaryEfDiagnosis.WIDE_PAGE, MID_ROWS).contains(idIndex);
+    }
+
     private void assertThatRefused(PgVectorRepository repo, PciCanary.Target target) {
         org.assertj.core.api.Assertions.assertThatThrownBy(() -> repo.canaryStatements(() -> gate3 && readers).hnsw(target, query(0), 10, false))
             .isInstanceOf(IllegalStateException.class).hasMessageContaining("latch no longer holds");
