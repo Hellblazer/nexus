@@ -2,6 +2,8 @@
 // Copyright (c) 2026 Hal Hildebrand. All rights reserved.
 package dev.nexus.service.datamove;
 
+import static dev.nexus.service.jooq.nexus.Tables.CANARY_QUERY_RING;
+import static dev.nexus.service.jooq.nexus.Tables.CATALOG_COLLECTIONS;
 import static dev.nexus.service.jooq.nexus.Tables.DATA_MOVES;
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -395,8 +397,8 @@ class Rdr229P41Step4FullWalkIntegrationTest {
         final String name = "docs__p41ring__minilm-l6-v2-384__v1";
         PgContainerHelper.ensureTenantPartitions(r, tenant);
         PgContainerHelper.insertCollection(r, tenant, name, model);
-        long id = r.select(DSL.field(DSL.name("id"), Long.class)).from(DSL.table(DSL.name(SCHEMA, "catalog_collections")))
-            .where(DSL.field(DSL.name("tenant_id"), String.class).eq(tenant).and(DSL.field(DSL.name("name"), String.class).eq(name))).fetchOne().value1();
+        long id = r.select(CATALOG_COLLECTIONS.COLLECTION_ID).from(CATALOG_COLLECTIONS).where(CATALOG_COLLECTIONS.TENANT_ID.eq(tenant))
+            .and(CATALOG_COLLECTIONS.NAME.eq(name)).fetchOne(CATALOG_COLLECTIONS.COLLECTION_ID);
         var cfg = new HikariConfig();
         cfg.setJdbcUrl(pgR.getJdbcUrl());
         cfg.setUsername(PgContainerHelper.SVC_USERNAME);
@@ -465,8 +467,7 @@ class Rdr229P41Step4FullWalkIntegrationTest {
     private static final boolean GATE3_HOLDS = true;
 
     private int ringRows(String tenant, long id) {
-        return r.fetchCount(DSL.table(DSL.name(SCHEMA, "canary_query_ring")), DSL.field(DSL.name("tenant_id"), String.class).eq(tenant)
-            .and(DSL.field(DSL.name("collection_id"), Long.class).eq(id)));
+        return r.fetchCount(CANARY_QUERY_RING, CANARY_QUERY_RING.TENANT_ID.eq(tenant).and(CANARY_QUERY_RING.COLLECTION_ID.eq(id)));
     }
 
     /**
