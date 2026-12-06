@@ -62,8 +62,8 @@ class MemoryRepositoryQuarantineTest {
         cfg.setAutoCommit(true);
         svcDs = new com.zaxxer.hikari.HikariDataSource(cfg);
         tenantScope = new TenantScope(svcDs);
-        repo = new MemoryRepository(tenantScope);
-        imports = new MemoryImports(tenantScope);
+        repo = new MemoryRepository(tenantScope, dev.nexus.service.db.MemoryNotices.none());
+        imports = new MemoryImports(tenantScope, dev.nexus.service.db.MemoryNotices.none());
     }
 
     @AfterAll

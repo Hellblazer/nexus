@@ -71,7 +71,7 @@ class MemoryRepositoryTest {
         svcDs = new com.zaxxer.hikari.HikariDataSource(cfg);
 
         tenantScope = new TenantScope(svcDs);
-        repo = new MemoryRepository(tenantScope);
+        repo = new MemoryRepository(tenantScope, dev.nexus.service.db.MemoryNotices.none());
     }
 
     @AfterAll

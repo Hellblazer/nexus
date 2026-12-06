@@ -103,8 +103,8 @@ class MemoryRepositoryQuarantineReadPathTest {
         cfg.setAutoCommit(true);
         svcDs = new com.zaxxer.hikari.HikariDataSource(cfg);
         var scope = new TenantScope(svcDs);
-        repo = new MemoryRepository(scope);
-        imports = new MemoryImports(scope);
+        repo = new MemoryRepository(scope, dev.nexus.service.db.MemoryNotices.none());
+        imports = new MemoryImports(scope, dev.nexus.service.db.MemoryNotices.none());
 
         // The probe row: ttl 1, created 30 days ago, so the access tracking the
         // first walk performs (effective ttl = 1 * (1 + ln(n + 1))) cannot lift it

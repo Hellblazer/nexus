@@ -78,8 +78,8 @@ class MemoryRepositoryReplacesTest {
         cfg.setAutoCommit(true);
         svcDs = new com.zaxxer.hikari.HikariDataSource(cfg);
         scope = new TenantScope(svcDs);
-        repo = new MemoryRepository(scope);
-        imports = new MemoryImports(scope);
+        repo = new MemoryRepository(scope, dev.nexus.service.db.MemoryNotices.none());
+        imports = new MemoryImports(scope, dev.nexus.service.db.MemoryNotices.none());
     }
 
     @AfterAll
