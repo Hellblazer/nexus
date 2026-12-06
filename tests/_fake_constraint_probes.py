@@ -127,6 +127,13 @@ def _collection_id_check() -> None:
         engine._insert_pipeline(_pipeline_row(2, collection=""), 7)  # an id with no name
 
 
+def _collection_id_not_null() -> None:
+    # vectors-088 (RDR-229 P4.1 A1): CHECK (collection_id IS NOT NULL) NOT VALID. The ('' , NULL) row the
+    # collection_id_check above still admits is refused; NOT VALID binds every new row.
+    with refuses(CHECK, constraint="pdf_pipeline_collection_id_not_null"):
+        _bare()._insert_pipeline(_pipeline_row(1, collection=""), None)
+
+
 # ── pdf_pages / pdf_chunks ───────────────────────────────────────────────────
 
 def _not_null_page(column: str) -> Callable[[], None]:
@@ -182,6 +189,7 @@ def _pipeline_probes() -> dict[str, Callable[[], None]]:
         key("pdf_pipeline", "unique_index", "pdf_pipeline_legacy_uq"): _legacy_uq,
         key("pdf_pipeline", "check", "pdf_pipeline_keyed_by_chk"): _keyed_by_chk,
         key("pdf_pipeline", "check", "pdf_pipeline_collection_id_check"): _collection_id_check,
+        key("pdf_pipeline", "check", "pdf_pipeline_collection_id_not_null"): _collection_id_not_null,
         key("pdf_pages", "pk", "pdf_pages_pk"): _pages_pk,
         key("pdf_chunks", "pk", "pdf_chunks_pk"): _chunks_pk,
         key("pdf_pages", "fk", "pdf_pages_pipeline_fk"): _pages_fk,
