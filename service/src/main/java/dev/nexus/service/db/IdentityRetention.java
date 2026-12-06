@@ -13,6 +13,8 @@ import java.time.OffsetDateTime;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static dev.nexus.service.jooq.nexus.Tables.IDENTITY_BINDINGS;
 import static dev.nexus.service.jooq.nexus.Tables.IDENTITY_MEMBERSHIPS;
@@ -65,18 +67,25 @@ final class IdentityRetention {
     private final Clock clock;
     private final int pruneBatch;
     private final int pruneMaxBatches;
+    private final MemoryNotices notices;
 
-    IdentityRetention(TenantScope scope, Clock clock, int pruneBatch, int pruneMaxBatches) {
+    IdentityRetention(TenantScope scope, Clock clock, int pruneBatch, int pruneMaxBatches, MemoryNotices notices) {
+        this.notices = notices;
         this.scope = scope;
         this.clock = clock;
         this.pruneBatch = pruneBatch;
         this.pruneMaxBatches = pruneMaxBatches;
     }
 
-    /** What an identity owns, removed inside the caller's transaction; returns the counts removed. */
-    private static Map<String, Object> removeOwned(DSLContext ctx, String tenant, String id, boolean deleteRecord) {
+    /** What {@link #removeOwned} removed: the counts (they feed the audit row and the purge answer), and the board entries' delete notices to post. */
+    private record Removed(Map<String, Object> counts, List<MemoryNotices.Change> notices) {
+    }
+
+    /** What an identity owns, removed inside the caller's transaction; returns the counts removed and the board delete notices. */
+    private static Removed removeOwned(DSLContext ctx, String tenant, String id, boolean deleteRecord) {
         Map<String, Object> removed = new LinkedHashMap<>();
-        removed.put("board_entries", IdentityBoard.deleteEntries(ctx, tenant, id));
+        List<MemoryNotices.Change> entries = IdentityBoard.deleteEntries(ctx, tenant, id);
+        removed.put("board_entries", entries.size());
         removed.putAll(IdentityBoard.deleteMailbox(ctx, tenant, id));
         removed.put("work", ctx.deleteFrom(IDENTITY_WORK).where(IDENTITY_WORK.TENANT_ID.eq(tenant))
             .and(IDENTITY_WORK.IDENTITY_ID.eq(id)).execute());
@@ -93,7 +102,7 @@ final class IdentityRetention {
             removed.put("bindings", bindings);
             removed.put("identity_record", 1);
         }
-        return removed;
+        return new Removed(removed, entries);
     }
 
     private static void audit(DSLContext ctx, String tenant, String operation, String actor, IdentityRecordsRecord rec,
@@ -111,6 +120,7 @@ final class IdentityRetention {
      * live identity and {@code holder_not_gone} for a lapsed one with no recorded verdict.
      */
     Map<String, Object> purge(String tenant, String id, String actor) {
+        AtomicReference<Set<String>> wake = new AtomicReference<>(Set.of());
         Map<String, Object> result = scope.withTenant(tenant, ctx -> {
             IdentityRecordsRecord rec = IdentityRows.lock(ctx, tenant, id);
             OffsetDateTime now = OffsetDateTime.now(clock);
@@ -130,8 +140,10 @@ final class IdentityRetention {
                     Map.of("state", "lapsed", "generation", rec.getGeneration()));
             }
             boolean tombstone = !"seat".equals(rec.getKind());
-            Map<String, Object> removed = removeOwned(ctx, tenant, id, tombstone);
+            Removed owned = removeOwned(ctx, tenant, id, tombstone);
+            Map<String, Object> removed = owned.counts();
             audit(ctx, tenant, "identity_purge", actor, rec, removed);
+            wake.set(notices.post(ctx, tenant, owned.notices()));   // RDR-264: the transaction's last statements, after the audit row
             log.info("event=identity_purged tenant={} id={} kind={} actor={} removed={}", tenant, id, rec.getKind(),
                 actor, removed);
             Map<String, Object> out = new LinkedHashMap<>();
@@ -141,6 +153,7 @@ final class IdentityRetention {
             out.put("removed", removed);
             return out;
         });
+        notices.signal(tenant, wake.get());
         // After the commit: the identity scope of the purged identity (a seat's record stays, its state does not).
         int scratch = scope.withTenant(tenant, TenantScope.T1_TENANT_GUC, ctx ->
             ctx.deleteFrom(SCRATCH).where(SCRATCH.SESSION_ID.eq("identity:" + id)).execute());
@@ -162,6 +175,7 @@ final class IdentityRetention {
                 .orderBy(IDENTITY_RECORDS.ID).limit(PASS_LIMIT).fetch(IDENTITY_RECORDS.ID);
         });
         int tombstoned = 0;
+        AtomicReference<Set<String>> wake = new AtomicReference<>(Set.of());
         for (String id : due) {
             tombstoned += scope.withTenant(tenant, ctx -> {
                 SweepBounds.applyStatementTimeout(ctx, statementTimeout);
@@ -172,10 +186,12 @@ final class IdentityRetention {
                 if (rec == null) {
                     return 0;
                 }
-                Map<String, Object> removed = removeOwned(ctx, tenant, id, true);
-                audit(ctx, tenant, "identity_tombstone", "engine", rec, removed);
+                Removed owned = removeOwned(ctx, tenant, id, true);
+                audit(ctx, tenant, "identity_tombstone", "engine", rec, owned.counts());
+                wake.set(notices.post(ctx, tenant, owned.notices()));   // RDR-264: after the audit row
                 return 1;
             });
+            notices.signal(tenant, wake.getAndSet(Set.of()));
         }
         int[] pruned = {pruneBindings(tenant, now.minusDays(BINDING_RETENTION_DAYS), statementTimeout),
             pruneSessions(tenant, statementTimeout)};
