@@ -643,44 +643,13 @@ public final class AspectRepository {
     }
 
     /**
-     * Rename collection denorm cache (mirrors DocumentAspects.rename_collection). The unconsumed {@code aspects}
-     * tasks that name the collection follow it (nexus-hbnml: this route took over from the retired
-     * {@code /queue/rename_collection}, which was the standalone caller's way of re-homing them).
+     * Rename collection denorm cache (mirrors DocumentAspects.rename_collection). The name path is retired (RDR-229 P4.0 stage B):
+     * the verb refuses before gate 3 has latched and, once it has, is a no-op, since the registry rename moved the label and the rows
+     * and the unconsumed {@code aspects} tasks follow it by id.
      */
     public int renameAspectCollection(String tenant, String oldColl, String newColl) {
         boolean[] noop = new boolean[1];   // set by the committed attempt when the one-row regime made this a no-op
         int answer = renameGuard.runRename(tenantScope, tenant, ctx -> {
-            noop[0] = false;
-            // RDR-210 Phase 6 Step 2 (bead nexus-f98bg): refused while a re-embed job holds either name.
-            CatalogRepository.refuseUnderReembedJob(ctx, tenant, "rename", oldColl, newColl);
-            // RDR-164 P1a: register the new collection before re-pointing the denorm column
-            ensureCollectionRegisteredAllowingSuperseded(ctx, tenant, newColl);
-            // RDR-235 (nexus-5r2sc.2.6): the tuple row locks come before any document_aspects statement, the order
-            // a claim-fenced aspect write takes them in.
-            AspectTaskRefs.rewriteCollection(ctx, tenant, oldColl, newColl);
-            // Collision defense (nexus-v7mn): delete every new-side row whose source_path an old-side row holds, whatever the document
-            // and whichever is newer: the source side wins a same-path collision. It runs BEFORE the keep rule below, so a document is
-            // never left with no row by the keep rule deleting one of its rows and this rule the other (nexus-8ps97).
-            var oldSide = DOCUMENT_ASPECTS.as("rename_path_old");
-            ctx.deleteFrom(DOCUMENT_ASPECTS)
-               .where(ASPECT_NAME_COLUMN.eq(newColl)
-                   .and(org.jooq.impl.DSL.exists(
-                       select(oldSide.ID).from(oldSide)
-                           .where(DSL.field(DSL.name("rename_path_old", "collection"), String.class).eq(oldColl)
-                               .and(oldSide.SOURCE_PATH.eq(DOCUMENT_ASPECTS.SOURCE_PATH))))))
-               .execute();
-            // nexus-8ps97: a document still held on both sides, at different paths, keeps the row that wins the keep rule (newer
-            // extracted_at, then smaller source_path), so the UPDATE below never meets the unique index.
-            int replacedByKeepRule = AspectDocIdReplace.resolveRenameCollisions(ctx, tenant, oldColl, newColl);
-            if (replacedByKeepRule > 0) {
-                log.info("event=aspect_rename_replaced old={} new={} rows={}", oldColl, newColl, replacedByKeepRule);
-            }
-            return ctx.update(DOCUMENT_ASPECTS)
-                .set(ASPECT_NAME_COLUMN, newColl)
-                .set(DOCUMENT_ASPECTS.COLLECTION_ID, CollectionIds.idOf(tenant, newColl))
-                .where(ASPECT_NAME_COLUMN.eq(oldColl))
-                .execute();
-        }, ctx -> {
             RenameGuard.requireRegistryRenamed(ctx, tenant, oldColl, newColl);   // the registry rename moved the label: nothing to rewrite
             noop[0] = true;
             return 0;
@@ -1228,15 +1197,6 @@ public final class AspectRepository {
     public int renameHighlightsCollection(String tenant, String oldColl, String newColl) {
         boolean[] noop = new boolean[1];   // set by the committed attempt when the one-row regime made this a no-op
         int answer = renameGuard.runRename(tenantScope, tenant, ctx -> {
-            noop[0] = false;
-            CatalogRepository.refuseUnderReembedJob(ctx, tenant, "rename", oldColl, newColl);
-            ensureCollectionRegisteredAllowingSuperseded(ctx, tenant, newColl);
-            return ctx.update(DOCUMENT_HIGHLIGHTS)
-                .set(HIGHLIGHT_NAME_COLUMN, newColl)
-                .set(DOCUMENT_HIGHLIGHTS.COLLECTION_ID, CollectionIds.idOf(tenant, newColl))
-                .where(HIGHLIGHT_NAME_COLUMN.eq(oldColl))
-                .execute();
-        }, ctx -> {
             RenameGuard.requireRegistryRenamed(ctx, tenant, oldColl, newColl);   // the registry rename moved the label: nothing to rewrite
             noop[0] = true;
             return 0;

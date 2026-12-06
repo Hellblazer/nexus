@@ -8,11 +8,8 @@ file	line	table	name_column	op	via	note
 service/src/main/java/dev/nexus/service/datamove/CompletionCheck.java	1208	catalog_collections	superseded_by	expr	literal	-
 service/src/main/java/dev/nexus/service/datamove/CompletionCheck.java	1234	catalog_collections	superseded_by	expr	literal	-
 service/src/main/java/dev/nexus/service/datamove/CompletionCheck.java	1272	catalog_collections	superseded_by	expr	literal	-
-service/src/main/java/dev/nexus/service/db/AspectDocIdReplace.java	273	?	collection	expr	literal	0 candidate tables in the statement
-service/src/main/java/dev/nexus/service/db/AspectDocIdReplace.java	274	?	collection	expr	literal	0 candidate tables in the statement
 service/src/main/java/dev/nexus/service/db/AspectRepository.java	83	?	collection	expr	literal	0 candidate tables in the statement
 service/src/main/java/dev/nexus/service/db/AspectRepository.java	99	?	collection	expr	literal	0 candidate tables in the statement
-service/src/main/java/dev/nexus/service/db/AspectRepository.java	669	document_aspects	collection	where	literal	-
 service/src/main/java/dev/nexus/service/db/CatalogIdOnly.java	37	catalog_collections	name	distinct_on	alias	-
 service/src/main/java/dev/nexus/service/db/CatalogIdOnly.java	38	catalog_collections	name	where	alias	-
 service/src/main/java/dev/nexus/service/db/CatalogIdOnly.java	39	catalog_collections	name	order_by	alias	-
@@ -206,9 +203,9 @@ service/src/main/java/dev/nexus/service/db/RegistryRowLocks.java	74	catalog_coll
 service/src/main/java/dev/nexus/service/db/RegistryRowRead.java	42	catalog_collections	superseded_by	expr	jooq	-
 service/src/main/java/dev/nexus/service/db/RegistryRowRead.java	44	catalog_collections	name	expr	jooq	-
 service/src/main/java/dev/nexus/service/db/RemapRepository.java	362	catalog_collections	name	select	alias	-
-service/src/main/java/dev/nexus/service/db/RenameGuard.java	236	catalog_collections	name	select	jooq	-
-service/src/main/java/dev/nexus/service/db/RenameGuard.java	239	catalog_collections	name	where	jooq	-
-service/src/main/java/dev/nexus/service/db/RenameGuard.java	241	catalog_collections	name	result	jooq	-
+service/src/main/java/dev/nexus/service/db/RenameGuard.java	223	catalog_collections	name	select	jooq	-
+service/src/main/java/dev/nexus/service/db/RenameGuard.java	226	catalog_collections	name	where	jooq	-
+service/src/main/java/dev/nexus/service/db/RenameGuard.java	228	catalog_collections	name	result	jooq	-
 service/src/main/java/dev/nexus/service/db/RestoreIdFill.java	409	?	metadata.origin_collection	accessor_def	metadata_key	the jsonb column is not bound to a table in this file
 service/src/main/java/dev/nexus/service/db/RestoreIdFill.java	410	?	metadata.origin_collection	where	bound	the jsonb column is not bound to a table in this file
 service/src/main/java/dev/nexus/service/db/RestoreIdFill.java	414	?	metadata.origin_collection	where	bound	the jsonb column is not bound to a table in this file
@@ -237,9 +234,7 @@ service/src/main/java/dev/nexus/service/db/TelemetryRepository.java	473	search_t
 service/src/main/java/dev/nexus/service/db/TelemetryRepository.java	509	search_telemetry	collection	expr	jooq	-
 service/src/main/java/dev/nexus/service/db/TelemetryRepository.java	662	hook_failures	collection	select	jooq	-
 service/src/main/java/dev/nexus/service/db/TelemetryRepository.java	669	hook_failures	collection	select	jooq	-
-service/src/main/java/dev/nexus/service/db/TelemetryRepository.java	733	search_telemetry	collection	expr	jooq	-
-service/src/main/java/dev/nexus/service/db/TelemetryRepository.java	735	hook_failures	collection	expr	jooq	-
-service/src/main/java/dev/nexus/service/db/TelemetryRepository.java	2528	search_telemetry	collection	where	jooq	-
+service/src/main/java/dev/nexus/service/db/TelemetryRepository.java	2495	search_telemetry	collection	where	jooq	-
 service/src/main/java/dev/nexus/service/db/TenantImportLoad.java	246	catalog_collections	name	select	alias	-
 service/src/main/java/dev/nexus/service/db/TenantImportLoad.java	251	catalog_collections	name	join_on	alias	-
 service/src/main/java/dev/nexus/service/db/TrashPurgeRegistryReads.java	37	catalog_documents	physical_collection	select	jooq	-

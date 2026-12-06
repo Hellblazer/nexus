@@ -254,15 +254,15 @@ class RenameRunsOnlyThroughRunRenameTest {
         java.util.Map<String, Integer> allowed = allowlist("src/test/resources/rename-name-write-allowlist.txt");
         // The telemetry rename's two name writes (search_telemetry, hook_failures) went into the generic helper TelemetryRepository.retag
         // (RDR-229 P3.5c: retagged by id), whose .set(<field parameter>, ...) the column scan cannot see: 10 became 8, and 7 once the catalog's name body was
-        // retired (P4.0 stage B: the catalog rename is the one-row rename only, CatalogRepository.renameOneRow). They stay covered by
-        // the pin that retag is declared once and called only inside runRename.
+        // retired (P4.0 stage B: the catalog rename is the one-row rename only, CatalogRepository.renameOneRow). The per-store name bodies are deleted
+        // (stage B, dead-body cleanup), retag with them; the pin below is that it is gone. 7 became 2 when the taxonomy writers went id-only (A3b,
+        // RDR-229 P4.1: the topic and assignment re-home writes named no name column any more) and the aspects and telemetry name bodies were
+        // deleted: what is left inside a runRename call is ChashRepository.renameCollection's two (its chunk and manifest re-home).
         // 39 outside sites became 38 when the catalog's re-home went id-only (bcf0cc9e51): rehomeCollection's per-table
         // .set(t.collection(), target) is gone, and its allowlist line with it; the rows move by .set(t.collectionId(), targetId) alone.
-        assertThat(inside).as("the primitives' own name writes, inside runRename: exact").isEqualTo(7);
-        NameWrites retag = writes(Pattern.compile("\\bretag\\("), code(MAIN.resolve("dev/nexus/service/db/TelemetryRepository.java")));
-        assertThat(retag.inside()).as("TelemetryRepository.retag is called by the rename's two tables, inside its runRename call").isEqualTo(2);
-        assertThat(retag.outside().keySet()).as("and nowhere else: the one text outside runRename is its own declaration")
-            .hasSize(1).allMatch(site -> site.contains("DSLContext ctx"));
+        assertThat(inside).as("the primitives' own name writes, inside runRename: exact").isEqualTo(2);
+        assertThat(code(MAIN.resolve("dev/nexus/service/db/TelemetryRepository.java"))).as("the telemetry name body's helper is deleted with the body")
+            .doesNotContain("retag(");
         assertThat(outside.values().stream().mapToInt(Integer::intValue).sum()).as("sites outside runRename: exact").isEqualTo(38);
         assertThat(unlisted(outside, allowed)).as("a name-column write outside runRename that is not on the allowlist").isEmpty();
     }
@@ -309,7 +309,7 @@ class RenameRunsOnlyThroughRunRenameTest {
     /**
      * The aspect task bodies name their collection in a JSON field, which the column scan cannot see: {@code AspectTaskRefs.rewriteCollection}
      * and its per-document form are called, outside runRename, only by the document move and rehome (a move changes no label), and
-     * inside it by the catalog rename and the aspects rename.
+     * from the one-row body, which runs inside runRename's one-row branch.
      */
     @Test
     void theAspectTaskRewriteIsCalledInsideRunRenameOrByTheMovesOnly() throws Exception {
@@ -333,7 +333,7 @@ class RenameRunsOnlyThroughRunRenameTest {
                 }
             }
         }
-        assertThat(inside).as("the aspects rename's own call: exact (the catalog's moved into the one-row body, listed below)").isEqualTo(1);
+        assertThat(inside).as("no call inside a runRename call: the aspects rename's name body is deleted and the catalog's is in the one-row body, listed below").isEqualTo(0);
         // CatalogRepository.java=2: the document move (rewriteCollectionForDoc) and the rehome (rewriteCollection), neither changes a label.
         // CollectionOneRowRename.java=1: apply's rewriteCollection(ctx, tenant, oldName, newName), the one-row rename's own rewrite of the queued tasks; the body is
         // reached only through RenameGuard.oneRow inside runRename's one-row branch (theOneRowBodyIsReachedOnlyThroughRenameGuardOneRow), so it is inside runRename's

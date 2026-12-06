@@ -1743,41 +1743,6 @@ public final class TaxonomyRepository {
         CollectionLabel.validateUserLabel(newCol);
         boolean[] noop = new boolean[1];   // set by the committed attempt when the one-row regime made this a no-op
         Map<String, Integer> answer = renameGuard.runRename(tenantScope, tenant, ctx -> {
-            noop[0] = false;
-            // RDR-210 Phase 6 Step 2 (bead nexus-f98bg): refused while a re-embed job holds either name.
-            CatalogRepository.refuseUnderReembedJob(ctx, tenant, "rename", oldCol, newCol);
-            // RDR-164 P1a: the new collection name must be registered before the denorm
-            // columns are re-pointed at it (topics/taxonomy_meta carry NOT VALID RESTRICT
-            // FKs to catalog_collections; topic_assignments' FK is ON UPDATE CASCADE but
-            // the child UPDATE to newCol still requires the value to exist in the registry).
-            ensureCollectionRegisteredAllowingSuperseded(ctx, tenant, newCol);
-            // RDR-229 P4.1 A3b: the re-home is by id. Each row of the old collection (the id its label names) takes the target's id and no
-            // statement names a collection name column: the W-B triggers (vectors-090) fill the name from the new id, since an UPDATE that
-            // moves the id and leaves the name is what they act on. This body is dead code behind the boot floor: BootFloorFilter refuses
-            // the route until the gate-3 latch holds, and at this base RenameGuard.decide still runs the name body with no latch row.
-            // RenameGuard drops the name body at the sb-cat2 merge (its deprecated 4-arg runRename never runs it); this stays only
-            // until that merge deletes it. The id re-home skips a row whose id is NULL (the name body would have moved it), which no
-            // row past the boot floor is.
-            final Long newId = CollectionIds.require(ctx, tenant, newCol);
-            int topics = ctx.update(TOPICS)
-                .set(TOPICS.COLLECTION_ID, newId)
-                .where(idKey.eq(ctx, tenant, TOPICS.COLLECTION_ID, oldCol))
-                .execute();
-            // RDR-225: topic_assignments_chunk_fk is (tenant_id, source_collection, doc_id,
-            // embedding_model) -> chunks, and a chunk carries its collection's model. The target holds
-            // the same chashes under ITS model (the RDR-162 cross-model ref-remap is the caller), so
-            // the re-filed assignment must name the target's model or it matches no chunk (23503).
-            int assignments = ctx.update(TOPIC_ASSIGNMENTS)
-                .set(TOPIC_ASSIGNMENTS.EMBEDDING_MODEL, modelOf(ctx, tenant, newCol))
-                .set(TOPIC_ASSIGNMENTS.SOURCE_COLLECTION_ID, newId)
-                .where(idKey.eq(ctx, tenant, TOPIC_ASSIGNMENTS.SOURCE_COLLECTION_ID, oldCol))
-                .execute();
-            int meta = ctx.update(TAXONOMY_META)
-                .set(TAXONOMY_META.COLLECTION_ID, newId)
-                .where(idKey.eq(ctx, tenant, TAXONOMY_META.COLLECTION_ID, oldCol))
-                .execute();
-            return Map.of("topics", topics, "assignments", assignments, "meta", meta);
-        }, ctx -> {
             RenameGuard.requireRegistryRenamed(ctx, tenant, oldCol, newCol);   // the registry rename moved the label: nothing to rewrite
             noop[0] = true;
             return Map.of("topics", 0, "assignments", 0, "meta", 0);

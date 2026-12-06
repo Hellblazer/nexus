@@ -149,19 +149,6 @@ public final class RenameGuard {
     }
 
     /**
-     * {@link #runRename(TenantScope, String, Function)} for a per-store repository that still carries the name body it ran before the
-     * name path was retired. {@code nameBody} is never run (it is checked for null and dropped); the repository's owner deletes the body and
-     * moves to the three-argument form.
-     *
-     * @deprecated the name path is retired (RDR-229 P4.0 stage B): use {@link #runRename(TenantScope, String, Function)}
-     */
-    @Deprecated
-    public <T> T runRename(TenantScope scope, String tenant, Function<DSLContext, T> nameBody, Function<DSLContext, T> oneRowBody) {
-        Objects.requireNonNull(nameBody, "nameBody");
-        return runRename(scope, tenant, oneRowBody);
-    }
-
-    /**
      * The decision, from the latch row and the readiness alone: returns when the one-row rename may run.
      *
      * @throws RenameRefusedException when the row exists and readiness is not complete, when there is no row and the readiness is not complete
