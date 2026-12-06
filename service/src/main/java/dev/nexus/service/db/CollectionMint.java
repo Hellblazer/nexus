@@ -239,7 +239,8 @@ public final class CollectionMint {
         } catch (DataAccessException e) {
             // another row took the label between the draw and this insert: the transaction is gone, so refusingRace names
             // the holder from a new one (the driver's key detail is withheld from a role under row-level security)
-            if (violates(e, "catalog_collections_pk")) {
+            // the label is taken by a live row (the id-only live-label index; before the key swap, the name key as well) or the drawn id is (the key)
+            if (violates(e, "catalog_collections_pk") || violates(e, LiveLabelIndexProbe.INDEX)) {
                 throw new LabelLost(choice.label(), tupleText(contentType, owner, model.model(), version));
             }
             throw e;
@@ -262,7 +263,9 @@ public final class CollectionMint {
         }
         CollectionRegistry.forgetWriteMemo(ctx);   // a write of the registry row: a row this transaction read is not the row now
         ctx.update(CATALOG_COLLECTIONS).set(CATALOG_COLLECTIONS.DISPLAY_NAME, display)
-            .where(CATALOG_COLLECTIONS.TENANT_ID.eq(tenant)).and(CATALOG_COLLECTIONS.NAME.eq((String) row.get("name"))).execute();
+            .where(CATALOG_COLLECTIONS.TENANT_ID.eq(tenant)).and(CATALOG_COLLECTIONS.NAME.eq((String) row.get("name")))
+            .and(RegistryLive.ofRegistry())   // the live row: a tombstone may share the label (D17) and keeps its display name
+            .execute();
         row.put("display_name", display);
         return row;
     }
@@ -402,7 +405,8 @@ public final class CollectionMint {
             String holder = scope.withTenant(tenant, ctx -> ctx.select(CATALOG_COLLECTIONS.CONTENT_TYPE, CATALOG_COLLECTIONS.OWNER_ID,
                     CATALOG_COLLECTIONS.EMBEDDING_MODEL, CATALOG_COLLECTIONS.MODEL_VERSION)
                 .from(CATALOG_COLLECTIONS)
-                .where(CATALOG_COLLECTIONS.TENANT_ID.eq(tenant).and(CATALOG_COLLECTIONS.NAME.eq(label)))
+                // the live row: once a tombstone may share the label (D17) the label alone names two rows
+                .where(CATALOG_COLLECTIONS.TENANT_ID.eq(tenant).and(CATALOG_COLLECTIONS.NAME.eq(label)).and(RegistryLive.ofRegistry()))
                 .fetchOne(r -> tupleText(r.value1(), r.value2(), r.value3(), r.value4())));
             return new MintedLabel.LabelsTakenException("registering a collection: the label '" + label + "' for " + own
                 + " was taken by another registration while this one ran, which holds it for "
