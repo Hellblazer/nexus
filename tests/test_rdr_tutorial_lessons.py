@@ -431,3 +431,11 @@ def test_lesson_6_gives_the_readme_row_form_that_set_status_matches() -> None:
         )
         assert "| Accepted |" in readme.read_text(encoding="utf-8").splitlines()[-1]
 
+
+def test_lesson_4_fixes_the_planted_contradiction_and_leaves_any_other_critical_for_a_later_round() -> None:
+    text = _lesson("4")
+    assert "If the gate raised more than one Critical" in text
+    assert "report each other Critical to the learner" in text and "leave it for a later round" in text
+    assert "fix only the one whose `Sites:` line names lines 72 and 115" in text
+    assert "work from the Critical the critic raised, which may not be this one" not in text  # replaced by the rule above
+
