@@ -130,6 +130,6 @@ class P41RestartEntryTest {
         assertThat(P41RestartChangesets.class.getClassLoader().getResource(P41RestartChangesets.RESOURCE)).as("the resource ships").isNotNull();
         // this checks the SHAPE of an id only; that each id is a changeset (and the converse) is P41RestartListDerivedTest's
         assertThat(P41RestartChangesets.fromResource()).as("its authors (Phase E and F) add their ids; none are listed before they exist")
-            .allSatisfy(id -> assertThat(id).matches("[a-z0-9]+(-[a-z0-9]+)+"));
+            .allSatisfy(id -> assertThat(id).matches("[a-z0-9]+(-[a-z0-9_]+)+"));   // a step-4 id ends in its table name: rdr229-p41-step4-document_aspects
     }
 }
