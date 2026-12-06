@@ -126,20 +126,20 @@ final class MoveRetryPolicy {
 
         /** Records the transient that made the row's count {@code retries}; {@code bound} is whether it is a bound failure. */
         Step record(String label, int retries, boolean bound, boolean immediate) {
-            return record(label, retries, bound);   // red stub: immediate is not read yet
-        }
-
-        Step record(String label, int retries, boolean bound) {
             Step[] out = new Step[1];
             byLabel.compute(label, (k, prior) -> {
                 boolean chained = prior != null && prior.retries() == retries - 1;
-                int run = bound ? (chained ? prior.count() : 0) + 1 : 0;
+                int run = immediate ? NEEDS_OPERATOR_AT_ON_COMPLETE : bound ? (chained ? prior.count() : 0) + 1 : 0;
                 boolean before = chained && prior.latched();
                 boolean latched = before || run >= NEEDS_OPERATOR_AT_ON_COMPLETE;
                 out[0] = new Step(before, latched, run);
                 return new Run(retries, run, latched);
             });
             return out[0];
+        }
+
+        Step record(String label, int retries, boolean bound) {
+            return record(label, retries, bound, false);
         }
 
         /** The move completed or is gone: nothing more is kept for it. */
