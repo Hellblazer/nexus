@@ -168,7 +168,10 @@ final class PciReindexPhase {
         }
     }
 
-    /** The collection the canary's target names: a name index's own, an id index's registry label (null when the pass read none). */
+    /**
+     * The collection the canary's target and the fresh anchor's Build name: a name index's own, an id index's registry label (null when
+     * the pass read none), never the REINDEX's {@code #id:} state key. An id Build is written by its id whatever this holds.
+     */
     private static String canaryCollection(Reindex r, Long id, String idLabel) {
         return id == null ? r.collection() : idLabel;
     }
@@ -222,9 +225,9 @@ final class PciReindexPhase {
                 // A fresh graph, a fresh anchor (built, rows and bytes now). One that is not written is retried at the
                 // start of the next pass, and the index is not judged against its old anchor meanwhile.
                 Long id = subject.index().collectionId();
-                boolean anchored = writeAnchor(pass, leaf, subject.dimension(), new Build(name, r.collection(), id));
+                boolean anchored = writeAnchor(pass, leaf, subject.dimension(), new Build(name, canaryCollection(r, id, idLabel), id));
                 if (!anchored) {
-                    state.anchorOwed(name, leaf, subject.dimension(), r.collection(), id);
+                    state.anchorOwed(name, leaf, subject.dimension(), canaryCollection(r, id, idLabel), id);
                 }
                 if (r.vacuumAfter() && pass.live()) {
                     vacuumLeaf(pass, leaf);
@@ -439,8 +442,8 @@ final class PciReindexPhase {
         PciCatalog.BuildParams priorBuild = prior == null ? null : prior.buildParams();
         marks.noteBuild(leaf, name, params);
         state.finished(name, PciReconcilePlanner.Trigger.RED_CANARY, clock.instant(), true);
-        if (!writeAnchor(pass, leaf, subject.dimension(), new Build(name, r.collection(), id))) {
-            state.anchorOwed(name, leaf, subject.dimension(), r.collection(), id);
+        if (!writeAnchor(pass, leaf, subject.dimension(), new Build(name, canaryCollection(r, id, target.collection()), id))) {
+            state.anchorOwed(name, leaf, subject.dimension(), canaryCollection(r, id, target.collection()), id);
         }
         PciCanary.Result again = canary.remeasure(target, sample);
         if (again.state() == PciCanary.State.UNMEASURED && PciCanary.INDEX_NOT_USED.equals(again.reason())) {
@@ -498,8 +501,8 @@ final class PciReindexPhase {
         }
         marks.noteBuild(leaf, name, priorBuild);
         state.finished(name, PciReconcilePlanner.Trigger.RED_CANARY, clock.instant(), true);
-        if (!writeAnchor(pass, leaf, subject.dimension(), new Build(name, r.collection(), id))) {
-            state.anchorOwed(name, leaf, subject.dimension(), r.collection(), id);
+        if (!writeAnchor(pass, leaf, subject.dimension(), new Build(name, canaryCollection(r, id, target.collection()), id))) {
+            state.anchorOwed(name, leaf, subject.dimension(), canaryCollection(r, id, target.collection()), id);
         }
         PciCanary.Result restored = canary.remeasure(target, sample);
         if (restored.state() == PciCanary.State.GREEN) {
