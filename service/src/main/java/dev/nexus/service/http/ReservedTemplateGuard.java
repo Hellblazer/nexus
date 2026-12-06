@@ -5,10 +5,10 @@ package dev.nexus.service.http;
 import java.util.Set;
 
 /**
- * The templates only the engine writes (RDR-264 Step 3). A client {@code out}, and the {@code reply} of a client
- * {@code ack}, whose subspace resolves to one is refused 403 {@code reserved_template}, whatever the credential. The
- * engine posts through {@code TupleRepository}, never through the route, so the refusal sits here and the
- * repository stays open to it (the same split as {@link BoardCiGuard}'s {@code reserved_dim}).
+ * The templates only the engine writes (RDR-264 Step 3). A client {@code out}, the {@code reply} of a client
+ * {@code ack}, and a {@code wait} spec carrying {@code announce} (which stamps the rows it returns), whose subspace
+ * resolves to one is refused 403 {@code reserved_template}, whatever the credential. The engine posts through
+ * {@code TupleRepository}, never through the route, so the refusal sits here and the repository stays open to it (the same split as {@link BoardCiGuard}'s {@code reserved_dim}).
  *
  * <p>The judgment is by the RESOLVED template name, never the subspace's spelling or a key's value, so a third
  * project value (which resolves to the template and would fail its schema) is refused as reserved, not as a schema
@@ -40,6 +40,6 @@ final class ReservedTemplateGuard {
         return "{\"error\":" + HttpUtil.jsonString(RESERVED_TEMPLATE)
             + ",\"code\":" + HttpUtil.jsonString(RESERVED_TEMPLATE)
             + ",\"detail\":" + HttpUtil.jsonString("the template " + resolvedTemplate
-                + " is written by the engine alone; a client out or ack reply to it is refused") + "}";
+                + " is written by the engine alone; a client out, an ack reply or a wait with announce to it is refused") + "}";
     }
 }
