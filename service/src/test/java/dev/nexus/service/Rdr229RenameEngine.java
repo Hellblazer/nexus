@@ -200,6 +200,18 @@ final class Rdr229RenameEngine implements AutoCloseable {
         return boots;
     }
 
+    /** The gate 3 source the next boot hands the check instead of the simulation ({@link #simulatedGate3}); null (the default) keeps the simulation. */
+    private volatile CompletionCheck.Gate3Source gate3SourceOverride;
+
+    /**
+     * RDR-229 P4.0 stage B: the next boot reads gate 3's PCI clause from {@code source}, a REAL one (a {@code PciReconciler#gate3Source()} the test builds),
+     * not the harness's simulation. Call before {@link #boot} or {@link #restart}; {@code null} goes back to the simulation.
+     */
+    Rdr229RenameEngine gate3Source(CompletionCheck.Gate3Source source) {
+        this.gate3SourceOverride = source;
+        return this;
+    }
+
     /** Opens or closes the simulated P3.4 input of gate 3, for the next boot and for the running check (read on its next sample). */
     Rdr229RenameEngine gate3(boolean open) {
         gate3Open.set(open);
@@ -224,7 +236,8 @@ final class Rdr229RenameEngine implements AutoCloseable {
         scope = new TenantScope(ds);
         bootWork = new BootWorkRegistry(Clock.systemUTC());
         // as Main wires it: the latch row is written by the check's own writer (RenameLatchLock exclusive, in its own transaction)
-        check = new CompletionBootWork(bootWork, admin, CompletionCheck.ReadSet.boot(), this::simulatedGate3, java.util.List.of(IdUniqueIndexPass::allValid),
+        check = new CompletionBootWork(bootWork, admin, CompletionCheck.ReadSet.boot(),
+            gate3SourceOverride != null ? gate3SourceOverride : this::simulatedGate3, java.util.List.of(IdUniqueIndexPass::allValid),
             CompletionCheck.Gate3LatchWriter.IMMEDIATE, dev.nexus.service.datamove.Gate3Latch.readAtBoot(admin), Duration.ZERO,
             this::p35bList);   // ZERO: the coverage is read every sample, so a test can dip the live gate 3 after the latch
         // the one-row regime is exercised here, and this base has no id readers (IdReaders.PRESENT is false until P3.5c): the test-only seam says they are present
@@ -247,10 +260,7 @@ final class Rdr229RenameEngine implements AutoCloseable {
         // P3.3b's pass, as Main starts it: it registers the two swap moves once gate 1 holds, and the worker completes them and their validations; gate 2 of
         // the boot read set (P3.3c) waits for them. Gate 3 itself stays simulated at its input.
         var watchedCheck = check;
-        leafPass = new dev.nexus.service.vectors.LeafIndexPass(admin, bootWork, () -> {
-            var latest = watchedCheck.latest();
-            return latest != null && latest.gate1();
-        }, ENGINE_VERSION);
+        leafPass = new dev.nexus.service.vectors.LeafIndexPass(admin, bootWork, watchedCheck::gate1HoldsOrLatched, ENGINE_VERSION);   // as Main wires it
         leafPass.start();
         startRegistrar();
         startIdUniquePass();
@@ -266,10 +276,7 @@ final class Rdr229RenameEngine implements AutoCloseable {
      */
     private void startIdUniquePass() {
         CompletionBootWork watched = check;
-        idPass = new dev.nexus.service.datamove.IdUniqueIndexPass(admin, bootWork, () -> {
-            var latest = watched.latest();
-            return latest != null && latest.gate2();
-        });
+        idPass = new dev.nexus.service.datamove.IdUniqueIndexPass(admin, bootWork, watched::gate2HoldsOrLatched);   // as Main wires it
         if (productionSchedules) {
             idPass.onBuilt(watched::onIdIndexPassBuilt);   // as Main wires it
             idPass.start();   // the schedule Main gives it

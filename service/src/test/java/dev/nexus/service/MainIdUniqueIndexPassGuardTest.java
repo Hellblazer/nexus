@@ -54,7 +54,8 @@ class MainIdUniqueIndexPassGuardTest {
             .containsOnlyOnce("var idUniqueIndexPass = startIdUniqueIndexPass(bootWork, adminConnection, completionCheck);");
         assertThat(src.indexOf("startIdUniqueIndexPass(bootWork, adminConnection, completionCheck)"))
             .as("after the completion check is built").isGreaterThan(src.indexOf("var completionCheck = startCompletionBootWork("));
-        assertThat(src).as("its gate is gate 2 of the check's latest read").containsPattern("latest != null && latest\\.gate2\\(\\)");
+        assertThat(src).as("its gate is gate 2 holding now or gate 3 latched (P4.0 stage B), read from the check")
+            .contains("completionCheck.gate2HoldsOrLatched()").doesNotContain("latest.gate2()");
         assertThat(src).as("closed at shutdown").contains("idUniqueIndexPass.close();");
         assertThat(src).as("gate 3 requires the arbiters (ruling 4)")
             .containsPattern("CompletionBootWork\\.atBoot\\(bootWork, admin, gate3,\\s*java\\.util\\.List\\.of\\(dev\\.nexus\\.service\\.datamove\\.IdUniqueIndexPass::allValid\\),");   // then the latch writer and the boot latch: the extras list is the third argument

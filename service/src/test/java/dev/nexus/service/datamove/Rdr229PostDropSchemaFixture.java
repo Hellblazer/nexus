@@ -99,8 +99,10 @@ import java.util.stream.Collectors;
  *       shape drops (DROP COLUMN would take it silently). {@link #applyShapeOnly} is the explicit opt-out of the latch check, for a DDL test
  *       of the shape that has no engine ({@link #bootPreDropStore} builds such a store); an IT whose subject is the engine's boot must not
  *       use it.</li>
- *   <li>Restart the engine ({@code Rdr229LatchedStore#restartEngine}) and wait for {@code boot_floor} to HOLD, then assert a 2xx. A boot
- *       IT that asserts only "no 42703" passes on a 503: with the floor closed the engine answers nothing.</li>
+ *   <li>Restart the engine ({@code Rdr229LatchedStore#restartEngine}), wait for the completion check's result ({@code awaitCompletion}) and
+ *       for the boot floor to HOLD ({@code awaitBootFloorHeld}), and assert on those. Never on a 2xx of {@code /v1/status}: it answers 200
+ *       when the completion check cannot read the schema (a 42703 leaves its result null and the floor closed), and a boot IT that asserts
+ *       only "no 42703" passes on a 503.</li>
  * </ol>
  * {@code apply} is not atomic (the statements the test tree may send through jOOQ commit one by one, the rest through test changelogs), so a
  * failure part way leaves a half-shaped store: discard it. Calling it again for the same shape does nothing; calling it for {@code POST5}

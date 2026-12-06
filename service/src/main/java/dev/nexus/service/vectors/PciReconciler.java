@@ -1028,7 +1028,7 @@ public final class PciReconciler {
         int b = settings.buildMinRows();
         Map<String, Integer> counts = new HashMap<>();
         for (String collection : toCount) {
-            counts.put(collection, PciLeafCounting.count(tx, dimension, collection, model, tenant, b, readGate));
+            counts.put(collection, PciLeafCounting.count(tx, dimension, collection, PciIdBuilds.idOfLabel(registry, collection), model, tenant, b, readGate));
         }
 
         Instant now = clock.instant();
@@ -1052,7 +1052,7 @@ public final class PciReconciler {
         if (recounted) {
             int rankCap = Math.multiplyExact(b, RANK_CAP_FACTOR);
             for (String collection : candidates) {
-                counts.put(collection, PciLeafCounting.count(tx, dimension, collection, model, tenant, rankCap, readGate));
+                counts.put(collection, PciLeafCounting.count(tx, dimension, collection, PciIdBuilds.idOfLabel(registry, collection), model, tenant, rankCap, readGate));
             }
         }
         // RDR-229 P3.4: the id half. The null-id read runs only once gate 2 holds, for the collections that could build.
