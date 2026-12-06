@@ -307,8 +307,8 @@ public final class TenantExport {
     static final List<Column> REGISTRY_ID_KEY = List.of(new Column("tenant_id", "text"), new Column("collection_id", "bigint"));
 
     /**
-     * True for the registry entry on a store step 5 has run on: the changeset that drops {@code superseded_by} ({@link #P41_REGISTRY_CHANGESET}) ends with
-     * the primary key swap to {@code (tenant_id, collection_id)}, so the column's absence is the shape's mark. The name column stays (it is the label), so
+     * True for the registry entry on a store step 5 has run on. {@code superseded_by} is the mark: the changeset that drops it ({@link #P41_REGISTRY_CHANGESET})
+     * ends with the primary key swap to {@code (tenant_id, collection_id)}, so a store without {@code superseded_by} is keyed on the id. The name column stays (it is the label), so
      * the key cannot be read off {@link #keyedFor}'s name-gone rule. The key is the export's only: the import keeps the declared name key, because a file
      * written before step 5 has no {@code collection_id} to key on and the load computes the id itself ({@link Entry#importComputed}).
      */
@@ -343,30 +343,6 @@ public final class TenantExport {
         }
         return !swapped ? t : new ExportTable(t.schema(), t.table(), t.exportClass(), t.reason(), key, t.reassignedId(), t.references(),
             t.triggers(), t.loadsAfter(), t.triggerMaintained(), t.notReferences(), t.seededKeys());
-    }
-
-    /**
-     * The entry as it describes a store whose live columns are {@code liveColumns} (RDR-229 P4.1, Phase E restore-ids): {@link #keyedFor}, and without any
-     * reference that names a collection-name column the store no longer has. A name column is gone when it is not live, P4.1 retires it
-     * ({@link #retiredByP41}) and its id twin ({@link RestoreIdFill#idTwin}) is live: the entry declares the id reference beside it (the id foreign key,
-     * {@code importComputedRef}), and a name reference to a column the store does not have is neither read nor enforced there. A column that is not live and
-     * not so retired stays named, so the parity check still finds it. The export and the import read an entry this way; a store that still has the name
-     * column keeps every reference as declared.
-     */
-    public static ExportTable forStore(ExportTable t, Collection<String> liveColumns) {
-        ExportTable keyed = keyedFor(t, liveColumns);
-        List<Reference> kept = new ArrayList<>();
-        for (Reference r : keyed.references()) {
-            if (r.columns().stream().noneMatch(c -> goneNameColumn(t.name(), c, liveColumns))) kept.add(r);
-        }
-        return kept.size() == keyed.references().size() ? keyed : new ExportTable(keyed.schema(), keyed.table(), keyed.exportClass(), keyed.reason(),
-            keyed.primaryKey(), keyed.reassignedId(), kept, keyed.triggers(), keyed.loadsAfter(), keyed.triggerMaintained(), keyed.notReferences(), keyed.seededKeys());
-    }
-
-    private static boolean goneNameColumn(String table, String column, Collection<String> liveColumns) {
-        if (liveColumns.contains(column)) return false;
-        boolean retired = RETIRED.stream().anyMatch(r -> retiredByP41(r) && r.table().equals(table) && column.equals(r.column()));
-        return retired && RestoreIdFill.idTwin(table, column).filter(liveColumns::contains).isPresent();
     }
 
     /**
