@@ -242,7 +242,7 @@ public final class CollectionMint {
             // detail is withheld from a role under row-level security). Postgres reports the first unique index the row violates, so
             // which of the three it names depends on the shape of the store.
             if (violates(e, "catalog_collections_pk") || violates(e, ID_UNIQUE_CONSTRAINT) || violates(e, LiveLabelIndexProbe.INDEX)) {
-                throw new LabelLost(choice.label(), tupleText(contentType, owner, model.model(), version));
+                throw new LabelLost(choice.label(), choice.collectionId(), tupleText(contentType, owner, model.model(), version));
             }
             throw e;
         }
@@ -400,24 +400,45 @@ public final class CollectionMint {
     /** A mint's drawn label was taken by another row between the draw and the insert; {@link #refusingRace} names the holder. */
     private static final class LabelLost extends RuntimeException {
         final String label;
+        final long collectionId;
         final String own;
 
-        LabelLost(String label, String own) {
-            super("the label " + label + " was taken by another registration");
+        LabelLost(String label, long collectionId, String own) {
+            super("the label " + label + " (id " + collectionId + ") was taken by another registration");
             this.label = label;
+            this.collectionId = collectionId;
             this.own = own;
         }
 
-        /** Both sides: this request's tuple and the tuple of the row that holds the label, read in a new transaction. */
+        /**
+         * Both sides: this request's tuple and the tuple of the row that holds what it lost, read in a new transaction. The loss is the label (a live
+         * row of it; after step 5 a tombstone may share the label, so the live one is read first and only one row is taken) or the drawn id (the name
+         * key before step 5 and the id key after it also report a lost id, so the holder of the label is looked for first and, finding none, the holder
+         * of the id).
+         */
         MintedLabel.LabelsTakenException refusal(TenantScope scope, String tenant) {
-            String holder = scope.withTenant(tenant, ctx -> ctx.select(CATALOG_COLLECTIONS.CONTENT_TYPE, CATALOG_COLLECTIONS.OWNER_ID,
-                    CATALOG_COLLECTIONS.EMBEDDING_MODEL, CATALOG_COLLECTIONS.MODEL_VERSION)
-                .from(CATALOG_COLLECTIONS)
-                .where(CATALOG_COLLECTIONS.TENANT_ID.eq(tenant).and(CATALOG_COLLECTIONS.NAME.eq(label)))
-                .fetchOne(r -> tupleText(r.value1(), r.value2(), r.value3(), r.value4())));
-            return new MintedLabel.LabelsTakenException("registering a collection: the label '" + label + "' for " + own
-                + " was taken by another registration while this one ran, which holds it for "
-                + (holder == null ? "a tuple that is no longer visible" : holder) + "; try again");
+            return scope.withTenant(tenant, ctx -> {
+                String labelHolder = ctx.select(CATALOG_COLLECTIONS.CONTENT_TYPE, CATALOG_COLLECTIONS.OWNER_ID,
+                        CATALOG_COLLECTIONS.EMBEDDING_MODEL, CATALOG_COLLECTIONS.MODEL_VERSION)
+                    .from(CATALOG_COLLECTIONS)
+                    .where(CATALOG_COLLECTIONS.TENANT_ID.eq(tenant).and(CATALOG_COLLECTIONS.NAME.eq(label)))
+                    .orderBy(CollectionIdReads.liveFirst())
+                    .limit(1)
+                    .fetchOne(r -> tupleText(r.value1(), r.value2(), r.value3(), r.value4()));
+                if (labelHolder != null) {
+                    return new MintedLabel.LabelsTakenException("registering a collection: the label '" + label + "' for " + own
+                        + " was taken by another registration while this one ran, which holds it for " + labelHolder + "; try again");
+                }
+                String idHolder = ctx.select(CATALOG_COLLECTIONS.CONTENT_TYPE, CATALOG_COLLECTIONS.OWNER_ID,
+                        CATALOG_COLLECTIONS.EMBEDDING_MODEL, CATALOG_COLLECTIONS.MODEL_VERSION)
+                    .from(CATALOG_COLLECTIONS)
+                    .where(CATALOG_COLLECTIONS.TENANT_ID.eq(tenant).and(CATALOG_COLLECTIONS.COLLECTION_ID.eq(collectionId)))
+                    .limit(1)
+                    .fetchOne(r -> tupleText(r.value1(), r.value2(), r.value3(), r.value4()));
+                return new MintedLabel.LabelsTakenException("registering a collection: the id " + collectionId + " drawn for " + own
+                    + " (label '" + label + "') was taken by another registration while this one ran"
+                    + (idHolder == null ? ", and the row that took it is no longer visible" : ", which holds it for " + idHolder) + "; try again");
+            });
         }
     }
 
