@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+    RDR-229 P4.1, Phase B (bead nexus-p2m1x.35; Sam's ruling 2026-12-05, ask rdr229-p41-arming, option 2, T2 nexus/sam-ruling-rdr229-p40-p43-p41-asks-2026-12-05):
+    nexus.irreversible_move_arms, the table an operator writes an ARM ROW into before an irreversible data move may register on an install that asks for one.
+
+    WHAT IT DECIDES. The P4.1 drop move (rdr229-p41-drop) drops the collection-name columns; after it completes the way back is a point-in-time restore. The pass that
+    registers it (P41DropPass) registers by itself where nothing stands in its way (a local install, CI), and on an install whose deploy sets NX_IRREVERSIBLE_MOVE_ARM_REQUIRED
+    (MoveArming.ENV; the managed cloud's does) it registers only when this table holds a row for the move's label. The operator writes the row, by SQL on the operator
+    connection, AFTER taking the restore point (docs/runbooks/rdr-229-p41-arm.md): restore_point records which one. There is no nx verb and no route that writes it.
+    The setting defaults off, and off means automatic: a deploy that carries this changeset without the setting registers the drop at its first boot that meets the other
+    conditions. That is why this changeset is HELD (scripts/release-holds.txt, vectors-093-1): the hold lifts only after the cloud's deploy config has the setting ON,
+    verified on the running engine (the runbook's step 0).
+
+    THE TABLE. One row per armed move label (the table is generic: a later irreversible move uses the same table and setting).
+      move_label     the primary key: the data_moves label the row arms ('rdr229-p41-drop').
+      armed_at       when the row was written.
+      armed_by       who armed it; not blank.
+      restore_point  the restore point taken before arming (a pgBackRest target name or time); not blank, so a row without one is refused by the table.
+    Global table, no tenant column and no row-level security (the posture of data_moves and rdr229_gate_latch): it describes the install and holds no tenant data, so it is
+    not in the tenant export registry and a tenant export or import never reads or writes it. The pass reads it on the admin connection. The grants-nexus-svc.xml runAlways
+    loop grants nexus_svc on it like every nexus_admin-owned table; nothing in the application writes it.
+
+    DATA EFFECT: none. One empty table; no row of any table is read or written. Rollback is written verbatim.
+-->
+<databaseChangeLog
+    xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+    xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+        http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-4.4.xsd">
+
+    <changeSet id="vectors-093-1" author="nexus-p2m1x.35">
+        <comment>Create nexus.irreversible_move_arms, the arm rows an operator writes before an irreversible data move (RDR-229 P4.1 rdr229-p41-drop) may register on an install whose deploy requires arming. HELD in scripts/release-holds.txt. DATA EFFECT: none; one empty table, no row of any other table is read or written.</comment>
+        <sql splitStatements="false" stripComments="false">
+CREATE TABLE nexus.irreversible_move_arms (
+    move_label     TEXT        PRIMARY KEY,
+    armed_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
+    armed_by       TEXT        NOT NULL CONSTRAINT irreversible_move_arms_armed_by_not_blank CHECK (btrim(armed_by) &lt;&gt; ''),
+    restore_point  TEXT        NOT NULL CONSTRAINT irreversible_move_arms_restore_point_not_blank CHECK (btrim(restore_point) &lt;&gt; '')
+);
+        </sql>
+        <rollback>
+            DROP TABLE IF EXISTS nexus.irreversible_move_arms;
+        </rollback>
+    </changeSet>
+
+</databaseChangeLog>

@@ -89,7 +89,8 @@ def test_this_repos_holds_file_parses_and_holds_only_what_it_names() -> None:
     # recorded in T2 nexus_rdr/225-rehearsal-2026-10-07, Sam's go). A new hold adds its line and updates this list.
     # catalog-054-1 (RDR-229 P4.2, nexus-p2m1x.36) is held until every Phase 3 bead is deployed on both production tenants.
     held = crh.check(REPO)
-    assert [h.changeset for h in held] == ["catalog-054-1"], held
+    # vectors-093-1 (RDR-229 P4.1 arming table, nexus-p2m1x.35) is held until the cloud deploy carries the arming setting ON (its line names the lift).
+    assert [h.changeset for h in held] == ["catalog-054-1", "vectors-093-1"], held
 
 
 def test_a_changeset_mentioned_only_in_an_xml_comment_is_not_defined(tmp_path: Path) -> None:
@@ -99,3 +100,30 @@ def test_a_changeset_mentioned_only_in_an_xml_comment_is_not_defined(tmp_path: P
     root = _tree(tmp_path, "vectors-030-1 nexus-3wh8d.28 one-way walk\n", {"a.xml": commented})
     with pytest.raises(crh.HoldsError, match="vectors-030-1"):
         crh.check(root)
+
+
+_ARMING = "vectors-093-1"
+
+
+def test_a_tree_carrying_the_arming_changeset_without_its_hold_line_is_refused(tmp_path: Path) -> None:
+    # nexus-p2m1x.35 (K9): the arming changeset defaults the drop to AUTOMATIC where the deploy lacks the setting, so a tree that
+    # defines it must carry its hold. Deleting the line (or never adding it) is not a release: exit 2, not a clear pass.
+    root = _tree(tmp_path, "other-1 nexus-x.1 why\n", {"a.xml": _CL.format(id="other-1"), "b.xml": _CL.format(id=_ARMING)})
+    with pytest.raises(crh.HoldsError, match=_ARMING):
+        crh.check(root)
+
+
+def test_the_arming_changeset_with_its_hold_line_is_held_and_one_without_the_changeset_is_not_required(tmp_path: Path) -> None:
+    (tmp_path / "with").mkdir()
+    held = _tree(tmp_path / "with", f"{_ARMING} nexus-p2m1x.35 lift when the deploy has the setting on\n", {"b.xml": _CL.format(id=_ARMING)})
+    assert [h.changeset for h in crh.check(held)] == [_ARMING]
+    (tmp_path / "without").mkdir()
+    absent = _tree(tmp_path / "without", "", {"a.xml": _CL.format(id="other-1")})
+    assert crh.check(absent) == []
+
+
+def test_the_cli_exits_2_for_the_arming_changeset_without_its_hold_line(tmp_path: Path) -> None:
+    root = _tree(tmp_path, "", {"b.xml": _CL.format(id=_ARMING)})
+    r = subprocess.run([sys.executable, str(SCRIPT), "--root", str(root)], capture_output=True, text=True)
+    assert r.returncode == 2, r.stdout + r.stderr
+    assert "RELEASE_HOLDS_INVALID" in r.stdout and _ARMING in r.stdout

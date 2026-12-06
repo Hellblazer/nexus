@@ -36,6 +36,11 @@ from pathlib import Path
 HOLDS_FILE = Path("scripts") / "release-holds.txt"
 CHANGELOG_DIR = Path("service") / "src" / "main" / "resources" / "db" / "changelog"
 
+# Changesets that must ALWAYS carry a hold line while the tree defines them: dropping the line (or never adding it) is a bad holds
+# file, exit 2, not a clear pass. vectors-093-1 (nexus-p2m1x.35, RDR-229 P4.1 arming): its setting defaults off and off means the
+# irreversible name-column drop registers by itself, so the changeset may ship only once the cloud deploy has the setting ON.
+MUST_BE_HELD: dict[str, str] = {"vectors-093-1": "nexus-p2m1x.35"}
+
 _CHANGESET_ID = re.compile(r'<changeSet\b[^>]*?\bid="([^"]+)"')
 # A changelog header may quote a changeSet element inside an XML comment; that is not a definition.
 _XML_COMMENT = re.compile(r"<!--.*?-->", re.DOTALL)
@@ -86,6 +91,10 @@ def check(root: Path) -> list[Hold]:
     missing = [cid for cid, _, _ in holds if cid not in defined]
     if missing:
         raise HoldsError(f"{HOLDS_FILE} holds changesets the tree does not define: {', '.join(missing)}")
+    held_ids = {cid for cid, _, _ in holds}
+    unheld = [f"{cid} ({bead})" for cid, bead in MUST_BE_HELD.items() if cid in defined and cid not in held_ids]
+    if unheld:
+        raise HoldsError(f"the tree defines changesets that must carry a line in {HOLDS_FILE}: {', '.join(unheld)}")
     return [Hold(cid, bead, reason, defined[cid]) for cid, bead, reason in holds]
 
 
