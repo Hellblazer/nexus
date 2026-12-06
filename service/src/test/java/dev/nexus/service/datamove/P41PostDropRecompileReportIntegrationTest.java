@@ -130,6 +130,7 @@ class P41PostDropRecompileReportIntegrationTest {
             PgContainerHelper.setCompleteOnEmpty(su, true);
             completeTheDrop(su);
             migrateRealTree(su);
+            assertStep4Applied(su);
             afterStep4 = measure(su);
         } finally {
             pgB.stop();
@@ -198,7 +199,8 @@ class P41PostDropRecompileReportIntegrationTest {
         stale.forEach(s -> System.err.println("P41-RECOMPILE-CITATION " + s));
         undispositioned.forEach(u -> System.err.println("P41-RECOMPILE-UNDISPOSITIONED " + u));
 
-        assertThat(r.checked()).as("non-vacuity: the recompile arm re-created at least one LANGUAGE sql function").isGreaterThan(100);
+        assertThat(afterDrop.checked()).as("non-vacuity: the recompile arm re-created more than 100 LANGUAGE sql functions in store A").isGreaterThan(100);
+        assertThat(afterStep4.checked()).as("non-vacuity: the recompile arm re-created more than 100 LANGUAGE sql functions in store B").isGreaterThan(100);
         assertThat(r.executedCalls()).as("non-vacuity: the run-time arm called its functions under every trigram mode").isEqualTo(r.executedFunctions() * TRGM_MODES.size() * 2);
         assertThat(r.controlOk()).as("the _by_id twins ran under every mode: the run-time arm's arguments reach the EXECUTE").isEqualTo(r.controlCalls());
         assertThat(r.controlCalls()).as("non-vacuity: the control ran").isPositive();
@@ -222,6 +224,40 @@ class P41PostDropRecompileReportIntegrationTest {
         }
         assertThat(ctx.select(DATA_MOVES.COMPLETED_AT).from(DATA_MOVES).where(DATA_MOVES.LABEL.eq(P41DropMove.LABEL)).fetchOne(0, OffsetDateTime.class))
             .as("the drop move completed").isNotNull();
+    }
+
+    /**
+     * Non-vacuity of store B: step 4 ran. Every id of {@code p41-restart-changesets.txt} (the eleven) is in databasechangelog as applied, and, read from
+     * information_schema, every name column of the ten tables the step rewrites ({@link Rdr229P41Step4ChangesetsIntegrationTest#TABLES}) is gone. The eleventh table,
+     * {@code aspect_extraction_queue}, is absent on this store, so its changeset is recorded MARK_RAN and there is no column to read.
+     */
+    private static void assertStep4Applied(Connection su) {
+        DSLContext ctx = DSL.using(su, SQLDialect.POSTGRES);
+        Set<String> listed = P41RestartChangesets.fromResource();
+        assertThat(listed).as("non-vacuity: the restart list holds the eleven step-4 ids").hasSize(11);
+        Map<String, String> exectypes = new TreeMap<>();
+        ctx.select(DSL.field(DSL.name("id"), String.class), DSL.field(DSL.name("exectype"), String.class)).from(DSL.table(DSL.name("public", "databasechangelog")))
+            .fetch().forEach(row -> exectypes.put(row.value1(), row.value2()));
+        for (String id : listed) {
+            assertThat(exectypes).as("store B: %s is in databasechangelog (step 4 ran)", id).containsKey(id);
+            assertThat(exectypes.get(id)).as("store B: %s is recorded as applied", id).isIn("EXECUTED", "RERAN", "MARK_RAN");
+        }
+        var columns = DSL.table(DSL.name("information_schema", "columns"));
+        int checkedColumns = 0;
+        List<String> still = new ArrayList<>();
+        for (var t : Rdr229P41Step4ChangesetsIntegrationTest.TABLES) {
+            assertThat(ctx.fetchCount(columns, DSL.field(DSL.name("table_schema"), String.class).eq("nexus").and(DSL.field(DSL.name("table_name"), String.class).eq(t.table()))))
+                .as("store B: table nexus.%s exists (so its columns are read, not absent by accident)", t.table()).isPositive();
+            for (String col : t.nameColumns()) {
+                checkedColumns++;
+                if (ctx.fetchCount(columns, DSL.field(DSL.name("table_schema"), String.class).eq("nexus").and(DSL.field(DSL.name("table_name"), String.class).eq(t.table()))
+                    .and(DSL.field(DSL.name("column_name"), String.class).eq(col))) > 0) {
+                    still.add(t.table() + "." + col);
+                }
+            }
+        }
+        assertThat(checkedColumns).as("non-vacuity: name columns were read").isEqualTo(12);
+        assertThat(still).as("store B: every step-4 name column is gone from information_schema.columns").isEmpty();
     }
 
     /** The engine's next boot over the real changelog: step 4's changesets and step 5's apply, as a boot after the drop applies them. */
