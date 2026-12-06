@@ -23,6 +23,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeSet;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BiFunction;
@@ -82,6 +83,9 @@ public final class MemoryNotices {
         }
     }
 
+    /** The longest a notice insert or a reconcile lock waits for a lock. */
+    static final String LOCK_TIMEOUT = "2s";
+
     /** At most this many upsert and delete notices go to one subspace in one transaction. */
     public static final int WRITE_LIMIT = 500;
 
@@ -126,6 +130,9 @@ public final class MemoryNotices {
      * failure. The write stops posting to that subspace in this transaction, logs {@code event=memory_notice_cap
      * reason=cap} once, and posts one {@code reconcile} notice for the project in its place ({@link #reconcile}).
      *
+     * <p>The whole call runs under {@code lock_timeout = 2s}: each notice insert and each reconcile lock waits at most that
+     * long, and the caller's own setting is put back when the call returns.
+     *
      * <p>This method catches exactly two things: a {@link TupleException} (the declared tuple refusals) and a database
      * error ({@link DataAccessException}), raised by a notice insert or by the {@link Probe}. Either one rolls back to
      * the savepoint (the notices of this call go with it), logs {@code event=memory_notice_failed}, and returns, so the
@@ -141,9 +148,15 @@ public final class MemoryNotices {
         Set<String> posted = new LinkedHashSet<>();
         Set<String> stopped = new LinkedHashSet<>();   // the projects whose subspace refused a notice: no more are posted to it
         Map<String, Integer> counts = new java.util.HashMap<>();   // upsert and delete notices posted to each project's subspace
+        String prior = ctx.select(DSL.function("current_setting", String.class, DSL.val("lock_timeout"))).fetchOne(0, String.class);
         Savepoint sp = ctx.connectionResult(c -> c.setSavepoint());
         Change current = null;
         try {
+            // The notice inserts wait on locks the write does not hold (a tuple_tenants refresh, a contended index page): a
+            // write that has already done its work waits at most LOCK_TIMEOUT for each. An expiry is a failure of the notice
+            // (the DataAccessException below), never of the write. The setting also bounds the reconcile locks after the loop,
+            // and an expiry rolls it back with the savepoint.
+            PgSession.setLocal(ctx, "lock_timeout", LOCK_TIMEOUT);
             for (Change c : changes) {
                 if (!watches(c.project()) || stopped.contains(c.project())) {
                     continue;
@@ -171,11 +184,12 @@ public final class MemoryNotices {
             logFailed(tenant, current, e);
             return Set.of();
         }
-        for (String project : stopped) {
+        for (String project : new TreeSet<>(stopped)) {   // sorted, so two writers that stop at once take the reconcile locks in one order
             if (reconcile(ctx, within, tenant, project)) {
                 posted.add(subspaceOf(project));
             }
         }
+        PgSession.setLocal(ctx, "lock_timeout", prior);   // SET LOCAL outlives a RELEASE SAVEPOINT: put the caller's setting back
         return posted;
     }
 
@@ -200,10 +214,10 @@ public final class MemoryNotices {
 
     /**
      * One {@code reconcile} notice for the project, in its own savepoint: it takes {@code pg_advisory_xact_lock} on (tenant,
-     * subspace, reconcile) under {@code lock_timeout = 2s} (and restores the prior setting once it holds the lock, since a
-     * RELEASE SAVEPOINT keeps a SET LOCAL), deletes the live reconcile row, and inserts the new one, exempt from the cap,
-     * with a new nonce. Two writers at the cap at once serialise on the lock, so at most one reconcile row is live. A
-     * failure (the lock wait included) rolls back to the savepoint and is logged as {@code memory_notice_failed}; the
+     * subspace, reconcile), deletes the live reconcile row, and inserts the new one, exempt from the cap, with a new nonce,
+     * all under the {@code lock_timeout = 2s} that {@link #post} set for the whole call (post puts the caller's setting
+     * back once the last reconcile is done). Two writers at the cap at once serialise on the lock, so at most one
+     * reconcile row is live. A failure (the lock wait included) rolls back to the savepoint and is logged as {@code memory_notice_failed}; the
      * write is not refused. Answers whether the notice went in.
      */
     private boolean reconcile(DSLContext ctx, TupleWritesWithin within, String tenant, String project) {
@@ -211,10 +225,7 @@ public final class MemoryNotices {
         Change c = new Change(project, null, Op.RECONCILE, null);
         Savepoint sp = ctx.connectionResult(x -> x.setSavepoint());
         try {
-            String prior = ctx.select(DSL.function("current_setting", String.class, DSL.val("lock_timeout"))).fetchOne(0, String.class);
-            setLockTimeout(ctx, "2s");
-            BoardTopicLock.lock(ctx, tenant, reconcileLockKey(subspace));
-            setLockTimeout(ctx, prior);
+            BoardTopicLock.lock(ctx, tenant, reconcileLockKey(subspace));   // under the 2 s bound post() set, through the insert below
             ctx.deleteFrom(TUPLES).where(TUPLES.TENANT_ID.eq(tenant)).and(TUPLES.SUBSPACE.eq(subspace)).and(isReconcile()).execute();
             insert(ctx, within, tenant, c, true);
             ctx.connection(x -> x.releaseSavepoint(sp));
@@ -224,11 +235,6 @@ public final class MemoryNotices {
             logFailed(tenant, c, e);
             return false;
         }
-    }
-
-    /** {@code SET LOCAL lock_timeout}: {@code set_config(..., true)} binds the value, which {@code SET LOCAL} cannot. */
-    private static void setLockTimeout(DSLContext ctx, String value) {
-        ctx.select(DSL.function("set_config", String.class, DSL.val("lock_timeout"), DSL.val(value), DSL.val(true))).fetch();
     }
 
     /**
