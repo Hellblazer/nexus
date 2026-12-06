@@ -237,9 +237,12 @@ public final class CollectionMint {
             }
             inserted = done;
         } catch (DataAccessException e) {
-            // another row took the label between the draw and this insert: the transaction is gone, so refusingRace names
-            // the holder from a new one (the driver's key detail is withheld from a role under row-level security)
-            if (violates(e, "catalog_collections_pk")) {
+            // another row took the label (the name key; the live-label index, which the key shadows until step 5 moves the key to the id)
+            // or the drawn id (the unique (tenant_id, collection_id) of vectors-068, which a writer that supplied an id can hold uncommitted)
+            // between the draw and this insert: the transaction is gone, so refusingRace names the holder from a new one (the driver's key
+            // detail is withheld from a role under row-level security). Postgres reports the first unique index the row violates, so
+            // which of the three it names depends on the shape of the store.
+            if (violates(e, "catalog_collections_pk") || violates(e, ID_UNIQUE_CONSTRAINT) || violates(e, LiveLabelIndexProbe.INDEX)) {
                 throw new LabelLost(choice.label(), tupleText(contentType, owner, model.model(), version));
             }
             throw e;
@@ -409,6 +412,9 @@ public final class CollectionMint {
                 + (holder == null ? "a tuple that is no longer visible" : holder) + "; try again");
         }
     }
+
+    /** The unique constraint on {@code (tenant_id, collection_id)} that vectors-068 added. */
+    private static final String ID_UNIQUE_CONSTRAINT = "catalog_collections_tenant_collection_id_key";
 
     private static boolean violates(Throwable e, String constraint) {
         for (Throwable t = e; t != null; t = t.getCause()) {
