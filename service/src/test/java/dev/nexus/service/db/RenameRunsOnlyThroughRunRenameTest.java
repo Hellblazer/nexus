@@ -272,10 +272,12 @@ class RenameRunsOnlyThroughRunRenameTest {
         // 18 became 15 when the document move's three name writes (completeMove: catalog_documents.physical_collection, document_aspects.collection,
         // document_highlights.collection) went id-only, so the move runs on both sides of the P4.1 drop (nexus-p2m1x.34): the W-B triggers fill the
         // names while the columns exist. Three sites, and their three allowlist lines with them.
+        // 15 became 14 when rekeyHighlights stopped writing document_highlights.collection (P4.1 step 4, Phase E, nexus-p2m1x.35: the highlight name column is dropped by
+        // its step-4 changeset, the W-B trigger fills the name until then): its .set(DOCUMENT_HIGHLIGHTS.COLLECTION, label) is gone, and its allowlist line with it.
         assertThat(inside).as("the primitives' own name writes, inside runRename: exact").isEqualTo(0);
         assertThat(code(MAIN.resolve("dev/nexus/service/db/TelemetryRepository.java"))).as("the telemetry name body's helper is deleted with the body")
             .doesNotContain("retag(");
-        assertThat(outside.values().stream().mapToInt(Integer::intValue).sum()).as("sites outside runRename: exact").isEqualTo(15);
+        assertThat(outside.values().stream().mapToInt(Integer::intValue).sum()).as("sites outside runRename: exact").isEqualTo(14);
         assertThat(unlisted(outside, allowed)).as("a name-column write outside runRename that is not on the allowlist").isEmpty();
     }
 
