@@ -154,8 +154,9 @@ class TupleHandlerWiringTest {
         // 6, not 3: RDR-211 Phase 1 Step 2 (bead nexus-rplay.8) added board/<topic>,
         // lock/<resource>, queue/<name> beside mailbox (and the since-retired ledger and directory).
         // 7 since RDR-220 added board/ci/<topic>; 8 since RDR-235 E3 added aspects;
-        // 7 again since nexus-onjvw retired ledger/<session_id>; 6 since nexus-hczdo.2.1 retired directory/<name>; 7 since RDR-264 added notice/memory/<project>.
-        assertThat((java.util.List<?>) body.get("templates")).hasSize(7);
+        // 7 again since nexus-onjvw retired ledger/<session_id>; 6 since nexus-hczdo.2.1 retired directory/<name>; 7 since RDR-264 added notice/memory/<project>;
+        // 8 since nexus-9hs8z.1 added session/state (RDR-265).
+        assertThat((java.util.List<?>) body.get("templates")).hasSize(8);
     }
 
     /**
@@ -196,6 +197,27 @@ class TupleHandlerWiringTest {
         assertThat(mailboxDims).containsKeys("from", "kind", "correlation_id", "address_kind");
         // mailbox pins no key value -- key_values is omitted entirely, not an empty map.
         assertThat(mailbox).doesNotContainKey("key_values");
+    }
+
+    /**
+     * RDR-265 (nexus-9hs8z.1): {@code registry()}'s wire form carries {@code replace_restarts_clock}
+     * for {@code session/state}, and for no other template (the key is present only when true).
+     */
+    @Test
+    @SuppressWarnings("unchecked")
+    void registryPresent_sessionStateShowsReplaceRestartsClock() throws Exception {
+        var resp = get(withRegistry, "/v1/tuples/registry");
+        assertThat(resp.statusCode()).isEqualTo(200);
+        var templates = (java.util.List<Map<String, Object>>) mapper.readValue(resp.body(), MAP_T).get("templates");
+        Map<String, Object> state = templates.stream()
+                .filter(t -> "session/state".equals(t.get("name")))
+                .findFirst().orElseThrow();
+        assertThat(state).containsEntry("replace_restarts_clock", true);
+        assertThat(templates.stream().filter(t -> t.containsKey("replace_restarts_clock")).count()).isEqualTo(1);
+        Map<String, Object> queue = templates.stream()
+                .filter(t -> "queue/<name>".equals(t.get("name")))
+                .findFirst().orElseThrow();
+        assertThat(queue).as("an existing template's wire entry is unchanged").doesNotContainKey("replace_restarts_clock");
     }
 
     @Test

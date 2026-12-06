@@ -64,6 +64,8 @@ class TupleShapeValidatorTest {
                 Map.of("queue", "q"), Map.of("from", "a"), "job", "n1", false));
         m.put("notice/memory/<project>", () -> TupleShapeValidator.validateOut(template("notice/memory/<project>"),
                 Map.of("project", "threads"), Map.of("op", "upsert"), "{}", "n1", false));
+        m.put("session/state", () -> TupleShapeValidator.validateOut(template("session/state"),
+                Map.of("session", "s"), Map.of(), "{\"session\":\"s\",\"state\":\"working\"}", "state", false));
         return m;
     }
 
