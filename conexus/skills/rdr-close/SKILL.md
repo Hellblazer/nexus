@@ -152,12 +152,13 @@ If T2 record has no `epic_bead` field (user skipped planning at accept time):
 3. (The README index row is updated by the command in step 2 — no separate regen step.)
 3a. Run `nx memory gate-rollup --rdr NNN --all` with `--dry-run` first and tell the user its count; the real run (`--counted N`) gives the records a 30-day TTL and waits for their word. Nothing blocks the close without it.
 3b. **Tick or annotate every remaining `- [ ]` checkbox in the RDR body** — check it off if done, or replace with `- [deferred: <bead-id>]` / `- [waived: <reason>]`. A closed RDR with unchecked boxes reads as hidden scope loss to every future audit.
-4. **Scoped conditional reindex** — if the RDR body changed during close (e.g. divergence notes added, post-mortem link inserted, or any text outside the frontmatter block modified), run `nx index rdr` **scoped to the single RDR file**, NOT the whole corpus. A frontmatter-only edit (status/closed_date/close_reason) needs no reindex: the chunk text is unchanged. This check finds the file and decides. Each fenced block is its own shell call and no variable survives to the next, so the check prints the path:
+4. **Scoped conditional reindex** — if the RDR body changed during close (e.g. divergence notes added, post-mortem link inserted, or any text outside the frontmatter block modified), run `nx index rdr` **scoped to the single RDR file**, NOT the whole corpus. A frontmatter-only edit (status/closed_date/close_reason) needs no reindex: the chunk text is unchanged. This check finds the file and decides. Each fenced block is its own shell call and no variable survives to the next, so the block carries its own `RDR_DIR` (type the Path Detection value on its first line) and prints the path; type the zero-padded number where it says `NNN`:
 
    ```bash
-   # RDR_DIR as in Path Detection; NNN is the zero-padded number. One file, in any of the three name styles
-   # (NNN-slug.md, RDR-NNN-slug.md, rdr-NNN-slug.md); stop unless exactly one matches.
-   f=$(ls -d "$RDR_DIR"/NNN-*.md "$RDR_DIR"/[Rr][Dd][Rr]-NNN-*.md 2>/dev/null)
+   RDR_DIR=docs/rdr
+   # One file, in any of the three name styles (NNN-slug.md, RDR-NNN-slug.md, rdr-NNN-slug.md); stop unless exactly one
+   # matches. find, not a glob: zsh makes an unmatched glob an error. The name is anchored, so 0012 and rdr-1001 miss 001.
+   f=$(find "$RDR_DIR" -maxdepth 1 -type f \( -name 'NNN-*.md' -o -iname 'rdr-NNN-*.md' \) 2>/dev/null)
    [ -n "$f" ] && [ "$(echo "$f" | wc -l)" -eq 1 ] || { echo "STOP: expected one RDR file for NNN, found: ${f:-none}"; exit 1; }
    echo "FILE: $f"
    # Step 2's set-status leaves an uncommitted flip, so an empty diff means look, not skip.
@@ -283,7 +284,7 @@ Renamed chunks lack `category="rdr_postmortem"`; they stay findable by their `ta
 3. **Flip the old RDR's file status + README via the CLI:** run `nx rdr set-status MMM superseded` (code-enforced; do NOT hand-edit the `status:` line itself — the frontmatter edit in step 2 is the only direct edit, and it comes first). The README index cell is written as "Superseded by RDR-NNN" automatically, reading the `superseded_by` key from step 2. Then cross-link both RDRs (bidirectional):
    - **Old RDR**: In T2, set `superseded_by: "RDR-NNN"` (the T2 record; separate from the frontmatter key already written in step 2). In markdown BODY (below the frontmatter fence), add a "Superseded by RDR-NNN" note.
    - **New RDR**: In T2, set `supersedes: "MMM"`. In markdown, add "Supersedes RDR-MMM" note
-4. **Scoped reindex** — this flow typically DOES warrant a reindex because the markdown notes added in step 3 live in the RDR body. Run the single-file form, `nx index rdr <path>`, with the literal path from the `FILE:` line of the Step 4 check of the Implemented flow (run for the OLD number, then for the NEW), on the OLD RDR's file, and separately on the NEW RDR's file. Two files → two single-file invocations. Do NOT run the whole-corpus form.
+4. **Scoped reindex** — this flow typically DOES warrant a reindex because the markdown notes added in step 3 live in the RDR body. Run the Step 4 check of the Implemented flow twice, typing MMM and then NNN where the block says NNN; obey each verdict; for each `BODY CHANGED`, run `nx index rdr <path>` with that run's `FILE:` path. Do NOT run the whole-corpus form.
 5. **Catalog link** (if catalog initialized): Create `supersedes` link in the catalog so the graph reflects the relationship:
    ```
    # Find both RDRs by title in catalog
