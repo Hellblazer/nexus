@@ -262,13 +262,17 @@ public final class CollectionTombstones {
         // RDR-229 P3.5c: the row is the caller's label (the registry name stays); "live" and "already this target" read the
         // id from gate 3. The name arm of a write (the SET) is the dual write's, not a read.
         Condition live = CollectionIdReads.live(gate3, CATALOG_COLLECTIONS.SUPERSEDED_BY, CATALOG_COLLECTIONS.SUPERSEDED_BY_ID);
+        // RDR-229 P4.1 A3b: once the registry is id-only (RegistryIdOnly) the retire writes the successor's id and no label text
+        boolean idOnly = RegistryIdOnly.now(ctx);
         // a successor named by id is "already this" by its id, never by a label text that a later holder may bear
-        Condition alreadyThis = gate3.holds() || successorById ? CATALOG_COLLECTIONS.SUPERSEDED_BY_ID.eq(successorId)
+        Condition alreadyThis = idOnly || gate3.holds() || successorById ? CATALOG_COLLECTIONS.SUPERSEDED_BY_ID.eq(successorId)
             : CATALOG_COLLECTIONS.SUPERSEDED_BY.eq(supersededBy);
         WriteRegistryMemo.forget(ctx);   // P3.5a: the transaction retires the row itself
-        return ctx.update(CATALOG_COLLECTIONS)
-            .set(CATALOG_COLLECTIONS.SUPERSEDED_BY, supersededBy)
-            .set(CATALOG_COLLECTIONS.SUPERSEDED_BY_ID, successorId)
+        var retire = ctx.update(CATALOG_COLLECTIONS).set(CATALOG_COLLECTIONS.SUPERSEDED_BY_ID, successorId);
+        if (!idOnly) {
+            retire = retire.set(CATALOG_COLLECTIONS.SUPERSEDED_BY, supersededBy);
+        }
+        return retire
             // nexus-0svvu (a): stamp only on the transition OUT OF '' (a genuine first supersede); a row that
             // already carries THIS target keeps whatever instant it already has.
             .set(CATALOG_COLLECTIONS.SUPERSEDED_AT,
@@ -301,9 +305,12 @@ public final class CollectionTombstones {
         Field<Long> successor = DSL.field(DSL.select(s.COLLECTION_ID).from(s)
             .where(s.TENANT_ID.eq(tenant)).and(s.NAME.eq(supersededBy))
             .orderBy(CollectionIdReads.liveFirst(s)).limit(1));
-        ctx.update(CATALOG_COLLECTIONS)
-            .set(CATALOG_COLLECTIONS.SUPERSEDED_BY, supersededBy)
-            .set(CATALOG_COLLECTIONS.SUPERSEDED_BY_ID, DSL.coalesce(successor, CATALOG_COLLECTIONS.COLLECTION_ID))
+        var stamp = ctx.update(CATALOG_COLLECTIONS)
+            .set(CATALOG_COLLECTIONS.SUPERSEDED_BY_ID, DSL.coalesce(successor, CATALOG_COLLECTIONS.COLLECTION_ID));
+        if (!RegistryIdOnly.now(ctx)) {   // RDR-229 P4.1 A3b: id-only once the registry is, with no label text to write
+            stamp = stamp.set(CATALOG_COLLECTIONS.SUPERSEDED_BY, supersededBy);
+        }
+        stamp
             // the row just written (live); a tombstone that shares the label is not this one
             .where(CATALOG_COLLECTIONS.TENANT_ID.eq(tenant)).and(CATALOG_COLLECTIONS.NAME.eq(name)).and(CATALOG_COLLECTIONS.SUPERSEDED_BY_ID.isNull())
             .execute();
@@ -323,6 +330,9 @@ public final class CollectionTombstones {
      */
     static int repointTombstonesNaming(DSLContext ctx, String tenant, java.util.Collection<String> names) {
         if (names.isEmpty()) return 0;
+        // RDR-229 P4.1 A3b: once the registry is id-only (RegistryIdOnly) no tombstone has label text to be named by, and every tombstone already carries
+        // the id of its successor (or its own: retired, no successor), so there is nothing to repoint by label
+        if (RegistryIdOnly.now(ctx)) return 0;
         WriteRegistryMemo.forget(ctx);
         var s = CATALOG_COLLECTIONS.as("reg");
         Field<Long> registered = DSL.field(DSL.select(s.COLLECTION_ID).from(s)
@@ -358,9 +368,11 @@ public final class CollectionTombstones {
         ctx.select(CATALOG_COLLECTIONS.COLLECTION_ID).from(CATALOG_COLLECTIONS)
             .where(CATALOG_COLLECTIONS.TENANT_ID.eq(tenant)).and(CATALOG_COLLECTIONS.SUPERSEDED_BY_ID.eq(fromId))
             .orderBy(CATALOG_COLLECTIONS.COLLECTION_ID).forUpdate().fetch();
-        return ctx.update(CATALOG_COLLECTIONS)
-            .set(CATALOG_COLLECTIONS.SUPERSEDED_BY_ID, toId)
-            .set(CATALOG_COLLECTIONS.SUPERSEDED_BY, label)
+        var repoint = ctx.update(CATALOG_COLLECTIONS).set(CATALOG_COLLECTIONS.SUPERSEDED_BY_ID, toId);
+        if (!RegistryIdOnly.now(ctx)) {   // RDR-229 P4.1 A3b: id-only once the registry is, with no label text to write
+            repoint = repoint.set(CATALOG_COLLECTIONS.SUPERSEDED_BY, label);
+        }
+        return repoint
             .where(CATALOG_COLLECTIONS.TENANT_ID.eq(tenant)).and(CATALOG_COLLECTIONS.SUPERSEDED_BY_ID.eq(fromId))
             .execute();
     }

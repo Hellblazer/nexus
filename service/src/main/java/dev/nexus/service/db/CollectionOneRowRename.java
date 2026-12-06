@@ -169,11 +169,15 @@ public final class CollectionOneRowRename implements OneRowRename {
         CollectionMint.refuseHeldTuple(ctx, tenant, newName, contentType, owner, own.value4(), own.value5(), own.value6(), "", gate3);
 
         CollectionRegistry.forgetWriteMemo(ctx);   // the tuple check above may have read a row; the tombstones repointed here are rows of the registry too
-        ctx.update(CATALOG_COLLECTIONS).set(CATALOG_COLLECTIONS.SUPERSEDED_BY, newName)
-            .where(CATALOG_COLLECTIONS.TENANT_ID.eq(tenant).and(CATALOG_COLLECTIONS.SUPERSEDED_BY.eq(oldName))
-                // only the tombstones that point at THIS collection: a tombstone that names the old label but another id (a tombstone of an
-                // older collection of that label) is not this rename's to repoint (review comment 4)
-                .and(CATALOG_COLLECTIONS.SUPERSEDED_BY_ID.isNull().or(CATALOG_COLLECTIONS.SUPERSEDED_BY_ID.eq(id)))).execute();
+        // RDR-229 P4.1 A3b: once the registry is id-only (RegistryIdOnly) a tombstone names this row by its id, which a rename leaves, and no label text
+        // is kept to rewrite, so there is nothing to repoint (and repointTombstonesNaming has no label to go by either)
+        if (!RegistryIdOnly.now(ctx)) {
+            ctx.update(CATALOG_COLLECTIONS).set(CATALOG_COLLECTIONS.SUPERSEDED_BY, newName)
+                .where(CATALOG_COLLECTIONS.TENANT_ID.eq(tenant).and(CATALOG_COLLECTIONS.SUPERSEDED_BY.eq(oldName))
+                    // only the tombstones that point at THIS collection: a tombstone that names the old label but another id (a tombstone of an
+                    // older collection of that label) is not this rename's to repoint (review comment 4)
+                    .and(CATALOG_COLLECTIONS.SUPERSEDED_BY_ID.isNull().or(CATALOG_COLLECTIONS.SUPERSEDED_BY_ID.eq(id)))).execute();
+        }
         CollectionTombstones.repointTombstonesNaming(ctx, tenant, List.of(newName));
 
         requireUrisFree(ctx, tenant, id, oldName, newName);
