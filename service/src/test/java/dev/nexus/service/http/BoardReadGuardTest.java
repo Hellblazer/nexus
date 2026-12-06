@@ -196,6 +196,18 @@ class BoardReadGuardTest {
     }
 
     @Test
+    void anEmptyKeysPattern_isTheSameAsAnAbsentOne_onRdAndOnWait() {
+        for (String project : new String[] {"threads", "asks"}) {
+            String subspace = "notice/memory/" + project;
+            assertThat(BoardReadGuard.admitsTupleBody("/rd", rd(subspace, Map.of(), true))).as("rd {} " + project).isTrue();
+            assertThat(BoardReadGuard.admitsTupleBody("/wait",
+                waitBody(Map.of("subspace", subspace, "keys_pattern", Map.of())))).as("wait {} " + project).isTrue();
+        }
+        assertThat(BoardReadGuard.admitsTupleBody("/rd", rd("notice/memory/secret", Map.of(), true)))
+            .as("an empty pattern does not admit another subspace").isFalse();
+    }
+
+    @Test
     void anRdBody_onAnotherSubspace_isRefused_byExactStringEquality() {
         for (String subspace : new String[] {
             "notice/memory/secret", "notice/memory/", "notice/memory", "notice/memory/threads/x", "notice/memory/Threads",
