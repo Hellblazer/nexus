@@ -341,12 +341,13 @@ nx store import myrepo-backup.nxexp --collection code__newname
 
 ## Tuple Space (RDR-205)
 
-The tuple space is the ninth T2 store (`db.tuples`, `HttpTupleStore`), for cross-agent and cross-instance coordination metadata (a mailbox, a work queue, a lock), not for notes or search hits. Six templates ship today:
+The tuple space is the ninth T2 store (`db.tuples`, `HttpTupleStore`), for cross-agent and cross-instance coordination metadata (a mailbox, a work queue, a lock), not for notes or search hits. Seven templates ship today:
 
 - **`mailbox/<address>`**: messages to an agent id or an identity id (RDR-253 Phase 2: never a session id), 7-day retention.
 - **`board/<topic>`**, **`queue/<name>`** and **`lock/<resource>`** (RDR-211): a broadcast board (7 days), a shared work queue (2 days) and a mutual-exclusion lock (7 days when idle).
 - **`board/ci/<topic>`** (RDR-220): CI status posts, 3-day retention; a topic ending `--owner` (owner, clear, ack and disclaim rows, RDR-252) keeps them 35 days.
 - **`aspects`** (RDR-235, a one-segment literal name): the one aspect-extraction queue per tenant, the collection in the task body, 90-day retention.
+- **`notice/memory/<project>`** (bead nexus-mm7xj): the engine's write notices for the threads and asks memory projects, 10-minute retention; the engine alone writes it, a client write is refused.
 
 See [Tuple space](tuple-space.md) for the full template table.
 
