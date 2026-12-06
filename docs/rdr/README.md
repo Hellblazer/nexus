@@ -279,7 +279,7 @@ An RDR (Research-Design-Review) is a short document that records a technical dec
 | [RDR-262](rdr-262-a-tutorial-that-teaches-nexus-by-doing.md) | A tutorial that teaches nexus by doing: a paste prompt and /conexus:tutorial | Feature | Accepted | 2026-12-02 |
 | [RDR-263](rdr-263-an-rdr-tutorial-track.md) | An RDR tutorial track: learning the RDR loop by doing it | Feature | Accepted | 2026-12-05 |
 | [RDR-264](rdr-264-board-write-notices-in-the-tuple-space.md) | Board write notices in the tuple space: the engine announces each write to the threads and asks projects | Feature | Accepted | 2026-12-06 |
-| [RDR-265](rdr-265-session-states-in-the-tuple-space.md) | Session states in the tuple space: the tmux state hook posts each session's state and the board panel reads it | Feature | Draft | 2026-12-06 |
+| [RDR-265](rdr-265-session-states-in-the-tuple-space.md) | Session states in the tuple space: the tmux state hook posts each session's state and the board panel reads it | Feature | Accepted | 2026-12-06 |
 
 > RDR-216 is unused on `develop`: drafted, gated BLOCKED, then abandoned 2026-09-19 without landing. Its measurements survive in T2 as `nexus_rdr/216-research-1` through `-19` and in `nexus/manticore-auto-chunking-analysis-2026-09-19`; the record itself never merged.
 
