@@ -322,7 +322,7 @@ final class ChunkTextRouteCensus {
     // ── the flag at the repository end ────────────────────────────────────────
 
     /** The sensitivity-condition builders a jOOQ read ANDs into its WHERE when the flag is set. */
-    static final Set<String> GATE_CONDITIONS = Set.of("notSensitiveCondition", "servableUnderExclude");
+    static final Set<String> GATE_CONDITIONS = Set.of("notSensitiveCondition", "servableUnderExclude", "servableUnderExcludeById");
     /** Methods that look the flag up after a read and drop the flagged rows. */
     static final Set<String> POST_LOOKUP_GATES = Set.of("attachSensitive", "enrichSearchRows");
 
