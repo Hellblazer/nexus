@@ -158,7 +158,11 @@ class P41DropPassIntegrationTest {
             CompletionCheck.insertLatch(ctx, CompletionCheck.GATE3, VERSION, false);
             var admin = new AdminConnection(su.getMetaData().getURL(), DmlUtilsTestFixtures.ADMIN, DmlUtilsTestFixtures.ADMIN_PASSWORD);
             assertThat(NameKeyDropMove.registerIfAbsent(latchedSnapshot(), ctx, VERSION)).as("the name-key drop move is registered").isTrue();
+            // the test containers start with the complete-on-empty step OFF (PgContainerRecipe.baseCommand), and the name-key drop move's driving table is empty
+            // here, so without it the walk never completes the move; a fresh install has it on
+            PgContainerHelper.setCompleteOnEmpty(su, true);
             completeNameKeyDrop(ctx, admin);
+            PgContainerHelper.setCompleteOnEmpty(su, false);
             // idx_ta_tenant_by_source_id is bob's A1 twin, built by IdUniqueIndexPass once A1 is in the tree; here it is made when the pass did not
             ctx.createIndexIfNotExists(DSL.name(TA_TWIN))
                 .on(DSL.table(DSL.name("nexus", "topic_assignments")), DSL.field(DSL.name("tenant_id")), DSL.field(DSL.name("assigned_by")),
@@ -513,9 +517,13 @@ class P41DropPassIntegrationTest {
     void aDownSteppedStoreThatWasNeverReAdded_refuses_everyIdnnCheckAbsent() throws Exception {
         Store s = fresh();
         assertThat(IdNotNullSignal.RESOURCE).isEqualTo("db/rdr229/p41-idnn-checks.tsv");
+        // eleven CHECKs, ten on a store that has no queue table (the retired aspect queue is absent on most installs): none may be NOT VALID, and the ones there are many
+        long present = idnnConstraints().stream().filter(c -> PgCatalogProbes.constraintValidated(s.ctx, c) != null).count();
         for (String c : idnnConstraints()) {
-            assertThat(PgCatalogProbes.constraintValidated(s.ctx, c)).as("non-vacuity: %s validated before the plant", c).isTrue();
+            assertThat(PgCatalogProbes.constraintValidated(s.ctx, c)).as("non-vacuity: %s is validated (or absent with its table) before the plant", c)
+                .isNotEqualTo(Boolean.FALSE);
         }
+        assertThat(present).as("non-vacuity: the store carries the vectors-088 CHECKs").isGreaterThanOrEqualTo(10);
         // the operator down-step drops every id CHECK (p31 list and p41-idnn list): the store is back to the pre-P3.1 shape
         PgContainerHelper.runSuperuserTestChangelog(s.su, "db/changelog-test/db.changelog-test-p31-downstep.xml",
             "databasechangelog_test_p31_downstep", Map.of());
@@ -587,8 +595,8 @@ class P41DropPassIntegrationTest {
         // a reembed_jobs row the move has not stamped: both collections registered, the ids set (the idnn CHECKs forbid a row without them),
         // source_embedding_model still NULL, which is what the move fills
         String tenant = "p41-pass-tenant";
-        String source = StampMoveSeeds.collection(tenant, 0);
-        String target = StampMoveSeeds.target(tenant, 0);
+        String source = StampMoveSeeds.collection(tenant, 1);
+        String target = StampMoveSeeds.collection(tenant, 2);   // two conformant names of different subjects: the registry's live tuple is unique
         PgContainerHelper.insertCollection(s.ctx, tenant, source, StampMoveSeeds.BGE);
         PgContainerHelper.insertCollection(s.ctx, tenant, target, StampMoveSeeds.BGE);
         s.ctx.insertInto(DSL.table(DSL.name("nexus", "reembed_jobs")))
