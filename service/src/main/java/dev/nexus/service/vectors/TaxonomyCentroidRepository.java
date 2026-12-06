@@ -157,7 +157,6 @@ public final class TaxonomyCentroidRepository {
                 // nexus-mp8ys: a centroid under a retired (superseded) name is stranded exactly like a chunk; refused
                 // 409 naming the successor, ahead of the dimension and partition checks.
                 CollectionRow collectionRow = CollectionRegistry.requireWritable(ctx, tenant, r.collection());
-                final String label = collectionRow.label();   // the id is the identity: written under the row's CURRENT label
                 String model = collectionRow.embeddingModel();
                 if (dim != collectionRow.dimension()) {
                     throw new IllegalArgumentException(
@@ -178,35 +177,24 @@ public final class TaxonomyCentroidRepository {
                        .and(ct.topicId().eq(r.topicId()))
                        .and(ct.embeddingModel().ne(model)))
                    .execute();
-                // RDR-229 P3.1 stage 2b (nexus-p2m1x.17): the collection's registry id, read in this transaction,
-                // set beside the name on insert and on the conflict arm. taxonomy_centroids carries NOT VALID
-                // CHECKs (the name and id both set or both unset; collection_id NOT NULL), evaluated on every row
-                // version, so a centroid without the id is refused (23514), and so is the conflict update of one
-                // the stamp has not reached.
-                final boolean byId = gate3.holds();
-                final Long collectionId = collectionRow.collectionId();   // the locked row's id, I7 and I8
-                // The name key arbitrates until gate 3 holds, the id key (tenant_id, collection_id, topic_id,
-                // embedding_model: P3.3c's parent UNIQUE) from then on. RDR-229 #7 (nexus-p2m1x.20): either arbiter leaves
-                // the other unique key to trip on a racing insert, so the statement retries once (TwinKeyUpsert). The id arm
-                // also sets the name to the writer's (linda 2026-11-22: the name columns are dead at P3.7, which revisits it).
+                // The collection's registry id, read in this transaction (the locked row's, I7 and I8). The id key (tenant_id,
+                // collection_id, topic_id, embedding_model: P3.3c's parent UNIQUE) arbitrates, and the statement names no collection name
+                // column: the W-B trigger fills it from the id (RDR-229 P4.1 A3b, nexus-p2m1x.35). The name key is still unique until P4.1, so
+                // a racing insert can trip it: the statement retries once (TwinKeyUpsert, RDR-229 #7, nexus-p2m1x.20).
+                final Long collectionId = collectionRow.collectionId();
                 dev.nexus.service.db.TwinKeyUpsert.run(ctx, "taxonomy_centroids",
-                    byId ? dev.nexus.service.db.TwinKeyUpsert.Arbiter.ID_KEY : dev.nexus.service.db.TwinKeyUpsert.Arbiter.NAME_KEY, c -> {
+                    dev.nexus.service.db.TwinKeyUpsert.Arbiter.ID_KEY, c -> {
                 var upsert = ctx.insertInto(ct.table())
-                   .columns(ct.tenantId(), ct.collection(), ct.topicId(), ct.embeddingModel(),
+                   .columns(ct.tenantId(), ct.topicId(), ct.embeddingModel(),
                             ct.embedding(), ct.label(), ct.docCount(), TAXONOMY_CENTROIDS.COLLECTION_ID)
-                   .values(tenant, label, r.topicId(), model,
+                   .values(tenant, r.topicId(), model,
                            Vector.of(r.embedding()), r.label(), r.docCount(), collectionId);
-                var onConflict = (byId
-                       ? upsert.onConflict(ct.tenantId(), ct.collectionId(), ct.topicId(), ct.embeddingModel())
-                       : upsert.onConflict(ct.tenantId(), ct.collection(), ct.topicId(), ct.embeddingModel()))
+                var onConflict = upsert.onConflict(ct.tenantId(), ct.collectionId(), ct.topicId(), ct.embeddingModel())
                    .doUpdate()
                    .set(ct.embedding(), DSL.excluded(ct.embedding()))
                    .set(ct.label(),     DSL.excluded(ct.label()))
                    .set(ct.docCount(),  DSL.excluded(ct.docCount()))
                    .set(TAXONOMY_CENTROIDS.COLLECTION_ID, DSL.excluded(TAXONOMY_CENTROIDS.COLLECTION_ID));
-                if (byId) {
-                    onConflict = onConflict.set(ct.collection(), DSL.excluded(ct.collection()));
-                }
                 return onConflict.execute(); });
             }
             return null;
