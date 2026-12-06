@@ -174,8 +174,23 @@ final class MoveRetryPolicy {
      * {@code statement_timeout_ms} (the lock timeout, half of it, for 55P03); for the first verification pass,
      * {@code verify_statement_timeout_ms}.
      */
+    /** What every refusal a move's text raises for a precondition reads: {@code rdr229 p41 drop refused: ...}. The server's lock timeout never contains it. */
+    static final String MOVE_REFUSAL_MARKER = " refused: ";
+
     static int boundMs(FailureHandler.Stage stage, DataMove move, String sqlstate) {
+        return boundMs(stage, move, sqlstate, null);
+    }
+
+    /**
+     * As above, given the error's text ({@code detail}, null when not known). A 55P03 that the move's own text raised ({@link #MOVE_REFUSAL_MARKER}: its gate, its
+     * recheck, a precondition that does not hold yet) waited on no lock and missed no bound, and a page that named 700 ms for it would send an operator to raise a
+     * bound that is not the problem. The server's own lock timeout, and any text this does not recognise, still names the bound.
+     */
+    static int boundMs(FailureHandler.Stage stage, DataMove move, String sqlstate, String detail) {
         if (!isTimeout(sqlstate)) {
+            return FailureHandler.PageInfo.NO_BOUND;
+        }
+        if ("55P03".equals(sqlstate) && detail != null && detail.contains(MOVE_REFUSAL_MARKER)) {
             return FailureHandler.PageInfo.NO_BOUND;
         }
         return switch (stage) {

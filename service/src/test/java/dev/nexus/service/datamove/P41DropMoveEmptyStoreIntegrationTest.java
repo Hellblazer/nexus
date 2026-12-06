@@ -144,7 +144,10 @@ class P41DropMoveEmptyStoreIntegrationTest extends DataMoveIntegrationBase {
         assertThat(first.get(0)).as("not failed (failure: %s)", first.get(1)).isNull();
         assertThat(first.get(2, Integer.class)).as("a transient retry is counted").isEqualTo(1);
         assertThat(first.get(3)).as("the move is open").isNull();
-        assertThat(first.get(4, String.class)).as("the refusal is the recheck's").contains("55P03").contains("rdr229 p41 drop refused");
+        assertThat(first.get(4, String.class)).as("the refusal is the recheck's, not item 0's (this worker declared both builds, so item 0 passed)")
+            .contains("55P03").contains("rdr229 p41 drop refused")
+            .doesNotContain("stage B").doesNotContain(P41DropBuilds.SETTING)
+            .containsPattern("refused: id (key|index)\\(s\\)");   // the recheck's wording (the stored message is cut short)
         assertThat(dev.nexus.service.PgCatalogProbes.columnExists(ctx(), "nexus", "chunks", "collection")).as("nothing was dropped").isTrue();
     }
 

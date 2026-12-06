@@ -58,6 +58,19 @@ class MoveRetryPolicyNeedsOperatorTest {
         assertThat(MoveRetryPolicy.boundMs(FailureHandler.Stage.CALL, m, "57014")).isEqualTo(-1);
     }
 
+    /** A 55P03 the move's own text raised (its gate, its recheck) waited on no lock: it missed no bound (fix round 3, critic Q3). The server's lock timeout still names one. */
+    @Test
+    void aRefusalTheMovesOwnTextRaised_missedNoBound_butTheServersLockTimeoutDid() {
+        var m = move(1_400, 60_000);
+        var onComplete = FailureHandler.Stage.ON_COMPLETE;
+        assertThat(MoveRetryPolicy.boundMs(onComplete, m, "55P03", "55P03: rdr229 p41 drop refused: the engine running this move does not carry P4.0 stage B"))
+            .isEqualTo(-1);
+        assertThat(MoveRetryPolicy.boundMs(onComplete, m, "55P03", "55P03: ERROR: canceling statement due to lock timeout"))
+            .as("the server's own lock timeout").isEqualTo(VerifyingFinisher.lockTimeoutMs(1_400));
+        assertThat(MoveRetryPolicy.boundMs(onComplete, m, "57014", "57014: canceling statement due to statement timeout")).isEqualTo(1_400);
+        assertThat(MoveRetryPolicy.boundMs(onComplete, m, "55P03", null)).as("no text: as before").isEqualTo(VerifyingFinisher.lockTimeoutMs(1_400));
+    }
+
     @Test
     void aFailureEntersTheStateOnce_onTheCountThatCrossesIt() {
         assertThat(MoveRetryPolicy.entersNeedsOperator(2, false, 3, true)).as("the third bound in a row").isTrue();

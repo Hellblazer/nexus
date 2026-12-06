@@ -102,6 +102,21 @@ class P41DropMoveBuildsThroughWorkerIntegrationTest {
         var state = w.states().state(P41DropMove.LABEL).orElseThrow();
         assertThat(state.needsOperator()).as("the third on_complete 55P03 flags the move for an operator").isTrue();
         assertThat(state.reason()).contains("stage B");
+        assertThat(state.boundMs()).as("a refusal the move's own text raised waited on no lock and missed no bound: the page names none (it said 700 ms)")
+            .isEqualTo(FailureHandler.PageInfo.NO_BOUND);
+
+        // The handover (review 0d32958a77 S5): the same row, after three refusals and the flag, goes to a worker whose build declares both facts, and
+        // that worker completes it. A flag is an operator's page, not a lock: nothing in the row stops the stage-B engine that takes it.
+        w.close();
+        clock.advance(Duration.ofHours(1));
+        var stageB = workerOf(new VerifyingFinisher(new P41DropPass.Builds(true, true)));
+        stageB.runCycle();
+        Record done = row();
+        assertThat(done.get(DATA_MOVES.COMPLETED_AT)).as("the declaring worker completes the row (failure: %s, transient: %s)",
+            done.get(DATA_MOVES.FAILURE), done.get(DATA_MOVES.LAST_TRANSIENT)).isNotNull();
+        assertThat(done.get(DATA_MOVES.FAILED_AT)).isNull();
+        assertThat(done.get(DATA_MOVES.TRANSIENT_RETRIES)).as("completion resets the retry count").isIn(0, null);
+        assertThat(PgCatalogProbes.columnExists(ctx, "nexus", "chunks", "collection")).as("the drop ran").isFalse();
     }
 
     /** What an older engine's worker does with the same row, at the SQL: there is no setting, so the text refuses by itself. */
@@ -139,15 +154,27 @@ class P41DropMoveBuildsThroughWorkerIntegrationTest {
         }
     }
 
-    /** The setting is the worker's, for one transaction: a session of an operator, and the next move, never carry it. */
+    /**
+     * The setting is the worker's, for one transaction: a session of an operator, and the next move, never carry it. Read on the SESSION that ran the
+     * transaction (review 0d32958a77 S3: another session reads nothing whatever the flag, so it could not tell is_local=true from false): the grant is
+     * made and the setting read inside the transaction, and again on the same connection once it has committed.
+     */
     @Test
-    void theSettingEndsWithTheTransactionThatRanTheMove() throws Exception {
-        var w = workerOf(new VerifyingFinisher(new P41DropPass.Builds(true, true)));
-        w.runCycle();
-        assertThat(row().get(DATA_MOVES.COMPLETED_AT)).isNotNull();
+    void theSettingEndsWithTheTransactionOnTheSessionThatRanIt() throws Exception {
+        DataMove move = DataMoveRegistry.reload(ctx, P41DropMove.LABEL).orElseThrow();
+        try (Connection session = pg.createConnection("")) {
+            DSLContext s = DSL.using(session, SQLDialect.POSTGRES);
+            String inside = s.transactionResult(cfg -> {
+                P41DropBuilds.grant(cfg.dsl(), move, new P41DropPass.Builds(true, true));
+                return settingOn(cfg.dsl());
+            });
+            assertThat(inside).as("non-vacuity: the grant set it inside the transaction").isEqualTo(P41DropBuilds.ON);
+            assertThat(settingOn(s)).as("the same session, once the transaction has committed: the value ended with it").isNotEqualTo(P41DropBuilds.ON);
+        }
+    }
 
-        assertThat(ctx.select(DSL.function("current_setting", String.class, DSL.val(P41DropBuilds.SETTING), DSL.inline(true))).fetchOne(0, String.class))
-            .as("another session reads no value").isNull();
+    private static String settingOn(DSLContext c) {
+        return c.select(DSL.function("current_setting", String.class, DSL.val(P41DropBuilds.SETTING), DSL.inline(true))).fetchOne(0, String.class);
     }
 
     private String onCompleteSqlState() {

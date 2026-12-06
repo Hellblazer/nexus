@@ -122,7 +122,7 @@ public final class DataMoveFailureHandler implements FailureHandler {
         boolean entered = MoveRetryPolicy.entersNeedsOperator(count - 1, run.latchedBefore(), count, run.latched());
         // ended by the finisher, at the point it does (terminateOrThrow), not guessed from the stage or the run
         var page = new PageInfo(needs, entered, MoveRetryPolicy.step(f.stage()),
-            MoveRetryPolicy.boundMs(f.stage(), f.move(), verdict.sqlstate()), f.indexBuildsEnded());
+            MoveRetryPolicy.boundMs(f.stage(), f.move(), verdict.sqlstate(), reason), f.indexBuildsEnded());
         return Disposition.blocked(MoveRetryPolicy.blockedReason(count, run.latched(), page.terminatesIndexBuilds(), now,
             reason), verdict.sqlstate(), count, page);
     }
