@@ -126,7 +126,7 @@ class P41DropMoveStampChecksRecheckIntegrationTest {
     private String refusal() throws Exception {
         su.setAutoCommit(false);
         try {
-            MoveSql.runOnComplete(su, P41DropMove.onComplete());
+            P41RealDrop.apply(su);
             su.commit();
             throw new AssertionError("the on_complete was expected to be refused, and it ran to commit");
         } catch (SQLException e) {

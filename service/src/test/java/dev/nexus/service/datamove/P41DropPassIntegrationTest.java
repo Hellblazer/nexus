@@ -191,7 +191,8 @@ class P41DropPassIntegrationTest {
         Clock clock = Clock.systemUTC();
         var installer = new DmlUtilsInstaller(true);
         try (var worker = new DataMoveWorker(admin, installer, new DataMoveWorker.Settings(Duration.ofMillis(50), Duration.ofMillis(10), 0),
-            "p41-pass-test", clock, new MoveStates(clock), new DataMoveFailureHandler(admin, "p41-pass-test", clock), new VerifyingFinisher(), true)) {
+            "p41-pass-test", clock, new MoveStates(clock), new DataMoveFailureHandler(admin, "p41-pass-test", clock),
+            new VerifyingFinisher(new P41DropPass.Builds(true, true)), true)) {   // the worker of an engine that carries stage B and the B3 requirements
             long deadline = System.nanoTime() + Duration.ofMinutes(2).toNanos();
             while (ctx.fetchCount(DATA_MOVES, DATA_MOVES.LABEL.eq(label), DATA_MOVES.COMPLETED_AT.isNotNull()) == 0) {
                 worker.runCycle();

@@ -86,6 +86,16 @@ public final class Rdr229LatchedStore implements AutoCloseable {
         return new Rdr229LatchedStore(engine);
     }
 
+    /** The engine's own admin connection (the role the data-move worker and the registering passes use), for a test that runs a worker of its own on the stopped store. */
+    public dev.nexus.service.db.AdminConnection admin() {
+        return engine.admin;
+    }
+
+    /** The installer the engine's walk marked installed: a worker of the test's own needs it, or its preflight says "the library install has not run". */
+    public dev.nexus.service.db.DmlUtilsInstaller installer() {
+        return engine.installer;
+    }
+
     public PostgreSQLContainer<?> container() {
         return engine.pg;
     }

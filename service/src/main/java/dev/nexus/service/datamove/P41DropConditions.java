@@ -128,8 +128,13 @@ final class P41DropConditions {
 
     // ── arming ───────────────────────────────────────────────────────────────────────────────────────────
 
+    /** Whether the arming changeset ({@link MoveArming#CHANGESET_ID}) is applied: the same rule as {@link #unrecorded} (EXECUTED, RERAN or MARK_RAN), not any row of that id. */
+    static boolean armingChangesetRecorded(DSLContext ctx) {
+        return unrecorded(ctx, Set.of(MoveArming.CHANGESET_ID)).isEmpty();
+    }
+
     private static void arming(DSLContext ctx, boolean armRequired, String armSettingError, List<Refusal> out) {
-        boolean changesetRecorded = ctx.fetchExists(DCL, DCL_ID.eq(MoveArming.CHANGESET_ID));
+        boolean changesetRecorded = armingChangesetRecorded(ctx);
         if (!changesetRecorded) {
             out.add(new Refusal(Cause.ARMING_CHANGESET_UNRECORDED, MoveArming.CHANGESET_ID + " (nexus." + MoveArming.TABLE + ") is not recorded in databasechangelog"));
         }

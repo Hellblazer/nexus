@@ -81,7 +81,7 @@ class P41DropMoveOperatorObjectThroughWorkerIntegrationTest {
     private void startWorker() throws Exception {
         var admin = new AdminConnection(su.getMetaData().getURL(), DmlUtilsTestFixtures.ADMIN, DmlUtilsTestFixtures.ADMIN_PASSWORD);
         worker = new DataMoveWorker(admin, new DmlUtilsInstaller(true), new DataMoveWorker.Settings(Duration.ofMillis(50), Duration.ofMillis(10), 0),
-            WORKER, clock, new MoveStates(clock), new DataMoveFailureHandler(admin, WORKER, clock), new VerifyingFinisher(), true);
+            WORKER, clock, new MoveStates(clock), new DataMoveFailureHandler(admin, WORKER, clock), new VerifyingFinisher(new P41DropPass.Builds(true, true)), true);
     }
 
     private Record row() {
@@ -152,7 +152,7 @@ class P41DropMoveOperatorObjectThroughWorkerIntegrationTest {
     /** Runs the real on_complete on the move's session, in its open transaction; the SQLSTATE it ends with, or null when it ran. */
     private String onCompleteSqlState() {
         try {
-            MoveSql.runOnComplete(su, P41DropMove.onComplete());
+            P41RealDrop.apply(su);
             return null;
         } catch (SQLException e) {
             return e.getSQLState();

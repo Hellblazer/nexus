@@ -87,7 +87,7 @@ final class Rdr229RenameEngine implements AutoCloseable {
     private volatile boolean productionSchedules;
     private dev.nexus.service.datamove.MoveBootWork moveBootWork;
 
-    private DmlUtilsInstaller installer;
+    DmlUtilsInstaller installer;
     private HikariDataSource ds;
     private NexusService service;
     private BootWorkRegistry bootWork;

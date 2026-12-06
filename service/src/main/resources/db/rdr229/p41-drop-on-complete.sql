@@ -5,12 +5,29 @@
 -- Order matters. The survivor bodies and the views are replaced first (they name only id columns and the registry label, so they are valid
 -- before and after the drop); the three name foreign keys go next so that DROP COLUMN RESTRICT has nothing to cascade into; the name-fill
 -- triggers and their functions go before the columns (left behind, they would name a dropped column); the keys are last.
--- Every DROP COLUMN is RESTRICT: a view or index of someone else that names a dropped column fails the move (and the transaction rolls back)
--- rather than vanishing.
+-- Every DROP COLUMN is RESTRICT. It refuses (2BP01, and the transaction rolls back) an object of someone else that depends on a dropped column by a normal
+-- dependency: a view or rule, a policy, a trigger whose column list or WHEN names it, a foreign key of another table that references it. It does not refuse
+-- an index, a CHECK or a key of the column's own table: those depend on the column automatically and are dropped with it, silently, so the recheck below
+-- (items 1 and 1b) is what stands between the drop and an index the engine needs.
 --
 -- The 44 survivor bodies below are each redefined exactly once and in final form (no name column of the four chunk-family tables, no
 -- superseded_by, no name read of the eleven step-4 tables; a body writes ids only, and the W-B name-from-id triggers fill the names that still
 -- exist until step 4). P41DropMoveBodiesTest holds the list to the two censuses.
+
+-- ===== item 0: the engine that runs this text carries stage B (fix round 2, confirm 54310 S1) =====
+-- After the drop an engine without P4.0 stage B and the .34 B3 requirements reads columns that are gone. The row is run by whichever engine's worker reaches it
+-- (a rollback after the registration, an older engine of a mixed fleet, a row an administrator inserted), and the only text every one of them runs is this one.
+-- A worker built with both facts (P41DropPass.Builds) sets the transaction-local setting below, for this move only (P41DropBuilds); an older worker has no code that
+-- sets it, so it refuses here. 55P03, like every other prerequisite of this move: the row stays open, is retried at the backoff and flagged needs-an-operator at the
+-- third try, never failed (P0001 would be a permanent failure, and a stage-B engine's worker would then have to clear it by hand before completing the move).
+DO $p41builds$
+BEGIN
+    IF pg_catalog.current_setting('nexus.p41_drop_builds', true) IS DISTINCT FROM 'on' THEN
+        RAISE EXCEPTION 'rdr229 p41 drop refused: the engine running this move does not carry P4.0 stage B and the B3 requirements (its worker did not set nexus.p41_drop_builds); an engine of that build completes the move, and no engine of an older build may be serving this store when it does'
+            USING ERRCODE = 'lock_not_available';
+    END IF;
+END
+$p41builds$;
 
 -- ===== item 1: re-check, raising 55P03 (lock_not_available, the class the swap moves use for a missing prerequisite) naming what failed =====
 -- The registration refused unless these held; an index can go between the registration and this transaction (an operator, a reconciler pass), and
@@ -129,6 +146,7 @@ BEGIN
       JOIN pg_catalog.pg_class ic ON ic.oid = x.indexrelid
       JOIN pg_catalog.pg_class tc ON tc.oid = x.indrelid
      WHERE ic.relnamespace = 'nexus'::pg_catalog.regnamespace AND ic.relname LIKE 'pci\_%'
+       AND x.indisvalid   -- the pass counts VALID indexes only: an INVALID one (a failed CREATE INDEX CONCURRENTLY) serves no query and goes with its column; judging it here would stall a move the pass registered
        AND pg_catalog.pg_get_expr(x.indpred, x.indrelid) ~ '\mcollection = '
        AND NOT EXISTS (
            SELECT 1
@@ -152,7 +170,7 @@ $p41recheck$;
 -- An object of someone else that depends on a name column this move drops (an operator's view, a policy) stops item 7 with 2BP01, and the transaction rolls back
 -- whole. By then items 4 to 6 have taken ACCESS EXCLUSIVE locks on the chunks tree and the three children (held to the end of the transaction, so a refused
 -- attempt stalls every chunk writer for its lock wait, on every retry, for as long as the object stays). This probe reads pg_depend before any lock is taken and
--- raises the same SQLSTATE (dependent_objects_still_exist, 2BP01: the move's retry rule flags it needs-an-operator at once), naming the object. It judges the
+-- raises the SQLSTATE RESTRICT would (dependent_objects_still_exist, 2BP01: the move's retry rule flags it needs-an-operator at once), naming the object. It judges the
 -- dependency kind RESTRICT refuses (normal), on the four name columns and on every leaf of chunks, and leaves out what the move itself replaces or drops first:
 -- the two views (item 3), the three name foreign keys and the copies of them on each partition of chunks (item 4), and what DROP COLUMN drops silently. The RESTRICT drops stay as the backstop for anything this misses.
 DO $p41deps$

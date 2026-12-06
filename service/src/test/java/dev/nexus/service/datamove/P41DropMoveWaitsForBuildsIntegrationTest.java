@@ -28,10 +28,13 @@ import java.util.Properties;
  * not-now, writes no failure and no retry count, leaves the move open and ends nothing, so the build runs to completion. With no build in flight the
  * move completes.
  *
- * <p>The row is registered here with the name-key drop move's own template, verification and {@code on_complete} under the P4.1 label: the subject
- * is the finisher's treatment of a move of that label whose {@code on_complete} names {@code nexus.chunks}, not Phase C's real {@code on_complete}
- * (which lands with {@link P41DropPass}; its drop of the name columns is not run here). The name keys it drops stand in as the observable that the
- * completion did or did not run.
+ * <p><b>Which rows are real</b> (fix round 2, confirm 54310 S4). The deferral test registers the REAL row ({@link P41DropMove#registerIfAbsent}: its template,
+ * verification and {@code on_complete}) and runs the real finisher with stage B declared; the deferral comes before anything of the {@code on_complete} runs, and
+ * the observable that it did not run is that the name keys and the {@code collection} column of {@code nexus.chunks} are all still there. The completion test keeps
+ * the stand-in row (the name-key drop move's own template, verification and {@code on_complete} under the P4.1 label) on purpose: this store is the product schema
+ * after the Liquibase walk only, with no worker library, so the real {@code on_complete} would refuse at its recheck (the stamp moves and the id indexes it
+ * requires are the worker's and the engine's passes'), and the subject there, that a move of that label that completes leaves no deferral run open, needs a text that
+ * completes here. The real text's completion with no build in flight is {@code P41DropMoveBuildsThroughWorkerIntegrationTest}, on a pre-drop store.
  *
  * <p><b>Written red</b>: until {@code ChunkFamily.waitsForIndexBuilds} names {@link P41DropMove#LABEL}, the finisher ENDS the in-flight build before
  * it completes, so the deferral test fails on the reason it returns and on the build being gone.
@@ -60,6 +63,10 @@ class P41DropMoveWaitsForBuildsIntegrationTest extends DataMoveIntegrationBase {
             .execute();
     }
 
+    private void registerTheRealP41Move() {
+        assertThat(P41DropMove.registerIfAbsent(ctx(), "9.9.9-p41-row23-real")).as("the real row, with the real on_complete").isTrue();
+    }
+
     private long keysPresent() {
         List<NameKeyDropMove.NameKey> all = new ArrayList<>(NameKeyDropMove.NAME_KEYS);
         all.add(NameKeyDropMove.QUEUE_KEY);
@@ -77,7 +84,7 @@ class P41DropMoveWaitsForBuildsIntegrationTest extends DataMoveIntegrationBase {
     @Test
     @Order(1)
     void aBuildInFlight_defersTheP41Completion_noFailureNoCount_theMoveStaysOpen_andTheBuildIsNotEnded() throws Exception {
-        registerTheP41Move();
+        registerTheRealP41Move();
         assertThat(ChunkFamily.touches(DataMoveRegistry.reload(ctx(), P41DropMove.LABEL).orElseThrow()))
             .as("non-vacuity: the move is chunk-family by its on_complete, so without the ruling its completion would end the build").isTrue();
         long keysBefore = keysPresent();
@@ -86,13 +93,14 @@ class P41DropMoveWaitsForBuildsIntegrationTest extends DataMoveIntegrationBase {
             assertThat(sessionsNamed(BUILDER)).as("the build is running").isEqualTo(1);
             assertThat(PciBuilders.countBuilding(ctx(), LOG)).as("non-vacuity: the detector sees one CREATE INDEX").isEqualTo(1);
 
-            var result = finish(P41DropMove.LABEL, SESSION_TABLE, List.of());
+            var result = finish(new VerifyingFinisher(new P41DropPass.Builds(true, true)), P41DropMove.LABEL, SESSION_TABLE, List.of());
 
             assertThat(result.outcome()).as("a deferral, not a completion and not a failure").isEqualTo(MoveFinisher.Outcome.BLOCKED);
             assertThat(result.failure()).as("nothing for the failure handler: no count, no page").isNull();
             assertThat(result.reason()).startsWith(WAITING).contains("running=1").contains(BEFORE_LOCKS);
             assertNothingWasWritten();
             assertThat(keysPresent()).as("on_complete did not run: no key was dropped").isEqualTo(keysBefore);
+            assertThat(PgCatalogProbes.columnExists(ctx(), "nexus", "chunks", "collection")).as("nor the name column").isTrue();
             assertThat(sessionsNamed(BUILDER)).as("the build was not ended").isEqualTo(1);
         }
         awaitNoSessions(BUILDER);

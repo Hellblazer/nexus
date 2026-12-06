@@ -104,7 +104,7 @@ class P41DropMoveStep2LegsIntegrationTest {
         taSourceIndexBefore = PgCatalogProbes.indexExists(ctx, "nexus", TA_SOURCE_INDEX);
         su.setAutoCommit(false);
         try {
-            MoveSql.runOnComplete(su, P41DropMove.onComplete());
+            P41RealDrop.apply(su);
             su.commit();
         } catch (Exception e) {
             su.rollback();

@@ -174,12 +174,21 @@ public final class DataMoveWorker implements AutoCloseable {
      */
     public static DataMoveWorker create(AdminConnection admin, DmlUtilsInstaller installer, Settings settings,
                                         String engineApplicationName, boolean singletonLockHeld) {
+        return create(admin, installer, settings, engineApplicationName, singletonLockHeld, new P41DropPass.Builds(false, false));
+    }
+
+    /**
+     * As above, declaring what this engine's build carries ({@link P41DropPass.Builds}: the same two constants the registration pass reads). The RDR-229
+     * P4.1 drop move runs only on a worker whose build declares both ({@link P41DropBuilds}); the five-argument form declares neither, so it never runs it.
+     */
+    public static DataMoveWorker create(AdminConnection admin, DmlUtilsInstaller installer, Settings settings,
+                                        String engineApplicationName, boolean singletonLockHeld, P41DropPass.Builds builds) {
         String nonce = BackendReaper.bootNonce(engineApplicationName);
         String name = APPLICATION_NAME_PREFIX + nonce;
         SecretMask.add(admin.password());   // the credential this worker connects with stays out of what it reports (Main has added it)
         return new DataMoveWorker(admin, installer, settings, name, Clock.systemUTC(),
             new MoveStates(Clock.systemUTC()), new DataMoveFailureHandler(admin, name, Clock.systemUTC()),
-            new VerifyingFinisher(), singletonLockHeld);
+            new VerifyingFinisher(builds), singletonLockHeld);
     }
 
     /** Sets what runs when a move is recorded complete; see the field. A null clears it. */
