@@ -22,7 +22,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 class MemoryHandlerBoardReadGuardTest {
 
     private static CapturingExchange dispatch(String scope, String method, String uri) throws Exception {
-        var handler = new MemoryHandler(null, null);
+        var handler = new MemoryHandler(null, null, null);
         var ex = new CapturingExchange(method, URI.create(uri), "{\"project\":\"threads\",\"title\":\"t\",\"content\":\"c\"}");
         RequestContext.set(new RequestContext.Principal("some-tenant", null, false, false, scope, "test-credential-hash"));
         try {

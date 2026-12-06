@@ -152,7 +152,7 @@ final class TenantKeyedStateTables {
             "PgVectorRepository.tenantScope", "ReaperRepository.tenantScope", "WhoamiHandler.tenantScope",
             "RemapRepository.tenantScope", "CombinedWriteService.tenantScope", "TaxonomyRepository.tenantScope", "TaxonomyAnalytics.tenantScope",
             "TupleRepository.tenantScope", "TelemetryRepository.tenantScope", "LadderRepository.tenantScope",
-            "PlanRepository.tenantScope", "MemoryRepository.tenantScope", "PipelineRepository.tenantScope",
+            "PlanRepository.tenantScope", "MemoryRepository.tenantScope", "MemoryImports.tenantScope", "PipelineRepository.tenantScope",
             "CatalogRepository.tenantScope", "CatalogLinksRepository.tenantScope", "ChashRepository.tenantScope", "AspectRepository.tenantScope",
             "ScratchRepository.tenantScope", "ManifestLabelStage.tenantScope")) {
             notKeyed.put(f, HANDLE);
