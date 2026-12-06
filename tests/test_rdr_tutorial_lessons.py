@@ -524,15 +524,24 @@ def test_the_close_filter_prints_nothing_for_the_copys_two_flips(tmp_path: Path,
     _git_in(root, "add", str(path.relative_to(root)))
     _git_in(root, "commit", "-q", "-m", "the fixture copy as lesson 1b or 6 writes it")
 
+    def raw_diff() -> str:
+        import subprocess
+
+        return subprocess.run(["git", "-C", str(root), "diff", "HEAD", "--", str(path.relative_to(root))],
+                              check=True, capture_output=True, text=True).stdout
+
     accepted = _rewrite_frontmatter_status(shipped, "accepted", "2026-12-06")
     path.write_text(accepted, encoding="utf-8")
     _git_in(root, "add", str(path.relative_to(root)))  # staged, not committed
+    # non-vacuity: the diff really holds the flip, so an empty filtered output means "dropped", not "nothing there"
+    assert "+status: accepted" in raw_diff()
     assert run_close_pipeline(root, "002") == "", "the accept flip alone"
 
     abandoned = _rewrite_frontmatter_status(accepted, "abandoned", "2026-12-06", "tutorial: the fixture copy is closed")
     assert "status: abandoned" in abandoned
     path.write_text(abandoned, encoding="utf-8")
     _git_in(root, "add", str(path.relative_to(root)))
+    assert "+status: abandoned" in raw_diff()
     assert run_close_pipeline(root, "002") == "", "accept then abandon, diffed against HEAD"
 
 

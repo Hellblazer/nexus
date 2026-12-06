@@ -152,22 +152,27 @@ If T2 record has no `epic_bead` field (user skipped planning at accept time):
 3. (The README index row is updated by the command in step 2 — no separate regen step.)
 3a. Run `nx memory gate-rollup --rdr NNN --all` with `--dry-run` first and tell the user its count; the real run (`--counted N`) gives the records a 30-day TTL and waits for their word. Nothing blocks the close without it.
 3b. **Tick or annotate every remaining `- [ ]` checkbox in the RDR body** — check it off if done, or replace with `- [deferred: <bead-id>]` / `- [waived: <reason>]`. A closed RDR with unchecked boxes reads as hidden scope loss to every future audit.
-4. **Scoped conditional reindex** — if the RDR body changed during close (e.g. divergence notes added, post-mortem link inserted, or any text outside the frontmatter block modified), run `nx index rdr` **scoped to the single RDR file**, NOT the whole corpus:
+4. **Scoped conditional reindex** — if the RDR body changed during close (e.g. divergence notes added, post-mortem link inserted, or any text outside the frontmatter block modified), run `nx index rdr` **scoped to the single RDR file**, NOT the whole corpus. A frontmatter-only edit (status/closed_date/close_reason) needs no reindex: the chunk text is unchanged. This check resolves the file (`$f`) and decides:
 
    ```bash
-   nx index rdr docs/rdr/rdr-NNN-<slug>.md
+   # RDR_DIR as in Path Detection; NNN is the zero-padded number. One file, in any of the three name styles
+   # (NNN-slug.md, RDR-NNN-slug.md, rdr-NNN-slug.md); stop unless exactly one matches.
+   f=$(ls -d "$RDR_DIR"/NNN-*.md "$RDR_DIR"/[Rr][Dd][Rr]-NNN-*.md 2>/dev/null)
+   [ -n "$f" ] && [ "$(echo "$f" | wc -l)" -eq 1 ] || { echo "STOP: expected one RDR file for NNN, found: ${f:-none}"; exit 1; }
+   # Step 2's set-status leaves an uncommitted flip, so an empty diff means look, not skip.
+   git diff HEAD -- "$f" | grep -q . || { echo "STOP: no diff against HEAD for $f (no change, untracked, or already committed)"; exit 1; }
+   git diff HEAD -- "$f" | sed -n '/^@@/,$p' | grep -Ev '^[+-][a-z_-]+:( |[[:space:]]*$)' | grep -E '^[+-]' | head -1
+   # The signal is the output, not the exit status (under pipefail the last grep exits 1 on a skip).
+   # The sed keeps the lines from the first hunk on, so the `--- a/..` and `+++ b/..` file headers never reach the filter.
+   # The filter drops a changed `key: value` line, a key with a hyphen (`reviewed-by`) and a key left empty (`accepted_date:`).
+   # A diff has no frontmatter boundary, so a body line written `word: text` or `word:` at column 0 is dropped too.
+   # Prints nothing → frontmatter-only → skip.
+   # Prints a line → body changed → run the single-file reindex below.
+   # Prints STOP → no single file or no diff to read: look, do not skip.
    ```
 
-   A frontmatter-only edit (status/closed_date/close_reason) needs no reindex: the chunk text is unchanged. Check with:
-
    ```bash
-   # If the diff is wholly inside the frontmatter block, skip the reindex.
-   git diff HEAD -- docs/rdr/rdr-NNN-*.md | sed -n '/^@@/,$p' | grep -v '^[+-]---' | grep -Ev '^[+-][a-z_-]+:( |$)' | grep -E '^[+-]' | head -1
-   # The sed keeps the lines from the first hunk on, so the `--- a/..` and `+++ b/..` file headers never reach the filters.
-   # The key filter drops a changed `key: value` line, a key with a hyphen (`reviewed-by`) and a key left empty (`accepted_date:`).
-   # A diff has no frontmatter boundary, so a body line written as `word: text` at column 0 is dropped too.
-   # Prints nothing → frontmatter-only → skip.
-   # Prints lines → body changed → run the single-file `nx index rdr <path>`.
+   nx index rdr "$f"
    ```
 
    **Do NOT run the directory form `nx index rdr` (no argument)** at close time: it walks the whole corpus. The file form takes only the target RDR.
@@ -260,7 +265,7 @@ Renamed chunks lack `category="rdr_postmortem"`; they stay findable by their `ta
 2. Offer post-mortem (useful for capturing what was learned, even from abandoned work)
 3. Update T2 record with close reason — record the reason text (e.g. "reverted") even though the file status written in step 4 is always `abandoned`.
 4. **Flip the file frontmatter + README via the CLI (do NOT hand-edit):** run `nx rdr set-status NNN abandoned`. Code-enforced — same ledger-drift fix as the Implemented flow. (`reverted` is not a valid `set-status` target — the CLI exits 2 on it; the T2 reason from step 3 is where "reverted" is recorded.)
-5. **Scoped conditional reindex** — if the RDR body changed, run `nx index rdr docs/rdr/rdr-NNN-<slug>.md` (single-file form). A frontmatter-only `status: abandoned` flip does not warrant a reindex. Apply the same diff check from Step 4 of the Implemented flow.
+5. **Scoped conditional reindex** — if the RDR body changed, run `nx index rdr "$f"` (single-file form), with `$f` resolved and the diff checked by the Step 4 block of the Implemented flow. A frontmatter-only `status: abandoned` flip does not warrant a reindex.
 6. Archive post-mortem (if created) to the conformant knowledge collection via Step 6 of the Implemented flow: same `{repo}-rdr-research` subject, same `category="rdr_postmortem"` stamp.
 7. (README index row is updated by `set-status` in step 4 — no separate regen.)
 
@@ -275,7 +280,7 @@ Renamed chunks lack `category="rdr_postmortem"`; they stay findable by their `ta
 3. **Flip the old RDR's file status + README via the CLI:** run `nx rdr set-status MMM superseded` (code-enforced; do NOT hand-edit the `status:` line itself — the frontmatter edit in step 2 is the only direct edit, and it comes first). The README index cell is written as "Superseded by RDR-NNN" automatically, reading the `superseded_by` key from step 2. Then cross-link both RDRs (bidirectional):
    - **Old RDR**: In T2, set `superseded_by: "RDR-NNN"` (the T2 record; separate from the frontmatter key already written in step 2). In markdown BODY (below the frontmatter fence), add a "Superseded by RDR-NNN" note.
    - **New RDR**: In T2, set `supersedes: "MMM"`. In markdown, add "Supersedes RDR-MMM" note
-4. **Scoped reindex** — this flow typically DOES warrant a reindex because the markdown notes added in step 3 live in the RDR body. Run the single-file form: `nx index rdr docs/rdr/rdr-NNN-<slug>.md` on the OLD RDR, and separately on the NEW RDR. Two files → two single-file invocations. Do NOT run the whole-corpus form.
+4. **Scoped reindex** — this flow typically DOES warrant a reindex because the markdown notes added in step 3 live in the RDR body. Run the single-file form, `nx index rdr "$f"`, with `$f` resolved as in the Step 4 block of the Implemented flow (its `ls -d` line), on the OLD RDR's file, and separately on the NEW RDR's file. Two files → two single-file invocations. Do NOT run the whole-corpus form.
 5. **Catalog link** (if catalog initialized): Create `supersedes` link in the catalog so the graph reflects the relationship:
    ```
    # Find both RDRs by title in catalog
