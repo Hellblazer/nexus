@@ -44,27 +44,27 @@ service/src/main/java/dev/nexus/service/db/CatalogRepository.java	10779	catalog_
 service/src/main/java/dev/nexus/service/db/CatalogRepository.java	10812	catalog_collections	name	select	jooq	-
 service/src/main/java/dev/nexus/service/db/CatalogRepository.java	10823	catalog_collections	name	where	jooq	-
 service/src/main/java/dev/nexus/service/db/CatalogRepository.java	10858	catalog_collections	name	where	jooq	-
-service/src/main/java/dev/nexus/service/db/CatalogRepository.java	10877	catalog_collections	name	select	jooq	-
-service/src/main/java/dev/nexus/service/db/CatalogRepository.java	10890	catalog_collections	name	result	jooq	-
-service/src/main/java/dev/nexus/service/db/CatalogRepository.java	11039	catalog_collections	name	select	jooq	-
-service/src/main/java/dev/nexus/service/db/CatalogRepository.java	11079	catalog_collections	name	order_by	jooq	-
-service/src/main/java/dev/nexus/service/db/CatalogRepository.java	11102	catalog_collections	name	where	jooq	-
-service/src/main/java/dev/nexus/service/db/CatalogRepository.java	12409	catalog_collections	name	select	jooq	-
-service/src/main/java/dev/nexus/service/db/CatalogRepository.java	12748	collection_health_meta	collection	where	jooq	not in p31-checks
-service/src/main/java/dev/nexus/service/db/CatalogRepository.java	12992	catalog_collections	name	where	jooq	-
-service/src/main/java/dev/nexus/service/db/CatalogRepository.java	13010	collection_doc_counts	physical_collection	select	jooq	not in p31-checks
-service/src/main/java/dev/nexus/service/db/CatalogRepository.java	13847	catalog_collections	name	on_conflict	jooq	-
-service/src/main/java/dev/nexus/service/db/CatalogRepository.java	13850	catalog_collections	name	returning	jooq	-
-service/src/main/java/dev/nexus/service/db/CatalogRepository.java	13851	catalog_collections	name	result	jooq	-
-service/src/main/java/dev/nexus/service/db/CatalogRepository.java	13883	catalog_collections	name	select	jooq	-
-service/src/main/java/dev/nexus/service/db/CatalogRepository.java	13885	catalog_collections	name	where	jooq	-
-service/src/main/java/dev/nexus/service/db/CatalogRepository.java	13886	catalog_collections	name	result	jooq	-
-service/src/main/java/dev/nexus/service/db/CatalogRepository.java	13954	catalog_collections	name	on_conflict	jooq	-
-service/src/main/java/dev/nexus/service/db/CatalogRepository.java	13957	catalog_collections	name	returning	jooq	-
-service/src/main/java/dev/nexus/service/db/CatalogRepository.java	13958	catalog_collections	name	result	jooq	-
-service/src/main/java/dev/nexus/service/db/CatalogRepository.java	14983	gc_audit	collection	expr	jooq	-
+service/src/main/java/dev/nexus/service/db/CatalogRepository.java	10878	catalog_collections	name	select	jooq	-
+service/src/main/java/dev/nexus/service/db/CatalogRepository.java	10891	catalog_collections	name	result	jooq	-
+service/src/main/java/dev/nexus/service/db/CatalogRepository.java	11040	catalog_collections	name	select	jooq	-
+service/src/main/java/dev/nexus/service/db/CatalogRepository.java	11080	catalog_collections	name	order_by	jooq	-
+service/src/main/java/dev/nexus/service/db/CatalogRepository.java	11103	catalog_collections	name	where	jooq	-
+service/src/main/java/dev/nexus/service/db/CatalogRepository.java	12410	catalog_collections	name	select	jooq	-
+service/src/main/java/dev/nexus/service/db/CatalogRepository.java	12749	collection_health_meta	collection	where	jooq	not in p31-checks
+service/src/main/java/dev/nexus/service/db/CatalogRepository.java	12993	catalog_collections	name	where	jooq	-
+service/src/main/java/dev/nexus/service/db/CatalogRepository.java	13011	collection_doc_counts	physical_collection	select	jooq	not in p31-checks
+service/src/main/java/dev/nexus/service/db/CatalogRepository.java	13848	catalog_collections	name	on_conflict	jooq	-
+service/src/main/java/dev/nexus/service/db/CatalogRepository.java	13851	catalog_collections	name	returning	jooq	-
+service/src/main/java/dev/nexus/service/db/CatalogRepository.java	13852	catalog_collections	name	result	jooq	-
+service/src/main/java/dev/nexus/service/db/CatalogRepository.java	13884	catalog_collections	name	select	jooq	-
+service/src/main/java/dev/nexus/service/db/CatalogRepository.java	13886	catalog_collections	name	where	jooq	-
+service/src/main/java/dev/nexus/service/db/CatalogRepository.java	13887	catalog_collections	name	result	jooq	-
+service/src/main/java/dev/nexus/service/db/CatalogRepository.java	13955	catalog_collections	name	on_conflict	jooq	-
+service/src/main/java/dev/nexus/service/db/CatalogRepository.java	13958	catalog_collections	name	returning	jooq	-
+service/src/main/java/dev/nexus/service/db/CatalogRepository.java	13959	catalog_collections	name	result	jooq	-
 service/src/main/java/dev/nexus/service/db/CatalogRepository.java	14984	gc_audit	collection	expr	jooq	-
-service/src/main/java/dev/nexus/service/db/CatalogRepository.java	14986	gc_audit	collection	select	jooq	-
+service/src/main/java/dev/nexus/service/db/CatalogRepository.java	14985	gc_audit	collection	expr	jooq	-
+service/src/main/java/dev/nexus/service/db/CatalogRepository.java	14987	gc_audit	collection	select	jooq	-
 service/src/main/java/dev/nexus/service/db/CatalogSensitiveLocatorReads.java	67	catalog_documents	physical_collection	expr	alias	-
 service/src/main/java/dev/nexus/service/db/CatalogSensitiveReads.java	74	catalog_documents	physical_collection	expr	jooq	-
 service/src/main/java/dev/nexus/service/db/ChashRepository.java	108	catalog_collections	name	select	jooq	-

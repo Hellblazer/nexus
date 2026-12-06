@@ -4,9 +4,12 @@ package dev.nexus.service;
 
 import static dev.nexus.service.jooq.nexus.Tables.CATALOG_COLLECTIONS;
 import static dev.nexus.service.jooq.nexus.Tables.CATALOG_DOCUMENTS;
+import static dev.nexus.service.jooq.nexus.Tables.CHUNKS;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import dev.nexus.service.db.CatalogRepository;
+import dev.nexus.service.db.CollectionRetiredIdException;
 import org.jooq.DSLContext;
 import org.jooq.impl.DSL;
 import org.jooq.impl.SQLDataType;
@@ -143,5 +146,44 @@ class Rdr229P41Step5SharedLabelWritersIntegrationTest {
         assertThat(exists(723_001L)).isFalse();
         assertThat(exists(723_002L)).as("the tombstone holds nothing and goes").isFalse();
         assertThat(exists(723_003L)).as("C and its chunk are untouched").isTrue();
+    }
+
+    // -- the delete by id (marlowe's question: is the purge scoped by the id or the label?) ------------------------------------
+
+    private int chunks(long id) {
+        return env.su(ctx -> ctx.fetchCount(CHUNKS, CHUNKS.TENANT_ID.eq(TENANT).and(CHUNKS.COLLECTION_ID.eq(id))));
+    }
+
+    @Test
+    void aDeleteByTheIdOfATombstoneIsRefusedAndPurgesNothingOfTheLiveRowThatTookItsLabel() {
+        env.su(ctx -> {
+            row(ctx, 724_001L, "di-b", "di-b-owner", null);
+            row(ctx, 724_002L, "di-a", "di-a-old-owner", 724_001L);   // T: a tombstone of label di-a
+            row(ctx, 724_003L, "di-a", "di-a-new-owner", null);       // C: the live row that took the label, with a chunk
+            return null;
+        });
+        env.chunk(TENANT, 724_003L, "ef".repeat(32));
+        env.chunk(TENANT, 724_002L, "01".repeat(32));
+        assertThatThrownBy(() -> repo.deleteCollectionById(TENANT, "di-a", 724_002L, false)).isInstanceOf(CollectionRetiredIdException.class);
+        assertThat(chunks(724_003L)).as("the live row's chunk is untouched by a delete of the tombstone's id").isEqualTo(1);
+        assertThat(chunks(724_002L)).as("and so is the tombstone's own").isEqualTo(1);
+        assertThat(exists(724_002L) && exists(724_003L)).isTrue();
+    }
+
+    @Test
+    void aDeleteByTheIdOfTheLiveRowPurgesThatRowsChunksAndLeavesTheTombstonesOfItsLabel() {
+        env.su(ctx -> {
+            row(ctx, 725_001L, "dj-b", "dj-b-owner", null);
+            row(ctx, 725_002L, "dj-a", "dj-a-old-owner", 725_001L);
+            row(ctx, 725_003L, "dj-a", "dj-a-new-owner", null);
+            return null;
+        });
+        env.chunk(TENANT, 725_003L, "23".repeat(32));
+        env.chunk(TENANT, 725_002L, "45".repeat(32));
+        repo.deleteCollectionById(TENANT, "dj-a", 725_003L, false);
+        assertThat(chunks(725_003L)).as("the purge is of the id: the live row's chunk is gone").isZero();
+        assertThat(chunks(725_002L)).as("the tombstone's chunk, which bears the same label, is not reached").isEqualTo(1);
+        assertThat(exists(725_003L)).as("the live row is deleted").isFalse();
+        assertThat(exists(725_002L)).as("the tombstone holds content and stays").isTrue();
     }
 }
