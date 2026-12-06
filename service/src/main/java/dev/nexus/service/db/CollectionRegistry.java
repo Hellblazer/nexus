@@ -188,7 +188,7 @@ public final class CollectionRegistry {
     /**
      * The order in which a label held by several rows resolves to one: the live row first, then the NEWEST tombstone (linda's
      * corrected Q3 ruling, 2026-11-23: no resolver filters strictly to live in Phase 3). "Live" means not superseded,
-     * {@code superseded_by = ''} and {@code superseded_by_id IS NULL}, and not {@code lifecycle_state = 'live'}: a quarantined or
+     * {@code superseded_by_id IS NULL} (P4.0 stage B: the id alone; P4.1 drops {@code superseded_by}), and not {@code lifecycle_state = 'live'}: a quarantined or
      * trashed row that is not superseded still holds its label. Every label read that must pick one row ({@link #resolveLabel},
      * {@link #lifecycleState}, {@code CollectionPurgeScope#resolve}) orders by this and takes the first row, so the rule is
      * written once and a change to what "live" means is a change here. A by-id read selects one row by its key and needs no order.
@@ -199,7 +199,7 @@ public final class CollectionRegistry {
 
     /** The one definition of "live" for a label read: the row names no successor ({@link #labelResolutionOrder}). */
     public static Condition notSuperseded() {
-        return CATALOG_COLLECTIONS.SUPERSEDED_BY.eq("").and(CATALOG_COLLECTIONS.SUPERSEDED_BY_ID.isNull());
+        return CATALOG_COLLECTIONS.SUPERSEDED_BY_ID.isNull();   // by the id alone (RDR-229 P4.0 stage B: P4.1 drops superseded_by; the registry CHECK makes the id exact)
     }
 
     // ---- the id-keyed API (RDR-229 P3.5a) -------------------------------------------------------------------------------

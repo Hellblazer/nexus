@@ -557,7 +557,6 @@ final class CollectionRouteCensus {
         java.util.Map.entry("db/CollectionIds.java", new Resolving(1, "the write transaction's registry check: CollectionIds.require reads the row FOR KEY SHARE through CollectionRegistry.requireForWrite")),
         java.util.Map.entry("db/CollectionIdReads.java", new Resolving(1, "the id-keyed reads' label-to-id subselect: the id the request named, else the live row's")),
         java.util.Map.entry("db/CollectionKey.java", new Resolving(6, "the taxonomy, aspect, pipeline and remap rows' id-keyed predicates")),
-        java.util.Map.entry("db/CollectionRehomeScope.java", new Resolving(1, "the /v1/catalog/collections/rehome routes: the target label's registry id")),
         java.util.Map.entry("db/CollectionTombstones.java", new Resolving(3, "the collection delete and supersede routes; repointTombstones reads the successor row by id (no production caller, no route)")),
         java.util.Map.entry("db/CombinedWriteService.java", new Resolving(6, "the manifest write, append and write_many routes; the metadata refresh transaction's registry check (requireWritable) is the sixth")),
         java.util.Map.entry("db/DepartedWriterSpans.java", new Resolving(1, "the manifest write routes' departed-writer fill")),

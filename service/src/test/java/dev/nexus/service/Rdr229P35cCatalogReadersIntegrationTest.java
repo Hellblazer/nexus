@@ -147,9 +147,10 @@ class Rdr229P35cCatalogReadersIntegrationTest extends AtomicWriteTestBase {
         assertThat(gated.chashesForCollection(TENANT, r.oldLabel())).as("before: by name").containsExactly(r.chash());
         assertThat(gated.chashesForCollection(TENANT, r.newLabel())).isEmpty();
         assertThat(gated.getManifest(TENANT, r.doc())).extracting(m -> m.get("collection")).containsExactly(r.oldLabel());
-        assertThat(gated.collectionDocCountsIncludingDeleted(TENANT)).containsKey(r.oldLabel()).doesNotContainKey(r.newLabel());
-        assertThat(gated.distinctDocCollections(TENANT)).contains(r.oldLabel()).doesNotContain(r.newLabel());
-        assertThat(gated.rehomeStatus(TENANT, r.newLabel()).remainingChunks()).isZero();
+        // RDR-229 P4.0 (nexus-p2m1x.34): the document label readers are id-only, the registry's label before the latch too
+        assertThat(gated.collectionDocCountsIncludingDeleted(TENANT)).containsKey(r.newLabel()).doesNotContainKey(r.oldLabel());
+        assertThat(gated.distinctDocCollections(TENANT)).contains(r.newLabel()).doesNotContain(r.oldLabel());
+        assertThat(gated.rehomeStatus(TENANT, r.newLabel()).remainingChunks()).as("the re-home status is by id before the latch too").isEqualTo(1);
 
         latched.set(true);
         assertThat(gated.chashesForCollection(TENANT, r.newLabel())).as("from the latch: by id").containsExactly(r.chash());
@@ -267,12 +268,13 @@ class Rdr229P35cCatalogReadersIntegrationTest extends AtomicWriteTestBase {
         Renamed r = renamedCollection();
         String title = "atomic-write-" + r.doc();
 
+        // RDR-229 P4.0 (nexus-p2m1x.34): the document readers name no label column, so the label is the registry's whatever the latch says
         latched.set(false);
         assertThat(gated.documentsByTitle(TENANT, title, null, null, null)).extracting(m -> m.get("physical_collection"))
-            .containsExactly(r.oldLabel());
+            .containsExactly(r.newLabel());
 
         latched.set(true);
-        assertThat(gated.documentsByTitle(TENANT, title, null, null, null)).as("after the latch the label, not the stale name")
+        assertThat(gated.documentsByTitle(TENANT, title, null, null, null)).as("and after the latch the same label")
             .extracting(m -> m.get("physical_collection")).containsExactly(r.newLabel());
     }
 
