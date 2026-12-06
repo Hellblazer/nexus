@@ -29,13 +29,14 @@ import java.util.Map;
  */
 class A5SharedLabelRegistryTest extends SharedLabelTestBase {
 
-    private static final String BGE = "bge-base-en-v15-768";
+    private static final String BGE = "bge-base-en-v15-768";   // another registered model than SharedLabelTestBase.MODEL
 
     // ---- CollectionRenameChecks.shared: the source ---------------------------------------------------------------------------------
 
     @Test
     void renameSourceChecksReadTheLiveHolderOfASharedLabel() throws Exception {
-        Shared s = sharedLabel("rs", "rs-owner-t", "rs-owner-l");
+        // the tombstone is of another model than the live holder: the model-token check passes only when the live holder is the row read
+        Shared s = sharedLabelOfModels("rs", "rs-owner-t", BGE, "rs-owner-l", MODEL);
         String newName = label("rs-new");
 
         boolean targetRowExists = tenantScope.withTenant(TENANT,
@@ -44,21 +45,31 @@ class A5SharedLabelRegistryTest extends SharedLabelTestBase {
         assertThat(targetRowExists).as("the new label has no row").isFalse();
     }
 
+    @Test
+    void renameSourceChecksRefuseAModelTokenThatDisagreesWithTheLiveHolder_notTheTombstone() throws Exception {
+        Shared s = sharedLabelOfModels("rs2", "rs2-owner-t", BGE, "rs2-owner-l", MODEL);
+
+        assertThatThrownBy(() -> tenantScope.withTenant(TENANT,
+            ctx -> CollectionRenameChecks.shared(repo, ctx, TENANT, s.label(), label("rs2-new"), null, BGE)))
+            .as("the token names the tombstone's model; the source is the live holder, which is another")
+            .isInstanceOf(CollectionModelMismatchException.class);
+    }
+
     // ---- CollectionRenameChecks.target: the retired target ---------------------------------------------------------------------------
 
     @Test
     void renameTargetHeldByTwoTombstonesIsRevivedFromTheNewestOne() throws Exception {
-        String successor = label("rt-succ");
-        long succId = registerLive(successor, "rt-owner-s");
+        String olderSuccessor = label("rt-succ1"), newerSuccessor = label("rt-succ2");
+        long olderId = registerLive(olderSuccessor, "rt-owner-s1"), newerId = registerLive(newerSuccessor, "rt-owner-s2");
         Shared s = sharedLabel("rt", "rt-owner-a", "rt-owner-b");
-        // both rows of the target label are retired (the live one is retired to the same successor): two tombstones share the label
-        retire(s.liveId(), succId, successor);
-        retire(s.tombstoneId(), succId, successor);
+        // both rows of the target label are retired, to different successors: two tombstones share the label, and the newer (the higher id) is the one revived
+        retire(s.liveId(), olderId, olderSuccessor);
+        retire(s.tombstoneId(), newerId, newerSuccessor);
 
         Boolean exists = tenantScope.withTenant(TENANT,
-            ctx -> CollectionRenameChecks.target(repo, ctx, TENANT, s.label(), successor));
+            ctx -> CollectionRenameChecks.target(repo, ctx, TENANT, s.label(), newerSuccessor));
 
-        assertThat(exists).as("the retired target exists and its successor is the one the caller observed").isTrue();
+        assertThat(exists).as("the retired target exists and its newest tombstone's successor is the one the caller observed").isTrue();
     }
 
     // ---- CollectionTombstones.supersede, the label arm -----------------------------------------------------------------------------
@@ -82,7 +93,7 @@ class A5SharedLabelRegistryTest extends SharedLabelTestBase {
     }
 
     @Test
-    void supersedeByLabelOfAnAlreadyRetiredLabelWithNoLiveHolderStaysOneRow() throws Exception {
+    void supersedeByLabelOfALabelWhoseTwoTombstonesAreAtTheTargetCountsOneRow() throws Exception {
         String target = label("sup2-target");
         long targetId = registerLive(target, "sup2-owner-x");
         Shared s = sharedLabel("sup2", "sup2-owner-t", "sup2-owner-l");
@@ -92,8 +103,8 @@ class A5SharedLabelRegistryTest extends SharedLabelTestBase {
         int n = tenantScope.withTenant(TENANT,
             ctx -> CollectionTombstones.supersede(ctx, TENANT, s.label(), target, targetId, Gate3.never()));
 
-        // the retry of a rename whose source is already retired to this target changes nothing, whichever tombstone answers it
-        assertThat(n).as("the retry is answered by the label's tombstones, never more than the rows it names").isBetween(1, 2);
+        // the retry of a rename whose source is already retired to this target changes nothing, and only the newest tombstone answers it
+        assertThat(n).as("one row answers the retry, not both tombstones").isEqualTo(1);
     }
 
     // ---- CombinedWriteService.requireModelSiblings (via moveDocsCombined) ----------------------------------------------------------

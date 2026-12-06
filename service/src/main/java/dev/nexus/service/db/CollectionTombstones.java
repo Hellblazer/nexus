@@ -278,9 +278,11 @@ public final class CollectionTombstones {
         if (sourceId == null) {
             // RDR-229 P4.1 A5: a request by label means the label's live holder. A tombstone already at this target answers a retry only when no
             // live row holds the label; with one, matching both would update two rows and the row count would stop meaning one.
+            // only the newest tombstone answers it, so the count stays one when several tombstones of the label are at the target
             var other = CATALOG_COLLECTIONS.as("holder");
             alreadyThis = alreadyThis.and(DSL.notExists(DSL.selectOne().from(other)
-                .where(other.TENANT_ID.eq(tenant)).and(other.NAME.eq(name)).and(RegistryLive.of(other))));
+                .where(other.TENANT_ID.eq(tenant)).and(other.NAME.eq(name))
+                .and(RegistryLive.of(other).or(other.COLLECTION_ID.gt(CATALOG_COLLECTIONS.COLLECTION_ID)))));
         }
         // RDR-229 P4.1 A3b: once the column is gone (RegistryLive.writeIdOnly) the retire writes the successor's id and no label text
         boolean idOnly = RegistryLive.writeIdOnly(ctx);
@@ -298,7 +300,7 @@ public final class CollectionTombstones {
             .where(CATALOG_COLLECTIONS.TENANT_ID.eq(tenant)
                 .and(CATALOG_COLLECTIONS.NAME.eq(name))
                 // a request by id retires the row of that id and no other row that bears the label (row 16, code 5); a request by label
-                // takes the label's live holder (and answers a retry only where no live row holds it: alreadyThis above), as a tombstone may share the label from step 5
+                // takes the label's live holder (and answers a retry only where no live row holds it and as the newest tombstone: alreadyThis above), as a tombstone may share the label from step 5
                 .and(sourceId == null ? DSL.trueCondition() : CATALOG_COLLECTIONS.COLLECTION_ID.eq(sourceId))
                 // nexus-cecqy / nexus-0svvu / nexus-2sovp: LOAD-BEARING, do not weaken or remove this conjunct.
                 // It is the one source of the DIFFERENT-target refusal: the loser of a concurrent supersede to
