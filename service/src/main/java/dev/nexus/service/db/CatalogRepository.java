@@ -13806,15 +13806,17 @@ public final class CatalogRepository {
                 for (var e : stateCount.entrySet()) {
                     if (e.getValue() > 1) {
                         String label = e.getKey().substring(0, e.getKey().indexOf('\u0000'));
-                        refusals.refuseDuplicate(label, "the file sends " + e.getValue() + " " + (e.getKey().endsWith("\u0000t") ? "tombstones" : "live rows")
-                            + " of this label; the import cannot tell them apart without an id");
+                        refusals.refuseDuplicate(label, e.getKey().endsWith("\u0000t"), "the file sends " + e.getValue()
+                            + " of this label and state; the import cannot tell them apart without an id");
                     }
                 }
             }
+            // a row is refused for its label (the rules below) or, after step 5, for its (label, state) alone: a duplicated state does not refuse the label's other state
+            final java.util.function.Predicate<Map<String, Object>> refusedRow = c -> refusals.refuses(s(c, "name")) || (idOnly && refusals.refusesState(existenceKey(true, c)));
             // RDR-229 P3.6 and item 10: a NUL or a lone surrogate cannot be bound into the lookups below (a database
             // error, not a 400); the row is refused, the batch goes on.
             List<Map<String, Object>> deduped = List.copyOf(
-                refusals.keepStorable(unique.values().stream().filter(c -> !refusals.refuses(s(c, "name"))).toList(), c -> s(c, "name")));
+                refusals.keepStorable(unique.values().stream().filter(c -> !refusedRow.test(c)).toList(), c -> s(c, "name")));
 
             // RDR-229 P2.5 (review S-import): the model_version and lifecycle_state checks judge a row that will be
             // INSERTed. A name already registered is a no-op (ON CONFLICT DO NOTHING), so it is left out here and
@@ -13827,14 +13829,14 @@ public final class CatalogRepository {
             // is refused alone, never the minted-form clause (an import carries another install's labels, engine-minted ones included) and never
             // an existing row (skipped here). A row refused for its label is judged by no later check.
             List<Map<String, Object>> shaped = refusals.keepImportable(
-                deduped.stream().filter(c -> !refusals.refuses(s(c, "name")) && !existing.contains(existenceKey(idOnly, c))).toList(), c -> s(c, "name"));
+                deduped.stream().filter(c -> !refusedRow.test(c) && !existing.contains(existenceKey(idOnly, c))).toList(), c -> s(c, "name"));
             // nexus-3fsyx: validate the WHOLE deduped batch before any chunk's INSERT
             // executes, mirroring doImportCollection's single-row guard -- a row with no
             // content_type refuses the batch atomically (nothing lands) rather than
             // letting rows preceding it land in an earlier chunk before a later chunk's
             // CheckViolation aborts the call. A row refused for its label is not judged.
             for (var coll : deduped) {
-                if (refusals.refuses(s(coll, "name"))) continue;  // refused for its label: judged by no other check
+                if (refusedRow.test(coll)) continue;  // refused (for its label, or as a duplicated state): judged by no other check
                 String batchContentType = s(coll, "content_type");
                 if (batchContentType == null || batchContentType.isBlank()) {
                     throw new EmbeddingProfileConflictException(
@@ -13895,7 +13897,7 @@ public final class CatalogRepository {
             refused.forEach(r -> log.warn("event=collection_import_label_refused tenant={} rule={} label_chars={}",
                 tenant, r.rule(), r.name().length()));
             return new ImportCollectionsResult(
-                (int) rows.stream().filter(c -> !refusals.refuses(s(c, "name"))).count(), corrected, refused);
+                (int) rows.stream().filter(c -> !refusedRow.test(c)).count(), corrected, refused);
         }), ctx -> CollectionMint.refuseLiveTupleConflicts(ctx, tenant, freshRows.get(), gate3));
     }
 
@@ -13937,8 +13939,8 @@ public final class CatalogRepository {
                 String key = r.value1() + "\u0000" + (Boolean.TRUE.equals(r.value2()) ? "t" : "l");
                 out.add(key);
                 if (r.value3() > 1 && incoming.contains(key)) {
-                    refusals.refuseDuplicate(r.value1(), "the registry already holds " + r.value3() + (Boolean.TRUE.equals(r.value2()) ? " tombstones" : " live rows")
-                        + " of this label; the import cannot tell which one the row is without an id");
+                    refusals.refuseDuplicate(r.value1(), Boolean.TRUE.equals(r.value2()), "the registry already holds " + r.value3()
+                        + " of this label and state; the import cannot tell which one the row is without an id");
                 }
             }
         }
@@ -14006,7 +14008,7 @@ public final class CatalogRepository {
             // RDR-229 P4.1 step 5 (restore-ids, A5): a label held only as a tombstone does not skip a live row; the state decides, as in the batch
             var duplicates = new ImportLabelRefusals();
             Set<String> held = existingRowsByState(ctx, tenant, List.of(coll), duplicates);
-            if (duplicates.refuses(s(coll, "name"))) {
+            if (duplicates.refusesState(existenceKey(true, coll))) {
                 throw new IllegalArgumentException("collection '" + s(coll, "name") + "' is refused (" + ImportLabelRefusals.DUPLICATE_RULE
                     + "): the registry holds two rows of this label and state, and the import cannot tell which one the row is without an id");
             }
