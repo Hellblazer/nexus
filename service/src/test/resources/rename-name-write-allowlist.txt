@@ -10,7 +10,6 @@
 # Format: <file> | <count> | <site text> | <reason>
 CatalogRepository.java | 3 | .set(CATALOG_DOCUMENTS.PHYSICAL_COLLECTION, EX_DOC_PCOLL) | document upserts and imports: the document's own collection
 CatalogRepository.java | 1 | .set(GC_AUDIT.COLLECTION, auditLabel) | the gc audit row names the collection it audited, by the current label of the registry row the delete locked
-CatalogMoves.java | 1 | .set(DOCUMENT_HIGHLIGHTS.COLLECTION, label) | rekeyHighlights from gate 3 writes the locked registry row's current label beside its id (a label copy, no rename)
 CollectionMint.java | 1 | .set(CATALOG_COLLECTIONS.NAME, choice.label()) | a mint names a NEW registry row (an insert), not a rename of an existing one
 TelemetryRepository.java | 1 | .set(HOOK_FAILURES.COLLECTION, str(collection)) | hook failure imports carry their own collection
 TelemetryRepository.java | 1 | .set(HOOK_FAILURES.COLLECTION, CollectionIds.historyLabel(ctx, tenant, str(collection))) | a hook failure row names the collection by the current label of the row its id names (a history write, never locked)

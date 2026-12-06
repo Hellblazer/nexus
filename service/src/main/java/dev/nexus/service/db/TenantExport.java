@@ -504,10 +504,9 @@ public final class TenantExport {
             .seeded(true, true, "code").seeded(true, true, "unknown")
             .build(),
         data("catalog_documents")
-            // RDR-229 P4.1 step 0, A3a (vectors-090): each table with a collection name column has a trg_<table>_name_from_id BEFORE INSERT OR UPDATE row
-            // trigger that sets the name from the registry by id only when the name is NULL or empty (or an UPDATE moves the id and leaves the name). An exported
-            // row carries both, so a load replaces nothing.
-            .trigger("trg_catalog_documents_name_from_id", "BEFORE INSERT OR UPDATE FOR EACH ROW")
+            // RDR-229 P4.1 step 0, A3a (vectors-090) gave each table with a collection name column a trg_<table>_name_from_id BEFORE INSERT OR UPDATE row trigger. The ten
+            // tables of step 4 (vectors-094) that had one drop it with the name column, so none declares it: TenantExportRegistryParityP41Test counts the live
+            // one for none of them until the changeset applies. The chunk family's four (chunks, catalog_document_chunks, chunk_orphaned_at, topic_assignments) stay declared.
             .pk("tenant_id text", "tumbler text")
             // catalog-044's owner trigger reads catalog_owners and rewrites catalog_collections.owner_id.
             .trigger("catalog_documents_owner_to_collection",
@@ -574,7 +573,6 @@ public final class TenantExport {
             .notRefs("metadata")
             .build(),
         data("document_aspects")
-            .trigger("trg_document_aspects_name_from_id", "BEFORE INSERT OR UPDATE FOR EACH ROW")
             .pk("id bigint").reassigned("id")
             .fk("tenant_id,collection", "catalog_collections", "tenant_id,name")
             .fk("tenant_id,doc_id", "catalog_documents", "tenant_id,tumbler")
@@ -585,7 +583,6 @@ public final class TenantExport {
             .importComputedRef("tenant_id,collection_id", "catalog_collections", "tenant_id,collection_id")
             .build(),
         data("document_highlights")
-            .trigger("trg_document_highlights_name_from_id", "BEFORE INSERT OR UPDATE FOR EACH ROW")
             .pk("id bigint").reassigned("id")
             .fk("tenant_id,collection", "catalog_collections", "tenant_id,name")
             .fk("tenant_id,doc_id", "catalog_documents", "tenant_id,tumbler")
@@ -610,7 +607,6 @@ public final class TenantExport {
             .build(),
         // ── taxonomy ──
         data("topics")
-            .trigger("trg_topics_name_from_id", "BEFORE INSERT OR UPDATE FOR EACH ROW")
             .pk("id bigint").reassigned("id")
             .fk("tenant_id,parent_id", "topics", "tenant_id,id")
             .fk("tenant_id,collection", "catalog_collections", "tenant_id,name")
@@ -643,14 +639,12 @@ public final class TenantExport {
             .notRefs("link_types")
             .build(),
         data("taxonomy_meta")
-            .trigger("trg_taxonomy_meta_name_from_id", "BEFORE INSERT OR UPDATE FOR EACH ROW")
             .pk("tenant_id text", "collection text")
             .fk("tenant_id,collection", "catalog_collections", "tenant_id,name")
             
             .importComputedRef("tenant_id,collection_id", "catalog_collections", "tenant_id,collection_id")
             .build(),
         derived("taxonomy_centroids")
-            .trigger("trg_taxonomy_centroids_name_from_id", "BEFORE INSERT OR UPDATE FOR EACH ROW")
             .pk("tenant_id text", "collection text", "topic_id bigint", "embedding_model text")
             .ref(Reference.soft("topic_id", "topics", "id", SoftRule.DROP_ROW))
             .importComputed("collection_id")
@@ -701,7 +695,6 @@ public final class TenantExport {
             .build(),
         // ── excluded ──
         excluded("pdf_pipeline", IN_FLIGHT)
-            .trigger("trg_pdf_pipeline_name_from_id", "BEFORE INSERT OR UPDATE FOR EACH ROW")
             .pk("tenant_id text", "pipeline_id bigint")
             .reassigned("pipeline_id")
             
@@ -714,7 +707,6 @@ public final class TenantExport {
             .fk("tenant_id,pipeline_id", "pdf_pipeline", "tenant_id,pipeline_id")
             .build(),
         excluded("reembed_jobs", IN_FLIGHT)
-            .trigger("trg_reembed_jobs_name_from_id", "BEFORE INSERT OR UPDATE FOR EACH ROW")
             .pk("tenant_id text", "job_id uuid")
             
             .importComputed("source_collection_id")
@@ -739,7 +731,6 @@ public final class TenantExport {
         excluded("aspect_promotion_log", OPERATIONAL).pk("id bigint").reassigned("id")
             .build(),
         excluded("canary_query_ring", OPERATIONAL)
-            .trigger("trg_canary_query_ring_name_from_id", "BEFORE INSERT OR UPDATE FOR EACH ROW")
             .pk("tenant_id text", "collection text", "vector_digest bytea")
             .fk(COLLECTION_KEY, "catalog_collections", "tenant_id,name,embedding_model")
             
@@ -754,7 +745,6 @@ public final class TenantExport {
             .pk("tenant_id text", "run_id text", "file_path text")
             .build(),
         excluded("chash_remap", OPERATIONAL)
-            .trigger("trg_chash_remap_name_from_id", "BEFORE INSERT OR UPDATE FOR EACH ROW")
             .pk("tenant_id text", "source_collection text", "old_id text")
             
             .importComputed("source_collection_id")
