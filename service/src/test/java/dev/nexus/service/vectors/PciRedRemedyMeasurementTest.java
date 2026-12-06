@@ -83,7 +83,6 @@ class PciRedRemedyMeasurementTest extends PciIdIndexSupport {
         String tenant = newTenant("measure");
         String collection = "code__" + tenant + "__" + MODEL + "__v1";
         String leaf = PciCatalogIntegrationTest.leafName(MODEL, tenant);
-        String index = PciCatalog.indexName(MODEL, tenant, collection);
         var data = new PciRedFixtureData(DIM, SEED);
         var embedder = new PciRedRemedyIntegrationTest.QueryEmbedder();
         List<float[]> queries = data.offManifoldQueries(QUERIES, SEED + 1, OFF_SHARE);
@@ -93,6 +92,16 @@ class PciRedRemedyMeasurementTest extends PciIdIndexSupport {
 
         long t0 = System.nanoTime();
         insert(data, tenant, collection);
+        // RDR-229 P4.0 stage B: the search selects by id, so the index measured is the id-predicate one the builder builds
+        long collectionId;
+        try (Connection su = pg.createConnection("")) {
+            collectionId = DSL.using(su, org.jooq.SQLDialect.POSTGRES).select(dev.nexus.service.jooq.nexus.Tables.CATALOG_COLLECTIONS.COLLECTION_ID)
+                .from(dev.nexus.service.jooq.nexus.Tables.CATALOG_COLLECTIONS)
+                .where(dev.nexus.service.jooq.nexus.Tables.CATALOG_COLLECTIONS.TENANT_ID.eq(tenant))
+                .and(dev.nexus.service.jooq.nexus.Tables.CATALOG_COLLECTIONS.NAME.eq(collection))
+                .fetchOne(dev.nexus.service.jooq.nexus.Tables.CATALOG_COLLECTIONS.COLLECTION_ID);
+        }
+        String index = PciCatalog.indexNameById(MODEL, tenant, collectionId);
         out("rows=%d dim=%d model=%s seed=%d queries=%d k=%d ef=%d off_share=%.2f insert=%.1fs", ROWS, DIM, MODEL, SEED, QUERIES, K,
             EF, OFF_SHARE, secs(t0));
         try (Connection su = pg.createConnection("")) {
@@ -118,7 +127,7 @@ class PciRedRemedyMeasurementTest extends PciIdIndexSupport {
             int efc = Integer.parseInt(pair.split(":")[1]);
             long t = System.nanoTime();
             try (Connection su = pg.createConnection("")) {
-                PgContainerHelper.createBuilderHnswIndexConcurrently(su, "nexus", leaf, index, "embedding_1024", collection, m, efc);
+                PgContainerHelper.createBuilderHnswIdIndexConcurrently(su, "nexus", leaf, index, "embedding_1024", collectionId, m, efc);
             }
             double build = secs(t);
             sweep.refresh();
@@ -126,8 +135,8 @@ class PciRedRemedyMeasurementTest extends PciIdIndexSupport {
             // the canary's own reading of this index at this size: does the planner use it, and what does the canary read
             var ring = queries.stream().limit(PciCanaryPolicy.MAX_QUERIES)
                 .map(v -> new PciQueryRingReader.RingEntry(MODEL, v, java.time.OffsetDateTime.now())).toList();
-            var canary = new PciCanary((tg, c) -> ring, repo.canaryStatements());
-            var reading = canary.run(new PciCanary.Target("nexus." + leaf, tenant, MODEL, collection, index), "probe");
+            var canary = new PciCanary((tg, c) -> ring, repo.canaryStatements(PciRedRemedyIntegrationTest.LATCHED));
+            var reading = canary.run(new PciCanary.Target("nexus." + leaf, tenant, MODEL, collection, index, collectionId), "probe");
             out("canary m=%d efc=%d %s", m, efc, PciCanary.line(reading));
             double[] recall = {0};
             double[] hnsw = timed(repo, tenant, collection, truth, recall);
