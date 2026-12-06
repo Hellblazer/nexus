@@ -195,6 +195,14 @@ and then name it, so a `DROP COLUMN` that lands between the probe and the statem
 Each is expected and harmless: the client's retry finds the column gone and uses the id alone, so it needs no action and no retry in the engine. Any other 42703 on a step-4 table
 during or after that boot is a writer that still names a dropped column: stop and report it.
 
+### Waiting residue moves
+
+The step-4 changesets of `catalog_documents`, `document_aspects` and `document_highlights` do not run while a `rdr229-p31-residue-*` data move is incomplete (catalog-052's templates name
+`physical_collection` and `collection`, which those changesets drop). The three tables keep their name columns, and the boot skips the changesets without recording them, until every
+residue move is complete (it has `completed_at`, or the move that supersedes it is complete) and the engine restarts: the next boot applies them. The head, `rdr229-p31-residue-catalog-documents`,
+registers the aspects and highlights moves when it completes, so an open head holds all three; a residue move that failed and that nothing supersedes holds them until an operator resumes or supersedes it.
+To see what holds them, as `nexus_admin`: `SELECT label, completed_at, failed_at FROM nexus.data_moves WHERE label LIKE 'rdr229-p31-residue-%' AND completed_at IS NULL;`
+
 ## The move is paged or failed
 
 The move's `on_complete` runs in one transaction and rolls back whole on any error, so a refusal changes nothing. The page

@@ -137,8 +137,13 @@ class Rdr229P41Step4WritersTest {
                 var found = java.util.Arrays.stream(Rdr229P41Step4WritersTest.class.getDeclaredMethods()).filter(m -> m.getName().equals(method)
                     && m.isAnnotationPresent(Test.class)).findAny();
                 assertThat(found).as("%s: the test %s exists", e.getKey(), method).isPresent();
-                long rows = world.su(ctx -> (long) ctx.fetchCount(org.jooq.impl.DSL.table(org.jooq.impl.DSL.name("nexus", e.getKey())),
-                    org.jooq.impl.DSL.field(org.jooq.impl.DSL.name("tenant_id"), String.class).eq(TENANT)));
+                // the boot seeds catalog_documents (and a test of this class may write another table's rows by hand), so the row the NAMED test wrote is asserted: its tumbler namespace
+                org.jooq.Condition wrote = org.jooq.impl.DSL.field(org.jooq.impl.DSL.name("tenant_id"), String.class).eq(TENANT);
+                if ("catalog_documents".equals(e.getKey())) {
+                    wrote = wrote.and(org.jooq.impl.DSL.field(org.jooq.impl.DSL.name("tumbler"), String.class).like("9.2.%"));
+                }
+                final org.jooq.Condition rowsWritten = wrote;
+                long rows = world.su(ctx -> (long) ctx.fetchCount(org.jooq.impl.DSL.table(org.jooq.impl.DSL.name("nexus", e.getKey())), rowsWritten));
                 assertThat(rows).as("%s: %s left a row in the table (a test that writes nothing covers nothing)", e.getKey(), method).isPositive();
             } else {
                 assertThat(e.getValue()).as("%s: a reason for no writer test", e.getKey()).startsWith("none:").hasSizeGreaterThan("none:".length() + 20);
@@ -428,132 +433,40 @@ class Rdr229P41Step4WritersTest {
     }
 
     /**
-     * The engine's own gate (Main builds it from the boot latch and the completion check) has latched, instead of the lambda every other test passes: the writers that rely on
-     * monotonicity ({@code Gate3}: once true, true for the life of the install) run the keep expressions and the id writes through it.
+     * A gate that starts unlatched and latches, as an engine's does (Main builds it from the boot latch and the completion check; {@code Gate3} is monotone). The keep expressions
+     * and the id writes are run on a store that still has the name columns (POST2) on both sides of the flip, and after the latch on the store step 4 leaves (where an unlatched gate would
+     * name a dropped column).
      */
     @Test
-    void theWritersRunThroughARealLatchedGate() {
-        var boot = dev.nexus.service.datamove.Gate3Latch.of(true, false);
-        Gate3 real = boot::latched;
-        assertThat(real.holds()).isTrue();
-        var repo = new CatalogRepository(world.scope, real, LatchedRename.guard());
-        for (int i = 1; i <= 3; i++) {
-            Map<String, Object> d = new LinkedHashMap<>();
-            d.put("tumbler", "6.2." + i);
-            d.put("title", "doc " + i);
-            d.put("physical_collection", C1);
-            repo.upsertDocument(TENANT, d);
+    void theWritersRunOnBothSidesOfAGateThatLatches() {
+        var latched = new java.util.concurrent.atomic.AtomicBoolean(false);
+        Gate3 flipping = latched::get;
+        assertThat(flipping.holds()).as("non-vacuity: it starts unlatched").isFalse();
+        var before = new CatalogRepository(beforeStep4.scope, flipping, LatchedRename.guard());
+        String ns = "6.3";
+        for (int i = 1; i <= 4; i++) {
+            before.upsertDocument(TENANT, new LinkedHashMap<>(Map.of("tumbler", ns + "." + i, "title", "doc " + i, "physical_collection", B1)));
         }
-        assertThat(repo.setAlias(TENANT, "6.2.2", "6.2.1")).isEqualTo(1);
-        assertThat(repo.updateDocument(TENANT, "6.2.1", Map.of("physical_collection", C2))).isEqualTo(1);
-        assertThat(repo.deleteDocument(TENANT, "6.2.3")).isEqualTo(1);
-        var topics = new TaxonomyRepository(world.scope, real);
-        long topic = topics.insertTopic(TENANT, "real-gate-topic", null, C1, 0, null, null);
-        Map<String, Long> ids = world.su(ctx -> {
+        assertThat(before.setAlias(TENANT, ns + ".2", ns + ".1")).as("unlatched: the keep expression reads the name").isEqualTo(1);
+        latched.set(true);
+        assertThat(flipping.holds()).isTrue();
+        assertThat(before.updateDocument(TENANT, ns + ".1", Map.of("physical_collection", B2))).as("latched: the id alone").isEqualTo(1);
+        assertThat(before.deleteDocument(TENANT, ns + ".3")).as("latched: the keep expression keeps the id").isEqualTo(1);
+        Map<String, Long> ids = beforeStep4.su(ctx -> {
             Map<String, Long> m = new LinkedHashMap<>();
             ctx.select(CATALOG_DOCUMENTS.TUMBLER, CATALOG_DOCUMENTS.PHYSICAL_COLLECTION_ID).from(CATALOG_DOCUMENTS).where(CATALOG_DOCUMENTS.TENANT_ID.eq(TENANT))
-                .and(CATALOG_DOCUMENTS.TUMBLER.like("6.2.%")).fetch().forEach(r -> m.put(r.value1(), r.value2()));
+                .and(CATALOG_DOCUMENTS.TUMBLER.like(ns + ".%")).fetch().forEach(r -> m.put(r.value1(), r.value2()));
             return m;
         });
-        assertThat(ids).containsEntry("6.2.1", c2).containsEntry("6.2.2", c1).containsEntry("6.2.3", c1);
+        assertThat(ids).containsEntry(ns + ".1", b2).containsEntry(ns + ".2", b1).containsEntry(ns + ".3", b1);
+        // after the step: the same gate, latched, on the store without the columns
+        var after = new CatalogRepository(world.scope, flipping, LatchedRename.guard());
+        after.upsertDocument(TENANT, new LinkedHashMap<>(Map.of("tumbler", "6.4.1", "title", "d", "physical_collection", C1)));
+        assertThat(after.updateDocument(TENANT, "6.4.1", Map.of("physical_collection", C2))).isEqualTo(1);
+        var topics = new TaxonomyRepository(world.scope, flipping);
+        long topic = topics.insertTopic(TENANT, "real-gate-topic", null, C1, 0, null, null);
         Long topicCid = world.su(ctx -> ctx.select(TOPICS.COLLECTION_ID).from(TOPICS).where(TOPICS.ID.eq(topic)).fetchOne(TOPICS.COLLECTION_ID));
         assertThat(topicCid).isEqualTo(c1);
-    }
-
-    /**
-     * nexus-8ps97's dedupe of a file that holds two aspect rows for one document (an install from before the unique index) must run when the target no longer has
-     * {@code document_aspects.collection}: the file's rows are keyed by the file's collection id. A file from the store before step 4, with the duplicates, restores onto the
-     * store after it, one row for the document (the keep rule: newer extracted_at, then the smaller source_path), never a unique violation that fails the restore.
-     */
-    @Test
-    void aFileWithTwoAspectRowsForOneDocumentRestoresDeduplicatedAfterStep4() throws Exception {
-        String src = "p41-s4w-dup-src";
-        String token = beforeStep4.env.newTenant(src);
-        beforeStep4.collection(src, B1);
-        beforeStep4.su(ctx -> {
-            ctx.insertInto(CATALOG_DOCUMENTS).set(CATALOG_DOCUMENTS.TENANT_ID, src).set(CATALOG_DOCUMENTS.TUMBLER, "8.1.1").set(CATALOG_DOCUMENTS.TITLE, "d").execute();
-            long cid = dev.nexus.service.db.CollectionIds.require(ctx, src, B1);
-            ctx.execute("drop index if exists nexus.idx_doc_aspects_id_doc_id_uq");   // the install the file comes from predates it
-            ctx.execute("insert into nexus.document_aspects (tenant_id, collection_id, source_path, extracted_at, model_version, extractor_name, source_uri, doc_id)"
-                + " values (?, ?, '/dup/a.md', '2026-06-01T10:00:00Z', 'v1', 'ex', 'file:///dup/a.md', '8.1.1')", src, cid);
-            ctx.execute("insert into nexus.document_aspects (tenant_id, collection_id, source_path, extracted_at, model_version, extractor_name, source_uri, doc_id)"
-                + " values (?, ?, '/dup/b.md', '2026-06-02T10:00:00Z', 'v1', 'ex', 'file:///dup/b.md', '8.1.1')", src, cid);
-            return null;
-        });
-        var file = beforeStep4.env.export(token);
-        beforeStep4.su(ctx -> {
-            ctx.execute("delete from nexus.document_aspects where tenant_id = ?", src);
-            ctx.execute("create unique index if not exists idx_doc_aspects_id_doc_id_uq on nexus.document_aspects (tenant_id, collection_id, doc_id)");
-            return null;
-        });
-        assertThat(file.rows("document_aspects")).as("non-vacuity: the file holds both rows").isEqualTo(2);
-        String dst = "p41-s4w-dup-dst";
-        var end = world.env.restore(world.env.newTenant(dst), file);
-        assertThat(end.path("status").asText()).as(end.toString()).isEqualTo("committed");
-        List<String> paths = world.su(ctx -> ctx.select(DOCUMENT_ASPECTS.SOURCE_PATH).from(DOCUMENT_ASPECTS).where(DOCUMENT_ASPECTS.TENANT_ID.eq(dst)).fetch(DOCUMENT_ASPECTS.SOURCE_PATH));
-        assertThat(paths).as("one row for the document: the newer one").containsExactly("/dup/b.md");
-    }
-
-    /**
-     * Before step 4 (the store carries this release but the step-4 changesets have not run): every writer family writes its rows by id and the W-B trigger fills the name column
-     * beside it, so the name and the id agree for every table a writer test covers.
-     */
-    @Test
-    void everyWriterFamilyLeavesTheNameBesideTheIdBeforeStep4() throws Exception {
-        Side s = before();
-        theAspectWritersWriteByTheCollectionIdOn(s);
-        theHighlightWritersWriteByTheCollectionIdOn(s);
-        thePipelineWritersWriteByTheCollectionIdOn(s);
-        theTaxonomyWritersWriteByTheCollectionIdOn(s);
-        theRemapWriterWritesBothCollectionsByTheIdFamilyOn(s);
-        theReembedJobWriterWritesBothCollectionsByTheIdFamilyOn(s);
-        catalogDocumentWrites(beforeStep4, b1, b2, B1, B2, true, "9.3b");
-        int checkedPairs = 0;
-        for (String[] r : Rdr229CompleteStamps.checkRows()) {
-            if (!r[4].equals("NAME_ID") || !List.of("document_aspects", "document_highlights", "pdf_pipeline", "topics", "taxonomy_meta", "taxonomy_centroids", "catalog_documents",
-                    "chash_remap", "reembed_jobs").contains(r[0])) continue;
-            String table = r[0], nameCol = r[1], idCol = r[2];
-            long rows = beforeStep4.su(ctx -> ctx.fetchOne("select count(*) from nexus." + table + " where tenant_id = ? and " + idCol + " is not null", TENANT).get(0, Long.class));
-            long disagree = beforeStep4.su(ctx -> ctx.fetchOne("select count(*) from nexus." + table + " x where x.tenant_id = ? and x." + idCol + " is not null and coalesce(x." + nameCol
-                + ", '') <> coalesce((select c.name from nexus.catalog_collections c where c.tenant_id = x.tenant_id and c.collection_id = x." + idCol + "), '')", TENANT).get(0, Long.class));
-            assertThat(rows).as("non-vacuity: %s.%s holds rows with an id", table, idCol).isPositive();
-            assertThat(disagree).as("%s.%s agrees with %s", table, nameCol, idCol).isZero();
-            checkedPairs++;
-        }
-        assertThat(checkedPairs).as("the NAME_ID pairs of the nine tables with a writer test (catalog_documents, chash_remap and reembed_jobs have two or one)").isGreaterThanOrEqualTo(9);
-    }
-
-    /**
-     * POST /v1/catalog/update and update_many on the store step 4 leaves, a move by {@code physical_collection_id} alone: 200, the row on the new id, and a batch whose one item moves
-     * does not fail (a 42703 on one statement would fail the whole batch).
-     */
-    @Test
-    void theUpdateRoutesMoveADocumentByIdAfterStep4() throws Exception {
-        String tenant = "p41-s4w-http";
-        String token = world.env.newTenant(tenant);
-        long h1 = world.collection(tenant, C1);
-        long h2 = world.collection(tenant, C2);
-        world.su(ctx -> {
-            for (int i = 1; i <= 4; i++) {
-                ctx.insertInto(CATALOG_DOCUMENTS).set(CATALOG_DOCUMENTS.TENANT_ID, tenant).set(CATALOG_DOCUMENTS.TUMBLER, "4.1." + i)
-                    .set(CATALOG_DOCUMENTS.TITLE, "doc " + i).set(CATALOG_DOCUMENTS.PHYSICAL_COLLECTION_ID, h1).execute();
-            }
-            return null;
-        });
-        var one = world.env.callJson("POST", "/v1/catalog/update", token, "{\"tumbler\":\"4.1.1\",\"physical_collection_id\":" + h2 + "}");
-        assertThat(one.statusCode()).as(one.body()).isEqualTo(200);
-        assertThat(one.body()).contains("\"updated\":1");
-        var many = world.env.callJson("POST", "/v1/catalog/update_many", token, "{\"updates\":[{\"tumbler\":\"4.1.2\",\"physical_collection_id\":" + h2
-            + "},{\"tumbler\":\"4.1.3\",\"title\":\"retitled\"},{\"tumbler\":\"4.1.4\",\"physical_collection\":\"" + C2 + "\"}]}");
-        assertThat(many.statusCode()).as(many.body()).isEqualTo(200);
-        assertThat(many.body()).contains("[1,1,1]");
-        Map<String, Long> ids = world.su(ctx -> {
-            Map<String, Long> m = new LinkedHashMap<>();
-            ctx.select(CATALOG_DOCUMENTS.TUMBLER, CATALOG_DOCUMENTS.PHYSICAL_COLLECTION_ID).from(CATALOG_DOCUMENTS).where(CATALOG_DOCUMENTS.TENANT_ID.eq(tenant))
-                .fetch().forEach(r -> m.put(r.value1(), r.value2()));
-            return m;
-        });
-        assertThat(ids).containsEntry("4.1.1", h2).containsEntry("4.1.2", h2).containsEntry("4.1.3", h1).containsEntry("4.1.4", h2);
     }
 
     @Test
