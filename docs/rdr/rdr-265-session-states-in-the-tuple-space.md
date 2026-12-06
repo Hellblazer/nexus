@@ -435,7 +435,7 @@ post nothing. Python's `os.setsid` is the named fallback. The hook never uses
 
 The helper is `conexus/hooks/scripts/session_state_post.py`, beside `mailbox_drain.py`. It is stdlib only and imports no sibling helper (`mailbox_drain.py` imports five, 265-research-32). The state script reaches it at `../conexus/hooks/scripts/session_state_post.py`, relative to its own file (`scripts/claude-tmux-state`); this assumes the script runs from the repository checkout (inferred, not read). The helper copies two legs of `_endpoint_resolve.py`: the base-URL precedence (lines 20-37, 265-research-45) and the data-token lease, `data_token_lease.`, as `mailbox_drain.py` uses it (265-research-10). A static `service_token` from config is the last resort, as the module's docstring describes (lines 35-38). Each attempt has a 5 s socket timeout. The helper makes three attempts, at 0 s, about 5 s and about 20 s. It retries a connection error, a timeout, a 5xx or a 429. A 429 whose error code is `MaxLiveRowsExceeded` is a cap refusal and is not retried (265-research-42; the body's shape is inferred, not read). Any other 4xx is not retried. A post that is not accepted is written once to the helper's log, and the helper exits 0, as the script's header requires. The hook's own path has no network call.
 
-The helper stamps `seq` once, at its start, as epoch milliseconds (`time.time_ns() // 1_000_000`), and every retry reuses that value. Helpers start in hook-event order, so `seq` follows the order of changes (inferred, not read). The stamp comes after the interpreter re-exec, which costs about 20 to 60 ms (265-research-50), so two changes spawned close together can carry `seq` out of firing order. The reader keeps the highest `seq` per session (Phase 3).
+The helper stamps `seq` once, at its start, as epoch milliseconds (`time.time_ns() // 1_000_000`), and every retry reuses that value. Helpers start in hook-event order, so `seq` follows the order of changes (inferred, not read). The stamp comes after the interpreter re-exec, which costs about 20 to 60 ms (265-research-50), so two changes spawned close together can carry `seq` out of firing order. The reader keeps the highest `seq` per session (Phase 3); on equal `seq` it keeps the row it reads now, which is the engine's last write for that session.
 
 The session's name comes from the registry file for the Claude pid, which the
 hook finds from its parent process (265-research-11). The hook does no
@@ -866,7 +866,7 @@ table.
 5. **Closed (labrun_79e, 2026-12-06).** Identity is optional in the body. The
    hook does no lookup on a change, and the reader joins on the session name
    (265-research-20, 265-research-21).
-6. **Open.** The detach launches the helper under a bare `python3` (the bootstrap token), and the helper re-execs itself under `_interpreter.resolve()` (Technical Design). The shell cannot run `resolve()`, and the only other form computes a path with a second Python run in the hook. The author chooses the form before Phase 2 Step 4.
+6. **Closed (author, 2026-12-06).** The detach launches the helper under a bare `python3` (the bootstrap token), and the helper's first statement re-execs itself under `_interpreter.resolve()` (Technical Design), the pattern `mailbox_drain.py` uses (265-research-50). The other form, computing the interpreter path with a second Python run in the hook, costs a process on every state change and is declined.
 
 ## Revision History
 
