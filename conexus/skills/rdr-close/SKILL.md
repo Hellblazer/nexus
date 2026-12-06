@@ -157,7 +157,7 @@ If T2 record has no `epic_bead` field (user skipped planning at accept time):
    ```bash
    RDR_DIR=docs/rdr
    # One file, in any of the three name styles (NNN-slug.md, RDR-NNN-slug.md, rdr-NNN-slug.md); stop unless exactly one
-   # matches. find, not a glob: zsh makes an unmatched glob an error. The name is anchored, so 0012 and rdr-1001 miss 001.
+   # matches. find, not a glob: zsh makes an unmatched glob an error. The name is anchored, so a longer number such as 0012 misses 001.
    f=$(find "$RDR_DIR" -maxdepth 1 -type f \( -name 'NNN-*.md' -o -iname 'rdr-NNN-*.md' \) 2>/dev/null)
    [ -n "$f" ] && [ "$(echo "$f" | wc -l)" -eq 1 ] || { echo "STOP: expected one RDR file for NNN, found: ${f:-none}"; exit 1; }
    echo "FILE: $f"
