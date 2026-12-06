@@ -73,6 +73,11 @@ public final class Rdr229LatchedStore implements AutoCloseable {
         return reach(new Rdr229RenameEngine().bootFloor(true).vectorServing(true));
     }
 
+    /** {@link #reachServing()} with the tuple space bound, so the engine's drains of the retired aspect queue can move rows onto the {@code aspects} subspace. */
+    public static Rdr229LatchedStore reachServingWithTuples() throws Exception {
+        return reach(new Rdr229RenameEngine().bootFloor(true).vectorServing(true).tupleSpace(true));
+    }
+
     private static Rdr229LatchedStore reach(Rdr229RenameEngine engine) throws Exception {
         try {
             Rdr229RenameRestartPrecondition.reach(engine).reached().require();
