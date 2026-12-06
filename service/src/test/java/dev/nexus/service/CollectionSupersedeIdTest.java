@@ -354,17 +354,4 @@ class CollectionSupersedeIdTest {
         assertThat(supersededId(c)).isEqualTo(id(d));
         assertInvariant("after the imports");
     }
-
-    @Test
-    void aRenameOntoANameATombstoneNames_repointsTheTombstoneAtTheNewRow() {
-        String t = name("p5-t"), gone = name("p5-gone"), x = name("p5-x");
-        registerWithDocument(t);
-        register(gone, x);
-        repo.supersedeCollection(T, t, gone, "");
-        repo.deleteCollection(T, gone);
-        assertThat(supersededId(t)).isEqualTo(id(t));
-        repo.renameCollection(T, x, gone);
-        assertThat(supersededId(t)).as("the rename's new row is the name t names").isEqualTo(id(gone));
-        assertInvariant("after the rename");
-    }
 }

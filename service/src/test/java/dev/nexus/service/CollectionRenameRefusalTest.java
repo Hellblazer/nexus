@@ -34,7 +34,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  * the tests fix one, once, in {@link #REASON} and {@link #MISSING_MOVE} / {@link #MISSING_RESTART}, so the implementation
  * adopts it or changes the three constants.
  *
- * <p>Half of the P3.5 shared test ("while gate 3 does not hold ... renames correctly") is {@link #beforeGate3_aRenameIsTheNamePathInEveryWindow};
+ * <p>Half of the P3.5 shared test ("while gate 3 does not hold ... renames correctly") is {@link #beforeGate3_aRenameIsRefusedNamingTheLatch_inEveryWindow} (P4.0 stage B: before the latch a rename is refused, there is no name path);
  * the other half ("from gate 3 a rename is refused until P3.7's one-row rename can run") is the rest of this class, and the
  * last test is the one that passes only with P3.7 on the same branch (residual R8, nexus-p2m1x.47).
  */
@@ -45,6 +45,8 @@ class CollectionRenameRefusalTest {
     static final String REASON = "rename_refused";
     static final String MISSING_MOVE = "name_key_drop_move";
     static final String MISSING_RESTART = "restart";
+    /** RDR-229 P4.0 stage B: what a rename before gate 3 has latched waits for (there is no name-path rename). */
+    static final String MISSING_LATCH = "gate3_latch";
 
     CollectionRouteFixture fx;
     int n;
@@ -93,22 +95,25 @@ class CollectionRenameRefusalTest {
     // ---- before gate 3: the name path, unchanged ----------------------------------------------------------------------
 
     /**
-     * RDR line 2656 (the P3.5 test): a store "still searches, lists and renames correctly after the P3.5 and P3.7 cut while
-     * gate 3 does not hold"; item 6 (line ~1448): "Until gate 3 ... {@code renameCollectionTxn} keeps rewriting the fourteen
-     * {@code COLLECTION_SCOPED_TABLES}." The refusal is gated on gate 3, so in each of the three states of the second
-     * condition a rename with gate 3 not holding goes through.
+     * RDR-229 P4.0 stage B (nexus-p2m1x.34), the route-level pin: there is no name-path rename. Before the gate 3 latch a rename is refused, with
+     * the typed 409 {@code rename_refused} whose {@code missing} is {@code gate3_latch} and whose words say the rename waits for the latch, whatever
+     * the second condition's state (the drop move missing or the restart missing: the latch decides first). Nothing is renamed or retired.
+     * (RDR line 2656 asked for the name path here until P4.0 retired it; P4.0's ruling replaced "renames correctly" with "refuses".)
      */
     @Test
-    void beforeGate3_aRenameIsTheNamePathInEveryWindow() {
+    void beforeGate3_aRenameIsRefusedNamingTheLatch_inEveryWindow() {
         for (Missing window : new Missing[] {Missing.NAME_KEY_DROP_MOVE, Missing.P35B_RESTART}) {
             fx.renameWindow.set(window);
             fx.gate3.set(false);
             String from = registered("pre-w" + window.ordinal());
+            long id = fx.idOf(from);
             String to = CollectionRouteFixture.label("rr-pre-to-w" + window.ordinal() + "-" + (n++));
             Resp r = renameByLabel(from, to);
-            assertThat(r.status()).as("gate 3 does not hold, window %s: %s", window, r.body()).isEqualTo(200);
-            assertThat(fx.exists(to)).isTrue();
-            assertThat(fx.supersededBy(from)).as("the old label is the tombstone the name path leaves").isEqualTo(to);
+            assertRefused(r, MISSING_LATCH, from, id, to);
+            assertThat(r.json().path("error").asText()).as("the words name the latch: %s", r.body())
+                .contains("until gate 3 has latched");
+            assertThat(fx.idOf(from)).as("no new row, no new id").isEqualTo(id);
+            assertRefused(renameById(id, to), MISSING_LATCH, from, id, to);
         }
     }
 
@@ -197,14 +202,15 @@ class CollectionRenameRefusalTest {
         String b = registered("flip-b");
         String c = registered("flip-c");
         long idA = fx.idOf(a);
+        long idB = fx.idOf(b);
         long idC = fx.idOf(c);
 
         String a2 = CollectionRouteFixture.label("rr-flip-a2-" + (n++));
         String b2 = CollectionRouteFixture.label("rr-flip-b2-" + (n++));
         String c2 = CollectionRouteFixture.label("rr-flip-c2-" + (n++));
 
-        Resp allowed = renameByLabel(b, b2);
-        assertThat(allowed.status()).as("before the latch: the name path: %s", allowed.body()).isEqualTo(200);
+        // before the latch the rename waits for the latch (P4.0 stage B: there is no name path to allow it)
+        assertRefused(renameByLabel(b, b2), MISSING_LATCH, b, idB, b2);
 
         fx.gate3.sample(true);
         assertRefused(renameByLabel(a, a2), MISSING_MOVE, a, idA, a2);
@@ -224,7 +230,8 @@ class CollectionRenameRefusalTest {
      */
     @Test
     void theRenameResponseCarriesTheRenamedRow() {
-        fx.renameWindow.set(Missing.NAME_KEY_DROP_MOVE);
+        fx.gate3.set(true);
+        fx.renameWindow.set(Missing.NONE);   // a rename answers 200 only past the latch with the window closed (P4.0 stage B)
         String from = registered("answer");
         long oldId = fx.idOf(from);
         String to = CollectionRouteFixture.label("rr-answer-to-" + (n++));
@@ -232,9 +239,9 @@ class CollectionRenameRefusalTest {
         assertThat(r.status()).as(r.body()).isEqualTo(200);
         JsonNode j = r.json();
         assertThat(j.path("name").asText()).as("the new label: %s", r.body()).isEqualTo(to);
-        assertThat(j.path("collection_id").asLong(-1)).as("its id: %s", r.body()).isEqualTo(fx.idOf(to)).isNotEqualTo(oldId);
+        assertThat(j.path("collection_id").asLong(-1)).as("its id: %s", r.body()).isEqualTo(fx.idOf(to)).isEqualTo(oldId);
         assertThat(j.path("ids_stable").isBoolean()).as("ids_stable is present: %s", r.body()).isTrue();
-        assertThat(j.path("ids_stable").asBoolean()).as("the id is not stable before the drop move completes").isFalse();
+        assertThat(j.path("ids_stable").asBoolean()).as("the one-row rename keeps the id").isTrue();
         assertThat(j.has("renamed")).as("the existing per-table counts stay (additive): %s", r.body()).isTrue();
     }
 
@@ -243,20 +250,19 @@ class CollectionRenameRefusalTest {
      * baton's {@code CatalogEpoch.of(ctx, tenant)} (the first 16 hex characters of a sha256 over the cluster's system
      * identifier, timeline, postmaster start time and the tenant's restore marker; empty unless read inside the rename's
      * {@code withTenant} scope). On a stock cluster the engine role can read the pg_control
-     * functions, so the epoch is there, beside {@code ids_stable}, in the states a catalog rename answers 200 in: no latch row, with
-     * the drop move missing or with the window closed (from the row with the window closed the catalog rename fails closed until
-     * P3.7 supplies its one-row rename: linda's R-A ruling, {@link #fromTheRow_withTheWindowClosed_theCatalogRenameFailsClosed}). The value is a function of the cluster and
+     * functions, so the epoch is there, beside {@code ids_stable}, in the one state a catalog rename answers 200 in since P4.0 stage B retired
+     * the name path: the latch row and the window closed ({@link #fromTheRow_withTheWindowClosed_theCatalogRenameIsTheOneRowRename}). The value is a function of the cluster and
      * the tenant, so two renames with nothing changed between them answer the same one. The test reads the epoch only through
      * the response, so it needs no production symbol.
      */
     @Test
     void theRenameResponseCarriesCatalogEpochBesideIdsStable_whenTheEpochIsAvailable() {
         String first = null;
-        for (boolean windowClosed : new boolean[] {false, true}) {
-            fx.gate3.set(false);
-            fx.renameWindow.set(windowClosed ? Missing.P35B_RESTART : Missing.NAME_KEY_DROP_MOVE);
-            String from = registered("epoch-w" + windowClosed);
-            String to = CollectionRouteFixture.label("rr-epoch-to-w" + windowClosed + "-" + (n++));
+        for (int rename = 0; rename < 2; rename++) {   // RDR-229 P4.0 stage B: a catalog rename answers 200 only past the latch, window closed
+            fx.gate3.set(true);
+            fx.renameWindow.set(Missing.NONE);
+            String from = registered("epoch-r" + rename);
+            String to = CollectionRouteFixture.label("rr-epoch-to-r" + rename + "-" + (n++));
             Resp r = renameByLabel(from, to);
             assertThat(r.status()).as(r.body()).isEqualTo(200);
             JsonNode j = r.json();
@@ -283,8 +289,8 @@ class CollectionRenameRefusalTest {
      */
     @Test
     void theRenameResponseOmitsCatalogEpoch_neverNull_whenTheEngineRoleCannotReadTheCluster() {
-        fx.gate3.set(false);
-        fx.renameWindow.set(Missing.NAME_KEY_DROP_MOVE);
+        fx.gate3.set(true);
+        fx.renameWindow.set(Missing.NONE);   // the one state a rename answers 200 in (P4.0 stage B)
         Resp before = renameByLabel(registered("noepoch-a"), CollectionRouteFixture.label("rr-noepoch-a2-" + (n++)));
         assertThat(before.status()).as(before.body()).isEqualTo(200);
         assertThat(before.json().path("catalog_epoch").isTextual()).as("non-vacuity: there is an epoch before the revoke: %s",
@@ -320,7 +326,7 @@ class CollectionRenameRefusalTest {
 
     // ---- the per-store rename routes (linda's ruling 3) ----------------------------------------------------------------
 
-    /** One state of the two seams in which a rename is not refused. */
+    /** One state of the two seams before the latch (gate 3 not holding), where the rename waits for the latch whatever the window. */
     record State(boolean gate3, Missing window) { }
 
     static final List<State> OPEN_STATES = List.of(new State(false, Missing.NAME_KEY_DROP_MOVE), new State(false, Missing.P35B_RESTART));
@@ -378,22 +384,27 @@ class CollectionRenameRefusalTest {
     }
 
     /**
-     * The refusal's own conditions, on the same five routes: with no latch row (any window) a per-store rename is the name path as
-     * before and answers 200. Without this the test above could pass on a route that refuses everything. (In the one-row regime the
-     * route is a no-op that checks the registry rename happened: {@link #everyPerStoreRenameRoute_inTheOneRowRegime_answers409WhenTheRegistryRenameDidNotHappen}.)
+     * The refusal before the latch, on the same five routes (P4.0 stage B): with no latch row (any window) a per-store rename is refused as the
+     * catalog rename is, the typed 409 {@code rename_refused} naming {@code gate3_latch}, and rewrites nothing. It was the name path, answering 200,
+     * until the name path was retired. (In the one-row regime the route is a no-op that checks the registry rename happened:
+     * {@link #everyPerStoreRenameRoute_inTheOneRowRegime_answers409WhenTheRegistryRenameDidNotHappen}.)
      */
     @Test
-    void everyPerStoreRenameRoute_isNotRefusedBeforeGate3() {
+    void everyPerStoreRenameRoute_isRefusedNamingTheLatch_beforeGate3() {
         for (StoreRename route : CollectionRouteCensus.STORE_RENAMES) {
             for (State st : OPEN_STATES) {
                 fx.gate3.set(st.gate3());
                 fx.renameWindow.set(st.window());
                 String from = registered("store-open-from");
                 String to = registered("store-open-to");
+                long fromId = fx.idOf(from);
                 Resp r = storeRename(route, from, to);
                 String what = route.path() + " in " + st + ": " + r.body();
-                assertThat(r.reason()).as(what).isNotEqualTo(REASON);
-                assertThat(r.status()).as(what).isEqualTo(200);
+                assertThat(r.status()).as(what).isEqualTo(409);
+                assertThat(r.reason()).as(what).isEqualTo(REASON);
+                assertThat(r.json().path("missing").asText()).as(what).isEqualTo(MISSING_LATCH);
+                assertThat(fx.idOf(from)).as("nothing renamed: %s", what).isEqualTo(fromId);
+                assertThat(fx.supersededBy(from)).as("nothing renamed: %s", what).isEqualTo("");
             }
         }
     }

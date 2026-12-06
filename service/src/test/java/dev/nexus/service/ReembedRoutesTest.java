@@ -1443,7 +1443,9 @@ class ReembedRoutesTest {
             for (int i = 0; i < 2; i++) {
                 String text = "quarantined " + i + " " + t.owner();
                 PgContainerHelper.insertChunks(ctx, t.tenant(), sibling, List.of(dev.nexus.service.db.Chash.ofText(text).toHex()),
-                    List.of(text), List.of(new float[768]), List.of(Map.of("origin_collection", t.src())));
+                    List.of(text), List.of(new float[768]), List.of(Map.<String, Object>of("origin_collection", t.src(),
+                        // RDR-229 P4.0 stage B: a quarantine sibling is found by the origin's id tag only
+                        "origin_collection_id", dev.nexus.service.db.CollectionIds.require(ctx, t.tenant(), t.src()))));
             }
             return null;
         });

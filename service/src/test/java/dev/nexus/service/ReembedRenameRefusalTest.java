@@ -68,6 +68,10 @@ class ReembedRenameRefusalTest {
         pg = PgContainerHelper.start();
         try (Connection su = pg.createConnection("")) {
             PgContainerHelper.applyProductSchema(su);
+            // RDR-229 P4.0 stage B: a rename is the one-row rename, past the gate 3 latch, or it is refused with the latch named. This class pins
+            // the refusal a job's hold adds, so its store is latched: the job's refusal is not masked by the latch's.
+            su.setAutoCommit(true);
+            LatchedRename.latchForService(DSL.using(su, SQLDialect.POSTGRES));
         }
         try (Connection su = pg.createConnection("")) {
             PgContainerHelper.bootstrapServiceRole(su, SVC_ROLE, SVC_PASS);
@@ -80,7 +84,7 @@ class ReembedRenameRefusalTest {
         cfg.setMaximumPoolSize(4);
         cfg.setAutoCommit(true);
         svcDs = new com.zaxxer.hikari.HikariDataSource(cfg);
-        service = new NexusService(0, TOKEN, svcDs);
+        service = LatchedRename.latchedService(TOKEN, svcDs);
         service.start();
         http = TestHttp.client();
         jobs = new ReembedJobRepository(new TenantScope(svcDs));
@@ -104,7 +108,7 @@ class ReembedRenameRefusalTest {
     private void register(String... names) throws Exception {
         try (Connection su = pg.createConnection("")) {
             for (String n : names) {
-                PgContainerHelper.insertCollection(DSL.using(su, SQLDialect.POSTGRES), TENANT, n);
+                LatchedRename.seed(DSL.using(su, SQLDialect.POSTGRES), TENANT, n);
             }
         }
     }
@@ -279,31 +283,43 @@ class ReembedRenameRefusalTest {
 
     // ── the other routes that rewrite a collection name ──────────────────────
 
+    /**
+     * RDR-229 P4.0 stage B: a per-store {@code rename_collection} route rewrites nothing; it is a no-op that answers 200 only once the registry
+     * rename has moved the label. The job's hold is the catalog rename's (the tests above), so while the job holds a source the registry does
+     * not move, and a per-store route for that pair answers 409 {@code rename_not_in_registry}: it never reports a rewrite that did not happen.
+     */
     @Test
-    void everyOtherNameRewritingRoute_refusesTheSourceOfAJob_409NamingTheJob() throws Exception {
+    void everyOtherNameRewritingRoute_isNotInTheRegistry_whileAJobHoldsTheSource() throws Exception {
         for (String route : NAME_REWRITING_ROUTES) {
             String src = name("src");
             String tgt = name("tgt");
+            String elsewhere = name("elsewhere");
             register(src);
             Job job = startJob(src, tgt);
+            assert409Naming(rename(src, elsewhere), job);
 
-            var resp = post(route, "{\"old\":\"" + src + "\",\"new\":\"" + name("elsewhere") + "\"}");
+            var resp = post(route, "{\"old\":\"" + src + "\",\"new\":\"" + elsewhere + "\"}");
 
-            assertThat(resp.statusCode()).as(route).isEqualTo(409);
-            assert409Naming(resp, job);
+            assertThat(resp.statusCode()).as(route + ": " + resp.body()).isEqualTo(409);
+            assertThat(mapper.readValue(resp.body(), MAP_T).get("reason")).as(route).isEqualTo("rename_not_in_registry");
         }
     }
 
     @Test
-    void everyOtherNameRewritingRoute_refusesARenameOntoTheTargetOfAJob() throws Exception {
+    void everyOtherNameRewritingRoute_isNotInTheRegistry_whenTheRenameOntoTheTargetOfAJobWasRefused() throws Exception {
         for (String route : NAME_REWRITING_ROUTES) {
             String src = name("src");
             String tgt = name("tgt");
             String free = name("free");
             register(free);
-            Job job = startJob(src, tgt);
+            startJob(src, tgt);
+            // the job's target is a registered collection, so the catalog rename onto it is refused as a rename onto a live label
+            assertThat(rename(free, tgt).statusCode()).isEqualTo(409);
 
-            assert409Naming(post(route, "{\"old\":\"" + free + "\",\"new\":\"" + tgt + "\"}"), job);
+            var resp = post(route, "{\"old\":\"" + free + "\",\"new\":\"" + tgt + "\"}");
+
+            assertThat(resp.statusCode()).as(route + ": " + resp.body()).isEqualTo(409);
+            assertThat(mapper.readValue(resp.body(), MAP_T).get("reason")).as(route).isEqualTo("rename_not_in_registry");
         }
     }
 
@@ -311,15 +327,16 @@ class ReembedRenameRefusalTest {
     void theOtherRoutesAnswerNormallyOnceTheJobHasFinished() throws Exception {
         String src = name("src");
         String tgt = name("tgt");
+        String moved = name("moved");
         register(src);
         Job job = startJob(src, tgt);
         jobs.applyTransition(TENANT, job.jobId(), PLANNED, null, ABORTED, Transition.NONE).orElseThrow();
+        assertThat(rename(src, moved).statusCode()).as("the catalog rename runs once the job is over").isEqualTo(200);
 
+        // the registry holds the renamed label now, so each per-store route is the no-op it is in the one-row regime
         for (String route : NAME_REWRITING_ROUTES) {
-            String moved = name("moved");
-            register(moved);
             var resp = post(route, "{\"old\":\"" + src + "\",\"new\":\"" + moved + "\"}");
-            assertThat(resp.statusCode()).as(route + " after the job finished: " + resp.body()).isNotEqualTo(409);
+            assertThat(resp.statusCode()).as(route + " after the job finished: " + resp.body()).isEqualTo(200);
             assertThat(resp.body()).doesNotContain("re-embed job");
         }
     }

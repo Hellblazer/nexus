@@ -29,7 +29,7 @@ import java.util.Map;
  * resolved, by the unknown-id and the both-given tests, which only need the route to read its collection first (the
  * ambiguity list names that as an assumption). {@link Tier#RENAME} and {@link Tier#DELETE} are the two routes that
  * {@link CollectionRenameRefusalTest} and {@link CollectionDeleteByIdTest} test in depth; their rows here carry only the
- * accept-both check, and RENAME is run only while gate 3 does not hold (from gate 3 it is refused, which is the other test).
+ * accept-both check, and RENAME is run only from the latch with the window closed (RDR-229 P4.0 stage B: before the latch it is refused, which is the other test).
  */
 final class CollectionRouteCensus {
 
