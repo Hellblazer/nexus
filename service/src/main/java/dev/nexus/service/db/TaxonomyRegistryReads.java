@@ -80,9 +80,12 @@ final class TaxonomyRegistryReads {
      */
     record TopicHome(Long collectionId, String label, Optional<CollectionRow> row) {
 
-        /** The {@code topics} rows of this home: the ones stamped with its id, else (unstamped) those bearing its label. */
+        /**
+         * The {@code topics} rows of this home: the ones stamped with its id; a topic filed under no collection (no id: the P3.1 CHECK pairs the
+         * id with a name, so it has neither) owns the topics that have none. Every write confines itself to {@code topics.id = ?} as well.
+         */
         Condition ownsTopic() {
-            return collectionId != null ? TOPICS.COLLECTION_ID.eq(collectionId) : TOPICS.COLLECTION_ID.isNull().and(TOPICS.COLLECTION.eq(label));
+            return collectionId != null ? TOPICS.COLLECTION_ID.eq(collectionId) : TOPICS.COLLECTION_ID.isNull();
         }
 
         /**
@@ -118,21 +121,23 @@ final class TaxonomyRegistryReads {
     }
 
     private static Optional<TopicHome> homeOf(DSLContext ctx, long topicId) {
-        var r = ctx.select(TOPICS.COLLECTION_ID, TOPICS.COLLECTION).from(TOPICS).where(TOPICS.ID.eq(topicId)).fetchOne();
-        return r == null ? Optional.empty() : Optional.of(new TopicHome(r.value1(), r.value2(), Optional.empty()));
+        // the label is the registry's current one for the topic's id (a tombstone's row still holds its label), '' for a topic in no collection
+        var r = ctx.select(TOPICS.COLLECTION_ID, TaxonomyIdKey.label(TOPICS.TENANT_ID, TOPICS.COLLECTION_ID)).from(TOPICS)
+            .where(TOPICS.ID.eq(topicId)).fetchOne();
+        return r == null ? Optional.empty() : Optional.of(new TopicHome(r.value1(), r.value2() == null ? "" : r.value2(), Optional.empty()));
     }
 
     private static Names namesOf(DSLContext ctx, String tenant, boolean withSources, List<Long> topicIds) {
         Names names = Names.empty();
         for (long topicId : topicIds) {
-            homeOf(ctx, topicId).ifPresent(h -> names.add(h.collectionId(), h.label()));
+            homeOf(ctx, topicId).ifPresent(h -> names.add(h.collectionId(), null));
         }
         if (withSources) {
-            for (var s : ctx.selectDistinct(TOPIC_ASSIGNMENTS.SOURCE_COLLECTION_ID, TOPIC_ASSIGNMENTS.SOURCE_COLLECTION)
+            for (Long id : ctx.selectDistinct(TOPIC_ASSIGNMENTS.SOURCE_COLLECTION_ID)
                     .from(TOPIC_ASSIGNMENTS)
                     .where(TOPIC_ASSIGNMENTS.TENANT_ID.eq(tenant).and(TOPIC_ASSIGNMENTS.TOPIC_ID.in(topicIds)))
-                    .fetch()) {
-                names.add(s.value1(), s.value2());
+                    .fetch(TOPIC_ASSIGNMENTS.SOURCE_COLLECTION_ID)) {
+                names.add(id, null);
             }
         }
         return names;
@@ -153,8 +158,8 @@ final class TaxonomyRegistryReads {
                 return new TopicHome(h.collectionId(), h.label(),
                     RegistryRowLocks.keyShareIfPresent(ctx, tenant, List.of(h.collectionId()), List.of()).stream().findFirst());
             }
-            return new TopicHome(null, h.label(), h.label().isBlank() ? Optional.empty()
-                : CollectionRegistry.requireForWriteIfPresent(ctx, tenant, h.label()));
+            // a topic in no collection: no id, no label, no registry row to read
+            return new TopicHome(null, h.label(), Optional.empty());
         });
     }
 
@@ -168,8 +173,7 @@ final class TaxonomyRegistryReads {
         if (home.isEmpty()) {
             return;
         }
-        boolean mine = home.get().collectionId() != null ? home.get().collectionId() == locked.collectionId()
-            : home.get().label().equals(locked.label());
+        boolean mine = home.get().collectionId() != null && home.get().collectionId() == locked.collectionId();
         if (!mine) {
             throw new IllegalArgumentException("topic " + topicId + " is not a topic of collection '" + locked.label() + "'");
         }
@@ -186,9 +190,10 @@ final class TaxonomyRegistryReads {
      */
     static Names sourcesOf(DSLContext ctx, String tenant, Condition assignments) {
         Names names = Names.empty();
-        for (var s : ctx.selectDistinct(TOPIC_ASSIGNMENTS.SOURCE_COLLECTION_ID, TOPIC_ASSIGNMENTS.SOURCE_COLLECTION)
-                .from(TOPIC_ASSIGNMENTS).where(TOPIC_ASSIGNMENTS.TENANT_ID.eq(tenant).and(assignments)).fetch()) {
-            names.add(s.value1(), s.value2());
+        for (Long id : ctx.selectDistinct(TOPIC_ASSIGNMENTS.SOURCE_COLLECTION_ID)
+                .from(TOPIC_ASSIGNMENTS).where(TOPIC_ASSIGNMENTS.TENANT_ID.eq(tenant).and(assignments))
+                .fetch(TOPIC_ASSIGNMENTS.SOURCE_COLLECTION_ID)) {
+            names.add(id, null);
         }
         return names;
     }
@@ -322,8 +327,7 @@ final class TaxonomyRegistryReads {
      */
     static Condition topicsNamedBy(DSLContext ctx, String tenant, String label) {
         Long id = unlockedId(ctx, tenant, label);
-        Condition unstamped = TOPICS.COLLECTION_ID.isNull().and(TOPICS.COLLECTION.eq(label));
-        return id == null ? unstamped : TOPICS.COLLECTION_ID.eq(id).or(unstamped);
+        return id == null ? org.jooq.impl.DSL.falseCondition() : TOPICS.COLLECTION_ID.eq(id);
     }
 
     /**

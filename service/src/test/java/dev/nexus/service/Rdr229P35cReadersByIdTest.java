@@ -116,15 +116,14 @@ class Rdr229P35cReadersByIdTest extends AtomicWriteTestBase {
         assertThat(byName.assignTopic(TENANT, chash.toHex(), topic, "projection", 0.9, old, null)).isTrue();
         String neu = renameRegistryRow(old);
 
-        // gate 3 not holding: the name path, unchanged
-        assertThat(byName.getAllTopics(TENANT, old)).hasSize(1);
-        assertThat(byName.getAllTopics(TENANT, neu)).isEmpty();
-        // (getLastDiscoverDocCount is P3.5a W1's: it matches the collection by the registry row of the label, gate 3 or not)
+        // gate 3 not holding: the readers select by id all the same (RDR-229 P4.0 stage B), so the old label names no collection
+        assertThat(byName.getAllTopics(TENANT, old)).isEmpty();
+        assertThat(byName.getAllTopics(TENANT, neu)).hasSize(1);
         assertThat(byName.getLastDiscoverDocCount(TENANT, old)).isEmpty();
         assertThat(byName.getLastDiscoverDocCount(TENANT, neu)).contains(7);
-        assertThat(byName.getProjectionCountsByCollection(TENANT)).extracting(m -> m.get("source_collection")).contains(old);
-        assertThat(byName.topTopicsForCollection(TENANT, old, 5)).hasSize(1);
-        assertThat(byName.topTopicsForCollection(TENANT, neu, 5)).isEmpty();
+        assertThat(byName.getProjectionCountsByCollection(TENANT)).extracting(m -> m.get("source_collection")).contains(neu).doesNotContain(old);
+        assertThat(byName.topTopicsForCollection(TENANT, old, 5)).isEmpty();
+        assertThat(byName.topTopicsForCollection(TENANT, neu, 5)).hasSize(1);
 
         // gate 3 latched: the id path, and the registry's current label is what is reported
         var topics = byId.getAllTopics(TENANT, neu);

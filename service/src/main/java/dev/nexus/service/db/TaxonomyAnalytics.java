@@ -19,25 +19,19 @@ import static org.jooq.impl.DSL.*;
 final class TaxonomyAnalytics {
 
     private final TenantScope tenantScope;
-    private final dev.nexus.service.datamove.Gate3 gate3;
 
-    TaxonomyAnalytics(TenantScope tenantScope, dev.nexus.service.datamove.Gate3 gate3) {
+    TaxonomyAnalytics(TenantScope tenantScope) {
         this.tenantScope = tenantScope;
-        this.gate3 = java.util.Objects.requireNonNull(gate3, "gate3");
     }
 
-    /** RDR-229 P3.5c: from gate 3 on the readers name a collection by its id column; one reading of gate 3 per call. */
-    private CollectionKey ck() {
-        return CollectionKey.of(gate3);
-    }
-
+    /** The rows a projection took from the collection {@code c} names, by its id (RDR-229 P4.0 stage B: {@link TaxonomyIdKey}, no name column). */
     private org.jooq.Condition assignedFrom(String tenant, String c) {
-        return ck().eq(tenant, TOPIC_ASSIGNMENTS.SOURCE_COLLECTION, TOPIC_ASSIGNMENTS.SOURCE_COLLECTION_ID, c);
+        return TaxonomyIdKey.eq(tenant, TOPIC_ASSIGNMENTS.SOURCE_COLLECTION_ID, c);
     }
 
-    /** The column that identifies a projection's source collection in a count or a grouping: its id from gate 3, its name before. */
+    /** The column that identifies a projection's source collection in a count or a grouping: its id. */
     private org.jooq.Field<?> srcKey() {
-        return ck().key(TOPIC_ASSIGNMENTS.SOURCE_COLLECTION, TOPIC_ASSIGNMENTS.SOURCE_COLLECTION_ID);
+        return TOPIC_ASSIGNMENTS.SOURCE_COLLECTION_ID;
     }
 
     /**
@@ -46,7 +40,7 @@ final class TaxonomyAnalytics {
      */
     public Map<String, Object> computeIcfMapAtomic(String tenant) {
         return tenantScope.withTenant(tenant, ctx -> {
-            final var sk = srcKey();  // one reading of gate 3 for the whole method
+            final var sk = srcKey();
             int nEffective = ctx.select(countDistinct(sk))
                 .from(TOPIC_ASSIGNMENTS)
                 .where(TOPIC_ASSIGNMENTS.ASSIGNED_BY.eq("projection")
@@ -110,22 +104,20 @@ final class TaxonomyAnalytics {
      */
     public List<Map<String, Object>> detectHubsData(String tenant, int minCollections) {
         return tenantScope.withTenant(tenant, ctx -> {
-            var ckey = ck();  // one reading: the grouping keys and the labels must agree
-            var srcLabel = ckey.label(tenant, TOPIC_ASSIGNMENTS.SOURCE_COLLECTION, TOPIC_ASSIGNMENTS.SOURCE_COLLECTION_ID)
-                .as("source_collection");
+            var srcLabel = TaxonomyIdKey.label(tenant, TOPIC_ASSIGNMENTS.SOURCE_COLLECTION_ID).as("source_collection");
             var rows = ctx.select(
                     TOPICS.ID.as("topic_id"),
                     TOPICS.LABEL,
-                    ckey.label(tenant, TOPICS.COLLECTION, TOPICS.COLLECTION_ID).as("collection"),
-                    countDistinct(ckey.key(TOPIC_ASSIGNMENTS.SOURCE_COLLECTION, TOPIC_ASSIGNMENTS.SOURCE_COLLECTION_ID)).as("df"),
+                    TaxonomyIdKey.label(tenant, TOPICS.COLLECTION_ID).as("collection"),
+                    countDistinct(TOPIC_ASSIGNMENTS.SOURCE_COLLECTION_ID).as("df"),
                     count().as("total_chunks"),
                     max(TOPIC_ASSIGNMENTS.ASSIGNED_AT).as("last_assigned_at"))
                .from(TOPIC_ASSIGNMENTS)
                .join(TOPICS).on(TOPICS.ID.eq(TOPIC_ASSIGNMENTS.TOPIC_ID))
                .where(TOPIC_ASSIGNMENTS.ASSIGNED_BY.eq("projection")
-                   .and(ckey.key(TOPIC_ASSIGNMENTS.SOURCE_COLLECTION, TOPIC_ASSIGNMENTS.SOURCE_COLLECTION_ID).isNotNull()))
-               .groupBy(TOPICS.ID, TOPICS.LABEL, ckey.key(TOPICS.COLLECTION, TOPICS.COLLECTION_ID))
-               .having(countDistinct(ckey.key(TOPIC_ASSIGNMENTS.SOURCE_COLLECTION, TOPIC_ASSIGNMENTS.SOURCE_COLLECTION_ID)).ge(minCollections))
+                   .and(TOPIC_ASSIGNMENTS.SOURCE_COLLECTION_ID.isNotNull()))
+               .groupBy(TOPICS.ID, TOPICS.LABEL, TOPICS.COLLECTION_ID)
+               .having(countDistinct(TOPIC_ASSIGNMENTS.SOURCE_COLLECTION_ID).ge(minCollections))
                .orderBy(count().desc())
                .fetch();
 
@@ -133,7 +125,7 @@ final class TaxonomyAnalytics {
             var allSources = ctx.select(TOPIC_ASSIGNMENTS.TOPIC_ID, srcLabel)
                 .from(TOPIC_ASSIGNMENTS)
                 .where(TOPIC_ASSIGNMENTS.ASSIGNED_BY.eq("projection")
-                    .and(ckey.key(TOPIC_ASSIGNMENTS.SOURCE_COLLECTION, TOPIC_ASSIGNMENTS.SOURCE_COLLECTION_ID).isNotNull()))
+                    .and(TOPIC_ASSIGNMENTS.SOURCE_COLLECTION_ID.isNotNull()))
                 .orderBy(TOPIC_ASSIGNMENTS.TOPIC_ID, srcLabel)
                 .fetch();
 
@@ -155,10 +147,10 @@ final class TaxonomyAnalytics {
                 .flatMap(List::stream).distinct().toList();
             java.util.Map<String, OffsetDateTime> discoverAt = new java.util.HashMap<>();
             if (!contributing.isEmpty()) {
-                var metaLabel = ckey.label(tenant, TAXONOMY_META.COLLECTION, TAXONOMY_META.COLLECTION_ID);
+                var metaLabel = TaxonomyIdKey.label(tenant, TAXONOMY_META.COLLECTION_ID);
                 for (var r : ctx.select(metaLabel, TAXONOMY_META.LAST_DISCOVER_AT)
                         .from(TAXONOMY_META)
-                        .where(ck().in(tenant, TAXONOMY_META.COLLECTION, TAXONOMY_META.COLLECTION_ID, contributing))
+                        .where(TaxonomyIdKey.in(tenant, TAXONOMY_META.COLLECTION_ID, contributing))
                         .fetch()) {
                     OffsetDateTime at = r.get(TAXONOMY_META.LAST_DISCOVER_AT);
                     if (at != null) discoverAt.put(r.get(metaLabel), at);
@@ -301,7 +293,7 @@ final class TaxonomyAnalytics {
                 .from(tgt).where(linkable)
                 .fetchOne(0, int.class);
 
-            var tgtLabel = ck().label(tenant, tgt.SOURCE_COLLECTION, tgt.SOURCE_COLLECTION_ID);
+            var tgtLabel = TaxonomyIdKey.label(tenant, tgt.SOURCE_COLLECTION_ID);
             var rows = ctx.selectDistinct(tgt.TOPIC_ID, TOPICS.LABEL, tgtLabel)
                 .from(tgt)
                 .leftJoin(TOPICS).on(TOPICS.ID.eq(tgt.TOPIC_ID))

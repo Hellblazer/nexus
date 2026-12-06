@@ -250,7 +250,7 @@ class Rdr229P35cTaxoFixRoundTest extends AtomicWriteTestBase {
         String neu = rename(old);
 
         assertThat(byName.getDocCountDrift(TENANT)).filteredOn(m -> m.get("topic_id").equals(topic)).extracting(m -> m.get("collection"))
-            .containsExactly(old);
+            .containsExactly(neu);
         assertThat(byId.getDocCountDrift(TENANT)).filteredOn(m -> m.get("topic_id").equals(topic)).extracting(m -> m.get("collection"))
             .containsExactly(neu);
         @SuppressWarnings("unchecked")
@@ -394,7 +394,8 @@ class Rdr229P35cTaxoFixRoundTest extends AtomicWriteTestBase {
         assertThat(byId.getUnreviewedTopics(TENANT, old, 10)).isEmpty();
         assertThat(byId.resolveLabel(TENANT, label, neu)).contains(keep);
         assertThat(byId.resolveLabel(TENANT, label, old)).isEmpty();
-        assertThat(byName.resolveLabel(TENANT, label, old)).contains(keep);
+        assertThat(byName.resolveLabel(TENANT, label, old)).as("the readers select by id whatever the latch says").isEmpty();
+        assertThat(byName.resolveLabel(TENANT, label, neu)).contains(keep);
         // merge: the source topic's collection comes back as its live label; its assignment moves to the target
         assertThat(byId.mergeTopics(TENANT, moved, keep)).contains(neu);
         assertThat(this.<Integer>su(ctx -> ctx.fetchCount(TOPIC_ASSIGNMENTS, TOPIC_ASSIGNMENTS.TOPIC_ID.eq(keep))).intValue()).isEqualTo(1);
