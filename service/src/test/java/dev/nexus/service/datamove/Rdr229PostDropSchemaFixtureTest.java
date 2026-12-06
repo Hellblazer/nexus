@@ -292,8 +292,10 @@ class Rdr229PostDropSchemaFixtureTest {
                 var stalePost2 = survivingStep4(staleNames(su));
 
                 store.restartEngine();
-                assertThat(store.awaitStatus2xx(java.time.Duration.ofSeconds(60))).as("the engine boots over POST2 and answers /v1/status (waited up to 60 s)")
-                    .isBetween(200, 299);
+                // not a 2xx of /v1/status (it answers 200 while the completion check cannot read the schema): the sample and the floor
+                assertThat(store.awaitCompletion(java.time.Duration.ofSeconds(60))).as("the engine boots over POST2 and its completion check reads the schema (waited up to 60 s)")
+                    .isNotNull();
+                assertThat(store.awaitBootFloorHeld(java.time.Duration.ofSeconds(60))).as("and its boot floor holds").isTrue();
                 store.stopEngine();
 
                 Rdr229PostDropSchemaFixture.apply(Shape.POST5, su);
@@ -441,7 +443,7 @@ class Rdr229PostDropSchemaFixtureTest {
     /**
      * The walk over the shape is inert: Liquibase on the migrated store applies nothing and fails on nothing. This is weaker than it reads: every
      * changeset is already recorded in databasechangelog, so it can fail only for a runAlways changeset (the grants) or a changeset not yet
-     * recorded that names a dropped column. It does NOT show the shape is bootable by the engine; the latched test's restart and a stage B IT do.
+     * recorded that names a dropped column. It does NOT show the shape is bootable by the engine; the latched test's restart (the completion result and the boot floor) and a stage B IT do.
      */
     private static void assertBootsAgain(Connection su) throws Exception {
         DSLContext ctx = ctx(su);

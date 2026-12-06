@@ -27,8 +27,10 @@ import java.time.OffsetDateTime;
  * engine's. The one simulated clause is the harness's (gate 3's PCI coverage, answered at its input; {@link Rdr229RenameEngine}).
  *
  * <p>The order a stage B IT follows: {@link #reach}, seed ({@link #seedWorld}), {@link #stopEngine}, shape the store with
- * {@code Rdr229PostDropSchemaFixture.apply(shape, superuser())}, {@link #restartEngine}, then wait for the boot floor to hold and assert a 2xx
- * ({@link #statusCode}).
+ * {@code Rdr229PostDropSchemaFixture.apply(shape, superuser())}, {@link #restartEngine}, then wait for the completion check's result
+ * ({@link #awaitCompletion}) and the boot floor to hold ({@link #awaitBootFloorHeld}) and assert on those. A 2xx of {@code /v1/status} proves nothing
+ * here: the status route answers 200 whether or not the completion check could read the schema (a 42703 in the check leaves its result null and
+ * the floor closed behind a healthy-looking status).
  */
 public final class Rdr229LatchedStore implements AutoCloseable {
 
@@ -113,6 +115,37 @@ public final class Rdr229LatchedStore implements AutoCloseable {
     /** Boots the engine again on the same database (a second {@link #stopEngine} is not needed first). */
     public void restartEngine() throws Exception {
         engine.restart();
+    }
+
+    /**
+     * The completion check's result, read now (a new sample), or null when the check could not read the store: a sample that throws (a statement
+     * naming a column the shape dropped raises 42703) publishes nothing.
+     */
+    public dev.nexus.service.datamove.CompletionCheck.Result completion() {
+        return engine.completion();
+    }
+
+    /** Samples the completion check every 200 ms until it answers a result or {@code timeout} passes; the result, or null when it never did. */
+    public dev.nexus.service.datamove.CompletionCheck.Result awaitCompletion(java.time.Duration timeout) throws InterruptedException {
+        long deadline = System.nanoTime() + timeout.toNanos();
+        while (true) {
+            var r = completion();
+            if (r != null || System.nanoTime() >= deadline) {
+                return r;
+            }
+            Thread.sleep(200);
+        }
+    }
+
+    /** Whether the boot floor holds now, from the check's latest sample (the latch plus the drop move and changeset records). */
+    public boolean bootFloorHeld() {
+        engine.completion();
+        return engine.floorState().held();
+    }
+
+    /** Polls {@link #bootFloorHeld} every 200 ms until it holds or {@code timeout} passes; whether it held. */
+    public boolean awaitBootFloorHeld(java.time.Duration timeout) throws InterruptedException {
+        return Rdr229RenameEngine.await(timeout, this::bootFloorHeld);
     }
 
     /** {@code GET /v1/status} (unauthenticated): the HTTP status the engine answers now. */
