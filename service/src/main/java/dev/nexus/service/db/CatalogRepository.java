@@ -2312,6 +2312,13 @@ public final class CatalogRepository {
             if (e.getValue() == null) continue;
             // Strip deleted_at — must not be settable via updateDocument
             if ("deleted_at".equals(e.getKey()) || DocumentCollectionRef.ID.equals(e.getKey())) continue;   // the id is stamped below, from the resolved row
+            // RDR-229 P4.1 step 4 drops catalog_documents.physical_collection: a move writes the id alone (the SET below, which replaces this placeholder), and the
+            // W-B trigger fills the name from it while the column exists. The placeholder keeps a move that names nothing else a statement to run.
+            if ("physical_collection".equals(e.getKey())) {
+                more = (more == null) ? step.set(CATALOG_DOCUMENTS.PHYSICAL_COLLECTION_ID, CatalogIdStamps.keepDocumentId(gate3))
+                                      : more.set(CATALOG_DOCUMENTS.PHYSICAL_COLLECTION_ID, CatalogIdStamps.keepDocumentId(gate3));
+                continue;
+            }
             // metadata is a jsonb column: callers pass it as an object (or JSON
             // string) under "meta"/"metadata". A bare set() of a Map fails with
             // "LinkedHashMap is not supported in dialect POSTGRES"; JSON-encode and
@@ -13290,7 +13297,7 @@ public final class CatalogRepository {
                 deduped.add(d);
             }
 
-            final int cols = 26; // 25 columns plus the physical_collection_id bind (RDR-229 P3.1)
+            final int cols = 25; // 24 columns plus the physical_collection_id bind (RDR-229 P3.1; physical_collection is no longer written, P4.1 step 4)
             // RDR-229 P3.1: every row's collection is resolved, and an unregistered one refused (typed, 422), before the
             // first INSERT of the batch.
             final Map<String, Long> collectionIds = new HashMap<>();

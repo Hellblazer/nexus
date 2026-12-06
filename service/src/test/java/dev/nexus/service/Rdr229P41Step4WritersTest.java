@@ -43,6 +43,7 @@ import java.util.Map;
  * release behind the writers (the A3b branch): a writer that still names a dropped column makes it red.
  */
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
+@org.junit.jupiter.api.TestMethodOrder(org.junit.jupiter.api.MethodOrderer.OrderAnnotation.class)
 class Rdr229P41Step4WritersTest {
 
     private static final String TENANT = "p41-s4w";
@@ -111,7 +112,9 @@ class Rdr229P41Step4WritersTest {
         Map.entry("canary_query_ring", "none:written by the PciQueryRing flush, which Rdr229P41Step4FullWalkIntegrationTest order 6 runs on this same store"),
         Map.entry("aspect_extraction_queue", "none:the table does not exist on the fixture and is absent on most installs; step 4 records its changeset without applying it"));
 
+    /** Runs after every writer test (the others are unordered, so they run first): a named test must have WRITTEN its table, not merely exist. */
     @Test
+    @org.junit.jupiter.api.Order(Integer.MAX_VALUE)
     void everyStep4TableHasAWriterTestOrANamedReasonForNone() {
         java.util.Set<String> step4 = new java.util.TreeSet<>();
         dev.nexus.service.db.TenantExport.RETIRED.stream().filter(r -> r.changeset().startsWith(dev.nexus.service.db.TenantExport.P41_TABLE_CHANGESET_PREFIX))
@@ -124,6 +127,9 @@ class Rdr229P41Step4WritersTest {
                 var found = java.util.Arrays.stream(Rdr229P41Step4WritersTest.class.getDeclaredMethods()).filter(m -> m.getName().equals(method)
                     && m.isAnnotationPresent(Test.class)).findAny();
                 assertThat(found).as("%s: the test %s exists", e.getKey(), method).isPresent();
+                long rows = world.su(ctx -> (long) ctx.fetchCount(org.jooq.impl.DSL.table(org.jooq.impl.DSL.name("nexus", e.getKey())),
+                    org.jooq.impl.DSL.field(org.jooq.impl.DSL.name("tenant_id"), String.class).eq(TENANT)));
+                assertThat(rows).as("%s: %s left a row in the table (a test that writes nothing covers nothing)", e.getKey(), method).isPositive();
             } else {
                 assertThat(e.getValue()).as("%s: a reason for no writer test", e.getKey()).startsWith("none:").hasSizeGreaterThan("none:".length() + 20);
             }
@@ -254,6 +260,145 @@ class Rdr229P41Step4WritersTest {
             });
             assertThat(names).containsEntry(ns + ".1", label2).containsEntry(ns + ".2", label1).containsEntry(registered, label1);
         }
+    }
+
+    // -- the update verbs, the upsert that moves a document to no collection, the register-many and import verbs (E review C1, C2, I2) --------------------
+
+    @Test
+    void theCatalogDocumentUpdatesAndMovesWriteTheIdAfterStep4() {
+        catalogDocumentUpdatesAndMoves(world, c1, c2, C1, C2, false, "9.4");
+    }
+
+    @Test
+    void theCatalogDocumentUpdatesAndMovesWriteTheIdAndFillTheNameBeforeStep4() {
+        catalogDocumentUpdatesAndMoves(beforeStep4, b1, b2, B1, B2, true, "9.5");
+    }
+
+    @Test
+    void anUpsertThatMovesACollectedDocumentToNoCollectionKeepsTheRowValidAfterStep4() {
+        movedToNoCollection(world, c1, C1, false, "9.6");
+    }
+
+    @Test
+    void anUpsertThatMovesACollectedDocumentToNoCollectionLeavesTheNameBlankBeforeStep4() {
+        movedToNoCollection(beforeStep4, b1, B1, true, "9.7");
+    }
+
+    private void catalogDocumentUpdatesAndMoves(PostDropWriterEnv env, long id1, long id2, String label1, String label2, boolean nameColumnLive, String ns) {
+        var repo = new CatalogRepository(env.scope, (Gate3) () -> true, LatchedRename.guard());
+        for (int i = 1; i <= 6; i++) {
+            Map<String, Object> d = new LinkedHashMap<>();
+            d.put("tumbler", ns + "." + i);
+            d.put("title", "doc " + i);
+            d.put("physical_collection", label1);
+            repo.upsertDocument(TENANT, d);
+        }
+        // a move BY ID: the client sends physical_collection_id alone, and DocumentCollectionRef.normalize puts the label back into the map (critique of E, C1)
+        assertThat(repo.updateDocument(TENANT, ns + ".5", Map.of("physical_collection_id", id2))).isEqualTo(1);
+        Map<String, Object> m6 = new LinkedHashMap<>();
+        m6.put("tumbler", ns + ".6");
+        m6.put("physical_collection_id", id2);
+        Map<String, Object> m6b = new LinkedHashMap<>();
+        m6b.put("tumbler", ns + ".1");
+        m6b.put("title", "kept with the batch");
+        assertThat(repo.updateDocumentsMany(TENANT, List.of(m6, m6b))).containsExactly(1, 1);
+        // updateDocument: a collection-moving update (the RDR-231 moveTarget path) and a plain one
+        assertThat(repo.updateDocument(TENANT, ns + ".1", Map.of("physical_collection", label2))).isEqualTo(1);
+        assertThat(repo.updateDocument(TENANT, ns + ".2", Map.of("title", "retitled"))).isEqualTo(1);
+        // updateDocumentsMany: the moving update in a batch with another
+        Map<String, Object> m3 = new LinkedHashMap<>();
+        m3.put("tumbler", ns + ".3");
+        m3.put("physical_collection", label2);
+        Map<String, Object> m4 = new LinkedHashMap<>();
+        m4.put("tumbler", ns + ".4");
+        m4.put("title", "batch retitled");
+        assertThat(repo.updateDocumentsMany(TENANT, List.of(m3, m4))).containsExactly(1, 1);
+        Map<String, Long> ids = env.su(ctx -> {
+            Map<String, Long> m = new LinkedHashMap<>();
+            ctx.select(CATALOG_DOCUMENTS.TUMBLER, CATALOG_DOCUMENTS.PHYSICAL_COLLECTION_ID).from(CATALOG_DOCUMENTS).where(CATALOG_DOCUMENTS.TENANT_ID.eq(TENANT))
+                .and(CATALOG_DOCUMENTS.TUMBLER.like(ns + ".%")).fetch().forEach(r -> m.put(r.value1(), r.value2()));
+            return m;
+        });
+        assertThat(ids).containsEntry(ns + ".1", id2).containsEntry(ns + ".2", id1).containsEntry(ns + ".3", id2).containsEntry(ns + ".4", id1)
+            .containsEntry(ns + ".5", id2).containsEntry(ns + ".6", id2);
+        if (nameColumnLive) {
+            Map<String, String> names = env.su(ctx -> {
+                Map<String, String> m = new LinkedHashMap<>();
+                ctx.fetch("select tumbler, physical_collection from nexus.catalog_documents where tenant_id = ? and tumbler like ?", TENANT, ns + ".%")
+                    .forEach(r -> m.put(r.get(0, String.class), r.get(1, String.class)));
+                return m;
+            });
+            assertThat(names).containsEntry(ns + ".1", label2).containsEntry(ns + ".2", label1).containsEntry(ns + ".3", label2).containsEntry(ns + ".4", label1)
+                .containsEntry(ns + ".5", label2).containsEntry(ns + ".6", label2);
+        }
+    }
+
+    /** Each upsert verb (upsertDocument, importDocumentsBatch, importDocument) on a document that holds a collection, re-sent with none: the id goes NULL and the name '' where it exists. */
+    private void movedToNoCollection(PostDropWriterEnv env, long id1, String label1, boolean nameColumnLive, String ns) {
+        var repo = new CatalogRepository(env.scope, (Gate3) () -> true, LatchedRename.guard());
+        for (int i = 1; i <= 3; i++) {
+            Map<String, Object> d = new LinkedHashMap<>();
+            d.put("tumbler", ns + "." + i);
+            d.put("title", "doc " + i);
+            d.put("physical_collection", label1);
+            repo.upsertDocument(TENANT, d);
+        }
+        Map<String, Object> none1 = new LinkedHashMap<>(Map.of("tumbler", ns + ".1", "title", "no collection 1"));
+        repo.upsertDocument(TENANT, none1);
+        repo.importDocumentsBatch(TENANT, List.of(new LinkedHashMap<>(Map.of("tumbler", ns + ".2", "title", "no collection 2"))));
+        repo.importDocument(TENANT, new LinkedHashMap<>(Map.of("tumbler", ns + ".3", "title", "no collection 3")));
+        Map<String, Long> ids = env.su(ctx -> {
+            Map<String, Long> m = new LinkedHashMap<>();
+            ctx.select(CATALOG_DOCUMENTS.TUMBLER, CATALOG_DOCUMENTS.PHYSICAL_COLLECTION_ID).from(CATALOG_DOCUMENTS).where(CATALOG_DOCUMENTS.TENANT_ID.eq(TENANT))
+                .and(CATALOG_DOCUMENTS.TUMBLER.like(ns + ".%")).fetch().forEach(r -> m.put(r.value1(), r.value2()));
+            return m;
+        });
+        assertThat(ids).as("the three upsert arms moved their documents to no collection").hasSize(3).containsEntry(ns + ".1", null)
+            .containsEntry(ns + ".2", null).containsEntry(ns + ".3", null);
+        if (nameColumnLive) {
+            Map<String, String> names = env.su(ctx -> {
+                Map<String, String> m = new LinkedHashMap<>();
+                ctx.fetch("select tumbler, physical_collection from nexus.catalog_documents where tenant_id = ? and tumbler like ?", TENANT, ns + ".%")
+                    .forEach(r -> m.put(r.get(0, String.class), r.get(1, String.class)));
+                return m;
+            });
+            assertThat(names).containsEntry(ns + ".1", "").containsEntry(ns + ".2", "").containsEntry(ns + ".3", "");
+        }
+        assertThat(id1).as("non-vacuity: the documents held a collection first").isPositive();
+    }
+
+    @Test
+    void theRegisterManyAndImportVerbsWriteTheCollectionIdAfterStep4() {
+        registerManyAndImports(world, c1, c2, C1, C2, "9.8");
+    }
+
+    @Test
+    void theRegisterManyAndImportVerbsWriteTheCollectionIdBeforeStep4() {
+        registerManyAndImports(beforeStep4, b1, b2, B1, B2, "9.9");
+    }
+
+    private void registerManyAndImports(PostDropWriterEnv env, long id1, long id2, String label1, String label2, String ns) {
+        var repo = new CatalogRepository(env.scope, (Gate3) () -> true, LatchedRename.guard());
+        repo.upsertOwner(TENANT, Map.of("tumbler_prefix", ns + "00", "name", "many-" + ns, "owner_type", "repo"));
+        List<Map<String, Object>> many = new java.util.ArrayList<>();
+        for (int i = 1; i <= 2; i++) {
+            many.add(new LinkedHashMap<>(Map.of("title", "many " + i, "content_type", "code", "source_uri", "file:///" + ns + "/m" + i + ".md", "physical_collection", label1)));
+        }
+        var outcomes = repo.registerDocumentManyWithOutcome(TENANT, ns + "00", many);
+        assertThat(outcomes).hasSize(2);
+        repo.importDocument(TENANT, new LinkedHashMap<>(Map.of("tumbler", ns + ".51", "title", "imported", "physical_collection", label1)));
+        repo.importDocument(TENANT, new LinkedHashMap<>(Map.of("tumbler", ns + ".51", "title", "imported again", "physical_collection", label2)));   // the conflict arm moves it
+        repo.importDocumentsBatch(TENANT, List.of(new LinkedHashMap<>(Map.of("tumbler", ns + ".52", "title", "batch", "physical_collection", label1))));
+        repo.importDocumentsBatch(TENANT, List.of(new LinkedHashMap<>(Map.of("tumbler", ns + ".52", "title", "batch again", "physical_collection", label2))));   // and the batch's
+        Map<String, Long> ids = env.su(ctx -> {
+            Map<String, Long> m = new LinkedHashMap<>();
+            ctx.select(CATALOG_DOCUMENTS.TUMBLER, CATALOG_DOCUMENTS.PHYSICAL_COLLECTION_ID).from(CATALOG_DOCUMENTS).where(CATALOG_DOCUMENTS.TENANT_ID.eq(TENANT))
+                .and(CATALOG_DOCUMENTS.TUMBLER.like(ns + ".%").or(CATALOG_DOCUMENTS.TUMBLER.like(ns + "00.%"))).fetch().forEach(r -> m.put(r.value1(), r.value2()));
+            return m;
+        });
+        assertThat(ids).containsEntry(ns + ".51", id2).containsEntry(ns + ".52", id2);
+        long registered = ids.entrySet().stream().filter(e -> e.getKey().startsWith(ns + "00.")).filter(e -> e.getValue() != null && e.getValue() == id1).count();
+        assertThat(registered).as("the two register-many documents are on the collection's id").isEqualTo(2);
     }
 
     @Test
