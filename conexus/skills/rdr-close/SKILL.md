@@ -162,8 +162,10 @@ If T2 record has no `epic_bead` field (user skipped planning at accept time):
 
    ```bash
    # If the diff is wholly inside the frontmatter block, skip the reindex.
-   git diff HEAD -- docs/rdr/rdr-NNN-*.md | sed -n '/^@@/,$p' | grep -v '^[+-]---' | grep -v '^[+-][a-z_]*: ' | grep -E '^[+-]' | head -1
+   git diff HEAD -- docs/rdr/rdr-NNN-*.md | sed -n '/^@@/,$p' | grep -v '^[+-]---' | grep -Ev '^[+-][a-z_-]+:( |$)' | grep -E '^[+-]' | head -1
    # The sed keeps the lines from the first hunk on, so the `--- a/..` and `+++ b/..` file headers never reach the filters.
+   # The key filter drops a changed `key: value` line, a key with a hyphen (`reviewed-by`) and a key left empty (`accepted_date:`).
+   # A diff has no frontmatter boundary, so a body line written as `word: text` at column 0 is dropped too.
    # Prints nothing → frontmatter-only → skip.
    # Prints lines → body changed → run the single-file `nx index rdr <path>`.
    ```

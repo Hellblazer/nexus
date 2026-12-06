@@ -89,18 +89,32 @@ def test_a_body_change_alongside_a_status_flip_still_prints(repo: Path) -> None:
     assert run_close_pipeline(repo).splitlines() == ["-## Problem"]
 
 
-def test_a_frontmatter_key_going_from_empty_to_a_value_is_documented_behaviour(repo: Path) -> None:
-    """The filter drops a changed ``key: value`` line, with a space after the colon. A blank ``accepted_date:`` rewritten to
-    a value is a ``-accepted_date:`` line (no space, no value) plus a ``+accepted_date: <date>`` line: the second is
-    dropped and the first is not, so the check prints it and the close reindexes. This is the shape the tutorial's copy
-    avoids by shipping no blank date key (a set-status flip then only inserts a ``key: value`` line). The filter is left
-    as it is here; the test pins what it does so a change to it is a decision."""
+def test_a_frontmatter_key_going_from_empty_to_a_value_prints_nothing(repo: Path) -> None:
+    """The template ships a blank ``accepted_date:``, and accept fills it. The diff is ``-accepted_date:`` (no space, no
+    value) and ``+accepted_date: <date>``; the filter drops both, so the flip is a frontmatter-only change."""
     _edit(repo, "accepted_date:\n", "accepted_date: 2026-12-06\n")
-    assert run_close_pipeline(repo).splitlines() == ["-accepted_date:"]
+    assert run_close_pipeline(repo) == ""
 
 
-def test_a_hyphenated_key_is_not_dropped_by_the_key_filter(repo: Path) -> None:
-    """The key class is ``[a-z_]``, so ``reviewed-by: x`` counts as a body change. The copy ships ``reviewed-by: self`` so
-    that accept never rewrites it. Pinned, like the case above."""
+def test_a_hyphenated_frontmatter_key_prints_nothing(repo: Path) -> None:
+    """The template's ``reviewed-by:`` key has a hyphen, and accept sets an empty one to ``self``."""
     _edit(repo, "reviewed-by: self", "reviewed-by: someone")
-    assert run_close_pipeline(repo).splitlines() == ["-reviewed-by: self"]  # head -1: the first changed line
+    assert run_close_pipeline(repo) == ""
+    _edit(repo, "reviewed-by: someone", "reviewed-by:")
+    assert run_close_pipeline(repo) == ""
+
+
+def test_a_body_line_that_looks_like_a_key_is_not_told_apart_from_frontmatter(repo: Path) -> None:
+    """Known limit, pinned so a change to it is a decision. A diff carries no frontmatter boundary, so the filter reads a
+    changed body line that begins ``word: text`` at column 0 (a YAML example, a ``note: ...`` line) as a frontmatter key and
+    drops it. A body change of that exact shape alone would skip the reindex. Telling the two apart needs the hunk's line
+    number against the closing ``---`` of the file, which is a script and not a filter, so it is not built here; a body
+    change of any other shape, and every body change in the same diff that is not of this shape, still prints."""
+    _edit(repo, "Old body line.", "note: a line that looks like a key")
+    assert run_close_pipeline(repo) == "-Old body line.\n"  # the removed line still prints: only the new one is dropped
+    path = repo / "docs" / "rdr" / "rdr-001-a-decision.md"
+    path.write_text(path.read_text(encoding="utf-8").replace("note: a line that looks like a key", "note: another key-like line"))
+    _git(repo, "add", "docs/rdr/rdr-001-a-decision.md")
+    _git(repo, "commit", "-q", "-m", "keylike body line")
+    _edit(repo, "note: another key-like line", "note: a third key-like line")
+    assert run_close_pipeline(repo) == "", "a body line that is itself key-shaped, changed alone, is dropped"
