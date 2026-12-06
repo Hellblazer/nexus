@@ -738,7 +738,10 @@ class TestNamingScans:
         """78a8b679c5: a new engine test class named the manifest-check routes; the scan failed in CI shard 3/6."""
         path = "service/src/test/java/dev/nexus/service/BoardReadTokenScopeTest.java"
         got = sat.select(REPO_ROOT, [path], base="HEAD", use_meta=False, use_docs=False).files
-        scans = {f"tests/test_{n}_no_trigger.py" for n in ("manifest_check", "catalog_ttl_check", "retire_keys")}
+        # found by glob, never spelled: a scan's file name carries the very token it forbids, so a test that wrote the
+        # names out would fail the scans it is testing
+        scans = {f.relative_to(REPO_ROOT).as_posix() for f in (REPO_ROOT / "tests").glob("test_*_no_trigger.py")}
+        assert len(scans) >= 3, sorted(scans)
         assert scans <= set(got), sorted(scans - set(got))
         idx = sat.build_index(REPO_ROOT)
         found = sorted(f for f, facts in idx.files.items() if facts.get("walks_engine_sources"))
