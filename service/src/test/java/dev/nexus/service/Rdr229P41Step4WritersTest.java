@@ -50,15 +50,24 @@ class Rdr229P41Step4WritersTest {
     private static final String C2 = "knowledge__p41s4w-2__bge-base-en-v15-768__v1";
     private static final String TS = "2026-06-01T10:00:00.000000Z";
 
+    private static final String B1 = "knowledge__p41s4w-b1__bge-base-en-v15-768__v1";
+    private static final String B2 = "knowledge__p41s4w-b2__bge-base-en-v15-768__v1";
+
     private PostDropWriterEnv world;
+    private PostDropWriterEnv beforeStep4;
     private long c1;
     private long c2;
+    private long b1;
+    private long b2;
 
     @BeforeAll
     void boot() throws Exception {
         world = PostDropWriterEnv.startAfterRealStep4();
         c1 = world.collection(TENANT, C1);
         c2 = world.collection(TENANT, C2);
+        beforeStep4 = PostDropWriterEnv.startPost2();
+        b1 = beforeStep4.collection(TENANT, B1);
+        b2 = beforeStep4.collection(TENANT, B2);
         world.su(ctx -> {
             for (int i = 0; i < 12; i++) {
                 ctx.insertInto(CATALOG_DOCUMENTS).set(CATALOG_DOCUMENTS.TENANT_ID, TENANT).set(CATALOG_DOCUMENTS.TUMBLER, "9.1." + i)
@@ -71,6 +80,7 @@ class Rdr229P41Step4WritersTest {
     @AfterAll
     void stop() {
         if (world != null) world.close();
+        if (beforeStep4 != null) beforeStep4.close();
     }
 
     private static String hex(String seed) {
@@ -78,6 +88,45 @@ class Rdr229P41Step4WritersTest {
             return HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(seed.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
         } catch (java.security.NoSuchAlgorithmException e) {
             throw new IllegalStateException(e);
+        }
+    }
+
+    // -- the coverage ----------------------------------------------------------------------------------------------------------
+
+    /**
+     * The eleven tables of the step-4 changesets (the retired list's rows of {@code rdr229-p41-step4-<table>}), each with the test of this class that runs its writers
+     * ({@code test:<method>}) or the reason it has none here ({@code none:<reason>}). A table a later change adds to step 4 has neither, and
+     * {@link #everyStep4TableHasAWriterTestOrANamedReasonForNone} fails until it does.
+     */
+    private static final Map<String, String> COVERAGE = Map.ofEntries(
+        Map.entry("document_aspects", "test:theAspectWritersWriteByTheCollectionId"),
+        Map.entry("document_highlights", "test:theHighlightWritersWriteByTheCollectionId"),
+        Map.entry("pdf_pipeline", "test:thePipelineWritersWriteByTheCollectionId"),
+        Map.entry("topics", "test:theTaxonomyWritersWriteByTheCollectionId"),
+        Map.entry("taxonomy_meta", "test:theTaxonomyWritersWriteByTheCollectionId"),
+        Map.entry("taxonomy_centroids", "test:theTaxonomyWritersWriteByTheCollectionId"),
+        Map.entry("catalog_documents", "test:theCatalogDocumentWritersWritePhysicalCollectionIdByTheIdAfterStep4"),
+        Map.entry("chash_remap", "test:theRemapWriterWritesBothCollectionsByTheId"),
+        Map.entry("reembed_jobs", "test:theReembedJobWriterWritesBothCollectionsByTheId"),
+        Map.entry("canary_query_ring", "none:written by the PciQueryRing flush, which Rdr229P41Step4FullWalkIntegrationTest order 6 runs on this same store"),
+        Map.entry("aspect_extraction_queue", "none:the table does not exist on the fixture and is absent on most installs; step 4 records its changeset without applying it"));
+
+    @Test
+    void everyStep4TableHasAWriterTestOrANamedReasonForNone() {
+        java.util.Set<String> step4 = new java.util.TreeSet<>();
+        dev.nexus.service.db.TenantExport.RETIRED.stream().filter(r -> r.changeset().startsWith(dev.nexus.service.db.TenantExport.P41_TABLE_CHANGESET_PREFIX))
+            .forEach(r -> step4.add(r.table()));
+        assertThat(step4).as("non-vacuity: the eleven step-4 tables").hasSize(11);
+        assertThat(COVERAGE.keySet()).as("every step-4 table is named here, and no other").isEqualTo(step4);
+        for (var e : COVERAGE.entrySet()) {
+            if (e.getValue().startsWith("test:")) {
+                String method = e.getValue().substring("test:".length());
+                var found = java.util.Arrays.stream(Rdr229P41Step4WritersTest.class.getDeclaredMethods()).filter(m -> m.getName().equals(method)
+                    && m.isAnnotationPresent(Test.class)).findAny();
+                assertThat(found).as("%s: the test %s exists", e.getKey(), method).isPresent();
+            } else {
+                assertThat(e.getValue()).as("%s: a reason for no writer test", e.getKey()).startsWith("none:").hasSizeGreaterThan("none:".length() + 20);
+            }
         }
     }
 
@@ -156,16 +205,55 @@ class Rdr229P41Step4WritersTest {
     // -- the catalog documents, the remap, the reembed jobs --------------------------------------------------------------------------
 
     @Test
-    void theCatalogDocumentWriterWritesPhysicalCollectionIdByTheId() {
-        var repo = new CatalogRepository(world.scope, (Gate3) () -> true, LatchedRename.guard());
-        Map<String, Object> request = new LinkedHashMap<>();
-        request.put("tumbler", "9.2.1");
-        request.put("title", "a document");
-        request.put("physical_collection", C1);
-        repo.upsertDocument(TENANT, request);
-        Long cid = world.su(ctx -> ctx.select(CATALOG_DOCUMENTS.PHYSICAL_COLLECTION_ID).from(CATALOG_DOCUMENTS).where(CATALOG_DOCUMENTS.TENANT_ID.eq(TENANT))
-            .and(CATALOG_DOCUMENTS.TUMBLER.eq("9.2.1")).fetchOne(CATALOG_DOCUMENTS.PHYSICAL_COLLECTION_ID));
-        assertThat(cid).isEqualTo(c1);
+    void theCatalogDocumentWritersWritePhysicalCollectionIdByTheIdAfterStep4() {
+        catalogDocumentWrites(world, c1, c2, C1, C2, false, "9.2");
+    }
+
+    /** The same writers on a store that carries this release but has not reached step 4: the W-B trigger fills the name column from the id, so the rows stay correct. */
+    @Test
+    void theCatalogDocumentWritersAlsoFillTheNameWhileTheColumnExists() {
+        catalogDocumentWrites(beforeStep4, b1, b2, B1, B2, true, "9.3");
+    }
+
+    private void catalogDocumentWrites(PostDropWriterEnv env, long id1, long id2, String label1, String label2, boolean nameColumnLive, String ns) {
+        var repo = new CatalogRepository(env.scope, (Gate3) () -> true, LatchedRename.guard());
+        Map<String, Object> one = new LinkedHashMap<>();
+        one.put("tumbler", ns + ".1");
+        one.put("title", "a document");
+        one.put("physical_collection", label1);
+        repo.upsertDocument(TENANT, one);
+        Map<String, Object> again = new LinkedHashMap<>(one);
+        again.put("physical_collection", label2);   // the conflict arm moves the document to the other collection
+        repo.upsertDocument(TENANT, again);
+        List<Map<String, Object>> batch = new java.util.ArrayList<>();
+        for (int i = 2; i <= 3; i++) {
+            Map<String, Object> d = new LinkedHashMap<>();
+            d.put("tumbler", ns + "." + i);
+            d.put("title", "imported " + i);
+            d.put("physical_collection", label1);
+            batch.add(d);
+        }
+        repo.importDocumentsBatch(TENANT, batch);
+        repo.upsertOwner(TENANT, Map.of("tumbler_prefix", ns + "00", "name", "owner-" + ns, "owner_type", "repo"));
+        String registered = repo.registerDocument(TENANT, ns + "00", Map.of("title", "registered", "content_type", "code", "source_uri", "file:///" + ns + "/r.md",
+            "physical_collection", label1));
+        Map<String, Long> ids = env.su(ctx -> {
+            Map<String, Long> m = new LinkedHashMap<>();
+            ctx.select(CATALOG_DOCUMENTS.TUMBLER, CATALOG_DOCUMENTS.PHYSICAL_COLLECTION_ID).from(CATALOG_DOCUMENTS).where(CATALOG_DOCUMENTS.TENANT_ID.eq(TENANT))
+                .and(CATALOG_DOCUMENTS.TUMBLER.like(ns + ".%").or(CATALOG_DOCUMENTS.TUMBLER.eq(registered)))
+                .fetch().forEach(r -> m.put(r.value1(), r.value2()));
+            return m;
+        });
+        assertThat(ids).containsEntry(ns + ".1", id2).containsEntry(ns + ".2", id1).containsEntry(ns + ".3", id1).containsEntry(registered, id1);
+        if (nameColumnLive) {
+            Map<String, String> names = env.su(ctx -> {
+                Map<String, String> m = new LinkedHashMap<>();
+                ctx.fetch("select tumbler, physical_collection from nexus.catalog_documents where tenant_id = ?", TENANT)
+                    .forEach(r -> m.put(r.get(0, String.class), r.get(1, String.class)));
+                return m;
+            });
+            assertThat(names).containsEntry(ns + ".1", label2).containsEntry(ns + ".2", label1).containsEntry(registered, label1);
+        }
     }
 
     @Test
