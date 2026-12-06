@@ -32,7 +32,9 @@ import static org.assertj.core.api.Assertions.assertThat;
  * memory_notice_cap reason=cap} once and posts one reconcile notice (title and ts null); the write commits. A later write
  * at the cap replaces the reconcile row, so one is live; the reconcile row is not counted toward the cap; two writers at
  * the cap at once leave one; a lock the reconcile cannot take in two seconds fails the reconcile and never the write; and
- * {@code lock_timeout} is what it was before the post.
+ * {@code lock_timeout} is what it was before the post. Phase 1 review (bead nexus-mm7xj.7): the 2 s bound covers the main
+ * notice inserts too (an expiry is {@code memory_notice_failed} and the write commits) and stays through the reconcile
+ * insert, and two stopped projects take their reconcile locks in one order, whichever order the changes came in.
  */
 class MemoryNoticesCapTest extends MemoryNoticeHarness {
 
@@ -216,5 +218,82 @@ class MemoryNoticesCapTest extends MemoryNoticeHarness {
                 .isEqualTo(before);
             return null;
         });
+    }
+
+    @Test
+    void aMainNoticeInsertThatCannotGetItsLockInTwoSecondsFailsTheNoticeAndNotTheWrite() throws Exception {
+        String t = tenant();
+        String key = "main-insert-block-" + t;
+        CountDownLatch held = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        Thread holder = new Thread(() -> scope.withTenant(t, ctx -> {
+            BoardTopicLock.lock(ctx, t, key);
+            held.countDown();
+            try {
+                release.await(8, TimeUnit.SECONDS);   // a bounded insert gives up at 2 s; an unbounded one waits for this
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            return null;
+        }));
+        holder.start();
+        assertThat(held.await(30, TimeUnit.SECONDS)).isTrue();
+        probe.before = (ctx, change) -> BoardTopicLock.lock(ctx, t, key);   // the insert's own wait, standing in for a lock it meets
+        String late = title("main-blocked");
+        long started = System.nanoTime();
+        try {
+            repo.upsert(t, "threads", late, "c", "", null, null, null);
+        } finally {
+            release.countDown();
+            holder.join(30_000);
+        }
+
+        long waitedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started);
+        assertThat(waitedMs).as("it gave up at the 2 s lock_timeout, not when the holder let go").isBetween(1_500L, 5_000L);
+        assertThat(repo.findByTitle(t, "threads", late)).as("the write committed").isPresent();
+        assertThat(noticesOf(t, "threads", late)).as("its notice did not").isEmpty();
+        var failed = logLines("memory_notice_failed");
+        assertThat(failed).hasSize(1);
+        assertThat(failed.get(0)).contains("op=upsert").contains("project=threads");
+    }
+
+    @Test
+    void theTwoSecondBoundHoldsThroughTheMainAndTheReconcileInsertAndIsRestoredAfter() {
+        String t = tenant();
+        fillToCap(t);
+        List<String> seen = new ArrayList<>();
+        probe.before = (ctx, change) -> seen.add(change.op() + "=" + lockTimeout(ctx));
+
+        scope.withTenant(t, ctx -> {
+            String before = lockTimeout(ctx);
+            Set<String> posted = notices.post(ctx, t, List.of(
+                new Change("threads", title("bound"), Op.UPSERT, OffsetDateTime.now(ZoneOffset.UTC))));
+            assertThat(posted).containsExactly("notice/memory/threads");
+            assertThat(lockTimeout(ctx)).as("what it was before the post").isEqualTo(before);
+            return null;
+        });
+
+        assertThat(seen).as("the upsert insert (refused at the cap) and the reconcile insert both ran under 2 s")
+            .containsExactly("UPSERT=2s", "RECONCILE=2s");
+    }
+
+    @Test
+    void twoStoppedProjectsTakeTheirReconcileLocksInOneOrderWhateverOrderTheChangesCameIn() {
+        String t = tenant();
+        fillToCap(t);
+        for (int i = 0; i < 3; i++) {
+            repo.upsert(t, "asks", title("fill-asks"), "c", "", null, null, null);
+        }
+        probe.reset();
+
+        scope.withTenant(t, ctx -> {
+            notices.post(ctx, t, List.of(
+                new Change("threads", title("o1"), Op.UPSERT, OffsetDateTime.now(ZoneOffset.UTC)),
+                new Change("asks", title("o2"), Op.UPSERT, OffsetDateTime.now(ZoneOffset.UTC))));
+            return null;
+        });
+
+        assertThat(probe.attempts.stream().filter(c -> c.op() == Op.RECONCILE).map(Change::project).toList())
+            .as("sorted by project, so two writers lock in one order").containsExactly("asks", "threads");
     }
 }
