@@ -175,7 +175,25 @@ class PciReindexNameIndexLatchIntegrationTest {
         var reindex = new PciReconcilePlanner.Reindex(idx.name(), COLL, PciReconcilePlanner.Trigger.REBUILD_ROLLBACK, 1000);
         var subject = new PciReindexState.Subject(leaf, 384, idx, new PciReconciler.IndexReading(null, 1000, 250, 0, Instant.now()));
         var state = new PciReindexState();
-        var phase = new PciReindexPhase(state, schedule, Clock.systemUTC(), (pass, l, dim, build, after) -> true, (pass, l, index, collection, at, queries) -> true);
+        var noted = new CopyOnWriteArrayList<PciCatalog.BuildParams>();
+        var marks = new PciReindexPhase.RemedyMarks() {
+            @Override public PciCatalog.Anchor anchor(PciCatalog.Leaf l, String index) {
+                return null;
+            }
+
+            @Override public boolean unfixed(PciBuilderSession.Pass pass, PciCatalog.Leaf l, PciCatalog.Index index, Instant at, List<String> queries, String reason) {
+                return false;
+            }
+
+            @Override public void noteBuild(PciCatalog.Leaf l, String index, PciCatalog.BuildParams params) {
+                noted.add(params);
+            }
+
+            @Override public boolean route(PciBuilderSession.Pass pass, PciCatalog.Leaf l, PciCatalog.Index index, Instant at, int maxRows) {
+                return false;
+            }
+        };
+        var phase = new PciReindexPhase(state, schedule, Clock.systemUTC(), (pass, l, dim, build, after) -> true, (pass, l, index, at, queries) -> true, marks);
         var restored = new CopyOnWriteArrayList<PciCatalog.BuildParams>();
         phase.rebuilderForTests((pass, l, index, params) -> {
             restored.add(params);
@@ -207,9 +225,42 @@ class PciReindexNameIndexLatchIntegrationTest {
             assertThat(appender.list.stream().filter(e -> e.getFormattedMessage().contains("rollback_retry_failed")).count()).as("no retry_failed").isZero();
             assertThat(failures(appender)).as("no pci_canary_failed").isZero();
             assertThat(state.backedOff(idx.name(), Instant.now())).as("the retry did not back the index off").isFalse();
+
+            // and the planner does not owe the rollback again: the engine's anchor now records the restored numbers (the build the phase noted, null here: the
+            // anchor held no earlier build), written fresh, and the phase's state holds the attempt
+            assertThat(noted).as("the phase noted the restored build, never the remedy's").hasSize(2).containsOnlyNulls();
+            Instant now = Instant.now();
+            var remedy = PciRedRemedyPolicy.Choice.of(PciRedRemedyPolicy.Remedy.REBUILD);
+            PciRedRemedyPolicy.overrideForTests(remedy);
+            try {
+                var stale = new PciCanary.Result(runner.measured.get(0), "daily", State.UNMEASURED, PciCanary.INDEX_NOT_USED, 0, null, null, 0, now, null, null);
+                var owedAnchor = new PciCatalog.Anchor(now.minus(java.time.Duration.ofDays(3)), 250, 1000, PciCatalog.ORIGIN_BUILT, null, null, remedy.rebuildAt(), null);
+                var restoredAnchor = new PciCatalog.Anchor(now, 250, 1000, PciCatalog.ORIGIN_BUILT, null, null, noted.get(1), null);
+                // control: the same stale canary, an anchor at the remedy's numbers a day old, and an engine with no attempt on record: the rollback IS owed
+                var control = new PciReindexState().candidates(List.of(look(leaf, idx, owedAnchor)), java.util.Set.of(), java.util.Set.of(idx.name()),
+                    n -> stale, now, new java.util.HashMap<>()).get(0);
+                assertThat(PciReindexPolicy.rollbackOwed(control, now)).as("control: owed before the retry").isTrue();
+                assertThat(PciReindexPolicy.trigger(control, now)).contains(PciReconcilePlanner.Trigger.REBUILD_ROLLBACK);
+                // after the retry: the next pass, and the one after the one-day floor has passed on the test clock
+                for (int pass = 0; pass < 2; pass++) {
+                    var after = state.candidates(List.of(look(leaf, idx, restoredAnchor)), java.util.Set.of(), java.util.Set.of(idx.name()),
+                        n -> stale, now, new java.util.HashMap<>()).get(0);
+                    for (Instant at : List.of(now, now.plus(java.time.Duration.ofHours(25)), now.plus(java.time.Duration.ofDays(3)))) {
+                        assertThat(PciReindexPolicy.rollbackOwed(after, at)).as("pass %d at %s: not owed after the unmeasured rollback", pass, at).isFalse();
+                        assertThat(PciReindexPolicy.trigger(after, at)).as("pass %d at %s: the planner does not pick it", pass, at)
+                            .isNotEqualTo(java.util.Optional.of(PciReconcilePlanner.Trigger.REBUILD_ROLLBACK));
+                    }
+                }
+            } finally {
+                PciRedRemedyPolicy.resetForTests();
+            }
         } finally {
             logger.detachAppender(appender);
         }
+    }
+
+    private static PciReindexState.Look look(PciCatalog.Leaf leaf, PciCatalog.Index idx, PciCatalog.Anchor anchor) {
+        return new PciReindexState.Look(leaf, 384, java.util.Map.of(idx.name(), new PciReconciler.IndexReading(anchor, 1000, 250, 0, Instant.now())));
     }
 
     private boolean built;
