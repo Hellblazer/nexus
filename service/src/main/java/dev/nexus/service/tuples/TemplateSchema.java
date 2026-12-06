@@ -111,6 +111,14 @@ import java.util.Objects;
  *                           choice open). {@code TupleRepository#insertClaimLog} reads the
  *                           effective value through {@code
  *                           TemplateRegistry#effectiveClaimLogTtlSeconds(String)}.
+ * @param replaceRestartsClock RDR-265 (bead nexus-9hs8z.1): {@code false} for every template that does not
+ *                           declare {@code replace_restarts_clock: true}. When {@code true}, a replace of a LIVE,
+ *                           unclaimed row restarts its {@code created_at} and {@code expires_at} (the engine half
+ *                           is nexus-9hs8z.2; this field only carries the declaration). {@link
+ *                           TemplateSchemaParser} accepts it only on an {@code id_from: keys+nonce} template that is
+ *                           not {@code lock} and has {@code take} disabled, and refuses it at load otherwise. Part
+ *                           of the registry digest and of {@code registry()}, both only when {@code true}, so a
+ *                           template without it keeps the shape and digest contribution it had before.
  * @param doc               optional documentation block (RDR-239, bead nexus-mdbds.2.10):
  *                           {@code null} when the template declares none. Documentation
  *                           only; it never changes what {@code out} accepts. Part of the
