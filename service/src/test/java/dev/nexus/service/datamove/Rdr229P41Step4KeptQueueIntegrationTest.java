@@ -9,6 +9,7 @@ import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
 import dev.nexus.service.PgCatalogProbes;
 import dev.nexus.service.PgContainerHelper;
+import dev.nexus.service.db.Rdr229P41Step4ChangelogPinsTest;
 import dev.nexus.service.db.SchemaMigrator;
 import liquibase.Contexts;
 import liquibase.LabelExpression;
@@ -103,6 +104,8 @@ class Rdr229P41Step4KeptQueueIntegrationTest {
                     PgContainerHelper.alterTableOwner(su, QUEUE, OTHER_OWNER);
                     SchemaMigrator.migrate(ds);
                     assertSkipped(ctx, "owned by a role the migrating role does not hold");
+                    assertThat(preconditionValue(ds)).as("the precondition itself, run as the migrating role, answers 0: only the owner arm fails (not a body failure after it passed)")
+                        .isEqualTo(0);
                     PgContainerHelper.alterTableOwner(su, QUEUE, ADMIN_ROLE);
 
                     // 4. the replacement index is gone: only the index fails
@@ -119,6 +122,7 @@ class Rdr229P41Step4KeptQueueIntegrationTest {
                     SchemaMigrator.migrate(ds);
                     assertSkipped(ctx, "id CHECK not validated");
                     setCheckValidated(ctx, true);
+                    assertThat(preconditionValue(ds)).as("with every condition holding the precondition answers 1: round 3's 0 was the owner arm alone").isEqualTo(1);
                     SchemaMigrator.migrate(ds);
 
                     // 6. everything holds
@@ -141,6 +145,14 @@ class Rdr229P41Step4KeptQueueIntegrationTest {
             }
         } finally {
             pg.stop();
+        }
+    }
+
+    /** The changeset's own {@code <sqlCheck>} text (read as the Pins test reads it), run on a connection of the migrating role. */
+    private static Integer preconditionValue(HikariDataSource ds) throws Exception {
+        String check = Rdr229P41Step4ChangelogPinsTest.read().get(ID).checkText();
+        try (Connection admin = ds.getConnection()) {
+            return DSL.using(admin, SQLDialect.POSTGRES).fetchValue(check, Integer.class);
         }
     }
 

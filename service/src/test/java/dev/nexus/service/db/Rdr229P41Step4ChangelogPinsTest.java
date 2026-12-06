@@ -27,7 +27,7 @@ import javax.xml.parsers.DocumentBuilderFactory;
  * {@code Rdr229P41Step4ChangesetsIntegrationTest}'s; this is the text, which no run of one store can show for the tables a store does not hold
  * (the retired queue) or the arms a plant does not reach.
  */
-class Rdr229P41Step4ChangelogPinsTest {
+public class Rdr229P41Step4ChangelogPinsTest {
 
     static final Path CHANGELOGS = Path.of("src", "main", "resources", "db", "changelog");
     static final Path FILE = CHANGELOGS.resolve("vectors-094-rdr229-p41-step4-continue.xml");
@@ -53,10 +53,10 @@ class Rdr229P41Step4ChangelogPinsTest {
     static final Pattern FORBIDDEN = Pattern.compile(
         "\\b(chunks|chunks_m|catalog_document_chunks|topic_assignments|chunk_orphaned_at)\\b|partition_|pci_", Pattern.CASE_INSENSITIVE);
 
-    record Cs(String id, String author, String failOnError, Element preConditions, String checkText, String onFail, String onError, String comment,
+    public record Cs(String id, String author, String failOnError, Element preConditions, String checkText, String onFail, String onError, String comment,
               String sql, String rollback) { }
 
-    static Map<String, Cs> read() throws Exception {
+    public static Map<String, Cs> read() throws Exception {
         assertThat(FILE).as("the Phase E changelog exists").exists();
         Document doc = DocumentBuilderFactory.newInstance().newDocumentBuilder().parse(FILE.toFile());
         NodeList sets = doc.getElementsByTagName("changeSet");
@@ -168,9 +168,9 @@ class Rdr229P41Step4ChangelogPinsTest {
                         .containsPattern("conname = '" + name + "' AND convalidated");
                 }
             }
-            if (!notNull.containsKey(table) && !nameId.containsKey(table)) {
-                assertThat(check).as("%s has no id CHECK to wait for", table).doesNotContain("convalidated");
-            }
+            long validated = java.util.regex.Pattern.compile("convalidated").matcher(check).results().count();
+            assertThat(validated).as("%s: exactly the id CHECKs the tsvs name are waited on, each once (a NOT NULL one, and a NAME_ID one per arm)", table)
+                .isEqualTo((notNull.containsKey(table) ? 1 : 0) + nameId.getOrDefault(table, List.of()).size());
         }
     }
 
