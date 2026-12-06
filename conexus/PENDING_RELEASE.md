@@ -47,17 +47,18 @@ it is until moved back deliberately.
 
 ONE PATH PER BULLET, on the bullet's FIRST line.
 
-- `conexus/skills/tutorial/SKILL.md`: new `tutorial` skill: the start-order loop, rules, progress note and cleanup guards, team lessons, agent-delegating sections (RDR-262 Phase 1)
+- `conexus/skills/tutorial/SKILL.md`: new `tutorial` skill: the start-order loop, rules, progress note and cleanup guards, team lessons, agent-delegating sections (RDR-262 Phase 1); the `rdr` argument, its note project and guard changes (RDR-263 Phase 1)
 - `conexus/skills/tutorial/lessons/01-setup-and-tiers.md`: lesson 1, setup check and the three tiers (RDR-262 Phase 1)
 - `conexus/skills/tutorial/lessons/02-memory-in-practice.md`: lesson 2, memory in practice (RDR-262 Phase 1)
 - `conexus/skills/tutorial/lessons/03-agents-and-a-shared-brief.md`: lesson 3, agents and a shared brief (RDR-262 Phase 1)
 - `conexus/skills/tutorial/lessons/04-a-second-session-and-mail.md`: lesson 4, a second session and mail (RDR-262 Phase 1)
 - `conexus/skills/tutorial/lessons/05-the-board-and-asks.md`: lesson 5, the board and asks (RDR-262 Phase 1)
 - `conexus/skills/tutorial/lessons/06-guardrails.md`: lesson 6, guardrails: the sandbox, a temporary repository and the strictest-wins settings rule (RDR-262 Phase 1)
-- `conexus/skills/tutorial/lessons/07-review-discipline.md`: lesson 7, review discipline: two reviewer agents on an exercise input (RDR-262 Phase 1)
+- `conexus/skills/tutorial/lessons/07-review-discipline.md`: lesson 7, review discipline: two reviewer agents on an exercise input (RDR-262 Phase 1); a link to `/conexus:tutorial rdr` (RDR-263 Phase 1)
 - `conexus/skills/tutorial/lessons/08-team-lessons.md`: lesson 8, team lessons from `.nexus/tutorial/`, and removing the sandbox (RDR-262 Phase 1)
-- `conexus/registry.yaml`: `tutorial` under `standalone_skills` (RDR-262 Phase 1)
+- `conexus/registry.yaml`: `tutorial` under `standalone_skills` (RDR-262 Phase 1); one trigger for learning the RDR loop (RDR-263 Phase 1)
 - `conexus/README.md`: skill count 40 to 41 (RDR-262 Phase 1)
+- `conexus/skills/tutorial/rdr/TRACK.md`: the `rdr` track of the tutorial: lesson ids and file names, pick rule, progress-note line, sandbox bounds, paid steps (RDR-263 Phase 1)
 
 ## Deferred to the next client release
 - `conexus/skills/mailbox/SKILL.md`: the template line says `session` is retired with `instance` (client stopped sending it in v8.6.0, the engine refuses it); deferred because the bead straddles `service/`: it ships with the engine half at the next paired release (RDR-253 Phase 2 step 7, nexus-hczdo.2.1)

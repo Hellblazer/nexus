@@ -82,4 +82,4 @@ The status prints nothing.
 
 ## Deeper
 
-[How agents build and ship nexus](https://hellblazer.github.io/nexus/how-agents-ship.html#flow) shows reviews inside a real flow. For depth, the plugin has two reviewer agents, `substantive-critic`, which asks whether work meets its spec, and `code-review-expert`, which finds line-level bugs; [Working with RDRs](https://hellblazer.github.io/nexus/rdr.html) shows how the written decisions a review checks against are kept.
+[How agents build and ship nexus](https://hellblazer.github.io/nexus/how-agents-ship.html#flow) shows reviews inside a real flow. For depth, the plugin has two reviewer agents, `substantive-critic`, which asks whether work meets its spec, and `code-review-expert`, which finds line-level bugs; [Working with RDRs](https://hellblazer.github.io/nexus/rdr.html) shows how the written decisions a review checks against are kept. To practise that loop yourself, from research to a closed decision, run `/conexus:tutorial rdr`.
