@@ -146,6 +146,7 @@ BEGIN
       JOIN pg_catalog.pg_class ic ON ic.oid = x.indexrelid
       JOIN pg_catalog.pg_class tc ON tc.oid = x.indrelid
      WHERE ic.relnamespace = 'nexus'::pg_catalog.regnamespace AND ic.relname LIKE 'pci\_%'
+       AND x.indisvalid   -- the pass counts VALID indexes only: an INVALID one (a failed CREATE INDEX CONCURRENTLY) serves no query and goes with its column; judging it here would stall a move the pass registered
        AND pg_catalog.pg_get_expr(x.indpred, x.indrelid) ~ '\mcollection = '
        AND NOT EXISTS (
            SELECT 1
