@@ -10,8 +10,8 @@ status, and all three must agree:
 1. The engine — ``service/src/main/java/dev/nexus/service/db/*Exception.java``
    files that ``extends TupleException``, each calling
    ``super("<Code>", <status>, ...)`` in its constructor.
-2. The client — ``nexus.db.t2.http_tuple_store``'s fourteen ``TupleError``
-   subclasses, each carrying a ``code = "<Code>"`` class attribute
+2. The client — ``nexus.db.t2.tuple_errors``' fourteen ``TupleError`` subclasses
+   (``TooLargeError`` stays in ``nexus.db.t2.http_tuple_store``), each carrying a ``code = "<Code>"`` class attribute
    (:data:`_ERROR_CLASSES_BY_CODE`'s keys).
 3. The doc — docs/tuple-space.md's ``## Errors`` section, one
    `` - `<Code>` (<status>): ... `` bullet per error.
@@ -34,6 +34,8 @@ pytestmark = pytest.mark.lint
 _REPO_ROOT = Path(__file__).resolve().parent.parent
 _JAVA_DB_DIR = _REPO_ROOT / "service" / "src" / "main" / "java" / "dev" / "nexus" / "service" / "db"
 _CLIENT_FILE = _REPO_ROOT / "src" / "nexus" / "db" / "t2" / "http_tuple_store.py"
+#: The TupleError family moved here (nexus-mm7xj.6); ``TooLargeError`` stays in ``_CLIENT_FILE``.
+_CLIENT_ERRORS_FILE = _REPO_ROOT / "src" / "nexus" / "db" / "t2" / "tuple_errors.py"
 _DOC_FILE = _REPO_ROOT / "docs" / "tuple-space.md"
 
 _JAVA_SUPER_CALL = re.compile(r'super\("([A-Za-z]+)",\s*(\d+)\s*,')
@@ -57,7 +59,7 @@ def _engine_errors() -> dict[str, int]:
 
 
 def _client_codes() -> set[str]:
-    text = _CLIENT_FILE.read_text()
+    text = _CLIENT_FILE.read_text() + _CLIENT_ERRORS_FILE.read_text()
     return set(_PYTHON_CODE_LINE.findall(text))
 
 

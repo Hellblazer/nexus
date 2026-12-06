@@ -96,7 +96,6 @@ src/nexus/db/pg_provision.py 3758
 src/nexus/db/t1.py 1947
 src/nexus/db/t2/http_taxonomy_store.py 2881
 src/nexus/db/t2/http_telemetry_store.py 2196
-src/nexus/db/t2/http_tuple_store.py 1568
 src/nexus/db/t3.py 1925
 src/nexus/doc_indexer.py 4545
 src/nexus/exporter.py 2279
