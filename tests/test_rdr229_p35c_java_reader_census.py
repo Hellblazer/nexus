@@ -67,11 +67,9 @@ def test_the_census_is_not_vacuous():
     files = {r[0] for r in rows}
     for f in ("db/CatalogRepository.java", "vectors/PgVectorRepository.java"):
         assert _JAVA + f in files, f
-    # RDR-229 P4.1 A3b: the taxonomy writers name the id alone, so TaxonomyRepository holds no name-column occurrence but ONE and
-    # TaxonomyCentroidRepository only the registry's own name (its label lookup); a name column back in either is a regression. The one:
-    # the projection count by source collection reads topic_assignments.source_collection before gate 3 (an unstamped row has no id, and an id-only count
-    # drops it; colophon, census of 8a15040ffc), through CollectionKey.of(gate3), and the id from the latch.
-    assert {(r[2], r[3], r[4]) for r in _rows() if r[0] == _JAVA + "db/TaxonomyRepository.java"} <= {("topic_assignments", "source_collection", "expr")}
+    # RDR-229 P4.1 A3b: the taxonomy writers name the id alone, so TaxonomyRepository holds no name-column occurrence at all and
+    # TaxonomyCentroidRepository only the registry's own name (its label lookup); a name column back in either is a regression
+    assert _JAVA + "db/TaxonomyRepository.java" not in files
     assert {r[3] for r in _rows() if r[0] == _JAVA + "vectors/TaxonomyCentroidRepository.java"} <= {"name"}
 
 

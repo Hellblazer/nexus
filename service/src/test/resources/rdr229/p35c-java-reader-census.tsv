@@ -224,7 +224,6 @@ service/src/main/java/dev/nexus/service/db/TaxonomyRegistryReads.java	330	catalo
 service/src/main/java/dev/nexus/service/db/TaxonomyRegistryReads.java	331	catalog_collections	name	where	jooq	-
 service/src/main/java/dev/nexus/service/db/TaxonomyRegistryReads.java	332	catalog_collections	name	order_by	jooq	-
 service/src/main/java/dev/nexus/service/db/TaxonomyRegistryReads.java	332	catalog_collections	name	result	jooq	-
-service/src/main/java/dev/nexus/service/db/TaxonomyRepository.java	2018	topic_assignments	source_collection	expr	jooq	-
 service/src/main/java/dev/nexus/service/db/TelemetryRepository.java	264	relevance_log	collection	select	jooq	-
 service/src/main/java/dev/nexus/service/db/TelemetryRepository.java	268	relevance_log	collection	select	jooq	-
 service/src/main/java/dev/nexus/service/db/TelemetryRepository.java	473	search_telemetry	collection	expr	jooq	-
