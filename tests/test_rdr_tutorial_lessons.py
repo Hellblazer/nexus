@@ -439,3 +439,10 @@ def test_lesson_4_fixes_the_planted_contradiction_and_leaves_any_other_critical_
     assert "fix only the one whose `Sites:` line names lines 72 and 115" in text
     assert "work from the Critical the critic raised, which may not be this one" not in text  # replaced by the rule above
 
+
+def test_lesson_3_shows_every_gate_question_to_the_learner_and_waits_for_the_answer() -> None:
+    text = _lesson("3")
+    assert "Every question the gate asks the learner is shown to the learner as the skill asked it" in text
+    assert "you wait for the learner's own answer" in text
+    assert "you never answer one in the skill's arguments" in text and "acknowledged: true" in text
+    assert "When it asks whether to proceed with the unverified assumption, say yes" not in text  # the model said it for them
