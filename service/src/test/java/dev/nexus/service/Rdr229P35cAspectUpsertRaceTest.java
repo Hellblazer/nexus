@@ -48,13 +48,17 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * retry updates the winner's row. Neither writer may see the 23505, the row is stored once, and the helper logs
  * {@code event=twin_key_upsert_retry table=document_aspects} for the retry.
  *
- * <p>Non-vacuity: the loop runs until a retry was logged (at most {@link #CAP} rounds) and fails when none was, so a pass is never a
- * pass over a race that did not happen. The id unique index is the one P3.4's IdUniqueIndexPass builds at run time after gate 2; this
+ * <p>Non-vacuity: the loop runs until a retry was logged and fails when none was, so a pass is never a pass over a race that did not
+ * happen. The race trips only when both speculative inserts pass their arbiter checks before either reaches the shared index, a window
+ * of microseconds, so how many rounds it takes depends on the host: a few on chas, about 100 to 300 on hellmini (macOS), measured
+ * nexus-p2m1x.35 on develop and the combined branch alike. A cap of 300 rounds missed 3 runs in 10 there, so the loop is bounded by
+ * time ({@link #BUDGET_SECONDS}, inside the test's timeout) and a round ceiling ({@link #MAX_ROUNDS}), whichever comes first. The id unique index is the one P3.4's IdUniqueIndexPass builds at run time after gate 2; this
  * schema has not run that pass, so the test creates it (and drops it) the way the chunks upsert test does.
  */
 class Rdr229P35cAspectUpsertRaceTest extends AtomicWriteTestBase {
 
-    private static final int CAP = 300;
+    private static final int MAX_ROUNDS = 50_000;
+    private static final long BUDGET_SECONDS = 150;
     private static final String ID_KEY = "p35c_aspects_id_key";
 
     @Test
@@ -77,7 +81,8 @@ class Rdr229P35cAspectUpsertRaceTest extends AtomicWriteTestBase {
             ExecutorService pool = Executors.newFixedThreadPool(2);
             try (RetryLog log = new RetryLog()) {
                 int rounds = 0;
-                while (rounds < CAP && log.retries().isEmpty()) {
+                long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(BUDGET_SECONDS);
+                while (rounds < MAX_ROUNDS && System.nanoTime() < deadline && log.retries().isEmpty()) {
                     String path = "race-" + rounds + ".pdf";
                     var barrier = new CyclicBarrier(2);
                     List<Future<Throwable>> writers = new ArrayList<>();
@@ -94,7 +99,9 @@ class Rdr229P35cAspectUpsertRaceTest extends AtomicWriteTestBase {
                 assertThat(dev.nexus.service.db.DeadlockRetry.lastRetriedContext())
                     .as("no deadlock: neither writer's wrapped transaction was retried by DeadlockRetry (a retry would end in two clean answers too)")
                     .isNotEqualTo("aspect.upsert " + collection);
-                assertThat(log.retries()).as("non-vacuity: the race tripped a non-arbiter key within %d rounds, and was retried", CAP)
+                assertThat(log.retries())
+                    .as("non-vacuity: the race tripped a non-arbiter key within %d rounds (budget %d s, ceiling %d), and was retried",
+                        rounds, BUDGET_SECONDS, MAX_ROUNDS)
                     .isNotEmpty();
                 assertThat(log.retries().get(0)).contains("table=document_aspects");
             } finally {
