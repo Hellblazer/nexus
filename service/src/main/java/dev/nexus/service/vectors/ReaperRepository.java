@@ -148,9 +148,16 @@ public class ReaperRepository {   // not final: ChunkReaperIntegrationTest raise
     public Map<String, String> lifecycleStates(String tenant) {
         return tenantScope.withTenant(tenant, ctx -> {
             Map<String, String> out = new LinkedHashMap<>();
+            // RDR-229 P4.1 A5: one state per label, the live holder's (else the newest tombstone's): a retired row keeps its lifecycle_state, and
+            // a tombstone can share the label once step 5 swaps the key, so a put of every row would keep whichever came last
+            var order = new java.util.ArrayList<org.jooq.OrderField<?>>();
+            order.add(CATALOG_COLLECTIONS.NAME.asc());
+            order.addAll(dev.nexus.service.db.CollectionRegistry.labelResolutionOrder());
             ctx.select(CATALOG_COLLECTIONS.NAME, CATALOG_COLLECTIONS.LIFECYCLE_STATE)
+               .distinctOn(CATALOG_COLLECTIONS.NAME)
                .from(CATALOG_COLLECTIONS)
                .where(CATALOG_COLLECTIONS.TENANT_ID.eq(tenant))
+               .orderBy(order)
                .forEach(r -> out.put(r.value1(), r.value2() == null ? "" : r.value2()));
             return out;
         });
@@ -285,6 +292,8 @@ public class ReaperRepository {   // not final: ChunkReaperIntegrationTest raise
                         .where(CATALOG_COLLECTIONS.TENANT_ID.eq(CHUNKS.TENANT_ID)
                             .and(CATALOG_COLLECTIONS.NAME.eq(origin))
                             .and(CATALOG_COLLECTIONS.CONTENT_TYPE.eq(contentType))
+                            // RDR-229 P4.1 A5: the origin is the label's live holder; a retired row keeps lifecycle_state 'live' and can share the label
+                            .and(dev.nexus.service.db.RegistryLive.ofRegistry())
                             .and(CATALOG_COLLECTIONS.LIFECYCLE_STATE.eq("live"))))
                         .or(RestoreOriginMarker.isNullMarker())))
                 .fetch(origin).stream().sorted().toList();
