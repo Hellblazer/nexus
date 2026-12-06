@@ -383,9 +383,11 @@ class TenantExportRegistryParityTest {
             });
             if (serials.size() > 1) {
                 wrong.add(name + ": more than one serial key column " + serials);
-            } else if (SERIAL_KEY_NOT_REASSIGNED.containsKey(name) && "collection_id".equals(serial) && e.reassignedId() == null) {
-                // the named exception above; any other shape of this table (a different serial, a reassignedId that is set) still goes through the rule
-            } else if (!java.util.Objects.equals(serial, e.reassignedId())) {
+            } else if (!java.util.Objects.equals(serial, e.reassignedId())
+                    && !(SERIAL_KEY_NOT_REASSIGNED.containsKey(name) && "collection_id".equals(serial) && e.reassignedId() == null
+                        && e.triggerMaintained().contains(serial) && e.notReferences().contains(serial))) {
+                // the named exception above holds only where the entry also declares the serial computed on restore (importComputed), as the 2026-11-21
+                // exemption for a serial outside the key does; any other shape of the table (a different serial, a reassignedId that is set) goes through the rule
                 wrong.add(name + ": live serial key " + serial + ", entry reassignedId " + e.reassignedId());
             } else if (serial != null && !ID_SHAPED_TYPES.contains(t.columns().get(serial).type())) {
                 wrong.add(name + "." + serial + " is " + t.columns().get(serial).type()
@@ -588,6 +590,31 @@ class TenantExportRegistryParityTest {
     void theReassignedIdExceptionIsTheRegistryAlone() {
         assertThat(SERIAL_KEY_NOT_REASSIGNED.keySet()).as("a second table joining the exception list needs its own ruling and this pin moved").containsExactly("catalog_collections");
         assertThat(SERIAL_KEY_NOT_REASSIGNED.get("catalog_collections")).as("the reason is recorded where the exception is").contains("serial in the key");
+    }
+
+    /** The registry as step 5 leaves it: the head store's table with {@code (tenant_id, collection_id)} as the primary key. */
+    private Map<String, LiveTable> afterStep5(java.util.function.UnaryOperator<LiveColumn> collectionId) {
+        LiveTable registry = live.get("catalog_collections");
+        Map<String, LiveColumn> columns = new java.util.LinkedHashMap<>(registry.columns());
+        columns.computeIfPresent("collection_id", (k, v) -> collectionId.apply(v));
+        Map<String, LiveTable> out = new TreeMap<>(live);
+        out.put("catalog_collections", new LiveTable("catalog_collections", columns, List.of("tenant_id", "collection_id"), registry.foreignKeys(), registry.triggers(),
+            registry.uniqueKeys()));
+        return out;
+    }
+
+    @Test
+    void theRegistrysSerialKeyIsExemptOnlyWhereItsEntryDeclaresTheIdComputedOnRestoreAndItsTypeIsStillChecked() {
+        Map<String, LiveTable> post5 = afterStep5(c -> c);
+        assertThat(post5.get("catalog_collections").columns().get("collection_id").serial()).as("non-vacuity: collection_id is the serial of the key").isTrue();
+        assertThat(reassignedIdMismatches(post5, TenantExport.TABLES)).as("the entry declares importComputed(collection_id)").isEmpty();
+        // without that declaration the exception does not apply
+        List<ExportTable> undeclared = replacing("catalog_collections", t -> copy(t, t.primaryKey(), t.reassignedId(), t.references(), t.triggers(),
+            t.triggerMaintained().stream().filter(c -> !c.equals("collection_id")).collect(java.util.stream.Collectors.toSet()), t.notReferences()));
+        assertThat(reassignedIdMismatches(post5, undeclared)).singleElement().asString().startsWith("catalog_collections: live serial key collection_id");
+        // the type check still runs for the registry
+        Map<String, LiveTable> wrongType = afterStep5(c -> new LiveColumn(c.name(), "text", c.defaultExpr(), c.identity(), c.generated()));
+        assertThat(reassignedIdMismatches(wrongType, TenantExport.TABLES)).singleElement().asString().contains("collection_id is text");
     }
 
     @Test

@@ -304,7 +304,7 @@ public final class TenantExport {
     }
 
     /** The registry's key after P4.1 step 5 (RDR-229, the registry changeset's last statement): the id beside the tenant, no name. */
-    static final List<Column> REGISTRY_ID_KEY = List.of(new Column("tenant_id", "text"), new Column("collection_id", "bigint"));
+    public static final List<Column> REGISTRY_ID_KEY = List.of(new Column("tenant_id", "text"), new Column("collection_id", "bigint"));
 
     /**
      * True for the registry entry on a store step 5 has run on. {@code superseded_by} is the mark: the changeset that drops it ({@link #P41_REGISTRY_CHANGESET})
