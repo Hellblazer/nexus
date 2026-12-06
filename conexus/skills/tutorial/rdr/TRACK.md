@@ -6,7 +6,7 @@ The track teaches the RDR loop on a toy decision: research, gate, fix, accept an
 
 ## Lesson ids
 
-Read the lesson by one of these exact names in `${CLAUDE_PLUGIN_ROOT}/skills/tutorial/rdr/`, never a guessed one. If the Read fails, name the file and stop.
+Read the lesson by one of these exact names, in the `rdr/` directory beside this file, never a guessed one. If the Read fails, name the file and stop.
 
 - `1a`: `01a-bootstrap.md`
 - `1b`: `01b-the-practice-repository.md`
@@ -25,7 +25,7 @@ The skill picks the next lesson from the `lesson_done:` lines only, and under `r
 
 - On resume, the next lesson is the first id with no `lesson_done:` line.
 - Within a run, after a skip, it is the first id after the skipped one with no `lesson_done:` line.
-- A lesson that is declined or skipped writes no `lesson_done:` line and is offered again on resume.
+- A lesson that is skipped writes no `lesson_done:` line and is offered again on resume. A no to a paid yes is not a skip (see below).
 
 The numeric rule of the nexus tutorial cannot name 1a and 1b, and would return 1a again after the restart, so it does not apply here. Lesson 1a writes the note's first lines (`sandbox_dir:` and `created: dir`), then `lesson_done: 1a` and `next: 1b` after its Check. Lesson 1b finds the note again by the skill's title rule and writes `lesson_done: 1b`.
 
@@ -41,23 +41,25 @@ One `rdr:` line for each RDR number the track wrote: `001`, and `002` for the fi
 
 ## Cost-yes lessons and skips
 
-Cost-yes lessons: 3 (gate critic) and 5 (fix check and real re-gate). A learner who says no to the cost in either one gets no `lesson_done:` line for it, and the lesson is offered again on resume.
+Cost-yes lessons: 3 (gate critic) and 5 (fix check and real re-gate).
 
-The track has no expected skip based on identity: no lesson here depends on a session identity, so the skill's identity skips for lessons 4 and 5 do not apply. An expected skip is only a part that a lesson's Check names as not applying; the Check passes and `lesson_done:` is written.
+Each of them holds a paid yes, and a no selects the free path: the free path runs, the Check still runs, and `lesson_done:` is written. `lesson_done:` is withheld only after a skip, including a skip chosen after a failed Check; that lesson is offered again on resume.
+
+The track has no expected skip based on identity. That is a rule for writing its lessons: none may depend on a session identity, so the skill's identity skips for lessons 4 and 5 do not apply. An expected skip is only a part that a lesson's Check names as not applying; the Check passes and `lesson_done:` is written.
 
 ## Sandbox bounds
 
-The track may write only inside these bounds, and each delete checks them first.
+The track's own steps may write only inside these bounds, and each delete checks them first.
 
 - Files: one directory whose real path lies inside the OS temporary location (symbolic links resolved), whose final name starts with `rdr-tutorial-`, and which equals a `sandbox_dir:` line in the note. No other path is deleted. The directory is removed last, after every T2 delete, because the session's own directory is the sandbox from lesson 1b on.
-- T2: projects `<sandbox>_rdr` and `<sandbox>` only, where `<sandbox>` is the final component of the sandbox directory. The track's own titles go in `<sandbox>_rdr`: `001`, `001-research-<seq>`, `001-gate-latest`, `001-gate-critique-<date>-r<N>` and `001-fix-check-<sha>`, and the three fixture titles `002`, `002-gate-latest` and `002-gate-critique-<date>-r1`. Each delete names its exact title from a `created:` line. No lesson or cleanup deletes a whole project.
+- T2: the track's own steps write only to projects `rdr-tutorial` (the progress note only), `<sandbox>_rdr` and `<sandbox>`, where `<sandbox>` is the final component of the sandbox directory. The track's own titles go in `<sandbox>_rdr`: `001`, `001-research-<seq>`, `001-gate-latest`, `001-gate-critique-<date>-r<N>` and `001-fix-check-<sha>`, and the three fixture titles `002`, `002-gate-latest` and `002-gate-critique-<date>-r1`. Each delete names its exact title from a `created:` line. No lesson or cleanup deletes a whole project.
 - Session: the RDR skills write into the repository their session started in, so the learner starts Claude Code in the practice repository before lesson 1b. Lesson 1a prints the restart instruction, and the first action of 1b checks it.
 - T3: the track's own steps write none. Lesson 7 declines the post-mortem offer and skips the reindex, the two steps of the Abandoned close flow that touch T3. Lessons 3 and 5 decline the gate skill's optional T3 copy of a critique, and research entries skip the optional catalog link.
 - Beads: none is created and no `bd` command runs. The planning handoff is declined in lesson 6, and the track does not offer the yes.
 
 The T2 bound is not exhaustive. It covers the track's own steps plus the listing of project `<sandbox>` after each paid run: a paid critic run (lesson 3, or lesson 5 on an opt-in) may write its gate record under `<sandbox>`, the repository's own name, with a title of its choosing, so the lesson lists that project after each such run and ledgers every title it finds.
 
-A real critic or RDR-skill run is an agent whose own instructions allow more. It may write T1 scratch, promote notes to T2 under a project it chooses, or write to T3, and cleanup does not remove those writes. The lesson says so, and the check for T3 is a comparison of `nx collection list` before and after the whole run.
+A real critic or RDR-skill run is an agent whose own instructions allow more. It may write T1 scratch, promote notes to T2 under a project it chooses, or write to T3. Cleanup removes only the ledgered titles in `<sandbox>`; it does not remove any other write of that kind. The lesson says so, and the check for T3 is a comparison of `nx collection list` before and after the whole run.
 
 ## Paid steps
 
