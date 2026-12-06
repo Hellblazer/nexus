@@ -98,6 +98,8 @@ class Rdr229P41UpsertCollectionPostDropTest {
     @Test
     void aTombstonesLabel_isTakenByANewLiveRow_andTheTombstoneStaysRetired() {
         // POST5 has no name key (RDR-229 G15): only the live-label arbiter conflicts, so a label held by a tombstone alone is a NEW row, not a revive.
+        // RDR-229 § label uniqueness (docs/rdr/rdr-229-collection-name-becomes-a-label.md): "From P4.1, a superseded (tombstoned) row keeps its label for
+        // history and releases it, so the label can be reused."
         String name = label("reuse");
         long id = world.registry(TENANT, name, "reuse-owner-1");
         world.su(ctx -> ctx.update(CATALOG_COLLECTIONS).set(CATALOG_COLLECTIONS.SUPERSEDED_BY_ID, id)

@@ -13981,30 +13981,16 @@ public final class CatalogRepository {
             List<String> corrected = fresh.stream().filter(CollectionRegistration::stateCorrectedOnImport)
                 .map(c -> s(c, "name")).toList();
 
+            final boolean idOnly = RegistryIdOnly.now(ctx);
             final int cols = 11;
             final int chunkSize = Math.max(1, MAX_BATCH_PARAMS / cols);
             for (int start = 0; start < fresh.size(); start += chunkSize) {
                 var batch = fresh.subList(start, Math.min(start + chunkSize, fresh.size()));
-                var insert = ctx.insertInto(CATALOG_COLLECTIONS,
-                        CATALOG_COLLECTIONS.TENANT_ID, CATALOG_COLLECTIONS.NAME,
-                        CATALOG_COLLECTIONS.CONTENT_TYPE, CATALOG_COLLECTIONS.OWNER_ID,
-                        CATALOG_COLLECTIONS.EMBEDDING_MODEL, CATALOG_COLLECTIONS.MODEL_VERSION,
-                        CATALOG_COLLECTIONS.DISPLAY_NAME,
-                        CATALOG_COLLECTIONS.SUPERSEDED_BY, CATALOG_COLLECTIONS.SUPERSEDED_AT,
-                        CATALOG_COLLECTIONS.CREATED_AT, CATALOG_COLLECTIONS.LIFECYCLE_STATE);
+                // RDR-229 P4.1 A3a: once the registry is id-only (RegistryIdOnly) the INSERT does not name superseded_by (the stamp below writes the id).
+                var insertCols = importInsertColumns(idOnly);
+                var insert = ctx.insertInto(CATALOG_COLLECTIONS, insertCols);
                 for (Map<String, Object> coll : batch) {
-                    insert = insert.values(tenant,
-                            s(coll, "name"), nne(s(coll, "content_type")),
-                            nne(s(coll, "owner_id")), nne(s(coll, "embedding_model")),
-                            CollectionRegistration.importModelVersion(coll), nne(s(coll, "display_name")),
-                            "", tsOrNull(s(coll, "superseded_at")),
-                            // hygiene-001: created_at is NOT NULL now; stamp "now" when
-                            // the import row doesn't carry one (see upsertCollection).
-                            createdAtOrNow(s(coll, "created_at")),
-                            // RDR-204 nexus-ft04v.4/.5: lifecycle_state carries a NOT
-                            // NULL + enum CHECK (hygiene-002) that a fresh INSERT here
-                            // 23502'd on before this fix.
-                            CollectionRegistration.lifecycleStateForImport(coll));
+                    insert = insert.values(importInsertValues(tenant, coll, idOnly));
                 }
                 var landed = insert.onConflict(CATALOG_COLLECTIONS.TENANT_ID, CATALOG_COLLECTIONS.NAME)
                       .where(CollectionIdReads.liveLabelConflict())  // RDR-229 G15 (see upsertCollection)
@@ -14050,6 +14036,36 @@ public final class CatalogRepository {
         return out;
     }
 
+    /**
+     * The columns of an import's INSERT, in the order {@link #importInsertValues} binds them. RDR-229 P4.1 A3a: {@code superseded_by} is named only
+     * while the registry still has it (not {@link RegistryIdOnly}); the row is inserted live and {@link CollectionTombstones#stampTombstone} writes
+     * the tombstone (the id, and the text before the switch). The ON CONFLICT arbiter is not this switch's ({@link CollectionIdReads#liveLabelConflict}).
+     */
+    private static List<Field<?>> importInsertColumns(boolean idOnly) {
+        var cols = new java.util.ArrayList<Field<?>>(List.of(CATALOG_COLLECTIONS.TENANT_ID, CATALOG_COLLECTIONS.NAME,
+            CATALOG_COLLECTIONS.CONTENT_TYPE, CATALOG_COLLECTIONS.OWNER_ID, CATALOG_COLLECTIONS.EMBEDDING_MODEL,
+            CATALOG_COLLECTIONS.MODEL_VERSION, CATALOG_COLLECTIONS.DISPLAY_NAME));
+        if (!idOnly) cols.add(CATALOG_COLLECTIONS.SUPERSEDED_BY);
+        cols.addAll(List.of(CATALOG_COLLECTIONS.SUPERSEDED_AT, CATALOG_COLLECTIONS.CREATED_AT, CATALOG_COLLECTIONS.LIFECYCLE_STATE));
+        return cols;
+    }
+
+    /** One row's values for {@link #importInsertColumns}, same {@code idOnly}. */
+    private static List<Object> importInsertValues(String tenant, Map<String, Object> coll, boolean idOnly) {
+        var vals = new java.util.ArrayList<Object>(java.util.Arrays.asList(tenant,
+            s(coll, "name"), nne(s(coll, "content_type")),
+            nne(s(coll, "owner_id")), nne(s(coll, "embedding_model")),
+            CollectionRegistration.importModelVersion(coll), nne(s(coll, "display_name"))));
+        if (!idOnly) vals.add("");
+        // hygiene-001: created_at is NOT NULL now; stamp "now" when the import row doesn't carry one (see upsertCollection).
+        vals.add(tsOrNull(s(coll, "superseded_at")));
+        vals.add(createdAtOrNow(s(coll, "created_at")));
+        // RDR-204 nexus-ft04v.4/.5: lifecycle_state carries a NOT NULL + enum CHECK (hygiene-002) that a fresh INSERT here 23502'd on
+        // before this fix -- same quarantine-prefix rule as upsertCollection's own new-row branch.
+        vals.add(CollectionRegistration.lifecycleStateForImport(coll));
+        return vals;
+    }
+
     private void doImportCollection(DSLContext ctx, String tenant, Map<String, Object> coll) {
         CollectionMint.refuseSuppliedId(coll);
         // ON CONFLICT DO NOTHING: an import never overwrites an existing row (see this
@@ -14080,26 +14096,9 @@ public final class CatalogRepository {
         CollectionLabel.validateImport(s(coll, "name"));   // the shape and not_reserved (nexus-qkj8a), never the minted form
         LabelReserved.requireFree(ctx, tenant, s(coll, "name"));   // linda 2026-11-23, folio's review SB2: 409 label_reserved
         CollectionMint.refuseLiveTupleConflicts(ctx, tenant, List.of(coll), gate3);
-        var insert = ctx.insertInto(CATALOG_COLLECTIONS,
-                CATALOG_COLLECTIONS.TENANT_ID, CATALOG_COLLECTIONS.NAME,
-                CATALOG_COLLECTIONS.CONTENT_TYPE, CATALOG_COLLECTIONS.OWNER_ID,
-                CATALOG_COLLECTIONS.EMBEDDING_MODEL, CATALOG_COLLECTIONS.MODEL_VERSION,
-                CATALOG_COLLECTIONS.DISPLAY_NAME,
-                CATALOG_COLLECTIONS.SUPERSEDED_BY, CATALOG_COLLECTIONS.SUPERSEDED_AT,
-                CATALOG_COLLECTIONS.CREATED_AT, CATALOG_COLLECTIONS.LIFECYCLE_STATE)
-           .values(tenant,
-                   s(coll, "name"), nne(s(coll, "content_type")),
-                   nne(s(coll, "owner_id")), nne(s(coll, "embedding_model")),
-                   CollectionRegistration.importModelVersion(coll), nne(s(coll, "display_name")),
-                   "", tsOrNull(s(coll, "superseded_at")),
-                   // hygiene-001: created_at is NOT NULL now; stamp "now" when the
-                   // import row doesn't carry one (see upsertCollection).
-                   createdAtOrNow(s(coll, "created_at")),
-                   // RDR-204 nexus-ft04v.4/.5: lifecycle_state carries a NOT NULL +
-                   // enum CHECK (hygiene-002) that a fresh INSERT here 23502'd on
-                   // before this fix -- same quarantine-prefix rule as
-                   // upsertCollection's own new-row branch.
-                   CollectionRegistration.lifecycleStateForImport(coll));
+        final boolean idOnly = RegistryIdOnly.now(ctx);   // RDR-229 P4.1 A3a: id-only INSERT, as in the batch
+        var insert = ctx.insertInto(CATALOG_COLLECTIONS, importInsertColumns(idOnly))
+           .values(importInsertValues(tenant, coll, idOnly));
         var landed = insert.onConflict(CATALOG_COLLECTIONS.TENANT_ID, CATALOG_COLLECTIONS.NAME)
               .where(CollectionIdReads.liveLabelConflict())  // RDR-229 G15 (see upsertCollection)
               .doNothing()
