@@ -62,7 +62,8 @@ final class PciReindexPolicy {
     /**
      * The install reference for {@code dimension}: the median bytes per row over the anchors in
      * {@code anchorsAtDimension} whose origin is {@code built} (an adopted anchor is a snapshot of an index of unknown
-     * age, not a build figure). The caller passes the anchors of this install's indexes at that dimension; an anchor
+     * age, not a build figure) and that has no {@code build} parameters (an index rebuilt at stronger ones is bigger per row at
+     * some dimensions, and is not the default build the reference stands for). The caller passes the anchors of this install's indexes at that dimension; an anchor
      * with no rows or no bytes carries no ratio and is skipped. With none left, {@link #FALLBACK_BYTES_PER_ROW} at
      * {@link #FALLBACK_DIMENSION}, and empty at any other dimension (the rule that needs it is then inactive).
      *
@@ -72,7 +73,8 @@ final class PciReindexPolicy {
     static OptionalDouble installReference(int dimension, Collection<PciCatalog.Anchor> anchorsAtDimension) {
         List<Double> perRow = new ArrayList<>();
         for (PciCatalog.Anchor a : anchorsAtDimension) {
-            if (PciCatalog.ORIGIN_BUILT.equals(a.origin()) && a.rows() > 0 && a.bytes() > 0) {
+            // A graph the engine rebuilt at other parameters (nexus-enew7) is not a default build's size.
+            if (PciCatalog.ORIGIN_BUILT.equals(a.origin()) && a.rows() > 0 && a.bytes() > 0 && a.buildParams() == null) {
                 perRow.add((double) a.bytes() / a.rows());
             }
         }
@@ -194,9 +196,23 @@ final class PciReindexPolicy {
      */
     static boolean redUnfixedHolds(PciCatalog.Anchor anchor, java.util.List<String> redQueries, long rows) {
         PciCatalog.RedUnfixed red = anchor.redUnfixed();
+        if (remedyDue(anchor, red)) {
+            return false;
+        }
         return red != null && anchor.relfilenode() != null && anchor.relfilenode() == red.relfilenode()
             && redQueries != null && !redQueries.isEmpty() && red.queries().containsAll(redQueries)
             && rows * 100 < red.rows() * (100 + RED_UNFIXED_GROWTH_PERCENT);
+    }
+
+    /**
+     * A remedy is configured ({@link PciRedRemedyPolicy}) and the index's {@code red_unfixed} predates it: the anchor records no
+     * remedy outcome (no rebuild's {@code build}, no {@code exact_route}, no reason). The hold lifts until the remedy records an outcome (a reason, a build or a route), and the 24 hour floor still gates retries, so the red-canary
+     * REINDEX the remedy runs inside can happen; the remedy's own outcome, written by that run, holds it again. With no remedy
+     * configured this is false and the hold is what it always was.
+     */
+    private static boolean remedyDue(PciCatalog.Anchor anchor, PciCatalog.RedUnfixed red) {
+        return red != null && PciRedRemedyPolicy.current().remedy() != PciRedRemedyPolicy.Remedy.NONE
+            && anchor.buildParams() == null && anchor.exactRoute() == null && red.reason() == null;
     }
 
     /** {@code max(0, anchor.rows + written_since - rows_now)} is at least {@link #DELETES_SINCE_BUILD_FRACTION} of the rows. */

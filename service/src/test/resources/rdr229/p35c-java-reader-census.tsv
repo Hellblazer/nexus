@@ -248,9 +248,9 @@ service/src/main/java/dev/nexus/service/vectors/CollectionSelector.java	227	cata
 service/src/main/java/dev/nexus/service/vectors/CollectionSelector.java	236	catalog_collections	name	select	alias	-
 service/src/main/java/dev/nexus/service/vectors/DimTables.java	115	chunks	collection	accessor_def	literal	-
 service/src/main/java/dev/nexus/service/vectors/DimTables.java	176	taxonomy_centroids	collection	accessor_def	literal	-
-service/src/main/java/dev/nexus/service/vectors/PciAnchorReads.java	154	chunks	collection	where	helper	-
-service/src/main/java/dev/nexus/service/vectors/PciAnchorReads.java	170	chunks	collection	where	helper	-
-service/src/main/java/dev/nexus/service/vectors/PciBuilderSession.java	118	?	collection	where	sql	0 candidate tables in the SQL text
+service/src/main/java/dev/nexus/service/vectors/PciAnchorReads.java	172	chunks	collection	where	helper	-
+service/src/main/java/dev/nexus/service/vectors/PciAnchorReads.java	188	chunks	collection	where	helper	-
+service/src/main/java/dev/nexus/service/vectors/PciBuilderSession.java	129	?	collection	where	sql	0 candidate tables in the SQL text
 service/src/main/java/dev/nexus/service/vectors/PciGate3Coverage.java	210	catalog_collections	name	select	jooq	-
 service/src/main/java/dev/nexus/service/vectors/PciGate3Coverage.java	218	catalog_collections	name	select	jooq	-
 service/src/main/java/dev/nexus/service/vectors/PciGate3Coverage.java	219	catalog_collections	superseded_by	select	jooq	-
@@ -259,27 +259,27 @@ service/src/main/java/dev/nexus/service/vectors/PciIdBuilds.java	195	catalog_col
 service/src/main/java/dev/nexus/service/vectors/PciIdBuilds.java	202	catalog_collections	name	select	jooq	-
 service/src/main/java/dev/nexus/service/vectors/PciIdBuilds.java	203	catalog_collections	superseded_by	select	jooq	-
 service/src/main/java/dev/nexus/service/vectors/PgVectorRepository.java	177	?	collection	expr	literal	0 candidate tables in the statement
-service/src/main/java/dev/nexus/service/vectors/PgVectorRepository.java	5070	catalog_collections	name	select	jooq	-
-service/src/main/java/dev/nexus/service/vectors/PgVectorRepository.java	5077	catalog_collections	name	order_by	jooq	-
-service/src/main/java/dev/nexus/service/vectors/PgVectorRepository.java	5833	collection_vector_stats	collection	select	jooq	not in p31-checks
-service/src/main/java/dev/nexus/service/vectors/PgVectorRepository.java	5845	catalog_collections	name	join_on	jooq	-
-service/src/main/java/dev/nexus/service/vectors/PgVectorRepository.java	5845	collection_vector_stats	collection	join_on	jooq	not in p31-checks
-service/src/main/java/dev/nexus/service/vectors/PgVectorRepository.java	5847	collection_vector_stats	collection	order_by	jooq	not in p31-checks
-service/src/main/java/dev/nexus/service/vectors/PgVectorRepository.java	5948	catalog_collections	name	select	jooq	-
-service/src/main/java/dev/nexus/service/vectors/PgVectorRepository.java	5958	catalog_collections	name	order_by	jooq	-
-service/src/main/java/dev/nexus/service/vectors/PgVectorRepository.java	6257	catalog_documents	physical_collection	where	sql	-
-service/src/main/java/dev/nexus/service/vectors/PgVectorRepository.java	6275	catalog_document_chunks	collection	where	sql	-
-service/src/main/java/dev/nexus/service/vectors/PgVectorRepository.java	6275	chunks	collection	where	sql	-
-service/src/main/java/dev/nexus/service/vectors/PgVectorRepository.java	6322	catalog_document_chunks	collection	where	sql	-
-service/src/main/java/dev/nexus/service/vectors/PgVectorRepository.java	6322	chunks	collection	where	sql	-
-service/src/main/java/dev/nexus/service/vectors/PgVectorRepository.java	6328	chunks	collection	where	sql	-
-service/src/main/java/dev/nexus/service/vectors/PgVectorRepository.java	7413	gc_audit	collection	select	jooq	-
-service/src/main/java/dev/nexus/service/vectors/PgVectorRepository.java	7443	catalog_collections	name	where	jooq	-
-service/src/main/java/dev/nexus/service/vectors/PgVectorRepository.java	7573	chunks	metadata.origin_collection	accessor_def	metadata_key	-
-service/src/main/java/dev/nexus/service/vectors/PgVectorRepository.java	7574	chunks	metadata.origin_collection	expr	bound	-
-service/src/main/java/dev/nexus/service/vectors/PgVectorRepository.java	7743	catalog_collections	name	select	jooq	-
-service/src/main/java/dev/nexus/service/vectors/PgVectorRepository.java	7746	catalog_collections	name	where	jooq	-
-service/src/main/java/dev/nexus/service/vectors/PgVectorRepository.java	7752	catalog_collections	name	result	jooq	-
+service/src/main/java/dev/nexus/service/vectors/PgVectorRepository.java	5075	catalog_collections	name	select	jooq	-
+service/src/main/java/dev/nexus/service/vectors/PgVectorRepository.java	5082	catalog_collections	name	order_by	jooq	-
+service/src/main/java/dev/nexus/service/vectors/PgVectorRepository.java	5838	collection_vector_stats	collection	select	jooq	not in p31-checks
+service/src/main/java/dev/nexus/service/vectors/PgVectorRepository.java	5850	catalog_collections	name	join_on	jooq	-
+service/src/main/java/dev/nexus/service/vectors/PgVectorRepository.java	5850	collection_vector_stats	collection	join_on	jooq	not in p31-checks
+service/src/main/java/dev/nexus/service/vectors/PgVectorRepository.java	5852	collection_vector_stats	collection	order_by	jooq	not in p31-checks
+service/src/main/java/dev/nexus/service/vectors/PgVectorRepository.java	5953	catalog_collections	name	select	jooq	-
+service/src/main/java/dev/nexus/service/vectors/PgVectorRepository.java	5963	catalog_collections	name	order_by	jooq	-
+service/src/main/java/dev/nexus/service/vectors/PgVectorRepository.java	6262	catalog_documents	physical_collection	where	sql	-
+service/src/main/java/dev/nexus/service/vectors/PgVectorRepository.java	6280	catalog_document_chunks	collection	where	sql	-
+service/src/main/java/dev/nexus/service/vectors/PgVectorRepository.java	6280	chunks	collection	where	sql	-
+service/src/main/java/dev/nexus/service/vectors/PgVectorRepository.java	6327	catalog_document_chunks	collection	where	sql	-
+service/src/main/java/dev/nexus/service/vectors/PgVectorRepository.java	6327	chunks	collection	where	sql	-
+service/src/main/java/dev/nexus/service/vectors/PgVectorRepository.java	6333	chunks	collection	where	sql	-
+service/src/main/java/dev/nexus/service/vectors/PgVectorRepository.java	7418	gc_audit	collection	select	jooq	-
+service/src/main/java/dev/nexus/service/vectors/PgVectorRepository.java	7448	catalog_collections	name	where	jooq	-
+service/src/main/java/dev/nexus/service/vectors/PgVectorRepository.java	7578	chunks	metadata.origin_collection	accessor_def	metadata_key	-
+service/src/main/java/dev/nexus/service/vectors/PgVectorRepository.java	7579	chunks	metadata.origin_collection	expr	bound	-
+service/src/main/java/dev/nexus/service/vectors/PgVectorRepository.java	7748	catalog_collections	name	select	jooq	-
+service/src/main/java/dev/nexus/service/vectors/PgVectorRepository.java	7751	catalog_collections	name	where	jooq	-
+service/src/main/java/dev/nexus/service/vectors/PgVectorRepository.java	7757	catalog_collections	name	result	jooq	-
 service/src/main/java/dev/nexus/service/vectors/Rdr229ChunksFk.java	78	catalog_collections	name	where	sql	-
 service/src/main/java/dev/nexus/service/vectors/Rdr229ChunksFk.java	78	catalog_collections	superseded_by	where	sql	-
 service/src/main/java/dev/nexus/service/vectors/Rdr229ChunksFk.java	79	catalog_collections	superseded_by	where	sql	-

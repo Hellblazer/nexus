@@ -160,9 +160,14 @@ public final class PciCatalog {
      *                    writer sets it on the same session, right before the COMMENT)
      * @param redUnfixed  the optional {@code red_unfixed} field: a red recall canary that a REINDEX did not cure, or
      *                    {@code null}
+     * @param buildParams the optional {@code build} field: the HNSW {@code m} and {@code ef_construction} of an index the
+     *                    engine rebuilt at other than {@link PciBuilderSession#BUILD_M} and
+     *                    {@link PciBuilderSession#BUILD_EF_CONSTRUCTION} (nexus-enew7), or {@code null} for the defaults
+     * @param exactRoute  the optional {@code exact_route} field: the serving path walks no graph for this collection while it
+     *                    is small enough (nexus-enew7), or {@code null}
      */
     public record Anchor(Instant builtAt, long rows, long bytes, String origin, Long relfilenode,
-                         RedUnfixed redUnfixed) {
+                         RedUnfixed redUnfixed, BuildParams buildParams, ExactRoute exactRoute) {
         public Anchor {
             Objects.requireNonNull(builtAt, "builtAt");
             Objects.requireNonNull(origin, "origin");
@@ -177,26 +182,40 @@ public final class PciCatalog {
 
         /** An anchor with no relfilenode yet (the writer stamps it). */
         public Anchor(Instant builtAt, long rows, long bytes, String origin) {
-            this(builtAt, rows, bytes, origin, null, null);
+            this(builtAt, rows, bytes, origin, null, null, null, null);
         }
 
         public Anchor(Instant builtAt, long rows, long bytes, String origin, Long relfilenode) {
-            this(builtAt, rows, bytes, origin, relfilenode, null);
+            this(builtAt, rows, bytes, origin, relfilenode, null, null, null);
+        }
+
+        public Anchor(Instant builtAt, long rows, long bytes, String origin, Long relfilenode, RedUnfixed redUnfixed) {
+            this(builtAt, rows, bytes, origin, relfilenode, redUnfixed, null, null);
         }
 
         /** This anchor against {@code relfilenode}; {@code red_unfixed} is carried forward, its own condition lifts it. */
         public Anchor withRelfilenode(long relfilenode) {
-            return new Anchor(builtAt, rows, bytes, origin, relfilenode, redUnfixed);
+            return new Anchor(builtAt, rows, bytes, origin, relfilenode, redUnfixed, buildParams, exactRoute);
         }
 
         /** This anchor with {@code red_unfixed} set to {@code red}. */
         public Anchor withRedUnfixed(RedUnfixed red) {
-            return new Anchor(builtAt, rows, bytes, origin, relfilenode, red);
+            return new Anchor(builtAt, rows, bytes, origin, relfilenode, red, buildParams, exactRoute);
         }
 
         /** This anchor without {@code red_unfixed}. */
         public Anchor withoutRedUnfixed() {
-            return new Anchor(builtAt, rows, bytes, origin, relfilenode, null);
+            return new Anchor(builtAt, rows, bytes, origin, relfilenode, null, buildParams, exactRoute);
+        }
+
+        /** This anchor with the build parameters of the graph it describes ({@code null}: the defaults). */
+        public Anchor withBuildParams(BuildParams params) {
+            return new Anchor(builtAt, rows, bytes, origin, relfilenode, redUnfixed, params, exactRoute);
+        }
+
+        /** This anchor with the exact route set to {@code route}. */
+        public Anchor withExactRoute(ExactRoute route) {
+            return new Anchor(builtAt, rows, bytes, origin, relfilenode, redUnfixed, buildParams, route);
         }
 
         /**
@@ -240,7 +259,74 @@ public final class PciCatalog {
                 + ",\"built_at\":\"" + builtAt + "\",\"rows\":" + rows + ",\"bytes\":" + bytes + ",\"origin\":\""
                 + origin + "\"";
             String rf = relfilenode == null ? "" : ",\"relfilenode\":" + relfilenode;
-            return head + rf + (redUnfixed == null ? "" : ",\"red_unfixed\":" + redUnfixed.toJson()) + "}";
+            return head + rf + (buildParams == null ? "" : ",\"build\":" + buildParams.toJson())
+                + (redUnfixed == null ? "" : ",\"red_unfixed\":" + redUnfixed.toJson())
+                + (exactRoute == null ? "" : ",\"exact_route\":" + exactRoute.toJson()) + "}";
+        }
+    }
+
+    /**
+     * The HNSW build parameters of an index the engine rebuilt at other than the defaults (nexus-enew7), kept in the anchor:
+     * {@code "build":{"m":32,"ef_construction":200}}. An anchor with no such field describes an index at
+     * {@link PciBuilderSession#BUILD_M} and {@link PciBuilderSession#BUILD_EF_CONSTRUCTION}. pgvector keeps the numbers as the
+     * index's reloptions, which a {@code REINDEX} carries, so the engine writes the field only when its own remedy rebuilt the
+     * index, and carries it across the REINDEXes that follow. An index built or adopted at other parameters by someone else
+     * has no such field: the engine does not read reloptions into the anchor, so the default mode records nothing new.
+     */
+    public record BuildParams(int m, int efConstruction) {
+        public BuildParams {
+            if (m < 2 || m > 100 || efConstruction < 2 * m || efConstruction > 1000) {
+                throw new IllegalArgumentException("pgvector takes m 2..100 and ef_construction 2*m..1000, got m=" + m
+                    + " ef_construction=" + efConstruction);
+            }
+        }
+
+        /** Whether this graph is no stronger than {@code other}'s on either number. */
+        public boolean atOrBelow(BuildParams other) {
+            return m <= other.m && efConstruction <= other.efConstruction;
+        }
+
+        /** The stronger of the two on each number: never weaker than either ({@code ef_construction >= 2 * m} still holds). */
+        public BuildParams max(BuildParams other) {
+            return new BuildParams(Math.max(m, other.m), Math.max(efConstruction, other.efConstruction));
+        }
+
+        /** Whether this graph is at least as strong as {@code other}'s on both numbers. */
+        public boolean atLeast(BuildParams other) {
+            return m >= other.m && efConstruction >= other.efConstruction;
+        }
+
+        String toJson() {
+            return "{\"m\":" + m + ",\"ef_construction\":" + efConstruction + "}";
+        }
+    }
+
+    /**
+     * Serving this collection from an exact scan instead of its graph (nexus-enew7, remedy B), kept in the anchor:
+     * {@code "exact_route":{"at":"<ISO-8601 Z>","relfilenode":N,"rows":N,"max_rows":N}}. The search router
+     * ({@link PciExactRoute}) treats the collection as small enough for the exact plan up to {@code max_rows} rows, however
+     * many the global router threshold allows, while the index has the relfilenode the field names. The row count is
+     * read live by the router's own bounded probe, so a collection that grows past {@code max_rows} is walked on its
+     * graph again with no write.
+     *
+     * @param at          when the route was recorded, truncated to microseconds
+     * @param relfilenode the index's relfilenode then: a rebuild ends the route
+     * @param rows        the collection's rows then
+     * @param maxRows     the most rows the route serves exact
+     */
+    public record ExactRoute(Instant at, long relfilenode, long rows, int maxRows) {
+        public ExactRoute {
+            Objects.requireNonNull(at, "at");
+            if (relfilenode < 0 || rows < 0 || maxRows < 1 || maxRows > dev.nexus.service.db.PgSession.SEARCH_EXACT_MAX_ROWS_MAX) {
+                throw new IllegalArgumentException("relfilenode and rows must not be negative, max_rows in 1.."
+                    + dev.nexus.service.db.PgSession.SEARCH_EXACT_MAX_ROWS_MAX + " (the router's own ceiling)");
+            }
+            at = at.truncatedTo(ChronoUnit.MICROS);
+        }
+
+        String toJson() {
+            return "{\"at\":\"" + at + "\",\"relfilenode\":" + relfilenode + ",\"rows\":" + rows + ",\"max_rows\":"
+                + maxRows + "}";
         }
     }
 
@@ -257,14 +343,23 @@ public final class PciCatalog {
      * @param rows        the collection's row count at the red (the count the REINDEX's fresh anchor holds)
      * @param queries     {@link PciQueryRing#queryIds} of the queries that read red in the re-measure: sorted, distinct,
      *                    at most {@value #MAX_QUERIES} (the canary's window), never empty
+     * @param reason      why no remedy cured it (nexus-enew7): a short word and its figures, or {@code null} when none was tried
      */
-    public record RedUnfixed(Instant at, long relfilenode, long rows, List<String> queries) {
+    public record RedUnfixed(Instant at, long relfilenode, long rows, List<String> queries, String reason) {
         /** The most queries a canary run has, so the most it can read red. */
         public static final int MAX_QUERIES = PciCanaryPolicy.MAX_QUERIES;   // the canary's window, one source
+
+        /** A {@code red_unfixed} for which no remedy was tried. */
+        public RedUnfixed(Instant at, long relfilenode, long rows, List<String> queries) {
+            this(at, relfilenode, rows, queries, null);
+        }
 
         public RedUnfixed {
             Objects.requireNonNull(at, "at");
             Objects.requireNonNull(queries, "queries");
+            if (reason != null && !reason.matches("[a-z0-9_=:., -]{1,120}")) {
+                throw new IllegalArgumentException("reason must be 1 to 120 characters of [a-z0-9_=:., -]");
+            }
             if (relfilenode < 0 || rows < 0 || queries.isEmpty() || queries.size() > MAX_QUERIES
                 || queries.stream().anyMatch(q -> q == null || q.length() != PciQueryRing.QUERY_ID_HEX
                     || !q.chars().allMatch(c -> Character.digit(c, 16) >= 0 && !Character.isUpperCase(c)))) {
@@ -279,7 +374,8 @@ public final class PciCatalog {
         String toJson() {
             return "{\"at\":\"" + at + "\",\"relfilenode\":" + relfilenode + ",\"rows\":" + rows
                 + ",\"queries\":[" + queries.stream().map(q -> "\"" + q + "\"")
-                    .collect(java.util.stream.Collectors.joining(",")) + "]}";
+                    .collect(java.util.stream.Collectors.joining(",")) + "]"
+                + (reason == null ? "" : ",\"reason\":\"" + reason + "\"") + "}";
         }
     }
 
@@ -315,7 +411,8 @@ public final class PciCatalog {
             Long relfilenode = rf != null && rf.isIntegralNumber() && rf.canConvertToLong() && rf.asLong() >= 0
                 ? rf.asLong() : null;
             return Optional.of(new Anchor(Instant.parse(builtAt.asText()), rows.asLong(), bytes.asLong(),
-                origin.asText(), relfilenode, parseRedUnfixed(n.get("red_unfixed"))));
+                origin.asText(), relfilenode, parseRedUnfixed(n.get("red_unfixed")), parseBuildParams(n.get("build")),
+                parseExactRoute(n.get("exact_route"))));
         } catch (JsonProcessingException | DateTimeParseException e) {
             return Optional.empty();
         }
@@ -343,7 +440,49 @@ public final class PciCatalog {
                 }
                 ids.add(q.asText());
             }
-            return new RedUnfixed(Instant.parse(at.asText()), rf.asLong(), rows.asLong(), ids);
+            JsonNode reason = n.get("reason");
+            return new RedUnfixed(Instant.parse(at.asText()), rf.asLong(), rows.asLong(), ids,
+                reason != null && reason.isTextual() && reason.asText().matches("[a-z0-9_=:., -]{1,120}")
+                    ? reason.asText() : null);
+        } catch (DateTimeParseException | IllegalArgumentException e) {
+            return null;
+        }
+    }
+
+    /** The {@code build} field, or {@code null} when it is absent or any part of it is of the wrong type or out of range. */
+    private static BuildParams parseBuildParams(JsonNode n) {
+        if (n == null || !n.isObject()) {
+            return null;
+        }
+        JsonNode m = n.get("m");
+        JsonNode ef = n.get("ef_construction");
+        try {
+            if (m == null || !m.isIntegralNumber() || !m.canConvertToInt() || ef == null || !ef.isIntegralNumber()
+                || !ef.canConvertToInt()) {
+                return null;
+            }
+            return new BuildParams(m.asInt(), ef.asInt());
+        } catch (IllegalArgumentException e) {
+            return null;
+        }
+    }
+
+    /** The {@code exact_route} field, or {@code null} when it is absent or any part of it is of the wrong type. */
+    private static ExactRoute parseExactRoute(JsonNode n) {
+        if (n == null || !n.isObject()) {
+            return null;
+        }
+        JsonNode at = n.get("at");
+        JsonNode rf = n.get("relfilenode");
+        JsonNode rows = n.get("rows");
+        JsonNode max = n.get("max_rows");
+        try {
+            if (at == null || !at.isTextual() || rf == null || !rf.isIntegralNumber() || !rf.canConvertToLong()
+                || rows == null || !rows.isIntegralNumber() || !rows.canConvertToLong() || max == null
+                || !max.isIntegralNumber() || !max.canConvertToInt()) {
+                return null;
+            }
+            return new ExactRoute(Instant.parse(at.asText()), rf.asLong(), rows.asLong(), max.asInt());
         } catch (DateTimeParseException | IllegalArgumentException e) {
             return null;
         }

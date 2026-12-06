@@ -89,8 +89,8 @@ final class PciCanaryEfDiagnosis {
 
     /**
      * Search each measurable query of {@code ev} at the widest ef and log the readings beside the verdict's.
-     * {@code startedNanos} is the run's own start, so the diagnosis spends what is left of {@link PciCanaryPolicy#RUN_LIMIT}.
-     * Never throws: any unsound reading ends it with {@code event=pci_canary_ef_diag_failed} and no record.
+     * {@code startedNanos} is when the diagnosis itself began, so it has a {@link PciCanaryPolicy#RUN_LIMIT} of its own and a
+     * run that spent its limit on a cold exact leg still gets its wide pass (the run's clock is not shared). Never throws: any unsound reading ends it with {@code event=pci_canary_ef_diag_failed} and no record.
      */
     static void run(Statements statements, Target target, Evidence ev, List<String> redUnfixedQueries,
                     long startedNanos, LongSupplier nanos) {
@@ -141,6 +141,11 @@ final class PciCanaryEfDiagnosis {
                 }
                 List<Hit> exact = ev.exacts().get(qi);
                 List<Hit> page = wide.hits();
+                if (!nearestFirst(page)) {
+                    // The record scores the first k rows of this page as its k nearest; a page the statement did not order says nothing.
+                    fail(target, "wide_page_unordered", "pos=" + qi);
+                    return;
+                }
                 double[] wideRecalls = new double[PciCanaryPolicy.KS.size()];
                 boolean wideTop1Miss = false;
                 for (int ki = 0; ki < wideRecalls.length; ki++) {
@@ -161,6 +166,16 @@ final class PciCanaryEfDiagnosis {
         if (!rows.isEmpty()) {
             emit(target, n, rows);
         }
+    }
+
+    /** Whether {@code page} is in nondecreasing distance order, ties at {@link PciCanaryPolicy#TIE_EPSILON} counted equal. */
+    static boolean nearestFirst(List<Hit> page) {
+        for (int i = 1; i < page.size(); i++) {
+            if (page.get(i).distance() < page.get(i - 1).distance() - PciCanaryPolicy.TIE_EPSILON) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /** The 1-based exact ranks, within the first {@link PciCanaryPolicy#EXACT_K}, whose row is absent from the page's first as many rows. */
