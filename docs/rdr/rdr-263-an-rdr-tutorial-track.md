@@ -618,7 +618,12 @@ says go.
    skip, so `lesson_done:` is still written. A dispatch that fails or returns no verdict
    line, or a FAIL consensus, stops the paid path and fails the Check; the lesson first
    deletes the ledgered fix-check record and `<sandbox>` titles. The paid fix check
-   prints its record (`dispatches: 3`). The re-gate run, after whose critic
+   prints its record (`dispatches: 3`). Before the second opt-in, if lesson 4 left a
+   Critical open, the lesson says a real re-gate will likely block on it and recommends
+   declining; on the free path it says the fixture's PASSED does not clear that Critical.
+   In the real re-gate every question the gate asks reaches the learner and is answered
+   by the learner; the assumption question may come again when round 1 was free, and a
+   no to it stops the gate with nothing written and falls to the fixture round 2. The re-gate run, after whose critic
    run the lesson repeats lesson 3's listing and `created:` lines for project `<sandbox>`
    (the three fix-check dispatches write no T2 row, `rdr-fix-checklist/SKILL.md:69`)
    [263-research-34]; lessons 6 and 7
@@ -1214,7 +1219,10 @@ handoff is declined and shown, and the Abandoned close flow runs no bead command
   the real re-gate is round 2 (its critique is titled `-r2`, not `-r3`) and the gate
   record names `001-fix-check-<blob>`; a BLOCKED round 2 is reported as the A5 case and
   no second fix round runs. With the first opt-in only, round 2 is the labelled fixture
-  and its record names the real fix check.
+  and its record names the real fix check. Every gate question in the real re-gate is shown to the learner
+  and answered by the learner, never in the skill's arguments; a no to the assumption
+  question falls to the fixture round 2 with no `created:` line; with a Critical left open
+  by lesson 4, the warning and the recommendation to decline come before the second opt-in.
 - **Scenario**: Lesson 6 on the fixture copy with the planning handoff declined and
   shown, not run. **Verify**: the output labels the copy and its records as fixtures; no
   planner dispatch, no `nx_plan_audit` or `nx_enrich_beads` call and no `bd` command in
