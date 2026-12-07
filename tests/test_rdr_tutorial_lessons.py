@@ -501,6 +501,14 @@ def test_lesson_5_regate_shows_every_question_and_never_answers_one() -> None:
     assert "writes no T3" in regate or "write no T3" in regate
 
 
+def test_lesson_5_regate_assumption_no_falls_to_the_fixture_round_2_not_lesson_3s_round_1() -> None:
+    text = _lesson("5")
+    regate = text[text.index("**The re-gate, paid.**") : text.index("**Round 2 on the fixture, free.**")]
+    no = regate[regate.index("A learner's no") :]
+    assert "nothing written" in no and "no `created:` line" in no
+    assert '"Round 2 on the fixture, free"' in no  # round 2 falls to the fixture, not to a second round 1
+    assert "the lesson 3 rule applies" not in text
+
 def test_lesson_3_t3_copy_is_a_skipped_step_and_the_assumption_no_and_yes_are_exact() -> None:
     three, track = _lesson("3"), _track()
     paid = _step(three, 3).split("Paid path.")[1] if "Paid path." in three else three
