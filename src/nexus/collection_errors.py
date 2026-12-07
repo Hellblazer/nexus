@@ -416,7 +416,7 @@ class EngineBootFloorError(RuntimeError):
             again = "Calling this tool again" if surface == "mcp" else "Running the command again"
             tail = (
                 f"On a large store this takes hours, not minutes, and {again} will not get through sooner. Memory, plans and tuples keep working. "
-                "`nx daemon service status` shows how far the engine's moves are."
+                "`nx daemon service status` and `nx doctor` show how far the engine's moves are."
             )
         else:
             again = "Call this tool again" if surface == "mcp" else "Run the command again"
