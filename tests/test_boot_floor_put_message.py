@@ -82,3 +82,27 @@ def test_another_catalog_failure_keeps_its_own_wording(monkeypatch, body) -> Non
     assert out.status == nw.NO_CATALOG and out.boot_floor is None
     message = nw.failure_message(out, subject="'plain-503'")
     assert "catalog registration failed" in message and "migration-only" not in message
+
+
+def test_a_put_under_the_floor_records_no_hook_failure(floored_catalog, monkeypatch) -> None:
+    """The floor is the engine's state, not a defect of the catalog hook: no hook_failures row (a refused route itself) is written for it."""
+    recorded: list[str] = []
+    monkeypatch.setattr("nexus.hook_registry.record_catalog_hook_failure", lambda **kw: recorded.append(kw["error"]))
+    out = nw.put_note(content="floor put without a record", collection=_COLLECTION, title="floor-norecord")
+    assert out.status == nw.NO_CATALOG and out.boot_floor is not None
+    assert recorded == []
+
+
+def test_another_failure_still_records_a_hook_failure(monkeypatch) -> None:
+    monkeypatch.setattr("nexus.db.serving_engine_version.require_note_uri_engine", lambda: None)
+    monkeypatch.setattr("nexus.mcp_infra.get_collection_row", lambda name, **kw: None)
+
+    def refuse(*_a, **_k):
+        raise RuntimeError("catalog boom")
+
+    monkeypatch.setattr("nexus.catalog.factory.make_catalog_reader", refuse)
+    monkeypatch.setattr("nexus.catalog.factory.make_catalog_writer", refuse)
+    recorded: list[str] = []
+    monkeypatch.setattr("nexus.hook_registry.record_catalog_hook_failure", lambda **kw: recorded.append(kw["error"]))
+    nw.put_note(content="plain failure", collection=_COLLECTION, title="plain-fail")
+    assert recorded == ["catalog boom"]

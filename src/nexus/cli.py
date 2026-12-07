@@ -195,8 +195,9 @@ class _StorageBackendGuardGroup(click.Group):
         except click.ClickException as exc:
             # nexus-p2m1x.35: a verb that caught the engine's 503 boot_floor itself and re-raised click.ClickException(str(exc)) from it
             # (nx search, nx doc, nx t3, nx collection and others) carries the bare "HTTP 503" text; the floor behind it is read here, once.
-            # A usage error, or any ClickException with no floor behind it, goes on unchanged.
-            if isinstance(exc, click.UsageError) or (floor := boot_floor_error_from_exception(exc)) is None:
+            # Only a plain ClickException is rewritten: a subclass (a usage error, a held-failure with a scripted exit code) and one with no floor
+            # behind it go on unchanged.
+            if type(exc) is not click.ClickException or (floor := boot_floor_error_from_exception(exc)) is None:
                 raise
             raise click.ClickException(str(floor)) from exc
 
