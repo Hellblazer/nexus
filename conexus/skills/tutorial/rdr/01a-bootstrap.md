@@ -27,7 +27,7 @@ Everything here happens in a throwaway directory, not in your project. This part
    nx collection list > "<sandbox>/.git/t3-baseline.txt"
    ```
 
-5. Run the first-use setup of `/conexus:rdr-create` by hand, not through that skill: the skill writes into the repository your session started in, and that is your own project. Make the folders, then copy three files from `<root>/resources/rdr/`, where `<root>` is the plugin root: `TEMPLATE.md` to `<sandbox>/docs/rdr/TEMPLATE.md`, `post-mortem/TEMPLATE.md` to `<sandbox>/docs/rdr/post-mortem/TEMPLATE.md`, and `README-TEMPLATE.md` to `<sandbox>/docs/rdr/README.md`:
+5. Run the first-use setup of `/conexus:rdr-create` by hand, not through that skill: the skill writes into the repository your session started in, and that is your own project. Make the folders, then copy three files, where `<root>` is the plugin root: `<root>/resources/rdr/TEMPLATE.md` to `<sandbox>/docs/rdr/TEMPLATE.md`, `<root>/resources/rdr/post-mortem/TEMPLATE.md` to `<sandbox>/docs/rdr/post-mortem/TEMPLATE.md`, and `<root>/resources/rdr/README-TEMPLATE.md` to `<sandbox>/docs/rdr/README.md`:
 
    ```text
    mkdir -p "<sandbox>/docs/rdr/post-mortem"
