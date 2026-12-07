@@ -1,0 +1,3 @@
+### Fixed
+
+- **`nx doctor` finishes in seconds while the engine's boot floor is closed (nexus-p2m1x.35).** Each doctor check that called a collection route waited out its own 60 s retry window against the 503 `boot_floor`, about 900 s in all on a 215,000-chunk store. The doctor now reads `/v1/status` first, and when it says the floor is up (`boot_floor.held` false) it marks the engine's endpoint, so each check's first collection call reads the status once and fails at once. The floor row says what the engine waits for. A check whose call fails that way still reports its own failure row; only the wait is gone. With the floor lifted, or an engine that has none, nothing changes.
