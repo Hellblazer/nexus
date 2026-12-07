@@ -156,7 +156,7 @@ chunks	chunks	rdr229-stamp-chunks [vectors-070-collection-id-stamp-moves.xml:350
 chunks	chunks	service/src/main/java/dev/nexus/service/db/CatalogRepository.java	6827	insert	helper	-	collection_id	yes	ch.table() helper	require	upsertManifestChunkVectors
 chunks	chunks	service/src/main/java/dev/nexus/service/db/CatalogRepository.java	12126	update	helper	-	collection_id	yes	COLLECTION_SCOPED_TABLES loop (rename/re-home)	unproven	moveScopedTable
 chunks	chunks	service/src/main/java/dev/nexus/service/db/DepartedWriterSpans.java	693	update	jooq	-	collection_id	yes		unproven	update
-chunks	chunks	service/src/main/java/dev/nexus/service/db/QuarantineOrigin.java	446	update	jooq	-	collection_id	yes		unproven	retagRowsOf
+chunks	chunks	service/src/main/java/dev/nexus/service/db/QuarantineOrigin.java	451	update	jooq	-	collection_id	yes		unproven	retagRowsOf
 chunks	chunks	service/src/main/java/dev/nexus/service/db/TenantImportLoad.java	366	insert	by-name	collection	collection_id	yes	TenantImportLoad by-name INSERT ... SELECT over TenantExport.TABLES	unproven	
 chunks	chunks	service/src/main/java/dev/nexus/service/vectors/ChunkKeySweep.java	999	update	jooq	-	collection_id	yes		unproven	oneBatch
 chunks	chunks	service/src/main/java/dev/nexus/service/vectors/PgVectorRepository.java	1344	insert	helper	-	collection_id	yes	ch.table() helper	require	upsertChunksInternal
