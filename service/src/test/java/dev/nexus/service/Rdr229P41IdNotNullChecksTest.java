@@ -12,12 +12,16 @@ import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
 import dev.nexus.service.datamove.IdNotNullSignal;
 import dev.nexus.service.db.SchemaMigrator;
+import liquibase.ChecksumVersion;
 import liquibase.Contexts;
 import liquibase.LabelExpression;
 import liquibase.Liquibase;
+import liquibase.changelog.ChangeLogParameters;
+import liquibase.changelog.DatabaseChangeLog;
 import liquibase.database.Database;
 import liquibase.database.DatabaseFactory;
 import liquibase.database.jvm.JdbcConnection;
+import liquibase.parser.ChangeLogParserFactory;
 import liquibase.resource.ClassLoaderResourceAccessor;
 import org.jooq.DSLContext;
 import org.jooq.SQLDialect;
@@ -153,7 +157,7 @@ class Rdr229P41IdNotNullChecksTest {
     // ── a row with an empty name and no id (the A1 fix round, critique C1) ──────────────────────────────────────
 
     /**
-     * -13 to -20 carry the same no-violator arm -21 has, and an onFailMessage that names the skip's cause, so a table that still holds a
+     * -13 to -19 carry the same no-violator arm -21 has, and an onFailMessage that names the skip's cause, so a table that still holds a
      * NULL id is skipped by its precondition and never reaches a VALIDATE that scans and raises 23514 at every boot.
      */
     @Test
@@ -166,19 +170,39 @@ class Rdr229P41IdNotNullChecksTest {
         for (Check c : CONTINUE_VALIDATED) {
             all.add(new String[] {c.validateId(), c.table(), c.idColumn()});
         }
-        all.add(new String[] {QUEUE_VALIDATE, "aspect_extraction_queue", "collection_id"});
         for (String[] v : all) {
             int a = xml.indexOf("<changeSet id=\"" + v[0] + "\"");
             assertThat(a).as("%s is in the changelog", v[0]).isGreaterThanOrEqualTo(0);
             String seg = xml.substring(a, xml.indexOf("</changeSet>", a));
             String pre = seg.substring(seg.indexOf("<preConditions"), seg.indexOf("</preConditions>"));
-            // the retired queue's arm is dynamic (a plain SELECT of an absent table fails to parse); every other table's is a NOT EXISTS
             assertThat(pre).as("%s: the no-violator arm", v[0])
-                .contains(v[0].equals(QUEUE_VALIDATE)
-                    ? "FROM nexus." + v[1] + " WHERE " + v[2] + " IS NULL'"
-                    : "NOT EXISTS (SELECT 1 FROM nexus." + v[1] + " WHERE " + v[2] + " IS NULL)");
+                .contains("NOT EXISTS (SELECT 1 FROM nexus." + v[1] + " WHERE " + v[2] + " IS NULL)");
             assertThat(pre).as("%s: the cause is named", v[0]).contains("onFailMessage=\"vectors-088 id NOT NULL validation skipped").contains("NULL id");
         }
+    }
+
+    /**
+     * The retired queue's validation (-20) has no no-violator arm: counting NULL ids over a table that may be absent needed xpath and
+     * query_to_xml, which the bundled Postgres (no libxml) cannot run. Its precondition is the absent-table arm, then the stamp label and the
+     * CHECK; a NULL-id row reaches the VALIDATE, which raises 23514, and failOnError="false" makes that an unrecorded skip (as -21).
+     */
+    @Test
+    void theQueueValidatorHasNoViolatorCountArm_andStaysOffTheBootFloorLists() throws Exception {
+        String xml;
+        try (var in = getClass().getClassLoader().getResourceAsStream(CHANGELOG)) {
+            xml = new String(in.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+        }
+        int a = xml.indexOf("<changeSet id=\"" + QUEUE_VALIDATE + "\"");
+        String head = xml.substring(a, xml.indexOf(">", a));
+        assertThat(head).contains("failOnError=\"false\"");
+        String seg = xml.substring(a, xml.indexOf("</changeSet>", a));
+        String pre = seg.substring(seg.indexOf("<preConditions"), seg.indexOf("</preConditions>"));
+        assertThat(pre).contains("CASE WHEN to_regclass('nexus.aspect_extraction_queue') IS NULL THEN 1 WHEN EXISTS")
+            .contains("rdr229-stamp-aspect_extraction_queue").contains("aspect_extraction_queue_collection_id_not_null")
+            .doesNotContain("collection_id IS NULL");
+        assertThat(dev.nexus.service.datamove.P35bChangesets.fromResource()).as("P3.5b list (the boot floor's readiness)").isNotEmpty()
+            .doesNotContain(QUEUE_VALIDATE);
+        assertThat(dev.nexus.service.datamove.P41RestartChangesets.fromResource()).as("P4.1 restart list").doesNotContain(QUEUE_VALIDATE);
     }
 
     /**
@@ -341,6 +365,170 @@ class Rdr229P41IdNotNullChecksTest {
             }
         } finally {
             pg.stop();
+        }
+    }
+
+    // ── vectors-088-20 on a server that has no libxml (nexus-p2m1x.35, 3h attended-upgrade recovery) ──────────────
+
+    /**
+     * The bundled Postgres is built without libxml, so {@code xpath} and {@code query_to_xml} raise 0A000 there; Hikari then closes the
+     * connection and the boot fails at every start of a store that kept a non-empty retired queue. The Testcontainers image HAS libxml, so
+     * these tests take the two functions away from the migration role (REVOKE EXECUTE) and the migration must not need them.
+     */
+    @Test
+    void aKeptNonEmptyQueue_isValidatedAndRecordedWithoutXpathOrQueryToXml() throws Exception {
+        keptQueueBootWithoutXml(false, (ctx, ds) -> {
+            assertThat(PgCatalogProbes.constraintValidated(ctx, QUEUE_CHECK)).as("every row has an id: the CHECK is validated").isTrue();
+            assertThat(recorded(ctx, QUEUE_VALIDATE)).as("vectors-088-20 ran and is recorded").isTrue();
+        });
+    }
+
+    @Test
+    void aKeptQueueWithANullIdRow_isSkippedUnrecorded_thenValidatedOnceTheRowIsGone_withoutXpathOrQueryToXml() throws Exception {
+        keptQueueBootWithoutXml(true, (ctx, ds) -> {
+            assertThat(PgCatalogProbes.constraintValidated(ctx, QUEUE_CHECK)).as("a NULL id row: the VALIDATE raised 23514, skipped").isFalse();
+            assertThat(recorded(ctx, QUEUE_VALIDATE)).as("unrecorded, retried at every boot").isFalse();
+            assertThat(ctx.fetchValue("SELECT locked FROM public.databasechangeloglock")).as("the Liquibase changelog lock is released").isEqualTo(false);
+            assertThat(ctx.fetchValue("SELECT count(*) FROM public.databasechangelog WHERE id = 'vectors-088-22'", Long.class))
+                .as("the walk went on past the skipped -20: the plain changeset -22 ran").isEqualTo(1L);
+            ctx.deleteFrom(DSL.table(DSL.name("nexus", "aspect_extraction_queue")))
+                .where(DSL.field(DSL.name("collection_id")).isNull()).execute();
+            assertThatCode(() -> SchemaMigrator.migrate(ds)).doesNotThrowAnyException();
+            assertThat(PgCatalogProbes.constraintValidated(ctx, QUEUE_CHECK)).as("the row is gone: validated at the next boot").isTrue();
+            assertThat(recorded(ctx, QUEUE_VALIDATE)).isTrue();
+        });
+    }
+
+    @Test
+    void aFreshInstallRecordsVectors08820WithoutXpathOrQueryToXml() throws Exception {
+        PostgreSQLContainer<?> pg = PgContainerHelper.startEmptyDatabase();
+        try {
+            try (Connection su = pg.createConnection("")) {
+                PgContainerHelper.bootstrapNonSuperuserOwner(su, ADMIN_ROLE, ADMIN_PASS);
+            }
+            revokeXml(pg);
+            try (HikariDataSource ds = adminPool(pg)) {
+                assertNoXml(ds);
+                assertThatCode(() -> SchemaMigrator.migrate(ds)).doesNotThrowAnyException();
+                try (Connection su = pg.createConnection("")) {
+                    su.setAutoCommit(true);
+                    DSLContext ctx = DSL.using(su, SQLDialect.POSTGRES);
+                    assertThat(PgCatalogProbes.tableExists(ctx, "nexus", "aspect_extraction_queue")).as("premise: no queue").isFalse();
+                    assertThat(recorded(ctx, QUEUE_VALIDATE)).as("recorded as a no-op, no error").isTrue();
+                }
+            }
+        } finally {
+            pg.stop();
+        }
+    }
+
+    /** The precondition names no libxml function (the source of the failure), and the changeset's checksum is the one the shipped file had. */
+    @Test
+    void vectors08820PreconditionNamesNoXmlFunction_andItsChecksumIsUnchanged() throws Exception {
+        String xml;
+        try (var in = getClass().getClassLoader().getResourceAsStream(CHANGELOG)) {
+            xml = new String(in.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+        }
+        int a = xml.indexOf("<changeSet id=\"" + QUEUE_VALIDATE + "\"");
+        String seg = xml.substring(a, xml.indexOf("</changeSet>", a));
+        String pre = seg.substring(seg.indexOf("<preConditions"), seg.indexOf("</preConditions>"));
+        assertThat(pre.toLowerCase(java.util.Locale.ROOT)).as("no libxml function in the precondition").doesNotContain("xml");
+
+        // Liquibase's ChangeSet.generateCheckSum hashes the changes and the SQL visitors only: preconditions and the comment are not in it.
+        // Pinned from the file as it shipped in the engine 0.1.208 gate jar (4bb66ca992), before this precondition changed.
+        // a ChangeSet caches the first checksum it computes whatever the version asked for, so each version parses the file afresh
+        assertThat(checksumOfQueueValidator(ChecksumVersion.V8)).as("checksum v8").isEqualTo(CHECKSUM_V8);
+        assertThat(checksumOfQueueValidator(ChecksumVersion.V9)).as("checksum v9").isEqualTo(CHECKSUM_V9);
+    }
+
+    private static String checksumOfQueueValidator(ChecksumVersion version) throws Exception {
+        var accessor = new ClassLoaderResourceAccessor();
+        DatabaseChangeLog log = ChangeLogParserFactory.getInstance().getParser(CHANGELOG, accessor)
+            .parse(CHANGELOG, new ChangeLogParameters(), accessor);
+        var cs = log.getChangeSets().stream().filter(c -> c.getId().equals(QUEUE_VALIDATE)).findFirst().orElseThrow();
+        return cs.generateCheckSum(version).toString();
+    }
+
+    static final String CHECKSUM_V8 = "8:dbfae6400fb39aa8610a630f4802073d";
+    static final String CHECKSUM_V9 = "9:e8409d7aa58dfac6a8ce6ac3d797e564";
+
+    @FunctionalInterface
+    private interface QueueAssertions {
+        void run(DSLContext superuser, HikariDataSource ownerPool) throws Exception;
+    }
+
+    /**
+     * A store that kept the retired queue: the table holds rows, its stamp label has completed, the CHECK exists NOT VALID. Then the server
+     * loses {@code query_to_xml} and {@code xpath} for the migration role, and one more boot runs.
+     */
+    private static void keptQueueBootWithoutXml(boolean nullIdRow, QueueAssertions after) throws Exception {
+        PostgreSQLContainer<?> pg = PgContainerHelper.startEmptyDatabase();
+        try {
+            try (Connection su = pg.createConnection("")) {
+                PgContainerHelper.bootstrapNonSuperuserOwner(su, ADMIN_ROLE, ADMIN_PASS);
+            }
+            try (HikariDataSource ds = adminPool(pg)) {
+                migrateUpTo(ds, "vectors-088-1");
+                try (Connection owner = ds.getConnection()) {   // the migrating role owns the kept table, as production's does
+                    owner.setAutoCommit(true);
+                    DSLContext ctx = DSL.using(owner, SQLDialect.POSTGRES);
+                    ctx.createTable(DSL.name("nexus", "aspect_extraction_queue"))
+                        .column("tenant_id", org.jooq.impl.SQLDataType.CLOB.nullable(false))
+                        .column("collection", org.jooq.impl.SQLDataType.CLOB.nullable(false))
+                        .column("collection_id", org.jooq.impl.SQLDataType.BIGINT).execute();
+                    var queue = DSL.table(DSL.name("nexus", "aspect_extraction_queue"));
+                    var tenant = DSL.field(DSL.name("tenant_id"), String.class);
+                    var name = DSL.field(DSL.name("collection"), String.class);
+                    var id = DSL.field(DSL.name("collection_id"), Long.class);
+                    ctx.insertInto(queue).columns(tenant, name, id).values("p41q", "kept-a", 7L).execute();
+                    ctx.insertInto(queue).columns(tenant, name, id).values("p41q", "kept-b", 8L).execute();
+                    if (nullIdRow) {
+                        ctx.insertInto(queue).columns(tenant, name, id).values("p41q", "", (Long) null).execute();
+                    }
+                }
+                // the stamp label is still open: -10 adds the CHECK NOT VALID, -20 is skipped
+                assertThatCode(() -> SchemaMigrator.migrate(ds)).doesNotThrowAnyException();
+            }
+            try (Connection su = pg.createConnection("")) {
+                su.setAutoCommit(true);
+                DSLContext ctx = DSL.using(su, SQLDialect.POSTGRES);
+                assertThat(PgCatalogProbes.constraintExists(ctx, QUEUE_CHECK)).as("premise: the CHECK was added to the kept queue").isTrue();
+                assertThat(recorded(ctx, QUEUE_VALIDATE)).as("premise: -20 is not recorded before the stamp completes").isFalse();
+                var copy = ctx.selectFrom(DATA_MOVES).where(DATA_MOVES.LABEL.eq("rdr229-stamp-document_aspects")).fetchOne().copy();
+                copy.setLabel("rdr229-stamp-aspect_extraction_queue");
+                copy.setDrivingTable("aspect_extraction_queue");
+                copy.setCompletedAt(OffsetDateTime.now());
+                ctx.insertInto(DATA_MOVES).set(copy).execute();
+            }
+            revokeXml(pg);
+            try (HikariDataSource ds = adminPool(pg); Connection su = pg.createConnection("")) {
+                assertNoXml(ds);
+                assertThatCode(() -> SchemaMigrator.migrate(ds)).as("the boot with the stamp complete and no libxml").doesNotThrowAnyException();
+                su.setAutoCommit(true);
+                after.run(DSL.using(su, SQLDialect.POSTGRES), ds);
+            }
+        } finally {
+            pg.stop();
+        }
+    }
+
+    /** The server the bundled Postgres is: the migration role cannot run the libxml functions. */
+    private static void revokeXml(PostgreSQLContainer<?> pg) throws Exception {
+        try (Connection su = pg.createConnection(""); var st = su.createStatement()) {
+            su.setAutoCommit(true);
+            st.execute("REVOKE EXECUTE ON FUNCTION pg_catalog.query_to_xml(text, boolean, boolean, text) FROM PUBLIC");
+            st.execute("REVOKE EXECUTE ON FUNCTION pg_catalog.xpath(text, xml) FROM PUBLIC");
+            st.execute("REVOKE EXECUTE ON FUNCTION pg_catalog.xpath(text, xml, text[]) FROM PUBLIC");
+        }
+    }
+
+    /** Premise of the three tests above: the migration role really cannot reach either function. */
+    private static void assertNoXml(HikariDataSource ds) throws Exception {
+        try (Connection c = ds.getConnection(); var st = c.createStatement()) {
+            for (String call : List.of("SELECT query_to_xml('SELECT 1', false, false, '')",
+                    "SELECT xpath('/a', '<a/>'::xml)")) {
+                assertThatCode(() -> st.execute(call)).as(call).hasMessageContaining("permission denied");
+            }
         }
     }
 
