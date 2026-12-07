@@ -385,10 +385,12 @@ class EngineBootFloorError(RuntimeError):
     moves and refuses every route that reads or writes a collection table; the routes that name no collection keep serving.
     The 503 rides the clients' gateway retry, so a floor that lifts within seconds is never seen; this is what a floor that
     outlasts the retry becomes at the CLI boundary: one message that says what the engine waits for and where to look, never a
-    traceback. Exposes ``missing`` (the engine's condition names, in the order it sends them)."""
+    traceback. Exposes ``missing`` (the engine's condition names, in the order it sends them) and ``surface``: ``"cli"`` (the
+    default) tells a person to run the command again, ``"mcp"`` tells an agent to call the tool again; nothing else differs."""
 
-    def __init__(self, missing: tuple[str, ...]) -> None:
+    def __init__(self, missing: tuple[str, ...], surface: str = "cli") -> None:
         self.missing = tuple(missing)
+        self.surface = surface
         waits = "; ".join(_BOOT_FLOOR_WAITS.get(m, m) for m in self.missing) or "its migration state"
         self.needs_bundle = "pg_background" in self.missing
         if self.needs_bundle:
@@ -404,14 +406,15 @@ class EngineBootFloorError(RuntimeError):
                 "`nx doctor` shows why the libraries are not installed."
             )
         else:
-            tail = "Run the command again in a minute or two; `nx doctor` shows where the engine stands."
+            again = "Call this tool again" if surface == "mcp" else "Run the command again"
+            tail = f"{again} in a minute or two; `nx doctor` shows where the engine stands."
         super().__init__(
             "The engine is serving migration-only: collection operations are refused until it finishes its collection migration "
             f"(RDR-229). Waiting for: {waits}. {tail}"
         )
 
 
-def boot_floor_error_from_body(status: int | None, body: Any) -> EngineBootFloorError | None:
+def boot_floor_error_from_body(status: int | None, body: Any, surface: str = "cli") -> EngineBootFloorError | None:
     """The typed error for the engine's 503 ``boot_floor`` body, else None.
 
     Keyed on the status and the body's ``reason`` (an edge's own 503 carries none, and another engine 503 another reason).
@@ -421,14 +424,32 @@ def boot_floor_error_from_body(status: int | None, body: Any) -> EngineBootFloor
     if status != 503 or not isinstance(body, dict) or error_reason(body) != BOOT_FLOOR_REASON:
         return None
     raw = body.get("missing")
-    return EngineBootFloorError(tuple(m for m in (raw if isinstance(raw, list) else ()) if isinstance(m, str) and m))
+    return EngineBootFloorError(tuple(m for m in (raw if isinstance(raw, list) else ()) if isinstance(m, str) and m), surface)
 
 
-def boot_floor_error_from_exception(exc: BaseException) -> EngineBootFloorError | None:
+def boot_floor_error_from_exception(exc: BaseException, surface: str = "cli") -> EngineBootFloorError | None:
     """The typed error behind *exc* when it is a client's rendering of the engine's 503 ``boot_floor``, else None.
 
-    Two shapes reach the CLI boundary after the gateway retry gave up: the vector client's ``VectorServiceError`` (``code``,
-    ``engine_body``) and the T2 and catalog clients' ``httpx.HTTPStatusError`` (``response``). Never raises."""
+    Two shapes reach a boundary after the gateway retry gave up: the vector client's ``VectorServiceError`` (``code``,
+    ``engine_body``) and the T2 and catalog clients' ``httpx.HTTPStatusError`` (``response``). A wrapper that chains one
+    (``raise X from exc``, or one raised while handling it) is read through ``__cause__`` and ``__context__``, at most
+    :data:`_CHAIN_DEPTH` links deep, each exception once. *surface* is ``"cli"`` or ``"mcp"`` (:class:`EngineBootFloorError`). Never raises."""
+    seen: set[int] = set()
+    link: BaseException | None = exc
+    while link is not None and id(link) not in seen and len(seen) < _CHAIN_DEPTH:
+        seen.add(id(link))
+        if (floor := _boot_floor_error_of(link, surface)) is not None:
+            return floor
+        link = link.__cause__ or link.__context__
+    return None
+
+
+#: How many links of a ``__cause__`` / ``__context__`` chain :func:`boot_floor_error_from_exception` reads.
+_CHAIN_DEPTH = 8
+
+
+def _boot_floor_error_of(exc: BaseException, surface: str) -> EngineBootFloorError | None:
+    """:func:`boot_floor_error_from_exception` for one exception, without its chain."""
     body = getattr(exc, "engine_body", None)
     status = getattr(exc, "code", None)
     response = getattr(exc, "response", None)
@@ -437,4 +458,4 @@ def boot_floor_error_from_exception(exc: BaseException) -> EngineBootFloorError 
             status, body = response.status_code, response.json()
         except Exception:  # noqa: BLE001 — an unreadable body is never the floor
             return None
-    return boot_floor_error_from_body(status, body)
+    return boot_floor_error_from_body(status, body, surface)
