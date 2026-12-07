@@ -48,7 +48,7 @@ def test_the_rehearsal_sits_after_the_version_bump_and_before_the_release_branch
         < at
         < text.index("### 7. Commit on a release branch")
     )
-    assert re.search(r"6d, 6e, 7,", text), "the Steps that remain enumeration names 6e"
+    assert re.search(r"6d, 6e, 6f, 7,", text), "the Steps that remain enumeration names 6e (and 6f, the step after it)"
 
 
 def _step() -> str:
