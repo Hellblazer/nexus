@@ -60,8 +60,6 @@ class Rdr229P41A3bAspectPipelineWritesTest {
             PgContainerHelper.insertCollection(ctx, TENANT, "");   // a no-collection highlight names the registry's '' row (the id of '' resolves to NULL)
             for (String p : PHASES) {
                 for (String g : GATES) {
-                    PgContainerHelper.insertCollection(ctx, TENANT, renameOld(p, g));
-                    PgContainerHelper.insertCollection(ctx, TENANT, renameNew(p, g));
                     for (int n = 0; n < 12; n++) {
                         PgContainerHelper.insertCatalogDocument(ctx, TENANT, doc(p, g, n));
                     }
@@ -92,9 +90,6 @@ class Rdr229P41A3bAspectPipelineWritesTest {
     @Test @Order(3)
     void preDrop_pipelineWrites() throws Exception { pipelineWrites("pre"); }
 
-    @Test @Order(4)
-    void preDrop_renames() throws Exception { renames("pre"); }
-
     @Test @Order(10)
     void shapeToStep2() throws Exception { store.toPost2(); }
 
@@ -107,9 +102,6 @@ class Rdr229P41A3bAspectPipelineWritesTest {
     @Test @Order(13)
     void step2_pipelineWrites() throws Exception { pipelineWrites("post2"); }
 
-    @Test @Order(14)
-    void step2_renames() throws Exception { renames("post2"); }
-
     @Test @Order(20)
     void shapeToStep5() throws Exception { store.toPost5KeepingRegistryText(); }
 
@@ -121,9 +113,6 @@ class Rdr229P41A3bAspectPipelineWritesTest {
 
     @Test @Order(23)
     void step5_pipelineWrites() throws Exception { pipelineWrites("post5"); }
-
-    // no step5 renames: on POST5 a rename first reads reembed_jobs.source_collection (CatalogRepository.refuseUnderReembedJob, outside these
-    // five files), which that fixture has dropped; the rename statements' id-only shape is proved on pre-drop and POST2
 
     // ── aspects ─────────────────────────────────────────────────────────────────
 
@@ -306,29 +295,6 @@ class Rdr229P41A3bAspectPipelineWritesTest {
         }
     }
 
-    // ── the name-path renames ───────────────────────────────────────────────────
-
-    private void renames(String phase) throws Exception {
-        for (String g : GATES) {
-            var repo = new AspectRepository(scope(), gate(g));
-            String s = phase + "-" + g;
-            String oldC = renameOld(phase, g), newC = renameNew(phase, g);
-            repo.upsertAspect(TENANT, aspect(oldC, "mv-a-" + s, doc(phase, g, 0), "moves"));
-            repo.upsertAspect(TENANT, aspect(oldC, "mv-b-" + s, doc(phase, g, 1), "moves too"));
-            repo.upsertAspect(TENANT, aspect(newC, "mv-a-" + s, doc(phase, g, 2), "collides on the path; the source side wins"));
-            assertThat(repo.upsertHighlight(TENANT, highlight(doc(phase, g, 4), oldC, "nx://mv/" + s, "hl moves"))).isTrue();
-
-            repo.renameAspectCollection(TENANT, oldC, newC);
-            repo.renameHighlightsCollection(TENANT, oldC, newC);
-
-            assertAspectRow(phase, "mv-a-" + s, newC, "moves");
-            assertAspectRow(phase, "mv-b-" + s, newC, "moves too");
-            assertThat(aspectCount("mv-a-" + s)).as("the new side's same-path row is gone").isEqualTo(1);
-            assertHighlightRow(phase, doc(phase, g, 4), newC, "hl moves");
-            assertThat(new AspectRepository(scope(), gate(g)).listByCollection(TENANT, oldC, 0, 0)).isEmpty();
-        }
-    }
-
     // ── helpers ─────────────────────────────────────────────────────────────────
 
     private static Gate3 gate(String g) {
@@ -343,23 +309,8 @@ class Rdr229P41A3bAspectPipelineWritesTest {
         return "8." + (PHASES.indexOf(phase) * 2 + GATES.indexOf(g) + 1) + "." + (n + 1);
     }
 
-    private static String renameOld(String phase, String g) {
-        return "knowledge__p41a3b-" + phase + g + "-old__bge-base-en-v15-768__v1";
-    }
-
-    private static String renameNew(String phase, String g) {
-        return "knowledge__p41a3b-" + phase + g + "-new__bge-base-en-v15-768__v1";
-    }
-
     private static List<String> allCollections() {
-        List<String> out = new ArrayList<>(List.of(C1, C2));
-        for (String p : PHASES) {
-            for (String g : GATES) {
-                out.add(renameOld(p, g));
-                out.add(renameNew(p, g));
-            }
-        }
-        return out;
+        return new ArrayList<>(List.of(C1, C2));
     }
 
     private static Map<String, Object> aspect(String collection, String path, String docId, String problem) {

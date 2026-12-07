@@ -8,8 +8,6 @@ file	line	table	name_column	op	via	note
 service/src/main/java/dev/nexus/service/datamove/CompletionCheck.java	1335	catalog_collections	superseded_by	expr	literal	-
 service/src/main/java/dev/nexus/service/datamove/CompletionCheck.java	1361	catalog_collections	superseded_by	expr	literal	-
 service/src/main/java/dev/nexus/service/datamove/CompletionCheck.java	1399	catalog_collections	superseded_by	expr	literal	-
-service/src/main/java/dev/nexus/service/db/AspectRepository.java	83	?	collection	expr	literal	0 candidate tables in the statement
-service/src/main/java/dev/nexus/service/db/AspectRepository.java	99	?	collection	expr	literal	0 candidate tables in the statement
 service/src/main/java/dev/nexus/service/db/CatalogIdOnly.java	37	catalog_collections	name	distinct_on	alias	-
 service/src/main/java/dev/nexus/service/db/CatalogIdOnly.java	38	catalog_collections	name	where	alias	-
 service/src/main/java/dev/nexus/service/db/CatalogIdOnly.java	39	catalog_collections	name	order_by	alias	-
@@ -163,6 +161,7 @@ service/src/main/java/dev/nexus/service/db/CombinedWriteService.java	365	catalog
 service/src/main/java/dev/nexus/service/db/CombinedWriteService.java	366	catalog_collections	name	result	jooq	-
 service/src/main/java/dev/nexus/service/db/CombinedWriteService.java	1082	chunks	collection	where	helper	-
 service/src/main/java/dev/nexus/service/db/CombinedWriteService.java	1095	chunks	collection	where	helper	-
+service/src/main/java/dev/nexus/service/db/HighlightNameFallback.java	20	?	collection	expr	literal	0 candidate tables in the statement
 service/src/main/java/dev/nexus/service/db/IdOnlyReads.java	43	catalog_collections	name	select	alias	-
 service/src/main/java/dev/nexus/service/db/IndexRunCensusReads.java	233	catalog_documents	physical_collection	select	alias	-
 service/src/main/java/dev/nexus/service/db/IndexRunCensusReads.java	440	catalog_collections	name	select	jooq	-
@@ -180,7 +179,6 @@ service/src/main/java/dev/nexus/service/db/PdfStubMetadataReads.java	175	catalog
 service/src/main/java/dev/nexus/service/db/PdfStubMetadataReads.java	177	catalog_collections	name	order_by	alias	-
 service/src/main/java/dev/nexus/service/db/PdfStubMetadataReads.java	186	catalog_collections	name	select	alias	-
 service/src/main/java/dev/nexus/service/db/PdfStubMetadataReads.java	188	catalog_collections	name	order_by	alias	-
-service/src/main/java/dev/nexus/service/db/PipelineRepository.java	152	pdf_pipeline	collection	expr	literal	-
 service/src/main/java/dev/nexus/service/db/QuarantineOrigin.java	81	chunks	metadata.origin_collection	accessor_def	metadata_key	-
 service/src/main/java/dev/nexus/service/db/QuarantineOrigin.java	95	chunks	metadata.origin_collection	expr	bound	-
 service/src/main/java/dev/nexus/service/db/QuarantineOrigin.java	100	chunks	metadata.origin_collection	expr	bound	-
@@ -192,8 +190,8 @@ service/src/main/java/dev/nexus/service/db/QuarantineOrigin.java	399	catalog_col
 service/src/main/java/dev/nexus/service/db/QuarantineOrigin.java	419	chunks	metadata.origin_collection	where	bound	-
 service/src/main/java/dev/nexus/service/db/ReembedJobHold.java	46	?	source_collection	expr	literal	0 candidate tables in the statement
 service/src/main/java/dev/nexus/service/db/ReembedJobHold.java	47	reembed_jobs	target_collection	expr	literal	-
-service/src/main/java/dev/nexus/service/db/RegistryLive.java	326	catalog_collections	superseded_by	expr	alias	-
-service/src/main/java/dev/nexus/service/db/RegistryLive.java	346	catalog_collections	superseded_by	expr	jooq	-
+service/src/main/java/dev/nexus/service/db/RegistryLive.java	318	catalog_collections	superseded_by	expr	alias	-
+service/src/main/java/dev/nexus/service/db/RegistryLive.java	338	catalog_collections	superseded_by	expr	jooq	-
 service/src/main/java/dev/nexus/service/db/RegistryRowLocks.java	64	catalog_collections	name	expr	jooq	-
 service/src/main/java/dev/nexus/service/db/RegistryRowLocks.java	74	catalog_collections	name	result	jooq	-
 service/src/main/java/dev/nexus/service/db/RegistryRowRead.java	43	catalog_collections	superseded_by	expr	jooq	-
