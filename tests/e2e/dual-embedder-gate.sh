@@ -821,15 +821,19 @@ dg_run_mvv() {
 
   dg_request GET /v1/vectors/reembed/status
   dg_expect_200 "GET /v1/vectors/reembed/status"
-  dg_check "the job on the bge collection ended done with the Voyage collection as its target" \
-    "any(j.get('source_collection')=='$DG_BGE_COLL' and j.get('state')=='done' and j.get('target_collection')=='$DG_VOY_COLL' for j in (d.get('jobs', d) if isinstance(d, dict) else d))"
+  # A job whose source was deleted reports source_collection as "(deleted collection <id>)": a deleted collection has no
+  # label (RDR-229 stage B, LedgerLabels). So each job is found by its target, state done and disposition deleted (Sam,
+  # 2026-12-07, T2 nexus/sam-ruling-870-battery-reds-2026-12-07); dg_mvv_require_gone below proves each source is gone.
+  dg_check "the job into the Voyage collection ended done and deleted its source (the bge collection)" \
+    "any(j.get('target_collection')=='$DG_VOY_COLL' and j.get('state')=='done' and j.get('disposition')=='deleted' for j in (d.get('jobs', d) if isinstance(d, dict) else d))"
   target="$("$E2E_PYTHON" -c "import json
 d = json.load(open('$DG_DIR/resp.json'))
 jobs = d.get('jobs', d) if isinstance(d, dict) else d
-print(next((j.get('target_collection') or '' for j in jobs if j.get('source_collection')=='$DG_MVV_NOTE_COLL' and j.get('state')=='done'), ''))")" \
+done = [j.get('target_collection') or '' for j in jobs if j.get('state')=='done' and j.get('disposition')=='deleted' and j.get('target_collection')!='$DG_VOY_COLL']
+print(done[0] if len(done) == 1 else '')")" \
     || dg_fail "could not read the note's job from GET /v1/vectors/reembed/status"
   [ -n "$target" ] && [ "$target" != "$DG_MVV_NOTE_COLL" ] \
-    || dg_fail "no done job moved $DG_MVV_NOTE_COLL to another collection (target '$target')"
+    || dg_fail "not exactly one done job (disposition deleted) moved $DG_MVV_NOTE_COLL to a collection other than $DG_VOY_COLL (target '$target')"
   dg_coll_family_check "$target" voyage-context-3 \
     "the job on the note's collection ended done, into $target (a voyage-context-3 knowledge collection)"
 
