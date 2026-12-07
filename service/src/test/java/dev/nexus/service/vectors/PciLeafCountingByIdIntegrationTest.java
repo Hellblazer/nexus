@@ -113,4 +113,25 @@ class PciLeafCountingByIdIntegrationTest extends PciIdIndexSupport {
             .where(CHUNKS.TENANT_ID.eq(tenant)).and(CHUNKS.COLLECTION_ID.isNull()).execute());
         assertThat(count(tenant, "", HELD)).as("the '' row is not found by the id arm: no fall back to the '' name").isZero();
     }
+
+    /**
+     * nexus-p2m1x.34: before gate 3 the pre-latch count is by the chunk rows' own name column. P4.0 stage B had it resolve the name to ids, and
+     * before the stamp moves run every chunk's {@code collection_id} is NULL, so every collection counted zero and no per-collection index was built
+     * until the stamps finished (never, on a store without pg_background). The state under test: chunk rows with a name and a NULL id.
+     */
+    @Test
+    void beforeGate3_theRowsAreCountedByTheirName_whileNoRowCarriesAnId() throws Exception {
+        String tenant = newTenant("cnt-u");
+        String other = newTenant("cnt-u-other");
+        collection(tenant, name("cnt-u"), ROWS);
+        collection(other, name("cnt-u"), ROWS + 2);   // the same label under another tenant: never in this tenant's count
+        int unstamped = asSuperuser(su -> su.update(CHUNKS).set(CHUNKS.COLLECTION_ID, (Long) null)
+            .where(CHUNKS.TENANT_ID.eq(tenant)).and(CHUNKS.COLLECTION.eq(name("cnt-u"))).execute());
+        assertThat(unstamped).as("non-vacuity: every row of the collection is unstamped").isEqualTo(ROWS);
+
+        assertThat(count(tenant, name("cnt-u"), Gate3.never())).as("the name path counts the unstamped rows").isEqualTo(ROWS);
+        int capped = counting(tenant, tx -> PciLeafCounting.count(tx, 384, name("cnt-u"), null, M384, tenant, 3, Gate3.never()));
+        assertThat(capped).as("the cap stops the name count at limit + 1, with no registry id in hand").isEqualTo(4);
+        assertThat(count(tenant, name("cnt-u-nothing"), Gate3.never())).as("a label no row carries counts nothing").isZero();
+    }
 }
