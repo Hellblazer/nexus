@@ -264,7 +264,7 @@ service/src/main/java/dev/nexus/service/vectors/PciIdBuilds.java	169	chunks	coll
 service/src/main/java/dev/nexus/service/vectors/PciIdBuilds.java	195	catalog_collections	name	select	jooq	-
 service/src/main/java/dev/nexus/service/vectors/PciIdBuilds.java	202	catalog_collections	name	select	jooq	-
 service/src/main/java/dev/nexus/service/vectors/PciIdBuilds.java	203	catalog_collections	superseded_by	select	jooq	-
-service/src/main/java/dev/nexus/service/vectors/PciLeafCounting.java	96	chunks	collection	where	helper	-
+service/src/main/java/dev/nexus/service/vectors/PciLeafCounting.java	97	chunks	collection	where	helper	-
 service/src/main/java/dev/nexus/service/vectors/PgVectorRepository.java	177	?	collection	expr	literal	0 candidate tables in the statement
 service/src/main/java/dev/nexus/service/vectors/PgVectorRepository.java	5075	catalog_collections	name	select	jooq	-
 service/src/main/java/dev/nexus/service/vectors/PgVectorRepository.java	5082	catalog_collections	name	order_by	jooq	-
