@@ -27,9 +27,11 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import pytest
 from structlog.testing import capture_logs
 
+import nexus.db.gateway_backoff as gb
 import nexus.db.http_vector_client as hvc
 import nexus.mcp_infra as mcp_infra
 from nexus.mcp import core
+from tests._module_seam import module_time
 from tests._epipe_server import (
     order_rst_before_the_first_write,
     record_transport_reasons,
@@ -52,6 +54,9 @@ class _Engine(BaseHTTPRequestHandler):
 
     stats_status = 200
     stats_rows: list[dict] = []
+    #: The body a non-200 stats answer carries, and the Retry-After header it sends (None: no header).
+    stats_error_body: dict = {"error": "vector backend not serving yet"}
+    stats_retry_after: str | None = None
     stats_hits = 0
     #: When set, a stats request announces itself on ``stats_arrived`` and answers only once
     #: the gate opens (or after ``_GATE_LIMIT_S``): a request that is in flight when a test ends.
@@ -72,13 +77,15 @@ class _Engine(BaseHTTPRequestHandler):
                 gate.wait(_GATE_LIMIT_S)
             status, payload = type(self).stats_status, type(self).stats_rows
             if status != 200:
-                payload = {"error": "vector backend not serving yet"}
+                payload = type(self).stats_error_body
         else:
             status, payload = 404, {"error": "not found"}
         body = json.dumps(payload).encode()
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
+        if status != 200 and type(self).stats_retry_after is not None:
+            self.send_header("Retry-After", type(self).stats_retry_after)
         self.end_headers()
         self.wfile.write(body)
 
@@ -113,6 +120,8 @@ def _stop_engine(server: ThreadingHTTPServer, thread: threading.Thread) -> bool:
 def engine(monkeypatch):
     _Engine.stats_status = 200
     _Engine.stats_rows = []
+    _Engine.stats_error_body = {"error": "vector backend not serving yet"}
+    _Engine.stats_retry_after = None
     _Engine.stats_hits = 0
     _Engine.stats_gate = None
     _Engine.stats_arrived = threading.Event()
@@ -153,6 +162,31 @@ def test_search_on_a_service_that_answers_not_ready_says_it_is_not_answering(eng
     _assert_not_answering_message(core._search_render("anything", corpus="knowledge", sensitivity="include"))
     # The retry schedule really ran: the empty answer was reached the long way round.
     assert engine.stats_hits > 1
+
+
+def test_search_on_an_engine_serving_migration_only_says_what_it_waits_for_not_that_it_is_not_answering(engine, monkeypatch):
+    """nexus-p2m1x.35: the engine answers 503 ``boot_floor`` while it finishes its migration, and on an upgrade of
+    a large store that can outlast the client's minute of retries. The search then says what the CLI says
+    (``EngineBootFloorError``): what the engine waits for, to try again in a minute or two, and ``nx doctor``;
+    never "not answering", which tells the user nothing is running."""
+    engine.stats_status = 503
+    engine.stats_retry_after = "5"
+    engine.stats_error_body = {
+        "error": "the engine is serving migration-only", "reason": "boot_floor", "missing": ["name_key_drop_move"],
+    }
+    # The floor's minute of retries is the transport's and is not under test: one retry, no real sleep.
+    monkeypatch.setattr(gb, "BOOT_FLOOR_WAIT_S", 5.0)
+    module_time(monkeypatch, hvc).sleep = lambda seconds: None
+
+    text = " ".join(core._search_render("anything", corpus="knowledge", sensitivity="include").split())
+
+    assert engine.stats_hits > 1, "the floor's retry really ran before the message"
+    assert "migration-only" in text
+    assert "name-key drop move" in text, text
+    assert "in a minute or two" in text
+    assert "nx doctor" in text
+    for generic in ("not answering", "HTTP 503", "HTTPStatusError", _NO_COLLECTIONS):
+        assert generic not in text, (generic, text)
 
 
 def test_search_on_a_service_that_is_not_listening_yet_says_it_is_not_answering(monkeypatch):
