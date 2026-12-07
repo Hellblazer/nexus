@@ -1219,8 +1219,12 @@ def catalog_store_hook_tracked(
         from nexus.catalog.note_write import _stack_unless_anticipated, note_cause  # noqa: PLC0415 — deferred: note_write imports this module
 
         _log.warning("catalog_store_hook_failed", **_stack_unless_anticipated(exc))
+        cause = note_cause(exc)
         if error_out is not None:
-            error_out.update(note_cause(exc))
+            error_out.update(cause)
+        if "boot_floor" in cause:
+            # nexus-p2m1x.35: the engine is serving migration-only; that is its state, not a defect of this hook, and the record is itself a refused route.
+            return "", False
         from nexus.hook_registry import record_catalog_hook_failure  # noqa: PLC0415 — deferred, avoids an import cycle
 
         record_catalog_hook_failure(

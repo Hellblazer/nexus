@@ -52,6 +52,7 @@ pytest_plugins = [
     "tests._quarantine",
     "tests._user_path_guard",  # a test that writes the real Windows user PATH fails (no-op off Windows)
     "tests._named_rows",  # RDR-229 P2.9: the named_collection_rows fixture (prefix-named fixtures get a catalog row)
+    "tests._gateway_floor_reset",  # nexus-p2m1x.35: a boot floor seen by one test is not remembered by the next
     "tests._report_mode_plugin",  # RDR-258: a report-mode value line (a warning) is printed at line start for the CI log reader
 ]
 if _sys.platform != "win32":
