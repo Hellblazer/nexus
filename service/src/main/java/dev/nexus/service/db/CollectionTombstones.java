@@ -256,16 +256,18 @@ public final class CollectionTombstones {
                                                Long requestedSuccessorId) {
         // the successor's current label is derived from superseded_by_id (CollectionIdReads#successor), so a retry by label compares the label
         // the id names now, never a stored text
-        Field<String> successorLabel = CollectionIdReads.successor().as("successor_label");
-        var r = ctx.select(CATALOG_COLLECTIONS.NAME, successorLabel, CATALOG_COLLECTIONS.SUPERSEDED_BY_ID)
+        var r = ctx.select(CATALOG_COLLECTIONS.NAME, CATALOG_COLLECTIONS.SUPERSEDED_BY_ID)
             .from(CATALOG_COLLECTIONS)
             .where(CATALOG_COLLECTIONS.TENANT_ID.eq(tenant)).and(CATALOG_COLLECTIONS.COLLECTION_ID.eq(sourceId))
             .fetchOne();
         if (r == null || !name.equals(r.get(CATALOG_COLLECTIONS.NAME))) {
             return false;
         }
-        return requestedSuccessorId != null ? requestedSuccessorId.equals(r.get(CATALOG_COLLECTIONS.SUPERSEDED_BY_ID))
-            : supersededBy.equals(r.get(successorLabel));
+        // RDR-229 P4.1 A5: the successor is an id on both sides. The label's text can name another row than the one the source was retired to (the
+        // successor retired and a new holder of its label), and a current-label compare read that as the same successor
+        Long wanted = requestedSuccessorId != null ? requestedSuccessorId
+            : ctx.select(CollectionIds.idOf(tenant, supersededBy)).fetchOne(0, Long.class);
+        return wanted != null && wanted.equals(r.get(CATALOG_COLLECTIONS.SUPERSEDED_BY_ID));
     }
 
     private static int casSupersede(DSLContext ctx, String tenant, String name, Long sourceId, String supersededBy,
