@@ -7,6 +7,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import dev.nexus.service.PgCatalogProbes;
 import dev.nexus.service.PgContainerHelper;
+import dev.nexus.service.jooq.nexus.Routines;
 import org.jooq.DSLContext;
 import org.jooq.Field;
 import org.jooq.SQLDialect;
@@ -121,6 +122,9 @@ class Rdr229P41Step5PreconditionIntegrationTest {
     @Order(1)
     void aDuplicateLiveTuple_holdsStep5BackAtTheBoot_andLeavesTheRegistryAsItWas() throws Exception {
         assertThat(recorded()).as("step 5 is not recorded").isFalse();
+        // Phase F: the name-lookup functions changeset is valid on the pre-step-5 shape too: it applied at this boot while step 5 waited, superseded_by is still a column, and its bodies run there
+        assertThat(ctx.fetchExists(CHANGELOG, CHANGELOG_ID.eq(P41Step5Support.NAME_LOOKUP_ID))).as("the functions changeset is recorded though step 5 is not").isTrue();
+        assertThat(Routines.catalogCollectionDocOwner(ctx.configuration(), TENANT, "pre-dup-a")).as("the rewritten function runs on the pre-step-5 shape (the label's one live row has no documents)").isNull();
         assertThat(PgCatalogProbes.columnExists(ctx, "nexus", "catalog_collections", "superseded_by")).as("and superseded_by is still a column").isTrue();
         assertThat(keyOf("catalog_collections_pk")).as("and the key is still the name key").isEqualTo("PRIMARY KEY (tenant_id, name)");
         assertThat(PgCatalogProbes.indexExists(ctx, "nexus", "catalog_collections_live_tuple_uq")).as("the planted drop of the tuple index was not undone by a waiting step 5").isFalse();
@@ -184,6 +188,16 @@ class Rdr229P41Step5PreconditionIntegrationTest {
 
     @Test
     @Order(6)
+    void theNameLookupFunctionsChangesetNotRecorded_holdsItBack() throws Exception {
+        // Phase F: step 5 lets a label be reused, so it must not open while a registry-by-label function still looks it up unqualified (vectors-095's functions changeset)
+        String id = P41Step5Support.NAME_LOOKUP_ID;
+        assertThat(ctx.update(CHANGELOG).set(EXECTYPE, "FAILED").where(CHANGELOG_ID.eq(id)).execute()).as("non-vacuity: the functions changeset is recorded at the first boot, so there is a row to plant").isEqualTo(1);
+        stillWaits(id + " is not recorded as applied");
+        ctx.update(CHANGELOG).set(EXECTYPE, "EXECUTED").where(CHANGELOG_ID.eq(id)).execute();
+    }
+
+    @Test
+    @Order(7)
     void eachOfTheThirteenNameColumnsBack_holdsItBack() throws Exception {
         List<String> absentTables = new ArrayList<>();
         int planted = 0;
@@ -206,7 +220,7 @@ class Rdr229P41Step5PreconditionIntegrationTest {
     }
 
     @Test
-    @Order(7)
+    @Order(8)
     void withEveryConjunctRepaired_theNextBootAppliesStep5() throws Exception {
         P41Step5Support.migrate(su);
         assertThat(recorded()).as("the control: with every plant repaired the duplicate was the only thing that had held step 5 back, and nothing else did").isTrue();

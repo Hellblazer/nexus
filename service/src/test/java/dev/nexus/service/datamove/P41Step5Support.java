@@ -31,11 +31,13 @@ import java.util.regex.Pattern;
  * {@code on_complete} ({@link P41RealDrop}), the POST2 shape on top (the chunk family's names gone), the drop move planted complete; a {@link #migrate} then walks the real
  * Liquibase tree, so step 4's eleven changesets and step 5's registry changeset apply at that one boot.
  */
-final class P41Step5Support {
+public final class P41Step5Support {
 
     static final String DROP = "rdr229-p41-drop";
     static final String NAME_KEY_DROP = "rdr229-name-key-drop";
     static final String STEP5_ID = "rdr229-p41-step5-catalog_collections";
+    static final String NAME_LOOKUP_ID = "rdr229-p41-step5-name-lookup-functions";
+    static final String NAME_LOOKUP_FILE = "db/changelog/vectors-095-rdr229-p41-step5-name-lookup-functions.xml";
     static final String STEP5_FILE = "db/changelog/vectors-095-rdr229-p41-step5-registry.xml";
     static final String DROP_LIST = "/rdr229/p41-step5-drop-list.tsv";
     static final String DISPOSITIONS = "/rdr229/p35b-reader-dispositions.tsv";
@@ -43,15 +45,26 @@ final class P41Step5Support {
     private P41Step5Support() { }
 
     /** The store the real drop leaves at POST2, the drop move planted complete, nothing migrated since. */
-    static void bootRealPost2(Connection su) throws Exception {
+    public static void bootRealPost2(Connection su) throws Exception {
         Rdr229PostDropSchemaFixture.bootPreDropStore(su);
         P41RealDrop.apply(su);   // the drop move's real on_complete (it redefines the functions into their id-only bodies) before the shape goes on top, as ImportTestEnv.startPostDrop
         Rdr229PostDropSchemaFixture.applyShapeOnly(Shape.POST2, su);
         plantTheCompletedDropMove(DSL.using(su, SQLDialect.POSTGRES));
     }
 
+    /**
+     * {@link #bootRealPost2}'s store without the drop move's on_complete: the POST2 shape (the name columns and keys the drop move takes are gone), the drop move and the name-key drop move planted
+     * complete, and every function body the changelog's last definer's. The store the P3.5b reader census describes (its objects are the changelog's last definers); after {@link #migrate} it is also
+     * the store step 4 and step 5 leave, with the 44 name-path functions dropped.
+     */
+    public static void bootPost2WithTheChangelogBodies(Connection su) throws Exception {
+        Rdr229PostDropSchemaFixture.bootPreDropStore(su);
+        Rdr229PostDropSchemaFixture.applyShapeOnly(Shape.POST2, su);
+        plantTheCompletedDropMove(DSL.using(su, SQLDialect.POSTGRES));
+    }
+
     /** The drop move and the name-key drop move, both complete: step 5's precondition (vectors-095) needs both. */
-    static void plantTheCompletedDropMove(DSLContext ctx) {
+    public static void plantTheCompletedDropMove(DSLContext ctx) {
         for (String label : List.of(DROP, NAME_KEY_DROP)) {
             ctx.insertInto(DATA_MOVES).set(DATA_MOVES.LABEL, label).set(DATA_MOVES.TEMPLATE, "the template text of a move")
                 .set(DATA_MOVES.DRIVING_SCHEMA, "nexus").set(DATA_MOVES.DRIVING_TABLE, "chunks").set(DATA_MOVES.CHUNK_SIZE, 1000)
@@ -62,7 +75,7 @@ final class P41Step5Support {
     }
 
     /** The engine's next boot over the real changelog tree. */
-    static void migrate(Connection su) throws Exception {
+    public static void migrate(Connection su) throws Exception {
         var cfg = new HikariConfig();
         cfg.setJdbcUrl(su.getMetaData().getURL());
         cfg.setUsername(DmlUtilsTestFixtures.ADMIN);

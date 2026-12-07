@@ -141,9 +141,11 @@ class CollectionNameSqlLiveBodyGateTest {
         // below is unchanged because no name-parsing expression moved). RDR-229 P3.7 (vectors-083, nexus-p2m1x.27) redefines
         // quarantine_restore_chunks once more, so its quarantine origin is matched by id from gate 3, and reaper_expire_client_quarantine (083-7). RDR-229 P3.7
         // (vectors-086, nexus-p2m1x.28) redefines reaper_expire_client_quarantine and reaper_expire_quarantine again (a row's own origin id guards
-        // it): vectors-086 is the last definer of the client expiry. reaper_expire_quarantine is not in this map.
+        // it): vectors-086 is the last definer of the client expiry. reaper_expire_quarantine is not in this map. RDR-229 P4.1 step 5, Phase F
+        // (nexus-p2m1x.35): vectors-095-rdr229-p41-step5-name-lookup-functions redefines quarantine_restore_chunks to take the label's live row, so
+        // it is its last definer (a change of the label lookups only; the census is unchanged).
         "nexus.chash_conformance_report", "vectors-077-rdr229-p35b-readers-both.xml",
-        "nexus.quarantine_restore_chunks", "vectors-083-restore-by-origin-id.xml",
+        "nexus.quarantine_restore_chunks", "vectors-095-rdr229-p41-step5-name-lookup-functions.xml",
         "nexus.reaper_expire_client_quarantine", "vectors-086-reaper-expiry-by-origin-id.xml");
 
     /** Floors on the real tree (234 includes and 120 live functions: 233 at the first run, 234 at develop 118701321; catalog-051-1a added nexus.collection_tuple_lock_key, 119 to 120; vectors-071-1 added nexus.rdr229_restamp, 120 to 121; RDR-229 P3.8's collections-001-1 and collections-002 added nexus.catalog_collection_tuple_duplicates_unscoped, nexus.collection_id_seq_heal and nexus.collection_id_taken, 121 to 124); a scan below them read too little. */
