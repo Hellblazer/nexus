@@ -374,6 +374,7 @@ standalone_skills:
     triggers:
       - "learn nexus, be taught or walked through nexus"
       - "resume, reset or clean up the nexus tutorial"
+      - "learn the RDR loop: research, gate, fix, accept and close a decision"
     tools: []
 
   upgrade:

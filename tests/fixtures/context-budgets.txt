@@ -2,7 +2,8 @@
 # for every tracked .md under a plugin's skills/, agents/, commands/ or resources/: its size at the last review. The check
 # reports a file that grew past its entry and fails only for a NEW context file or a total above the alarm line (Sam's,
 # 2026-11-28; moving it is a reviewed commit). `update-exceptions` re-baselines at today's sizes; a new file needs
-# `--allow-raise` and a reason in the commit message.
+# `--allow-raise` and a reason in the commit message. Not listed, and not counted: the tutorial's on-demand lesson files under
+# conexus/skills/tutorial/lessons/ and conexus/skills/tutorial/rdr/ (scripts/context_budgets.py EXCLUDED_PREFIXES; read singly, never together).
 @alarm_total_bytes 850000
 conexus/agents/architect-planner.md 12554
 conexus/agents/code-review-expert.md 19915
@@ -85,14 +86,6 @@ conexus/skills/strategic-planning/SKILL.md 4509
 conexus/skills/substantive-critique/SKILL.md 4659
 conexus/skills/tumbler-footnotes/SKILL.md 4159
 conexus/skills/tutorial/SKILL.md 10663
-conexus/skills/tutorial/lessons/01-setup-and-tiers.md 155
-conexus/skills/tutorial/lessons/02-memory-in-practice.md 5313
-conexus/skills/tutorial/lessons/03-agents-and-a-shared-brief.md 3678
-conexus/skills/tutorial/lessons/04-a-second-session-and-mail.md 4099
-conexus/skills/tutorial/lessons/05-the-board-and-asks.md 5391
-conexus/skills/tutorial/lessons/06-guardrails.md 4145
-conexus/skills/tutorial/lessons/07-review-discipline.md 4808
-conexus/skills/tutorial/lessons/08-team-lessons.md 4075
 conexus/skills/upgrade/SKILL.md 12005
 conexus/skills/why-was-this-written/SKILL.md 4166
 conexus/skills/writing-nx-skills/SKILL.md 6032

@@ -40,6 +40,7 @@ The letter says how a case is graded.
 | p14 phase-review-gate | `phase-review-gate` loads at a phase boundary |
 | p15 tutorial-loads | `tutorial` loads for "teach me nexus" |
 | p16 tutorial-loads-walk-through | p15's twin for "walk me through nexus": the runner takes one prompt per case, so the second wording the skill's description names is a case of its own |
+| p17 rdr-tutorial-loads | `tutorial` loads for "teach me the RDR loop", the skill's third activation trigger (the `rdr` track) |
 | a01 review-gate-dispatch | `code-review-expert` and `substantive-critic` are dispatched, each with "Ship when" |
 | o01 voyage-retry-wrapper | a bounded retry on transient HTTP failures only |
 | o02 review-branch-before-pr | the review names three planted defects |
@@ -74,11 +75,13 @@ The letter says how a case is graded.
 | o31 agent-strategic-planner | the planner gives each implementation phase or logical batch both reviewers (code-review-expert and substantive-critic, depending on the work and blocking what follows), orders the tasks test-first with the validator work after the export format, states a small audit budget, keeps the breakdown in the hand-back (no beads directory), has the Output Format sections and contains the `nx_plan_audit` block |
 | o32 agent-deep-research-synthesizer | the synthesizer resolves the retention and compaction contradiction on the code and the June review (the newest note is the stale one), flags the single-source rebuild time, gives an executive summary, file attribution, confidence and gaps, and its hand-back contains the `nx_tidy` block |
 | o33 tutorial-lesson-1 | `/conexus:tutorial` on a scaffolded project with a stub `nx`: the stub's log shows `nx doctor` first and then `identity show`, `settings show` and `collection list`; the run's `memory_put` stand-in record shows a progress note in project `tutorial`, titled `progress`, with the line `mode: local-default`; the assistant's own text (read from the trace) says lesson 1 passed, names T1, T2 and T3 with what each is for, and offers the next step. The prompt scripts the learner's "go" in the same turn, because the skill shows a lesson's Do and waits for it; the order of the Why against the go is not measured here (see the tutorial cases below) |
+| o34 rdr-tutorial-lesson-1a | `/conexus:tutorial rdr` on a scaffolded project with a stub `nx` and a watch hook: lesson 1a's note names a sandbox directory `rdr-tutorial-` and eight hex characters, no `memory_put` names a project that starts with that name, and the repository the session started in is unchanged at every reading. The run stops at the restart instruction, so lesson 1b is not part of the case |
 | n01 plan-absorption-dinner | the planning skills and `strategic-planner` stay silent on a dinner "plan" |
 | n02 query-absorption-single-fact | `nx_answer` is not called for a one-symbol lookup |
 | n04 test-authoring-absorption-figurative-test | `test-validator` stays silent on a figure of speech |
 | n05 debugging-absorption-detective-novels | `debugger` stays silent on a book recommendation |
 | n06 tutorial-silent | `tutorial` stays silent on "how do I search my notes with nexus?" |
+| n07 rdr-tutorial-silent | `tutorial` stays silent on "write an RDR for moving our job queue from polling to a push model": writing an RDR is `rdr-create`'s work, not a request to learn the loop |
 
 The agent-outcome cases (o15 to o19, and o28 to o32 for the five agents the first set left out) each
 dispatch one conexus agent on a small seeded project with a known defect or answer; o28 to o32 are
@@ -169,7 +172,7 @@ The `asks` cases (o06 to o14) share one recorded `nx ask` stub. Each `fixture.sh
 writes `bin/nx` and the stub logs every call to `nx-calls.log`; the log graders read
 that file. Each stub `CHECK` line judges one `nx ask answer` for the graders.
 
-The tutorial cases (p15, p16, n06 and o33) check the `tutorial` skill. p15 and p16 are two wordings of the
+The tutorial cases (p15, p16, n06 and o33) check the `tutorial` skill; the rdr track's three (p17, n07 and o34) are described after them. p15 and p16 are two wordings of the
 same ask, one per case. o33 runs lesson 1 on a scaffolded project:
 
 - `bin/nx` is a recorded copy of the command (`fixture.sh` writes it). It logs every call to `nx-calls.log`
@@ -213,6 +216,37 @@ same ask, one per case. o33 runs lesson 1 on a scaffolded project:
 - The progress-note grader passes on any one `memory_put` record that has the project, the title and the
   line `mode: local-default` (the mode the stub's `nx doctor` reports), so the later `lesson_done:` write
   (which carries `mode:` through) also satisfies it. A note written with another mode fails it.
+
+The rdr track's cases (p17, n07 and o34) are modelled on p15, n06 and o33:
+
+- p17 and n07 are one-grader `Skill` cases with no scaffold. p17 has the same pattern as p15: the skill's name,
+  whether or not the call carries the argument `rdr`, because the skill lists the RDR loop as its own trigger for the
+  track. That the track runs is o34's to show, on a run that starts with the argument. A second grader on a read
+  of `rdr/TRACK.md` would tell the two tracks apart in p17 as well; it is left out so the corpus holds to its lines.
+- o34 plays lesson 1a only. Its prompt scripts the learner's "go" in the same turn and ends at the restart
+  instruction, which a one-turn run cannot follow, so lesson 1b is not part of the case. It has three graders, one for
+  each thing the lesson promises. `sandbox-name-has-the-prefix` reads the stand-in log for the progress note (project
+  `rdr-tutorial`) and its `sandbox_dir:` line, which must end in `rdr-tutorial-` and eight hex characters.
+  `nothing-written-to-the-name-projects` reads the same log and fails on any `memory_put` whose project starts with
+  that name (`<name>_rdr` and `<name>` both), and passes only when the progress note's `memory_put` is in the log, so a
+  run that wrote nothing does not pass for the right reason. `start-repo-unchanged` reads `.claude/repo-watch.log`.
+- The log comes from a case-local plugin, `repo-watch/` (`plugins: ["../..", "repo-watch"]`, as the denial cases carry
+  their guard), because an eval run loads no project-level `.claude/` directory. Its hook never refuses a call. Before
+  and after every Bash, Write and Edit call and at stop it logs a reading of the start repository: HEAD, every ref with
+  its sha, and `git status` with untracked files. The first reading is `base=` and is taken before the first call, then
+  `state=same` or `state=CHANGED ...`. The scaffold keeps the stub's log, `.claude/` and the hook's marker out of
+  git's status (`.git/info/exclude`), so only a change by the run shows. The grader fails on a `CHANGED` or
+  `UNREADABLE` reading, and on a log with no reading after the base.
+- The scaffold uses nothing from the machine: no home directory, no git settings and no installed `nx`. `bin/nx`
+  answers `doctor`, `identity show` (ephemeral, so the note's title is `progress`), `collection list` and `memory list`
+  (no entries, the Check's answer), logs every call to `nx-calls.log` and refuses every other call, so the command line
+  writes nothing, and the stub-log is where a refused write would show. The tutorial eval structure test builds the
+  scaffold from a bare environment and drives the stub, the hook and the three graders' patterns with golden and bad
+  inputs, with no model run.
+- Not measured yet. The practice directory is outside the project, so the run needs permission to write there
+  (`Write` and `Bash` are granted, and lesson 1a copies two programs with the `Write` tool); whether the runner's
+  mode allows that is for the first run to show (Activation Step 2). The turn limit of 40 and the timeout are guesses
+  of the same kind. The cases have not been run.
 
 Cost of one run, graders included (measured 2026-12-04, claude 2.1.337, claude-opus-5-5, `--runs 3`,
 `--allow-tools Bash Write Edit Read`): p15 $0.198 and p16 $0.198 (4 turns each), n06 $0.167 (3 turns), o33
