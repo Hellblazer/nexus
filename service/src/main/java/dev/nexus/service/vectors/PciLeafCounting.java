@@ -84,7 +84,8 @@ final class PciLeafCounting {
      *
      * <p>A deliberate pre-latch name read, listed as such ({@code p35c-java-reader-dispositions.tsv}). It is reached only while
      * {@link Gate3#holds()} is false, and the P4.1 drop of the name column registers only after the gate 3 latch row exists
-     * ({@code P41DropConditions}), so it never runs on a post-drop schema.
+     * ({@code P41DropConditions}). Were it reached on a post-drop schema anyway, the statement fails with 42703 and the pass skips the leaf
+     * ({@code pci_count_failed}, caught in {@link PciReconciler}); it never reads a wrong row.
      */
     private static int countByName(DSLContext tx, int dim, String collection, String model, String tenant, int cap) {
         DimTables.ChunkTable ch = DimTables.CHUNKS.get(dim);
