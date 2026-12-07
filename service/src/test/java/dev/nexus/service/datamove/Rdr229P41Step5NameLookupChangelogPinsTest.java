@@ -19,8 +19,8 @@ import java.util.regex.Pattern;
 
 /**
  * RDR-229 P4.1 step 5, Phase F (nexus-p2m1x.35): the shape of {@code vectors-095-rdr229-p41-step5-name-lookup-functions.xml}, read as text. One changeset; one CONTINUE precondition whose only
- * condition is the drop move's {@code completed_at}; a forward text that is {@code SET LOCAL lock_timeout} and 21 {@code CREATE OR REPLACE FUNCTION} statements and nothing else (no DROP, no ALTER,
- * no table, no CASCADE); the 21 names are the set the tests of the behaviour use and none of the four A5 owns; no body names the column step 5 drops ({@code superseded_by}, as opposed to
+ * condition is the drop move's {@code completed_at}; a forward text that is {@code SET LOCAL lock_timeout} and 22 {@code CREATE OR REPLACE FUNCTION} statements and nothing else (no DROP, no ALTER,
+ * no table, no CASCADE); the 22 names are the set the tests of the behaviour use and none of the four A5 owns; no body names the column step 5 drops ({@code superseded_by}, as opposed to
  * {@code superseded_by_id}), so the bodies are valid on the pre-step-5 shape and the post-step-5 one.
  */
 class Rdr229P41Step5NameLookupChangelogPinsTest {
@@ -33,7 +33,7 @@ class Rdr229P41Step5NameLookupChangelogPinsTest {
     }
 
     @Test
-    void theFunctionsAreTheTwentyOne_andNoneIsOneOfTheFourA5Owns() throws Exception {
+    void theFunctionsAreTheTwentyTwo_andNoneIsOneOfTheFourA5Owns() throws Exception {
         TreeSet<String> names = new TreeSet<>();
         Matcher m = FUNCTION.matcher(forwardText());
         while (m.find()) {
@@ -41,8 +41,9 @@ class Rdr229P41Step5NameLookupChangelogPinsTest {
         }
         TreeSet<String> expected = new TreeSet<>(Rdr229P41Step5NameLookupChangesetIntegrationTest.SITES.keySet());
         expected.add("catalog_collection_doc_owner");
+        expected.add("catalog_collections_owner_from_docs");
         assertThat(names).isEqualTo(expected);
-        assertThat(names).as("non-vacuity").hasSize(21);
+        assertThat(names).as("non-vacuity").hasSize(22);
         assertThat(names).doesNotContain("reaper_expire_quarantine", "reaper_expire_client_quarantine", "gc_expire_quarantine", "gc_expire_quarantine_bounded");
     }
 

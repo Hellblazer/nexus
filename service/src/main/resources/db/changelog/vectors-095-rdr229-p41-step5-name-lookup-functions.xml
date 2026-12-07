@@ -3,12 +3,13 @@
     RDR-229 P4.1 step 5, Phase F (bead nexus-p2m1x.35; marlowe's brief of 2026-12-06, from bob's F review): the registry-by-label SQL functions, rewritten. Once vectors-095's registry
     changeset has run, the registry key is (tenant_id, collection_id), so a tombstone and a live row can share tenant, label and model. A function body that looks the registry up BY LABEL
     with no live predicate then takes an arbitrary row (a plpgsql SELECT INTO takes the first heap row, which is the tombstone when it was written first) or, as a scalar subselect, raises
-    SQLSTATE 21000. This changeset CREATE OR REPLACEs the 21 functions of that kind that nothing else owns, so the label-reuse step 5 allows is safe to take.
+    SQLSTATE 21000. This changeset CREATE OR REPLACEs the 22 functions of that kind that nothing else owns, so the label-reuse step 5 allows is safe to take.
 
     THE SET (name; each lookup site is in the body, marked by the ORDER BY or the live predicate it gained): assign_from_chashes_{384,768,1024} (3 lookups each), cross_preview_{384,768,1024},
     taxonomy_coverage_counts_{384,768,1024}, taxonomy_unassigned_chashes_{384,768,1024}, gc_quarantine_orphans, gc_quarantine_orphans_bounded, gc_quarantine_orphans_floored,
-    gc_restore_rereferenced, gc_restore_rereferenced_bounded, quarantine_restore_chunks, reaper_quarantine_chunks, catalog_reconcile_commit and catalog_collection_doc_owner.
-    NOT HERE: reaper_expire_quarantine, reaper_expire_client_quarantine, gc_expire_quarantine and gc_expire_quarantine_bounded (A5 D2 rewrites those). The 44 functions step 5 drops need no rewrite.
+    gc_restore_rereferenced, gc_restore_rereferenced_bounded, quarantine_restore_chunks, reaper_quarantine_chunks, catalog_reconcile_commit, catalog_collection_doc_owner and the trigger function catalog_collections_owner_from_docs (which gains a NEW.superseded_by_id IS NULL guard:
+    a tombstone's UPDATE of owner_id or content_type would otherwise take the live row's owner).
+    NOT HERE: reaper_expire_quarantine, reaper_expire_client_quarantine, gc_expire_quarantine and gc_expire_quarantine_bounded (A5 D2 rewrites those; until it does they are still unqualified label lookups, and this changeset does not make a label safe to reuse for them). The 44 functions step 5 drops need no rewrite.
     The already-safe functions (a live-first ORDER BY or a by-id read: quarantine_reattach_plan, manifest_admits_chunk, chunk_is_reapable, the *_by_id searches, text_gate*) and the six views are
     recorded in service/src/test/resources/rdr229/p41-step5-name-lookup-census.tsv.
 
@@ -18,7 +19,7 @@
     catalog_collection_doc_owner is the exception, by marlowe's ruling: it reads the LIVE row's documents only (cc.superseded_by_id IS NULL). BEHAVIOUR CHANGE: a new row that reuses a label only a tombstone
     holds no longer inherits an owner from the tombstone's documents; it is a different collection. Where both exist, the tombstone's documents are no longer mixed into the live row's owner.
     ONE ADDITION BEYOND THE LOOKUPS: gc_restore_rereferenced and gc_restore_rereferenced_bounded register a first-ever origin; where the origin label is borne only by a retired row they now refuse by name
-    (22023, 'is retired'), after the existing tuple-holder refusal and before the INSERT, so a direct call cannot mint a live row beside the tombstone (the Java caller reads the origin first; the refusal is kept in the function too).
+    (22023, 'is retired'), after the existing tuple-holder refusal and before the INSERT, so a direct call cannot mint a live row beside the tombstone (the route by id refuses a retired origin in Java, 409; the route by label does not, GcCollectionReads.enter reads the origin with requireForWrite, which returns a retired row: this refusal is the one there).
 
     WHEN IT RUNS. ONE sqlCheck with onFail="CONTINUE" onError="CONTINUE": the drop move rdr229-p41-drop has completed_at. That is the whole gate, because the drop move's on_complete is what writes
     the old bodies (it runs in the transaction that stamps completed_at, or before the claim; no boot sees completed_at set with the on_complete not yet run), so this changeset's bodies are always written
@@ -39,7 +40,7 @@
         <preConditions onFail="CONTINUE" onError="CONTINUE" onFailMessage="rdr229-p41-step5-name-lookup-functions skipped: the drop move rdr229-p41-drop has not completed; retried at every boot">
             <sqlCheck expectedResult="1">SELECT CASE WHEN EXISTS (SELECT 1 FROM nexus.data_moves WHERE label = 'rdr229-p41-drop' AND completed_at IS NOT NULL) THEN 1 ELSE 0 END</sqlCheck>
         </preConditions>
-        <comment>21 registry-by-label functions rewritten live-first (RDR-229 P4.1 step 5, Phase F, nexus-p2m1x.35) so a label shared by a tombstone and a live row resolves to the live row. catalog_collection_doc_owner reads the live row only (behaviour change: no owner from a tombstone's documents). Guarded by onFail="CONTINUE": the drop move has completed. DATA EFFECT: none on a row. Held from release.</comment>
+        <comment>22 registry-by-label functions rewritten live-first (RDR-229 P4.1 step 5, Phase F, nexus-p2m1x.35) so a label shared by a tombstone and a live row resolves to the live row. catalog_collection_doc_owner reads the live row only (behaviour change: no owner from a tombstone's documents). Guarded by onFail="CONTINUE": the drop move has completed. DATA EFFECT: none on a row. Held from release.</comment>
         <sql splitStatements="false" stripComments="false">SET LOCAL lock_timeout = '5s';</sql>
         <sql splitStatements="false" stripComments="false"><![CDATA[
 CREATE OR REPLACE FUNCTION nexus.assign_from_chashes_1024(p_collection text, p_chashes text[], p_cross_collection boolean, p_embedding_model text, p_tenant text)
@@ -2269,8 +2270,9 @@ BEGIN
         END IF;
     END IF;
 
-    -- A label only a retired row bears is not a first-ever origin: the registration below would mint a live row beside the tombstone. The caller
-    -- reads the origin first and refuses a retired one; the refusal is kept here so a direct call is refused too (Phase F, bob's review, 2026-12-06).
+    -- A label only a retired row bears is not a first-ever origin: the registration below would mint a live row beside the tombstone. Only the route
+    -- by id refuses a retired origin in Java (CollectionRefusals.requireSourceById, 409); the route by label does not (GcCollectionReads.enter reads
+    -- the origin with requireForWrite, which returns a retired row), so this check is the refusal there and for a direct call (Phase F, 2026-12-06).
     IF NOT EXISTS (SELECT 1 FROM nexus.catalog_collections o
                     WHERE o.tenant_id = p_tenant_id AND o.name = p_origin_collection AND o.superseded_by_id IS NULL)
        AND EXISTS (SELECT 1 FROM nexus.catalog_collections o
@@ -2517,8 +2519,9 @@ BEGIN
         END IF;
     END IF;
 
-    -- A label only a retired row bears is not a first-ever origin: the registration below would mint a live row beside the tombstone. The caller
-    -- reads the origin first and refuses a retired one; the refusal is kept here so a direct call is refused too (Phase F, bob's review, 2026-12-06).
+    -- A label only a retired row bears is not a first-ever origin: the registration below would mint a live row beside the tombstone. Only the route
+    -- by id refuses a retired origin in Java (CollectionRefusals.requireSourceById, 409); the route by label does not (GcCollectionReads.enter reads
+    -- the origin with requireForWrite, which returns a retired row), so this check is the refusal there and for a direct call (Phase F, 2026-12-06).
     IF NOT EXISTS (SELECT 1 FROM nexus.catalog_collections o
                     WHERE o.tenant_id = p_tenant_id AND o.name = p_origin_collection AND o.superseded_by_id IS NULL)
        AND EXISTS (SELECT 1 FROM nexus.catalog_collections o
@@ -2676,15 +2679,16 @@ BEGIN
             p_origin_collection
             USING ERRCODE = 'invalid_parameter_value';
     END IF;
+    -- The row v_origin_id picked (live first), and live: a label only a retired row bears has a row of lifecycle 'live' too, and a chunk is not restored into it.
     IF NOT EXISTS (SELECT 1 FROM nexus.catalog_collections cc
-                    WHERE cc.tenant_id = p_tenant_id AND cc.name = p_origin_collection
-                      AND cc.lifecycle_state = 'live') THEN
+                    WHERE cc.tenant_id = p_tenant_id AND cc.collection_id = v_origin_id
+                      AND cc.superseded_by_id IS NULL AND cc.lifecycle_state = 'live') THEN
         RAISE EXCEPTION 'quarantine_restore_chunks: origin collection % is not a registered live collection for tenant % -- a chunk is restored into a registered live collection, never into a name',
             p_origin_collection, p_tenant_id
             USING ERRCODE = 'invalid_parameter_value';
     END IF;
     IF NOT EXISTS (SELECT 1 FROM nexus.catalog_collections cc
-                    WHERE cc.tenant_id = p_tenant_id AND cc.name = p_quarantine_collection
+                    WHERE cc.tenant_id = p_tenant_id AND cc.collection_id = v_quar_id
                       AND cc.lifecycle_state = 'quarantine') THEN
         RAISE EXCEPTION 'quarantine_restore_chunks: % is not a registered quarantine collection for tenant %',
             p_quarantine_collection, p_tenant_id
@@ -3623,6 +3627,56 @@ AS $function$
                 THEN (SELECT hexes[array_length(hexes, 1)] FROM agg)
                 ELSE NULL END AS next_after
 $function$;
+
+CREATE OR REPLACE FUNCTION nexus.catalog_collections_owner_from_docs()
+    RETURNS TRIGGER
+    LANGUAGE plpgsql
+    SECURITY INVOKER
+AS $fn$
+DECLARE
+    v_owner  text;
+    v_holder text;
+BEGIN
+    -- Phase F (nexus-p2m1x.35): a tombstone has no documents of its own to derive an owner from. catalog_collection_doc_owner reads the LIVE row of the label, so on an UPDATE of a
+    -- retired row (the trigger fires on owner_id and content_type) this would write the live row's owner onto the tombstone.
+    IF NEW.content_type IN ('code', 'docs', 'rdr')
+       AND NEW.superseded_by_id IS NULL
+       AND nexus.catalog_collection_owner_replaceable(NEW.tenant_id, NEW.owner_id) THEN
+        v_owner := nexus.catalog_collection_doc_owner(NEW.tenant_id, NEW.name);
+        IF v_owner IS NOT NULL AND v_owner IS DISTINCT FROM NEW.owner_id THEN
+            -- catalog-051-2: an unsuperseded, non-quarantine row must not land on a tuple another such row holds. The
+            -- transaction-scoped advisory lock on the tuple makes two writers onto one free tuple take turns, so the
+            -- second one's SELECT sees the first one's committed row instead of racing it into the unique index.
+            -- RDR-229 P3.5b: superseded and the holder's identity are read by id (superseded_by_id, collection_id).
+            IF NEW.lifecycle_state <> 'quarantine' AND NEW.superseded_by_id IS NULL THEN
+                PERFORM pg_advisory_xact_lock(nexus.collection_tuple_lock_key(
+                    NEW.tenant_id, NEW.content_type, v_owner, NEW.embedding_model, NEW.model_version));
+            END IF;
+            SELECT h.name INTO v_holder
+              FROM nexus.catalog_collections h
+             WHERE NEW.lifecycle_state <> 'quarantine' AND NEW.superseded_by_id IS NULL
+               AND h.tenant_id = NEW.tenant_id
+               AND h.content_type = NEW.content_type
+               AND h.owner_id = v_owner
+               AND h.embedding_model = NEW.embedding_model
+               AND h.model_version = NEW.model_version
+               AND h.lifecycle_state <> 'quarantine' AND h.superseded_by_id IS NULL
+               AND h.collection_id IS DISTINCT FROM NEW.collection_id
+             ORDER BY h.name
+             LIMIT 1;
+            IF FOUND THEN
+                RAISE NOTICE 'catalog-051: collection % keeps owner_id % (its documents name %, which collection % already holds for this content type, model and version)',
+                    NEW.name, NEW.owner_id, v_owner, v_holder;
+            ELSE
+                RAISE NOTICE 'catalog-044: collection % owner_id % -> % (from its documents)',
+                    NEW.name, NEW.owner_id, v_owner;
+                NEW.owner_id := v_owner;
+            END IF;
+        END IF;
+    END IF;
+    RETURN NEW;
+END;
+$fn$;
 ]]></sql>
         <rollback/>
     </changeSet>

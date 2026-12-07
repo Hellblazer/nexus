@@ -105,4 +105,27 @@ class Rdr229P41Step5NameLookupDocOwnerIntegrationTest {
             .and(CATALOG_COLLECTIONS.COLLECTION_ID.eq(base + 3)).fetchOne(CATALOG_COLLECTIONS.OWNER_ID))
             .as("the new row keeps the owner it was registered with: it did not inherit the tombstone's document owner").isEqualTo("ow-new-" + n);
     }
+
+    /** The trigger fires on UPDATE OF owner_id: a retired row's owner is not re-derived from the LIVE row's documents that now share its label (nexus-p2m1x.35, the owner-from-docs guard). */
+    @Test
+    void anUpdateOfARetiredRowsOwner_isNotReDerivedFromTheLiveRowsDocuments() {
+        int n = ++worlds;
+        long base = 9_700_000L + n * 100L;
+        String label = "ow-lab-" + n;
+        docsRow(base + 1, "ow-succ-" + n, "ow-succ-owner-" + n, null);
+        docsRow(base + 2, label, "ow-old-" + n, base + 1);        // T: the tombstone
+        docsRow(base + 3, label, "ow-live-" + n, null);           // L: the live row, whose document names owner 8-<n>
+        env.document(TENANT, "8." + n + ".1", base + 3);
+        env.ctx.update(CATALOG_COLLECTIONS).set(CATALOG_COLLECTIONS.OWNER_ID, "ow-moved-" + n)
+            .where(CATALOG_COLLECTIONS.TENANT_ID.eq(TENANT)).and(CATALOG_COLLECTIONS.COLLECTION_ID.eq(base + 2)).execute();
+        assertThat(env.ctx.select(CATALOG_COLLECTIONS.OWNER_ID).from(CATALOG_COLLECTIONS).where(CATALOG_COLLECTIONS.TENANT_ID.eq(TENANT))
+            .and(CATALOG_COLLECTIONS.COLLECTION_ID.eq(base + 2)).fetchOne(CATALOG_COLLECTIONS.OWNER_ID))
+            .as("the tombstone keeps the owner it was given, not the one the live row's document names").isEqualTo("ow-moved-" + n);
+        // the control: the same update of the LIVE row is still derived from its documents
+        env.ctx.update(CATALOG_COLLECTIONS).set(CATALOG_COLLECTIONS.OWNER_ID, "ow-moved-live-" + n)
+            .where(CATALOG_COLLECTIONS.TENANT_ID.eq(TENANT)).and(CATALOG_COLLECTIONS.COLLECTION_ID.eq(base + 3)).execute();
+        assertThat(env.ctx.select(CATALOG_COLLECTIONS.OWNER_ID).from(CATALOG_COLLECTIONS).where(CATALOG_COLLECTIONS.TENANT_ID.eq(TENANT))
+            .and(CATALOG_COLLECTIONS.COLLECTION_ID.eq(base + 3)).fetchOne(CATALOG_COLLECTIONS.OWNER_ID))
+            .as("control: a live row's owner is still derived from its documents").isEqualTo("8-" + n);
+    }
 }
