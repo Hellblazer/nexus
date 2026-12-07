@@ -1,4 +1,0 @@
-### Fixed
-
-- **The PCI red remedy's after-reindex canary now measures an id-keyed index instead of reading UNMEASURED (RDR-229 P4.0).** After a REINDEX of an index keyed by collection id, the canary named the collection by the reindex's internal `#id:<id>` key, which is no registry label, so every run failed as an unregistered collection and the red remedy never ran. It now names the collection by the registry label the reconciler's pass read for that id; an id with no label read that pass is skipped and logged, and its next scheduled canary run measures it (nexus-p2m1x.35).
-- **An id-keyed PCI index that is still red after its REINDEX now records `red_unfixed` (RDR-229 P4.0).** With no remedy in force the record was written against the reindex's `#id:<id>` key, which the engine refused as not the builder's index, so the daily red-canary REINDEX of that index was never held back. It is now written on the index itself (nexus-p2m1x.35).
