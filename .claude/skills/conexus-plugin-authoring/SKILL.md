@@ -22,12 +22,12 @@ registry, the routing table and the SessionStart text.
 Also expected: `## When This Skill Activates`. A hybrid skill that does direct work and also dispatches agents is agent-delegating and
 needs all four.
 
-**Standalone skills** (nexus, serena-code-nav, cli-controller, brainstorming-gate, writing-nx-skills) are listed in
-`_STANDALONE_SKILLS` in [tests/test_plugin_structure.py](https://github.com/Hellblazer/nexus/blob/main/tests/test_plugin_structure.py).
-Required: `## When This Skill Activates`, and `## Success Criteria` (optional for pure reference).
+**Standalone skills** are the names in `_STANDALONE_SKILLS` (`tests/test_plugin_structure.py:35`, in
+[tests/test_plugin_structure.py](https://github.com/Hellblazer/nexus/blob/main/tests/test_plugin_structure.py)); the set is longer than
+a handful (it includes nexus, serena-code-nav, cli-controller, brainstorming-gate, orchestration and others), so read it there.
+`## When This Skill Activates` is expected, and no test checks it. `## Success Criteria` is optional for a pure reference.
 
-**Discipline skills** (brainstorming-gate) need a `<HARD-GATE>` or `<EXTREMELY-IMPORTANT>` block, a rationalization prevention table
-and a red flags list.
+**Discipline skills** (brainstorming-gate) carry a `<HARD-GATE>` block and a red flags list (brainstorming-gate has no rationalization table).
 
 Agent-delegating skills cross-reference the one relay template and never inline it:
 ```markdown
@@ -40,7 +40,7 @@ See [${CLAUDE_PLUGIN_ROOT}/resources/agent-shared/RELAY_TEMPLATE.md](../../resou
 ## Registry integration
 
 After creating a skill, update [conexus/registry.yaml](https://github.com/Hellblazer/nexus/blob/main/conexus/registry.yaml):
-- Agent-delegating: under `agents:` (model, skill, slash_command, triggers, and an entry in `model_summary`)
+- Agent-delegating: under `agents:` (model, slash_command and triggers, plus `skill` where the agent has one, and an entry in `model_summary`)
 - Standalone: under `standalone_skills:` with tools and triggers
 - RDR: under `rdr_skills:` with slash_command and triggers
 - If the slash command differs from the skill name: add to `naming_aliases`
