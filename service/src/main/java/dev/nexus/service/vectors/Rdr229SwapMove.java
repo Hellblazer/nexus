@@ -158,6 +158,29 @@ public final class Rdr229SwapMove {
             + nameColumn + ") AND <chunking_clause>";
     }
 
+    /**
+     * {@link #restamp} for a validation move registered over a child table (RDR-229 P4.1 A5): the name column is read through
+     * {@code to_jsonb(t)}, which is NULL where the column is gone, so the text a re-armed move runs after the drop move (step 2 drops the child's name
+     * column) finds nothing to stamp and raises no 42703, as {@code Rdr229ChunksFk}'s registry texts do after step 5. The children's rows are small
+     * (no vector), so the row serialization costs little; {@link #spec} keeps the plain text for {@code chunks} and {@code taxonomy_centroids}, whose
+     * stamp moves finish before the drop and whose rows carry the vectors.
+     */
+    private static String restampRearmSafe(String nameColumn, String idColumn) {
+        String name = "(pg_catalog.to_jsonb(t) ->> '" + nameColumn + "')";
+        return "UPDATE <driving_table> SET " + idColumn + " = COALESCE(t." + idColumn
+            + ", (SELECT cc.collection_id FROM nexus.catalog_collections cc WHERE cc.tenant_id = t.tenant_id AND cc.name = " + name
+            + " ORDER BY (cc.superseded_by_id IS NULL) DESC, cc.collection_id DESC LIMIT 1)) WHERE NULLIF(" + name + ", '') IS NOT NULL AND t." + idColumn
+            + " IS NULL AND EXISTS (SELECT 1 FROM nexus.catalog_collections cc WHERE cc.tenant_id = t.tenant_id AND cc.name = " + name
+            + ") AND <chunking_clause>";
+    }
+
+    private static String restampVerificationRearmSafe(String table, String nameColumn, String idColumn) {
+        String name = "(pg_catalog.to_jsonb(t) ->> '" + nameColumn + "')";
+        return "SELECT 1 FROM nexus." + table + " t WHERE NULLIF(" + name + ", '') IS NOT NULL AND t." + idColumn
+            + " IS NULL AND EXISTS (SELECT 1 FROM nexus.catalog_collections cc WHERE cc.tenant_id = t.tenant_id AND cc.name = " + name
+            + ") AND (t.tenant_id = $1 OR $1 IS NULL)";
+    }
+
     /** The stamp move's verification (vectors-070): the rows still NULL whose name the registry carries. */
     private static String restampVerification(String table, String nameColumn, String idColumn) {
         return "SELECT 1 FROM nexus." + table + " t WHERE NULLIF(t." + nameColumn + ", '') IS NOT NULL AND t." + idColumn
@@ -291,9 +314,9 @@ public final class Rdr229SwapMove {
         return "            INSERT INTO nexus.data_moves (label, template, driving_schema, driving_table, chunk_size, sleep_ms,\n"
             + "                                          statement_timeout_ms, verification, on_complete, changeset_id)\n"
             + "            SELECT '" + label + "',\n"
-            + "                   $tpl$" + restamp(nameColumn, idColumn) + "$tpl$,\n"
+            + "                   $tpl$" + restampRearmSafe(nameColumn, idColumn) + "$tpl$,\n"
             + "                   'nexus', '" + table + "', " + CHUNK_SIZE + ", " + SLEEP_MS + ", " + VALIDATION_STATEMENT_TIMEOUT_MS + ",\n"
-            + "                   $ver$" + restampVerification(table, nameColumn, idColumn) + "$ver$,\n"
+            + "                   $ver$" + restampVerificationRearmSafe(table, nameColumn, idColumn) + "$ver$,\n"
             + "                   $oc$" + validate + "$oc$,\n"
             + "                   (SELECT s.changeset_id FROM nexus.data_moves s WHERE s.label = '" + LeafIndexPass.swapLabel("chunks") + "')\n"
             + "             WHERE NOT EXISTS (SELECT 1 FROM nexus.data_moves m WHERE m.label = '" + label + "');\n";
