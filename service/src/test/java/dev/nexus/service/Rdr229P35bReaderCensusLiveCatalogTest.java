@@ -56,7 +56,7 @@ class Rdr229P35bReaderCensusLiveCatalogTest {
     private static final String CENSUS = "rdr229/p35b-reader-census.tsv";
 
     /**
-     * The census objects the catalog of the step-5 store does not find, and only these: the census lists each reader's last definer in the changelog (the script excludes the files that redefine a reader
+     * The census objects the catalog of this changelog-bodies store (after step 5's changesets) does not find, and only these: the census lists each reader's last definer in the changelog (the script excludes the files that redefine a reader
      * to read no name column: vectors-078's form A, and vectors-095's name-lookup rewrite), so an object a later redefinition or a drop has taken off the name columns is listed and not live. 28:
      * <ul>
      *   <li>seven that vectors-078 redefines (-1, -2, -4, -7, -13, -14, -15) to read the id: {@code catalog_collection_doc_owner}, {@code catalog_collections_owner_from_docs},
@@ -91,9 +91,9 @@ class Rdr229P35bReaderCensusLiveCatalogTest {
     void readBothSides() throws Exception {
         nameColumns = nameColumnsOfTheChecksList();
         readCensus();
-        // The store the census describes: the one P4.1 step 5 leaves. The POST2 shape with the drop move and the name-key drop move complete, then the engine's next boot over the real changelog, which
+        // The store the census describes is a changelog-bodies store, not the one a real P4.1 step 5 leaves (a real drop's on_complete writes its own function bodies, which the changelog's differ from). The POST2 shape with the drop move and the name-key drop move complete, then the engine's next boot over the real changelog, which
         // applies step 4, step 5's name-lookup rewrite and step 5's registry changeset (the 44 name-path functions are dropped, the registry's name columns are gone). A fresh walk still holds the 44
-        // functions, which the census (the post-step-5 last definers) rightly does not list. The drop move's own on_complete is not run, so the bodies are the changelog's: what the census reads.
+        // functions, which the census (the post-step-5 last definers) rightly does not list. The drop move's own on_complete is not run, so the bodies are the changelog's: what the census reads, which is why it is pinned to this store and not to the real post-drop one.
         pg = BootedSchema.startContainer();
         try (Connection su = pg.createConnection("")) {
             P41Step5Support.bootPost2WithTheChangelogBodies(su);

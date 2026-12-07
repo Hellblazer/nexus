@@ -62,7 +62,7 @@ migrations, then check again.
 
 ## Step 2c: check the client floor (the L4 ack of step 5)
 
-The drop move's completion lets the next engine boot apply step 5 (changeset `vectors-095`, `rdr229-p41-step5-catalog_collections`, which requires `rdr229-p41-step5-name-lookup-functions` recorded first: that changeset rewrites the registry-by-label SQL functions to take the live row), after which a retired collection and a live
+The drop move's completion lets the next engine boot apply step 5 (changeset `vectors-095`, `rdr229-p41-step5-catalog_collections`, which requires `rdr229-p41-step5-name-lookup-functions` recorded first: that changeset rewrites 22 registry-by-label SQL functions to take the live row; the four A5 D2 functions, `reaper_expire_quarantine`, `reaper_expire_client_quarantine`, `gc_expire_quarantine` and `gc_expire_quarantine_bounded`, are still unqualified after it and are A5's to rewrite, lift condition 7), after which a retired collection and a live
 one can share a label and a model, and the collection and stats listings carry both rows. A client that builds a name-to-row map from those listings and was not rekeyed by
 `collection_id` merges them into one. **The engine enforces no client floor**, so this is a check by hand, and it is the ack condition of the wire-contract entry for step 5
 (`docs/wire-contract-pending.md`): the client release carrying the `collection_id` rekey (client half `879dcd58b0`) is published and is the floor of every client that reaches the
@@ -185,7 +185,7 @@ It is held out of every engine tag by its own line in `scripts/release-holds.txt
    live import onto a label that only a tombstone holds.
 5. **A5 fix round 1 has landed:** the re-embed cutover reads and writes by `source_collection_id`.
 6. **The A5 census addendum is triaged:** its aliased reads, its label helpers and the views that group by `cc.name`.
-7. **The registry-by-label SQL functions are rewritten** (phase F, plus the reaper family in A5 D2; the list is T2 `nexus/rdr229-p41-step5-name-lookup-functions-2026-12-06`). Live functions that look the registry up by label with no live predicate pick an arbitrary row, or raise 21000, once a label is shared.
+7. **The registry-by-label SQL functions are rewritten** (phase F rewrites 22; A5 D2 rewrites the other four, `reaper_expire_quarantine`, `reaper_expire_client_quarantine`, `gc_expire_quarantine` and `gc_expire_quarantine_bounded`, which stay unqualified until it lands; the list is T2 `nexus/rdr229-p41-step5-name-lookup-functions-2026-12-06`). Live functions that look the registry up by label with no live predicate pick an arbitrary row, or raise 21000, once a label is shared.
 
 **What the rollback restores.** The `<rollback>` of `vectors-095` is a 55000 refusal, not the drop-move guard of the older changesets, and it depends on label reuse. If any
 `(tenant_id, name)` is borne by more than one registry row it raises (`rollback refused`) and changes nothing; from then the point-in-time restore of step 2 is the only way back. Otherwise it

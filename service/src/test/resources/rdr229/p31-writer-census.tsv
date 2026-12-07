@@ -17,7 +17,7 @@ aspects	canary_query_ring	nexus.canary_query_ring_upsert [vectors-078-rdr229-p35
 aspects	canary_query_ring	nexus.canary_query_ring_upsert [vectors-078-rdr229-p35b-readers-continue.xml:677]	604	insert	sql_function	collection	collection_id	yes		sql	
 aspects	canary_query_ring	rdr229-fkvalidate-canary_query_ring [vectors-072-collection-id-fk-twins.xml:268]	265	update	data_move	-	collection_id	yes	sets collection_id	move	
 aspects	canary_query_ring	rdr229-stamp-canary_query_ring [vectors-070-collection-id-stamp-moves.xml:169]	166	update	data_move	-	collection_id	yes	sets collection_id	move	
-aspects	canary_query_ring	service/src/main/java/dev/nexus/service/db/CatalogRepository.java	12121	update	helper	-	collection_id	yes	COLLECTION_SCOPED_TABLES loop (rename/re-home)	unproven	moveScopedTable
+aspects	canary_query_ring	service/src/main/java/dev/nexus/service/db/CatalogRepository.java	12141	update	helper	-	collection_id	yes	COLLECTION_SCOPED_TABLES loop (rename/re-home)	unproven	moveScopedTable
 aspects	document_aspects	rdr229-fkvalidate-document_aspects [vectors-072-collection-id-fk-twins.xml:200]	197	update	data_move	-	collection_id	yes	sets collection_id	move	
 aspects	document_aspects	rdr229-p31-residue-document-aspects [catalog-052-residue-moves-supersede.xml:110]	107	update	data_move	-	collection_id	yes	sets collection_id	move	
 aspects	document_aspects	rdr229-p31-residue-document-aspects [catalog-052-residue-moves-supersede.xml:192]	189	update	data_move	-	collection_id	yes	sets collection_id	move	
@@ -33,7 +33,7 @@ aspects	document_aspects	service/src/main/java/dev/nexus/service/db/CatalogMoves
 aspects	document_aspects	service/src/main/java/dev/nexus/service/db/CatalogMoves.java	862	update	jooq	-	collection_id	yes		unproven	rewrite
 aspects	document_aspects	service/src/main/java/dev/nexus/service/db/CatalogRepository.java	4648	update	jooq	-	collection_id	yes		unproven	rewriteStaleNotes
 aspects	document_aspects	service/src/main/java/dev/nexus/service/db/CatalogRepository.java	7597	update	jooq	-	collection_id	yes		require	completeMove
-aspects	document_aspects	service/src/main/java/dev/nexus/service/db/CatalogRepository.java	12121	update	helper	-	collection_id	yes	COLLECTION_SCOPED_TABLES loop (rename/re-home)	unproven	moveScopedTable
+aspects	document_aspects	service/src/main/java/dev/nexus/service/db/CatalogRepository.java	12141	update	helper	-	collection_id	yes	COLLECTION_SCOPED_TABLES loop (rename/re-home)	unproven	moveScopedTable
 aspects	document_aspects	service/src/main/java/dev/nexus/service/db/CollectionOneRowRename.java	194	update	jooq	-	collection_id	yes		verb	apply
 aspects	document_aspects	service/src/main/java/dev/nexus/service/db/TenantImportLoad.java	366	insert	by-name	collection	collection_id	yes	TenantImportLoad by-name INSERT ... SELECT over TenantExport.TABLES	unproven	
 aspects	document_highlights	rdr229-fkvalidate-document_highlights [vectors-072-collection-id-fk-twins.xml:251]	248	update	data_move	-	collection_id	yes	sets collection_id	move	
@@ -49,25 +49,25 @@ aspects	document_highlights	service/src/main/java/dev/nexus/service/db/CatalogMo
 aspects	document_highlights	service/src/main/java/dev/nexus/service/db/CatalogMoves.java	866	update	jooq	-	collection_id	yes		unproven	rewrite
 aspects	document_highlights	service/src/main/java/dev/nexus/service/db/CatalogRepository.java	4667	update	jooq	-	collection_id	yes		unproven	rewriteStaleNotes
 aspects	document_highlights	service/src/main/java/dev/nexus/service/db/CatalogRepository.java	7604	update	jooq	-	collection_id	yes		require	completeMove
-aspects	document_highlights	service/src/main/java/dev/nexus/service/db/CatalogRepository.java	12121	update	helper	-	collection_id	yes	COLLECTION_SCOPED_TABLES loop (rename/re-home)	unproven	moveScopedTable
+aspects	document_highlights	service/src/main/java/dev/nexus/service/db/CatalogRepository.java	12141	update	helper	-	collection_id	yes	COLLECTION_SCOPED_TABLES loop (rename/re-home)	unproven	moveScopedTable
 aspects	document_highlights	service/src/main/java/dev/nexus/service/db/CollectionOneRowRename.java	199	update	jooq	-	collection_id	yes		verb	apply
 aspects	document_highlights	service/src/main/java/dev/nexus/service/db/TenantImportLoad.java	366	insert	by-name	collection	collection_id	yes	TenantImportLoad by-name INSERT ... SELECT over TenantExport.TABLES	unproven	
 catalog	catalog_collections	nexus.catalog_documents_owner_to_collection [vectors-078-rdr229-p35b-readers-continue.xml:351]	290	update	sql_function	superseded_by	superseded_by_id	yes		sql	
-catalog	catalog_collections	nexus.gc_quarantine_orphans [vectors-095-rdr229-p41-step5-name-lookup-functions.xml:1550]	1393	insert	sql_function	-	superseded_by_id	yes		sql	
-catalog	catalog_collections	nexus.gc_quarantine_orphans_bounded [vectors-095-rdr229-p41-step5-name-lookup-functions.xml:1830]	1699	insert	sql_function	-	superseded_by_id	yes		sql	
-catalog	catalog_collections	nexus.gc_restore_rereferenced [vectors-095-rdr229-p41-step5-name-lookup-functions.xml:2284]	2128	insert	sql_function	-	superseded_by_id	yes		sql	
-catalog	catalog_collections	nexus.gc_restore_rereferenced_bounded [vectors-095-rdr229-p41-step5-name-lookup-functions.xml:2532]	2365	insert	sql_function	-	superseded_by_id	yes		sql	
-catalog	catalog_collections	nexus.reaper_quarantine_chunks [vectors-095-rdr229-p41-step5-name-lookup-functions.xml:3194]	3058	insert	sql_function	-	superseded_by_id	yes		sql	
+catalog	catalog_collections	nexus.gc_quarantine_orphans [vectors-095-rdr229-p41-step5-name-lookup-functions.xml:1551]	1394	insert	sql_function	-	superseded_by_id	yes		sql	
+catalog	catalog_collections	nexus.gc_quarantine_orphans_bounded [vectors-095-rdr229-p41-step5-name-lookup-functions.xml:1831]	1700	insert	sql_function	-	superseded_by_id	yes		sql	
+catalog	catalog_collections	nexus.gc_restore_rereferenced [vectors-095-rdr229-p41-step5-name-lookup-functions.xml:2286]	2129	insert	sql_function	-	superseded_by_id	yes		sql	
+catalog	catalog_collections	nexus.gc_restore_rereferenced_bounded [vectors-095-rdr229-p41-step5-name-lookup-functions.xml:2535]	2367	insert	sql_function	-	superseded_by_id	yes		sql	
+catalog	catalog_collections	nexus.reaper_quarantine_chunks [vectors-095-rdr229-p41-step5-name-lookup-functions.xml:3198]	3062	insert	sql_function	-	superseded_by_id	yes		sql	
 catalog	catalog_collections	rdr229-reown-repo-stems-from-curator [vectors-067-reown-repo-stems-register.xml:153]	150	other	data_move	-	superseded_by_id	yes	handled: the template is a data-modifying WITH, not an UPDATE ... SET; it selects only live registry rows (c.superseded_by = ''), whose superseded_by_id is NULL, so the CHECK holds for every row version it writes (vectors-067)	move	
 catalog	catalog_collections	rdr229-stamp-catalog_collections [vectors-070-collection-id-stamp-moves.xml:84]	81	update	data_move	-	superseded_by_id	yes	sets superseded_by_id	move	
 catalog	catalog_collections	repair-catalog-collection-model-version [vectors-064-register-model-version-repair-move.xml:98]	95	update	data_move	-	superseded_by_id	yes	handled: D2's repair UPDATEs model_version of registry rows, tombstones included; vectors-068-19 adds the superseded_by_id CHECK only while no tombstone with a blank model_version and no id remains (its CONTINUE precondition), so the CHECK is absent while this move is open	move	
 catalog	catalog_collections	service/src/main/java/dev/nexus/service/db/CatalogRepository.java	10190	insert	jooq	superseded_by	superseded_by_id	yes		verb	upsertCollectionTxn
-catalog	catalog_collections	service/src/main/java/dev/nexus/service/db/CatalogRepository.java	10854	update	jooq	-	superseded_by_id	yes		unproven	rederiveOwner
-catalog	catalog_collections	service/src/main/java/dev/nexus/service/db/CatalogRepository.java	10994	update	jooq	-	superseded_by_id	yes		require	setCollectionAspectsEnabled
-catalog	catalog_collections	service/src/main/java/dev/nexus/service/db/CatalogRepository.java	12483	update	jooq	-	superseded_by_id	yes		verb	sweepGhostsAndMarkDormant
-catalog	catalog_collections	service/src/main/java/dev/nexus/service/db/CatalogRepository.java	12497	update	jooq	-	superseded_by_id	yes		verb	sweepGhostsAndMarkDormant
-catalog	catalog_collections	service/src/main/java/dev/nexus/service/db/CatalogRepository.java	13836	insert	jooq	superseded_by	superseded_by_id	yes		verb	importCollectionsBatchReport
-catalog	catalog_collections	service/src/main/java/dev/nexus/service/db/CatalogRepository.java	13945	insert	jooq	superseded_by	superseded_by_id	yes		verb	doImportCollection
+catalog	catalog_collections	service/src/main/java/dev/nexus/service/db/CatalogRepository.java	10874	update	jooq	-	superseded_by_id	yes		unproven	rederiveOwner
+catalog	catalog_collections	service/src/main/java/dev/nexus/service/db/CatalogRepository.java	11014	update	jooq	-	superseded_by_id	yes		require	setCollectionAspectsEnabled
+catalog	catalog_collections	service/src/main/java/dev/nexus/service/db/CatalogRepository.java	12503	update	jooq	-	superseded_by_id	yes		verb	sweepGhostsAndMarkDormant
+catalog	catalog_collections	service/src/main/java/dev/nexus/service/db/CatalogRepository.java	12517	update	jooq	-	superseded_by_id	yes		verb	sweepGhostsAndMarkDormant
+catalog	catalog_collections	service/src/main/java/dev/nexus/service/db/CatalogRepository.java	13856	insert	jooq	superseded_by	superseded_by_id	yes		verb	importCollectionsBatchReport
+catalog	catalog_collections	service/src/main/java/dev/nexus/service/db/CatalogRepository.java	13965	insert	jooq	superseded_by	superseded_by_id	yes		verb	doImportCollection
 catalog	catalog_collections	service/src/main/java/dev/nexus/service/db/CollectionMint.java	178	insert	jooq	-	superseded_by_id	yes		unproven	mint
 catalog	catalog_collections	service/src/main/java/dev/nexus/service/db/CollectionMint.java	267	update	jooq	-	superseded_by_id	yes		unproven	withDisplayName
 catalog	catalog_collections	service/src/main/java/dev/nexus/service/db/CollectionOneRowRename.java	159	update	jooq	-	superseded_by_id	yes		verb	apply
@@ -79,22 +79,22 @@ catalog	catalog_collections	service/src/main/java/dev/nexus/service/db/Collectio
 catalog	catalog_collections	service/src/main/java/dev/nexus/service/db/CollectionTombstones.java	452	update	jooq	-	superseded_by_id	yes		unproven	deleteRegistryRowsByIds
 catalog	catalog_collections	service/src/main/java/dev/nexus/service/db/CollectionTombstones.java	474	update	jooq	-	superseded_by_id	yes		verb	deleteRegistryRowById
 catalog	catalog_collections	service/src/main/java/dev/nexus/service/db/TenantImportLoad.java	366	insert	by-name	superseded_by	superseded_by_id	yes	TenantImportLoad by-name INSERT ... SELECT over TenantExport.TABLES	unproven	
-catalog	catalog_document_chunks	nexus.quarantine_restore_chunks [vectors-095-rdr229-p41-step5-name-lookup-functions.xml:2932]	2626	insert	sql_function	-	collection_id	yes		sql	
+catalog	catalog_document_chunks	nexus.quarantine_restore_chunks [vectors-095-rdr229-p41-step5-name-lookup-functions.xml:2936]	2629	insert	sql_function	-	collection_id	yes		sql	
 catalog	catalog_document_chunks	rdr229-p41-idnn-catalog_document_chunks [vectors-088-rdr229-p41-id-not-null.xml:265]	262	update	data_move	-	collection_id	yes	sets collection_id	move	
 catalog	catalog_document_chunks	rdr229-stamp-catalog_document_chunks [vectors-070-collection-id-stamp-moves.xml:288]	285	update	data_move	-	collection_id	yes	sets collection_id	move	
 catalog	catalog_document_chunks	service/src/main/java/dev/nexus/service/db/CatalogRepository.java	6290	insert	jooq	-	collection_id	yes		require	insertManifestChunkRows
-catalog	catalog_document_chunks	service/src/main/java/dev/nexus/service/db/CatalogRepository.java	11986	update	jooq	-	collection_id	yes		require	rehomeCollection
-catalog	catalog_document_chunks	service/src/main/java/dev/nexus/service/db/CatalogRepository.java	12121	update	helper	-	collection_id	yes	COLLECTION_SCOPED_TABLES loop (rename/re-home)	unproven	moveScopedTable
+catalog	catalog_document_chunks	service/src/main/java/dev/nexus/service/db/CatalogRepository.java	12006	update	jooq	-	collection_id	yes		require	rehomeCollection
+catalog	catalog_document_chunks	service/src/main/java/dev/nexus/service/db/CatalogRepository.java	12141	update	helper	-	collection_id	yes	COLLECTION_SCOPED_TABLES loop (rename/re-home)	unproven	moveScopedTable
 catalog	catalog_document_chunks	service/src/main/java/dev/nexus/service/db/ManifestFill.java	381	update	jooq	-	collection_id	yes		unproven	applyLabels
 catalog	catalog_document_chunks	service/src/main/java/dev/nexus/service/db/ManifestFill.java	409	update	jooq	-	collection_id	yes		unproven	applySpans
 catalog	catalog_document_chunks	service/src/main/java/dev/nexus/service/db/ManifestReplace.java	312	update	jooq	-	collection_id	yes		unproven	update
 catalog	catalog_document_chunks	service/src/main/java/dev/nexus/service/db/TenantImportLoad.java	366	insert	by-name	collection	collection_id	yes	TenantImportLoad by-name INSERT ... SELECT over TenantExport.TABLES	unproven	
-catalog	catalog_documents	nexus.catalog_reconcile_commit [vectors-095-rdr229-p41-step5-name-lookup-functions.xml:1052]	524	update	sql_function	-	physical_collection_id	yes		sql	
-catalog	catalog_documents	nexus.catalog_reconcile_commit [vectors-095-rdr229-p41-step5-name-lookup-functions.xml:1108]	524	update	sql_function	-	physical_collection_id	yes		sql	
-catalog	catalog_documents	nexus.catalog_reconcile_commit [vectors-095-rdr229-p41-step5-name-lookup-functions.xml:1113]	524	update	sql_function	-	physical_collection_id	yes		sql	
-catalog	catalog_documents	nexus.catalog_reconcile_commit [vectors-095-rdr229-p41-step5-name-lookup-functions.xml:910]	524	update	sql_function	physical_collection	physical_collection_id	yes		sql	
-catalog	catalog_documents	nexus.catalog_reconcile_commit [vectors-095-rdr229-p41-step5-name-lookup-functions.xml:931]	524	update	sql_function	physical_collection	physical_collection_id	yes		sql	
-catalog	catalog_documents	nexus.catalog_reconcile_commit [vectors-095-rdr229-p41-step5-name-lookup-functions.xml:947]	524	insert	sql_function	physical_collection	physical_collection_id	yes		sql	
+catalog	catalog_documents	nexus.catalog_reconcile_commit [vectors-095-rdr229-p41-step5-name-lookup-functions.xml:1053]	525	update	sql_function	-	physical_collection_id	yes		sql	
+catalog	catalog_documents	nexus.catalog_reconcile_commit [vectors-095-rdr229-p41-step5-name-lookup-functions.xml:1109]	525	update	sql_function	-	physical_collection_id	yes		sql	
+catalog	catalog_documents	nexus.catalog_reconcile_commit [vectors-095-rdr229-p41-step5-name-lookup-functions.xml:1114]	525	update	sql_function	-	physical_collection_id	yes		sql	
+catalog	catalog_documents	nexus.catalog_reconcile_commit [vectors-095-rdr229-p41-step5-name-lookup-functions.xml:911]	525	update	sql_function	physical_collection	physical_collection_id	yes		sql	
+catalog	catalog_documents	nexus.catalog_reconcile_commit [vectors-095-rdr229-p41-step5-name-lookup-functions.xml:932]	525	update	sql_function	physical_collection	physical_collection_id	yes		sql	
+catalog	catalog_documents	nexus.catalog_reconcile_commit [vectors-095-rdr229-p41-step5-name-lookup-functions.xml:948]	525	insert	sql_function	physical_collection	physical_collection_id	yes		sql	
 catalog	catalog_documents	nexus.document_restore [vectors-069-collection-id-dual-write-functions.xml:7538]	7532	update	sql_function	physical_collection	physical_collection_id	yes		sql	
 catalog	catalog_documents	nexus.document_trash [vectors-069-collection-id-dual-write-functions.xml:7498]	7492	update	sql_function	physical_collection	physical_collection_id	yes		sql	
 catalog	catalog_documents	rdr229-p31-residue-catalog-documents [catalog-052-residue-moves-supersede.xml:78]	75	update	data_move	-	physical_collection_id	yes	sets physical_collection_id	move	
@@ -128,33 +128,33 @@ catalog	catalog_documents	service/src/main/java/dev/nexus/service/db/CatalogRepo
 catalog	catalog_documents	service/src/main/java/dev/nexus/service/db/CatalogRepository.java	9241	update	jooq	-	physical_collection_id	yes		unproven	failIndexRun
 catalog	catalog_documents	service/src/main/java/dev/nexus/service/db/CatalogRepository.java	9295	update	jooq	-	physical_collection_id	yes		unproven	stampCompleteIfVerified
 catalog	catalog_documents	service/src/main/java/dev/nexus/service/db/CatalogRepository.java	9746	update	jooq	-	physical_collection_id	yes		unproven	resyncChunkCount
-catalog	catalog_documents	service/src/main/java/dev/nexus/service/db/CatalogRepository.java	12121	update	helper	-	physical_collection_id	yes	COLLECTION_SCOPED_TABLES loop (rename/re-home)	unproven	moveScopedTable
-catalog	catalog_documents	service/src/main/java/dev/nexus/service/db/CatalogRepository.java	13305	insert	jooq	physical_collection	physical_collection_id	yes		require	importDocumentsBatch
-catalog	catalog_documents	service/src/main/java/dev/nexus/service/db/CatalogRepository.java	13383	insert	jooq	physical_collection	physical_collection_id	yes		require	doImportDocument
-catalog	catalog_documents	service/src/main/java/dev/nexus/service/db/CatalogRepository.java	14055	update	jooq	-	physical_collection_id	yes		unproven	raiseWrittenRows
-catalog	catalog_documents	service/src/main/java/dev/nexus/service/db/CatalogRepository.java	14145	update	jooq	-	physical_collection_id	yes		unproven	raiseSensitivity
-catalog	catalog_documents	service/src/main/java/dev/nexus/service/db/CatalogRepository.java	14181	update	jooq	-	physical_collection_id	yes		unproven	setSensitivity
-catalog	catalog_documents	service/src/main/java/dev/nexus/service/db/CatalogRepository.java	14616	update	jooq	-	physical_collection_id	yes		unproven	backfillTitleAndYear
+catalog	catalog_documents	service/src/main/java/dev/nexus/service/db/CatalogRepository.java	12141	update	helper	-	physical_collection_id	yes	COLLECTION_SCOPED_TABLES loop (rename/re-home)	unproven	moveScopedTable
+catalog	catalog_documents	service/src/main/java/dev/nexus/service/db/CatalogRepository.java	13325	insert	jooq	physical_collection	physical_collection_id	yes		require	importDocumentsBatch
+catalog	catalog_documents	service/src/main/java/dev/nexus/service/db/CatalogRepository.java	13403	insert	jooq	physical_collection	physical_collection_id	yes		require	doImportDocument
+catalog	catalog_documents	service/src/main/java/dev/nexus/service/db/CatalogRepository.java	14075	update	jooq	-	physical_collection_id	yes		unproven	raiseWrittenRows
+catalog	catalog_documents	service/src/main/java/dev/nexus/service/db/CatalogRepository.java	14165	update	jooq	-	physical_collection_id	yes		unproven	raiseSensitivity
+catalog	catalog_documents	service/src/main/java/dev/nexus/service/db/CatalogRepository.java	14201	update	jooq	-	physical_collection_id	yes		unproven	setSensitivity
+catalog	catalog_documents	service/src/main/java/dev/nexus/service/db/CatalogRepository.java	14636	update	jooq	-	physical_collection_id	yes		unproven	backfillTitleAndYear
 catalog	catalog_documents	service/src/main/java/dev/nexus/service/db/CollectionOneRowRename.java	189	update	jooq	-	physical_collection_id	yes		verb	apply
 catalog	catalog_documents	service/src/main/java/dev/nexus/service/db/TenantImportLoad.java	366	insert	by-name	physical_collection	physical_collection_id	yes	TenantImportLoad by-name INSERT ... SELECT over TenantExport.TABLES	unproven	
-catalog	catalog_reconcile_rows	service/src/main/java/dev/nexus/service/db/CatalogRepository.java	14355	insert	jooq	physical_collection	-	no		unproven	reconcileStage
+catalog	catalog_reconcile_rows	service/src/main/java/dev/nexus/service/db/CatalogRepository.java	14375	insert	jooq	physical_collection	-	no		unproven	reconcileStage
 catalog	chunk_orphaned_at	nexus.stamp_chunks_on_manifest_delete [vectors-077-rdr229-p35b-readers-both.xml:6979]	6947	insert	sql_function	collection	collection_id	yes		sql	
 catalog	chunk_orphaned_at	nexus.stamp_chunks_on_manifest_update [vectors-077-rdr229-p35b-readers-both.xml:7113]	7064	insert	sql_function	collection	collection_id	yes		sql	
 catalog	chunk_orphaned_at	rdr229-p41-idnn-chunk_orphaned_at [vectors-088-rdr229-p41-id-not-null.xml:245]	242	update	data_move	-	collection_id	yes	sets collection_id	move	
 catalog	chunk_orphaned_at	rdr229-stamp-chunk_orphaned_at [vectors-070-collection-id-stamp-moves.xml:254]	251	update	data_move	-	collection_id	yes	sets collection_id	move	
 catalog	chunk_orphaned_at	service/src/main/java/dev/nexus/service/db/CatalogIdStamps.java	147	update	jooq	-	collection_id	yes		unproven	repairCascadedIds
 catalog	chunk_orphaned_at	service/src/main/java/dev/nexus/service/db/CatalogIdStamps.java	184	update	jooq	-	collection_id	yes		unproven	repairCascadedIdsFrom
-chunks	chunks	nexus.gc_quarantine_orphans [vectors-095-rdr229-p41-step5-name-lookup-functions.xml:1595]	1393	insert	sql_function	-	collection_id	yes		sql	
-chunks	chunks	nexus.gc_quarantine_orphans_bounded [vectors-095-rdr229-p41-step5-name-lookup-functions.xml:1876]	1699	insert	sql_function	-	collection_id	yes		sql	
-chunks	chunks	nexus.gc_quarantine_orphans_floored [vectors-095-rdr229-p41-step5-name-lookup-functions.xml:2112]	1978	update	sql_function	-	collection_id	yes		sql	
-chunks	chunks	nexus.gc_restore_rereferenced [vectors-095-rdr229-p41-step5-name-lookup-functions.xml:2305]	2128	insert	sql_function	-	collection_id	yes		sql	
-chunks	chunks	nexus.gc_restore_rereferenced_bounded [vectors-095-rdr229-p41-step5-name-lookup-functions.xml:2553]	2365	insert	sql_function	-	collection_id	yes		sql	
-chunks	chunks	nexus.quarantine_restore_chunks [vectors-095-rdr229-p41-step5-name-lookup-functions.xml:2878]	2626	insert	sql_function	-	collection_id	yes		sql	
-chunks	chunks	nexus.reaper_quarantine_chunks [vectors-095-rdr229-p41-step5-name-lookup-functions.xml:3251]	3058	insert	sql_function	-	collection_id	yes		sql	
+chunks	chunks	nexus.gc_quarantine_orphans [vectors-095-rdr229-p41-step5-name-lookup-functions.xml:1596]	1394	insert	sql_function	-	collection_id	yes		sql	
+chunks	chunks	nexus.gc_quarantine_orphans_bounded [vectors-095-rdr229-p41-step5-name-lookup-functions.xml:1877]	1700	insert	sql_function	-	collection_id	yes		sql	
+chunks	chunks	nexus.gc_quarantine_orphans_floored [vectors-095-rdr229-p41-step5-name-lookup-functions.xml:2113]	1979	update	sql_function	-	collection_id	yes		sql	
+chunks	chunks	nexus.gc_restore_rereferenced [vectors-095-rdr229-p41-step5-name-lookup-functions.xml:2307]	2129	insert	sql_function	-	collection_id	yes		sql	
+chunks	chunks	nexus.gc_restore_rereferenced_bounded [vectors-095-rdr229-p41-step5-name-lookup-functions.xml:2556]	2367	insert	sql_function	-	collection_id	yes		sql	
+chunks	chunks	nexus.quarantine_restore_chunks [vectors-095-rdr229-p41-step5-name-lookup-functions.xml:2882]	2629	insert	sql_function	-	collection_id	yes		sql	
+chunks	chunks	nexus.reaper_quarantine_chunks [vectors-095-rdr229-p41-step5-name-lookup-functions.xml:3255]	3062	insert	sql_function	-	collection_id	yes		sql	
 chunks	chunks	rdr229-quarantine-origin-id [vectors-082-quarantine-origin-id-backfill.xml:56]	53	update	data_move	-	collection_id	yes	sets collection_id	move	
 chunks	chunks	rdr229-stamp-chunks [vectors-070-collection-id-stamp-moves.xml:350]	347	update	data_move	-	collection_id	yes	sets collection_id	move	
 chunks	chunks	service/src/main/java/dev/nexus/service/db/CatalogRepository.java	6820	insert	helper	-	collection_id	yes	ch.table() helper	require	upsertManifestChunkVectors
-chunks	chunks	service/src/main/java/dev/nexus/service/db/CatalogRepository.java	12121	update	helper	-	collection_id	yes	COLLECTION_SCOPED_TABLES loop (rename/re-home)	unproven	moveScopedTable
+chunks	chunks	service/src/main/java/dev/nexus/service/db/CatalogRepository.java	12141	update	helper	-	collection_id	yes	COLLECTION_SCOPED_TABLES loop (rename/re-home)	unproven	moveScopedTable
 chunks	chunks	service/src/main/java/dev/nexus/service/db/DepartedWriterSpans.java	681	update	jooq	-	collection_id	yes		unproven	update
 chunks	chunks	service/src/main/java/dev/nexus/service/db/QuarantineOrigin.java	414	update	jooq	-	collection_id	yes		unproven	retagRowsOf
 chunks	chunks	service/src/main/java/dev/nexus/service/db/TenantImportLoad.java	366	insert	by-name	collection	collection_id	yes	TenantImportLoad by-name INSERT ... SELECT over TenantExport.TABLES	unproven	
@@ -166,19 +166,19 @@ ops	chash_remap	rdr229-stamp-chash_remap [vectors-070-collection-id-stamp-moves.
 ops	chash_remap	service/src/main/java/dev/nexus/service/db/RemapRepository.java	174	insert	jooq	-	source_collection_id,target_collection_id	yes		require	recordBatch
 ops	gc_audit	nexus.gc_expire_quarantine [vectors-083-restore-by-origin-id.xml:2209]	2115	insert	sql_function	collection	collection_id	no		sql	
 ops	gc_audit	nexus.gc_expire_quarantine_bounded [vectors-083-restore-by-origin-id.xml:2512]	2346	insert	sql_function	collection	collection_id	no		sql	
-ops	gc_audit	nexus.gc_quarantine_orphans [vectors-095-rdr229-p41-step5-name-lookup-functions.xml:1678]	1393	insert	sql_function	collection	collection_id	no		sql	
-ops	gc_audit	nexus.gc_quarantine_orphans_bounded [vectors-095-rdr229-p41-step5-name-lookup-functions.xml:1959]	1699	insert	sql_function	collection	collection_id	no		sql	
-ops	gc_audit	nexus.gc_quarantine_orphans_floored [vectors-095-rdr229-p41-step5-name-lookup-functions.xml:2062]	1978	insert	sql_function	collection	collection_id	no		sql	
-ops	gc_audit	nexus.gc_restore_rereferenced [vectors-095-rdr229-p41-step5-name-lookup-functions.xml:2346]	2128	insert	sql_function	collection	collection_id	no		sql	
-ops	gc_audit	nexus.gc_restore_rereferenced_bounded [vectors-095-rdr229-p41-step5-name-lookup-functions.xml:2603]	2365	insert	sql_function	collection	collection_id	no		sql	
+ops	gc_audit	nexus.gc_quarantine_orphans [vectors-095-rdr229-p41-step5-name-lookup-functions.xml:1679]	1394	insert	sql_function	collection	collection_id	no		sql	
+ops	gc_audit	nexus.gc_quarantine_orphans_bounded [vectors-095-rdr229-p41-step5-name-lookup-functions.xml:1960]	1700	insert	sql_function	collection	collection_id	no		sql	
+ops	gc_audit	nexus.gc_quarantine_orphans_floored [vectors-095-rdr229-p41-step5-name-lookup-functions.xml:2063]	1979	insert	sql_function	collection	collection_id	no		sql	
+ops	gc_audit	nexus.gc_restore_rereferenced [vectors-095-rdr229-p41-step5-name-lookup-functions.xml:2348]	2129	insert	sql_function	collection	collection_id	no		sql	
+ops	gc_audit	nexus.gc_restore_rereferenced_bounded [vectors-095-rdr229-p41-step5-name-lookup-functions.xml:2606]	2367	insert	sql_function	collection	collection_id	no		sql	
 ops	gc_audit	nexus.purge_trash [vectors-077-rdr229-p35b-readers-both.xml:8871]	8776	insert	sql_function	collection	collection_id	no		sql	
-ops	gc_audit	nexus.quarantine_restore_chunks [vectors-095-rdr229-p41-step5-name-lookup-functions.xml:2987]	2626	insert	sql_function	collection	collection_id	no		sql	
+ops	gc_audit	nexus.quarantine_restore_chunks [vectors-095-rdr229-p41-step5-name-lookup-functions.xml:2991]	2629	insert	sql_function	collection	collection_id	no		sql	
 ops	gc_audit	nexus.reaper_expire_client_quarantine [vectors-086-reaper-expiry-by-origin-id.xml:428]	268	insert	sql_function	collection	collection_id	no		sql	
 ops	gc_audit	nexus.reaper_expire_quarantine [vectors-086-reaper-expiry-by-origin-id.xml:132]	33	insert	sql_function	collection	collection_id	no		sql	
-ops	gc_audit	nexus.reaper_quarantine_chunks [vectors-095-rdr229-p41-step5-name-lookup-functions.xml:3299]	3058	insert	sql_function	collection	collection_id	no		sql	
-ops	gc_audit	service/src/main/java/dev/nexus/service/db/CatalogRepository.java	12121	update	helper	collection	collection_id	no	COLLECTION_SCOPED_TABLES loop (rename/re-home)	history	
-ops	gc_audit	service/src/main/java/dev/nexus/service/db/CatalogRepository.java	14958	insert	jooq	collection	collection_id	no		history	
-ops	hook_failures	service/src/main/java/dev/nexus/service/db/CatalogRepository.java	12121	update	helper	collection	collection_id	no	COLLECTION_SCOPED_TABLES loop (rename/re-home)	history	
+ops	gc_audit	nexus.reaper_quarantine_chunks [vectors-095-rdr229-p41-step5-name-lookup-functions.xml:3303]	3062	insert	sql_function	collection	collection_id	no		sql	
+ops	gc_audit	service/src/main/java/dev/nexus/service/db/CatalogRepository.java	12141	update	helper	collection	collection_id	no	COLLECTION_SCOPED_TABLES loop (rename/re-home)	history	
+ops	gc_audit	service/src/main/java/dev/nexus/service/db/CatalogRepository.java	14978	insert	jooq	collection	collection_id	no		history	
+ops	hook_failures	service/src/main/java/dev/nexus/service/db/CatalogRepository.java	12141	update	helper	collection	collection_id	no	COLLECTION_SCOPED_TABLES loop (rename/re-home)	history	
 ops	hook_failures	service/src/main/java/dev/nexus/service/db/TelemetryRepository.java	1843	insert	jooq	collection	collection_id	no		history	
 ops	hook_failures	service/src/main/java/dev/nexus/service/db/TelemetryRepository.java	1878	insert	jooq	collection	collection_id	no		history	
 ops	hook_failures	service/src/main/java/dev/nexus/service/db/TelemetryRepository.java	2419	insert	jooq	collection	collection_id	no		history	
@@ -204,37 +204,37 @@ ops	reembed_jobs	service/src/main/java/dev/nexus/service/db/ReembedJobRepository
 ops	reembed_jobs	service/src/main/java/dev/nexus/service/db/ReembedJobRepository.java	839	update	jooq	-	source_collection_id,target_collection_id	yes		unproven	setLastError
 ops	reembed_jobs	service/src/main/java/dev/nexus/service/db/ReembedJobRepository.java	888	update	jooq	-	source_collection_id,target_collection_id	yes		unproven	markRevivedIn
 ops	reembed_jobs	service/src/main/java/dev/nexus/service/db/ReembedJobRepository.java	948	update	jooq	-	source_collection_id,target_collection_id	yes		unproven	recordMoveInTxn
-ops	relevance_log	service/src/main/java/dev/nexus/service/db/CatalogRepository.java	12121	update	helper	collection	collection_id	no	COLLECTION_SCOPED_TABLES loop (rename/re-home)	history	
+ops	relevance_log	service/src/main/java/dev/nexus/service/db/CatalogRepository.java	12141	update	helper	collection	collection_id	no	COLLECTION_SCOPED_TABLES loop (rename/re-home)	history	
 ops	relevance_log	service/src/main/java/dev/nexus/service/db/TelemetryRepository.java	193	insert	jooq	collection	collection_id	no		history	
 ops	relevance_log	service/src/main/java/dev/nexus/service/db/TelemetryRepository.java	221	insert	jooq	collection	collection_id	no		history	
 ops	relevance_log	service/src/main/java/dev/nexus/service/db/TelemetryRepository.java	412	insert	jooq	collection	collection_id	no		history	
 ops	relevance_log	service/src/main/java/dev/nexus/service/db/TelemetryRepository.java	2339	insert	jooq	collection	collection_id	no		history	
-ops	search_telemetry	service/src/main/java/dev/nexus/service/db/CatalogRepository.java	12121	update	helper	collection	collection_id	no	COLLECTION_SCOPED_TABLES loop (rename/re-home)	history	
+ops	search_telemetry	service/src/main/java/dev/nexus/service/db/CatalogRepository.java	12141	update	helper	collection	collection_id	no	COLLECTION_SCOPED_TABLES loop (rename/re-home)	history	
 ops	search_telemetry	service/src/main/java/dev/nexus/service/db/TelemetryRepository.java	447	insert	jooq	collection	collection_id	no		history	
 ops	search_telemetry	service/src/main/java/dev/nexus/service/db/TelemetryRepository.java	742	insert	jooq	collection	collection_id	no		history	
 ops	search_telemetry	service/src/main/java/dev/nexus/service/db/TelemetryRepository.java	2357	insert	jooq	collection	collection_id	no		history	
 taxonomy	taxonomy_centroids	rdr229-stamp-taxonomy_centroids [vectors-070-collection-id-stamp-moves.xml:271]	268	update	data_move	-	collection_id	yes	sets collection_id	move	
-taxonomy	taxonomy_centroids	service/src/main/java/dev/nexus/service/db/CatalogRepository.java	12121	update	helper	-	collection_id	yes	COLLECTION_SCOPED_TABLES loop (rename/re-home)	unproven	moveScopedTable
+taxonomy	taxonomy_centroids	service/src/main/java/dev/nexus/service/db/CatalogRepository.java	12141	update	helper	-	collection_id	yes	COLLECTION_SCOPED_TABLES loop (rename/re-home)	unproven	moveScopedTable
 taxonomy	taxonomy_centroids	service/src/main/java/dev/nexus/service/vectors/TaxonomyCentroidRepository.java	187	insert	helper	-	collection_id	yes	ct.table() helper	require	upsertCentroids
 taxonomy	taxonomy_meta	rdr229-fkvalidate-taxonomy_meta [vectors-072-collection-id-fk-twins.xml:234]	231	update	data_move	-	collection_id	yes	sets collection_id	move	
 taxonomy	taxonomy_meta	rdr229-stamp-taxonomy_meta [vectors-070-collection-id-stamp-moves.xml:220]	217	update	data_move	-	collection_id	yes	sets collection_id	move	
-taxonomy	taxonomy_meta	service/src/main/java/dev/nexus/service/db/CatalogRepository.java	12121	update	helper	-	collection_id	yes	COLLECTION_SCOPED_TABLES loop (rename/re-home)	unproven	moveScopedTable
+taxonomy	taxonomy_meta	service/src/main/java/dev/nexus/service/db/CatalogRepository.java	12141	update	helper	-	collection_id	yes	COLLECTION_SCOPED_TABLES loop (rename/re-home)	unproven	moveScopedTable
 taxonomy	taxonomy_meta	service/src/main/java/dev/nexus/service/db/TaxonomyRepository.java	1764	insert	jooq	-	collection_id	yes		require	recordDiscoverCount
 taxonomy	taxonomy_meta	service/src/main/java/dev/nexus/service/db/TaxonomyRepository.java	2262	insert	jooq	-	collection_id	yes		require	importTaxonomyMeta
 taxonomy	taxonomy_meta	service/src/main/java/dev/nexus/service/db/TaxonomyRepository.java	2482	insert	jooq	-	collection_id	yes		require	importMetaBatch
 taxonomy	taxonomy_meta	service/src/main/java/dev/nexus/service/db/TenantImportLoad.java	366	insert	by-name	collection	collection_id	yes	TenantImportLoad by-name INSERT ... SELECT over TenantExport.TABLES	unproven	
-taxonomy	topic_assignments	nexus.assign_from_chashes_1024 [vectors-095-rdr229-p41-step5-name-lookup-functions.xml:130]	45	insert	sql_function	-	source_collection_id	yes		sql	
-taxonomy	topic_assignments	nexus.assign_from_chashes_1024 [vectors-095-rdr229-p41-step5-name-lookup-functions.xml:175]	45	insert	sql_function	-	source_collection_id	yes		sql	
-taxonomy	topic_assignments	nexus.assign_from_chashes_384 [vectors-095-rdr229-p41-step5-name-lookup-functions.xml:283]	189	insert	sql_function	-	source_collection_id	yes		sql	
-taxonomy	topic_assignments	nexus.assign_from_chashes_384 [vectors-095-rdr229-p41-step5-name-lookup-functions.xml:328]	189	insert	sql_function	-	source_collection_id	yes		sql	
-taxonomy	topic_assignments	nexus.assign_from_chashes_768 [vectors-095-rdr229-p41-step5-name-lookup-functions.xml:427]	342	insert	sql_function	-	source_collection_id	yes		sql	
-taxonomy	topic_assignments	nexus.assign_from_chashes_768 [vectors-095-rdr229-p41-step5-name-lookup-functions.xml:472]	342	insert	sql_function	-	source_collection_id	yes		sql	
+taxonomy	topic_assignments	nexus.assign_from_chashes_1024 [vectors-095-rdr229-p41-step5-name-lookup-functions.xml:131]	46	insert	sql_function	-	source_collection_id	yes		sql	
+taxonomy	topic_assignments	nexus.assign_from_chashes_1024 [vectors-095-rdr229-p41-step5-name-lookup-functions.xml:176]	46	insert	sql_function	-	source_collection_id	yes		sql	
+taxonomy	topic_assignments	nexus.assign_from_chashes_384 [vectors-095-rdr229-p41-step5-name-lookup-functions.xml:284]	190	insert	sql_function	-	source_collection_id	yes		sql	
+taxonomy	topic_assignments	nexus.assign_from_chashes_384 [vectors-095-rdr229-p41-step5-name-lookup-functions.xml:329]	190	insert	sql_function	-	source_collection_id	yes		sql	
+taxonomy	topic_assignments	nexus.assign_from_chashes_768 [vectors-095-rdr229-p41-step5-name-lookup-functions.xml:428]	343	insert	sql_function	-	source_collection_id	yes		sql	
+taxonomy	topic_assignments	nexus.assign_from_chashes_768 [vectors-095-rdr229-p41-step5-name-lookup-functions.xml:473]	343	insert	sql_function	-	source_collection_id	yes		sql	
 taxonomy	topic_assignments	rdr229-fkvalidate-topic_assignments [vectors-072-collection-id-fk-twins.xml:183]	180	update	data_move	-	source_collection_id	yes	sets source_collection_id	move	
 taxonomy	topic_assignments	rdr229-p41-idnn-topic_assignments [vectors-088-rdr229-p41-id-not-null.xml:510]	507	update	data_move	-	source_collection_id	yes	sets source_collection_id	move	
 taxonomy	topic_assignments	rdr229-stamp-topic_assignments [vectors-070-collection-id-stamp-moves.xml:305]	302	update	data_move	-	source_collection_id	yes	sets source_collection_id	move	
 taxonomy	topic_assignments	service/src/main/java/dev/nexus/service/db/CatalogIdStamps.java	144	update	jooq	-	source_collection_id	yes		unproven	repairCascadedIds
 taxonomy	topic_assignments	service/src/main/java/dev/nexus/service/db/CatalogIdStamps.java	175	update	jooq	-	source_collection_id	yes		unproven	repairCascadedIdsFrom
-taxonomy	topic_assignments	service/src/main/java/dev/nexus/service/db/CatalogRepository.java	12121	update	helper	-	source_collection_id	yes	COLLECTION_SCOPED_TABLES loop (rename/re-home)	unproven	moveScopedTable
+taxonomy	topic_assignments	service/src/main/java/dev/nexus/service/db/CatalogRepository.java	12141	update	helper	-	source_collection_id	yes	COLLECTION_SCOPED_TABLES loop (rename/re-home)	unproven	moveScopedTable
 taxonomy	topic_assignments	service/src/main/java/dev/nexus/service/db/TaxonomyRepository.java	599	insert	jooq	-	source_collection_id	yes		require	mergeTopics
 taxonomy	topic_assignments	service/src/main/java/dev/nexus/service/db/TaxonomyRepository.java	817	insert	jooq	-	source_collection_id	yes		require	assignOne
 taxonomy	topic_assignments	service/src/main/java/dev/nexus/service/db/TaxonomyRepository.java	866	insert	jooq	-	source_collection_id	yes		require	assignOne
@@ -248,7 +248,7 @@ taxonomy	topics	nexus.topics_doc_count_recount_ins [vectors-069-collection-id-du
 taxonomy	topics	nexus.topics_recount_doc_count [vectors-069-collection-id-dual-write-functions.xml:6026]	6012	update	sql_function	collection	collection_id	yes		sql	
 taxonomy	topics	rdr229-fkvalidate-topics [vectors-072-collection-id-fk-twins.xml:217]	214	update	data_move	-	collection_id	yes	sets collection_id	move	
 taxonomy	topics	rdr229-stamp-topics [vectors-070-collection-id-stamp-moves.xml:237]	234	update	data_move	-	collection_id	yes	sets collection_id	move	
-taxonomy	topics	service/src/main/java/dev/nexus/service/db/CatalogRepository.java	12121	update	helper	-	collection_id	yes	COLLECTION_SCOPED_TABLES loop (rename/re-home)	unproven	moveScopedTable
+taxonomy	topics	service/src/main/java/dev/nexus/service/db/CatalogRepository.java	12141	update	helper	-	collection_id	yes	COLLECTION_SCOPED_TABLES loop (rename/re-home)	unproven	moveScopedTable
 taxonomy	topics	service/src/main/java/dev/nexus/service/db/TaxonomyRepository.java	415	insert	jooq	-	collection_id	yes		require	insertTopic
 taxonomy	topics	service/src/main/java/dev/nexus/service/db/TaxonomyRepository.java	438	update	jooq	-	collection_id	yes		require	updateTopicLabel
 taxonomy	topics	service/src/main/java/dev/nexus/service/db/TaxonomyRepository.java	451	update	jooq	-	collection_id	yes		require	renameTopic
