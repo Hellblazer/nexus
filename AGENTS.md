@@ -13,14 +13,16 @@ Nexus is a Python 3.12+ CLI + persistent server for semantic search and knowledg
 ```bash
 uv sync                                  # install deps
 scripts/reinstall-tool.sh                # install nx CLI locally (preserves extras)
-uv run pytest -n auto                    # full unit suite (no API keys needed; auto-capped); hand full suites: rule 13
+uv run pytest tests/test_foo.py          # a single test or file runs locally
+lab-remote -c lab-l -- uv run python scripts/watched_pytest.py --stall 180 --status full.json -- uv run pytest -n auto   # full unit suite (no API keys needed; auto-capped), on a lab host; hand full suites: rule 13
 uv run pytest                            # serial fallback (debugging only)
 uv run pytest -m lint                    # O(repo) meta-tests (out of hot loop, PR-gated in CI)
-uv run pytest -n auto $(uv run python scripts/select_affected_tests.py --base origin/develop)   # before a push: the tests your diff can affect
+lab-remote -- uv run python scripts/watched_pytest.py --stall 180 --status affected.json -- uv run pytest -n auto $(uv run python scripts/select_affected_tests.py --base origin/develop)   # before a push: the tests your diff can affect
 uv run pytest -m integration             # E2E (requires .env from .env.example)
 uv sync && scripts/reinstall-tool.sh && nx --version    # after edits
 ```
 
+- On a Mac laptop an `-n` run with the engine substrate is refused (`tests/conftest.py` `_refuse_heavy_laptop_run`; nexus-tvt6u). Start `lab-remote` from inside your worktree as a background command with its output in a file, and add `--fetch <status file>` to bring the status back; `NX_LOCAL_HEAVY=1` is the opt-out for a run that needs this machine's credentials, `claude` or `bd`. Full text: [test-running](docs/agents/test-running.md).
 - `-n auto` caps itself to the box's SysV shared-memory budget (each xdist worker holds a segment) and, inside a lab-run grant, to the grant's memory (4 GiB a worker; lab-l runs 12, and a full suite at more workers goes on lab-xl). A wall of substrate setup errors means look at `ipcs -m` before the diff; `NX_XDIST_NO_CAP=1` opts out.
 - After any pull/rebase or edit touching `service/` (a Java comment or changelog XML counts; the gate is mtime-keyed), run `scripts/build-gate-jar.sh`. Session start refuses with exit 75 on a stale jar. Never backdate mtimes.
 - Unit tests use `InMemoryVectorClient` + bundled ONNX MiniLM (no keys, no network); engine-substrate tests self-provision a local service or skip. Test-authoring directives live in [`tests/AGENTS.md`](tests/AGENTS.md). Full text: [test-running](docs/agents/test-running.md).
