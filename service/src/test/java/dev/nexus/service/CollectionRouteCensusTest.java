@@ -324,9 +324,9 @@ class CollectionRouteCensusTest {
         assertThat(sites).as("the gc_audit record route's read is found, in the repository (SB3)")
             .contains("CatalogRepository.java#recordGcAudit#collection");
         assertThat(sites).as("the document routes' reads are found, in the repository")
-            .contains("CatalogRepository.java#upsertDocument#physical_collection",
-                "CatalogRepository.java#registerDocumentWithOutcome#physical_collection",
-                "CatalogRepository.java#resolveOrRegister#physical_collection");
+            // upsertDocument and registerDocumentWithOutcome no longer read the label from the request map for an INSERT value (P4.1 step 4, Phase E, nexus-p2m1x.35: the writers name
+            // physical_collection_id alone and DocumentCollectionRef.normalize reads the label once); resolveOrRegister still does
+            .contains("CatalogRepository.java#resolveOrRegister#physical_collection");
         assertThat(unaccounted).as("a repository method reads a collection field from a request map that no row's repo entry "
             + "or exclusion of CollectionRouteCensus names").isEmpty();
         assertThat(sites).as("every exclusion names a method that still reads its field").containsAll(excluded);

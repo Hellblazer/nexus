@@ -8,7 +8,6 @@
 # conflict branches). They write a constant '' (or EXCLUDED of it) for a highlight that has no collection, while document_highlights.collection exists (RDR-229 P4.1 A3b),
 # never a collection label, so a rename cannot hide there; they are listed here so the scan's blind spot is on record.
 # Format: <file> | <count> | <site text> | <reason>
-CatalogRepository.java | 3 | .set(CATALOG_DOCUMENTS.PHYSICAL_COLLECTION, EX_DOC_PCOLL) | document upserts and imports: the document's own collection
 CatalogRepository.java | 1 | .set(GC_AUDIT.COLLECTION, auditLabel) | the gc audit row names the collection it audited, by the current label of the registry row the delete locked
 CollectionMint.java | 1 | .set(CATALOG_COLLECTIONS.NAME, choice.label()) | a mint names a NEW registry row (an insert), not a rename of an existing one
 TelemetryRepository.java | 1 | .set(HOOK_FAILURES.COLLECTION, str(collection)) | hook failure imports carry their own collection
