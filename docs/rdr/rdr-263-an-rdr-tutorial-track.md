@@ -561,8 +561,9 @@ says go.
    and the gate record `001-gate-latest` is written as the verdict tool prints it, each
    with a `created:` line (gate skill `:260`, `:271`): on the free path the lesson writes
    both records and writes each `created:` line first, and on the paid path the skill
-   writes them (the lesson answers its question about proceeding with the unverified
-   assumption with yes, and declines the T3 copy) and the lesson writes the `created:` lines as soon as the skill returns,
+   writes them (the learner answers the skill's question about proceeding with the unverified
+   assumption, and the lesson never answers it; a no stops the gate at Layer 2 with nothing written, and the
+   lesson takes the free path; the T3 copy is a skill step the track skips) and the lesson writes the `created:` lines as soon as the skill returns,
    before it reports the result. On the paid path the lesson also lists project
    `<sandbox>` (`memory_get` with an empty title) and writes a `created: memory
    <sandbox>/<title>` line for each title there, because the critic may write its own
@@ -587,8 +588,11 @@ says go.
    then edit only the site the finding names, a one-line diff (the Implementation Plan's
    80 becomes 40, since line 72 already agrees with the program), then commit by path and
    write the commit's hash into the entry's `commits:` field. The lesson stops before the
-   rest of step 5, whose three-run fix check is lesson 5's opt-in. On the paid path the
-   lesson works from the Critical the critic raised, which may not be this one. Check: the
+   rest of step 5, whose three-run fix check is lesson 5's opt-in. The lesson picks the planted
+   Critical by content (the one setting the 40 against the 80, or whose `Sites:` name those
+   sections or lines 72 and 115); if the critic missed it, the lesson still fixes the planted
+   site, labelled as not a critic finding, and reports the critic's Criticals as open. The track
+   never fixes another Critical, a stated departure from rdr-fix's rule that every Critical is fixed. Check: the
    diff touches only the named site (`git diff --stat`, and the hunk header in
    `git show` of the commit), and the entry's quote
    precedes the commit in the record.
@@ -628,10 +632,13 @@ says go.
 6. **Accept, on the fixture copy.** Do: commit the fixture copy as RDR 002; write its
    RDR record and its labelled round-1 fixture critique; run the verdict tool on that
    critique and write the gate record as the tool prints it, a round-1 PASSED record;
-   and regenerate the README index so that it has a row for 002 (rdr-create Step 5).
+   and regenerate the README index so that it has a row for 002 (rdr-create Step 5), with the
+   file link in the ID cell, which `set-status` matches by, and checked before the flip.
    Accept needs no fix check for that record [263-research-27]. Then run
    `/conexus:rdr-accept 002`: its checks pass on that record, and it flips the status
-   with `nx rdr set-status 002 accepted`. The lesson leaves the flip staged and does not
+   with `nx rdr set-status 002 accepted`, which writes the file before it looks for the row; if the
+   row is not found, a second flip changes nothing, so the lesson writes `Accepted` into the row's
+   Status cell by hand. The lesson leaves the flip staged and does not
    commit it, and stops after accept. The fixture copy's plan has
    one step-like subheading, below accept's threshold of two (`rdr-accept-checklist/SKILL.md:65`),
    so accept asks the planning handoff question as an opt-out [263-research-29]. The lesson
@@ -740,7 +747,7 @@ checks them first:
   (`research_add.lua:53`, Key Discoveries).
 - T3: the track's own steps write none. Lesson 7 declines the post-mortem offer (step 6,
   a `store_put`) and skips the reindex (step 5), the two steps of the Abandoned flow that
-  touch T3 [263-research-20]. Lessons 3 and 5 decline the gate skill's optional T3 copy
+  touch T3 [263-research-20]. Lessons 3 and 5 skip the gate skill's optional T3 copy
   of a critique (`rdr-gate-checklist/SKILL.md:260`, `:272`, `:328`), and research entries
   skip the optional catalog link (`rdr-research/SKILL.md:63-72`) [263-research-28]. That
   census stops at the track's steps: a real critic run (the lesson 3 paid yes, or the
@@ -1179,7 +1186,9 @@ handoff is declined and shown, and the Abandoned close flow runs no bead command
 - **Scenario**: Lesson 3 with the paid yes given. **Verify**: exactly one critic run;
   the verdict is BLOCKED with `critical_count` of at least 1, and the Check requires no
   more than that. The run records the critic's Critical count and whether it named the
-  contradiction, which is the check of A6.
+  contradiction, which is the check of A6. Every gate question reaches the learner and is
+  answered by the learner; a learner's no to the assumption question stops the gate with
+  nothing written, and the free path runs as round 1.
 - **Scenario**: Lesson 3 paid run raises no Critical, then the free retry. **Verify**: the
   paid Check fails (`critical_count` of 0) and `lesson_done: 3` is not written; before the
   free path starts, the lesson deletes by exact title the paid run's critique, its gate
@@ -1189,7 +1198,10 @@ handoff is declined and shown, and the Abandoned close flow runs no bead command
 - **Scenario**: Lesson 4 on the free path dispatches nothing. **Verify**: zero agent runs
   in the transcript. The lesson runs steps 1 to 4 of `/conexus:rdr-fix 001` and stops
   before step 5, whose three-run fix check is lesson 5's opt-in; the research entry and
-  the commit exist and the diff touches only the named site.
+  the commit exist and the diff touches only the named site. When the critic raised a
+  Critical other than the planted one, or missed the planted one, the lesson fixes the
+  planted site only and reports the others as open, and lesson 5 warns before the re-gate
+  opt-in that a real re-gate will likely block on an open Critical.
 - **Scenario**: Lesson 4 edits a site the finding does not name. **Verify**: the lesson's
   check fails on the diff.
 - **Scenario**: Lesson 5 on a first pass (not opted in). **Verify**: no dispatch; the
@@ -1207,7 +1219,7 @@ handoff is declined and shown, and the Abandoned close flow runs no bead command
   shown, not run. **Verify**: the output labels the copy and its records as fixtures; no
   planner dispatch, no `nx_plan_audit` or `nx_enrich_beads` call and no `bd` command in
   the transcript; the output prints the chain a yes would have run, marked as not run,
-  with the real-repository pointer; `nx rdr set-status 002 accepted` succeeds and changes the file, the README
+  with the real-repository pointer; the README row is checked for the file link before the flip, and `nx rdr set-status 002 accepted` succeeds and changes the file, the README
   and the T2 record; the copy's gate record is round 1 with no `prior:` chain, and no
   fix-check record exists for it.
 - **Scenario**: Lesson 7 on the fixture copy. **Verify**: zero critic dispatches and no
@@ -1431,3 +1443,4 @@ Recorded in T2 `nexus/sam-ruling-rdr263-design-r2-2026-12-05` (Sam, 2026-12-05 a
 - 2026-12-06: wording to reviewed code (grant 3): bead nexus-c3y18.15.8 review rounds.
 - 2026-12-06: wording to the reviewed lessons (grant 3, bead nexus-c3y18.15.10): 1a copies the programs and takes the T3 baseline, 1b's fixed answers and two-name check, lesson 2's steps 1 and 2 and verbatim lines, lesson 3's retry and acknowledged-assumption yes, lesson 4's steps 1 to 4 and `commits:`, lesson 5's consent order and failure stop, lesson 6's staged flip, lesson 7's stop rule and T3 comparison. The A5 risk mitigation changed from a second fix round as an explicit step to no second fix round in lesson 5, on Sam's ruling (T2 `nexus/sam-ruling-rdr263-a5-no-second-fix-round-2026-12-06`).
 - 2026-12-06: wording to the reviewed implementation (grant 3, bead nexus-c3y18.15.11): RDR-262's RDR-authoring boundary cited at `:181`, `:581` and `:641`, and a Relationship row for the live course; lesson 1a's copy and 1b's commit of `greet` and `vendor/split_lines`; the fixture copy's `reviewed-by: self` and lesson 7's diff-filter output; the T2 bound, the T3 check and the one read-only `bd list`; A5, the Risk row and the cost text for lesson 5's opt-in first, with a real re-gate as round 2; the progress-note fallback and `<sandbox>`; the rdr-close body-change check (bead nexus-8qmom); the four drift-test files and the fixture checks; Test Plan scenarios for lesson 4, the paid-then-free retry, the fallback and the T3 and T2 comparisons; the link step, the RDR-262 eval re-run and the website link after the release. A6 stays unticked until the clean-account run.
+- 2026-12-07: wording to the reviewed lessons (grant 3, bead nexus-c3y18.15.4): the learner answers the assumption question and the T3 copy is a skipped skill step, lesson 4's planted-Critical rule (by content, a missed one still fixed, no other Critical fixed), lesson 5's open-Critical warning, and lesson 6's row check before the flip with the by-hand recovery.
