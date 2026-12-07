@@ -143,4 +143,43 @@ class A5SharedLabelRegistryTest extends SharedLabelTestBase {
 
         assertThat(types).containsEntry(s.label(), "knowledge");
     }
+
+    // ---- CollectionTombstones.alreadySupersededTo: the successor by id -----------------------------------------------------------
+
+    /**
+     * A source S retired to successor t (label X); t is retired in turn and a new collection n bears X. A retry of "supersede S by X" by label is not a
+     * retry of what was done: S points at t, and the label names n. Comparing the successor's current label text (X, the same text) answered
+     * ALREADY_SUPERSEDED; the ids differ.
+     */
+    @Test
+    void aRetryByLabelIsNotTheSameSupersedeWhenTheSuccessorsLabelNowNamesAnotherRow() throws Exception {
+        String successorLabel = label("as-succ");
+        long t = registerLive(successorLabel, "as-owner-t");
+        long s = registerLive(label("as-src"), "as-owner-s");
+        String srcLabel = su(d -> d.select(CATALOG_COLLECTIONS.NAME).from(CATALOG_COLLECTIONS)
+            .where(CATALOG_COLLECTIONS.TENANT_ID.eq(TENANT)).and(CATALOG_COLLECTIONS.COLLECTION_ID.eq(s)).fetchOne(CATALOG_COLLECTIONS.NAME));
+        retire(s, t, successorLabel);   // S is superseded by t
+        retire(t);                      // t is retired, no successor
+        registerLive(successorLabel, "as-owner-n");   // a new collection n bears X
+
+        assertThatThrownBy(() -> tenantScope.withTenant(TENANT, ctx -> CollectionTombstones.supersede(ctx, TENANT, srcLabel, s, successorLabel, null,
+            org.jooq.impl.DSL.currentOffsetDateTime(), Gate3.never())))
+            .as("S is retired to t, not to the row X names now")
+            .isInstanceOf(CollectionRetiredIdException.class);
+    }
+
+    @Test
+    void aRetryByLabelOfTheSameSupersedeIsStillAnsweredAsAlreadyDone() throws Exception {
+        String successorLabel = label("as2-succ");
+        long t = registerLive(successorLabel, "as2-owner-t");
+        long s = registerLive(label("as2-src"), "as2-owner-s");
+        String srcLabel = su(d -> d.select(CATALOG_COLLECTIONS.NAME).from(CATALOG_COLLECTIONS)
+            .where(CATALOG_COLLECTIONS.TENANT_ID.eq(TENANT)).and(CATALOG_COLLECTIONS.COLLECTION_ID.eq(s)).fetchOne(CATALOG_COLLECTIONS.NAME));
+        retire(s, t, successorLabel);
+
+        int n = tenantScope.withTenant(TENANT, ctx -> CollectionTombstones.supersede(ctx, TENANT, srcLabel, s, successorLabel, null,
+            org.jooq.impl.DSL.currentOffsetDateTime(), Gate3.never()));
+
+        assertThat(n).as("the retry of what was done changes nothing").isEqualTo(CollectionTombstones.ALREADY_SUPERSEDED);
+    }
 }
