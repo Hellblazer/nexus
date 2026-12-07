@@ -96,6 +96,18 @@ class PciBootWorkTest {
         }
     }
 
+    /**
+     * What the appender has caught so far, copied under the appender's own lock. {@code ListAppender.list} is a plain
+     * list that the sampler thread appends to through {@code AppenderBase.doAppend}, which is {@code synchronized} on
+     * the appender; streaming the live list while a tick logs throws ConcurrentModificationException (the develop red
+     * on 934aa3cf2e, nexus-p2m1x.35).
+     */
+    private List<ILoggingEvent> logged() {
+        synchronized (logs) {
+            return List.copyOf(logs.list);
+        }
+    }
+
     private Step step() {
         return registry.snapshot().isEmpty() ? null : registry.snapshot().get(0).step();
     }
@@ -287,11 +299,11 @@ class PciBootWorkTest {
             await(() -> step() != null && step().done() != null && step().done() == 10L, "first value");
 
             script.set(new SQLException("connection refused", "08001"));
-            await(() -> logs.list.stream().anyMatch(e -> e.getFormattedMessage().contains("boot_work_sample_failed")),
+            await(() -> logged().stream().anyMatch(e -> e.getFormattedMessage().contains("boot_work_sample_failed")),
                 "the failure line");
             Thread.sleep(200);   // several failing ticks
             assertThat(step()).as("last value kept").isEqualTo(new Step("p1", 10L, 100L, "blocks"));
-            assertThat(logs.list.stream().filter(e -> e.getLevel() == Level.WARN
+            assertThat(logged().stream().filter(e -> e.getLevel() == Level.WARN
                 && e.getFormattedMessage().contains("boot_work_sample_failed"))).hasSize(1);
 
             script.set(Optional.of(new BuildProgress("p2", 20, 100, 0, 0)));
@@ -359,7 +371,7 @@ class PciBootWorkTest {
         release.countDown();
         Thread.sleep(300);
 
-        assertThat(logs.list.stream().filter(e -> e.getFormattedMessage().contains("boot_work_sample_failed")))
+        assertThat(logged().stream().filter(e -> e.getFormattedMessage().contains("boot_work_sample_failed")))
             .as("a build that ended is not a failed sample, at any level").isEmpty();
     }
 
