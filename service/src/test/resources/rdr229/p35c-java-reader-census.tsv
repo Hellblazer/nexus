@@ -193,9 +193,9 @@ service/src/main/java/dev/nexus/service/db/QuarantineOrigin.java	100	chunks	meta
 service/src/main/java/dev/nexus/service/db/QuarantineOrigin.java	261	catalog_collections	name	expr	alias	-
 service/src/main/java/dev/nexus/service/db/QuarantineOrigin.java	279	chunks	metadata.origin_collection	expr	bound	-
 service/src/main/java/dev/nexus/service/db/QuarantineOrigin.java	300	catalog_collections	name	where	jooq	-
-service/src/main/java/dev/nexus/service/db/QuarantineOrigin.java	346	catalog_collections	name	select	alias	-
-service/src/main/java/dev/nexus/service/db/QuarantineOrigin.java	428	catalog_collections	name	where	jooq	-
-service/src/main/java/dev/nexus/service/db/QuarantineOrigin.java	451	chunks	metadata.origin_collection	where	bound	-
+service/src/main/java/dev/nexus/service/db/QuarantineOrigin.java	351	catalog_collections	name	select	alias	-
+service/src/main/java/dev/nexus/service/db/QuarantineOrigin.java	433	catalog_collections	name	where	jooq	-
+service/src/main/java/dev/nexus/service/db/QuarantineOrigin.java	456	chunks	metadata.origin_collection	where	bound	-
 service/src/main/java/dev/nexus/service/db/ReembedJobHold.java	46	?	source_collection	expr	literal	0 candidate tables in the statement
 service/src/main/java/dev/nexus/service/db/ReembedJobHold.java	47	reembed_jobs	target_collection	expr	literal	-
 service/src/main/java/dev/nexus/service/db/RegistryLive.java	326	catalog_collections	superseded_by	expr	alias	-
