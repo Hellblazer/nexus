@@ -13,10 +13,11 @@ belong. The row is a warning while a duplicate exists and is absent otherwise: a
 (it is what holds it back), no duplicate means the index exists or waits only for the move, and the data-move rows
 already show a move that is open, blocked or failed.
 
-A second warning covers an index that is absent with nothing else naming why. ``GET /v1/status`` carries
+A second row covers an index that is absent with nothing else naming why; since nexus-f3yqd.6 F38 (Sam 2026-12-07) it is
+informational, not a warning, because engine 0.1.208 makes this every fresh install's first-boot state. ``GET /v1/status`` carries
 ``collection_tuple_index_present`` (an ``[additive]`` boolean); when it is ``false``, no duplicate is held by the catalog
-listing, and ``boot_work`` has no re-own entry, no ``rdr229-restart`` notice and no other RDR-229 move, the row is still a
-warning and says what to do (nexus-p2m1x.48): the engine builds the index at its next start, and the row names the restart
+listing, and ``boot_work`` has no re-own entry, no ``rdr229-restart`` notice and no other RDR-229 move, the row says what to
+do (nexus-p2m1x.48): the engine builds the index at its next start, and the row names the restart
 command. That is the window on a fresh install between the moves finishing (the re-own move completes seconds after boot 1,
 after the Liquibase walk skipped the changeset; it is outside the scope of ``vectors-087-2``, the step that completes the
 stamp moves in the walk, Sam 2026-12-04) and the first restart, which no ``rdr229-restart`` notice covers because every
@@ -122,7 +123,7 @@ def _explains_the_wait(entry_id: str) -> bool:
 
 
 def check_collection_tuples(rows: object = _UNSET, engine_status: object = None) -> list[HealthResult]:
-    """The duplicate warning, and the unexplained-wait warning; no row for either when neither applies.
+    """The duplicate warning, and the informational unexplained-wait row; no row for either when neither applies.
 
     The duplicate row names every duplicated live tuple (the first few in full, the rest counted). *rows* is the registry
     listing (``reader.list_collections()``); left unset, this reads it. A registry that cannot be read gives no row: an
@@ -166,11 +167,16 @@ def check_collection_tuples(rows: object = _UNSET, engine_status: object = None)
 def _index_wait_row() -> HealthResult:
     from nexus.corpus import _SERVICE_RESTART_COMMAND  # noqa: PLC0415 — deferred to avoid circular import
 
+    # Informational, not a warning (nexus-f3yqd.6 F38, Sam 2026-12-07): since engine 0.1.208 a fresh install finishes
+    # every data move on its first boot, so boot_work is empty and this is the normal state until the first restart.
+    # /v1/status carries no field that tells a first boot from a restart whose index build failed, so both read the
+    # same; the boot-log line is in the detail as well as the fix text for the second.
     return HealthResult(
-        label=INDEX_WAIT_LABEL, ok=False, warn=True,
+        label=INDEX_WAIT_LABEL, ok=True, warn=False,
         detail=(
-            "the engine's live-tuple unique index is absent, no live tuple is shared and the re-own move "
-            f"({REOWN_MOVE_LABEL}) is neither open nor failed: the engine builds the index at its next start"
+            "the engine's live-tuple unique index is not built yet and no live tuple is shared: the engine builds it at "
+            "its next start (a fresh install or an upgrade shows this until its first restart; if it is still absent after "
+            "a restart, read the engine's boot log for changeset collections-001-2)"
         ),
         fix_suggestions=[
             f"Restart the engine: {_SERVICE_RESTART_COMMAND}. The re-own move has completed, so the changeset "

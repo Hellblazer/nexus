@@ -141,13 +141,19 @@ def _wait_rows(rows: list[dict], status: object) -> list:
     return [r for r in check_collection_tuples(rows, engine_status=status) if r.label == INDEX_WAIT_LABEL]
 
 
-def test_index_absent_no_duplicate_no_open_move_is_a_warning_that_points_at_the_boot_log() -> None:
+def test_index_absent_no_duplicate_no_open_move_is_informational_and_still_points_at_the_boot_log() -> None:
+    # nexus-f3yqd.6 F38 (Sam 2026-12-07, nexus/sam-ruling-870-battery-reds-2026-12-07): since engine 0.1.208 a fresh
+    # install finishes every data move on its first boot, so boot_work is empty and nothing names the wait; the index
+    # builds at the next start. The row says so without a warning. Accepted trade-off: a restart whose index build
+    # failed reads the same; the boot-log line stays for it.
     (r,) = _wait_rows([_row("docs__a")], _status(False))
 
-    assert r.ok is False and r.warn is True and r.fatal is False
+    assert r.ok is True and r.warn is False and r.fatal is False
+    assert "next start" in r.detail and "first restart" in r.detail
+    assert "unique index" in r.detail.lower()
+    assert "boot log" in r.detail and "collections-001-2" in r.detail
     joined = " ".join(r.fix_suggestions)
     assert "boot log" in joined and "collections-001-2" in joined
-    assert "unique index" in r.detail.lower()
 
 
 def test_index_present_is_no_row() -> None:
@@ -301,8 +307,9 @@ def test_a_duplicate_still_wins_over_a_pending_restart() -> None:
 # ── after the moves finish, before the first restart (nexus-p2m1x.48) ─────────────────────────────────────────────────
 # marginalia's cold install of engine-service-v0.1.202: boot 1 skips collections-001-2 (the re-own move was still running
 # at the Liquibase walk), every RDR-229 move then completes and boot_work is [] at every capture, and rdr229-restart is
-# never posted (every P3.5b changeset applied at boot 1). Boot 2 builds the index. In that window the row stays a warning
-# but names the restart; the boot log is the second suggestion, for an index still absent after a restart.
+# never posted (every P3.5b changeset applied at boot 1). Boot 2 builds the index. In that window the row names the restart
+# and, since F38 (Sam 2026-12-07; engine 0.1.208 makes this every fresh install's first boot), is informational, not a
+# warning; the boot log is the second suggestion, for an index still absent after a restart.
 
 
 def test_the_window_between_the_moves_finishing_and_the_first_restart_says_the_engine_builds_the_index_at_its_next_start() -> None:
@@ -310,7 +317,7 @@ def test_the_window_between_the_moves_finishing_and_the_first_restart_says_the_e
 
     (r,) = _wait_rows([_row("docs__a")], _status(False, []))  # boot2-pre-restart: index absent, boot_work [], no duplicate
 
-    assert r.ok is False and r.warn is True and r.fatal is False
+    assert r.ok is True and r.warn is False and r.fatal is False
     assert "next start" in r.detail and "waits for a reason nothing here names" not in r.detail
     assert _SERVICE_RESTART_COMMAND in r.fix_suggestions[0]
     assert "boot log" in r.fix_suggestions[1] and "collections-001-2" in r.fix_suggestions[1]
