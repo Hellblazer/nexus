@@ -47,7 +47,8 @@ final class PciLeafCounting {
     /**
      * Rows of {@code collection} on the leaf's (model, tenant) key, stopped at {@code cap + 1}, for a caller that holds the registry row: once
      * {@code gate3} holds, the rows are read by {@code collectionId} itself, with no label to resolve (RDR-229 P4.0 stage B, nexus-p2m1x.34). A null id
-     * is no collection and counts zero, never a fall back to the name. Before the gate holds, the name path ({@link Gate3#never()}).
+     * is no collection and counts zero, never a fall back to the name. Before the gate holds, the name path ({@link Gate3#never()}): the chunk rows' own name
+     * column, since no row is stamped yet.
      *
      * <p>The probe's explicit {@code tenant_id} predicate is REQUIRED for correctness: the admin role reads every tenant's chunks
      * ({@code chunks_gate_probe_owner_read}, vectors-029), so without it a same-named collection of another tenant would be added to the count and a
@@ -74,9 +75,27 @@ final class PciLeafCounting {
         return n == null ? 0 : n;
     }
 
-    /** The name path: the probe's statement over the name predicate. */
+    /**
+     * The name path, the count before gate 3: the chunk rows' own name column, in the probe's statement shape (the model, the tenant, the key,
+     * {@code LIMIT cap + 1} under a count; {@link PgVectorRepository#probeSelectedRowsQuery}). It does NOT go through that probe: P4.0 stage B made the
+     * probe resolve a name to registry ids, and before the stamp moves run every chunk's {@code collection_id} is NULL, so every collection counted
+     * zero and no per-collection index was built until the stamps finished (nexus-p2m1x.34). The probe's other caller, the router, runs behind the
+     * boot floor and keeps its id-only read.
+     *
+     * <p>A deliberate pre-latch name read, listed as such ({@code p35c-java-reader-dispositions.tsv}). It is reached only while
+     * {@link Gate3#holds()} is false, and the P4.1 drop of the name column registers only after the gate 3 latch row exists
+     * ({@code P41DropConditions}), so it never runs on a post-drop schema.
+     */
     private static int countByName(DSLContext tx, int dim, String collection, String model, String tenant, int cap) {
-        Integer n = PgVectorRepository.probeSelectedRowsQuery(tx, dim, CollectionSelector.byName(java.util.List.of(collection)), model, tenant, cap)
+        DimTables.ChunkTable ch = DimTables.CHUNKS.get(dim);
+        Integer n = tx.selectCount()
+            .from(tx.selectOne()
+                .from(ch.table())
+                .where(ch.embeddingModel().eq(model))
+                .and(ch.tenantId().eq(tenant))
+                .and(ch.collection().eq(collection))
+                .limit(cap + 1)
+                .asTable("probe"))
             .fetchOne(0, Integer.class);
         return n == null ? 0 : n;
     }
