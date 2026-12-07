@@ -51,6 +51,15 @@ import static org.assertj.core.api.Assertions.assertThat;
  * rebuilt weak, and the serving ef is pinned low ({@value #EF_FLOOR}) so that a few thousand rows leave a graph this weak room
  * to be wrong, as 110 thousand rows do at production's m 16 and ef 600. The first test says it plainly: the fixture's canary
  * reads red before and after the REINDEX, and green on a strong index of the same rows (the control).
+ *
+ * <p><b>Why the floor is {@value #EF_FLOOR} (nexus-p2m1x.35).</b> An HNSW build is not repeatable (pgvector draws each row's
+ * level at random, serial or parallel), so a strong graph is green only as often as its walks clear the ring's hardest query.
+ * When one does not, the miss is a cliff: that query's page reads recall 0.000, top-1 absent, at every ef below a threshold and
+ * 1.000 from it on. Measured on chas and qwent over this fixture's rows and ring: at ef 40, (16,64) builds read red 19 times in
+ * 380 (one query each, mean 0.94 to 0.98, the develop 838ac9c9d2 red's shape) and (16,100) once in 220; every red graph's
+ * threshold was ef 80 or 100 (12 of 12), so strong builds at ef 60 and 80 still read red (2 in 120, 2 in 360). At 120 the strong
+ * builds read green 240 of 240 and (4,8) red 80 of 80 at mean 0.30 to 0.82; at 160, green 240 of 240 and (4,8) red at means up to
+ * 0.93. 120 is also the canary's widest page ({@link PciCanaryPolicy#EXACT_K}), so every page of a run walks at the same ef.
  */
 @Tag("integration")
 class PciRedRemedyIntegrationTest extends PciIdIndexSupport {
@@ -59,15 +68,15 @@ class PciRedRemedyIntegrationTest extends PciIdIndexSupport {
     static final int ROWS = Integer.getInteger("enew7.rows", 8000);
     static final int WEAK_M = Integer.getInteger("enew7.weak.m", 4);
     static final int WEAK_EF_CONSTRUCTION = Integer.getInteger("enew7.weak.efc", 8);
-    static final int EF_FLOOR = Integer.getInteger("enew7.ef", 40);
+    static final int EF_FLOOR = Integer.getInteger("enew7.ef", 120);
     static final double OFF_SHARE = Double.parseDouble(System.getProperty("enew7.share", "0.05"));
     static final PciSettings ON = new PciSettings(true, B, 600, 16);
 
     /**
-     * The rebuild tests' target, set through the policy seam. Probed at this fixture's size (8000 rows, 384 dimensions, ef 40, 10
-     * off-manifold queries): (16,100) reads green; (16,64) is pgvector's default, which the anchor records as no build; and
-     * (20,80), (24,100) and (32,200) read {@code unmeasured index_not_used}, the planner pricing those graphs above a scan at
-     * this size.
+     * The rebuild tests' target, set through the policy seam. Probed at this fixture's size (8000 rows, 384 dimensions, 10
+     * off-manifold queries) at ef 40, the floor before nexus-p2m1x.35: (16,100) reads green; (16,64) is pgvector's default, which the
+     * anchor records as no build; and (20,80), (24,100) and (32,200) read {@code unmeasured index_not_used}, the planner pricing
+     * those graphs above a scan at this size.
      */
     static final PciCatalog.BuildParams STRONG = new PciCatalog.BuildParams(16, 100);
 
