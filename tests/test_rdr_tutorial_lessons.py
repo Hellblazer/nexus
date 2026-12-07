@@ -41,9 +41,15 @@ from tests.test_tutorial_lessons import HEADINGS, split_fences
 
 pytestmark = pytest.mark.lint
 
-_TEMPLATE_README = (
-    "# RDR Index\n\n## Index\n\n| ID | Title | Status | Type | Priority |\n|----|-------|--------|------|----------|\n"
-)
+_README_TEMPLATE = Path(__file__).resolve().parent.parent / "conexus" / "resources" / "rdr" / "README-TEMPLATE.md"
+
+
+def _template_readme() -> tuple[str, list[str]]:
+    """The shipped README template, cut after its table's separator row, and the header's cells."""
+    lines = _README_TEMPLATE.read_text(encoding="utf-8").splitlines()
+    head = next(i for i, ln in enumerate(lines) if ln.startswith("| ID"))
+    cells = [c.strip() for c in lines[head].strip().strip("|").split("|")]
+    return "\n".join(lines[: head + 2]) + "\n", cells
 
 _ID_TITLE = re.compile(r"^# Lesson (\d+[ab]?): \S", re.MULTILINE)
 
@@ -408,7 +414,8 @@ def test_t3_check_fails_only_on_a_new_collection_and_the_baseline_file_is_checke
 
 def test_lesson_6_gives_the_readme_row_form_that_set_status_matches() -> None:
     # `nx rdr set-status` finds a README row by the RDR's file name on the row; a row written without it is skipped,
-    # and the learner had to hand-edit it before the Check could pass. Run the real matcher on the row the lesson gives.
+    # and the learner had to hand-edit it before the Check could pass. Run the real matcher on the row the lesson gives,
+    # against the shipped README template's header.
     from nexus.commands.rdr import _update_readme_status_row  # noqa: PLC0415 - the matcher under test
 
     text = _lesson("6")
@@ -420,26 +427,94 @@ def test_lesson_6_gives_the_readme_row_form_that_set_status_matches() -> None:
     assert "updated README index row -> Accepted" in text and "README index row not found" in text
     import tempfile  # noqa: PLC0415
 
+    template, header = _template_readme()
+    status_col = header.index("Status")
     with tempfile.TemporaryDirectory() as d:
         readme = Path(d) / "README.md"
         readme.write_text(
-            _TEMPLATE_README + "| 001 | Where greet reads its greeting from | draft | Feature | Medium |\n" + row + "\n",
+            template + "| 001 | Where greet reads its greeting from | draft | Feature | Medium |\n" + row + "\n",
             encoding="utf-8",
         )
         assert _update_readme_status_row(
             readme, "002-where-greet-reads-its-greeting-from.md", "Accepted", frozenset({"draft", "accepted"})
         )
-        assert "| Accepted |" in readme.read_text(encoding="utf-8").splitlines()[-1]
+        last = readme.read_text(encoding="utf-8").splitlines()[-1]
+        cells = [c.strip() for c in last.strip().strip("|").split("|")]
+        assert len(cells) == len(header), last
+        assert cells[status_col] == "Accepted" and "| Draft |" not in last, last
 
 
-def test_lesson_4_fixes_the_planted_contradiction_and_leaves_any_other_critical_for_a_later_round() -> None:
+def _step(text: str, number: int) -> str:
+    """One numbered step of a lesson's Do: from `<n>. ` at the line start to the next numbered step or heading."""
+    m = re.search(rf"^{number}\. .*?(?=^\d+\. |^## |\Z)", text, re.MULTILINE | re.DOTALL)
+    assert m, number
+    return m.group(0)
+
+
+def test_lesson_6_checks_the_row_before_accept_and_names_the_by_hand_recovery() -> None:
+    # set-status writes the file before it looks for the row, so a second flip returns at the already-accepted check
+    # and never touches the row: the step must catch a bad row BEFORE the flip, and recover by hand after it.
+    step = _step(_lesson("6"), 5)
+    check = step.index("README.md")  # the row check reads the index
+    assert check < step.index("/conexus:rdr-accept 002"), "the row check comes before the flip"
+    assert "run the flip again" not in step
+    after = step[step.index("README index row not found") :]
+    assert "by hand" in after and "Accepted" in after and "second flip changes nothing" in after
+    assert "Status column" in after, "name the cell to write: the one under the header's Status column"
+
+
+def test_lesson_4_identifies_the_planted_critical_by_content_and_never_fixes_another() -> None:
     text = _lesson("4")
-    assert "If the gate raised more than one Critical" in text
-    assert "report each other Critical to the learner" in text and "leave it for a later round" in text
-    assert "fix only the one whose `Sites:` line names lines 72 and 115" in text
-    assert "work from the Critical the critic raised, which may not be this one" not in text  # replaced by the rule above
+    step = _step(text, 1)
+    # by content: the 40 against the 80, the two sections, or the two lines, in any form the critic writes them
+    for token in ("40", "80", "Technical Design", "Implementation Plan", "72", "115", "file:line", "range"):
+        assert token in step, token
+    assert "names lines 72 and 115" not in step  # the old literal match
+    # a miss: the planted site is still fixed, labelled, and the critic's Criticals stay open
+    assert "not a critic finding" in step and "steps 2 to 6" in step and "open" in step
+    # every other Critical is reported, in either case, and this track never fixes it
+    assert re.search(r"Report each other Critical[^.]*\.", step)
+    assert "later round" not in text and "never fixes it" in step and "cleanup removes it" in step
+    assert "fix-every-Critical" in step or "every Critical" in step  # the stated departure from rdr-fix's rule
+    assert "the finding of lesson 3" not in text  # the intro line names one Critical, not "the finding"
+    # the paid Check: the planted site, and nothing outside the Sites of a Critical that was fixed
+    paid = text[text.index("Pass on the paid path") :].split("\n\n")[0]
+    assert "planted site" in paid and "nothing outside" in paid and "fixed" in paid
 
 
+def test_lesson_5_warns_before_the_second_opt_in_when_lesson_4_left_a_critical_open() -> None:
+    text = _lesson("5")
+    opt = text[text.index("opt-in first") : text.index("Both paths start the same way")]
+    assert "lesson 4 reported" in opt and "Critical" in opt
+    assert "will likely block" in opt and "recommend declining" in opt
+    assert opt.index("will likely block") < opt.index("Second")  # said before the second opt-in is asked
+    assert "does not clear that Critical" in text  # on the free path the fixture's PASSED clears nothing
+
+
+def test_lesson_5_regate_shows_every_question_and_never_answers_one() -> None:
+    text = _lesson("5")
+    regate = text[text.index("**The re-gate, paid.**") : text.index("**Round 2 on the fixture")]
+    assert "shown to the learner as the skill asked it" in regate and "learner's own answer" in regate
+    assert "never answer one in the skill's arguments" in regate
+    assert "assumption" in regate and "again in round 2" in regate and "free" in regate
+    assert "Decline the optional T3 copy" not in text
+    assert "writes no T3" in regate or "write no T3" in regate
+
+
+def test_lesson_3_t3_copy_is_a_skipped_step_and_the_assumption_no_and_yes_are_exact() -> None:
+    three, track = _lesson("3"), _track()
+    paid = _step(three, 3).split("Paid path.")[1] if "Paid path." in three else three
+    assert "show that question too" not in three
+    assert "not a question" in paid and "skips" in paid and "writes no T3" in paid
+    assert "If the learner asks for it" in paid
+    # the track says the same thing in the same terms
+    assert "not a question" in track and "skip" in track[track.index("- T3:") : track.index("- Beads:")]
+    assert "decline the gate skill's optional T3 copy" not in track
+    # a learner no: the gate stopped at Layer 2, nothing was written, the free path from step 3
+    assert "stops the gate at Layer 2" in paid and "write no `created:` line" in paid and "free path from step 3" in paid
+    assert "only titles that exist" in three[three.index("retry") :]
+    # a learner yes: the model never writes acknowledged: true; the skill's own step does, after the yes
+    assert "never write `acknowledged: true`" in paid and "the skill's own step writes it" in paid
 def test_lesson_3_shows_every_gate_question_to_the_learner_and_waits_for_the_answer() -> None:
     text = _lesson("3")
     assert "Every question the gate asks the learner is shown to the learner as the skill asked it" in text

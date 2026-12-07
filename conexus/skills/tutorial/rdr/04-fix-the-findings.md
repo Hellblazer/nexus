@@ -2,9 +2,9 @@
 
 ## Do
 
-You fix the finding of lesson 3 with `/conexus:rdr-fix 001`, steps 1 to 4, and then commit. You stop before the rest of step 5, because step 5 dispatches the three-run fix check, and that is lesson 5's paid opt-in. This lesson dispatches no agent on either path. `<sandbox>` is the last `sandbox_dir:` line of the note. Where `<sandbox>` names a T2 project or a repository name (as in `<sandbox>_rdr`), it is the final component of that path.
+You fix one Critical of lesson 3, the planted contradiction, with `/conexus:rdr-fix 001`, steps 1 to 4, and then commit. You stop before the rest of step 5, because step 5 dispatches the three-run fix check, and that is lesson 5's paid opt-in. This lesson dispatches no agent on either path. `<sandbox>` is the last `sandbox_dir:` line of the note. Where `<sandbox>` names a T2 project or a repository name (as in `<sandbox>_rdr`), it is the final component of that path.
 
-1. Run `nx rdr preamble rdr-fix -- 001`. Show the Critical it prints, with its `Sites:` line. The steps below fix the planted contradiction. If the gate raised more than one Critical, fix only the one whose `Sites:` line names lines 72 and 115, report each other Critical to the learner with its `Sites:` line, and leave it for a later round: this lesson edits no other site, and a real re-gate in lesson 5 may still block on it. On the paid path, if no Critical names those two lines, the critic missed the planted one: work from the first Critical it raised and do the same steps for its own sites.
+1. Run `nx rdr preamble rdr-fix -- 001`. Show every Critical it prints, with its `Sites:` line. The steps below fix the planted contradiction. Identify it by content: it is the Critical that sets the 40 against the 80 (the Technical Design against the Implementation Plan), or whose `Sites:` line names those two sections or lines 72 and 115, written in any form (section names, a range, `file:line`, either line count). Fix that one with steps 2 to 6. If none of them is it, the critic missed the planted one: say so, and still fix the planted site with steps 2 to 6, labelled "not a critic finding", so that lesson 5's fixture claim that the limit is fixed stays true; the critic's Criticals stay open, and you report them. Report each other Critical to the learner with its `Sites:` line, in both cases. This track never fixes it, and cleanup removes it. This departs on purpose from the fix skill's rule that every Critical is fixed: a teaching track fixes one finding.
 2. Read the sources with tools, and show the output:
 
    ```text
@@ -45,7 +45,7 @@ nx memory get --project "<sandbox>_rdr" --title 001-research-3
 
 Pass on the free path is all of these: the `diff --stat` you showed names one file and says `1 insertion(+), 1 deletion(-)`; the `show -U0` hunk header is `@@ -115 +115 @@`, the one site that was wrong, and the changed line says 40; the log's top line is the new commit; the record `001-research-3` exists and its `commits:` line names that commit's hash. In this transcript the record was written before the edit, which is what "the entry precedes the commit" means.
 
-Pass on the paid path is the same, with the Critical the critic raised in place of the planted one: the `show -U0` hunk headers fall only on lines that the Critical's `Sites:` line names, and the entry quoted its sources before the edit.
+Pass on the paid path is the same: the `show -U0` hunk headers fall on the planted site, line 115, and on nothing outside the `Sites:` lines of any Critical you fixed, and the entry quoted its sources before the edit.
 
 A diff that touches any other line fails the lesson: undo it with the Undo below and redo step 4. Then write `lesson_done: 4` and `next: 5`.
 
