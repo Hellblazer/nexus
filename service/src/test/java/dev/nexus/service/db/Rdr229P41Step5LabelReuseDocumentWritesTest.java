@@ -17,7 +17,7 @@ import java.util.HashMap;
 import java.util.Map;
 
 /**
- * RDR-229 P4.1 step 5, DRAFT pending ask {@code p41-label-reuse-scope} (nexus-p2m1x.35): once a label is reused, what keeps the retired row empty is not a foreign
+ * RDR-229 P4.1 step 5, ask {@code p41-label-reuse-scope} (Sam ruled option 3, T2 {@code nexus/sam-ruling-p41-label-reuse-scope-2026-12-06}; nexus-p2m1x.35): once a label is reused, what keeps the retired row empty is not a foreign
  * key ({@code catalog_documents} has none to the registry) but the writers' own registry read: every document write resolves its collection through
  * {@link DocumentCollectionRef#normalize} or the label lookup first, and a retired row's id is refused there (the typed 409 {@code collection_superseded}) while its
  * label resolves to the live row. This pins that resolution after a reuse.

@@ -553,10 +553,10 @@ public final class ReembedHandler implements HttpHandler {
             target = u.name();
             action = "existing";
         } else if (decision instanceof Revive v) {
-            // The collection is the source of no lock-state job (decide refused otherwise). The upsert is the one
-            // verb that clears a supersession; it changes nothing else of an existing row.
-            catalog.upsertCollection(tenant, orderedMap(
-                "name", v.name(), "content_type", contentType, "owner_id", owner));
+            // The collection is the source of no lock-state job (decide refused otherwise). Since RDR-229 P4.1 step 5 the upsert no longer clears a
+            // supersession: a label only a tombstone holds gets a new live row, so the request carries the retired row's model and version, and the
+            // label-reuse guard may refuse it (409) while the retired row still has content.
+            catalog.upsertCollection(tenant, TargetSelection.reviveRequest(catalog.getCollection(tenant, v.name()), contentType, owner));
             target = v.name();
             action = "revived";
         } else {

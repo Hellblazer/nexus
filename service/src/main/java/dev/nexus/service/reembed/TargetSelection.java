@@ -334,6 +334,23 @@ public final class TargetSelection {
     }
 
     /**
+     * The upsert request that revives {@code targetRow}, a retired row that names this job's source. Before RDR-229 P4.1 step 5 the upsert re-registered the
+     * existing row; after it, a label only a tombstone holds gets a NEW live row, which needs a model and a model version. The request therefore carries the
+     * retired row's own recorded model and version (the target was chosen for the profile model, so the model is the profile's).
+     *
+     * @param targetRow the registry row of the target, as {@code CatalogRepository#getCollection} reads it
+     */
+    public static Map<String, Object> reviveRequest(Map<String, Object> targetRow, String contentType, String owner) {
+        Map<String, Object> request = new java.util.LinkedHashMap<>();
+        request.put("name", targetRow.get("name"));
+        request.put("content_type", contentType);
+        request.put("owner_id", owner);
+        request.put("embedding_model", targetRow.get("embedding_model"));
+        request.put("model_version", targetRow.get("model_version"));
+        return request;
+    }
+
+    /**
      * Refuse the start (a 409); {@code reason} names the row, its successor or the holding job. {@code retiredNoSuccessor} marks the refusal of
      * a retired row that names no live successor, which the wire carries as the {@code retired_no_successor} reason (RDR-229 R7).
      */

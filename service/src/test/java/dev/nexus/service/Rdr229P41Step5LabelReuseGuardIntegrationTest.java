@@ -16,6 +16,7 @@ import dev.nexus.service.db.Chash;
 import dev.nexus.service.jooq.binding.Vector;
 import dev.nexus.service.db.LabelHeldByRetiredContentException;
 import dev.nexus.service.db.TupleRepository;
+import dev.nexus.service.reembed.TargetSelection;
 import dev.nexus.service.tuples.TemplateRegistry;
 import org.jooq.DSLContext;
 import org.jooq.JSONB;
@@ -31,7 +32,7 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 
 /**
- * RDR-229 P4.1 step 5, DRAFT pending board ask {@code p41-label-reuse-scope} option A (nexus-p2m1x.35): on the schema step 5 leaves a tombstone and a live row may
+ * RDR-229 P4.1 step 5, ask {@code p41-label-reuse-scope} (Sam ruled option 3, T2 {@code nexus/sam-ruling-p41-label-reuse-scope-2026-12-06}; nexus-p2m1x.35): on the schema step 5 leaves a tombstone and a live row may
  * share a label, and twelve client sites send a retired row's label back (A8). So a label held by a RETIRED row that still has content (a chunk, a catalog document
  * or a topic under its id) is not given to a live row; a retired holder that has been emptied releases it.
  * <ul>
@@ -188,12 +189,17 @@ class Rdr229P41Step5LabelReuseGuardIntegrationTest {
      * which a committed row cannot reach (the draw skips every label a row holds).
      */
     private void plantRetiredHolderOnInsertOf(String label, long retiredId, boolean withContent) {
+        plantRetiredHolderOnInsertOf(label, retiredId, withContent, "'shadow-owner'");
+    }
+
+    /** As above, the retired row's owner given as a SQL expression ({@code NEW.owner_id} makes it the minted row's own owner, so the two share every attribute). */
+    private void plantRetiredHolderOnInsertOf(String label, long retiredId, boolean withContent, String ownerSql) {
         String doc = withContent
             ? "INSERT INTO nexus.catalog_documents (tenant_id, tumbler, title, physical_collection_id) VALUES (NEW.tenant_id, '1.1." + retiredId + "', 'shadow', " + retiredId + ");"
             : "";
         String function = "CREATE OR REPLACE FUNCTION nexus.p41_reuse_guard_shadow() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER AS $f$ BEGIN "
             + "INSERT INTO nexus.catalog_collections (tenant_id, collection_id, name, content_type, owner_id, embedding_model, model_version, lifecycle_state, superseded_by_id) "
-            + "VALUES (NEW.tenant_id, " + retiredId + ", NEW.name, 'knowledge', 'shadow-owner', NEW.embedding_model, 'v1', 'live', NEW.collection_id); "
+            + "VALUES (NEW.tenant_id, " + retiredId + ", NEW.name, 'knowledge', " + ownerSql + ", NEW.embedding_model, 'v1', 'live', NEW.collection_id); "
             + doc + " RETURN NULL; END $f$";
         String trigger = "CREATE TRIGGER p41_reuse_guard_shadow AFTER INSERT ON nexus.catalog_collections FOR EACH ROW "
             + "WHEN (NEW.name = '" + label + "' AND NEW.superseded_by_id IS NULL) EXECUTE FUNCTION nexus.p41_reuse_guard_shadow()";
@@ -501,10 +507,16 @@ class Rdr229P41Step5LabelReuseGuardIntegrationTest {
      * (a BEFORE INSERT trigger owned by the superuser): the window between an upsert's read of the registry, which found the live row, and its INSERT.
      */
     private void plantRetireWithContentBeforeInsertOf(String label, long liveId) {
+        plantRetireBeforeInsertOf(label, liveId, true);
+    }
+
+    private void plantRetireBeforeInsertOf(String label, long liveId, boolean withDocument) {
+        String document = withDocument
+            ? "INSERT INTO nexus.catalog_documents (tenant_id, tumbler, title, physical_collection_id) VALUES (NEW.tenant_id, '1.1." + liveId + "', 'retired with content', " + liveId + "); "
+            : "";
         sql("CREATE OR REPLACE FUNCTION nexus.p41_reuse_guard_retire() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER AS $f$ BEGIN "
             + "UPDATE nexus.catalog_collections SET superseded_by_id = collection_id WHERE tenant_id = NEW.tenant_id AND collection_id = " + liveId + "; "
-            + "INSERT INTO nexus.catalog_documents (tenant_id, tumbler, title, physical_collection_id) VALUES (NEW.tenant_id, '1.1." + liveId + "', 'retired with content', " + liveId + "); "
-            + "RETURN NEW; END $f$");
+            + document + "RETURN NEW; END $f$");
         sql("CREATE TRIGGER p41_reuse_guard_retire BEFORE INSERT ON nexus.catalog_collections FOR EACH ROW "
             + "WHEN (NEW.name = '" + label + "' AND NEW.superseded_by_id IS NULL) EXECUTE FUNCTION nexus.p41_reuse_guard_retire()");
     }
@@ -529,6 +541,72 @@ class Rdr229P41Step5LabelReuseGuardIntegrationTest {
         assertThat(rowsOfLabel(label)).as("the transaction rolled back: the row the upsert read is still the one row").isEqualTo(1);
         assertThat(liveRowsOfLabel(label)).as("and it is still live").isEqualTo(1);
         assertThat(contentRows(liveId)).as("the document the trigger wrote went with it").isZero();
+    }
+
+    // -- (f1) the row-derived sibling arm survives the registering row ----------------------------------------------------------
+
+    /**
+     * A quarantine collection NOT named {@code quarantine-<label>}, with the attributes of a registration of {@code owner} (its owner, the model and version, and the
+     * {@code quarantine-} content type), holding one untagged chunk: it is the retired row's only by the row-derived sibling arm of {@link QuarantineOrigin}, which a
+     * live row of the same attributes suppresses. The row the registering INSERT just wrote is exactly such a row.
+     */
+    private long untaggedSiblingByAttributes(String owner) {
+        long q = nextId();
+        env.su(ctx -> {
+            ctx.insertInto(CATALOG_COLLECTIONS)
+                .set(CATALOG_COLLECTIONS.TENANT_ID, TENANT).set(CATALOG_COLLECTIONS.COLLECTION_ID, q).set(CATALOG_COLLECTIONS.NAME, "quarantine-sibling-" + q)
+                .set(CATALOG_COLLECTIONS.CONTENT_TYPE, "quarantine-knowledge").set(CATALOG_COLLECTIONS.OWNER_ID, owner)
+                .set(CATALOG_COLLECTIONS.EMBEDDING_MODEL, MODEL).set(CATALOG_COLLECTIONS.MODEL_VERSION, "v1")
+                .set(CATALOG_COLLECTIONS.LIFECYCLE_STATE, "quarantine").execute();
+            ctx.insertInto(CHUNKS).set(CHUNKS.TENANT_ID, TENANT).set(CHUNKS.CHASH, Chash.fromHex(String.format("%064x", q)).toBytes())
+                .set(CHUNKS.EMBEDDING_MODEL, MODEL).set(CHUNKS.COLLECTION_ID, q).set(CHUNKS.CHUNK_TEXT, "sibling " + q)
+                .set(CHUNKS.METADATA, JSONB.jsonb("{}")).set(CHUNKS.EMBEDDING_768, Vector.of(new float[768])).execute();
+            return null;
+        });
+        return q;
+    }
+
+    @Test
+    void aMintWhoseRetiredHolderOnlyHasUntaggedRowsInARowDerivedQuarantineSibling_isRefused_thoughTheMintedRowSharesTheirAttributes() {
+        long next = env.su(CollectionMintSupport::nextSequenceValue);
+        String label = "c" + next;
+        long retiredId = -next - 3;
+        Map<String, Object> request = attrs("f1-mint");
+        untaggedSiblingByAttributes("f1-mint");
+        plantRetiredHolderOnInsertOf(label, retiredId, false, "NEW.owner_id");
+        try {
+            assertThatThrownBy(() -> repo.mintCollection(TENANT, request, true))
+                .isInstanceOf(LabelHeldByRetiredContentException.class)
+                .satisfies(e -> {
+                    var refused = (LabelHeldByRetiredContentException) e;
+                    assertThat(refused.retiredCollectionIds()).containsExactly(retiredId);
+                    assertThat(refused.contentTable()).isEqualTo("quarantine");
+                });
+        } finally {
+            unplant();
+        }
+        assertThat(rowsOfLabel(label)).as("the mint's transaction rolled back").isZero();
+    }
+
+    @Test
+    void anUpsertWhoseLiveHolderIsRetiredBetweenItsReadAndItsInsert_isRefusedForUntaggedRowsInARowDerivedQuarantineSibling() {
+        String label = label("f1");
+        long liveId = live(label, "f1-up");
+        untaggedSiblingByAttributes("f1-up");
+        plantRetireBeforeInsertOf(label, liveId, false);
+        try {
+            assertThatThrownBy(() -> repo.upsertCollection(TENANT, named(label, "f1-up"), true))
+                .isInstanceOf(LabelHeldByRetiredContentException.class)
+                .satisfies(e -> {
+                    var refused = (LabelHeldByRetiredContentException) e;
+                    assertThat(refused.retiredCollectionIds()).containsExactly(liveId);
+                    assertThat(refused.contentTable()).isEqualTo("quarantine");
+                });
+        } finally {
+            unplantRetire();
+        }
+        assertThat(rowsOfLabel(label)).as("rolled back: the row the upsert read is still the one row").isEqualTo(1);
+        assertThat(liveRowsOfLabel(label)).isEqualTo(1);
     }
 
     private static Map<String, Object> tombstoneRequest(String label, String owner, String successor) {
@@ -745,12 +823,9 @@ class Rdr229P41Step5LabelReuseGuardIntegrationTest {
      * {@code catalog.upsertCollection(tenant, {name, content_type, owner_id})}. After step 5 that call cannot clear a supersession: it registers a new live
      * row of the label, so the guard decides it. The route answers a refusal through HttpUtil.sendTypedDbError, a 409 {@code label_held_by_retired_content}.
      */
+    /** The request ReembedHandler sends for a revive: the real builder, over the retired row as the registry reads it. */
     private Map<String, Object> reviveRequest(String name, String owner) {
-        Map<String, Object> m = new LinkedHashMap<>();
-        m.put("name", name);
-        m.put("content_type", "knowledge");
-        m.put("owner_id", owner);
-        return m;
+        return TargetSelection.reviveRequest(repo.getCollection(TENANT, name), "knowledge", owner);
     }
 
     @Test
@@ -770,12 +845,11 @@ class Rdr229P41Step5LabelReuseGuardIntegrationTest {
     }
 
     /**
-     * The handler's request carries no embedding_model or model_version. Before step 5 that was enough (the upsert revived the tombstone row, which keeps its own
-     * model); on a label only a tombstone holds the upsert now registers a NEW row, and a new row requires a model_version, so the revive of an emptied
-     * source is a 400 that is not the guard's. Pinned as the current behaviour; the re-embed revive needs its own change.
+     * The revive of a source A retired by A to B and emptied (no keep_source). After step 5 the upsert of a label only a tombstone holds registers a NEW live row,
+     * which needs the model and version: the request carries the retired row's own, so the revive succeeds. The tombstone still names B (it is not the row cleared).
      */
     @Test
-    void theReembedReviveOfAnEmptiedSource_isA400ForWantOfAModelVersion_beforeTheGuardIsReached() {
+    void theReembedReviveOfAnEmptiedSource_registersANewLiveRowOfTheRecordedModel() {
         String a = label("i2-a");
         String b = label("i2-b");
         long aId = retired(a, "i2-a");   // A to B finished and emptied A
@@ -783,26 +857,10 @@ class Rdr229P41Step5LabelReuseGuardIntegrationTest {
         env.su(ctx -> ctx.update(CATALOG_COLLECTIONS).set(CATALOG_COLLECTIONS.SUPERSEDED_BY_ID, bId)
             .where(CATALOG_COLLECTIONS.TENANT_ID.eq(TENANT)).and(CATALOG_COLLECTIONS.COLLECTION_ID.eq(aId)).execute());
 
-        assertThatThrownBy(() -> repo.upsertCollection(TENANT, reviveRequest(a, "i2-a")))
-            .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("model_version");
-        assertThat(liveRowsOfLabel(a)).isZero();
-    }
+        repo.upsertCollection(TENANT, reviveRequest(a, "i2-a"));
 
-    @Test
-    void aReviveThatNamesItsModel_ofAnEmptiedSource_registersANewLiveRowBesideTheTombstone() {
-        String a = label("i3-a");
-        String b = label("i3-b");
-        long aId = retired(a, "i3-a");
-        long bId = live(b, "i3-b");
-        env.su(ctx -> ctx.update(CATALOG_COLLECTIONS).set(CATALOG_COLLECTIONS.SUPERSEDED_BY_ID, bId)
-            .where(CATALOG_COLLECTIONS.TENANT_ID.eq(TENANT)).and(CATALOG_COLLECTIONS.COLLECTION_ID.eq(aId)).execute());
-        Map<String, Object> request = reviveRequest(a, "i3-a");
-        request.put("embedding_model", MODEL);
-        request.put("model_version", "v1");
-
-        repo.upsertCollection(TENANT, request);
-
-        assertThat(liveRowsOfLabel(a)).as("a new live row").isEqualTo(1);
-        assertThat(successorOf(aId)).as("the tombstone still names B: the supersession was not cleared").isEqualTo(bId);
+        assertThat(liveRowsOfLabel(a)).as("A is live again").isEqualTo(1);
+        assertThat(repo.getCollection(TENANT, a)).containsEntry("embedding_model", MODEL).containsEntry("model_version", "v1");
+        assertThat(successorOf(aId)).as("the emptied tombstone still names B").isEqualTo(bId);
     }
 }
