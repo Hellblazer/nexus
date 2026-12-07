@@ -378,6 +378,10 @@ _BOOT_FLOOR_WAITS: dict[str, str] = {
 }
 
 
+#: The floor conditions that wait on the engine's collection-id moves (the stamp moves, the id indexes, the name-key drop move): a wait of hours on a large store.
+_BOOT_FLOOR_ID_MOVES: frozenset[str] = frozenset({"gate3_latch", "name_key_drop_move"})
+
+
 class EngineBootFloorError(RuntimeError):
     """The engine is serving migration-only and refused a collection-scoped route (503 ``boot_floor``, RDR-229 P4.0).
 
@@ -404,6 +408,15 @@ class EngineBootFloorError(RuntimeError):
                 "Waiting does not lift this. If the library install failed on a lock timeout, restart the engine and it tries again; "
                 "if the engine runs with one database role, give it a separate admin role (NX_DB_ADMIN_URL, NX_DB_ADMIN_USER and NX_DB_ADMIN_PASS, all three). "
                 "`nx doctor` shows why the libraries are not installed."
+            )
+        elif _BOOT_FLOOR_ID_MOVES.intersection(self.missing):
+            # The id moves run in the background at their shipped pacing (100 chunks, then a 20 s pause): about 12 hours for 215,000
+            # chunks, so a retry in a minute gets the same answer. T2 routes name no collection and keep serving. `nx daemon service
+            # status` reads /health and /v1/status, never a collection route, so it answers while the floor is closed.
+            again = "Calling this tool again" if surface == "mcp" else "Running the command again"
+            tail = (
+                f"On a large store this takes hours, not minutes, and {again} will not get through sooner. Memory, plans and tuples keep working. "
+                "`nx daemon service status` shows how far the engine's moves are."
             )
         else:
             again = "Call this tool again" if surface == "mcp" else "Run the command again"
