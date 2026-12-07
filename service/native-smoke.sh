@@ -13,6 +13,8 @@
 #       completion check (ci.yml's PR trip-wire, nexus-clfse.4), booted in the cloud shape (dummy
 #       Voyage key unless NX_VOYAGE_API_KEY is set, empty model dir, dead-port proxy). Unset runs everything.
 #   NATIVE_SMOKE_COMPLETION_WAIT_S  — seconds the completion poll waits (default 60).
+#   NATIVE_SMOKE_BOOT_FLOOR_WAIT_S  — seconds the boot-floor poll waits for /v1/status boot_floor.held (default 240,
+#       nexus-p2m1x.34); the wait fails at once if the engine exits, and each poll is bounded at 5 s.
 #
 # The two "real Python client" probes below (T1, then memory/plans/taxonomy/
 # chash) live in service/smoke-probes/*.py, not inline here (nexus-cm5km) --
@@ -333,10 +335,20 @@ print(json.dumps(b) if isinstance(b,dict) else "")'
 }
 bf_waited=0
 while :; do
-  bf_block=$(curl -fsS "${A[@]}" "$U/v1/status" 2>/dev/null | bf_floor)
+  # -m 5: a connection that hangs must not outlast the bound; the status is read before it is parsed so a curl failure
+  # (unreachable) is told apart from a body with no boot_floor block.
+  bf_body=$(curl -fsS -m 5 "${A[@]}" "$U/v1/status" 2>/dev/null); bf_rc=$?
+  bf_block=$(printf '%s' "$bf_body" | bf_floor)
   if [[ "$bf_block" == *'"held": true'* ]]; then break; fi
+  if ! kill -0 "$SVCPID" 2>/dev/null; then
+    echo "  FAIL the engine exited during the boot-floor wait (after ${bf_waited} s); the end of its log:"
+    tail -40 "$SMOKE_TMP/svc.log"; exit 1
+  fi
   if [ "$bf_waited" -ge "$BF_WAIT" ]; then
-    echo "  FAIL the engine's boot floor did not lift within ${BF_WAIT} s on a fresh store (boot_floor: ${bf_block:-absent})"
+    if [ "$bf_rc" != "0" ]; then bf_seen="/v1/status unreachable (curl exit $bf_rc)"
+    elif [ -z "$bf_block" ]; then bf_seen="/v1/status has no boot_floor field"
+    else bf_seen="boot_floor: $bf_block"; fi
+    echo "  FAIL the engine's boot floor did not lift within ${BF_WAIT} s on a fresh store ($bf_seen)"
     tail -40 "$SMOKE_TMP/svc.log"; exit 1
   fi
   sleep 1; bf_waited=$((bf_waited + 1))
