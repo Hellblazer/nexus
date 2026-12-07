@@ -351,6 +351,43 @@ def wait_completion(
         )
 
 
+#: RDR-229 P4.0's boot floor: the same bound as the local-service gate's NX_GATE_FLOOR_WAIT_S (b0f116051e).
+BOOT_FLOOR_WAIT_S = 240
+
+
+def boot_floor_block(text: str) -> dict | None:
+    """The ``boot_floor`` block of a ``/v1/status`` body (``{"held":bool,"missing":[names]}``), or None when absent."""
+    try:
+        body = json.loads(text)
+    except ValueError:
+        return None
+    block = body.get("boot_floor") if isinstance(body, dict) else None
+    return block if isinstance(block, dict) else None
+
+
+def wait_boot_floor(
+    http: Http, base: str, auth: dict[str, str], log: Path, *, timeout_s: int, sleep: Callable[[float], None]
+) -> int:
+    """nexus-p2m1x.35: a fresh engine answers /health and serves migration-only until gate 3 latches and the name-key drop
+    move completes, refusing every collection-scoped route (the embed is one) with a 503 ``boot_floor``. Poll ``/v1/status``
+    once a second until ``boot_floor.held`` is true, bounded; a floor that never lifts fails here naming what it waits for.
+    Returns the polls it took."""
+    waited = 0
+    while True:
+        status, text = http.get(f"{base}/v1/status", auth)
+        block = boot_floor_block(text) if status == 200 else None
+        if block is not None and block.get("held") is True:
+            return waited
+        if waited >= timeout_s:
+            seen = block if block is not None else f"HTTP {status}: {text[:200]!r}"
+            raise SmokeError(
+                f"the engine's boot floor did not lift within {timeout_s}s on a fresh store (boot_floor: {seen}); "
+                f"log tail:\n{_tail(log, 1500)}"
+            )
+        sleep(1)
+        waited += 1
+
+
 def check_embedding(text: str) -> int:
     try:
         body = json.loads(text)
@@ -660,6 +697,7 @@ def run(
     keep: bool = False,
     health_timeout_s: int = 120,
     completion_timeout_s: int = COMPLETION_WAIT_S,
+    boot_floor_timeout_s: int = BOOT_FLOOR_WAIT_S,
     fresh_boot_pending: Mapping[str, str] = FRESH_BOOT_PENDING,
 ) -> None:
     declared = changeset_ids(changelog_dir)
@@ -748,6 +786,11 @@ def run(
             raise SmokeError(f"/version returned {status}: {text[:200]!r}")
         emit(f"SMOKE version: {check_version(text, len(applied))}")
 
+        t_floor = time.monotonic()
+        polls = wait_boot_floor(http, base, auth, log, timeout_s=boot_floor_timeout_s, sleep=sleep)
+        emit(f"SMOKE boot floor: held after {time.monotonic() - t_floor:.1f}s ({polls} poll(s) at 1s; "
+             f"{time.monotonic() - t0:.1f}s after the engine started)")
+
         status, text = http.post_json(f"{base}/v1/vectors/embed", auth, {"model": EMBED_MODEL, "texts": [EMBED_TEXT]})
         if status != 200:
             raise SmokeError(f"/v1/vectors/embed returned {status}: {text[:300]!r}; log tail:\n{_tail(log, 1500)}")
@@ -814,6 +857,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     p.add_argument("--keep", action="store_true")
     p.add_argument("--health-timeout", type=int, default=120)
     p.add_argument("--completion-timeout", type=int, default=COMPLETION_WAIT_S)
+    p.add_argument("--boot-floor-timeout", type=int, default=BOOT_FLOOR_WAIT_S)
     p.add_argument("--no-model-download", action="store_true", help="fail instead of fetching a missing model")
     args = p.parse_args(argv)
     model_root = args.model_root or (Path.home() / ".cache" / "nexus" / "onnx_models")
@@ -828,7 +872,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             changelog_dir=args.changelog_dir, workdir=args.workdir, platform=sm.Platform.current(),
             runner=sm.Runner(), launcher=ProcessLauncher(), http=UrllibHttp(), base_env=os.environ,
             keep=args.keep, health_timeout_s=args.health_timeout,
-            completion_timeout_s=args.completion_timeout,
+            completion_timeout_s=args.completion_timeout, boot_floor_timeout_s=args.boot_floor_timeout,
         )
     except SmokeError as exc:
         print(f"SMOKE FAILED: {exc}", file=sys.stderr)

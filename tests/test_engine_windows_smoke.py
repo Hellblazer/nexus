@@ -273,7 +273,7 @@ class FakeLauncher:
         return proc
 
 
-GOOD_STATUS = '{"embedding_mode":"onnx-local","rdr229_completion":{"gate1":{"state":"open"}}}'
+GOOD_STATUS = '{"embedding_mode":"onnx-local","rdr229_completion":{"gate1":{"state":"open"}},"boot_floor":{"held":true,"missing":[]}}'
 
 
 class FakeHttp:
@@ -430,7 +430,7 @@ def test_the_happy_path_runs_every_stage_in_order(tmp_path: Path, windows: bool)
     assert pg_calls[1][-1] == "start" and pg_calls[-1][-1] == "stop"
     assert all("public.databasechangelog" in c[-1] for c in pg_calls if Path(c[0]).name == f"psql{exe}")
     kinds = [(m, u.rsplit("/", 1)[-1]) for m, u in http.calls]
-    first = [("GET", "health"), ("GET", "version"), ("POST", "embed"), ("GET", "status")]
+    first = [("GET", "health"), ("GET", "version"), ("GET", "status"), ("POST", "embed"), ("GET", "status")]
     reboot = [("GET", "health"), ("GET", "version")]
     assert kinds == (first + reboot if windows else first)
     assert (len([c for c in runner.calls if "powershell" in str(c[0]).lower()]) == 1) is windows
@@ -619,11 +619,11 @@ def test_the_completion_status_is_read_from_the_rdr229_completion_block() -> Non
 def test_a_run_whose_status_never_reports_the_completion_work_fails(tmp_path: Path) -> None:
     """The v0.1.200 to v0.1.202 shape on a Windows binary: the engine boots, migrates and embeds, and /v1/status
     never carries rdr229_completion. The wait is bounded (2 ticks here) and the failure names the field."""
-    http = FakeHttp(version=GOOD_VERSION, embed=GOOD_EMBED, status="{}")
+    http = FakeHttp(version=GOOD_VERSION, embed=GOOD_EMBED, status='{"boot_floor":{"held":true,"missing":[]}}')
     launcher = FakeLauncher()
     with pytest.raises(es.SmokeError, match="/v1/status has no rdr229_completion after 2s"):
         _run(tmp_path, windows=True, http=http, launcher=launcher, runner=_ListingRunner(launcher), completion_timeout_s=2)
-    assert [u for m, u in http.calls if u.endswith("/v1/status")] == ["http://127.0.0.1:55002/v1/status"] * 3
+    assert [u for m, u in http.calls if u.endswith("/v1/status")] == ["http://127.0.0.1:55002/v1/status"] * 4  # the floor read, then 3
 
 
 @pytest.mark.parametrize("line", [
