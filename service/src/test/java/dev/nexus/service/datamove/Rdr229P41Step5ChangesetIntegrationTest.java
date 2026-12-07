@@ -201,6 +201,32 @@ class Rdr229P41Step5ChangesetIntegrationTest {
         assertThat(keys(r)).as("the fixture's POST5 registry indexes and constraints equal the changeset's").isEqualTo(keys(f));
     }
 
+    /**
+     * The two unique indexes the name-lookup functions and the registry upserts lean on (live label, live tuple): {@code pg_get_indexdef} of each, read on the real walk's store after vectors-095, equals what the
+     * fixture's own store holds after {@code Rdr229PostDropSchemaFixture.step5Registry} builds them. The fixture is what the other post-step-5 tests run on, so an index that differs here (a predicate, a column,
+     * an operator class) would make those tests prove things about a shape the real walk does not leave.
+     */
+    @Test
+    void theLiveLabelAndLiveTupleIndexDefinitionsEqualTheFixturesOwn() {
+        for (String index : List.of("idx_catalog_collections_live_label", "catalog_collections_live_tuple_uq")) {
+            String fromTheWalk = indexDefinition(r, index);
+            String fromTheFixture = indexDefinition(f, index);
+            assertThat(fromTheWalk).as("non-vacuity: %s exists after the real walk", index).isNotNull().contains("UNIQUE").contains("superseded_by_id IS NULL");
+            assertThat(fromTheFixture).as("non-vacuity: %s exists on the fixture's store", index).isNotNull();
+            assertThat(fromTheWalk).as("pg_get_indexdef of %s: the real walk equals the fixture's own", index).isEqualTo(fromTheFixture);
+        }
+    }
+
+    private static String indexDefinition(DSLContext ctx, String indexName) {
+        Field<String> relname = DSL.field(DSL.name("c", "relname"), String.class);
+        Field<String> def = DSL.function("pg_get_indexdef", String.class, DSL.field(DSL.name("c", "oid")));
+        return ctx.select(def)
+            .from(DSL.table(DSL.name("pg_catalog", "pg_class")).as("c"))
+            .join(DSL.table(DSL.name("pg_catalog", "pg_namespace")).as("n")).on(DSL.field(DSL.name("n", "oid")).eq(DSL.field(DSL.name("c", "relnamespace"))))
+            .where(DSL.field(DSL.name("n", "nspname"), String.class).eq(SCHEMA)).and(relname.eq(indexName))
+            .fetchOne(def);
+    }
+
     private static Map<String, String> columns(DSLContext ctx) {
         Map<String, String> out = new TreeMap<>();
         for (var c : PgCatalogProbes.columnsIn(ctx, List.of(SCHEMA))) {
