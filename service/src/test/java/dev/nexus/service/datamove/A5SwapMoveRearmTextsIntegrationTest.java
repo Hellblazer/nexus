@@ -16,7 +16,6 @@ import org.junit.jupiter.api.TestInstance;
 import org.testcontainers.containers.PostgreSQLContainer;
 
 import java.sql.Connection;
-import java.sql.Statement;
 
 /**
  * RDR-229 P4.1 A5 (nexus-p2m1x.35): the child validation moves the chunks swap registers ({@link Rdr229SwapMove#validationLabel}) carry a re-stamp text
@@ -51,12 +50,6 @@ class A5SwapMoveRearmTextsIntegrationTest {
             .fetchOne(0, String.class);
     }
 
-    private void run(String sql) throws Exception {
-        try (Statement s = su.createStatement()) {
-            s.execute(sql);
-        }
-    }
-
     @Test
     void theChildrensRestampAndVerificationRunAfterTheDropMoveDroppedTheNameColumns() throws Exception {
         for (String child : Rdr229SwapMove.CHILD_TABLES) {
@@ -74,8 +67,18 @@ class A5SwapMoveRearmTextsIntegrationTest {
         for (String child : Rdr229SwapMove.CHILD_TABLES) {
             String template = textOf("template", child).replace("<driving_table>", "nexus." + child + " t").replace("<chunking_clause>", "t.tenant_id IS NOT NULL");
             String verification = textOf("verification", child).replace("$1", "NULL::text");
-            run(template);
-            run(verification);
+            // MoveSql runs a move's text as the worker does (the sanctioned raw-SQL path); a text that names a missing column raises 42703
+            su.setAutoCommit(false);
+            try {
+                MoveSql.runOnComplete(su, template);
+                MoveSql.runOnComplete(su, verification);
+                su.commit();
+            } catch (Exception e) {
+                su.rollback();
+                throw e;
+            } finally {
+                su.setAutoCommit(true);
+            }
         }
     }
 }
