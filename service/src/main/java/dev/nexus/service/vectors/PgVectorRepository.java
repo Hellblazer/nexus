@@ -1903,9 +1903,9 @@ public final class PgVectorRepository {
      * the deploy runbook has the operator run VACUUM (ANALYZE) after boot, and {@code NX_SEARCH_EXACT_MAX_ROWS=0}
      * turns this probe off meanwhile. {@code RouterProbeShapeIntegrationTest} pins the VACUUMED case only.
      *
-     * <p>Over a selection: the name
-     * predicate before gate 3, {@code collection_id = ANY(ids)} from it (RDR-229 P3.5c), the same shape either way. A selection
-     * that resolved no id counts no row.
+     * <p>Over a selection: {@code collection_id = ANY(ids)} always (RDR-229 P4.0 stage B). A selector built by name is resolved to ids here
+     * ({@link IdOnly#selector}), so before the stamp moves have run it selects nothing and counts no row; a caller that must count unstamped rows
+     * by their name column ({@link PciLeafCounting}'s pre-gate-3 count) builds its own statement. A selection that resolved no id counts no row.
      */
     static org.jooq.Select<? extends org.jooq.Record1<Integer>> probeSelectedRowsQuery(
             DSLContext ctx, int dim, CollectionSelector sel, String model, String tenant, int limit) {
