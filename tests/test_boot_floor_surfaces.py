@@ -9,6 +9,7 @@ a person at the CLI is told to run the COMMAND again; neither surface says the o
 """
 from __future__ import annotations
 
+import click
 import httpx
 import pytest
 from click.testing import CliRunner
@@ -235,3 +236,83 @@ def test_the_outcome_words_each_surface_with_its_own_verb() -> None:
     assert _CLI_VERB in _flat(nw.failure_message(outcome, subject="'t'"))
     mcp = _flat(nw.failure_message(outcome, subject="content", check="store_get", surface="mcp"))
     assert _MCP_VERB in mcp and "Run the command" not in mcp and "Nothing was written" in mcp
+
+
+# ── the CLI boundary rewrites only what is plainly a floor ───────────────────────────────────────────────────────────────
+
+
+def _run_verb(raiser):
+    @click.command("zz-floor-verb")
+    def verb() -> None:
+        raiser()
+
+    main.add_command(verb)
+    try:
+        return CliRunner().invoke(main, ["zz-floor-verb"])
+    finally:
+        main.commands.pop("zz-floor-verb", None)
+
+
+def test_a_click_error_raised_from_none_keeps_its_own_text() -> None:
+    def raiser():
+        try:
+            raise _floor_vec("name_key_drop_move")
+        except VectorServiceError:
+            raise click.ClickException("collection foo not found; pass --create") from None
+
+    result = _run_verb(raiser)
+    assert result.exit_code == 1 and "pass --create" in result.output and "migration-only" not in result.output, result.output
+
+
+def test_a_click_error_subclass_keeps_its_exit_code() -> None:
+    class _Scripted(click.ClickException):
+        exit_code = 69
+
+    def raiser():
+        try:
+            raise _floor_vec("name_key_drop_move")
+        except VectorServiceError as exc:
+            raise _Scripted("held: scripted") from exc
+
+    result = _run_verb(raiser)
+    assert result.exit_code == 69 and "held: scripted" in result.output and "migration-only" not in result.output, result.output
+
+
+def test_a_usage_error_and_a_plain_click_error_without_a_floor_pass_through() -> None:
+    usage = _run_verb(lambda: (_ for _ in ()).throw(click.UsageError("bad flag")))
+    assert usage.exit_code == 2 and "bad flag" in usage.output
+    plain = _run_verb(lambda: (_ for _ in ()).throw(click.ClickException("nothing to store")))
+    assert plain.exit_code == 1 and "nothing to store" in plain.output
+
+
+def test_a_cause_that_is_not_suppressed_is_still_read() -> None:
+    def raiser():
+        try:
+            raise _floor_vec("name_key_drop_move")
+        except VectorServiceError as exc:
+            raise click.ClickException(str(exc)) from exc
+
+    result = _run_verb(raiser)
+    assert result.exit_code == 1
+    _assert_cli_text(result.output)
+
+
+def test_suppress_context_is_honoured_by_the_walk() -> None:
+    try:
+        try:
+            raise _floor_http("name_key_drop_move")
+        except httpx.HTTPStatusError:
+            raise RuntimeError("unrelated") from None
+    except RuntimeError as hidden:
+        assert boot_floor_error_from_exception(hidden) is None
+
+
+# ── nx store put on a bare subject reads the catalog row first ───────────────────────────────────────────────────────────
+
+
+def test_nx_store_put_on_a_subject_whose_row_cannot_be_read_under_a_floor_says_what_the_engine_waits_for(floored_catalog) -> None:
+    result = CliRunner().invoke(main, ["store", "put", "-", "--title", "floor-row", "--collection", "boot-floor-surfaces"], input="note\n")
+    assert result.exit_code != 0, result.output
+    message = result.output[result.output.index("cannot read the catalog row"):]
+    _assert_cli_text(message)
+    assert "refusing to write" in message
