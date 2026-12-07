@@ -432,7 +432,7 @@ def boot_floor_error_from_exception(exc: BaseException, surface: str = "cli") ->
 
     Two shapes reach a boundary after the gateway retry gave up: the vector client's ``VectorServiceError`` (``code``,
     ``engine_body``) and the T2 and catalog clients' ``httpx.HTTPStatusError`` (``response``). A wrapper that chains one
-    (``raise X from exc``, or one raised while handling it) is read through ``__cause__`` and ``__context__``, at most
+    (``raise X from exc``, or one raised while handling it unless ``from None`` hid it) is read through ``__cause__`` and ``__context__``, at most
     :data:`_CHAIN_DEPTH` links deep, each exception once. *surface* is ``"cli"`` or ``"mcp"`` (:class:`EngineBootFloorError`). Never raises."""
     seen: set[int] = set()
     link: BaseException | None = exc
@@ -440,7 +440,9 @@ def boot_floor_error_from_exception(exc: BaseException, surface: str = "cli") ->
         seen.add(id(link))
         if (floor := _boot_floor_error_of(link, surface)) is not None:
             return floor
-        link = link.__cause__ or link.__context__
+        # ``raise X from None`` (and ``from e``) sets __suppress_context__: the context is then not part of the story. A cause is
+        # tested with ``is not None``, never truthiness: an exception object may define __bool__ or __len__.
+        link = link.__cause__ if link.__cause__ is not None else (None if link.__suppress_context__ else link.__context__)
     return None
 
 
