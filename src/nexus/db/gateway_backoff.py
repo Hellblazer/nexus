@@ -140,6 +140,24 @@ def _fetch_engine_status() -> dict | None:
     return fetch_engine_status(timeout=_FLOOR_STATUS_TIMEOUT_S)
 
 
+def note_boot_floor_from_status(status: dict | None) -> bool:
+    """For a caller that has just read ``/v1/status`` and found the floor up (``boot_floor.held`` false with a ``missing`` list): mark
+    the engine's own endpoint as a floor seen, so that its first collection call reads ``/v1/status`` and fails at once, where it would
+    wait a whole window (``nx doctor`` makes dozens of collection calls). Returns whether it marked. Marks nothing for a held floor, a
+    status with no ``boot_floor`` (an engine with no floor), an unreadable status or an endpoint that cannot be resolved. Never raises."""
+    floor = status.get("boot_floor") if isinstance(status, dict) else None
+    if not (isinstance(floor, dict) and floor.get("held") is False and isinstance(floor.get("missing"), list)):
+        return False
+    try:
+        from nexus.db.service_endpoint import resolve_service_endpoint_with_evidence_gate  # noqa: PLC0415 — deferred: this leaf module imports nothing from nexus.db at load
+
+        base_url, _token = resolve_service_endpoint_with_evidence_gate()
+    except Exception:  # noqa: BLE001 — no endpoint, no mark: the calls wait as they always did
+        return False
+    note_boot_floor_exhausted(base_url)
+    return True
+
+
 def boot_floor_still_held(endpoint: str) -> bool:
     """For a call that has just got its own ``boot_floor`` 503 from *endpoint* and is about to wait: should it fail at once?
 
