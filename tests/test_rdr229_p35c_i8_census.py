@@ -37,9 +37,9 @@ def test_the_committed_census_is_a_fresh_run():
 
 def test_every_row_has_a_verdict_and_a_basis_and_none_violates():
     rows = _rows()
-    # 60 -> 40 (RDR-229 P4.1 step 5, Phase F, nexus-p2m1x.35): the 21 functions of vectors-095's name-lookup changeset are the live definers now, in the post-drop text that writes the id only, so
-    # their name-column writer rows left the writer census this one is derived from: 45 rows remain
-    assert len(rows) >= 40, f"only {len(rows)} rows: the census stopped seeing the writers"
+    # 60 -> 44 (RDR-229 P4.1 step 5, Phase F, nexus-p2m1x.35): the 21 functions of vectors-095's name-lookup changeset are the live definers now, in the post-drop text that writes the id only, so
+    # their name-column writer rows left the writer census this one is derived from: 45 rows remain; floor just under the measured 45 (Sam 2026-12-06, T2 nexus/sam-ruling-p41-shrink-floors-2026-12-06)
+    assert len(rows) >= 44, f"only {len(rows)} rows: the census stopped seeing the writers"
     for r in rows:
         assert len(r) == 5, r
         assert r[3] in {"holds", "holds-until-P4.1", "n/a"}, f"{r[0]} {r[1]}: verdict {r[3]!r} (a violation is fixed, never listed)"
