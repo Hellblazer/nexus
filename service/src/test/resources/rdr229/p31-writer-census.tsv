@@ -23,11 +23,11 @@ aspects	document_aspects	rdr229-p31-residue-document-aspects [catalog-052-residu
 aspects	document_aspects	rdr229-p31-residue-document-aspects [catalog-052-residue-moves-supersede.xml:192]	189	update	data_move	-	collection_id	yes	sets collection_id	move	
 aspects	document_aspects	rdr229-residue-document-aspects [catalog-049-note-uri-residue.xml:1509]	1506	update	data_move	-	collection_id	yes	superseded by rdr229-p31-residue-document-aspects	move	
 aspects	document_aspects	rdr229-stamp-document_aspects [vectors-070-collection-id-stamp-moves.xml:186]	183	update	data_move	-	collection_id	yes	sets collection_id	move	
-aspects	document_aspects	service/src/main/java/dev/nexus/service/db/AspectRepository.java	372	insert	jooq	collection	collection_id	yes		require	writeAspect
-aspects	document_aspects	service/src/main/java/dev/nexus/service/db/AspectRepository.java	669	update	jooq	-	collection_id	yes		require	setSalientSentences
-aspects	document_aspects	service/src/main/java/dev/nexus/service/db/AspectRepository.java	684	update	jooq	-	collection_id	yes		require	setSalientSentencesByKey
-aspects	document_aspects	service/src/main/java/dev/nexus/service/db/AspectRepository.java	784	insert	jooq	collection	collection_id	yes		require	importAspectsBatch
-aspects	document_aspects	service/src/main/java/dev/nexus/service/db/AspectRepository.java	873	insert	jooq	collection	collection_id	yes		require	doImportAspect
+aspects	document_aspects	service/src/main/java/dev/nexus/service/db/AspectRepository.java	347	insert	jooq	-	collection_id	yes		require	writeAspect
+aspects	document_aspects	service/src/main/java/dev/nexus/service/db/AspectRepository.java	641	update	jooq	-	collection_id	yes		require	setSalientSentences
+aspects	document_aspects	service/src/main/java/dev/nexus/service/db/AspectRepository.java	655	update	jooq	-	collection_id	yes		require	setSalientSentencesByKey
+aspects	document_aspects	service/src/main/java/dev/nexus/service/db/AspectRepository.java	772	insert	jooq	-	collection_id	yes		require	importAspectsBatch
+aspects	document_aspects	service/src/main/java/dev/nexus/service/db/AspectRepository.java	858	insert	jooq	-	collection_id	yes		require	doImportAspect
 aspects	document_aspects	service/src/main/java/dev/nexus/service/db/CatalogMoves.java	449	update	jooq	-	collection_id	yes		unproven	moveAspects
 aspects	document_aspects	service/src/main/java/dev/nexus/service/db/CatalogMoves.java	486	update	jooq	-	collection_id	yes		unproven	moveAspects
 aspects	document_aspects	service/src/main/java/dev/nexus/service/db/CatalogMoves.java	862	update	jooq	-	collection_id	yes		unproven	rewrite
@@ -41,9 +41,9 @@ aspects	document_highlights	rdr229-p31-residue-document-highlights [catalog-052-
 aspects	document_highlights	rdr229-p31-residue-document-highlights [catalog-052-residue-moves-supersede.xml:243]	240	update	data_move	-	collection_id	yes	sets collection_id	move	
 aspects	document_highlights	rdr229-residue-document-highlights [catalog-049-note-uri-residue.xml:1538]	1506	update	data_move	-	collection_id	yes	superseded by rdr229-p31-residue-document-highlights	move	
 aspects	document_highlights	rdr229-stamp-document_highlights [vectors-070-collection-id-stamp-moves.xml:203]	200	update	data_move	-	collection_id	yes	sets collection_id	move	
-aspects	document_highlights	service/src/main/java/dev/nexus/service/db/AspectRepository.java	956	insert	jooq	collection	collection_id	yes		require	upsertHighlight
-aspects	document_highlights	service/src/main/java/dev/nexus/service/db/AspectRepository.java	1115	insert	jooq	collection	collection_id	yes		require	importHighlightsBatch
-aspects	document_highlights	service/src/main/java/dev/nexus/service/db/AspectRepository.java	1161	insert	jooq	collection	collection_id	yes		require	doImportHighlight
+aspects	document_highlights	service/src/main/java/dev/nexus/service/db/AspectRepository.java	955	insert	jooq	-	collection_id	yes		require	upsertHighlight
+aspects	document_highlights	service/src/main/java/dev/nexus/service/db/AspectRepository.java	1102	insert	jooq	-	collection_id	yes		require	importHighlightsBatch
+aspects	document_highlights	service/src/main/java/dev/nexus/service/db/AspectRepository.java	1157	insert	jooq	-	collection_id	yes		require	doImportHighlight
 aspects	document_highlights	service/src/main/java/dev/nexus/service/db/CatalogMoves.java	246	update	jooq	-	collection_id	yes		unproven	documentMove
 aspects	document_highlights	service/src/main/java/dev/nexus/service/db/CatalogMoves.java	536	update	jooq	-	collection_id	yes		unproven	rekeyHighlights
 aspects	document_highlights	service/src/main/java/dev/nexus/service/db/CatalogMoves.java	866	update	jooq	-	collection_id	yes		unproven	rewrite
@@ -183,15 +183,15 @@ ops	hook_failures	service/src/main/java/dev/nexus/service/db/TelemetryRepository
 ops	hook_failures	service/src/main/java/dev/nexus/service/db/TelemetryRepository.java	1878	insert	jooq	collection	collection_id	no		history	
 ops	hook_failures	service/src/main/java/dev/nexus/service/db/TelemetryRepository.java	2419	insert	jooq	collection	collection_id	no		history	
 ops	pdf_pipeline	rdr229-stamp-pdf_pipeline [vectors-070-collection-id-stamp-moves.xml:135]	132	update	data_move	-	collection_id	yes	sets collection_id	move	
-ops	pdf_pipeline	service/src/main/java/dev/nexus/service/db/PipelineRepository.java	314	insert	jooq	collection	collection_id	yes		require	create
-ops	pdf_pipeline	service/src/main/java/dev/nexus/service/db/PipelineRepository.java	361	update	jooq	-	collection_id	yes		require	create
-ops	pdf_pipeline	service/src/main/java/dev/nexus/service/db/PipelineRepository.java	399	update	jooq	-	collection_id	yes		unproven	resetLeftoverRow
-ops	pdf_pipeline	service/src/main/java/dev/nexus/service/db/PipelineRepository.java	471	update	jooq	-	collection_id	yes		unproven	updateProgress
-ops	pdf_pipeline	service/src/main/java/dev/nexus/service/db/PipelineRepository.java	487	update	jooq	-	collection_id	yes		unproven	storeExtractionMeta
-ops	pdf_pipeline	service/src/main/java/dev/nexus/service/db/PipelineRepository.java	502	update	jooq	-	collection_id	yes		unproven	markCompleted
-ops	pdf_pipeline	service/src/main/java/dev/nexus/service/db/PipelineRepository.java	508	update	jooq	-	collection_id	yes		unproven	markFailed
-ops	pdf_pipeline	service/src/main/java/dev/nexus/service/db/PipelineRepository.java	733	update	jooq	-	collection_id	yes		unproven	resetUploaded
-ops	pdf_pipeline	service/src/main/java/dev/nexus/service/db/PipelineRepository.java	804	update	jooq	-	collection_id	yes		unproven	clearOrphanWal
+ops	pdf_pipeline	service/src/main/java/dev/nexus/service/db/PipelineRepository.java	297	insert	jooq	-	collection_id	yes		require	create
+ops	pdf_pipeline	service/src/main/java/dev/nexus/service/db/PipelineRepository.java	344	update	jooq	-	collection_id	yes		require	create
+ops	pdf_pipeline	service/src/main/java/dev/nexus/service/db/PipelineRepository.java	381	update	jooq	-	collection_id	yes		unproven	resetLeftoverRow
+ops	pdf_pipeline	service/src/main/java/dev/nexus/service/db/PipelineRepository.java	452	update	jooq	-	collection_id	yes		unproven	updateProgress
+ops	pdf_pipeline	service/src/main/java/dev/nexus/service/db/PipelineRepository.java	467	update	jooq	-	collection_id	yes		unproven	storeExtractionMeta
+ops	pdf_pipeline	service/src/main/java/dev/nexus/service/db/PipelineRepository.java	482	update	jooq	-	collection_id	yes		unproven	markCompleted
+ops	pdf_pipeline	service/src/main/java/dev/nexus/service/db/PipelineRepository.java	488	update	jooq	-	collection_id	yes		unproven	markFailed
+ops	pdf_pipeline	service/src/main/java/dev/nexus/service/db/PipelineRepository.java	712	update	jooq	-	collection_id	yes		unproven	resetUploaded
+ops	pdf_pipeline	service/src/main/java/dev/nexus/service/db/PipelineRepository.java	782	update	jooq	-	collection_id	yes		unproven	clearOrphanWal
 ops	reembed_jobs	rdr229-reembed-source-model [vectors-091-reembed-source-model.xml:73]	70	update	data_move	-	source_collection_id,target_collection_id	yes	sets source_collection_id,target_collection_id	move	
 ops	reembed_jobs	rdr229-stamp-reembed_jobs [vectors-070-collection-id-stamp-moves.xml:152]	149	update	data_move	-	source_collection_id,target_collection_id	yes	sets source_collection_id,target_collection_id	move	
 ops	reembed_jobs	service/src/main/java/dev/nexus/service/db/ReembedJobRepository.java	398	insert	jooq	-	source_collection_id,target_collection_id	yes		require	startMarking

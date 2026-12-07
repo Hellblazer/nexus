@@ -27,8 +27,6 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 /**
  * RDR-229 P4.1 A3b (nexus-p2m1x.35), the guards the writers' happy-path test ({@link Rdr229P41A3bAspectPipelineWritesTest}) does not reach:
  * <ul>
- *   <li>the two renames move rows by the collection id, not by the name column (a row whose stored name differs from its id's label still
- *       moves with the id; a row that bears the old name but another id stays);</li>
  *   <li>a highlight batch that mixes rows with no collection and rows with one, written twice, on the pre-drop schema (the name column is NOT
  *       NULL, so the batch carries it) and on the schema after P4.1 step 5 (it does not);</li>
  *   <li>an aspect with no collection is refused as a client error by each writer, never reaching the NOT NULL name column (23502 is a 500).</li>
@@ -57,8 +55,6 @@ class Rdr229P41A3bWriterGuardsTest {
             PgContainerHelper.insertCollection(ctx, TENANT, C2);
             PgContainerHelper.insertCollection(ctx, TENANT, "");   // the registry's '' row: the highlight with no collection names it, and an aspect's '' would meet it
             for (String p : PHASES) {
-                PgContainerHelper.insertCollection(ctx, TENANT, renameOld(p));
-                PgContainerHelper.insertCollection(ctx, TENANT, renameNew(p));
                 for (int n = 0; n < 12; n++) {
                     PgContainerHelper.insertCatalogDocument(ctx, TENANT, doc(p, n));
                 }
@@ -66,7 +62,6 @@ class Rdr229P41A3bWriterGuardsTest {
             return null;
         });
         List<String> names = new java.util.ArrayList<>(List.of(C1, C2));
-        for (String p : PHASES) { names.add(renameOld(p)); names.add(renameNew(p)); }
         for (String c : names) {
             ids.put(c, store.su(ctx -> ctx.select(CATALOG_COLLECTIONS.COLLECTION_ID).from(CATALOG_COLLECTIONS)
                 .where(CATALOG_COLLECTIONS.TENANT_ID.eq(TENANT)).and(CATALOG_COLLECTIONS.NAME.eq(c)).fetchOne(0, Long.class)));
@@ -80,49 +75,14 @@ class Rdr229P41A3bWriterGuardsTest {
 
     // ── phases ──────────────────────────────────────────────────────────────────
 
-    @Test @Order(1) void preDrop_renamesMoveRowsById() throws Exception { renamesMoveRowsById("pre"); }
     @Test @Order(2) void preDrop_mixedHighlightBatchTwice() throws Exception { mixedHighlightBatchTwice("pre"); }
     @Test @Order(3) void preDrop_blankCollectionAspectIsAClientError() throws Exception { blankCollectionAspectIsAClientError("pre"); }
 
     @Test @Order(10) void shapeToStep2() throws Exception { store.toPost2(); }
-    @Test @Order(11) void step2_renamesMoveRowsById() throws Exception { renamesMoveRowsById("post2"); }
 
     @Test @Order(20) void shapeToStep5() throws Exception { store.toPost5KeepingRegistryText(); }
     @Test @Order(21) void step5_mixedHighlightBatchTwice() throws Exception { mixedHighlightBatchTwice("post5"); }
     @Test @Order(22) void step5_blankCollectionAspectIsAClientError() throws Exception { blankCollectionAspectIsAClientError("post5"); }
-
-    // ── the renames key on the id ───────────────────────────────────────────────
-
-    /**
-     * While the name column exists a row's stored name can differ from its id's label (a stale name; a name set by a writer that did not name
-     * the id). The renames must follow the id: the mover bears another collection's name but the old id, so it moves; the decoy bears the old
-     * name but another id, so it stays. A rename whose WHERE keyed the name column would do the opposite on both.
-     */
-    private void renamesMoveRowsById(String phase) throws Exception {
-        String oldC = renameOld(phase), newC = renameNew(phase);
-        var repo = new AspectRepository(scope());
-        repo.upsertAspect(TENANT, aspect(oldC, "mover-" + phase, doc(phase, 0), "moves"));
-        repo.upsertAspect(TENANT, aspect(C1, "decoy-" + phase, doc(phase, 1), "stays"));
-        assertThat(repo.upsertHighlight(TENANT, highlight(doc(phase, 2), oldC, "nx://g/" + phase + "/mover", "hl moves"))).isTrue();
-        assertThat(repo.upsertHighlight(TENANT, highlight(doc(phase, 3), C1, "nx://g/" + phase + "/decoy", "hl stays"))).isTrue();
-        store.su(ctx -> {
-            ctx.update(DOCUMENT_ASPECTS).set(NAME, C2).where(DOCUMENT_ASPECTS.TENANT_ID.eq(TENANT).and(DOCUMENT_ASPECTS.SOURCE_PATH.eq("mover-" + phase))).execute();
-            ctx.update(DOCUMENT_ASPECTS).set(NAME, oldC).where(DOCUMENT_ASPECTS.TENANT_ID.eq(TENANT).and(DOCUMENT_ASPECTS.SOURCE_PATH.eq("decoy-" + phase))).execute();
-            ctx.update(DOCUMENT_HIGHLIGHTS).set(NAME, C2).where(DOCUMENT_HIGHLIGHTS.TENANT_ID.eq(TENANT).and(DOCUMENT_HIGHLIGHTS.DOC_ID.eq(doc(phase, 2)))).execute();
-            ctx.update(DOCUMENT_HIGHLIGHTS).set(NAME, oldC).where(DOCUMENT_HIGHLIGHTS.TENANT_ID.eq(TENANT).and(DOCUMENT_HIGHLIGHTS.DOC_ID.eq(doc(phase, 3)))).execute();
-            return null;
-        });
-
-        assertThat(repo.renameAspectCollection(TENANT, oldC, newC)).as("the one aspect row of the old id").isEqualTo(1);
-        assertThat(repo.renameHighlightsCollection(TENANT, oldC, newC)).as("the one highlight row of the old id").isEqualTo(1);
-
-        assertThat(aspectId("mover-" + phase)).as("the aspect row of the old id moved").isEqualTo(ids.get(newC));
-        assertThat(aspectId("decoy-" + phase)).as("the aspect row that only bears the old name stayed").isEqualTo(ids.get(C1));
-        assertThat(highlightId(doc(phase, 2))).as("the highlight row of the old id moved").isEqualTo(ids.get(newC));
-        assertThat(highlightId(doc(phase, 3))).as("the highlight row that only bears the old name stayed").isEqualTo(ids.get(C1));
-        assertThat(aspectName("mover-" + phase)).as("the W-B trigger re-names a row whose id moved").isEqualTo(newC);
-        assertThat(highlightName(doc(phase, 2))).isEqualTo(newC);
-    }
 
     // ── a mixed highlight batch, written twice ──────────────────────────────────
 
@@ -187,21 +147,6 @@ class Rdr229P41A3bWriterGuardsTest {
         return new TenantScope(store.servicePool());
     }
 
-    private Long aspectId(String path) throws Exception {
-        return store.su(ctx -> ctx.select(DOCUMENT_ASPECTS.COLLECTION_ID).from(DOCUMENT_ASPECTS)
-            .where(DOCUMENT_ASPECTS.TENANT_ID.eq(TENANT)).and(DOCUMENT_ASPECTS.SOURCE_PATH.eq(path)).fetchOne(0, Long.class));
-    }
-
-    private String aspectName(String path) throws Exception {
-        return store.su(ctx -> ctx.select(NAME).from(DOCUMENT_ASPECTS)
-            .where(DOCUMENT_ASPECTS.TENANT_ID.eq(TENANT)).and(DOCUMENT_ASPECTS.SOURCE_PATH.eq(path)).fetchOne(0, String.class));
-    }
-
-    private Long highlightId(String docId) throws Exception {
-        return store.su(ctx -> ctx.select(DOCUMENT_HIGHLIGHTS.COLLECTION_ID).from(DOCUMENT_HIGHLIGHTS)
-            .where(DOCUMENT_HIGHLIGHTS.TENANT_ID.eq(TENANT)).and(DOCUMENT_HIGHLIGHTS.DOC_ID.eq(docId)).fetchOne(0, Long.class));
-    }
-
     private String highlightName(String docId) throws Exception {
         return store.su(ctx -> ctx.select(NAME).from(DOCUMENT_HIGHLIGHTS)
             .where(DOCUMENT_HIGHLIGHTS.TENANT_ID.eq(TENANT)).and(DOCUMENT_HIGHLIGHTS.DOC_ID.eq(docId)).fetchOne(0, String.class));
@@ -213,14 +158,6 @@ class Rdr229P41A3bWriterGuardsTest {
 
     private static String doc(String phase, int n) {
         return "7." + (PHASES.indexOf(phase) + 1) + "." + (n + 1);
-    }
-
-    private static String renameOld(String phase) {
-        return "knowledge__p41a3bg-" + phase + "-old__bge-base-en-v15-768__v1";
-    }
-
-    private static String renameNew(String phase) {
-        return "knowledge__p41a3bg-" + phase + "-new__bge-base-en-v15-768__v1";
     }
 
     private static Map<String, Object> aspect(String collection, String path, String docId, String problem) {

@@ -29,7 +29,7 @@ import org.junit.jupiter.api.Test;
  * <p>Two scans over {@code src/main/java} with comments stripped: the class names (a file outside the set that names one of the three classes fails;
  * the three files allow-listed for {@code AspectDocIdReplace}'s pure statics may name it only as {@code AspectDocIdReplace.beats} or
  * {@code AspectDocIdReplace.dedupeStaged}, so the allowance is per member), and the writer methods by call: the {@link #ASPECT_VERBS aspect, highlight and
- * promotion verbs} (17), callable only from {@code AspectHandler} and {@code AspectRepository}, and the {@link #PIPELINE_VERBS pipeline writers} (11),
+ * promotion verbs} (16), callable only from {@code AspectHandler} and {@code AspectRepository}, and the {@link #PIPELINE_VERBS pipeline writers} (11),
  * callable only from {@code PipelineHandler} and {@code PipelineRepository} ({@code PipelineRepository.create} is too common a name to scan; the class scan
  * covers it). A third pins the floor: the two route families are in {@code BootFloorFilter}'s refused prefixes, their contexts take the {@code authFilter}
  * list, and that list holds the floor filter. {@link #aReferenceFromAnOutsideFileIsFlagged} and the tests after it plant references and require the scans
@@ -70,7 +70,7 @@ class AspectWritersReachabilityTest {
     /** The aspect, highlight and promotion verbs of {@code AspectRepository}, and the writing statics of {@code AspectDocIdReplace} it calls. */
     private static final List<String> ASPECT_VERBS = List.of("upsertAspect", "importAspect", "importAspectsBatch", "deleteAspect", "upsertHighlight",
         "importHighlight", "importHighlightsBatch", "deleteHighlight", "setSalientSentences", "setSalientSentencesByKey", "renameAspectCollection",
-        "renameHighlightsCollection", "recordPromotion", "importPromotionRow", "importPromotionBatch", "resolveRenameCollisions", "dropSiblings");
+        "renameHighlightsCollection", "recordPromotion", "importPromotionRow", "importPromotionBatch", "dropSiblings");
 
     /** The writers of {@code PipelineRepository} by their distinctive names ({@code create} is left to the class scan). */
     private static final List<String> PIPELINE_VERBS = List.of("updateProgress", "storeExtractionMeta", "markCompleted", "markFailed", "writePages",
@@ -173,7 +173,7 @@ class AspectWritersReachabilityTest {
     @Test
     void everyScannedVerbIsDeclaredByItsRepository() throws IOException {
         Map<String, String> sources = mainSources();
-        assertThat(ASPECT_VERBS).as("the class doc counts them").hasSize(17);
+        assertThat(ASPECT_VERBS).as("the class doc counts them").hasSize(16);
         assertThat(PIPELINE_VERBS).as("the class doc counts them").hasSize(11);
         for (String verb : ASPECT_VERBS) {
             assertThat(declares(sources.get("db/AspectRepository.java"), verb) || declares(sources.get("db/AspectDocIdReplace.java"), verb))

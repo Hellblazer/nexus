@@ -657,7 +657,6 @@ class AspectRepositoryTest {
     void getHighlightBySourceUri_findsRowByUri() {
         var body = new java.util.LinkedHashMap<String, Object>();
         body.put("doc_id",        "by-uri-doc");
-        body.put("collection",    "dt-papers");   // A3b: a no-collection highlight has no id to fill the NOT NULL name
         body.put("source_uri",    "x-devonthink://bycuri-unique");
         body.put("highlights_md", "content");
         body.put("ingested_at",   "2026-06-01T12:00:00.000000Z");
@@ -675,7 +674,6 @@ class AspectRepositoryTest {
         for (int i = 0; i < 2; i++) {
             var body = new java.util.LinkedHashMap<String, Object>();
             body.put("doc_id",        "list-hl-" + i);
-            body.put("collection",    "dt-papers");   // A3b: a no-collection highlight has no id to fill the NOT NULL name
             body.put("highlights_md", "hl " + i);
             body.put("ingested_at",   "2026-06-0" + (i + 1) + "T00:00:00.000000Z");
             repo.upsertHighlight(TENANT_A, body);
@@ -688,7 +686,6 @@ class AspectRepositoryTest {
     void deleteHighlight_removesRow() {
         var body = new java.util.LinkedHashMap<String, Object>();
         body.put("doc_id",        "del-highlight");
-        body.put("collection",    "dt-papers");   // A3b: a no-collection highlight has no id to fill the NOT NULL name
         body.put("highlights_md", "to be deleted");
         body.put("ingested_at",   "2026-06-01T12:00:00.000000Z");
         repo.upsertHighlight(TENANT_A, body);
@@ -703,7 +700,6 @@ class AspectRepositoryTest {
     void importHighlight_fidelity_verbatimOverwrite() {
         var body = new java.util.LinkedHashMap<String, Object>();
         body.put("doc_id",        "import-hl-1");
-        body.put("collection",    "dt-papers");   // A3b: a no-collection highlight has no id to fill the NOT NULL name
         body.put("highlights_md", "v1 content");
         body.put("ingested_at",   "2025-01-01T00:00:00.000000Z");
         int n = repo.importHighlight(TENANT_A, body);
@@ -711,7 +707,6 @@ class AspectRepositoryTest {
 
         var body2 = new java.util.LinkedHashMap<String, Object>();
         body2.put("doc_id",        "import-hl-1");
-        body2.put("collection",    "dt-papers");   // A3b: a no-collection highlight has no id to fill the NOT NULL name
         body2.put("highlights_md", "v2 content updated");
         body2.put("ingested_at",   "2026-01-01T00:00:00.000000Z");
         int n2 = repo.importHighlight(TENANT_A, body2);
@@ -727,7 +722,6 @@ class AspectRepositoryTest {
     void highlights_rls_isolation() {
         var body = new java.util.LinkedHashMap<String, Object>();
         body.put("doc_id",        "rls-hl-private");
-        body.put("collection",    "dt-papers");   // A3b: a no-collection highlight has no id to fill the NOT NULL name
         body.put("highlights_md", "tenant A private");
         body.put("ingested_at",   "2026-06-01T12:00:00.000000Z");
         repo.upsertHighlight(TENANT_A, body);
@@ -892,13 +886,11 @@ class AspectRepositoryTest {
     void importHighlightsBatch_multiRow_insertsAll_blankDocIdSkipped_intraBatchDedupe() {
         var h1 = new java.util.LinkedHashMap<String, Object>();
         h1.put("doc_id", "batch-hl-1");
-        h1.put("collection",    "dt-papers");   // A3b: a no-collection highlight has no id to fill the NOT NULL name
         h1.put("highlights_md", "v1 content");
         h1.put("ingested_at", "2025-01-01T00:00:00.000000Z");
 
         var h2 = new java.util.LinkedHashMap<String, Object>();
         h2.put("doc_id", "batch-hl-2");
-        h2.put("collection",    "dt-papers");   // A3b: a no-collection highlight has no id to fill the NOT NULL name
         h2.put("highlights_md", "other content");
         h2.put("ingested_at", "2025-01-01T00:00:00.000000Z");
 
@@ -910,7 +902,6 @@ class AspectRepositoryTest {
         // Intra-batch duplicate on doc_id "batch-hl-1" — last wins.
         var dup = new java.util.LinkedHashMap<String, Object>();
         dup.put("doc_id", "batch-hl-1");
-        dup.put("collection",    "dt-papers");   // A3b: a no-collection highlight has no id to fill the NOT NULL name
         dup.put("highlights_md", "v2 content updated");
         dup.put("ingested_at", "2026-01-01T00:00:00.000000Z");
 
