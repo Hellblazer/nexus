@@ -10546,8 +10546,9 @@ public final class CatalogRepository {
     /**
      * The re-embed runner's own delete of its source at cutover, by the registry id the job stores for it (RDR-229 P4.1 step 5, Phase F; linda's A5 review, D6). The source is superseded by then, so
      * this takes a retired row where {@link #deleteCollectionById} refuses one (409), and it is not refused for the job it belongs to. A delete by the source's LABEL resolves it to the live
-     * holder of the label, which after label reuse is another collection: its rows, and the retired predecessors that name IT, would go and the source's own would stay. By id the purge, the
-     * predecessor walk and the registry delete are all of the source's own row. Where a source is retired and no row has reused its label this is the delete the label would have been.
+     * holder of the label, which after label reuse is another collection. On this tree what is by id is the data purge (CollectionPurgeScope, as in {@link #deleteCollectionById}), the predecessor walk
+     * ({@link #retiredPredecessorsOf}) and the registry delete; the quarantine rows and the aspect tasks are still found by the label. Phase A5's {@code deleteJobSourceById} does those two by id (and leaves what only the label finds
+     * when another live row holds it); it replaces this method at the merge, F's predecessor walk staying in the shared transaction.
      */
     public Map<String, Integer> deleteSupersededSourceById(String tenant, String name, long sourceId) {
         return deleteCollection(tenant, name, false, sourceId, false, true);
