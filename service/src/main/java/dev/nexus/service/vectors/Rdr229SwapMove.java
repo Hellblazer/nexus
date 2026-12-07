@@ -119,7 +119,10 @@ public final class Rdr229SwapMove {
 
     private Rdr229SwapMove() { /* static */ }
 
-    /** The swap row's tuning and text for {@code table}: {@code chunks} or {@code taxonomy_centroids}. */
+    /**
+     * The swap row's tuning and text for {@code table}: {@code chunks} or {@code taxonomy_centroids}. Their restamp text stays the plain column: these
+     * moves finish before the drop and re-arming them after it is not supported (the children's validation moves read the column through {@code to_jsonb}).
+     */
     public static Spec spec(String table) {
         return switch (table) {
             case "chunks" -> new Spec(restamp("collection", "collection_id"), CHUNK_SIZE, SLEEP_MS, STATEMENT_TIMEOUT_MS,
