@@ -121,53 +121,15 @@ final class ImportTestEnv implements AutoCloseable {
     }
 
     /**
-     * The store the real step 4 leaves (RDR-229 P4.1, nexus-p2m1x.35 Phase E): the stamped store, the drop move's real {@code on_complete}, the chunk-family shape
-     * (POST2), the completed drop move planted, then the real {@code SchemaMigrator.migrate}, which applies the ten {@code rdr229-p41-step4-<table>} changesets (the
-     * queue's is recorded, not applied: the table is absent). The registry is as step 4 leaves it, {@code superseded_by} and the name key in place. Not latched:
-     * {@link PostDropWriterEnv#startAfterRealStep4} puts the latch row in.
+     * The store the real step 4 leaves, served and latched ({@link Rdr229RealStep4Store}: the drop move's on_complete, POST2, the migrator applying the step-4 changesets). The registry
+     * is as step 4 leaves it, {@code superseded_by} and the name key in place. An engine that reached step 4 has gate 3 latched: the row goes in BEFORE the engine is served, so
+     * its boot latch (and every handler's Gate3) holds.
      */
     static ImportTestEnv startAfterRealStep4() throws Exception {
-        PostgreSQLContainer<?> pg = BootedSchema.startContainer();
+        PostgreSQLContainer<?> pg = Rdr229RealStep4Store.start();
         try (Connection su = pg.createConnection("")) {
             su.setAutoCommit(true);
-            Rdr229PostDropSchemaFixture.bootPreDropStore(su);
-            dev.nexus.service.datamove.P41RealDrop.apply(su);
-            Rdr229PostDropSchemaFixture.applyShapeOnly(Rdr229PostDropSchemaFixture.Shape.POST2, su);
-            DSL.using(su, SQLDialect.POSTGRES).insertInto(dev.nexus.service.jooq.nexus.Tables.DATA_MOVES)
-                .set(dev.nexus.service.jooq.nexus.Tables.DATA_MOVES.LABEL, "rdr229-p41-drop").set(dev.nexus.service.jooq.nexus.Tables.DATA_MOVES.TEMPLATE, "the template text of a move")
-                .set(dev.nexus.service.jooq.nexus.Tables.DATA_MOVES.DRIVING_SCHEMA, "nexus").set(dev.nexus.service.jooq.nexus.Tables.DATA_MOVES.DRIVING_TABLE, "chunks")
-                .set(dev.nexus.service.jooq.nexus.Tables.DATA_MOVES.CHUNK_SIZE, 1000).set(dev.nexus.service.jooq.nexus.Tables.DATA_MOVES.SLEEP_MS, 50)
-                .set(dev.nexus.service.jooq.nexus.Tables.DATA_MOVES.STATEMENT_TIMEOUT_MS, 1400)
-                .set(dev.nexus.service.jooq.nexus.Tables.DATA_MOVES.VERIFICATION, "the verification query of a move")
-                .set(dev.nexus.service.jooq.nexus.Tables.DATA_MOVES.CHANGESET_ID, "engine:rdr229-p41-drop:test")
-                .set(dev.nexus.service.jooq.nexus.Tables.DATA_MOVES.COMPLETED_AT, java.time.OffsetDateTime.now()).execute();
-            var cfg = new com.zaxxer.hikari.HikariConfig();
-            cfg.setJdbcUrl(pg.getJdbcUrl());
-            cfg.setUsername(DmlUtilsTestFixtures.ADMIN);
-            cfg.setPassword(DmlUtilsTestFixtures.ADMIN_PASSWORD);
-            cfg.setMaximumPoolSize(1);
-            try (var admin = new com.zaxxer.hikari.HikariDataSource(cfg)) {
-                dev.nexus.service.db.SchemaMigrator.migrate(admin, new dev.nexus.service.db.DmlUtilsInstaller(true));
-            }
-            // Fixture fidelity: every step-4 changeset is a CONTINUE one, so a changeset the migrator skipped would leave its columns in place and every writer test on this
-            // store would pass vacuously. The columns are gone and every changeset id is recorded.
-            DSLContext check = DSL.using(su, SQLDialect.POSTGRES);
-            java.util.Set<String> changesets = new java.util.TreeSet<>();
-            int checked = 0;
-            for (var r : dev.nexus.service.db.TenantExport.RETIRED) {
-                if (!r.changeset().startsWith(dev.nexus.service.db.TenantExport.P41_TABLE_CHANGESET_PREFIX)) continue;
-                changesets.add(r.changeset());
-                if (!PgCatalogProbes.tableExists(check, "nexus", r.table())) continue;   // aspect_extraction_queue is absent on the fixture
-                assertThat(PgCatalogProbes.columnExists(check, "nexus", r.table(), r.column())).as("step 4 dropped %s.%s", r.table(), r.column()).isFalse();
-                checked++;
-            }
-            assertThat(checked).as("non-vacuity: the step-4 name columns of the tables the fixture has (13 of the retired list, less the absent queue's)").isEqualTo(12);
-            var recorded = check.select(DSL.field(DSL.name("id"), String.class)).from(DSL.table(DSL.name("public", "databasechangelog")))
-                .where(DSL.field(DSL.name("id"), String.class).in(changesets)).fetch(DSL.field(DSL.name("id"), String.class));
-            assertThat(recorded).as("the eleven step-4 changesets are recorded in databasechangelog").containsExactlyInAnyOrderElementsOf(changesets).hasSize(11);
-            // an engine that reached step 4 has gate 3 latched: the row goes in BEFORE the engine is served, so its boot latch (and every handler's Gate3) holds
-            su.setAutoCommit(true);
-            CompletionCheck.insertLatch(check, CompletionCheck.GATE3, "test-engine", false);
+            CompletionCheck.insertLatch(DSL.using(su, SQLDialect.POSTGRES), CompletionCheck.GATE3, "test-engine", false);
         }
         return serve(pg, null, false, true);
     }
