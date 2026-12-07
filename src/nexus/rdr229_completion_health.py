@@ -162,7 +162,7 @@ RENAME_WAITS: dict[str, str] = {
     "name_key_drop_move": "the name-key drop move (rdr229-name-key-drop), which the engine registers once gate 3 has latched and runs as a data move",
     "p35b_list_missing": "the list of P3.5b changesets this build must carry, which is missing from the build",
     "restart": "an engine restart: a listed P3.5b changeset failed to apply on its own, and the restart applies it (the restart after an upgrade normally applies them; one skipped under lock contention, vectors-078-4, is this case)",
-    "readiness_unreadable": "a readable rename readiness: the engine could not read it on its last check",
+    "readiness_unreadable": "a readable rename readiness: the engine has not finished its first readiness check yet, or its last check could not read it",
     "p35c_readers_absent": "an engine whose readers select by id (P3.5c); this build's do not",
 }
 
@@ -183,6 +183,12 @@ _FLOOR_NEEDS_LIBRARY = ("pg_background", "data_move_libraries")
 #: The evidence behind the two library causes is blocks in a table's storage, which a store emptied by deletes also has until a vacuum returns them.
 _VACUUM_NOTE = ("a store whose rows were all deleted holds the floor until the database vacuums its tables and returns the space; "
                 "if that is yours, run VACUUM on them and the floor lifts")
+
+
+#: What a boot-floor condition waits for, in words, where the engine's own name alone says too little (the rest are named as sent).
+_FLOOR_WAITS: dict[str, str] = {
+    "readiness_unreadable": "the engine has not finished its first readiness check yet (or its last check could not read the rename state)",
+}
 
 
 def _boot_floor_row(status: dict[str, Any]) -> HealthResult | None:
@@ -215,7 +221,7 @@ def _boot_floor_row(status: dict[str, Any]) -> HealthResult | None:
         )
     return HealthResult(
         label=BOOT_FLOOR_LABEL, ok=True,
-        detail="the engine is serving migration-only (collection routes answer 503 boot_floor) until: " + (", ".join(missing) or "its migration state is read"),
+        detail="the engine is serving migration-only (collection routes answer 503 boot_floor) until: " + (", ".join(_FLOOR_WAITS.get(m, m) for m in missing) or "its migration state is read"),
     )
 
 
@@ -371,7 +377,9 @@ def check_rdr229_completion(
         return _not_known("not applicable: the engine's status endpoint could not be read")
     field = status.get(FIELD)
     if not isinstance(field, dict):
-        return _not_known()
+        # Before its first completion sample the engine sends no completion field but already sends boot_floor, and every
+        # collection route answers 503 meanwhile (nexus-p2m1x.35): the floor row does not wait for the sample.
+        return [*_not_known(), *([floor_row] if (floor_row := _boot_floor_row(status)) is not None else [])]
     counts, why_unread = _read_counts(counts_reader)
     rows = [_summary_row(field)]
     id_row = _id_index_row(field)

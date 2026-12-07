@@ -217,6 +217,14 @@ def _mcp_tool_error(tool: str, e: Exception) -> str:
     """
     text = str(e)
 
+    # nexus-p2m1x.35: the engine's 503 boot_floor (it is up and finishing its migration) for any tool that ends here, however the
+    # client raised it. One warning without a traceback, and the text an agent can act on.
+    from nexus.collection_errors import boot_floor_error_from_exception  # noqa: PLC0415 — deferred: only the error path pays
+
+    if (floor := boot_floor_error_from_exception(e, surface="mcp")) is not None:
+        _log.warning(f"mcp_{tool}_boot_floor", error=str(floor))
+        return _fail(f"Error: {floor}")
+
     # nexus-5rs3i: a service that is not answering is a state, not a fault in this tool, so it
     # logs one warning without a traceback. The text already says it is not an empty store and
     # points to `nx doctor`; the generic "may be unreachable" hint below would repeat it.
@@ -6482,7 +6490,7 @@ def store_put(
         # (profile mismatch, missing Voyage key, retired collection) leads with its own remedy, a
         # refusal the engine made carries the metadata-refresh qualifier, and a status this tool does
         # not know is never "Stored".
-        message = failure_message(outcome, subject="content", check="store_get")
+        message = failure_message(outcome, subject="content", check="store_get", surface="mcp")
         if message is not None:
             if outcome.status == UNCERTAIN:
                 # An uncertain note may have landed, or may still commit: a cached page burst or
@@ -6541,7 +6549,7 @@ def store_put(
         outcome = stamp_note(outcome)
         # The note is stored and its chains fired whatever the stamp did, so the relevance log and the
         # tier write below are recorded either way; only the reply differs.
-        stamp_message = failure_message(outcome, subject="content", check="store_get")
+        stamp_message = failure_message(outcome, subject="content", check="store_get", surface="mcp")
         # RDR-061 E2: log relevance correlation for the most recent search in
         # this session. Only the newest trace is used to minimize noise —
         # older traces are unlikely to have driven this store_put.

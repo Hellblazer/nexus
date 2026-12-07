@@ -908,7 +908,7 @@ def catalog_store_hook(
 def catalog_store_hook_tracked(
     title: str, doc_id: str, collection_name: str, *,
     pre_call_doc_id_out: dict[str, Any] | None = None,
-    error_out: dict[str, str] | None = None,
+    error_out: dict[str, Any] | None = None,
     tags: str = "", category: str = "", ttl_days: int | None = None, source_agent: str = "",
     put_at: str | None = None, entity_key: str = "", sensitive: bool = False,
 ) -> tuple[str, bool]:

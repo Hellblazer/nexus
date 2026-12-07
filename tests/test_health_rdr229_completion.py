@@ -375,3 +375,27 @@ def test_a_floor_that_waits_for_something_else_is_information_and_a_held_floor_h
     assert BOOT_FLOOR_LABEL not in _by_label(_check(_floor_status(True)))
     assert BOOT_FLOOR_LABEL not in _by_label(_check(_fixture("all_stamps_done_gate3_waiting"))), "an engine with no boot_floor field says nothing"
     assert BOOT_FLOOR_LABEL not in _by_label(_check({**_fixture("all_stamps_done_gate3_waiting"), "boot_floor": "garbage"}))
+
+
+# ── nexus-p2m1x.35: the floor shows before the engine's first completion sample ───────────────────────────────────────────
+
+def test_the_floor_row_shows_before_the_first_completion_sample_and_says_the_first_readiness_check_is_pending():
+    """Before its first sample the engine sends ``rdr229_completion`` null but already sends ``boot_floor`` (held false,
+    ``readiness_unreadable``); the doctor said only "not known" and no floor row, while every collection route answered 503."""
+    status = {"rdr229_completion": None, "boot_floor": {"held": False, "missing": ["readiness_unreadable"]}}
+    rows = _by_label(_check(status))
+    assert SUMMARY_LABEL in rows and "not known" in rows[SUMMARY_LABEL].detail, "the summary row is still the not-known one"
+    floor = rows[BOOT_FLOOR_LABEL]
+    assert floor.ok and not floor.warn
+    assert "first readiness check" in floor.detail and "has not finished" in floor.detail, floor.detail
+    assert "could not read it on its last check" not in floor.detail
+
+
+def test_a_status_with_no_completion_field_and_a_held_floor_has_no_floor_row():
+    assert BOOT_FLOOR_LABEL not in _by_label(_check({"boot_floor": {"held": True, "missing": []}}))
+    assert BOOT_FLOOR_LABEL not in _by_label(_check({}))
+
+
+def test_the_rename_row_does_not_claim_the_last_check_failed_before_any_check_ran():
+    assert "first readiness check" in rdr229_completion_health.RENAME_WAITS["readiness_unreadable"]
+    assert "could not read it on its last check" not in rdr229_completion_health.RENAME_WAITS["readiness_unreadable"]

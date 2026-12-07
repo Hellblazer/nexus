@@ -60,20 +60,25 @@ def test_a_put_the_floor_refuses_says_what_the_engine_waits_for(floored_catalog)
 
 def test_the_put_carries_the_floors_own_wording(floored_catalog) -> None:
     out = nw.put_note(content="boot floor put note two", collection=_COLLECTION, title="floor-note-2")
-    assert out.boot_floor == str(EngineBootFloorError(("gate3_latch", "name_key_drop_move"))), "one wording, not a second one"
+    assert isinstance(out.boot_floor, EngineBootFloorError) and out.boot_floor.missing == ("gate3_latch", "name_key_drop_move")
+    assert str(out.boot_floor) == str(EngineBootFloorError(("gate3_latch", "name_key_drop_move"))), "one wording, not a second one"
 
 
-def test_another_catalog_failure_keeps_its_own_wording(monkeypatch) -> None:
+@pytest.mark.parametrize("body", [
+    pytest.param({"error": "overloaded"}, id="no-reason"),
+    pytest.param({"error": "busy", "reason": "tenant_creation_busy", "missing": ["gate3_latch"]}, id="another-reason"),
+])
+def test_another_catalog_failure_keeps_its_own_wording(monkeypatch, body) -> None:
     monkeypatch.setattr("nexus.db.serving_engine_version.require_note_uri_engine", lambda: None)
     monkeypatch.setattr("nexus.mcp_infra.get_collection_row", lambda name, **kw: None)
 
     def refuse(*_a, **_k):
         request = httpx.Request("POST", "http://engine.invalid/x")
-        raise httpx.HTTPStatusError("503", request=request, response=httpx.Response(503, request=request, json={"error": "overloaded"}))
+        raise httpx.HTTPStatusError("503", request=request, response=httpx.Response(503, request=request, json=body))
 
     monkeypatch.setattr("nexus.catalog.factory.make_catalog_reader", refuse)
     monkeypatch.setattr("nexus.catalog.factory.make_catalog_writer", refuse)
     out = nw.put_note(content="plain 503 note", collection=_COLLECTION, title="plain-503")
-    assert out.status == nw.NO_CATALOG and out.boot_floor == ""
+    assert out.status == nw.NO_CATALOG and out.boot_floor is None
     message = nw.failure_message(out, subject="'plain-503'")
     assert "catalog registration failed" in message and "migration-only" not in message
