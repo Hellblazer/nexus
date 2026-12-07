@@ -657,7 +657,10 @@ public final class ReembedRunner {
         }
         phase("before_delete");
         Map<String, Integer> removed = null;
-        if (catalog.getCollection(tenant, source) != null) {
+        // The source is the registry row the job stores, not whichever row bears its label now (from P4.1 step 5 a label can be reused after the source retires: the label read would find
+        // the new holder, and its delete would take that collection and the retired predecessors that name it). A job that stored no id reads and deletes by the label as before.
+        Long sourceId = job.sourceCollectionId();
+        if (sourceId != null ? catalog.collectionIdRegistered(tenant, sourceId) : catalog.getCollection(tenant, source) != null) {
             // Checked again right before the delete, whatever the marker says: the marker stops the checks above
             // from repeating on a restart, and a document registered at the source since (a registration the engine
             // does not refuse, unlike a manifest write) would die with it. A source already deleted needs none.
@@ -676,7 +679,7 @@ public final class ReembedRunner {
                     forceNote != null ? forceNote : forceNoteNow(tenant, job));
             }
             phase("delete");
-            removed = catalog.deleteCollection(tenant, source);
+            removed = sourceId != null ? catalog.deleteSupersededSourceById(tenant, source, sourceId) : catalog.deleteCollection(tenant, source);
             log.info("event=reembed_source_deleted tenant={} job={} source={} removed={}", tenant, job.jobId(), source,
                 removed);
         }

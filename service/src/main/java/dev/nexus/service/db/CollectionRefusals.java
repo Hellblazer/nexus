@@ -42,6 +42,14 @@ public final class CollectionRefusals {
      *                                         {@code collection_id_mismatch}, naming the id and both labels)
      */
     public static CollectionRow requireSourceById(DSLContext ctx, String tenant, long id, String expectedLabel) {
+        return requireSourceById(ctx, tenant, id, expectedLabel, false);
+    }
+
+    /**
+     * {@link #requireSourceById(DSLContext, String, long, String)}; with {@code allowRetired} a retired row is returned instead of refused (409), for the re-embed runner's own delete of
+     * its source, which the cutover has superseded by then. The unknown id (404) and the label mismatch (409) still refuse.
+     */
+    public static CollectionRow requireSourceById(DSLContext ctx, String tenant, long id, String expectedLabel, boolean allowRetired) {
         WriteRegistryMemo.exempt(ctx, "a retiring verb that locks its source row FOR UPDATE by id");
         ExpectedCollectionIds.beforeTransactionRead();   // test seam, once per request, before the first by-id read; a no-op in production
         var modelDimension = EMBEDDING_MODELS.DIMENSION.as("model_dimension");
@@ -62,7 +70,7 @@ public final class CollectionRefusals {
         // the request's named id is read, in this transaction, whatever refusal follows (ExpectedCollectionIds, the census)
         ExpectedCollectionIds.consumed(ctx, expectedLabel);
         String label = row.label();
-        if (row.isSuperseded()) {
+        if (row.isSuperseded() && !allowRetired) {
             throw new CollectionRetiredIdException(tenant, id, label, CollectionSuccessor.of(ctx, tenant, id));
         }
         if (!label.equals(expectedLabel)) {

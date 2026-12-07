@@ -111,13 +111,19 @@ final class CollectionDeleteFence {
      */
     static CollectionRow lockByIdFirst(DSLContext ctx, String tenant, String name, long originId, boolean keepQuarantine,
                                        boolean refuseWhenBusy, Gate3 gate3) {
+        return lockByIdFirst(ctx, tenant, name, originId, keepQuarantine, refuseWhenBusy, gate3, false);
+    }
+
+    /** {@link #lockByIdFirst} for the re-embed runner's delete of its own source ({@code allowRetired}): the superseded source row is taken, not refused. */
+    static CollectionRow lockByIdFirst(DSLContext ctx, String tenant, String name, long originId, boolean keepQuarantine,
+                                       boolean refuseWhenBusy, Gate3 gate3, boolean allowRetired) {
         if (refuseWhenBusy) {
             takeGuardShared(ctx, tenant);   // (1)
         }
         // the seam of a request's by-id read, just before the transaction's first one (a no-op in production), as CollectionTombstones.lockRows has it
         ExpectedCollectionIds.beforeTransactionRead();
         lockInIdOrder(ctx, tenant, name, originId, !keepQuarantine && !QuarantineOrigin.isQuarantine(ctx, tenant, name), gate3);   // (2)
-        CollectionRow row = CollectionRefusals.requireSourceById(ctx, tenant, originId, name);   // (3): the row is held, so this waits for nothing
+        CollectionRow row = CollectionRefusals.requireSourceById(ctx, tenant, originId, name, allowRetired);   // (3): the row is held, so this waits for nothing
         if (refuseWhenBusy) {
             refuseWhileAJobHolds(ctx, tenant, name, originId, List.of(row));   // (4)
         }

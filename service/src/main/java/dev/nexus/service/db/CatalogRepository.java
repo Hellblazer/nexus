@@ -10322,6 +10322,12 @@ public final class CatalogRepository {
         });
     }
 
+    /** True when a registry row (live or retired) of {@code collectionId} exists: the by-id twin of {@link #getCollection}'s existence answer, for a caller that holds an id (the re-embed runner's source). */
+    public boolean collectionIdRegistered(String tenant, long collectionId) {
+        return tenantScope.withTenant(tenant, ctx -> ctx.fetchExists(ctx.selectOne().from(CATALOG_COLLECTIONS)
+            .where(CATALOG_COLLECTIONS.TENANT_ID.eq(tenant)).and(CATALOG_COLLECTIONS.COLLECTION_ID.eq(collectionId))));
+    }
+
     /**
      * RDR-204 Phase 2 (bead nexus-ft04v.33, engine half): the calling tenant's
      * {@code nexus.embedding_profile} rows — one per content type the engine
@@ -10537,16 +10543,30 @@ public final class CatalogRepository {
         return deleteCollection(tenant, name, keepQuarantine, collectionId, true);
     }
 
+    /**
+     * The re-embed runner's own delete of its source at cutover, by the registry id the job stores for it (RDR-229 P4.1 step 5, Phase F; linda's A5 review, D6). The source is superseded by then, so
+     * this takes a retired row where {@link #deleteCollectionById} refuses one (409), and it is not refused for the job it belongs to. A delete by the source's LABEL resolves it to the live
+     * holder of the label, which after label reuse is another collection: its rows, and the retired predecessors that name IT, would go and the source's own would stay. By id the purge, the
+     * predecessor walk and the registry delete are all of the source's own row. Where a source is retired and no row has reused its label this is the delete the label would have been.
+     */
+    public Map<String, Integer> deleteSupersededSourceById(String tenant, String name, long sourceId) {
+        return deleteCollection(tenant, name, false, sourceId, false, true);
+    }
+
     /** What a delete of {@code label} (or of the id the route boundary resolved to it) would do: see {@link CollectionDeletes}. */
     public CollectionDeletes.Verdict deleteVerdict(String tenant, String label, Long resolvedId) {
         return CollectionDeletes.verdict(tenantScope, tenant, label, resolvedId);
     }
 
     private Map<String, Integer> deleteCollection(String tenant, String name, boolean keepQuarantine, Long onlyId, boolean refuseWhenBusy) {
+        return deleteCollection(tenant, name, keepQuarantine, onlyId, refuseWhenBusy, false);
+    }
+
+    private Map<String, Integer> deleteCollection(String tenant, String name, boolean keepQuarantine, Long onlyId, boolean refuseWhenBusy, boolean allowRetired) {
         DeleteOutcome outcome = null;
         boolean refused = false;
         try {
-            outcome = deleteCollectionTxn(tenant, name, keepQuarantine, onlyId, refuseWhenBusy);
+            outcome = deleteCollectionTxn(tenant, name, keepQuarantine, onlyId, refuseWhenBusy, allowRetired);
         } catch (RuntimeException e) {
             refused = !CommitUncertainty.mayFollowACommit(e);   // a typed 404/409/503 refusal rolled back before any write
             throw e;
@@ -10609,7 +10629,7 @@ public final class CatalogRepository {
     private record DeleteOutcome(Map<String, Integer> counts, List<String> unregisteredSiblings,
                                  List<String> retiredRemoved) {}
 
-    private DeleteOutcome deleteCollectionTxn(String tenant, String name, boolean keepQuarantine, Long onlyId, boolean refuseWhenBusy) {
+    private DeleteOutcome deleteCollectionTxn(String tenant, String name, boolean keepQuarantine, Long onlyId, boolean refuseWhenBusy, boolean allowRetired) {
         // nexus-wbfpw.66: DELETEs catalog_document_chunks rows (step 1b, and the fk-001 cascade of
         // step 6), which fires vectors-021-3's chunk-locking trigger; whole transaction retried on 40P01.
         // `counts` is built inside the lambda, so each attempt starts from an empty map.
@@ -10623,7 +10643,7 @@ public final class CatalogRepository {
             // verdict read is refused (404 / 409) before anything is purged. From gate 3 the purge below is of THAT row's id; before it the
             // purge is by name (CollectionPurgeScope), so the lock above is what keeps a label's new holder out of it.
             Long lockedId = onlyId == null ? null
-                : CollectionDeleteFence.lockByIdFirst(ctx, tenant, name, onlyId, keepQuarantine, refuseWhenBusy, gate3).collectionId();
+                : CollectionDeleteFence.lockByIdFirst(ctx, tenant, name, onlyId, keepQuarantine, refuseWhenBusy, gate3, allowRetired).collectionId();
             deferManifestChunkFk(ctx);
             // RDR-229 P3.5a: before gate 3 the name columns scope the purge; from it the row's id does, and a label with no row purges nothing
             CollectionPurgeScope scope = CollectionPurgeScope.resolve(ctx, gate3.holds(), tenant, name, lockedId);
