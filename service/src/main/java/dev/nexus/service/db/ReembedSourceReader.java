@@ -85,6 +85,11 @@ public final class ReembedSourceReader {
         return sourceId != null ? id.isNull().or(id.isDistinctFrom(sourceId)) : idIsNot(tenant, id, label);
     }
 
+    /** True when the job's source row is not the label's live holder: another live row bears the label, so task bodies and untagged quarantine rows that name it are that row's. */
+    private static boolean labelHeldByAnotherRow(DSLContext ctx, String tenant, String label, Long sourceId) {
+        return sourceId != null && CatalogRepository.otherLiveHolder(ctx, tenant, label, sourceId) != null;
+    }
+
     /** The row is of another collection than {@code label} names, or of none (a NULL id is no collection; NULL-safe, unlike {@code idIs(..).not()}). */
     private static Condition idIsNot(String tenant, Field<Long> id, String label) {
         return id.isNull().or(id.isDistinctFrom(CollectionIds.idOf(tenant, label)));
@@ -252,7 +257,7 @@ public final class ReembedSourceReader {
             ctx.fetchCount(DOCUMENT_HIGHLIGHTS,
                 DOCUMENT_HIGHLIGHTS.TENANT_ID.eq(tenant).and(idIs(tenant, DOCUMENT_HIGHLIGHTS.COLLECTION_ID, source, sourceId))),
             // RDR-235 (nexus-5r2sc.2.6): the unconsumed aspects tasks naming the source; the source's purge deletes them.
-            AspectTaskRefs.countNaming(ctx, tenant, source));
+            labelHeldByAnotherRow(ctx, tenant, source, sourceId) ? 0 : AspectTaskRefs.countNaming(ctx, tenant, source));
     }
 
     /**
@@ -470,7 +475,10 @@ public final class ReembedSourceReader {
     }
 
     private DeleteCounts deleteCounts(DSLContext ctx, String tenant, String source, Long sourceId) {
-        long quarantine = QuarantineOrigin.countRowsOf(ctx, tenant, source, gate3);
+        // by the job source's id where the rows carry it; the untagged rows of quarantine-<label> are found by the label alone, so they are left out when
+        // another live row holds the label (the delete leaves them, and a count of the new holder's rows must not block a cutover): RDR-229 P4.1 A5
+        long quarantine = sourceId == null ? QuarantineOrigin.countRowsOf(ctx, tenant, source, gate3)
+            : QuarantineOrigin.countRowsOf(ctx, tenant, source, gate3, sourceId, !labelHeldByAnotherRow(ctx, tenant, source, sourceId));
 
         Select<Record1<Long>> sourceTopics = ctx.select(TOPICS.ID).from(TOPICS)
             .where(TOPICS.TENANT_ID.eq(tenant).and(idIs(tenant, TOPICS.COLLECTION_ID, source, sourceId)));
@@ -499,7 +507,8 @@ public final class ReembedSourceReader {
                 .and(idIs(tenant, DOCUMENT_HIGHLIGHTS.COLLECTION_ID, source, sourceId))
                 .and(DSL.not(moved.apply(DOCUMENT_HIGHLIGHTS.DOC_ID))))
             // RDR-235 (nexus-5r2sc.2.6): and the unconsumed aspects tasks naming the source whose document the job does not move.
-            + AspectTaskRefs.countNamingWhereDoc(ctx, tenant, source, docId -> DSL.not(moved.apply(docId)));
+            + (labelHeldByAnotherRow(ctx, tenant, source, sourceId) ? 0
+                : AspectTaskRefs.countNamingWhereDoc(ctx, tenant, source, docId -> DSL.not(moved.apply(docId))));
         return new DeleteCounts(quarantine, foreignAssignments, links, unmatched);
     }
 
