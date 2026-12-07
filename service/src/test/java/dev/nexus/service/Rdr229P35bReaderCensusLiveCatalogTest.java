@@ -71,11 +71,22 @@ class Rdr229P35bReaderCensusLiveCatalogTest {
         "view\tnexus.topics_with_counts");                                       // 078-15
 
     /**
-     * vectors-090-15 (RDR-229 P4.1 step 0, A3a) is guarded the way vectors-088-10 is: it creates the retired aspect queue's name-from-id trigger
-     * function only where the queue table exists, and a fresh walk has none (aspects-005 retired it). The census reads changelog text, so it lists
-     * the function; the catalog of a walk without the table does not have it: absent by design, and only this one, and only without the table.
+     * The census reads the changelog TEXT, so it is the catalog of the walk once the P4.1 step-4 changesets have run: those changesets {@code DROP FUNCTION} the eleven (ten and the
+     * retired queue's) {@code <table>_name_from_id} W-B trigger functions of vectors-090 with their tables' name columns (RDR-229 P4.1 step 4, Phase E), so the census does not list
+     * them. A real store reaches that state only after the drop move (the changesets wait for it), and the stores the drop move leaves differ from the census in many other ways
+     * (the 44 functions its {@code on_complete} redefines id-only, the chunk-family columns gone); the fresh walk this test reads still carries the eleven functions and holds the
+     * changesets back, so the live side is the fresh walk's catalog less exactly the functions step 4 drops, named from the retired list (the step-4 changesets' own tables), and
+     * those must be there to remove (the queue's only where the walk has the queue table).
      */
-    private static final Set<String> ABSENT_WITHOUT_THE_RETIRED_QUEUE = Set.of("function\tnexus.aspect_extraction_queue_name_from_id");
+    private static Set<String> droppedByStep4(boolean queueTablePresent) {
+        Set<String> out = new TreeSet<>();
+        dev.nexus.service.db.TenantExport.RETIRED.stream()
+            .filter(r -> r.changeset().startsWith(dev.nexus.service.db.TenantExport.P41_TABLE_CHANGESET_PREFIX))
+            .map(dev.nexus.service.db.TenantExport.Retired::table).distinct()
+            .filter(t -> queueTablePresent || !t.equals("aspect_extraction_queue"))
+            .forEach(t -> out.add("function\tnexus." + t + "_name_from_id"));
+        return out;
+    }
 
     private PostgreSQLContainer<?> pg;
     private boolean queueTablePresent;
@@ -96,6 +107,10 @@ class Rdr229P35bReaderCensusLiveCatalogTest {
             livePolicies(ctx);
             queueTablePresent = PgCatalogProbes.tableExists(ctx, "nexus", "aspect_extraction_queue");
         }
+        Set<String> dropped = droppedByStep4(queueTablePresent);
+        assertThat(live.keySet()).as("non-vacuity: the fresh walk carries each function the step-4 changesets drop (10 or 11 of them)").containsAll(dropped);
+        assertThat(dropped).hasSizeGreaterThanOrEqualTo(10);
+        live.keySet().removeAll(dropped);
     }
 
     @AfterAll
@@ -152,11 +167,10 @@ class Rdr229P35bReaderCensusLiveCatalogTest {
                 .isEqualTo(ABSENT_UNDER_FORM_A);
             return;
         }
-        // the fresh walk: every one is live (formAApplied() is false, so nothing was redefined), but the retired queue's trigger function
-        // when the walk has no queue table
+        // the fresh walk: every one is live (formAApplied() is false, so nothing was redefined); the census does not list the functions step 4 drops (removed from the live side above)
         assertThat(missing.stream().map(k -> k.replace(' ', '\t')).collect(java.util.stream.Collectors.toSet()))
             .as("census objects the catalog query did not find (%d live, %d census)", live.size(), census.size())
-            .isEqualTo(queueTablePresent ? Set.<String>of() : ABSENT_WITHOUT_THE_RETIRED_QUEUE);
+            .isEmpty();
     }
 
     // ---- the catalog side --------------------------------------------------------------------------------------------
