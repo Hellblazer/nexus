@@ -186,10 +186,9 @@ public final class AspectRepository {
     /**
      * {@link #ensureCollectionRegistered} for the writers that legitimately file rows under a tombstone
      * (nexus-i15oc): the fidelity-preserving {@code import*} verbs (as the manifest {@code UPSERT_IMPORT}
-     * carries tombstoned collections as they were) and the renames' re-home onto their target. The target
-     * stays plain because a rename onto an EMPTY tombstone revives it: renaming B back onto A (the round
-     * trip that undoes a rename) lands on the tombstone the first rename left at A. The SOURCE needs no
-     * check, it is only read. Pinned by {@code AspectSupersededWriteTest}.
+     * carries tombstoned collections as they were). The renames file no rows: since stage B both are
+     * {@code requireRegistryRenamed} no-ops, the registry rename having moved the label and the rows by
+     * id, so no rename calls this. Pinned by {@code AspectSupersededWriteTest}.
      */
     private static void ensureCollectionRegisteredAllowingSuperseded(DSLContext ctx, String tenant,
                                                                      String collection) {
@@ -1168,10 +1167,8 @@ public final class AspectRepository {
     }
 
     /**
-     * Rename collection denorm in document_highlights (mirrors DocumentHighlights rename_collection).
-     *
-     * <p>PK is doc_id (tumbler), so the collection column has no uniqueness constraint
-     * and no collision-defense DELETE is needed — a plain UPDATE suffices.
+     * Rename collection denorm in document_highlights (mirrors DocumentHighlights rename_collection). The name path is retired
+     * (RDR-229 P4.0 stage B): the verb refuses before gate 3 has latched and, once it has, is a no-op, since the registry rename moved the label and the rows follow it by id.
      */
     public int renameHighlightsCollection(String tenant, String oldColl, String newColl) {
         boolean[] noop = new boolean[1];   // set by the committed attempt when the one-row regime made this a no-op
