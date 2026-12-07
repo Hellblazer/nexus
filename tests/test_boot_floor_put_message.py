@@ -51,7 +51,7 @@ def test_a_put_the_floor_refuses_says_what_the_engine_waits_for(floored_catalog)
 
     assert "migration-only" in message
     assert "name-key drop move" in message and "moving collections to ids" in message, "what it waits for, by name"
-    assert "in a minute or two" in message
+    assert "hours" in message and "minute or two" not in message, "the wait is hours on a large store, not a minute"
     assert "nx doctor" in message
     assert "Nothing was written" in message, "the put still says nothing was stored"
     for generic in ("HTTPStatusError", "Server error", "503", "catalog registration failed"):
