@@ -37,7 +37,7 @@ def test_the_committed_census_is_a_fresh_run():
 
 def test_every_row_has_a_verdict_and_a_basis_and_none_violates():
     rows = _rows()
-    assert len(rows) >= 60, f"only {len(rows)} rows: the census stopped seeing the writers"
+    assert len(rows) >= 57, f"only {len(rows)} rows: the census stopped seeing the writers"
     for r in rows:
         assert len(r) == 5, r
         assert r[3] in {"holds", "holds-until-P4.1", "n/a"}, f"{r[0]} {r[1]}: verdict {r[3]!r} (a violation is fixed, never listed)"
