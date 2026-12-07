@@ -600,7 +600,20 @@ public final class ReembedRunner {
                 blocked(tenant, job, "the source is no longer registered; abort the job");
                 return;
             }
-            int superseded = catalog.supersedeCollection(tenant, source, job.targetCollection(), null);
+            // By the id the job stored (RDR-229 P4.1 A5): a resume past the supersede (cutover_step superseded) runs this step again, and by label a
+            // new live holder of the source's label would be the row retired onto the target. By id the row retired already to this target answers an
+            // idempotent retry (1), a source retired to another target is refused (the blocked message below), and the new holder is never touched. A
+            // job with no stored id (the runner skips those) keeps the label form.
+            int superseded;
+            if (job.sourceCollectionId() == null) {
+                superseded = catalog.supersedeCollection(tenant, source, job.targetCollection(), null);
+            } else {
+                try {
+                    superseded = catalog.supersedeCollection(tenant, source, job.sourceCollectionId(), job.targetCollection(), null, null);
+                } catch (dev.nexus.service.db.CollectionRetiredIdException retired) {
+                    superseded = 0;   // retired to another successor: the same refusal the label form's zero-row CAS gave
+                }
+            }
             if (superseded == 0) {
                 // the successor is found by id: the text of a tombstone whose successor was deleted is its own dead label (RDR-229 R7)
                 blocked(tenant, job, reader.liveSuccessorLabel(tenant, row)

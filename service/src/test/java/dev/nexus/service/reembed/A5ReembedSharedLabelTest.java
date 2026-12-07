@@ -260,4 +260,44 @@ class A5ReembedSharedLabelTest extends ReembedFixture {
         // the control: by the label alone (no job id) the same rows are counted, as before
         assertThat(reader.residue(fx.tenant(), fx.src()).aspectTasks()).isEqualTo(1);
     }
+
+    /**
+     * A resume with the supersede already recorded (cutover_step superseded) re-runs the supersede step, which used to supersede BY LABEL: the label's
+     * live holder is then the new row, and the label supersede's live branch retired it onto the target. The step goes by the job's stored source id now.
+     * The crash is placed at before_delete so the retired row is still there to read: it must still point at the target, and the new holder must not.
+     */
+    @Test
+    void aResumedCutoverDoesNotRetireTheNewHolderOfTheSourcesLabel() {
+        Fx fx = pair("c1s");
+        seedDocs(fx, 2, 3);
+        Job started = startJob(fx, null, false);
+        long retiredId = started.sourceCollectionId();
+        long targetId = started.targetCollectionId();
+        ReembedRunner first = runner(fx, ONE_DOC_PER_BATCH);
+        first.setPhaseHookForTests(p -> {
+            if (p.equals("after_supersede")) throw new IllegalStateException("simulated crash at " + p);
+        });
+        first.tick();
+        assertThat(job(fx, started.jobId()).cutoverStep()).as("setup: the supersede is recorded").isEqualTo("superseded");
+        long newId = registerNewHolder(fx, fx.src());
+        ReembedRunner second = runner(fx, ONE_DOC_PER_BATCH);
+        second.setPhaseHookForTests(p -> {
+            if (p.equals("before_delete")) throw new IllegalStateException("simulated crash at " + p);
+        });
+
+        second.tick();
+
+        assertThat(supersededById(fx, newId)).as("the new holder of the label is not retired").isNull();
+        assertThat(supersededById(fx, retiredId)).as("the source is still retired to the job's target").isEqualTo(targetId);
+        runner(fx, ONE_DOC_PER_BATCH).tick();
+        assertThat(job(fx, started.jobId()).state()).isEqualTo(DONE);
+        assertThat(registered(fx, newId)).isTrue();
+        assertThat(supersededById(fx, newId)).isNull();
+    }
+
+    private Long supersededById(Fx fx, long id) {
+        return su(ctx -> ctx.select(CATALOG_COLLECTIONS.SUPERSEDED_BY_ID).from(CATALOG_COLLECTIONS)
+            .where(CATALOG_COLLECTIONS.TENANT_ID.eq(fx.tenant())).and(CATALOG_COLLECTIONS.COLLECTION_ID.eq(id))
+            .fetchOne(CATALOG_COLLECTIONS.SUPERSEDED_BY_ID));
+    }
 }
