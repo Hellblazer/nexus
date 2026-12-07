@@ -611,6 +611,9 @@ class PutNoteOutcome:
     #: (nexus-6pfgb.66): a retry is refused the same way, so the wording differs from every other engine refusal.
     key_refused: bool = False
     unstamped: bool = False
+    #: Set on a :data:`NO_CATALOG` outcome whose cause is the engine's 503 ``boot_floor`` (nexus-p2m1x.35): the
+    #: ``EngineBootFloorError`` text, which says what the engine waits for and where to look. Empty for every other cause.
+    boot_floor: str = ""
     #: Set on a :data:`STORED` outcome whose completion stamp has not been sent yet: the producer
     #: fires its chains and then calls :func:`stamp_note` (nexus-z0o2p.34). ``content_hash`` is what
     #: the stamp claims.
@@ -621,6 +624,17 @@ class PutNoteOutcome:
     def doc_id(self) -> str:
         """The first chunk's id: the note's natural id, what ``store_put`` reports."""
         return self.chunk_ids[0] if self.chunk_ids else ""
+
+
+def note_cause(exc: BaseException) -> dict[str, str]:
+    """The ``error_out`` entries one failed catalog registration leaves for :func:`put_note`: ``error`` (the exception, as text) and,
+    when the failure is the engine's 503 ``boot_floor``, ``boot_floor`` (``EngineBootFloorError``'s text, nexus-p2m1x.35)."""
+    from nexus.collection_errors import boot_floor_error_from_exception  # noqa: PLC0415 — deferred: this module stays import-light at load
+
+    cause = {"error": f"{type(exc).__name__}: {exc}"}
+    if (floor := boot_floor_error_from_exception(exc)) is not None:
+        cause["boot_floor"] = str(floor)
+    return cause
 
 
 def _register_collection_first(collection: str) -> BaseException | None:
@@ -769,7 +783,7 @@ def put_note(
             error_out=cause, tags=tags, category=category, ttl_days=ttl_days, source_agent=source_agent,
             entity_key=resolved_key, **({"sensitive": True} if sensitive else {}))
     except Exception as exc:  # noqa: BLE001 — boundary catch; failure surfaced via log.warning and the NO_CATALOG outcome
-        cause["error"] = f"{type(exc).__name__}: {exc}"
+        cause.update(note_cause(exc))
         _log.warning(
             "catalog_store_hook_failed", doc_id=first_chash, collection=collection,
             **_stack_unless_anticipated(exc))
@@ -785,6 +799,7 @@ def put_note(
         # through error_out: a caller that only said "catalog registration failed" left the operator
         # to find it in a log.
         out.reason = f"catalog registration failed: {cause.get('error') or 'no cause was reported'}"
+        out.boot_floor = cause.get("boot_floor", "")
         return out
 
     from nexus.doc_indexer import _fence_begin, _fence_fail  # noqa: PLC0415 — deferred import; tests patch these names
@@ -1096,6 +1111,11 @@ def failure_message(outcome: PutNoteOutcome, *, subject: str, check: str = "") -
     if outcome.status == STORED:
         return None
     col, doc_id, reason = outcome.collection, outcome.doc_id, outcome.reason
+    if outcome.status == NO_CATALOG and outcome.boot_floor:
+        # The engine is serving migration-only (nexus-p2m1x.35): its own wording, not the HTTP error it arrived as.
+        return (
+            f"could not catalog {subject} in {col}: {outcome.boot_floor} Nothing was written: a note is written "
+            "together with its catalog entry, never without one.")
     if outcome.status == NO_CATALOG:
         return (
             f"could not catalog {subject} in {col}: {_clause(reason)}. Nothing was written: a note is written "
