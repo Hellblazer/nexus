@@ -47,7 +47,7 @@ public final class CollectionRefusals {
 
     /**
      * {@link #requireSourceById(DSLContext, String, long, String)}; with {@code allowRetired} a retired row is returned instead of refused (409), for the re-embed runner's own delete of
-     * its source, which the cutover has superseded by then. The unknown id (404) and the label mismatch (409) still refuse.
+     * its source, which the cutover has superseded by then. The unknown id (404) and the label mismatch (409) still refuse, and so does a row that is NOT superseded (IllegalStateException): this verb takes a retired row and nothing else.
      */
     public static CollectionRow requireSourceById(DSLContext ctx, String tenant, long id, String expectedLabel, boolean allowRetired) {
         WriteRegistryMemo.exempt(ctx, "a retiring verb that locks its source row FOR UPDATE by id");
@@ -75,6 +75,10 @@ public final class CollectionRefusals {
         }
         if (!label.equals(expectedLabel)) {
             throw new CollectionIdMismatchException(id, expectedLabel, label);
+        }
+        if (allowRetired && !row.isSuperseded()) {
+            // the by-id delete that takes a retired row is the cutover's, and the cutover supersedes the source first: a live row here is a caller's mistake, never a delete to run
+            throw new IllegalStateException("collection " + id + " (" + label + ") is not superseded: a delete that accepts a retired row is for one");
         }
         return row;
     }

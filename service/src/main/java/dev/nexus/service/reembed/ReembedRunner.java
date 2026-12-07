@@ -658,9 +658,13 @@ public final class ReembedRunner {
         phase("before_delete");
         Map<String, Integer> removed = null;
         // The source is the registry row the job stores, not whichever row bears its label now (from P4.1 step 5 a label can be reused after the source retires: the label read would find
-        // the new holder, and its delete would take that collection and the retired predecessors that name it). A job that stored no id reads and deletes by the label as before.
+        // the new holder, and its delete would take that collection and the retired predecessors that name it). Every job that reaches the cutover has stored its id (stampedForRead refuses a
+        // tick otherwise), so there is no delete by the label here: a null id is a state this code must not paper over.
         Long sourceId = job.sourceCollectionId();
-        if (sourceId != null ? catalog.collectionIdRegistered(tenant, sourceId) : catalog.getCollection(tenant, source) != null) {
+        if (sourceId == null) {
+            throw new IllegalStateException("re-embed job " + job.jobId() + " reached the cutover delete with no stored source_collection_id; stampedForRead should have stopped it");
+        }
+        if (catalog.collectionIdRegistered(tenant, sourceId)) {
             // Checked again right before the delete, whatever the marker says: the marker stops the checks above
             // from repeating on a restart, and a document registered at the source since (a registration the engine
             // does not refuse, unlike a manifest write) would die with it. A source already deleted needs none.
@@ -679,7 +683,7 @@ public final class ReembedRunner {
                     forceNote != null ? forceNote : forceNoteNow(tenant, job));
             }
             phase("delete");
-            removed = sourceId != null ? catalog.deleteSupersededSourceById(tenant, source, sourceId) : catalog.deleteCollection(tenant, source);
+            removed = catalog.deleteSupersededSourceById(tenant, source, sourceId);
             log.info("event=reembed_source_deleted tenant={} job={} source={} removed={}", tenant, job.jobId(), source,
                 removed);
         }
