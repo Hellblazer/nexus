@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Hal Hildebrand. All rights reserved.
 package dev.nexus.service.db;
 
+import dev.nexus.service.datamove.Gate3;
 import org.jooq.DSLContext;
 import org.jooq.Field;
 
@@ -71,18 +72,18 @@ final class LabelReuseGuard {
      *
      * @throws LabelHeldByRetiredContentException a retired holder of the label has content; the caller's transaction rolls back and nothing is written
      */
-    static void requireReusable(DSLContext ctx, String tenant, String label) {
+    static void requireReusable(DSLContext ctx, String tenant, String label, Gate3 gate3) {
         if (CollectionMint.nameKeyExists(ctx)) {
             return;
         }
-        LabelHeldByRetiredContentException held = heldBy(ctx, tenant, label);
+        LabelHeldByRetiredContentException held = heldBy(ctx, tenant, label, gate3);
         if (held != null) {
             throw held;
         }
     }
 
     /** The refusal {@link #requireReusable} would raise for {@code label} once the name key is gone, or null when no retired holder of it has content. */
-    private static LabelHeldByRetiredContentException heldBy(DSLContext ctx, String tenant, String label) {
+    private static LabelHeldByRetiredContentException heldBy(DSLContext ctx, String tenant, String label, Gate3 gate3) {
         List<Long> retiredIds = ctx.select(CATALOG_COLLECTIONS.COLLECTION_ID).from(CATALOG_COLLECTIONS)
             .where(CATALOG_COLLECTIONS.TENANT_ID.eq(tenant)).and(CATALOG_COLLECTIONS.NAME.eq(label)).and(CATALOG_COLLECTIONS.SUPERSEDED_BY_ID.isNotNull())
             .orderBy(CATALOG_COLLECTIONS.COLLECTION_ID).fetch(CATALOG_COLLECTIONS.COLLECTION_ID);
@@ -108,7 +109,7 @@ final class LabelReuseGuard {
             return new LabelHeldByRetiredContentException(label, retired, ASPECT_TASKS);
         }
         for (long id : retired) {
-            if (QuarantineOrigin.holdsRowsOfRetired(ctx, tenant, label, id)) {
+            if (QuarantineOrigin.holdsRowsOfRetired(ctx, tenant, label, id, gate3)) {
                 return new LabelHeldByRetiredContentException(label, retired, QUARANTINE);
             }
         }
@@ -121,7 +122,7 @@ final class LabelReuseGuard {
      * first INSERT, so the retired rows it sees are the store's own. No row is a tombstone that matters here: a fresh tombstone's (label, state) is not held, so no
      * retired row bears the label.
      */
-    static List<Map<String, Object>> keepImportable(DSLContext ctx, String tenant, List<Map<String, Object>> fresh, ImportLabelRefusals refusals) {
+    static List<Map<String, Object>> keepImportable(DSLContext ctx, String tenant, List<Map<String, Object>> fresh, ImportLabelRefusals refusals, Gate3 gate3) {
         if (fresh.isEmpty() || CollectionMint.nameKeyExists(ctx)) {
             return fresh;
         }
@@ -134,7 +135,7 @@ final class LabelReuseGuard {
         RegistryRowLocks.forUpdateIfPresent(ctx, tenant, batchRetired);
         List<Map<String, Object>> kept = new ArrayList<>(fresh.size());
         for (Map<String, Object> coll : fresh) {
-            LabelHeldByRetiredContentException held = heldBy(ctx, tenant, CatalogRepository.s(coll, "name"));
+            LabelHeldByRetiredContentException held = heldBy(ctx, tenant, CatalogRepository.s(coll, "name"), gate3);
             if (held == null) {
                 kept.add(coll);
             } else {
