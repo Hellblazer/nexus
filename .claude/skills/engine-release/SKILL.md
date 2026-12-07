@@ -288,6 +288,19 @@ stamp (a plain `mvnw package`).
 - **Leg C** is Leg B with a forced kill, under the same upgrade-boot bound and the
   restart rule.
 
+Bundle refresh (nexus-c3y18.12; no flag on the legs). The 7.76.0 install's PG bundle has no
+pg_background, and the harness boots the new engine without `nx upgrade`, so every RDR-229
+move parks, the chunk stamp never runs, and the PCI count (it reads `chunks.collection_id`
+since cb0c62da7d) builds nothing: Legs B and C then time out. Between the old stop and the
+first new boot the harness therefore replaces a bundle that lacks pg_background with the
+bundle of the engine tag this checkout's client pins (`--bundle-tag` names another), using
+the `prepare_refresh` / `apply_refresh` of `nx upgrade`'s engine convergence. Leg A's 8.6.0
+bundle has it, so nothing is refreshed there. The WAL baseline is read from the stopped
+cluster after the swap, so the refresh never counts against `--ceiling-boot`.
+`--no-bundle-refresh` reproduces the old no-refresh boot on purpose. Check `bundle_refresh`
+in each report: `ran` true on B and C with `after.pg_background` true, false on A; a refresh
+that leaves no pg_background is exit 2.
+
 Data moves (Sam, T2 `nexus/sam-ruling-upgrade-gate-move-pacing-2026-11-23`). The
 harness sets `NX_DATA_MOVE_SLEEP_MS` for every boot of the new engine (`--data-move-sleep-ms`,
 default 0, recorded as `data_move_sleep_ms`), so the registered moves, the RDR-229 stamps
@@ -315,7 +328,7 @@ Every leg must exit 0. Exit 1 is a red (a bound tripped, a boot failed, or the
 restart rule failed): do not tag. Exit 2 is a harness failure with no measurement: fix the
 run and repeat it, never tag on it. Paste each fetched `output/gate/*.json`'s
 `verdict`, `boot_wal_bytes`, `reboot_wal_bytes` (Leg A), `total_wal_bytes`, `pre_move_wal_bytes`,
-`move_wal_bytes`, `data_move_sleep_ms`, `pacing_note`,
+`move_wal_bytes`, `data_move_sleep_ms`, `pacing_note`, `bundle_refresh`,
 `ceilings_tripped`, `new_jar_sha256`, `new_jar_commit`, `new_jar_identity` and the
 `resume` block on the cut bead, and check that `new_jar_identity` shows the jar's
 engine tree equals the tag commit's. Not covered by this step: background work
