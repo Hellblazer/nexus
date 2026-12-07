@@ -3933,12 +3933,16 @@ def doctor_cmd(clean_checkpoints: bool, clean_pipelines: bool, fix: bool,
 
     # One GET /v1/status serves the "Ownerless writes", "Engine reaper" and "Per-collection indexes" rows and the engine-activity block.
     from nexus.db.http_engine_status import fetch_engine_status  # noqa: PLC0415 — deferred to keep CLI startup fast
+    from nexus.db.gateway_backoff import note_boot_floor_from_status  # noqa: PLC0415 — deferred to keep CLI startup fast
 
     progress = _doctor_progress()
     # nexus-mjmjl: the status read goes through the engine; name it first, so a
     # busy engine shows where the time goes instead of a silent terminal.
     with progress.step("the engine's status"):
         engine_status = fetch_engine_status()
+    # nexus-p2m1x.35: under a closed boot floor each collection check would wait out its own minute (about 900 s in all). The status
+    # just read says the floor is up, so the first call of each check fails at once and the floor row says what it waits for.
+    note_boot_floor_from_status(engine_status)
     results, is_local = run_health_checks(
         git_hooks_scope=git_hooks_scope, engine_status=engine_status, verbose=verbose,
         progress=progress,
