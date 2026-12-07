@@ -31,8 +31,8 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  *       NULL, so the batch carries it) and on the schema after P4.1 step 5 (it does not);</li>
  *   <li>an aspect with no collection is refused as a client error by each writer, never reaching the NOT NULL name column (23502 is a 500).</li>
  * </ul>
- * The phases run in order on one store, shaped in place: pre-drop, then step 2 (the aspect, highlight and pipeline name columns still exist),
- * then step 5.
+ * The phases run in order on one store, shaped in place: pre-drop, then step 5 (the shape applies steps 2, 4 and 5 in one go). No test runs
+ * on step 2: the writers' happy path there is {@link Rdr229P41A3bAspectPipelineWritesTest}'s.
  */
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 @TestMethodOrder(MethodOrderer.OrderAnnotation.class)
@@ -41,7 +41,7 @@ class Rdr229P41A3bWriterGuardsTest {
     private static final String TENANT = "p41-a3b-guards";
     private static final String C1 = "knowledge__p41a3bg-1__bge-base-en-v15-768__v1";
     private static final String C2 = "knowledge__p41a3bg-2__bge-base-en-v15-768__v1";
-    private static final List<String> PHASES = List.of("pre", "post2", "post5");
+    private static final List<String> PHASES = List.of("pre", "post5");
     private static final Field<String> NAME = DSL.field(DSL.name("collection"), String.class);
 
     private Rdr229PostDropReadStore store;
@@ -77,8 +77,6 @@ class Rdr229P41A3bWriterGuardsTest {
 
     @Test @Order(2) void preDrop_mixedHighlightBatchTwice() throws Exception { mixedHighlightBatchTwice("pre"); }
     @Test @Order(3) void preDrop_blankCollectionAspectIsAClientError() throws Exception { blankCollectionAspectIsAClientError("pre"); }
-
-    @Test @Order(10) void shapeToStep2() throws Exception { store.toPost2(); }
 
     @Test @Order(20) void shapeToStep5() throws Exception { store.toPost5KeepingRegistryText(); }
     @Test @Order(21) void step5_mixedHighlightBatchTwice() throws Exception { mixedHighlightBatchTwice("post5"); }

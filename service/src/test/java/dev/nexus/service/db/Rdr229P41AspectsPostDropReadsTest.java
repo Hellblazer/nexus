@@ -28,8 +28,8 @@ import static org.assertj.core.api.Assertions.assertThat;
  * {@link Rdr229PostDropReadStore} shapes the store in place (the class doc of the store says which shape and why).
  *
  * <p>The reads run under both gates, {@code Gate3.never()} and a latched one: a read that renders the name column under either gate
- * cannot survive the drop. The deletes and salient-sentence writes run under the latched gate only (their {@code ownId()} name arm is a
- * write expression, P4.1 A3b's). Assertions are on the rows and labels read back.
+ * cannot survive the drop. The deletes and salient-sentence writes run under the latched gate only: since A3b (nexus-p2m1x.35) no writer reads
+ * the gate, they find their rows by the collection's id alone, and one gate covers them. Assertions are on the rows and labels read back.
  */
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 @TestMethodOrder(MethodOrderer.OrderAnnotation.class)
