@@ -10057,9 +10057,9 @@ public final class CatalogRepository {
                 .orderBy(CollectionIdReads.liveFirst()).limit(1)   // the live row of the label, else the newest tombstone
                 .fetchOne();
         // Once the name key is gone (RDR-229 P4.1 step 5) a label that only a tombstone holds is no row to re-register: the upsert writes a new live row of the
-        // model and dimension the request asks for (resolveNewRowModel), not an insert that keeps the tombstone's model and a NULL dimension; one whose tombstone still has content is refused.
+        // model and dimension the request asks for (resolveNewRowModel), not an insert that keeps the tombstone's model and a NULL dimension. Whether a tombstone
+        // that still has content lets it is LabelReuseGuard's, asked by the caller (upsertCollectionTxn) with the request in hand.
         if (found != null && found.value5() != null && !CollectionMint.nameKeyExists(ctx)) {
-            LabelReuseGuard.requireReusable(ctx, tenant, name);   // ask p41-label-reuse-scope
             return null;
         }
         return found;
@@ -10151,6 +10151,9 @@ public final class CatalogRepository {
                 // exactly like effectiveModel above.
                 lifecycleState = "live";
             } else {
+                if (nne(s(coll, "superseded_by")).isEmpty()) {
+                    LabelReuseGuard.requireReusable(ctx, tenant, name);   // ask p41-label-reuse-scope: refused before the new row's own checks; a tombstone registration is exempt
+                }
                 if (clientRoute) {
                     CollectionRegistration.requireClientNameNotQuarantine(name);
                     // RDR-229 P3.6: the label rule, on a NEW user-supplied label only (an existing row re-registers
@@ -10278,6 +10281,9 @@ public final class CatalogRepository {
             // the INSERT, in every branch (live, revived, new), on a new statement snapshot: a rename-away that landed between the read above and the
             // INSERT turns it into a fresh registration, and the row's own id is then visible to the check. The exception rolls the INSERT back.
             LabelReserved.requireFree(ctx, tenant, name);
+            if (fresh && requestedSupersededBy.isEmpty()) {
+                LabelReuseGuard.requireReusable(ctx, tenant, name);   // ask p41-label-reuse-scope: a live row retired with content since the read above is seen here
+            }
             if (!requestedSupersededBy.isEmpty() && fresh) {
                 CollectionTombstones.stampTombstone(ctx, tenant, name, requestedSupersededBy);
             }
@@ -14052,7 +14058,7 @@ public final class CatalogRepository {
         // (item 10); the batch report names a refused row instead because it has others to carry on with.
         CollectionLabel.validateImport(s(coll, "name"));   // the shape and not_reserved (nexus-qkj8a), never the minted form
         LabelReserved.requireFree(ctx, tenant, s(coll, "name"));   // linda 2026-11-23, folio's review SB2: 409 label_reserved
-        LabelReuseGuard.requireImportable(ctx, tenant, coll);   // ask p41-label-reuse-scope: 409 label_held_by_retired_content
+        LabelReuseGuard.requireReusable(ctx, tenant, s(coll, "name"));   // ask p41-label-reuse-scope: 409 label_held_by_retired_content (a fresh row, so no retired holder of a tombstone's state)
         CollectionMint.refuseLiveTupleConflicts(ctx, tenant, List.of(coll), gate3);
         final boolean idOnly = RegistryIdOnly.now(ctx);   // RDR-229 P4.1 A3a: id-only INSERT, as in the batch
         // Columns in the statement, in the order of importInsertValues (see the batch); CollectionLifecycleWritersPinTest sees LIFECYCLE_STATE here.

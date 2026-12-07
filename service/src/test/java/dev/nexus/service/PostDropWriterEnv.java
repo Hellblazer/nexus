@@ -118,7 +118,7 @@ public final class PostDropWriterEnv implements AutoCloseable {
     public void chunk(String tenant, long collectionId, String chashHex) {
         su(ctx -> {
             String model = ctx.select(CATALOG_COLLECTIONS.EMBEDDING_MODEL).from(CATALOG_COLLECTIONS)
-                .where(CATALOG_COLLECTIONS.COLLECTION_ID.eq(collectionId)).fetchOne(CATALOG_COLLECTIONS.EMBEDDING_MODEL);
+                .where(CATALOG_COLLECTIONS.TENANT_ID.eq(tenant)).and(CATALOG_COLLECTIONS.COLLECTION_ID.eq(collectionId)).fetchOne(CATALOG_COLLECTIONS.EMBEDDING_MODEL);
             return ctx.insertInto(CHUNKS)
                 .set(CHUNKS.TENANT_ID, tenant)
                 .set(CHUNKS.CHASH, Chash.fromHex(chashHex).toBytes())
