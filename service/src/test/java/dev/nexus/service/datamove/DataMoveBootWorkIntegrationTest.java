@@ -249,7 +249,8 @@ class DataMoveBootWorkIntegrationTest extends DataMoveIntegrationBase {
      */
     @Test
     void aFailedMoveWhoseDrivingTableIsGone_isNotReported_whileOneWhoseTableExistsStays() throws Exception {
-        ctx().execute("CREATE TABLE dm_test.gone_queue (id bigint PRIMARY KEY)");
+        ctx().createTable(DSL.name("dm_test", "gone_queue")).column("id", org.jooq.impl.SQLDataType.BIGINT.nullable(false))
+            .constraint(DSL.primaryKey("id")).execute();
         DataMoveTestFixtures.registerOn(ctx(), "g-gone", "dm_test", "gone_queue", 50, 0, null, "stamp-template.sql");
         DataMoveTestFixtures.register(ctx(), "g-kept", "leafed", 50, 0, null, "stamp-template.sql");
         ctx().update(DSL.table(DSL.name("nexus", "data_moves")))
@@ -263,7 +264,7 @@ class DataMoveBootWorkIntegrationTest extends DataMoveIntegrationBase {
             .startsWith("failed: g-gone: ");
         assertThat(what("g-kept")).startsWith("failed: g-kept: ");
 
-        ctx().execute("DROP TABLE dm_test.gone_queue");
+        ctx().dropTable(DSL.name("dm_test", "gone_queue")).execute();
         reporter.publish();
         assertThat(entry("g-gone")).as("its driving table is gone: the move is done, no failed: row").isNull();
         assertThat(what("g-kept")).as("a failed move whose table exists is still reported").startsWith("failed: g-kept: ");

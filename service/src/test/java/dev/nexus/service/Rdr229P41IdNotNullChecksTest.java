@@ -388,9 +388,9 @@ class Rdr229P41IdNotNullChecksTest {
         keptQueueBootWithoutXml(true, (ctx, ds) -> {
             assertThat(PgCatalogProbes.constraintValidated(ctx, QUEUE_CHECK)).as("a NULL id row: the VALIDATE raised 23514, skipped").isFalse();
             assertThat(recorded(ctx, QUEUE_VALIDATE)).as("unrecorded, retried at every boot").isFalse();
-            assertThat(ctx.fetchValue("SELECT locked FROM public.databasechangeloglock")).as("the Liquibase changelog lock is released").isEqualTo(false);
-            assertThat(ctx.fetchValue("SELECT count(*) FROM public.databasechangelog WHERE id = 'vectors-088-22'", Long.class))
-                .as("the walk went on past the skipped -20: the plain changeset -22 ran").isEqualTo(1L);
+            assertThat(ctx.select(DSL.field(DSL.name("locked"), Boolean.class)).from(DSL.table(DSL.name("public", "databasechangeloglock")))
+                .fetchOne(0, Boolean.class)).as("the Liquibase changelog lock is released").isFalse();
+            assertThat(recorded(ctx, "vectors-088-22")).as("the walk went on past the skipped -20: the plain changeset -22 ran").isTrue();
             ctx.deleteFrom(DSL.table(DSL.name("nexus", "aspect_extraction_queue")))
                 .where(DSL.field(DSL.name("collection_id")).isNull()).execute();
             assertThatCode(() -> SchemaMigrator.migrate(ds)).doesNotThrowAnyException();
@@ -514,21 +514,24 @@ class Rdr229P41IdNotNullChecksTest {
 
     /** The server the bundled Postgres is: the migration role cannot run the libxml functions. */
     private static void revokeXml(PostgreSQLContainer<?> pg) throws Exception {
-        try (Connection su = pg.createConnection(""); var st = su.createStatement()) {
-            su.setAutoCommit(true);
-            st.execute("REVOKE EXECUTE ON FUNCTION pg_catalog.query_to_xml(text, boolean, boolean, text) FROM PUBLIC");
-            st.execute("REVOKE EXECUTE ON FUNCTION pg_catalog.xpath(text, xml) FROM PUBLIC");
-            st.execute("REVOKE EXECUTE ON FUNCTION pg_catalog.xpath(text, xml, text[]) FROM PUBLIC");
+        try (Connection su = pg.createConnection("")) {
+            // jOOQ's revoke(..).on(..) cannot name a function: the three REVOKEs live in a test changelog
+            PgContainerHelper.runSuperuserTestChangelog(su, "db/changelog-test/db.changelog-test-revoke-libxml-functions.xml",
+                "databasechangelog_test_revoke_libxml", java.util.Map.of());
         }
     }
 
     /** Premise of the three tests above: the migration role really cannot reach either function. */
     private static void assertNoXml(HikariDataSource ds) throws Exception {
-        try (Connection c = ds.getConnection(); var st = c.createStatement()) {
-            for (String call : List.of("SELECT query_to_xml('SELECT 1', false, false, '')",
-                    "SELECT xpath('/a', '<a/>'::xml)")) {
-                assertThatCode(() -> st.execute(call)).as(call).hasMessageContaining("permission denied");
-            }
+        try (Connection c = ds.getConnection()) {
+            DSLContext ctx = DSL.using(c, SQLDialect.POSTGRES);
+            String inner = ctx.renderInlined(DSL.select(DSL.inline(1)));
+            assertThatCode(() -> ctx.select(DSL.function("query_to_xml", Object.class,
+                    DSL.inline(inner), DSL.inline(false), DSL.inline(false), DSL.inline(""))).fetch())
+                .as("query_to_xml").hasMessageContaining("permission denied");
+            assertThatCode(() -> ctx.select(DSL.function("xpath", Object.class,
+                    DSL.inline("/a"), DSL.inline("<a/>").cast(org.jooq.impl.SQLDataType.XML))).fetch())
+                .as("xpath").hasMessageContaining("permission denied");
         }
     }
 

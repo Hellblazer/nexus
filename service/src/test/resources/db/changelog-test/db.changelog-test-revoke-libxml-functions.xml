@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+    nexus-p2m1x.35 (Sam's rule, nexus-zrcj7: no SQL strings in Java, tests included): REVOKE EXECUTE on the libxml functions query_to_xml and xpath
+    from PUBLIC. The bundled Postgres is built without libxml, so those functions raise 0A000 there; the Testcontainers image has libxml, so a
+    test takes them away from the migration role to prove a changeset never calls them (Rdr229P41IdNotNullChecksTest). jOOQ's revoke(..).on(..)
+    resolves its target to a Table, so it can never name a function. Run through PgContainerHelper#runSuperuserTestChangelog on a superuser
+    connection; runAlways, bookkeeping in its own table.
+-->
+<databaseChangeLog
+    xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+    xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+        http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-4.4.xsd">
+
+    <changeSet id="revoke-libxml-functions" author="nexus-p2m1x.35" runAlways="true">
+        <sql>REVOKE EXECUTE ON FUNCTION pg_catalog.query_to_xml(text, boolean, boolean, text) FROM PUBLIC</sql>
+        <sql>REVOKE EXECUTE ON FUNCTION pg_catalog.xpath(text, xml) FROM PUBLIC</sql>
+        <sql>REVOKE EXECUTE ON FUNCTION pg_catalog.xpath(text, xml, text[]) FROM PUBLIC</sql>
+    </changeSet>
+</databaseChangeLog>
