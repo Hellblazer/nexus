@@ -326,6 +326,11 @@ public final class QuarantineOrigin {
     }
 
     /** {@link #countRowsOf(DSLContext, String, String)} reading the id from gate 3 (RDR-229 P3.5c). */
+    static int countRowsOf(DSLContext ctx, String tenant, String origin, Gate3 gate3, Long originIdKnown, boolean untaggedByLabel) {
+        return isQuarantine(ctx, tenant, origin) ? 0 : ctx.fetchCount(CHUNKS, rowsOf(tenant, origin, null, gate3, originIdKnown, untaggedByLabel));
+    }
+
+    /** {@link #countRowsOf(DSLContext, String, String)} reading the id from gate 3 (RDR-229 P3.5c). */
     static int countRowsOf(DSLContext ctx, String tenant, String origin, Gate3 gate3) {
         return isQuarantine(ctx, tenant, origin) ? 0 : ctx.fetchCount(CHUNKS, rowsOf(tenant, origin, null, gate3));
     }

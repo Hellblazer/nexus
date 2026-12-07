@@ -10632,7 +10632,7 @@ public final class CatalogRepository {
                                  List<String> retiredRemoved) {}
 
     /** The id of the live row that bears {@code name} when it is not {@code id}, else null: the label is then another collection's. */
-    private static Long otherLiveHolder(DSLContext ctx, String tenant, String name, Long id) {
+    static Long otherLiveHolder(DSLContext ctx, String tenant, String name, Long id) {
         return ctx.select(CATALOG_COLLECTIONS.COLLECTION_ID).from(CATALOG_COLLECTIONS)
             .where(CATALOG_COLLECTIONS.TENANT_ID.eq(tenant)).and(CATALOG_COLLECTIONS.NAME.eq(name))
             .and(RegistryLive.ofRegistry()).and(CATALOG_COLLECTIONS.COLLECTION_ID.ne(id))
