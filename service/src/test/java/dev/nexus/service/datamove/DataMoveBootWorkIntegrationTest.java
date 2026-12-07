@@ -239,6 +239,37 @@ class DataMoveBootWorkIntegrationTest extends DataMoveIntegrationBase {
         assertThat(what("f-fix")).startsWith("queued: f-fix");
     }
 
+    // ── nexus-p2m1x.34: a failed move whose driving table is gone is done, not reported failed ───────────────
+
+    /**
+     * aspects-005-2 drops {@code aspect_extraction_queue} at the first boot after the retired queue drains, under a validation
+     * move registered while it held rows; the move fails 42P01 for good. {@code CompletionCheck.complete} counts a failed move
+     * whose table is gone as complete, so {@code boot_work} must not carry it as a permanent red {@code failed:} row (Step 3h
+     * legs B and C, 30f3f98dfb). A failed move whose table still exists stays reported.
+     */
+    @Test
+    void aFailedMoveWhoseDrivingTableIsGone_isNotReported_whileOneWhoseTableExistsStays() throws Exception {
+        ctx().execute("CREATE TABLE dm_test.gone_queue (id bigint PRIMARY KEY)");
+        DataMoveTestFixtures.registerOn(ctx(), "g-gone", "dm_test", "gone_queue", 50, 0, null, "stamp-template.sql");
+        DataMoveTestFixtures.register(ctx(), "g-kept", "leafed", 50, 0, null, "stamp-template.sql");
+        ctx().update(DSL.table(DSL.name("nexus", "data_moves")))
+            .set(DSL.field(DSL.name("failed_at"), java.time.OffsetDateTime.class), java.time.OffsetDateTime.now())
+            .set(DSL.field(DSL.name("failure"), String.class), "the driving table dm_test.gone_queue does not exist")
+            .where(DSL.field(DSL.name("label"), String.class).in("g-gone", "g-kept")).execute();
+        var reporter = reporter(worker(installed(), null), DEFAULT_STALL);
+
+        reporter.publish();
+        assertThat(what("g-gone")).as("non-vacuity: while its table exists the failed move is reported")
+            .startsWith("failed: g-gone: ");
+        assertThat(what("g-kept")).startsWith("failed: g-kept: ");
+
+        ctx().execute("DROP TABLE dm_test.gone_queue");
+        reporter.publish();
+        assertThat(entry("g-gone")).as("its driving table is gone: the move is done, no failed: row").isNull();
+        assertThat(what("g-kept")).as("a failed move whose table exists is still reported").startsWith("failed: g-kept: ");
+        assertThat(bootWork()).hasSize(1);
+    }
+
     // ── M3: a retry that is running is working, not its stale blocked text ──────────────────────────────────
 
     @Test
