@@ -82,7 +82,7 @@ def test_a_floor_that_waits_on_the_collection_id_moves_says_hours_not_a_minute(m
         assert "minute or two" not in text, text
         assert "hours" in text and "large store" in text, text
         assert "Memory, plans and tuples keep working" in text, text
-        assert "nx daemon service status" in text, "the command that answers while the collection routes are closed"
+        assert "nx daemon service status" in text and "nx doctor" in text, "both answer in seconds while the collection routes are closed"
         assert "Waiting does not lift this" not in text, "this wait does lift: it is not the permanent kind"
 
 
