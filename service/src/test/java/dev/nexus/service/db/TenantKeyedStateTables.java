@@ -840,6 +840,8 @@ final class TenantKeyedStateTables {
         notKeyed.put("PciIdBuilds.gate3", "the completion check's gate 3 as a supplier, bound once at boot; a callback, no data");
         notKeyed.put("PciGate3Coverage.unindexed", PCI_OFF + "; the last near-latch scan's keys (model, tenant, collection id) of collections at the build threshold with no index, replaced whole by each scan and dropped after ten minutes");
         notKeyed.put("PciGate3Coverage.Found.keys", PCI_OFF);
+        notKeyed.put("PciGate3Coverage.Registry.byName", PCI_OFF + "; one (model, tenant) registry read, built and dropped inside one scan call (RDR-229 P4.1 A5), never kept");
+        notKeyed.put("PciGate3Coverage.Registry.byId", PCI_OFF + "; one (model, tenant) registry read, built and dropped inside one scan call (RDR-229 P4.1 A5), never kept");
         notKeyed.put("PciIdBuilds.gate2", "the completion check's gate 2 as a supplier, bound once at boot; a callback, no data");
         notKeyed.put("PciReconcilePlanner.Plan.actions", RESULT);
         notKeyed.put("PciCatalog.Snapshot.validIds", PCI_OFF);
