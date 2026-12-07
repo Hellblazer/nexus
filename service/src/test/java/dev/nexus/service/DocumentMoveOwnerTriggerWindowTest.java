@@ -91,7 +91,7 @@ class DocumentMoveOwnerTriggerWindowTest {
     }
 
     private void installProbe() {
-        if (su(ctx -> ctx.fetchOne("select to_regclass('nexus.zz_owner_window_probe')").get(0)) != null) return;   // idempotent: the probe is installed once per store
+        if (su(ctx -> PgCatalogProbes.tableExists(ctx, "nexus", "zz_owner_window_probe"))) return;   // idempotent: the probe is installed once per store
         try (Connection c = pg.createConnection("")) {
             PgContainerHelper.runSuperuserTestChangelog(c, "db/changelog-test/db.changelog-test-owner-window-probe.xml",
                 "databasechangelog_test_owner_window_probe", Map.of());
