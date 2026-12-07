@@ -88,6 +88,16 @@ ROW_OWNER = "p2r-row-owner"
 QUERY = "p2r mvv unique marker phrase zebra quokka"
 
 
+@pytest.fixture(scope="module", autouse=True)
+def _require_gate_driver() -> None:
+    """Refuse a bare run before the engine substrate boots: module-scoped, so it runs ahead of ``t2_service_env``. It
+    checks only P2R_RESULTS, which the gate script always sets; without it a plain ``pytest`` of this file used to fail
+    both tests only after a 15 to 20 s engine boot, which reads as an engine regression. Both tests now ERROR at setup."""
+    if not os.environ.get("P2R_RESULTS"):
+        pytest.fail("P2R_RESULTS is not set: this file is a gate's check module, not a test file; run "
+                    "tests/e2e/rdr229-p2r-mvv.sh", pytrace=False)
+
+
 def _results_path() -> Path:
     raw = os.environ.get("P2R_RESULTS", "")
     if not raw:
