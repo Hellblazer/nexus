@@ -334,6 +334,7 @@ public final class CollectionTombstones {
      */
     static void stampTombstoneById(DSLContext ctx, String tenant, long id, String supersededBy) {
         if (supersededBy == null || supersededBy.isEmpty()) return;
+        lockRows(ctx, tenant, List.of(id));   // the row's own FOR UPDATE first, in the ordered bounded statement every registry verb uses (the import holds it already from its INSERT)
         WriteRegistryMemo.forget(ctx);
         var s = CATALOG_COLLECTIONS.as("succ");
         Field<Long> successor = DSL.field(DSL.select(s.COLLECTION_ID).from(s)
