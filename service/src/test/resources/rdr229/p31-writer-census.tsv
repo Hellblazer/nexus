@@ -23,11 +23,11 @@ aspects	document_aspects	rdr229-p31-residue-document-aspects [catalog-052-residu
 aspects	document_aspects	rdr229-p31-residue-document-aspects [catalog-052-residue-moves-supersede.xml:192]	189	update	data_move	-	collection_id	yes	sets collection_id	move	
 aspects	document_aspects	rdr229-residue-document-aspects [catalog-049-note-uri-residue.xml:1509]	1506	update	data_move	-	collection_id	yes	superseded by rdr229-p31-residue-document-aspects	move	
 aspects	document_aspects	rdr229-stamp-document_aspects [vectors-070-collection-id-stamp-moves.xml:186]	183	update	data_move	-	collection_id	yes	sets collection_id	move	
-aspects	document_aspects	service/src/main/java/dev/nexus/service/db/AspectRepository.java	347	insert	jooq	-	collection_id	yes		require	writeAspect
-aspects	document_aspects	service/src/main/java/dev/nexus/service/db/AspectRepository.java	641	update	jooq	-	collection_id	yes		require	setSalientSentences
-aspects	document_aspects	service/src/main/java/dev/nexus/service/db/AspectRepository.java	655	update	jooq	-	collection_id	yes		require	setSalientSentencesByKey
-aspects	document_aspects	service/src/main/java/dev/nexus/service/db/AspectRepository.java	772	insert	jooq	-	collection_id	yes		require	importAspectsBatch
-aspects	document_aspects	service/src/main/java/dev/nexus/service/db/AspectRepository.java	858	insert	jooq	-	collection_id	yes		require	doImportAspect
+aspects	document_aspects	service/src/main/java/dev/nexus/service/db/AspectRepository.java	346	insert	jooq	-	collection_id	yes		require	writeAspect
+aspects	document_aspects	service/src/main/java/dev/nexus/service/db/AspectRepository.java	640	update	jooq	-	collection_id	yes		require	setSalientSentences
+aspects	document_aspects	service/src/main/java/dev/nexus/service/db/AspectRepository.java	654	update	jooq	-	collection_id	yes		require	setSalientSentencesByKey
+aspects	document_aspects	service/src/main/java/dev/nexus/service/db/AspectRepository.java	771	insert	jooq	-	collection_id	yes		require	importAspectsBatch
+aspects	document_aspects	service/src/main/java/dev/nexus/service/db/AspectRepository.java	857	insert	jooq	-	collection_id	yes		require	doImportAspect
 aspects	document_aspects	service/src/main/java/dev/nexus/service/db/CatalogMoves.java	449	update	jooq	-	collection_id	yes		unproven	moveAspects
 aspects	document_aspects	service/src/main/java/dev/nexus/service/db/CatalogMoves.java	486	update	jooq	-	collection_id	yes		unproven	moveAspects
 aspects	document_aspects	service/src/main/java/dev/nexus/service/db/CatalogMoves.java	862	update	jooq	-	collection_id	yes		unproven	rewrite
@@ -41,9 +41,9 @@ aspects	document_highlights	rdr229-p31-residue-document-highlights [catalog-052-
 aspects	document_highlights	rdr229-p31-residue-document-highlights [catalog-052-residue-moves-supersede.xml:243]	240	update	data_move	-	collection_id	yes	sets collection_id	move	
 aspects	document_highlights	rdr229-residue-document-highlights [catalog-049-note-uri-residue.xml:1538]	1506	update	data_move	-	collection_id	yes	superseded by rdr229-p31-residue-document-highlights	move	
 aspects	document_highlights	rdr229-stamp-document_highlights [vectors-070-collection-id-stamp-moves.xml:203]	200	update	data_move	-	collection_id	yes	sets collection_id	move	
-aspects	document_highlights	service/src/main/java/dev/nexus/service/db/AspectRepository.java	955	insert	jooq	-	collection_id	yes		require	upsertHighlight
-aspects	document_highlights	service/src/main/java/dev/nexus/service/db/AspectRepository.java	1102	insert	jooq	-	collection_id	yes		require	importHighlightsBatch
-aspects	document_highlights	service/src/main/java/dev/nexus/service/db/AspectRepository.java	1157	insert	jooq	-	collection_id	yes		require	doImportHighlight
+aspects	document_highlights	service/src/main/java/dev/nexus/service/db/AspectRepository.java	954	insert	jooq	-	collection_id	yes		require	upsertHighlight
+aspects	document_highlights	service/src/main/java/dev/nexus/service/db/AspectRepository.java	1101	insert	jooq	-	collection_id	yes		require	importHighlightsBatch
+aspects	document_highlights	service/src/main/java/dev/nexus/service/db/AspectRepository.java	1156	insert	jooq	-	collection_id	yes		require	doImportHighlight
 aspects	document_highlights	service/src/main/java/dev/nexus/service/db/CatalogMoves.java	246	update	jooq	-	collection_id	yes		unproven	documentMove
 aspects	document_highlights	service/src/main/java/dev/nexus/service/db/CatalogMoves.java	536	update	jooq	-	collection_id	yes		unproven	rekeyHighlights
 aspects	document_highlights	service/src/main/java/dev/nexus/service/db/CatalogMoves.java	866	update	jooq	-	collection_id	yes		unproven	rewrite
