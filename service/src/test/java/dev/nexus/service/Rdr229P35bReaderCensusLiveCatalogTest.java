@@ -54,42 +54,29 @@ class Rdr229P35bReaderCensusLiveCatalogTest {
     private static final String CENSUS = "rdr229/p35b-reader-census.tsv";
 
     /**
-     * The objects the census lists (their last definer before vectors-078) that the form-A changesets vectors-078-1, -2, -4, -7, -9, -10,
-     * -11, -13, -14 and -15 redefine to read no name column, so under {@code -Dnexus.test.formA.applied=true} the catalog query does not
-     * find them: absent by design, and only these.
+     * The census objects the catalog of the step-4 store does not find, and only these: the census lists each reader's last definer in the changelog's text, so an object a later
+     * redefinition or a drop has taken off the name columns is listed and not live. 19:
+     * <ul>
+     *   <li>ten that vectors-078's form A redefines (-1, -2, -4, -7, -9, -10, -11, -13, -14, -15) to read the id: {@code catalog_collection_doc_owner}, {@code catalog_collections_owner_from_docs},
+     *       {@code catalog_collection_tuple_duplicates_unscoped}, {@code taxonomy_ann_query} of each dimension, the trigger {@code catalog_documents_owner_to_collection} and the views
+     *       {@code collection_doc_counts}, {@code collection_health_meta}, {@code topics_with_counts};</li>
+     *   <li>two views the POST2 shape no longer lets read a name column: {@code live_chunks}, {@code collection_vector_stats};</li>
+     *   <li>seven name-from-id and name-from-chunk trigger functions dropped with the columns they filled: the chunk family's six (the drop move's shape) and {@code chunks_name_from_id}.</li>
+     * </ul>
+     * The eleven step-4 {@code <table>_name_from_id} functions are not among them: the step-4 changesets drop them, and the census does not list them.
      */
-    private static final Set<String> ABSENT_UNDER_FORM_A = Set.of(
-        "function\tnexus.catalog_collection_doc_owner",                          // 078-1
-        "function\tnexus.catalog_collections_owner_from_docs",                   // 078-2
-        "trigger\tnexus.catalog_documents.catalog_documents_owner_to_collection", // 078-4
-        "function\tnexus.catalog_collection_tuple_duplicates_unscoped",          // 078-7
-        "function\tnexus.taxonomy_ann_query_384",                                // 078-9
-        "function\tnexus.taxonomy_ann_query_768",                                // 078-10
-        "function\tnexus.taxonomy_ann_query_1024",                               // 078-11
-        "view\tnexus.collection_doc_counts",                                     // 078-13
-        "view\tnexus.collection_health_meta",                                    // 078-14
-        "view\tnexus.topics_with_counts");                                       // 078-15
-
-    /**
-     * The census reads the changelog TEXT, so it is the catalog of the walk once the P4.1 step-4 changesets have run: those changesets {@code DROP FUNCTION} the eleven (ten and the
-     * retired queue's) {@code <table>_name_from_id} W-B trigger functions of vectors-090 with their tables' name columns (RDR-229 P4.1 step 4, Phase E), so the census does not list
-     * them. A real store reaches that state only after the drop move (the changesets wait for it), and the stores the drop move leaves differ from the census in many other ways
-     * (the 44 functions its {@code on_complete} redefines id-only, the chunk-family columns gone); the fresh walk this test reads still carries the eleven functions and holds the
-     * changesets back, so the live side is the fresh walk's catalog less exactly the functions step 4 drops, named from the retired list (the step-4 changesets' own tables), and
-     * those must be there to remove (the queue's only where the walk has the queue table).
-     */
-    private static Set<String> droppedByStep4(boolean queueTablePresent) {
-        Set<String> out = new TreeSet<>();
-        dev.nexus.service.db.TenantExport.RETIRED.stream()
-            .filter(r -> r.changeset().startsWith(dev.nexus.service.db.TenantExport.P41_TABLE_CHANGESET_PREFIX))
-            .map(dev.nexus.service.db.TenantExport.Retired::table).distinct()
-            .filter(t -> queueTablePresent || !t.equals("aspect_extraction_queue"))
-            .forEach(t -> out.add("function\tnexus." + t + "_name_from_id"));
-        return out;
-    }
+    private static final Set<String> ABSENT_AFTER_STEP_4 = Set.of(
+        "function\tnexus.catalog_collection_doc_owner", "function\tnexus.catalog_collections_owner_from_docs",
+        "trigger\tnexus.catalog_documents.catalog_documents_owner_to_collection", "function\tnexus.catalog_collection_tuple_duplicates_unscoped",
+        "function\tnexus.taxonomy_ann_query_384", "function\tnexus.taxonomy_ann_query_768", "function\tnexus.taxonomy_ann_query_1024",
+        "view\tnexus.collection_doc_counts", "view\tnexus.collection_health_meta", "view\tnexus.topics_with_counts",
+        "view\tnexus.live_chunks", "view\tnexus.collection_vector_stats",
+        "function\tnexus.catalog_document_chunks_name_from_chunk", "function\tnexus.catalog_document_chunks_name_from_id",
+        "function\tnexus.chunk_orphaned_at_name_from_chunk", "function\tnexus.chunk_orphaned_at_name_from_id",
+        "function\tnexus.chunks_name_from_id", "function\tnexus.topic_assignments_name_from_chunk", "function\tnexus.topic_assignments_name_from_id");
 
     private PostgreSQLContainer<?> pg;
-    private boolean queueTablePresent;
+    private boolean step4Applied;
     private final Map<String, String> live = new LinkedHashMap<>();
     private final TreeSet<String> census = new TreeSet<>();
     private List<String> nameColumns;
@@ -98,19 +85,20 @@ class Rdr229P35bReaderCensusLiveCatalogTest {
     void readBothSides() throws Exception {
         nameColumns = nameColumnsOfTheChecksList();
         readCensus();
-        pg = PgContainerHelper.start();
+        // The store the census describes: the one P4.1 step 4 leaves. The POST2 shape with the drop move complete and the changelog's own function bodies (the drop move's on_complete is
+        // not run), then the engine's next boot over the real changelog, which applies the eleven step-4 changesets (each drops its table's name column(s) and its name-from-id trigger
+        // function). A fresh walk still holds the eleven functions, which the census (the post-step-4 last definers) rightly does not list.
+        pg = dev.nexus.service.datamove.BootedSchema.startContainer();
         try (Connection su = pg.createConnection("")) {
+            dev.nexus.service.datamove.P41Step4Support.bootPost2WithTheChangelogBodies(su);
+            dev.nexus.service.datamove.P41Step4Support.migrate(su);
             DSLContext ctx = DSL.using(su, SQLDialect.POSTGRES);
             liveViews(ctx);
             liveFunctions(ctx);
             liveTriggers(ctx);
             livePolicies(ctx);
-            queueTablePresent = PgCatalogProbes.tableExists(ctx, "nexus", "aspect_extraction_queue");
+            step4Applied = !PgCatalogProbes.columnExists(ctx, "nexus", "document_aspects", "collection");
         }
-        Set<String> dropped = droppedByStep4(queueTablePresent);
-        assertThat(live.keySet()).as("non-vacuity: the fresh walk carries each function the step-4 changesets drop (10 or 11 of them)").containsAll(dropped);
-        assertThat(dropped).hasSizeGreaterThanOrEqualTo(10);
-        live.keySet().removeAll(dropped);
     }
 
     @AfterAll
@@ -121,22 +109,20 @@ class Rdr229P35bReaderCensusLiveCatalogTest {
     }
 
     @Test
+    void theStoreExaminedIsTheOneStep4Leaves() {
+        assertThat(step4Applied).as("non-vacuity: document_aspects.collection is dropped, so the step-4 changesets applied").isTrue();
+        assertThat(live.keySet()).as("the eleven <table>_name_from_id functions step 4 drops are not live")
+            .noneMatch(k -> k.startsWith("function\tnexus.") && k.endsWith("_name_from_id") && !k.contains("chunk"));
+    }
+
+    @Test
     void theQueryExaminedTheCatalog_notAnEmptySet() {
-        // The fresh walk (formAApplied() false) never skips here. Under form A the trigger below is redefined onto the id column and the
-        // views read the label only, so the "known readers" list is not true of that clone; everyCensusObjectIsLive pins what is absent.
-        org.junit.jupiter.api.Assumptions.assumeFalse(Rdr229CompleteStamps.formAApplied(),
-            "the census lists each reader's pre-vectors-078 last definer; under form A the 078 redefinitions (078-1, -2, -4, -7, -9, -10, "
-                + "-11, -13, -14, -15) no longer read a name column, so they are absent by design");
         assertThat(nameColumns).as("the name columns of the checks list").containsExactlyInAnyOrder(
             "collection", "physical_collection", "source_collection", "superseded_by", "target_collection");
         assertThat(census).as("non-vacuity: the census file has rows").hasSizeGreaterThan(50);
-        assertThat(live.keySet()).as("non-vacuity: the live query found readers of each kind it is built for")
-            .anyMatch(k -> k.startsWith("function\t"))
-            .anyMatch(k -> k.startsWith("view\t"))
-            .anyMatch(k -> k.startsWith("trigger\t"));
-        assertThat(live.keySet()).as("known form B and form A readers").contains(
-            "view\tnexus.live_chunks", "view\tnexus.collection_vector_stats", "view\tnexus.topics_with_counts",
-            "trigger\tnexus.catalog_documents.catalog_documents_owner_to_collection");
+        assertThat(live.keySet()).as("non-vacuity: the live query found function readers (no view, trigger or policy reads a name column on this store)")
+            .anyMatch(k -> k.startsWith("function\t"));
+        assertThat(live.keySet()).as("known readers").contains("function\tnexus.plain_search_384", "function\tnexus.chunk_live_owners", "function\tnexus.hybrid_search_768");
     }
 
     @Test
@@ -159,18 +145,9 @@ class Rdr229P35bReaderCensusLiveCatalogTest {
                 missing.add(key.replace('\t', ' '));
             }
         }
-        if (Rdr229CompleteStamps.formAApplied()) {
-            // the census lists each reader's pre-vectors-078 last definer; the ten 078 redefinitions read no name column, so they are
-            // absent by design, and exactly they: a census object missing for any other reason fails here.
-            assertThat(missing.stream().map(k -> k.replace(' ', '\t')).collect(java.util.stream.Collectors.toSet()))
-                .as("form A: the census objects the catalog query did not find are exactly the ten vectors-078 redefinitions")
-                .isEqualTo(ABSENT_UNDER_FORM_A);
-            return;
-        }
-        // the fresh walk: every one is live (formAApplied() is false, so nothing was redefined); the census does not list the functions step 4 drops (removed from the live side above)
-        assertThat(missing.stream().map(k -> k.replace(' ', '\t')).collect(java.util.stream.Collectors.toSet()))
-            .as("census objects the catalog query did not find (%d live, %d census)", live.size(), census.size())
-            .isEmpty();
+        assertThat(new java.util.TreeSet<>(missing.stream().map(k -> k.replace(' ', '\t')).collect(java.util.stream.Collectors.toSet())))
+            .as("census objects the catalog query did not find (%d live, %d census): exactly the 19 the step-4 store has taken off the name columns", live.size(), census.size())
+            .isEqualTo(new java.util.TreeSet<>(ABSENT_AFTER_STEP_4));
     }
 
     // ---- the catalog side --------------------------------------------------------------------------------------------
