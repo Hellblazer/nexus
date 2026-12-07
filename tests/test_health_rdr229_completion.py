@@ -393,7 +393,7 @@ def test_a_closed_floor_shows_before_the_first_sample_beside_the_not_known_row()
     by = _by_label(rows)
     assert by[SUMMARY_LABEL].detail == NOT_KNOWN
     assert by[BOOT_FLOOR_LABEL].ok and not by[BOOT_FLOOR_LABEL].warn
-    assert "readiness_unreadable" in by[BOOT_FLOOR_LABEL].detail
+    assert "first readiness check" in by[BOOT_FLOOR_LABEL].detail
     assert "next reads that nothing is pending" in by[BOOT_FLOOR_LABEL].detail, "it says when the floor lifts, not that something failed"
     _never_red(rows)
 
@@ -408,3 +408,27 @@ def test_a_held_floor_or_a_floor_the_engine_does_not_report_adds_no_row_before_t
 def test_a_library_cause_still_warns_before_the_first_sample():
     rows = _by_label(_check(_before_the_first_sample(False, "readiness_unreadable", "pg_background")))
     assert rows[BOOT_FLOOR_LABEL].warn and any("nx upgrade" in f for f in rows[BOOT_FLOOR_LABEL].fix_suggestions)
+
+
+# ── nexus-p2m1x.35: the floor shows before the engine's first completion sample ───────────────────────────────────────────
+
+def test_the_floor_row_shows_before_the_first_completion_sample_and_says_the_first_readiness_check_is_pending():
+    """Before its first sample the engine sends ``rdr229_completion`` null but already sends ``boot_floor`` (held false,
+    ``readiness_unreadable``); the doctor said only "not known" and no floor row, while every collection route answered 503."""
+    status = {"rdr229_completion": None, "boot_floor": {"held": False, "missing": ["readiness_unreadable"]}}
+    rows = _by_label(_check(status))
+    assert SUMMARY_LABEL in rows and "not known" in rows[SUMMARY_LABEL].detail, "the summary row is still the not-known one"
+    floor = rows[BOOT_FLOOR_LABEL]
+    assert floor.ok and not floor.warn
+    assert "first readiness check" in floor.detail and "has not finished" in floor.detail, floor.detail
+    assert "could not read it on its last check" not in floor.detail
+
+
+def test_a_status_with_no_completion_field_and_a_held_floor_has_no_floor_row():
+    assert BOOT_FLOOR_LABEL not in _by_label(_check({"boot_floor": {"held": True, "missing": []}}))
+    assert BOOT_FLOOR_LABEL not in _by_label(_check({}))
+
+
+def test_the_rename_row_does_not_claim_the_last_check_failed_before_any_check_ran():
+    assert "first readiness check" in rdr229_completion_health.RENAME_WAITS["readiness_unreadable"]
+    assert "could not read it on its last check" not in rdr229_completion_health.RENAME_WAITS["readiness_unreadable"]

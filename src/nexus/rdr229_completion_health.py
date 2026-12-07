@@ -163,7 +163,7 @@ RENAME_WAITS: dict[str, str] = {
     "name_key_drop_move": "the name-key drop move (rdr229-name-key-drop), which the engine registers once gate 3 has latched and runs as a data move",
     "p35b_list_missing": "the list of P3.5b changesets this build must carry, which is missing from the build",
     "restart": "an engine restart: a listed P3.5b changeset failed to apply on its own, and the restart applies it (the restart after an upgrade normally applies them; one skipped under lock contention, vectors-078-4, is this case)",
-    "readiness_unreadable": "a readable rename readiness: the engine could not read it on its last check",
+    "readiness_unreadable": "a readable rename readiness: the engine has not finished its first readiness check yet, or its last check could not read it",
     "p35c_readers_absent": "an engine whose readers select by id (P3.5c); this build's do not",
 }
 
@@ -222,6 +222,12 @@ _VACUUM_NOTE = ("a store whose rows were all deleted holds the floor until the d
                 "if that is yours, run VACUUM on them and the floor lifts")
 
 
+#: What a boot-floor condition waits for, in words, where the engine's own name alone says too little (the rest are named as sent).
+_FLOOR_WAITS: dict[str, str] = {
+    "readiness_unreadable": "the engine has not finished its first readiness check yet (or its last check could not read the rename state)",
+}
+
+
 def _boot_floor_row(status: dict[str, Any]) -> HealthResult | None:
     """The engine's boot floor (RDR-229 P4.0, the top-level ``boot_floor`` of ``/v1/status``): nothing when it holds or the engine
     says nothing; a warning when it names a worker library no wait supplies (a store with rows and no pg_background); information
@@ -250,9 +256,9 @@ def _boot_floor_row(status: dict[str, Any]) -> HealthResult | None:
                              "on a one-role install, give the engine a separate admin role (NX_DB_ADMIN_URL, NX_DB_ADMIN_USER and NX_DB_ADMIN_PASS, all three or none)",
                              _VACUUM_NOTE],
         )
-    detail = "the engine is serving migration-only (collection routes answer 503 boot_floor) until: " + (", ".join(missing) or "its migration state is read")
+    detail = "the engine is serving migration-only (collection routes answer 503 boot_floor) until: " + (", ".join(_FLOOR_WAITS.get(m, m) for m in missing) or "its migration state is read")
     if "readiness_unreadable" in missing:
-        detail += "; readiness_unreadable lifts when the engine next reads that nothing is pending"
+        detail += "; it lifts when the engine next reads that nothing is pending"
     return HealthResult(label=BOOT_FLOOR_LABEL, ok=True, detail=detail)
 
 
