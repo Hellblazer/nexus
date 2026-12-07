@@ -46,7 +46,7 @@ A changeset registers a move with one INSERT into `nexus.data_moves`, whatever t
 
 A changeset ahead of the registering one creates the new shape (an empty table, a nullable column). From the release that registers a move, every writer produces only the new shape, so the move only has to cover rows that existed before that release. Code that reads the moved data copes with a move in progress: it reads both shapes, or the feature stays off until the move's `completed_at` is set. A move whose readers cannot cope is redesigned, not run at boot. Each move's RDR or bead states which of the two applies.
 
-Progress shows in `/v1/status` under `boot_work` (the list of long-running boot-time jobs, nexus-f3yqd.3) and in `nx doctor`: one entry per open move and per failed move that no row supersedes, id `data-move:<label>`, with done and total in chunks and `safe_to_stop: true` (a stop resumes from the last committed batch). The state is the text of `what` up to its first colon. Every statement below runs as `nexus_admin`.
+Progress shows in `/v1/status` under `boot_work` (the list of long-running boot-time jobs, nexus-f3yqd.3) and in `nx doctor`: one entry per open move and per failed move that no row supersedes and whose driving table still exists (a failed move whose table was dropped later is left out, the rule the completion check applies), id `data-move:<label>`, with done and total in chunks and `safe_to_stop: true` (a stop resumes from the last committed batch). The state is the text of `what` up to its first colon. Every statement below runs as `nexus_admin`.
 
 | State | Meaning | `nx doctor` | Full text | What to do |
 |---|---|---|---|---|
