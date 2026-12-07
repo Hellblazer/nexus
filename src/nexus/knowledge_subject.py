@@ -100,9 +100,13 @@ def knowledge_subject_label(
         row = finder("knowledge", subject, _resolve_promoted_model_token("knowledge", for_write=False))
     except Exception as exc:  # noqa: BLE001 — any failure is "unreadable": a read falls back, a write refuses
         if for_write:
+            from nexus.collection_errors import boot_floor_error_from_exception  # noqa: PLC0415 — deferred: keeps this module's import surface small
+
+            # nexus-p2m1x.35: the engine's 503 boot_floor says what it waits for; the bare HTTP error does not.
+            cause = boot_floor_error_from_exception(exc) or exc
             raise CollectionRegistryUnreadableError(
                 f"cannot read the catalog row for knowledge subject {subject!r}; "
-                f"refusing to write under the rendered name {rendered!r}: {exc}"
+                f"refusing to write under the rendered name {rendered!r}: {cause}"
             ) from exc
         _log.warning("t3_collection_name_subject_row_read_failed", subject=subject, exc_info=True)
         return None
