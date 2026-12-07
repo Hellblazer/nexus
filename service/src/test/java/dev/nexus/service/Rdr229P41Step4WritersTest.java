@@ -283,12 +283,7 @@ class Rdr229P41Step4WritersTest {
         });
         assertThat(ids).containsEntry(ns + ".1", id2).containsEntry(ns + ".2", id1).containsEntry(ns + ".3", id1).containsEntry(registered, id1);
         if (nameColumnLive) {
-            Map<String, String> names = env.su(ctx -> {
-                Map<String, String> m = new LinkedHashMap<>();
-                ctx.fetch("select tumbler, physical_collection from nexus.catalog_documents where tenant_id = ?", TENANT)
-                    .forEach(r -> m.put(r.get(0, String.class), r.get(1, String.class)));
-                return m;
-            });
+            Map<String, String> names = env.su(ctx -> documentLabels(ctx, TENANT, null));
             assertThat(names).containsEntry(ns + ".1", label2).containsEntry(ns + ".2", label1).containsEntry(registered, label1);
         }
     }
@@ -353,12 +348,7 @@ class Rdr229P41Step4WritersTest {
         assertThat(ids).containsEntry(ns + ".1", id2).containsEntry(ns + ".2", id1).containsEntry(ns + ".3", id2).containsEntry(ns + ".4", id1)
             .containsEntry(ns + ".5", id2).containsEntry(ns + ".6", id2);
         if (nameColumnLive) {
-            Map<String, String> names = env.su(ctx -> {
-                Map<String, String> m = new LinkedHashMap<>();
-                ctx.fetch("select tumbler, physical_collection from nexus.catalog_documents where tenant_id = ? and tumbler like ?", TENANT, ns + ".%")
-                    .forEach(r -> m.put(r.get(0, String.class), r.get(1, String.class)));
-                return m;
-            });
+            Map<String, String> names = env.su(ctx -> documentLabels(ctx, TENANT, ns + ".%"));
             assertThat(names).containsEntry(ns + ".1", label2).containsEntry(ns + ".2", label1).containsEntry(ns + ".3", label2).containsEntry(ns + ".4", label1)
                 .containsEntry(ns + ".5", label2).containsEntry(ns + ".6", label2);
         }
@@ -387,12 +377,7 @@ class Rdr229P41Step4WritersTest {
         assertThat(ids).as("the three upsert arms moved their documents to no collection").hasSize(3).containsEntry(ns + ".1", null)
             .containsEntry(ns + ".2", null).containsEntry(ns + ".3", null);
         if (nameColumnLive) {
-            Map<String, String> names = env.su(ctx -> {
-                Map<String, String> m = new LinkedHashMap<>();
-                ctx.fetch("select tumbler, physical_collection from nexus.catalog_documents where tenant_id = ? and tumbler like ?", TENANT, ns + ".%")
-                    .forEach(r -> m.put(r.get(0, String.class), r.get(1, String.class)));
-                return m;
-            });
+            Map<String, String> names = env.su(ctx -> documentLabels(ctx, TENANT, ns + ".%"));
             assertThat(names).containsEntry(ns + ".1", "").containsEntry(ns + ".2", "").containsEntry(ns + ".3", "");
         }
         assertThat(id1).as("non-vacuity: the documents held a collection first").isPositive();
@@ -482,17 +467,18 @@ class Rdr229P41Step4WritersTest {
         beforeStep4.su(ctx -> {
             ctx.insertInto(CATALOG_DOCUMENTS).set(CATALOG_DOCUMENTS.TENANT_ID, src).set(CATALOG_DOCUMENTS.TUMBLER, "8.1.1").set(CATALOG_DOCUMENTS.TITLE, "d").execute();
             long cid = dev.nexus.service.db.CollectionIds.require(ctx, src, B1);
-            ctx.execute("drop index if exists nexus.idx_doc_aspects_id_doc_id_uq");   // the install the file comes from predates it
-            ctx.execute("insert into nexus.document_aspects (tenant_id, collection_id, source_path, extracted_at, model_version, extractor_name, source_uri, doc_id)"
-                + " values (?, ?, '/dup/a.md', '2026-06-01T10:00:00Z', 'v1', 'ex', 'file:///dup/a.md', '8.1.1')", src, cid);
-            ctx.execute("insert into nexus.document_aspects (tenant_id, collection_id, source_path, extracted_at, model_version, extractor_name, source_uri, doc_id)"
-                + " values (?, ?, '/dup/b.md', '2026-06-02T10:00:00Z', 'v1', 'ex', 'file:///dup/b.md', '8.1.1')", src, cid);
+            ctx.setSchema("nexus").execute();   // jOOQ renders an index name unqualified
+            ctx.dropIndexIfExists(org.jooq.impl.DSL.name("idx_doc_aspects_id_doc_id_uq")).execute();   // the install the file comes from predates it
+            aspectRow(ctx, src, cid, "/dup/a.md", java.time.OffsetDateTime.parse("2026-06-01T10:00:00Z"), "file:///dup/a.md", "8.1.1");
+            aspectRow(ctx, src, cid, "/dup/b.md", java.time.OffsetDateTime.parse("2026-06-02T10:00:00Z"), "file:///dup/b.md", "8.1.1");
             return null;
         });
         var file = beforeStep4.env.export(token);
         beforeStep4.su(ctx -> {
-            ctx.execute("delete from nexus.document_aspects where tenant_id = ?", src);
-            ctx.execute("create unique index if not exists idx_doc_aspects_id_doc_id_uq on nexus.document_aspects (tenant_id, collection_id, doc_id)");
+            ctx.deleteFrom(DOCUMENT_ASPECTS).where(DOCUMENT_ASPECTS.TENANT_ID.eq(src)).execute();
+            ctx.setSchema("nexus").execute();
+            ctx.createUniqueIndexIfNotExists(org.jooq.impl.DSL.name("idx_doc_aspects_id_doc_id_uq")).on(DOCUMENT_ASPECTS, DOCUMENT_ASPECTS.TENANT_ID, DOCUMENT_ASPECTS.COLLECTION_ID,
+                DOCUMENT_ASPECTS.DOC_ID).execute();
             return null;
         });
         assertThat(file.rows("document_aspects")).as("non-vacuity: the file holds both rows").isEqualTo(2);
@@ -522,9 +508,15 @@ class Rdr229P41Step4WritersTest {
             if (!r[4].equals("NAME_ID") || !List.of("document_aspects", "document_highlights", "pdf_pipeline", "topics", "taxonomy_meta", "taxonomy_centroids", "catalog_documents",
                     "chash_remap", "reembed_jobs").contains(r[0])) continue;
             String table = r[0], nameCol = r[1], idCol = r[2];
-            long rows = beforeStep4.su(ctx -> ctx.fetchOne("select count(*) from nexus." + table + " where tenant_id = ? and " + idCol + " is not null", TENANT).get(0, Long.class));
-            long disagree = beforeStep4.su(ctx -> ctx.fetchOne("select count(*) from nexus." + table + " x where x.tenant_id = ? and x." + idCol + " is not null and coalesce(x." + nameCol
-                + ", '') <> coalesce((select c.name from nexus.catalog_collections c where c.tenant_id = x.tenant_id and c.collection_id = x." + idCol + "), '')", TENANT).get(0, Long.class));
+            var t = org.jooq.impl.DSL.table(org.jooq.impl.DSL.name("nexus", table)).as("x");
+            var tenantCol = org.jooq.impl.DSL.field(org.jooq.impl.DSL.name("x", "tenant_id"), String.class);
+            var idField = org.jooq.impl.DSL.field(org.jooq.impl.DSL.name("x", idCol), Long.class);
+            var nameField = org.jooq.impl.DSL.field(org.jooq.impl.DSL.name("x", nameCol), String.class);
+            var registryName = org.jooq.impl.DSL.field(org.jooq.impl.DSL.select(CATALOG_COLLECTIONS.NAME).from(CATALOG_COLLECTIONS)
+                .where(CATALOG_COLLECTIONS.TENANT_ID.eq(tenantCol)).and(CATALOG_COLLECTIONS.COLLECTION_ID.eq(idField)));
+            long rows = beforeStep4.su(ctx -> (long) ctx.fetchCount(t, tenantCol.eq(TENANT).and(idField.isNotNull())));
+            long disagree = beforeStep4.su(ctx -> (long) ctx.fetchCount(t, tenantCol.eq(TENANT).and(idField.isNotNull())
+                .and(org.jooq.impl.DSL.coalesce(nameField, "").ne(org.jooq.impl.DSL.coalesce(registryName, "")))));
             assertThat(rows).as("non-vacuity: %s.%s holds rows with an id", table, idCol).isPositive();
             assertThat(disagree).as("%s.%s agrees with %s", table, nameCol, idCol).isZero();
             checkedPairs++;
@@ -616,10 +608,8 @@ class Rdr229P41Step4WritersTest {
             repo.upsertDocument(TENANT, d);
         }
         world.su(ctx -> {
-            ctx.execute("insert into nexus.document_aspects (tenant_id, collection_id, source_path, extracted_at, model_version, extractor_name, source_uri, doc_id)"
-                + " values (?, ?, '/s/old.md', now(), 'v1', 'ex', 'file:///s/old.md', '5.1.1')", TENANT, c1);
-            ctx.execute("insert into nexus.document_highlights (tenant_id, doc_id, source_uri, collection_id, ingested_at, highlights_md, mentions_md)"
-                + " values (?, '5.1.2', 'file:///t/new.md', ?, now(), 'hl', '')", TENANT, c1);
+            aspectRow(ctx, TENANT, c1, "/s/old.md", java.time.OffsetDateTime.now(), "file:///s/old.md", "5.1.1");
+            highlightRow(ctx, TENANT, "5.1.2", "file:///t/new.md", c1);
             return null;
         });
         new dev.nexus.service.db.CatalogMoves(repo).moveDocument(TENANT, "5.1.1", "file:///t/new.md", "/t/new.md", false);
@@ -673,10 +663,8 @@ class Rdr229P41Step4WritersTest {
         long srcColl = world.collection(src, C1);
         world.su(ctx -> {
             ctx.insertInto(CATALOG_DOCUMENTS).set(CATALOG_DOCUMENTS.TENANT_ID, src).set(CATALOG_DOCUMENTS.TUMBLER, "7.1.1").set(CATALOG_DOCUMENTS.TITLE, "d").execute();
-            ctx.execute("insert into nexus.document_aspects (tenant_id, collection_id, source_path, extracted_at, model_version, extractor_name, source_uri, doc_id)"
-                + " values (?, ?, '/i/a.md', now(), 'v1', 'ex', 'file:///i/a.md', '7.1.1')", src, srcColl);
-            ctx.execute("insert into nexus.document_highlights (tenant_id, doc_id, source_uri, collection_id, ingested_at, highlights_md, mentions_md)"
-                + " values (?, '7.1.1', 'file:///i/a.md', ?, now(), 'hl', '')", src, srcColl);
+            aspectRow(ctx, src, srcColl, "/i/a.md", java.time.OffsetDateTime.now(), "file:///i/a.md", "7.1.1");
+            highlightRow(ctx, src, "7.1.1", "file:///i/a.md", srcColl);
             return null;
         });
         var file = world.env.export(token);
@@ -690,6 +678,29 @@ class Rdr229P41Step4WritersTest {
             .fetchOne(DOCUMENT_HIGHLIGHTS.COLLECTION_ID));
         assertThat(aspectCid).as("the aspect row is on the restored registry row's id").isEqualTo(dstColl);
         assertThat(highlightCid).as("the highlights row is on the restored registry row's id").isEqualTo(dstColl);
+    }
+
+    /** One aspect row by id alone (typed; the generated table names the head schema's columns, and only the ones set here are written). */
+    private static void aspectRow(org.jooq.DSLContext ctx, String tenant, long collectionId, String path, java.time.OffsetDateTime extractedAt, String uri, String docId) {
+        ctx.insertInto(DOCUMENT_ASPECTS).set(DOCUMENT_ASPECTS.TENANT_ID, tenant).set(DOCUMENT_ASPECTS.COLLECTION_ID, collectionId).set(DOCUMENT_ASPECTS.SOURCE_PATH, path)
+            .set(DOCUMENT_ASPECTS.EXTRACTED_AT, extractedAt).set(DOCUMENT_ASPECTS.MODEL_VERSION, "v1").set(DOCUMENT_ASPECTS.EXTRACTOR_NAME, "ex")
+            .set(DOCUMENT_ASPECTS.SOURCE_URI, uri).set(DOCUMENT_ASPECTS.DOC_ID, docId).execute();
+    }
+
+    /** One highlights row by id alone. */
+    private static void highlightRow(org.jooq.DSLContext ctx, String tenant, String docId, String uri, long collectionId) {
+        ctx.insertInto(DOCUMENT_HIGHLIGHTS).set(DOCUMENT_HIGHLIGHTS.TENANT_ID, tenant).set(DOCUMENT_HIGHLIGHTS.DOC_ID, docId).set(DOCUMENT_HIGHLIGHTS.SOURCE_URI, uri)
+            .set(DOCUMENT_HIGHLIGHTS.COLLECTION_ID, collectionId).set(DOCUMENT_HIGHLIGHTS.INGESTED_AT, java.time.OffsetDateTime.now()).set(DOCUMENT_HIGHLIGHTS.HIGHLIGHTS_MD, "hl")
+            .set(DOCUMENT_HIGHLIGHTS.MENTIONS_MD, "").execute();
+    }
+
+    /** The label column of the catalog documents of {@code tenant} whose tumbler matches {@code like} (null: all), by tumbler: the W-B trigger's name beside the id, before step 4. */
+    private static Map<String, String> documentLabels(org.jooq.DSLContext ctx, String tenant, String like) {
+        Map<String, String> m = new LinkedHashMap<>();
+        var q = CATALOG_DOCUMENTS.TENANT_ID.eq(tenant);
+        ctx.select(CATALOG_DOCUMENTS.TUMBLER, CATALOG_DOCUMENTS.PHYSICAL_COLLECTION).from(CATALOG_DOCUMENTS)
+            .where(like == null ? q : q.and(CATALOG_DOCUMENTS.TUMBLER.like(like))).fetch().forEach(r -> m.put(r.value1(), r.value2()));
+        return m;
     }
 
     // -- bodies --------------------------------------------------------------------------------------------------------------------

@@ -45,8 +45,9 @@ class ReembedRunnerUnlatchedPickupTest extends ReembedFixture {
                 // P3.x's own NOT NULL guard of the id, which the list carries only for chunks and taxonomy_centroids
                 ctx.alterTable(table).dropConstraintIfExists(DSL.name(r[0] + "_" + r[2] + "_not_null")).execute();
                 Field<Long> id = DSL.field(DSL.name("nexus", r[0], r[2]), Long.class);
-                ctx.update(table).set(id, DSL.castNull(Long.class))
-                    .where(DSL.field(DSL.name("nexus", r[0], "tenant_id"), String.class).eq(tenant)).execute();
+                // the W-B trigger (vectors-090, vectors-092-2) blanks a name whose id goes to NULL; the unstamped state a store holds before its stamp keeps the name beside a NULL id, so the plant runs with it off
+                dev.nexus.service.P31CheckReplay.withNameFromIdTriggerOff(ctx, r[0], () -> ctx.update(table).set(id, DSL.castNull(Long.class))
+                    .where(DSL.field(DSL.name("nexus", r[0], "tenant_id"), String.class).eq(tenant)).execute());
                 return null;
             });
         }
