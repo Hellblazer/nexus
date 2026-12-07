@@ -83,6 +83,27 @@ class PciIdIndexIntegrationTest extends PciIdIndexSupport {
         assertThat(uncovered(r, tenant)).as("planned, and no VALID id index: gate 3 cannot hold").hasSize(1);
     }
 
+    /**
+     * nexus-p2m1x.34: the 3h release gate's symptom was {@code processed_leaves=4 builds=0}. Before the stamp moves have run every chunk's id is NULL; the
+     * count must still see the collection's rows (by name, before gate 3), or no per-collection index is built until the stamps finish.
+     */
+    @Test
+    void beforeGate3_aCollectionOfOnlyUnstampedRowsAboveTheThreshold_isCounted_andItsNameIndexIsBuilt() throws Exception {
+        String tenant = newTenant("unst");
+        collection(tenant, name("unst"), 300);
+        int unstamped = asSuperuser(su -> su.update(CHUNKS).set(CHUNKS.COLLECTION_ID, (Long) null)
+            .where(CHUNKS.TENANT_ID.eq(tenant)).and(CHUNKS.COLLECTION.eq(name("unst"))).execute());
+        assertThat(unstamped).as("non-vacuity: every row is unstamped").isEqualTo(300);
+        PciReconciler r = reconciler(settings(16));
+        gate2 = false;
+        gate3 = false;
+
+        PassReport pass = r.reconcileOnce();
+
+        assertThat(pass.builds()).as("the count saw 300 rows over the threshold B=200: a build is started").isEqualTo(1);
+        assertThat(validNameIndexed(tenant)).containsExactly(name("unst"));
+    }
+
     // -- the transition --------------------------------------------------------------------------------------
 
     @Test
