@@ -4,7 +4,9 @@ package dev.nexus.service.db;
 
 import org.jooq.DSLContext;
 
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 /**
@@ -23,6 +25,10 @@ import java.util.Set;
  * content lands under a retired row between the count and the end of the registering transaction. The guard runs AFTER the registering statement, on a new
  * statement snapshot, as {@link LabelReserved#requireFree} does: a live row of the label now exists, so no further retired row of it can appear (a row is retired
  * from a live one), and one that was committed before the statement is seen.
+ *
+ * <p><b>Imports</b> (restore-ids): {@link #requireImportable} and {@link #keepImportable} judge a LIVE import row against retired rows already in the TARGET store
+ * only. A tombstone row is never judged, and the rows of one file are not in the store when it is judged, so a file carrying a tombstone and a live row of one label
+ * (the shared-label round trip) imports whole.
  */
 final class LabelReuseGuard {
 
@@ -38,18 +44,63 @@ final class LabelReuseGuard {
      * @throws LabelHeldByRetiredContentException a retired holder of the label has content; the caller's transaction rolls back and nothing is written
      */
     static void requireReusable(DSLContext ctx, String tenant, String label) {
+        LabelHeldByRetiredContentException held = heldBy(ctx, tenant, label);
+        if (held != null) {
+            throw held;
+        }
+    }
+
+    /** The refusal {@link #requireReusable} would raise for {@code label}, or null when no retired holder of it has content. */
+    private static LabelHeldByRetiredContentException heldBy(DSLContext ctx, String tenant, String label) {
         if (CollectionMint.nameKeyExists(ctx)) {
-            return;
+            return null;
         }
         List<Long> retired = RegistryRowLocks.forUpdateByLabelIfPresent(ctx, tenant, label).stream()
             .filter(CollectionRow::isSuperseded).map(CollectionRow::collectionId).toList();
         if (retired.isEmpty()) {
-            return;
+            return null;
         }
         for (CatalogRepository.CollectionScopedTable t : CatalogRepository.COLLECTION_SCOPED_TABLES) {
-            if (CONTENT.contains(t.countKey()) && ctx.fetchExists(ctx.selectOne().from(t.table()).where(t.collectionId().in(retired)))) {
-                throw new LabelHeldByRetiredContentException(label, retired, t.countKey());
+            if (CONTENT.contains(t.countKey())
+                    && ctx.fetchExists(ctx.selectOne().from(t.table()).where(t.collectionId().in(retired)))) {
+                return new LabelHeldByRetiredContentException(label, retired, t.countKey());
             }
         }
+        return null;
+    }
+
+    /** True when an import row names no successor: it is a live row, the one that would take the label. */
+    private static boolean isLiveRow(Map<String, Object> coll) {
+        String successor = CatalogRepository.s(coll, "superseded_by");
+        return successor == null || successor.isEmpty();
+    }
+
+    /**
+     * A single collection import (RDR-229 P4.1 step 5, restore-ids): a LIVE row onto a label that a retired row ALREADY IN THE TARGET STORE bears, with content, is refused.
+     * A tombstone row is not judged (it does not make the label live), and rows that arrive in the same file are not in the store yet, so a file that carries a tombstone
+     * and a live row of one label still imports whole (they are a consistent snapshot of the source).
+     */
+    static void requireImportable(DSLContext ctx, String tenant, Map<String, Object> coll) {
+        if (isLiveRow(coll)) {
+            requireReusable(ctx, tenant, CatalogRepository.s(coll, "name"));
+        }
+    }
+
+    /**
+     * The batch form of {@link #requireImportable}: the rows of {@code fresh} without the live rows whose label a target-resident retired row bears with content. Each
+     * of those is refused as a row of the report ({@link LabelHeldByRetiredContentException#REASON}), for its live state alone, and the rest of the batch goes on. Run
+     * before the batch's first INSERT, so the retired rows it sees are the store's own.
+     */
+    static List<Map<String, Object>> keepImportable(DSLContext ctx, String tenant, List<Map<String, Object>> fresh, ImportLabelRefusals refusals) {
+        List<Map<String, Object>> kept = new ArrayList<>(fresh.size());
+        for (Map<String, Object> coll : fresh) {
+            LabelHeldByRetiredContentException held = isLiveRow(coll) ? heldBy(ctx, tenant, CatalogRepository.s(coll, "name")) : null;
+            if (held == null) {
+                kept.add(coll);
+            } else {
+                refusals.refuseState(held.label(), false, LabelHeldByRetiredContentException.REASON, held.getMessage());
+            }
+        }
+        return kept;
     }
 }
