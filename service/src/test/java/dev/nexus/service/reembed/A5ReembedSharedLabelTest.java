@@ -229,4 +229,35 @@ class A5ReembedSharedLabelTest extends ReembedFixture {
             .set(CATALOG_COLLECTIONS.SUPERSEDED_BY_ID, id)
             .where(CATALOG_COLLECTIONS.TENANT_ID.eq(fx.tenant())).and(CATALOG_COLLECTIONS.COLLECTION_ID.eq(id)).execute());
     }
+
+    /**
+     * The residue and delete counts the cutover reads before it deletes: a retired source whose label a new holder bears must not count the new holder's
+     * aspect tasks or untagged quarantine rows, or the cutover would end kept_residue on rows the delete leaves. The same counts with no other holder
+     * still count them.
+     */
+    @Test
+    void theResidueAndDeleteCountsLeaveOutTheNewHoldersLabelFoundRows() {
+        Fx fx = pair("c1r");
+        long retiredId = idOfLabel(fx, fx.src());
+        String quarantine = "quarantine-" + fx.src();
+        register(fx.tenant(), quarantine);
+        retire(fx, retiredId);
+        registerNewHolder(fx, fx.src());
+        su(ctx -> ctx.update(CATALOG_COLLECTIONS).set(CATALOG_COLLECTIONS.OWNER_ID, "a5new" + fx.tag())
+            .where(CATALOG_COLLECTIONS.TENANT_ID.eq(fx.tenant())).and(CATALOG_COLLECTIONS.NAME.eq(quarantine)).execute());
+        su(ctx -> {
+            PgContainerHelper.insertChunks(ctx, fx.tenant(), quarantine, List.of(ch("a5 residue untagged " + fx.tag())), List.of("u"),
+                List.of(new float[768]), List.of(java.util.Map.<String, Object>of()));
+            return null;
+        });
+        tuples().out(fx.tenant(), "aspects", java.util.Map.of("queue", "aspects"), java.util.Map.of(),
+            "{\"collection\":\"" + fx.src() + "\",\"source_path\":\"p/r.md\",\"doc_id\":\"r-" + fx.tag() + "\",\"content_hash\":\"h\"}",
+            "r-" + fx.tag(), null);
+
+        assertThat(reader.residue(fx.tenant(), fx.src(), retiredId).aspectTasks()).as("the task is the new holder's").isZero();
+        assertThat(reader.deleteCounts(fx.tenant(), fx.src(), retiredId).quarantineRows()).as("the untagged row is the new holder's").isZero();
+        assertThat(reader.deleteCounts(fx.tenant(), fx.src(), retiredId).unmatchedSatelliteRows()).isZero();
+        // the control: by the label alone (no job id) the same rows are counted, as before
+        assertThat(reader.residue(fx.tenant(), fx.src()).aspectTasks()).isEqualTo(1);
+    }
 }
