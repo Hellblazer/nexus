@@ -1095,6 +1095,18 @@ class ServiceNotReadyError(RuntimeError):
         super().__init__(template.format(detail=f" ({detail})" if detail else ""))
 
 
+class ServiceBootFloorError(ServiceNotReadyError):
+    """The engine is up and serving migration-only: it answered 503 ``boot_floor`` past the client's wait (nexus-p2m1x.35).
+
+    A :class:`ServiceNotReadyError` for every handler that catches one, with the text ``EngineBootFloorError`` gives the CLI
+    (what the engine waits for, to try again in a minute or two, ``nx doctor``): "not answering" would tell the user nothing
+    is running, and on an upgrade of a large store the engine is busy, not down."""
+
+    def __init__(self, floor: Exception) -> None:
+        RuntimeError.__init__(self, str(floor))
+        self.floor = floor
+
+
 #: The statuses an engine that is up but not serving answers with (the vector routes answer 503
 #: until their backend is wired; a gateway in front answers 502/504). The vector client has
 #: already retried them on its gateway schedule by the time one reaches here.
@@ -1115,6 +1127,7 @@ def list_collections_or_not_ready(t3: Any, *, routing: bool) -> list[dict]:
     """
     import urllib.error  # noqa: PLC0415 — deferred import — branch-local, matches this module's lazy-import convention
 
+    from nexus.collection_errors import boot_floor_error_from_exception  # noqa: PLC0415 — deferred: this module stays import-light at load
     from nexus.db.http_vector_client import (  # noqa: PLC0415 — circular-dep avoidance (http_vector_client imports this module)
         HttpVectorClient,
         VectorServiceError,
@@ -1155,6 +1168,8 @@ def list_collections_or_not_ready(t3: Any, *, routing: bool) -> list[dict]:
     try:
         return t3.list_collections(routing=routing, strict=True)
     except VectorServiceError as exc:
+        if (floor := boot_floor_error_from_exception(exc)) is not None:
+            raise ServiceBootFloorError(floor) from exc
         if exc.code in _NOT_READY_HTTP_CODES:
             raise not_ready(f"HTTP {exc.code}") from exc
         # An explicit endpoint reframes a connection failure as a code-less VectorServiceError
