@@ -66,14 +66,27 @@ final class DataMoveRegistry {
     /**
      * The failed moves no row supersedes, oldest first: reported until a move replaces them (RDR-246, Day 2 Operations), so
      * a failure recorded before an engine restart is still said after it.
+     *
+     * <p>A failed move whose driving table no longer exists is not one of them: it can never run, a table that is gone has
+     * nothing to move, and {@code CompletionCheck.complete} already counts it complete by the same test (any relation of that
+     * schema and name in {@code pg_class}). The case is {@code aspect_extraction_queue}: aspects-005-2 drops it at the first
+     * boot after the retired queue drains, under a validation move registered while it still held rows, and that move then
+     * fails 42P01 for good (RDR-246: how the queue ends). Reported, it was a permanent red {@code failed:} row in
+     * {@code boot_work} for a move that is done (nexus-p2m1x.34, Step 3h legs B and C).
      */
     static List<FailedMove> failedMoves(DSLContext admin) {
         var m = MOVES.as("m");
         var s = MOVES.as("s");
+        var c = DSL.table(DSL.name("pg_catalog", "pg_class")).as("c");
+        var n = DSL.table(DSL.name("pg_catalog", "pg_namespace")).as("n");
         return admin.select(text("m", "label"), text("m", "failure"))
             .from(m)
             .where(stamp("m", "failed_at").isNotNull())
             .and(DSL.notExists(DSL.selectOne().from(s).where(text("s", "supersedes").eq(text("m", "label")))))
+            .and(DSL.exists(DSL.selectOne().from(c)
+                .join(n).on(DSL.field(DSL.name("n", "oid")).eq(DSL.field(DSL.name("c", "relnamespace"))))
+                .where(DSL.field(DSL.name("n", "nspname"), String.class).eq(text("m", "driving_schema")))
+                .and(DSL.field(DSL.name("c", "relname"), String.class).eq(text("m", "driving_table")))))
             .orderBy(stamp("m", "registered_at"), text("m", "label"))
             .fetch(r -> new FailedMove(r.value1(), r.value2() == null ? "" : r.value2()));
     }
