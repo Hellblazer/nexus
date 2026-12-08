@@ -7,7 +7,9 @@
 -- owner, an orphan past its grace, a quarantine sibling, a deliberately contradictory registry row) builds it in ONE place,
 -- which breaks in the commit that changes the schema, instead of in a hand-kept INSERT that stays green until a release.
 --
--- Follows the schema through changeset vectors-093-1 (the last changeset before the grants blocks of db.changelog-master.xml; it creates
+-- Follows the schema through changeset vectors-094-1 (the last changeset before the grants blocks of db.changelog-master.xml; it adds
+-- nexus.reembed_jobs.source_label, a nullable display column of a table this file names no column of, nexus-p2m1x.35; before it,
+-- vectors-093-1 creates
 -- nexus.irreversible_move_arms, an empty table nothing here names, RDR-229 P4.1 phase B, nexus-p2m1x.35; before it, vectors-092-1 redefines
 -- the function nexus.rdr229_restamp, which nothing here calls, RDR-229 P4.1 phase C; before it, vectors-091
 -- adds reembed_jobs.source_embedding_model and its backfill move, a table nothing here names, RDR-229 P4.3; before it, service-tokens-008-1
