@@ -55,6 +55,7 @@ def test_every_resolver_names_the_engine_by_one_key(monkeypatch, env, lease) -> 
     assert gb.boot_floor_seen(vector) and gb.boot_floor_seen(t2)
 
 
+@pytest.mark.expects_unresolvable_endpoint  # the resolvers are the subject: each raises the credential-origin error
 def test_a_host_only_env_with_a_lease_and_no_token_is_a_credential_origin_error_on_every_resolver(monkeypatch) -> None:
     """nexus-p2m1x.35: ``NX_SERVICE_HOST`` names another origin than the lease's, so the lease token is not for it (nexus-ec37o). The T2 stores
     and the gate always refused that; the vector client used to fall back to the lease URL and carry the lease token. It now resolves the same
