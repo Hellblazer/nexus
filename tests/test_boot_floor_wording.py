@@ -12,6 +12,7 @@ import pytest
 from nexus.collection_errors import _BOOT_FLOOR_WAITS, EngineBootFloorError
 from nexus.corpus import _SERVICE_RESTART_COMMAND
 from nexus.rdr229_completion_health import BOOT_FLOOR_LABEL, check_rdr229_completion
+from tests._cli_tree import missing_commands
 
 
 def _flat(text: str) -> str:
@@ -76,7 +77,19 @@ def test_a_floor_that_needs_a_restart_says_how_and_does_not_promise_waiting_lift
         assert "nothing needs doing" not in text, "a restart is something to do"
 
 
-@pytest.mark.parametrize("missing", [("readiness_unreadable",), ("p35c_readers_absent",), ("p35b_list_missing",), ()])
+@pytest.mark.parametrize("missing", [("p35b_list_missing",), ("p35c_readers_absent",), ("p35b_list_missing", "p35c_readers_absent")])
+def test_an_engine_build_floor_says_the_engine_needs_upgrading_and_retrying_will_not_help(missing) -> None:
+    """nexus-p2m1x.35: the table says to upgrade the engine for these; 'run the command again in a minute or two' beside it was false."""
+    for surface in ("cli", "mcp"):
+        text = _flat(str(EngineBootFloorError(missing, surface=surface)))
+        assert "needs upgrading" in text and "`nx upgrade`" in text and "Waiting does not lift this" in text, text
+        assert "minute or two" not in text and "Run the command" not in text and "Call this tool" not in text, text
+        assert "nothing needs doing" not in text, "an upgrade is something to do"
+        assert "Memory, plans and tuples keep working" in text, text
+        assert missing_commands(text) == [], "the command named exists"
+
+
+@pytest.mark.parametrize("missing", [("readiness_unreadable",), ()])
 def test_the_other_floors_keep_their_short_wait_wording(missing) -> None:
     cli = _flat(str(EngineBootFloorError(missing)))
     mcp = _flat(str(EngineBootFloorError(missing, surface="mcp")))
@@ -113,6 +126,8 @@ def test_the_doctor_floor_row_says_how_long_by_cause() -> None:
     assert "a few minutes" in few and "index build in progress" in few and "hours" not in few, few
     short = _floor_row("readiness_unreadable")
     assert "a minute or two" in short and "hours" not in short and "Run the command" not in short, short
+    build = _floor_row("p35b_list_missing")
+    assert "needs upgrading" in build and "`nx upgrade`" in build and "minute or two" not in build, build
 
 
 def test_the_doctor_floor_row_names_the_restart_when_one_is_needed() -> None:
