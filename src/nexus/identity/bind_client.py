@@ -102,7 +102,7 @@ def gone_refusal(exc: IdentityApiError, *, token_sent: bool = True) -> str | Non
     row is then a failure, logged and counted). ``GONE_STALE`` and ``GONE_STOP`` end the sweep quietly and delete no token
     file; ``GONE_STALE`` is the caller's own token (409 ``generation_superseded`` or ``identity_not_held``, or a 401), ``GONE_STOP`` any other 403 (the credential may not record gone, no token was sent, or the
     engine is older). ``GONE_WAIT`` and ``GONE_NOT_LAPSED`` skip a holder that is not yet recordable, ``GONE_ROW`` skips that
-    one row. *token_sent* is whether the request carried an identity token (:func:`gone_token_sent`): a 401 with none is
+    one row. ``self_target`` (the caller's own identity) is not an answer the sweep expects, so it returns None: a failed row. *token_sent* is whether the request carried an identity token (:func:`gone_token_sent`): a 401 with none is
     not a stale token, so it stays a failed row (None)."""
     if exc.status == 401:
         # AuthFilter answers an expired or unknown identity token with a bare 401 (body ``unauthorized``; the reason

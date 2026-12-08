@@ -193,8 +193,9 @@ REGISTRY_PRESENT, REGISTRY_ABSENT, REGISTRY_UNREADABLE = "present", "absent", "u
 
 def probe_registry_entry(pid: int, sessions_dir: Path | None = None) -> tuple[RegistryEntry | None, str]:
     """``(entry, status)`` for the registry file of *pid*. The entry is set only for :data:`REGISTRY_PRESENT`. A file that is
-    not there is :data:`REGISTRY_ABSENT`; any other failure to read it is :data:`REGISTRY_UNREADABLE`, which proves nothing
-    about the process (a torn rewrite, ``EACCES`` and a temp cleanup all look like this). Never raises."""
+    not there is :data:`REGISTRY_ABSENT`; any other failure to read it, and a file with no integer ``startedAt`` (a torn
+    or drifted schema), is :data:`REGISTRY_UNREADABLE`, which proves nothing about the process (a torn rewrite, ``EACCES``
+    and a temp cleanup all look like this). Never raises."""
     base = sessions_dir if sessions_dir is not None else claude_sessions_dir()
     try:
         data = json.loads((base / f"{pid}.json").read_text(encoding="utf-8"))
@@ -202,7 +203,7 @@ def probe_registry_entry(pid: int, sessions_dir: Path | None = None) -> tuple[Re
         return None, REGISTRY_ABSENT
     except (OSError, ValueError, RecursionError):
         return None, REGISTRY_UNREADABLE
-    if not isinstance(data, dict) or _int(data.get("pid")) not in (None, pid):
+    if not isinstance(data, dict) or _int(data.get("pid")) not in (None, pid) or _int(data.get("startedAt")) is None:
         return None, REGISTRY_UNREADABLE
     return RegistryEntry(
         pid=pid, started_at=_int(data.get("startedAt")), session_id=_text(data.get("sessionId")),

@@ -98,8 +98,8 @@ def sweep_delegated(client: Any, procs: Processes | Any, views: list[Mapping[str
     """Report each delegated identity in *views* (live or lapsed bindings on *host*) whose dispatcher is gone to the
     ``gone`` route, with *token* (the calling session's live identity token) when a data credential sends one. Returns the
     ids the engine recorded. A 403 (a credential that may not report ``gone``, or no token) ends it
-    quietly and, with a *report* (the main sweep's), marks it ``forbidden`` so the caller deletes no token file; a 409 (rebound, or recorded already) is skipped, as in the main sweep; any other failure of one row is
-    logged and the rest are still checked."""
+    quietly and, with a *report* (the main sweep's), marks it ``forbidden`` so the caller deletes no token file; a 409 (rebound, or recorded already) is skipped, as in the main sweep; a 409 ``self_target`` and any other failure of one row is
+    logged as a failed row and the rest are still checked."""
     recorded: list[str] = []
     for view in views:
         holder = view.get("holder")
