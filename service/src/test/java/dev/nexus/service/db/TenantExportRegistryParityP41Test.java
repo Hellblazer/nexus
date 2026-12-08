@@ -3,10 +3,10 @@
 package dev.nexus.service.db;
 
 import static dev.nexus.service.db.TenantExportRegistryParityTest.copy;
-import static dev.nexus.service.db.TenantExportRegistryParityTest.p41Twins;
+import static dev.nexus.service.db.TenantExportRegistryParityChecks.p41Twins;
 import static dev.nexus.service.db.TenantExportRegistryParityTest.primaryKeyMismatches;
 import static dev.nexus.service.db.TenantExportRegistryParityTest.replacing;
-import static dev.nexus.service.db.TenantExportRegistryParityTest.retiredButStillLive;
+import static dev.nexus.service.db.TenantExportRegistryParityChecks.retiredButStillLive;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import dev.nexus.service.PgContainerHelper;
