@@ -24,7 +24,7 @@ function Install-Nexus {
     # The PATH this window has. uv's directory is added to this process's PATH below,
     # which says nothing about the windows the user opens afterwards.
     $originalPath = [string]$env:PATH
-    $state = @{ Mode = ''; Autostart = ''; AutostartArg = ''; Terminal = $false; Nx = ''; Slim = $false }
+    $state = @{ Mode = ''; Autostart = ''; AutostartArg = ''; Terminal = $false; Nx = ''; Slim = $false; Beads = $true; Bd = '' }
     $marketplace = 'Hellblazer/nexus'
     $plugin = 'conexus@nexus-plugins'
     # The uv project's own installer. NX_INSTALL_UV_URL replaces it (a test seam; a file:
@@ -33,6 +33,22 @@ function Install-Nexus {
     $uvInstallerUrl = 'https://astral.sh/uv/install.ps1'
     $uvUrlOverridden = $false
     if ($env:NX_INSTALL_UV_URL) { $uvInstallerUrl = $env:NX_INSTALL_UV_URL; $uvUrlOverridden = $true }
+    # beads (bd) is a dependency of a Nexus install (Sam 2026-12-08): the conexus skills and agents
+    # call it. The script runs the beads project's own installer (gastownhall/beads), which downloads
+    # the release zip and checks it against the release's checksums.txt. The installer itself is
+    # pinned: its URL names the commit that last changed it, and its SHA-256 is checked before it runs.
+    # To move the pin, read the upstream diff, then set both lines (and tests/test_install_beads_dependency.py).
+    # NX_INSTALL_BD_URL replaces the URL (a test seam; a file: URL works) and, unless NX_INSTALL_BD_SHA256
+    # names the expected hash, switches the check off. The script says the override is in use, by name,
+    # and never prints the value; only https: and file: are accepted.
+    $bdInstallerUrl = 'https://raw.githubusercontent.com/gastownhall/beads/3b39ce577a5c605f2dd78fd075ae4b8ddd3b3eb0/install.ps1'
+    $bdInstallerSha256 = '575b9e188e8cb56a1e9e4663ae94b259c9a50a765834b1473884da3b190eb741'
+    $bdUrlOverridden = $false
+    if ($env:NX_INSTALL_BD_URL) {
+        $bdInstallerUrl = $env:NX_INSTALL_BD_URL
+        $bdInstallerSha256 = [string]$env:NX_INSTALL_BD_SHA256
+        $bdUrlOverridden = $true
+    }
 
     function Say([string]$Text) { Write-Host $Text }
     function Warn([string]$Text) { [Console]::Error.WriteLine($Text) }
@@ -49,7 +65,7 @@ function Install-Nexus {
 Install the Nexus command-line tool (nx). Adds the conexus plugin to Claude Code
 when claude is on the PATH, and sets up the storage service if you ask for it.
 
-Usage: install.ps1 [--local | --cloud | --cli-only] [--autostart | --no-autostart] [--slim]
+Usage: install.ps1 [--local | --cloud | --cli-only] [--autostart | --no-autostart] [--slim] [--no-beads]
 
   --local          Run the storage service on this machine. Downloads about 0.8 GB
                    in all on macOS and 1.0 GB on Linux (Windows is not measured),
@@ -60,7 +76,8 @@ Usage: install.ps1 [--local | --cloud | --cli-only] [--autostart | --no-autostar
                    needs NX_SERVICE_URL and NX_SERVICE_TOKEN (or NX_MINT_TOKEN) in
                    the environment, and stops before downloading anything without
                    them.
-  --cli-only       Install the command-line tool and nothing else.
+  --cli-only       Install the command-line tool and what it depends on (uv and beads),
+                   and nothing else.
   --autostart      With --local: start the service at login. Passed to `nx init`
                    as --yes.
   --no-autostart   With --local: do not start the service at login. Passed to
@@ -69,12 +86,17 @@ Usage: install.ps1 [--local | --cloud | --cli-only] [--autostart | --no-autostar
                    command-line tool (about 0.55 GB with --local). The first PDF you
                    index then fetches it (`nx self install --extras pdf` does it
                    ahead of time).
+  --no-beads       Do not install beads (bd). By default the script installs it when it
+                   is missing, with the beads project's own installer, because the
+                   conexus skills and agents use it for task tracking.
   -h, --help       Show this text.
 
 Typing this command is your consent to install the command-line tool, so the
 script does not ask about that. It installs uv first when uv is missing, using
 the uv project's own installer. When nx is already installed it skips the build
-and says so. By default the build installs everything, PDF support included
+and says so. After the build it installs beads (bd) when bd is missing, with the
+beads project's own installer (pinned to a commit and a SHA-256, no admin rights
+needed); if that fails the script warns and carries on. By default the build installs everything, PDF support included
 (MinerU and torch): it downloads about 0.5 GB on macOS and 0.6 GB on Linux
 for the command-line tool, and the service adds the rest of the --local figure. The
 sizes were measured on 7.89.0 on macOS and Linux (2026-10-29). Disk use is about 1.9 to
@@ -161,6 +183,7 @@ passes --no-autostart. A login unit is never registered without an explicit yes.
                     $state.Autostart = 'no'; $state.AutostartArg = '--no-autostart'
                 }
                 'slim' { $state.Slim = $true }
+                'nobeads' { $state.Beads = $false }
                 default { Bad-Usage ('unknown option: ' + $raw) }
             }
         }
@@ -334,6 +357,75 @@ passes --no-autostart. A login unit is never registered without an explicit yes.
             }
         }
 
+        # ---- beads (bd) ---------------------------------------------------------------
+        # A bd counts when it is on the PATH or in a directory the beads installer or this
+        # script uses (the install directory, ~/.local/bin, %LOCALAPPDATA%\Programs\bd, where
+        # beads' own installer puts it without admin rights and without touching the PATH).
+        # Every failure here is a warning: the Nexus install does not depend on it.
+        function Find-Bd {
+            $candidates = @()
+            $found = Get-Command bd -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+            if ($found) { $candidates += $found.Source }
+            $candidates += (Find-In $binDir 'bd')
+            $candidates += (Find-In (Join-Path (Join-Path $homeDir '.local') 'bin') 'bd')
+            if ($env:LOCALAPPDATA) { $candidates += (Find-In (Join-Path (Join-Path $env:LOCALAPPDATA 'Programs') 'bd') 'bd') }
+            foreach ($candidate in $candidates) {
+                if ($candidate -and (Test-Path -LiteralPath $candidate -PathType Leaf)) { $state.Bd = $candidate; return $true }
+            }
+            return $false
+        }
+        function Warn-BdManual {
+            Warn 'beads (bd) was not installed. The Nexus install is done; install bd later with one of:'
+            Warn '  brew install beads   (macOS, Linux)'
+            Warn '  https://github.com/gastownhall/beads/releases   (download for your OS)'
+        }
+        function Install-Bd { # every failure returns $false after saying why; the caller carries on
+            if ($bdUrlOverridden) {
+                Say 'Using the beads installer named by NX_INSTALL_BD_URL.'
+                if ($bdInstallerUrl -notmatch '^(https|file):') {
+                    Warn 'NX_INSTALL_BD_URL must be an https: or file: URL.'
+                    return $false
+                }
+            }
+            $tmp = Join-Path ([System.IO.Path]::GetTempPath()) ('nx-install-bd-' + [guid]::NewGuid().ToString('N') + '.ps1')
+            try {
+                try { Get-File $bdInstallerUrl $tmp } catch {
+                    Warn 'could not download the beads installer.'
+                    return $false
+                }
+                if ($bdInstallerSha256) {
+                    $got = (Get-FileHash -LiteralPath $tmp -Algorithm SHA256).Hash.ToLowerInvariant()
+                    if ($got -ne $bdInstallerSha256.ToLowerInvariant()) {
+                        Warn 'the beads installer failed its checksum (expected the pinned SHA-256); not running it.'
+                        return $false
+                    }
+                }
+                # A child PowerShell with the execution policy set for that one process, as for uv's.
+                $self = (Get-Process -Id $PID).Path
+                & $self -NoProfile -ExecutionPolicy Bypass -File $tmp
+                if ($LASTEXITCODE -ne 0) {
+                    Warn 'the beads installer failed.'
+                    return $false
+                }
+            } finally {
+                Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
+            }
+            if (-not (Find-Bd)) {
+                Warn 'the beads installer finished but bd was not found.'
+                return $false
+            }
+            return $true
+        }
+
+        if (-not $state.Beads) {
+            Say 'Not installing beads (bd): --no-beads.'
+        } elseif (Find-Bd) {
+            Say ('beads (bd) is already installed (' + $state.Bd + '); skipping.')
+        } else {
+            Say "beads (bd) is not installed; installing it with the beads project's own installer."
+            if (-not (Install-Bd)) { Warn-BdManual }
+        }
+
         # ---- the CLI-only record ------------------------------------------------------
         # Claude Code's session-start hook asks about a missing service at every session
         # unless the plugin's setup record says CLI only was chosen. The plugin's setup tool
@@ -428,6 +520,16 @@ passes --no-autostart. A login unit is never registered without an explicit yes.
         }
         if (-not $onPath) {
             Say ('Note: ' + $nxDir + ' is not on the PATH of this window. Open a new terminal so that nx is found.')
+        }
+        if ($state.Beads -and (Find-Bd)) {
+            $bdDir = (Split-Path -Parent $state.Bd).TrimEnd('\', '/')
+            $bdOnPath = $false
+            foreach ($entry in $originalPath.Split($sep)) {
+                if ($entry.TrimEnd('\', '/') -eq $bdDir) { $bdOnPath = $true }
+            }
+            if (-not $bdOnPath) {
+                Say ('Note: ' + $bdDir + ' is not on the PATH of this window. Open a new terminal, or add it to your PATH, so that bd is found.')
+            }
         }
         Say 'Done. If Claude Code is open, reconnect the nexus server (/mcp) or start a new session.'
         $code = 0

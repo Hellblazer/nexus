@@ -29,6 +29,24 @@ main() {
     UV_INSTALLER_URL="${NX_INSTALL_UV_URL:-https://astral.sh/uv/install.sh}"
     UV_URL_OVERRIDDEN=no
     if [ -n "${NX_INSTALL_UV_URL:-}" ]; then UV_URL_OVERRIDDEN=yes; fi
+    # beads (bd) is a dependency of a Nexus install (Sam 2026-12-08): the conexus skills and agents
+    # call it. The script runs the beads project's own installer (gastownhall/beads), which fetches
+    # the release archive and checks it against the release's checksums.txt. The installer itself is
+    # pinned: its URL names the commit that last changed it, and its SHA-256 is checked before it runs.
+    # To move the pin, read the upstream diff, then set both lines (and tests/test_install_beads_dependency.py).
+    # NX_INSTALL_BD_URL replaces the URL (a test seam; file: works) and, unless NX_INSTALL_BD_SHA256
+    # names the expected hash, switches the check off. The script says the override is in use, by name,
+    # and never prints the value; only https: and file: are accepted.
+    BD_INSTALLER_PINNED_URL="https://raw.githubusercontent.com/gastownhall/beads/f495639cfffd4e856ce82052c5baed91b6c31ea3/scripts/install.sh"
+    BD_INSTALLER_PINNED_SHA256="5515c683c1dfb2f470579003c961a1791d3a0e04d2531bf2df22405a0f36f2c9"
+    BD_URL_OVERRIDDEN=no
+    BD_INSTALLER_URL=$BD_INSTALLER_PINNED_URL
+    BD_INSTALLER_SHA256=$BD_INSTALLER_PINNED_SHA256
+    if [ -n "${NX_INSTALL_BD_URL:-}" ]; then
+        BD_URL_OVERRIDDEN=yes
+        BD_INSTALLER_URL=$NX_INSTALL_BD_URL
+        BD_INSTALLER_SHA256=${NX_INSTALL_BD_SHA256:-}
+    fi
 
     say() { printf '%s\n' "$*"; }
     warn() { printf '%s\n' "$*" >&2; }
@@ -40,7 +58,7 @@ main() {
 	Install the Nexus command-line tool (nx). Adds the conexus plugin to Claude Code
 	when claude is on the PATH, and sets up the storage service if you ask for it.
 
-	Usage: install.sh [--local | --cloud | --cli-only] [--autostart | --no-autostart] [--slim]
+	Usage: install.sh [--local | --cloud | --cli-only] [--autostart | --no-autostart] [--slim] [--no-beads]
 
 	  --local          Run the storage service on this machine. Downloads about 0.8 GB
 	                   in all on macOS and 1.0 GB on Linux, PDF support included. Runs
@@ -51,7 +69,8 @@ main() {
 	                   needs NX_SERVICE_URL and NX_SERVICE_TOKEN (or NX_MINT_TOKEN) in
 	                   the environment, and stops before downloading anything without
 	                   them.
-	  --cli-only       Install the command-line tool and nothing else.
+	  --cli-only       Install the command-line tool and what it depends on (uv and beads),
+	                   and nothing else.
 	  --autostart      With --local: start the service at login. Passed to `nx init`
 	                   as --yes.
 	  --no-autostart   With --local: do not start the service at login. Passed to
@@ -60,12 +79,17 @@ main() {
 	                   command-line tool (about 0.55 GB with --local). The first PDF you
 	                   index then fetches it (`nx self install --extras pdf` does it
 	                   ahead of time).
+	  --no-beads       Do not install beads (bd). By default the script installs it when it
+	                   is missing, with the beads project's own installer, because the
+	                   conexus skills and agents use it for task tracking.
 	  -h, --help       Show this text.
 
 	Typing this command is your consent to install the command-line tool, so the
 	script does not ask about that. It installs uv first when uv is missing, using
 	the uv project's own installer. When nx is already installed it skips the build
-	and says so. By default the build installs everything, PDF support included
+	and says so. After the build it installs beads (bd) when bd is missing, with the
+	beads project's own installer (pinned to a commit and a SHA-256, no admin rights
+	needed); if that fails the script warns and carries on. By default the build installs everything, PDF support included
 	(MinerU and torch): it downloads about 0.5 GB on macOS and 0.6 GB on Linux
 	for the command-line tool, and the service adds the rest of the --local figure. The
 	sizes were measured on 7.89.0 on macOS and Linux (2026-10-29); Windows was not measured.
@@ -134,6 +158,7 @@ main() {
     AUTOSTART=""
     AUTOSTART_ARG=""
     SLIM=no
+    BEADS=yes
     for arg in "$@"; do
         case $arg in
             -h|--help) usage; return 0 ;;
@@ -150,6 +175,7 @@ main() {
                 if [ "$AUTOSTART" = yes ]; then bad_usage "--autostart and --no-autostart cannot be used together"; fi
                 AUTOSTART=no; AUTOSTART_ARG=$arg ;;
             --slim) SLIM=yes ;;
+            --no-beads) BEADS=no ;;
             *) bad_usage "unknown option: $arg" ;;
         esac
     done
@@ -296,6 +322,74 @@ main() {
         fi
     fi
 
+    # ---- beads (bd) -------------------------------------------------------------------
+    # A bd counts when it is on the PATH or in a directory the beads installer or this script
+    # uses (the install directory, ~/.local/bin, /usr/local/bin). The beads installer needs
+    # bash and no admin rights: it writes to /usr/local/bin when that is writable, else to
+    # ~/.local/bin. Every failure here is a warning: the Nexus install does not depend on it.
+    find_bd() { # sets BD to the path of bd
+        for c in "$(command -v bd 2>/dev/null || true)" "$BIN_DIR/bd" "$HOME/.local/bin/bd" /usr/local/bin/bd; do
+            if [ -n "$c" ] && [ -x "$c" ]; then BD=$c; return 0; fi
+        done
+        return 1
+    }
+    sha256_of() {
+        if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1" | awk '{print $1}'
+        elif command -v shasum >/dev/null 2>&1; then shasum -a 256 "$1" | awk '{print $1}'
+        elif command -v openssl >/dev/null 2>&1; then openssl dgst -sha256 "$1" | awk '{print $NF}'
+        else return 1
+        fi
+    }
+    bd_manual() {
+        warn "beads (bd) was not installed. The Nexus install is done; install bd later with one of:"
+        warn "  brew install beads"
+        warn "  https://github.com/gastownhall/beads/releases   (download for your OS)"
+    }
+    fetch_bd_installer() { # fetch_bd_installer FILE: the beads installer, checked against the pinned hash
+        if command -v curl >/dev/null 2>&1; then
+            curl -LsSf "$BD_INSTALLER_URL" -o "$1" || { warn "could not download the beads installer."; return 1; }
+        elif command -v wget >/dev/null 2>&1; then
+            wget -q -O "$1" "$BD_INSTALLER_URL" || { warn "could not download the beads installer."; return 1; }
+        else
+            warn "curl or wget is needed to download the beads installer."
+            return 1
+        fi
+        if [ -n "$BD_INSTALLER_SHA256" ]; then
+            got=$(sha256_of "$1") || { warn "no SHA-256 tool (sha256sum, shasum or openssl) to check the beads installer; not running it."; return 1; }
+            want=$(printf '%s' "$BD_INSTALLER_SHA256" | tr 'A-F' 'a-f')
+            if [ "$got" != "$want" ]; then
+                warn "the beads installer failed its checksum (expected the pinned SHA-256); not running it."
+                return 1
+            fi
+        fi
+    }
+    install_bd() { # every failure returns 1 after saying why; the caller carries on
+        if [ "$BD_URL_OVERRIDDEN" = yes ]; then
+            say "Using the beads installer named by NX_INSTALL_BD_URL."
+            case $BD_INSTALLER_URL in
+                https:*|file:*) ;;
+                *) warn "NX_INSTALL_BD_URL must be an https: or file: URL."; return 1 ;;
+            esac
+        fi
+        command -v bash >/dev/null 2>&1 || { warn "bash is needed to run the beads installer."; return 1; }
+        bdfile=$(mktemp "${TMPDIR:-/tmp}/nx-install-bd.XXXXXX") || { warn "could not create a temporary file."; return 1; }
+        trap 'rm -f "$bdfile"' EXIT
+        trap 'exit 1' INT TERM
+        if fetch_bd_installer "$bdfile" && bash "$bdfile" </dev/null; then bd_rc=0; else bd_rc=1; fi
+        rm -f "$bdfile"
+        [ "$bd_rc" = 0 ] || return 1
+        find_bd || { warn "the beads installer finished but bd was not found."; return 1; }
+    }
+
+    if [ "$BEADS" = no ]; then
+        say "Not installing beads (bd): --no-beads."
+    elif find_bd; then
+        say "beads (bd) is already installed ($BD); skipping."
+    else
+        say "beads (bd) is not installed; installing it with the beads project's own installer."
+        install_bd || bd_manual
+    fi
+
     # ---- the CLI-only record ----------------------------------------------------------
     # Claude Code's session-start hook asks about a missing service at every session unless
     # the plugin's setup record says CLI only was chosen. The plugin's setup tool writes that
@@ -367,8 +461,15 @@ main() {
     # ---- done -------------------------------------------------------------------------
     case ":$ORIGINAL_PATH:" in
         *":$BIN_DIR:"*) ;;
-        *) say "Note: $BIN_DIR is not on the PATH of this shell. Open a new terminal, or add it to your PATH, so that nx and uv are found." ;;
+        *) say "Note: $BIN_DIR is not on the PATH of this shell. Open a new terminal, or add it to your PATH, so that nx, uv and bd are found." ;;
     esac
+    if [ "$BEADS" = yes ] && find_bd; then
+        bd_dir=$(dirname "$BD")
+        case ":$ORIGINAL_PATH:" in
+            *":$bd_dir:"*|*":$BIN_DIR:"*) ;;
+            *) say "Note: $bd_dir is not on the PATH of this shell. Open a new terminal, or add it to your PATH, so that bd is found." ;;
+        esac
+    fi
     say "Done. If Claude Code is open, reconnect the nexus server (/mcp) or start a new session."
 }
 

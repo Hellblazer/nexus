@@ -38,6 +38,8 @@ from tests._installer_standins import (
     NX_STANDIN as _NX_STANDIN,
     SERVICE_QUESTION,
     UV_STANDIN as _UV_STANDIN,
+    BD_INSTALLER_SH as _BD_INSTALLER,
+    BD_STANDIN as _BD_STANDIN,
 )
 
 REPO = Path(__file__).resolve().parent.parent
@@ -89,6 +91,8 @@ class Box:
         _executable(root / "nx-standin", _NX_STANDIN.format(**fill))
         _executable(root / "claude-standin", _CLAUDE_STANDIN.format(**fill))
         _executable(root / "uv-installer.sh", _UV_INSTALLER.format(**fill))
+        _executable(root / "bd-standin", _BD_STANDIN)
+        _executable(root / "bd-installer.sh", _BD_INSTALLER.format(**fill))
 
     # ---- machine state -------------------------------------------------------------------
     def with_uv(self) -> "Box":
@@ -141,6 +145,7 @@ class Box:
             "TMPDIR": str(self.root / "tmp"),
             "TERM": "dumb",
             "NX_INSTALL_UV_URL": f"file://{self.root}/uv-installer.sh",
+            "NX_INSTALL_BD_URL": f"file://{self.root}/bd-installer.sh",
             **self.extra_env,
         }
 
@@ -671,6 +676,7 @@ def test_the_script_never_writes_outside_the_home_it_was_given(box: Box) -> None
     ours = {
         "home", "bin", "tmp", "rec.log", "uv-standin", "nx-standin", "claude-standin", "uv-installer.sh",
         "uv-env.log", "nx-env.log", "uv-installer-path.log", "uv-installer-mode.log",
+        "bd-standin", "bd-installer.sh", "bd-installer.log",
     }
     top = {p.relative_to(box.root).parts[0] for p in box.root.iterdir()}
     assert top <= ours, top
@@ -933,9 +939,11 @@ def test_the_download_fails_on_an_http_error(box: Box) -> None:
         f'#!/bin/sh\nprintf \'%s\\n\' "$*" >> "{box.root}/curl.log"\nexec {curl} "$@"\n',
     )
     assert box.run("--cli-only").returncode == 0
-    (line,) = box.env_log("curl.log")
-    flags = [word for word in line.split() if word.startswith("-") and not word.startswith("--")]
-    assert any("f" in word for word in flags) or "--fail" in line, line
+    lines = box.env_log("curl.log")
+    assert len(lines) == 2, lines  # the uv installer, then the beads installer
+    for line in lines:
+        flags = [word for word in line.split() if word.startswith("-") and not word.startswith("--")]
+        assert any("f" in word for word in flags) or "--fail" in line, line
 
 
 def test_an_interrupted_uv_download_leaves_no_temporary_file(box: Box) -> None:

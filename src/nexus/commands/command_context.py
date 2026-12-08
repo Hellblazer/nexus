@@ -538,7 +538,7 @@ def render_nx_preflight(cwd: Path) -> str:
         "bd",
         "### 3. bd (Beads) CLI",
         "bd not found in PATH\n"
-        "Install: https://github.com/BeadsProject/beads",
+        "Install: https://github.com/gastownhall/beads",
     )
 
     # 4. uv

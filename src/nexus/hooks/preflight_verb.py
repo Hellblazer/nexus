@@ -183,9 +183,9 @@ def _install_hint(name: str) -> str:
             "linux":  "`curl -LsSf https://astral.sh/uv/install.sh | sh`, then `uv tool install conexus --python 3.12`",
         },
         "bd": {
-            "win32":  "https://github.com/BeadsProject/beads/releases   (download for your OS)",
-            "darwin": "https://github.com/BeadsProject/beads/releases   (download for macOS)",
-            "linux":  "https://github.com/BeadsProject/beads/releases   (download for Linux)",
+            "win32":  "https://github.com/gastownhall/beads/releases   (download for your OS)",
+            "darwin": "https://github.com/gastownhall/beads/releases   (download for macOS)",
+            "linux":  "https://github.com/gastownhall/beads/releases   (download for Linux)",
         },
     }
     plat = "win32" if is_windows else "darwin" if is_macos else "linux"

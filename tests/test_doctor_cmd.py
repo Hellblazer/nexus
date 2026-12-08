@@ -470,12 +470,15 @@ def test_doctor_missing_git_hint_leads_windows_with_no_admin_portablegit(runner,
 def test_doctor_missing_bd_includes_release_zip_hint(runner, mock_reg):
     """nexus-njmg: bd has no winget package; the Fix-line must point
     at the GitHub releases page so Windows users can find the right
-    binary.
+    binary. The page is the real project's (gastownhall/beads); the
+    BeadsProject/beads repository the hint used to name is an empty,
+    unrelated 2015 repository.
     """
     def which_side(name):
         return None if name == "bd" else f"/usr/bin/{name}"
     result = _invoke(runner, mock_reg, which=which_side)
-    assert "github.com/BeadsProject/beads/releases" in result.output
+    assert "github.com/gastownhall/beads/releases" in result.output
+    assert "BeadsProject" not in result.output
 
 
 @pytest.mark.t2_tenant
@@ -494,7 +497,34 @@ def test_doctor_missing_bd_output(runner, mock_reg):
     result = _invoke(runner, mock_reg, which=which_side)
     assert "bd (beads" in result.output
     assert "not found" in result.output
-    assert "BeadsProject/beads" in result.output
+    assert "gastownhall/beads" in result.output
+
+
+def _bd_row(which):
+    from nexus.health import _check_tools  # noqa: PLC0415
+
+    with patch("nexus.health.shutil.which", side_effect=which):
+        return next(r for r in _check_tools() if r.label.startswith("bd (beads"))
+
+
+def test_doctor_bd_is_a_dependency_not_optional():
+    """Sam 2026-12-08: bd is a dependency of a Nexus install (the one-command installers
+    install it). A missing bd is a warning row (never a failure, so the exit code stays 0)
+    that names the installers and the manual routes, and the label no longer says optional."""
+    missing = _bd_row(lambda name: None if name == "bd" else f"/usr/bin/{name}")
+    assert "optional" not in missing.label
+    assert missing.ok is False and missing.warn is True
+    hints = "\n".join(missing.fix_suggestions)
+    assert "https://hellblazer.github.io/nexus/install.sh" in hints
+    assert "https://hellblazer.github.io/nexus/install.ps1" in hints
+    assert "brew install beads" in hints
+    assert "github.com/gastownhall/beads/releases" in hints
+    assert "BeadsProject" not in hints
+
+    present = _bd_row(lambda name: f"/usr/bin/{name}")
+    assert present.ok is True and present.warn is False
+    assert present.detail == "/usr/bin/bd"
+    assert "optional" not in present.label
 
 
 @pytest.mark.t2_tenant

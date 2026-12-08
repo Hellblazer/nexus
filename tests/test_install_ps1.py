@@ -43,6 +43,7 @@ from tests._installer_standins import (
     NX_STANDIN as _NX_STANDIN,
     SERVICE_QUESTION,
     UV_STANDIN as _UV_STANDIN,
+    BD_STANDIN as _BD_STANDIN,
 )
 
 REPO = Path(__file__).resolve().parent.parent
@@ -113,6 +114,19 @@ Copy-Item -LiteralPath '{root}{sep}uv-standin{ext}' -Destination (Join-Path $dir
 if ($IsLinux -or $IsMacOS) {{ & chmod +x (Join-Path $dir 'uv') }}
 """
 
+# The beads installer, served over file: and run by a child PowerShell. The real one (beads'
+# install.ps1) leaves bd.exe in %LOCALAPPDATA%\\Programs\\bd and does not touch the PATH.
+_BD_INSTALLER = """\
+Add-Content -LiteralPath '{root}{sep}bd-installer.log' -Value 'bd-installer'
+if (Test-Path -LiteralPath '{root}{sep}fail-bd-installer') {{ exit 3 }}
+if (Test-Path -LiteralPath '{root}{sep}skip-bd') {{ exit 0 }}
+$dir = Join-Path (Join-Path '{home}' 'AppData{sep}Local') 'Programs{sep}bd'
+New-Item -ItemType Directory -Force -Path $dir | Out-Null
+Copy-Item -LiteralPath '{root}{sep}bd-standin{ext}' -Destination (Join-Path $dir 'bd{ext}')
+if ($IsLinux -or $IsMacOS) {{ & chmod +x (Join-Path $dir 'bd') }}
+"""
+_CMD_BD = "@echo off\r\necho bd version 9.9.9\r\n"
+
 
 def _executable(path: Path, text: str) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -146,6 +160,10 @@ class Box:
             rec=self.rec, home=self.home, root=root, sep=os.sep, ext=EXT,
         )
         (root / "uv-installer.ps1").write_text(installer, encoding="utf-8")
+        _executable(root / f"bd-standin{EXT}", _CMD_BD if WINDOWS else _BD_STANDIN)
+        (root / "bd-installer.ps1").write_text(
+            _BD_INSTALLER.format(root=root, home=self.home, sep=os.sep, ext=EXT), encoding="utf-8",
+        )
 
     # ---- machine state ---------------------------------------------------------------
     def _install(self, standin: str, into: Path, name: str) -> "Box":
@@ -204,6 +222,8 @@ class Box:
             "PATH": path,
             "HOME": str(self.home),
             "NX_INSTALL_UV_URL": (self.root / "uv-installer.ps1").as_uri(),
+            "NX_INSTALL_BD_URL": (self.root / "bd-installer.ps1").as_uri(),
+            "LOCALAPPDATA": str(self.home / "AppData" / "Local"),
             "DOTNET_SYSTEM_GLOBALIZATION_INVARIANT": "1",
             "POWERSHELL_TELEMETRY_OPTOUT": "1",
             "DOTNET_CLI_TELEMETRY_OPTOUT": "1",
@@ -808,7 +828,7 @@ def test_the_script_never_writes_outside_the_home_it_was_given(box: Box) -> None
     written = {p.name for p in box.root.iterdir()}
     allowed_prefixes = (
         "home", "bin", "tmp", "rec.log", "uv-standin", "nx-standin", "claude-standin", "uv-installer",
-        "uv-env.log", "nx-env.log",
+        "uv-env.log", "nx-env.log", "bd-",
     )
     assert all(name.startswith(allowed_prefixes) for name in written), written
     assert list((box.root / "tmp").iterdir()) == [], "the script left a temporary file"

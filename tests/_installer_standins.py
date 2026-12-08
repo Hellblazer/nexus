@@ -105,3 +105,27 @@ def check_the_record_quiets_the_hook(config: Path, work: Path) -> None:
     quiet = hook._says(hook._run(recorded))
     assert hook._quiet(quiet), quiet
 
+
+
+# ---- beads (bd), a dependency of the install (Sam 2026-12-08) ---------------------------------
+# The scripts run the beads project's own installer, pinned to a commit and a SHA-256, the way they
+# run uv's. Tests never reach the network: every Box points ``NX_INSTALL_BD_URL`` at a stand-in
+# installer, which records itself in ``bd-installer.log`` (a file of its own, so the exact ``rec``
+# assertions of the older tests stay as they were) and leaves the ``bd`` stand-in where the real
+# one does.
+BD_STANDIN = """#!/bin/sh
+echo "bd version 9.9.9"
+"""
+
+BD_INSTALLER_SH = """#!/usr/bin/env bash
+printf 'bd-installer\\n' >> "{root}/bd-installer.log"
+if [ -e "{root}/fail-bd-installer" ]; then
+    echo "stand-in bd installer: failed" >&2
+    exit 3
+fi
+if [ -e "{root}/skip-bd" ]; then exit 0; fi
+dir="$HOME/.local/bin"
+mkdir -p "$dir"
+cp "{root}/bd-standin" "$dir/bd"
+chmod +x "$dir/bd"
+"""

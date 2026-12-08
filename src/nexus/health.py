@@ -1485,19 +1485,27 @@ def _check_tools() -> list[HealthResult]:
         ]
     results.append(r)
 
-    # bd (beads, optional)
+    # bd (beads): a dependency of a Nexus install since 2026-12-08 (Sam): 15 conexus
+    # skills and agents call it, and install.sh / install.ps1 install it when it is
+    # missing. Missing is a warning, never a failure: the exit code does not move, and
+    # nothing that serves search needs it. The upstream project is gastownhall/beads
+    # (steveyegge/beads redirects there); BeadsProject/beads is an empty, unrelated repo.
     bd_path = shutil.which("bd")
     if bd_path:
-        results.append(HealthResult(label="bd (beads, optional)", ok=True, detail=bd_path))
+        results.append(HealthResult(label="bd (beads)", ok=True, detail=bd_path))
     else:
-        # bd has no winget package (verified 2026-05-10); upstream releases
-        # ship as a GitHub release zip operators install manually.
+        # bd has no winget package (verified 2026-05-10); the installers download the
+        # checksummed GitHub release archive into the user's bin directory, no admin.
         results.append(HealthResult(
-            label="bd (beads, optional)",
-            ok=True,
-            detail="not found — task tracking unavailable",
+            label="bd (beads)",
+            ok=False,
+            warn=True,
+            detail="not found on PATH — the conexus skills and agents use it for task tracking",
             fix_suggestions=[
-                "https://github.com/BeadsProject/beads/releases   (download for your OS)",
+                "curl -LsSf https://hellblazer.github.io/nexus/install.sh | sh        (macOS, Linux: installs bd when missing)",
+                "irm https://hellblazer.github.io/nexus/install.ps1 | iex             (Windows: installs bd when missing)",
+                "brew install beads                                                   (macOS)",
+                "https://github.com/gastownhall/beads/releases   (download for your OS)",
             ],
         ))
 
@@ -9860,7 +9868,7 @@ def _check_beads_prime() -> list[HealthResult]:
         # ``which=shutil.which`` (this module's OWN import, not
         # nexus.beads_prime's) so a test that patches
         # ``nexus.health.shutil.which`` — the existing convention the "bd
-        # (beads, optional)" row above already relies on — reaches this
+        # (beads)" row above already relies on — reaches this
         # row's detection too, instead of silently falling through to the
         # real ambient PATH.
         detected, _reason = beads_detected(which=shutil.which)

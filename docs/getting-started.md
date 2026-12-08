@@ -38,7 +38,7 @@ The `iex` form cannot take flags, so on Windows run the script as a script block
 
 When the script asks whether the service should start at login, the answer is No unless you type `y`. If you press Enter at the question, or the script has no terminal, it installs the `nx` command only. `/conexus:setup` in Claude Code, or `nx init` (Local) or `nx config init` (Cloud) in a terminal, sets up a service later.
 
-The script does not need Git, but Claude Code fetches the plugin with Git, so install Git first if you want the script to add the plugin. The script installs PDF support too; add `--slim` to leave it out. If the build stops with "unexpected argument '--torch-backend'", your `uv` is too old for that option: run `uv self update` and run the script again. Check the result with `nx doctor`; how to read it is under [Install by hand](#install-by-hand).
+The script does not need Git, but Claude Code fetches the plugin with Git, so install Git first if you want the script to add the plugin. The script installs PDF support too; add `--slim` to leave it out. It also installs beads (`bd`) when it is missing; add `--no-beads` to skip that. If the build stops with "unexpected argument '--torch-backend'", your `uv` is too old for that option: run `uv self update` and run the script again. Check the result with `nx doctor`; how to read it is under [Install by hand](#install-by-hand).
 
 **Route two: install `uv`, add the plugin, answer one question.** Install `uv` (and git, if you do not have it), then add the plugin in Claude Code:
 
