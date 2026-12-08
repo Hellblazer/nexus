@@ -62,6 +62,9 @@ class _Engine(BaseHTTPRequestHandler):
     #: the gate opens (or after ``_GATE_LIMIT_S``): a request that is in flight when a test ends.
     stats_gate: threading.Event | None = None
     stats_arrived = threading.Event()
+    #: When set, only the counts listing (a stats request without ``fields=routing``, the one the background
+    #: fan-out refresh sends) waits for it, so a test can order that refresh after its own search.
+    counts_gate: threading.Event | None = None
 
     def log_message(self, *args):  # silence
         pass
@@ -75,6 +78,8 @@ class _Engine(BaseHTTPRequestHandler):
             if (gate := type(self).stats_gate) is not None:
                 type(self).stats_arrived.set()
                 gate.wait(_GATE_LIMIT_S)
+            if (counts_gate := type(self).counts_gate) is not None and "fields=routing" not in self.path:
+                counts_gate.wait(_GATE_LIMIT_S)
             status, payload = type(self).stats_status, type(self).stats_rows
             if status != 200:
                 payload = type(self).stats_error_body
@@ -107,8 +112,9 @@ def _stop_engine(server: ThreadingHTTPServer, thread: threading.Thread) -> bool:
     refresh finished in time (the fixture asserts it, after its own ``reset_singletons`` so the
     singleton lint, which reads the fixture body, sees the reset).
     """
-    if _Engine.stats_gate is not None:
-        _Engine.stats_gate.set()
+    for gate in (_Engine.stats_gate, _Engine.counts_gate):
+        if gate is not None:
+            gate.set()
     drained = mcp_infra.join_fanout_counts_refresh(_REFRESH_DRAIN_S)
     server.shutdown()
     server.server_close()
@@ -124,6 +130,7 @@ def engine(monkeypatch):
     _Engine.stats_retry_after = None
     _Engine.stats_hits = 0
     _Engine.stats_gate = None
+    _Engine.counts_gate = None
     _Engine.stats_arrived = threading.Event()
     server = ThreadingHTTPServer(("127.0.0.1", 0), _Engine)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
@@ -177,8 +184,22 @@ def test_search_on_an_engine_serving_migration_only_says_what_it_waits_for_not_t
     # The floor's minute of retries is the transport's and is not under test: one retry, no real sleep.
     monkeypatch.setattr(gb, "BOOT_FLOOR_WAIT_S", 5.0)
     module_time(monkeypatch, hvc).sleep = lambda seconds: None
+    # The search starts the background counts refresh before its own listing. Held here until the search has spent the
+    # floor's window, so the refresh meets a floor already waited out and reads /v1/status, every run: the order that
+    # came up once in three on native Windows (nexus-p2m1x.35).
+    engine.counts_gate = threading.Event()
+    # That status read resolves the endpoint through its own resolver, not the ``hvc._resolve_endpoint`` the fixture
+    # replaced, so unreplaced it reached the process's storage config from the refresh thread. This engine's answer:
+    # the floor is still up, waiting on the drop move.
+    status_reads: list[int] = []
+    monkeypatch.setattr(gb, "_fetch_engine_status", lambda: status_reads.append(1) or {
+        "boot_floor": {"held": False, "missing": ["name_key_drop_move"]},
+    })
 
     text = " ".join(core._search_render("anything", corpus="knowledge", sensitivity="include").split())
+    engine.counts_gate.set()
+    assert mcp_infra.join_fanout_counts_refresh(_REFRESH_DRAIN_S), "the counts refresh did not finish"
+    assert status_reads == [1], "the refresh met the floor after the search had waited it out and read /v1/status once"
 
     assert engine.stats_hits > 1, "the floor's retry really ran before the message"
     assert "migration-only" in text
