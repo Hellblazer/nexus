@@ -183,12 +183,15 @@ third row of another release is a second engine that opted out.
 
 ## While the step-4 changesets apply
 
+The step-4 changesets wait for `completed_at` on the `rdr229-p41-drop` row. Never set it by hand: only the drop move's own completion sets it, and a hand-set
+value lets the next boot drop the name columns with none of the drop move's checks run.
+
 The boot that applies vectors-094 drops the collection-name columns of the eleven step-4 tables one changeset at a time. Three statements probe `pg_attribute` for a name column
 and then name it, so a `DROP COLUMN` that lands between the probe and the statement gives that one statement a single 42703 (for example `column "collection" of relation
 "document_highlights" does not exist`):
 
-- the highlight insert that carries no collection (`HighlightNameFallback`, which arrives with the A3b branch; before it lands the highlight writers fail every time on a dropped
-  column, which the step-4 holds forbid);
+- the highlight insert that carries no collection (`HighlightNameFallback`, from the A3b branch; without it the highlight writers would fail every time on a dropped
+  column);
 - `ReembedJobHold`, which reads the name columns of the re-embed job table it holds;
 - `CollectionDeleteFence`, which probes the label columns of the re-embed job table before it reads them.
 
