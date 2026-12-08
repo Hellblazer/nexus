@@ -194,6 +194,23 @@ class BootReadinessIntegrationTest {
         assertThat(ctx.fetchCount(MOVES, DSL.field(DSL.name("completed_at")).isNotNull())).as("and nothing was written").isZero();
     }
 
+    /** readAtBoot reads on the session openSession builds (read-only, bounded): one opened per latched read, none when it is skipped. */
+    @Test
+    void theProductionReadOpensItsSessionThroughOpenSession() {
+        registerDropMove(true);
+        var opened = new java.util.ArrayList<String>();
+        BootReadiness.openedForTests = s -> opened.add(s.ctx().select(DSL.function("current_setting", String.class, DSL.val("default_transaction_read_only")))
+            .fetchOne(0, String.class));
+        try {
+            assertThat(read(LATCHED).ready()).as("non-vacuity: the read answered").isTrue();
+            assertThat(opened).as("exactly one session, and it was read-only when handed over").containsExactly("on");
+            read(Gate3Latch.of(false, false));
+            assertThat(opened).as("an unlatched install opens none").hasSize(1);
+        } finally {
+            BootReadiness.openedForTests = null;
+        }
+    }
+
     /**
      * The boot read and the first sample are one rule on one database: readReadiness answers what evaluate(...).readinessMissing answers, in every state a
      * fixture can reach (drop move absent, open, complete; changesets applied, not applied; the id readers present or not).

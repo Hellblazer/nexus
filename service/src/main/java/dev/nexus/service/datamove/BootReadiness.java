@@ -79,6 +79,9 @@ public record BootReadiness(RenameReadiness.Missing missing) {
         });
     }
 
+    /** Test seam: called with every session {@link #openSession} returns, so a test can prove the production read opens its session through it. Null in production. */
+    static volatile java.util.function.Consumer<AdminDdlSession> openedForTests;
+
     /** The boot read's session: read-only at the server, with every statement bound by {@link #BOUND_MS}. Package-private so a test can try to write on it. */
     static AdminDdlSession openSession(AdminConnection admin) {
         AdminDdlSession s = AdminDdlSession.open(admin, new AdminDdlSession.Settings("nexus-rdr229-readiness-boot", 0L,
@@ -87,6 +90,10 @@ public record BootReadiness(RenameReadiness.Missing missing) {
             s.setSession("default_transaction_read_only", "on");
             s.setSession("lock_timeout", BOUND_MS);
             s.setSession("statement_timeout", BOUND_MS);
+            var hook = openedForTests;
+            if (hook != null) {
+                hook.accept(s);
+            }
             return s;
         } catch (RuntimeException e) {
             s.close();
