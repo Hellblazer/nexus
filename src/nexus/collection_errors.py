@@ -378,8 +378,9 @@ _BOOT_FLOOR_WAITS: dict[str, str] = {
 }
 
 
-#: The floor conditions that wait on the engine's collection-id moves (the stamp moves, the id indexes, the name-key drop move): a wait of hours on a large store.
-_BOOT_FLOOR_ID_MOVES: frozenset[str] = frozenset({"gate3_latch", "name_key_drop_move"})
+#: The floor condition that waits on the engine's stamp moves and id indexes: a wait of hours on a large store. The name-key drop move
+#: is not one: it runs over the small ``catalog_collections`` table and only waits for any index build in progress.
+_BOOT_FLOOR_STAMP_WINDOW = "gate3_latch"
 
 
 class EngineBootFloorError(RuntimeError):
@@ -409,8 +410,8 @@ class EngineBootFloorError(RuntimeError):
                 "if the engine runs with one database role, give it a separate admin role (NX_DB_ADMIN_URL, NX_DB_ADMIN_USER and NX_DB_ADMIN_PASS, all three). "
                 "`nx doctor` shows why the libraries are not installed."
             )
-        elif _BOOT_FLOOR_ID_MOVES.intersection(self.missing):
-            # The id moves run in the background at their shipped pacing (100 chunks, then a 20 s pause): about 12 hours for 215,000
+        elif _BOOT_FLOOR_STAMP_WINDOW in self.missing:
+            # The stamp moves run in the background at their shipped pacing (100 chunks, then a 20 s pause): about 12 hours for 215,000
             # chunks, so a retry in a minute gets the same answer. T2 routes name no collection and keep serving. `nx daemon service
             # status` reads /health and /v1/status, never a collection route, so it answers while the floor is closed.
             again = "Calling this tool again" if surface == "mcp" else "Running the command again"
@@ -418,6 +419,10 @@ class EngineBootFloorError(RuntimeError):
                 f"On a large store this takes hours, not minutes, and {again} will not get through sooner. Memory, plans and tuples keep working. "
                 "`nx daemon service status` and `nx doctor` show how far the engine's moves are."
             )
+        elif "name_key_drop_move" in self.missing:
+            # The drop move is a short move over catalog_collections that waits only for an index build in progress (unmeasured: minutes).
+            again = "Call this tool again" if surface == "mcp" else "Run the command again"
+            tail = f"{again} in a few minutes: the move waits for any index build in progress. `nx doctor` shows where the engine stands."
         else:
             again = "Call this tool again" if surface == "mcp" else "Run the command again"
             tail = f"{again} in a minute or two; `nx doctor` shows where the engine stands."

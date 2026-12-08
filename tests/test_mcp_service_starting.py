@@ -167,7 +167,7 @@ def test_search_on_a_service_that_answers_not_ready_says_it_is_not_answering(eng
 def test_search_on_an_engine_serving_migration_only_says_what_it_waits_for_not_that_it_is_not_answering(engine, monkeypatch):
     """nexus-p2m1x.35: the engine answers 503 ``boot_floor`` while it finishes its migration, and on an upgrade of
     a large store that can outlast the client's minute of retries. The search then says what the CLI says
-    (``EngineBootFloorError``): what the engine waits for, that it takes hours on a large store, and where to see progress;
+    (``EngineBootFloorError``): what the engine waits for, that it takes a few minutes, and where to look;
     never "not answering", which tells the user nothing is running."""
     engine.stats_status = 503
     engine.stats_retry_after = "5"
@@ -183,8 +183,8 @@ def test_search_on_an_engine_serving_migration_only_says_what_it_waits_for_not_t
     assert engine.stats_hits > 1, "the floor's retry really ran before the message"
     assert "migration-only" in text
     assert "name-key drop move" in text, text
-    assert "Calling this tool again will not get through sooner" in text, "an agent has a tool to call, not a command to run"
-    assert "hours" in text
+    assert "Call this tool again in a few minutes" in text, "an agent has a tool to call, not a command to run"
+    assert "hours" not in text, "the drop move alone is short"
     assert "nx doctor" in text
     for generic in ("Run the command", "not answering", "HTTP 503", "HTTPStatusError", _NO_COLLECTIONS):
         assert generic not in text, (generic, text)
