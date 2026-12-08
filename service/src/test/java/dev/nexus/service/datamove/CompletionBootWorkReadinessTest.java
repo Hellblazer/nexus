@@ -4,11 +4,17 @@ package dev.nexus.service.datamove;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import dev.nexus.service.BootWorkRegistry;
 import org.junit.jupiter.api.Test;
+import org.slf4j.LoggerFactory;
 
 import java.time.Clock;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -241,5 +247,164 @@ class CompletionBootWorkReadinessTest {
         work.publish();
         assertThat(work.statusJson()).as("a sample that reads something missing is believed, in the field as in the rename path")
             .contains("\"rename_missing\":\"name_key_drop_move\"");
+    }
+
+    // ---- nexus-p2m1x.34: the boot read seeds the readiness, so the floor does not wait for the first full sample -------------------------------------------
+
+    /** A reader whose first read never answers (the first sample's coverage scan, 36 s measured and bounded only by its own budget): it parks until closed. */
+    private static final class NeverReturns implements CompletionBootWork.Reader {
+        final CountDownLatch entered = new CountDownLatch(1);
+        final CountDownLatch never = new CountDownLatch(1);
+
+        @Override
+        public CompletionCheck.Result read() {
+            entered.countDown();
+            try {
+                never.await();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            throw new IllegalStateException("closed before the first sample answered");
+        }
+
+        @Override
+        public void abort() { }
+
+        @Override
+        public void close() {
+            never.countDown();
+        }
+    }
+
+    private static final Gate3Latch LATCHED = Gate3Latch.of(true, false);
+    private static final BootReadiness BOOT_NONE = BootReadiness.of(RenameReadiness.Missing.NONE);
+
+    private static CompletionBootWork latchedWork(CompletionBootWork.Reader reader, Gate3Latch latch) {
+        var w = new CompletionBootWork(new BootWorkRegistry(Clock.systemUTC()), reader, Clock.systemUTC(), null, latch);
+        CompletionBootWorkTestSupport.idReadersPresent(w, () -> true);
+        return w;
+    }
+
+    /**
+     * The red-first case (the observation: develop 934aa3cf2e on a restored catalog, floor closed with readiness_unreadable for 36.2 s after the first
+     * /health 200). A latched install whose boot read says nothing is awaited holds the floor while the first sample is still running: the reader has
+     * been entered and has not returned, and nothing is published.
+     */
+    @Test
+    void aLatchedInstallWhoseBootReadSaysNoneHoldsTheFloorWhileTheFirstSampleIsStillRunning() throws Exception {
+        var reader = new NeverReturns();
+        var work = latchedWork(reader, LATCHED);
+        try {
+            assertThat(work.bootFloor().held()).as("non-vacuity: without the seed the floor waits for a sample").isFalse();
+            assertThat(work.bootFloor().missing()).containsExactly("readiness_unreadable");
+
+            work.seedFromBootRead(LATCHED, BOOT_NONE);
+            work.start();
+            assertThat(reader.entered.await(10, TimeUnit.SECONDS)).as("the first sample is running").isTrue();
+
+            assertThat(work.latest()).as("and has published nothing").isNull();
+            assertThat(work.statusJson()).as("so the status field is still absent").isNull();
+            assertThat(work.bootFloor()).as("the floor holds before the first sample").isEqualTo(BootFloor.State.HELD);
+            assertThat(work.renameReadiness().missing()).as("the same monotone NONE a first ready sample would have set").isEqualTo(RenameReadiness.Missing.NONE);
+        } finally {
+            work.close();
+        }
+    }
+
+    @Test
+    void aBootReadThatFailedOrFoundSomethingMissingSeedsNothing_theFloorWaitsForTheFirstSampleAsBefore() {
+        for (var read : List.of(BootReadiness.UNKNOWN, BootReadiness.of(RenameReadiness.Missing.NAME_KEY_DROP_MOVE),
+                BootReadiness.of(RenameReadiness.Missing.P35B_RESTART), BootReadiness.of(RenameReadiness.Missing.P35C_READERS_ABSENT))) {
+            var work = latchedWork(new Scripted(), LATCHED);
+            work.seedFromBootRead(LATCHED, read);
+            assertThat(work.bootFloor().held()).as("%s", read).isFalse();
+            assertThat(work.bootFloor().missing()).as("%s", read).containsExactly("readiness_unreadable");
+        }
+    }
+
+    @Test
+    void withoutTheLatchTheBootReadSeedsNothing_andWithoutTheIdReadersNeitherDoes() {
+        var unlatched = latchedWork(new Scripted(), Gate3Latch.of(false, false));
+        unlatched.seedFromBootRead(Gate3Latch.of(false, false), BOOT_NONE);
+        assertThat(unlatched.bootFloor().missing()).as("no latch: the floor still names the latch, and the readiness").containsExactly("gate3_latch", "readiness_unreadable");
+
+        var noReaders = latchedWork(new Scripted(), LATCHED);
+        CompletionBootWorkTestSupport.idReadersPresent(noReaders, () -> false);
+        noReaders.seedFromBootRead(LATCHED, BOOT_NONE);
+        assertThat(noReaders.bootFloor().held()).as("the id readers are absent: nothing seeds").isFalse();
+    }
+
+    @Test
+    void aSampleThatReadsSomethingMissingAfterTheSeedIsBelieved_theSeedIsOnlyTheFirstAnswer() {
+        var reader = new Scripted();
+        var work = latchedWork(reader, LATCHED);
+        work.seedFromBootRead(LATCHED, BOOT_NONE);
+        assertThat(work.bootFloor().held()).as("non-vacuity: seeded").isTrue();
+
+        reader.next.set(resultLatched(true, new CompletionCheck.RenameState(false, 1, List.of())));   // the drop move reads incomplete
+        work.publish();
+
+        assertThat(work.renameReadiness().missing()).isEqualTo(RenameReadiness.Missing.NAME_KEY_DROP_MOVE);
+        assertThat(work.bootFloor().held()).as("a read that says something is missing closes it again").isFalse();
+        assertThat(work.bootFloor().missing()).containsExactly("name_key_drop_move");
+    }
+
+    private static List<String> capturedFloorLines(Runnable body) {
+        Logger log = (Logger) LoggerFactory.getLogger(CompletionBootWork.class);
+        ListAppender<ILoggingEvent> logs = new ListAppender<>();
+        logs.start();
+        log.addAppender(logs);
+        try {
+            body.run();
+            return logs.list.stream().map(ILoggingEvent::getFormattedMessage).filter(m -> m.contains("event=boot_floor_lifted")
+                || m.contains("event=rdr229_completion_first_sample")).toList();
+        } finally {
+            log.detachAppender(logs);
+            logs.stop();
+        }
+    }
+
+    /** Q5: one boot_floor_lifted per process, from the boot read when it seeded; the samples after it log no second one, and the first sample is timed once. */
+    @Test
+    void theFloorLiftsOnce_fromTheBootReadWhenItSeeded_andTheFirstSampleIsTimedOnce() {
+        var reader = new Scripted();
+        reader.next.set(resultLatched(true, new CompletionCheck.RenameState(true, 1, List.of())));
+        var work = latchedWork(reader, LATCHED);
+
+        List<String> lines = capturedFloorLines(() -> {
+            work.seedFromBootRead(LATCHED, BOOT_NONE);
+            work.publish();
+            work.publish();
+        });
+
+        assertThat(lines.stream().filter(m -> m.contains("event=boot_floor_lifted"))).as("exactly one lift line, whoever lifted it").hasSize(1)
+            .allSatisfy(m -> assertThat(m).contains("source=boot_read").containsPattern("elapsed_since_start_ms=\\d+"));
+        assertThat(lines.stream().filter(m -> m.contains("event=rdr229_completion_first_sample"))).as("the first sample is timed once")
+            .hasSize(1).allSatisfy(m -> assertThat(m).containsPattern("elapsed_ms=\\d+"));
+    }
+
+    @Test
+    void withoutASeedTheFirstReadySampleLiftsTheFloor_oneLineWithSourceSample() {
+        var reader = new Scripted();
+        reader.next.set(resultLatched(true, new CompletionCheck.RenameState(true, 1, List.of())));
+        var work = latchedWork(reader, LATCHED);
+
+        List<String> lines = capturedFloorLines(() -> {
+            work.publish();
+            work.publish();
+        });
+
+        assertThat(lines.stream().filter(m -> m.contains("event=boot_floor_lifted"))).hasSize(1).allSatisfy(m -> assertThat(m).contains("source=sample"));
+    }
+
+    @Test
+    void aClosedFloorLogsNoLift() {
+        var reader = new Scripted();
+        reader.next.set(resultLatched(true, new CompletionCheck.RenameState(false, 1, List.of())));
+        var work = latchedWork(reader, LATCHED);
+
+        List<String> lines = capturedFloorLines(work::publish);
+
+        assertThat(lines.stream().filter(m -> m.contains("event=boot_floor_lifted"))).as("the drop move is incomplete: the floor did not lift").isEmpty();
     }
 }

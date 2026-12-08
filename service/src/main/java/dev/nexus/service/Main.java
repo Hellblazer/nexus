@@ -622,6 +622,10 @@ public final class Main {
             return;
         }
         log.info("event=rdr229_gate3_latch_read latched={} pci_off={}", gate3Latch.latched(), gate3Latch.pciOff());
+        // RDR-229 P4.0 (nexus-p2m1x.34): on a latched install the rename readiness, read here too, once, before the listener binds, so the boot floor holds from
+        // the first request and not after the completion check's first full sample (36 s measured, bounded only by that sample's coverage scan). One attempt,
+        // never a retry and never an exit: a read that fails answers unknown, and the floor then waits for the first sample as it always did.
+        final var bootReadiness = dev.nexus.service.datamove.BootReadiness.readAtBoot(adminConnection, gate3Latch);
         // RDR-229 P3.5a and P3.5c: the ONE gate 3 signal (linda 2026-11-23: the latched value, never the live gate 3). The route boundary, the rename guard,
         // the CollectionRegistry instances and the repositories all take this same instance; there is no second lambda. The boot latch is read above, before
         // anything that reads or writes a collection is built or scheduled, so the signal has no unset state: it answers that latch until the completion
@@ -737,7 +741,7 @@ public final class Main {
         // nexus-p2m1x.17 (RDR-229 P3.1): the boot-time completion check, after the schema walk and on the admin connection.
         // It READS (the session is read-only at the server) and reports where the three gates stand in /v1/status
         // boot_work; no boot-time data migration, the stamp is a visible data move. Never takes the engine down.
-        var completionCheck = startCompletionBootWork(bootWork, adminConnection, pciReconciler.gate3Source(), gate3Latch);
+        var completionCheck = startCompletionBootWork(bootWork, adminConnection, pciReconciler.gate3Source(), gate3Latch, bootReadiness);
         // The check reads again when a worker's move completes and when a reconciler pass ends; its 60 s poll backs those up.
         if (completionCheck != null) {
             completionRef.set(completionCheck);
@@ -938,13 +942,13 @@ public final class Main {
      */
     private static dev.nexus.service.datamove.CompletionBootWork startCompletionBootWork(BootWorkRegistry bootWork,
             dev.nexus.service.db.AdminConnection admin, dev.nexus.service.datamove.CompletionCheck.Gate3Source gate3,
-            dev.nexus.service.datamove.Gate3Latch gate3Latch) {
+            dev.nexus.service.datamove.Gate3Latch gate3Latch, dev.nexus.service.datamove.BootReadiness bootReadiness) {
         try {
             // RDR-229 P3.4 (linda, 2026-11-22): gate 3 also requires IdUniqueIndexPass's runtime-built indexes (the
             // arbiters the id-keyed upserts need, and the id twins' supporting indexes); read only after gate 2 and complete PCI coverage.
             var check = dev.nexus.service.datamove.CompletionBootWork.atBoot(bootWork, admin, gate3,
                 java.util.List.of(dev.nexus.service.datamove.IdUniqueIndexPass::allValid),
-                dev.nexus.service.datamove.CompletionCheck.Gate3LatchWriter.IMMEDIATE, gate3Latch);
+                dev.nexus.service.datamove.CompletionCheck.Gate3LatchWriter.IMMEDIATE, gate3Latch, bootReadiness);
             check.start();
             return check;
         } catch (VirtualMachineError e) {

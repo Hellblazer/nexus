@@ -91,6 +91,8 @@ final class TenantKeyedStateTablesRdr229 {
             + "single thread, or a test's direct executor); holds no data");
         notKeyed.put("CompletionBootWork.readOwed", bookkeeping + " (a flag: an event asked for a read)");
         notKeyed.put("CompletionBootWork.signalWaitLogged", bookkeeping + " (a flag: the rename_waits_gate3_signal warning was logged once; RDR-229 P3.7)");
+        notKeyed.put("CompletionBootWork.floorLiftedLogged", bookkeeping + " (a flag: the boot_floor_lifted line was logged once; nexus-p2m1x.34)");
+        notKeyed.put("CompletionBootWork.firstSampleLogged", bookkeeping + " (a flag: the rdr229_completion_first_sample line was logged once; nexus-p2m1x.34)");
         notKeyed.put("CompletionBootWork.lastSampleAt", bookkeeping + " (when the last read began)");
         notKeyed.put("CompletionBootWork.safetyPoll", "the interval of the slow poll behind the two events; "
             + "configuration, not keyed by tenant");
