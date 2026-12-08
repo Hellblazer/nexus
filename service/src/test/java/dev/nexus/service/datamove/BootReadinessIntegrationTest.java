@@ -167,8 +167,12 @@ class BootReadinessIntegrationTest {
 
                 var read = read(LATCHED);
 
+                Duration took = Duration.ofNanos(System.nanoTime() - started);
+
                 assertThat(read).isSameAs(BootReadiness.UNKNOWN);
-                assertThat(Duration.ofNanos(System.nanoTime() - started)).as("one attempt at the 2 s bound, not the socket's or a retry's").isLessThan(Duration.ofSeconds(20));
+                assertThat(took).as("the lock really blocked the read until the 2 s bound ended it").isGreaterThan(Duration.ofMillis(1500));
+                assertThat(took).as("ended at the 2 s bound, not at the 10 s socket bound (without lock_timeout and statement_timeout it would wait for that) and not after a retry")
+                    .isLessThan(Duration.ofSeconds(8));
             } finally {
                 holder.rollback();
             }
