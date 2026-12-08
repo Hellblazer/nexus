@@ -38,4 +38,24 @@ class BootReadinessTest {
             assertThat(BootReadiness.of(m).ready()).as("%s", m).isEqualTo(m == RenameReadiness.Missing.NONE);
         }
     }
+
+    /** Result.readinessMissing and RenameState.readinessMissing are one body: every state a Result can carry answers the same through either. */
+    @Test
+    void aResultAnswersTheReadinessItsRenameStateAnswers_inEveryVariant() {
+        var states = java.util.List.of(CompletionCheck.RenameState.UNREADABLE, CompletionCheck.RenameState.NOT_READ,
+            new CompletionCheck.RenameState(true, 0, java.util.List.of()), new CompletionCheck.RenameState(true, 2, java.util.List.of("a")),
+            new CompletionCheck.RenameState(true, 2, java.util.List.of()), new CompletionCheck.RenameState(false, 2, java.util.List.of()));
+        var seen = new java.util.TreeSet<RenameReadiness.Missing>();
+        for (var rename : states) {
+            var result = new CompletionCheck.Result(true, true, true, java.util.List.of(), java.util.List.of(), true, 0L, java.util.List.of(),
+                java.util.List.of(), "", CompletionCheck.Dangling.UNREAD, false, true, false, false, rename);
+            for (boolean readers : new boolean[] {true, false}) {
+                assertThat(result.readinessMissing(readers)).as("%s readers=%s", rename, readers).isEqualTo(rename.readinessMissing(readers));
+                seen.add(result.readinessMissing(readers));
+            }
+        }
+        assertThat(seen).as("non-vacuity: every answer a rename state can give (latch_row_missing and gate3_latch belong to the rename guard and the floor)")
+            .containsExactlyInAnyOrder(RenameReadiness.Missing.NONE, RenameReadiness.Missing.NAME_KEY_DROP_MOVE, RenameReadiness.Missing.P35B_LIST_MISSING,
+                RenameReadiness.Missing.P35B_RESTART, RenameReadiness.Missing.READINESS_UNREADABLE, RenameReadiness.Missing.P35C_READERS_ABSENT);
+    }
 }
