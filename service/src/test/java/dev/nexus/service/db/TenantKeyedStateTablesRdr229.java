@@ -213,6 +213,7 @@ final class TenantKeyedStateTablesRdr229 {
     /** RDR-229 P4.0 (nexus-p2m1x.34): the boot floor, the worker's empty-store finish and the callbacks that wire them. */
     static void fillBootFloor(Map<String, String> notKeyed) {
         notKeyed.put("BootFloor.BeforeCheck.announced", BOOT_FLOOR_ENGINE_WIDE + "a flag: the boot_floor_lifted line was logged once at boot (nexus-p2m1x.34)");
+        notKeyed.put("BootReadiness.openedForTests", BOOT_FLOOR_ENGINE_WIDE + "a test seam, null in production: a test sees the session the boot read opened (nexus-p2m1x.34)");
         notKeyed.put("BootFloor.State.missing", BOOT_FLOOR_ENGINE_WIDE + "the conditions a closed floor waits for (gate3_latch, "
             + "name_key_drop_move, pg_background, ...), a component of the state record, replaced whole by each read");
         notKeyed.put("NexusService.bootFloor", BOOT_FLOOR_ENGINE_WIDE + "the one floor object the engine binds at boot for the "
