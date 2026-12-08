@@ -254,23 +254,29 @@ def test_the_delegated_sweep_counts_reserved_and_not_lapsed_rows_and_marks_a_sta
     assert marked.forbidden and marked.stale_token and stale.gone_calls == ["i100"]
 
 
-def test_a_dead_unleased_holder_is_swept_and_recorded_gone_with_the_sessions_token(tmp_path: Path) -> None:
-    """Sam 2026-12-08, ask unleased-dead-gone option 1: an unleased holder never lapses, so the sweep's own judgement that its
-    process is absent (no registry file) is the verdict; a running unleased holder is left alone."""
+def test_a_dead_unleased_holder_is_reported_to_gone_exactly_like_a_leased_one(tmp_path: Path) -> None:
+    """The client never reads the lease: an unleased holder whose process is absent is judged by the same check and reported
+    with the session's token (Sam 2026-12-08, ask unleased-dead-gone option 1; the engine, not this check, tells the two
+    apart, and the engine tests pin that). A live one, leased or not, is left alone, and so is one whose registry file is
+    missing while its process still runs (the file alone never records a live session gone)."""
     procs = FakeProcesses(tmp_path / "sessions")
     directory = tmp_path / "identity"
-    _token(directory, 100, str(procs.sessions_dir))                        # unleased, crashed
-    _token(directory, 200, str(procs.sessions_dir))                        # unleased, alive
-    procs.start(200, T0)
-    views = [{**_view("i100", 100), "lease": "unleased"}, {**_view("i200", 200), "lease": "unleased"}]
+    for pid in (100, 101, 200, 300):
+        _token(directory, pid, str(procs.sessions_dir))
+    procs.start(200, T0)                                                   # running, file present
+    procs.start(300, T0, registry=False)                                   # running, its registry file is missing
+    views = [{**_view("i100", 100), "lease": "unleased"}, _view("i101", 101),
+             {**_view("i200", 200), "lease": "unleased"}, {**_view("i300", 300), "lease": "unleased"}]
     engine = _Engine(views)
     report = sweep_host(engine, procs, host=HOST, own=None, identity_dir=directory, token="tok-own")
-    assert engine.gone_calls == ["i100"] and engine.tokens == ["tok-own"]
-    assert report.recorded_gone == ["i100"] and report.running == 1 and report.checked == 2
+    assert engine.gone_calls == ["i100", "i101"] and engine.tokens == ["tok-own", "tok-own"]
+    assert report.recorded_gone == ["i100", "i101"] and report.running == 1 and report.unknown == 1 and report.checked == 4
     assert not token_path(directory, 100, 100_000).exists() and token_path(directory, 200, 200_000).exists()
 
 
-def test_a_refused_self_target_row_is_skipped_and_the_sweep_goes_on(tmp_path: Path) -> None:
+def test_a_self_target_refusal_is_a_failed_row_and_the_sweep_goes_on(tmp_path: Path) -> None:
+    """The sweep skips its own binding, so a 409 ``self_target`` means the caller's identity was judged gone while it runs: a
+    fault to log and count, not a skip."""
     procs = FakeProcesses(tmp_path / "sessions")
     directory = tmp_path / "identity"
     _token(directory, 100, str(procs.sessions_dir))
@@ -278,4 +284,20 @@ def test_a_refused_self_target_row_is_skipped_and_the_sweep_goes_on(tmp_path: Pa
     engine = _Engine([{**_view("i100", 100), "lease": "unleased"}, {**_view("i101", 101), "lease": "unleased"}],
                      refuse={"i100": (409, "self_target")})
     report = sweep_host(engine, procs, host=HOST, own=None, identity_dir=directory, token="tok-own")
-    assert not report.forbidden and report.failed == [] and report.skipped_rebound == 1 and report.recorded_gone == ["i101"]
+    assert not report.forbidden and report.failed == ["i100"] and report.skipped_rebound == 0
+    assert report.recorded_gone == ["i101"]
+
+
+def test_the_delegated_sweep_reads_a_tokenless_401_as_a_failed_row_not_a_stale_token(tmp_path: Path) -> None:
+    from nexus.identity.delegated import sweep_delegated
+    from nexus.identity.sweep import SweepReport
+
+    procs = FakeProcesses(tmp_path / "sessions")
+    views = [{**_view("i100", 100), "kind": "delegated"}]
+    for scope, token, stale in (("tenant", "tok-own", False), ("data", None, False), ("data", "tok-own", True)):
+        engine = _Engine(views, refuse={"i100": (401, "unauthorized")})
+        engine.scope = scope
+        report = SweepReport()
+        sweep_delegated(engine, procs, views, host=HOST, report=report, identity_dir=tmp_path / "identity", token=token)
+        assert report.stale_token is stale and report.forbidden is stale, (scope, token)
+        assert engine.gone_calls == ["i100"]

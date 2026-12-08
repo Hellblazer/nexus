@@ -160,7 +160,7 @@ def _bind_and_sweep(result: IdentityResult, engine: Any, facts: LaunchFacts, sou
                     session_id: str, clock: Callable[[], float], sleep: Callable[[float], None]) -> None:
     from nexus.identity.delegated import clean_delegated_files, clean_delegated_tmp, sweep_delegated  # noqa: PLC0415
     from nexus.identity.pending import Pending, write_pending  # noqa: PLC0415
-    from nexus.identity.sweep import clean_local_files, live_token, sweep_host  # noqa: PLC0415
+    from nexus.identity.sweep import clean_local_files, live_token, stop_reason, sweep_host  # noqa: PLC0415
 
     binder = SessionBinder(client=engine, procs=procs, identity_dir=directory, clock=clock, sleep=sleep)
 
@@ -204,9 +204,8 @@ def _bind_and_sweep(result: IdentityResult, engine: Any, facts: LaunchFacts, sou
                             token=token)
         if report.forbidden:
             # The sweep ended before it finished and cleaned nothing: say why, so the hook does not end silently.
-            _log().info("identity_sweep_stopped", stale_token=report.stale_token,
-                        reason="the session's own identity token is stale" if report.stale_token
-                        else "this credential may not record gone verdicts")
+            _log().info("identity_sweep_stopped", stale_token=report.stale_token, status=report.stop_status,
+                        code=report.stop_code, reason=stop_reason(report))
         if not report.forbidden:
             clean_delegated_files(directory, procs, host=host)
             clean_delegated_tmp(directory)
