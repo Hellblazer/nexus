@@ -18,6 +18,7 @@ import json
 import os
 import subprocess
 import time
+from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
@@ -31,6 +32,7 @@ from nexus.groups import GroupRecord
 from nexus.health import _check_git_hooks
 from nexus.pre_push_hook import serving, stanza
 from nexus._git_hooks_meta import SENTINEL_BEGIN, SENTINEL_END
+from tests._settle import settle
 
 _ID = ["-c", "user.email=t@t", "-c", "user.name=t"]
 ZERO = "0" * 40
@@ -134,6 +136,42 @@ class Rig:
 @pytest.fixture()
 def rig(tmp_path: Path) -> Rig:
     return Rig(tmp_path)
+
+
+@dataclass(frozen=True)
+class PinnedWorld:
+    """What the test process itself resolves: the account home, the config dir and the ``nx`` on PATH."""
+
+    home: Path
+    config: Path
+    log: Path
+
+
+@pytest.fixture(autouse=True)
+def pinned_world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> PinnedWorld:
+    """Every step a test runs IN-PROCESS resolves ``nx``, ``$HOME`` and the config dir inside ``tmp_path``.
+
+    ``Rig.env`` hands the pushes a stand-in ``nx`` and a config dir, but a ``git commit`` the test itself makes, or a
+    ``CliRunner`` call, runs in the test process's own environment. Once an index hook is in a repo (``nx hooks install``
+    without ``--pre-push``), that commit runs the stanza, which runs ``nx index repo <repo>``: the operator's real ``nx``,
+    which registers the repo as a catalog owner in the operator's real catalog and appends to their real
+    ``~/.config/nexus/index.log``. That is how throwaway repos under ``pytest-of-<user>/`` became "dead owners" in
+    ``nx doctor`` (2026-11-24, nexus-igea9, while ``--pre-push`` still installed the index hooks too; nexus-c3y18.12
+    follow-up). The fix is the world the test process sees, not the verb under test.
+    """
+    home = tmp_path / "_pinned-home"
+    config = home / ".config" / "nexus"
+    config.mkdir(parents=True)
+    bin_dir = tmp_path / "_pinned-bin"
+    bin_dir.mkdir()
+    (bin_dir / "nx").write_text(FAKE_NX)
+    (bin_dir / "nx").chmod(0o755)
+    log = tmp_path / "_pinned-nx.log"
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("NEXUS_CONFIG_DIR", str(config))
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setenv("FAKE_NX_LOG", str(log))
+    return PinnedWorld(home=home, config=config, log=log)
 
 
 def _opt(call: dict, flag: str) -> list[str]:
@@ -431,6 +469,27 @@ def test_the_explicit_install_verb_installs_the_pre_push_hook_with_the_flag_only
     flagged = runner.invoke(main, ["hooks", "install", "--pre-push", str(rig.work)])
     assert flagged.exit_code == 0, flagged.output
     assert "pre-push" in flagged.output and SENTINEL_BEGIN in (rig.hooks_dir / "pre-push").read_text()
+
+
+def test_a_commit_in_a_repo_with_index_hooks_runs_the_pinned_nx_and_logs_in_the_pinned_home(
+    rig: Rig, pinned_world: PinnedWorld,
+) -> None:
+    """The leak, end to end: the index hooks installed through the verb, then the test's OWN (in-process) commit. The
+    stanza's ``nx index repo`` must reach the stand-in and its log line the pinned home, never the operator's."""
+    result = CliRunner().invoke(main, ["hooks", "install", str(rig.work)])
+    assert result.exit_code == 0, result.output
+    assert SENTINEL_BEGIN in (rig.hooks_dir / "post-commit").read_text()
+    assert list(pinned_world.config.iterdir()) == [], "the install verb itself writes nothing to the config dir"
+    _commit(rig.work, "a")
+
+    def index_calls() -> list[list[str]]:
+        lines = pinned_world.log.read_text().splitlines() if pinned_world.log.exists() else []
+        return [argv for ln in lines if (argv := json.loads(ln)["argv"])[:2] == ["index", "repo"]]
+
+    settle(lambda: not index_calls() and "no `index repo` call in the pinned log (the hook ran some other nx?)",
+           20.0, what="the commit's detached index hook")
+    assert index_calls()[0][2] == str(rig.work.resolve())
+    assert str(rig.work.resolve()) in (pinned_world.config / "index.log").read_text()
 
 
 def test_update_and_uninstall_and_status_cover_the_pre_push_hook(rig: Rig) -> None:

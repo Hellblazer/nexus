@@ -26,6 +26,7 @@ from nexus.commands.upgrade import _refresh_all_git_hooks
 from nexus.health import _check_git_hooks
 from nexus.pre_push_hook import serving
 from tests.test_pre_push_hook import Rig, _commit, _existing_body, _git, _opt, _registry_only, _sweep
+from tests.test_pre_push_hook import pinned_world  # noqa: F401  -- autouse: the in-process world is the rig's (see its docstring)
 
 
 @pytest.fixture()
