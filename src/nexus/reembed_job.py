@@ -155,6 +155,20 @@ def missing_piece(target_model: str, served: Iterable[str]) -> str | None:
 # ── --all candidacy ──────────────────────────────────────────────────────────
 
 
+def source_shown(job: Mapping[str, Any]) -> str:
+    """How a status line names a job's source.
+
+    The engine keeps ``source_collection`` as the stand-in ``(deleted collection <id>)`` for a source whose registry row the
+    cutover deleted, because it matches jobs by that value, and sends the label the job recorded at start beside it as
+    ``source_label`` (8.7.1, only for such a source). A row without the key (an older engine, a live source, a job that
+    recorded none) is named by ``source_collection`` as before. Display only: never match jobs by this value.
+    """
+    label = job.get("source_label")
+    if isinstance(label, str) and label:
+        return f"{label} (deleted)"
+    return str(job.get("source_collection"))
+
+
 def is_superseded(row: dict) -> bool:
     return is_tombstone(row)
 

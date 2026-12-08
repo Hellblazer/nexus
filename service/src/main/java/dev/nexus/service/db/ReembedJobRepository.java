@@ -83,6 +83,8 @@ public final class ReembedJobRepository {
      * One job row. {@code tokenCap} null means no cap; {@code disposition} and {@code cutoverStep} may be null.
      * {@code sourceEmbeddingModel} is the embedding model of the source the job moves out of, as the registry row said when the
      * job started (RDR-229 P4.3); null on a row that predates the column and that its backfill could not fill.
+     * {@code sourceLabel} (8.7.1) is the label the job recorded for its source when it started, set only when the source has no registry row now
+     * (the cutover deleted it) and the job recorded one; it is for display, and {@code sourceCollection} stays the stand-in the engine matches on.
      */
     public record Job(UUID jobId, String sourceCollection, String targetCollection, String state,
                       String disposition, String docCursor, int passNumber, String cutoverStep,
@@ -91,7 +93,22 @@ public final class ReembedJobRepository {
                       OffsetDateTime startedAt, OffsetDateTime updatedAt, OffsetDateTime finishedAt,
                       String failureReason, String lastError,
                       Long sourceCollectionId, Long targetCollectionId, boolean sourceGone, boolean targetGone,
-                      String sourceEmbeddingModel) {
+                      String sourceEmbeddingModel, String sourceLabel) {
+
+        /** The job without {@code sourceLabel} (the 26 components before 8.7.1). */
+        public Job(UUID jobId, String sourceCollection, String targetCollection, String state,
+                   String disposition, String docCursor, int passNumber, String cutoverStep,
+                   long documentsMoved, long documentsSkipped, long chunksEmbedded, long chunksReused,
+                   long tokensBilled, Long tokenCap, boolean keepSource, boolean forceDelete,
+                   OffsetDateTime startedAt, OffsetDateTime updatedAt, OffsetDateTime finishedAt,
+                   String failureReason, String lastError,
+                   Long sourceCollectionId, Long targetCollectionId, boolean sourceGone, boolean targetGone,
+                   String sourceEmbeddingModel) {
+            this(jobId, sourceCollection, targetCollection, state, disposition, docCursor, passNumber, cutoverStep,
+                documentsMoved, documentsSkipped, chunksEmbedded, chunksReused, tokensBilled, tokenCap, keepSource,
+                forceDelete, startedAt, updatedAt, finishedAt, failureReason, lastError, sourceCollectionId, targetCollectionId,
+                sourceGone, targetGone, sourceEmbeddingModel, null);
+        }
 
         /** The job as it was before the collection ids and gone flags were reported (the 21 original components). */
         public Job(UUID jobId, String sourceCollection, String targetCollection, String state,
@@ -102,11 +119,11 @@ public final class ReembedJobRepository {
                    String failureReason, String lastError) {
             this(jobId, sourceCollection, targetCollection, state, disposition, docCursor, passNumber, cutoverStep,
                 documentsMoved, documentsSkipped, chunksEmbedded, chunksReused, tokensBilled, tokenCap, keepSource,
-                forceDelete, startedAt, updatedAt, finishedAt, failureReason, lastError, null, null, false, false, null);
+                forceDelete, startedAt, updatedAt, finishedAt, failureReason, lastError, null, null, false, false, null, null);
         }
 
         /** The job read from {@code r} ({@link #JOB_COLUMNS}) with {@code source} and {@code target} as the labels of its ends. */
-        static Job from(Record r, String source, String target, boolean sourceGone, boolean targetGone) {
+        static Job from(Record r, String source, String target, boolean sourceGone, boolean targetGone, String sourceLabel) {
             return new Job(r.get(REEMBED_JOBS.JOB_ID), source, target, r.get(REEMBED_JOBS.STATE),
                 r.get(REEMBED_JOBS.DISPOSITION), r.get(REEMBED_JOBS.DOC_CURSOR), r.get(REEMBED_JOBS.PASS_NUMBER),
                 r.get(REEMBED_JOBS.CUTOVER_STEP),
@@ -117,7 +134,7 @@ public final class ReembedJobRepository {
                 r.get(REEMBED_JOBS.STARTED_AT), r.get(REEMBED_JOBS.UPDATED_AT), r.get(REEMBED_JOBS.FINISHED_AT),
                 r.get(REEMBED_JOBS.FAILURE_REASON), r.get(REEMBED_JOBS.LAST_ERROR),
                 r.get(REEMBED_JOBS.SOURCE_COLLECTION_ID), r.get(REEMBED_JOBS.TARGET_COLLECTION_ID), sourceGone, targetGone,
-                r.get(REEMBED_JOBS.SOURCE_EMBEDDING_MODEL));
+                r.get(REEMBED_JOBS.SOURCE_EMBEDDING_MODEL), sourceLabel);
         }
     }
 
@@ -132,7 +149,7 @@ public final class ReembedJobRepository {
         REEMBED_JOBS.CHUNKS_REUSED, REEMBED_JOBS.TOKENS_BILLED, REEMBED_JOBS.TOKEN_CAP, REEMBED_JOBS.KEEP_SOURCE,
         REEMBED_JOBS.FORCE_DELETE, REEMBED_JOBS.STARTED_AT, REEMBED_JOBS.UPDATED_AT, REEMBED_JOBS.FINISHED_AT,
         REEMBED_JOBS.FAILURE_REASON, REEMBED_JOBS.LAST_ERROR, REEMBED_JOBS.SOURCE_COLLECTION_ID, REEMBED_JOBS.TARGET_COLLECTION_ID,
-        REEMBED_JOBS.SOURCE_EMBEDDING_MODEL};
+        REEMBED_JOBS.SOURCE_EMBEDDING_MODEL, REEMBED_JOBS.SOURCE_LABEL};
 
     /**
      * Another job holds the source's lock. {@code existingJobId} and {@code existingState} name it, so a
@@ -403,6 +420,8 @@ public final class ReembedJobRepository {
                 .set(REEMBED_JOBS.TARGET_COLLECTION_ID, targetRow.collectionId())
                 // RDR-229 P4.3: the source's model, as the locked row says now; foreignOrigin reads it back, never the source's name
                 .set(REEMBED_JOBS.SOURCE_EMBEDDING_MODEL, sourceRow.embeddingModel())
+                // 8.7.1: the source's label as the locked row says now; a status read names the source by it once the cutover has deleted the row
+                .set(REEMBED_JOBS.SOURCE_LABEL, sourceRow.label())
                 .set(REEMBED_JOBS.STATE, PLANNED)
                 .set(REEMBED_JOBS.TOKEN_CAP, tokenCap)
                 .set(REEMBED_JOBS.KEEP_SOURCE, keepSource)
@@ -969,7 +988,9 @@ public final class ReembedJobRepository {
      * The jobs of {@code rows} ({@link #JOB_COLUMNS}) as callers read them. reembed_jobs is history with no registry foreign key (linda
      * 2026-11-23): a job's source and target are the registry's name of each id, which a one-row rename moves, with the ids and a gone
      * flag for each end (no LIVE registry row: deleted, or retired to a tombstone, which keeps its name). A deleted collection has no
-     * label, the row keeping only its id from P4.1 (nexus-p2m1x.34), so its end reads as {@link LedgerLabels#shown}'s stand-in. One registry read for all the rows.
+     * label, the row keeping only its id from P4.1 (nexus-p2m1x.34), so its end reads as {@link LedgerLabels#shown}'s stand-in. A source with no registry
+     * row also carries the label its job recorded when it started ({@code source_label}) as {@link Job#sourceLabel}, which is for display and never
+     * for matching. One registry read for all the rows.
      */
     private List<Job> jobs(DSLContext ctx, String tenant, List<Record> rows) {
         var ids = new java.util.HashSet<Long>();
@@ -989,7 +1010,12 @@ public final class ReembedJobRepository {
         }
         return rows.stream().map(r -> {
             Long sid = r.get(REEMBED_JOBS.SOURCE_COLLECTION_ID), tid = r.get(REEMBED_JOBS.TARGET_COLLECTION_ID);
-            return Job.from(r, LedgerLabels.shown(labels.get(sid), sid), LedgerLabels.shown(labels.get(tid), tid), !live.contains(sid), !live.contains(tid));
+            // the source's recorded label is the fallback where the registry has no row (the cutover deleted it); the target keeps the stand-in
+            // sourceCollection stays the stand-in for a deleted source (the engine matches jobs by it, and a stand-in never equals a real label);
+            // the label the job recorded rides beside it, for display, and only where the registry has no row
+            String recorded = labels.get(sid) == null ? r.get(REEMBED_JOBS.SOURCE_LABEL) : null;
+            return Job.from(r, LedgerLabels.shown(labels.get(sid), sid), LedgerLabels.shown(labels.get(tid), tid),
+                !live.contains(sid), !live.contains(tid), recorded);
         }).toList();
     }
 

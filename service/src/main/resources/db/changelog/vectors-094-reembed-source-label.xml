@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+    Bead nexus-p2m1x.35 (8.7.1; RDR-229 stage B follow-up): a re-embed job records the LABEL of the source it moves out of, so the status of a completed
+    re-embed still names the source after the cutover deleted its registry row.
+
+    WHY. A default cutover deletes the source's registry row. Since stage B (P4.0) a job row holds the source's id and no name that a reader may use (the name
+    columns are the W-B trigger's and are dropped by P4.1; the readers are pinned to the id, the P3.5c census), so GET /v1/vectors/reembed/status read the
+    stand-in "(deleted collection <id>)" for the one collection an operator asked about. This column is the smallest id-keyed record: a fact the job row
+    recorded when the job started, beside source_embedding_model (vectors-091-1), read only where the registry has no row for the job's source id.
+
+    vectors-094-1 adds the column: nullable TEXT, DDL only, so an upgrade boot rewrites nothing. The engine fills it in the start's own transaction, from the
+    source row it has locked (ReembedJobRepository.startMarking). A job that predates the column, and one whose start ran on an older engine, keeps NULL and
+    reads as the stand-in, as before: there is no backfill, because the only place an old job's label could come from is the name column that P4.1 drops and
+    stage B stopped reading, and a deleted source's name is nowhere else. No data move is registered.
+
+    The rollback drops the column. It carries no P4.1 registration guard (vectors-091's do): the column is display text only, and nothing at P4.1 or after reads it.
+-->
+<databaseChangeLog
+    xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+    xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+        http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-4.4.xsd">
+
+    <changeSet id="vectors-094-1" author="nexus-p2m1x.35">
+        <comment>nexus.reembed_jobs.source_label (8.7.1): the label of the job's source as its registry row said when the job started; read back only when the source's registry row is gone. DATA EFFECT: none; a nullable ADD COLUMN touches no row. Filled by the engine at job start; NULL on a job that predates it.</comment>
+        <sql splitStatements="true" stripComments="false">
+ALTER TABLE nexus.reembed_jobs ADD COLUMN IF NOT EXISTS source_label TEXT;
+        </sql>
+        <rollback>
+            <sql splitStatements="true" stripComments="false">
+ALTER TABLE nexus.reembed_jobs DROP COLUMN IF EXISTS source_label;
+            </sql>
+        </rollback>
+    </changeSet>
+
+</databaseChangeLog>

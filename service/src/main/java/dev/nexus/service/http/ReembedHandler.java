@@ -897,6 +897,10 @@ public final class ReembedHandler implements HttpHandler {
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("job_id", j.jobId().toString());
         m.put("source_collection", j.sourceCollection());
+        // 8.7.1, [additive]: the label a deleted source had when the job started, beside the stand-in source_collection keeps for it; absent otherwise
+        if (j.sourceLabel() != null) {
+            m.put("source_label", j.sourceLabel());
+        }
         m.put("target_collection", j.targetCollection());
         m.put("state", j.state());
         m.put("disposition", j.disposition());
