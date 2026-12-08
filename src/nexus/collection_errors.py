@@ -410,6 +410,14 @@ class EngineBootFloorError(RuntimeError):
                 "if the engine runs with one database role, give it a separate admin role (NX_DB_ADMIN_URL, NX_DB_ADMIN_USER and NX_DB_ADMIN_PASS, all three). "
                 "`nx doctor` shows why the libraries are not installed."
             )
+        elif "restart" in self.missing:
+            # No wait applies a restart: the operator's command does. Retry advice would send the user into the same floor.
+            from nexus.corpus import _SERVICE_RESTART_COMMAND  # noqa: PLC0415 — deferred: this module stays import-free for the CLI boundary
+
+            tail = (
+                f"The engine needs one restart to finish: run {_SERVICE_RESTART_COMMAND}. Waiting does not lift this. "
+                "Memory, plans and tuples keep working. `nx doctor` shows where the engine stands."
+            )
         elif _BOOT_FLOOR_STAMP_WINDOW in self.missing:
             # The stamp moves run in the background at their shipped pacing (100 chunks, then a 20 s pause): about 12 hours for 215,000
             # chunks, so a retry in a minute gets the same answer. T2 routes name no collection and keep serving. `nx daemon service
