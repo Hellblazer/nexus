@@ -211,6 +211,14 @@ def test_an_expired_or_unknown_own_token_ends_the_sweep_quietly_as_a_stale_token
     other = _Engine([_view("i100", 100)], refuse={"i100": (403, "identity_token_required")})
     plain = sweep_host(other, procs, host=HOST, own=None, identity_dir=directory)
     assert plain.forbidden and not plain.stale_token
+    # a 401 with no token on the wire (none given, or a tenant-scope client, which drops it) is not a stale token: a failed row
+    for client_scope in ("data", "tenant"):
+        tokenless = _Engine([_view("i100", 100), _view("i200", 200)], refuse={"i100": (401, "unauthorized")})
+        tokenless.scope = client_scope
+        report = sweep_host(tokenless, procs, host=HOST, own=None, identity_dir=directory,
+                            token=None if client_scope == "data" else "tok-own")
+        assert not report.forbidden and not report.stale_token and report.failed == ["i100"], client_scope
+        assert report.recorded_gone == ["i200"], client_scope
     # any other status is a failed row, as before
     broken = _Engine([_view("i100", 100), _view("i200", 200)], refuse={"i100": (500, "internal")})
     again = sweep_host(broken, procs, host=HOST, own=None, identity_dir=directory, token="tok-own")

@@ -202,6 +202,11 @@ def _bind_and_sweep(result: IdentityResult, engine: Any, facts: LaunchFacts, sou
         if not report.forbidden:
             sweep_delegated(engine, procs, report.delegated_views, host=host, report=report, identity_dir=directory,
                             token=token)
+        if report.forbidden:
+            # The sweep ended before it finished and cleaned nothing: say why, so the hook does not end silently.
+            _log().info("identity_sweep_stopped", stale_token=report.stale_token,
+                        reason="the session's own identity token is stale" if report.stale_token
+                        else "this credential may not record gone verdicts")
         if not report.forbidden:
             clean_delegated_files(directory, procs, host=host)
             clean_delegated_tmp(directory)
