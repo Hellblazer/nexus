@@ -20,12 +20,13 @@ import dev.nexus.service.reembed.TargetSelection;
 import dev.nexus.service.tuples.TemplateRegistry;
 import org.jooq.DSLContext;
 import org.jooq.JSONB;
+import org.jooq.impl.DSL;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
 
-import java.sql.Statement;
+import java.sql.Connection;
 import java.time.OffsetDateTime;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -121,14 +122,16 @@ class Rdr229P41Step5LabelReuseGuardIntegrationTest {
                 String doc = "1.2." + id;
                 env.document(TENANT, doc);
                 env.su(ctx -> {
-                    ctx.connection(c -> {
-                        try (Statement s = c.createStatement()) {
-                            s.execute("SET session_replication_role = replica; "
-                                + "INSERT INTO nexus.catalog_document_chunks (tenant_id, doc_id, position, chunk_index, chash, collection_id, embedding_model) VALUES ('"
-                                + TENANT + "', '" + doc + "', 0, 0, decode(lpad(to_hex(" + id + "), 64, '0'), 'hex'), " + id + ", '" + MODEL + "'); "
-                                + "SET session_replication_role = DEFAULT");
-                        }
-                    });
+                    ctx.set(DSL.name("session_replication_role"), DSL.inline("replica")).execute();
+                    try {
+                        ctx.insertInto(CATALOG_DOCUMENT_CHUNKS)
+                            .set(CATALOG_DOCUMENT_CHUNKS.TENANT_ID, TENANT).set(CATALOG_DOCUMENT_CHUNKS.DOC_ID, doc)
+                            .set(CATALOG_DOCUMENT_CHUNKS.POSITION, 0).set(CATALOG_DOCUMENT_CHUNKS.CHUNK_INDEX, 0)
+                            .set(CATALOG_DOCUMENT_CHUNKS.CHASH, Chash.fromHex(String.format("%064x", id)).toBytes())
+                            .set(CATALOG_DOCUMENT_CHUNKS.COLLECTION_ID, id).set(CATALOG_DOCUMENT_CHUNKS.EMBEDDING_MODEL, MODEL).execute();
+                    } finally {
+                        ctx.set(DSL.name("session_replication_role"), DSL.inline("origin")).execute();
+                    }
                     return null;
                 });
             }
@@ -189,37 +192,24 @@ class Rdr229P41Step5LabelReuseGuardIntegrationTest {
      * which a committed row cannot reach (the draw skips every label a row holds).
      */
     private void plantRetiredHolderOnInsertOf(String label, long retiredId, boolean withContent) {
-        plantRetiredHolderOnInsertOf(label, retiredId, withContent, "'shadow-owner'");
+        plantRetiredHolderOnInsertOf(label, retiredId, withContent, false);
     }
 
-    /** As above, the retired row's owner given as a SQL expression ({@code NEW.owner_id} makes it the minted row's own owner, so the two share every attribute). */
-    private void plantRetiredHolderOnInsertOf(String label, long retiredId, boolean withContent, String ownerSql) {
-        String doc = withContent
-            ? "INSERT INTO nexus.catalog_documents (tenant_id, tumbler, title, physical_collection_id) VALUES (NEW.tenant_id, '1.1." + retiredId + "', 'shadow', " + retiredId + ");"
-            : "";
-        String function = "CREATE OR REPLACE FUNCTION nexus.p41_reuse_guard_shadow() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER AS $f$ BEGIN "
-            + "INSERT INTO nexus.catalog_collections (tenant_id, collection_id, name, content_type, owner_id, embedding_model, model_version, lifecycle_state, superseded_by_id) "
-            + "VALUES (NEW.tenant_id, " + retiredId + ", NEW.name, 'knowledge', " + ownerSql + ", NEW.embedding_model, 'v1', 'live', NEW.collection_id); "
-            + doc + " RETURN NULL; END $f$";
-        String trigger = "CREATE TRIGGER p41_reuse_guard_shadow AFTER INSERT ON nexus.catalog_collections FOR EACH ROW "
-            + "WHEN (NEW.name = '" + label + "' AND NEW.superseded_by_id IS NULL) EXECUTE FUNCTION nexus.p41_reuse_guard_shadow()";
-        sql(function);
-        sql(trigger);
+    /** As above; {@code ownerFromNew} gives the retired row the minted row's own owner, so the two share every attribute. */
+    private void plantRetiredHolderOnInsertOf(String label, long retiredId, boolean withContent, boolean ownerFromNew) {
+        try (Connection su = env.superuserConnection()) {
+            PgContainerHelper.installRetiredHolderShadow(su, label, retiredId, withContent, ownerFromNew);
+        } catch (Exception e) {
+            throw new IllegalStateException(e);
+        }
     }
 
     private void unplant() {
-        sql("DROP TRIGGER IF EXISTS p41_reuse_guard_shadow ON nexus.catalog_collections");
-    }
-
-    private void sql(String statement) {
-        env.su(ctx -> {
-            ctx.connection(c -> {
-                try (Statement s = c.createStatement()) {
-                    s.execute(statement);
-                }
-            });
-            return null;
-        });
+        try (Connection su = env.superuserConnection()) {
+            PgContainerHelper.removeRetiredHolderShadow(su);
+        } catch (Exception e) {
+            throw new IllegalStateException(e);
+        }
     }
 
     @Test
@@ -511,18 +501,19 @@ class Rdr229P41Step5LabelReuseGuardIntegrationTest {
     }
 
     private void plantRetireBeforeInsertOf(String label, long liveId, boolean withDocument) {
-        String document = withDocument
-            ? "INSERT INTO nexus.catalog_documents (tenant_id, tumbler, title, physical_collection_id) VALUES (NEW.tenant_id, '1.1." + liveId + "', 'retired with content', " + liveId + "); "
-            : "";
-        sql("CREATE OR REPLACE FUNCTION nexus.p41_reuse_guard_retire() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER AS $f$ BEGIN "
-            + "UPDATE nexus.catalog_collections SET superseded_by_id = collection_id WHERE tenant_id = NEW.tenant_id AND collection_id = " + liveId + "; "
-            + document + "RETURN NEW; END $f$");
-        sql("CREATE TRIGGER p41_reuse_guard_retire BEFORE INSERT ON nexus.catalog_collections FOR EACH ROW "
-            + "WHEN (NEW.name = '" + label + "' AND NEW.superseded_by_id IS NULL) EXECUTE FUNCTION nexus.p41_reuse_guard_retire()");
+        try (Connection su = env.superuserConnection()) {
+            PgContainerHelper.installRetireBeforeInsert(su, label, liveId, withDocument);
+        } catch (Exception e) {
+            throw new IllegalStateException(e);
+        }
     }
 
     private void unplantRetire() {
-        sql("DROP TRIGGER IF EXISTS p41_reuse_guard_retire ON nexus.catalog_collections");
+        try (Connection su = env.superuserConnection()) {
+            PgContainerHelper.removeRetireBeforeInsert(su);
+        } catch (Exception e) {
+            throw new IllegalStateException(e);
+        }
     }
 
     @Test
@@ -573,7 +564,7 @@ class Rdr229P41Step5LabelReuseGuardIntegrationTest {
         long retiredId = -next - 3;
         Map<String, Object> request = attrs("f1-mint");
         untaggedSiblingByAttributes("f1-mint");
-        plantRetiredHolderOnInsertOf(label, retiredId, false, "NEW.owner_id");
+        plantRetiredHolderOnInsertOf(label, retiredId, false, true);
         try {
             assertThatThrownBy(() -> repo.mintCollection(TENANT, request, true))
                 .isInstanceOf(LabelHeldByRetiredContentException.class)

@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+    nexus-p2m1x.35 (RDR-229 P4.1 step 5, the label reuse guard): a BEFORE INSERT trigger on nexus.catalog_collections that, when a live row of ${label}
+    is inserted, retires the live row ${live_id} (superseded_by_id = collection_id) in the inserting transaction and, when ${with_doc} is true, puts a
+    catalog document under it: the window between an upsert's read of the registry, which found the live row, and its INSERT. Sam's rule (nexus-zrcj7): no
+    SQL strings in Java, tests included. Run through PgContainerHelper#installRetireBeforeInsert, which admits only a plain label, an integer id and a
+    boolean (all inlined in SQL); removed by db.changelog-test-p41-reuse-guard-retire-remove.xml. runAlways, bookkeeping in its own table.
+-->
+<databaseChangeLog
+    xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+    xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+        http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-4.4.xsd">
+
+    <changeSet id="p41-reuse-guard-retire-install" author="nexus-p2m1x.35" runAlways="true">
+        <sql splitStatements="false">
+CREATE OR REPLACE FUNCTION nexus.p41_reuse_guard_retire() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER AS $f$
+BEGIN
+    UPDATE nexus.catalog_collections SET superseded_by_id = collection_id WHERE tenant_id = NEW.tenant_id AND collection_id = ${live_id};
+    IF ${with_doc} THEN
+        INSERT INTO nexus.catalog_documents (tenant_id, tumbler, title, physical_collection_id) VALUES (NEW.tenant_id, '1.1.${live_id}', 'retired with content', ${live_id});
+    END IF;
+    RETURN NEW;
+END
+$f$
+        </sql>
+        <sql>DROP TRIGGER IF EXISTS p41_reuse_guard_retire ON nexus.catalog_collections</sql>
+        <sql>CREATE TRIGGER p41_reuse_guard_retire BEFORE INSERT ON nexus.catalog_collections FOR EACH ROW WHEN (NEW.name = '${label}' AND NEW.superseded_by_id IS NULL) EXECUTE FUNCTION nexus.p41_reuse_guard_retire()</sql>
+    </changeSet>
+</databaseChangeLog>
