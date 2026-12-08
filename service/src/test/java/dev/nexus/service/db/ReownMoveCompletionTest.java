@@ -12,6 +12,7 @@ import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
+import org.junit.jupiter.api.Timeout;
 import org.testcontainers.containers.PostgreSQLContainer;
 
 import java.io.DataInputStream;
@@ -163,6 +164,7 @@ class ReownMoveCompletionTest {
      * default of never, and answers null.
      */
     @Test
+    @Timeout(30)
     void aServerThatNeverAnswersTheQueryIsGivenUpOnWithinAFewSeconds() throws Exception {
         try (var fake = FakePg.start(true)) {
             long started = System.nanoTime();
@@ -171,6 +173,7 @@ class ReownMoveCompletionTest {
             assertThat(fake.connections.get()).as("non-vacuity: the read reached the server").isPositive();
             assertThat(answer).isNull();
             assertThat(millis).as("the read returned within a few seconds of a query nobody answers").isLessThan(8_000);
+            assertThat(millis).as("non-vacuity: the login succeeded and the socket timeout, not an early failure, ended the read").isGreaterThan(2_000);
         }
     }
 
