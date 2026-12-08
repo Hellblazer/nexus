@@ -45,24 +45,21 @@ final class PciLeafCounting {
     }
 
     /**
-     * Rows of {@code collection} on the leaf's (model, tenant) key, stopped at {@code cap + 1}. The probe's explicit
-     * {@code tenant_id} predicate is REQUIRED for correctness: the admin role reads every tenant's chunks
-     * ({@code chunks_gate_probe_owner_read}, vectors-029), so without it a same-named collection of another tenant would
-     * be added to the count and a leaf would build an index its own rows do not warrant. The name path ({@link Gate3#never()}).
+     * Rows of {@code collection} on the leaf's (model, tenant) key, stopped at {@code cap + 1}, for a caller that holds the registry row: once
+     * {@code gate3} holds, the rows are read by {@code collectionId} itself, with no label to resolve (RDR-229 P4.0 stage B, nexus-p2m1x.34). A null id
+     * is no collection and counts zero, never a fall back to the name. Before the gate holds, the name path ({@link Gate3#never()}).
+     *
+     * <p>The probe's explicit {@code tenant_id} predicate is REQUIRED for correctness: the admin role reads every tenant's chunks
+     * ({@code chunks_gate_probe_owner_read}, vectors-029), so without it a same-named collection of another tenant would be added to the count and a
+     * leaf would build an index its own rows do not warrant. The statement keeps the probe's shape ({@link PgVectorRepository#probeSelectedRowsQuery}):
+     * the model and the tenant on the leaf, the collection key, {@code LIMIT cap + 1} under a count.
      */
-    /**
-     * {@link #count(DSLContext, int, String, String, String, int)} that reads the collection's rows by {@code collection_id} once
-     * {@code gate3} holds (RDR-229 P3.5c, nexus-p2m1x.25): the label resolves to the registry's id in the same statement, so a collection
-     * renamed in place is counted under its new label (its chunk rows keep the old one) and the old label counts nothing. A NULL id is no
-     * collection: an empty or unregistered label counts zero and never falls back to the name. {@code gate3} is read on each call. The
-     * statement keeps the probe's shape ({@link PgVectorRepository#probeSelectedRowsQuery}): the model and the tenant on the leaf, the
-     * collection key, {@code LIMIT cap + 1} under a count.
-     */
-    static int count(DSLContext tx, int dim, String collection, String model, String tenant, int cap, Gate3 gate3) {
+    static int count(DSLContext tx, int dim, String collection, Long collectionId, String model, String tenant, int cap, Gate3 gate3) {
         if (!gate3.holds()) {
-            Integer n = PgVectorRepository.probeSelectedRowsQuery(tx, dim, CollectionSelector.byName(java.util.List.of(collection)), model, tenant, cap)
-                .fetchOne(0, Integer.class);
-            return n == null ? 0 : n;
+            return countByName(tx, dim, collection, model, tenant, cap);
+        }
+        if (collectionId == null) {
+            return 0;
         }
         DimTables.ChunkTable ch = DimTables.CHUNKS.get(dim);
         Integer n = tx.selectCount()
@@ -70,9 +67,16 @@ final class PciLeafCounting {
                 .from(ch.table())
                 .where(ch.embeddingModel().eq(model))
                 .and(ch.tenantId().eq(tenant))
-                .and(CollectionSelector.collectionIs(gate3, tenant, ch.collection(), ch.collectionId(), collection))
+                .and(ch.collectionId().eq(collectionId))
                 .limit(cap + 1)
                 .asTable("probe"))
+            .fetchOne(0, Integer.class);
+        return n == null ? 0 : n;
+    }
+
+    /** The name path: the probe's statement over the name predicate. */
+    private static int countByName(DSLContext tx, int dim, String collection, String model, String tenant, int cap) {
+        Integer n = PgVectorRepository.probeSelectedRowsQuery(tx, dim, CollectionSelector.byName(java.util.List.of(collection)), model, tenant, cap)
             .fetchOne(0, Integer.class);
         return n == null ? 0 : n;
     }

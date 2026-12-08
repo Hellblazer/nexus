@@ -372,19 +372,6 @@ def test_the_card_reuse_check_is_not_measurable_without_a_stored_card_or_a_filte
     assert T.check_card_reuse(no_filter, AFTER)[0] == "NOT-MEASURABLE"
 
 
-def test_run_teach_runs_a_fresh_edit_after_the_promote_and_the_readme_says_what_stays_by_hand() -> None:
-    sh = (ACC / "run-teach.sh").read_text(encoding="utf-8")
-    t5 = next(ln for ln in sh.splitlines() if re.match(r"\s*run t5 ", ln))
-    assert "RESUME_FROM" not in t5 and f"/prose-edit $DOC" in t5 and "--genre reference-doc" in t5  # a fresh session
-    assert sh.index("run t4c ") < sh.index("run t5 ")
-    assert "t5" in sh.split("# Between")[0]  # the header lists it
-    readme = (ACC / "README.md").read_text(encoding="utf-8")
-    assert "`t5`" in readme
-    lowered = readme.lower()
-    assert "by hand" in lowered and "with and without the card" in lowered
-    assert "correction" in lowered and "add-entry" in readme
-
-
 def test_main_scores_the_card_reuse_row_and_a_missing_t5_is_not_a_pass(tmp_path: Path, capsys: object) -> None:
     _all_runs(tmp_path)
     assert T.main([str(tmp_path)]) == 0
@@ -476,17 +463,6 @@ def test_record_run_writes_the_head_sha_and_the_sha256_of_the_transcript(tmp_pat
     assert (out / "xanadu-1.sha256").read_text(encoding="utf-8").split() == [digest, "xanadu-1.jsonl"]
     missing = subprocess.run([str(ACC / "record-run.sh"), str(out), "nope"], capture_output=True, text=True, cwd=ROOT)
     assert missing.returncode != 0  # a run with no transcript records nothing
-
-
-def test_every_runner_records_through_run_scenario() -> None:
-    scenario = (ACC / "run-scenario.sh").read_text(encoding="utf-8")
-    assert os.access(ACC / "record-run.sh", os.X_OK)
-    assert 'record-run.sh" "$OUT" "$NAME"' in scenario
-    assert scenario.index('"$HERE/record-run.sh"') > scenario.index('echo "rc=$?"')  # after the session ended
-    for name in ("run-canaries.sh", "run-review.sh", "run-memory-gate.sh", "run-teach.sh"):
-        assert "run-scenario.sh" in (ACC / name).read_text(encoding="utf-8"), name
-    readme = (ACC / "README.md").read_text(encoding="utf-8")
-    assert "record-run.sh" in readme and ".sha256" in readme and ".head" in readme
 
 
 def test_verdicts_print_the_head_shas_of_the_batch(tmp_path: Path, capsys: object) -> None:

@@ -17,13 +17,19 @@
 #   entries FAILS unless --no-ledger-entries-ok gives a reason. --core-only runs the fixed core alone and reports how many
 #   ledger routes it did not drive; it is not needed before a deploy: a cloud run reads the engine release the cloud runs
 #   (GET /version, after every local refusal) and SKIPS each ledger route whose engine tag is later ("engine tag not
-#   deployed"; the verdict then reads NOT A RELEASE PASS); the gating rerun after the deploy passes --require-deployed, which
-#   fails on any such skip. --expect-red
+#   deployed"; the verdict then reads NOT A RELEASE PASS); the rerun after the deploy passes --require-deployed, which
+#   fails on any such skip (it gates the client tag when the ledger is all additive; otherwise it runs right after the deploy,
+#   release skill Step 6f). --expect-red
 #   <step>@<status>:<reason> turns that step's cloud-only failure into EXPECTED-RED only when the cloud returned exactly
 #   the pinned status (a step the cut itself fixes, e.g. identity-seat-create@403);
 #   any other failure on it stays FAIL, and a PASS on it fails the run. --plan-only prints the plan and stops (a cloud
 #   run has read GET /version for it, the only cloud contact).
 #   tests/e2e/cloud-leg.sh --local-vs-local --wheel <candidate.whl>     # plumbing self-test, no cloud, no window
+#   tests/e2e/cloud-leg.sh --local-vs-local --all-routes --wheel <candidate.whl>   # the pre-tag sweep (nexus-clfse.1)
+#   --all-routes drives the fixed core plus EVERY mapped route (ROUTE_MAP), whatever the wire ledger names, against the
+#   engine jar this tree's scripts/build-gate-jar.sh built. Only with --local-vs-local; refused with --core-only,
+#   --require-deployed, --release, --ledger, --accept-skip, --no-ledger-entries-ok and --expect-red (it reads no ledger
+#   and excuses no route).
 #
 # REFUSES (exit 2, nothing written, before any sandbox exists) unless
 #   (a) an announced cloud window is in effect: a marker file <window dir>/<id>.window written by the releaser
@@ -47,7 +53,7 @@ e2e_python_resolve 11 || exit 2
 LEG="$REPO_ROOT/tests/e2e/lib/cloud_leg.py"
 
 CORE_ONLY=0 WHEEL="" WINDOW="" LEDGER="$REPO_ROOT/docs/wire-contract-pending.md" LEDGER_SET=0 RELEASE="" KEEP=0 LOCAL_VS_LOCAL=0
-PLAN_ONLY=0 NO_LEDGER_OK="" EXPECT_RED=() ACCEPT_SKIP=()
+ALL_ROUTES=0 PLAN_ONLY=0 NO_LEDGER_OK="" EXPECT_RED=() ACCEPT_SKIP=()
 OP_ITEM="${NX_CLOUDLEG_OP_ITEM:-nexus cloud test tenant (release-test)}" OP_VAULT="${NX_CLOUDLEG_OP_VAULT:-AI}"
 OP_BIN="${NX_CLOUDLEG_OP:-op-auto}" WORK="" RUN_ID="" WORK_AUTO=0 CLOUD_ENGINE="" REQUIRE_DEPLOYED=0
 while [ $# -gt 0 ]; do
@@ -68,7 +74,8 @@ while [ $# -gt 0 ]; do
         --require-deployed) REQUIRE_DEPLOYED=1; shift ;;
         --keep) KEEP=1; shift ;;
         --local-vs-local) LOCAL_VS_LOCAL=1; shift ;;
-        -h|--help) sed -n 2,31p "${BASH_SOURCE[0]}"; exit 0 ;;
+        --all-routes) ALL_ROUTES=1; shift ;;
+        -h|--help) sed -n 2,35p "${BASH_SOURCE[0]}"; exit 0 ;;
         *) echo "cloud-leg: unknown argument: $1" >&2; exit 2 ;;
     esac
 done
@@ -99,6 +106,18 @@ trap cleanup EXIT
 
 [ -n "$RUN_ID" ] || RUN_ID="r$(date -u +%y%m%d%H%M%S)$(printf '%04x' "$RANDOM")"
 
+# ── --all-routes is the local candidate sweep: refused before any cloud contact or sandbox ──
+if [ "$ALL_ROUTES" = 1 ]; then
+    if [ "$LOCAL_VS_LOCAL" = 0 ]; then
+        echo "REFUSED: --all-routes is the local candidate sweep: it needs --local-vs-local and never runs against the cloud" >&2
+        exit 2
+    fi
+    if [ "$CORE_ONLY" = 1 ] || [ "$REQUIRE_DEPLOYED" = 1 ] || [ "$LEDGER_SET" = 1 ] || [ -n "$RELEASE" ] || [ -n "$NO_LEDGER_OK" ] || [ "${#ACCEPT_SKIP[@]}" -gt 0 ] \
+       || [ "${#EXPECT_RED[@]}" -gt 0 ]; then
+        echo "REFUSED: --all-routes drives every mapped route, excuses none and reads no ledger: not with --core-only, --require-deployed, --ledger, --release, --accept-skip, --no-ledger-entries-ok or --expect-red" >&2
+        exit 2
+    fi
+fi
 # ── refusals (cloud mode only), all before any sandbox or write ────────────────
 if [ "$LOCAL_VS_LOCAL" = 0 ]; then
     "$E2E_PYTHON" "$LEG" check-window --window "$WINDOW" || exit 2
@@ -142,6 +161,7 @@ fi
 mkdir -p "$WORK"; chmod 700 "$WORK"
 PLAN_ARGS=(--ledger "$LEDGER")
 [ -z "$RELEASE" ] || PLAN_ARGS+=(--release "$RELEASE")
+[ "$ALL_ROUTES" = 0 ] || PLAN_ARGS=(--all-routes)
 [ "$CORE_ONLY" = 0 ] || PLAN_ARGS+=(--core-only)
 [ -z "$NO_LEDGER_OK" ] || PLAN_ARGS+=(--no-ledger-entries-ok "$NO_LEDGER_OK")
 for x in ${ACCEPT_SKIP[@]+"${ACCEPT_SKIP[@]}"}; do PLAN_ARGS+=(--accept-skip "$x"); done

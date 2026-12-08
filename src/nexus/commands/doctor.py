@@ -1627,6 +1627,10 @@ def _report_fanout_floor_census() -> None:
         )
         return
 
+    # RDR-229 P4.1 A8: one row per label, the live one (a tombstone that shares the label must not stand in for it)
+    from nexus.db.rows.registry_rows import label_rows_map  # noqa: PLC0415 — command-local import
+
+    rows = list(label_rows_map(rows).values())
     names = [row["name"] for row in rows]
     counts: dict[str, int] = {}
     row_content_type: dict[str, str] = {}

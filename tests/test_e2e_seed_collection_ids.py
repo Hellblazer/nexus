@@ -17,8 +17,11 @@ INTERIM. The authority for "which id columns does the head schema require" is a 
 that reads ``pg_constraint`` and ``information_schema`` on a MIGRATED schema, so it also sees constraints a changelog regex
 cannot (a later changeset, a validated or renamed check). This reader derives from changelog TEXT and is the early offline
 twin until then. Plan step 5 moves the scripts onto ``pg_temp.nx_seed_*`` (service/src/test/resources/seed/nexus_seed.sql);
-at that point this reader is retired. The pure SQL-builder seams it reads (``seed_registry_sql``, ``seed_chunk_batch_sql``,
-``seed_other_tables_scripts``, ``document_aspects_insert_sql``) stay: step 5 reuses them.
+at that point this reader is retired for what moved. What stays raw SQL, and so stays read here: the bulk chunk and manifest
+batches of ``export_scale_run`` (``seed_chunk_batch_sql``: ``generate_series`` over pooled vectors, up to millions of rows) and the
+twenty-table set-based seed of ``import_scale_run`` (``seed_other_tables_scripts``: the seed file writes three of those tables, document_aspects, topics and taxonomy_centroids,
+one row per call, and the rest it does not model). The registry row and documents of ``export_scale_run`` and check 6 of
+``rdr229_p2r_mvv_checks`` now go through the file.
 
 What it checks, per INSERT into a constrained table: the id column is supplied whenever the name column is (always, once a
 changelog drops the name column: P4), the id is a registry subselect, and that subselect names the SAME tenant and collection
@@ -431,9 +434,23 @@ def _assert_supplies_ids(label: str, sql: str, must_examine: set[str]) -> None:
 
 
 def test_export_scale_run_seed_supplies_collection_ids(scripts) -> None:
+    """The chunk and manifest batches stay raw SQL (scale), so the reader still reads them; the registry row and the documents are the seed file's."""
     esr, _isr, _mvv = scripts
-    sql = esr.seed_registry_sql(2_000) + "\n".join(esr.seed_chunk_batch_sql(lo, lo + 99) for lo in (1, 101))
-    _assert_supplies_ids("export_scale_run", sql, {"catalog_documents", "chunks", "catalog_document_chunks"})
+    sql = "\n".join(esr.seed_chunk_batch_sql(lo, lo + 99) for lo in (1, 101))
+    _assert_supplies_ids("export_scale_run", sql, {"chunks", "catalog_document_chunks"})
+
+
+def test_export_scale_run_registry_and_documents_come_from_the_seed_file(scripts) -> None:
+    """nexus-clfse.2 step 5: ``seed_registry_sql`` is a thin caller of ``nexus_seed.sql`` (it loads the file and calls its counted
+    functions), so it writes no constrained table itself and the file's id stamping and row-count asserts are the seed's."""
+    esr, _isr, _mvv = scripts
+    sql = esr.seed_registry_sql(2_000)
+    assert "CREATE OR REPLACE FUNCTION pg_temp.nx_seed_collection(" in sql, "the script carries the seed file"
+    own = sql[sql.rindex("$nx$;") + len("$nx$;"):]
+    assert "pg_temp.nx_seed_collection(" in sql and "pg_temp.nx_seed_document(" in sql
+    assert "generate_series(1, 200)" in sql, "2,000 chunks are 200 documents"
+    assert read_inserts(" ".join(split_statements(own))) == [], "the registry seed writes no row itself"
+    assert (_REPO / "service" / "src" / "test" / "resources" / "seed" / "nexus_seed.sql").is_file()
 
 
 def test_import_scale_run_seed_supplies_collection_ids(scripts) -> None:
@@ -517,7 +534,7 @@ def test_import_seed_raises_when_it_comes_up_short_and_counts_only_stamped_rows(
 _GENERATORS = {
     "export_scale_run.py": {"seed_registry_sql", "seed_chunk_batch_sql"},
     "import_scale_run.py": {"seed_other_tables_scripts"},
-    "rdr229_p2r_mvv_checks.py": {"document_aspects_insert_sql"},
+    "rdr229_p2r_mvv_checks.py": set(),   # check 6 seeds through the seed file (nexus-clfse.2 steps 5 and 6): no INSERT of its own
 }
 
 
@@ -556,7 +573,14 @@ def test_no_inline_write_to_a_constrained_table_outside_the_generators() -> None
     assert found == {name: [] for name in _GENERATORS}, found
 
 
-def test_rdr229_p2r_mvv_check6_aspects_row_supplies_collection_id(scripts) -> None:
+def test_rdr229_p2r_mvv_check6_aspects_row_is_seeded_through_the_seed_file(scripts) -> None:
+    """Was the check that the aspects INSERT supplied its collection_id. The row is now the seed file's ``nx_seed_aspects``, which stamps
+    the id from the registry, so what is pinned is that the check's seed script calls it with the check's own values and writes no
+    constrained row itself (the id stamping is NexusSeedHelperTest's and SeedSchemaGuardTest's)."""
     _esr, _isr, mvv = scripts
-    sql = mvv.document_aspects_insert_sql("tenant-a", "gate-stem", "abs/path/r.md", "chroma://gate-stem//abs/path/r.md", "1.1.7")
-    _assert_supplies_ids("rdr229_p2r_mvv_checks check 6", sql, {"document_aspects"})
+    sql = mvv.reopen_script_sql("tenant-a", [("1.1.7", "chroma://gate-stem//abs/path/r.md")],
+                                ("gate-stem", "1.1.7", "abs/path/r.md", "chroma://gate-stem//abs/path/r.md"))
+    assert "pg_temp.nx_seed_aspects('tenant-a', 'gate-stem', '1.1.7', 'abs/path/r.md', 'chroma://gate-stem//abs/path/r.md')" in sql
+    own = sql[sql.rindex("$nx$;") + len("$nx$;"):]
+    violations, examined = id_violations(own, head_requirements())
+    assert violations == [] and examined == set(), (violations, examined)

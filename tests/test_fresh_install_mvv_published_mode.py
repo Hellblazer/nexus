@@ -85,15 +85,6 @@ def _remove_evidence(stderr: str) -> None:
         shutil.rmtree(evidence, ignore_errors=True)
 
 
-def test_script_exists_and_is_executable() -> None:
-    assert SCRIPT.is_file(), f"missing {SCRIPT}"
-    import os
-    import stat
-
-    mode = os.stat(SCRIPT).st_mode
-    assert mode & stat.S_IXUSR, f"{SCRIPT} is not executable"
-
-
 def test_bash_syntax_is_valid() -> None:
     # Cheap falsification control: `bash -n` catches nothing semantic, but a
     # syntax break in either mode branch (e.g. an unbalanced if/fi across

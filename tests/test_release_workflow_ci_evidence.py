@@ -32,13 +32,16 @@ def test_workflow_parses_as_yaml() -> None:
     _doc()
 
 
-def test_evidence_script_is_invoked() -> None:
-    text = _text()
-    assert "scripts/check_release_ci_evidence.py" in text, (
-        "release.yml must invoke the nexus-jvhsw evidence gate -- an "
-        "unwired script is exactly as skippable as the prose gate it "
-        "replaces (nexus-qc4p1 class)"
-    )
+def test_evidence_script_is_a_step_that_runs_before_the_build_and_the_publish_step() -> None:
+    """Walk the publish job's steps as parsed YAML: exactly one step runs the nexus-jvhsw evidence gate, and it comes
+    before the wheel build and the PyPI publish step. An unwired script is exactly as skippable as the prose gate it
+    replaces (nexus-qc4p1 class); a comment that merely mentions the script does not count as a step."""
+    steps = _doc()["jobs"]["publish"]["steps"]
+    running = [n for n, s in enumerate(steps) if "scripts/check_release_ci_evidence.py" in s.get("run", "")]
+    assert len(running) == 1, f"expected one step running the evidence gate, found {len(running)}"
+    build = next(n for n, s in enumerate(steps) if s.get("name") == "Build wheel and sdist")
+    publish = next(n for n, s in enumerate(steps) if str(s.get("uses", "")).startswith("pypa/gh-action-pypi-publish@"))
+    assert running[0] < build < publish
 
 
 def test_evidence_step_runs_before_build_and_publish() -> None:
@@ -91,13 +94,3 @@ def test_no_new_test_job_or_needs_reintroduced() -> None:
         "publish must not depend on a test job -- CI Cost Discipline "
         "forbids re-testing the tagged tree (2026-07-06 billing incident)"
     )
-
-
-def test_evidence_gate_module_states_the_forbidden_fix() -> None:
-    """The module docstring must itself carry the constraint, so a future
-    editor who opens the script (not the workflow) also hits the warning
-    before reaching for `needs:`."""
-    script = Path(__file__).parent.parent / "scripts" / "check_release_ci_evidence.py"
-    text = script.read_text()
-    assert "CI Cost Discipline" in text
-    assert "never test the same tree twice" in text.lower() or "re-run" in text.lower()

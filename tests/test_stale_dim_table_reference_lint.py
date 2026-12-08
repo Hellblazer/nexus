@@ -674,11 +674,6 @@ _COUNT_PINNED_FILE_ALLOWLIST: dict[str, tuple[int, str]] = {
         "chunks_384', the table this VACUUM-observability fixture actually "
         "wrote to; historical only."
     ),
-    "service/src/test/java/dev/nexus/service/CatalogRenameCollectionTest.java": (
-        0,
-        "Comments narrating the RDR-191 unification; historical only, "
-        "mirrors CatalogDeleteCollectionCascadeTest's allowlist reason."
-    ),
     "service/src/test/java/dev/nexus/service/CatalogRepositoryTest.java": (
         0,
         "Comments narrating the RDR-191 unification (chunks_384/768/1024 -> "

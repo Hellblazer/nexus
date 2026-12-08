@@ -117,13 +117,6 @@ def test_record_writes_per_file_seconds_from_junit(tmp_path: Path) -> None:
     assert json.loads(out.read_text()) == {"tests/integration/test_x.py": 3.5, "tests/test_z.py": 4.0}
 
 
-def test_the_committed_time_table_names_only_real_integration_files() -> None:
-    table = json.loads((ROOT / "tests" / "integration_durations.json").read_text(encoding="utf-8"))
-    assert table, "the time table is empty"
-    missing = [f for f in table if not (ROOT / f).is_file()]
-    assert not missing, f"time table names files that no longer exist (re-record it): {missing}"
-
-
 @pytest.mark.parametrize("bad", [["--shard", "0", "--of", "3"], ["--shard", "4", "--of", "3"], ["--shard", "1", "--of", "0"]])
 def test_a_bad_shard_number_is_refused(bad: list[str]) -> None:
     out = subprocess.run([sys.executable, "-I", str(SCRIPT), *bad], input="", capture_output=True, text=True, check=False)

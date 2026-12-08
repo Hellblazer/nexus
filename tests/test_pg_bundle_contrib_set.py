@@ -155,13 +155,32 @@ def test_the_build_script_and_the_windows_builder_list_the_same_three(tmp_path: 
         assert any(f"{ctl}.control" in p for p in gone), (ctl, gone)
 
 
-def test_the_pg_background_pin_is_one_value_in_both_builders() -> None:
+def _shell_pin_probe(version: str | None) -> subprocess.CompletedProcess[str]:
+    """Run the shell builder's own pin code, not its build: the script starts building when sourced, so lift the
+    two pieces that decide the pin (the default-version line and ``pg_background_pinned_commit``) out of it and
+    execute them in bash. Prints ``<default version>`` then the commit the shell pins for ``version``."""
     sh = SH.read_text()
-    default = re.search(r'PG_BACKGROUND_VERSION="\$\{PG_BACKGROUND_VERSION:-([^}]+)\}"', sh)
-    assert default and default.group(1) == bw.DEFAULT_PG_BACKGROUND_VERSION
-    shell_pins = dict(re.findall(r'^\s+(v[\d.]+)\) echo "([0-9a-f]{40})" ;;', sh, re.MULTILINE))
-    assert shell_pins == bw.PINNED_PG_BACKGROUND_COMMITS, "the two builders pin different commits"
-    assert bw.DEFAULT_PG_BACKGROUND_VERSION in shell_pins
+    default = re.search(r'^PG_BACKGROUND_VERSION=.*$', sh, re.MULTILINE)
+    func = re.search(r'^pg_background_pinned_commit\(\) \{.*?^\}$', sh, re.MULTILINE | re.DOTALL)
+    assert default and func, "the shell builder's pg_background pin code moved: update this probe"
+    script = f'{default.group(0)}\n{func.group(0)}\necho "$PG_BACKGROUND_VERSION"\npg_background_pinned_commit "$1"\n'
+    return subprocess.run(["bash", "-c", script, "probe", version or ""], capture_output=True, text=True, check=False,
+                          env={"PATH": "/usr/bin:/bin"})
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the shell builder runs on Linux and macOS")
+def test_the_pg_background_pin_is_one_value_in_both_builders() -> None:
+    """Both builders must clone the same pg_background commit, or the Linux and Windows bundles differ. Execute the
+    shell builder's pin lookup for every version the Python builder pins and compare the commits, check the two
+    default versions agree, and check the shell still refuses a version nobody reviewed."""
+    for version, commit in bw.PINNED_PG_BACKGROUND_COMMITS.items():
+        probe = _shell_pin_probe(version)
+        assert probe.returncode == 0, (version, probe.stderr)
+        shell_default, shell_commit = probe.stdout.split()
+        assert shell_commit == commit, f"the two builders pin different commits for {version}"
+        assert shell_default == bw.DEFAULT_PG_BACKGROUND_VERSION, "the builders default to different versions"
+    assert bw.DEFAULT_PG_BACKGROUND_VERSION in bw.PINNED_PG_BACKGROUND_COMMITS
+    assert _shell_pin_probe("v0.0.0").returncode != 0, "the shell builder accepts an unpinned version"
 
 
 def test_no_workflow_overrides_the_pg_background_pin() -> None:

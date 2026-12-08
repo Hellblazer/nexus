@@ -299,7 +299,38 @@ migration_wal_bytes_per_worker = 13999204
 # reaper_expire_client_quarantine (a row's own origin id guards it). On develop 3904bdc8a7 without vectors-085 the same changeset measured 2954 -> 2956.
 # Measured: chas lab-m via lab-remote, 2026-11-26, scoped substrate run of tests/test_scenario_journeys.py::test_store_put_is_searchable_and_catalogued
 # on the rebase of that branch onto develop 56c96da4a5 (gate jar rebuilt): ddl: migration=2961.
-migration_ddl_per_worker = 2961
+# 2961 -> 2965 (2026-12-04, nexus-p2m1x.36, RDR-229 P4.2): catalog-054-1 adds 2 (DROP INDEX idx_catalog_collections_legacy, ALTER TABLE ... DROP COLUMN
+# legacy_grandfathered; the SET LOCAL lock_timeout is not DDL). A fresh walk runs it only where the guarded empty-registry arm passes (the migrating role sees every tenant's rows: the owner-read policy exists, or the role is a superuser or has BYPASSRLS); the 2965 below was measured before 0da8bb342b added that guard and was not re-measured after it, so it is a ceiling and a lower walk passes. The base,
+# develop f22c60035d, measured 2963, not the pinned 2961: two DDL statements landed since the pin, outside this bead. The only engine changelog changes after the
+# pin's last commit 48c74f8e1b are f7b7ff24b9 (aspects-006, nexus-8ps97, a unique index) and 863cfb147a (a grants-nexus-svc.xml edit, nexus-6np86); which of them
+# carries the two was not measured separately, so the attribution stops there. Alarm lines unchanged.
+# Measured: qwent lab-4c8g via lab-remote, 2026-12-04, scoped substrate run of tests/test_scenario_journeys.py::test_store_put_is_searchable_and_catalogued
+# (gate jar rebuilt in the same command): ddl: migration=2963 on f22c60035d, migration=2965 on this branch.
+# 2965 -> 3018 (2026-12-05, nexus-p2m1x.35, RDR-229 P4.1 step 0, A1-A3a, landed at f7add8cd24): vectors-088 (the 11 NOT VALID id NOT NULL
+# CHECKs, the registry CHECK validation, the catalog_documents id indexes and the idnn move registrations), vectors-089 (contype u|p in
+# partition_ensure_leaf) and vectors-090 (the 15 name-from-id trigger functions and triggers). Together +53. Alarm lines unchanged.
+# Measured: qwent lab-m via lab-remote, 2026-12-05, scoped substrate run of tests/test_memory_curate.py (one worker, gate jar rebuilt in the same
+# command) on f7add8cd24 plus a test-harness-only commit: ddl: migration=3018.
+# 3018 -> 3020 (2026-12-05, nexus-kp0xx, the board-read token scope): service-tokens-008-1 is one DROP CONSTRAINT IF EXISTS and one ADD CONSTRAINT on
+# nexus.service_tokens (chk_service_tokens_scope widened by one value), counted from the changeset: 2. DDL only, no row changed.
+# Measured: hellmini lab-mac-s and qwent lab-s via lab-remote, 2026-12-05, scoped substrate run of
+# tests/test_scenario_journeys.py::test_store_put_is_searchable_and_catalogued on 3db7bfb23c (base develop f7add8cd24; gate jar rebuilt
+# in the same command): ddl: migration=3020 on both.
+# Lander's duty: after the final rebase or cherry-pick, re-measure this ceiling if the train carries other DDL (the 2 here is service-tokens-008-1 alone),
+# and note that no engine tag can carry service-tokens-008 while catalog-054-1 is held in scripts/release-holds.txt (see docs/wire-contract-pending.md).
+# RDR-229 P4.3 (nexus-p2m1x.37), 3020 -> 3021: vectors-091-1 adds nexus.reembed_jobs.source_embedding_model (one ADD COLUMN); vectors-091-2
+# registers a data move, a row insert, not DDL. Measured: chas lab-l affected run on 7c3123382a (develop 42297b65a5 plus P4.3), ddl: migration=36252
+# over 12 workers = 3021 per worker. Moved with Sam's yes in session (2026-12-05, ask ddl-pin-3019-p43).
+# RDR-229 P4.0 (nexus-p2m1x.34), 3021 -> 3153 (cause inferred, not traced per statement): vectors-087 (the complete-on-empty functions and their registering changeset) and the walk
+# they unblock: on a fresh store the stamp moves over empty tables complete in the first walk, so the P3.5b changesets after them
+# (vectors-078, vectors-084) apply in boot 1 instead of being skipped until a restart. Measured the way the 3020 entry was, a scoped
+# substrate run of tests/test_scenario_journeys.py::test_store_put_is_searchable_and_catalogued, 2026-12-06: develop 67bb61485b
+# ddl: migration=3021 (chas lab-s); P4.0 rebased onto it ddl: migration=3153 (hellmini lab-mac-s). Moved with Sam's yes in
+# session (2026-12-05, "yes, move it by P4.0's measured delta too"; T2 nexus/sam-ruling-ddl-pin-p43-p40-2026-12-05).
+# engine-service-v0.1.208 bundle canary (release run 47926988136, 2026-12-07): the pinned v0.1.207 bundle and the new v0.1.208 bundle
+# both measure ddl: migration=3158, so the +5 comes from the recut's changesets (TAG_SHA 788f376065), not a bundle change.
+# Moved with Sam's answer in halcyon's session (2026-12-07, "Move it to 3158 (Recommended)").
+migration_ddl_per_worker = 3158
 migration_ddl_per_worker_tolerance = 0.0
 # Sam's alarm lines (2026-11-28, RDR-258 Phase 3; T2 nexus/sam-ruling-rdr258-phase3-alarm-lines-2026-11-28): the baselines
 # above are where the migration stood (2961 DDL; 13999204 WAL bytes, both measured on CI 46123695176); a run fails only above

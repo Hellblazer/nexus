@@ -1273,19 +1273,19 @@ class SchemaRollbackRoundTripIntegrationTest {
         // the walk changeset by the time this fixture inserts, so a NEW row (never
         // touched by that one-time walk) needs real values of its own. None of the
         // four is asserted by this test (it probes created_at/superseded_at/
-        // legacy_grandfathered only); 'code'/'bge-base-en-v15-768'/'live' are fixed,
+        // nothing of the dropped legacy_grandfathered, RDR-229 P4.2); 'code'/'bge-base-en-v15-768'/'live' are fixed,
         // arbitrary, constraint-satisfying literals, not fixture facts under test.
         ctx.insertInto(CATALOG_COLLECTIONS,
                 CATALOG_COLLECTIONS.TENANT_ID, CATALOG_COLLECTIONS.NAME,
-                CATALOG_COLLECTIONS.LEGACY_GRANDFATHERED, CATALOG_COLLECTIONS.CREATED_AT,
+                CATALOG_COLLECTIONS.CREATED_AT,
                 CATALOG_COLLECTIONS.SUPERSEDED_AT, CATALOG_COLLECTIONS.CONTENT_TYPE,
                 CATALOG_COLLECTIONS.OWNER_ID, CATALOG_COLLECTIONS.EMBEDDING_MODEL,
                 CATALOG_COLLECTIONS.LIFECYCLE_STATE)
-            .values(FIXTURE_TENANT, "cck6z-legacy-true", true, TS_COLLECTIONS_CREATED_AT, null,
+            .values(FIXTURE_TENANT, "cck6z-coll-created", TS_COLLECTIONS_CREATED_AT, null,
                 "code", "cck6z", "bge-base-en-v15-768", "live")
-            .values(FIXTURE_TENANT, "cck6z-legacy-false", false, TS_ZERO_MICROS, TS_COLLECTIONS_SUPERSEDED_AT,
+            .values(FIXTURE_TENANT, "cck6z-coll-superseded", TS_ZERO_MICROS, TS_COLLECTIONS_SUPERSEDED_AT,
                 "code", "cck6z", "bge-base-en-v15-768", "live")
-            .values(FIXTURE_TENANT, "cck6z-coll", false, TS_ZERO_MICROS, null,
+            .values(FIXTURE_TENANT, "cck6z-coll", TS_ZERO_MICROS, null,
                 "code", "cck6z", "bge-base-en-v15-768", "live")
             .execute();
 
@@ -1590,16 +1590,21 @@ class SchemaRollbackRoundTripIntegrationTest {
                 + "render with 6 zero digits, same format as catalog-031-1")
             .isEqualTo(EXPECTED_TEXT_LINKS_ZERO_MICROS);
 
-        // ── catalog-031-3: catalog_collections.legacy_grandfathered ──
+        // ── catalog-054-1 / catalog-031-3: catalog_collections.legacy_grandfathered ──
+        // The column is dropped at HEAD (RDR-229 P4.2), so the fixture rows carry no value for it. Rolling back catalog-054-1
+        // re-adds it as boolean NOT NULL DEFAULT false (every row false), and catalog-031-3's rollback converts that to
+        // integer: both rows read exactly 0 (the rollback restores the column, never an older row's value).
         assertThat(queryOneInt(su, "catalog_collections", "legacy_grandfathered",
-            eq("tenant_id", FIXTURE_TENANT).and(eq("name", "cck6z-legacy-true"))))
-            .as("catalog-031-3 rollback: CASE WHEN legacy_grandfathered THEN 1 ELSE 0 END — true "
-                + "must restore to exactly 1")
-            .isEqualTo(1);
+            eq("tenant_id", FIXTURE_TENANT).and(eq("name", "cck6z-coll-created"))))
+            .as("catalog-054-1 rollback re-adds the column at false; catalog-031-3's rollback casts false to exactly 0")
+            .isEqualTo(0);
         assertThat(queryOneInt(su, "catalog_collections", "legacy_grandfathered",
-            eq("tenant_id", FIXTURE_TENANT).and(eq("name", "cck6z-legacy-false"))))
+            eq("tenant_id", FIXTURE_TENANT).and(eq("name", "cck6z-coll-superseded"))))
             .as("catalog-031-3 rollback: false must restore to exactly 0")
             .isEqualTo(0);
+        assertThat(PgCatalogProbes.indexExists(DSL.using(su, SQLDialect.POSTGRES), "nexus", "idx_catalog_collections_legacy"))
+            .as("catalog-054-1 rollback recreates idx_catalog_collections_legacy on (tenant_id, legacy_grandfathered)")
+            .isTrue();
 
         // ── telemetry-004-1: hook_failures.is_batch / .batch_doc_ids ──
         assertThat(queryOneInt(su, "hook_failures", "is_batch",
@@ -1725,31 +1730,31 @@ class SchemaRollbackRoundTripIntegrationTest {
      * rendering, computed live — see {@link #defaultTimestamptzText}.
      */
     private static void assertCatalog002ColumnShapesAndValues(Connection su) throws Exception {
-        Condition legacyTrue = eq("tenant_id", FIXTURE_TENANT).and(eq("name", "cck6z-legacy-true"));
-        Condition legacyFalse = eq("tenant_id", FIXTURE_TENANT).and(eq("name", "cck6z-legacy-false"));
+        Condition collCreated = eq("tenant_id", FIXTURE_TENANT).and(eq("name", "cck6z-coll-created"));
+        Condition collSuperseded = eq("tenant_id", FIXTURE_TENANT).and(eq("name", "cck6z-coll-superseded"));
 
         String expectedCollectionsCreatedAt = defaultTimestamptzText(su, TS_COLLECTIONS_CREATED_AT);
-        assertThat(queryOneNullableString(su, "catalog_collections", "created_at", legacyTrue))
+        assertThat(queryOneNullableString(su, "catalog_collections", "created_at", collCreated))
             .as("catalog-002-1 created_at rollback: COALESCE(created_at::text, '') — a populated "
                 + "value must round-trip to Postgres's DEFAULT timestamptz-to-text rendering "
                 + "(trailing-zero-trimmed microseconds, bare '+00' offset) — NOT the arc's "
                 + "fixed-width to_char format used elsewhere in this test. Swapping the bare "
                 + "col::text cast for a to_char(...) call would turn this red")
             .isEqualTo(expectedCollectionsCreatedAt);
-        assertThat(queryOneNullableString(su, "catalog_collections", "superseded_at", legacyTrue))
+        assertThat(queryOneNullableString(su, "catalog_collections", "superseded_at", collCreated))
             .as("catalog-002-1 superseded_at rollback: COALESCE(superseded_at::text, '') — a NULL "
                 + "superseded_at (the common case: a collection never superseded) must restore to "
                 + "'' exactly, not NULL. Dropping the COALESCE would turn this red")
             .isEqualTo("");
 
         String expectedCollectionsCreatedAtFalse = defaultTimestamptzText(su, TS_ZERO_MICROS);
-        assertThat(queryOneNullableString(su, "catalog_collections", "created_at", legacyFalse))
+        assertThat(queryOneNullableString(su, "catalog_collections", "created_at", collSuperseded))
             .as("catalog-002-1 created_at rollback: a populated value must round-trip to "
                 + "Postgres's DEFAULT timestamptz-to-text rendering, same oracle as the "
-                + "cck6z-legacy-true row above")
+                + "cck6z-coll-created row above")
             .isEqualTo(expectedCollectionsCreatedAtFalse);
         String expectedCollectionsSupersededAt = defaultTimestamptzText(su, TS_COLLECTIONS_SUPERSEDED_AT);
-        assertThat(queryOneNullableString(su, "catalog_collections", "superseded_at", legacyFalse))
+        assertThat(queryOneNullableString(su, "catalog_collections", "superseded_at", collSuperseded))
             .as("catalog-002-1 superseded_at rollback: a populated value must round-trip to "
                 + "Postgres's DEFAULT timestamptz-to-text rendering, same oracle as created_at above")
             .isEqualTo(expectedCollectionsSupersededAt);
@@ -1767,13 +1772,13 @@ class SchemaRollbackRoundTripIntegrationTest {
         assertColumnForwardShape(su, "catalog_collections", "created_at", "timestamp with time zone");
         assertColumnForwardShape(su, "catalog_collections", "superseded_at", "timestamp with time zone");
 
-        Condition legacyTrue = eq("tenant_id", FIXTURE_TENANT).and(eq("name", "cck6z-legacy-true"));
-        Condition legacyFalse = eq("tenant_id", FIXTURE_TENANT).and(eq("name", "cck6z-legacy-false"));
-        assertTimestampEquals(su, "catalog_collections", "created_at", TS_COLLECTIONS_CREATED_AT, legacyTrue);
-        assertNullColumn(su, "catalog_collections", "superseded_at", legacyTrue);
-        assertTimestampEquals(su, "catalog_collections", "created_at", TS_ZERO_MICROS, legacyFalse);
+        Condition collCreated = eq("tenant_id", FIXTURE_TENANT).and(eq("name", "cck6z-coll-created"));
+        Condition collSuperseded = eq("tenant_id", FIXTURE_TENANT).and(eq("name", "cck6z-coll-superseded"));
+        assertTimestampEquals(su, "catalog_collections", "created_at", TS_COLLECTIONS_CREATED_AT, collCreated);
+        assertNullColumn(su, "catalog_collections", "superseded_at", collCreated);
+        assertTimestampEquals(su, "catalog_collections", "created_at", TS_ZERO_MICROS, collSuperseded);
         assertTimestampEquals(su, "catalog_collections", "superseded_at",
-            TS_COLLECTIONS_SUPERSEDED_AT, legacyFalse);
+            TS_COLLECTIONS_SUPERSEDED_AT, collSuperseded);
     }
 
     /**
@@ -1813,10 +1818,15 @@ class SchemaRollbackRoundTripIntegrationTest {
         assertTimestampEquals(su, "catalog_links", "created_at", TS_LINKS_ZERO_MICROS,
             eq("tenant_id", FIXTURE_TENANT).and(eq("from_tumbler", "cck6z.doc.2")).and(eq("link_type", "cites-back")));
 
-        Condition legacyTrue = eq("tenant_id", FIXTURE_TENANT).and(eq("name", "cck6z-legacy-true"));
-        Condition legacyFalse = eq("tenant_id", FIXTURE_TENANT).and(eq("name", "cck6z-legacy-false"));
-        assertThat(queryOneNullableBoolean(su, "catalog_collections", "legacy_grandfathered", legacyTrue)).isTrue();
-        assertThat(queryOneNullableBoolean(su, "catalog_collections", "legacy_grandfathered", legacyFalse)).isFalse();
+        Condition collCreated = eq("tenant_id", FIXTURE_TENANT).and(eq("name", "cck6z-coll-created"));
+        Condition collSuperseded = eq("tenant_id", FIXTURE_TENANT).and(eq("name", "cck6z-coll-superseded"));
+        // catalog-054-1 waits (CONTINUE) while the registry holds a row and the stamp move is open, so the re-applied walk leaves the
+        // column in the boolean shape catalog-031-3 gave it, both rows false: the rollback never restored an older value.
+        assertThat(queryOneNullableBoolean(su, "catalog_collections", "legacy_grandfathered", collCreated)).isFalse();
+        assertThat(queryOneNullableBoolean(su, "catalog_collections", "legacy_grandfathered", collSuperseded)).isFalse();
+        assertThat(PgCatalogProbes.indexExists(DSL.using(su, SQLDialect.POSTGRES), "nexus", "idx_catalog_collections_legacy"))
+            .as("the drop waited, so the index the rollback recreated is still there after the forward re-apply")
+            .isTrue();
 
         Condition hookA = eq("tenant_id", FIXTURE_TENANT).and(eq("hook_name", "cck6z-hook-a"));
         Condition hookB = eq("tenant_id", FIXTURE_TENANT).and(eq("hook_name", "cck6z-hook-b"));

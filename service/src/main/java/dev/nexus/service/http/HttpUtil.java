@@ -396,9 +396,9 @@ public final class HttpUtil {
      *       carries {@code missing}: {@code name_key_drop_move} while the name-key drop move has no {@code completed_at},
      *       {@code p35b_list_missing} when this build ships no P3.5b changeset list, {@code readiness_unreadable} when what the rename waits for cannot
      *       be read, {@code p35c_readers_absent} while this engine's readers still select by name,
-     *       else {@code restart} (a P3.5b changeset has not applied), or {@code latch_row_missing} when the readiness says the
-     *       move is complete but the install has no gate 3 latch row (an inconsistency, as after a partial restore; never the
-     *       name path). Nothing was renamed. The collection routes also answer
+     *       else {@code restart} (a P3.5b changeset has not applied), {@code latch_row_missing} when the readiness says the
+     *       move is complete but the install has no gate 3 latch row (an inconsistency, as after a partial restore), or
+     *       {@code gate3_latch} when there is no latch row yet (the name path is retired: no rename runs before the latch). Nothing was renamed. The collection routes also answer
      *       404 {@code unknown_collection_id} ({@link #UNKNOWN_COLLECTION_ID_REASON}, naming {@code collection_id}) for an id
      *       no row has, and 409 {@code collection_superseded} for the id of a retired row (the body also carries {@code collection_id}
      *       and, when a live row bears the successor's label, {@code successor_collection_id}), and 500
@@ -428,6 +428,10 @@ public final class HttpUtil {
      *       also carries {@code collection}, {@code superseded_by} (the successor) and {@code message}. NOT a
      *       "not registered" 422 on purpose: a client retries that one by re-registering, which revives the
      *       retired name. Not retryable; only an explicit registration revives the name.</li>
+     *   <li>{@code retired_no_successor} (409): a request named a retired collection whose successor was deleted, so it names none
+     *       ({@link #RETIRED_NO_SUCCESSOR_REASON}, RDR-229 R7). {@code error} stays {@code collection_superseded}; the body carries
+     *       {@code collection}, {@code collection_id} and {@code message}, never {@code superseded_by} or {@code successor_collection_id}.
+     *       Not retryable.</li>
      *   <li>{@code unregistered_embedding_model} (422): a chunk or centroid write named a collection whose
      *       embedding model is registered in no {@code nexus.embedding_models} row and has no partition
      *       ({@link #UNREGISTERED_EMBEDDING_MODEL_REASON}, RDR-225); the body carries {@code model}.</li>
@@ -609,12 +613,13 @@ public final class HttpUtil {
             log.warn("event={}_collection_superseded {} tenant={} collection={} superseded_by={}",
                 event, context, collectionSuperseded.tenant(), collectionSuperseded.collection(),
                 collectionSuperseded.supersededBy());
+            // RDR-229 R7: a retired name with no live successor carries the retired_no_successor reason and no superseded_by
             send(exchange, 409,
                 "{\"error\":\"" + COLLECTION_SUPERSEDED_REASON + "\""
-                + ",\"reason\":\"" + COLLECTION_SUPERSEDED_REASON + "\""
+                + ",\"reason\":\"" + (collectionSuperseded.hasSuccessor() ? COLLECTION_SUPERSEDED_REASON : RETIRED_NO_SUCCESSOR_REASON) + "\""
                 + ",\"message\":" + jsonString(collectionSuperseded.getMessage())
                 + ",\"collection\":" + jsonString(collectionSuperseded.collection())
-                + ",\"superseded_by\":" + jsonString(collectionSuperseded.supersededBy())
+                + (collectionSuperseded.hasSuccessor() ? ",\"superseded_by\":" + jsonString(collectionSuperseded.supersededBy()) : "")
                 + "}");
             return true;
         }
@@ -967,6 +972,13 @@ public final class HttpUtil {
     /** {@code error} (and {@code reason}) on the 409 for a chunk write to a superseded collection name (nexus-mp8ys). Wire contract. */
     static final String COLLECTION_SUPERSEDED_REASON = "collection_superseded";
 
+    /**
+     * {@code reason} of the 409 for a request that names a retired collection with no live successor (RDR-229 R7, nexus-p2m1x.25): its
+     * {@code superseded_by_id} is its own id, because its successor was deleted. {@code error} stays {@code collection_superseded}; the body
+     * carries no {@code superseded_by} and no {@code successor_collection_id}. Wire contract.
+     */
+    static final String RETIRED_NO_SUCCESSOR_REASON = "retired_no_successor";
+
     /** The {@link dev.nexus.service.db.CollectionSupersededException} in {@code t}'s cause chain, or null. */
     static dev.nexus.service.db.CollectionSupersededException collectionSuperseded(Throwable t) {
         for (Throwable c = t; c != null; c = c.getCause()) {
@@ -1061,6 +1073,12 @@ public final class HttpUtil {
         }
         return null;
     }
+
+    /**
+     * {@code reason} of the 503 a collection-scoped route answers while the engine serves migration-only, before its boot floor holds (RDR-229 P4.0
+     * stage A, nexus-p2m1x.34), with {@code Retry-After}. Wire contract; {@code BootFloor} sends it.
+     */
+    public static final String BOOT_FLOOR_REASON = "boot_floor";
 
     /** {@code reason} of the 409 for a label that is reserved until P4.1 (RDR-229 P3.7). Wire contract. */
     static final String LABEL_RESERVED_REASON = "label_reserved";

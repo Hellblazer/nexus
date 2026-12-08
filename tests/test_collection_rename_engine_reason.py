@@ -94,7 +94,7 @@ def test_a_rename_refused_while_the_name_key_drop_move_runs_says_to_run_it_again
 
 
 @pytest.mark.parametrize("missing", ["p35b_list_missing", "readiness_unreadable",
-                                     "p35c_readers_absent", "latch_row_missing"])
+                                     "p35c_readers_absent", "latch_row_missing", "gate3_latch"])
 def test_a_rename_refused_for_any_other_missing_value_keeps_the_generic_text_and_the_engines_reason(missing: str) -> None:
     body = ('{"error":"a collection rename is refused: ' + missing + ' is the missing condition",'
             '"reason":"rename_refused","missing":"' + missing + '"}').encode()

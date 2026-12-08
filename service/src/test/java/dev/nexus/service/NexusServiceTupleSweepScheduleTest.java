@@ -181,6 +181,9 @@ class NexusServiceTupleSweepScheduleTest {
         OffsetDateTime now = OffsetDateTime.now(ZoneOffset.UTC);
         byte[] expired = fakeId("expired-" + UUID.randomUUID());
         byte[] live = fakeId("live-" + UUID.randomUUID());
+        // directory/<name> left the registry (nexus-hczdo.2.1), so these seeded rows sit in an unknown subspace:
+        // the purge arm deletes on expires_at alone and still removes the expired one, which is how rows the
+        // retired template left behind age out with no data changeset.
         seedTuple(expired, "directory/sched-expired", now.minusMinutes(5), now.minusDays(2));
         seedTuple(live, "directory/sched-live", now.plusDays(1), now.minusHours(1));
         su.insertInto(TUPLE_TENANTS, TUPLE_TENANTS.TENANT_ID, TUPLE_TENANTS.FIRST_SEEN, TUPLE_TENANTS.LAST_SEEN)

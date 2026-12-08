@@ -63,7 +63,10 @@ class CatalogDocumentSensitivityWriteRulesTest {
         config.setMaximumPoolSize(4);
         config.setAutoCommit(true);
         svcDs = new com.zaxxer.hikari.HikariDataSource(config);
-        repo = new CatalogRepository(new TenantScope(svcDs));
+        try (Connection su = pg.createConnection("")) {
+            LatchedRename.latch(DSL.using(su, SQLDialect.POSTGRES));   // the one rename that exists runs only past the latch (P4.0 stage B)
+        }
+        repo = new CatalogRepository(new TenantScope(svcDs), () -> true, LatchedRename.guard());
     }
 
     @AfterAll
@@ -868,12 +871,9 @@ class CatalogDocumentSensitivityWriteRulesTest {
         }
         String doc = repo.registerDocument(t, OWNER, fields("rn", "file:///r/rn.md", "rn.md", true));
         repo.renameCollection(t, COLL_OLD, COLL_NEW);
-        assertThat(flag(t, doc)).as("rename rewrites physical_collection in place").isTrue();
-        try (Connection su = pg.createConnection("")) {
-            var r = DSL.using(su, SQLDialect.POSTGRES).select(CATALOG_DOCUMENTS.PHYSICAL_COLLECTION).from(CATALOG_DOCUMENTS)
-                .where(CATALOG_DOCUMENTS.TENANT_ID.eq(t).and(CATALOG_DOCUMENTS.TUMBLER.eq(doc))).fetchOne();
-            assertThat(r.value1()).isEqualTo(COLL_NEW);
-        }
+        assertThat(flag(t, doc)).as("the one-row rename leaves the document row alone, so the flag stays").isTrue();
+        assertThat(repo.getDocument(t, doc).get("physical_collection"))
+            .as("and the document follows its collection by id to the new label").isEqualTo(COLL_NEW);
     }
 
     // ── the general update route ────────────────────────────────────────

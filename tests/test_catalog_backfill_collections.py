@@ -28,7 +28,6 @@ from click.testing import CliRunner
 from nexus.cli import main
 from nexus.corpus import _write_intent_embedding_model
 from tests._catalog_fixture_ops import ActiveCatalog
-from tests._upgrade_state import seed_pre_p31_document
 
 pytestmark = pytest.mark.t2_tenant
 
@@ -115,23 +114,26 @@ def test_backfill_registers_t3_and_catalog_collections(catalog, runner):
 # HttpCatalogClient.register_collection, which is what this backfill loop's
 # bare non-conformant branch calls. Its engine-backed twin is item 16 in
 # tests/db/test_i711w_gap_xfails.py.
-def test_backfill_reports_an_unregistered_quarantine_sibling_and_does_not_count_it(catalog, runner):
+def test_backfill_reports_an_unregistered_quarantine_sibling_and_does_not_count_it(catalog, runner, monkeypatch):
     """nexus-ny7j4: the registration seam skips a quarantine sibling on the
     name-derived path, so backfill's non-conformant branch would otherwise
     print it under "new" without a row ever being written. The T3 listing
     already drops quarantine- names (_BYPASS_SCHEMA_PREFIXES), so the
     sibling reaches backfill only through a document's physical_collection;
-    it is reported and left out of the count."""
+    it is reported and left out of the count.
+
+    RDR-229 P3.1 (nexus-p2m1x.17) and P4.0: the engine refuses a document under a collection with no registry row, and a fresh
+    store has latched gate 3, so it reads a document's collection by id: a pre-P3.1 document (a name, a NULL id, no registry row)
+    is no longer in what ``distinct_doc_collections`` answers, and no route writes one. An install upgraded from before the cut
+    still answers with that name, so the answer is built here the way that install gives it: the engine's real answer plus the
+    sibling's name. The rest of the verb (the T3 listing, the registry reads and writes) runs against the real engine.
+    """
+    from nexus.catalog.http_catalog_client import HttpCatalogClient
+
     fake_t3 = _FakeT3(names=[f"code__1-41__{_CODE_MODEL}__v1"])
-    # RDR-229 P3.1 (nexus-p2m1x.17): the engine refuses a document under a collection with no registry row, so
-    # this state is no longer writable. An install upgraded from before the cut still holds it (the NOT VALID
-    # CHECKs leave old rows alone), so the document is seeded as that install has it: the name set, the id NULL,
-    # no registry row; seed_pre_p31_document asserts exactly that before it returns.
-    owner = catalog.register_owner("backfill-seed", "curator", repo_hash="")
-    seed_pre_p31_document(
-        owner, title="doc-1.1.1", file_path="/tmp/1.1.1.md",
-        physical_collection=f"quarantine-code__1-41__{_CODE_MODEL}__v1",
-    )
+    sibling = f"quarantine-code__1-41__{_CODE_MODEL}__v1"
+    real = HttpCatalogClient.distinct_doc_collections
+    monkeypatch.setattr(HttpCatalogClient, "distinct_doc_collections", lambda self: [*real(self), sibling])
 
     with patch("nexus.db.make_t3", return_value=fake_t3):
         result = runner.invoke(main, ["catalog", "backfill-collections", "--no-dry-run"])
@@ -139,12 +141,12 @@ def test_backfill_reports_an_unregistered_quarantine_sibling_and_does_not_count_
     assert result.exit_code == 0, result.output
     assert _projection_names(catalog) == [f"code__1-41__{_CODE_MODEL}__v1"]
     assert "Done: 1 new" in result.output
-    assert f"skipping quarantine-code__1-41__{_CODE_MODEL}__v1: a quarantine sibling" in result.output
+    assert f"skipping {sibling}: a quarantine sibling" in result.output
 
 
 def test_backfill_no_longer_marks_legacy_via_projector(catalog, runner):
-    """RDR-229 P3.8 (item 11): the registration derives and writes no legacy flag, so a non-conformant name
-    lands with legacy_grandfathered=False like a conformant one (it landed True before).
+    """RDR-229 P3.8 and P4.2 (item 11): the registration derives and writes no legacy flag (the column is gone), so
+    a non-conformant name registers like a conformant one and its row carries no such key.
     """
     fake_t3 = _FakeT3(
         names=[
@@ -157,8 +159,9 @@ def test_backfill_no_longer_marks_legacy_via_projector(catalog, runner):
         result = runner.invoke(main, ["catalog", "backfill-collections", "--no-dry-run"])
 
     assert result.exit_code == 0, result.output
-    assert catalog.is_legacy_collection("knowledge__delos") is False
-    assert catalog.is_legacy_collection(f"code__1-1__{_CODE_MODEL}__v1") is False
+    for name in ("knowledge__delos", f"code__1-1__{_CODE_MODEL}__v1"):
+        row = catalog.get_collection(name)
+        assert row is not None and "legacy_grandfathered" not in row
 
 
 def test_backfill_idempotent(catalog, runner):

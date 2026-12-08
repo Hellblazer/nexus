@@ -104,7 +104,7 @@ final class LeafIndexCatalog {
         var ic = CLASS.as("ic");
         Field<String> def = DSL.function(DSL.name("pg_catalog", "pg_get_indexdef"), String.class, col("i", "indexrelid"));
         Field<Boolean> owned = DSL.field(DSL.exists(DSL.selectOne().from(CONSTRAINT.as("k"))
-            .where(col("k", "conindid").eq(col("i", "indexrelid"))).and(text("k", "contype").eq(DSL.inline("u")))));
+            .where(col("k", "conindid").eq(col("i", "indexrelid"))).and(text("k", "contype").in(DSL.inline("u"), DSL.inline("p")))));
         var ih = INHERITS.as("ih");
         var pc = CLASS.as("pc");
         Field<String> attached = DSL.field(DSL.select(text("pc", "relname")).from(ih)

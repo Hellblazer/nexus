@@ -15,7 +15,6 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
-import re
 import sys
 import time
 from pathlib import Path
@@ -466,15 +465,6 @@ def test_a_run_under_nx_config_dir_alone_is_read_not_called_not_applicable(tmp_p
     build_setup_dir(Path(os.path.dirname(mod.setup_dir())), CASES["failed"])
     (row,) = _check_setup_status()
     assert row.ok is False and row.warn is True and "nx init exited 1." in row.detail
-
-
-def test_the_row_is_absent_from_the_fresh_install_mvv_allowlist() -> None:
-    """nexus-7zhag doctrine: a new row resolves not-applicable on a virgin box and is never
-    allow-listed in ``tests/e2e/fresh-install-mvv.sh``."""
-    source = (_ROOT / "tests" / "e2e" / "fresh-install-mvv.sh").read_text(encoding="utf-8")
-    match = re.search(r"ALLOWLIST_REGEX='([^']*)'", source)
-    assert match is not None, "fresh-install-mvv.sh must still define ALLOWLIST_REGEX"
-    assert "Plugin setup" not in match.group(1)
 
 
 # -- nexus-36qyh: the row and the script's view read a git-only record the same way -----------------

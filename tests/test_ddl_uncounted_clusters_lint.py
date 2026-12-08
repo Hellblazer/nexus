@@ -6,8 +6,9 @@
 the DDL/bytes counter or listed in ``tests/ddl_uncounted_clusters.toml``.
 
 A counter that sees one kind of cluster and says nothing about the others reports a smaller
-number than the run caused. The allowlist makes the omission a committed figure, and this lint
-keeps it equal to the tree in both directions (a new site, and a site that went away).
+number than the run caused. The allowlist makes the omission a committed figure. Below 78 start sites this lint reports a new
+or a vanished site as a note naming the entry to add or remove (above 78 it fails); a Python start site with no traced
+``pg_data_tempdir`` still fails the provenance guard.
 
 nexus-szyun adds the second half: where a test cluster's DATA DIRECTORY comes from (``pg_data_tempdir``, which
 lands on the run's tmpfs root, or a listed exception), and that a ``docker run`` of Postgres mounts its data dir
@@ -42,19 +43,45 @@ WHAT THIS LINT DOES NOT SCAN, so a green run is not read as "every cluster the s
 The figure "N of M data-dir uses come from the helper" counts call sites the scan understands, not clusters
 and not bytes. Since nexus-0ajjm the five ``provision()`` files are among them (one ``provision(h())`` is one
 traced use) and ``disk_required`` is empty with a ceiling of 0.
+
+REPORT MODE (RDR-258 Phase 0 step 5, nexus-2jomg.1). The ``not_a_cluster`` table's size no longer fails at its baseline of 9: it
+fails only above ``sites.NOT_A_CLUSTER_ALARM_LINE`` (11: no growth since the table's birth on 10-19, so the minimum margin; T2
+``nexus/sam-ruling-rdr258-phase0-first-report-2026-12-04``, line 4), and every change against the baseline is a report line. The
+count never failed a red run in the 2026-09-23..11-23 window; the line keeps a new entry from being a red develop run. A stale
+``not_a_cluster`` entry (a file gone, no call left) is a report item too. Kept failing, as a defect and not a count:
+``disk_required`` at its ceiling of 0 (a cluster on the CI host's disk), the tmpfs docker-run check and every provenance problem of a
+site.
+
+The uncounted-start census (``test_the_uncounted_start_site_census_is_within_its_alarm_line``, board ask
+colophon/alarm-ddl-uncounted-census, option 1, Sam 2026-12-04) is report mode with its own value line, ``ddl_uncounted_start_sites``: the
+live count of start sites the DDL counter does not read (68 in ``tests/ddl_uncounted_clusters.toml`` [uncounted] today; 59 on 10-19, +9 since,
+3 of the window's 5 reds) fails only above ``CENSUS_ALARM_LINE`` (78). Below it every change against the table is a report note naming the
+entry to add or remove: a new or changed start site, a vanished one, a stale entry (its file is gone). The counted site (``COUNTED``) must
+still be in the tree. The ``nx init`` provisioning commands are listed and reported but are not part of the figure.
 """
 from __future__ import annotations
 
 import tomllib
+import warnings
 from collections import Counter
 from pathlib import Path
 
 import pytest
 
+from tests import _count_report as count
 from tests import _ddl_cluster_sites as sites
 from tests import _ddl_counter as ddl
 
 pytestmark = pytest.mark.lint
+
+NAME = "ddl_uncounted_clusters_lint"
+KEY = "not_a_cluster"
+HISTORY_ENV = "NX_DDL_UNCOUNTED_CLUSTERS_HISTORY"
+CENSUS_NAME = "ddl_uncounted_start_sites"
+CENSUS_KEY = "start_sites"
+CENSUS_HISTORY_ENV = "NX_DDL_UNCOUNTED_CENSUS_HISTORY"
+#: Sam's line (2026-12-04, board ask colophon/alarm-ddl-uncounted-census, option 1): the count of uncounted start sites fails only above it.
+CENSUS_ALARM_LINE = 78
 
 PROVISION_DRIVEN = sites.PROVISION_DRIVEN  # one definition, shared with tests/test_integration_pg_cluster.py
 
@@ -94,16 +121,45 @@ def test_the_rendered_file_puts_each_kind_in_its_own_table() -> None:
     assert data["provisioning"] == {"tests/e2e/x.sh::sh_nx_init": 3}
 
 
-def test_the_allowlist_equals_the_tree() -> None:
-    found = sites.scan()
-    counted, uncounted = _allowlist()
-    assert counted == list(sites.COUNTED)
-    new, gone = sites.allowlist_drift(found, uncounted)
-    assert not new and not gone, (
-        "cluster start sites changed. A NEW site is a cluster the counter cannot see: read it through "
-        "tests/_ddl_counter.py or list it on purpose (uv run python -m tests._ddl_cluster_sites --write, "
-        f"then review the diff). new/changed: {new}; gone: {gone}"
+def census_notes(found: Counter[str], listed: dict[str, int], repo: Path = sites.REPO) -> list[str]:
+    """Every change between the scan and the listed tables (``[uncounted]`` and ``[provisioning]``) as a report note that names the entry
+    to add or remove: a new or changed start site, a vanished one, and a stale entry (its file is gone)."""
+    new, gone = sites.allowlist_drift(found, listed)
+    notes = [f"new or changed start site {k}: listed {listed.get(k, 0)} -> live {n}; add or update the entry "
+             "(uv run python -m tests._ddl_cluster_sites --write, then review the diff)" for k, n in sorted(new.items())]
+    for k, n in sorted(gone.items()):
+        stale = not (repo / k.split("::")[0]).is_file()
+        notes.append(f"{'stale entry' if stale else 'vanished start site'} {k}: listed {n} -> live 0; remove the entry")
+    return notes
+
+
+def census_assess(found: Counter[str], uncounted: dict[str, int], notes: list[str], alarm_line: int = CENSUS_ALARM_LINE,
+                  env: count.Environment | None = None) -> count.Assessment:
+    """The verdict of one run: the live count of uncounted start sites (the counted site and the ``nx init`` provisioning commands are not
+    part of it) against Sam's line, the ``[uncounted]`` sum as the baseline, every change as a report note."""
+    live = sum(n for k, n in found.items() if k not in sites.COUNTED and not k.endswith("::" + sites.PROVISIONING_KIND))
+    return count.assess(
+        name=CENSUS_NAME, key=CENSUS_KEY, live_total=live, pin=sum(uncounted.values()), alarm_line=alarm_line, notes=notes,
+        previous_runs=env.previous if env else (), label=env.label if env else "", unit="uncounted cluster start sites",
+        context="nexus-sz651; alarm line RDR-258 Phase 0 step 5",
+        directive="A NEW site is a cluster the counter cannot see: read it through tests/_ddl_counter.py or list it on purpose "
+        "(uv run python -m tests._ddl_cluster_sites --write, then review the diff).",
     )
+
+
+def test_the_uncounted_start_site_census_is_within_its_alarm_line() -> None:
+    """Fails only above ``CENSUS_ALARM_LINE``; a new, vanished or stale start site is a report note. The counted site must still be in
+    the tree (``test_the_counted_site_is_really_in_the_tree``) and the scan must have examined a tree (``test_the_scan_is_not_vacuous``)."""
+    found = sites.scan()
+    counted, listed = _allowlist()
+    _, uncounted, _ = _tables()
+    env = count.environment(CENSUS_KEY, CENSUS_HISTORY_ENV)
+    outcome = census_assess(found, uncounted, census_notes(found, listed), env=env)
+    count.publish(outcome, env, CENSUS_KEY, "DDL uncounted-clusters lint: uncounted start sites", "ddl-uncounted-census")
+    assert counted == list(sites.COUNTED)   # after publish, so a mismatch still leaves this run's value line
+    if outcome.failed:
+        pytest.fail(outcome.failure())
+    warnings.warn(outcome.report(), stacklevel=1)  # tests/_report_mode_plugin.py prints the line again at line start
 
 
 def test_the_counted_site_is_really_in_the_tree() -> None:
@@ -174,7 +230,7 @@ def test_the_provenance_scan_is_not_vacuous() -> None:
     not_cluster, disk = sites.exceptions()
     assert not set(disk) & {u.file for u in helper}, "a file proven to use the helper is still listed as disk-required"
     # The ceilings are the committed counts and the tree is at or under them: the tables shrink, never grow.
-    assert len(not_cluster) <= sites.NOT_A_CLUSTER_CEILING and len(disk) <= sites.DISK_REQUIRED_CEILING
+    assert len(not_cluster) <= sites.NOT_A_CLUSTER_ALARM_LINE and len(disk) <= sites.DISK_REQUIRED_CEILING
     runs = sites.docker_pg_runs()
     assert {f for f, _, _ in runs} >= {
         "tests/db/test_write_seam_gate_integration.py", "tests/db/test_http_combined_query_integration.py",
@@ -202,7 +258,7 @@ _GOOD = (
 )
 
 #: Fixture repos list a file under disk_required to exercise the rules; the committed ceiling of 0 is not theirs.
-_ROOMY = (sites.NOT_A_CLUSTER_CEILING, 9)
+_ROOMY = 9
 
 _WHY = "provision() nests pgdata under the dir the test supplies, which the sweep cannot reap (drained by nexus-0ajjm)"
 
@@ -346,7 +402,7 @@ def test_provision_on_a_non_helper_dir_must_be_listed(tmp_path: Path) -> None:
     problems = sites.provenance_problems(_fixture_repo(tmp_path / "bad", {"tests/test_p.py": body}))
     assert len(problems) == 2 and all("provision(" in p and "test_p.py" in p for p in problems), problems
     listed = f'[not_a_cluster]\n[disk_required]\n"tests/test_p.py" = "{_WHY}"\n'
-    assert sites.provenance_problems(_fixture_repo(tmp_path / "ok", {"tests/test_p.py": body}, listed), ceilings=_ROOMY) == []
+    assert sites.provenance_problems(_fixture_repo(tmp_path / "ok", {"tests/test_p.py": body}, listed), disk_ceiling=_ROOMY) == []
 
 
 def test_a_method_named_provision_with_no_dir_is_not_the_product_call(tmp_path: Path) -> None:
@@ -521,7 +577,7 @@ def test_a_provision_on_the_helper_is_counted_against_the_census(tmp_path: Path)
 def test_a_listed_file_is_excused_and_a_stale_or_unreasoned_listing_is_not(tmp_path: Path) -> None:
     bad = "_INITDB = exe_name('initdb')\ndef fx(tmp_path):\n    subprocess.run([str(_INITDB), '-D', str(tmp_path)])\n"
     listed = f'[not_a_cluster]\n[disk_required]\n"tests/test_a.py" = "{_WHY}"\n'
-    assert sites.provenance_problems(_fixture_repo(tmp_path / "ok", {"tests/test_a.py": bad}, listed), ceilings=_ROOMY) == []
+    assert sites.provenance_problems(_fixture_repo(tmp_path / "ok", {"tests/test_a.py": bad}, listed), disk_ceiling=_ROOMY) == []
     gone = sites.provenance_problems(_fixture_repo(tmp_path / "gone", {"tests/test_b.py": "x = 1\n"}, listed))
     assert any("tests/test_a.py no longer exists" in p for p in gone), gone
     blank = '[not_a_cluster]\n[disk_required]\n"tests/test_a.py" = "ok"\n'
@@ -540,7 +596,7 @@ def test_a_disk_required_reason_names_the_bead_that_drains_it(tmp_path: Path) ->
     problems = sites.provenance_problems(_fixture_repo(tmp_path / "no", {"tests/test_p.py": body}, no_bead))
     assert any("names no bead" in p for p in problems), problems
     with_bead = no_bead.replace("reap it", "reap it (nexus-0ajjm)")
-    assert sites.provenance_problems(_fixture_repo(tmp_path / "yes", {"tests/test_p.py": body}, with_bead), ceilings=_ROOMY) == []
+    assert sites.provenance_problems(_fixture_repo(tmp_path / "yes", {"tests/test_p.py": body}, with_bead), disk_ceiling=_ROOMY) == []
     # not_a_cluster needs no bead: nothing drains it, it is simply not a cluster.
     nc = '[not_a_cluster]\n"tests/test_p.py" = "provision is stopped by a faked guard before any cluster starts"\n[disk_required]\n'
     assert sites.provenance_problems(_fixture_repo(tmp_path / "nc", {"tests/test_p.py": body}, nc)) == []
@@ -559,18 +615,54 @@ def test_a_word_in_a_docstring_or_comment_keeps_no_listing_alive(tmp_path: Path)
     assert any("left to except" in p for p in problems), problems
 
 
-def test_the_exceptions_tables_may_only_shrink(tmp_path: Path) -> None:
+def test_the_disk_required_table_may_only_shrink(tmp_path: Path) -> None:
     body = "def test_x(tmp_path):\n    provision(tmp_path)\n"
     toml = f'[not_a_cluster]\n[disk_required]\n"tests/test_p.py" = "{_WHY}"\n'
     repo = _fixture_repo(tmp_path, {"tests/test_p.py": body}, toml)
-    assert sites.provenance_problems(repo, ceilings=(0, 1)) == []
-    problems = sites.provenance_problems(repo, ceilings=(0, 0))
+    assert sites.provenance_problems(repo, disk_ceiling=1) == []
+    problems = sites.provenance_problems(repo, disk_ceiling=0)
     assert len(problems) == 1 and "exceed the ceiling 0" in problems[0], problems
-    # The committed tables sit at or under the committed ceilings, and disk_required is drained to empty (nexus-0ajjm):
-    # its ceiling is 0, so one new unreviewed entry fails here instead of fitting in the slack.
-    not_cluster, disk = sites.exceptions()
-    assert len(not_cluster) <= sites.NOT_A_CLUSTER_CEILING
+    # disk_required is drained to empty (nexus-0ajjm): its ceiling is 0, so one new unreviewed entry fails here instead of
+    # fitting in the slack. The not_a_cluster count is report mode: test_the_not_a_cluster_count_is_within_its_alarm_line.
+    _, disk = sites.exceptions()
     assert sites.DISK_REQUIRED_CEILING == 0 and disk == {}, disk
+
+
+def stale_not_a_cluster(repo: Path = sites.REPO) -> list[str]:
+    """Each ``not_a_cluster`` entry that no longer matches the tree: its file is gone, or it has no cluster start, ``provision`` or
+    ``_init_cluster`` call left to except. Report items below the line (a stale entry is a free slot); the same two conditions on a
+    ``disk_required`` entry stay problems in ``provenance_problems``."""
+    not_cluster, _ = sites.exceptions(repo / "tests" / sites.EXCEPTIONS.name)
+    census_files = {f for key in sites.scan(repo) if (f := key.split("::")[0]).startswith("tests/") and f.endswith(".py")
+                    and f not in sites.PROVENANCE_EXEMPT and key.rsplit("::", 1)[-1] in sites._PROVENANCE_KINDS}
+    has_call = census_files | {u.file for u in sites.data_dir_uses(repo)}
+    return [f"stale entry not_a_cluster {f}: the file no longer exists" if not (repo / f).is_file()
+            else f"stale entry not_a_cluster {f}: no cluster start, provision() or _init_cluster() call left to except"
+            for f in sorted(not_cluster) if not (repo / f).is_file() or f not in has_call]
+
+
+def _assess(entries: int, alarm_line: int = sites.NOT_A_CLUSTER_ALARM_LINE, env: count.Environment | None = None,
+            stale: list[str] = ()) -> count.Assessment:
+    """The verdict of one run: the ``not_a_cluster`` entry count against Sam's line; a change from the baseline and every stale entry
+    are report items."""
+    return count.assess(
+        name=NAME, key=KEY, live_total=entries, pin=sites.NOT_A_CLUSTER_BASELINE, alarm_line=alarm_line,
+        notes=[*count.moves("table", {KEY: entries}, {KEY: sites.NOT_A_CLUSTER_BASELINE}), *stale],
+        previous_runs=env.previous if env else (), label=env.label if env else "", unit="not_a_cluster entries",
+        context="nexus-sz651, nexus-szyun; alarm line RDR-258 Phase 0 step 5",
+        directive="Each entry names a file that mentions initdb or provision() and runs no postmaster; review the new ones in "
+        "tests/pg_data_dir_exceptions.toml, then set NOT_A_CLUSTER_BASELINE to the live count.",
+    )
+
+
+def test_the_not_a_cluster_count_is_within_its_alarm_line() -> None:
+    """Fails only above ``NOT_A_CLUSTER_ALARM_LINE``; a rise or a fall against the baseline and every stale entry are report items."""
+    env = count.environment(KEY, HISTORY_ENV)
+    outcome = _assess(len(sites.exceptions()[0]), env=env, stale=stale_not_a_cluster())
+    count.publish(outcome, env, KEY, "DDL uncounted-clusters lint: not_a_cluster table", "ddl-uncounted-clusters")
+    if outcome.failed:
+        pytest.fail(outcome.failure())
+    warnings.warn(outcome.report(), stacklevel=1)  # tests/_report_mode_plugin.py prints the line again at line start
 
 
 def test_a_census_file_with_no_traceable_data_dir_must_be_listed(tmp_path: Path) -> None:

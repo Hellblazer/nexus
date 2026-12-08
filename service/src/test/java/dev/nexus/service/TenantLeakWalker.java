@@ -175,7 +175,7 @@ final class TenantLeakWalker {
         if (v instanceof Map<?, ?> m) {
             for (Map.Entry<?, ?> e : m.entrySet()) {
                 push(n, "{key}", e.getKey());
-                push(n, "[" + e.getKey() + "]", e.getValue());
+                push(n, "[" + describe(e.getKey()) + "]", e.getValue());
             }
         } else if (v instanceof Collection<?> c) {
             int i = 0;
@@ -197,6 +197,19 @@ final class TenantLeakWalker {
             readStatics(v.getClass());
         } else {
             opaque.merge(v.getClass().getName(), 1, Integer::sum);
+        }
+    }
+
+    /**
+     * A map key as a path step. The walk reads whatever the engine's statics hold, including objects other code
+     * left behind (a proxy whose handler throws, say), so naming one must never run code that can throw: a failing
+     * {@code toString()} falls back to the class name and identity hash.
+     */
+    static String describe(Object key) {
+        try {
+            return String.valueOf(key);
+        } catch (Exception e) {
+            return key.getClass().getName() + "@" + Integer.toHexString(System.identityHashCode(key));
         }
     }
 

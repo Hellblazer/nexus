@@ -1,0 +1,18 @@
+# RDR-229 P4.1 step 0, A1 (nexus-p2m1x.35): the id NOT NULL CHECKs vectors-088 adds, which the operator down-step must drop with the P3.1 list.
+# WHY A SECOND LIST. A pre-P3.1 engine writes the name and no id, so CHECK (<id> IS NOT NULL) refuses its INSERTs exactly as the P3.1 CHECKs
+# do (SQLSTATE 23514). The down-step (scripts/rdr229_p31_downstep.py) and the re-add read this list beside p31-checks.tsv. It is NOT part of
+# p31-checks.tsv: that list is what the completion check, the stamp labels, the censuses and the P3.1 changesets pin, and the completion of the P3.1
+# labels must not come to depend on these CHECKs (chunks and taxonomy_centroids keep theirs in p31-checks.tsv, kind NOT_NULL).
+# Columns as p31-checks.tsv: table, name column, id column, constraint, kind. Every row is kind NOT_NULL: CHECK (<id column> IS NOT NULL), NOT VALID.
+table	name_column	id_column	constraint	kind
+chunk_orphaned_at	collection	collection_id	chunk_orphaned_at_collection_id_not_null	NOT_NULL
+catalog_document_chunks	collection	collection_id	catalog_document_chunks_collection_id_not_null	NOT_NULL
+topic_assignments	source_collection	source_collection_id	topic_assignments_source_collection_id_not_null	NOT_NULL
+document_aspects	collection	collection_id	document_aspects_collection_id_not_null	NOT_NULL
+topics	collection	collection_id	topics_collection_id_not_null	NOT_NULL
+taxonomy_meta	collection	collection_id	taxonomy_meta_collection_id_not_null	NOT_NULL
+canary_query_ring	collection	collection_id	canary_query_ring_collection_id_not_null	NOT_NULL
+chash_remap	source_collection	source_collection_id	chash_remap_source_collection_id_not_null	NOT_NULL
+pdf_pipeline	collection	collection_id	pdf_pipeline_collection_id_not_null	NOT_NULL
+reembed_jobs	source_collection	source_collection_id	reembed_jobs_source_collection_id_not_null	NOT_NULL
+aspect_extraction_queue	collection	collection_id	aspect_extraction_queue_collection_id_not_null	NOT_NULL

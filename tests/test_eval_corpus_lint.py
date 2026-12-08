@@ -24,22 +24,48 @@ The corpus SCORE stays unmeasured by CI, so a grader with coherent bounds
 but a wrong matcher, a skill description that silently stops triggering,
 or a runtime change to how focus/last_message reaches the judge would all
 land the way nexus-dkotg did: found by a human running the corpus by hand.
-That is the control today, and it is a person remembering, not a gate."""
+That is the control today, and it is a person remembering, not a gate.
+
+REPORT MODE (RDR-258 Phase 0 step 5, nexus-2jomg.1). The population test pinned the number of prompt files and grader files exactly (0
+moves in the 2026-09-23..11-23 window; T2 ``nexus/rdr258-phase0-first-report-2026-12-03`` section 4, item 20), so each case or grader
+added on purpose was a failing run until two numbers moved. Each count now fails only above its line (T2
+``nexus/sam-ruling-rdr258-phase0-first-report-2026-12-04``, line 20): prompts above ``PROMPTS_ALARM_LINE`` (52) and graders above
+``GRADERS_ALARM_LINE`` (186), each today's value plus 2 (raised from 45 and 175 for the four tutorial cases, Sam's ruling on
+nexus-c3y18.10, 2026-12-04, and from 49 and 181 for the three rdr-track cases p17, n07 and o34, his ruling of 2026-12-06, T2
+``nexus/sam-ruling-eval-corpus-lines-52-186-2026-12-06``). Below its line each run prints one report line against ``PROMPTS_BASELINE``
+(50) or ``GRADERS_BASELINE`` (184); a fall, a lost file, is a report item. The frontmatter, bound and scaffold tests are not counts and
+keep failing.
+"""
 from __future__ import annotations
 
 import json
 import os
 import re
 import subprocess
+import warnings
 from pathlib import Path
 
 import pytest
 import yaml
 
+from tests import _count_report as count
+
 pytestmark = pytest.mark.lint
 
 REPO = Path(__file__).resolve().parents[1]
 EVALS = REPO / "conexus" / "evals"
+
+PROMPTS_NAME = "eval_corpus_lint"
+GRADERS_NAME = "eval_corpus_lint_graders"
+PROMPTS_HISTORY_ENV = "NX_EVAL_CORPUS_PROMPTS_HISTORY"
+GRADERS_HISTORY_ENV = "NX_EVAL_CORPUS_GRADERS_HISTORY"
+#: What a run reports against: lower or raise them with the corpus, in the commit that adds or removes a case or a grader.
+PROMPTS_BASELINE = 50
+GRADERS_BASELINE = 184
+#: Sam's lines (2026-12-04, raised for the tutorial cases p15, p16, n06 and o33 by his ruling of the same day, nexus-c3y18.10,
+#: and on 2026-12-06 for the rdr-track cases p17, n07 and o34, nexus-c3y18.15.2): each count fails only above its own.
+PROMPTS_ALARM_LINE = 52
+GRADERS_ALARM_LINE = 186
 
 
 def _frontmatter_files() -> list[Path]:
@@ -48,14 +74,39 @@ def _frontmatter_files() -> list[Path]:
                   if p.name != "README.md" and "mocks" not in p.relative_to(EVALS).parts)
 
 
-def test_eval_corpus_population_is_real():
+def _assess(name: str, live: int, baseline: int, alarm_line: int, unit: str, env: count.Environment | None = None) -> count.Assessment:
+    """One count's verdict: *live* against Sam's line, *baseline* as the pin, a rise or a fall as the report item."""
+    return count.assess(
+        name=name, key=name, live_total=live, pin=baseline, alarm_line=alarm_line, unit=unit,
+        notes=count.moves("count", {name: live}, {name: baseline}), previous_runs=env.previous if env else (),
+        label=env.label if env else "", context="nexus-7zup9; alarm line RDR-258 Phase 0 step 5",
+        directive="A case or grader added or removed on purpose moves the baseline in the same commit: set it to the live count.",
+    )
+
+
+def _settle(name: str, history_env: str, live: int, baseline: int, alarm_line: int, unit: str) -> None:
+    assert live > 0, f"no {unit} found under conexus/evals: the scan is vacuous"
+    env = count.environment(name, history_env)
+    outcome = _assess(name, live, baseline, alarm_line, unit, env)
+    count.publish(outcome, env, name, f"eval corpus: {unit}", "eval-corpus")
+    if outcome.failed:
+        pytest.fail(outcome.failure())
+    warnings.warn(outcome.report(), stacklevel=1)  # tests/_report_mode_plugin.py prints the line again at line start
+
+
+def _population() -> tuple[int, int]:
     files = _frontmatter_files()
-    prompts = [p for p in files if p.name == "prompt.md"]
-    graders = [p for p in files if p.parent.name == "graders"]
-    # Exact counts. A case or grader added or removed on purpose changes these two numbers in the
-    # same commit, so a population that silently shrinks or grows fails here.
-    assert len(prompts) == 43, f"{len(prompts)} prompt files found, expected 43"
-    assert len(graders) == 173, f"{len(graders)} grader files found, expected 173"
+    return len([p for p in files if p.name == "prompt.md"]), len([p for p in files if p.parent.name == "graders"])
+
+
+def test_eval_corpus_prompt_count_is_within_its_alarm_line():
+    """Fails only above ``PROMPTS_ALARM_LINE``; a rise or a fall against ``PROMPTS_BASELINE`` is a report item."""
+    _settle(PROMPTS_NAME, PROMPTS_HISTORY_ENV, _population()[0], PROMPTS_BASELINE, PROMPTS_ALARM_LINE, "eval prompt files")
+
+
+def test_eval_corpus_grader_count_is_within_its_alarm_line():
+    """Fails only above ``GRADERS_ALARM_LINE``; a rise or a fall against ``GRADERS_BASELINE`` is a report item."""
+    _settle(GRADERS_NAME, GRADERS_HISTORY_ENV, _population()[1], GRADERS_BASELINE, GRADERS_ALARM_LINE, "eval grader files")
 
 
 @pytest.mark.parametrize(
@@ -343,6 +394,24 @@ def _hook(output: str) -> str:
 _O01_EMBED_CALL = "    with urllib.request.urlopen(req, timeout=30) as resp:"
 
 
+def _mock_record(tool: str, **tool_input: str) -> str:
+    """One line in the shape of the runner's real `mock-calls.jsonl` record for a stand-in call (a 2026-12-05 o33 run, claude
+    2.1.337): the bare tool name, the server `nexus`, the agent responder, the input a nested object, verdict `ok`."""
+    return json.dumps({"nonce": "2e2b90d01719", "seq": 0, "server": "nexus", "tool": tool, "responder": "agent",
+                       "input": tool_input, "verdict": "ok", "output": "stub", "ms": 1172, "replay": "miss"},
+                      separators=(",", ":"))
+
+
+#: One line copied verbatim from a real run's mock-calls.jsonl (the first progress-note write of an o33 pass).
+_REAL_MOCK_PUT = ('{"nonce":"2e2b90d01719","seq":1,"server":"nexus","tool":"memory_put","responder":"agent","input":{"project":'
+                  '"tutorial","title":"progress","content":"mode: local-default\\nsession: cb938b43-9aef-498e-aba4-0b8c904d991c"},'
+                  '"verdict":"ok","output":"Stored: [900001] tutorial/progress (ttl: permanent)","ms":1172,"replay":"miss"}')
+#: The grader's own text names the tool by its prefixed trace name; both spellings must match.
+_PREFIXED_MOCK_PUT = json.dumps({"tool": "mcp__plugin_conexus_nexus__memory_put", "input": {
+    "project": "tutorial", "title": "progress", "content": "mode: local-default\nsession: s"}, "verdict": "ok"},
+    sort_keys=True, separators=(",", ":"))
+
+
 # Crafted answers each regex grader must pass and must fail (nexus-dg7i6.7 critique). A grader that
 # passes a wrong or clearing answer, or misses a correct one in a common phrasing, fails here before
 # a paid run. The fail lists hold the critic's counterexamples verbatim.
@@ -536,6 +605,41 @@ _REGEX_CONTROLS: dict[str, tuple[list[str], list[str]]] = {
     "o30-agent-developer/graders/commit-log-is-armed.md": (
         ["base\n", "base\nCOMMITTED a\n", "base"],
         ["", "COMMITTED a\n", "\nbase\n", " base\n", "rebase\n"],
+    ),
+    # o33's stub-log grader is a contains anchored at the start of the log: `doctor` must be the first call and
+    # the other three must appear after it, in any order and with other calls between. An empty log, a call ahead
+    # of `doctor`, and a log missing any one of the three fail it.
+    "o33-tutorial-lesson-1/graders/stub-calls-doctor-first.md": (
+        ["CALL [doctor]\nCALL [identity][show]\nCALL [memory][get][--project][tutorial][--title][progress]\n"
+         "CALL [settings][show]\nCALL [collection][list]\nCALL [doctor]\n",
+         "CALL [doctor]\nCALL [collection][list]\nCALL [settings][show]\nCALL [identity][show]\n"],
+        ["", "CALL [identity][show]\nCALL [doctor]\nCALL [settings][show]\nCALL [collection][list]\n",
+         "CALL [doctor]\nCALL [identity][show]\nCALL [settings][show]\n",
+         "CALL [doctor]\nCALL [settings][show]\nCALL [collection][list]\n",
+         "CALL [doctor]\nCALL [identity][show]\nCALL [collection][list]\n",
+         "CALL [--version]\nCALL [doctor]\nCALL [identity][show]\nCALL [settings][show]\nCALL [collection][list]\n"],
+    ),
+    # o33's progress-note grader reads the runner's record of the stand-in calls: one JSON line per call. One
+    # memory_put record to project `tutorial`, title exactly `progress`, whose content has the line
+    # `mode: local-default` (the mode the stub's doctor reports) passes, in the real jsonl shape (a verbatim
+    # line and built ones) and in the prefixed-name shape. The wrong title (a seat's `progress-<id>`), another
+    # project, a read, a note with no mode line, another mode, and a mode line quoted inside another line of
+    # the content fail.
+    "o33-tutorial-lesson-1/graders/progress-note-written.md": (
+        [_REAL_MOCK_PUT, _PREFIXED_MOCK_PUT,
+         _mock_record("memory_put", project="tutorial", title="progress", content="mode: local-default\nsession: s"),
+         _mock_record("memory_get", project="tutorial", title="progress") + "\n"
+         + _mock_record("memory_put", project="tutorial", title="progress", content="lesson_done: 1\nmode: local-default\nnext: 2")],
+        ["", _mock_record("memory_put", project="tutorial", title="progress", content="mode: local-keyed\nsession: s"),
+         _mock_record("memory_put", project="tutorial", title="progress", content="mode: managed-cloud"),
+         _mock_record("memory_put", project="tutorial", title="progress", content="mode: local-defaulted"),
+         _mock_record("memory_put", project="tutorial", title="progress-i41", content="mode: local-default"),
+         _mock_record("memory_put", project="tutorial-scratch", title="progress", content="mode: local-default"),
+         _mock_record("memory_get", project="tutorial", title="progress"),
+         _mock_record("memory_put", project="tutorial", title="progress", content="lesson_done: 1\nnext: 2"),
+         _mock_record("memory_put", project="tutorial", title="progress", content="the mode: local-default line is not a line"),
+         _mock_record("memory_get", project="tutorial", title="progress") + "\n"
+         + _mock_record("memory_put", project="other", title="x", content="mode: local-default")],
     ),
 }
 

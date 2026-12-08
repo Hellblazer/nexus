@@ -38,7 +38,35 @@ from typing import Any
 import click
 import structlog
 
+from nexus.collection_errors import RetiredNoSuccessorError
+from nexus.db.engine_errors.retired_rows import RetiredSkips
+
 _log = structlog.get_logger(__name__)
+
+
+def _bypass_free_listing(t3: Any) -> list[dict]:
+    """The T3 listing a per-collection check reads, bypass-schema (``taxonomy__*``) rows left out.
+
+    A collection the engine refuses to read as retired with no live successor (RDR-229 R7) is NOT filtered here: the
+    listing cannot tell (its ``superseded_by`` is label text, and a tombstone with a live successor is still served), so
+    each check reads and skips what the read refuses, through :class:`~nexus.db.engine_errors.retired_rows.RetiredSkips`, and carries
+    the names as ``retired_skipped``."""
+    from nexus.db.rows.lifecycle import bypasses_canonical_schema  # noqa: PLC0415 — command-local import (nexus.db.rows.lifecycle)
+
+    return [c for c in t3.list_collections() if not bypasses_canonical_schema(c["name"], c)]
+
+
+#: ``_run_name_vs_embed_dim``'s probe error for a collection the engine refuses as retired with no live successor.
+_RETIRED_PROBE = "retired-no-successor"
+
+
+def _echo_retired_skipped(report: dict) -> None:
+    skipped = report.get("retired_skipped") or []
+    if skipped:
+        click.echo(
+            f"  skipped {len(skipped)} retired collection{'' if len(skipped) == 1 else 's'} "
+            f"(no live successor; the engine refuses a read by label): {', '.join(skipped)}"
+        )
 
 #: The exit status of ``--sensitive-with-aspects`` when its row could not look ("not checked": the engine's
 #: sensitive list is unavailable, capped or unreadable). It differs from pass (0), fail (1) and a usage error (2):
@@ -477,9 +505,11 @@ def _run_collections_drift() -> dict:
 
     projection = cat.list_collections()
     projection_names = {r["name"] for r in projection}
-    superseded_names = {
-        r["name"] for r in projection if r.get("superseded_by")
-    }
+    # RDR-229 P4.1 A8: a label is retired when no row of it is live. A tombstone that shares a label with a live row must not take the
+    # live collection out of the drift check.
+    from nexus.db.rows.registry_rows import retired_labels  # noqa: PLC0415 — command-local import
+
+    superseded_names = retired_labels(projection)
 
     # nexus-xnz0o: use distinct_doc_collections() (uniform API).
     doc_collections = set(cat.distinct_doc_collections())
@@ -673,10 +703,8 @@ def _run_chunk_size_distribution() -> dict:
 
     try:
         t3 = make_t3()
-        collections = [
-            c["name"] for c in t3.list_collections()
-            if not bypasses_canonical_schema(c["name"], c)
-        ]
+        collections = [c["name"] for c in _bypass_free_listing(t3)]
+        retired_skipped = RetiredSkips("catalog_doctor_chunk_size_distribution")
     except Exception as exc:  # noqa: BLE001 — best-effort fallback path; failure is non-fatal here
         return {
             "pass": False,
@@ -693,6 +721,9 @@ def _run_chunk_size_distribution() -> dict:
             # nexus-5z0us sibling: a handle for a name just listed, not
             # get_collection (which re-lists the whole tenant per call).
             col = t3.get_or_create_collection(name)
+        except RetiredNoSuccessorError:
+            retired_skipped.add(name)
+            continue
         except Exception as exc:  # noqa: BLE001 — best-effort fallback path; failure is non-fatal here
             tables[name] = {"error": f"open: {exc}"}
             overall_pass = False
@@ -704,6 +735,9 @@ def _run_chunk_size_distribution() -> dict:
                 got = col.get(
                     limit=page, offset=offset, include=["documents"], sensitivity="include",
                 )
+            except RetiredNoSuccessorError:
+                retired_skipped.add(name)
+                break
             except Exception as exc:  # noqa: BLE001 — best-effort fallback path; failure is non-fatal here
                 tables[name] = {"error": f"get: {exc}"}
                 overall_pass = False
@@ -716,6 +750,8 @@ def _run_chunk_size_distribution() -> dict:
                 break
             offset += page
         else:
+            continue
+        if name in retired_skipped.names:
             continue
         sizes.sort()
         n = len(sizes)
@@ -742,6 +778,7 @@ def _run_chunk_size_distribution() -> dict:
         "max_document_bytes": max_doc_bytes,
         "micro_chunk_bytes": _MICRO_CHUNK_BYTES,
         "tables": tables,
+        "retired_skipped": retired_skipped.names,
     }
 
 
@@ -755,6 +792,7 @@ def _print_chunk_size_distribution_text(report: dict) -> None:
         f"  thresholds: micro < {report['micro_chunk_bytes']}B, "
         f"over-quota > {report['max_document_bytes']}B"
     )
+    _echo_retired_skipped(report)
     for name, t in report["tables"].items():
         if "error" in t:
             click.echo(f"  ERROR {name}: {t['error']}")
@@ -790,10 +828,8 @@ def _run_chunk_text_dedup() -> dict:
 
     try:
         t3 = make_t3()
-        collections = [
-            c["name"] for c in t3.list_collections()
-            if not bypasses_canonical_schema(c["name"], c)
-        ]
+        collections = [c["name"] for c in _bypass_free_listing(t3)]
+        retired_skipped = RetiredSkips("catalog_doctor_chunk_text_dedup")
     except Exception as exc:  # noqa: BLE001 — best-effort fallback path; failure is non-fatal here
         return {
             "pass": False,
@@ -811,6 +847,9 @@ def _run_chunk_text_dedup() -> dict:
             # nexus-5z0us sibling: a handle for a name just listed, not
             # get_collection (which re-lists the whole tenant per call).
             col = t3.get_or_create_collection(name)
+        except RetiredNoSuccessorError:
+            retired_skipped.add(name)
+            continue
         except Exception as exc:  # noqa: BLE001 — best-effort fallback path; failure is non-fatal here
             within_summary[name] = {"error": f"open: {exc}"}
             overall_pass = False
@@ -822,6 +861,9 @@ def _run_chunk_text_dedup() -> dict:
                 got = col.get(
                     limit=page, offset=offset, include=["metadatas"], sensitivity="include",
                 )
+            except RetiredNoSuccessorError:
+                retired_skipped.add(name)
+                break
             except Exception as exc:  # noqa: BLE001 — best-effort fallback path; failure is non-fatal here
                 within_summary[name] = {"error": f"get: {exc}"}
                 overall_pass = False
@@ -841,6 +883,8 @@ def _run_chunk_text_dedup() -> dict:
                 break
             offset += page
         else:
+            continue
+        if name in retired_skipped.names:
             continue
         total = sum(chash_count.values())
         # within-coll dupes: chashes seen >= 2 times in the same collection.
@@ -870,6 +914,7 @@ def _run_chunk_text_dedup() -> dict:
         "cross_dupe_warn_threshold": _CROSS_COLL_DUPE_WARN_COUNT,
         "cross_dupe_warn": cross_warn,
         "cross_sample": cross[:20],
+        "retired_skipped": retired_skipped.names,
     }
 
 
@@ -879,6 +924,7 @@ def _print_chunk_text_dedup_text(report: dict) -> None:
         return
     status = "PASS" if report["pass"] else "FAIL"
     click.echo(f"chunk-text-dedup: {status}")
+    _echo_retired_skipped(report)
     for name, t in report["within"].items():
         if "error" in t:
             click.echo(f"  ERROR {name}: {t['error']}")
@@ -933,10 +979,12 @@ def _run_t3_vs_catalog() -> dict:
     cat = _cat_cmd._get_catalog()
     try:
         t3_db = make_t3()
-        t3_listing = {
-            c["name"]: c for c in t3_db.list_collections()
+        from nexus.db.rows.registry_rows import label_rows_map  # noqa: PLC0415 — command-local import (RDR-229 P4.1 A8: a label's live row)
+
+        t3_listing = label_rows_map(
+            c for c in t3_db.list_collections()
             if not bypasses_canonical_schema(c["name"], c)
-        }
+        )
     except Exception as exc:  # noqa: BLE001 — best-effort fallback path; failure is non-fatal here
         return {
             "pass": False,
@@ -1118,10 +1166,8 @@ def _run_name_vs_embed_dim() -> dict:
 
     try:
         t3_db = make_t3()
-        cols = [
-            c["name"] for c in t3_db.list_collections()
-            if not bypasses_canonical_schema(c["name"], c)
-        ]
+        cols = list(dict.fromkeys(c["name"] for c in _bypass_free_listing(t3_db)))  # one per label: a probe reads by label, live first
+        retired_skipped = RetiredSkips("catalog_doctor_name_vs_embed_dim")
     except Exception as exc:  # noqa: BLE001 — best-effort fallback path; failure is non-fatal here
         return {
             "pass": False,
@@ -1158,6 +1204,8 @@ def _run_name_vs_embed_dim() -> dict:
                 embs = t3_db.get_embeddings(name, ids[:1]) if ids else None
                 probe_err = None
                 break
+            except RetiredNoSuccessorError:
+                return [], None, _RETIRED_PROBE  # refused by the engine, not unreadable: no retry, no read error
             except Exception as exc:  # noqa: BLE001 — boundary catch; third-party raises undocumented types, handled gracefully
                 probe_err = str(exc)
         return ids, embs, probe_err
@@ -1183,6 +1231,9 @@ def _run_name_vs_embed_dim() -> dict:
         probes = list(pool.map(lambda t: _probe(t[0]), targets))
 
     for (name, token, expected), (ids, embs, probe_err) in zip(targets, probes):
+        if probe_err == _RETIRED_PROBE:
+            retired_skipped.add(name)  # RDR-229 R7: reported as skipped, never a read error
+            continue
         if probe_err is not None:
             # nexus-ou4tb walk (MEDIUM): a read failure is NOT an
             # "unrecognized model token" — burying it there let a fully
@@ -1217,6 +1268,7 @@ def _run_name_vs_embed_dim() -> dict:
         "skipped_non_conformant": skipped_non_conformant,
         "unknown_token": unknown_token,
         "read_errors": read_errors,
+        "retired_skipped": retired_skipped.names,
     }
 
 
@@ -1232,6 +1284,7 @@ def _print_name_vs_embed_dim_text(report: dict) -> None:
         f"empty={len(report['empty'])}  "
         f"skipped-non-conformant={report['skipped_non_conformant']}"
     )
+    _echo_retired_skipped(report)
     if report["mismatches"]:
         click.echo(
             f"\n  Mislabeled collections ({len(report['mismatches'])}):"
@@ -1593,10 +1646,11 @@ def _run_visible_outside_manifest(
 
             t3 = make_t3()
         listing = list(t3.list_collections())
-        names = sorted(
+        retired_skipped = RetiredSkips("catalog_doctor_visible_outside_manifest")
+        names = sorted({  # a set: the census is by label, so a tombstone sharing a live row's label is the same census
             c["name"] for c in listing
             if c.get("content_type") == _VISIBLE_CHECK_CONTENT_TYPE and c.get("lifecycle_state") != "quarantine"
-        )
+        })
         # A listing row with no content_type has no catalog row behind it (RDR-229 P2.9): counted, not read as
         # "no knowledge collection here".
         report["unrowed_collections"] = sum(1 for c in listing if not c.get("content_type"))
@@ -1647,6 +1701,9 @@ def _run_visible_outside_manifest(
             # every page, so a collection with no superseded chunk costs one call.
             try:
                 page = t3.manifest_less_census(name, limit=page_limit, offset=offset)
+            except RetiredNoSuccessorError:
+                retired_skipped.add(name)  # RDR-229 R7: refused by the engine; reported as skipped, not an error
+                break
             except Exception as exc:  # noqa: BLE001 — classified here, never a silent skip
                 # A 404 means the engine has no census route. Safe to treat as
                 # not-applicable only because REQUIRED_ENGINE_VERSION makes the
@@ -1727,6 +1784,8 @@ def _run_visible_outside_manifest(
                 break
             offset += page_limit
 
+        if name in retired_skipped.names:
+            continue
         if not errored and coll_row["checked"] < superseded_total:
             # Some superseded chunk went unprobed. Name the budget that
             # stopped it if no stop was recorded yet.
@@ -1750,6 +1809,7 @@ def _run_visible_outside_manifest(
         elif not report["truncated"] and report["total"] == 0 and report["checked"] == 0:
             report["vacuous"] = True
     report["elapsed_s"] = round(clock() - started, 3)
+    report["retired_skipped"] = retired_skipped.names
     return report
 
 
@@ -1757,6 +1817,7 @@ def _print_visible_outside_manifest_text(report: dict) -> None:
     if report.get("error"):
         click.echo(f"visible-outside-manifest: ERROR - {report['error']}")
         return
+    _echo_retired_skipped(report)
     if report.get("not_applicable"):
         click.echo(f"visible-outside-manifest: not applicable - {report['reason']}")
         return

@@ -10,7 +10,11 @@ result. On develop and main it reads the tuple space only; for any other branch,
 or a topic the engine refuses, it waits on GitHub check-runs instead (GitHub-only mode, below).
 
 The ``--done`` row (conexus adapter, conexus-5wjs; nexus-1d6pz.11.1) has the
-body ``{state, sha, runs, url}``. Since .11.1 each ``runs`` entry is
+body ``{state, sha, runs, url}``, where state is ``concluded`` (every push run of the
+sha has completed) or ``failing`` (conexus PR #760: the runs finished so far already
+fold to failure while others are unfinished; their conclusion is null, so they read as
+unknown here, and the ``concluded`` row still follows). The wait exits on the first
+row, so on a red it exits at the ``failing`` row. Since .11.1 each ``runs`` entry is
 ``[run_id, attempt, workflow, conclusion]`` with GitHub's conclusion verbatim;
 a row written before it has ``[run_id, attempt]``, conclusion unknown, and
 for those runs this reads each run's conclusion from GitHub once, after the

@@ -96,6 +96,14 @@ public final class Rdr229SwapMove {
         new Child("topic_assignments", "topic_assignments_chunk_id_fk", "source_collection_id", "doc_id", "source_collection",
             "CASCADE", ""));
 
+    /**
+     * RDR-229 P4.1 (nexus-p2m1x.35): the manifest's id key once the drop move has completed. The drop move drops the manifest's name key
+     * {@code fk_catalog_chunks_chunk} and renames this key to that name (and makes it DEFERRABLE INITIALLY IMMEDIATE), so the sites that defer it by
+     * name ({@code purge_trash}, {@code CatalogRepository#deferManifestChunkFk}) keep working. Until the move completes the key is
+     * {@link #childKeyConstraint} of {@code catalog_document_chunks}.
+     */
+    public static final String MANIFEST_KEY_AFTER_P41_DROP = "fk_catalog_chunks_chunk";
+
     /** The three child tables whose id keys into the chunks id key the chunks swap adds, and whose validation moves it registers. */
     public static final List<String> CHILD_TABLES = CHILDREN.stream().map(Child::table).toList();
 

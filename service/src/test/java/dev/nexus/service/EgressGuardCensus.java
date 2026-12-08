@@ -199,6 +199,10 @@ final class EgressGuardCensus {
                 + " (nexus-p2m1x.27), its url from AdminConnection.url() as IdUniqueIndexPass's is (reviewed, not checked: the census does not read the URL"
                 + " at a getConnection site, see \"Not checked\"). It reads the migration advisory lock's"
                 + " holder and inserts the one nexus.data_moves row, a global registry only the migrating role can write."));
+        m.put("dev/nexus/service/datamove/P41DropPass.java", Allow.pinned(JDBC_SITE,
+            "JDBC to the engine's own database (NX_DB_ADMIN_*): the RDR-229 P4.1 drop pass's one transaction (nexus-p2m1x.35), its url from"
+                + " AdminConnection.url() as NameKeyDropPass's is (reviewed, not checked: the census does not read the URL at a getConnection site). It reads"
+                + " the pass's conditions and the arm row, which the application role cannot read, and registers the one nexus.data_moves row."));
         m.put("dev/nexus/service/datamove/CallConnection.java", Allow.pinned(JDBC_SITE,
             "JDBC to the engine's own database (NX_DB_ADMIN_*): the data-move worker's dedicated autocommit connection"
                 + " (nexus-f3yqd.2.13), on which one run's CALL of dml_utils' committing entry point runs under a tenant"

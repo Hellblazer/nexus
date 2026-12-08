@@ -66,9 +66,10 @@ class Rdr229P37OneCutWiringTest {
     @Test
     void theRefusalNamesOnlyConditionsSomethingInTheBuildCanEnd() {
         // a new Missing value is a new thing a rename can wait for: whoever adds one decides what ends it, and updates this pin with the registration or
-        // restart that does
+        // restart that does. GATE3_LATCH (P4.0 stage B, nexus-p2m1x.34: no name-path rename, so before the latch a rename is refused) ends when gate 3
+        // latches, which the completion check writes ({@code CompletionCheck#insertLatch}) and the boot floor reads under the same name.
         assertThat(Arrays.stream(RenameReadiness.Missing.values()).map(Enum::name))
             .containsExactlyInAnyOrder("NONE", "NAME_KEY_DROP_MOVE", "P35B_LIST_MISSING", "P35B_RESTART", "READINESS_UNREADABLE",
-                "P35C_READERS_ABSENT", "LATCH_ROW_MISSING");
+                "P35C_READERS_ABSENT", "LATCH_ROW_MISSING", "GATE3_LATCH");
     }
 }

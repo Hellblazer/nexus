@@ -309,25 +309,24 @@ public final class TenantExportHandler implements HttpHandler {
             return;
         }
         ExportTable table = entry.get();
-        List<Object> after = null;
-        if (afterText != null) {
-            try {
-                after = TenantExportKeys.binds(table.primaryKey(),
-                    TenantExportKeys.decode(afterText, table.primaryKey()));
-            } catch (TenantExportKeys.MalformedKeyException e) {
-                error(exchange, 400, "malformed_after", e.getMessage());
-                return;
-            }
+        if (afterText != null && !decodesAs(afterText, table.primaryKey()) && !decodesAs(afterText, TenantExport.idTwinKey(table))) {
+            // before a read is opened: a cursor of neither shape is a plain 400, never a busy or a gone session. The read decodes it again against
+            // the key its own snapshot has, and that decode is the authoritative one (a cursor of the other shape is refused there)
+            error(exchange, 400, "malformed_after", "after is not a cursor of " + table.name());
+            return;
         }
-        final List<Object> bounds = after;
         TenantExportReads.Page page;
         long read0 = System.nanoTime();
         try {
-            page = s.withPage(session, held -> s.reads().page(held.snapshotId(), held.owner(), table, bounds,
+            page = s.withPage(session, held -> s.reads().pageAfterText(held.snapshotId(), held.owner(), table, afterText,
                 s.config().pageBytes(), s.config().pageMaxRows()));
+        } catch (TenantExportKeys.MalformedKeyException e) {
+            error(exchange, 400, "malformed_after", e.getMessage());
+            return;
         } catch (TenantExportReads.SnapshotGoneException e) {
             s.forget(session);
-            error(exchange, 410, "session_closed", "the export session's snapshot no longer exists; open a new session");
+            error(exchange, 410, "session_closed", e.getCause() != null ? e.getMessage()
+                : "the export session's snapshot no longer exists; open a new session");
             return;
         } catch (TenantExportSessions.PageInFlightException e) {
             exchange.getResponseHeaders().set("Retry-After", "1");
@@ -342,6 +341,15 @@ public final class TenantExportHandler implements HttpHandler {
             return;
         }
         sendPage(exchange, table, page);
+    }
+
+    private static boolean decodesAs(String afterText, List<TenantExport.Column> key) {
+        try {
+            TenantExportKeys.binds(key, TenantExportKeys.decode(afterText, key));
+            return true;
+        } catch (TenantExportKeys.MalformedKeyException e) {
+            return false;
+        }
     }
 
     private static void sendPage(HttpExchange exchange, ExportTable table, TenantExportReads.Page page)

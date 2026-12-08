@@ -178,6 +178,14 @@ public final class MemoryHandler implements HttpHandler {
             return;
         }
 
+        // nexus-kp0xx, defense in depth layer 2: AuthFilter already refused a board-read bearer that is outside the
+        // board-read surface; a handler reached some other way (a direct dispatch) refuses it the same way.
+        if (dev.nexus.service.db.TokenStore.SCOPE_BOARD_READ.equals(RequestContext.scope())
+                && !BoardReadGuard.admits(exchange.getRequestMethod(), exchange.getRequestURI())) {
+            HttpUtil.send(exchange, 403, BoardReadGuard.REFUSAL_BODY);
+            return;
+        }
+
         String path = exchange.getRequestURI().getPath();
         // Strip prefix /v1/memory  → /put, /get, etc.
         String op = path.replaceFirst("^/v1/memory", "");
@@ -336,7 +344,9 @@ public final class MemoryHandler implements HttpHandler {
         } else {
             String project = requireParam(params, "project");
             String title   = requireParam(params, "title");
-            row = repo.findByTitle(tenant, project, title);
+            // nexus-kp0xx: a board-read credential is read-only, so its /get records no access (/all and /list never do).
+            boolean track = !dev.nexus.service.db.TokenStore.SCOPE_BOARD_READ.equals(RequestContext.scope());
+            row = repo.findByTitle(tenant, project, title, track);
         }
 
         if (row.isEmpty()) {

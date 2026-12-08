@@ -54,6 +54,24 @@ final class PciAnchorReads {
         }
     }
 
+    /** What a fresh anchor of a built or REINDEXed index records: the rows its predicate selects and its size. */
+    record Figures(long rows, long bytes) { }
+
+    /**
+     * The figures of the index {@code build} names, in the counting transaction ({@code lockTimeout} bounds a lock on the index),
+     * or {@code null} when the index went away.
+     */
+    static Figures figures(DSLContext tx, PciCatalog.Leaf leaf, int dim, PciReconcilePlanner.Build build, String lockTimeout) {
+        dev.nexus.service.db.PgSession.setLocal(tx, "lock_timeout", lockTimeout);
+        IndexFacts facts = indexFacts(tx, leaf.schema(), build.name());
+        if (facts == null) {
+            return null;
+        }
+        long rows = build.byId() ? countRowsById(tx, leaf.model(), leaf.tenant(), build.collectionId())
+            : countRows(tx, dim, leaf.model(), leaf.tenant(), build.collection());
+        return new Figures(rows, facts.bytes());
+    }
+
     /** The anchor text and size of {@code schema.indexName}, or {@code null} when no such index exists (it went away). */
     static IndexFacts indexFacts(DSLContext tx, String schema, String indexName) {
         Field<Object> oid = DSL.field(DSL.name("c", "oid"));

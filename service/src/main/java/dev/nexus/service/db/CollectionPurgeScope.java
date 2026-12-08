@@ -21,8 +21,8 @@ import static dev.nexus.service.jooq.nexus.Tables.TOPIC_ASSIGNMENTS;
  * Which rows a collection delete removes from each content table (RDR-229 P3.5a, bead nexus-p2m1x.23; linda's ruling of
  * 2026-11-23, option (b) for the delete of a retired label).
  *
- * <p>Before gate 3 a delete is scoped by the name columns, as it always was. From gate 3 a delete resolves the label to its
- * registry row first and removes only the rows that carry that row's {@code collection_id}, then the row: a name column can
+ * <p>A delete resolves the label to its registry row first (id-only since P4.0 stage B: the boot floor serves no route before gate 3
+ * latches, and P4.1 drops the name columns, so no reader here names one; the {@code gate3Holds} argument is not read) and removes only the rows that carry that row's {@code collection_id}, then the row: a name column can
  * hold a label that another row (one a one-row rename moved on) now answers to, so the name would reach content that is not the
  * deleted collection's. A label with no registry row has no id to scope by, so it removes nothing from any content table (the
  * same empty answer an unknown label gets), whatever the name columns say.
@@ -33,34 +33,24 @@ import static dev.nexus.service.jooq.nexus.Tables.TOPIC_ASSIGNMENTS;
 final class CollectionPurgeScope {
 
     private final String name;
-    private final boolean byId;
     private final Long id;
 
-    private CollectionPurgeScope(String name, boolean byId, Long id) {
+    private CollectionPurgeScope(String name, Long id) {
         this.name = name;
-        this.byId = byId;
         this.id = id;
     }
 
-    /** Before gate 3: the name columns. */
-    static CollectionPurgeScope byName(String name) {
-        return new CollectionPurgeScope(name, false, null);
-    }
-
-    /** From gate 3: the id columns, of {@code id} ({@code null}: no registry row, so no row matches). */
+    /** The id columns, of {@code id} ({@code null}: no registry row, so no row matches). */
     static CollectionPurgeScope byId(String name, Long id) {
-        return new CollectionPurgeScope(name, true, id);
+        return new CollectionPurgeScope(name, id);
     }
 
     /**
-     * The scope of one delete attempt: the name columns while {@code gate3Holds} is false; from gate 3 the id of the row the
+     * The scope of one delete attempt: the id of the row the
      * delete acts on, which is {@code onlyId} when the request named the row by its id, else the registry row of {@code name}
      * (the live one first, else the newest tombstone: {@link CollectionRegistry#labelResolutionOrder()}).
      */
     static CollectionPurgeScope resolve(DSLContext ctx, boolean gate3Holds, String tenant, String name, Long onlyId) {
-        if (!gate3Holds) {
-            return byName(name);
-        }
         if (onlyId != null) {
             return byId(name, onlyId);
         }
@@ -78,57 +68,55 @@ final class CollectionPurgeScope {
 
     /** True when this delete has no id to scope by and so removes nothing. */
     boolean matchesNothing() {
-        return byId && id == null;
+        return id == null;
     }
 
+    /** Always true: a delete is scoped by id (kept for the callers that asked). */
     boolean scopedById() {
-        return byId;
+        return true;
     }
 
     Long id() {
         return id;
     }
 
-    private Condition of(org.jooq.Field<String> nameColumn, org.jooq.Field<Long> idColumn) {
-        if (!byId) {
-            return nameColumn.eq(name);
-        }
+    private Condition of(org.jooq.Field<Long> idColumn) {
         return id == null ? DSL.falseCondition() : idColumn.eq(id);
     }
 
     Condition topicAssignments() {
-        return of(TOPIC_ASSIGNMENTS.SOURCE_COLLECTION, TOPIC_ASSIGNMENTS.SOURCE_COLLECTION_ID);
+        return of(TOPIC_ASSIGNMENTS.SOURCE_COLLECTION_ID);
     }
 
     Condition chunks() {
-        return of(CHUNKS.COLLECTION, CHUNKS.COLLECTION_ID);
+        return of(CHUNKS.COLLECTION_ID);
     }
 
     Condition manifest() {
-        return of(CATALOG_DOCUMENT_CHUNKS.COLLECTION, CATALOG_DOCUMENT_CHUNKS.COLLECTION_ID);
+        return of(CATALOG_DOCUMENT_CHUNKS.COLLECTION_ID);
     }
 
     Condition topics() {
-        return of(TOPICS.COLLECTION, TOPICS.COLLECTION_ID);
+        return of(TOPICS.COLLECTION_ID);
     }
 
     Condition taxonomyMeta() {
-        return of(TAXONOMY_META.COLLECTION, TAXONOMY_META.COLLECTION_ID);
+        return of(TAXONOMY_META.COLLECTION_ID);
     }
 
     Condition centroids() {
-        return of(TAXONOMY_CENTROIDS.COLLECTION, TAXONOMY_CENTROIDS.COLLECTION_ID);
+        return of(TAXONOMY_CENTROIDS.COLLECTION_ID);
     }
 
     Condition aspects() {
-        return of(DOCUMENT_ASPECTS.COLLECTION, DOCUMENT_ASPECTS.COLLECTION_ID);
+        return of(DOCUMENT_ASPECTS.COLLECTION_ID);
     }
 
     Condition highlights() {
-        return of(DOCUMENT_HIGHLIGHTS.COLLECTION, DOCUMENT_HIGHLIGHTS.COLLECTION_ID);
+        return of(DOCUMENT_HIGHLIGHTS.COLLECTION_ID);
     }
 
     Condition documents() {
-        return of(CATALOG_DOCUMENTS.PHYSICAL_COLLECTION, CATALOG_DOCUMENTS.PHYSICAL_COLLECTION_ID);
+        return of(CATALOG_DOCUMENTS.PHYSICAL_COLLECTION_ID);
     }
 }

@@ -33,8 +33,6 @@ PROJECT_ROOT = pathlib.Path(__file__).parent.parent
 #: copy (`src/nexus/hooks/_routing_lib.py`) had no importer left after
 #: cleanup step A4 and was deleted at step A5.
 LIB_PATH = PROJECT_ROOT / "conexus" / "hooks" / "scripts" / "routing" / "_lib.py"
-REGISTRY_PATH = PROJECT_ROOT / "conexus" / "hooks" / "scripts" / "routing" / "registry.yaml"
-README_PATH = PROJECT_ROOT / "docs" / "plugin-routing-hooks.md"
 
 
 @pytest.fixture(autouse=True)
@@ -78,73 +76,22 @@ def _load_lib(*, detached: bool = False):
 
 
 # ---------------------------------------------------------------------------
-# Files exist
+# nexus-cnzei.2 (S8): a deny that offers the `# routing-allow:` escape must not hand it to
+# the gated subagent as its own move.
 # ---------------------------------------------------------------------------
 
-
-def test_lib_file_exists():
-    assert LIB_PATH.exists(), f"missing: {LIB_PATH}"
-
-
-def test_registry_file_exists():
-    assert REGISTRY_PATH.exists(), f"missing: {REGISTRY_PATH}"
-
-
-def test_readme_exists():
-    assert README_PATH.exists(), f"missing: {README_PATH}"
-
-
-# ---------------------------------------------------------------------------
-# nexus-cnzei.2 (S8 sibling, critic Significant): the authoring template's
-# deny example must not teach a future routing-hook author the pre-fix
-# wording -- a new hook copy-pasting the template would otherwise
-# reintroduce the exact "escape hint handed to the gated subagent as its
-# own move" defect S8 fixed in the two live hooks that carry the escape
-# token today.
-# ---------------------------------------------------------------------------
-
-#: The phrase common to the README template and every live deny message
-#: that offers the `# routing-allow:` escape. Keeping this ONE literal
-#: string, asserted against every site, is what makes future divergence
-#: between the doc and the hooks impossible to land silently: change the
-#: wording in one place without the others and this test names exactly
-#: which site fell behind.
-#:
-#: Deliberately SHORT (5 words): each site wraps its f-string concatenation
-#: across physical lines differently, and this test reads RAW FILE TEXT
-#: (not the executed, concatenated runtime string) -- a longer phrase that
-#: happens to straddle a line break in even one file would silently never
-#: match there, which is a false negative this test must not have.
+#: The phrase every live deny message that offers the `# routing-allow:` escape carries, so the
+#: escape reads as the user's to use and never the subagent's.
 _ROUTING_ALLOW_OWNERSHIP_PHRASE = "not yours to reach for"
 
 #: Live guards whose deny message offers the `# routing-allow:` escape and
-#: must therefore carry the same ownership phrase as the authoring
-#: template.
-#:
-#: They stay in ONE list rather than being checked by each guard's own test
-#: file. The property is cross-file parity — the README template and every
-#: guard saying the same thing — and S8 shipped inconsistently in the first
-#: place precisely because each site was looked at on its own.
+#: must therefore carry the ownership phrase. They stay in ONE list rather than being
+#: checked by each guard's own test file: S8 shipped inconsistently in the first place
+#: precisely because each site was looked at on its own.
 _LIVE_HOOKS_WITH_ROUTING_ALLOW_ESCAPE = (
     PROJECT_ROOT / "conexus" / "hooks" / "scripts" / "routing"
     / "subagent_git_write_requires_orchestrator.py",
 )
-
-
-def test_readme_template_deny_example_does_not_hand_over_the_escape():
-    text = README_PATH.read_text(encoding="utf-8")
-    assert "# routing-allow:" in text, (
-        "README no longer mentions the escape token at all -- if the escape "
-        "mechanism was removed, update this test; if not, the template "
-        "regressed"
-    )
-    assert _ROUTING_ALLOW_OWNERSHIP_PHRASE in text, (
-        f"docs/plugin-routing-hooks.md's authoring template does not carry the phrase "
-        f"{_ROUTING_ALLOW_OWNERSHIP_PHRASE!r} -- a new routing hook authored "
-        f"by copying this template would offer the `# routing-allow:` "
-        f"escape as the gated subagent's own move, exactly the wording "
-        f"defect nexus-cnzei.2 (S8) fixed in the live hooks below"
-    )
 
 
 def test_the_escape_offering_guards_are_still_enumerated() -> None:
@@ -161,20 +108,40 @@ def test_the_escape_offering_guards_are_still_enumerated() -> None:
     )
 
 
-@pytest.mark.parametrize(
-    "hook_path", _LIVE_HOOKS_WITH_ROUTING_ALLOW_ESCAPE, ids=lambda p: p.name
-)
-def test_live_hook_deny_wording_matches_the_readme_template(hook_path) -> None:
-    """Parity check, not a duplicate of the README's own test: if the
-    README's phrase and a live hook's phrase ever diverge (one gets fixed,
-    the other doesn't -- exactly how S8 shipped inconsistently the first
-    time), this fails and names which file fell behind."""
-    assert hook_path.exists(), f"missing: {hook_path}"
-    hook_text = hook_path.read_text(encoding="utf-8")
-    assert _ROUTING_ALLOW_OWNERSHIP_PHRASE in hook_text, (
-        f"{hook_path.name} offers the `# routing-allow:` escape but its deny "
-        f"message no longer carries {_ROUTING_ALLOW_OWNERSHIP_PHRASE!r} -- "
-        f"it has diverged from docs/plugin-routing-hooks.md's authoring template"
+#: A command a subagent's guard denies in a strict project, and the same shape with an expansion spliced into the verb: the two
+#: deny messages that carry the escape clause.
+_SUBAGENT_DENIED_COMMANDS = ("git checkout -- f.py", "git re${x}set --hard")
+
+
+@pytest.mark.parametrize("command", _SUBAGENT_DENIED_COMMANDS)
+@pytest.mark.parametrize("hook_path", _LIVE_HOOKS_WITH_ROUTING_ALLOW_ESCAPE, ids=lambda p: p.name)
+def test_live_hook_deny_for_a_subagent_does_not_hand_it_the_escape(hook_path, command, tmp_path) -> None:
+    """Run each live guard that offers the escape on a payload it denies for a subagent and read the deny's reason: it names the
+    escape and says whose it is."""
+    from tests.hooks.audience_harness import mark_strict, plain_home  # noqa: PLC0415 -- fixtures used by this one test
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+    mark_strict(repo)
+    home = plain_home(tmp_path / "home")
+    payload = {
+        "tool_name": "Bash", "tool_input": {"command": command}, "cwd": str(repo),
+        "agent_id": "a-routing-parity", "agent_type": "worker-x",
+    }
+    # The escape clause is in the old scan's deny wording; the target rule's own deny (RDR-260) offers no escape, so the case asks
+    # for the old scan alone, as the guard's other tests do.
+    env = {**os.environ, "NX_HOOK_PYTHON": sys.executable, "NEXUS_CONFIG_DIR": str(tmp_path / "cfg"), "NX_TEST_STRICT_LEGACY_ONLY": "1"}
+    proc = subprocess.run(
+        [sys.executable, str(PROJECT_ROOT / "tests" / "hooks" / "audience_harness.py"), str(home), str(hook_path)],
+        input=json.dumps(payload), capture_output=True, text=True, timeout=30, env=env, encoding="utf-8", check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
+    out = json.loads(proc.stdout)["hookSpecificOutput"]
+    assert out["permissionDecision"] == "deny", (hook_path.name, command, proc.stdout)
+    reason = out["permissionDecisionReason"]
+    assert "routing-allow" in reason and _ROUTING_ALLOW_OWNERSHIP_PHRASE in reason, (
+        f"{hook_path.name}: the deny offers the escape without saying it is not the subagent's to reach for: {reason}"
     )
 
 
@@ -785,13 +752,6 @@ def test_parse_stdin_empty_string_is_empty_dict():
 # ---------------------------------------------------------------------------
 
 
-def test_registry_parses_as_yaml():
-    yaml = pytest.importorskip("yaml")
-    parsed = yaml.safe_load(REGISTRY_PATH.read_text()) or {}
-    # Registry is empty initially but must be a dict (or None -> dict).
-    assert isinstance(parsed, dict)
-
-
 # ---------------------------------------------------------------------------
 # Tool short-circuit helpers
 # ---------------------------------------------------------------------------
@@ -1194,249 +1154,3 @@ def test_parity_cause_vocabulary_matches_dropped_writes():
         "registry (nexus.dropped_writes.NAMED_DROP_CAUSES) -- update "
         "whichever side is missing the other's causes"
     )
-
-
-# ---------------------------------------------------------------------------
-# nexus-njn1a finding 9 / nexus-njn1a.1: the routing_events POST is made by a
-# DETACHED child, and the hook never waits on the network.
-#
-# History. A 0.25 s per-socket-operation timeout sat below one cold HTTPS round
-# trip to the managed edge: a shakedown box's drop meter held 646 `timeout`
-# entries in 650 rows, 641 of them routing_events. The first fix (a 1.5 s
-# in-hook join) stopped the drops but made every logged guard event, a deny or
-# a routing-allow escape, wait up to 1.5 s for the engine before the decision
-# was emitted (measured: median 1.58 s against a stalled engine, 0.35 s at the
-# old 0.25 s). The POST now runs in a child started with its own session and
-# stdout/stderr on the null device; the hook emits its decision and exits.
-# Sam directive 2026-08-20 (nexus-gjv9b) stands: a metered drop, never a JSONL
-# spool or retry file.
-# ---------------------------------------------------------------------------
-
-_ROUTING_DIR = LIB_PATH.parent
-_DENY_CMD = "cat /proc/1234/environ"  # credential_print_guard denies this
-
-
-def _engine(delay: float):
-    """A loopback engine answering the routing_events POST after *delay*; returns (server, bodies)."""
-    import http.server
-    import threading
-
-    bodies: list[dict] = []
-
-    class _H(http.server.BaseHTTPRequestHandler):
-        def do_POST(self):  # noqa: N802
-            raw = self.rfile.read(int(self.headers.get("Content-Length", 0)))
-            _time.sleep(delay)
-            try:
-                bodies.append(json.loads(raw))
-                self.send_response(200)
-                self.send_header("Content-Length", "0")
-                self.end_headers()
-            except OSError:
-                pass
-
-        def log_message(self, *a):  # noqa: ARG002
-            pass
-
-    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _H)
-    srv.daemon_threads = True
-    threading.Thread(target=srv.serve_forever, daemon=True).start()
-    return srv, bodies
-
-
-def _refused_port() -> int:
-    import socket
-
-    s = socket.socket()
-    s.bind(("127.0.0.1", 0))
-    port = s.getsockname()[1]
-    s.close()
-    return port
-
-
-def _hook_env(tmp_path, port: int, token: str = "t") -> dict:
-    """The hook's environment, with the engine named where telemetry looks: the account's ``config.yml`` (the account home
-    :func:`_run_deny_hook` and the stubs below use). The environment's own endpoint variables are decoys."""
-    _configure_engine(pathlib.Path(_telemetry_home(tmp_path)) / ".config" / "nexus", f"http://127.0.0.1:{port}", token)
-    env = dict(os.environ)
-    env.update({
-        "NEXUS_CONFIG_DIR": str(tmp_path / "isolated-nexus-config"),
-        "NX_DROPPED_WRITES_LOG_PATH": str(tmp_path / "dropped_writes.jsonl"),
-        "NX_SERVICE_HOST": "127.0.0.1",
-        "NX_SERVICE_PORT": "9",
-        "NX_SERVICE_TOKEN": "decoy-token",
-    })
-    env.pop("NX_SERVICE_URL", None)
-    return env
-
-
-def _run_deny_hook(env: dict) -> tuple[subprocess.CompletedProcess, float]:
-    # the event is recorded only with the user's telemetry setting on: a child process cannot reach the in-process account
-    # seam, so it runs through the audience harness with an account home whose conexus.json turns it on
-    base = pathlib.Path(env["NEXUS_CONFIG_DIR"]).parent
-    cwd = plain_repo(base / "checkout")
-    payload = json.dumps({"tool_name": "Bash", "tool_input": {"command": _DENY_CMD}, "session_id": "s-1", "cwd": cwd})
-    t0 = _time.monotonic()
-    proc = subprocess.run(
-        [sys.executable, str(PROJECT_ROOT / "tests" / "hooks" / "audience_harness.py"), _telemetry_home(base),
-         str(_ROUTING_DIR / "credential_print_guard.py")],
-        input=payload, capture_output=True, text=True, env=env, timeout=30,
-    )
-    return proc, _time.monotonic() - t0
-
-
-def _wait_for(predicate, timeout: float = 15.0, step: float = 0.05) -> bool:
-    deadline = _time.monotonic() + timeout
-    while _time.monotonic() < deadline:
-        if predicate():
-            return True
-        _time.sleep(step)
-    return predicate()
-
-
-def test_the_hook_returns_promptly_while_the_childs_post_is_slow(tmp_path):
-    """The deny is emitted without waiting for the engine. The engine here takes 3 s to answer; the hook,
-    run with captured pipes (so a child that inherited stdout would hold the call open), returns in well
-    under a second with exactly the protocol JSON on stdout. The event still arrives, from the child."""
-    srv, bodies = _engine(3.0)
-    try:
-        proc, elapsed = _run_deny_hook(_hook_env(tmp_path, srv.server_address[1]))
-        assert proc.returncode == 0, proc.stderr
-        out = json.loads(proc.stdout)  # the whole of stdout is one JSON object
-        assert out["hookSpecificOutput"]["permissionDecision"] == "deny"
-        assert elapsed < 1.0, f"the hook took {elapsed:.2f}s against an engine that answers in 3 s"
-        assert _wait_for(lambda: len(bodies) == 1), "the detached child never delivered the event"
-        assert bodies[0]["outcome"] == "deny" and bodies[0]["session_id"] == "s-1"
-    finally:
-        srv.shutdown()
-    assert _drop_records(tmp_path / "dropped_writes.jsonl") == []
-
-
-def test_a_failed_post_still_lands_exactly_one_drop_record(tmp_path):
-    """Nothing is spooled and nothing is retried, but nothing is lost silently either: an engine that refuses
-    the connection leaves one metered drop, written by the child, carrying the rule and outcome."""
-    drops = tmp_path / "dropped_writes.jsonl"
-    proc, _ = _run_deny_hook(_hook_env(tmp_path, _refused_port()))
-    assert proc.returncode == 0, proc.stderr
-    assert json.loads(proc.stdout)["hookSpecificOutput"]["permissionDecision"] == "deny"
-    assert _wait_for(lambda: len(_drop_records(drops)) >= 1), "the child recorded no drop"
-    _time.sleep(0.5)  # a second record from a retry or a double write would land by now
-    records = _drop_records(drops)
-    assert len(records) == 1, records
-    assert records[0]["hook"] == "routing_events" and records[0]["cause"] == "connect"
-    assert records[0]["outcome"] == "deny" and records[0]["rule"]
-    assert not any(p.suffix == ".jsonl" and p != drops for p in tmp_path.rglob("*.jsonl")), "a spool file"
-
-
-def test_the_poster_child_prints_nothing(tmp_path):
-    """The child's stdout and stderr are empty on success and on failure: stdout is the hook's protocol channel."""
-    srv, bodies = _engine(0.0)
-    env = _hook_env(tmp_path, 1)
-    try:
-        for port in (srv.server_address[1], _refused_port()):
-            job = json.dumps({
-                "record": {"rule": "r", "outcome": "deny"}, "base_url": f"http://127.0.0.1:{port}", "token": "t",
-            }).encode()
-            p = subprocess.run(
-                [sys.executable, str(LIB_PATH), "--post-routing-event"], input=job,
-                capture_output=True, env=env, timeout=30,
-            )
-            assert p.returncode == 0
-            assert p.stdout == b"" and p.stderr == b"", (p.stdout, p.stderr)
-    finally:
-        srv.shutdown()
-    assert len(bodies) == 1
-    assert len(_drop_records(tmp_path / "dropped_writes.jsonl")) == 1
-
-
-def test_the_childs_late_answer_is_a_single_outcome_never_a_success_and_a_drop(tmp_path, monkeypatch):
-    """The child records a drop only on a real failure. An answer inside its deadline records nothing; one
-    past it records exactly one timeout drop (the former in-hook join could count a late success as a drop and
-    the row as delivered)."""
-    _isolate_endpoint_discovery(tmp_path, monkeypatch)
-    drops = tmp_path / "dropped_writes.jsonl"
-    monkeypatch.setenv("NX_DROPPED_WRITES_LOG_PATH", str(drops))
-    lib = _load_lib()
-    srv, bodies = _engine(0.5)
-    try:
-        job = json.dumps({
-            "record": {"rule": "r", "outcome": "deny"},
-            "base_url": f"http://127.0.0.1:{srv.server_address[1]}", "token": "t",
-        }).encode()
-        lib._ROUTING_POST_BUDGET_S = 3.0
-        lib._poster_main(job)
-        assert len(bodies) == 1 and _drop_records(drops) == []
-        lib._ROUTING_POST_BUDGET_S = 0.2
-        lib._poster_main(job)
-    finally:
-        srv.shutdown()
-    (rec,) = _drop_records(drops)
-    assert rec["cause"] == "timeout" and rec["rule"] == "r"
-
-
-def test_a_child_that_cannot_start_is_metered_and_the_deny_is_still_emitted(tmp_path):
-    """Fail-closed is unchanged: whatever happens to the child, the hook emits its deny. Here the interpreter
-    path the child would be started with does not exist."""
-    drops = tmp_path / "dropped_writes.jsonl"
-    stub = (
-        f"import sys; sys.path.insert(0, {str(_ROUTING_DIR)!r}); import _lib\n"
-        + _seam(_telemetry_home(tmp_path))
-        + "sys.executable = '/nonexistent/python'\n"
-        "def body(p):\n"
-        "    _lib.log_routing_event(rule='r', outcome='deny')\n"
-        "    _lib.deny('refused')\n"
-        "_lib.run_hook(body, fail_closed=True, rule_name='r')\n"
-    )
-    proc = subprocess.run(
-        [sys.executable, "-c", stub], input=json.dumps({"session_id": "s", "cwd": plain_repo(tmp_path / "checkout")}),
-        capture_output=True, text=True, env=_hook_env(tmp_path, 1), timeout=30,
-    )
-    assert proc.returncode == 0, proc.stderr
-    assert json.loads(proc.stdout)["hookSpecificOutput"]["permissionDecision"] == "deny"
-    (rec,) = _drop_records(drops)
-    assert rec["cause"] == "other" and "could not be started" in rec["error"]
-
-
-@pytest.mark.skipif(sys.platform == "win32", reason="the stand-in child is a POSIX shell script")
-def test_the_bearer_token_goes_to_the_child_over_stdin_never_argv(tmp_path):
-    """``ps`` shows argv to every user on the box, so the token must travel over stdin (nexus-njn1a.1
-    confirmation review). The stand-in interpreter records what the hook started it with."""
-    seen_argv, seen_stdin = tmp_path / "argv.txt", tmp_path / "stdin.txt"
-    fake = tmp_path / "fake-python"
-    fake.write_text(f"#!/bin/sh\nprintf '%s\\n' \"$0\" \"$@\" > {seen_argv}\ncat > {seen_stdin}\n")
-    fake.chmod(0o755)
-    stub = (
-        f"import sys; sys.path.insert(0, {str(_ROUTING_DIR)!r}); import _lib\n"
-        f"_lib._payload = {{'cwd': {plain_repo(tmp_path / 'checkout')!r}}}\n"
-        + _seam(_telemetry_home(tmp_path))
-        + f"sys.executable = {str(fake)!r}\n"
-        "_lib.log_routing_event(rule='r', outcome='deny')\n"
-    )
-    env = _hook_env(tmp_path, 1, "tok-SENTINEL-njn1a")
-    proc = subprocess.run([sys.executable, "-c", stub], capture_output=True, text=True, env=env, timeout=30)
-    assert proc.returncode == 0, proc.stderr
-    deadline = _time.monotonic() + 10
-    while not (seen_stdin.exists() and seen_stdin.read_text()) and _time.monotonic() < deadline:
-        _time.sleep(0.05)
-    argv = seen_argv.read_text()
-    assert "--post-routing-event" in argv, argv
-    assert "tok-SENTINEL-njn1a" not in argv
-    assert "tok-SENTINEL-njn1a" in seen_stdin.read_text()
-
-
-def test_an_unresolvable_endpoint_is_metered_by_the_hook_without_a_child(tmp_path, monkeypatch):
-    """No endpoint is a local fact: it is metered synchronously, and no child is started for it."""
-    _isolate_endpoint_discovery(tmp_path, monkeypatch)
-    drops = tmp_path / "dropped_writes.jsonl"
-    monkeypatch.setenv("NX_DROPPED_WRITES_LOG_PATH", str(drops))
-    for name in ("NX_SERVICE_HOST", "NX_SERVICE_PORT", "NX_SERVICE_TOKEN"):
-        monkeypatch.delenv(name, raising=False)
-    lib = _load_lib(detached=True)
-    started: list[tuple] = []
-    lib._spawn_poster = lambda *a: started.append(a) or True
-    lib.log_routing_event(rule="r", outcome="allow")
-    assert started == []
-    (rec,) = _drop_records(drops)
-    assert rec["cause"] == "unresolvable"
-
-

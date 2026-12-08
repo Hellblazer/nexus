@@ -81,6 +81,10 @@ def _raise_fenced_refusal(exc: httpx.HTTPStatusError) -> NoReturn:
     re-raises the bare ``HTTPStatusError`` unchanged. 400 and the integrity
     409 get the two classes above. Anything else is re-raised as it came.
     """
+    from nexus.collection_errors import RetiredNoSuccessorError  # noqa: PLC0415 — deferred: keep this store's import surface light
+
+    if isinstance(exc, RetiredNoSuccessorError):
+        raise exc  # RDR-229 R7: a write to a retired collection with no live successor keeps its own message
     status = exc.response.status_code
     if status in (403, 404):
         _raise_typed(exc)
@@ -228,6 +232,7 @@ class HttpDocumentAspectsStore(RawHandleGuardMixin, RefreshableHttpStoreMixin):
         *,
         claim_id: str | None = None,
         claimant: str | None = None,
+        collection_id: int | None = None,
     ) -> bool:
         """Persist *record* — complete overwrite if the key already exists.
 
@@ -244,10 +249,14 @@ class HttpDocumentAspectsStore(RawHandleGuardMixin, RefreshableHttpStoreMixin):
         :class:`ClaimTaskMismatchError` (403), :class:`AspectUpsertBadRequestError`
         (400) and :class:`AspectUpsertConflictError` (409 integrity). A
         retired collection name is still
-        :class:`~nexus.collection_errors.SupersededCollectionWriteError`.
-        None of them is retried here, and none leaves a row written. Only
-        the fenced call translates; an unfenced refusal is the bare
+        :class:`~nexus.collection_errors.SupersededCollectionWriteError`. None of them is retried here, and none
+        leaves a row written. Only the fenced call translates; an unfenced refusal is the bare
         ``httpx.HTTPStatusError`` it always was.
+
+        RDR-229 P4.0: with *collection_id* the body names the collection by its registry id and carries no label, so
+        the engine writes under the label the row holds now and this client registers nothing: a rename that landed after the
+        id was read is followed, where the old label would be registered again. A deleted collection answers a bare 404
+        ``unknown_collection_id`` (before the claim fence); the worker consumes that task as moot.
         """
         if (claim_id is None) != (claimant is None) or (
             claim_id is not None and not (claim_id and claimant)
@@ -281,11 +290,16 @@ class HttpDocumentAspectsStore(RawHandleGuardMixin, RefreshableHttpStoreMixin):
             body["claim_id"] = claim_id
             body["claimant"] = claimant
         try:
-            r = write_with_registration_retry(
-                record.collection,
-                lambda: self._post("/upsert", body),
-                registrar=self._catalog_registrar,
-            )
+            if collection_id is not None:
+                body.pop("collection")
+                body["collection_id"] = collection_id
+                r = self._post("/upsert", body)
+            else:
+                r = write_with_registration_retry(
+                    record.collection,
+                    lambda: self._post("/upsert", body),
+                    registrar=self._catalog_registrar,
+                )
         except httpx.HTTPStatusError as exc:
             if claim_id is None:
                 raise

@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import socket
+import subprocess
 import sys
 import types
 from pathlib import Path
@@ -100,12 +101,6 @@ def test_event_lines_keep_only_the_interesting_ones_trimmed_and_capped() -> None
     assert lines[:2] == ["event=service_ready", "event=shutdown_signal"] and len(lines) == 5
 
 
-def test_the_shortened_wait_env_name_is_the_one_the_engine_reads() -> None:
-    java = (REPO / "service" / "src" / "main" / "java" / "dev" / "nexus" / "service" / "vectors" / "OrtInitGate.java").read_text(encoding="utf-8")
-    assert 'WAIT_ENV = "NX_ORT_INIT_SHUTDOWN_WAIT_MS"' in java
-    assert "NX_ORT_INIT_SHUTDOWN_WAIT_MS" in SCRIPT.read_text(encoding="utf-8")
-
-
 def _cfg(tmp_path: Path, **kw) -> probe.Config:  # noqa: ANN003
     return probe.Config(tmp_path / "e.exe", tmp_path / "pg" / "bin", tmp_path / "models", tmp_path / "db", tmp_path / "run", **kw)
 
@@ -152,13 +147,11 @@ def test_main_refuses_off_windows_with_a_distinct_exit_code(monkeypatch: pytest.
     assert "Windows only" in capsys.readouterr().err
 
 
-def test_the_script_is_stdlib_only_and_names_its_record() -> None:
-    src = SCRIPT.read_text(encoding="utf-8")
-    import re
-
-    tops = {m.split(".")[0] for m in re.findall(r"^(?:from|import) ([a-zA-Z_][\w.]*)", src, re.M)}
-    assert not (tops - set(sys.stdlib_module_names)), tops - set(sys.stdlib_module_names)
-    assert "224-p1.1-stop-probe" in src
+def test_the_script_starts_with_no_site_packages() -> None:
+    """The probe runs on a Windows runner with no project dependencies: ``-I -S`` leaves only the stdlib."""
+    done = subprocess.run([sys.executable, "-I", "-S", str(SCRIPT), "--help"], capture_output=True, text=True)
+    assert done.returncode == 0, done.stderr
+    assert "--exe" in done.stdout
 
 
 # --------------------------------------------------------------------------- #

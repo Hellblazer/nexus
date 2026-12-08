@@ -4,6 +4,8 @@ package dev.nexus.service.datamove;
 
 import dev.nexus.service.db.AdminConnection;
 import dev.nexus.service.db.AdminDdlSession;
+import org.jooq.DSLContext;
+import org.jooq.impl.DSL;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -120,5 +122,22 @@ public final class Gate3Latch {
                 wait = wait.multipliedBy(2).compareTo(max) > 0 ? max : wait.multipliedBy(2);
             }
         }
+    }
+
+    /**
+     * The gate 3 latch row is present, read on the caller's own context: the one read of the latch table for a reader outside this class's boot
+     * read (the registry's form, the P4.1 drop pass's conditions). A table that is absent, or that the session cannot read, is no latch, so a
+     * reader that cannot see the latch treats gate 3 as not held. Read only: the latch is written once, by the completion check, and never changed.
+     */
+    public static boolean rowPresent(DSLContext ctx) {
+        boolean table = Boolean.TRUE.equals(ctx.select(DSL.field(DSL.function("to_regclass", Object.class, DSL.inline("nexus.rdr229_gate_latch")).isNotNull()))
+            .fetchOne(0, Boolean.class));
+        if (!table) {
+            return false;
+        }
+        boolean readable = Boolean.TRUE.equals(ctx.select(DSL.function("has_table_privilege", Boolean.class, DSL.inline("nexus.rdr229_gate_latch"), DSL.inline("SELECT")))
+            .fetchOne(0, Boolean.class));
+        return readable && ctx.fetchExists(DSL.selectOne().from(DSL.table(DSL.name("nexus", "rdr229_gate_latch")))
+            .where(DSL.field(DSL.name("gate"), String.class).eq(CompletionCheck.GATE3)));
     }
 }

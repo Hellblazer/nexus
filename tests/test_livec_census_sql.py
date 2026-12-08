@@ -160,10 +160,6 @@ def substrate_state() -> dict:
     return ensure_engine()
 
 
-def test_livec_census_sql_file_exists() -> None:
-    assert _SQL_PATH.is_file(), f"census script missing: {_SQL_PATH}"
-
-
 def test_livec_census_classifies_each_cause_and_scopes_by_tenant(
     t2_service_env: str, substrate_state: dict, monkeypatch: pytest.MonkeyPatch,
 ) -> None:

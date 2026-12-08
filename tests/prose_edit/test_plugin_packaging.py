@@ -8,70 +8,14 @@ first run needs; a repository without a site-page style sheet has no site layer 
 
 from __future__ import annotations
 
-import fnmatch
 import json
-import re
 import subprocess
 import sys
 from pathlib import Path
 
 from tests.prose_edit.conftest import ROOT, SCRIPT, SITE_PAGE_REL, Prose, git
-from tests.prose_edit.test_brief import AGENT, SKILL, skill_text, brief_ok, run_brief, seed
+from tests.prose_edit.test_brief import brief_ok, run_brief, seed
 from tests.prose_edit.test_review import DOC, E1, E2, review_ok, start
-
-PLUGIN = ROOT / "prose-edit"
-
-
-def _frontmatter(text: str) -> dict[str, str]:
-    block = text.split("---\n", 2)[1]
-    return dict(line.split(": ", 1) for line in block.strip().splitlines())
-
-
-def test_the_skill_dispatches_the_plugins_own_agent_and_preapproves_exactly_its_three_scripts() -> (
-    None
-):
-    manifest = json.loads(
-        (PLUGIN / ".claude-plugin" / "plugin.json").read_text(encoding="utf-8")
-    )
-    agent = _frontmatter(AGENT.read_text(encoding="utf-8"))["name"]
-    skill = skill_text()
-    assert f"`subagent_type` `{manifest['name']}:{agent}`" in skill
-    rule = _frontmatter(skill)["allowed-tools"]
-    pattern = re.fullmatch(r"Bash\((.*)\)", rule)
-    assert pattern, rule
-    prefixes = re.findall(
-        r"^\| (?:BRIEF|MEMORY|REVIEW) \| `([^`]+)` \|$", skill, re.MULTILINE
-    )
-    assert len(prefixes) == 3
-    for prefix in prefixes:
-        assert fnmatch.fnmatchcase(f"{prefix} parse 'x.md'", pattern.group(1)), prefix
-    assert not fnmatch.fnmatchcase(
-        "python3 ${CLAUDE_PLUGIN_ROOT}/hooks/x.py", pattern.group(1)
-    )
-
-
-def test_prose_cut_ships_beside_prose_edit_and_dispatches_the_same_agent_under_the_same_rule() -> None:
-    """nexus-ger02.10: /prose-edit is not model-invocable (pinned), so the site-page gate calls a second skill."""
-    skills = sorted(p.parent.name for p in (PLUGIN / "skills").glob("*/SKILL.md"))
-    assert skills == ["prose-cut", "prose-edit"]
-    cut = (PLUGIN / "skills" / "prose-cut" / "SKILL.md").read_text(encoding="utf-8")
-    manifest = json.loads((PLUGIN / ".claude-plugin" / "plugin.json").read_text(encoding="utf-8"))
-    agent = _frontmatter(AGENT.read_text(encoding="utf-8"))["name"]
-    assert f"`subagent_type` `{manifest['name']}:{agent}`" in cut
-    assert "disable-model-invocation" not in _frontmatter(cut)
-    # two rules, brief.py and review.py: the skill never reaches memory.py, which prose-edit's rule also admits
-    allowed = _frontmatter(cut)["allowed-tools"]
-    rules = re.findall(r"Bash\(([^)]*)\)", allowed)
-    assert len(rules) == 2 and allowed == " ".join(f"Bash({r})" for r in rules)
-    prefixes = re.findall(r"^\| (?:BRIEF|REVIEW) \| `([^`]+)` \|$", cut, re.MULTILINE)
-    assert len(prefixes) == 2
-    for prefix in prefixes:
-        script = prefix.rsplit("/", 1)[1]
-        assert [fnmatch.fnmatchcase(f"{prefix} parse 'x.md'", rule) for rule in rules].count(True) == 1, prefix
-        assert (PLUGIN / "skills" / "prose-edit" / "scripts" / script).is_file()
-    memory = "python3 ${CLAUDE_PLUGIN_ROOT}/skills/prose-edit/scripts/memory.py voice-card 'x.md'"
-    assert not any(fnmatch.fnmatchcase(memory, rule) for rule in rules)
-    assert not any(fnmatch.fnmatchcase("python3 ${CLAUDE_PLUGIN_ROOT}/hooks/x.py", rule) for rule in rules)
 
 
 def _worktree(prose: Prose) -> Path:

@@ -894,10 +894,26 @@ class TestDefaultExtraction:
         import nexus.mcp_infra as _mi
         real = _mi.t2_index_write
         calls: list[int] = []
+        # RDR-229 P4.0: the collection's registry id is read once, as the work starts, and every write names the collection by it
+        # (so a rename during the run lands the rows in the renamed collection instead of registering the freed label again). The
+        # fake id is recorded and stripped before the real write, which has no such collection to be keyed by here.
+        reads: list[str] = []
+        monkeypatch.setattr(
+            "nexus.aspect_worker_tuples.registry_collection_id", lambda label: reads.append(label) or 77,
+        )
+        by_id_kwargs: list[dict] = []
+
+        class _StripsTheFakeId:
+            def __init__(self, inner):
+                self._inner = inner
+
+            def complete_aspect(self, fields, **kw):
+                by_id_kwargs.append(kw)
+                return self._inner.complete_aspect(fields)
 
         def _spy(write_fn):
             calls.append(1)
-            return real(write_fn)
+            return real(lambda t2db: write_fn(_StripsTheFakeId(t2db)))
 
         monkeypatch.setattr(_mi, "t2_index_write", _spy)
 
@@ -915,6 +931,9 @@ class TestDefaultExtraction:
             f"saw {len(calls)}. A direct db.document_aspects.upsert "
             f"would bypass routing and regress nexus-hb99x."
         )
+
+        assert reads == ["knowledge__delos"], "one registry read, as the work starts"
+        assert by_id_kwargs == [{"collection_id": 77}] * 2, "every write names the collection by the id"
 
         # And the rows actually persisted (routed write landed).
         from nexus.db.t2 import T2Database

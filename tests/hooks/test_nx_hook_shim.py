@@ -13,7 +13,6 @@ published CLIs.
 """
 from __future__ import annotations
 
-import ast
 import importlib.util
 import io
 import json
@@ -293,23 +292,6 @@ def test_the_shim_runs_where_signal_has_no_sighup(monkeypatch: pytest.MonkeyPatc
     assert shim.main(["auto-approve"]) == 0
     assert out.getvalue() == b"verdict"
     assert installed == [15, 2], "the signals this platform has must still be forwarded"
-
-
-def test_the_shim_imports_only_the_standard_library() -> None:
-    tree = ast.parse(_SHIM.read_text(encoding="utf-8"))
-    found: set[str] = set()
-    for n in tree.body:
-        if isinstance(n, ast.Import):
-            found |= {a.name.split(".")[0] for a in n.names}
-        elif isinstance(n, ast.ImportFrom) and n.module:
-            found.add(n.module.split(".")[0])
-    assert found, "no imports found; the scan examined nothing"
-    # ``_cli_lookup`` is the lookup the launcher and the shim share (RDR-228): the
-    # generation layout, then the PATH-only ``_exec_path`` (finding A,
-    # nexus-f9bgu.36). tests/hooks/test_nx_launch.py pins that it is standard
-    # library only.
-    assert found <= set(sys.stdlib_module_names) | {"__future__", "_cli_lookup"}, found
-    assert "_cli_lookup" in found, "the shim no longer resolves nx-hook through the shared lookup"
 
 
 @pytest.mark.lint

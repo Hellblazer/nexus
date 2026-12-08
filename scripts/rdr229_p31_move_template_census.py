@@ -1,6 +1,6 @@
 # owner: engine
 # guards: nexus-p2m1x.17, RDR-229; service/src/main/resources/db/changelog
-# class: U
+# class: A
 """RDR-229 P3.1 fix round B (nexus-p2m1x.17): the census of registered data-move templates.
 
 A NOT VALID CHECK is evaluated on every row version a statement writes, so a registered move whose template UPDATEs (or INSERTs

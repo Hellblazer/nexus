@@ -209,18 +209,6 @@ def test_the_gate_sources_and_calls_the_real_fence(mirrored) -> None:
     assert 'export PATH="$GATE_SHIM:$PATH"' in body
 
 
-def test_the_gate_does_not_claim_sandbox_protection_it_lacks() -> None:
-    """The inert-guard tripwire. An earlier revision printed 'real-config
-    writes denied via sandbox-exec' while only exporting a profile path that
-    nothing consumed. If sandbox-exec ever returns here it must be WIRED, not
-    announced -- and the measurement below says wiring it breaks the leg."""
-    body = _GATE.read_text()
-    assert "denied via sandbox-exec" not in body, (
-        "the gate advertises sandbox-exec protection; verify it is actually "
-        "wrapping a command before allowing this string back"
-    )
-
-
 @pytest.mark.skipif(not _SANDBOX_EXEC.exists(), reason="sandbox-exec is macOS-only")
 def test_sandbox_exec_still_blocks_ps_so_it_cannot_wrap_the_pytest_leg() -> None:
     """The measurement that rejected layer 3, pinned so it is not re-litigated

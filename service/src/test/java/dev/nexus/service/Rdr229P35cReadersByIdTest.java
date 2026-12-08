@@ -49,6 +49,14 @@ import java.util.Map;
  */
 class Rdr229P35cReadersByIdTest extends AtomicWriteTestBase {
 
+    /** RDR-229 P4.1 A3b: the taxonomy writers arbitrate on the id keys, whose unique indexes production builds after boot (idempotent, so per test: the base class's container starts in its own BeforeAll). */
+    @org.junit.jupiter.api.BeforeEach
+    void taxonomyIdArbiters() throws Exception {
+        try (Connection su = pg.createConnection("")) {
+            TaxonomyIdArbiterFixture.ensure(su);
+        }
+    }
+
     private static final String MODEL = "minilm-l6-v2-384";
     private static final Gate3 LATCHED = () -> true;
 
@@ -116,15 +124,14 @@ class Rdr229P35cReadersByIdTest extends AtomicWriteTestBase {
         assertThat(byName.assignTopic(TENANT, chash.toHex(), topic, "projection", 0.9, old, null)).isTrue();
         String neu = renameRegistryRow(old);
 
-        // gate 3 not holding: the name path, unchanged
-        assertThat(byName.getAllTopics(TENANT, old)).hasSize(1);
-        assertThat(byName.getAllTopics(TENANT, neu)).isEmpty();
-        // (getLastDiscoverDocCount is P3.5a W1's: it matches the collection by the registry row of the label, gate 3 or not)
+        // gate 3 not holding: the readers select by id all the same (RDR-229 P4.0 stage B), so the old label names no collection
+        assertThat(byName.getAllTopics(TENANT, old)).isEmpty();
+        assertThat(byName.getAllTopics(TENANT, neu)).hasSize(1);
         assertThat(byName.getLastDiscoverDocCount(TENANT, old)).isEmpty();
         assertThat(byName.getLastDiscoverDocCount(TENANT, neu)).contains(7);
-        assertThat(byName.getProjectionCountsByCollection(TENANT)).extracting(m -> m.get("source_collection")).contains(old);
-        assertThat(byName.topTopicsForCollection(TENANT, old, 5)).hasSize(1);
-        assertThat(byName.topTopicsForCollection(TENANT, neu, 5)).isEmpty();
+        assertThat(byName.getProjectionCountsByCollection(TENANT)).extracting(m -> m.get("source_collection")).contains(neu).doesNotContain(old);
+        assertThat(byName.topTopicsForCollection(TENANT, old, 5)).isEmpty();
+        assertThat(byName.topTopicsForCollection(TENANT, neu, 5)).hasSize(1);
 
         // gate 3 latched: the id path, and the registry's current label is what is reported
         var topics = byId.getAllTopics(TENANT, neu);
@@ -165,10 +172,11 @@ class Rdr229P35cReadersByIdTest extends AtomicWriteTestBase {
             "highlights_md", "h", "collection", old))).isTrue();
         String neu = renameRegistryRow(old);
 
-        assertThat(byName.getAspect(TENANT, old, "paper.pdf")).isPresent();
-        assertThat(byName.getAspect(TENANT, neu, "paper.pdf")).isEmpty();
-        assertThat(byName.listByCollection(TENANT, neu, 10, 0)).isEmpty();
-        assertThat(byName.getHighlight(TENANT, doc).orElseThrow().get("collection")).isEqualTo(old);
+        // RDR-229 P4.1: the readers name a collection by its id whatever gate 3 says, so the never-gate repository reads as the latched one does
+        assertThat(byName.getAspect(TENANT, old, "paper.pdf")).isEmpty();
+        assertThat(byName.getAspect(TENANT, neu, "paper.pdf")).isPresent();
+        assertThat(byName.listByCollection(TENANT, neu, 10, 0)).hasSize(1);
+        assertThat(byName.getHighlight(TENANT, doc).orElseThrow().get("collection")).isEqualTo(neu);
 
         assertThat(byId.getAspect(TENANT, neu, "paper.pdf")).isPresent();
         assertThat(byId.getAspect(TENANT, neu, "paper.pdf").orElseThrow().get("collection")).isEqualTo(neu);
@@ -198,10 +206,11 @@ class Rdr229P35cReadersByIdTest extends AtomicWriteTestBase {
             Chash.ofText("p35c-remap-" + seq.get()).toHex(), target, "p35c")));
         String neu = renameRegistryRow(old);
 
-        assertThat(byName.count(TENANT, old)).isEqualTo(1);
-        assertThat(byName.count(TENANT, neu)).isZero();
-        assertThat(byName.sourceCollections(TENANT)).contains(old).doesNotContain(neu);
-        assertThat(byName.entriesForCollection(TENANT, neu)).isEmpty();
+        // P4.0 stage B: the reads take no gate, so the repository that has none reads the id as the latched one does
+        assertThat(byName.count(TENANT, neu)).isEqualTo(1);
+        assertThat(byName.count(TENANT, old)).isZero();
+        assertThat(byName.sourceCollections(TENANT)).contains(neu).doesNotContain(old);
+        assertThat(byName.entriesForCollection(TENANT, old)).isEmpty();
 
         assertThat(byId.count(TENANT, neu)).isEqualTo(1);
         assertThat(byId.count(TENANT, old)).isZero();
@@ -222,21 +231,18 @@ class Rdr229P35cReadersByIdTest extends AtomicWriteTestBase {
     void chashAndReaperRepositories_readTheIdFromGate3() throws Exception {
         var chashByName = new ChashRepository(tenantScope);
         var chashById = new ChashRepository(tenantScope, LATCHED);
-        var reaperByName = new ReaperRepository(tenantScope);
         var reaperById = new ReaperRepository(tenantScope, LATCHED);
         String old = register("ch");
         Chash chash = Chash.ofText("p35c-chash-" + seq.incrementAndGet());
         insertChunk(old, chash);
         String neu = renameRegistryRow(old);
 
-        assertThat(chashByName.countForCollection(TENANT, old)).isEqualTo(1);
-        assertThat(chashByName.countForCollection(TENANT, neu)).isZero();
-        assertThat(chashByName.distinctCollections(TENANT)).contains(old).doesNotContain(neu);
-        assertThat(chashByName.registeredChashesForCollection(TENANT, neu)).isEmpty();
-        assertThat(chashByName.lookup(TENANT, chash)).extracting(m -> m.get("collection")).containsExactly(old);
-        assertThat(reaperByName.collectionsWithChunks(TENANT, Duration.ofSeconds(30))).contains(old).doesNotContain(neu);
-        assertThat(reaperByName.describe(TENANT, old, List.of(chash.toHex()))).hasSize(1);
-        assertThat(reaperByName.describe(TENANT, neu, List.of(chash.toHex()))).isEmpty();
+        // ChashRepository takes no gate for its reads (P4.0 stage B): without one it reads the id as the latched one does
+        assertThat(chashByName.countForCollection(TENANT, neu)).isEqualTo(1);
+        assertThat(chashByName.countForCollection(TENANT, old)).isZero();
+        assertThat(chashByName.distinctCollections(TENANT)).contains(neu).doesNotContain(old);
+        assertThat(chashByName.registeredChashesForCollection(TENANT, neu)).containsExactly(chash.toHex());
+        assertThat(chashByName.lookup(TENANT, chash)).extracting(m -> m.get("collection")).containsExactly(neu);
 
         assertThat(chashById.countForCollection(TENANT, neu)).isEqualTo(1);
         assertThat(chashById.countForCollection(TENANT, old)).isZero();
@@ -249,9 +255,13 @@ class Rdr229P35cReadersByIdTest extends AtomicWriteTestBase {
         assertThat(reaperById.describe(TENANT, old, List.of(chash.toHex()))).isEmpty();
     }
 
-    /** linda 2026-11-23: a chunk id no registry row holds is still a collection the chash path lists, under its stored name (ghost detection needs it). */
+    /**
+     * linda 2026-11-23: a chunk id no registry row holds was a collection the chash path listed under its stored name (ghost detection needed it).
+     * P4.0 stage B: a chunk keeps no name after P4.1, so the chash path lists the labelled collections and no longer a dangling id (a chunk's id has
+     * its registry row by foreign key; the row is deleted here with the keys off). The reaper's path is its own package's and still lists it.
+     */
     @Test
-    void chashDistinctCollections_listsADanglingIdUnderItsStoredName() throws Exception {
+    void chashDistinctCollections_listsTheLabelledCollectionsAndNotADanglingId() throws Exception {
         var chashById = new ChashRepository(tenantScope, LATCHED);
         String live = register("dg-live"), ghost = register("dg-ghost");
         insertChunk(live, Chash.ofText("p35c-dg-live-" + seq.incrementAndGet()));
@@ -268,14 +278,14 @@ class Rdr229P35cReadersByIdTest extends AtomicWriteTestBase {
                 ctx.set(DSL.name("session_replication_role"), DSL.inline("origin")).execute();
             }
         }
-        assertThat(chashById.distinctCollections(TENANT)).as("the dangling id is listed under its stored name").contains(live, ghost);
+        assertThat(chashById.distinctCollections(TENANT)).as("a dangling id has no label to be listed under").contains(live).doesNotContain(ghost);
         assertThat(new ReaperRepository(tenantScope, LATCHED).collectionsWithChunks(TENANT, Duration.ofSeconds(30)))
-            .as("the reaper lists it too").contains(live, ghost);
+            .as("the reaper reads the registry: a dangling id has no label to list under (P4.0 stage B: no name column)").contains(live).doesNotContain(ghost);
     }
 
     // ---- ReembedJobRepository, ReembedSourceReader --------------------------------------------------------------
 
-    /** A job A to B holds B as a target. B is then renamed (the job row keeps "B" and B's id). A start from the renamed B is refused by id, accepted by name. */
+    /** A job A to B holds B as a target. B is then renamed (the job row keeps B's id). A start from the renamed B is refused by id, under either gate signal (P4.0 stage B). */
     @Test
     void reembedJobRepository_readsTheIdFromGate3() throws Exception {
         for (boolean latched : new boolean[] {false, true}) {
@@ -283,13 +293,9 @@ class Rdr229P35cReadersByIdTest extends AtomicWriteTestBase {
             String a = register("ja"), b = register("jb"), c = register("jc");
             jobs.start(TENANT, a, b, null, true, false);
             String bNew = renameRegistryRow(b);
-            if (latched) {
-                assertThatThrownBy(() -> jobs.start(TENANT, bNew, c, null, true, false))
-                    .as("by id the renamed B is still the target of the job that is filling it")
-                    .isInstanceOf(ReembedJobRepository.JobLockHeld.class);
-            } else {
-                assertThat(jobs.start(TENANT, bNew, c, null, true, false)).as("by name B2 is nobody's target").isNotNull();
-            }
+            assertThatThrownBy(() -> jobs.start(TENANT, bNew, c, null, true, false))
+                .as("by id the renamed B is still the target of the job that is filling it (latched=%s)", latched)
+                .isInstanceOf(ReembedJobRepository.JobLockHeld.class);
         }
     }
 
@@ -304,8 +310,8 @@ class Rdr229P35cReadersByIdTest extends AtomicWriteTestBase {
         aspects.upsertAspect(TENANT, aspect(old, "paper.pdf", doc));
         String neu = renameRegistryRow(old);
 
-        assertThat(byName.residue(TENANT, old).aspects()).isEqualTo(1);
-        assertThat(byName.residue(TENANT, neu).aspects()).isZero();
+        assertThat(byName.residue(TENANT, neu).aspects()).as("no gate: the reads take the id").isEqualTo(1);
+        assertThat(byName.residue(TENANT, old).aspects()).isZero();
         assertThat(byId.residue(TENANT, neu).aspects()).isEqualTo(1);
         assertThat(byId.residue(TENANT, old).aspects()).isZero();
     }

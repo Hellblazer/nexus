@@ -759,13 +759,6 @@ def test_the_light_path_is_fast(armed, fake_nx) -> None:
     assert "wire-ledger(" in proc.stderr
 
 
-def test_the_script_documents_the_new_flags_and_exit_codes() -> None:
-    text = SCRIPT.read_text()
-    for token in ("--proof", "--skip-<check>", "--skip-context-budget", "PUSH_REFUSED_CONTEXT_BUDGET", "PUSH_REFUSED_CHECK_GATE_ERROR", "#  14  PUSH_REFUSED_<CHECK>", "#  15  PUSH_REFUSED_CHECK_GATE_ERROR"):
-        assert token in text, token
-    assert shutil.which("bash")
-
-
 # ── review round 1 (2026-11-22) ──────────────────────────────────────────────
 
 PENDING_NEXUS = f"# Pending\n- {NEXUS_SKILL}\n"

@@ -29,6 +29,7 @@ import structlog
 
 from nexus.aspect_identity import AspectCoverage
 from nexus.catalog.membership import unknown_collection_message
+from nexus.collection_errors import RetiredNoSuccessorError
 from nexus.doc_sensitivity import SensitivityUnknown
 from nexus.sensitivity import SensitiveDocumentRefused, bound_to
 
@@ -2327,6 +2328,11 @@ def _run_extraction(
     from nexus.sensitive_output import CliDocumentLines  # noqa: PLC0415 — deferred to avoid CLI startup cost
 
     skip_lines = CliDocumentLines()
+    # RDR-229 P4.0: the collection's registry id, read as the work starts, so a rename during the extractions lands each row in the
+    # renamed collection instead of registering the freed label again. No id (no row, or the registry cannot say): by label.
+    from nexus.aspect_worker_tuples import registry_collection_id  # noqa: PLC0415 — deferred: heavy module
+    _cid = registry_collection_id(collection)
+    by_id = {} if _cid is None else {"collection_id": _cid}
     with T2Database(db_path) as db:  # boundary-allow: read-only handle; the aspect WRITE routes via t2_index_write -> complete_aspect (nexus-hb99x)
         for i, entry in enumerate(entries, 1):
             source_path = entry.file_path or entry.title
@@ -2447,7 +2453,7 @@ def _run_extraction(
             try:
                 stored = t2_index_write(
                     lambda t2db, _rec=record: t2db.complete_aspect(
-                        _dataclasses.asdict(_rec)
+                        _dataclasses.asdict(_rec), **by_id
                     )
                 )
             except Exception as exc:  # noqa: BLE001 — best-effort; failure logged via _log.warning and counted, batch continues
@@ -4089,8 +4095,15 @@ def aspects_backfill_uri_cmd(collection: str, apply: bool, as_json: bool) -> Non
         per_collection: list[dict] = []
         applied = 0
         rejected: list[tuple[str, str]] = []
+        retired_skipped: list[str] = []
         for coll in collections:
-            rows = db.document_aspects.list_by_collection(coll)
+            try:
+                rows = db.document_aspects.list_by_collection(coll)
+            except RetiredNoSuccessorError:
+                # RDR-229 R7: refused by label (retired, no live successor); skipped and reported, not a traceback.
+                retired_skipped.append(coll)
+                _log.warning("retired_collection_skipped", site="enrich_aspects_backfill_uri", skipped=1, collections=[coll])
+                continue
             plan = plan_source_uri_backfill(rows)
             per_collection.append({
                 "collection": coll,
@@ -4105,11 +4118,17 @@ def aspects_backfill_uri_cmd(collection: str, apply: bool, as_json: bool) -> Non
             })
             if not apply:
                 continue
+            # RDR-229 P4.0: write by the collection's registry id, read once for the collection (as the extraction verb does), so a rename
+            # during the apply lands the repairs in the renamed collection; no id, by label.
+            from nexus.aspect_worker_tuples import registry_collection_id  # noqa: PLC0415 — deferred: heavy module
+
+            _cid = registry_collection_id(coll)
+            by_id = {} if _cid is None else {"collection_id": _cid}
             for repaired, _new_uri in plan.updates:
                 # upsert returns False when the engine's confidence gate drops
                 # the write. The planner already refuses those, so a False here
                 # is a surprise worth reporting rather than counting as done.
-                if db.document_aspects.upsert(repaired):
+                if db.document_aspects.upsert(repaired, **by_id):
                     applied += 1
                 else:
                     rejected.append((coll, repaired.source_path))
@@ -4117,6 +4136,7 @@ def aspects_backfill_uri_cmd(collection: str, apply: bool, as_json: bool) -> Non
         report = {
             "apply": apply,
             "collections": per_collection,
+            "retired_skipped": retired_skipped,
             "total_rows": sum(c["total"] for c in per_collection),
             "total_repairable": sum(c["repairable"] for c in per_collection),
             "total_refused": sum(c["refused"] for c in per_collection),
@@ -4143,6 +4163,8 @@ def aspects_backfill_uri_cmd(collection: str, apply: bool, as_json: bool) -> Non
         if len(c["refusals"]) > 5:
             click.echo(f"      … {len(c['refusals']) - 5} more refusal(s) (--json for all)")
 
+    if retired_skipped:
+        click.echo(f"Skipped {len(retired_skipped)} retired collection(s) (no live successor): {', '.join(retired_skipped)}")
     click.echo(
         f"Rows: {report['total_rows']}, repairable: {report['total_repairable']}, "
         f"refused: {report['total_refused']}"

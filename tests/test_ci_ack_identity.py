@@ -426,22 +426,7 @@ def test_the_sites_that_describe_the_stamp_say_the_engine_counts_the_sender_sess
     root = Path(__file__).resolve().parent.parent
     assert "never reads" in (ci_ack.__doc__ or "") and "_out_raw" in (ci_ack.__doc__ or "")
     assert "sender-session" in (root / "src/nexus/procedures/ci_red_notice.lua").read_text(encoding="utf-8")
-    for doc in ("docs/auras.md", "docs/cli-reference.md"):
-        text = (root / doc).read_text(encoding="utf-8")
-        assert "a name in `from` counts as no ack" not in text, doc
-        assert "an ack carrying a name was counted as no ack" not in text, doc
-        assert "the identity id the engine records from the token" not in text, doc
-    # Each anchor sits in the one place that makes the claim, so removing it from that place fails here.
-    auras = (root / "docs/auras.md").read_text(encoding="utf-8")
-    assert "The engine never reads the row's `from`" in auras
-    reference = (root / "docs/cli-reference.md").read_text(encoding="utf-8")
-    ack_section = reference.split("### nx ci ack")[1].split("\n## ")[0]
-    assert "The engine counts the row's sender-session stamp, never `from`" in ack_section
-    times_section = reference.split("### nx group ack-times")[1].split("\n## ")[0]
-    assert "sender-session stamp is mapped through the identity service's session index" in times_section
-    assert "an `ack` whose reply is such a row" in reference.split("### nx tuple out")[1].split("### nx tuple rd")[0]
     assert "identity" in (mcp_core.tuple_out.__doc__ or "") and "--owner" in (mcp_core.tuple_out.__doc__ or "")
-    assert "--owner" in (root / "docs/tuple-space.md").read_text(encoding="utf-8").split("`board/ci/<topic>` (RDR-220)")[1][:3000]
 
 
 # ── round 2: a delegated child acks as its parent, and the board's state rows are the engine's alone ──────

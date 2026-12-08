@@ -239,10 +239,14 @@ class TestT3GcTombstoneSafety:
 
 
 class TestSupersedeCollectionSemantics:
-    """The rename -> supersede pair must leave the OLD name present and
-    marked superseded — the documented "keeps the event log and projection
-    in sync" contract, and a Stage-2 exit criterion (no service-side
-    semantic test existed at all; the only one asserted wire shape).
+    """The supersede contract: ``supersede_collection(old, new)`` leaves the OLD
+    row present, marked superseded, naming its successor — the documented
+    "keeps the event log and projection in sync" contract, and a Stage-2 exit
+    criterion (no service-side semantic test existed at all; the only one
+    asserted wire shape). RDR-229 P4.0: a RENAME no longer leaves that row (a
+    fresh store renames in place and frees the old label), so the tests that
+    used rename to make the pair now pin what a rename leaves instead: nothing
+    under the old label, a refusal to supersede it.
 
     RDR-204 (nexus-f5wwx): every register_collection call in this class
     uses bge-base-en-v15-768, not the historical voyage-code-3 -- this
@@ -253,7 +257,7 @@ class TestSupersedeCollectionSemantics:
     """
 
     # nexus-i711w.1 item 14 -> nexus-cecqy
-    def test_supersede_after_rename_marks_old_row(self, cat) -> None:
+    def test_supersede_of_a_label_a_rename_freed_is_refused_and_writes_nothing(self, cat) -> None:
         old = "code__i711w-sup__bge-base-en-v15-768__v1"
         new = "code__i711w-sup__bge-base-en-v15-768__v2"
         cat.register_collection(
@@ -270,21 +274,16 @@ class TestSupersedeCollectionSemantics:
             "guard: rename must have produced the new registry row"
         )
 
-        cat.supersede_collection(old, new)
-
-        # CORRECT CONTRACT: old row present, marked superseded, timestamped.
-        old_row = cat.get_collection(old)
-        assert old_row is not None, (
-            "old collection row must SURVIVE a rename+supersede as the "
-            "superseded tombstone (it was DELETEd by the rename until "
-            "nexus-cecqy)"
-        )
-        assert old_row["superseded_by"] == new
-        assert old_row.get("superseded_at"), "superseded_at must be non-NULL"
-
-        by_name = {c["name"]: c for c in cat.list_collections()}
-        assert old in by_name
-        assert by_name[old]["superseded_by"] == new
+        # RDR-229 P3.7 / P4.0: a fresh store has latched gate 3, so the rename is the one-row rename: the registry row takes the new
+        # label and nothing is left under the old one, so there is no row to supersede and the pair is refused with nothing
+        # written. The tombstone contract (old row present, superseded_by, superseded_at) is pinned for a row that does exist by
+        # test_supersede_records_timestamp_without_caller_supplied_at below.
+        assert cat.get_collection(old) is None, "the one-row rename leaves nothing under the old label"
+        with pytest.raises(ValueError, match="collection not found"):
+            cat.supersede_collection(old, new)
+        assert cat.get_collection(old) is None
+        assert cat.get_collection(new) is not None
+        assert old not in {c["name"] for c in cat.list_collections()}
 
     # nexus-i711w.1 item 14 -> nexus-g8z8n (guard 4)
     def test_supersede_records_timestamp_without_caller_supplied_at(
@@ -527,9 +526,10 @@ class TestResolvePathServiceParity:
 
 
 class TestLegacyGrandfatheredDerivation:
-    """RDR-229 P3.8 (item 11, ``legacy_grandfathered`` goes): the client no longer derives the flag from a
-    name. A non-conformant collection name registered with its attributes lands ``legacy_grandfathered=False``;
-    the flag it used to carry (nexus-cecqy) is no longer written by any registration.
+    """RDR-229 P3.8 and P4.2 (item 11, ``legacy_grandfathered`` goes): the client no longer derives the flag from a
+    name, and the column is gone (catalog-054-1). A non-conformant collection name registered with its attributes
+    lands a row with no ``legacy_grandfathered`` key; the flag it used to carry (nexus-cecqy) is no longer written
+    by any registration or read from any row.
     """
 
     def test_registering_a_nonconformant_name_does_not_flag_it_legacy(self, cat) -> None:
@@ -545,7 +545,7 @@ class TestLegacyGrandfatheredDerivation:
 
         row = cat.get_collection(name)
         assert row is not None
-        assert row["legacy_grandfathered"] is False
+        assert "legacy_grandfathered" not in row
 
     def test_conformant_name_not_flagged_legacy(self, cat) -> None:
         """Passing companion (correct today): a CONFORMANT name stays
@@ -565,7 +565,7 @@ class TestLegacyGrandfatheredDerivation:
 
         row = cat.get_collection(name)
         assert row is not None
-        assert row["legacy_grandfathered"] is False
+        assert "legacy_grandfathered" not in row
 
 
 # ── item 17: orphan-chunks audit degradation must be REPORTED ───────────────

@@ -44,15 +44,38 @@ that owns the attribute is ordinary encapsulation; 78 of the 85 raw matches in
 ``src/`` are exactly that. Counting them would bury seven real sites in noise
 and the census would be abandoned as unusable. This scanner counts only
 NON-``self`` receivers.
+
+REPORT MODE (RDR-258 Phase 0 step 5, nexus-2jomg.1). The census was an exact per-file ledger that "may only shrink" (no red run in the
+2026-09-23..11-23 window; 4 then 3 then 2 sites, one move after it; T2 ``nexus/rdr258-phase0-first-report-2026-12-03`` section 4,
+item 12). The total of reaches now fails only above ``ALARM_LINE`` (4: today's 2 plus 2; T2
+``nexus/sam-ruling-rdr258-phase0-first-report-2026-12-04``, line 12). Against ``PRIVATE_HANDLE_CENSUS`` (the reported baseline, 2 sites
+in 3 files) every file whose live count differs (a new reach, a stale entry) and every file the nexus-at2ff sweep fixed that holds one
+again is a report item. A reach in a file with NO entry (a new non-self ``._client`` access, the nexus-at2ff class) is kept failing by Sam's ruling 2026-12-04 (board ask colophon/alarm-unlisted-hazard-sites, option 1), as before this branch: a real hazard with no red in the window, and Sam ruled it is not converted to a report item. The scanner's own tests (it sees the tree, it excludes self-access) are not counts and keep failing.
 """
 from __future__ import annotations
 
 import ast
 import pathlib
+import warnings
 
 import pytest
 
+from tests import _count_report as count
+
 pytestmark = pytest.mark.lint
+
+NAME = "private_handle_access_census"
+KEY = "reaches"
+HISTORY_ENV = "NX_PRIVATE_HANDLE_CENSUS_HISTORY"
+#: Sam's line (2026-12-04): the total of non-self private-handle reaches fails only above it.
+ALARM_LINE = 4
+#: Files the nexus-at2ff sweep (2026-07-25) fixed. Each must hold ZERO: one that reacquires a reach is a report item.
+_FIXED_SITES = (
+    "src/nexus/catalog/catalog_links.py",
+    "src/nexus/catalog/orphan_backfill.py",
+    "src/nexus/mcp/catalog.py",
+    "src/nexus/commands/catalog_cmds/orphan_backfill.py",
+)
 
 REPO_ROOT = pathlib.Path(__file__).parent.parent
 SRC = REPO_ROOT / "src" / "nexus"
@@ -181,67 +204,46 @@ def test_self_access_is_excluded() -> None:
             assert recv != "self", f"{rel}:{lineno} self.{attr} leaked into the scan"
 
 
-def test_no_new_private_handle_reach() -> None:
-    """The guard. A NEW non-self ``._client`` / ``._client_for`` access is the
-    nexus-at2ff class and fails here rather than silently doing nothing in
-    production for an unknown period."""
+_DIRECTIVE = (
+    "Production make_t3() returns HttpVectorClient, which has NO ._client or ._client_for, only the T3Database TEST facade "
+    "does: reaching for them raises AttributeError in production only and a nearby broad except turns that into a silent no-op "
+    "(nexus-at2ff produced 9 such sites in one day, including an upgrade blocker). Pass the HANDLE itself: both HttpVectorClient and "
+    "T3Database expose get_collection / get_or_create_collection directly. If the access is genuinely guarded (is_service_backed / "
+    "an instance check that returns first), add it to PRIVATE_HANDLE_CENSUS with the guard named."
+)
+
+
+def _assess(live: dict[str, int], ledger: dict[str, int], alarm_line: int = ALARM_LINE,
+            env: count.Environment | None = None) -> count.Assessment:
+    """The verdict of one run: the live total against Sam's line, the ledger's sum as the baseline, every file whose live count
+    differs from its entry (a reach that grew, a stale entry) and every fixed file that reacquired one as a report item."""
+    notes = [
+        f"file {f}: {ledger.get(f, 0)} -> {live.get(f, 0)}" + (" (a reach that grew: review it)" if live.get(f, 0) > ledger.get(f, 0) else " (stale entry)")
+        for f in sorted(live.keys() | ledger.keys()) if live.get(f, 0) != ledger.get(f, 0)
+    ] + [f"fixed in the nexus-at2ff sweep, reacquired a reach: {f}" for f in _FIXED_SITES if live.get(f, 0)]
+    return count.assess(
+        name=NAME, key=KEY, live_total=sum(live.values()), pin=sum(ledger.values()), alarm_line=alarm_line, notes=notes,
+        previous_runs=env.previous if env else (), label=env.label if env else "", unit="private-handle reaches",
+        context="nexus-cwtwx; alarm line RDR-258 Phase 0 step 5",
+        directive=_DIRECTIVE,
+    )
+
+
+def test_private_handle_reach_is_within_its_alarm_line() -> None:
+    """Fails only above ``ALARM_LINE``. Growth in a listed file, a stale entry and a fixed file that reacquired a reach are report items
+    below the line; a reach in a file with no entry fails (``test_no_private_handle_reach_in_a_file_with_no_entry``)."""
     live = {f: len(h) for f, h in _non_self_private_accesses().items()}
-    grown = sorted(
-        f"{f}: {live.get(f, 0)} > {PRIVATE_HANDLE_CENSUS.get(f, 0)}"
-        for f in live.keys() | PRIVATE_HANDLE_CENSUS.keys()
-        if live.get(f, 0) > PRIVATE_HANDLE_CENSUS.get(f, 0)
-    )
-    assert not grown, (
-        f"private-handle reach GREW at {grown}.\n"
-        "Production make_t3() returns HttpVectorClient, which has NO ._client "
-        "or ._client_for — only the T3Database TEST facade does. Reaching for "
-        "them raises AttributeError in production only, and any nearby broad "
-        "except turns that into a silent no-op that tests cannot see "
-        "(nexus-at2ff produced 9 such sites in one day, including an upgrade "
-        "blocker).\n"
-        "Pass the HANDLE itself: both HttpVectorClient and T3Database expose "
-        "get_collection / get_or_create_collection directly. If the access is "
-        "genuinely guarded (is_service_backed / an instance check that returns "
-        "first), add it to PRIVATE_HANDLE_CENSUS with the guard named."
-    )
+    env = count.environment(KEY, HISTORY_ENV)
+    outcome = _assess(live, dict(PRIVATE_HANDLE_CENSUS), env=env)
+    count.publish(outcome, env, KEY, "private-handle access census", "private-handle-census")
+    if outcome.failed:
+        pytest.fail(outcome.failure())
+    warnings.warn(outcome.report(), stacklevel=1)  # tests/_report_mode_plugin.py prints the line again at line start
 
 
-def test_census_has_no_stale_entries() -> None:
-    """Exact-census discipline, matching test_no_new_sqlite: a count that no
-    longer matches reality is a lie about the debt, so shrinking must be
-    recorded rather than left as slack that hides a later regrowth."""
-    live = {f: len(h) for f, h in _non_self_private_accesses().items()}
-    shrunk = sorted(
-        f"{f}: {live.get(f, 0)} < {PRIVATE_HANDLE_CENSUS.get(f, 0)}"
-        for f in live.keys() | PRIVATE_HANDLE_CENSUS.keys()
-        if live.get(f, 0) < PRIVATE_HANDLE_CENSUS.get(f, 0)
-    )
-    assert not shrunk, (
-        f"stale census entry {shrunk}: the access was removed (good) — lower "
-        "the count so the frozen ledger stays exact."
-    )
-
-
-def test_the_fixed_sites_stay_fixed() -> None:
-    """Named regression pins for the nine sites fixed on 2026-07-25.
-
-    The census alone would let a file re-acquire a reach as long as another in
-    the same file went away. These files must hold ZERO.
-    """
-    live = _non_self_private_accesses()
-    for rel in (
-        "src/nexus/catalog/catalog_links.py",
-        "src/nexus/catalog/orphan_backfill.py",
-        "src/nexus/mcp/catalog.py",
-        "src/nexus/commands/catalog_cmds/orphan_backfill.py",
-        # db/migrations.py entry removed — RDR-158 P4 Stage 4 (nexus-i711w):
-        # the file is DELETED (a deleted file trivially holds zero).
-        # db/t3_reidentify.py entry removed — RDR-223 P3.3 (nexus-z0o2p.25):
-        # the file is DELETED (a deleted file trivially holds zero).
-        # db/embed_migrate.py entry removed — RDR-223 P3.3 (nexus-z0o2p.25):
-        # the file is DELETED (a deleted file trivially holds zero).
-    ):
-        assert rel not in live, (
-            f"{rel} reacquired a private-handle reach at "
-            f"{live.get(rel)} — this file was fixed in the nexus-at2ff sweep."
-        )
+def test_no_private_handle_reach_in_a_file_with_no_entry() -> None:
+    """Kept failing by Sam's ruling 2026-12-04 (board ask colophon/alarm-unlisted-hazard-sites, option 1) (RDR-258 Phase 0 step 5): the total above reports up to its line, but a NEW non-self ``._client`` /
+    ``._client_for`` access in a file the census does not list is the nexus-at2ff class, a real hazard with no red in the window, and
+    Sam ruled it is not converted to a report item. Growth inside a listed file still reports."""
+    unlisted = sorted(f"{f}: {len(h)}" for f, h in _non_self_private_accesses().items() if f not in PRIVATE_HANDLE_CENSUS)
+    assert not unlisted, f"private-handle reach in file(s) with no PRIVATE_HANDLE_CENSUS entry: {unlisted}.\n{_DIRECTIVE}"

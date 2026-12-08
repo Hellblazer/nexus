@@ -144,34 +144,26 @@ final class DepartedWriterSpans {
             this(collection, chash, lineStart, lineEnd, charStart, charEnd, null);
         }
 
-        /** The columns a caller selects (or RETURNs) to build {@link Gone}s with {@link #of}, on the name path. */
-        static final List<SelectField<?>> COLUMNS = List.of(CATALOG_DOCUMENT_CHUNKS.COLLECTION,
-            CATALOG_DOCUMENT_CHUNKS.CHASH, CATALOG_DOCUMENT_CHUNKS.LINE_START, CATALOG_DOCUMENT_CHUNKS.LINE_END,
-            CATALOG_DOCUMENT_CHUNKS.CHAR_START, CATALOG_DOCUMENT_CHUNKS.CHAR_END);
-
-        /** The alias of the label column {@link #columns} selects from gate 3. */
+        /** The alias of the label column {@link #columns} selects. */
         private static final String LABEL = "gone_collection";
 
         /**
-         * {@link #COLUMNS} before gate 3. From gate 3 the collection is the registry's current label of the row's id (a rename
-         * leaves the row's own name column stale), and the id comes along as the seventh column (RDR-229 P3.5c).
+         * The columns a caller selects (or RETURNs) to build {@link Gone}s with {@link #of}: the collection is the registry's current label of the
+         * row's id (a rename leaves the row's own name column stale), and the id comes along as the seventh column (RDR-229 P3.5c). The gate
+         * is not read (id-only since P4.0 stage B).
          */
         static List<SelectField<?>> columns(Gate3 gate3) {
-            if (!gate3.holds()) {
-                return COLUMNS;
-            }
             var rows = CATALOG_DOCUMENT_CHUNKS;
-            return List.of(CollectionIdReads.labelOf(gate3, rows.TENANT_ID, rows.COLLECTION, rows.COLLECTION_ID).as(LABEL),
+            return List.of(CollectionIdReads.labelOf(rows.TENANT_ID, rows.COLLECTION_ID).as(LABEL),
                 rows.CHASH, rows.LINE_START, rows.LINE_END, rows.CHAR_START, rows.CHAR_END, rows.COLLECTION_ID);
         }
 
         static Gone of(Record r) {
-            boolean byId = r.field(LABEL) != null;
-            return new Gone(byId ? r.get(LABEL, String.class) : r.get(CATALOG_DOCUMENT_CHUNKS.COLLECTION),
+            return new Gone(r.get(LABEL, String.class),
                 r.get(CATALOG_DOCUMENT_CHUNKS.CHASH),
                 r.get(CATALOG_DOCUMENT_CHUNKS.LINE_START), r.get(CATALOG_DOCUMENT_CHUNKS.LINE_END),
                 r.get(CATALOG_DOCUMENT_CHUNKS.CHAR_START), r.get(CATALOG_DOCUMENT_CHUNKS.CHAR_END),
-                byId ? r.get(CATALOG_DOCUMENT_CHUNKS.COLLECTION_ID) : null);
+                r.get(CATALOG_DOCUMENT_CHUNKS.COLLECTION_ID));
         }
 
         static List<Gone> allOf(Collection<? extends Record> rows) {
@@ -297,7 +289,6 @@ final class DepartedWriterSpans {
      */
     static int clear(DSLContext ctx, String tenant, List<Gone> departed, Gate3 gate3) {
         if (departed.isEmpty()) return 0;
-        final boolean byId = gate3.holds();
         return guarded(ctx, tenant, "clear", () -> {
             int cleared = 0;
             int unresolved = 0;
@@ -306,7 +297,7 @@ final class DepartedWriterSpans {
             Map<Object, Map<String, List<Gone>>> byCollection = new LinkedHashMap<>();
             for (Gone g : departed) {
                 Gone keyed = g;
-                Object key = byId ? keyed.collectionId() : keyed.collection();
+                Object key = keyed.collectionId();
                 if (key == null) {
                     unresolved++;   // never kept silently: logged and counted below
                     continue;
@@ -320,14 +311,14 @@ final class DepartedWriterSpans {
                 for (List<Gone> group : e.getValue().values()) {
                     // a chash's tuples all go in one statement: the writer test reads them together
                     if (!chashes.isEmpty() && (chashes.size() >= BATCH || tuples.size() + group.size() > MAX_TUPLES)) {
-                        cleared += clearBatch(ctx, tenant, e.getKey(), chashes, tuples, byId);
+                        cleared += clearBatch(ctx, tenant, e.getKey(), chashes, tuples);
                         chashes = new ArrayList<>();
                         tuples = new ArrayList<>();
                     }
                     chashes.add(group.get(0).chash());
                     tuples.addAll(group);
                 }
-                if (!chashes.isEmpty()) cleared += clearBatch(ctx, tenant, e.getKey(), chashes, tuples, byId);
+                if (!chashes.isEmpty()) cleared += clearBatch(ctx, tenant, e.getKey(), chashes, tuples);
             }
             if (unresolved > 0) {
                 UNRESOLVED.addAndGet(unresolved);
@@ -341,26 +332,25 @@ final class DepartedWriterSpans {
     }
 
     private static int clearBatch(DSLContext ctx, String tenant, Object collection, List<byte[]> chashes,
-                                  List<Gone> tuples, boolean byId) {
+                                  List<Gone> tuples) {
         @SuppressWarnings("unchecked")
         Row6<Object, byte[], Integer, Integer, Integer, Integer>[] rows = new Row6[tuples.size()];
         for (int i = 0; i < rows.length; i++) {
             Gone g = tuples.get(i);
-            rows[i] = DSL.row(asObject(byId ? DSL.val(g.collectionId(), SQLDataType.BIGINT) : DSL.val(g.collection(), SQLDataType.CLOB)),
+            rows[i] = DSL.row(asObject(DSL.val(g.collectionId(), SQLDataType.BIGINT)),
                 DSL.val(g.chash(), SQLDataType.BLOB),
                 DSL.val(g.lineStart(), SQLDataType.INTEGER), DSL.val(g.lineEnd(), SQLDataType.INTEGER),
                 DSL.val(g.charStart(), SQLDataType.INTEGER), DSL.val(g.charEnd(), SQLDataType.INTEGER));
         }
         Table<?> dep = DSL.values(rows).asTable("dep", DEP_FIELDS);
         Table<?> holders = holders(ctx, tenant,
-            keyIs(byId, CATALOG_DOCUMENT_CHUNKS.COLLECTION, CATALOG_DOCUMENT_CHUNKS.COLLECTION_ID, collection)
-                .and(CATALOG_DOCUMENT_CHUNKS.CHASH.in(chashes)), false, byId);
-        return update(ctx, tenant, collection, chashes, dep, holders, byId);
+            keyIs(CATALOG_DOCUMENT_CHUNKS.COLLECTION_ID, collection)
+                .and(CATALOG_DOCUMENT_CHUNKS.CHASH.in(chashes)), false);
+        return update(ctx, tenant, collection, chashes, dep, holders);
     }
 
     /**
-     * The key the span statements join the two chunk tables on (RDR-229 P3.5c): the collection's name before gate 3, its id from
-     * gate 3. It is the {@code collection} column of the derived tables {@code dep}, {@code span_holders} and {@code span_writers},
+     * The key the span statements join the two chunk tables on (RDR-229 P3.5c): the collection's id. It is the {@code collection} column of the derived tables {@code dep}, {@code span_holders} and {@code span_writers},
      * whose type follows. A NULL id is no collection: a row without one is never keyed.
      */
     @SuppressWarnings("unchecked")
@@ -368,12 +358,12 @@ final class DepartedWriterSpans {
         return (Field<Object>) f;
     }
 
-    private static Field<Object> keyOf(boolean byId, Field<String> name, Field<Long> id) {
-        return asObject(byId ? id : name);
+    private static Field<Object> keyOf(Field<Long> id) {
+        return asObject(id);
     }
 
-    private static Condition keyIs(boolean byId, Field<String> name, Field<Long> id, Object key) {
-        return byId ? id.eq((Long) key) : name.eq((String) key);
+    private static Condition keyIs(Field<Long> id, Object key) {
+        return id.eq((Long) key);
     }
 
     /**
@@ -398,14 +388,13 @@ final class DepartedWriterSpans {
      * @return chunk rows updated
      */
     static int clearBeforeTrashPurge(DSLContext ctx, String tenant, Field<OffsetDateTime> threshold, Gate3 gate3) {
-        final boolean byId = gate3.holds();
         return guarded(ctx, tenant, "trash_purge", () -> {
             var aged = CATALOG_DOCUMENT_CHUNKS.as("aged_rows");
             var agedDoc = CATALOG_DOCUMENTS.as("aged_doc");
             var kept = CATALOG_DOCUMENT_CHUNKS.as("kept_rows");
             var keptDoc = CATALOG_DOCUMENTS.as("kept_doc");
             Condition agedRow = agedDoc.DELETED_AT.isNotNull().and(agedDoc.DELETED_AT.le(threshold));
-            Field<Object> agedKey = keyOf(byId, aged.COLLECTION, aged.COLLECTION_ID);
+            Field<Object> agedKey = keyOf(aged.COLLECTION_ID);
             Result<Record2<Object, byte[]>> candidates = ctx.selectDistinct(agedKey, aged.CHASH)
                 .from(aged)
                 .join(agedDoc)
@@ -416,7 +405,7 @@ final class DepartedWriterSpans {
                         .join(keptDoc)
                             .on(keptDoc.TENANT_ID.eq(kept.TENANT_ID).and(keptDoc.TUMBLER.eq(kept.DOC_ID)))
                         .where(kept.TENANT_ID.eq(tenant)
-                            .and(CollectionIdReads.same(gate3, kept.COLLECTION, kept.COLLECTION_ID, aged.COLLECTION, aged.COLLECTION_ID))
+                            .and(CollectionIdReads.same(kept.COLLECTION_ID, aged.COLLECTION_ID))
                             .and(kept.CHASH.eq(aged.CHASH))
                             .and(keptDoc.DELETED_AT.isNull().or(keptDoc.DELETED_AT.gt(threshold)))))))
                 .orderBy(agedKey, aged.CHASH)
@@ -431,13 +420,13 @@ final class DepartedWriterSpans {
                     continue;
                 }
                 if (!c.value1().equals(collection) || chashes.size() >= BATCH) {
-                    if (!chashes.isEmpty()) cleared += trashBatch(ctx, tenant, threshold, collection, chashes, byId);
+                    if (!chashes.isEmpty()) cleared += trashBatch(ctx, tenant, threshold, collection, chashes);
                     chashes = new ArrayList<>();
                     collection = c.value1();
                 }
                 chashes.add(c.value2());
             }
-            if (!chashes.isEmpty()) cleared += trashBatch(ctx, tenant, threshold, collection, chashes, byId);
+            if (!chashes.isEmpty()) cleared += trashBatch(ctx, tenant, threshold, collection, chashes);
             if (cleared > 0) {
                 log.info("event=departed_writer_spans_cleared tenant={} chunks={} cause=trash_purge", tenant, cleared);
             }
@@ -446,26 +435,26 @@ final class DepartedWriterSpans {
     }
 
     private static int trashBatch(DSLContext ctx, String tenant, Field<OffsetDateTime> threshold, Object collection,
-                                  List<byte[]> chashes, boolean byId) {
+                                  List<byte[]> chashes) {
         var aged = CATALOG_DOCUMENT_CHUNKS.as("aged_rows");
         var agedDoc = CATALOG_DOCUMENTS.as("aged_doc");
-        Table<?> dep = ctx.select(keyOf(byId, aged.COLLECTION, aged.COLLECTION_ID), aged.CHASH, aged.LINE_START, aged.LINE_END, aged.CHAR_START,
+        Table<?> dep = ctx.select(keyOf(aged.COLLECTION_ID), aged.CHASH, aged.LINE_START, aged.LINE_END, aged.CHAR_START,
                 aged.CHAR_END)
             .from(aged)
             .join(agedDoc)
                 .on(agedDoc.TENANT_ID.eq(aged.TENANT_ID).and(agedDoc.TUMBLER.eq(aged.DOC_ID)))
             .where(aged.TENANT_ID.eq(tenant)
-                .and(keyIs(byId, aged.COLLECTION, aged.COLLECTION_ID, collection))
+                .and(keyIs(aged.COLLECTION_ID, collection))
                 .and(aged.CHASH.in(chashes))
                 .and(agedDoc.DELETED_AT.isNotNull())
                 .and(agedDoc.DELETED_AT.le(threshold)))
             .asTable("dep", DEP_FIELDS);
         // the holders that stay: live, or tombstoned but still inside the grace window
         Table<?> holders = holders(ctx, tenant,
-            keyIs(byId, CATALOG_DOCUMENT_CHUNKS.COLLECTION, CATALOG_DOCUMENT_CHUNKS.COLLECTION_ID, collection)
+            keyIs(CATALOG_DOCUMENT_CHUNKS.COLLECTION_ID, collection)
                 .and(CATALOG_DOCUMENT_CHUNKS.CHASH.in(chashes))
-                .and(CATALOG_DOCUMENTS.DELETED_AT.isNull().or(CATALOG_DOCUMENTS.DELETED_AT.gt(threshold))), true, byId);
-        return update(ctx, tenant, collection, chashes, dep, holders, byId);
+                .and(CATALOG_DOCUMENTS.DELETED_AT.isNull().or(CATALOG_DOCUMENTS.DELETED_AT.gt(threshold))), true);
+        return update(ctx, tenant, collection, chashes, dep, holders);
     }
 
     // ── the position-swap path (an upsert that put another chunk at a held position) ────────────────
@@ -514,23 +503,21 @@ final class DepartedWriterSpans {
             List<byte[]> keys = new ArrayList<>();
             for (Gone g : displaced) keys.add(g.chash());
             Set<String> stillHeld = new HashSet<>();
-            // From gate 3 the held pair and the displaced pair are keyed by (collection_id, hex), never (label, hex): a label can name two
-            // rows. Before it, by the stored name, as it was.
-            final boolean idKeyed = gate3.holds();
-            for (Record r : ctx.select(CATALOG_DOCUMENT_CHUNKS.COLLECTION, CATALOG_DOCUMENT_CHUNKS.COLLECTION_ID, CATALOG_DOCUMENT_CHUNKS.CHASH)
+            // The held pair and the displaced pair are keyed by (collection_id, hex), never (label, hex): a label can name two rows.
+            for (Record r : ctx.select(CATALOG_DOCUMENT_CHUNKS.COLLECTION_ID, CATALOG_DOCUMENT_CHUNKS.CHASH)
                     .from(CATALOG_DOCUMENT_CHUNKS)
                     .where(CATALOG_DOCUMENT_CHUNKS.TENANT_ID.eq(tenant)
                         .and(CATALOG_DOCUMENT_CHUNKS.DOC_ID.eq(docId))
                         .and(CATALOG_DOCUMENT_CHUNKS.CHASH.in(keys)))
                     .fetch()) {
-                // the held pair is keyed by the id from gate3 (idKeyed); the name rides along for the pre-latch key
-                var held = new Gone(r.get(CATALOG_DOCUMENT_CHUNKS.COLLECTION), r.get(CATALOG_DOCUMENT_CHUNKS.CHASH),
+                // the held pair is keyed by the id alone
+                var held = new Gone(null, r.get(CATALOG_DOCUMENT_CHUNKS.CHASH),
                     null, null, null, null, r.get(CATALOG_DOCUMENT_CHUNKS.COLLECTION_ID));
-                stillHeld.add(idKeyed ? held.idPairKey() : held.pairKey());
+                stillHeld.add(held.idPairKey());
             }
             List<Gone> gone = new ArrayList<>();
             for (Gone g : departed(displaced, null, Set.of())) {
-                if (!stillHeld.contains(idKeyed ? g.idPairKey() : g.pairKey())) gone.add(g);
+                if (!stillHeld.contains(g.idPairKey())) gone.add(g);
             }
             return clear(ctx, tenant, gone, gate3);
         }, 0);
@@ -544,8 +531,11 @@ final class DepartedWriterSpans {
     /** A metadata key no chunk row has, deleted where a field is kept (deleting an absent key changes nothing). */
     private static final String NO_KEY = "pvkbv.no-such-key";
 
+    /** The alias of the key column of the derived tables {@code dep}, {@code span_holders} and {@code span_writers}: the registry id. */
+    private static final String KEY = "collection_key";
+
     /** The columns of the departing-rows table, {@code dep}: the chunk's key and the departing value per span field. */
-    private static final String[] DEP_FIELDS = {"collection", "chash", "ls", "le", "cs", "ce"};
+    private static final String[] DEP_FIELDS = {KEY, "chash", "ls", "le", "cs", "ce"};
 
     /** The departing-value column of {@link #SPAN_KEYS}{@code [i]} in {@code dep}. */
     private static final List<String> DEP_COLUMNS = List.of("ls", "le", "cs", "ce");
@@ -568,13 +558,13 @@ final class DepartedWriterSpans {
      * @param withDocuments whether {@code rowScope} reads {@code catalog_documents} (the trash purge's live or
      *                      in-grace test), so the holders' documents are joined
      */
-    private static Table<?> holders(DSLContext ctx, String tenant, Condition rowScope, boolean withDocuments, boolean byId) {
+    private static Table<?> holders(DSLContext ctx, String tenant, Condition rowScope, boolean withDocuments) {
         var rows = CATALOG_DOCUMENT_CHUNKS;
         List<Condition> lacks = List.of(
             DSL.condition(DSL.boolOr(rows.LINE_START.isNull())), DSL.condition(DSL.boolOr(rows.LINE_END.isNull())),
             DSL.condition(DSL.boolOr(rows.CHAR_START.isNull())), DSL.condition(DSL.boolOr(rows.CHAR_END.isNull())));
-        Field<Object> key = keyOf(byId, rows.COLLECTION, rows.COLLECTION_ID);
-        List<SelectField<?>> columns = new ArrayList<>(List.of(key.as("collection"),
+        Field<Object> key = keyOf(rows.COLLECTION_ID);
+        List<SelectField<?>> columns = new ArrayList<>(List.of(key.as(KEY),
             rows.CHASH.as("chash"), rows.EMBEDDING_MODEL.as("model")));
         Condition anyLacks = DSL.falseCondition();
         for (int i = 0; i < lacks.size(); i++) {
@@ -604,11 +594,11 @@ final class DepartedWriterSpans {
      * PG ran as a SubPlan scanning the whole departing set each time. Here {@code dep} is read once and joined
      * to the chunk rows once, in a hash join.
      */
-    private static Table<?> writers(DSLContext ctx, String tenant, Table<?> dep, boolean byId) {
+    private static Table<?> writers(DSLContext ctx, String tenant, Table<?> dep) {
         var chunk = CHUNKS.as("writer_chunk");
-        Field<Object> depCollection = asObject(byId ? dep.field("collection", Long.class) : dep.field("collection", String.class));
+        Field<Object> depCollection = asObject(dep.field(KEY, Long.class));
         Field<byte[]> depChash = dep.field("chash", byte[].class);
-        List<SelectField<?>> columns = new ArrayList<>(List.of(depCollection.as("collection"),
+        List<SelectField<?>> columns = new ArrayList<>(List.of(depCollection.as(KEY),
             depChash.as("chash"), chunk.EMBEDDING_MODEL.as("model")));
         for (int i = 0; i < SPAN_KEYS.size(); i++) {
             Field<String> key = DSL.cast(DSL.val(SPAN_KEYS.get(i)), SQLDataType.CLOB);
@@ -619,7 +609,7 @@ final class DepartedWriterSpans {
         }
         return ctx.select(columns).from(dep)
             .join(chunk)
-                .on(chunk.TENANT_ID.eq(tenant).and(keyOf(byId, chunk.COLLECTION, chunk.COLLECTION_ID).eq(depCollection))
+                .on(chunk.TENANT_ID.eq(tenant).and(keyOf(chunk.COLLECTION_ID).eq(depCollection))
                     .and(chunk.CHASH.eq(depChash)))
             .groupBy(depCollection, depChash, chunk.EMBEDDING_MODEL)
             .asTable("span_writers");
@@ -632,34 +622,34 @@ final class DepartedWriterSpans {
      * the label's rows. Returns the ids whose row is present, and the rows themselves for {@link RegistryRowLocks#forget}; a chunk whose
      * stored id has no row (the collection is gone) is left out of the statement.
      */
-    private static List<CollectionRow> lockDeparted(DSLContext ctx, String tenant, Object collection, List<byte[]> chashes, boolean byId) {
-        // the chunk rows of the batch: by the id the batch is keyed by from gate 3 (byId), by the label before it
+    private static List<CollectionRow> lockDeparted(DSLContext ctx, String tenant, Object collection, List<byte[]> chashes) {
+        // the chunk rows of the batch: by the id the batch is keyed by
         List<Long> stored = ctx.selectDistinct(CHUNKS.COLLECTION_ID).from(CHUNKS)
-            .where(CHUNKS.TENANT_ID.eq(tenant).and(byId ? CHUNKS.COLLECTION_ID.eq((Long) collection) : CHUNKS.COLLECTION.eq((String) collection))
+            .where(CHUNKS.TENANT_ID.eq(tenant).and(CHUNKS.COLLECTION_ID.eq((Long) collection))
                 .and(CHUNKS.CHASH.in(chashes)))
             .fetch(CHUNKS.COLLECTION_ID);
-        return RegistryRowLocks.keyShareIfPresent(ctx, tenant, stored, !byId && stored.contains(null) ? List.of((String) collection) : List.of());
+        return RegistryRowLocks.keyShareIfPresent(ctx, tenant, stored, List.of());
     }
 
     /**
-     * @param collection the collection the chunk rows are filed under (the chunk rows are selected by it): its label before gate 3, its id from gate 3
+     * @param collection the collection the chunk rows are filed under (the chunk rows are selected by it): its id
      * @param chashes    the chunks the statement may rewrite
      * @param dep        the departing rows, {@link #DEP_FIELDS}: the writer test reads them
      */
     private static int update(DSLContext ctx, String tenant, Object collection, List<byte[]> chashes, Table<?> dep,
-                              Table<?> holders, boolean byId) {
-        List<CollectionRow> locked = lockDeparted(ctx, tenant, collection, chashes, byId);
+                              Table<?> holders) {
+        List<CollectionRow> locked = lockDeparted(ctx, tenant, collection, chashes);
         try {
-            return update(ctx, tenant, dep, holders, locked.stream().map(CollectionRow::collectionId).toList(), byId);
+            return update(ctx, tenant, dep, holders, locked.stream().map(CollectionRow::collectionId).toList());
         } catch (RuntimeException e) {
             RegistryRowLocks.forget(ctx, tenant, locked);   // the caller's savepoint rolls the locks back with the failed statement
             throw e;
         }
     }
 
-    private static int update(DSLContext ctx, String tenant, Table<?> dep, Table<?> holders, List<Long> liveIds, boolean byId) {
-        Table<?> writers = writers(ctx, tenant, dep, byId);
-        Field<Object> collection = asObject(byId ? holders.field("collection", Long.class) : holders.field("collection", String.class));
+    private static int update(DSLContext ctx, String tenant, Table<?> dep, Table<?> holders, List<Long> liveIds) {
+        Table<?> writers = writers(ctx, tenant, dep);
+        Field<Object> collection = asObject(holders.field(KEY, Long.class));
         Field<byte[]> chash = holders.field("chash", byte[].class);
         Field<String> model = holders.field("model", String.class);
         // jsonb_delete(jsonb, text) and jsonb_exists(jsonb, text) are the functions behind the "-" and "?"
@@ -693,14 +683,13 @@ final class DepartedWriterSpans {
             // the stored id wins, as every other id stamp of a ledger or maintenance write does: the label's id fills only an unstamped row.
             // A row whose label another collection now bears must keep the id of the collection it is in (RDR-229 P3.5a row 14). From gate 3
             // every row is stamped and the collection is read by id, so the id stays as it is
-            .set(CHUNKS.COLLECTION_ID, byId ? CHUNKS.COLLECTION_ID
-                : DSL.coalesce(CHUNKS.COLLECTION_ID, CollectionIds.idOf(DSL.val(tenant), CHUNKS.COLLECTION)))
+            .set(CHUNKS.COLLECTION_ID, CHUNKS.COLLECTION_ID)
             .from(holders.join(writers)
-                .on(asObject(byId ? writers.field("collection", Long.class) : writers.field("collection", String.class)).eq(collection)
+                .on(asObject(writers.field(KEY, Long.class)).eq(collection)
                     .and(writers.field("chash", byte[].class).eq(chash))
                     .and(writers.field("model", String.class).eq(model))))
             .where(CHUNKS.TENANT_ID.eq(tenant)
-                .and(keyOf(byId, CHUNKS.COLLECTION, CHUNKS.COLLECTION_ID).eq(collection))
+                .and(keyOf(CHUNKS.COLLECTION_ID).eq(collection))
                 .and(CHUNKS.CHASH.eq(chash))
                 .and(CHUNKS.EMBEDDING_MODEL.eq(model))
                 // a chunk whose stored collection has no registry row any more (locked above) is left alone

@@ -31,7 +31,8 @@ import java.util.regex.Pattern;
  * ({@code sqlFile}, a custom change). The test class states those limits next to the RDR's own.
  *
  * <p>Every finding has a kind, named {@code r1.*} (row DML), {@code r2.*} (boot scans on a table that grows),
- * {@code r3.*} (a destructive statement on a registered move's table) or {@code exemption}.
+ * {@code r3.*} (a destructive statement on a registered move's table), {@code r4.*} (a function called as a statement, whose body the rules cannot read)
+ * or {@code exemption}.
  */
 final class DataMoveChangesetRules {
 
@@ -47,6 +48,32 @@ final class DataMoveChangesetRules {
     static boolean growsWithUserData(String bareTable) {
         return bareTable.equals("chunks") || bareTable.startsWith("chunks_") || GROWING_TABLES.contains(bareTable);
     }
+
+    // ---- the one function a changeset may call ----------------------------------------------------------------------
+
+    /**
+     * The schema-qualified functions a changeset may call as a statement ({@code SELECT f(...)}, {@code PERFORM f(...)}, {@code CALL f(...)}). A function's
+     * body is invisible to every rule here, so a changeset that wraps data work in one passes them all; the shape is refused unless the function is named
+     * here. The one entry is {@code nexus.data_move_complete_on_empty} (RDR-229 P4.0 option C, nexus-p2m1x.34, vectors-087-2): a function that validates a
+     * move's own empty table's CHECKs from the names an allow-list read and completes the move, with every error caught. It is the RDR-246 rule 2 carve-out
+     * for boot-time VALIDATE on a table the rules list; no other function is allowed that way. Functions of {@code pg_catalog} are the server's own.
+     *
+     * <p><b>What rule 4 sees:</b> a statement whose text begins with {@code SELECT}, {@code PERFORM} or {@code CALL} followed by a schema-qualified function
+     * name and {@code (}. <b>What it does not see:</b> a function called inside a {@code DO} body or another function's body, in a {@code FROM} or
+     * {@code JOIN} ({@code SELECT * FROM nexus.f()}), in a CTE or a subselect, or without a schema qualifier. Those shapes are left to review: extending the
+     * pattern to every {@code schema.f(} in a statement would also flag every {@code CREATE FUNCTION} body and column default the tree ships, so the gate stays
+     * a refusal of the one shape the carve-out is about (a top-level call that hides data work).
+     */
+    static final Set<String> ALLOWED_FUNCTION_STATEMENTS = Set.of("nexus.data_move_complete_on_empty");
+
+    /**
+     * The two function statements that shipped before rule 4 existed, by changeset and function; the list only shrinks and a changeset not on it cannot join it.
+     * {@code catalog-014-0} (nexus.manifest_backfill, the manifest's collection stamp, long before the freeze point) and {@code vectors-070-27}
+     * ({@code nexus.partition_sync_access}, a grants sync that writes no row of a user table).
+     */
+    static final Map<String, String> SHIPPED_FUNCTION_STATEMENTS = Map.of(
+        "catalog-014-manifest-collection-stamp.xml::catalog-014-0::nexus-x6kdz", "nexus.manifest_backfill",
+        "vectors-070-collection-id-stamp-moves.xml::vectors-070-27::nexus-p2m1x.17", "nexus.partition_sync_access");
 
     // ---- model -------------------------------------------------------------------------------------------------------
 
@@ -388,6 +415,7 @@ final class DataMoveChangesetRules {
         "^(?:(?:using \\w+|with \\([^)]*\\)|tablespace \\w+|on commit (?:drop|delete rows|preserve rows)) )*as\\b");
     private static final Pattern ADD_CONSTRAINT = Pattern.compile(
         "^add (?:constraint\\b|(?:primary key|unique|foreign key|check|exclude)\\b)");
+    private static final Pattern FUNCTION_CALL = Pattern.compile("^(?:select|perform|call) ((?:[a-z_][\\w$]*\\.)+[a-z_][\\w$]*) ?\\(");
     private static final Pattern NOT_VALID = Pattern.compile("\\bnot valid\\b");
     private static final Pattern VALIDATE = Pattern.compile("^validate constraint\\b");
     private static final Pattern SET_NOT_NULL = Pattern.compile("^alter (?:column )?" + IDENT + " set not null\\b");
@@ -563,6 +591,7 @@ final class DataMoveChangesetRules {
             }
             for (Stmt s : cs.statements()) {
                 row1(s, findings);
+                functionWrapper(s, cs, findings);
                 alterTable(s, cs, moves, findings);
                 dropTable(s, cs, moves, findings);
             }
@@ -649,6 +678,27 @@ final class DataMoveChangesetRules {
 
     private static Finding at(String kind, String shown, String table, String text) {
         return new Finding(kind, shown, table, text);
+    }
+
+    /** The schema-qualified functions {@code cs} calls as a statement (rule 4's input), pg_catalog's excluded. */
+    static Set<String> functionsCalledAsStatements(Changeset cs) {
+        Set<String> out = new LinkedHashSet<>();
+        for (Stmt s : cs.statements()) {
+            Matcher call = FUNCTION_CALL.matcher(s.text());
+            if (call.find() && !call.group(1).startsWith("pg_catalog.")) out.add(call.group(1));
+        }
+        return out;
+    }
+
+    /** Rule 4: a schema-qualified function called as a statement, unless it is allowed ({@link #ALLOWED_FUNCTION_STATEMENTS}) or the shipped changeset is listed. */
+    private static void functionWrapper(Stmt s, Changeset cs, List<Finding> findings) {
+        String t = s.text();
+        Matcher call = FUNCTION_CALL.matcher(t);
+        if (!call.find()) return;
+        String function = call.group(1);
+        if (function.startsWith("pg_catalog.") || ALLOWED_FUNCTION_STATEMENTS.contains(function)) return;
+        if (function.equals(SHIPPED_FUNCTION_STATEMENTS.get(cs.key()))) return;
+        findings.add(at("r4.function-wrapper", abbreviate(t) + " [" + function + "]", null, t));
     }
 
     /** Rule 1: row DML. */
@@ -763,6 +813,7 @@ final class DataMoveChangesetRules {
      * {@code UPDATE chunks ... (SELECT ... FROM plans)}.
      */
     private static boolean lifts(String table, Finding f, Moves moves) {
+        if (f.kind().startsWith("r4.")) return false;   // an exemption names a small table, not a function whose body nothing reads
         if (GROWING_WORD.matcher(f.text()).find()) return false;
         for (String driven : moves.labelsByTable.keySet()) {
             if (namesTable(driven).matcher(f.text()).find()) return false;

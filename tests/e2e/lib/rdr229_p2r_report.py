@@ -62,6 +62,7 @@ def _engine_pins() -> dict[str, int]:
 def census() -> None:
     sys.path.insert(0, str(REPO))  # the gate runs this isolated (-I): the repo root is not on the path
     from tests import _collection_name_census_scan as scan  # noqa: PLC0415 -- after the sys.path line above
+    from tests._collection_name_census_report import ALARM_LINE  # noqa: PLC0415 -- after the sys.path line above
     from tests.test_collection_name_parse_census import (  # noqa: PLC0415 -- after the sys.path line above: the gate runs isolated (-I)
         CLASS_PIN,
         LEDGER,
@@ -101,9 +102,10 @@ def census() -> None:
     need(engine["COLLECTION_SPLIT_TOTAL_CEILING"] == 0,
          f"engine split(\"__\") ceiling is {engine['COLLECTION_SPLIT_TOTAL_CEILING']}, it is 0",
          "RDR-204 nexus-ft04v.16")
-    need(dict(live) == CLASS_PIN and sum(live.values()) == PARSE_SITE_PIN,
-         f"the ledger measures {dict(live)} and the pins say {CLASS_PIN} (total {PARSE_SITE_PIN})",
-         "whichever step changed the ledger without its pin")
+    need(sum(live.values()) <= ALARM_LINE,
+         f"the ledger measures {sum(live.values())} sites ({dict(live)}), above the census's alarm line {ALARM_LINE} "
+         f"(the pins say {CLASS_PIN}, total {PARSE_SITE_PIN}; RDR-258 report mode)",
+         "whichever step added sites to the ledger")
     sys.stdout.write(json.dumps({
         "client_live": dict(live), "client_pin": CLASS_PIN, "client_pin_total": PARSE_SITE_PIN,
         "client_holdover_by_step": dict(holdover_by_step), "engine_pins": engine, "problems": problems,

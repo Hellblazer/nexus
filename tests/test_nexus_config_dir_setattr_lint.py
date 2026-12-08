@@ -94,18 +94,35 @@ TWO SEPARATE SWEEPS in this file:
    this lint only (fenced to test files
    + this new lint file only; see nexus-78blw comment thread) and is
    left for a follow-up bead.
+
+REPORT MODE (RDR-258 Phase 0 step 5, nexus-2jomg.1). Incident answered: the exact totals made +/-1 churn a red develop run (4 in the
+2026-09-23..11-23 window, 87 vs 86; the total moved 12 times, net 0; T2 ``nexus/rdr258-phase0-first-report-2026-12-03`` section 4,
+item 5). Two counts now fail only above their line (T2 ``nexus/sam-ruling-rdr258-phase0-first-report-2026-12-04``, line 5): the total
+of by-value imports above ``TOTAL_ALARM_LINE`` (88, its window high; baseline ``_TOTAL_BY_VALUE_IMPORT_BASELINE``) and the setattr
+exemptions above ``EXEMPT_ALARM_LINE`` (5; baseline ``_SETATTR_EXEMPT_CEILING``). Below its line each prints a report line with the move.
+A stale exemption (an anchor that no longer resolves or names a live call) is a report item on the exemptions line. Kept failing, as defects and not counts: an unexempted setattr site and a module-level by-value import.
 """
 
 from __future__ import annotations
 
 import ast
+import warnings
 from pathlib import Path
 
 import pytest
 
+from tests import _count_report as count
 from tests._lint_line_anchor import resolve_anchor, resolve_ledger
 
 pytestmark = pytest.mark.lint
+
+TOTAL_NAME = "nexus_config_dir_by_value_imports"
+EXEMPT_NAME = "nexus_config_dir_setattr_exemptions"
+TOTAL_HISTORY_ENV = "NX_CONFIG_DIR_BY_VALUE_HISTORY"
+EXEMPT_HISTORY_ENV = "NX_CONFIG_DIR_SETATTR_EXEMPT_HISTORY"
+#: Sam's lines (2026-12-04): each count fails only above its own.
+TOTAL_ALARM_LINE = 88
+EXEMPT_ALARM_LINE = 5
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SRC_ROOT = REPO_ROOT / "src" / "nexus"
@@ -331,47 +348,42 @@ def test_no_new_nexus_config_dir_setattr() -> None:
     )
 
 
-def test_setattr_exempt_ratchet() -> None:
-    assert len(_SETATTR_EXEMPT) == _SETATTR_EXEMPT_CEILING, (
-        f"_SETATTR_EXEMPT has {len(_SETATTR_EXEMPT)} entries, expected "
-        f"exactly {_SETATTR_EXEMPT_CEILING}. This set may only shrink "
-        "(convert a site to `monkeypatch.setenv`) or grow with a "
-        "documented per-entry rationale plus a conscious bump of "
-        "`_SETATTR_EXEMPT_CEILING` in this file."
+def _assess(name: str, live: int, baseline: int, alarm_line: int, unit: str, directive: str,
+            env: count.Environment | None = None, stale: list[str] = ()) -> count.Assessment:
+    """One count's verdict: *live* against Sam's line, *baseline* as the pin, the move (a rise or a fall) as the report item."""
+    return count.assess(
+        name=name, key=name, live_total=live, pin=baseline, alarm_line=alarm_line, unit=unit,
+        notes=[*count.moves("count", {name: live}, {name: baseline}), *stale], previous_runs=env.previous if env else (),
+        label=env.label if env else "", context="nexus-78blw; alarm line RDR-258 Phase 0 step 5", directive=directive,
     )
 
 
-def test_setattr_exempt_entries_are_live() -> None:
-    """Every exempted content anchor must resolve to a unique current
-    line (nexus-vkpr3: neither STALE nor AMBIGUOUS) that still names a
-    real setattr/patch call targeting ``nexus_config_dir`` -- a stale
-    anchor (file edited, site converted without removing the exemption)
-    is a free, unrationalised exclusion slot the exact-equality ratchet
-    above cannot see on its own.
-    """
+def _settle(name: str, history_env: str, live: int, baseline: int, alarm_line: int, unit: str, directive: str,
+            stale: list[str] = ()) -> None:
+    env = count.environment(name, history_env)
+    outcome = _assess(name, live, baseline, alarm_line, unit, directive, env, stale)
+    count.publish(outcome, env, name, unit, "config-dir-setattr-lint")
+    if outcome.failed:
+        pytest.fail(outcome.failure())
+    warnings.warn(outcome.report(), stacklevel=1)  # tests/_report_mode_plugin.py prints the line again at line start
+
+
+def test_setattr_exempt_count_is_within_its_alarm_line() -> None:
+    """Fails only above ``EXEMPT_ALARM_LINE``; a rise or a fall against ``_SETATTR_EXEMPT_CEILING`` and every stale exemption are
+    report items."""
+    _settle(EXEMPT_NAME, EXEMPT_HISTORY_ENV, len(_SETATTR_EXEMPT), _SETATTR_EXEMPT_CEILING, EXEMPT_ALARM_LINE, "setattr exemptions",
+            "Each exemption is a deliberate regression pin of the leak mechanism; review the new ones, then set "
+            "_SETATTR_EXEMPT_CEILING to the live count.", stale=_stale_exemptions())
+
+
+def _stale_exemptions() -> list[str]:
+    """Each ``_SETATTR_EXEMPT`` entry that no longer matches the tree (nexus-vkpr3: its content anchor is STALE or AMBIGUOUS, or it
+    resolves to a line that no longer names a live setattr/patch call on ``nexus_config_dir``). A stale entry is a free,
+    unrationalised exclusion slot: a report item below the line (RDR-258)."""
     by_file, problems = _resolve_setattr_exempt()
-    assert not problems, (
-        f"{len(problems)} `_SETATTR_EXEMPT` anchor(s) failed to resolve:\n  "
-        + "\n  ".join(problems)
-        + "\n\nRetarget with the call's current stripped text if it moved "
-        "(insertions above it do not require this), or delete the entry "
-        "and lower `_SETATTR_EXEMPT_CEILING` if the site was converted."
-    )
-    live = _all_setattr_hits()
-    live_keys = {
-        f"{rel}:{lineno}" for rel, entries in live.items() for lineno, _ in entries
-    }
-    resolved_keys = {
-        f"{rel}:{lineno}" for rel, linenos in by_file.items() for lineno in linenos
-    }
-    dead = sorted(e for e in resolved_keys if e not in live_keys)
-    assert not dead, (
-        f"{len(dead)} `_SETATTR_EXEMPT` entries resolve to a line that no "
-        f"longer names a live nexus_config_dir setattr/patch call:\n  "
-        + "\n  ".join(dead)
-        + "\n\nDelete the entry and lower "
-        "`_SETATTR_EXEMPT_CEILING` if the site was converted to setenv."
-    )
+    live_keys = {f"{rel}:{lineno}" for rel, entries in _all_setattr_hits().items() for lineno, _ in entries}
+    dead = sorted(f"{rel}:{n}" for rel, linenos in by_file.items() for n in linenos if f"{rel}:{n}" not in live_keys)
+    return [f"stale exemption: {p}" for p in problems] + [f"stale exemption {d}: no longer names a live setattr/patch call" for d in dead]
 
 
 def test_setattr_exempt_anchor_survives_insertion_above_it(tmp_path: Path) -> None:
@@ -581,7 +593,7 @@ _MODULE_LEVEL_BY_VALUE_IMPORT_CEILING = 0
 # `from nexus.config import nexus_config_dir` import (inside
 # remediation_opt_in()) was deleted with the whole file, shrinking the
 # total by 1.
-_TOTAL_BY_VALUE_IMPORT_CEILING = 84  # -1: mcp/core.py's tuple_subscribe helper no longer leases a name, so its deferred site is gone (nexus-hczdo.2.1)  # -1: init._start_service_step takes its config dir as an argument (nexus-5yn9c)  # -1: mcp/core.py _t1_session_shutdown reads the config dir through the module attribute (nexus-g5mir)  # -1: preconditions.py's lockstep-marker read moved into nexus.lockstep_marker, which uses the module attribute (nexus-sv2wx.28)  # +1: upgrade_ladder/preconditions.py's lockstep-marker precondition (nexus-f9bgu), function-scoped deferred  # +1: health.py `_check_tenant_model_partitions` (RDR-225 nexus-3wh8d.16), function-scoped deferred  # -1: a function-scoped site deleted with the unused wheel routing library (cleanup step A5, nexus-0r1uz)  # -1: a function-scoped site deleted with the ledger/projection/census stack (cleanup step A1, nexus-0r1uz)  # -1: load_service_credentials_into_env deleted (d667cebdd, no callers)  # +1: nexus.hooks.mcp_connect_check (nexus-veh77), function-scoped deferred; -1: that site deleted with the warning (nexus-qxyqz)  # +3: nexus.hooks.mcp_connect_wait and two mcp/core.py _t1_lifespan connect-marker sites (nexus-veh77), each function-scoped deferred  # +1: nexus.hooks._routing_lib._default_config_dir (nexus-t9klx), function-scoped deferred -- the routing guards mirrored this resolution in a plugin-side stdlib copy until they moved into the wheel  # +1: mcp/core.py's tuple_subscribe helper (nexus-rplay.11), function-scoped deferred  # +1: _session_end_launcher._sweep_local_garbage (nexus-fjwk7), deferred  # -1: _session_end_census.capability_census_log_path deleted at nexus-gjv9b PART 3; +1: upgrade_finish.py aspect-worker respawn (nexus-06fu4/restart-stale fix); the 3o4lt bump to 79 was reverted by switching doc_indexer to a module import  # +2: health.py's two new RDR-205 tuple doctor rows (nexus-em75s.10), each a function-scoped deferred `from nexus.config import nexus_config_dir`  # +2: RDR-211 Phase 1 Step 3 channel-delivery doctor row (nexus-rplay.13) -- health.py's `_check_tuple_channel_delivery` and mcp/core.py's `_start_channel_waiter`, each a function-scoped deferred `from nexus.config import nexus_config_dir`  # +1: installer.py's `_render_for_service` (nexus-cd1k0.3 review round 3 finding 4b), function-scoped deferred -- resolves the config dir a generated unit's `--config-dir` argv carries  # +1: nexus.hooks.tuple_ledger_project.project (bead nexus-b5ugt, the in-process RDR-205 ledger tuple projector port), function-scoped deferred  # +1: beads_prime.manage_status (nexus-i4odo follow-up, T2 review-wave2-daemon-2026-09-23), function-scoped deferred -- resolves config.yml's path so the "could not read <path>" message names it
+_TOTAL_BY_VALUE_IMPORT_BASELINE = 84  # -1: mcp/core.py's tuple_subscribe helper no longer leases a name, so its deferred site is gone (nexus-hczdo.2.1)  # -1: init._start_service_step takes its config dir as an argument (nexus-5yn9c)  # -1: mcp/core.py _t1_session_shutdown reads the config dir through the module attribute (nexus-g5mir)  # -1: preconditions.py's lockstep-marker read moved into nexus.lockstep_marker, which uses the module attribute (nexus-sv2wx.28)  # +1: upgrade_ladder/preconditions.py's lockstep-marker precondition (nexus-f9bgu), function-scoped deferred  # +1: health.py `_check_tenant_model_partitions` (RDR-225 nexus-3wh8d.16), function-scoped deferred  # -1: a function-scoped site deleted with the unused wheel routing library (cleanup step A5, nexus-0r1uz)  # -1: a function-scoped site deleted with the ledger/projection/census stack (cleanup step A1, nexus-0r1uz)  # -1: load_service_credentials_into_env deleted (d667cebdd, no callers)  # +1: nexus.hooks.mcp_connect_check (nexus-veh77), function-scoped deferred; -1: that site deleted with the warning (nexus-qxyqz)  # +3: nexus.hooks.mcp_connect_wait and two mcp/core.py _t1_lifespan connect-marker sites (nexus-veh77), each function-scoped deferred  # +1: nexus.hooks._routing_lib._default_config_dir (nexus-t9klx), function-scoped deferred -- the routing guards mirrored this resolution in a plugin-side stdlib copy until they moved into the wheel  # +1: mcp/core.py's tuple_subscribe helper (nexus-rplay.11), function-scoped deferred  # +1: _session_end_launcher._sweep_local_garbage (nexus-fjwk7), deferred  # -1: _session_end_census.capability_census_log_path deleted at nexus-gjv9b PART 3; +1: upgrade_finish.py aspect-worker respawn (nexus-06fu4/restart-stale fix); the 3o4lt bump to 79 was reverted by switching doc_indexer to a module import  # +2: health.py's two new RDR-205 tuple doctor rows (nexus-em75s.10), each a function-scoped deferred `from nexus.config import nexus_config_dir`  # +2: RDR-211 Phase 1 Step 3 channel-delivery doctor row (nexus-rplay.13) -- health.py's `_check_tuple_channel_delivery` and mcp/core.py's `_start_channel_waiter`, each a function-scoped deferred `from nexus.config import nexus_config_dir`  # +1: installer.py's `_render_for_service` (nexus-cd1k0.3 review round 3 finding 4b), function-scoped deferred -- resolves the config dir a generated unit's `--config-dir` argv carries  # +1: nexus.hooks.tuple_ledger_project.project (bead nexus-b5ugt, the in-process RDR-205 ledger tuple projector port), function-scoped deferred  # +1: beads_prime.manage_status (nexus-i4odo follow-up, T2 review-wave2-daemon-2026-09-23), function-scoped deferred -- resolves config.yml's path so the "could not read <path>" message names it
 
 
 def test_module_level_by_value_import_ratchet() -> None:
@@ -631,23 +643,15 @@ def test_module_level_by_value_import_exempt_entries_are_live() -> None:
     )
 
 
-def test_total_by_value_import_count_is_tracked() -> None:
+def test_total_by_value_import_count_is_within_its_alarm_line() -> None:
+    """Fails only above ``TOTAL_ALARM_LINE``. Most of these are safe function-scoped ``# noqa: PLC0415`` deferred imports, so a
+    rise or a fall against ``_TOTAL_BY_VALUE_IMPORT_BASELINE`` is a report item; a MODULE-LEVEL one fails its own test."""
     module_level, function_scoped = _all_import_sites()
-    total = sum(len(v) for v in module_level.values()) + sum(
-        len(v) for v in function_scoped.values()
-    )
-    assert total == _TOTAL_BY_VALUE_IMPORT_CEILING, (
-        f"src/nexus/ now has {total} `from nexus.config import "
-        f"nexus_config_dir` by-value imports (module-level + "
-        f"function-scoped/deferred), expected exactly "
-        f"{_TOTAL_BY_VALUE_IMPORT_CEILING} (nexus-78blw census). This is "
-        "an informational ratchet, not a correctness gate -- most of "
-        "these are safe, function-scoped `# noqa: PLC0415` deferred "
-        "imports. Bump `_TOTAL_BY_VALUE_IMPORT_CEILING` in the same diff "
-        "as whatever added or removed a site; if the new site is "
-        "MODULE-LEVEL, it also needs a `_MODULE_LEVEL_BY_VALUE_IMPORT_"
-        "EXEMPT` entry (or, preferably, the module-attribute fix instead)."
-    )
+    total = sum(len(v) for v in module_level.values()) + sum(len(v) for v in function_scoped.values())
+    assert total > 0, "the census found no by-value import at all: the scan is vacuous"
+    _settle(TOTAL_NAME, TOTAL_HISTORY_ENV, total, _TOTAL_BY_VALUE_IMPORT_BASELINE, TOTAL_ALARM_LINE, "by-value imports",
+            "Set _TOTAL_BY_VALUE_IMPORT_BASELINE to the live count once the new site is reviewed; a module-level "
+            "site also needs the module-attribute fix (test_module_level_by_value_import_ratchet).")
 
 
 # ── falsification controls (non-vacuity) ────────────────────────────────

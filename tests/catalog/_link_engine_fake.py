@@ -10,10 +10,16 @@ Routes (wire-faithful to ``CatalogHandler.java`` / ``CatalogLinksHandler.java`` 
 ``CatalogLinksRepository.java``): GET ``/list`` (the plain content_type and unfiltered branches and
 the combined owner / content_type / source_uri_prefix branch), ``/show``, ``/owners/show``,
 ``/owners/list``, ``/link_query``; POST ``/link``, ``/unlink``, ``/resolve_many``,
-``/links/upsert_many`` and ``/links/same_content``.
+``/links/upsert_many``, ``/links/same_content`` and ``/import/link``; any other POST is the engine's 404.
 
 Every request is recorded in ``State.requests`` as ``(method, op, params-or-body)``, so a test can
 count requests per route.
+
+The fake holds the engine's ``catalog_links`` schema (nexus-clfse.3): every link it stores goes through
+``State.insert_link``, which refuses what the table refuses (a NULL in a NOT NULL column, an endpoint no document names,
+``ConstraintViolation``) and answers a repeated (from, to, link_type) as ``ON CONFLICT`` does. ``LINK_CONSTRAINTS`` ledgers
+each constraint the changelogs put on the table, and ``tests/db/test_fake_engine_constraint_parity.py`` fails when the
+engine gains one the ledger does not name. ``/link`` answers the engine's 400 ``dangling_endpoint`` and 409 class-23 bodies.
 """
 from __future__ import annotations
 
@@ -25,7 +31,51 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from typing import Any
 from urllib.parse import parse_qs, urlparse
 
+from nexus.db.fake_engine.constraints import FOREIGN_KEY, UNIQUE, ConstraintLedger, ConstraintViolation, key, require_not_null
+
 MAX_BATCH = 1000
+
+LINK_TABLE = "catalog_links"
+#: The columns ``catalog_links`` declares NOT NULL that a link row carries here (``tenant_id`` and ``created_at`` are waived below).
+_LINK_NOT_NULL = ("from_tumbler", "to_tumbler", "link_type", "created_by")
+_FK_FROM = "fk_catalog_links_from_document"
+_FK_TO = "fk_catalog_links_to_document"
+_UNIQUE = "catalog_links_unique"
+
+
+def _link_ledger() -> ConstraintLedger:
+    enforced = {key(LINK_TABLE, "notnull", c): "a row with None in the column is refused 23502" for c in _LINK_NOT_NULL}
+    waived = {
+        key(LINK_TABLE, "notnull", "tenant_id"): "the fake is one tenant: rows carry no tenant_id",
+        key(LINK_TABLE, "notnull", "created_at"): (
+            "a caller may send created_at, but the engine's INSERT stores createdAtOrNow(...) (the parsed value, else now), "
+            "never NULL, and an unparseable value is no NULL either (the handler maps no 400 for it); the fake stores no created_at"),
+        key(LINK_TABLE, "pk", "catalog_links_pk"): (
+            "(tenant_id, id): id is a BIGSERIAL the engine assigns and no route takes one from a caller; "
+            "the fake keeps links in a list with no id"),
+    }
+    defines: dict[str, str] = {}
+
+    def enforce(kind: str, name: str, does: str, definition: str) -> None:
+        enforced[key(LINK_TABLE, kind, name)] = does
+        defines[key(LINK_TABLE, kind, name)] = definition
+
+    enforce("unique", _UNIQUE,
+            "one row per (from, to, link_type): a plain INSERT of a second is refused 23505, /link upserts it "
+            "(ON CONFLICT DO UPDATE: spans replaced, created_by kept, metadata folded) and import/link, upsert_many and "
+            "same_content leave it (DO NOTHING)",
+            "UNIQUE (tenant_id, from_tumbler, to_tumbler, link_type)")
+    for name, column in ((_FK_FROM, "from_tumbler"), (_FK_TO, "to_tumbler")):
+        enforce("fk", name,
+                f"a link whose {column} names no document is refused 23503; State.remove_document cascades (ON DELETE CASCADE). "
+                "No route renames a tumbler, so ON UPDATE CASCADE has nothing to cascade; a tombstoned document is not modelled",
+                f"FOREIGN KEY (tenant_id, {column}) REFERENCES nexus.catalog_documents (tenant_id, tumbler) "
+                "ON DELETE CASCADE ON UPDATE CASCADE")
+    return ConstraintLedger("tests/catalog/_link_engine_fake.py State", (LINK_TABLE,), enforced, waived, defines)
+
+
+#: What this fake owes the engine's ``catalog_links`` table (nexus-clfse.3).
+LINK_CONSTRAINTS: ConstraintLedger = _link_ledger()
 
 
 class State:
@@ -73,6 +123,62 @@ class State:
         base.update(fields)
         cls.documents[tumbler] = base
         return tumbler
+
+    @classmethod
+    def remove_document(cls, tumbler: str) -> None:
+        """Delete a document; its links on either side go with it (``ON DELETE CASCADE`` on both foreign keys)."""
+        cls.documents.pop(tumbler, None)
+        cls.links = [lnk for lnk in cls.links if tumbler not in (lnk["from_tumbler"], lnk["to_tumbler"])]
+
+    @classmethod
+    def insert_link(cls, row: dict[str, Any], *, on_conflict: str | None = "update") -> bool:
+        """``INSERT INTO catalog_links``: ``True`` when a row was added, ``False`` when the key was there.
+
+        Postgres order: NOT NULL first, then the unique key, then the foreign keys (a row that conflicts is never inserted, so
+        its foreign keys are not read). *on_conflict* is the statement's clause: ``"update"`` (``/link``: the spans are
+        replaced, ``created_by`` is not, and ``metadata`` is folded as ``LNK_META_FOLD`` does), ``"nothing"`` (``upsert_many``, ``same_content``), or ``None`` for a plain INSERT,
+        which refuses a second row for the key ``catalog_links_unique``. Raises
+        :class:`~nexus.db.fake_engine.constraints.ConstraintViolation`."""
+        require_not_null(LINK_TABLE, row, _LINK_NOT_NULL)
+        existing = next(
+            (lnk for lnk in cls.links
+             if (lnk["from_tumbler"], lnk["to_tumbler"], lnk["link_type"]) == (row["from_tumbler"], row["to_tumbler"], row["link_type"])),
+            None,
+        )
+        if existing is not None:
+            if on_conflict is None:
+                raise ConstraintViolation(UNIQUE, constraint=_UNIQUE, table=LINK_TABLE)
+            if on_conflict == "update":
+                # LNK_META_FOLD: the stored metadata merged with the new (the new wins, jsonb ||), and a second, differing,
+                # non-empty creator is appended once to metadata.co_discovered_by (a non-array there is replaced)
+                base = {**(existing.get("metadata") or {}), **(row.get("metadata") or {})}
+                co = list(base["co_discovered_by"]) if isinstance(base.get("co_discovered_by"), list) else []
+                creator = row["created_by"]
+                if creator and creator != existing["created_by"] and creator not in co:
+                    co.append(creator)
+                existing.update({
+                    "from_span": row.get("from_span", ""), "to_span": row.get("to_span", ""),
+                    "metadata": {**base, "co_discovered_by": co},
+                })
+            return False
+        for name, column in ((_FK_FROM, "from_tumbler"), (_FK_TO, "to_tumbler")):
+            if row[column] not in cls.documents:
+                raise ConstraintViolation(FOREIGN_KEY, constraint=name, table=LINK_TABLE)
+        new = {
+            "from_tumbler": row["from_tumbler"], "to_tumbler": row["to_tumbler"], "link_type": row["link_type"],
+            "created_by": row["created_by"], "from_span": row.get("from_span", ""), "to_span": row.get("to_span", ""),
+        }
+        if row.get("metadata") is not None:
+            new["metadata"] = row["metadata"]
+        cls.links.append(new)
+        return True
+
+    @classmethod
+    def seed_link(cls, row: dict[str, Any]) -> None:
+        """Put a link in the table before a test runs: a plain INSERT, so a link the engine's schema refuses (an endpoint
+        with no document, a repeat of the key, a NULL column) is refused here too and the test fails at its setup, not
+        later on a fixture the engine could never hold. ``metadata`` is kept as given."""
+        cls.insert_link({"from_span": "", "to_span": "", **row}, on_conflict=None)
 
     @classmethod
     def links_matching(cls, from_t: str, to_t: str, link_type: str) -> list[dict[str, Any]]:
@@ -158,6 +264,48 @@ def _resolve_endpoint(end: dict[str, Any]) -> tuple[str | None, str]:
     if own:
         return sorted(own)[-1], ""
     return None, "no_path"
+
+
+def _link_row(body: dict[str, Any]) -> dict[str, Any]:
+    """The values ``upsertLink`` / ``insertImportLinkChunkUnchecked`` bind from a request row: ``CatalogRepository.s`` reads a
+    non-string as null; the spans and ``created_by`` go through ``nne`` (absent is ""); ``metadata`` is a JSON object or null."""
+    def text(field: str) -> str | None:
+        v = body.get(field)
+        return v if isinstance(v, str) else None
+
+    meta = body.get("metadata")
+    return {
+        "from_tumbler": text("from_tumbler"), "to_tumbler": text("to_tumbler"), "link_type": text("link_type"),
+        "created_by": text("created_by") or "", "from_span": text("from_span") or "", "to_span": text("to_span") or "",
+        "metadata": meta if isinstance(meta, dict) else None,
+    }
+
+
+def _jnull(v: Any) -> str:
+    """Java's string concatenation prints a null as ``null``."""
+    return "null" if v is None else str(v)
+
+
+def _edge_problem(edge: Any) -> str | None:
+    """``CatalogLinksHandler.edgeProblem``: why *edge* is not a link edge, or None."""
+    if not isinstance(edge, dict):
+        return "must be an object"
+    for side in ("from", "to"):
+        end = edge.get(side)
+        if not isinstance(end, dict):
+            return f"'{side}' must be an object"
+        by_tumbler = isinstance(end.get("tumbler"), str) and end["tumbler"].strip() != ""
+        by_path = all(isinstance(end.get(k), str) and end[k].strip() != "" for k in ("owner", "file_path"))
+        if end.get("tumbler") is not None and not isinstance(end["tumbler"], str):
+            return f"'{side}.tumbler' must be a string"
+        if not by_tumbler and not by_path:
+            return f"'{side}' must be {{tumbler}} or {{owner, file_path}}"
+    if not isinstance(edge.get("link_type"), str) or edge["link_type"].strip() == "":
+        return "'link_type' must be a non-blank string"
+    for k in ("created_by", "from_span", "to_span"):
+        if edge.get(k) is not None and not isinstance(edge[k], str):
+            return f"'{k}' must be a string"
+    return None
 
 
 class FakeLinkEngineHandler(BaseHTTPRequestHandler):
@@ -250,22 +398,7 @@ class FakeLinkEngineHandler(BaseHTTPRequestHandler):
         State.requests.append(("POST", op, body))
 
         if op == "/link":
-            from_t, to_t, lt = body.get("from_tumbler", ""), body.get("to_tumbler", ""), body.get("link_type", "")
-            existing = State.links_matching(from_t, to_t, lt)
-            if existing:
-                existing[0].update({
-                    "created_by": body.get("created_by", ""),
-                    "from_span": body.get("from_span", ""),
-                    "to_span": body.get("to_span", ""),
-                })
-                self._send_json({"ok": True, "created": False})
-            else:
-                State.links.append({
-                    "from_tumbler": from_t, "to_tumbler": to_t, "link_type": lt,
-                    "created_by": body.get("created_by", ""),
-                    "from_span": body.get("from_span", ""), "to_span": body.get("to_span", ""),
-                })
-                self._send_json({"ok": True, "created": True})
+            self._link(body)
         elif op == "/resolve_many":
             entries = {d: State.documents[d] for d in body.get("doc_ids", []) if d in State.documents}
             self._send_json({"entries": entries})
@@ -290,8 +423,75 @@ class FakeLinkEngineHandler(BaseHTTPRequestHandler):
             self._upsert_many(body)
         elif op == "/links/same_content":
             self._same_content(body)
+        elif op == "/import/link":
+            self._import_link(body)
         else:
-            self._send_json({"ok": True})
+            # CatalogHandler's dispatch default: 404 {"error": "not found: <op>"}
+            self._send_json({"error": f"not found: {op}"}, 404)
+
+    def _import_link(self, body: dict) -> None:
+        """``CatalogHandler.handleImportLink`` over ``importLinksBatch``: a body is ``{rows: [...]}`` or one row; any row with
+        an endpoint that names no document refuses the WHOLE batch (400 ``dangling_endpoint`` naming the first such row's
+        sides, ``requireImportLinkEndpointsExist``); the rows then insert ``ON CONFLICT DO NOTHING`` in one transaction, so
+        a NOT NULL refusal (409) also leaves nothing written. Answers ``{"imported": n}`` with n the rows sent, repeats included."""
+        if not body:
+            self._send_json({"error": 'request body required: either {"rows": [...]} or a single row object'}, 400)
+            return
+        rows = body["rows"] if "rows" in body else [body]
+        staged = [_link_row(r) for r in rows]
+        for row in staged:
+            missing = [side + "_tumbler" for side in ("from", "to") if row[side + "_tumbler"] not in State.documents]
+            if missing:
+                self._send_json({
+                    "error": f"dangling link endpoint in import batch: {', '.join(missing)} does not resolve to any catalog "
+                             f"document (from_tumbler={_jnull(row['from_tumbler'])} to_tumbler={_jnull(row['to_tumbler'])} "
+                             f"link_type={_jnull(row['link_type'])}).",
+                    "code": "dangling_endpoint", "missing": missing,
+                }, 400)
+                return
+        saved = [{k: (dict(v) if isinstance(v, dict) else v) for k, v in lnk.items()} for lnk in State.links]
+        try:
+            for row in staged:
+                State.insert_link(row, on_conflict="nothing")
+        except ConstraintViolation as violation:
+            State.links = saved
+            self._send_json(violation.body(), 409)
+            return
+        self._send_json({"imported": len(rows)})
+
+    def _link(self, body: dict) -> None:
+        """``CatalogHandler.handleLink`` over ``CatalogRepository.upsertLink``: an endpoint that is no live document is the 400
+        ``dangling_endpoint`` unless ``allow_dangling``; the INSERT then meets the table's constraints (a foreign key is the
+        same 400, any other class-23 refusal the 409). The fake has no alias chain to resolve and no tombstone, so a live
+        document is a stored one."""
+        row = _link_row(body)
+        allow_dangling = body.get("allow_dangling") is True or str(body.get("allow_dangling")).lower() == "true"
+        if not allow_dangling:
+            missing = [
+                side + "_tumbler" for side in ("from", "to")
+                if not (row[side + "_tumbler"] or "").strip() or row[side + "_tumbler"] not in State.documents
+            ]
+            if missing:
+                self._dangling(missing, "does not resolve to a live catalog document", row,
+                               " Pass allow_dangling=true to write the edge anyway.")
+                return
+        try:
+            created = State.insert_link(row)
+        except ConstraintViolation as violation:
+            if violation.sqlstate == FOREIGN_KEY and violation.constraint in (_FK_FROM, _FK_TO):
+                self._dangling(["from_tumbler" if violation.constraint == _FK_FROM else "to_tumbler"],
+                               "does not resolve to any catalog document", row)
+            else:
+                self._send_json(violation.body(), 409)
+            return
+        self._send_json({"ok": True, "created": created})
+
+    def _dangling(self, missing: list[str], what: str, row: dict[str, Any], tail: str = "") -> None:
+        self._send_json({
+            "error": f"dangling link endpoint: {', '.join(missing)} {what} "
+                     f"(from_tumbler={_jnull(row['from_tumbler'])} to_tumbler={_jnull(row['to_tumbler'])}).{tail}",
+            "code": "dangling_endpoint", "missing": missing,
+        }, 400)
 
     def _upsert_many(self, body: dict) -> None:
         edges = body.get("edges")
@@ -301,6 +501,10 @@ class FakeLinkEngineHandler(BaseHTTPRequestHandler):
         if len(edges) > MAX_BATCH:
             self._send_json({"error": f"too many edges (max {MAX_BATCH})"}, 400)
             return
+        for i, edge in enumerate(edges):  # every edge is checked before any is read (a bad one names its index)
+            if (problem := _edge_problem(edge)) is not None:
+                self._send_json({"error": f"edge {i}: {problem}"}, 400)
+                return
         created = skipped = 0
         unresolved: list[dict[str, Any]] = []
         for i, edge in enumerate(edges):
@@ -312,15 +516,14 @@ class FakeLinkEngineHandler(BaseHTTPRequestHandler):
                     break
                 ends[side] = t
             else:
-                if State.links_matching(ends["from"], ends["to"], edge["link_type"]):
-                    skipped += 1
-                    continue
-                State.links.append({
+                if State.insert_link({
                     "from_tumbler": ends["from"], "to_tumbler": ends["to"], "link_type": edge["link_type"],
                     "created_by": edge.get("created_by", ""),
                     "from_span": edge.get("from_span", ""), "to_span": edge.get("to_span", ""),
-                })
-                created += 1
+                }, on_conflict="nothing"):
+                    created += 1
+                else:
+                    skipped += 1
         self._send_json({"created": created, "skipped": skipped, "unresolved": unresolved})
 
     def _same_content(self, body: dict) -> None:
@@ -328,8 +531,14 @@ class FakeLinkEngineHandler(BaseHTTPRequestHandler):
         if not isinstance(tumblers, list):
             self._send_json({"error": "'tumblers' must be a list"}, 400)
             return
+        if any(not isinstance(t, str) or not t.strip() for t in tumblers):
+            self._send_json({"error": "every 'tumblers' element must be a non-blank string"}, 400)
+            return
         if len(tumblers) > MAX_BATCH:
             self._send_json({"error": f"too many tumblers (max {MAX_BATCH})"}, 400)
+            return
+        if body.get("prune") is not None and not isinstance(body["prune"], bool):
+            self._send_json({"error": "'prune' must be a boolean"}, 400)
             return
         prune = bool(body.get("prune"))
         given = set(tumblers)
@@ -368,13 +577,10 @@ class FakeLinkEngineHandler(BaseHTTPRequestHandler):
             for m in members:
                 if m == anchor or not (anchor_given or m in given):
                     continue
-                if State.links_matching(m, anchor, "same-as"):
-                    continue
-                State.links.append({
+                created += State.insert_link({
                     "from_tumbler": m, "to_tumbler": anchor, "link_type": "same-as",
                     "created_by": "content_hash_dedup", "from_span": "", "to_span": "",
-                })
-                created += 1
+                }, on_conflict="nothing")
         self._send_json({"created": created, "retracted": retracted})
 
 

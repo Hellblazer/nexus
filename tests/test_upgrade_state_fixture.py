@@ -36,7 +36,9 @@ def _check_state() -> str:
 
 def test_seed_builds_the_pre_p31_document_and_restores_the_check_not_valid():
     owner = ActiveCatalog().register_owner("upgrade-state-seed", "curator", repo_hash="")
-    assert _check_state() == "f", "the CHECK is not NOT VALID before the seed (the changeset did not run)"
+    # NOT VALID on an upgraded install, VALIDATED on a fresh store (P4.0: its first process completes the stamp moves, latches
+    # gate 3 and validates the id CHECKs); either way the constraint exists. The seed leaves it NOT VALID, the upgraded state.
+    assert _check_state() in ("f", "t"), "the CHECK is absent before the seed (the changeset did not run)"
 
     tumbler = seed_pre_p31_document(owner, title="pre-P3.1 doc", physical_collection=_ORPHAN)
 
@@ -52,6 +54,14 @@ def test_seed_builds_the_pre_p31_document_and_restores_the_check_not_valid():
 
 
 def test_the_seeded_ordinals_are_distinct_per_owner():
+    # RDR-229 P4.0: a fresh store holds the CHECK VALIDATED and a seed leaves it NOT VALID for the rest of its test; the per-test restore
+    # in ``tests/conftest.py`` deletes the seeded rows and validates it again, so the seeding test before this one (file order) must
+    # have left neither the lifted CHECK nor its document behind. Its own ``== "f"`` assertion proves the seed took effect.
+    assert _check_state() == "t", "the previous seeding test left the CHECK NOT VALID for the rest of the process"
+    assert _psql_superuser(
+        _pg_state(),
+        f"SELECT count(*) FROM nexus.catalog_documents WHERE physical_collection = {_lit(_ORPHAN)}",
+    ) == "0", "the previous seeding test left its pre-P3.1 document behind"
     owner = ActiveCatalog().register_owner("upgrade-state-seed", "curator", repo_hash="")
     first = seed_pre_p31_document(owner, title="a", physical_collection=_ORPHAN)
     second = seed_pre_p31_document(owner, title="b", physical_collection=_ORPHAN)

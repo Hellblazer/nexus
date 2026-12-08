@@ -77,8 +77,11 @@
              run one with -Dtest.excluded.groups= -Dgroups=measurement -Dtest=<Class>. -->
         <test.excluded.groups>integration,measurement</test.excluded.groups>
         <!-- The fork bound in seconds (see forkedProcessTimeoutInSeconds below); a measurement run lifts it with
-             -Dnexus.test.fork.timeout=0 (0 = never). -->
-        <nexus.test.fork.timeout>2700</nexus.test.fork.timeout>
+             -Dnexus.test.fork.timeout=0 (0 = never).
+             3600 since 2026-12-07 (Sam, ask linda/java-ci-fork-bound option 1, nexus-p2m1x.35): the main suite's
+             longest fork reached 2700 s on develop 934aa3cf2e (all 14873 tests ran, then the bound fired); a chas
+             run of the fixed tip took 2575 s. Raised together with service-ci.yml's timeout-minutes (60 -> 75). -->
+        <nexus.test.fork.timeout>3600</nexus.test.fork.timeout>
 
         <!-- nexus-13eb0: surefire fork-level parallelism. Each fork is a
              separate JVM, so per-class Testcontainers PG containers
@@ -410,8 +413,9 @@
                          per-class case; this is read from the two parameters. The
                          CI integration-group step is a second, separate mvn
                          invocation under this same setting (no profile change), so
-                         it gets its own fork and its own 2700s.
-                         2700s (45 min) is about 2x the measured MAIN-step maximum:
+                         it gets its own fork and its own bound (nexus.test.fork.timeout,
+                         3600s since 2026-12-07; see that property). The history below
+                         is of the earlier 2700s, which was about 2x the MAIN-step maximum:
                          22.1 min on 2026-09-30 (15.0 to 22.1 min over 14 runs in
                          30 hours; the step varies 5.5 min between trees that differ
                          only in non-test files, so runner variance is real). The

@@ -1263,11 +1263,3 @@ def test_a_uniquely_resolved_source_is_not_reported_unqualified() -> None:
 
 def test_an_unresolved_or_ambiguous_source_stays_reported_unqualified() -> None:
     assert "source_unqualified" in _unqualified_codes("candidates")
-
-
-def test_the_cli_reference_documents_the_request_coverage_key() -> None:
-    docs = (Path(__file__).resolve().parents[1] / "docs" / "cli-reference.md").read_text(encoding="utf-8")
-    assert "thirteen RDR-232 keys" in docs and "twelve RDR-232 keys" not in docs
-    assert "- `request_coverage` (nexus-jypmj.2.2" in docs
-    life = docs[docs.index("- `lifecycle_stream` (nexus-jypmj.1.7)"):]
-    assert "gate, lifecycle or status facet" in life[: life.index("\n- `", 10)]

@@ -20,6 +20,7 @@ import java.util.Map;
 import static dev.nexus.service.jooq.nexus.Tables.CHUNKS;
 import static dev.nexus.service.jooq.nexus.Tables.CATALOG_DOCUMENT_CHUNKS;
 import static dev.nexus.service.jooq.nexus.Tables.SEARCH_METADATA_SCOPED_1024;
+import static dev.nexus.service.jooq.nexus.Tables.SEARCH_METADATA_SCOPED_1024_BY_ID;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
@@ -78,7 +79,10 @@ class ManifestCollectionStampTest {
             PgContainerHelper.applyProductSchema(su);
         }
         ds = PgContainerHelper.superuserDataSource(pg);
-        repo = new CatalogRepository(new TenantScope(ds));
+        try (Connection su = pg.createConnection("")) {
+            LatchedRename.latch(DSL.using(su, SQLDialect.POSTGRES));   // the one rename that exists runs only past the latch (P4.0 stage B)
+        }
+        repo = new CatalogRepository(new TenantScope(ds), () -> true, LatchedRename.guard());
 
         // One registered document with a physical_collection, plus a matching
         // 1024-dim chunk row (the combined query joins chunks ⋈ manifest ⋈ docs).
@@ -220,6 +224,25 @@ class ManifestCollectionStampTest {
         }
     }
 
+    /** The combined query a latched engine runs: by the collection's id (the twin matches by id only), answering the label the registry has for it now. */
+    private org.jooq.Result<?> combinedQueryRowsById(long collectionId) throws Exception {
+        try (Connection su = pg.createConnection("")) {
+            return DSL.using(su, SQLDialect.POSTGRES).selectFrom(SEARCH_METADATA_SCOPED_1024_BY_ID.call(
+                VectorSeeds.vec(1024, 0.1f), new Long[] {collectionId},
+                null, null, null, null, null, null, null, null, 10, "voyage-context-3", TENANT, false)).fetch();
+        }
+    }
+
+    private long registryId(String name) throws Exception {
+        try (Connection su = pg.createConnection("")) {
+            return DSL.using(su, SQLDialect.POSTGRES).select(dev.nexus.service.jooq.nexus.Tables.CATALOG_COLLECTIONS.COLLECTION_ID)
+                .from(dev.nexus.service.jooq.nexus.Tables.CATALOG_COLLECTIONS)
+                .where(dev.nexus.service.jooq.nexus.Tables.CATALOG_COLLECTIONS.TENANT_ID.eq(TENANT))
+                .and(dev.nexus.service.jooq.nexus.Tables.CATALOG_COLLECTIONS.NAME.eq(name))
+                .fetchOne(dev.nexus.service.jooq.nexus.Tables.CATALOG_COLLECTIONS.COLLECTION_ID);
+        }
+    }
+
     @Test
     void writeManifest_stampsCollection_andCombinedQuerySeesTheRow() throws Exception {
         writeManifestSeeded(TENANT, docTumbler, COLL, List.of(
@@ -258,8 +281,8 @@ class ManifestCollectionStampTest {
 
     // Deliberately NOT `COLL` — the tests below leave rows permanently
     // stamped with a real collection outside the shared class fixture's
-    // rename/count-scoped collection (renameCollection_reHomesManifestRows
-    // asserts an EXACT row count re-homed by `WHERE collection = COLL`). A
+    // rename/count-scoped collection (renameCollection_leavesTheManifestRowsAlone...
+    // asserts an EXACT row count by `WHERE collection = COLL`). A
     // leaked extra `COLL`-stamped row from these tests would inflate that
     // sibling test's count — isolate instead.
     private static final String COLL_F12C_GHOST = "knowledge__mcs-f12c-ghost__voyage-context-3__v1";
@@ -566,32 +589,26 @@ class ManifestCollectionStampTest {
     }
 
     @Test
-    void renameCollection_reHomesManifestRows() throws Exception {
-        // The second door back into the silently-empty state (critique Q2):
-        // RDR-164 rename re-pointed docs + chunks + chash_index but NOT the
-        // manifest's denormalized collection — post-rename the combined
-        // queries would go empty again for that collection.
+    void renameCollection_leavesTheManifestRowsAlone_andTheCombinedQueryFollowsTheCollectionById() throws Exception {
+        // The second door back into the silently-empty state (critique Q2): post-rename the combined queries must not go empty for that collection.
+        // The name path re-pointed docs + chunks + the manifest's denormalized collection (by the chunk foreign key's ON UPDATE CASCADE). P4.0 stage B
+        // (nexus-p2m1x.34) retired it: the one-row rename changes the registry row's label and rewrites no manifest row, so the manifest, the chunks
+        // and the document all keep naming the collection by its id, which does not change. A latched engine runs the combined query by id (the _by_id twin,
+        // which matches by id only and answers the registry's label), so the row is found, under the new label; the by-name original keeps the stale text.
         String renamed = "knowledge__mcs-renamed__voyage-context-3__v1";
         writeManifestSeeded(TENANT, docTumbler, COLL, List.of(
             Map.of("position", 0, "chash", CH_A)));
+        long id = registryId(COLL);
+        assertThat(combinedQueryRowsById(id)).as("non-vacuity: the id twin of the combined query finds the row, under the old label first").hasSize(1);
+        assertThat(combinedQueryRowsById(id).get(0).get("collection", String.class)).isEqualTo(COLL);
         Map<String, Integer> counts = repo.renameCollection(TENANT, COLL, renamed);
-        // RDR-191 Phase 5 (nexus-o8dil.29): fk_catalog_chunks_chunk's ON UPDATE
-        // CASCADE (F10a, verified for exactly this rename case) now re-homes the
-        // manifest row AUTOMATICALLY the instant COLLECTION_SCOPED_TABLES' "chunks"
-        // entry (renamed FIRST, list order) UPDATEs nexus.chunks.collection -- by
-        // the time renameCollectionTxn's OWN explicit
-        // "UPDATE catalog_document_chunks ... WHERE collection = oldName" runs
-        // (the list's SECOND entry), the row already carries the NEW name, so that
-        // statement's own affected-row count is legitimately 0, not 1. The manifest
-        // join key is still correctly re-homed -- verified by the combined-query
-        // assertion below -- just by the FK's cascade instead of the explicit UPDATE.
         assertThat(counts.get("catalog_document_chunks"))
-            .as("rename re-homes the manifest join key via the FK's own ON UPDATE "
-                + "CASCADE now (F10a) -- the explicit per-table UPDATE that used to "
-                + "do this work finds nothing left to touch")
+            .as("no manifest row is rewritten by a one-row rename")
             .isEqualTo(0);
-        assertThat(combinedQueryHits(renamed))
-            .as("combined query follows the rename end-to-end").isEqualTo(1);
+        assertThat(registryId(renamed)).as("the row keeps its id").isEqualTo(id);
+        var after = combinedQueryRowsById(id);
+        assertThat(after).as("combined query follows the rename end-to-end, by id").hasSize(1);
+        assertThat(after.get(0).get("collection", String.class)).as("and names the row by the label it has now").isEqualTo(renamed);
         // restore for sibling tests (PER_CLASS lifecycle, shared fixture)
         repo.renameCollection(TENANT, renamed, COLL);
     }

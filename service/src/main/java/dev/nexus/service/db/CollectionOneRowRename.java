@@ -158,7 +158,7 @@ public final class CollectionOneRowRename implements OneRowRename {
         CollectionRegistry.forgetWriteMemo(ctx);   // a write of the registry row: a row this transaction read under the old label is not the row now
         int renamed = ctx.update(CATALOG_COLLECTIONS).set(set)
             .where(CATALOG_COLLECTIONS.TENANT_ID.eq(tenant).and(CATALOG_COLLECTIONS.COLLECTION_ID.eq(id))
-                .and(CATALOG_COLLECTIONS.NAME.eq(oldName)).and(CATALOG_COLLECTIONS.SUPERSEDED_BY.eq("")))
+                .and(CATALOG_COLLECTIONS.NAME.eq(oldName)).and(RegistryLive.ofRegistry()))   // live: the id alone from the latch (P4.1 drops superseded_by)
             .execute();
         if (renamed == 0) {
             throw new CatalogRepository.CollectionMergeRefused("renaming " + oldName + " to " + newName + ": " + oldName
@@ -169,11 +169,15 @@ public final class CollectionOneRowRename implements OneRowRename {
         CollectionMint.refuseHeldTuple(ctx, tenant, newName, contentType, owner, own.value4(), own.value5(), own.value6(), "", gate3);
 
         CollectionRegistry.forgetWriteMemo(ctx);   // the tuple check above may have read a row; the tombstones repointed here are rows of the registry too
-        ctx.update(CATALOG_COLLECTIONS).set(CATALOG_COLLECTIONS.SUPERSEDED_BY, newName)
-            .where(CATALOG_COLLECTIONS.TENANT_ID.eq(tenant).and(CATALOG_COLLECTIONS.SUPERSEDED_BY.eq(oldName))
-                // only the tombstones that point at THIS collection: a tombstone that names the old label but another id (a tombstone of an
-                // older collection of that label) is not this rename's to repoint (review comment 4)
-                .and(CATALOG_COLLECTIONS.SUPERSEDED_BY_ID.isNull().or(CATALOG_COLLECTIONS.SUPERSEDED_BY_ID.eq(id)))).execute();
+        // RDR-229 P4.1 A3b: once the column is gone (RegistryLive.writeIdOnly) a tombstone names this row by its id, which a rename leaves, and no label text
+        // is kept to rewrite, so there is nothing to repoint (and repointTombstonesNaming has no label to go by either)
+        if (!RegistryLive.writeIdOnly(ctx)) {
+            ctx.update(CATALOG_COLLECTIONS).set(CATALOG_COLLECTIONS.SUPERSEDED_BY, newName)
+                .where(CATALOG_COLLECTIONS.TENANT_ID.eq(tenant).and(CATALOG_COLLECTIONS.SUPERSEDED_BY.eq(oldName))
+                    // only the tombstones that point at THIS collection: a tombstone that names the old label but another id (a tombstone of an
+                    // older collection of that label) is not this rename's to repoint (review comment 4)
+                    .and(CATALOG_COLLECTIONS.SUPERSEDED_BY_ID.isNull().or(CATALOG_COLLECTIONS.SUPERSEDED_BY_ID.eq(id)))).execute();
+        }
         CollectionTombstones.repointTombstonesNaming(ctx, tenant, List.of(newName));
 
         requireUrisFree(ctx, tenant, id, oldName, newName);
@@ -184,17 +188,17 @@ public final class CollectionOneRowRename implements OneRowRename {
         }
         counts.put("catalog_documents_source_uri", ctx.update(CATALOG_DOCUMENTS)
             .set(CATALOG_DOCUMENTS.SOURCE_URI, NoteUri.moveTo(CATALOG_DOCUMENTS.SOURCE_URI, oldName, newName))
-            .set(CATALOG_DOCUMENTS.PHYSICAL_COLLECTION_ID, CatalogIdStamps.keepDocumentId())
+            .set(CATALOG_DOCUMENTS.PHYSICAL_COLLECTION_ID, CatalogIdStamps.keepDocumentId(gate3))
             .where(CATALOG_DOCUMENTS.TENANT_ID.eq(tenant).and(CATALOG_DOCUMENTS.PHYSICAL_COLLECTION_ID.eq(id)))
             .and(NoteUri.namesCollection(CATALOG_DOCUMENTS.SOURCE_URI, oldName)).execute());
         counts.put("document_aspects_source_uri", ctx.update(DOCUMENT_ASPECTS)
             .set(DOCUMENT_ASPECTS.SOURCE_URI, NoteUri.moveTo(DOCUMENT_ASPECTS.SOURCE_URI, oldName, newName))
-            .set(DOCUMENT_ASPECTS.COLLECTION_ID, CatalogIdStamps.keepAspectId())
+            .set(DOCUMENT_ASPECTS.COLLECTION_ID, CatalogIdStamps.keepAspectId(gate3))
             .where(DOCUMENT_ASPECTS.TENANT_ID.eq(tenant).and(DOCUMENT_ASPECTS.COLLECTION_ID.eq(id)))
             .and(NoteUri.namesCollection(DOCUMENT_ASPECTS.SOURCE_URI, oldName)).execute());
         counts.put("document_highlights_source_uri", ctx.update(DOCUMENT_HIGHLIGHTS)
             .set(DOCUMENT_HIGHLIGHTS.SOURCE_URI, NoteUri.moveTo(DOCUMENT_HIGHLIGHTS.SOURCE_URI, oldName, newName))
-            .set(DOCUMENT_HIGHLIGHTS.COLLECTION_ID, CatalogIdStamps.keepHighlightId())
+            .set(DOCUMENT_HIGHLIGHTS.COLLECTION_ID, CatalogIdStamps.keepHighlightId(gate3))
             .where(DOCUMENT_HIGHLIGHTS.TENANT_ID.eq(tenant).and(DOCUMENT_HIGHLIGHTS.COLLECTION_ID.eq(id)))
             .and(NoteUri.namesCollection(DOCUMENT_HIGHLIGHTS.SOURCE_URI, oldName)).execute());
         // the latched gate (this body runs only past the latch): quarantine rows found by the collection's id and siblings by the registry's label, as every
@@ -210,7 +214,8 @@ public final class CollectionOneRowRename implements OneRowRename {
      * aspect task naming the label is refused and nothing is deleted.
      */
     private static void deleteRetiredTarget(DSLContext ctx, dev.nexus.service.datamove.Gate3 gate3, String tenant, String oldName, String newName) {
-        var rows = ctx.select(CATALOG_COLLECTIONS.COLLECTION_ID, CATALOG_COLLECTIONS.SUPERSEDED_BY).from(CATALOG_COLLECTIONS)
+        var supersededBy = CollectionIdReads.successor();   // the column, or its id-derived label once the database is id-only
+        var rows = ctx.select(CATALOG_COLLECTIONS.COLLECTION_ID, supersededBy).from(CATALOG_COLLECTIONS)
             .where(CATALOG_COLLECTIONS.TENANT_ID.eq(tenant).and(CATALOG_COLLECTIONS.NAME.eq(newName)))
             .orderBy(CATALOG_COLLECTIONS.COLLECTION_ID).fetch();
         if (rows.stream().anyMatch(r -> r.value2() == null || r.value2().isEmpty())) {
@@ -241,7 +246,7 @@ public final class CollectionOneRowRename implements OneRowRename {
                 CATALOG_COLLECTIONS.MODEL_VERSION, CATALOG_COLLECTIONS.LIFECYCLE_STATE)
             .from(CATALOG_COLLECTIONS)
             .where(CATALOG_COLLECTIONS.TENANT_ID.eq(tenant).and(CATALOG_COLLECTIONS.NAME.eq(oldName))
-                .and(CATALOG_COLLECTIONS.SUPERSEDED_BY.eq("")));
+                .and(RegistryLive.ofRegistry()));
         return forUpdate ? q.forUpdate().fetchOne() : q.fetchOne();
     }
 
@@ -292,7 +297,7 @@ public final class CollectionOneRowRename implements OneRowRename {
         var moving = CATALOG_DOCUMENTS.as("moving");
         var holder = CATALOG_DOCUMENTS.as("holder");
         Field<String> rewritten = NoteUri.moveTo(moving.SOURCE_URI, oldName, newName);
-        var hit = ctx.select(moving.TUMBLER, holder.SOURCE_URI, holder.TUMBLER, holder.PHYSICAL_COLLECTION)
+        var hit = ctx.select(moving.TUMBLER, holder.SOURCE_URI, holder.TUMBLER, CollectionIdReads.labelOf(holder.TENANT_ID, holder.PHYSICAL_COLLECTION_ID))
             .from(moving).join(holder).on(holder.TENANT_ID.eq(tenant).and(holder.SOURCE_URI.eq(rewritten)))
             .where(moving.TENANT_ID.eq(tenant).and(moving.PHYSICAL_COLLECTION_ID.eq(id)))
             .and(NoteUri.namesCollection(moving.SOURCE_URI, oldName))

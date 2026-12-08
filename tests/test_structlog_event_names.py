@@ -58,16 +58,32 @@ Blind spots (pinned, not silent): a non-literal first argument (f-string,
 variable) cannot be statically verified and is NOT flagged; a ``.log(level,
 event, ...)`` form (event in the SECOND position) is not scanned; a two-step
 aliased receiver (``s = some.logger; s.info("Prose")``) is not resolved.
+
+REPORT MODE (RDR-258 Phase 0 step 5, nexus-2jomg.1). Incident answered: the exact baseline made a fix a red develop run too (1 in
+the 2026-09-23..11-23 window, 09-28, a stale baseline after a fix; the count fell 36 to 35 by 10-07 and moved once; T2
+``nexus/rdr258-phase0-first-report-2026-12-03`` section 4, item 8). The count of prose-message events now fails only above
+``ALARM_LINE`` (37: today's 35 plus 2, the minimum margin; T2 ``nexus/sam-ruling-rdr258-phase0-first-report-2026-12-04``, line 8). Below
+it each run prints one report line with the move against ``SNAKE_CASE_EVENT_BASELINE`` (a fall is a fix to lock in, a rise is a new
+prose event to name). The detector's own unit tests below are not counts and keep failing.
 """
 from __future__ import annotations
 
 import ast
 import pathlib
 import re
+import warnings
 
 import pytest
 
+from tests import _count_report as count
+
 pytestmark = pytest.mark.lint
+
+NAME = "structlog_event_names"
+KEY = "prose_events"
+HISTORY_ENV = "NX_STRUCTLOG_EVENT_NAMES_HISTORY"
+#: Sam's line (2026-12-04): the count of prose-message events fails only above it.
+ALARM_LINE = 37
 
 
 REPO_ROOT = pathlib.Path(__file__).parent.parent
@@ -188,38 +204,31 @@ def _scan_src() -> dict[str, list[tuple[int, str]]]:
 # ── Whole-src ratchet ────────────────────────────────────────────────────────
 
 
-def test_no_new_prose_event_names_in_src() -> None:
-    """nexus-whh61.3: the count of non-snake_case literal event names must not
-    exceed the grandfathered baseline. A NEW prose-message event in any source
-    file pushes the count above ``SNAKE_CASE_EVENT_BASELINE`` and fails here.
-
-    Fix: give the event a snake_case key (dotted namespaces allowed, e.g.
-    ``component.event``) and move the prose into a structured field.
-    """
-    offenders = _scan_src()
+def _assess(offenders: dict[str, list[tuple[int, str]]], alarm_line: int = ALARM_LINE, env: count.Environment | None = None) -> count.Assessment:
+    """The verdict of one run: the live count against Sam's line, ``SNAKE_CASE_EVENT_BASELINE`` as the pin, the move as the report item."""
     total = sum(len(v) for v in offenders.values())
-    assert total <= SNAKE_CASE_EVENT_BASELINE, (
-        f"non-snake_case structlog event names rose to {total} "
-        f"(baseline {SNAKE_CASE_EVENT_BASELINE}). New prose-message event(s) "
-        f"must use a snake_case key. Offenders:\n" + "\n".join(
-            f"  {path}:\n    " + "\n    ".join(
-                f"line {ln}: {ev!r}" for ln, ev in hits
-            )
-            for path, hits in sorted(offenders.items())
-        )
+    sites = "\n".join(f"  {path}:\n    " + "\n    ".join(f"line {ln}: {ev!r}" for ln, ev in hits) for path, hits in sorted(offenders.items()))
+    return count.assess(
+        name=NAME, key=KEY, live_total=total, pin=SNAKE_CASE_EVENT_BASELINE, alarm_line=alarm_line,
+        notes=count.moves("count", {"prose_events": total}, {"prose_events": SNAKE_CASE_EVENT_BASELINE}),
+        previous_runs=env.previous if env else (), label=env.label if env else "", unit="prose-message events",
+        context="nexus-whh61.3; alarm line RDR-258 Phase 0 step 5",
+        directive="New prose-message events must use a snake_case key (dotted namespaces allowed, e.g. component.event) with the "
+        "prose in a structured field. Offenders:\n" + sites,
     )
 
 
-def test_baseline_matches_current_count() -> None:
-    """Pin the baseline to the exact current count so a fix (count drops) is
-    noticed and the constant can be ratcheted down — and so the baseline can
-    never silently drift UP without this exact-equality guard failing first."""
-    total = sum(len(v) for v in _scan_src().values())
-    assert total == SNAKE_CASE_EVENT_BASELINE, (
-        f"genuine count is {total}, baseline constant is "
-        f"{SNAKE_CASE_EVENT_BASELINE}. If you FIXED a site, lower the constant "
-        f"to {total}. If you ADDED one, use a snake_case event key instead."
-    )
+def test_prose_event_name_count_is_within_its_alarm_line() -> None:
+    """nexus-whh61.3: fails only above ``ALARM_LINE``. A rise against ``SNAKE_CASE_EVENT_BASELINE`` is a new prose-message event, a
+    fall is a fixed site whose baseline can be lowered; both are report items."""
+    offenders = _scan_src()
+    assert next(SRC_ROOT.rglob("*.py"), None) is not None, "no source file under src/nexus: the scan walks nothing"
+    env = count.environment(KEY, HISTORY_ENV)
+    outcome = _assess(offenders, env=env)
+    count.publish(outcome, env, KEY, "structlog event names", "structlog-event-names")
+    if outcome.failed:
+        pytest.fail(outcome.failure())
+    warnings.warn(outcome.report(), stacklevel=1)  # tests/_report_mode_plugin.py prints the line again at line start
 
 
 # ── Rule unit tests ──────────────────────────────────────────────────────────

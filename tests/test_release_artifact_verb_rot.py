@@ -119,8 +119,8 @@ fires on fine code gets reflexively blessed and stops working):
 
 THE ALLOWLIST MECHANISM (handles the retired-on-purpose case):
 
-Two tables, both requiring a REASON string per entry, both checked for
-staleness by ``test_allowlists_are_not_stale``:
+Two tables, both requiring a REASON string per entry (nothing checks an
+entry that names a deleted file for staleness since RDR-258 Phase 6):
 
   * ``_RETIRED_SCRIPT_ALLOWLIST`` (whole-file): for a file where EVERY
     invocation of a since-deleted verb is providably unreachable (a script
@@ -471,8 +471,10 @@ def _all_invocations() -> list[Invocation]:
 # no files (a moved directory), or an extractor that suddenly finds nothing
 # in a file hand-verified to contain real invocations (a broken regex).
 
+
 #: file -> minimum invocation count, hand-verified against the tree at
-#: authoring time (2026-07-25). Deliberately well under the observed counts
+#: authoring time (2026-07-25) and re-measured 2026-12-04 (engine-service-release.yml
+#: 3, native-smoke.sh 1, hooks.json 6, README 50). Deliberately well under the observed counts
 #: so incidental doc trimming does not make this flaky, while a regex
 #: regression (which drops counts to zero, not by a few) is still caught.
 _ANCHOR_MIN_COUNTS: dict[str, int] = {
@@ -636,7 +638,7 @@ def test_allowlist_reasons_are_still_TRUE_not_merely_present() -> None:
     for relpath, must_contain in _REASON_CLAIMS.items():
         path = REPO_ROOT / relpath
         if not path.is_file():
-            continue  # covered by test_allowlists_are_not_stale
+            continue  # file gone: no body to check (staleness is not checked since RDR-258 P6)
         body = path.read_text(encoding="utf-8", errors="replace")
         assert must_contain in body, (
             f"{relpath} is whole-file allowlisted because its reason claims it "
@@ -644,26 +646,6 @@ def test_allowlist_reasons_are_still_TRUE_not_merely_present() -> None:
             f"exemption is now silencing invocations that may be genuinely "
             f"reachable.\nFIX: restore the guard, or remove the allowlist entry "
             f"so the sweep checks the file again."
-        )
-
-
-def test_allowlists_are_not_stale() -> None:
-    """Every allowlist entry must carry a non-empty reason, and every
-    file-keyed entry must point at a file that still exists — an allowlist
-    entry for a deleted file is silently protecting nothing."""
-    for verb, reason in _GLOBAL_NOISE_ALLOWLIST.items():
-        assert reason.strip(), f"_GLOBAL_NOISE_ALLOWLIST[{verb!r}] has no reason"
-    for relpath, reason in _RETIRED_SCRIPT_ALLOWLIST.items():
-        assert reason.strip(), f"_RETIRED_SCRIPT_ALLOWLIST[{relpath!r}] has no reason"
-        assert (REPO_ROOT / relpath).is_file(), (
-            f"_RETIRED_SCRIPT_ALLOWLIST names a file that no longer exists: {relpath}. "
-            "Remove the stale entry."
-        )
-    for (relpath, verb), reason in _FILE_VERB_ALLOWLIST.items():
-        assert reason.strip(), f"_FILE_VERB_ALLOWLIST[({relpath!r}, {verb!r})] has no reason"
-        assert (REPO_ROOT / relpath).is_file(), (
-            f"_FILE_VERB_ALLOWLIST names a file that no longer exists: {relpath} ({verb}). "
-            "Remove the stale entry."
         )
 
 

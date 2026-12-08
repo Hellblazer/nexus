@@ -135,7 +135,11 @@ class TestCatalogRename:
     def test_updates_matching_docs(self, tmp_path: Path) -> None:
         cat, cat_dir, tumbler_a, tumbler_b = self._seed(tmp_path)
         count = cat.rename_collection("knowledge__old", "knowledge__new")
-        assert count == 1
+        # RDR-229 P3.7: a fresh store has latched gate 3 (P4.0 completes its stamp moves in the first process), so the rename is
+        # the one-row rename: the registry row takes the new label and no document row is rewritten (a document carries the
+        # collection's id, which a rename keeps). The count of re-homed document rows is therefore 0; the reads below show the
+        # documents followed the label.
+        assert count == 0
 
         # The catalog reflects the rename (public reads; the raw local-SQLite
         # readback died with the local catalog, nexus-i711w).
@@ -636,14 +640,22 @@ class TestRenameCLI:
 @pytest.mark.t2_tenant
 class TestDocumentAspectsRename:
     """RDR-108 Phase 1d: ``document_aspects.collection`` is a denorm cache;
-    rename_collection keeps it in sync with the T3 collection rename.
+    a collection rename keeps it in sync with the registry's label.
 
     Ported (nexus-i711w Stage 2 sub-stage A3): the SQLite ``DocumentAspects``
     store is deleted; ``T2Database(path).document_aspects`` is now the
     engine-backed ``HttpDocumentAspectsStore`` on the suite's hermetic
     per-test tenant, so the row-level rename semantics run for REAL against
-    Postgres (AspectRepository.renameAspectCollection). Raw-SQL seeds became
-    public ``upsert`` calls; raw COUNTs became ``list_by_collection`` reads.
+    Postgres. Raw-SQL seeds became public ``upsert`` calls; raw COUNTs became
+    ``list_by_collection`` reads.
+
+    RDR-229 P3.7 / P4.0: a fresh store has latched gate 3 (the first process completes
+    the stamp moves over its empty tables), so a rename is the one-row rename: the
+    REGISTRY renames the label (``rename_collection_cascade``) and the aspect rows follow
+    their collection id. The store's own ``rename_collection`` is then a no-op that checks
+    the registry has moved the label (0 rows, and 409 ``rename_not_in_registry`` when it
+    has not). The name path (rewrite every row, pre-DELETE a collision) runs only on a
+    store that has not latched; a fresh one never is.
     """
 
     @staticmethod
@@ -666,9 +678,26 @@ class TestDocumentAspectsRename:
             doc_id=_doc_id_for(source_path),
         )
 
+    @staticmethod
+    def _register(*names: str) -> None:
+        import nexus.corpus as corpus
+        from nexus.catalog.http_catalog_client import HttpCatalogClient
+
+        with HttpCatalogClient() as cat:
+            for name in names:
+                cat.register_collection(name, **corpus.collection_registration_kwargs(name))
+
+    @staticmethod
+    def _rename_in_registry(old: str, new: str) -> dict[str, int]:
+        from nexus.catalog.http_catalog_client import HttpCatalogClient
+
+        with HttpCatalogClient() as cat:
+            return cat.rename_collection_cascade(old, new)
+
     def _seed(self, tmp_path: Path):
         from nexus.db.t2 import T2Database
 
+        self._register("code__old", "code__stays")
         db = T2Database(tmp_path / "t2.db")
         store = db.document_aspects
         store.upsert(self._record("code__old", "a.py"))
@@ -681,15 +710,25 @@ class TestDocumentAspectsRename:
         return len(store.list_by_collection(collection))
 
     def test_updates_matching_rows(self, tmp_path: Path) -> None:
+        import httpx
+
         store = self._seed(tmp_path)
-        count = store.rename_collection(old="code__old", new="code__new")
-        assert count == 2
+        # The store's rename is a no-op only after the registry rename; asked first (on a label the registry never renames here) it
+        # refuses and moves no row.
+        with pytest.raises(httpx.HTTPStatusError, match="rename the collection in the registry first"):
+            store.rename_collection(old="code__stays", new="code__elsewhere")
+        assert (self._count(store, "code__stays"), self._count(store, "code__elsewhere")) == (1, 0), (
+            "a refused store rename moved a row"
+        )
+        self._rename_in_registry("code__old", "code__new")
 
         assert (
             self._count(store, "code__old"),
             self._count(store, "code__new"),
             self._count(store, "code__stays"),
         ) == (0, 2, 1)
+        # The registry has moved the label, so the store's own rename has nothing to rewrite.
+        assert store.rename_collection(old="code__old", new="code__new") == 0
 
     def test_source_path_untouched(self, tmp_path: Path) -> None:
         """source_path denorm cache must be byte-identical pre/post rename."""
@@ -703,7 +742,7 @@ class TestDocumentAspectsRename:
             }
 
         paths_before = _all_paths()
-        store.rename_collection(old="code__old", new="code__new")
+        self._rename_in_registry("code__old", "code__new")
         assert _all_paths() == paths_before
 
     def test_no_rows_returns_zero(self, tmp_path: Path) -> None:
@@ -715,21 +754,19 @@ class TestDocumentAspectsRename:
     def test_idempotent_second_rename(self, tmp_path: Path) -> None:
         """Second call with old name that no longer has rows is safe no-op."""
         store = self._seed(tmp_path)
-        store.rename_collection(old="code__old", new="code__new")
+        self._rename_in_registry("code__old", "code__new")
+        assert store.rename_collection(old="code__old", new="code__new") == 0
         # Second rename of same old name: no rows match → zero, no error.
-        count = store.rename_collection(old="code__old", new="code__new")
-        assert count == 0
+        assert store.rename_collection(old="code__old", new="code__new") == 0
+        assert self._count(store, "code__new") == 2
 
     def test_only_matching_collection_updated(self, tmp_path: Path) -> None:
         """Rows for 'code__stays' must not be touched."""
         store = self._seed(tmp_path)
-        store.rename_collection(old="code__old", new="code__new")
+        self._rename_in_registry("code__old", "code__new")
         got = store.get("code__stays", "c.py")
         assert got is not None
         assert got.collection == "code__stays"
-
-
-# ── AspectExtractionQueue.rename_collection (nexus-gp20) ───────────────────
 
 
 # TestAspectExtractionQueueRename stood here (nexus-i711w Stage 2 sub-stage
@@ -838,38 +875,37 @@ class TestCascadeOrchestration:
 
 
 class TestDocumentAspectsCollisionDefense:
-    """K4 (nexus-nhyh): the document_aspects rename must defend against
-    UNIQUE collisions like the chash leg does, using pre-DELETE of
-    conflicting new-side rows before UPDATE.
+    """K4 (nexus-nhyh): a rename onto a collection that already holds aspect rows must not
+    violate the UNIQUE (tenant, collection, source_path) natural key.
 
-    Ported (nexus-i711w Stage 2 sub-stage A3): the defense is engine-side
-    now (AspectRepository.renameAspectCollection pre-DELETEs new-side rows
-    whose source_path collides with an old-side row), exercised for REAL
-    against Postgres through the engine-backed store.
+    Ported (nexus-i711w Stage 2 sub-stage A3): exercised for REAL against Postgres through
+    the engine-backed store.
+
+    RDR-229 P3.7 / P4.0: the name path defended by pre-DELETEing the new side's colliding
+    rows (the source row's data won, nexus-v7mn); it runs only on a store that has not
+    latched gate 3, and a fresh store has. The one-row rename defends by refusing: a target
+    label that is already a live collection answers 409 and nothing is written, on either
+    side.
     """
 
     @pytest.mark.t2_tenant
-    def test_pk_collision_source_side_wins(self, tmp_path: Path) -> None:
-        """Pre-existing (new_collection, source_path) row is deleted before
-        UPDATE so the UNIQUE (tenant, collection, source_path) natural key
-        is never violated — and the SOURCE row's data survives."""
+    def test_rename_onto_an_existing_collection_is_refused_and_leaves_both_sides(self, tmp_path: Path) -> None:
+        import httpx
+
         from nexus.db.t2 import T2Database
 
         store = T2Database(tmp_path / "t2.db").document_aspects
         _rec = TestDocumentAspectsRename._record
+        TestDocumentAspectsRename._register("code__old", "code__new")
         store.upsert(_rec("code__old", "a.py", extractor="source"))
         # Collision: (new, same source_path) already exists.
         store.upsert(_rec("code__new", "a.py", extractor="stale"))
 
-        # Must not raise a UNIQUE-violation from the engine.
-        count = store.rename_collection(old="code__old", new="code__new")
-        assert count == 1
+        with pytest.raises(httpx.HTTPStatusError, match="target collection already exists"):
+            TestDocumentAspectsRename._rename_in_registry("code__old", "code__new")
 
-        new_rows = store.list_by_collection("code__new")
-        assert len(new_rows) == 1
-        # The source row's data won (nexus-v7mn precedence).
-        assert new_rows[0].extractor_name == "source"
-        assert store.list_by_collection("code__old") == []
+        assert [r.extractor_name for r in store.list_by_collection("code__new")] == ["stale"]
+        assert [r.extractor_name for r in store.list_by_collection("code__old")] == ["source"]
 
 
 # TestAspectQueueCollisionDefense stood here (K4, nexus-nhyh). Its one test

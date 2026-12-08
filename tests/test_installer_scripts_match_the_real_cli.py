@@ -6,15 +6,12 @@ init`` must exist.
 """
 from __future__ import annotations
 
-from pathlib import Path
 
 import pytest
 
 from nexus.commands.config_cmd import config_group
 from nexus.commands.init import init_cmd
 
-REPO = Path(__file__).resolve().parent.parent
-SCRIPTS = [REPO / "web" / "install.sh", REPO / "web" / "install.ps1"]
 
 # The flags the scripts put on the `nx init` call: the autostart pair and the beads decline.
 PASSED_TO_INIT = ("--yes", "--no-autostart", "--no-beads-prime")
@@ -27,13 +24,6 @@ def _init_options() -> set[str]:
 @pytest.mark.parametrize("flag", PASSED_TO_INIT)
 def test_the_real_init_command_has_the_flag(flag: str) -> None:
     assert flag in _init_options()
-
-
-@pytest.mark.parametrize("script", SCRIPTS, ids=lambda p: p.name)
-@pytest.mark.parametrize("flag", PASSED_TO_INIT)
-def test_each_script_still_passes_the_flag(script: Path, flag: str) -> None:
-    """If a script stops passing one, the list above and the real command need a second look."""
-    assert flag in script.read_text()
 
 
 def test_the_cloud_wizard_is_the_real_config_init() -> None:

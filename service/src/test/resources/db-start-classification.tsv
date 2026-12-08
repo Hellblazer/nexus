@@ -6,6 +6,7 @@
 # cluster-level fact has no kind here; it takes a clone (PgContainerHelper.start() or startMigratedByOwner()).
 Catalog044OwnerFromDocumentsRepairTest	startEmptyDatabase	WALK	migrates to just before catalog-044-1, seeds the pre-fix owner shape, applies the rest and reads the repair back
 Rdr229P31ExpandIntegrationTest	startEmptyDatabase	WALK	walks to before vectors-068-1 to seed rows and asserts the expand changesets rewrite none of them, then walks fully for the CHECK semantics, the queue guards, the rollback and the walk forward again
+Rdr229P41IdNotNullChecksTest	startEmptyDatabase	WALK	walks fully, then re-runs the walk after completing each stamp label to assert the vectors-088 CONTINUE validations wait, validate and record (or skip while a row violates), and walks to before vectors-088-1 to seed a kept retired queue table
 Rdr229P31SupersededByCheckWaitTest	startEmptyDatabase	WALK	walks to before vectors-068-1 to seed a blank-model_version tombstone, then walks fully and asserts the superseded_by CHECK waits (CONTINUE) while the tombstone is unstamped and lands on the next boot once it is filled
 P31SqlDualWriteSupport	startEmptyDatabase	WALK	the shared walk of the Rdr229P31Sql*DualWriteIntegrationTest classes: seeds before vectors-068, refusals with 068 applied and 069 not, then fully for the ids (quarantine, trigger and taxonomy and catalog groups)
 Rdr229P31SqlCatalogDualWriteIntegrationTest	startEmptyDatabase	WALK	holds the catalog and ring group through the shared walk, then rolls back to a tag and walks forward again, and scans the live function bodies on a second full walk
@@ -65,6 +66,8 @@ ChashProbePlanShapeTest	startDedicated	SIZED	outgrows the default tmpfs; needs a
 ChashVectorConcurrencyTest	startDedicated	SIZED	outgrows the default tmpfs; needs a 3g tmpfs and 4g container
 ChunkLiveOwnersRecallExtendedIntegrationTest	startDedicated	SIZED	outgrows the default tmpfs; needs a 4g tmpfs and 6g container
 PciIndexBytesPerRowChurnMeasurementTest	startDedicated	SIZED	outgrows the default tmpfs; needs an 8g tmpfs and 12g container (70k rows of 1024 dimensions under two HNSW indexes)
+PciRedRemedyMeasurementTest	startDedicated	SIZED	outgrows the default tmpfs; needs an 8g tmpfs and 12g container (110,000 rows of 1024 dimensions under an HNSW index built at several parameter pairs)
+PciRedRemedyPlannerMeasurementTest	startDedicated	SIZED	outgrows the default tmpfs; needs an 8g tmpfs and 12g container (110,000 rows at 768 and 1024 dimensions, an HNSW index built at two parameter pairs per size)
 ShortPageCountMeasurementTest	startDedicated	SIZED	outgrows the default tmpfs; needs a 6g tmpfs and 10g container (220,000 chunks of 384 dimensions under an HNSW index, a trigram and a full-text index)
 PgBouncerTenantIsolationTest	newContainer	NETWORK	attaches the Postgres container to a Docker network shared with a PgBouncer container
 PlpgsqlCheckGateTest	newContainer	IMAGE	builds its own container from a different image (plpgsql_check)
@@ -104,3 +107,7 @@ Rdr229P35bSqlReadersIntegrationTest	startEmptyDatabase	WALK	walks to before vect
 Rdr229P35bBranchPartitionIntegrationTest	startEmptyDatabase	WALK	walks to before vectors-068-1 to seed unstamped rows of every collection shape (a NOT VALID CHECK applies to every later write), then fully, stamps by hand and compares the four-branch views with r3's bodies
 Rdr229RenameEngine	startDataMove	IMAGE	the booted engine of the RDR-229 P3.7 rename tests: the real data-move worker runs the stamp moves and the name-key drop move on the pg_background image, and a restart walks the same database again so the CONTINUE changesets skipped at boot 1 apply at boot 2
 AspectDocIdUniqueIndexLiquibaseTest	startEmptyDatabase	WALK	walks to before aspects-006-2 as a NOBYPASSRLS owner, seeds duplicate and clean aspect rows, asserts the unique index waits unrecorded (rows untouched, one warning naming the remedy) and builds once no document holds two rows; a fresh walk builds it
+CatalogCollectionsLegacyGrandfatheredDropTest	startEmptyDatabase	WALK	walks to just before catalog-054-1, seeds the registry shapes (rows, no rows, no owner-read policy), applies the drop and reads the column, the index and the changeset record back
+IrreversibleMoveArmsGrantsIntegrationTest	startEmptyDatabase	OWNERSHIP	migrates a fresh database as a non-superuser owner, as production's admin role does, and asserts nexus_svc has no privilege on irreversible_move_arms (P4.1 arming), and that the next boot takes back a grant an older engine made
+P41DropConditionsAbsentTableIntegrationTest	startEmptyDatabase	SKELETON	needs a database with no table of the schema at all: the drop pass's CHECK conditions refuse every table of their lists as absent, except the retired aspect queue
+P41DropConditionsUnrecordedIntegrationTest	startEmptyDatabase	SKELETON	builds a two-column public.databasechangelog itself to plant each exectype; a migrated database already has the real one

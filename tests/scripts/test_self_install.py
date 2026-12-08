@@ -599,65 +599,35 @@ def test_the_migration_machinery_also_ships_in_the_wheel() -> None:
     assert (d / "legacy.sh").is_file(), f"not shipped: {d}"
 
 
-def test_no_packaging_rule_can_drop_a_file_from_the_install_directory() -> None:
-    """The ship list, checked where the check can actually be true.
+def test_the_built_wheel_ships_every_file_of_the_install_directory(tmp_path: Path) -> None:
+    """The ship list, checked where it can be true: BUILD the wheel and list it.
 
-    Two tests above pin a HAND-WRITTEN subset of the files the wheel must
-    carry, and each was added after a file turned out not to be pinned:
-    install_generation.sh and layout.sh first, then migrate_legacy.sh and
-    legacy.sh once the converge path started exec'ing them. The collapse added
-    layout_core.py and broke three more hand-kept lists of the same shape
-    elsewhere in the tree. A list that has been wrong every time it was
-    extended wants replacing with something derived.
-
-    The obvious derivation does not work, and saying why is the point of this
-    docstring. Comparing ``packaged_install_dir()`` against
-    ``src/nexus/_install`` is TAUTOLOGICAL in a dev checkout: they are the same
-    directory, so the comparison passes for a file the wheel would never ship.
-    Measured -- written that way first, and adding an unshipped sibling did not
-    turn it red. The two tests above have that same shape and are equally
-    silent here; they earn their keep in the fresh-install MVV, where
-    ``packaged_install_dir()`` resolves into site-packages.
-
-    What IS checkable from a checkout is the packaging RULE. Hatch is told
-    ``packages = ["src/nexus"]``, which sweeps the directory wholesale, so the
-    only way a sibling fails to ship is an exclude rule that matches it. That
-    is a real hazard -- the exclude list exists and has an entry already -- and
-    it is a fact about a file in this repo, which is why this test can be
-    honest about it.
-
-    The runtime check, against a genuinely installed wheel, is
+    Comparing ``packaged_install_dir()`` against ``src/nexus/_install`` is tautological in a checkout (they are the
+    same directory), and the hand-kept lists of shipped files were wrong every time a file was added. Hatch sweeps
+    ``src/nexus`` wholesale, so the only way a sibling fails to ship is a packaging rule that matches it, and the
+    wheel itself is the one place that shows it. The runtime twin, against an installed wheel in site-packages, is
     ``tests/e2e/lib/generation_install_probe.py``.
     """
-    import tomllib
+    import zipfile
 
-    root = Path(__file__).resolve().parents[2]
-    config = tomllib.loads((root / "pyproject.toml").read_text())
-    wheel = config["tool"]["hatch"]["build"]["targets"]["wheel"]
-
-    assert wheel["packages"] == ["src/nexus"], (
-        f"the wheel no longer sweeps src/nexus wholesale ({wheel['packages']}), "
-        f"so this test's reasoning about exclude rules no longer holds"
-    )
+    out = tmp_path / "dist"
+    proc = subprocess.run(["uv", "build", "--wheel", "--out-dir", str(out), str(_REPO)],
+                          capture_output=True, text=True, timeout=300, check=False)
+    assert proc.returncode == 0, proc.stderr
+    wheels = list(out.glob("conexus-*.whl"))
+    assert len(wheels) == 1, wheels
+    shipped = set(zipfile.ZipFile(wheels[0]).namelist())
 
     install_files = sorted(
-        p.relative_to(root).as_posix()
-        for p in (root / "src" / "nexus" / "_install").iterdir()
+        p.name for p in (_REPO / "src" / "nexus" / "_install").iterdir()
         if p.is_file() and not p.name.startswith(".") and p.suffix != ".pyc"
     )
-    # Non-vacuity: a mis-rooted glob would make the loop below check nothing.
+    # Non-vacuity: a mis-rooted listing would make the comparison below check nothing.
     assert len(install_files) >= 8, f"only found {install_files} -- wrong root?"
-
-    excludes = wheel.get("exclude", [])
-    shadowed = [
-        f for f in install_files
-        for rule in excludes
-        if f == rule or f.startswith(rule.rstrip("/") + "/")
-    ]
-    assert not shadowed, (
-        f"the wheel's exclude rules {excludes} drop {shadowed} from the "
-        f"install directory. Every file there is reachable from the install "
-        f"path at runtime, and the failure appears only after release."
+    missing = [f for f in install_files if f"nexus/_install/{f}" not in shipped]
+    assert not missing, (
+        f"the built wheel does not carry {missing} from the install directory. Every file there is reachable from "
+        f"the install path at runtime, and the failure appears only after release."
     )
 
 

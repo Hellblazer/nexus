@@ -118,21 +118,21 @@ public final class MemoryRepository {
     }
 
     /**
-     * Find a single memory entry by its unique (project, title) within the tenant.
-     *
-     * <p>Increments {@code access_count} and sets {@code last_accessed} on the
-     * returned row, mirroring Python {@code MemoryStore.get(project=, title=)}.
-     *
-     * @return the entry with updated access tracking, or empty if absent / RLS-filtered
+     * Find a single memory entry by its unique (project, title) within the tenant. Increments {@code access_count}
+     * and sets {@code last_accessed} on the returned row, mirroring Python {@code MemoryStore.get(project=, title=)},
+     * unless {@code trackAccess} is false (nexus-kp0xx: the read-only board-read credential writes nothing).
+     * Empty if absent or RLS-filtered.
      */
     public Optional<MemoryRecord> findByTitle(String tenant, String project, String title) {
+        return findByTitle(tenant, project, title, true);
+    }
+
+    public Optional<MemoryRecord> findByTitle(String tenant, String project, String title, boolean trackAccess) {
         return tenantScope.withTenant(tenant, ctx -> {
             var opt = ctx.selectFrom(MEMORY)
-                         .where(MEMORY.PROJECT.eq(project)
-                             .and(MEMORY.TITLE.eq(title))
-                             .and(NOT_QUARANTINED))
+                         .where(MEMORY.PROJECT.eq(project).and(MEMORY.TITLE.eq(title)).and(NOT_QUARANTINED))
                          .fetchOptional();
-            opt.ifPresent(row -> {
+            if (trackAccess) opt.ifPresent(row -> {
                 trackAccess(ctx, row.getId());
                 row.setAccessCount(row.getAccessCount() + 1);
                 row.setLastAccessed(OffsetDateTime.now(ZoneOffset.UTC));

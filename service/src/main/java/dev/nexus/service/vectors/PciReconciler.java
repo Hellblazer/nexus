@@ -291,8 +291,13 @@ public final class PciReconciler {
     private final Gate3 readGate;
 
     private final Map<LeafKey, Failure> failures = new ConcurrentHashMap<>();
+    /** Replaces the remedy's rebuild with a scripted one (a test). */
+    void remedyRebuilderForTests(PciReindexPhase.Rebuilder rebuilder) {
+        phase.rebuilderForTests(rebuilder);
+    }
+
     /** What the DDL half last read of each index's anchor, and the anchors it writes on what it finds (nexus-4lnn1.1.10). */
-    private final PciAnchorLedger ledger;
+    final PciAnchorLedger ledger;   // package-private: the ef diagnosis gate (create) and PciRedRemedyIntegrationTest read it
     /** RDR-230 Phase 2: what the REINDEX half remembers (previous counts, 24 h limits, backoff, counters). */
     private final PciReindexState reindex = new PciReindexState();
     /** The REINDEX's execution (statement, anchor and its retry, VACUUM, canary again); built with the canary. */
@@ -382,7 +387,8 @@ public final class PciReconciler {
         this.canary = canary;
         this.ledger = new PciAnchorLedger(Objects.requireNonNull(clock, "clock"), reindex::reference,
             name -> reindex.owedAnchors().containsKey(name));
-        this.phase = new PciReindexPhase(reindex, canary, clock, this::writeAnchor, ledger::markRedUnfixed);
+        this.phase = new PciReindexPhase(reindex, canary, clock, this::writeAnchor, ledger::markRedUnfixed, ledger);
+        ledger.afterWrite(() -> refreshSweep("anchor", false));
         this.phase.idCanaryWhen(idBuilds::gate3Holds);
         this.ringExpiry = Objects.requireNonNull(ringExpiry, "ringExpiry");
         this.random = Objects.requireNonNull(random, "random");
@@ -815,7 +821,7 @@ public final class PciReconciler {
                     } else if (tally.gate3 && index.idParsed()) {
                         // Latched: the name family retires, the serving statement selects by id, so the canary follows it. The label is the
                         // registry's current one for the id, read by this pass's counting transaction; an id it did not read is not measured.
-                        String label = tally.idLabels.get(PciCatalog.idKey(leaf.model(), leaf.tenant(), index.collectionId()));
+                        String label = PciReindexPhase.idLabel(tally.idLabels, leaf, index.collectionId());
                         if (label != null) {
                             targets.put(index.name(), new PciCanary.Target(leafId(leaf), leaf.tenant(), leaf.model(), label,
                                 index.name(), index.collectionId()));
@@ -1028,7 +1034,7 @@ public final class PciReconciler {
         int b = settings.buildMinRows();
         Map<String, Integer> counts = new HashMap<>();
         for (String collection : toCount) {
-            counts.put(collection, PciLeafCounting.count(tx, dimension, collection, model, tenant, b, readGate));
+            counts.put(collection, PciLeafCounting.count(tx, dimension, collection, PciIdBuilds.idOfLabel(registry, collection), model, tenant, b, readGate));
         }
 
         Instant now = clock.instant();
@@ -1052,7 +1058,7 @@ public final class PciReconciler {
         if (recounted) {
             int rankCap = Math.multiplyExact(b, RANK_CAP_FACTOR);
             for (String collection : candidates) {
-                counts.put(collection, PciLeafCounting.count(tx, dimension, collection, model, tenant, rankCap, readGate));
+                counts.put(collection, PciLeafCounting.count(tx, dimension, collection, PciIdBuilds.idOfLabel(registry, collection), model, tenant, rankCap, readGate));
             }
         }
         // RDR-229 P3.4: the id half. The null-id read runs only once gate 2 holds, for the collections that could build.
@@ -1155,29 +1161,17 @@ public final class PciReconciler {
      * @return whether the anchor was written
      */
     boolean writeAnchor(PciBuilderSession.Pass pass, Leaf leaf, int dim, Build build, boolean afterReindex) {
-        if (build.collection() == null) {   // a leaf's own HNSW index (P2.3): its own anchor, the same retry
+        if (build.collection() == null && !build.byId()) {   // a leaf's own HNSW index (P2.3): its own anchor, the same retry
             return PciLeafIndexReads.anchorAfterReindex(pass, leaf, build.name(), clock, countTimeout);
         }
         String next = afterReindex ? "the next pass retries it" : "the next pass adopts it";
         Instant builtAt = clock.instant();
         Index index = build.byId() ? Index.byId(build.name(), true, build.collectionId(), null)
             : new Index(build.name(), true, build.collection());
-        long[] figures;
+        PciAnchorReads.Figures figures;
         try {
-            figures = pass.transaction(tx -> {
-                if (!PciLeafCounting.begin(tx, leaf, countTimeout, tenantBinder)) {
-                    return null;
-                }
-                PgSession.setLocal(tx, "lock_timeout", SIZE_LOCK_TIMEOUT);
-                PciAnchorReads.IndexFacts facts = PciAnchorReads.indexFacts(tx, leaf.schema(), build.name());
-                if (facts == null) {
-                    return null;
-                }
-                return new long[] {
-                    build.byId() ? PciAnchorReads.countRowsById(tx, leaf.model(), leaf.tenant(), build.collectionId())
-                        : PciAnchorReads.countRows(tx, dim, leaf.model(), leaf.tenant(), build.collection()),
-                    facts.bytes()};
-            });
+            figures = pass.transaction(tx -> PciLeafCounting.begin(tx, leaf, countTimeout, tenantBinder)
+                ? PciAnchorReads.figures(tx, leaf, dim, build, SIZE_LOCK_TIMEOUT) : null);
         } catch (DataAccessException e) {
             log.warn("event=pci_anchor_not_written origin=built index={} leaf={} reason=count_failed sqlstate={} "
                 + "detail=\"the index stands; {}\"", build.name(), leafId(leaf), e.sqlState(), next);
@@ -1189,13 +1183,15 @@ public final class PciReconciler {
                 leafId(leaf), next);
             return false;
         }
+        PciCatalog.Anchor previous = afterReindex ? ledger.anchor(leaf, build.name()) : null;   // nexus-enew7: the remedy's marks carry across
         var written = pass.write(leaf, index,
-            new PciCatalog.Anchor(builtAt, figures[0], figures[1], PciCatalog.ORIGIN_BUILT));
+            ledger.carry(previous, new PciCatalog.Anchor(builtAt, figures.rows(), figures.bytes(), PciCatalog.ORIGIN_BUILT)));
         DdlOutcome outcome = written.outcome();
         if (outcome == DdlOutcome.DONE) {
-            ledger.put(leafId(leaf), build.name(), new IndexReading(written.anchor(), figures[1], figures[0], 0, builtAt));
+            ledger.put(leafId(leaf), build.name(), new IndexReading(written.anchor(), figures.bytes(), figures.rows(), 0, builtAt));
             log.info("event=pci_anchor_written origin=built index={} leaf={} rows={} bytes={}", build.name(),
-                leafId(leaf), figures[0], figures[1]);
+                leafId(leaf), figures.rows(), figures.bytes());
+            ledger.carryRoute(pass, leaf, index, previous, figures.rows());
             refreshSweep("anchor", false);
             return true;
         }
@@ -1260,7 +1256,7 @@ public final class PciReconciler {
                 log.warn("event=pci_reindex_skipped reason=no_subject index={}", r.name());
                 continue;
             }
-            if (phase.reindexOne(pass, subject, r)) {
+            if (phase.reindexOne(pass, subject, r, tally.idLabels)) {
                 tally.reindexes++;
             }
         }

@@ -20,15 +20,31 @@ on per-invocation ``HookRegistry`` instances rather than module-level
 function calls. The AST guards below count method-call invocations
 (``hooks.fire_batch(...)``, ``hooks.fire_single(...)``,
 ``hooks.fire_document(...)``) by attribute name.
+
+REPORT MODE (RDR-258 Phase 0 step 5, nexus-2jomg.1). The per-module ``fire_document`` counts (``DOCUMENT_HOOK_FIRE_SITES``) were pinned
+exactly (no red run in the 2026-09-23..11-23 window; 8 calls in 6 files, flat; T2 ``nexus/rdr258-phase0-first-report-2026-12-03`` section 4,
+item 15). The total of calls now fails only above ``ALARM_LINE`` (10: today's 8 plus 2; T2
+``nexus/sam-ruling-rdr258-phase0-first-report-2026-12-04``, line 15); below it each run prints one report line and lists every module whose
+live count differs from its pin (a dropped or an extra fire site). The other guards here (symmetric fire, the MCP store_put boundary,
+the allowed-files drift guards) are not counts and keep failing.
 """
 from __future__ import annotations
 
 import ast
 import pathlib
+import warnings
 
 import pytest
 
+from tests import _count_report as count
+
 pytestmark = pytest.mark.lint
+
+NAME = "hook_drift_guard"
+KEY = "fire_document_calls"
+HISTORY_ENV = "NX_HOOK_DRIFT_GUARD_HISTORY"
+#: Sam's line (2026-12-04): the total of ``fire_document`` calls fails only above it.
+ALARM_LINE = 10
 
 PROJECT_ROOT = pathlib.Path(__file__).parent.parent
 SRC_ROOT = PROJECT_ROOT / "src" / "nexus"
@@ -311,32 +327,31 @@ DOCUMENT_HOOK_FIRE_SITES: dict[str, int] = {
 }
 
 
-def test_every_cli_ingest_site_fires_document_hook() -> None:
-    """RDR-089 P0.2 wiring invariant: each CLI ingest module + the MCP
-    store_put boundary must call ``HookRegistry.fire_document`` exactly
-    the documented number of times. Total: 6 fire-statement instances
-    across 6 modules (nexus-nj4ch dropped indexer.py from 2 to 1 — see
-    DOCUMENT_HOOK_FIRE_SITES comment).
-
-    The call counts are pinned per-module so a future contributor who
-    drops a fire site (or accidentally double-fires inside a chunk
-    loop) fails CI here, not at runtime.
-    """
-    offenders: dict[str, str] = {}
-    for rel, expected in sorted(DOCUMENT_HOOK_FIRE_SITES.items()):
-        path = PROJECT_ROOT / rel
-        tree = ast.parse(path.read_text(), filename=str(path))
-        actual = _count_method_calls(tree, "fire_document")
-        if actual != expected:
-            offenders[rel] = f"expected {expected} call(s), got {actual}"
-
-    assert not offenders, (
-        "RDR-089 document-chain call-site invariant: each ingest "
-        "module must fire HookRegistry.fire_document the documented "
-        "number of times. If this fails, the wiring drifted from the "
-        "P0.2 fire-site map. Offenders:\n  "
-        + "\n  ".join(f"{p}: {ps}" for p, ps in sorted(offenders.items()))
+def _assess(live: dict[str, int], ledger: dict[str, int], alarm_line: int = ALARM_LINE, env: count.Environment | None = None) -> count.Assessment:
+    """The verdict of one run: the live total of ``fire_document`` calls against Sam's line, the pins' sum as the baseline, every module
+    whose live count differs from its pin (a dropped or an extra fire site) as a report item."""
+    notes = [f"file {f}: {ledger.get(f, 0)} -> {live.get(f, 0)}" for f in sorted(live.keys() | ledger.keys()) if live.get(f, 0) != ledger.get(f, 0)]
+    return count.assess(
+        name=NAME, key=KEY, live_total=sum(live.values()), pin=sum(ledger.values()), alarm_line=alarm_line, notes=notes,
+        previous_runs=env.previous if env else (), label=env.label if env else "", unit="fire_document calls",
+        context="RDR-089 P0.2, RDR-095; alarm line RDR-258 Phase 0 step 5",
+        directive="Each ingest module fires HookRegistry.fire_document the documented number of times; if the wiring drifted from the "
+        "P0.2 fire-site map, fix the module, or update DOCUMENT_HOOK_FIRE_SITES to the live counts above once reviewed.",
     )
+
+
+def test_every_cli_ingest_site_fires_document_hook() -> None:
+    """RDR-089 P0.2 wiring: each CLI ingest module + the MCP store_put boundary calls ``HookRegistry.fire_document`` the documented number
+    of times (``DOCUMENT_HOOK_FIRE_SITES``). Report mode: the total fails only above ``ALARM_LINE``; a dropped or an extra fire site is a
+    report item per module."""
+    live = {rel: _count_method_calls(ast.parse((PROJECT_ROOT / rel).read_text(), filename=rel), "fire_document") for rel in DOCUMENT_HOOK_FIRE_SITES}
+    assert sum(live.values()) > 0, "the scan found no fire_document call in any ingest module: the scan is vacuous"
+    env = count.environment(KEY, HISTORY_ENV)
+    outcome = _assess(live, dict(DOCUMENT_HOOK_FIRE_SITES), env=env)
+    count.publish(outcome, env, KEY, "hook drift guard: fire_document sites", "hook-drift-guard")
+    if outcome.failed:
+        pytest.fail(outcome.failure())
+    warnings.warn(outcome.report(), stacklevel=1)  # tests/_report_mode_plugin.py prints the line again at line start
 
 
 def test_mcp_store_put_calls_document_hook_synchronously() -> None:

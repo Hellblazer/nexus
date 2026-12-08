@@ -17,6 +17,10 @@ from tests._epipe_server import skip_on_windows
 from tests.db._endpoint_asserts import quoted_endpoint
 from tests._module_seam import module_time
 
+# nexus-2jomg.7: every test in this file reads ``http_vector_client``'s log events, so every test starts
+# from the logging state ``tests/_hvc_logging.py`` owns, whatever an earlier test left behind.
+pytestmark = pytest.mark.usefixtures("owned_hvc_logging")
+
 
 @pytest.fixture(autouse=True)
 def _no_real_catalog_registration(monkeypatch: pytest.MonkeyPatch):
@@ -811,7 +815,12 @@ class TestServiceCollectionStubGetWithIds:
         with capture_logs() as logs:
             stub.get(ids=[f"id{i}" for i in range(10)], limit=3, sensitivity="include")
             stub.get(ids=[f"id{i}" for i in range(10)], limit=3, sensitivity="include")
-        events = [e for e in logs if e["event"] == "store_get_truncated_at_limit"]
+        # The repeat is demoted to a DEBUG echo; whether capture_logs sees it depends on the wrapper class
+        # of the configuration in force, so the once-per-process claim is counted at WARNING.
+        events = [
+            e for e in logs
+            if e["event"] == "store_get_truncated_at_limit" and e["log_level"] == "warning"
+        ]
         assert len(events) == 1
 
 
@@ -856,7 +865,11 @@ class TestServiceCollectionStubGetCountField:
         with capture_logs() as logs:
             stub.get(ids=["a"], sensitivity="include")
             stub.get(ids=["a"], sensitivity="include")
-        events = [e for e in logs if e["event"] == "store_get_count_unreported"]
+        # The repeat is demoted to a DEBUG echo (see the truncation sibling above): count the WARNINGs.
+        events = [
+            e for e in logs
+            if e["event"] == "store_get_count_unreported" and e["log_level"] == "warning"
+        ]
         assert len(events) == 1
 
     def test_count_present_and_matching_does_not_raise_or_warn(self, monkeypatch):
@@ -2061,7 +2074,7 @@ class TestSkipExistingDeprecationNotice:
             client.upsert_chunks("col", ["a"], ["ta"], force_re_embed=True)
         assert self._deprecation_events(logs) == []
 
-    def test_fires_without_raising_under_stdlib_routing(self, monkeypatch, caplog):
+    def test_fires_without_raising_under_stdlib_routing(self, monkeypatch, owned_hvc_logging):
         """nexus-z0idx: ``_warn_skip_existing_deprecated`` used to pass
         ``message=`` — a reserved ``LogRecord`` attribute — which raises
         ``KeyError("Attempt to overwrite 'message' in LogRecord")`` the
@@ -2071,26 +2084,23 @@ class TestSkipExistingDeprecationNotice:
         ``structlog.testing.capture_logs()``, which bypasses stdlib
         rendering entirely and never observed the crash — this test
         routes through stdlib logging instead, the way the bead's
-        analysis says production actually configures it."""
-        import logging
+        analysis says production actually configures it.
 
+        nexus-2jomg.7: the ``owned_hvc_logging`` fixture gives the test the logging state it reads (an
+        unbound module logger, the flag down, an enabled stdlib logger) and returns the records."""
         import structlog
 
-        self._reset_dedup_flag(monkeypatch)
         client = self._client_with_fake_post(monkeypatch)
         structlog.configure(
             processors=[structlog.stdlib.render_to_log_kwargs],
             wrapper_class=structlog.stdlib.BoundLogger,
             logger_factory=structlog.stdlib.LoggerFactory(),
         )
-        try:
-            with caplog.at_level(logging.WARNING, logger="nexus.db.http_vector_client"):
-                client.upsert_chunks("col", ["a"], ["ta"], skip_existing=True)
-        finally:
-            structlog.reset_defaults()
+        client.upsert_chunks("col", ["a"], ["ta"], skip_existing=True)
         assert any(
-            r.msg == "http_vector_skip_existing_deprecated" for r in caplog.records
-        ), f"expected http_vector_skip_existing_deprecated WARNING, got: {[(r.levelname, r.msg) for r in caplog.records]}"
+            r.msg == "http_vector_skip_existing_deprecated" and r.levelname == "WARNING"
+            for r in owned_hvc_logging
+        ), f"expected http_vector_skip_existing_deprecated WARNING, got: {[(r.levelname, r.msg) for r in owned_hvc_logging]}"
 
 
 @pytest.mark.t2_tenant
@@ -4356,17 +4366,6 @@ class TestUpdateChunksMissing:
     (cannot tell, never "zero misses") when ANY page omitted it; a non-empty union logs
     ``update_chunks_missing_reported`` whatever the caller does with the return; an omission logs
     ``update_chunks_missing_unreported`` once per process."""
-
-    @pytest.fixture(autouse=True)
-    def _fresh_structlog_and_throttle(self, monkeypatch):
-        import structlog
-
-        import nexus.db.http_vector_client as hvc
-
-        # Another test file may have routed structlog through stdlib logging; capture_logs only
-        # swaps processors, so a level-filtering wrapper would drop the DEBUG echo asserted below.
-        structlog.reset_defaults()
-        monkeypatch.setattr(hvc, "_update_chunks_missing_unreported_logged", False)
 
     def _pages(self, monkeypatch, schedule: list[dict], *, page_size: int = 2) -> list[dict]:
         """Answer the Nth ``update-metadata`` call with ``schedule[N]``; return the bodies sent."""

@@ -151,7 +151,7 @@ def test_stale_writer_does_not_revive_a_deliberate_supersede_tombstone(
 
 def test_stale_writer_does_not_revive_a_phase4_legacy_name(clock: list[float]) -> None:
     w = _writer({
-        "name": _LEGACY, "superseded_by": _NEW, "legacy_grandfathered": True,
+        "name": _LEGACY, "superseded_by": _NEW,
     })
     reg = _registrar(w)
     _prime(w, reg, _LEGACY)

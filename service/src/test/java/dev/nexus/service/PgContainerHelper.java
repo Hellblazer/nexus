@@ -528,6 +528,14 @@ public final class PgContainerHelper {
      *       loads 40k to 70k rows of 1024 dimensions under two HNSW indexes and churns them without VACUUM, which
      *       outgrows the default {@link #TMPFS_SIZE} tmpfs; a sized container ({@link #startDedicated(String, long)}),
      *       owner-migrated by the test as {@link #startMigratedByOwner()} does on its dedicated branch.</li>
+     *   <li>{@code PciRedRemedyMeasurementTest} -- a hand-run measurement (tag {@code measurement}) that loads 110,000
+     *       rows of 1024 dimensions and builds an HNSW over them at several parameter pairs, which outgrows the default
+     *       {@link #TMPFS_SIZE} tmpfs; a sized container ({@link #startDedicated(String, long)}), owner-migrated by the
+     *       test as {@link #startMigratedByOwner()} does on its dedicated branch (nexus-enew7).</li>
+     *   <li>{@code PciRedRemedyPlannerMeasurementTest} -- a hand-run measurement (tag {@code measurement}) that loads
+     *       20,000 to 110,000 rows of 768 and 1024 dimensions and builds an HNSW at two parameter pairs per size, which
+     *       outgrows the default {@link #TMPFS_SIZE} tmpfs; a sized container ({@link #startDedicated(String, long)})
+     *       (nexus-enew7).</li>
      *   <li>{@code ShortPageCountMeasurementTest} -- a hand-run measurement (tag {@code measurement}) that loads
      *       220,000 chunks of 384 dimensions under an HNSW, a trigram and a full-text index, which outgrows the
      *       default {@link #TMPFS_SIZE} tmpfs; a sized container ({@link #startDedicated(String, long)}).</li>
@@ -1022,6 +1030,18 @@ public final class PgContainerHelper {
                 "grantedRole", grantedRole, "memberRole", memberRole, "memberPass", MEMBER_PASSWORD,
                 "inheritOption", inherit ? "TRUE" : "FALSE",
                 "memberAttrs", bypassRls ? "BYPASSRLS" : "NOBYPASSRLS"));
+    }
+
+    /**
+     * {@code ALTER DATABASE <current database> SET nexus.complete_move_on_empty = 'on' | 'off'} on a superuser connection, through
+     * {@code db.changelog-test-complete-on-empty-on.xml} or {@code -off.xml} (jOOQ has no ALTER DATABASE ... SET). New sessions of that database see
+     * it, and it overrides the cluster's own setting ({@code PgContainerRecipe} starts every test cluster with the step off). Leaves {@code su}
+     * autoCommit.
+     */
+    public static void setCompleteOnEmpty(Connection su, boolean on) throws Exception {
+        String which = on ? "on" : "off";
+        runSuperuserTestChangelog(su, "db/changelog-test/db.changelog-test-complete-on-empty-" + which + ".xml",
+            "databasechangelog_test_complete_on_empty_" + which, Map.of());
     }
 
     /**
@@ -1650,6 +1670,42 @@ public final class PgContainerHelper {
     }
 
     /**
+     * {@code ALTER TABLE table ADD CONSTRAINT index PRIMARY KEY USING INDEX index} (RDR-229 P4.1 Phase 0, nexus-p2m1x.35): an id twin
+     * becoming the table's primary key under its own name. jOOQ has no USING INDEX form. The table is rendered from a jOOQ Table, the index
+     * goes through {@link #requireTestIdentifier}.
+     */
+    public static void addPrimaryKeyUsingIndex(Connection conn, Table<?> table, String index) throws Exception {
+        requireTestIdentifier(index);
+        runSuperuserTestChangelog(conn, "db/changelog-test/db.changelog-test-rdr229-promote-twin.xml",
+            "databasechangelog_test_rdr229_promote",
+            Map.of("table", renderTableParam(DSL.using(conn, SQLDialect.POSTGRES), table), "index", index));
+    }
+
+    /** {@code DROP TRIGGER trigger ON table} (RDR-229 P4.1 Phase 0): jOOQ (open source) has no DROP TRIGGER. */
+    public static void dropTrigger(Connection conn, Table<?> table, String trigger) throws Exception {
+        requireTestIdentifier(trigger);
+        runSuperuserTestChangelog(conn, "db/changelog-test/db.changelog-test-rdr229-drop-trigger.xml",
+            "databasechangelog_test_rdr229_drop_trigger",
+            Map.of("table", renderTableParam(DSL.using(conn, SQLDialect.POSTGRES), table), "trigger", trigger));
+    }
+
+    /** {@code DROP FUNCTION schema.function} (RESTRICT; RDR-229 P4.1 Phase 0): jOOQ (open source) has no DROP FUNCTION. */
+    public static void dropFunction(Connection conn, String schema, String function) throws Exception {
+        requireTestIdentifier(schema);
+        requireTestIdentifier(function);
+        runSuperuserTestChangelog(conn, "db/changelog-test/db.changelog-test-rdr229-drop-function.xml",
+            "databasechangelog_test_rdr229_drop_function", Map.of("function", schema + "." + function));
+    }
+
+    /** {@code DROP INDEX schema.index} (RDR-229 P4.1 Phase 0): jOOQ renders DROP INDEX for PostgreSQL without the schema. */
+    public static void dropIndex(Connection conn, String schema, String index) throws Exception {
+        requireTestIdentifier(schema);
+        requireTestIdentifier(index);
+        runSuperuserTestChangelog(conn, "db/changelog-test/db.changelog-test-rdr229-drop-index.xml",
+            "databasechangelog_test_rdr229_drop_index", Map.of("index", schema + "." + index));
+    }
+
+    /**
      * {@code ALTER TABLE table VALIDATE CONSTRAINT constraint} (RDR-229 P3.1) on a superuser connection, in a database without
      * {@code nexus_test.validate_constraint} (the data-move and empty-database containers).
      */
@@ -1785,6 +1841,26 @@ public final class PgContainerHelper {
             CONCURRENT_INDEX_BOOKKEEPING, Map.of("schema", schema, "table", table, "index", index,
                 "column", column, "collection", requireTestLiteral(collection),
                 "m", Integer.toString(m), "ef_construction", Integer.toString(efConstruction)));
+    }
+
+    /**
+     * {@link #createBuilderHnswIndexConcurrently} on the id predicate (RDR-229 P4.0 stage B): {@code PciBuilderSession}'s
+     * {@code BUILD_BY_ID_TEMPLATE}, {@code WHERE collection_id = '<id>'}, through
+     * {@code db.changelog-test-hnsw-index-builder-by-id-concurrently.xml}. The index stage B's id-only search plans.
+     */
+    public static void createBuilderHnswIdIndexConcurrently(Connection su, String schema, String table, String index,
+                                                            String column, long collectionId, int m, int efConstruction)
+            throws Exception {
+        requireTestIdentifier(schema);
+        requireTestIdentifier(table);
+        requireTestIdentifier(index);
+        requireEmbeddingColumn(column);
+        if (m <= 0 || efConstruction <= 0 || collectionId <= 0) {
+            throw new IllegalArgumentException("m, ef_construction and the id must be positive: " + m + ", " + efConstruction + ", " + collectionId);
+        }
+        runSuperuserTestChangelog(su, "db/changelog-test/db.changelog-test-hnsw-index-builder-by-id-concurrently.xml",
+            CONCURRENT_INDEX_BOOKKEEPING, Map.of("schema", schema, "table", table, "index", index, "column", column,
+                "collection_id", Long.toString(collectionId), "m", Integer.toString(m), "ef_construction", Integer.toString(efConstruction)));
     }
 
     /**
@@ -2071,12 +2147,30 @@ public final class PgContainerHelper {
                 .execute();
             return;
         }
+        String[] attrs = collectionAttributes(dsl, name, tenantId);
+        String contentType = attrs[0], ownerId = attrs[1], embeddingModel = attrs[2], lifecycleState = attrs[3];
+
+        if (registerThroughSeedFile(dsl, tenantId, name, contentType, ownerId, embeddingModel, lifecycleState)) {
+            return;
+        }
+
         // RDR-225: a collection is registered so that chunks can be written under it, and a chunk of a
         // tenant with no partition leaf is refused by tuple routing. Production creates the leaves with
         // the tenant's first service token; a test that invents a tenant id never issues one, so the
         // registration it already has to do stands in for it.
         ensureTenantPartitions(dsl, tenantId);
 
+        dsl.insertInto(CATALOG_COLLECTIONS,
+                CATALOG_COLLECTIONS.TENANT_ID, CATALOG_COLLECTIONS.NAME,
+                CATALOG_COLLECTIONS.CONTENT_TYPE, CATALOG_COLLECTIONS.OWNER_ID,
+                CATALOG_COLLECTIONS.EMBEDDING_MODEL, CATALOG_COLLECTIONS.LIFECYCLE_STATE)
+            .values(tenantId, name, contentType, ownerId, embeddingModel, lifecycleState)
+            .onConflictDoNothing()
+            .execute();
+    }
+
+    /** What {@link #insertCollection(DSLContext, String, String)} registers a name as: {@code {contentType, ownerId, embeddingModel, lifecycleState}}, derived from the name. */
+    private static String[] collectionAttributes(DSLContext dsl, String name, String tenantId) {
         String contentType = "unknown";
         String ownerId = tenantId;
         String embeddingModel = "bge-base-en-v15-768";
@@ -2101,14 +2195,30 @@ public final class PgContainerHelper {
             embeddingModel = modelKnown ? token : "bge-base-en-v15-768";
             lifecycleState = "live";
         }
+        return new String[] {contentType, ownerId, embeddingModel, lifecycleState};
+    }
 
-        dsl.insertInto(CATALOG_COLLECTIONS,
-                CATALOG_COLLECTIONS.TENANT_ID, CATALOG_COLLECTIONS.NAME,
-                CATALOG_COLLECTIONS.CONTENT_TYPE, CATALOG_COLLECTIONS.OWNER_ID,
-                CATALOG_COLLECTIONS.EMBEDDING_MODEL, CATALOG_COLLECTIONS.LIFECYCLE_STATE)
-            .values(tenantId, name, contentType, ownerId, embeddingModel, lifecycleState)
-            .onConflictDoNothing()
-            .execute();
+    /**
+     * The head-schema registration of {@link #insertCollection(DSLContext, String, String)} (nexus-clfse.2 step 4): seed/nexus_seed.sql's
+     * {@code nx_seed_collection}, which also creates the tenant's partition leaves. A name that is already registered is left as it is,
+     * whatever it was registered with, as the ON CONFLICT DO NOTHING of the older INSERT does; the leaves are still ensured, as the older
+     * path does on every call. The empty name and the empty tenant are shapes the plain function refuses (a registry row needs both); tests
+     * that register one do it to watch what the engine does with it, so they go through {@code nx_seed_invalid_collection}. Returns false
+     * when the schema is not the head layout (the caller then writes the older INSERT).
+     */
+    private static boolean registerThroughSeedFile(DSLContext dsl, String tenantId, String name, String contentType, String ownerId,
+                                                   String embeddingModel, String lifecycleState) {
+        if (!SeedFile.applies(dsl)) {
+            return false;
+        }
+        if (dsl.fetchExists(CATALOG_COLLECTIONS, CATALOG_COLLECTIONS.TENANT_ID.eq(tenantId), CATALOG_COLLECTIONS.NAME.eq(name))) {
+            ensureTenantPartitions(dsl, tenantId);
+        } else if (name.isEmpty() || tenantId.isEmpty()) {
+            SeedFile.invalidCollection(dsl, tenantId, name, contentType, ownerId, embeddingModel, lifecycleState);
+        } else {
+            SeedFile.collection(dsl, tenantId, name, contentType, ownerId, embeddingModel, "", lifecycleState);
+        }
+        return true;
     }
 
     /**
@@ -2148,10 +2258,28 @@ public final class PgContainerHelper {
      * it BEFORE the first chunk of the collection.
      */
     public static void insertCollection(DSLContext dsl, String tenantId, String name, String embeddingModel) {
+        // On the head schema a new row is registered with the explicit model from the start, so the file stamps the dimension that model has
+        // (registering it under the name's model and updating the model after would leave the first model's dimension on the row).
+        // A model that is not in nexus.embedding_models is refused by the file; a test that registers one is probing the foreign key, so it
+        // keeps the older path, where the UPDATE below meets the key.
+        if (name != null && SeedFile.applies(dsl) && !name.isEmpty() && !tenantId.isEmpty()
+                && dsl.fetchExists(EMBEDDING_MODELS, EMBEDDING_MODELS.EMBEDDING_MODEL.eq(embeddingModel))
+                && !dsl.fetchExists(CATALOG_COLLECTIONS, CATALOG_COLLECTIONS.TENANT_ID.eq(tenantId), CATALOG_COLLECTIONS.NAME.eq(name))) {
+            String[] attrs = collectionAttributes(dsl, name, tenantId);
+            registerThroughSeedFile(dsl, tenantId, name, attrs[0], attrs[1], embeddingModel, attrs[3]);
+            return;
+        }
         insertCollection(dsl, tenantId, name);
-        dsl.update(CATALOG_COLLECTIONS)
-            .set(CATALOG_COLLECTIONS.EMBEDDING_MODEL, embeddingModel)
-            .where(CATALOG_COLLECTIONS.TENANT_ID.eq(tenantId))
+        var update = dsl.update(CATALOG_COLLECTIONS).set(CATALOG_COLLECTIONS.EMBEDDING_MODEL, embeddingModel);
+        if (name != null && SeedFile.applies(dsl)) {
+            // a row the seed file registered carries its model's width, so a model change (a re-embed under a new model) changes it too
+            Integer dimension = dsl.select(EMBEDDING_MODELS.DIMENSION).from(EMBEDDING_MODELS)
+                .where(EMBEDDING_MODELS.EMBEDDING_MODEL.eq(embeddingModel)).fetchOne(0, Integer.class);
+            if (dimension != null) {
+                update = update.set(CATALOG_COLLECTIONS.DIMENSION, dimension);
+            }
+        }
+        update.where(CATALOG_COLLECTIONS.TENANT_ID.eq(tenantId))
             .and(CATALOG_COLLECTIONS.NAME.eq(name))
             .execute();
     }
@@ -2198,6 +2326,13 @@ public final class PgContainerHelper {
      * @param tumbler  the document's {@code catalog_documents.tumbler}
      */
     public static void insertCatalogDocument(DSLContext dsl, String tenantId, String tumbler) {
+        if (SeedFile.applies(dsl)) {
+            // the head schema: seed/nexus_seed.sql's nx_seed_document with no collection (nexus-clfse.2); an existing document is left alone
+            if (!dsl.fetchExists(CATALOG_DOCUMENTS, CATALOG_DOCUMENTS.TENANT_ID.eq(tenantId), CATALOG_DOCUMENTS.TUMBLER.eq(tumbler))) {
+                SeedFile.document(dsl, tenantId, tumbler, null, "Test Doc " + tumbler);
+            }
+            return;
+        }
         dsl.insertInto(CATALOG_DOCUMENTS, CATALOG_DOCUMENTS.TENANT_ID, CATALOG_DOCUMENTS.TUMBLER,
                 CATALOG_DOCUMENTS.TITLE)
             .values(tenantId, tumbler, "Test Doc " + tumbler)
@@ -2350,6 +2485,31 @@ public final class PgContainerHelper {
         if (texts.size() != n || embeddings.size() != n || metadatas.size() != n) {
             throw new IllegalArgumentException("insertChunks: ids/texts/embeddings/metadatas must align ("
                 + n + "/" + texts.size() + "/" + embeddings.size() + "/" + metadatas.size() + ")");
+        }
+        var metas = new java.util.ArrayList<org.jooq.JSONB>(n);
+        for (int i = 0; i < n; i++) {
+            try {
+                metas.add(org.jooq.JSONB.jsonb(CHUNK_METADATA_MAPPER.writeValueAsString(metadatas.get(i))));
+            } catch (com.fasterxml.jackson.core.JsonProcessingException e) {
+                throw new IllegalArgumentException("insertChunks: metadata is not JSON-serialisable", e);
+            }
+        }
+        if (n > 0 && CollectionIdSeeds.viaFile(ctx, tenant, collection, metas)) {
+            // The head schema: one call of seed/nexus_seed.sql (nexus-clfse.2 step 4), which stamps the model and the collection id from the
+            // registry and writes the row the way the store route does (a chash that exists is replaced and its metadata merged, where the
+            // older branch below leaves it alone). A quarantine collection, or metadata that carries a quarantine key, keeps the older branch.
+            var hex = new java.util.ArrayList<String>(n);
+            var vectors = new java.util.ArrayList<String>(n);
+            for (int i = 0; i < n; i++) {
+                float[] v = embeddings.get(i);
+                if (v.length != 384 && v.length != 768 && v.length != 1024) {
+                    throw new IllegalArgumentException("insertChunks: no embedding column of width " + v.length);
+                }
+                hex.add(chashHex.get(i));
+                vectors.add(Vector.of(v).toString());
+            }
+            SeedFile.chunks(ctx, tenant, collection, hex, texts, vectors, metas);
+            return;
         }
         // RDR-225: every row of the call carries the collection's model; a vector whose width is not
         // that model's dimension is refused by the model partition's CHECK, as the engine's writers are.

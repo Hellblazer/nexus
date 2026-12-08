@@ -85,7 +85,7 @@ public final class DataMoveFailureHandler implements FailureHandler {
                 recorded = DataMoveRuns.errorsAbove(f.admin(), f.runLabel(), f.errorMark());
             }
         }
-        return DataMoveFailureClassifier.classify(f.stage(), f.raised(), recorded, f.detail());
+        return DataMoveFailureClassifier.classify(f.move().label(), f.stage(), f.raised(), recorded, f.detail());
     }
 
     private void pause() {
@@ -114,14 +114,15 @@ public final class DataMoveFailureHandler implements FailureHandler {
             return Disposition.blocked(reason, verdict.sqlstate(), Disposition.NOT_COUNTED);
         }
         int count = retries.getAsInt();
-        var run = runs.record(f.move().label(), count, MoveRetryPolicy.isOnCompleteBound(f.stage(), verdict.sqlstate()));
+        var run = runs.record(f.move().label(), count, MoveRetryPolicy.isOnCompleteBound(f.stage(), verdict.sqlstate()),
+            DataMoveFailureClassifier.operatorObject(f.move().label(), f.stage(), verdict.sqlstate()));
         boolean needs = MoveRetryPolicy.needsOperator(count, run.latched());
         // exactly one failure enters the state (the count is bumped by one UPDATE and the run by one thread per move); the
         // worker logs the page on it, through the announce set it shares with the status sampler
         boolean entered = MoveRetryPolicy.entersNeedsOperator(count - 1, run.latchedBefore(), count, run.latched());
         // ended by the finisher, at the point it does (terminateOrThrow), not guessed from the stage or the run
         var page = new PageInfo(needs, entered, MoveRetryPolicy.step(f.stage()),
-            MoveRetryPolicy.boundMs(f.stage(), f.move(), verdict.sqlstate()), f.indexBuildsEnded());
+            MoveRetryPolicy.boundMs(f.stage(), f.move(), verdict.sqlstate(), reason), f.indexBuildsEnded());
         return Disposition.blocked(MoveRetryPolicy.blockedReason(count, run.latched(), page.terminatesIndexBuilds(), now,
             reason), verdict.sqlstate(), count, page);
     }

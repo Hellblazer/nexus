@@ -759,43 +759,53 @@ class TenantImportRoundTripTest {
      */
     @Test
     void anExportReadAcrossARenameIsOneSnapshotAndRestoresOnTheRestoredIds() throws Exception {
-        String src = "t-imp-snap-src", dst = "t-imp-snap-dst";
-        String successor = TenantExportBatteryTest.Seed.collection(src, 768), tombstone = TenantExportBatteryTest.Seed.collection(src, 1024);
-        String renamed = TenantExportBatteryTest.Seed.collection(src, 384), renamedTo = "knowledge__timpsnapsrcrenamed__minilm-l6-v2-384__v1";
-        String token = batterySource(src, tombstone, successor);
-        Map<String, Long> before = registryIds(src);
-        assertThat(before).as("the source registry before the rename").containsKey(renamed).doesNotContainKey(renamedTo).hasSize(3);
-        Integer chunksBefore = env.su(ctx -> ctx.fetchCount(CHUNKS, CHUNKS.TENANT_ID.eq(src).and(CHUNKS.COLLECTION.eq(renamed))));
-        assertThat(chunksBefore).as("chunks under the collection to be renamed").isPositive();
+        // RDR-229 P4.0 stage B: a rename is the one-row rename, which runs only past the latch, so this test runs on the engine P3.7 leaves an
+        // install in (the name keys dropped, the guard latched); the class's own engine is the unlatched one the other tests restore on
+        ImportTestEnv unlatched = env;
+        try (ImportTestEnv oneRow = ImportTestEnv.startOneRow()) {
+            env = oneRow;
+            String src = "t-imp-snap-src", dst = "t-imp-snap-dst";
+            String successor = TenantExportBatteryTest.Seed.collection(src, 768), tombstone = TenantExportBatteryTest.Seed.collection(src, 1024);
+            String renamed = TenantExportBatteryTest.Seed.collection(src, 384), renamedTo = "knowledge__timpsnapsrcrenamed__minilm-l6-v2-384__v1";
+            String token = batterySource(src, tombstone, successor);
+            Map<String, Long> before = registryIds(src);
+            assertThat(before).as("the source registry before the rename").containsKey(renamed).doesNotContainKey(renamedTo).hasSize(3);
+            Integer chunksBefore = env.su(ctx -> ctx.fetchCount(CHUNKS, CHUNKS.TENANT_ID.eq(src).and(CHUNKS.COLLECTION.eq(renamed))));
+            assertThat(chunksBefore).as("chunks under the collection to be renamed").isPositive();
 
-        ImportTestEnv.BackupFile file = env.export(token, () -> {
-            var r = env.callJson("POST", "/v1/catalog/collections/rename", token,
-                "{\"old_name\":\"" + renamed + "\",\"new_name\":\"" + renamedTo + "\"}");
-            assertThat(r.statusCode()).as("the rename in the source, after the session opened: " + r.body()).isEqualTo(200);
-        });
+            ImportTestEnv.BackupFile file = env.export(token, () -> {
+                var r = env.callJson("POST", "/v1/catalog/collections/rename", token,
+                    "{\"old_name\":\"" + renamed + "\",\"new_name\":\"" + renamedTo + "\"}");
+                assertThat(r.statusCode()).as("the rename in the source, after the session opened: " + r.body()).isEqualTo(200);
+            });
 
-        // the rename really happened in the source, so the file's agreement is not vacuous
-        Map<String, Long> after = registryIds(src);
-        assertThat(after).as("the source registry after the rename").containsKey(renamedTo);
-        Integer chunksLeft = env.su(ctx -> ctx.fetchCount(CHUNKS, CHUNKS.TENANT_ID.eq(src).and(CHUNKS.COLLECTION.eq(renamed))));
-        assertThat(chunksLeft).as("the source's chunks left the old name").isZero();
+            // the rename really happened in the source, so the file's agreement is not vacuous
+            Map<String, Long> after = registryIds(src);
+            assertThat(after).as("the source registry after the rename").containsKey(renamedTo).doesNotContainKey(renamed);
+            assertThat(after.get(renamedTo)).as("the rename moved the label of the same row: the id is unchanged").isEqualTo(before.get(renamed));
+            long renamedId = before.get(renamed);
+            Integer chunksLeft = env.su(ctx -> ctx.fetchCount(CHUNKS, CHUNKS.TENANT_ID.eq(src).and(CHUNKS.COLLECTION_ID.eq(renamedId))));
+            assertThat(chunksLeft).as("the one-row rename rewrites no chunk: they stay on the renamed collection's id (their name column is the old one, a stale label)").isEqualTo(chunksBefore);
 
-        JsonNode end = env.restore(env.newTenant(dst), file);
+            JsonNode end = env.restore(env.newTenant(dst), file);
 
-        assertThat(end.get("status").asText()).as("no orphan refusal: " + end).isEqualTo("committed");
-        Map<String, Long> restored = registryIds(dst);
-        assertThat(restored.keySet()).as("the restored names are the pre-rename names").isEqualTo(before.keySet());
-        assertThat(restored).as("the renamed name is not in the restore").doesNotContainKey(renamedTo);
-        assertThat(restored.values()).as("ids are the target's, none the source's").doesNotContainNull()
-            .doesNotContainAnyElementsOf(before.values()).doesNotContainAnyElementsOf(after.values());
-        Integer chunksRestored = env.su(ctx -> ctx.fetchCount(CHUNKS, CHUNKS.TENANT_ID.eq(dst).and(CHUNKS.COLLECTION.eq(renamed))));
-        assertThat(chunksRestored).as("the restored chunks sit under the pre-rename name").isEqualTo(chunksBefore);
-        List<CollectionIdSites.Finding> found = env.su(ctx -> CollectionIdSites.audit(ctx, dst, CollectionIdSites.exportedSites()));
-        assertThat(CollectionIdSites.unexamined(found)).as("restored sites with no row; rows examined per site: " + CollectionIdSites.counts(found)).isEmpty();
-        assertThat(found.stream().filter(f -> !f.clean()).toList()).as("twins not on the restored registry row's id").isEmpty();
-        // the restore refilled the exported history tables BY NAME: each row carries exactly the restored registry's id for its name
-        assertHistoryRefilledByName(dst);
-        CollectionIdSites.Finding registry = env.su(ctx -> CollectionIdSites.registryAudit(ctx, dst));
-        assertThat(registry.clean() && registry.examined() == 3).as("the restored registry: " + registry).isTrue();
+            assertThat(end.get("status").asText()).as("no orphan refusal: " + end).isEqualTo("committed");
+            Map<String, Long> restored = registryIds(dst);
+            assertThat(restored.keySet()).as("the restored names are the pre-rename names").isEqualTo(before.keySet());
+            assertThat(restored).as("the renamed name is not in the restore").doesNotContainKey(renamedTo);
+            assertThat(restored.values()).as("ids are the target's, none the source's").doesNotContainNull()
+                .doesNotContainAnyElementsOf(before.values()).doesNotContainAnyElementsOf(after.values());
+            Integer chunksRestored = env.su(ctx -> ctx.fetchCount(CHUNKS, CHUNKS.TENANT_ID.eq(dst).and(CHUNKS.COLLECTION.eq(renamed))));
+            assertThat(chunksRestored).as("the restored chunks sit under the pre-rename name").isEqualTo(chunksBefore);
+            List<CollectionIdSites.Finding> found = env.su(ctx -> CollectionIdSites.audit(ctx, dst, CollectionIdSites.exportedSites()));
+            assertThat(CollectionIdSites.unexamined(found)).as("restored sites with no row; rows examined per site: " + CollectionIdSites.counts(found)).isEmpty();
+            assertThat(found.stream().filter(f -> !f.clean()).toList()).as("twins not on the restored registry row's id").isEmpty();
+            // the restore refilled the exported history tables BY NAME: each row carries exactly the restored registry's id for its name
+            assertHistoryRefilledByName(dst);
+            CollectionIdSites.Finding registry = env.su(ctx -> CollectionIdSites.registryAudit(ctx, dst));
+            assertThat(registry.clean() && registry.examined() == 3).as("the restored registry: " + registry).isTrue();
+        } finally {
+            env = unlatched;
+        }
     }
 }

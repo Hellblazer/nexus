@@ -85,6 +85,11 @@ def test_release_build_keeps_the_maven_log_the_checker_reads() -> None:
 
 
 def test_release_check_step_runs_after_the_build_and_before_anything_ships() -> None:
+    """The embedded-resources check sits directly after the native build and before smoke, sign and upload, on every
+    leg and trigger, so a binary missing vendored files is never published.
+
+    Kept as a workflow-text check by Sam's ruling (RDR-258 Phase 6, ask rdr258-p6-release-order, 2026-12-04: "Keep the
+    old check as is"): the step order only executes in a release run, so no behaviour test short of a release sees it."""
     steps, build_index, _, check_index, check = _release_native_steps()
     assert check_index == build_index + 1, "the check belongs directly after the build it reads"
     for later in ("Native smoke test", "Stage artifact + sha256", "Sign release asset", "Upload native binary assets"):

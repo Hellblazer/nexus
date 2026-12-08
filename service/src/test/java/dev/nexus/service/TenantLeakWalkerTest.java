@@ -85,6 +85,25 @@ class TenantLeakWalkerTest {
     }
 
     @Test
+    void aMapKeyWhoseToStringThrowsIsNamedByClassAndIdentity_andItsValueIsStillWalked() {
+        Object throwing = java.lang.reflect.Proxy.newProxyInstance(getClass().getClassLoader(),
+            new Class<?>[] {Runnable.class}, (proxy, method, args) -> {
+                throw new IllegalArgumentException("bad batch size");
+            });
+        var h = new Holder();
+        h.entries.put("unused", new Entry("someone-else", 1));
+        var byKey = new java.util.IdentityHashMap<Object, String>();
+        byKey.put(throwing, "value-of-" + X);
+        h.last.set(byKey);
+
+        var r = TenantLeakWalker.walk(X, Map.of("root", h), List.of());
+
+        assertThat(holderPaths(r)).hasSize(1).first().asString()
+            .startsWith("root.last.get[" + throwing.getClass().getName() + "@")
+            .endsWith("]");
+    }
+
+    @Test
     void reportsNothingWhenTheNeedleIsAbsent_andCountsWhatItWalked() {
         var h = new Holder();
         h.list.add("something else");

@@ -42,7 +42,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
  *   <li>tier_writes: recordTierWrite round-trip; importTierWriteRow preserves ts (FIDELITY)</li>
  *   <li>nx_answer_runs: recordNxAnswerRun; importNxAnswerRunRow preserves created_at (FIDELITY)</li>
  *   <li>hook_failures: recordHookFailure; importHookFailureRow preserves occurred_at (FIDELITY)</li>
- *   <li>renameCollection: updates search_telemetry and hook_failures</li>
+ *   <li>renameCollection: refused before gate 3 has latched (the name path is retired), the label rule still judged first</li>
  *   <li>RLS WITH CHECK: raw INSERT with wrong tenant_id rejected</li>
  * </ol>
  */
@@ -1194,9 +1194,9 @@ class TelemetryRepositoryTest {
 
     // ── renameCollection ───────────────────────────────────────────────────────
 
+    /** RDR-229 P4.0 stage B: the name path is retired; the rename is refused before gate 3 and the rows keep the name they were logged under. */
     @Test @Order(15)
-    void renameCollection_updatesSearchTelemetryAndHookFailures() {
-        // Insert rows with old collection name
+    void renameCollection_isRefusedBeforeGate3_andTheRowsKeepTheirName() {
         String oldColl = "old-collection-rename-test";
         String newColl = "new-collection-rename-test";
         String ts = OffsetDateTime.now(ZoneOffset.UTC).toString();
@@ -1205,19 +1205,17 @@ class TelemetryRepositoryTest {
             "hook-rename", "err", OffsetDateTime.now(ZoneOffset.UTC).toString(),
             null, false, "single");
 
-        var counts = repo.renameCollection(TENANT_A, oldColl, newColl);
-        assertThat(counts.get("search_telemetry")).isGreaterThanOrEqualTo(1);
-        assertThat(counts.get("hook_failures")).isGreaterThanOrEqualTo(1);
+        Gate3LatchRefusal.assertRefused(() -> repo.renameCollection(TENANT_A, oldColl, newColl));
 
-        // Old name must be gone
         var stats = repo.queryCollectionStats(TENANT_A, oldColl, 1);
-        assertThat(((Number) stats.get("row_count")).longValue()).isEqualTo(0L);
+        assertThat(((Number) stats.get("row_count")).longValue()).as("the search row still names the old collection").isEqualTo(1L);
     }
 
     /**
      * nexus-n3hhc: the rename target is a label a user supplied, so the route judges it with the label rule the
      * catalog rename applies to the same target (CollectionLabel.validateUserLabel) and refuses a breach (the
-     * handler's 400) with neither table touched.
+     * handler's 400) with neither table touched. The rule is judged before the rename guard, so a breach is still
+     * the 400 and a legal label reaches the guard, which refuses it before gate 3.
      */
     @Test @Order(15)
     void renameCollection_refusesATargetTheLabelRuleRefusesAndTouchesNothing() {
@@ -1231,8 +1229,10 @@ class TelemetryRepositoryTest {
         }
         var stats = repo.queryCollectionStats(TENANT_A, oldColl, 1);
         assertThat(((Number) stats.get("row_count")).longValue()).isEqualTo(1L);
-        // a label that holds a space, '%', ':' and a non-ASCII letter is a legal target
-        assertThat(repo.renameCollection(TENANT_A, oldColl, "notes 50%: café").get("search_telemetry")).isEqualTo(1);
+        // a label that holds a space, '%', ':' and a non-ASCII letter is a legal target: the label rule passes it, and the guard (not the rule) refuses
+        Gate3LatchRefusal.assertRefused(() -> repo.renameCollection(TENANT_A, oldColl, "notes 50%: café"));
+        assertThat(((Number) repo.queryCollectionStats(TENANT_A, oldColl, 1).get("row_count")).longValue())
+            .as("the legal label's refusal touched nothing").isEqualTo(1L);
     }
 
     // ── parseTsStrict — fail-loud on import with blank/malformed timestamp ────────

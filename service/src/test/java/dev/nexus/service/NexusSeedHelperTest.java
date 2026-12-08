@@ -70,9 +70,11 @@ class NexusSeedHelperTest {
 
     /** Every function the file must define, by name. A function added to the file is added here in the same change. */
     private static final List<String> FUNCTIONS = List.of(
-        "nx_seed_tenant", "nx_seed__collection", "nx_seed_collection", "nx_seed_document", "nx_seed_chunks", "nx_seed_manifest",
+        "nx_seed_tenant", "nx_seed__collection", "nx_seed_collection", "nx_seed_document", "nx_seed__chunks", "nx_seed_chunks",
+        "nx_seed_invalid_chunks", "nx_seed_chunk_metadata", "nx_seed_reference_chunks",
+        "nx_seed_manifest",
         "nx_seed_topics", "nx_seed_aspects", "nx_seed_centroids",
-        "nx_seed_age_chunks", "nx_seed_age_orphans", "nx_seed_age_document_deleted",
+        "nx_seed_age_chunks", "nx_seed_age_orphans", "nx_seed_age_document_deleted", "nx_seed_age_quarantine",
         "nx_seed_quarantine",
         "nx_seed_invalid_collection", "nx_seed_invalid_collection_owner", "nx_seed_invalid_source_uri");
 
@@ -331,6 +333,74 @@ class NexusSeedHelperTest {
         expectRaise("384", "nx_seed_chunks", v(t), v("c1"), texts(hex(13)), texts("t"), texts(vec(384, 0.1f)));
         expectRaise("not registered", "nx_seed_chunks", v(t), v("unregistered"), texts(hex(13)), texts("t"));
         assertThat(chunkCount(t, "c1")).isEqualTo(3);
+    }
+
+    @Test
+    void referenceOnlyChunksCarryNoTextRefreshOnARepeatAndRaiseOnABadCall() {
+        String t = "seed-ref-chunks";
+        long id = seedCollection(t, "c1", M768);
+        assertThat(call("nx_seed_reference_chunks", v(t), v("c1"), texts(hex(20), hex(21)), texts(vec(768, 0.5f), vec(768, 0.25f)),
+            jsons("{\"k\":1}", "{}"))).isEqualTo(2);
+        Record r = chunk(t, "c1", hex(20));
+        assertThat(r.get(CHUNKS.CHUNK_TEXT)).isNull();
+        assertThat(r.get(CHUNKS.RETENTION)).isEqualTo("reference-only");
+        assertThat(r.get(CHUNKS.COLLECTION_ID)).isEqualTo(id);
+        assertThat(r.get(CHUNKS.EMBEDDING_MODEL)).isEqualTo(M768);
+        assertThat(r.get(CHUNKS.EMBEDDING_768)).isEqualTo(VectorSeeds.vec(768, 0.5f));
+        assertThat(r.get(CHUNKS.METADATA)).isEqualTo(JSONB.valueOf("{\"k\": 1}"));
+        // a repeat refreshes the embedding and REPLACES the metadata; text and retention stay
+        assertThat(call("nx_seed_reference_chunks", v(t), v("c1"), texts(hex(20)), texts(vec(768, 0.75f)), jsons("{\"other\":2}"))).isEqualTo(1);
+        r = chunk(t, "c1", hex(20));
+        assertThat(r.get(CHUNKS.EMBEDDING_768)).isEqualTo(VectorSeeds.vec(768, 0.75f));
+        assertThat(r.get(CHUNKS.METADATA)).isEqualTo(JSONB.valueOf("{\"other\": 2}"));
+        assertThat(r.get(CHUNKS.CHUNK_TEXT)).isNull();
+        assertThat(r.get(CHUNKS.RETENTION)).isEqualTo("reference-only");
+        assertThat(chunkCount(t, "c1")).isEqualTo(2);
+        expectRaise("chash", "nx_seed_reference_chunks", v(t), v("c1"), texts("not-hex"));
+        expectRaise("not registered", "nx_seed_reference_chunks", v(t), v("unregistered"), texts(hex(22)));
+        expectRaise("arrays", "nx_seed_reference_chunks", v(t), v("c1"), texts(hex(22), hex(23)), texts(vec(768, 0.5f)));
+        expectRaise("reserved", "nx_seed_reference_chunks", v(t), v("c1"), texts(hex(22)), texts(vec(768, 0.5f)), jsons("{\"quarantined_at\":\"x\"}"));
+        expectRaise("768", "nx_seed_reference_chunks", v(t), v("c1"), texts(hex(22)), texts(vec(384, 0.5f)));
+        assertThat(chunkCount(t, "c1")).isEqualTo(2);
+    }
+
+    @Test
+    void forgedChunksMetadataMergesAndABlankRegistryRowAreTheInvalidFunctionsWork() {
+        String t = "seed-forged";
+        seedCollection(t, "c1", M768);
+        String quarantine = "quarantine-forged";
+        call("nx_seed_invalid_collection", v(t), v(quarantine), v("knowledge"), v("own"), v(M768), v("v1"), v("quarantine"));
+        String stamped = "{\"quarantined_at\":\"2026-01-01T00:00:00Z\"}";
+        // the plain function refuses both shapes; the invalid one writes them, counted
+        expectRaise("quarantine", "nx_seed_chunks", v(t), v(quarantine), texts(hex(60)), texts("x"));
+        expectRaise("reserved", "nx_seed_chunks", v(t), v("c1"), texts(hex(60)), texts("x"), DSL.inline((String[]) null, SQLDataType.CLOB.getArrayDataType()), jsons(stamped));
+        assertThat(call("nx_seed_invalid_chunks", v(t), v(quarantine), texts(hex(60)), texts("x"),
+            DSL.inline((String[]) null, SQLDataType.CLOB.getArrayDataType()), jsons(stamped))).isEqualTo(1);
+        assertThat(call("nx_seed_invalid_chunks", v(t), v("c1"), texts(hex(61)), texts("y"),
+            DSL.inline((String[]) null, SQLDataType.CLOB.getArrayDataType()), jsons(stamped))).isEqualTo(1);
+        assertThat(chunk(t, quarantine, hex(60)).get(CHUNKS.METADATA)).isEqualTo(JSONB.valueOf(stamped));
+        assertThat(chunk(t, "c1", hex(61)).get(CHUNKS.CHUNK_TEXT)).isEqualTo("y");
+
+        // the metadata merge: stored || incoming, nothing else touched, a missing chash raises and writes nothing
+        seedChunks(t, "c1", new String[] {hex(62)}, "m");
+        call("nx_seed_age_chunks", v(t), v("c1"), days(40), i(2));
+        OffsetDateTime before = chunk(t, "c1", hex(62)).get(CHUNKS.LAST_WRITTEN_AT);
+        assertThat(call("nx_seed_chunk_metadata", v(t), v("c1"), texts(hex(62), hex(62)), jsons("{\"legacy\":1}", "{\"ignored\":2}"))).isEqualTo(1);
+        Record merged = chunk(t, "c1", hex(62));
+        assertThat(merged.get(CHUNKS.METADATA)).isEqualTo(JSONB.valueOf("{\"legacy\": 1}"));
+        assertThat(merged.get(CHUNKS.LAST_WRITTEN_AT)).isEqualTo(before);
+        assertThat(merged.get(CHUNKS.CHUNK_TEXT)).isEqualTo("m");
+        expectRaise("a row is missing", "nx_seed_chunk_metadata", v(t), v("c1"), texts(hex(62), hex(63)), jsons("{}", "{}"));
+        expectRaise("reserved", "nx_seed_chunk_metadata", v(t), v("c1"), texts(hex(62)), jsons(stamped));
+
+        // a document that names no collection, and an empty name or tenant written on purpose
+        assertThat(call("nx_seed_document", v(t), v("1.9.1"), DSL.inline((String) null, SQLDataType.VARCHAR), v("No collection"))).isEqualTo(1);
+        var doc = ctx.selectFrom(CATALOG_DOCUMENTS).where(CATALOG_DOCUMENTS.TENANT_ID.eq(t), CATALOG_DOCUMENTS.TUMBLER.eq("1.9.1")).fetchOne();
+        assertThat(doc.get(CATALOG_DOCUMENTS.PHYSICAL_COLLECTION)).isEmpty();
+        assertThat(doc.get(CATALOG_DOCUMENTS.PHYSICAL_COLLECTION_ID)).isNull();
+        expectRaise("empty one", "nx_seed_collection", v(t), v(""), v("knowledge"), v("own"), v(M768), v("v1"), i(768), v("live"));
+        assertThat(call("nx_seed_invalid_collection", v(t), v(""), v("knowledge"), v(t), v(M768), v(""), v("live"))).isPositive();
+        assertThat(call("nx_seed_invalid_collection", v(""), v("blank-tenant-coll"), v("knowledge"), v("own"), v(M768), v(""), v("live"))).isPositive();
     }
 
     // ---- manifest ------------------------------------------------------------------------------------------------------
@@ -642,6 +712,21 @@ class NexusSeedHelperTest {
         assertThat(ctx.fetchCount(CHUNKS, CHUNKS.TENANT_ID.eq(t), CHUNKS.COLLECTION.eq("quarantine-c1"),
             jsonbGetAttributeAsText(CHUNKS.METADATA, "quarantined_by").isNotNull()
                 .or(jsonbGetAttributeAsText(CHUNKS.METADATA, "reaper_quarantined_at").isNotNull()))).isZero();
+        // aging the stamp: counted, the form the engine writes, and a stamp the rows did not have is never invented
+        expectRaise("expected 3", "nx_seed_age_quarantine", v(t), v("quarantine-c1"), days(20), i(3));
+        expectRaise("an age is required", "nx_seed_age_quarantine", v(t), v("quarantine-c1"), DSL.val(null, SQLDataType.INTERVALDAYTOSECOND), i(2));
+        expectRaise("no stamped row", "nx_seed_age_quarantine", v(t), v("c1"), days(20), i(1));
+        assertThat(call("nx_seed_age_quarantine", v(t), v("quarantine-c1"), days(20), i(2))).isEqualTo(2);
+        for (String aged : ctx.select(jsonbGetAttributeAsText(CHUNKS.METADATA, "quarantined_at")).from(CHUNKS)
+                .where(CHUNKS.TENANT_ID.eq(t), CHUNKS.COLLECTION.eq("quarantine-c1")).fetch(0, String.class)) {
+            // the engine's form (UTC ISO to the second), 20 days back from now, give or take the seconds the call took
+            assertThat(aged).matches("\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}Z");
+            assertThat(java.time.Instant.parse(aged)).isBetween(
+                java.time.Instant.now().minus(java.time.Duration.ofDays(20)).minusSeconds(30),
+                java.time.Instant.now().minus(java.time.Duration.ofDays(20)).plusSeconds(30));
+        }
+        assertThat(ctx.fetchCount(CHUNKS, CHUNKS.TENANT_ID.eq(t), CHUNKS.COLLECTION.eq("c1"),
+            jsonbGetAttributeAsText(CHUNKS.METADATA, "quarantined_at").isNotNull())).as("the owned chunk got no stamp").isZero();
         // and the engine's client-quarantine expiry sees them: it expires exactly the two (the reaper's expiry would have left them)
         var expired = ctx.selectFrom(GC_EXPIRE_QUARANTINE.call(768, t, "quarantine-c1", "c1", STAMP.format(OffsetDateTime.now().minusDays(1)), 1.0, 1_000_000, true))
             .fetchOne();
@@ -784,9 +869,8 @@ class NexusSeedHelperTest {
         }
         assertThat(statements).as("one definition per function").isEqualTo(FUNCTIONS.size());
         assertThat(text).containsIgnoringCase("TEST SUBSTRATE ONLY");
-        // FORMAT only: the header names a changeset id. Whether that id is the changelog's last schema changeset is NOT checked here; the pin
-        // is a comment until step 3's schema guard derives the master changelog's tail and compares (nexus-clfse.2 plan, step 3).
-        assertThat(text).containsPattern("Follows the schema through changeset [a-z]+-[0-9]+-[0-9]+");
+        // FORMAT only: the header names a changeset id. That it is the changelog's last schema changeset is SeedSchemaGuardTest's check.
+        assertThat(text).containsPattern("Follows the schema through changeset [a-z]+(?:-[a-z]+)*-[0-9]+-[0-9]+");
         assertThat(text).as("the header says what is enforced and what is not").contains("NOT ENFORCED");
     }
 }

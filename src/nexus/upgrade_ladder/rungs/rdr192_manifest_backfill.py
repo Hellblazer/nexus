@@ -79,6 +79,24 @@ WHAT IT DOES NOT DO. It does not touch the ``superseded``, ``dead-owner`` or
 ``no-owner`` buckets: those are the reaper's input by design, not a backfill
 target. It writes no ``.nxexp`` owner and never removes a chunk.
 
+IT DOES NOT MEASURE A TOMBSTONE THAT SHARES ITS LABEL (RDR-229 P4.1 label reuse,
+nexus-3ufgc). The census is by label, the engine resolves a label live-first
+(else its newest tombstone), and a retired id is refused on every route, so a
+retired row that shares its label with a live row, an older tombstone beneath a
+newer one, and a tombstone beside an EMPTY live namesake (which the stats
+listing omits, so the census lands on the empty live row and reads scope 0) are
+all out of reach. The rung does not stall on them and does not read them: it
+counts them as ``tombstone_unmeasured`` (in :meth:`CensusReading.summary`, so
+in the completion record's detail), and a manifest-less chunk such a row holds
+is not part of this attestation. A tombstone-only label (no live row at all) IS
+measured, against its newest tombstone. An empty scope over a stored count is a
+census failure (the census read another tenant or collection), with ONE
+exception: a tombstone holding chunks whose census answers scope 0 is skipped
+only when the catalog registry, asked just then and only for that case, holds a
+live row of the same label (an empty one, which the stats listing omits). With
+no live row registered, or with the registry unreadable, it is still a census
+failure and the rung defers.
+
 RESIDUAL. A legacy chunk the backfill cannot heal leaves the census above
 zero. The rung DEFERS (it never raises): ``nx upgrade`` keeps running its
 remaining steps (plugin lockstep, git hooks, install-mode record, ...), the
@@ -131,6 +149,7 @@ from typing import Any, Protocol
 
 import structlog
 
+from nexus.db.rows.registry_rows import by_label, is_tombstone
 from nexus.upgrade_ladder.auto_guard import (
     INTERACTIVE_REMEDY,
     managed_service,
@@ -250,6 +269,10 @@ class CensusReading:
     #: (nexus-y67n5), and the age in seconds of the oldest one.
     from_note: int = 0
     oldest_note_age_s: float | None = None
+    #: Tombstones (retired rows) of the listing this census could not measure: one that shares its label with a row the label
+    #: resolves to instead, and one the label resolves to an empty live row over (nexus-3ufgc). The census is by label and a retired
+    #: id is refused on every route, so no verb of this rung reads them; their chunks are the reaper's own census, not this record's.
+    tombstone_unmeasured: int = 0
 
     @property
     def legacy_total(self) -> int:
@@ -304,6 +327,7 @@ class CensusReading:
         text = (
             f"census: collections={len(self.collections)} "
             f"quarantine_skipped={self.quarantine_skipped} "
+            f"tombstone_unmeasured={self.tombstone_unmeasured} "
             f"chunks={total('scope_chunks')} "
             f"legacy-unmanifested={self.legacy_total} unclassified={self.unclassified_total} "
             f"superseded={total('superseded')} dead-owner={total('dead_owner')} "
@@ -414,6 +438,37 @@ class _QuarantineRefusal(Exception):
     """The census route refused a collection as quarantine."""
 
 
+class _ShadowedTombstone(Exception):
+    """The census of a label whose listing row is a tombstone holding chunks answered an empty scope. Either the label resolves to a
+    live row the stats listing does not carry (it has a row only for a collection that holds chunks, so an empty live namesake is
+    absent) or the label is tombstone-only and the census read the wrong tenant or collection. The registry tells the two apart."""
+
+    def __init__(self, name: str, stored: int) -> None:
+        super().__init__(name)
+        self.name = name
+        self.stored = stored
+
+
+def _empty_scope_failure(name: str, stored: int) -> CensusUnavailable:
+    return CensusUnavailable(
+        f"the census scope for {name} is empty while the listing shows {stored} "
+        "chunk(s); the census read a different tenant or collection"
+    )
+
+
+def _live_namesake_registered(name: str) -> bool:
+    """Whether the catalog registry holds a LIVE row (not a tombstone) labelled *name*. The registry lists a registered row whether or
+    not it holds chunks, which the stats listing does not."""
+    from nexus.catalog.factory import make_catalog_reader  # noqa: PLC0415 — deferred; keeps cold CLI start cheap
+
+    catalog = make_catalog_reader()
+    if catalog is None:
+        raise CensusUnavailable(
+            f"the census scope for {name} is empty over a tombstone and there is no catalog to tell a live namesake from a fault"
+        )
+    return any(r.get("name") == name and not is_tombstone(r) for r in catalog.list_collections() if isinstance(r, dict))
+
+
 def _reading_fields(reading: CollectionReading) -> tuple[int, ...]:
     return (
         reading.legacy_unmanifested, reading.unclassified, reading.superseded,
@@ -481,6 +536,8 @@ def _default_census(
         that stays loud."""
         try:
             return call()
+        except CensusUnavailable:
+            raise
         except VectorServiceError as exc:
             if exc.code == 404:
                 raise CensusUnavailable(
@@ -506,9 +563,22 @@ def _default_census(
 
     client = reach(make_t3)
     rows = reach(lambda: client.list_collections(strict=True))
+    # A row with no name is a listing bug, not an engine fault: it would be dropped by the label grouping below (the old code sent
+    # it to the engine and stalled), so it fails here, loud as a KeyError (not "census unavailable", which defers quietly), before
+    # any engine call; and a listing of only such rows is never read as an empty tenant.
+    for index, listed_row in enumerate(rows):
+        if not isinstance(listed_row, dict) or not listed_row.get("name"):
+            raise KeyError(f"the collection listing row {index} carries no name: {listed_row!r}")
+    # One row per label, the row the label resolves to (its live row, else its newest tombstone): the census asks the engine by
+    # label and the engine resolves a label live-first, so a tombstone that shares a live row's label is neither the row the note
+    # is keyed by nor a second census of the live collection (RDR-229 P4.1 label reuse, nexus-3ufgc). The other rows of a label are
+    # tombstones, unreachable by label and counted in `tombstone_unmeasured`.
+    groups = by_label(rows)
+    census_rows = [group[0] for group in groups.values()]
+    tombstone_unmeasured = sum(len(group) - 1 for group in groups.values())
     cached: dict[str, dict[str, Any]] = {}
     if progress is not None:
-        listed = {r["name"]: _listing_stored(r) for r in rows if "name" in r}
+        listed = {r["name"]: _listing_stored(r) for r in census_rows}
         cached = guarded("usable", lambda: progress.usable(version, listed), {})
     fresh: dict[str, dict[str, Any]] = {}
     flushed = 0
@@ -542,7 +612,7 @@ def _default_census(
             flush()
 
     try:
-        for row in rows:
+        for row in census_rows:
             # Catalog-authoritative, never a name-prefix parse (RDR-204):
             # quarantine siblings are out of the census by construction.
             if row.get("lifecycle_state") == "quarantine":
@@ -572,7 +642,7 @@ def _default_census(
             if active_expired():
                 raise CensusDeadlineReached(
                     f"the `nx upgrade --auto` time limit passed after {len(readings)} of "
-                    f"{len(rows)} collection(s) were censused; the census resumes from there on the next `nx upgrade`"
+                    f"{len(census_rows)} collection(s) were censused; the census resumes from there on the next `nx upgrade`"
                 )
             try:
                 page = reach(lambda n=name: client.manifest_less_census(n, limit=1, offset=0))
@@ -581,6 +651,25 @@ def _default_census(
                 quarantine_skipped += 1
                 _log.info("rdr192_census_skipped_quarantine", collection=name)
                 keep(name, _listing_stored(row), None)
+                continue
+            except _ShadowedTombstone as shadow:
+                # The listing row is a tombstone holding chunks and the census read an empty scope. It is skipped only when the
+                # registry shows a LIVE row of that label (an empty one, which the stats listing omits): the label then resolves
+                # to that row and the tombstone is out of reach. A tombstone-only label resolves to this very tombstone, so there
+                # an empty scope is the wrong-tenant fault, and the registry being unreadable leaves the two indistinguishable.
+                # Nothing is kept (a skip is not a reading); the tombstone is counted unmeasured.
+                try:
+                    has_live_namesake = reach(lambda n=name: _live_namesake_registered(n))
+                except CensusUnavailable:
+                    if tally is not None:
+                        tally.stalled_at = name
+                    raise
+                if not has_live_namesake:
+                    if tally is not None:
+                        tally.stalled_at = name
+                    raise _empty_scope_failure(name, shadow.stored) from shadow
+                tombstone_unmeasured += 1
+                _log.info("rdr192_census_skipped_shadowed_tombstone", collection=name)
                 continue
             except CensusUnavailable:
                 if tally is not None:
@@ -596,7 +685,7 @@ def _default_census(
         _cross_check_empty_listing()
     return CensusReading(
         collections=tuple(readings), quarantine_skipped=quarantine_skipped,
-        from_note=from_note, oldest_note_age_s=oldest_age_s,
+        from_note=from_note, oldest_note_age_s=oldest_age_s, tombstone_unmeasured=tombstone_unmeasured,
     )
 
 
@@ -621,10 +710,12 @@ def _parse_census_page(name: str, page: Any, listing_row: dict) -> CollectionRea
     scope_chunks = int(scope)
     stored = int(listing_row.get("stored_count", listing_row.get("count", 0)) or 0)
     if stored > 0 and scope_chunks == 0:
-        raise CensusUnavailable(
-            f"the census scope for {name} is empty while the listing shows {stored} "
-            "chunk(s); the census read a different tenant or collection"
-        )
+        if is_tombstone(listing_row):
+            # Maybe not a fault: the engine resolves a label live-first and the stats listing omits an empty live row, so a
+            # tombstone holding chunks beside an empty live namesake reads as an empty scope. The caller asks the registry for a
+            # live row of the label and raises the failure below when there is none. A live row's empty scope raises here.
+            raise _ShadowedTombstone(name, stored)
+        raise _empty_scope_failure(name, stored)
     return CollectionReading(
         collection=name,
         legacy_unmanifested=int(totals["legacy-unmanifested"]),

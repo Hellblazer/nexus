@@ -637,3 +637,108 @@ with HttpTokenStore() as store:
             assert key in body, f"admin storage body has no {key!r}"
         print("admin storage keys:", sorted(body))
 """
+
+
+# The core steps' identity bind and end (moved here from cloud_leg.py, which is at its size cap).
+IDENTITY_BIND = r"""
+import json, os, socket, time, uuid
+from nexus import config
+from nexus.identity import token_contract
+from nexus.identity.bind_client import IdentityClient, evidence_body
+from nexus.identity.delegated import delegated_token_path
+from nexus.identity.token_file import TokenFile, identity_dir, write_token_file
+c = IdentityClient.from_config()
+now = int(time.time() * 1000)
+host = socket.gethostname()
+view = c.create_ephemeral(display_name="@label@", created_by="session",
+                          evidence=evidence_body(session_id=str(uuid.uuid4()), host=host, pid=os.getpid(), started_at=now))
+tok, life = token_contract.token_from_response(view)
+path = delegated_token_path(identity_dir(config.nexus_config_dir()), view["id"])
+write_token_file(path, TokenFile(identity=view["id"], generation=int(view["generation"]), token=tok,
+                                 expires_at=token_contract.expires_at(life), session_id=None, pid=os.getpid(),
+                                 started_at=now, proc_start=None, host=host, registry_dir=None))
+print(json.dumps({"identity": view["id"], "token_file": str(path), "generation": int(view["generation"])}))
+"""
+
+IDENTITY_END = r"""
+import json
+from nexus.identity.bind_client import IdentityClient
+print(json.dumps(IdentityClient.from_config().bind("@identity@", "end", int("@generation@"))))
+"""
+
+
+#: RDR-229 R7 (nexus-p2m1x.25): the 27 read routes that refuse a label-addressed read of a retired collection with no live successor. The leg
+#: cannot make that tombstone (it would delete a collection's successor in the cloud), so the probe is the one request it CAN send to each route: a
+#: read that names a label no registry row has. The route boundary must let that through to the handler (the guard refuses only a retired label), so
+#: the probe asserts the route answers, is not a 405, and carries neither retired reason. A route that names several collections takes the
+#: label in `collections` (a list), as CollectionRouteCensus.many() sends it; the others take `collection`, `source_collection` for chunk_grounded. A refusal for the right cause (a retired label) is
+#: pinned by RetiredLabelReadersTest, the engine's own gate. Each entry is (verb, path, collection field, extra payload or query).
+_R7_READS: tuple[tuple[str, str, str, dict[str, object]], ...] = (
+    ("POST", "/v1/vectors/search", "collections", {"query": "r7"}),
+    ("POST", "/v1/vectors/query", "collections", {"query": "r7"}),
+    ("POST", "/v1/vectors/search-per-collection", "collections", {"query": "r7", "limit": 5, "per_collection_k": 5}),
+    ("POST", "/v1/vectors/hybrid-search", "collections", {"query": "r7"}),
+    ("POST", "/v1/vectors/search-metadata-scoped", "collections", {"query": "r7"}),
+    ("POST", "/v1/vectors/search-topic-scoped", "collection", {"query": "r7", "topic": "r7"}),
+    ("POST", "/v1/vectors/search-graph-hop", "collections", {"query": "r7", "seeds": ["1.1.1"]}),
+    ("POST", "/v1/vectors/search-aspect-scoped", "collections", {"query": "r7"}),
+    ("POST", "/v1/vectors/get", "collection", {}),
+    ("POST", "/v1/vectors/get-all-metadata", "collection", {}),
+    ("POST", "/v1/vectors/store-get", "collection", {}),
+    ("POST", "/v1/vectors/get-embeddings", "collection", {}),
+    ("POST", "/v1/vectors/store-list", "collection", {}),
+    ("GET", "/v1/taxonomy/topics", "collection", {}),
+    ("GET", "/v1/taxonomy/topics/unreviewed", "collection", {}),
+    ("GET", "/v1/taxonomy/topics/resolve", "collection", {"label": "r7"}),
+    ("GET", "/v1/taxonomy/top_topics", "collection", {}),
+    ("GET", "/v1/taxonomy/chunk_grounded", "source_collection", {"doc_id": "0" * 63 + "1"}),
+    ("GET", "/v1/taxonomy/audit", "collection", {}),
+    ("GET", "/v1/taxonomy/rebuild/old_state", "collection", {}),
+    ("POST", "/v1/taxonomy/assignments/cross-preview", "collection", {"chashes": ["0" * 63 + "1"]}),
+    ("POST", "/v1/taxonomy/assignments/unassigned", "collection", {}),
+    ("POST", "/v1/taxonomy/centroids/query", "collection", {"embedding": [0.1]}),
+    ("GET", "/v1/taxonomy/centroids/by_collection", "collection", {}),
+    ("GET", "/v1/aspects/get", "collection", {"source_path": "r7.md"}),
+    ("GET", "/v1/aspects/list_by_collection", "collection", {}),
+    ("GET", "/v1/catalog/resolve_span", "collection", {"span_chash": "0" * 63 + "1"}),
+)
+
+_R7_READ = r"""
+import httpx
+from nexus.commands.catalog import _get_catalog
+from nexus.db.t2._refreshable_client import RefreshableHttpStoreMixin as _Wire
+retired = {"collection_superseded", "retired_no_successor"}
+cat = _get_catalog()
+label = "@label@-r7-read-probe"
+fields = {"@field@": [label] if "@field@" == "collections" else label, **@extra@}
+try:
+    if "@verb@" == "POST":
+        _Wire._post(cat, "@path@", fields, idempotent=False, mutates=False)
+    else:
+        _Wire._get(cat, "@path@", params=fields)
+except httpx.HTTPStatusError as exc:
+    status = exc.response.status_code
+    try:
+        body = exc.response.json()
+    except ValueError:
+        body = None
+    # an engine that serves the route answers an unknown label with a JSON object (the typed 4xx); a body that is not one is the edge or a
+    # route the engine does not have, and is no reading of this route
+    assert isinstance(body, dict) and body, f"@verb@ @path@ answered {status} with no JSON object body: {exc.response.text[:200]!r}"
+    assert status != 405, f"@verb@ @path@ is not served: 405"
+    assert body.get("reason") not in retired, f"@path@ refused a label no row has as retired: {body!r}"
+print("@verb@ @path@ reached, no retired refusal")
+"""
+
+
+def _r7_read_probe(verb: str, path: str, field: str, extra: dict[str, object]) -> tuple[str, str, str]:
+    code = (_R7_READ.replace("@verb@", verb).replace("@path@", path).replace("@field@", field)
+            .replace("@extra@", repr(extra)))
+    slug = path.removeprefix("/v1/").replace("/", "-").replace("_", "-")
+    return (f"route-retired-label-{slug}", code, f"{verb} {path} reached, no retired refusal")
+
+
+#: One probe per route, built by the one helper above, keyed as the ledger names the route (backticked `VERB /v1/...`).
+R7_READ_PROBES: dict[str, tuple[str, str, str]] = {
+    f"{verb} {path}": _r7_read_probe(verb, path, field, extra) for verb, path, field, extra in _R7_READS
+}

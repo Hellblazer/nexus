@@ -147,8 +147,8 @@ CHECKS_BY_RULE: dict[int, tuple[str, ...]] = {
         "write-model-unresolvable"),
     4: ("thin-collection", "one-document", "below-fanout-floor"),
     5: ("test-residue",),
-    6: ("ghost-row", "grandfathered-relic", "blank-attributes",
-        "superseded-live", "unregistered-collection"),
+    6: ("ghost-row", "blank-attributes", "superseded-live",
+        "unregistered-collection"),
 }
 _RULE_OF_CHECK: dict[str, int] = {c: r for r, cs in CHECKS_BY_RULE.items() for c in cs}
 
@@ -217,12 +217,12 @@ class CollectionFacts:
     name: str
     attrs: CollectionShape
     catalog_row: bool
-    legacy_grandfathered: bool
-    superseded_by: str
+    superseded_by: str   # the successor's label; "" when live, and for a retired collection that names none (the engine's marker is not a label)
     has_stats: bool
     chunk_count: int
     dim: int | None
     doc_count: int
+    no_successor: bool = False   # retired and names no live successor (RDR-229 P4.1)
 
     @property
     def live(self) -> bool:
@@ -241,8 +241,11 @@ def gather_facts(
     kept (with ``catalog_row=False``) so it can be reported; dropping it
     would hide exactly the registration gap Rule 6 is about.
     """
-    rows = {str(r.get("name") or ""): r for r in catalog_rows if r.get("name")}
-    stats = {str(s.get("name") or ""): s for s in stats_rows if s.get("name")}
+    # RDR-229 P4.1 A8: a label joins its live row (the one it resolves to), never a tombstone that shares it.
+    from nexus.db.rows.registry_rows import label_rows_map, names_no_successor, successor_label  # noqa: PLC0415 — deferred: the shape module is imported at CLI start
+
+    rows = label_rows_map(r for r in catalog_rows if r.get("name"))
+    stats = label_rows_map(s for s in stats_rows if s.get("name"))
     facts: list[CollectionFacts] = []
     for name in sorted(set(rows) | set(stats)):
         row = rows.get(name, {"name": name})
@@ -251,8 +254,7 @@ def gather_facts(
             name=name,
             attrs=shape_of(row),
             catalog_row=name in rows,
-            legacy_grandfathered=bool(row.get("legacy_grandfathered")),
-            superseded_by=str(row.get("superseded_by") or ""),
+            superseded_by=successor_label(row),
             has_stats=st is not None,
             chunk_count=(
                 int(st["stored_count"]) if st and st.get("stored_count") is not None
@@ -260,6 +262,7 @@ def gather_facts(
             ),
             dim=int(st["dim"]) if st and st.get("dim") is not None else None,
             doc_count=int(doc_counts.get(name, 0) or 0),
+            no_successor=names_no_successor(row),
         ))
     return facts
 
@@ -376,10 +379,6 @@ def run_checks(
                                "catalog row with no chunks",
                                "delete with nx collection delete (cascades), or leave for the "
                                "RDR-204 ghost sweep"))
-        if f.legacy_grandfathered:
-            out.append(Finding(f.name, "grandfathered-relic", "info",
-                               "legacy_grandfathered row from the pre-RDR-103 naming era",
-                               "delete if it has no chunks; re-index the repo if it does"))
         if f.catalog_row and f.live and a.source == "name":
             out.append(Finding(f.name, "blank-attributes", "info",
                                "catalog row has blank content_type/owner_id/embedding_model "
@@ -390,6 +389,11 @@ def run_checks(
                                f"superseded by {f.superseded_by} but still holds {f.chunk_count} chunks",
                                "confirm the successor is complete, then delete this one",
                                related=f.superseded_by))
+        elif f.no_successor and f.live:
+            out.append(Finding(f.name, "superseded-live", "info",
+                               f"retired with no successor but still holds {f.chunk_count} chunks",
+                               "nothing replaced it: index its documents into a live collection if you still need them, "
+                               "then delete this one"))
         if not f.live:
             continue  # every remaining rule is about collections that carry vectors
 

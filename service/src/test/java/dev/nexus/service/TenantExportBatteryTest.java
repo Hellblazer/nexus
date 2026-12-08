@@ -670,6 +670,30 @@ class TenantExportBatteryTest {
             };
         }
 
+        /**
+         * A second collection of the same dimension and model as {@link #collection(String, int)}, under another owner (the owner is
+         * the name's second part), so the source engine accepts both live (its live-tuple key includes the owner). A test that wants the
+         * two to share a tuple aligns the owner in the file it exports.
+         */
+        static String collection(String tenant, int dim, String ownerSuffix) {
+            String tag = tenant.replace("-", "");
+            if (dim != 768) throw new IllegalArgumentException("only the 768 variant is seeded");
+            return "knowledge__" + tag + "768" + ownerSuffix + "__" + BGE + "__v1";
+        }
+
+        /** Registers {@code coll} (a 768 collection of {@link #collection(String, int, String)}) with {@code n} chunks of its own. */
+        static void collectionWithChunks(DSLContext ctx, String t, String coll, int n) {
+            PgContainerHelper.insertCollection(ctx, t, coll, BGE);
+            Long collId = CollectionIds.require(ctx, t, coll);
+            List<Field<?>> columns = List.of(col("tenant_id"), col("collection"), col("collection_id"), col("chash"),
+                col("embedding_model"), col("chunk_text"), VectorSeeds.chunkEmbedding(768));
+            for (int i = 0; i < n; i++) {
+                String text = "chunk of " + coll + " " + i;
+                insert(ctx, "chunks", columns, new Object[] {t, coll, collId, sha256(t + text), BGE, text,
+                    DSL.val(vector(768, i), VectorSeeds.chunkEmbedding(768))});
+            }
+        }
+
         static Vector vector(int dim, int seed) {
             float[] f = new float[dim];
             for (int j = 0; j < dim; j++) f[j] = ((j * 31 + seed * 17) % 97) / 97.0f;

@@ -20,6 +20,7 @@ import org.junit.jupiter.api.TestInstance;
 import org.testcontainers.containers.PostgreSQLContainer;
 
 import java.sql.Connection;
+import org.jooq.DSLContext;
 import java.time.OffsetDateTime;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -129,10 +130,6 @@ class PciQueryRingReaderByIdIntegrationTest {
         assertThat(byId.load(t, renamed)).as("gate 3: the id of the new label").hasSize(3);
         assertThat(byId.load(t, old)).as("gate 3: the old label is no collection").isEmpty();
 
-        var byName = new PciQueryRingReader(scope, Gate3.never());
-        assertThat(byName.load(t, old)).as("before gate 3: the rows' own label, as today").hasSize(3);
-        assertThat(byName.load(t, renamed)).isEmpty();
-        assertThat(new PciQueryRingReader(scope).load(t, old)).as("the one-argument constructor is the name path").hasSize(3);
     }
 
     @Test
@@ -152,26 +149,20 @@ class PciQueryRingReaderByIdIntegrationTest {
     void aNullIdIsNoCollection_theEmptyLabelNeverFallsBackToAnEmptyName() throws Exception {
         String t = newTenant();
         collectionWithRing(t, label(t, "x"), 1);
-        insert(t, "", null, 9);   // a ring row whose name is '' keeps a NULL id (NULLIF rule)
+        // a ring row whose name is '' keeps a NULL id (NULLIF rule); vectors-088-6's CHECK (collection_id IS NOT NULL) refuses it too, so both CHECKs
+        // are lifted for the insert and put back NOT VALID (RDR-229 P4.1 A1)
+        try (Connection su = pg.createConnection("")) {
+            su.setAutoCommit(true);
+            DSLContext sctx = DSL.using(su, SQLDialect.POSTGRES);
+            dev.nexus.service.P31CheckReplay.lift(sctx, "vectors-068-12");
+            try {
+                insert(t, "", null, 9);
+            } finally {
+                dev.nexus.service.P31CheckReplay.restore(sctx, "vectors-068-12");
+            }
+        }
 
         assertThat(new PciQueryRingReader(scope, () -> true).load(t, "")).as("the id arm has no name arm").isEmpty();
         assertThat(new PciQueryRingReader(scope, () -> true).load(t, label(t, "unregistered"))).isEmpty();
-        assertThat(new PciQueryRingReader(scope, Gate3.never()).load(t, "")).as("before gate 3 the name path is unchanged").hasSize(1);
-    }
-
-    @Test
-    void gate3IsReadOnEveryLoad_notCached() throws Exception {
-        String t = newTenant(), old = label(t, "f-old"), renamed = label(t, "f-new");
-        collectionWithRing(t, old, 1, 2);
-        rename(t, old, renamed);
-        AtomicBoolean held = new AtomicBoolean();
-        var reader = new PciQueryRingReader(scope, held::get);
-
-        assertThat(reader.load(t, old)).hasSize(2);
-        held.set(true);
-        assertThat(reader.load(t, old)).as("the next load reads the id with no restart").isEmpty();
-        assertThat(reader.load(t, renamed)).hasSize(2);
-        held.set(false);
-        assertThat(reader.load(t, old)).hasSize(2);
     }
 }

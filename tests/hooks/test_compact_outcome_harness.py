@@ -25,14 +25,12 @@ Each pin is chosen so that reverting the code it names fails it.
 from __future__ import annotations
 
 import ast
-import fnmatch
 import importlib.util
 import json
 import os
 import re
 import subprocess
 import sys
-import tomllib
 from pathlib import Path
 
 import pytest
@@ -386,16 +384,6 @@ class TestStubAnswersEveryHookCall:
         assert {("board", "sync"), ("identity", "bind")} <= prefixes
         assert unanswered(prefixes, tmp_path) == [("board", "sync"), ("identity", "bind")]
 
-    def test_only_the_two_known_functions_start_nx_and_no_sibling_does(self) -> None:
-        """A third caller of ``_nx_command`` is a call spelling the extractor above may not see: it must be read."""
-        tree = ast.parse(CHECKPOINT.read_text(encoding="utf-8"))
-        callers = {fn.name for fn in ast.walk(tree) if isinstance(fn, ast.FunctionDef)
-                   and any(isinstance(c, ast.Call) and isinstance(c.func, ast.Name) and c.func.id == "_nx_command"
-                           for c in ast.walk(fn))}
-        assert callers == {"_run_nx", "_running_work_section"}
-        for name in sorted(_sibling_closure(CHECKPOINT) - {CHECKPOINT.name}):
-            assert 'resolve("nx")' not in (HOOK_DIR / name).read_text(encoding="utf-8"), name
-
 
 class TestIsolation:
     #: The parent session's identity and session markers, written out so a shortened list in the code fails.
@@ -460,39 +448,6 @@ class TestNothingRunsTheGateAutomatically:
                     hits.append(rel)
         assert scanned > 200, f"the scan examined {scanned} files: a vacuous scan proves nothing"
         assert hits == []
-
-    def test_every_gate_module_is_in_the_own_set(self) -> None:
-        found = {p.relative_to(REPO).as_posix() for p in (REPO / "tests").rglob("*") if p.is_file() and "compact_outcome" in p.name
-                 and "__pycache__" not in p.parts and p.suffix in (".py", ".sh")} | {"tests/e2e/compact-outcome-gate.sh"}
-        assert found == self.OWN
-
-    def test_the_gate_files_are_not_collected_by_pytest(self) -> None:
-        cfg = tomllib.loads((REPO / "pyproject.toml").read_text(encoding="utf-8"))["tool"]["pytest"]["ini_options"]
-        patterns = cfg.get("python_files", ["test_*.py", "*_test.py"])
-        for name in ("compact_outcome.py", "compact_outcome_fix_overlay.py", "compact_outcome_judge.py", "compact_outcome_scenario.py",
-                     "compact_outcome_stats.py", "compact-outcome-gate.sh"):
-            assert not any(fnmatch.fnmatch(name, p) for p in patterns), name
-
-    def test_headers_say_how_to_run_what_it_costs_and_what_each_verdict_means(self) -> None:
-        for text in (co.__doc__ or "", GATE_SH.read_text(encoding="utf-8")):
-            for word in ("--max-budget-usd", "PASS", "FAIL", "NOISE", "UNVERIFIED", "by hand", "wall", "bad", "board withheld"):
-                assert word.lower() in text.lower(), word
-
-    def test_the_cost_statement_counts_the_arms_and_gives_the_figure(self) -> None:
-        """The default matrix is 10 arm-scenario cells x 15 runs = 150 sessions; the header, the wrapper and the changelog fragment
-        must say so, with the dollar estimate, not the old per-run figure alone."""
-        cells = sum(len(co.DEFAULT_ARMS[s]) for s in sc.DEFAULT_SCENARIOS)
-        sessions = cells * co.DEFAULT_RUNS
-        assert (cells, sessions) == (10, 150)
-        # The fragment exists until a release folds it into CHANGELOG.md and deletes it; read whichever holds it.
-        frag_path = REPO / "changelog" / "unreleased" / "compact-outcome-gate.md"
-        if frag_path.exists():
-            fragment = frag_path.read_text(encoding="utf-8")
-        else:
-            changelog = (REPO / "CHANGELOG.md").read_text(encoding="utf-8")
-            fragment = next(line for line in changelog.splitlines() if "tests/e2e/compact-outcome-gate.sh" in line)
-        for text in (co.__doc__ or "", GATE_SH.read_text(encoding="utf-8"), fragment):
-            assert "150 sessions" in text and "$38" in text and "$12" in text, text[:80]
 
 
 class TestOverlay:

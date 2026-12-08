@@ -17,8 +17,11 @@ import static dev.nexus.service.jooq.nexus.Tables.CATALOG_COLLECTIONS;
 
 /**
  * The one entry point of every collection rename, RDR-229 P3.5a (bead nexus-p2m1x.23; linda's rulings 3, D2 and R-A): the object
- * {@code CatalogRepository.renameCollectionTxn} and the rename of each per-store repository (chash, taxonomy, telemetry, aspects,
- * highlights) take by constructor, and the only way any of them reaches the rename it runs.
+ * {@code CatalogRepository.renameCollection} and the rename of each per-store repository (chash, taxonomy, telemetry, aspects,
+ * highlights) take by constructor, and the only way any of them reaches the rename it runs. RDR-229 P4.0 stage B (nexus-p2m1x.34, linda's
+ * ruling) retired the name path: a rename is the one-row rename or it is refused, and the refusal before the latch is
+ * {@link RenameReadiness.Missing#GATE3_LATCH}. In production the unlatched store never reaches a rename (the boot floor answers every collection
+ * route 503 until gate 3 latches), so the refusal is the typed backstop for a route the floor does not cover.
  *
  * <p>Readiness is a dependency of this decision with a contract: {@link RenameReadiness#missing()} is total, cheap and fail-closed. It
  * never throws, and any read failure or timeout answers a value other than {@code NONE} that names the missing condition, so the
@@ -28,20 +31,19 @@ import static dev.nexus.service.jooq.nexus.Tables.CATALOG_COLLECTIONS;
  *
  * <p>{@link #runRename} opens the rename's transaction (the caller's tenant stamp), and as the first statements of it takes
  * {@link RenameLatchLock} shared, asserts the transaction runs at READ COMMITTED, and reads the gate 3 latch row. The row alone
- * decides, and the matching body runs in that same transaction:
+ * decides, and the one-row body runs in that same transaction:
  * <ul>
- * <li>no row and readiness not complete (before the latch): the name path ({@code nameBody}, today's rename, which gives the collection
- *     a new id);</li>
+ * <li>no row and readiness not complete (before the latch): {@link RenameRefusedException} with {@code missing} {@code gate3_latch}; there is
+ *     no name path (it gave the collection a new id and wrote the name columns P4.1 drops);</li>
  * <li>no row and readiness complete: an inconsistency (the move is done on an install with no latch, as after a partial restore):
- *     {@link RenameRefusedException} with {@code missing} {@code latch_row_missing}, logged at ERROR, never the name path, which would
- *     mint a new id;</li>
+ *     {@link RenameRefusedException} with {@code missing} {@code latch_row_missing}, logged at ERROR;</li>
  * <li>the row and {@link RenameReadiness} complete: the one-row regime ({@code oneRowBody});</li>
  * <li>the row and readiness not complete: {@link RenameRefusedException}, 409 {@code rename_refused} naming the missing condition.</li>
  * </ul>
  * The latch write takes the same lock exclusive ({@code CompletionCheck#insertLatch}), so a rename either committed before the row was
  * written or reads it. There is no check outside the transaction: a decision made before the lock can be stale by the time the rename
- * commits (ruling D2), so none exists. {@link #open()} runs the name body with no lock and no read: what a repository built without a
- * guard gets, for the callers and tests that predate P3.5a.
+ * commits (ruling D2), so none exists. {@link #open()} refuses every rename ({@code gate3_latch}) with no lock and no read: what a repository
+ * built without a guard gets, so a rename needs a guard over a real latch row.
  *
  * <p><b>The canonical lock order</b> (linda, "live at commit"), for every verb that retires or revives a registry row and every writer
  * that files rows under one; this is the one statement of it. In one sentence, for verbs and writers both: advisory locks first (the
@@ -92,11 +94,11 @@ public final class RenameGuard {
 
     private static final Logger log = LoggerFactory.getLogger(RenameGuard.class);
 
-    private static final RenameGuard OPEN = new RenameGuard(RenameReadiness.ready(), OneRowRename.failClosed(), false);
+    private static final RenameGuard OPEN = new RenameGuard(() -> RenameReadiness.Missing.GATE3_LATCH, OneRowRename.failClosed(), false);
 
     private final RenameReadiness readiness;
     private final OneRowRename oneRowRename;
-    /** False for {@link #open()}: it never refuses, so its transactions take no lock and read no latch row. */
+    /** False for {@link #open()}: it always refuses, so it opens no transaction, takes no lock and reads no latch row. */
     private final boolean enforcing;
 
     public RenameGuard(RenameReadiness readiness, OneRowRename oneRowRename) {
@@ -109,17 +111,9 @@ public final class RenameGuard {
         this.enforcing = enforcing;
     }
 
-    /** A guard that never refuses and has no one-row regime. */
+    /** A guard that refuses every rename with {@code gate3_latch}: it has no latch row to read and no one-row regime. */
     public static RenameGuard open() {
         return OPEN;
-    }
-
-    /** Which rename a transaction runs, as decided from the latch row. */
-    public enum RenamePath {
-        /** No latch row: the name path. */
-        NAME_PATH,
-        /** The latch row exists and readiness is complete: the one-row regime. */
-        ONE_ROW
     }
 
     /**
@@ -127,57 +121,52 @@ public final class RenameGuard {
      * example {@code work -> tenantScope.withTenant(tenant, work)}, or a retrying wrapper around that); each call of it is one
      * attempt, and the decision is made afresh in each.
      *
-     * @throws RenameRefusedException when the latch row exists and the one-row rename cannot run yet, or when there is no row and the
-     *                                readiness is complete
+     * @throws RenameRefusedException when there is no latch row and the readiness is not complete ({@code gate3_latch}), when there is no row
+     *                                and it is complete ({@code latch_row_missing}), or when the row exists and the one-row rename cannot
+     *                                run yet
      * @throws IllegalStateException  when {@code transaction} does not run the work in one transaction (the rename lock is not held
      *                                after taking it), or the transaction is not READ COMMITTED (the read of the row would be stale)
      */
-    public <T> T runRename(Function<Function<DSLContext, T>, T> transaction, Function<DSLContext, T> nameBody,
-                           Function<DSLContext, T> oneRowBody) {
+    public <T> T runRename(Function<Function<DSLContext, T>, T> transaction, Function<DSLContext, T> oneRowBody) {
         Objects.requireNonNull(transaction, "transaction");
-        Objects.requireNonNull(nameBody, "nameBody");
         Objects.requireNonNull(oneRowBody, "oneRowBody: every rename must say what it does in the one-row regime, even if only to refuse");
         if (!enforcing) {
-            return transaction.apply(nameBody);
+            throw new RenameRefusedException(RenameReadiness.Missing.GATE3_LATCH);
         }
         return transaction.apply(ctx -> {
             RenameLatchLock.shared(ctx);
             requireInTransaction(ctx);
             requireReadCommitted(ctx);
             boolean latched = CompletionCheck.readLatch(ctx, CompletionCheck.GATE3).isPresent();
-            return switch (decide(latched, readiness)) {
-                case NAME_PATH -> nameBody.apply(ctx);
-                case ONE_ROW -> oneRowBody.apply(ctx);
-            };
+            requireOneRow(latched, readiness);
+            return oneRowBody.apply(ctx);
         });
     }
 
-    /** {@link #runRename(Function, Function, Function)} in a plain tenant transaction of {@code scope}. */
-    public <T> T runRename(TenantScope scope, String tenant, Function<DSLContext, T> nameBody, Function<DSLContext, T> oneRowBody) {
-        return runRename(work -> scope.withTenant(tenant, work), nameBody, oneRowBody);
+    /** {@link #runRename(Function, Function)} in a plain tenant transaction of {@code scope}. */
+    public <T> T runRename(TenantScope scope, String tenant, Function<DSLContext, T> oneRowBody) {
+        return runRename(work -> scope.withTenant(tenant, work), oneRowBody);
     }
 
     /**
-     * The decision, from the latch row and the readiness alone.
+     * The decision, from the latch row and the readiness alone: returns when the one-row rename may run.
      *
-     * @throws RenameRefusedException when the row exists and readiness is not complete, or when there is no row and readiness is
-     *                                complete ({@code latch_row_missing})
+     * @throws RenameRefusedException when the row exists and readiness is not complete, when there is no row and the readiness is not complete
+     *                                ({@code gate3_latch}), or when there is no row and it is complete ({@code latch_row_missing})
      */
-    static RenamePath decide(boolean latchRow, RenameReadiness readiness) {
+    static void requireOneRow(boolean latchRow, RenameReadiness readiness) {
         RenameReadiness.Missing missing = readiness.missing();
         if (!latchRow) {
             if (missing == RenameReadiness.Missing.NONE) {
                 log.error("event=rename_refused_latch_row_missing the rename readiness says the name-key drop move is complete but this "
-                    + "install has no gate 3 latch row; this is an inconsistency (as after a partial restore); a name-path rename would "
-                    + "mint a new id, so it is refused");
+                    + "install has no gate 3 latch row; this is an inconsistency (as after a partial restore); the rename is refused");
                 throw new RenameRefusedException(RenameReadiness.Missing.LATCH_ROW_MISSING);
             }
-            return RenamePath.NAME_PATH;
+            throw new RenameRefusedException(RenameReadiness.Missing.GATE3_LATCH);
         }
         if (missing != RenameReadiness.Missing.NONE) {
             throw new RenameRefusedException(missing);
         }
-        return RenamePath.ONE_ROW;
     }
 
     /**
@@ -223,11 +212,6 @@ public final class RenameGuard {
         CollectionRegistry.evict(tenant, newLabel);
     }
 
-    /** The outcome P3.7's body answered for a one-row catalog rename that committed: it is the answer (the labels were evicted by {@link #evictOneRowLabels}). */
-    RenameOutcome committedOneRow(String tenant, String oldLabel, String newLabel, RenameOutcome outcome) {
-        return outcome;
-    }
-
     /**
      * The premise of a per-store no-op (linda's Q-A ruling): the registry rename has moved the label, so the NEW label is a live
      * registry row (not superseded) and the OLD one is not. Read in the rename's own transaction, under the shared rename lock.
@@ -245,14 +229,5 @@ public final class RenameGuard {
         if (!live.contains(newLabel) || live.contains(oldLabel)) {
             throw new RenameNotInRegistryException();
         }
-    }
-
-    /**
-     * Whether a collection's id survives a rename on this install (R6's {@code ids_stable}, the key P3.5a's rename response
-     * carries). Always false in this tree: the rename it runs is the name path, which gives the collection a new id. P3.7's one-row
-     * rename keeps the id and is what makes this true; it changes this one method.
-     */
-    public boolean idsStable() {
-        return false;
     }
 }

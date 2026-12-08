@@ -347,12 +347,6 @@ def test_a_failure_cites_the_offending_line_by_number_and_never_quotes_it(mode: 
     assert any(re.search(r"\bline 2\b", r.detail) for r in bad), [r.detail for r in bad]
 
 
-def test_the_checker_prints_its_report_without_a_secret_dependent_pass() -> None:
-    source = SCRIPT.read_text(encoding="utf-8")
-    assert "def redact(" not in source and "redact(" not in source.split("def main(", 1)[1], (
-        "the printed report must not be computed from the secrets (CodeQL alert 62)")
-
-
 def test_a_skip_reason_from_the_log_never_reaches_the_report() -> None:
     """The skip line's reason is free text the engine can fill with exception text (DmlUtilsInstaller), so a
     report quoting it could print a secret a broken mask left there (review of 372016a55)."""

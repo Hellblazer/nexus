@@ -133,10 +133,17 @@ final class TenantKeyedStateTables {
         notKeyed.put("EngineJobs.Job.state", "a job's lifecycle enum (running, done, failed); no tenant's data, and the "
             + "job that holds it is evicted under EngineJobs.jobs");
         notKeyed.put("NexusService.chunkKeysSweepForTests", TEST_HOOK);
+        notKeyed.put("PciRedRemedyPolicy.override", TEST_HOOK);
+        notKeyed.put("PciReindexPhase.rebuilder", TEST_HOOK);
+        notKeyed.put("PciAnchorLedger.afterWrite", "a callback the reconciler installs once at construction (refresh the index sweep after an "
+            + "anchor write, nexus-enew7); it holds no tenant's data");
         notKeyed.put("CollectionTupleLock.Tuple.tenantId", "one component of a tuple a caller passes to take a per-tuple "
             + "advisory lock for that transaction; never stored, so a tenant reset has nothing to drop");
         notKeyed.put("RestoreIdFill.Filled.map", "one restore load's source-to-target id map, a value returned from a table's fill and dropped when the load ends (RDR-229 P3.11); never cached");
         notKeyed.put("RestoreIdFill.Filled.relabelled", "one restore load's relabels, a value returned from the registry's fill and reported once (RDR-229 P3.11); never cached");
+        notKeyed.put("NonUniqueTwinCensus.P41_FULL", "P4.1's drop list, immutable, read once from p31-checks.tsv: table and column names, no tenant's data (RDR-229 P4.1 A1)");
+        notKeyed.put("NonUniqueTwinCensus.Plain.columns", "one index's deparsed column definitions, a value of one census call (RDR-229 P4.1 A1); never cached");
+        notKeyed.put("NonUniqueTwinCensus.Plain.options", "one index's sort options, a value of one census call (RDR-229 P4.1 A1); never cached");
         notKeyed.put("TenantImportSessions.servedModels", "the router's served-model supplier; holds no tenant's data");
         notKeyed.put("NexusService.chunkKeysCredentialLiveForTests", TEST_HOOK);
         notKeyed.put("EngineJobs.maxRuntime", "the wall-clock cap a job is started with (a configured duration, "
@@ -216,6 +223,7 @@ final class TenantKeyedStateTables {
         TenantKeyedStateTablesRdr229.fillBuildWait(notKeyed);   // RDR-229 P3.7 (nexus-p2m1x.27): the drop move's wait for index builds is engine-wide
         TenantKeyedStateTablesRdr229.fillP35c(notKeyed);   // RDR-229 P3.5c (nexus-p2m1x.25): the id-keyed readers' per-call state and two counters
         TenantKeyedStateTablesRdr229.fillRegistryRowReads(notKeyed);   // RDR-229 P3.5a (nexus-p2m1x.23): per-transaction registry-row read records
+        TenantKeyedStateTablesRdr229.fillBootFloor(notKeyed);   // RDR-229 P4.0 (nexus-p2m1x.34): the boot floor, the empty-store finish and their callbacks are engine-wide
         // nexus-f3yqd.2.18: the engine's own database passwords, set once at startup; the engine's, so no tenant's
         notKeyed.put("SecretMask.SECRETS", "the engine's own database passwords (the admin and the application role), added once "
             + "at startup; process-wide credentials of the engine, never a tenant's, and nothing a tenant's reset has to clear");
@@ -419,6 +427,17 @@ final class TenantKeyedStateTables {
         notKeyed.put("AspectQueueDrain.Tally.perTenant", "per-tenant counts for the log lines of ONE run, built "
             + "and dropped inside run(); the drain runs once per boot and keeps nothing between runs");
         notKeyed.put("AspectQueueDrain.Tally.reasons", "reason to row count for ONE run; no tenant key");
+        notKeyed.put("ReaperRepository.NULL_ID_ROWS_SKIPPED", "a process-wide count of NULL-id chunk rows the reaper skipped, summed over passes for a test and the log line (RDR-229 P4.0 stage B); one counter, not keyed by tenant");
+        notKeyed.put("P41DropPass.lastRefusals", "the refusals of the drop pass's last read of its install-wide conditions (RDR-229 P4.1), for the status route; one list per install, not keyed by tenant");
+        notKeyed.put("P41DropPass.logged", "the refusal causes the drop pass has already logged, so each logs once per process (RDR-229 P4.1); install-wide, not keyed by tenant");
+        notKeyed.put("CompletionCheck.P41Restart.missing", "the P4.1 changesets that wait for a boot after the drop move, read for one completion sample (RDR-229 P4.1); a value in the sample, not state held between samples, and not keyed by tenant");
+        notKeyed.put("StatusHandler.environment", "the process environment reader the status route reports the arming setting through (RDR-229 P4.1); a function, not keyed by tenant");
+        notKeyed.put("StatusHandler.irreversibleMoveArmRequired", "a supplier of the engine's arming setting (RDR-229 P4.1); one install-wide boolean, not keyed by tenant");
+        notKeyed.put("CollectionDeleteFence.UNMATCHABLE", "a process-wide count of deletes of a label with no registry row that went through with no way to match a reembed job against them (RDR-229 P4.1: the job's label columns are dropped), for a test and the log; one counter, not keyed by tenant");
+        notKeyed.put("RegistryLive.State.form", "the registry's shape (two columns, id only, or no column) as this database last read it (RDR-229 P4.0 stage B); one install-wide value per database, not keyed by tenant");
+        notKeyed.put("RegistryLive.State.backends", "the backend pids that read the shape inside a transaction still open, so a later read does not trust a rolled-back one (RDR-229 P4.0 stage B); install-wide, not keyed by tenant");
+        notKeyed.put("RegistryLive.BY_DATA_SOURCE", "the shape state per data source (RDR-229 P4.0 stage B); a data source is an install, not a tenant");
+        notKeyed.put("RegistryLive.BY_URL", "the shape state per database URL (RDR-229 P4.0 stage B); a database is an install, not a tenant");
         notKeyed.put("StatusHandler.chunksTenantIsolationIntact", "a supplier of one process-wide policy check; "
             + "not keyed by tenant");
         notKeyed.put("TokenStore.tenantCreationBound", "attempt and timeout bounds for a token insert; "
@@ -810,6 +829,8 @@ final class TenantKeyedStateTables {
         notKeyed.put("PciIdBuilds.pciOffLatch", "whether the gate 3 latch row says it latched while PCI was off, as a supplier bound once at boot; a callback, no data");
         // RDR-229 P3.5a: W2's route classification and gc seam, W1's client-label carrier.
         notKeyed.put("CollectionSelectors.EXEMPT", "the route table's exempt routes and the reason for each, a constant built once; no tenant");
+        notKeyed.put("CollectionSelectors.RETIRED_LABEL_READABLE", "the read routes that may still read a retired collection by label, with the "
+            + "reason for each (RDR-229 R7): a static route classification built once; no per-tenant state");
         notKeyed.put("GcCollectionReads.beforeMoveForTests", "a test seam run before a gc move, null in production; a callback, no data");
         notKeyed.put("ExpectedCollectionIds.Carrier.clientLabels", "the labels one request itself sent beside its ids, held for that "
             + "request's thread only and cleared at its end; no tenant state");

@@ -43,6 +43,9 @@ NAMING_ALLOWED = {
     # the per-leaf FK census (nexus-p2m1x.21) lists every engine file that holds an ADD or VALIDATE CONSTRAINT with its exact counts, these classes
     # among them (the boot-time admin validators, kept at their 30 minute bound); it is a test of the engine classes and runs nothing
     "service/src/test/java/dev/nexus/service/datamove/Rdr229ValidationBoundsCensusIntegrationTest.java",
+    # the stage B merge gate's read-route table (nexus-p2m1x.34) classifies every route the engine's router dispatches as READ or NOT_READ,
+    # these routes among them (NOT_READ, a write); a table of routes names them and calls none, and only the engine's route enumeration test reads it
+    "service/src/test/resources/rdr229/p40b-routes.tsv",
     # the chunk routes' own scan lists the one class that borrows its comparison; the file name is spelled in two parts
     # because that scan reads this file too
     "tests/test_retire_" + "keys_no_trigger.py",

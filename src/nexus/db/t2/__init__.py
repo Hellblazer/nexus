@@ -851,6 +851,7 @@ class T2Database:
         record_fields: dict[str, Any],
         claim_id: str | None = None,
         claimant: str | None = None,
+        collection_id: int | None = None,
     ) -> bool:
         """Persist an extracted aspect, and consume its task when claimed.
 
@@ -899,6 +900,11 @@ class T2Database:
         :class:`~nexus.collection_errors.SupersededCollectionWriteError`
         with the claim still live. Given one of the two: ``ValueError``.
         Given neither: the upsert alone (there is no task to consume).
+
+        RDR-229 P4.0: *collection_id* (with or without the claim pair) names the collection by its registry id, so the write lands in the
+        collection under whatever label it holds now: a one-row rename between the claim and this write leaves no retired row to
+        refuse the old label, and the old label would be re-registered if it were written. Without it the write goes by the
+        record's label, as it always has.
         """
         from nexus.db.t2.records import AspectRecord  # noqa: PLC0415 — deferred import — circular-dep avoidance between T2 facade and stores
         if (claim_id is None) != (claimant is None):
@@ -908,18 +914,19 @@ class T2Database:
             # nexus-bocft: doc_id is the identity, source_path is not. One indexed read
             # before the write says whether this document already holds a row under a
             # DIFFERENT source_path; only then does the cleanup below run, one direct delete.
-            stray = probe_before_write(
+            # RDR-229 P4.0: a write by id skips this bridge. It compares rows by the record's label, which a rename between the
+            # caller's read and now has moved; the engine's own transaction drops the document's other rows (nexus-8ps97).
+            by_id = {} if collection_id is None else {"collection_id": collection_id}
+            stray = None if by_id else probe_before_write(
                 self.document_aspects, record.doc_id, record.collection, record.source_path,
             )
             if claim_id is None:
-                upserted = self.document_aspects.upsert(record)
+                upserted = self.document_aspects.upsert(record, **by_id)
             else:
                 # RDR-235: the write is fenced on the live claim (a 403/404
                 # raises the typed error here, before the ack: no ack, no
                 # retry).
-                upserted = self.document_aspects.upsert(
-                    record, claim_id=claim_id, claimant=claimant,
-                )
+                upserted = self.document_aspects.upsert(record, claim_id=claim_id, claimant=claimant, **by_id)
             # The cleanup runs BEFORE the ack: an ack that raises ClaimNotFoundError after the
             # write must not skip it for good (the retry's probe would see the same-path row).
             if upserted and stray is not None:

@@ -17,10 +17,11 @@ import java.sql.Connection;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
- * RDR-229 P3.5c (nexus-p2m1x.25), linda 2026-11-23: {@code TelemetryRepository#renameCollection} retags a row that carries an id by that
- * id, never by its stored name, so a stamped row that carries the old name under ANOTHER collection's id is not re-pointed; a row with no
- * id (telemetry is a history table) is retagged by name, and takes the renamed registry row's id only before gate 3. The new id is the
- * renamed registry row's own, never {@code idOf(newName)}.
+ * RDR-229 P3.5c (nexus-p2m1x.25), linda 2026-11-23: {@code TelemetryRepository#renameCollection} retagged a row that carries an id by that
+ * id, never by its stored name, so a stamped row that carries the old name under ANOTHER collection's id was not re-pointed; a row with no
+ * id (telemetry is a history table) was retagged by name. RDR-229 P4.0 stage B retired that name path: the verb is refused before gate 3 has
+ * latched, whatever the in-process flag says, and in the one-row regime it is a no-op ({@code RenameNoOpOneRowTest}). What is left of the
+ * rule is that the refusal rewrites no row of any of the three kinds.
  */
 class Rdr229P35cTelemetryRenameByIdTest extends AtomicWriteTestBase {
 
@@ -67,7 +68,7 @@ class Rdr229P35cTelemetryRenameByIdTest extends AtomicWriteTestBase {
     }
 
     @Test
-    void aStampedRowNamingTheOldNameUnderAnotherCollectionsId_isNotRepointed_beforeAndFromGate3() throws Exception {
+    void aRenameIsRefusedBeforeGate3_andNoRowOfAnyKindIsRetagged_whateverTheFlagSays() throws Exception {
         TelemetryRepository tel = new TelemetryRepository(tenantScope, latched::get, RenameGuard.open());
         for (boolean gate : new boolean[] {false, true}) {
             latched.set(gate);
@@ -80,16 +81,14 @@ class Rdr229P35cTelemetryRenameByIdTest extends AtomicWriteTestBase {
             assertThat(idA).isNotEqualTo(idB);
             String[] h = seed(tel, a, b, gate ? 10 : 1);
 
-            var counts = tel.renameCollection(TENANT, a, renamed);
+            Gate3LatchRefusal.assertRefused(() -> tel.renameCollection(TENANT, a, renamed));
 
-            assertThat(row(h[0])).as("gate " + gate + ": the row of a's id is retagged by id")
-                .satisfies(r -> { assertThat(r.value1()).isEqualTo(renamed); assertThat(r.value2()).isEqualTo(idA); });
-            assertThat(row(h[1])).as("gate " + gate + ": a row naming a under b's id is NOT re-pointed: it is b's row")
+            assertThat(row(h[0])).as("gate " + gate + ": the row of a's id keeps its name and id")
+                .satisfies(r -> { assertThat(r.value1()).isEqualTo(a); assertThat(r.value2()).isEqualTo(idA); });
+            assertThat(row(h[1])).as("gate " + gate + ": a row naming a under b's id is untouched")
                 .satisfies(r -> { assertThat(r.value1()).isEqualTo(a); assertThat(r.value2()).isEqualTo(idB); });
-            assertThat(row(h[2]).value1()).as("gate " + gate + ": a row with no id is retagged by name").isEqualTo(renamed);
-            assertThat(row(h[2]).value2()).as(gate ? "from gate 3 a pre-id row is never stamped" : "before gate 3 it takes the renamed row's id")
-                .isEqualTo(gate ? null : idA);
-            assertThat(counts.get("search_telemetry")).as("two rows retagged").isEqualTo(2);
+            assertThat(row(h[2])).as("gate " + gate + ": a row with no id keeps its name and stays unstamped")
+                .satisfies(r -> { assertThat(r.value1()).isEqualTo(a); assertThat(r.value2()).isNull(); });
         }
     }
 

@@ -5,6 +5,7 @@ import org.jooq.Condition;
 import org.jooq.DSLContext;
 import org.jooq.Field;
 import org.jooq.JSONB;
+import org.jooq.ResultQuery;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -62,6 +63,7 @@ public final class TaxonomyRepository {
 
     private final TenantScope tenantScope;
     private final Gate3 gate3;
+    private final TaxonomyIdKey idKey;
     /** RDR-229 P3.5a: the rename refusal this repository's rename consults first ({@link RenameGuard#open()} never refuses). */
     private final RenameGuard renameGuard;
     private final TaxonomyAnalytics analytics;
@@ -74,7 +76,11 @@ public final class TaxonomyRepository {
         this(tenantScope, Gate3.never(), renameGuard);
     }
 
-    /** RDR-229 P3.5c: from gate 3 on the install the readers name a collection by its id column ({@link CollectionKey}). */
+    /**
+     * RDR-229 P3.5c: the gate-3 signal. P4.0 stage B (nexus-p2m1x.34) made every reader of this class name a collection by its id column alone
+     * ({@link TaxonomyIdKey}), and P4.1 A3b (nexus-p2m1x.35) made every writer write the id alone (conflict arbiters are the id keys, the name
+     * column is the W-B trigger's), so the signal only chooses {@link TaxonomyIdKey}'s tombstone predicate.
+     */
     public TaxonomyRepository(TenantScope tenantScope, Gate3 gate3) {
         this(tenantScope, gate3, RenameGuard.open());
     }
@@ -82,42 +88,43 @@ public final class TaxonomyRepository {
     /** The production constructor: the one gate-3 signal and the one rename guard ({@code NexusService} passes both). */
     public TaxonomyRepository(TenantScope tenantScope, Gate3 gate3, RenameGuard renameGuard) {
         this.tenantScope = tenantScope;
-        this.analytics = new TaxonomyAnalytics(tenantScope, gate3);
         this.gate3 = java.util.Objects.requireNonNull(gate3, "gate3");
+        this.idKey = new TaxonomyIdKey();
+        this.analytics = new TaxonomyAnalytics(tenantScope, idKey);
         this.renameGuard = java.util.Objects.requireNonNull(renameGuard, "renameGuard");
     }
 
-    private CollectionKey ck() {
-        return CollectionKey.of(gate3);
+    // RDR-229 P4.0 stage B (nexus-p2m1x.34): the readers below name a collection by its id column alone (TaxonomyIdKey), so none of their
+    // statements names a drop-list column, whatever the latch says; the engine serves these routes only past the boot floor, which holds it.
+
+    private Condition topicsOf(DSLContext ctx, String tenant, String c) {
+        return idKey.eq(ctx, tenant, TOPICS.COLLECTION_ID, c);
     }
 
-    private Condition topicsOf(String tenant, String c) {
-        return ck().eq(tenant, TOPICS.COLLECTION, TOPICS.COLLECTION_ID, c);
+    private Condition assignedFrom(DSLContext ctx, String tenant, String c) {
+        return idKey.eq(ctx, tenant, TOPIC_ASSIGNMENTS.SOURCE_COLLECTION_ID, c);
     }
 
-    private Condition assignedFrom(String tenant, String c) {
-        return ck().eq(tenant, TOPIC_ASSIGNMENTS.SOURCE_COLLECTION, TOPIC_ASSIGNMENTS.SOURCE_COLLECTION_ID, c);
-    }
-
-    /** The column that identifies a projection's source collection in a count or a grouping: its id from gate 3, its name before. */
+    /** The column that identifies a projection's source collection in a count or a grouping: its id. */
     private Field<?> srcKey() {
-        return ck().key(TOPIC_ASSIGNMENTS.SOURCE_COLLECTION, TOPIC_ASSIGNMENTS.SOURCE_COLLECTION_ID);
+        return TOPIC_ASSIGNMENTS.SOURCE_COLLECTION_ID;
     }
 
-    private Condition metaOf(String tenant, String c) {
-        return ck().eq(tenant, TAXONOMY_META.COLLECTION, TAXONOMY_META.COLLECTION_ID, c);
-    }
-
-    /** A topic row's columns for {@link #buildTopicMap}; the collection is its label, current from gate 3 on. */
+    /** A topic row's columns for {@link #buildTopicMap}; the collection is the registry's current label of its id. */
     private List<Field<?>> topicFields(String tenant) {
         return List.of(TOPICS.ID, TOPICS.LABEL, TOPICS.PARENT_ID,
-            ck().label(tenant, TOPICS.COLLECTION, TOPICS.COLLECTION_ID).as("collection"),
+            TaxonomyIdKey.label(tenant, TOPICS.COLLECTION_ID).as("collection"),
             TOPICS.CENTROID_HASH, TOPICS.DOC_COUNT, TOPICS.CREATED_AT, TOPICS.REVIEW_STATUS, TOPICS.TERMS);
     }
 
-    // the conflict keys are ArbiterTwins' name and id columns for the table, not retyped here
-    private static final Field<?>[] META_NAME_KEY = CollectionKey.fields(TAXONOMY_META, TwinKeyUpsert.pair("taxonomy_meta").orElseThrow().nameKey());
-    private static final Field<?>[] META_ID_KEY = CollectionKey.fields(TAXONOMY_META, TwinKeyUpsert.pair("taxonomy_meta").orElseThrow().idKey());
+    /**
+     * The conflict key of a taxonomy_meta upsert: the id key of ArbiterTwins' pair for the table, not retyped here (RDR-229 P4.1 A3b: a
+     * writer names no collection name column, so its arbiter is the id key). Resolved when a write arm runs, never in a static initializer.
+     */
+    private static Field<?>[] metaKey() {
+        var pair = TwinKeyUpsert.pair("taxonomy_meta").orElseThrow();
+        return CollectionKey.fields(TAXONOMY_META, pair.idKey());
+    }
 
     // ── doc_id hex/bytes boundary (RDR-194 P3c, nexus-tk070.p3c) ────────────────
 
@@ -187,13 +194,12 @@ public final class TaxonomyRepository {
     }
 
     /**
-     * The {@code topics} rows of the collection whose registry row the transaction holds: those stamped with its id, and those the stamp has
-     * not reached that bear its current label. A collection renamed in place keeps the old label in its children's name columns, so a
-     * match by the current label alone misses the collection's own rows.
+     * The {@code topics} rows of the collection whose registry row the transaction holds: those stamped with its id. A collection renamed in
+     * place keeps the old label in its children's name columns, so the id is the only key that finds all of them.
      */
-    private static org.jooq.Condition ownTopics(CollectionRow row, String currentLabel) {
-        return row == null ? TOPICS.COLLECTION_ID.isNull().and(TOPICS.COLLECTION.eq(currentLabel))   // no row holds the label: only rows the id stamp has not reached
-            : CollectionOwnedRows.of(java.util.Optional.of(row), TOPICS.COLLECTION_ID, TOPICS.COLLECTION, currentLabel);
+    private static org.jooq.Condition ownTopics(CollectionRow row) {
+        // a label no row holds names no topic: a stamped topic belongs to a collection whatever a label says (RDR-229 P4.0 stage B)
+        return row == null ? org.jooq.impl.DSL.falseCondition() : TOPICS.COLLECTION_ID.eq(row.collectionId());
     }
 
     private static String labelNow(DSLContext ctx, String tenant, String collection) {
@@ -247,50 +253,14 @@ public final class TaxonomyRepository {
     }
 
     /**
-     * RDR-229 P3.1 stage 2b (nexus-p2m1x.17): the registry id of the updated {@code topics} row's OWN collection, for
-     * an UPDATE that names no collection column (a label or review change, the conflict arm of an import). The NOT
-     * VALID {@code topics_collection_id_check} is evaluated on every updated row version, so a topic the P3.1 stamp
-     * has not reached (collection set, {@code collection_id} NULL) is refused (23514) by any UPDATE that leaves the id
-     * alone. The row KEEPS the id it carries (nexus-p2m1x.23): an id is the collection's identity, and a name column can be stale (a
-     * one-row rename leaves it at the old label, which no row holds or another row now holds), so re-deriving the id from the name
-     * would give NULL (23514) or another collection's id. Only a row with no id yet takes the id its own name resolves to; NULL for
-     * {@code ''}, as the CHECK wants.
+     * SET {@code source_collection_id} alongside a conflict arm that re-points the row at the incoming source collection: the id of whichever
+     * row wins, in the same statement and under the same condition as {@link #modelFollowing}. The id is the identity and the only thing the
+     * statement writes of the collection: the name column follows by the A3b W-B trigger, which acts on an UPDATE that moved the id and left
+     * the name (RDR-229 P4.1 A3b, nexus-p2m1x.35).
      */
-    private static Field<Long> topicRowCollectionId() {
-        return coalesce(TOPICS.COLLECTION_ID, CollectionIds.idOf(TOPICS.TENANT_ID, TOPICS.COLLECTION));
-    }
-
-    /**
-     * RDR-229 P3.1 stage 2b: SET {@code source_collection_id} alongside a conflict arm that re-points
-     * {@code source_collection}, the id of whichever name wins, in the same statement and under the same condition as
-     * the name (the twin of {@link #modelFollowing}). Resolved from the winning NAME rather than copied from
-     * {@code EXCLUDED}, so a losing write that leaves an unstamped row's name alone still stamps its id: the NOT VALID
-     * CHECK refuses every row version whose id and name disagree.
-     *
-     * <p>nexus-p2m1x.23: the winning row KEEPS the id it carries (the incoming row's, or the existing row's). Only a row with no id falls
-     * back to its name. Re-resolving a stamped row's id from its name gives NULL when the name lost its registry row (the CHECK then
-     * refuses the update, 23514) and another collection's id when the old name was taken by a new row.
-     */
-    private Field<Long> sourceIdFollowing(org.jooq.Condition incomingWins) {
-        if (ck().byId()) {
-            return when(incomingWins, org.jooq.impl.DSL.excluded(TOPIC_ASSIGNMENTS.SOURCE_COLLECTION_ID))
-                .otherwise(TOPIC_ASSIGNMENTS.SOURCE_COLLECTION_ID);
-        }
-        Field<String> winner = when(incomingWins, org.jooq.impl.DSL.excluded(TOPIC_ASSIGNMENTS.SOURCE_COLLECTION))
-            .otherwise(TOPIC_ASSIGNMENTS.SOURCE_COLLECTION);
-        Field<Long> winnerId = when(incomingWins, org.jooq.impl.DSL.excluded(TOPIC_ASSIGNMENTS.SOURCE_COLLECTION_ID))
+    private static Field<Long> sourceIdFollowing(org.jooq.Condition incomingWins) {
+        return when(incomingWins, org.jooq.impl.DSL.excluded(TOPIC_ASSIGNMENTS.SOURCE_COLLECTION_ID))
             .otherwise(TOPIC_ASSIGNMENTS.SOURCE_COLLECTION_ID);
-        return coalesce(winnerId, CollectionIds.idOf(TOPIC_ASSIGNMENTS.TENANT_ID, winner));
-    }
-
-    /**
-     * nexus-p2m1x.23: the CURRENT label of the registry row {@code id} names, for a statement that writes a {@code topic_assignments} name
-     * column beside a kept id (a one-row rename leaves a row's name column at the old label); {@code fallback} for a row with no id (the
-     * unstamped) or whose id no row holds. Correlated on the row's own tenant.
-     */
-    private static Field<String> currentNameOf(Field<Long> id, Field<String> fallback) {
-        var c = CATALOG_COLLECTIONS.as("curname");
-        return coalesce(field(select(c.NAME).from(c).where(c.TENANT_ID.eq(TOPIC_ASSIGNMENTS.TENANT_ID).and(c.COLLECTION_ID.eq(id)))), fallback);
     }
 
     /** The registry id of each distinct name, read in this transaction ({@code null} for none), for a batch INSERT. */
@@ -307,7 +277,7 @@ public final class TaxonomyRepository {
     // computeIcfRows) use inline field("...GREATEST/COALESCE/CASE/EXCLUDED...", Type.class)
     // fragments that embed literal column names jOOQ codegen cannot type-check (no typed API
     // for the EXCLUDED pseudo-table or cross-row GREATEST). Referenced columns:
-    // topic_assignments.{similarity,assigned_at,assigned_by,source_collection},
+    // topic_assignments.{similarity,assigned_at,assigned_by,source_collection_id},
     // taxonomy_meta.{last_discover_doc_count,last_discover_at}. If any is renamed in a
     // Liquibase changelog, these strings compile but fail at runtime — update them at each site.
 
@@ -356,7 +326,7 @@ public final class TaxonomyRepository {
             var q = ctx.select(topicFields(tenant))
                .from(TOPICS);
             if (collection != null && !collection.isBlank())
-                return q.where(topicsOf(tenant, collection))
+                return q.where(topicsOf(ctx, tenant, collection))
                         .orderBy(TOPICS.DOC_COUNT.desc())
                         .fetch()
                         .map(TaxonomyRepository::buildTopicMap);
@@ -372,7 +342,7 @@ public final class TaxonomyRepository {
             var q = ctx.select(topicFields(tenant))
                .from(TOPICS)
                .where(collection != null && !collection.isBlank()
-                   ? TOPICS.REVIEW_STATUS.eq("pending").and(topicsOf(tenant, collection))
+                   ? TOPICS.REVIEW_STATUS.eq("pending").and(topicsOf(ctx, tenant, collection))
                    : TOPICS.REVIEW_STATUS.eq("pending"))
                .orderBy(TOPICS.DOC_COUNT.desc())
                .limit(limit);
@@ -418,7 +388,7 @@ public final class TaxonomyRepository {
             var q = ctx.select(TOPICS.ID)
                 .from(TOPICS)
                 .where(collection != null && !collection.isBlank()
-                    ? TOPICS.LABEL.eq(label).and(topicsOf(tenant, collection))
+                    ? TOPICS.LABEL.eq(label).and(topicsOf(ctx, tenant, collection))
                     : TOPICS.LABEL.eq(label))
                 .limit(1);
             return q.fetch().stream().findFirst().map(r -> r.get(TOPICS.ID));
@@ -428,7 +398,7 @@ public final class TaxonomyRepository {
     /** Return distinct collection names that have at least one topic. */
     public List<String> getDistinctCollections(String tenant) {
         return tenantScope.withTenant(tenant, ctx -> {
-            var raw = ck().label(tenant, TOPICS.COLLECTION, TOPICS.COLLECTION_ID);
+            var raw = TaxonomyIdKey.label(tenant, TOPICS.COLLECTION_ID);
             var lbl = raw.as("collection");
             return ctx.selectDistinct(lbl).from(TOPICS).where(raw.isNotNull()).orderBy(lbl).fetch().map(r -> r.get(lbl));
         });
@@ -441,12 +411,12 @@ public final class TaxonomyRepository {
         OffsetDateTime createdAtTs = parseTs(createdAt);
         return tenantScope.withTenant(tenant, ctx -> {
             final String coll = ensureCollectionRegistered(ctx, tenant, collection);
-            // RDR-229 P3.1 stage 2b: the id of the collection, beside its name (null for a blank one).
+            // RDR-229 P3.1 stage 2b: the id of the collection (null for a blank one); the name follows by the W-B trigger.
             return ctx.insertInto(TOPICS,
                     TOPICS.TENANT_ID, TOPICS.LABEL, TOPICS.PARENT_ID,
-                    TOPICS.COLLECTION, TOPICS.DOC_COUNT, TOPICS.CREATED_AT,
+                    TOPICS.DOC_COUNT, TOPICS.CREATED_AT,
                     TOPICS.REVIEW_STATUS, TOPICS.TERMS, TOPICS.COLLECTION_ID)
-                .values(tenant, label, parentId, coll, docCount, createdAtTs, "pending", terms,
+                .values(tenant, label, parentId, docCount, createdAtTs, "pending", terms,
                         CollectionIds.require(ctx, tenant, coll))
                 .returningResult(TOPICS.ID)
                 .fetchOne()
@@ -467,8 +437,6 @@ public final class TaxonomyRepository {
             if (home.isEmpty()) return null;
             ctx.update(TOPICS)
                .set(TOPICS.LABEL, newLabel)
-               .set(TOPICS.COLLECTION_ID, topicRowCollectionId())
-               .set(TOPICS.COLLECTION, home.get().nameToWrite())
                .where(TOPICS.ID.eq(topicId).and(home.get().ownsTopic()))
                .execute();
             return null;
@@ -483,8 +451,6 @@ public final class TaxonomyRepository {
             ctx.update(TOPICS)
                .set(TOPICS.LABEL, newLabel)
                .set(TOPICS.REVIEW_STATUS, "accepted")
-               .set(TOPICS.COLLECTION_ID, topicRowCollectionId())
-               .set(TOPICS.COLLECTION, home.get().nameToWrite())
                .where(TOPICS.ID.eq(topicId).and(home.get().ownsTopic()))
                .execute();
             return null;
@@ -498,8 +464,6 @@ public final class TaxonomyRepository {
             if (home.isEmpty()) return null;
             ctx.update(TOPICS)
                .set(TOPICS.REVIEW_STATUS, status)
-               .set(TOPICS.COLLECTION_ID, topicRowCollectionId())
-               .set(TOPICS.COLLECTION, home.get().nameToWrite())
                .where(TOPICS.ID.eq(topicId).and(home.get().ownsTopic()))
                .execute();
             return null;
@@ -574,12 +538,11 @@ public final class TaxonomyRepository {
      *  despite the identical column names, so a single typed-Field helper
      *  cannot serve both without relying on jOOQ's by-name fallback). */
     private List<Map<String, Object>> mapDriftRows(DSLContext ctx, String tenant, org.jooq.Result<? extends org.jooq.Record> result) {
-        // The functions return t.collection, the row's own name column, which a one-row rename leaves stale. From gate 3 the collection is
-        // the live registry label of the topic's id, read here by topic id, else the name the function returned (RDR-229 P3.5c).
-        var k = ck();
-        var lbl = k.label(tenant, TOPICS.COLLECTION, TOPICS.COLLECTION_ID);
+        // The functions return t.collection, the row's own name column, which a one-row rename leaves stale. The collection is the live
+        // registry label of the topic's id, read here by topic id, else the name the function returned (RDR-229 P3.5c).
+        var lbl = TaxonomyIdKey.label(tenant, TOPICS.COLLECTION_ID);
         Map<Long, String> labels = new HashMap<>();
-        if (k.byId() && !result.isEmpty()) {
+        if (!result.isEmpty()) {
             var ids = result.getValues("topic_id", Long.class);
             ctx.select(TOPICS.ID, lbl).from(TOPICS).where(TOPICS.ID.in(ids)).forEach(x -> labels.put(x.value1(), x.value2()));
         }
@@ -640,7 +603,6 @@ public final class TaxonomyRepository {
                     TOPIC_ASSIGNMENTS.ASSIGNED_BY,
                     TOPIC_ASSIGNMENTS.SIMILARITY,
                     TOPIC_ASSIGNMENTS.ASSIGNED_AT,
-                    TOPIC_ASSIGNMENTS.SOURCE_COLLECTION,
                     TOPIC_ASSIGNMENTS.EMBEDDING_MODEL,
                     TOPIC_ASSIGNMENTS.SOURCE_COLLECTION_ID)
                .select(
@@ -651,15 +613,11 @@ public final class TaxonomyRepository {
                         TOPIC_ASSIGNMENTS.ASSIGNED_BY,
                         TOPIC_ASSIGNMENTS.SIMILARITY,
                         TOPIC_ASSIGNMENTS.ASSIGNED_AT,
-                        // nexus-p2m1x.23: the moved row is filed under its source collection's CURRENT label, beside the id it keeps
-                        currentNameOf(TOPIC_ASSIGNMENTS.SOURCE_COLLECTION_ID, TOPIC_ASSIGNMENTS.SOURCE_COLLECTION),
                         // RDR-225: the moved row keeps the model of the chunk it points at.
                         TOPIC_ASSIGNMENTS.EMBEDDING_MODEL,
-                        // RDR-229 P3.1 stage 2b: and the id of its source collection, COPIED from the row it moves (the id the row was
-                        // written with, never re-resolved from the name by an unlocked read); only a row that is itself unstamped
-                        // falls back to the name, which is the stamp-move's own repair and not a new registration
-                        coalesce(TOPIC_ASSIGNMENTS.SOURCE_COLLECTION_ID,
-                            CollectionIds.idOf(TOPIC_ASSIGNMENTS.TENANT_ID, TOPIC_ASSIGNMENTS.SOURCE_COLLECTION)))
+                        // and the id of its source collection, COPIED from the row it moves; the name follows by the W-B trigger
+                        // (RDR-229 P4.1 A3b)
+                        TOPIC_ASSIGNMENTS.SOURCE_COLLECTION_ID)
                     .from(TOPIC_ASSIGNMENTS)
                     .where(TOPIC_ASSIGNMENTS.TOPIC_ID.eq(sourceId).and(home.get().holdsTopic(TOPIC_ASSIGNMENTS.TOPIC_ID, sourceId))))
                .onConflict(
@@ -675,12 +633,6 @@ public final class TaxonomyRepository {
                         + " > COALESCE(nexus.topic_assignments.similarity, -1.0)"
                         + " THEN EXCLUDED.assigned_at"
                         + " ELSE nexus.topic_assignments.assigned_at END", OffsetDateTime.class))
-               .set(TOPIC_ASSIGNMENTS.SOURCE_COLLECTION,
-                    // nexus-p2m1x.23: the winner's name is its collection's CURRENT label (the incoming row carries it; the existing row's
-                    // column may be stale after a one-row rename, so it is read from the registry by the id the row keeps)
-                    when(coalesce(org.jooq.impl.DSL.excluded(TOPIC_ASSIGNMENTS.SIMILARITY), -1.0).gt(coalesce(TOPIC_ASSIGNMENTS.SIMILARITY, -1.0)),
-                            org.jooq.impl.DSL.excluded(TOPIC_ASSIGNMENTS.SOURCE_COLLECTION))
-                        .otherwise(currentNameOf(TOPIC_ASSIGNMENTS.SOURCE_COLLECTION_ID, TOPIC_ASSIGNMENTS.SOURCE_COLLECTION)))
                .set(TOPIC_ASSIGNMENTS.EMBEDDING_MODEL,
                     modelFollowing(coalesce(org.jooq.impl.DSL.excluded(TOPIC_ASSIGNMENTS.SIMILARITY), -1.0)
                         .gt(coalesce(TOPIC_ASSIGNMENTS.SIMILARITY, -1.0))))
@@ -742,15 +694,14 @@ public final class TaxonomyRepository {
     private java.util.Set<Long> supersededTopicIds(DSLContext ctx, String tenant,
                                                    java.util.Collection<Long> topicIds) {
         if (topicIds.isEmpty()) return java.util.Set.of();
-        var k = ck();
         return new java.util.HashSet<>(ctx.select(TOPICS.ID)
             .from(TOPICS)
             .join(CATALOG_COLLECTIONS)
             .on(CATALOG_COLLECTIONS.TENANT_ID.eq(TOPICS.TENANT_ID))
-            .and(k.same(CATALOG_COLLECTIONS.NAME, CATALOG_COLLECTIONS.COLLECTION_ID, TOPICS.COLLECTION, TOPICS.COLLECTION_ID))
+            .and(CATALOG_COLLECTIONS.COLLECTION_ID.eq(TOPICS.COLLECTION_ID))
             .where(TOPICS.TENANT_ID.eq(tenant))
             .and(TOPICS.ID.in(topicIds))
-            .and(k.retired(CATALOG_COLLECTIONS.SUPERSEDED_BY, CATALOG_COLLECTIONS.SUPERSEDED_BY_ID))
+            .and(org.jooq.impl.DSL.not(TaxonomyIdKey.live(CATALOG_COLLECTIONS)))
             .fetch(TOPICS.ID));
     }
 
@@ -870,10 +821,9 @@ public final class TaxonomyRepository {
                     TOPIC_ASSIGNMENTS.ASSIGNED_BY,
                     TOPIC_ASSIGNMENTS.SIMILARITY,
                     TOPIC_ASSIGNMENTS.ASSIGNED_AT,
-                    TOPIC_ASSIGNMENTS.SOURCE_COLLECTION,
                     TOPIC_ASSIGNMENTS.EMBEDDING_MODEL,
                     TOPIC_ASSIGNMENTS.SOURCE_COLLECTION_ID)
-               .values(tenant, docIdBytes(docId), topicId, "projection", similarity, assignedAtTs, sourceCollection,
+               .values(tenant, docIdBytes(docId), topicId, "projection", similarity, assignedAtTs,
                        modelOf(ctx, tenant, sourceCollection), CollectionIds.require(ctx, tenant, sourceCollection))
                .onConflict(
                     TOPIC_ASSIGNMENTS.TENANT_ID,
@@ -888,11 +838,6 @@ public final class TaxonomyRepository {
                         + " > COALESCE(nexus.topic_assignments.similarity, -1.0)"
                         + " THEN EXCLUDED.assigned_at"
                         + " ELSE nexus.topic_assignments.assigned_at END", OffsetDateTime.class))
-               .set(TOPIC_ASSIGNMENTS.SOURCE_COLLECTION,
-                    field("CASE WHEN EXCLUDED.similarity"
-                        + " > COALESCE(nexus.topic_assignments.similarity, -1.0)"
-                        + " THEN EXCLUDED.source_collection"
-                        + " ELSE nexus.topic_assignments.source_collection END", String.class))
                .set(TOPIC_ASSIGNMENTS.EMBEDDING_MODEL,
                     modelFollowing(org.jooq.impl.DSL.excluded(TOPIC_ASSIGNMENTS.SIMILARITY)
                         .gt(coalesce(TOPIC_ASSIGNMENTS.SIMILARITY, -1.0))))
@@ -923,10 +868,9 @@ public final class TaxonomyRepository {
                     TOPIC_ASSIGNMENTS.DOC_ID,
                     TOPIC_ASSIGNMENTS.TOPIC_ID,
                     TOPIC_ASSIGNMENTS.ASSIGNED_BY,
-                    TOPIC_ASSIGNMENTS.SOURCE_COLLECTION,
                     TOPIC_ASSIGNMENTS.EMBEDDING_MODEL,
                     TOPIC_ASSIGNMENTS.SOURCE_COLLECTION_ID)
-               .values(tenant, docIdBytes(docId), topicId, assignedBy, sourceCollection,
+               .values(tenant, docIdBytes(docId), topicId, assignedBy,
                        modelOf(ctx, tenant, sourceCollection), CollectionIds.require(ctx, tenant, sourceCollection))
                .onConflict(
                    TOPIC_ASSIGNMENTS.TENANT_ID,
@@ -1195,7 +1139,7 @@ public final class TaxonomyRepository {
                 List<String> found = ctx.select(ChashHex.hex(CHUNKS.CHASH)).from(CHUNKS)
                         .where(CHUNKS.EMBEDDING_MODEL.eq(model)
                             .and(CHUNKS.TENANT_ID.eq(tenant))
-                            .and(ck().eq(tenant, CHUNKS.COLLECTION, CHUNKS.COLLECTION_ID, collection))
+                            .and(idKey.eq(ctx, tenant, CHUNKS.COLLECTION_ID, collection))
                             .and(ChashHex.hex(CHUNKS.CHASH).in(chashArr)))
                         .fetch(ChashHex.hex(CHUNKS.CHASH));
                 java.util.Set<String> foundSet = new java.util.HashSet<>(found);
@@ -1536,8 +1480,7 @@ public final class TaxonomyRepository {
                        TOPIC_ASSIGNMENTS.TOPIC_ID,
                        TOPIC_ASSIGNMENTS.ASSIGNED_BY,
                        TOPIC_ASSIGNMENTS.SIMILARITY,
-                       ck().label(tenant, TOPIC_ASSIGNMENTS.SOURCE_COLLECTION, TOPIC_ASSIGNMENTS.SOURCE_COLLECTION_ID)
-                           .as("source_collection"),
+                       TaxonomyIdKey.label(tenant, TOPIC_ASSIGNMENTS.SOURCE_COLLECTION_ID).as("source_collection"),
                        TOPIC_ASSIGNMENTS.ASSIGNED_AT)
                .from(TOPIC_ASSIGNMENTS)
                .where(TOPIC_ASSIGNMENTS.DOC_ID.in(docIdBytesList))
@@ -1609,7 +1552,7 @@ public final class TaxonomyRepository {
             return tenantScope.withTenant(tenant, ctx -> {
                 var row = TaxonomyRegistryReads.registryFirstAround(ctx, tenant, project, TaxonomyRegistryReads.Names::empty);
                 ctx.deleteFrom(TOPICS)
-                   .where(ownTopics(row.orElse(null), project)
+                   .where(ownTopics(row.orElse(null))
                        .and(TOPICS.ID.notIn(
                            selectDistinct(TOPIC_ASSIGNMENTS.TOPIC_ID).from(TOPIC_ASSIGNMENTS))))
                    .execute();
@@ -1623,8 +1566,8 @@ public final class TaxonomyRepository {
                 () -> TaxonomyRegistryReads.sourcesOf(ctx, tenant, TOPIC_ASSIGNMENTS.DOC_ID.eq(doc)
                     .and(TOPIC_ASSIGNMENTS.TOPIC_ID.in(select(TOPICS.ID).from(TOPICS).where(TaxonomyRegistryReads.topicsNamedBy(ctx, tenant, project))))),
                 locked -> TaxonomyRegistryReads.sourcesOf(ctx, tenant, TOPIC_ASSIGNMENTS.DOC_ID.eq(doc)
-                    .and(TOPIC_ASSIGNMENTS.TOPIC_ID.in(select(TOPICS.ID).from(TOPICS).where(ownTopics(locked.orElse(null), project))))));
-            final org.jooq.Condition ownTopics = ownTopics(row.orElse(null), project);
+                    .and(TOPIC_ASSIGNMENTS.TOPIC_ID.in(select(TOPICS.ID).from(TOPICS).where(ownTopics(locked.orElse(null)))))));
+            final org.jooq.Condition ownTopics = ownTopics(row.orElse(null));
             int removed = ctx.deleteFrom(TOPIC_ASSIGNMENTS)
                 .where(TOPIC_ASSIGNMENTS.DOC_ID.eq(doc)
                     .and(TOPIC_ASSIGNMENTS.TOPIC_ID.in(
@@ -1663,17 +1606,15 @@ public final class TaxonomyRepository {
         return tenantScope.withTenant(tenant, ctx -> {
             // RDR-229 P3.5a (nexus-p2m1x.23): the rows pruned are the source collections' own, by their ids: exact reads the one row the label
             // resolves to now FOR KEY SHARE, a prefix reads the rows of every collection whose label starts with it in one id-ordered
-            // statement. A source_collection name column can be stale after a one-row rename (the old label may now be another collection's), so
-            // it matches only a row no id has reached.
+            // statement.
             final org.jooq.Condition source;
             if (exact) {
                 var row = CollectionRegistry.requireForWriteIfPresent(ctx, tenant, sourceCollection);
-                source = CollectionOwnedRows.of(row, TOPIC_ASSIGNMENTS.SOURCE_COLLECTION_ID, TOPIC_ASSIGNMENTS.SOURCE_COLLECTION, sourceCollection);
+                source = row.isEmpty() ? org.jooq.impl.DSL.falseCondition() : TOPIC_ASSIGNMENTS.SOURCE_COLLECTION_ID.eq(row.get().collectionId());
             } else {
                 var rows = TaxonomyRegistryReads.registryFirstOfPrefix(ctx, tenant, sourceCollection);
-                var byId = rows.isEmpty() ? org.jooq.impl.DSL.falseCondition()
+                source = rows.isEmpty() ? org.jooq.impl.DSL.falseCondition()
                     : TOPIC_ASSIGNMENTS.SOURCE_COLLECTION_ID.in(TaxonomyRegistryReads.idsOf(rows));
-                source = byId.or(TOPIC_ASSIGNMENTS.SOURCE_COLLECTION_ID.isNull().and(TOPIC_ASSIGNMENTS.SOURCE_COLLECTION.startsWith(sourceCollection)));
             }
             return ctx.deleteFrom(TOPIC_ASSIGNMENTS)
                .where(TOPIC_ASSIGNMENTS.ASSIGNED_BY.eq("projection")
@@ -1762,13 +1703,10 @@ public final class TaxonomyRepository {
                 () -> TaxonomyRegistryReads.sourcesOf(ctx, tenant, TOPIC_ASSIGNMENTS.TOPIC_ID.in(
                     select(TOPICS.ID).from(TOPICS).where(TaxonomyRegistryReads.topicsNamedBy(ctx, tenant, collection)))),
                 locked -> TaxonomyRegistryReads.sourcesOf(ctx, tenant, TOPIC_ASSIGNMENTS.TOPIC_ID.in(
-                    select(TOPICS.ID).from(TOPICS).where(ownTopics(locked.orElse(null), collection)))));
+                    select(TOPICS.ID).from(TOPICS).where(ownTopics(locked.orElse(null))))));
             final Long purgedId = purgedRow.map(CollectionRow::collectionId).orElse(null);
-            // the label of the unstamped arms (rows the id stamp has not reached) is the locked row's CURRENT label: the request's, after a one-row
-            // rename, is the new holder's, whose unstamped rows would match (a label no row holds stays the request's)
-            final String label = purgedRow.map(CollectionRow::label).orElse(collection);
-            final org.jooq.Condition topicsOf = purgedId == null ? TOPICS.COLLECTION_ID.isNull().and(TOPICS.COLLECTION.eq(label))
-                : TOPICS.COLLECTION_ID.eq(purgedId).or(TOPICS.COLLECTION_ID.isNull().and(TOPICS.COLLECTION.eq(label)));
+            // a label no row holds names no rows: a stamped row belongs to a collection whatever a label says (RDR-229 P4.0 stage B)
+            final org.jooq.Condition topicsOf = purgedId == null ? org.jooq.impl.DSL.falseCondition() : TOPICS.COLLECTION_ID.eq(purgedId);
             // the doomed topics are those of the row as locked (the condition above), not topicsOf(tenant, collection): before gate 3 that
             // helper names the collection by the REQUEST's label, which after a one-row rename is the new holder's topics (ced0ada045)
             var doomedIds = ctx.select(TOPICS.ID)
@@ -1787,12 +1725,12 @@ public final class TaxonomyRepository {
                     .execute();
             }
             if (PURGE_SCOPE_FULL.equals(scope)) {
-                final org.jooq.Condition unstamped = TOPIC_ASSIGNMENTS.SOURCE_COLLECTION_ID.isNull().and(TOPIC_ASSIGNMENTS.SOURCE_COLLECTION.eq(label));
-                assignments += ctx.deleteFrom(TOPIC_ASSIGNMENTS).where(purgedId == null ? unstamped : TOPIC_ASSIGNMENTS.SOURCE_COLLECTION_ID.eq(purgedId).or(unstamped)).execute();
+                assignments += ctx.deleteFrom(TOPIC_ASSIGNMENTS)
+                    .where(purgedId == null ? org.jooq.impl.DSL.falseCondition() : TOPIC_ASSIGNMENTS.SOURCE_COLLECTION_ID.eq(purgedId)).execute();
             }
             int topics = ctx.deleteFrom(TOPICS).where(topicsOf).execute();
-            final org.jooq.Condition metaUnstamped = TAXONOMY_META.COLLECTION_ID.isNull().and(TAXONOMY_META.COLLECTION.eq(label));
-            int meta = ctx.deleteFrom(TAXONOMY_META).where(purgedId == null ? metaUnstamped : TAXONOMY_META.COLLECTION_ID.eq(purgedId).or(metaUnstamped)).execute();
+            int meta = ctx.deleteFrom(TAXONOMY_META)
+                .where(purgedId == null ? org.jooq.impl.DSL.falseCondition() : TAXONOMY_META.COLLECTION_ID.eq(purgedId)).execute();
             return Map.of("topics", topics, "assignments", assignments, "links", links, "meta", meta);
         });
     }
@@ -1806,38 +1744,6 @@ public final class TaxonomyRepository {
         CollectionLabel.validateUserLabel(newCol);
         boolean[] noop = new boolean[1];   // set by the committed attempt when the one-row regime made this a no-op
         Map<String, Integer> answer = renameGuard.runRename(tenantScope, tenant, ctx -> {
-            noop[0] = false;
-            // RDR-210 Phase 6 Step 2 (bead nexus-f98bg): refused while a re-embed job holds either name.
-            CatalogRepository.refuseUnderReembedJob(ctx, tenant, "rename", oldCol, newCol);
-            // RDR-164 P1a: the new collection name must be registered before the denorm
-            // columns are re-pointed at it (topics/taxonomy_meta carry NOT VALID RESTRICT
-            // FKs to catalog_collections; topic_assignments' FK is ON UPDATE CASCADE but
-            // the child UPDATE to newCol still requires the value to exist in the registry).
-            ensureCollectionRegisteredAllowingSuperseded(ctx, tenant, newCol);
-            // RDR-229 P3.1 stage 2b: every rewritten row takes the target's registry id with its name.
-            final Long newId = CollectionIds.require(ctx, tenant, newCol);
-            int topics = ctx.update(TOPICS)
-                .set(TOPICS.COLLECTION, newCol)
-                .set(TOPICS.COLLECTION_ID, newId)
-                .where(TOPICS.COLLECTION.eq(oldCol))
-                .execute();
-            // RDR-225: topic_assignments_chunk_fk is (tenant_id, source_collection, doc_id,
-            // embedding_model) -> chunks, and a chunk carries its collection's model. The target holds
-            // the same chashes under ITS model (the RDR-162 cross-model ref-remap is the caller), so
-            // the re-filed assignment must name the target's model or it matches no chunk (23503).
-            int assignments = ctx.update(TOPIC_ASSIGNMENTS)
-                .set(TOPIC_ASSIGNMENTS.SOURCE_COLLECTION, newCol)
-                .set(TOPIC_ASSIGNMENTS.EMBEDDING_MODEL, modelOf(ctx, tenant, newCol))
-                .set(TOPIC_ASSIGNMENTS.SOURCE_COLLECTION_ID, newId)
-                .where(TOPIC_ASSIGNMENTS.SOURCE_COLLECTION.eq(oldCol))
-                .execute();
-            int meta = ctx.update(TAXONOMY_META)
-                .set(TAXONOMY_META.COLLECTION, newCol)
-                .set(TAXONOMY_META.COLLECTION_ID, newId)
-                .where(TAXONOMY_META.COLLECTION.eq(oldCol))
-                .execute();
-            return Map.of("topics", topics, "assignments", assignments, "meta", meta);
-        }, ctx -> {
             RenameGuard.requireRegistryRenamed(ctx, tenant, oldCol, newCol);   // the registry rename moved the label: nothing to rewrite
             noop[0] = true;
             return Map.of("topics", 0, "assignments", 0, "meta", 0);
@@ -1852,19 +1758,17 @@ public final class TaxonomyRepository {
     public void recordDiscoverCount(String tenant, String collection, int docCount, String discoveredAt) {
         OffsetDateTime discoveredAtTs = parseTs(discoveredAt);
         tenantScope.withTenant(tenant, ctx -> {
-            final String coll = ensureCollectionRegistered(ctx, tenant, collection);
+            ensureCollectionRegistered(ctx, tenant, collection);
             // GREATEST(existing_col, EXCLUDED.col) — references both the table row and
             // EXCLUDED in the same expression; retained as DSL.field() fragments per spec.
             var insert = ctx.insertInto(TAXONOMY_META,
                     TAXONOMY_META.TENANT_ID,
-                    TAXONOMY_META.COLLECTION,
                     TAXONOMY_META.LAST_DISCOVER_DOC_COUNT,
                     TAXONOMY_META.LAST_DISCOVER_AT,
                     TAXONOMY_META.COLLECTION_ID)
-               .values(tenant, coll, docCount, discoveredAtTs, CollectionIds.require(ctx, tenant, collection));
-            final boolean byId1 = ck().byId();
-            TwinKeyUpsert.run(ctx, "taxonomy_meta", byId1 ? TwinKeyUpsert.Arbiter.ID_KEY : TwinKeyUpsert.Arbiter.NAME_KEY,
-                c -> { Field<?>[] key = byId1 ? META_ID_KEY : META_NAME_KEY; return insert
+               .values(tenant, docCount, discoveredAtTs, CollectionIds.require(ctx, tenant, collection));
+            TwinKeyUpsert.run(ctx, "taxonomy_meta", TwinKeyUpsert.Arbiter.ID_KEY,
+                c -> { Field<?>[] key = metaKey(); return insert
                .onConflict(key)
                .doUpdate()
                .set(TAXONOMY_META.LAST_DISCOVER_DOC_COUNT,
@@ -1882,12 +1786,10 @@ public final class TaxonomyRepository {
     /** Get the last discover doc_count for rebalance check. */
     public Optional<Integer> getLastDiscoverDocCount(String tenant, String collection) {
         return tenantScope.withTenant(tenant, ctx -> {
-            // by the collection's registry id, a name only for a row the id stamp has not reached (CollectionOwnedRows): a one-row rename
-            // leaves the name column at the old label, so a match by the current label alone reads nothing
+            // by the collection's registry id: a one-row rename leaves a name column at the old label, so a match by the current label would read nothing
             var rows = ctx.select(TAXONOMY_META.LAST_DISCOVER_DOC_COUNT)
                 .from(TAXONOMY_META)
-                .where(CollectionOwnedRows.of(rowOfLabel(ctx, tenant, collection), TAXONOMY_META.COLLECTION_ID, TAXONOMY_META.COLLECTION,
-                    collection))
+                .where(idKey.eq(ctx, tenant, TAXONOMY_META.COLLECTION_ID, collection))
                 .fetch();
             return rows.isEmpty() ? Optional.empty()
                 : Optional.of(rows.get(0).get(TAXONOMY_META.LAST_DISCOVER_DOC_COUNT));
@@ -1944,11 +1846,11 @@ public final class TaxonomyRepository {
         return tenantScope.withTenant(tenant, ctx -> {
             List<Map<String, Object>> out = new ArrayList<>();
             for (var r : ctx.select(
-                        ck().label(tenant, TAXONOMY_META.COLLECTION, TAXONOMY_META.COLLECTION_ID).as("collection"),
+                        TaxonomyIdKey.label(tenant, TAXONOMY_META.COLLECTION_ID).as("collection"),
                         TAXONOMY_META.LAST_DISCOVER_AT,
                         TAXONOMY_META.LAST_DISCOVER_DOC_COUNT)
                     .from(TAXONOMY_META)
-                    .where(ck().in(tenant, TAXONOMY_META.COLLECTION, TAXONOMY_META.COLLECTION_ID, collections))
+                    .where(idKey.in(ctx, tenant, TAXONOMY_META.COLLECTION_ID, collections))
                     .and(TAXONOMY_META.LAST_DISCOVER_AT.isNotNull())
                     .fetch()) {
                 var m = new LinkedHashMap<String, Object>();
@@ -2067,7 +1969,7 @@ public final class TaxonomyRepository {
                .from(TOPIC_ASSIGNMENTS)
                .join(TOPICS).on(TOPICS.ID.eq(TOPIC_ASSIGNMENTS.TOPIC_ID))
                .where(TOPIC_ASSIGNMENTS.ASSIGNED_BY.eq("projection")
-                   .and(assignedFrom(tenant, collection))
+                   .and(assignedFrom(ctx, tenant, collection))
                    .and(TOPIC_ASSIGNMENTS.SIMILARITY.isNotNull()))
                .groupBy(TOPIC_ASSIGNMENTS.TOPIC_ID, TOPICS.LABEL)
                .orderBy(sum(TOPIC_ASSIGNMENTS.SIMILARITY).desc(), count().desc())
@@ -2086,7 +1988,7 @@ public final class TaxonomyRepository {
                 .from(TOPIC_ASSIGNMENTS)
                 .where(TOPIC_ASSIGNMENTS.ASSIGNED_BY.eq("projection")
                     .and(TOPIC_ASSIGNMENTS.DOC_ID.eq(docIdBytes(docId)))
-                    .and(assignedFrom(tenant, sourceCollection))
+                    .and(assignedFrom(ctx, tenant, sourceCollection))
                     .and(TOPIC_ASSIGNMENTS.SIMILARITY.isNotNull()))
                 .fetch();
             if (rows.isEmpty()) return Optional.<Double>empty();
@@ -2097,19 +1999,18 @@ public final class TaxonomyRepository {
 
     /** Return projection count by source_collection. */
     public List<Map<String, Object>> getProjectionCountsByCollection(String tenant) {
-        return tenantScope.withTenant(tenant, ctx -> {
-            var k = ck();  // one reading: the grouping key and the label must agree
-            var sc = TOPIC_ASSIGNMENTS.SOURCE_COLLECTION;
-            var scId = TOPIC_ASSIGNMENTS.SOURCE_COLLECTION_ID;
-            return ctx.select(k.label(tenant, sc, scId).as("source_collection"), count().as("cnt"))
-               .from(TOPIC_ASSIGNMENTS)
-               .where(TOPIC_ASSIGNMENTS.ASSIGNED_BY.eq("projection").and(k.present(sc, scId)))
-               .groupBy(k.key(sc, scId))
-               .fetch()
-               .map(r -> Map.of(
-                   "source_collection", r.get("source_collection", String.class),
-                   "count",             r.get("cnt", Integer.class)));
-        });
+        return tenantScope.withTenant(tenant, ctx -> projectionCountsQuery(ctx, tenant).fetch().map(r -> Map.of(
+            "source_collection", r.get("source_collection", String.class),
+            "count",             r.get("cnt", Integer.class))));
+    }
+
+    /** The statement above, its own method so a plan test explains the product's statement; it reads idx_ta_tenant_by_source_id's columns and names no name column. */
+    public static ResultQuery<?> projectionCountsQuery(DSLContext ctx, String tenant) {
+        var scId = TOPIC_ASSIGNMENTS.SOURCE_COLLECTION_ID;
+        return ctx.select(TaxonomyIdKey.label(tenant, scId).as("source_collection"), count().as("cnt"))
+           .from(TOPIC_ASSIGNMENTS)
+           .where(TOPIC_ASSIGNMENTS.ASSIGNED_BY.eq("projection").and(scId.isNotNull()))
+           .groupBy(scId);
     }
 
     // ══════════════════════════════════════════════════════════════════════════
@@ -2172,7 +2073,7 @@ public final class TaxonomyRepository {
                                            String collection, String label) {
         return ctx.select(TOPICS.ID).from(TOPICS)
                   .where(TOPICS.TENANT_ID.eq(tenant)
-                         .and(topicsOf(tenant, collection))
+                         .and(topicsOf(ctx, tenant, collection))
                          .and(TOPICS.LABEL.eq(label))
                          .and(TOPICS.PARENT_ID.isNull()))
                   .limit(1)
@@ -2237,7 +2138,7 @@ public final class TaxonomyRepository {
                            .and(TOPIC_ASSIGNMENTS.TOPIC_ID.eq(srcId))));
             ctx.insertInto(TOPICS,
                     TOPICS.ID, TOPICS.TENANT_ID, TOPICS.LABEL, TOPICS.PARENT_ID,
-                    TOPICS.COLLECTION, TOPICS.CENTROID_HASH, TOPICS.DOC_COUNT,
+                    TOPICS.CENTROID_HASH, TOPICS.DOC_COUNT,
                     TOPICS.CREATED_AT, TOPICS.REVIEW_STATUS, TOPICS.TERMS, TOPICS.COLLECTION_ID)
                // jOOQ's typed values(...) overload requires either ALL-raw or
                // ALL-Field arguments per InsertValuesStepN — realDocCount is a
@@ -2245,7 +2146,7 @@ public final class TaxonomyRepository {
                // every sibling argument is wrapped with val(...) to hit the
                // all-Field overload.
                .values(val(srcId), val(tenant), val(label), val(parentId),
-                       val(collection), val(centroidHash), realDocCount,
+                       val(centroidHash), realDocCount,
                        val(createdAtTs), val(reviewStatus), val(terms),
                        val(CollectionIds.require(ctx, tenant, collection), TOPICS.COLLECTION_ID))
                .onConflict(TOPICS.ID)
@@ -2258,8 +2159,6 @@ public final class TaxonomyRepository {
                .set(TOPICS.REVIEW_STATUS, field("EXCLUDED.review_status", String.class))
                .set(TOPICS.CENTROID_HASH, field("EXCLUDED.centroid_hash", String.class))
                .set(TOPICS.TERMS,         field("EXCLUDED.terms",         String.class))
-               // RDR-229 P3.1 stage 2b: the conflict arm leaves the name alone, so the id follows the stored name.
-               .set(TOPICS.COLLECTION_ID, topicRowCollectionId())
                .execute();
             TaxonomyImportSupport.advanceTopicsIdSequence(ctx, srcId);
             return null;
@@ -2298,10 +2197,9 @@ public final class TaxonomyRepository {
                     TOPIC_ASSIGNMENTS.ASSIGNED_BY,
                     TOPIC_ASSIGNMENTS.SIMILARITY,
                     TOPIC_ASSIGNMENTS.ASSIGNED_AT,
-                    TOPIC_ASSIGNMENTS.SOURCE_COLLECTION,
                     TOPIC_ASSIGNMENTS.EMBEDDING_MODEL,
                     TOPIC_ASSIGNMENTS.SOURCE_COLLECTION_ID)
-               .values(tenant, docIdBytes(docId), topicId, assignedBy, similarity, assignedAtTs, sourceCollection,
+               .values(tenant, docIdBytes(docId), topicId, assignedBy, similarity, assignedAtTs,
                        modelOf(ctx, tenant, sourceCollection), CollectionIds.require(ctx, tenant, sourceCollection))
                .onConflict(
                     TOPIC_ASSIGNMENTS.TENANT_ID,
@@ -2319,8 +2217,6 @@ public final class TaxonomyRepository {
                         + " COALESCE(EXCLUDED.similarity, -1.0))", Double.class))
                .set(TOPIC_ASSIGNMENTS.ASSIGNED_AT,
                     field("EXCLUDED.assigned_at", OffsetDateTime.class))
-               .set(TOPIC_ASSIGNMENTS.SOURCE_COLLECTION,
-                    field("EXCLUDED.source_collection", String.class))
                .set(TOPIC_ASSIGNMENTS.EMBEDDING_MODEL,
                     org.jooq.impl.DSL.excluded(TOPIC_ASSIGNMENTS.EMBEDDING_MODEL))
                .set(TOPIC_ASSIGNMENTS.SOURCE_COLLECTION_ID,
@@ -2365,15 +2261,13 @@ public final class TaxonomyRepository {
             // EXCLUDED in the same expression; retained as DSL.field() fragments per spec.
             var insert = ctx.insertInto(TAXONOMY_META,
                     TAXONOMY_META.TENANT_ID,
-                    TAXONOMY_META.COLLECTION,
                     TAXONOMY_META.LAST_DISCOVER_DOC_COUNT,
                     TAXONOMY_META.LAST_DISCOVER_AT,
                     TAXONOMY_META.COLLECTION_ID)
-               .values(tenant, collection, lastDiscoverDocCount, lastDiscoverAtTs,
+               .values(tenant, lastDiscoverDocCount, lastDiscoverAtTs,
                        CollectionIds.require(ctx, tenant, collection));
-            final boolean byId2 = ck().byId();
-            TwinKeyUpsert.run(ctx, "taxonomy_meta", byId2 ? TwinKeyUpsert.Arbiter.ID_KEY : TwinKeyUpsert.Arbiter.NAME_KEY,
-                c -> { Field<?>[] key = byId2 ? META_ID_KEY : META_NAME_KEY; return insert
+            TwinKeyUpsert.run(ctx, "taxonomy_meta", TwinKeyUpsert.Arbiter.ID_KEY,
+                c -> { Field<?>[] key = metaKey(); return insert
                .onConflict(key)
                .doUpdate()
                .set(TAXONOMY_META.LAST_DISCOVER_DOC_COUNT,
@@ -2455,13 +2349,13 @@ public final class TaxonomyRepository {
         List<Map<String, Object>> deduped = new ArrayList<>(unique.values());
         deduped.sort(Comparator.comparing(r -> reqL(r, "id")));
 
-        final int cols = 11;
+        final int cols = 10;
         final int chunkSize = Math.max(1, MAX_BATCH_PARAMS / cols);
         for (int start = 0; start < deduped.size(); start += chunkSize) {
             List<Map<String, Object>> batch = deduped.subList(start, Math.min(start + chunkSize, deduped.size()));
             var insert = ctx.insertInto(TOPICS,
                     TOPICS.ID, TOPICS.TENANT_ID, TOPICS.LABEL, TOPICS.PARENT_ID,
-                    TOPICS.COLLECTION, TOPICS.CENTROID_HASH, TOPICS.DOC_COUNT,
+                    TOPICS.CENTROID_HASH, TOPICS.DOC_COUNT,
                     TOPICS.CREATED_AT, TOPICS.REVIEW_STATUS, TOPICS.TERMS, TOPICS.COLLECTION_ID);
             for (var r : batch) {
                 // nexus-q2ign: same guard as the single-row importTopic — the
@@ -2491,7 +2385,7 @@ public final class TaxonomyRepository {
                 // topic_assignments the 190k-row dogfood offender it exists
                 // to keep cheap).
                 insert = insert.values(reqL(r, "id"), tenant, optS(r, "label"), optL(r, "parent_id"),
-                        optS(r, "collection"), optS(r, "centroid_hash"), 0,
+                        optS(r, "centroid_hash"), 0,
                         parseTsStrict(reqS(r, "created_at")), optS(r, "review_status"),
                         optS(r, "terms"), collectionIds.get(optS(r, "collection")));
             }
@@ -2499,8 +2393,6 @@ public final class TaxonomyRepository {
                   .set(TOPICS.REVIEW_STATUS, field("EXCLUDED.review_status", String.class))
                   .set(TOPICS.CENTROID_HASH, field("EXCLUDED.centroid_hash", String.class))
                   .set(TOPICS.TERMS,         field("EXCLUDED.terms",         String.class))
-                  // the conflict arm leaves the name alone, so the id follows the stored name
-                  .set(TOPICS.COLLECTION_ID, topicRowCollectionId())
                   .execute();
         }
         // Deduped list is id-sorted — the last element carries the max id.
@@ -2528,7 +2420,7 @@ public final class TaxonomyRepository {
                 .comparing((Map<String, Object> r) -> reqS(r, "doc_id"))
                 .thenComparing(r -> reqL(r, "topic_id")));
 
-        final int cols = 9;
+        final int cols = 8;
         final int chunkSize = Math.max(1, MAX_BATCH_PARAMS / cols);
         for (int start = 0; start < deduped.size(); start += chunkSize) {
             List<Map<String, Object>> batch = deduped.subList(start, Math.min(start + chunkSize, deduped.size()));
@@ -2536,7 +2428,7 @@ public final class TaxonomyRepository {
                     TOPIC_ASSIGNMENTS.TENANT_ID, TOPIC_ASSIGNMENTS.DOC_ID,
                     TOPIC_ASSIGNMENTS.TOPIC_ID, TOPIC_ASSIGNMENTS.ASSIGNED_BY,
                     TOPIC_ASSIGNMENTS.SIMILARITY, TOPIC_ASSIGNMENTS.ASSIGNED_AT,
-                    TOPIC_ASSIGNMENTS.SOURCE_COLLECTION, TOPIC_ASSIGNMENTS.EMBEDDING_MODEL,
+                    TOPIC_ASSIGNMENTS.EMBEDDING_MODEL,
                     TOPIC_ASSIGNMENTS.SOURCE_COLLECTION_ID);
             for (var r : batch) {
                 String assignedAt = optS(r, "assigned_at");
@@ -2544,7 +2436,7 @@ public final class TaxonomyRepository {
                     ? parseTsStrict(assignedAt) : null;
                 insert = insert.values(tenant, docIdBytes(reqS(r, "doc_id")), reqL(r, "topic_id"),
                         optS(r, "assigned_by"), optD(r, "similarity"), assignedAtTs,
-                        optS(r, "source_collection"), modelOf(ctx, tenant, optS(r, "source_collection")),
+                        modelOf(ctx, tenant, optS(r, "source_collection")),
                         collectionIds.get(optS(r, "source_collection")));
             }
             insert.onConflict(TOPIC_ASSIGNMENTS.TENANT_ID, TOPIC_ASSIGNMENTS.DOC_ID,
@@ -2559,8 +2451,6 @@ public final class TaxonomyRepository {
                            + " COALESCE(EXCLUDED.similarity, -1.0))", Double.class))
                   .set(TOPIC_ASSIGNMENTS.ASSIGNED_AT,
                        field("EXCLUDED.assigned_at", OffsetDateTime.class))
-                  .set(TOPIC_ASSIGNMENTS.SOURCE_COLLECTION,
-                       field("EXCLUDED.source_collection", String.class))
                   .set(TOPIC_ASSIGNMENTS.EMBEDDING_MODEL,
                        org.jooq.impl.DSL.excluded(TOPIC_ASSIGNMENTS.EMBEDDING_MODEL))
                   .set(TOPIC_ASSIGNMENTS.SOURCE_COLLECTION_ID,
@@ -2585,25 +2475,24 @@ public final class TaxonomyRepository {
         List<Map<String, Object>> deduped = new ArrayList<>(unique.values());
         deduped.sort(Comparator.comparing(r -> reqS(r, "collection")));
 
-        final int cols = 5;
+        final int cols = 4;
         final int chunkSize = Math.max(1, MAX_BATCH_PARAMS / cols);
         for (int start = 0; start < deduped.size(); start += chunkSize) {
             List<Map<String, Object>> batch = deduped.subList(start, Math.min(start + chunkSize, deduped.size()));
             var insert = ctx.insertInto(TAXONOMY_META,
-                    TAXONOMY_META.TENANT_ID, TAXONOMY_META.COLLECTION,
+                    TAXONOMY_META.TENANT_ID,
                     TAXONOMY_META.LAST_DISCOVER_DOC_COUNT, TAXONOMY_META.LAST_DISCOVER_AT,
                     TAXONOMY_META.COLLECTION_ID);
             for (var r : batch) {
                 String lastAt = optS(r, "last_discover_at");
                 OffsetDateTime lastAtTs = (lastAt != null && !lastAt.isBlank())
                     ? parseTsStrict(lastAt) : null;
-                insert = insert.values(tenant, reqS(r, "collection"),
+                insert = insert.values(tenant,
                         optI(r, "last_discover_doc_count", 0), lastAtTs, collectionIds.get(reqS(r, "collection")));
             }
             final var rowsInsert = insert;
-            final boolean byId3 = ck().byId();
-            TwinKeyUpsert.run(ctx, "taxonomy_meta", byId3 ? TwinKeyUpsert.Arbiter.ID_KEY : TwinKeyUpsert.Arbiter.NAME_KEY,
-                c -> { Field<?>[] key = byId3 ? META_ID_KEY : META_NAME_KEY; return rowsInsert.onConflict(key)
+            TwinKeyUpsert.run(ctx, "taxonomy_meta", TwinKeyUpsert.Arbiter.ID_KEY,
+                c -> { Field<?>[] key = metaKey(); return rowsInsert.onConflict(key)
                   .doUpdate()
                   .set(TAXONOMY_META.LAST_DISCOVER_DOC_COUNT,
                        field("GREATEST(nexus.taxonomy_meta.last_discover_doc_count,"
@@ -2657,7 +2546,7 @@ public final class TaxonomyRepository {
                .join(ta2).on(ta.TOPIC_ID.eq(ta2.ID))
                .join(tb2).on(tb.TOPIC_ID.eq(tb2.ID))
                .where(ta.TOPIC_ID.lt(tb.TOPIC_ID)
-                   .and(ck().differ(ta2.COLLECTION, ta2.COLLECTION_ID, tb2.COLLECTION, tb2.COLLECTION_ID)))
+                   .and(ta2.COLLECTION_ID.isDistinctFrom(tb2.COLLECTION_ID)))
                .groupBy(
                    field("LEAST(a.topic_id, b.topic_id)", Long.class),
                    field("GREATEST(a.topic_id, b.topic_id)", Long.class))
@@ -2850,8 +2739,8 @@ public final class TaxonomyRepository {
                 OffsetDateTime createdAtTs = parseTsStrict(createdAt);
                 long childId = ctx.insertInto(TOPICS,
                         TOPICS.TENANT_ID, TOPICS.LABEL, TOPICS.PARENT_ID,
-                        TOPICS.COLLECTION, TOPICS.DOC_COUNT, TOPICS.CREATED_AT, TOPICS.TERMS, TOPICS.COLLECTION_ID)
-                    .values(tenant, label, topicId, coll, 0, createdAtTs, termsJson, collectionId)
+                        TOPICS.DOC_COUNT, TOPICS.CREATED_AT, TOPICS.TERMS, TOPICS.COLLECTION_ID)
+                    .values(tenant, label, topicId, 0, createdAtTs, termsJson, collectionId)
                     .returningResult(TOPICS.ID)
                     .fetchOne()
                     .get(TOPICS.ID);
@@ -2885,7 +2774,7 @@ public final class TaxonomyRepository {
     public Map<String, Object> readRebuildOldState(String tenant, String collection) {
         return tenantScope.withTenant(tenant, ctx -> {
             // the collection's own topics by its registry id (see getLastDiscoverDocCount), by name only for a row the stamp has not reached
-            final org.jooq.Condition ownTopics = ownTopics(rowOfLabel(ctx, tenant, collection).orElse(null), collection);
+            final org.jooq.Condition ownTopics = ownTopics(rowOfLabel(ctx, tenant, collection).orElse(null));
             List<Map<String, Object>> oldTopicMap = ctx.select(
                     TOPICS.ID, TOPICS.LABEL, TOPICS.REVIEW_STATUS)
                 .from(TOPICS)
@@ -2955,7 +2844,7 @@ public final class TaxonomyRepository {
             final Long collectionId = CollectionIds.require(ctx, tenant, coll);
             // REPLACE semantics — clear old rows even when there are no new specs. The collection's own rows are found by its id (a rename
             // leaves their name column at the old label), by name only for a row the id stamp has not reached (CollectionOwnedRows)
-            final org.jooq.Condition ownTopics = ownTopics(lockedRow, coll);
+            final org.jooq.Condition ownTopics = ownTopics(lockedRow);
             ctx.deleteFrom(TOPIC_ASSIGNMENTS)
                .where(TOPIC_ASSIGNMENTS.TOPIC_ID.in(
                    select(TOPICS.ID).from(TOPICS).where(ownTopics)))
@@ -2988,10 +2877,10 @@ public final class TaxonomyRepository {
                 // review_status are deliberately dropped (display aids, first
                 // wins — same as the client dedup).
                 final var rootInsert = ctx.insertInto(TOPICS,
-                        TOPICS.TENANT_ID, TOPICS.LABEL, TOPICS.COLLECTION,
+                        TOPICS.TENANT_ID, TOPICS.LABEL,
                         TOPICS.DOC_COUNT, TOPICS.CREATED_AT, TOPICS.TERMS, TOPICS.REVIEW_STATUS,
                         TOPICS.COLLECTION_ID)
-                    .values(tenant, label, coll, 0, now, terms, reviewStatus, collectionId);
+                    .values(tenant, label, 0, now, terms, reviewStatus, collectionId);
                 // Target-less DO NOTHING (the twin-key rule): the root-label key and its id twin both arbitrate, so a racing root insert
                 // is skipped whichever key it trips, and the select below finds the winner's row.
                 Long topicId = rootInsert
@@ -3001,7 +2890,7 @@ public final class TaxonomyRepository {
                 if (topicId == null) {
                     topicId = ctx.select(TOPICS.ID).from(TOPICS)
                         .where(TOPICS.TENANT_ID.eq(tenant),
-                               ownTopics(lockedRow, coll),
+                               ownTopics(lockedRow),
                                TOPICS.LABEL.eq(label),
                                TOPICS.PARENT_ID.isNull())
                         .fetchOne(TOPICS.ID);
@@ -3034,10 +2923,9 @@ public final class TaxonomyRepository {
                             TOPIC_ASSIGNMENTS.DOC_ID,
                             TOPIC_ASSIGNMENTS.TOPIC_ID,
                             TOPIC_ASSIGNMENTS.ASSIGNED_BY,
-                            TOPIC_ASSIGNMENTS.SOURCE_COLLECTION,
                             TOPIC_ASSIGNMENTS.EMBEDDING_MODEL,
                             TOPIC_ASSIGNMENTS.SOURCE_COLLECTION_ID)
-                       .values(tenant, docIdBytes(e.getKey()), topicIds.get(specIndex), "manual", coll,
+                       .values(tenant, docIdBytes(e.getKey()), topicIds.get(specIndex), "manual",
                                modelOf(ctx, tenant, coll), collectionId)
                        .onConflict(
                            TOPIC_ASSIGNMENTS.TENANT_ID,
@@ -3045,7 +2933,6 @@ public final class TaxonomyRepository {
                            TOPIC_ASSIGNMENTS.TOPIC_ID)
                        .doUpdate()
                        .set(TOPIC_ASSIGNMENTS.ASSIGNED_BY, "manual")
-                       .set(TOPIC_ASSIGNMENTS.SOURCE_COLLECTION, coll)
                        .set(TOPIC_ASSIGNMENTS.EMBEDDING_MODEL, modelOf(ctx, tenant, coll))
                        .set(TOPIC_ASSIGNMENTS.SOURCE_COLLECTION_ID, collectionId)
                        .execute();
@@ -3097,7 +2984,7 @@ public final class TaxonomyRepository {
             final Long collectionId = CollectionIds.require(ctx, tenant, coll);
             int existing = ctx.selectCount()
                 .from(TOPICS)
-                .where(ownTopics(lockedRow, coll))
+                .where(ownTopics(lockedRow))
                 .fetchOne(0, Integer.class);
             if (existing > 0) {
                 log.info("discover_skip_existing collection={} existing_topics={}",
@@ -3130,9 +3017,9 @@ public final class TaxonomyRepository {
                 // union-merge); its terms are deliberately dropped (display
                 // aid, first wins — same as the client dedup).
                 final var rootInsert = ctx.insertInto(TOPICS,
-                        TOPICS.TENANT_ID, TOPICS.LABEL, TOPICS.COLLECTION,
+                        TOPICS.TENANT_ID, TOPICS.LABEL,
                         TOPICS.DOC_COUNT, TOPICS.CREATED_AT, TOPICS.TERMS, TOPICS.COLLECTION_ID)
-                    .values(tenant, label, coll, 0, now, terms, collectionId);
+                    .values(tenant, label, 0, now, terms, collectionId);
                 // Target-less DO NOTHING (the twin-key rule): the root-label key and its id twin both arbitrate, so a racing root insert
                 // is skipped whichever key it trips, and the select below finds the winner's row.
                 Long topicId = rootInsert
@@ -3142,7 +3029,7 @@ public final class TaxonomyRepository {
                 if (topicId == null) {
                     topicId = ctx.select(TOPICS.ID).from(TOPICS)
                         .where(TOPICS.TENANT_ID.eq(tenant),
-                               ownTopics(lockedRow, coll),
+                               ownTopics(lockedRow),
                                TOPICS.LABEL.eq(label),
                                TOPICS.PARENT_ID.isNull())
                         .fetchOne(TOPICS.ID);
@@ -3192,9 +3079,8 @@ public final class TaxonomyRepository {
         final String model = modelOf(ctx, tenant, sourceCollection);
         // RDR-229 P3.1 stage 2b: and one id, the source collection's, read in this transaction.
         final Long sourceId = CollectionIds.require(ctx, tenant, sourceCollection);
-        // 7 bind params per row (RDR-194 D1/P3b, nexus-tk070.p3b: source_collection
-        // added; RDR-225: embedding_model; RDR-229 P3.1: source_collection_id) → 4000 rows = 28000 params, still
-        // under PG's Int16 Bind-message parameter-count limit of 32767 (5000 rows would be 35000). (A topic with
+        // 6 bind params per row (RDR-225: embedding_model; RDR-229 P3.1: source_collection_id; P4.1 A3b: no name column) → 4000 rows =
+        // 24000 params, still under PG's Int16 Bind-message parameter-count limit of 32767 (5000 rows would be 30000). (A topic with
         // >4000 docs fires the trigger ceil(N/4000) times — still vastly better than per-row;
         // realistic topics are hundreds to low-thousands.)
         final int MAX_ROWS = 4000;
@@ -3203,10 +3089,10 @@ public final class TaxonomyRepository {
             var insert = ctx.insertInto(TOPIC_ASSIGNMENTS,
                     TOPIC_ASSIGNMENTS.TENANT_ID, TOPIC_ASSIGNMENTS.DOC_ID,
                     TOPIC_ASSIGNMENTS.TOPIC_ID, TOPIC_ASSIGNMENTS.ASSIGNED_BY,
-                    TOPIC_ASSIGNMENTS.SOURCE_COLLECTION, TOPIC_ASSIGNMENTS.EMBEDDING_MODEL,
+                    TOPIC_ASSIGNMENTS.EMBEDDING_MODEL,
                     TOPIC_ASSIGNMENTS.SOURCE_COLLECTION_ID);
             for (String docId : batch) {
-                insert = insert.values(tenant, docIdBytes(docId), topicId, assignedBy, sourceCollection, model,
+                insert = insert.values(tenant, docIdBytes(docId), topicId, assignedBy, model,
                         sourceId);
             }
             insert.onConflict(TOPIC_ASSIGNMENTS.TENANT_ID, TOPIC_ASSIGNMENTS.DOC_ID,

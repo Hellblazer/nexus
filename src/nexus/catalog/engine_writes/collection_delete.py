@@ -28,6 +28,7 @@ from typing import Any
 import structlog
 
 from nexus.catalog.rdr229.collection_row_census import _label_clash
+from nexus.db.rows.registry_rows import is_tombstone
 
 _log = structlog.get_logger(__name__)
 
@@ -138,7 +139,8 @@ def refusal_of(exc: BaseException) -> CollectionDeleteRefusedError | None:
     ``collection_label_ambiguous`` answers to a delete, read by status AND ``reason`` (a 409 is also ``collection_busy``), else None.
     A body missing what the error names is not turned into it: the caller keeps its generic failure."""
     from nexus.db.engine_reasons import (  # noqa: PLC0415 — deferred: keeps this module a leaf for the CLI boundary
-        COLLECTION_LABEL_AMBIGUOUS_REASON, COLLECTION_SUPERSEDED_REASON, UNKNOWN_COLLECTION_ID_REASON, error_reason)
+        COLLECTION_LABEL_AMBIGUOUS_REASON, COLLECTION_SUPERSEDED_REASON, RETIRED_NO_SUCCESSOR_REASON, UNKNOWN_COLLECTION_ID_REASON,
+        error_reason)
 
     status, body = _body_of(exc)
     if not isinstance(body, dict):
@@ -148,7 +150,7 @@ def refusal_of(exc: BaseException) -> CollectionDeleteRefusedError | None:
         return UnknownCollectionIdError(body["collection_id"])
     if status != 409:
         return None
-    if reason == COLLECTION_SUPERSEDED_REASON and isinstance(body.get("collection"), str):
+    if reason in (COLLECTION_SUPERSEDED_REASON, RETIRED_NO_SUCCESSOR_REASON) and isinstance(body.get("collection"), str):
         succ, succ_id = body.get("superseded_by"), body.get("successor_collection_id")
         cid = body.get("collection_id")
         return SupersededCollectionDeleteError(body["collection"], cid if _is_id(cid) else None,
@@ -176,7 +178,7 @@ def delete_by_id(cat: Any, collection_id: int) -> dict[str, Any]:
 
 def _is_live(row: dict[str, Any]) -> bool:
     """A row a successor can be: not superseded and not in the ``retired`` lifecycle state."""
-    return not row.get("superseded_by") and row.get("lifecycle_state") != "retired"
+    return not is_tombstone(row) and row.get("lifecycle_state") != "retired"
 
 
 def _live_successor(rows: list[dict[str, Any]], row: dict[str, Any]) -> dict[str, Any] | None:
@@ -208,7 +210,7 @@ def check_label_deletable(rows: list[dict[str, Any]], label: str) -> None:
     ``nx collection delete SRC``), a cycle. So does a label with no row at all (a T3 orphan with no registry row) and one with exactly
     one live row."""
     held = [r for r in rows if r.get("name") == label]
-    live = [r for r in held if not r.get("superseded_by")]
+    live = [r for r in held if not is_tombstone(r)]
     if _label_clash(live)["clashing_names"]:
         raise AmbiguousCollectionLabelError(label, sorted((r.get("collection_id") for r in live), key=lambda i: (i is None, i or 0)))
     if held and not live:

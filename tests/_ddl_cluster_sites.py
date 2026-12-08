@@ -25,8 +25,9 @@ file", so renaming a function or reflowing the script changes no key), with the 
 
 ``COUNTED`` are the sites whose cluster the counter reads; every other start site is in the ``[uncounted]`` table of
 ``tests/ddl_uncounted_clusters.toml`` with how many times it occurs, and the ``sh_nx_init`` commands are in
-``[provisioning]``. A new site that is in no table fails ``tests/test_ddl_uncounted_clusters_lint.py``: it must be
-counted or listed on purpose.
+``[provisioning]``. Below 78 start sites, a new or vanished site is a report item in ``tests/test_ddl_uncounted_clusters_lint.py``
+naming the entry to add or remove (above 78 the census fails): read it through the counter or list it on purpose. A Python start site with
+no traced ``pg_data_tempdir`` still fails the provenance guard.
 
 The figure is a STATIC CENSUS OF CALL SITES, labelled "uncounted cluster start sites" wherever it prints, followed by
 "+ N product-provisioning commands (sh_nx_init, counted apart)". It is not a count of clusters that ran (it is the same
@@ -284,10 +285,12 @@ _SUBPROCESS_CALLS = frozenset({
     "run", "Popen", "check_call", "check_output", "call", "create_subprocess_exec", "create_subprocess_shell",
 })
 
-#: Ceilings on the exceptions table: it may only shrink. ``disk_required`` held the five nested-pgdata
-#: ``provision()`` files until nexus-0ajjm taught the owner-record sweep a nested ``postmaster.pid`` and moved them
-#: to the helper; it is empty. ``not_a_cluster`` is the files that name initdb / ``provision`` but never run a
-#: postmaster. Raising either number is a decision to make on purpose, in a diff a reviewer reads.
+#: The exceptions table. ``disk_required`` held the five nested-pgdata ``provision()`` files until nexus-0ajjm taught the
+#: owner-record sweep a nested ``postmaster.pid`` and moved them to the helper; it is empty and its ceiling stays 0 (a real
+#: cluster on the CI host's disk is a defect, not a count). ``not_a_cluster`` is the files that name initdb / ``provision`` but
+#: never run a postmaster: its size is report mode (RDR-258 Phase 0 step 5, nexus-2jomg.1): ``NOT_A_CLUSTER_BASELINE`` is today's
+#: 9 entries, the number each run reports against, and ``NOT_A_CLUSTER_ALARM_LINE`` is Sam's line, 11 (2026-12-04, T2
+#: ``nexus/sam-ruling-rdr258-phase0-first-report-2026-12-04``, line 4); the check fails only above it.
 #: The six files whose clusters come from ``pg_provision.provision(config_dir)`` (nexus-0ajjm): ``config_dir`` is a
 #: ``pg_data_tempdir`` dir, the cluster sits at ``<config_dir>/postgres`` and the owner-record sweep reads that. ONE
 #: definition: the lint test and ``tests/test_integration_pg_cluster.py`` (the conf census) both read it. Repo-relative.
@@ -299,7 +302,8 @@ PROVISION_DRIVEN: tuple[str, ...] = (
     "tests/db/test_pg_scram_auth.py",
     "tests/daemon/test_storage_service_daemon_pg_monitor_backfill.py",
 )
-NOT_A_CLUSTER_CEILING = 9
+NOT_A_CLUSTER_BASELINE = 9
+NOT_A_CLUSTER_ALARM_LINE = 11
 DISK_REQUIRED_CEILING = 0
 
 #: Names pytest hands a test as a directory: a ``provision()`` on one is a new cluster on disk, never a dir a
@@ -765,7 +769,7 @@ def exceptions(path: Path = EXCEPTIONS) -> tuple[dict[str, str], dict[str, str]]
 def provenance_problems(
     repo: Path = REPO,
     exceptions_path: Path | None = None,
-    ceilings: tuple[int, int] = (NOT_A_CLUSTER_CEILING, DISK_REQUIRED_CEILING),
+    disk_ceiling: int = DISK_REQUIRED_CEILING,
 ) -> list[str]:
     """Everything wrong with where test clusters get their data directory. Empty means clean.
 
@@ -785,9 +789,11 @@ def provenance_problems(
        ``provision(h())`` is one traced use.
     4. A listed file that is gone, whose reason is not a sentence, whose ``disk_required`` reason names no
        bead, or that has no cluster start, ``provision`` or ``_init_cluster`` CALL left (the AST decides, so a
-       word in a docstring or comment keeps nothing alive).
+       word in a docstring or comment keeps nothing alive). For ``not_a_cluster`` the gone file and the call
+       left are report items, not problems (RDR-258): see ``stale_not_a_cluster`` in the lint test.
     5. A file listed under both tables.
-    6. A table longer than its ceiling.
+    6. ``disk_required`` longer than its ceiling (0). The ``not_a_cluster`` count is not here: it is report mode, judged by
+       ``test_the_not_a_cluster_count_is_within_its_alarm_line`` against ``NOT_A_CLUSTER_ALARM_LINE``.
     """
     ex_path = exceptions_path or (repo / "tests" / EXCEPTIONS.name)
     not_cluster, disk = exceptions(ex_path)
@@ -847,25 +853,23 @@ def provenance_problems(
             )
     has_call = census_files | {u.file for u in uses}
     for table, entries in (("not_a_cluster", not_cluster), ("disk_required", disk)):
+        stale_is_a_report_item = table == "not_a_cluster"  # RDR-258: ``stale_not_a_cluster`` in the lint test lists them
         for f, reason in sorted(entries.items()):
             if not (repo / f).is_file():
-                problems.append(f"{table}: {f} no longer exists")
+                if not stale_is_a_report_item:
+                    problems.append(f"{table}: {f} no longer exists")
                 continue
             if len(reason.split()) < 4 or len(reason.strip()) < 20:
                 problems.append(f"{table}: {f} has no real reason ({reason!r})")
             if table == "disk_required" and not _BEAD_ID.search(reason):
                 problems.append(f"{table}: {f} names no bead in its reason; name the follow-up that drains it")
-            if f not in has_call:
+            if f not in has_call and not stale_is_a_report_item:
                 problems.append(f"{table}: {f} has no cluster start, provision() or _init_cluster() call left to except")
-    for table, entries, ceiling in (
-        ("not_a_cluster", not_cluster, ceilings[0]),
-        ("disk_required", disk, ceilings[1]),
-    ):
-        if len(entries) > ceiling:
-            problems.append(
-                f"{table}: {len(entries)} entries exceed the ceiling {ceiling}; the table may only shrink "
-                f"(NOT_A_CLUSTER_CEILING / DISK_REQUIRED_CEILING in tests/{Path(__file__).name} are raised on purpose, in a reviewed diff)"
-            )
+    if len(disk) > disk_ceiling:
+        problems.append(
+            f"disk_required: {len(disk)} entries exceed the ceiling {disk_ceiling}; a real cluster on the CI host's disk is raised "
+            f"on purpose (DISK_REQUIRED_CEILING in tests/{Path(__file__).name}), in a reviewed diff"
+        )
     return problems
 
 
@@ -922,8 +926,9 @@ def render(sites: Counter[str]) -> str:
         "# as `+ M product-provisioning commands (sh_nx_init, counted apart)`: an `nx init` provisions the product's own",
         "# cluster, so it is never added into N. Both are call sites, not clusters: one Python cluster usually counts",
         "# twice (its <module>::initdb and its pg_instance::pg_ctl_start). Shell sites are keyed by file and kind, with the",
-        "# per-file count. tests/test_ddl_uncounted_clusters_lint.py fails when this file and the tree differ, in either",
-        "# direction.",
+        "# per-file count. Below 78 sites, tests/test_ddl_uncounted_clusters_lint.py reports a new or vanished site as a note",
+        "# naming the entry to add or remove (above 78 it fails); a Python start site with no traced pg_data_tempdir still fails",
+        "# its provenance guard.",
         "#",
         "# Scanned: tests/**/*.py and scripts/**/*.py (pg_ctl_start, initdb, docker_run of a postgres/pgvector image),",
         "# tests/e2e/**/*.sh (sh_pg_ctl_start, sh_initdb, sh_docker_run, sh_nx_init) and the jOOQ code generator's runner.",

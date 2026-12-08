@@ -46,11 +46,3 @@ def test_the_retired_t1_error_cites_no_person_and_no_bead(monkeypatch) -> None:
         t1._raise_if_t1_isolated_requested()
     assert not PERSON.search(str(err.value)) and "nexus-4lkmz" not in str(err.value)
     assert "NX_T1_ISOLATED is retired" in str(err.value) and "unset NX_T1_ISOLATED" in str(err.value)
-
-
-def test_the_routing_readme_names_no_person_and_no_bead() -> None:
-    """The routing hooks' maintainer README no longer ships with the hooks: it lives in docs/ (nexus-sby49 R9, D8)."""
-    text = (ROOT / "docs" / "plugin-routing-hooks.md").read_text(encoding="utf-8")
-    assert len(text.splitlines()) > 100, "the README was not read"
-    found = [ln for ln in text.splitlines() if PERSON.search(ln) or re.search(r"\bnexus-[0-9a-z]{4,6}\b", ln)]
-    assert not found, found

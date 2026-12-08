@@ -52,6 +52,9 @@ class NoteUriMoveTest {
     HikariDataSource svcDs;
     TenantScope tenantScope;
     CatalogRepository catalogRepo;
+    /** RDR-229 P4.0 stage B: the repositories a rename runs on (gate 3 read as latched, the rename ready), over the store {@link #startAll} latched. */
+    CatalogRepository latchedCatalogRepo;
+    AspectRepository latchedAspectRepo;
     AspectRepository aspectRepo;
     PgVectorRepository vecRepo;
 
@@ -60,6 +63,9 @@ class NoteUriMoveTest {
         pg = PgContainerHelper.start();
         try (Connection su = pg.createConnection("")) {
             PgContainerHelper.applyProductSchema(su);
+            // the name path is retired: a rename is the one-row rename, past the gate 3 latch
+            su.setAutoCommit(true);
+            LatchedRename.latch(DSL.using(su, SQLDialect.POSTGRES), false);   // production shape: the chunk name keys stay until P4.1
         }
         try (Connection su = pg.createConnection("")) {
             PgContainerHelper.bootstrapServiceRole(su, SVC_ROLE, SVC_PASS);
@@ -74,6 +80,8 @@ class NoteUriMoveTest {
         tenantScope = new TenantScope(svcDs);
         catalogRepo = new CatalogRepository(tenantScope);
         aspectRepo = new AspectRepository(tenantScope);
+        latchedCatalogRepo = new CatalogRepository(tenantScope, () -> true, LatchedRename.guard());
+        latchedAspectRepo = new AspectRepository(tenantScope, () -> true, LatchedRename.guard());
         var embedder = new PgVectorRepositoryContractTest.FakeEmbedder(384);
         vecRepo = new PgVectorRepository(tenantScope, embedder, embedder);
     }
@@ -199,8 +207,11 @@ class NoteUriMoveTest {
         seedAspect("rn-note", oldName, "src/n.md", "nx-note://" + oldName + "/src/n.md");
         seedHighlight("rn-note", oldName, "nx-note://" + oldName + "/n");
 
-        catalogRepo.renameCollection(TENANT, oldName, newName);
+        long id = idOf(oldName);
 
+        latchedCatalogRepo.renameCollection(TENANT, oldName, newName);
+
+        assertThat(idOf(newName)).as("the one-row rename keeps the collection's id").isEqualTo(id);
         assertThat(docUri("rn-note")).isEqualTo("nx-note://" + newName + "/n");
         assertThat(docUri("rn-legacy")).as("P2.10: the chroma:// spelling is left on its old segment")
             .isEqualTo("chroma://" + oldName + "/l");
@@ -219,11 +230,13 @@ class NoteUriMoveTest {
         seedNote("rnc-mover", oldName, "nx-note://" + oldName + "/t");
         seedNote("rnc-holder", elsewhere, "nx-note://" + newName + "/t");
 
-        assertThatThrownBy(() -> catalogRepo.renameCollection(TENANT, oldName, newName))
+        assertThatThrownBy(() -> latchedCatalogRepo.renameCollection(TENANT, oldName, newName))
             .isInstanceOfSatisfying(CatalogRepository.SourceUriCollision.class,
                 e -> assertThat(e.holder()).isEqualTo("rnc-holder"));
         assertThat(docUri("rnc-mover")).isEqualTo("nx-note://" + oldName + "/t");
         assertThat(physicalCollection("rnc-mover")).isEqualTo(oldName);
+        assertThat(idOf(oldName)).as("nothing was renamed: the old label is still the registry row's").isPositive();
+        assertThat(labelOfId(idOf(oldName))).isEqualTo(oldName);
     }
 
     // ── collection update (Test Plan row 555, nexus-bivz3.3) ──────────────────
@@ -335,12 +348,16 @@ class NoteUriMoveTest {
 
     // ── bivz3 fix round 1 ─────────────────────────────────────────────────────
 
-    /** Test Plan row 558: an aspect or highlight rename does not rewrite a note's URI (Gap 4). */
+    /**
+     * Test Plan row 558: an aspect or highlight rename does not rewrite a note's URI (Gap 4). RDR-229 P4.0 stage B: from the latch the per-store
+     * rename is a no-op after the registry's own rename (the one-row rename rewrites no child row), so the registry row is renamed in place first,
+     * as the one-row rename leaves it, and the per-store verbs then change nothing: the three URIs stay byte-identical, and so does the name column.
+     */
     @Test
     void aspectAndHighlightRename_leaveEveryUriByteIdentical() throws Exception {
         String a = coll("ar-a");
         String b = coll("ar-b");
-        register(a, b);
+        register(a);
         seedNote("ar-note", a, "nx-note://" + a + "/the-title");
         seedAspect("ar-note", a, "notes/other-path.md", "nx-note://" + a + "/notes/other-path.md");
         seedHighlight("ar-note", a, "nx-note://" + a + "/the-title");
@@ -348,14 +365,24 @@ class NoteUriMoveTest {
         String aspectBefore = aspectUri("ar-note");
         String highlightBefore = highlightUri("ar-note");
         assertThat(aspectBefore).as("fixture: the aspect URI is not the catalog URI").isNotEqualTo(docBefore);
+        long id = idOf(a);
+        try (Connection su = pg.createConnection("")) {
+            su.setAutoCommit(true);
+            assertThat(DSL.using(su, SQLDialect.POSTGRES).update(dev.nexus.service.jooq.nexus.Tables.CATALOG_COLLECTIONS)
+                .set(dev.nexus.service.jooq.nexus.Tables.CATALOG_COLLECTIONS.NAME, b)
+                .where(dev.nexus.service.jooq.nexus.Tables.CATALOG_COLLECTIONS.TENANT_ID.eq(TENANT)
+                    .and(dev.nexus.service.jooq.nexus.Tables.CATALOG_COLLECTIONS.NAME.eq(a))).execute())
+                .as("setup: the registry row took its new label, as the one-row rename leaves it").isEqualTo(1);
+        }
+        assertThat(idOf(b)).isEqualTo(id);
 
-        assertThat(aspectRepo.renameAspectCollection(TENANT, a, b)).isEqualTo(1);
-        assertThat(aspectRepo.renameHighlightsCollection(TENANT, a, b)).isEqualTo(1);
+        assertThat(latchedAspectRepo.renameAspectCollection(TENANT, a, b)).as("a no-op: no aspect row is rewritten").isZero();
+        assertThat(latchedAspectRepo.renameHighlightsCollection(TENANT, a, b)).as("a no-op: no highlight row is rewritten").isZero();
 
         assertThat(docUri("ar-note")).isEqualTo(docBefore);
         assertThat(aspectUri("ar-note")).isEqualTo(aspectBefore);
         assertThat(highlightUri("ar-note")).isEqualTo(highlightBefore);
-        assertThat(aspectCollection("ar-note")).as("the rename did run").isEqualTo(b);
+        assertThat(aspectCollection("ar-note")).as("the per-store rename moved nothing: the name column keeps the old label").isEqualTo(a);
     }
 
     /** Critique S7: a tombstoned mover is not a collision; catalog-016 constrains live rows only. */
@@ -369,7 +396,7 @@ class NoteUriMoveTest {
         tombstone("rt-dead");
         seedNote("rt-holder", elsewhere, "nx-note://" + newName + "/t");
 
-        catalogRepo.renameCollection(TENANT, oldName, newName);
+        latchedCatalogRepo.renameCollection(TENANT, oldName, newName);
 
         assertThat(docUri("rt-dead")).isEqualTo("nx-note://" + newName + "/t");
         assertThat(docUri("rt-holder")).isEqualTo("nx-note://" + newName + "/t");
@@ -506,6 +533,16 @@ class NoteUriMoveTest {
     private String headHash(String tumbler) {
         return tenantScope.withTenant(TENANT, ctx -> ctx.select(CATALOG_DOCUMENTS.HEAD_HASH)
             .from(CATALOG_DOCUMENTS).where(CATALOG_DOCUMENTS.TUMBLER.eq(tumbler)).fetchOne(0, String.class));
+    }
+
+    private long idOf(String label) {
+        return tenantScope.withTenant(TENANT, ctx -> dev.nexus.service.db.CollectionIds.require(ctx, TENANT, label));
+    }
+
+    private String labelOfId(long id) {
+        return tenantScope.withTenant(TENANT, ctx -> ctx.select(dev.nexus.service.jooq.nexus.Tables.CATALOG_COLLECTIONS.NAME)
+            .from(dev.nexus.service.jooq.nexus.Tables.CATALOG_COLLECTIONS)
+            .where(dev.nexus.service.jooq.nexus.Tables.CATALOG_COLLECTIONS.COLLECTION_ID.eq(id)).fetchOne(0, String.class));
     }
 
     private static String coll(String slug) {

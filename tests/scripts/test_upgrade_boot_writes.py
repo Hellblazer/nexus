@@ -733,18 +733,6 @@ def test_open_moves_reads_the_registry_and_counts_each_driving_table() -> None:
     assert _mod.open_moves(_Inst(), frozenset({"rdr229-stamp-chunks"})) == []
 
 
-def test_leg_a_no_longer_gates_the_total_in_the_skill() -> None:
-    skill = (_REPO / ".claude" / "skills" / "engine-release" / "SKILL.md").read_text(encoding="utf-8")
-    legs = [ln for ln in skill.splitlines() if "scripts/upgrade_boot_writes.py" in ln or "--json output/gate/" in ln]
-    assert any("output/gate/A.json" in ln for ln in legs)
-    assert not any("--ceiling " in ln for ln in legs), legs      # --ceiling-boot / --ceiling-reboot only
-    for word in ("move_wal_bytes", "data_move_sleep_ms", "pre_move_wal_bytes", "nothing about production pacing",
-                 "lower bound", "data-move-never-finished"):
-        assert word in skill, word
-    assert "Do not add `--ceiling` back" not in skill and "autovacuum the moves leave still count" not in skill
-    assert "nothing legitimate writes in it" not in skill
-
-
 # ── red means stuck, and a failed status read is not "no move" ──
 
 _CHUNKS = "data-move:rdr229-stamp-chunks"

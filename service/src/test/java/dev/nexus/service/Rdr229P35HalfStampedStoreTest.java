@@ -20,10 +20,11 @@ import java.time.OffsetDateTime;
  *
  * <p>The state is made with the engine's own move machinery: the worker starts after the walk, the {@code chunks} stamp move is paused
  * ({@code paused_at}) and the others complete, so the store is half stamped in the sense the completion check counts (gate 1 does not hold). In
- * that state the listing and a rename return what they returned before the cut: the rename is the fourteen-table name path and the registry gives the
- * collection a new id. The move is then resumed and the stamp completes, but the engine is still in boot 1 and still does not read by the id: gate 3
- * waits for changesets {@code vectors-078-8} and {@code vectors-084-1..3}, which the first walk skipped, so a rename is still the name path. Only the
- * restart (the boot after the stamp moves complete) latches gate 3; from there the drop move runs and the rename is the one-row path, the id surviving.
+ * that state the listing returns what it returned before the cut, and a rename is refused: RDR-229 P4.0 stage B (nexus-p2m1x.34, 2fdc665c47) retired
+ * the name path, so before the latch a rename answers 409 {@code rename_refused} naming {@code gate3_latch} and changes nothing (RenameGuard). The move
+ * is then resumed and the stamp completes, but the engine is still in boot 1 and gate 3 has not latched: it waits for changesets {@code vectors-078-8}
+ * and {@code vectors-084-1..3}, which the first walk skipped, so a rename is still refused. Only the restart (the boot after the stamp moves complete)
+ * latches gate 3; from there the drop move runs and the rename is the one-row path, the id surviving.
  *
  * <p>Not covered here: search, and the readers' own switch to the id. The harness engine has no vector repository ({@code has_pgvector=false}), and the
  * rename path observes the latch row, not the readers. Both are pinned at the repository, where they can run: {@code Rdr229P35cSearchByIdIntegrationTest},
@@ -52,7 +53,7 @@ class Rdr229P35HalfStampedStoreTest {
     }
 
     @Test
-    void aHalfStampedStore_listsAndRenamesAsBeforeTheCut_andReadsByTheIdOnlyAfterTheRestartLatchesGate3() throws Exception {
+    void aHalfStampedStore_listsAsBeforeTheCut_refusesARenameUntilTheLatch_andRenamesOneRowAfterTheRestartLatchesGate3() throws Exception {
         try (var engine = new Rdr229RenameEngine().workerAtBoot(false)) {
             engine.boot();
             setPaused(engine, true);
@@ -77,12 +78,11 @@ class Rdr229P35HalfStampedStoreTest {
 
             var renamed = engine.rename(token, old, neu);
 
-            assertThat(renamed.status()).as("a rename before gate 3 is the name path, as before the cut: " + renamed).isEqualTo(200);
-            assertThat(engine.<Long>su(ctx -> Rdr229RenameChecks.registryId(ctx, tenant, neu)))
-                .as("the name path gives the collection a new id").isNotNull().isNotEqualTo(idBefore);
-            assertThat(engine.<Long>su(ctx -> Rdr229RenameChecks.naming(ctx, tenant, "chunks", "collection", neu))).as("the chunks were rewritten").isPositive();
-            assertThat(engine.<Long>su(ctx -> Rdr229RenameChecks.naming(ctx, tenant, "chunks", "collection", old))).isZero();
-            assertThat(engine.call("GET", "/v1/catalog/collections/list", token, null).body()).as("the listing names the new label").contains(neu);
+            assertThat(renamed.status()).as("a rename before gate 3 is refused, there is no name path: " + renamed).isEqualTo(409);
+            assertThat(engine.body(renamed).path("missing").asText()).as("the refusal names the latch").isEqualTo("gate3_latch");
+            assertThat(engine.<Long>su(ctx -> Rdr229RenameChecks.registryId(ctx, tenant, old))).as("the refused rename changed nothing").isEqualTo(idBefore);
+            assertThat(engine.<Long>su(ctx -> Rdr229RenameChecks.registryId(ctx, tenant, neu))).isNull();
+            assertThat(engine.call("GET", "/v1/catalog/collections/list", token, null).body()).as("the listing still names the old label").contains(old);
 
             // the stamp resumes and completes: still boot 1, and gate 3 still cannot hold (the changesets its id indexes wait for were skipped by this walk)
             setPaused(engine, false);
@@ -99,9 +99,9 @@ class Rdr229P35HalfStampedStoreTest {
                 return null;
             });
             var again = engine.rename(token, second, coll("p35half2", 2));
-            assertThat(again.status()).as("boot 1, stamp complete: the engine does not read by the id yet, the rename is still the name path: " + again)
-                .isEqualTo(200);
-            assertThat(engine.body(again).path("ids_stable").asBoolean(true)).isFalse();
+            assertThat(again.status()).as("boot 1, stamp complete: gate 3 has not latched, the rename is still refused: " + again)
+                .isEqualTo(409);
+            assertThat(engine.body(again).path("missing").asText()).isEqualTo("gate3_latch");
 
             // the restart: the boot after the stamp moves complete latches gate 3
             engine.workerAtBoot(true);
@@ -110,7 +110,7 @@ class Rdr229P35HalfStampedStoreTest {
                 () -> engine.completion().gate3Latched() && engine.readiness().filter(Missing.NONE::equals).isPresent()))
                 .as("boot 2: gate 3 latched and the drop move done [" + engine.completion().gate3Why() + "; readiness "
                     + engine.readiness().map(Object::toString).orElse("?") + "]").isTrue();
-            assertThat(engine.call("GET", "/v1/catalog/collections/list", token, null).body()).as("the listing still works").contains(neu);
+            assertThat(engine.call("GET", "/v1/catalog/collections/list", token, null).body()).as("the listing still works").contains(old);
             String third = coll("p35half3", 1);
             engine.su(ctx -> {
                 Rdr229RenameSeeds.chunksAndRing(ctx, tenant, third);

@@ -105,10 +105,10 @@ public final class IdKeyIndexProbe {
     private static List<Row> uniqueIdIndexes(DSLContext ctx, Rel rel, Key key) {
         Field<String> def = DSL.function(DSL.name("pg_catalog", "pg_get_indexdef"), String.class, col("i", "indexrelid"));
         Field<String> conname = DSL.field(DSL.select(text("k", "conname")).from(CONSTRAINT.as("k"))
-            .where(col("k", "conindid").eq(col("i", "indexrelid"))).and(text("k", "contype").eq(DSL.inline("u"))).limit(1));
+            .where(col("k", "conindid").eq(col("i", "indexrelid"))).and(text("k", "contype").in(DSL.inline("u"), DSL.inline("p"))).limit(1));
         Field<Long> conparent = DSL.field(DSL.select(col("k2", "conparentid").cast(SQLDataType.BIGINT))
             .from(CONSTRAINT.as("k2"))
-            .where(col("k2", "conindid").eq(col("i", "indexrelid"))).and(text("k2", "contype").eq(DSL.inline("u"))).limit(1));
+            .where(col("k2", "conindid").eq(col("i", "indexrelid"))).and(text("k2", "contype").in(DSL.inline("u"), DSL.inline("p"))).limit(1));
         Field<String> parentIdx = DSL.field(DSL.select(DSL.concat(text("pn", "nspname"), DSL.inline("."), text("pc", "relname")))
             .from(INHERITS.as("ih"))
             .join(CLASS.as("pc")).on(col("pc", "oid").eq(col("ih", "inhparent")))

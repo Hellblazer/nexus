@@ -610,6 +610,7 @@ class Rdr229P35bGcFunctionsIntegrationTest {
             PgContainerHelper.dropConstraint(su, CHUNKS, "chunks_collection_id_check");
             PgContainerHelper.dropConstraint(su, CHUNKS, "chunks_collection_id_not_null");
             PgContainerHelper.dropConstraint(su, CATALOG_DOCUMENT_CHUNKS, "catalog_document_chunks_collection_id_check");
+            PgContainerHelper.dropConstraint(su, CATALOG_DOCUMENT_CHUNKS, "catalog_document_chunks_collection_id_not_null");   // vectors-088 (RDR-229 P4.1 step 0, A1); the re-add puts it back
             ctx.update(CHUNKS).setNull(CHUNKS.COLLECTION_ID).where(CHUNKS.TENANT_ID.eq(tenant)).and(chunkWhere).execute();
             if (manifestWhere != null) {
                 ctx.update(CATALOG_DOCUMENT_CHUNKS).setNull(CATALOG_DOCUMENT_CHUNKS.COLLECTION_ID)

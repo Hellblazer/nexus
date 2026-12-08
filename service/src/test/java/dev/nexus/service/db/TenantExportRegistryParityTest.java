@@ -47,7 +47,19 @@ class TenantExportRegistryParityTest {
      */
     static final Set<String> ID_SHAPED_TYPES = Set.of("bigint", "bigint[]", "jsonb");
 
-    record LiveColumn(String name, String type, String defaultExpr, String identity, String generated) {
+    /**
+     * {@code notNullGuaranteed}: the column is NOT NULL, or a validated {@code CHECK (col IS NOT NULL)} covers it (RDR-229 P4.1, Q1: the
+     * wording under which a UNIQUE key may stand in for the primary key). A planted column that does not say defaults to true.
+     */
+    record LiveColumn(String name, String type, String defaultExpr, String identity, String generated, boolean notNullGuaranteed) {
+        LiveColumn(String name, String type, String defaultExpr, String identity, String generated) {
+            this(name, type, defaultExpr, identity, generated, true);
+        }
+
+        LiveColumn withNotNullGuaranteed(boolean value) {
+            return new LiveColumn(name, type, defaultExpr, identity, generated, value);
+        }
+
         boolean serial() {
             return (defaultExpr != null && defaultExpr.startsWith("nextval("))
                 || "a".equals(identity) || "d".equals(identity);
@@ -61,8 +73,16 @@ class TenantExportRegistryParityTest {
         }
     }
 
+    /**
+     * {@code uniqueKeys}: the columns of each UNIQUE constraint of the table (never a partial index), in key order. A table with no
+     * primary key is keyed by one of them (RDR-229 P4.1: {@code chunks} after Q1 has no PK; its id UNIQUE is the row key).
+     */
     record LiveTable(String name, Map<String, LiveColumn> columns, List<String> primaryKey,
-                     List<LiveFk> foreignKeys, Map<String, String> triggers) {
+                     List<LiveFk> foreignKeys, Map<String, String> triggers, List<List<String>> uniqueKeys) {
+        LiveTable(String name, Map<String, LiveColumn> columns, List<String> primaryKey, List<LiveFk> foreignKeys,
+                  Map<String, String> triggers) {
+            this(name, columns, primaryKey, foreignKeys, triggers, List.of());
+        }
     }
 
     PostgreSQLContainer<?> pg;
@@ -89,6 +109,24 @@ class TenantExportRegistryParityTest {
 
     private static <T> Field<T> f(String alias, String column, Class<T> type) {
         return DSL.field(DSL.name(alias, column), type);
+    }
+
+    /** A validated {@code CHECK (col IS NOT NULL)} on one column guarantees it as NOT NULL does (a NOT VALID one guarantees nothing). */
+    private static void coverByValidatedNotNullChecks(DSLContext ctx, Set<Long> relations, Map<Long, Map<Short, LiveColumn>> columnsByNum) {
+        Field<Long> conrelid = f("k", "conrelid", Long.class);
+        Field<Short[]> conkey = f("k", "conkey", Short[].class);
+        Field<String> def = DSL.function("pg_get_constraintdef", String.class, f("k", "oid", Long.class));
+        for (Record r : ctx.select(conrelid, conkey, def).from(DSL.table(DSL.name("pg_constraint")).as("k"))
+                .where(conrelid.in(relations), f("k", "contype", String.class).eq("c"), f("k", "convalidated", Boolean.class).isTrue(),
+                    f("k", "conparentid", Long.class).eq(0L))
+                .fetch()) {
+            Short[] key = r.get(conkey);
+            Map<Short, LiveColumn> cols = columnsByNum.get(r.get(conrelid));
+            if (key == null || key.length != 1 || cols == null || cols.get(key[0]) == null) continue;
+            LiveColumn c = cols.get(key[0]);
+            String d = r.get(def).replaceAll("[()\"\\s]", "");
+            if (d.equals("CHECK" + c.name() + "ISNOTNULL")) cols.put(key[0], c.withNotNullGuaranteed(true));
+        }
     }
 
     static Map<String, LiveTable> readLiveRlsTables(DSLContext ctx) {
@@ -119,11 +157,12 @@ class TenantExportRegistryParityTest {
             f("a", "atttypid", Long.class), f("a", "atttypmod", Integer.class));
         Field<String> identity = f("a", "attidentity", String.class);
         Field<String> generated = f("a", "attgenerated", String.class);
+        Field<Boolean> attNotNull = f("a", "attnotnull", Boolean.class);
         Field<String> def = DSL.function("pg_get_expr", String.class,
             f("d", "adbin", Object.class), f("d", "adrelid", Long.class));
 
         Map<Long, Map<Short, LiveColumn>> columnsByNum = new HashMap<>();
-        for (Record r : ctx.select(attrelid, attname, attnum, type, identity, generated, def)
+        for (Record r : ctx.select(attrelid, attname, attnum, type, identity, generated, def, attNotNull)
                 .from(DSL.table(DSL.name("pg_attribute")).as("a"))
                 .leftJoin(DSL.table(DSL.name("pg_attrdef")).as("d"))
                 .on(f("d", "adrelid", Long.class).eq(attrelid).and(f("d", "adnum", Short.class).eq(attnum)))
@@ -134,8 +173,9 @@ class TenantExportRegistryParityTest {
                 .fetch()) {
             columnsByNum.computeIfAbsent(r.get(attrelid), k -> new LinkedHashMap<>())
                 .put(r.get(attnum), new LiveColumn(r.get(attname), r.get(type), r.get(def),
-                    blankToNull(r.get(identity)), blankToNull(r.get(generated))));
+                    blankToNull(r.get(identity)), blankToNull(r.get(generated)), r.get(attNotNull)));
         }
+        coverByValidatedNotNullChecks(ctx, rlsParents, columnsByNum);
 
         Field<Long> conrelid = f("k", "conrelid", Long.class);
         Field<String> contype = f("k", "contype", String.class);
@@ -143,12 +183,13 @@ class TenantExportRegistryParityTest {
         Field<Long> confrelid = f("k", "confrelid", Long.class);
         Field<Short[]> confkey = f("k", "confkey", Short[].class);
         Map<Long, List<String>> pk = new HashMap<>();
+        Map<Long, List<List<String>>> uniques = new HashMap<>();
         Map<Long, List<LiveFk>> fks = new HashMap<>();
         Map<Long, Map<Short, String>> parentCols = new HashMap<>();
         List<? extends Record> constraints = ctx.select(conrelid, contype, conkey, confrelid, confkey)
             .from(DSL.table(DSL.name("pg_constraint")).as("k"))
             .where(conrelid.in(rlsParents))
-            .and(contype.in("p", "f"))
+            .and(contype.in("p", "u", "f"))
             // A foreign key into a partitioned table (chunks) is cloned once per partition, each clone
             // naming its parent constraint; only the declared constraint is the schema's fact.
             .and(f("k", "conparentid", Long.class).eq(0L))
@@ -160,6 +201,8 @@ class TenantExportRegistryParityTest {
             for (Short n : r.get(conkey)) names.add(cols.get(n).name());
             if ("p".equals(r.get(contype))) {
                 pk.put(r.get(conrelid), names);
+            } else if ("u".equals(r.get(contype))) {
+                uniques.computeIfAbsent(r.get(conrelid), k -> new ArrayList<>()).add(names);
             } else {
                 long parent = r.get(confrelid);
                 Map<Short, String> pcols = parentCols.computeIfAbsent(parent, p -> columnNames(ctx, p));
@@ -188,7 +231,7 @@ class TenantExportRegistryParityTest {
             Map<String, LiveColumn> cols = new LinkedHashMap<>();
             columnsByNum.getOrDefault(t, Map.of()).values().forEach(c -> cols.put(c.name(), c));
             out.put(nameOf.get(t), new LiveTable(nameOf.get(t), cols, pk.getOrDefault(t, List.of()),
-                fks.getOrDefault(t, List.of()), triggers.getOrDefault(t, Map.of())));
+                fks.getOrDefault(t, List.of()), triggers.getOrDefault(t, Map.of()), uniques.getOrDefault(t, List.of())));
         }
         return out;
     }
@@ -266,12 +309,38 @@ class TenantExportRegistryParityTest {
 
     static List<String> primaryKeyMismatches(Map<String, LiveTable> live, List<ExportTable> tables) {
         List<String> wrong = new ArrayList<>();
-        byName(tables).forEach((name, e) -> {
+        byName(tables).forEach((name, declared) -> {
             LiveTable t = live.get(name);
             if (t == null) return;
+            // RDR-229 P4.1: the entry keys on the id column where the name column is gone (TenantExport#keyedFor), as the export reads it
+            ExportTable e = TenantExport.keyedFor(declared, t.columns().keySet());
             List<Column> expected = new ArrayList<>();
             t.primaryKey().forEach(c -> expected.add(new Column(c, t.columns().get(c).type())));
-            if (!expected.equals(e.primaryKey())) wrong.add(name + ": live " + expected + ", entry " + e.primaryKey());
+            if (t.primaryKey().isEmpty()) {
+                // RDR-229 P4.1 (Q1, Sam 2026-12-05): chunks has no primary key after the drop, its id UNIQUE is the row key. A table with
+                // no primary key is keyed by a UNIQUE constraint, and the entry's declared key must be one of them, columns and types.
+                List<List<Column>> uniques = new ArrayList<>();
+                for (List<String> u : t.uniqueKeys()) {
+                    List<Column> cols = new ArrayList<>();
+                    u.forEach(c -> cols.add(new Column(c, t.columns().get(c).type())));
+                    uniques.add(cols);
+                }
+                if (e.primaryKey().isEmpty()) return;   // a keyless table declared keyless: as before the UNIQUE rule
+                if (!uniques.contains(e.primaryKey())) {
+                    wrong.add(name + ": live has no primary key and unique keys " + uniques + ", entry " + e.primaryKey());
+                } else {
+                    // Q1's wording: a UNIQUE stands in for the primary key only where each of its columns is NOT NULL or covered by a
+                    // validated IS NOT NULL CHECK (a UNIQUE admits NULLs as distinct, so a nullable column would let duplicates in)
+                    List<String> nullable = e.primaryKey().stream().map(Column::name)
+                        .filter(c -> !t.columns().get(c).notNullGuaranteed()).toList();
+                    if (!nullable.isEmpty()) {
+                        wrong.add(name + ": the unique key " + e.primaryKey() + " stands in for the primary key but " + nullable
+                            + " may be NULL (neither NOT NULL nor covered by a validated IS NOT NULL CHECK)");
+                    }
+                }
+            } else if (!expected.equals(e.primaryKey())) {
+                wrong.add(name + ": live " + expected + ", entry " + e.primaryKey());
+            }
         });
         return wrong;
     }
@@ -612,13 +681,13 @@ class TenantExportRegistryParityTest {
 
     // ── each check bites: a planted registry one step away from the real one fails it ────────────────
 
-    private static List<ExportTable> replacing(String name, java.util.function.UnaryOperator<ExportTable> edit) {
+    static List<ExportTable> replacing(String name, java.util.function.UnaryOperator<ExportTable> edit) {
         List<ExportTable> out = new ArrayList<>();
         for (ExportTable t : TenantExport.TABLES) out.add(t.name().equals(name) ? edit.apply(t) : t);
         return out;
     }
 
-    private static ExportTable copy(ExportTable t, List<Column> pk, String reassigned, List<Reference> refs,
+    static ExportTable copy(ExportTable t, List<Column> pk, String reassigned, List<Reference> refs,
                                     Map<String, String> triggers, Set<String> maintained, Set<String> notRefs) {
         return new ExportTable(t.schema(), t.table(), t.exportClass(), t.reason(), pk, reassigned, refs,
             triggers, t.loadsAfter(), maintained, notRefs);
@@ -844,19 +913,44 @@ class TenantExportRegistryParityTest {
         return wrong;
     }
 
-    /** A retired entry that names a table or column the live schema still has: it is not retired. */
+    /**
+     * A retired entry that names a table or column the live schema still has: it is not retired. The one exception is a column P4.1
+     * (RDR-229, nexus-p2m1x.35) drops: a data move or a changeset removes it at each install's own pace, so before it runs the column is
+     * live by design. That entry may name a live column only while the table already holds the column's id twin, the thing that makes the
+     * column droppable; once the column is gone the entry is retired as any other.
+     */
     static List<String> retiredButStillLive(Map<String, LiveTable> live, List<TenantExport.Retired> retired) {
         List<String> wrong = new ArrayList<>();
+        Map<String, String> twins = p41Twins();
         retired.forEach(r -> {
             LiveTable t = live.get(r.table());
             if (t == null) return;
             if (r.column() == null) {
                 wrong.add(r.table() + ": retired by " + r.changeset() + " and still a live RLS table");
             } else if (t.columns().containsKey(r.column())) {
+                String twin = twins.get(r.table() + "." + r.column());
+                if (TenantExport.retiredByP41(r) && twin != null && t.columns().containsKey(twin)) return;
                 wrong.add(r.table() + "." + r.column() + ": retired by " + r.changeset() + " and still a live column");
             }
         });
         return wrong;
+    }
+
+    /** What P4.1 drops, from the expand's own list: {@code table.column -> its id twin}, the 17 NAME_ID rows and the registry's {@code superseded_by}. */
+    static Map<String, String> p41Twins() {
+        Map<String, String> out = new TreeMap<>();
+        try (java.io.InputStream in = TenantExportRegistryParityTest.class.getResourceAsStream("/db/rdr229/p31-checks.tsv")) {
+            java.io.BufferedReader r = new java.io.BufferedReader(new java.io.InputStreamReader(in, java.nio.charset.StandardCharsets.UTF_8));
+            for (String line = r.readLine(); line != null; line = r.readLine()) {
+                if (line.isBlank() || line.startsWith("#") || line.startsWith("table\t")) continue;
+                String[] f = line.split("\t");
+                if (f[4].equals("NAME_ID")) out.put(f[0] + "." + f[1], f[2]);
+            }
+        } catch (java.io.IOException e) {
+            throw new IllegalStateException(e);
+        }
+        out.put("catalog_collections.superseded_by", "superseded_by_id");
+        return out;
     }
 
     @Test

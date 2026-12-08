@@ -4,6 +4,7 @@ package dev.nexus.service.db;
 
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collection;
 import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -86,6 +87,27 @@ public final class TenantExport {
         }
     }
 
+    /** Stands for the registering engine's version in a retired entry's changeset: the entry names the family, not one engine's row. */
+    private static final String RETIRED_VERSION_ANY = "*";
+
+    /**
+     * The {@code changeset_id} family the chunk family's drop move carries ({@code dev.nexus.service.datamove.P41DropMove}), in the run-time form of
+     * every engine-registered move ({@code engine:<label>:<engine version>}, as {@code P41DropMove#changesetId} writes it). The version is the
+     * registering engine's and is not known here, so the entry names the family with {@code *} for it; a retired entry's changeset is documentation.
+     */
+    public static final String P41_DROP_CHANGESET = dev.nexus.service.datamove.P41DropMove.changesetId(RETIRED_VERSION_ANY);
+
+    /**
+     * What retires {@code catalog_collections.superseded_by} (step 5, the registry changeset) and each non-chunk table's name column
+     * (step 4, one CONTINUE changeset per table) of RDR-229 P4.1. Their ids are the changesets' own once Phases E and F write them; these
+     * stand for them until then, and a retired entry's changeset is documentation (nothing matches on it). They are placeholders, and
+     * {@code TenantExportRetiredPlaceholderTest} fails once the real class or changeset exists and a placeholder survives: the move's class
+     * {@code dev.nexus.service.datamove.P41DropMove} (for {@link #P41_DROP_CHANGESET}), or a changeset in {@code db/changelog} whose id
+     * starts {@code rdr229-p41-step4-} (the table entries) or {@code rdr229-p41-step5-} (the registry entry). Phases B, E and F replace the placeholders with the real ids in the change that adds them.
+     */
+    public static final String P41_REGISTRY_CHANGESET = "rdr229-p41-step5-registry";
+    public static final String P41_TABLE_CHANGESET = "rdr229-p41-step4-table";
+
     /**
      * Tables and columns removed since the export format shipped. A migration that drops an exported table or
      * column adds its entry here in the same change, with the changeset id; {@code TenantExportRegistryParityTest}
@@ -94,8 +116,47 @@ public final class TenantExport {
      * <p>{@code frecency}: {@code telemetry-019-1} (nexus-6pfgb.42) dropped {@code nexus.frecency}, which had no
      * writer or reader left. An export file written by an engine that still had it carries a {@code frecency}
      * section; the import skips that table and reports it, it does not refuse the file.
+     *
+     * <p>{@code catalog_collections.legacy_grandfathered}: {@code catalog-054-1} (RDR-229 P4.2, nexus-p2m1x.36) dropped the column,
+     * which no reader consulted since P2.8 and no writer set since P3.8. A file written before it carries the column in its
+     * {@code catalog_collections} section; the import skips that one column and reports it, and loads the rest of the table.
+     *
+     * <p>RDR-229 P4.1 (nexus-p2m1x.35): the 17 collection-name columns of {@code db/rdr229/p31-checks.tsv} and
+     * {@code catalog_collections.superseded_by}. Unlike the entries above they are listed BEFORE the drop, and an install the drop has
+     * not reached still has the columns: the import consults an entry only for a file column the target lacks, so a listed column the
+     * target still has loads as always, and {@code TenantExportRegistryParityTest} lets a P4.1 entry be live while its id twin is there
+     * ({@link #retiredByP41}). A file older than P3.1 carries the names and no ids; the restore stages the names, reports them as
+     * skipped, and writes every id from them ({@code RestoreIdFill}), so a backup taken before P3.1 still restores after P4.1.
      */
-    public static final List<Retired> RETIRED = List.of(new Retired("frecency", null, "telemetry-019-1"));
+    public static final List<Retired> RETIRED = List.of(new Retired("frecency", null, "telemetry-019-1"),
+        new Retired("catalog_collections", "legacy_grandfathered", "catalog-054-1"),
+        // RDR-229 P4.1 (nexus-p2m1x.35): the collection-name columns. The chunk family's four go with the drop move (step 2)
+        new Retired("chunks", "collection", P41_DROP_CHANGESET),
+        new Retired("catalog_document_chunks", "collection", P41_DROP_CHANGESET),
+        new Retired("chunk_orphaned_at", "collection", P41_DROP_CHANGESET),
+        new Retired("topic_assignments", "source_collection", P41_DROP_CHANGESET),
+        // the other eleven tables' thirteen columns each go with one CONTINUE changeset (step 4)
+        new Retired("taxonomy_centroids", "collection", P41_TABLE_CHANGESET),
+        new Retired("document_aspects", "collection", P41_TABLE_CHANGESET),
+        new Retired("topics", "collection", P41_TABLE_CHANGESET),
+        new Retired("taxonomy_meta", "collection", P41_TABLE_CHANGESET),
+        new Retired("document_highlights", "collection", P41_TABLE_CHANGESET),
+        new Retired("canary_query_ring", "collection", P41_TABLE_CHANGESET),
+        new Retired("aspect_extraction_queue", "collection", P41_TABLE_CHANGESET),
+        new Retired("catalog_documents", "physical_collection", P41_TABLE_CHANGESET),
+        new Retired("chash_remap", "source_collection", P41_TABLE_CHANGESET),
+        new Retired("chash_remap", "target_collection", P41_TABLE_CHANGESET),
+        new Retired("pdf_pipeline", "collection", P41_TABLE_CHANGESET),
+        new Retired("reembed_jobs", "source_collection", P41_TABLE_CHANGESET),
+        new Retired("reembed_jobs", "target_collection", P41_TABLE_CHANGESET),
+        // and the registry's successor name goes with the registry changeset (step 5)
+        new Retired("catalog_collections", "superseded_by", P41_REGISTRY_CHANGESET));
+
+    /** True when {@code r} is a column RDR-229 P4.1 drops: it may still be live on an install the drop has not reached. */
+    public static boolean retiredByP41(Retired r) {
+        return r.column() != null && (P41_DROP_CHANGESET.equals(r.changeset()) || P41_REGISTRY_CHANGESET.equals(r.changeset())
+            || P41_TABLE_CHANGESET.equals(r.changeset()));
+    }
 
     /**
      * Columns of this table that hold a key of {@code parentSchema.parentTable}. {@code foreignKey} is true
@@ -237,6 +298,42 @@ public final class TenantExport {
             named.addAll(notReferences);
             return named;
         }
+    }
+
+    /**
+     * The entry as it keys on a store whose live columns are {@code liveColumns} (RDR-229 P4.1). The chunk family's declared key names the
+     * collection by name; the drop move removes that column, and the key is then the collection id beside it ({@code chunks}:
+     * {@code tenant_id, collection_id, chash, embedding_model}, the UNIQUE key the drop leaves; {@code chunk_orphaned_at}: its new primary
+     * key). A key column whose name is not live and whose id twin is ({@link RestoreIdFill#idTwin}) is swapped for the twin, in place; any
+     * other key is returned as declared. The export's header, pages and cursors read the key through this; the import does not (it stages by the file's columns and fills the id twins itself, {@link RestoreIdFill}).
+     */
+    public static ExportTable keyedFor(ExportTable t, Collection<String> liveColumns) {
+        List<Column> key = new ArrayList<>();
+        boolean swapped = false;
+        for (Column c : t.primaryKey()) {
+            var twin = liveColumns.contains(c.name()) ? java.util.Optional.<String>empty() : RestoreIdFill.idTwin(t.name(), c.name());
+            if (twin.isPresent() && liveColumns.contains(twin.get())) {
+                key.add(new Column(twin.get(), "bigint"));
+                swapped = true;
+            } else {
+                key.add(c);
+            }
+        }
+        return !swapped ? t : new ExportTable(t.schema(), t.table(), t.exportClass(), t.reason(), key, t.reassignedId(), t.references(),
+            t.triggers(), t.loadsAfter(), t.triggerMaintained(), t.notReferences(), t.seededKeys());
+    }
+
+    /**
+     * The key {@code t} has once every collection-name column of it is gone: {@link #keyedFor} against a store that holds only the id twins.
+     * A cursor the declared key does not decode may still be a cursor of this one (the drop move changes the key's types), so the export route
+     * accepts either before it opens a read; the read itself decodes against the key of its own snapshot.
+     */
+    public static List<Column> idTwinKey(ExportTable t) {
+        List<String> twins = new ArrayList<>();
+        for (Column c : t.primaryKey()) {
+            RestoreIdFill.idTwin(t.name(), c.name()).ifPresent(twins::add);
+        }
+        return keyedFor(t, twins).primaryKey();
     }
 
     /** {@code memory}, or {@code t1.scratch} for a table outside the {@code nexus} schema. */
@@ -403,7 +500,12 @@ public final class TenantExport {
             .seeded(true, true, "knowledge").seeded(true, true, "docs").seeded(true, true, "rdr")
             .seeded(true, true, "code").seeded(true, true, "unknown")
             .build(),
-        data("catalog_documents").pk("tenant_id text", "tumbler text")
+        data("catalog_documents")
+            // RDR-229 P4.1 step 0, A3a (vectors-090): each table with a collection name column has a trg_<table>_name_from_id BEFORE INSERT OR UPDATE row
+            // trigger that sets the name from the registry by id only when the name is NULL or empty (or an UPDATE moves the id and leaves the name). An exported
+            // row carries both, so a load replaces nothing.
+            .trigger("trg_catalog_documents_name_from_id", "BEFORE INSERT OR UPDATE FOR EACH ROW")
+            .pk("tenant_id text", "tumbler text")
             // catalog-044's owner trigger reads catalog_owners and rewrites catalog_collections.owner_id.
             .trigger("catalog_documents_owner_to_collection",
                 "AFTER INSERT OR UPDATE OF physical_collection, deleted_at FOR EACH ROW")
@@ -418,14 +520,18 @@ public final class TenantExport {
             .build(),
         data("catalog_sensitivity_changes").pk("id bigint").reassigned("id")
             .build(),
-        data("chunks").pk("tenant_id text", "collection text", "chash bytea", "embedding_model text")
+        data("chunks")
+            .trigger("trg_chunks_name_from_id", "BEFORE INSERT OR UPDATE FOR EACH ROW")
+            .pk("tenant_id text", "collection text", "chash bytea", "embedding_model text")
             .fk(COLLECTION_KEY, "catalog_collections", "tenant_id,name,embedding_model")
             .notRefs("metadata")
             
             .importComputedRef("tenant_id,collection_id,embedding_model", "catalog_collections",
                 "tenant_id,collection_id,embedding_model")
             .build(),
-        data("catalog_document_chunks").pk("tenant_id text", "doc_id text", "position integer")
+        data("catalog_document_chunks")
+            .trigger("trg_catalog_document_chunks_name_from_id", "BEFORE INSERT OR UPDATE FOR EACH ROW")
+            .pk("tenant_id text", "doc_id text", "position integer")
             .fk("tenant_id,doc_id", "catalog_documents", "tenant_id,tumbler")
             .fk(CHUNK_KEY, "chunks", CHUNK_KEY)
             // The stamp triggers fire on delete and update only; the clear trigger (vectors-061, nexus-z0o2p.29)
@@ -450,7 +556,9 @@ public final class TenantExport {
             .importComputedRef("tenant_id,collection_id,chash,embedding_model", "chunks",
                 "tenant_id,collection_id,chash,embedding_model")
             .build(),
-        derived("chunk_orphaned_at").pk("tenant_id text", "collection text", "chash bytea")
+        derived("chunk_orphaned_at")
+            .trigger("trg_chunk_orphaned_at_name_from_id", "BEFORE INSERT OR UPDATE FOR EACH ROW")
+            .pk("tenant_id text", "collection text", "chash bytea")
             .fk(CHUNK_KEY, "chunks", CHUNK_KEY)
             // RDR-229 P3.7 (vectors-079): the same name-from-chunk rule as the manifest's; a load replaces nothing: its rows carry their chunk's name.
             .trigger("trg_chunk_orphaned_at_name_from_chunk", "BEFORE INSERT OR UPDATE FOR EACH ROW")
@@ -462,7 +570,9 @@ public final class TenantExport {
             .fk("tenant_id,to_tumbler", "catalog_documents", "tenant_id,tumbler")
             .notRefs("metadata")
             .build(),
-        data("document_aspects").pk("id bigint").reassigned("id")
+        data("document_aspects")
+            .trigger("trg_document_aspects_name_from_id", "BEFORE INSERT OR UPDATE FOR EACH ROW")
+            .pk("id bigint").reassigned("id")
             .fk("tenant_id,collection", "catalog_collections", "tenant_id,name")
             .fk("tenant_id,doc_id", "catalog_documents", "tenant_id,tumbler")
             // BEFORE UPDATE only: a load inserts, so updated_at keeps the exported value.
@@ -471,7 +581,9 @@ public final class TenantExport {
             
             .importComputedRef("tenant_id,collection_id", "catalog_collections", "tenant_id,collection_id")
             .build(),
-        data("document_highlights").pk("id bigint").reassigned("id")
+        data("document_highlights")
+            .trigger("trg_document_highlights_name_from_id", "BEFORE INSERT OR UPDATE FOR EACH ROW")
+            .pk("id bigint").reassigned("id")
             .fk("tenant_id,collection", "catalog_collections", "tenant_id,name")
             .fk("tenant_id,doc_id", "catalog_documents", "tenant_id,tumbler")
             
@@ -494,7 +606,9 @@ public final class TenantExport {
             .fk("run_id", "nx_answer_runs", "id")
             .build(),
         // ── taxonomy ──
-        data("topics").pk("id bigint").reassigned("id")
+        data("topics")
+            .trigger("trg_topics_name_from_id", "BEFORE INSERT OR UPDATE FOR EACH ROW")
+            .pk("id bigint").reassigned("id")
             .fk("tenant_id,parent_id", "topics", "tenant_id,id")
             .fk("tenant_id,collection", "catalog_collections", "tenant_id,name")
             // doc_count is kept by topic_assignments' triggers, and that update restamps updated_at.
@@ -503,7 +617,9 @@ public final class TenantExport {
             
             .importComputedRef("tenant_id,collection_id", "catalog_collections", "tenant_id,collection_id")
             .build(),
-        data("topic_assignments").pk("tenant_id text", "doc_id bytea", "topic_id bigint")
+        data("topic_assignments")
+            .trigger("trg_topic_assignments_name_from_id", "BEFORE INSERT OR UPDATE FOR EACH ROW")
+            .pk("tenant_id text", "doc_id bytea", "topic_id bigint")
             .fk("tenant_id,topic_id", "topics", "tenant_id,id")
             .fk("tenant_id,source_collection,doc_id,embedding_model", "chunks", CHUNK_KEY)
             .fk("tenant_id,source_collection", "catalog_collections", "tenant_id,name")
@@ -523,12 +639,15 @@ public final class TenantExport {
             .fk("tenant_id,to_topic_id", "topics", "tenant_id,id")
             .notRefs("link_types")
             .build(),
-        data("taxonomy_meta").pk("tenant_id text", "collection text")
+        data("taxonomy_meta")
+            .trigger("trg_taxonomy_meta_name_from_id", "BEFORE INSERT OR UPDATE FOR EACH ROW")
+            .pk("tenant_id text", "collection text")
             .fk("tenant_id,collection", "catalog_collections", "tenant_id,name")
             
             .importComputedRef("tenant_id,collection_id", "catalog_collections", "tenant_id,collection_id")
             .build(),
         derived("taxonomy_centroids")
+            .trigger("trg_taxonomy_centroids_name_from_id", "BEFORE INSERT OR UPDATE FOR EACH ROW")
             .pk("tenant_id text", "collection text", "topic_id bigint", "embedding_model text")
             .ref(Reference.soft("topic_id", "topics", "id", SoftRule.DROP_ROW))
             .importComputed("collection_id")
@@ -578,7 +697,9 @@ public final class TenantExport {
             .notRefs("ack_deadline_by_topic", "serves")
             .build(),
         // ── excluded ──
-        excluded("pdf_pipeline", IN_FLIGHT).pk("tenant_id text", "pipeline_id bigint")
+        excluded("pdf_pipeline", IN_FLIGHT)
+            .trigger("trg_pdf_pipeline_name_from_id", "BEFORE INSERT OR UPDATE FOR EACH ROW")
+            .pk("tenant_id text", "pipeline_id bigint")
             .reassigned("pipeline_id")
             
             .importComputed("collection_id")
@@ -589,7 +710,9 @@ public final class TenantExport {
         excluded("pdf_chunks", IN_FLIGHT).pk("tenant_id text", "pipeline_id bigint", "chunk_index integer")
             .fk("tenant_id,pipeline_id", "pdf_pipeline", "tenant_id,pipeline_id")
             .build(),
-        excluded("reembed_jobs", IN_FLIGHT).pk("tenant_id text", "job_id uuid")
+        excluded("reembed_jobs", IN_FLIGHT)
+            .trigger("trg_reembed_jobs_name_from_id", "BEFORE INSERT OR UPDATE FOR EACH ROW")
+            .pk("tenant_id text", "job_id uuid")
             
             .importComputed("source_collection_id")
             .importComputed("target_collection_id")
@@ -613,6 +736,7 @@ public final class TenantExport {
         excluded("aspect_promotion_log", OPERATIONAL).pk("id bigint").reassigned("id")
             .build(),
         excluded("canary_query_ring", OPERATIONAL)
+            .trigger("trg_canary_query_ring_name_from_id", "BEFORE INSERT OR UPDATE FOR EACH ROW")
             .pk("tenant_id text", "collection text", "vector_digest bytea")
             .fk(COLLECTION_KEY, "catalog_collections", "tenant_id,name,embedding_model")
             
@@ -627,6 +751,7 @@ public final class TenantExport {
             .pk("tenant_id text", "run_id text", "file_path text")
             .build(),
         excluded("chash_remap", OPERATIONAL)
+            .trigger("trg_chash_remap_name_from_id", "BEFORE INSERT OR UPDATE FOR EACH ROW")
             .pk("tenant_id text", "source_collection text", "old_id text")
             
             .importComputed("source_collection_id")

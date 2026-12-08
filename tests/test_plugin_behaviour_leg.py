@@ -21,6 +21,7 @@ import pytest
 
 from tests import _audience_manifest as am
 from tests._tmp_root import child_env_with_tmpdir
+from tests.test_plugin_install import installed_plugin  # noqa: F401 - a fixture
 
 ROOT = Path(__file__).resolve().parent.parent
 LEG = ROOT / "tests" / "e2e" / "lib" / "plugin_behaviour.py"
@@ -403,15 +404,31 @@ def test_a_run_with_no_manifest_is_unverified(tmp_path) -> None:
     assert proc.returncode == 2 and "UNVERIFIED" in proc.stdout and "audience manifest" in proc.stdout
 
 
-def test_the_manifest_and_the_routing_readme_are_not_in_the_shipped_plugin() -> None:
-    """nexus-sby49 D8: maintainer-only files stay in the repository and out of the plugin the marketplace serves. No shipped hook
-    reads the manifest (only tests do), so nothing under conexus/ may carry either file again."""
-    assert not (PLUGIN / "hooks" / "audience.yaml").exists() and not (PLUGIN / "hooks" / "scripts" / "routing" / "README.md").exists()
-    assert (ROOT / "tests" / "plugin-audience.yaml").is_file() and (ROOT / "docs" / "plugin-routing-hooks.md").is_file()
+def test_the_installed_plugin_carries_neither_maintainer_only_file(installed_plugin: Path) -> None:
+    """nexus-sby49 D8: the audience manifest and the routing README stay in the repository and out of the plugin the
+    marketplace serves. Look at what a clone install delivers (only committed, tracked files, the way Claude Code
+    installs), not at the source tree this test happens to run in."""
+    assert not (installed_plugin / "hooks" / "audience.yaml").exists()
+    assert not (installed_plugin / "hooks" / "scripts" / "routing" / "README.md").exists()
+
+
+def test_no_shipped_module_reads_the_audience_manifest() -> None:
+    """The source-side half of the claim above: a shipped .py that names the manifest would break on an install that
+    lacks it. Only tests read it."""
     readers = sorted({p.relative_to(ROOT).as_posix() for base in ("conexus", "src/nexus") for p in (ROOT / base).rglob("*.py")
                       for ln in p.read_text(encoding="utf-8").splitlines()
                       if "audience.yaml" in ln and not ln.lstrip().startswith("#")})
     assert readers == [], f"a shipped module reads the manifest: {readers}"
+
+
+@needs_uv
+def test_the_installed_plugins_hooks_run_without_the_manifest(installed_plugin: Path, tmp_path) -> None:
+    """Drive the installed tree's own hook with the maintainer-only files absent: no shipped module may need the
+    manifest, so the commit probe's four fixture payloads must still be judged and the leg must pass."""
+    proc = _run_leg(installed_plugin, "git commit -am x", tmp_path)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert "PLUGIN BEHAVIOUR LEG PASSED" in proc.stdout
+    assert "P2: 1 registrations driven, 4 payloads" in proc.stdout, proc.stdout
 
 
 # --- Phase 3's expectations (nexus-sby49.4) ----------------------------------------------------------------------

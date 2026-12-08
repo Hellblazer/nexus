@@ -1806,9 +1806,7 @@ class CatalogRepositoryTest {
         assertThat(coll).isNotNull();
         assertThat(coll.get("content_type")).isEqualTo("code");
         assertThat(coll.get("embedding_model")).isEqualTo("voyage-code-3");
-        // nexus-cefa1.2: legacy_grandfathered is boolean now (catalog-031-3-collections-
-        // legacy-bool); the DEFAULT false round-trips as a real Boolean, not 0.
-        assertThat(coll.get("legacy_grandfathered")).isEqualTo(Boolean.FALSE);
+        assertThat(coll).as("the column is gone (RDR-229 P4.2), so the row has no such key").doesNotContainKey("legacy_grandfathered");
     }
 
     /**
@@ -2030,28 +2028,8 @@ class CatalogRepositoryTest {
             .isEqualTo("dead3-6pbwx");
     }
 
-    /**
-     * nexus-6pbwx: a knowledge collection's owner is its subject, not its documents'
-     * tumbler. Knowledge documents live under 1.1, so deriving from them would overwrite
-     * every subject with 1-1. A rename keeps taking the owner the client derived from the
-     * new name.
-     */
-    @Test @Order(60)
-    void collectionOwner_knowledgeOwnerStaysTheSubject() {
-        String name = "knowledge__distributed-systems__voyage-context-3__v1";
-        registerColl(TENANT_OWN, name, "knowledge", "distributed-systems");
-        putDoc(TENANT_OWN, "1.1.501", "knowledge", name);
-        putDoc(TENANT_OWN, "1.1.502", "knowledge", name);
-        assertThat(ownerOf(TENANT_OWN, name)).as("document registration").isEqualTo("distributed-systems");
-        registerColl(TENANT_OWN, name, "knowledge", "distributed-systems");
-        assertThat(ownerOf(TENANT_OWN, name)).as("re-registration").isEqualTo("distributed-systems");
-
-        String renamed = "knowledge__consensus__voyage-context-3__v1";
-        repo.renameCollection(TENANT_OWN, name, renamed, null, "knowledge", "consensus");
-        assertThat(ownerOf(TENANT_OWN, renamed))
-            .as("rename derives the owner from the new name, and the re-homed documents do not override it")
-            .isEqualTo("consensus");
-    }
+    // collectionOwner_knowledgeOwnerStaysTheSubject and collectionOwner_renamedRepoCollectionKeepsItsSettledDocumentOwner moved to
+    // CatalogRepositoryRenameTest (P4.0 stage B, nexus-p2m1x.34): a rename needs a latched store, and this one is not.
 
     /** nexus-6pbwx: quarantine rows keep the owner they were filed with. */
     @Test @Order(60)
@@ -2060,22 +2038,6 @@ class CatalogRepositoryTest {
         registerColl(TENANT_OWN, name, "quarantine-code", "quar-6pbwx");
         putDoc(TENANT_OWN, "1.20.1", "code", name);
         assertThat(ownerOf(TENANT_OWN, name)).isEqualTo("quar-6pbwx");
-    }
-
-    /**
-     * nexus-6pbwx: renaming a repo collection re-homes its documents onto a row the
-     * client registered under the new name's owner segment. The new row takes the owner
-     * of the documents that moved onto it.
-     */
-    @Test @Order(60)
-    void collectionOwner_renamedRepoCollectionTakesTheDocumentsOwner() {
-        String old = "code__rn-old-6pbwx__voyage-code-3__v1";
-        String neu = "code__rn-new-6pbwx__voyage-code-3__v1";
-        registerColl(TENANT_OWN, old, "code", "rn-old-6pbwx");
-        putDoc(TENANT_OWN, "1.21.1", "code", old);
-        assertThat(ownerOf(TENANT_OWN, old)).as("guard").isEqualTo("1-21");
-        repo.renameCollection(TENANT_OWN, old, neu, null, "code", "rn-new-6pbwx");
-        assertThat(ownerOf(TENANT_OWN, neu)).isEqualTo("1-21");
     }
 
     /**
@@ -2276,9 +2238,9 @@ class CatalogRepositoryTest {
     }
 
     /** Two live rows of one tuple are D4's accepted duplicate, which a named upsert refuses (RDR-229 P3.8): superuser insert. */
-    private void registerCollAt(String tenant, String name, String owner, String model, String version, String createdAt, boolean legacyGrandfathered) {
+    private void registerCollAt(String tenant, String name, String owner, String model, String version, String createdAt) {
         try (Connection su = pg.createConnection("")) {
-            CollectionMintSupport.insertCodeRowAt(DSL.using(su, SQLDialect.POSTGRES), tenant, name, owner, model, version, createdAt, legacyGrandfathered);
+            CollectionMintSupport.insertCodeRowAt(DSL.using(su, SQLDialect.POSTGRES), tenant, name, owner, model, version, createdAt);
         } catch (java.sql.SQLException e) { throw new IllegalStateException(e); }
     }
 
@@ -2298,13 +2260,11 @@ class CatalogRepositoryTest {
     void collectionForTuple_slugAndGrandfatheredSiblingsDoNotMoveTheWinnerAcrossD5() {
         String tenant = "p2m1x4-d5-tenant";
         String conformant = "code__1-42__voyage-code-3__v1";
-        registerCollAt(tenant, conformant, "1-42", OWN_MODEL, "v1", "2026-01-01T00:00:00Z", false);
+        registerCollAt(tenant, conformant, "1-42", OWN_MODEL, "v1", "2026-01-01T00:00:00Z");
         registerCollAt(tenant, "code__aslug-p2m1x4__voyage-code-3__v1", "1-42", OWN_MODEL, "v1",
-            "2026-02-01T00:00:00Z", false);
+            "2026-02-01T00:00:00Z");
         String grandfathered = "code__zgrand-p2m1x4__voyage-code-3__v1";
-        registerCollAt(tenant, grandfathered, "1-42", OWN_MODEL, "v1", "2026-03-01T00:00:00Z", true);
-        assertThat(repo.getCollection(tenant, grandfathered).get("legacy_grandfathered"))
-            .as("guard: the grandfathered row is on the tuple and flagged").isEqualTo(true);
+        registerCollAt(tenant, grandfathered, "1-42", OWN_MODEL, "v1", "2026-03-01T00:00:00Z");
         assertThat(grandfathered.compareTo(conformant)).as("guard: it sorts above the winner").isGreaterThan(0);
 
         assertThat(repo.collectionForTuple(tenant, "code", "1-42", OWN_MODEL).get("name"))
@@ -2326,8 +2286,8 @@ class CatalogRepositoryTest {
         String tenant = "p2m1x13-older-gf-tenant";
         String conformant = "code__1-45__voyage-code-3__v1";
         String grandfathered = "code__0grand-p2m1x13__voyage-code-3__v1";
-        registerCollAt(tenant, grandfathered, "1-45", OWN_MODEL, "v1", "2026-01-01T00:00:00Z", true);
-        registerCollAt(tenant, conformant, "1-45", OWN_MODEL, "v1", "2026-03-01T00:00:00Z", false);
+        registerCollAt(tenant, grandfathered, "1-45", OWN_MODEL, "v1", "2026-01-01T00:00:00Z");
+        registerCollAt(tenant, conformant, "1-45", OWN_MODEL, "v1", "2026-03-01T00:00:00Z");
         assertThat(grandfathered.compareTo(conformant)).as("guard: it sorts below the conformant name").isLessThan(0);
 
         assertThat(repo.collectionForTuple(tenant, "code", "1-45", OWN_MODEL).get("name"))
@@ -2343,14 +2303,14 @@ class CatalogRepositoryTest {
     void collectionForTuple_andTheReembedTargetSelectionPickTheSameWinnerWithAGrandfatheredRow() {
         String tenant = "p2m1x13-parity-tenant";
         registerCollAt(tenant, "code__0grand-parity__voyage-code-3__v1", "1-46", OWN_MODEL, "v1",
-            "2026-01-01T00:00:00Z", true);
+            "2026-01-01T00:00:00Z");
         registerCollAt(tenant, "code__1-46__voyage-code-3__v1", "1-46", OWN_MODEL, "v1",
-            "2026-03-01T00:00:00Z", false);
-        registerCollAt(tenant, "notes-parity-only", "field-parity", OWN_MODEL, "v1", "2026-01-01T00:00:00Z", true);
+            "2026-03-01T00:00:00Z");
+        registerCollAt(tenant, "notes-parity-only", "field-parity", OWN_MODEL, "v1", "2026-01-01T00:00:00Z");
         registerCollAt(tenant, "code__zgrand-parity__voyage-code-3__v3", "1-47", OWN_MODEL, "v3",
-            "2026-01-01T00:00:00Z", true);
+            "2026-01-01T00:00:00Z");
         registerCollAt(tenant, "code__1-47__voyage-code-3__v1", "1-47", OWN_MODEL, "v1",
-            "2026-03-01T00:00:00Z", false);
+            "2026-03-01T00:00:00Z");
         var rows = repo.listCollections(tenant, "code", null).stream()
             .map(dev.nexus.service.reembed.TargetSelection.CollectionRow::fromMap).toList();
 
@@ -2375,26 +2335,24 @@ class CatalogRepositoryTest {
     void collectionForTuple_aGrandfatheredRowIsACandidateOfItsTuple() {
         String tenant = "p2m1x13-gf-tenant";
         String alone = "notes-from-2024";
-        registerCollAt(tenant, alone, "field-notes-gf", OWN_MODEL, "v1", "2026-01-01T00:00:00Z", true);
-        assertThat(repo.getCollection(tenant, alone).get("legacy_grandfathered"))
-            .as("guard: the row is flagged").isEqualTo(true);
+        registerCollAt(tenant, alone, "field-notes-gf", OWN_MODEL, "v1", "2026-01-01T00:00:00Z");
         assertThat(repo.collectionForTuple(tenant, "code", "field-notes-gf", OWN_MODEL))
             .as("a grandfathered row alone on its tuple answers it").isNotNull();
         assertThat(repo.collectionForTuple(tenant, "code", "field-notes-gf", OWN_MODEL).get("name"))
             .isEqualTo(alone);
 
         String conformant = "code__1-43__voyage-code-3__v1";
-        registerCollAt(tenant, conformant, "1-43", OWN_MODEL, "v1", "2026-01-01T00:00:00Z", false);
+        registerCollAt(tenant, conformant, "1-43", OWN_MODEL, "v1", "2026-01-01T00:00:00Z");
         registerCollAt(tenant, "code__zgrand-p2m1x13__voyage-code-3__v2", "1-43", OWN_MODEL, "v2",
-            "2026-02-01T00:00:00Z", true);
+            "2026-02-01T00:00:00Z");
         assertThat(repo.collectionForTuple(tenant, "code", "1-43", OWN_MODEL).get("name"))
             .as("version dominates: a grandfathered v2 beats a conformant v1")
             .isEqualTo("code__zgrand-p2m1x13__voyage-code-3__v2");
 
         String conformantTie = "code__1-44__voyage-code-3__v1";
-        registerCollAt(tenant, conformantTie, "1-44", OWN_MODEL, "v1", "2026-01-01T00:00:00Z", false);
+        registerCollAt(tenant, conformantTie, "1-44", OWN_MODEL, "v1", "2026-01-01T00:00:00Z");
         registerCollAt(tenant, "code__zgrand-p2m1x13b__voyage-code-3__v1", "1-44", OWN_MODEL, "v1",
-            "2026-02-01T00:00:00Z", true);
+            "2026-02-01T00:00:00Z");
         assertThat(repo.collectionForTuple(tenant, "code", "1-44", OWN_MODEL).get("name"))
             .as("equal version: the conformant name still wins the tie").isEqualTo(conformantTie);
     }
@@ -2413,8 +2371,8 @@ class CatalogRepositoryTest {
         String conformant = "code__1-34__voyage-code-3__v1";
         String slug = "code__0slug-6pbwx__voyage-code-3__v1";
         assertThat(slug.compareTo(conformant)).as("guard: the slug sorts BELOW the conformant name").isLessThan(0);
-        registerCollAt(tenant, conformant, "1-34", OWN_MODEL, "v1", "2026-01-01T00:00:00Z", false);
-        registerCollAt(tenant, slug, "1-34", OWN_MODEL, "v1", "2026-02-01T00:00:00Z", false);
+        registerCollAt(tenant, conformant, "1-34", OWN_MODEL, "v1", "2026-01-01T00:00:00Z");
+        registerCollAt(tenant, slug, "1-34", OWN_MODEL, "v1", "2026-02-01T00:00:00Z");
 
         var resolved = repo.collectionForTuple(tenant, "code", "1-34", OWN_MODEL);
         assertThat(resolved.get("name")).as("the older registration wins, not the lower name")
@@ -2436,8 +2394,8 @@ class CatalogRepositoryTest {
         String conformant = "code__1-43__voyage-code-3__v1";
         String slug = "code__zslug-p2m1x4__voyage-code-3__v1";
         assertThat(conformant.compareTo(slug)).as("guard: NAME ASC would pick the conformant").isLessThan(0);
-        registerCollAt(tenant, slug, "1-43", OWN_MODEL, "v1", "2026-01-01T00:00:00Z", false);
-        registerCollAt(tenant, conformant, "1-43", OWN_MODEL, "v1", "2026-02-01T00:00:00Z", false);
+        registerCollAt(tenant, slug, "1-43", OWN_MODEL, "v1", "2026-01-01T00:00:00Z");
+        registerCollAt(tenant, conformant, "1-43", OWN_MODEL, "v1", "2026-02-01T00:00:00Z");
 
         assertThat(repo.collectionForTuple(tenant, "code", "1-43", OWN_MODEL).get("name"))
             .as("the older slug wins under created_at ascending").isEqualTo(slug);
@@ -2454,16 +2412,16 @@ class CatalogRepositoryTest {
         String lower = "code__1-41__voyage-code-3__v1";
         String higher = "code__zslug-p2m1x4__voyage-code-3__v1";
         String t1 = "p2m1x4-tie-a-tenant";
-        registerCollAt(t1, lower, "1-41", OWN_MODEL, "v1", same, false);
-        registerCollAt(t1, higher, "1-41", OWN_MODEL, "v1", same, false);
+        registerCollAt(t1, lower, "1-41", OWN_MODEL, "v1", same);
+        registerCollAt(t1, higher, "1-41", OWN_MODEL, "v1", same);
         String t2 = "p2m1x4-tie-b-tenant";
-        registerCollAt(t2, higher, "1-41", OWN_MODEL, "v1", same, false);
-        registerCollAt(t2, lower, "1-41", OWN_MODEL, "v1", same, false);
+        registerCollAt(t2, higher, "1-41", OWN_MODEL, "v1", same);
+        registerCollAt(t2, lower, "1-41", OWN_MODEL, "v1", same);
         assertThat(repo.collectionForTuple(t1, "code", "1-41", OWN_MODEL).get("name")).isEqualTo(lower);
         assertThat(repo.collectionForTuple(t2, "code", "1-41", OWN_MODEL).get("name")).isEqualTo(higher);
 
         // age never beats version: a NEWER row at a higher version wins
-        registerCollAt(t1, "code__1-41__voyage-code-3__v2", "1-41", OWN_MODEL, "v2", "2026-04-01T00:00:00Z", false);
+        registerCollAt(t1, "code__1-41__voyage-code-3__v2", "1-41", OWN_MODEL, "v2", "2026-04-01T00:00:00Z");
         assertThat(repo.collectionForTuple(t1, "code", "1-41", OWN_MODEL).get("name"))
             .isEqualTo("code__1-41__voyage-code-3__v2");
     }
@@ -2485,8 +2443,8 @@ class CatalogRepositoryTest {
                 "code__1-46__voyage-code-3__v1", "2026-01-01T00:00:00Z"},
         };
         for (String[] c : cases) {
-            registerCollAt(c[0], c[2], c[1], OWN_MODEL, "v1", c[3], false);
-            registerCollAt(c[0], c[4], c[1], OWN_MODEL, "v1", c[5], false);
+            registerCollAt(c[0], c[2], c[1], OWN_MODEL, "v1", c[3]);
+            registerCollAt(c[0], c[4], c[1], OWN_MODEL, "v1", c[5]);
             String sql = (String) repo.collectionForTuple(c[0], "code", c[1], OWN_MODEL).get("name");
             var rows = repo.listCollections(c[0], null, null).stream()
                 .map(dev.nexus.service.reembed.TargetSelection.CollectionRow::fromMap).toList();
@@ -2622,12 +2580,11 @@ class CatalogRepositoryTest {
     }
 
     /**
-     * nexus-cefa1.2: legacy_grandfathered=true (a real JSON boolean, matching the
-     * only shape Python clients send — nexus-cecqy) round-trips through
-     * catalog_collections.legacy_grandfathered's boolean column exactly.
+     * RDR-229 P4.2: a released client's body (before P3.8) carries legacy_grandfathered=true for a
+     * non-conformant name. The column is gone; the key is ignored and the row reads back without it.
      */
     @Test @Order(60)
-    void collection_legacyGrandfathered_trueRoundTrips() {
+    void collection_upsertIgnoresAReleasedClientsLegacyGrandfatheredKey() {
         repo.upsertCollection(TENANT_A, Map.of(
             "name", "legacy__nexus__voyage-code-3__v1",
             "content_type", "code",
@@ -2638,7 +2595,7 @@ class CatalogRepositoryTest {
         ));
         var coll = repo.getCollection(TENANT_A, "legacy__nexus__voyage-code-3__v1");
         assertThat(coll).isNotNull();
-        assertThat(coll.get("legacy_grandfathered")).isEqualTo(Boolean.TRUE);
+        assertThat(coll).doesNotContainKey("legacy_grandfathered");
     }
 
     @Test @Order(60)
@@ -3053,7 +3010,7 @@ class CatalogRepositoryTest {
 
         // NON-VACUITY, and this test is worthless without it: the sibling must
         // actually be a candidate that WOULD WIN. It shares every discriminator
-        // column, is not superseded, is not legacy-grandfathered, ties on
+        // column, is not superseded, ties on
         // model_version, and is older than the real row, the winning side of the
         // CURRENT tie-break. If any of that stops being true the case passes for
         // the wrong reason.
@@ -3151,47 +3108,8 @@ class CatalogRepositoryTest {
         assertThat(after.get("embedding_model")).as("importCollection must not overwrite live embedding_model").isEqualTo("voyage-code-3");
     }
 
-    @Test @Order(65)
-    void collection_rename_cascadesToDocuments() {
-        repo.upsertCollection(TENANT_A, Map.of(
-            "name", "knowledge__old__v1",
-            "content_type", "knowledge",
-            "owner_id", "nexus-1-1",
-            "embedding_model", "voyage-context-3",
-            "model_version", "v1"
-        ));
-        repo.upsertDocument(TENANT_A, Map.of("tumbler", "rn.1", "title", "Rename Test",
-            "content_type", "paper", "corpus", "knowledge",
-            "physical_collection", "knowledge__old__v1"));
-        var counts = repo.renameCollection(TENANT_A, "knowledge__old__v1", "knowledge__new__v1");
-        assertThat(counts.get("catalog_documents")).as("1 document re-homed").isEqualTo(1);
-        assertThat(counts.get("catalog_collections_inserted")).as("registry Y inserted").isEqualTo(1);
-        assertThat(counts.get("catalog_collections_superseded"))
-            .as("registry X retired as a superseded tombstone (nexus-cecqy)").isEqualTo(1);
-        var doc = repo.getDocument(TENANT_A, "rn.1");
-        assertThat(doc.get("physical_collection")).isEqualTo("knowledge__new__v1");
-    }
-
-    @Test @Order(66)
-    void collection_rename_ontoALivePreRegisteredTarget_isRefused_andMovesNothing() {
-        // nexus-avjrb: the RDR-162 cross-model COPY branch (repoint documents only onto a live,
-        // pre-registered target) is gone. A live target is an occupied name, refused in the
-        // transaction for any caller, not only by the handler's 409.
-        String src = "knowledge__xmrn__minilm-l6-v2-384__v1";
-        String tgt = "knowledge__xmrn__bge-base-en-v15-768__v1";
-        repo.upsertDocument(TENANT_A, reg(TENANT_A, Map.of("tumbler", "xmrn.1", "title", "Cross-model Rename",
-            "content_type", "knowledge", "corpus", "knowledge",
-            "physical_collection", src)));
-        repo.upsertCollection(TENANT_A, Map.of(
-            "name", tgt, "content_type", "knowledge", "owner_id", "nexus-1-1",
-            "embedding_model", "bge-base-en-v15-768", "model_version", "v1"));
-
-        assertThatThrownBy(() -> repo.renameCollection(TENANT_A, src, tgt))
-            .isInstanceOf(CatalogRepository.CollectionMergeRefused.class)
-            .hasMessageContaining("target collection already exists");
-        assertThat(repo.getDocument(TENANT_A, "xmrn.1").get("physical_collection")).isEqualTo(src);
-        assertThat(repo.getCollection(TENANT_A, tgt)).isNotNull();
-    }
+    // collection_rename_cascadesToDocuments (now collection_rename_changesTheLabel_keepsTheId_andTheDocumentsFollowByIdWithNoTombstone) and
+    // collection_rename_ontoALivePreRegisteredTarget_isRefused_andMovesNothing moved to CatalogRepositoryRenameTest (P4.0 stage B, nexus-p2m1x.34).
 
     // ══════════════════════════════════════════════════════════════════════════
     // STATS

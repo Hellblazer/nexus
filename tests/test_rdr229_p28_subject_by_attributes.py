@@ -327,11 +327,11 @@ def test_the_no_row_repo_path_reads_for_tuple_once(monkeypatch) -> None:
 # model_version can win its tuple. It is answered as it is, with no version: nothing
 # is minted from it, and only a bump (which needs a version to add one to) refuses.
 
-_BLANK = {**_row("notes-from-2024", "code", "1-7", version=""), "legacy_grandfathered": True}
+_BLANK = _row("notes-from-2024", "code", "1-7", version="")
 
 
 def test_find_collection_answers_a_blank_version_row_with_no_version(monkeypatch) -> None:
-    """The lead's row: ``legacy_grandfathered`` true, a NON-conformant name (a slug) and an empty
+    """The lead's row: a NON-conformant name (a slug; the old ``legacy_grandfathered`` flag is gone) and an empty
     ``model_version``. ``version_from_for_tuple_row`` raised on it; the row is now answered as it is,
     with ``model_version=None`` (RDR-229 Technical Design item 11 (legacy_grandfathered goes, D5): "the P2.8 test for that row is not yet written")."""
     cat = _client(monkeypatch, {("code", "1-7", _MODEL): _BLANK})

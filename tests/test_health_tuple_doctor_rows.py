@@ -273,27 +273,6 @@ class TestCheckTupleUnclaimedAgeBehavior:
         assert "lock/ci-develop-push" not in r.detail
         assert rd_calls == []
 
-    def test_take_disabled_directory_subspace_with_day_old_rows_is_ok(self, monkeypatch) -> None:
-        """RDR-208 Phase 1 Step 1 (bead nexus-galkv.1): directory/<name> is
-        also take.enabled=false (a lease, re-sent by its holder, never
-        claimed) -- same doctrine as board/<topic> above. A day-old
-        row must not trip the staleness finding, and rd() must never even
-        be called for this subspace."""
-        import datetime as _dt
-        old = (_dt.datetime.now(_dt.UTC) - _dt.timedelta(days=1)).isoformat().replace("+00:00", "Z")
-        rd_calls: list[str] = []
-        store = _FakeTupleStore(
-            subspaces=[_FakeSubspace("directory/agent-a", available=1, oldest_created_at=old)],
-            rd_by_subspace={"directory/agent-a": [_FakeTupleRow("id1", old, None)]},
-            templates=[_fake_template("directory/<name>", take_enabled=False)],
-            rd_calls=rd_calls,
-        )
-        r = _run_unclaimed(monkeypatch, store)
-        assert r.ok is True
-        assert r.warn is not True
-        assert "directory/agent-a" not in r.detail
-        assert rd_calls == []
-
     def test_mailbox_subspace_with_hour_old_available_row_yields_existing_severity(self, monkeypatch) -> None:
         """The take-enabled path (mailbox/<address>) and the new census
         pre-filter must not change behavior for a row old enough to
@@ -968,7 +947,6 @@ _ALL_TEMPLATE_KINDS = [
     _queue_template("queue/<name>", take_enabled=True),
     _queue_template("lock/<resource>", take_enabled=True),
     _queue_template("mailbox/<address>", take_enabled=True),
-    _queue_template("directory/<name>", take_enabled=False),
 ]
 
 
@@ -1339,29 +1317,6 @@ def test_rdr211_park_slots_and_queue_depth_rows_are_registered_in_run_health_che
         assert f"{fn_name}()" in source, f"nx doctor must invoke {fn_name}()"
 
 
-def test_new_doctor_rows_absent_from_fresh_install_mvv_allowlist() -> None:
-    """RDR-211 Phase 1 Step 3: these are new doctor rows, so per the
-    nexus-7zhag doctrine (see the standing rule in the project's memory),
-    they resolve not-applicable on a virgin box and must NEVER be added to
-    ``tests/e2e/fresh-install-mvv.sh``'s doctor warnings allowlist -- a
-    virgin box has no queue subspace and (today) an engine below the
-    park-stats floor, so both rows are informational there already, with
-    nothing to allowlist.
-    """
-    import re as _re
-    from pathlib import Path as _Path
-
-    mvv_path = _Path(__file__).resolve().parent.parent / "tests" / "e2e" / "fresh-install-mvv.sh"
-    source = mvv_path.read_text(encoding="utf-8")
-    match = _re.search(r"ALLOWLIST_REGEX='([^']*)'", source)
-    assert match is not None, "fresh-install-mvv.sh must still define ALLOWLIST_REGEX"
-    allowlist_regex = match.group(1)
-    assert "park_slots" not in allowlist_regex
-    assert "queue_depth" not in allowlist_regex
-    assert "tuples.park_slots" not in source
-    assert "tuples.queue_depth" not in source
-
-
 # ── row 3: _check_tuple_channel_delivery (bead nexus-rplay.13, rewritten
 # under RDR-213 -- the proof gate and claim-at-delivery facts are gone;
 # `alive`/`last_wake`/`announced`/`pending`/`oldest_pending_age_s` replace
@@ -1685,23 +1640,6 @@ def test_rdr211_channel_delivery_row_is_registered_in_run_health_checks() -> Non
 
     source = inspect.getsource(h.run_health_checks)
     assert "_check_tuple_channel_delivery()" in source, "nx doctor must invoke _check_tuple_channel_delivery()"
-
-
-def test_new_channel_delivery_row_absent_from_fresh_install_mvv_allowlist() -> None:
-    """Same nexus-7zhag doctrine as the park_slots/queue_depth rows above:
-    a virgin box resolves not-applicable (no active session under the
-    MVV's scrubbed env, or no status record), never a warning to
-    allowlist."""
-    import re as _re
-    from pathlib import Path as _Path
-
-    mvv_path = _Path(__file__).resolve().parent.parent / "tests" / "e2e" / "fresh-install-mvv.sh"
-    source = mvv_path.read_text(encoding="utf-8")
-    match = _re.search(r"ALLOWLIST_REGEX='([^']*)'", source)
-    assert match is not None, "fresh-install-mvv.sh must still define ALLOWLIST_REGEX"
-    allowlist_regex = match.group(1)
-    assert "channel_delivery" not in allowlist_regex
-    assert "tuples.channel_delivery" not in source
 
 
 # ── Claude Code's own MCP log: the handshake fallback nx-mcp depends on ─────

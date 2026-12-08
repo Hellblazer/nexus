@@ -194,7 +194,8 @@ class CanaryQueryRingSchemaLiquibaseTest {
             assertThat(constraints).containsOnlyKeys(
                 "canary_query_ring_pk", "canary_query_ring_exactly_one_embedding", "canary_query_ring_digest_len",
                 "canary_query_ring_collection_fk", "canary_query_ring_collection_id_check",
-                "canary_query_ring_collection_id_fk");   // RDR-229 P3.3a: the id twin, NOT VALID until its move runs
+                "canary_query_ring_collection_id_fk",   // RDR-229 P3.3a: the id twin, NOT VALID until its move runs
+                "canary_query_ring_collection_id_not_null");   // RDR-229 P4.1 A1 (vectors-088-6): CHECK (collection_id IS NOT NULL), NOT VALID until its stamp completes
             assertThat(constraints.get("canary_query_ring_pk"))
                 .isEqualTo("PRIMARY KEY (tenant_id, collection, vector_digest)");
             assertThat(constraints.get("canary_query_ring_exactly_one_embedding"))

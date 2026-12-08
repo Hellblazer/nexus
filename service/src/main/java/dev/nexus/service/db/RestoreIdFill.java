@@ -107,6 +107,12 @@ final class RestoreIdFill {
     /** A session temp table of one restore: the file's registry labels to the ids the restore drew (see {@link #refillOriginTag}). */
     private static final String ORIGIN_NAME_MAP = "nx_restore_origin_name_map";
     static final String SRC_SUCCESSOR = "src_superseded_by_id";
+    /**
+     * The registry stage's column that keeps which rows the FILE says are tombstones (RDR-229 P4.1: the target has no {@code superseded_by}
+     * to ask, so {@link #repointTombstones} reads the stage, never the table): the file's {@code superseded_by} is non-empty, or, for a
+     * file written after P4.1, which has no such column, its {@code superseded_by_id} is set.
+     */
+    static final String SRC_TOMBSTONE = "src_tombstone";
 
     private static final String REGISTRY = "catalog_collections";
     private static final String CHUNKS = "chunks";
@@ -156,6 +162,11 @@ final class RestoreIdFill {
         return computedColumns(table.name()).stream().filter(c -> stageHasColumn(ctx, rows, c)).toList();
     }
 
+    /** The id column that twins {@code nameColumn} of {@code table}, when the expand's list pairs them. */
+    static java.util.Optional<String> idTwin(String table, String nameColumn) {
+        return PAIRS.getOrDefault(table, List.of()).stream().filter(p -> p.nameColumn().equals(nameColumn)).map(Pair::idColumn).findFirst();
+    }
+
     /**
      * The id columns of {@code table} this class computes on every restore, whatever the file holds: the registry's own
      * ids, and every other table's ids from the expand's list. The import's plan does not require them from the file
@@ -164,6 +175,17 @@ final class RestoreIdFill {
     static List<String> computedColumns(String table) {
         return REGISTRY.equals(table) ? List.of("collection_id", "superseded_by_id")
             : PAIRS.getOrDefault(table, List.of()).stream().map(Pair::idColumn).toList();
+    }
+
+    /**
+     * True when {@link #fill} writes {@code idColumn} of {@code table} for a file with these columns: the registry's ids always (it draws them),
+     * any other table's id when the file carries that pair's name column or its id column ({@link #fillIds} skips a pair with neither, and
+     * the column is then written by nobody).
+     */
+    static boolean fillsFrom(String table, String idColumn, Set<String> fileColumns) {
+        if (REGISTRY.equals(table)) return computedColumns(table).contains(idColumn);
+        return PAIRS.getOrDefault(table, List.of()).stream().anyMatch(p -> p.idColumn().equals(idColumn)
+            && (fileColumns.contains(p.nameColumn()) || fileColumns.contains(p.idColumn())));
     }
 
     // ── the refusal ─────────────────────────────────────────────────────────────────────────────
@@ -451,6 +473,7 @@ final class RestoreIdFill {
      * filled by name only for a file that predates the ids. A non-history row with an id then takes its collection's current name.
      */
     private static void fillIds(DSLContext ctx, String tenant, ExportTable table, Stage rows, CollectionIdMap map) {
+        boolean registryText = PAIRS.containsKey(table.name()) && registryHasSupersededBy(ctx);
         for (Pair p : PAIRS.getOrDefault(table.name(), List.of())) {
             boolean hasName = stageHasColumn(ctx, rows, p.nameColumn());
             boolean hasId = stageHasColumn(ctx, rows, p.idColumn());
@@ -461,7 +484,8 @@ final class RestoreIdFill {
             // a history row keeps a NULL twin unless the file predates the id columns: its label may be an old one
             boolean nameFillsNullTwin = hasName && (!p.history() || !map.fileCarriesIds());
             Field<Long> byName = nameFillsNullTwin
-                ? CollectionIds.idOf(DSL.val(tenant), DSL.field(DSL.name("s", p.nameColumn()), SQLDataType.VARCHAR))
+                ? (registryText ? CollectionIds.idOf(DSL.val(tenant), DSL.field(DSL.name("s", p.nameColumn()), SQLDataType.VARCHAR))
+                    : idOfPost5(DSL.val(tenant), DSL.field(DSL.name("s", p.nameColumn()), SQLDataType.VARCHAR)))
                 : DSL.castNull(SQLDataType.BIGINT);
             ctx.update(TenantImportStaging.stageTable(rows).as("s"))
                 .set(id, DSL.when(twin.isNotNull(), map.target(twin)).otherwise(byName))
@@ -493,20 +517,28 @@ final class RestoreIdFill {
         Field<String> supersededBy = DSL.field(DSL.name("superseded_by"), SQLDataType.VARCHAR);
         Field<Long> srcId = DSL.field(DSL.name(SRC_ID), SQLDataType.BIGINT);
         Field<Long> srcSuccessor = DSL.field(DSL.name(SRC_SUCCESSOR), SQLDataType.BIGINT);
+        Field<Boolean> srcTombstone = DSL.field(DSL.name(SRC_TOMBSTONE), SQLDataType.BOOLEAN);
         boolean hadId = stageHasColumn(ctx, rows, "collection_id");
         boolean hadSuccessor = stageHasColumn(ctx, rows, "superseded_by_id");
+        boolean hadName = stageHasColumn(ctx, rows, "superseded_by");
         ctx.alterTable(stage).addColumnIfNotExists(srcId).execute();
         ctx.alterTable(stage).addColumnIfNotExists(srcSuccessor).execute();
+        ctx.alterTable(stage).addColumnIfNotExists(srcTombstone).execute();
         if (hadId) ctx.update(stage).set(srcId, id).execute();
         if (hadSuccessor) ctx.update(stage).set(srcSuccessor, successor).execute();
         ctx.alterTable(stage).addColumnIfNotExists(id).execute();
         ctx.alterTable(stage).addColumnIfNotExists(successor).execute();
         ctx.alterTable(stage).addColumnIfNotExists(supersededBy).execute();
+        // A row is a tombstone by the file's own text when it has one (a file before P4.1), else by its successor id (a file after P4.1 has
+        // no successor name). The two agree on every file the engine wrote: the registry CHECK keeps one NULL exactly when the other is empty.
+        Condition tombstoned = hadName ? DSL.coalesce(supersededBy, "").ne("")
+            : hadSuccessor ? srcSuccessor.isNotNull() : DSL.falseCondition();
+        ctx.update(stage).set(srcTombstone, DSL.when(tombstoned, DSL.val(true)).otherwise(DSL.val(false))).execute();
         Field<Object> sequence = DSL.function("pg_get_serial_sequence", SQLDataType.VARCHAR,
             DSL.val("nexus." + REGISTRY), DSL.val("collection_id"))
             .cast(new DefaultDataType<>(SQLDialect.POSTGRES, Object.class, "regclass"));
         ctx.update(stage).set(id, DSL.function("nextval", SQLDataType.BIGINT, sequence)).execute();
-        ctx.update(stage).set(successor, DSL.when(DSL.coalesce(supersededBy, "").ne(""), id).otherwise(DSL.castNull(Long.class)))
+        ctx.update(stage).set(successor, DSL.when(srcTombstone.isTrue(), id).otherwise(DSL.castNull(Long.class)))
             .execute();
     }
 
@@ -557,21 +589,69 @@ final class RestoreIdFill {
         Table<?> s = TenantImportStaging.stageTable(rows).as("s");
         Field<Long> drawn = DSL.field(DSL.name("s", "collection_id"), SQLDataType.BIGINT);
         Field<Long> fileSuccessor = DSL.field(DSL.name("s", SRC_SUCCESSOR), SQLDataType.BIGINT);
+        Field<Boolean> fileTombstone = DSL.field(DSL.name("s", SRC_TOMBSTONE), SQLDataType.BOOLEAN);
+        // Which rows are tombstones, and the name each one's successor carries, are read from the STAGE, never from the target's
+        // superseded_by: P4.1 drops that column, and what the file said is what the restore is repointing from.
+        Condition tombstoned = t.COLLECTION_ID.in(DSL.select(drawn).from(s).where(fileTombstone.isTrue()));
         if (!map.isEmpty()) {
             Field<Long> mapped = DSL.field(DSL.select(map.target(fileSuccessor)).from(s).where(drawn.eq(t.COLLECTION_ID)));
             ctx.update(t).set(t.SUPERSEDED_BY_ID, mapped)
-                .where(t.TENANT_ID.eq(tenant)).and(t.SUPERSEDED_BY.ne(""))
+                .where(t.TENANT_ID.eq(tenant)).and(tombstoned)
                 .and(mapped.isNotNull()).and(t.SUPERSEDED_BY_ID.isDistinctFrom(mapped))
                 .execute();
         }
         var reg = CATALOG_COLLECTIONS.as("reg");
+        Field<String> successorName = DSL.field(DSL.select(DSL.field(DSL.name("s", "superseded_by"), SQLDataType.VARCHAR))
+            .from(s).where(drawn.eq(t.COLLECTION_ID)));
+        // a restored row of that label; the live one when a label is shared (a file after P4.1 may share one, though a file with names only
+        // for the id of a successor never does)
         Field<Long> registered = DSL.field(DSL.select(reg.COLLECTION_ID).from(reg)
-            .where(reg.TENANT_ID.eq(t.TENANT_ID)).and(reg.NAME.eq(t.SUPERSEDED_BY)));
+            .where(reg.TENANT_ID.eq(t.TENANT_ID)).and(reg.NAME.eq(successorName))
+            .and(reg.COLLECTION_ID.in(DSL.select(drawn).from(s)))
+            .orderBy(reg.SUPERSEDED_BY_ID.isNull().desc(), reg.COLLECTION_ID).limit(1));
         ctx.update(t).set(t.SUPERSEDED_BY_ID, registered)
-            .where(t.TENANT_ID.eq(tenant)).and(t.SUPERSEDED_BY.ne(""))
+            .where(t.TENANT_ID.eq(tenant)).and(tombstoned)
             .and(t.COLLECTION_ID.in(DSL.select(drawn).from(s).where(fileSuccessor.isNull())))
             .and(registered.isNotNull()).and(t.SUPERSEDED_BY_ID.isDistinctFrom(registered))
             .execute();
+    }
+
+    // ── the target registry's shape ─────────────────────────────────────────────────────────────
+
+    /**
+     * True while the target's {@code nexus.catalog_collections} still has {@code superseded_by}: RDR-229 P4.1 step 5 drops it, and a
+     * restore onto an install the drop has reached reads liveness from {@code superseded_by_id} alone. Read from the target's own catalog
+     * each time it is asked (a restore is rare and the probe is one indexed read), so no process-wide shape is cached across the drop.
+     */
+    static boolean registryHasSupersededBy(DSLContext ctx) {
+        Table<?> a = DSL.table(DSL.name("pg_attribute")).as("a");
+        Table<?> c = DSL.table(DSL.name("pg_class")).as("c");
+        Table<?> n = DSL.table(DSL.name("pg_namespace")).as("n");
+        return ctx.fetchExists(ctx.selectOne().from(a)
+            .join(c).on(DSL.field(DSL.name("a", "attrelid"), Long.class).eq(DSL.field(DSL.name("c", "oid"), Long.class)))
+            .join(n).on(DSL.field(DSL.name("c", "relnamespace"), Long.class).eq(DSL.field(DSL.name("n", "oid"), Long.class)))
+            .where(DSL.field(DSL.name("n", "nspname"), String.class).eq("nexus"))
+            .and(DSL.field(DSL.name("c", "relname"), String.class).eq("catalog_collections"))
+            .and(DSL.field(DSL.name("a", "attname"), String.class).eq("superseded_by"))
+            .and(DSL.field(DSL.name("a", "attisdropped"), Boolean.class).isFalse()));
+    }
+
+    /** The target registry row is live: both columns while {@code superseded_by} exists, the id alone after P4.1 drops it. */
+    static Condition registryLive(dev.nexus.service.jooq.nexus.tables.CatalogCollections c, boolean text) {
+        return text ? CollectionIds.live(c) : c.SUPERSEDED_BY_ID.isNull();
+    }
+
+    /**
+     * {@link CollectionIds#idOf(Field, Field)} against a registry with no {@code superseded_by} (RDR-229 P4.1 step 5 and after): the LIVE
+     * registry row of the name first, else the newest tombstone, so a label a tombstone shares with a live row (a backup written after P4.1)
+     * resolves to the live row. Liveness is {@code superseded_by_id IS NULL}; the text column is gone.
+     */
+    private static Field<Long> idOfPost5(Field<String> tenant, Field<String> name) {
+        var c = CATALOG_COLLECTIONS.as("cid");
+        return DSL.when(name.isNull().or(name.eq("")), DSL.castNull(Long.class))
+            .otherwise(DSL.field(DSL.select(c.COLLECTION_ID).from(c)
+                .where(c.TENANT_ID.eq(tenant)).and(c.NAME.eq(name))
+                .orderBy(DSL.field(registryLive(c, false)).desc(), c.COLLECTION_ID.desc()).limit(1)));
     }
 
     // ── the stage's columns ─────────────────────────────────────────────────────────────────────

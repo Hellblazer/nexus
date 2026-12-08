@@ -15,7 +15,6 @@ Contract pins:
 """
 from __future__ import annotations
 
-import importlib
 import os
 import sys
 from unittest.mock import patch
@@ -380,102 +379,68 @@ def test_daemonize_falls_through_to_sync_on_oserror() -> None:
     assert calls == ["sync"]
 
 
-# ── conexus/hooks/hooks.json contract (RDR-094 Phase C / nexus-l828) ─────────────
+# ── the registered SessionEnd command (RDR-094 Phase C / nexus-l828) ─────────────
 
 
-def _read_plugin_hooks_json() -> dict:
-    import json
-    from pathlib import Path
-
-    repo_root = Path(__file__).resolve().parent.parent
-    return json.loads((repo_root / "conexus" / "hooks" / "hooks.json").read_text())
+_LAUNCHER_STUB = "import os\nwith open(os.environ['STUB_LOG'], 'a') as log:\n    log.write('nx-session-end-launcher\\n')\n"
+_NX_STUB = "import os, sys\nwith open(os.environ['STUB_LOG'], 'a') as log:\n    log.write('nx ' + ' '.join(sys.argv[1:]) + '\\n')\n"
 
 
-def _rendered(hook: dict) -> str:
-    """One hook entry as the line it stands for: ``command`` plus its ``args``.
+def test_the_registered_session_end_command_starts_the_launcher_and_nothing_else(tmp_path) -> None:
+    """Start every SessionEnd command ``hooks.json`` registers for a logout, as registered, with a stub launcher and a stub ``nx`` on PATH.
+    The launcher program must run, once and promptly: it is the only entry that forks before it imports (the Click entry reopens the 2 s
+    cold-start race against Claude Code's SIGTERM), so ``nx`` itself must never be started, and the removed detach fallback
+    (``nx hook session-end-detach``) must not come back behind it."""
+    import time  # noqa: PLC0415
 
-    ``command`` alone stopped being the invocation when RDR-215 moved
-    hooks.json to exec form -- the SessionEnd entry this module checks now
-    carries ``"args": []`` (bead nexus-q02nx.22), and a sibling entry could
-    carry a real one. The positive assertion below would survive a
-    ``command``-only read; the NEGATIVE one ("session-end-detach must not
-    appear") would not: move that name into ``args`` and a ``command``-only
-    search finds nothing and passes, which is the failure this module exists
-    to prevent, reported as success.
-    """
-    parts = [str(hook.get("command", ""))]
-    parts.extend(str(a) for a in hook.get("args", []) or [])
-    return " ".join(p for p in parts if p)
+    from tests.hooks._registered import Box, matching  # noqa: PLC0415 -- the helper starts uv
 
-
-def test_hooks_json_session_end_uses_launcher_not_flush_directly() -> None:
-    """The hooks.json SessionEnd entry MUST dispatch through
-    nx-session-end-launcher, never directly to ``nx hook session-end-flush``.
-
-    Reason: pointing hooks.json at the Click-routed entry reopens the
-    256ms-vs-2s cold-start race that the launcher exists to solve
-    (Click parses argv + nexus.hooks imports BEFORE os.fork). The
-    launcher's __main__ block forks first using only stdlib, then
-    imports nexus.hooks in the grandchild.
-    """
-    cfg = _read_plugin_hooks_json()
-    session_end = cfg["hooks"]["SessionEnd"]
-    assert session_end, "SessionEnd block must not be empty"
-
-    commands = [
-        _rendered(h)
-        for entry in session_end
-        for h in entry.get("hooks", [])
-    ]
-    assert any("nx-session-end-launcher" in c for c in commands), (
-        f"SessionEnd must invoke nx-session-end-launcher; got {commands!r}"
-    )
-    # The Click entry stays as a manual-debug entry point only -- it
-    # must NOT appear in hooks.json.
-    assert not any(
-        "nx hook session-end-flush" in c or "nx hook session-end" in c
-        for c in commands
-    ), (
-        "SessionEnd in hooks.json must not invoke 'nx hook session-end*' "
-        "directly -- the launcher is the only fork-first-safe entry. "
-        f"Got: {commands!r}"
-    )
+    log = tmp_path / "stub.log"
+    box = Box(tmp_path, env_extra={"STUB_LOG": str(log)})
+    box.fake("nx-session-end-launcher", _LAUNCHER_STUB)
+    box.fake("nx", _NX_STUB)
+    registered = matching("SessionEnd", "logout")
+    assert registered, "nothing is registered for SessionEnd"
+    for reg in registered:
+        began = time.monotonic()
+        proc = box.run(reg.hook, {"hook_event_name": "SessionEnd", "reason": "logout", "session_id": "end"})
+        assert proc.returncode == 0, (reg.label, proc.stderr)
+        assert time.monotonic() - began < reg.hook["timeout"], f"{reg.label} did not return inside its registered timeout"
+    assert log.read_text(encoding="utf-8").splitlines() == ["nx-session-end-launcher"], log.read_text(encoding="utf-8")
 
 
-def test_hooks_json_session_end_timeout_covers_service_summary() -> None:
-    """nexus-ov13k round-2 critique: the SessionEnd timeout must comfortably
-    exceed the service-mode tier summary's documented worst case, or the
-    supervisor-restart scenario surfaces a misleading "Hook cancelled"
-    even though the setsid'd cleanup grandchild succeeded.
+def test_a_stalled_service_leaves_the_session_end_summary_inside_the_registered_timeout(tmp_path) -> None:
+    """nexus-ov13k round-2 critique: the SessionEnd timeout must exceed the tier summary's worst case, or a service that stops answering
+    surfaces a misleading "Hook cancelled" although the detached cleanup succeeded. The summary runs against a service that accepts the
+    connection and never answers; the time it takes, plus the launcher's own start-up, must fit the SessionEnd registration's timeout."""
+    import socket  # noqa: PLC0415
+    import time  # noqa: PLC0415
 
-    Budget arithmetic: launcher python startup (~0.3-0.7s) + fork dispatch
-    (ms) + pinned-endpoint resolve (single attempt, no lease wait, ms) +
-    single-attempt query (hard 2.0s httpx timeout, no retry ladder) ≈ <3s
-    worst case; 10s is deliberate headroom, sized so the two values cannot
-    drift into conflict silently (this assertion ties them together). The
-    pre-Phase-1C history: 5s → 3s when the launcher's pre-fork cost was
-    ~17ms; the service summary moved the budget back up.
-    """
-    cfg = _read_plugin_hooks_json()
-    # The SessionEnd(clear) group is the resume-pointer writer (RDR-253 Step 6 part 2, 15 s of its own); the summary
-    # runs in the unmatched group, every SessionEnd.
-    timeouts = [
-        h["timeout"]
-        for entry in cfg["hooks"]["SessionEnd"]
-        if not entry.get("matcher")
-        for h in entry.get("hooks", [])
-    ]
-    assert timeouts == [10], f"expected the summary's SessionEnd timeout 10s; got {timeouts!r}"
-    # The summary's per-request cap must stay well inside the hook budget.
-    import inspect
+    import nexus._session_end_launcher as launcher  # noqa: PLC0415
+    from tests.hooks._registered import matching  # noqa: PLC0415
 
-    from nexus.db.t2.http_telemetry_store import HttpTelemetryStore
+    class _InertManager:
+        def bearer_for(self, base_url: str, tenant: str, *, deadline_s: float | None = None) -> str | None:
+            return None
 
-    sig = inspect.signature(HttpTelemetryStore.query_tier_writes_once)
-    assert sig.parameters["timeout"].default * 3 < timeouts[0], (
-        "query_tier_writes_once default timeout must leave ample headroom "
-        "inside the SessionEnd hook budget"
-    )
+    startup_s = 3.0  # python start, fork dispatch and the endpoint resolve, before the summary's request
+    timeouts = [r.hook["timeout"] for r in matching("SessionEnd", "logout")]
+    assert timeouts, "no SessionEnd registration runs for a logout"
+    with socket.socket() as stalled:
+        stalled.bind(("127.0.0.1", 0))
+        stalled.listen(8)
+        url = f"http://127.0.0.1:{stalled.getsockname()[1]}"
+        with (
+            patch("nexus.session.resolve_session_id", return_value="sess-stalled"),
+            patch("nexus.db.service_endpoint.resolve_service_endpoint", return_value=(url, "tok")),
+            patch("nexus.db.data_token.get_data_token_manager", return_value=_InertManager()),
+        ):
+            began = time.monotonic()
+            launcher._print_service_tier_summary()
+            elapsed = time.monotonic() - began
+    assert elapsed >= 1.0, f"the summary returned in {elapsed:.2f}s without waiting on the stalled service: the probe examined nothing"
+    assert elapsed + startup_s <= min(timeouts), (elapsed, timeouts)
+
 
 
 # ── _print_service_tier_summary: data-token override (nexus-ssqk9 fix pass) ──
@@ -619,22 +584,3 @@ def test_print_service_tier_summary_exception_writes_no_stdout(
         f"the debug fallback must land on stderr, not vanish: {captured.err!r}"
     )
 
-
-def test_hooks_json_session_end_drops_detach_fallback() -> None:
-    """Phase C drops the ``|| nx hook session-end-detach`` fallback.
-
-    The detach Click command imports nexus.hooks before forking and
-    has the same 2s cold-start race the launcher fixes. Falling back
-    to it on launcher failure was a footgun: a slow launcher that
-    reached the inner fork would still skip the SIGTERM -- the
-    fallback runs against the same race.
-    """
-    cfg = _read_plugin_hooks_json()
-    commands = [
-        _rendered(h)
-        for entry in cfg["hooks"]["SessionEnd"]
-        for h in entry.get("hooks", [])
-    ]
-    assert not any("session-end-detach" in c for c in commands), (
-        f"detach fallback must be removed from SessionEnd; got {commands!r}"
-    )

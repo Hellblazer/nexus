@@ -59,11 +59,25 @@ public final class TenantExportReads {
 
     /** SQLSTATE of a statement cancelled by {@code statement_timeout} (the page's time budget). */
     private static final String QUERY_CANCELED = "57014";
+    private static final String UNDEFINED_COLUMN = "42703";
 
     /** The snapshot is gone: the session's holding transaction ended (closed, expired or its connection died). */
     public static final class SnapshotGoneException extends RuntimeException {
         public SnapshotGoneException(String snapshotId) {
             super("snapshot " + snapshotId + " no longer exists");
+        }
+
+        private SnapshotGoneException(String message, Throwable cause) {
+            super(message, cause);
+        }
+
+        /**
+         * A column the session's snapshot lists was dropped after it opened (RDR-229 P4.1's drop move commits while a session is open): the
+         * snapshot still shows the old shape, the statement is planned on the new one and fails 42703. The export cannot finish consistently;
+         * the client opens a new session, which reads the new shape.
+         */
+        static SnapshotGoneException schemaChanged(Throwable cause) {
+            return new SnapshotGoneException("the table's columns changed after this export session opened (a column was dropped); open a new session", cause);
         }
     }
 
@@ -170,8 +184,9 @@ public final class TenantExportReads {
             for (ExportTable t : TenantExport.TABLES) {
                 if (!t.exported()) continue;
                 List<Column> columns = liveColumns(ctx, t).stream().map(LiveColumn::column).toList();
+                ExportTable keyed = TenantExport.keyedFor(t, columns.stream().map(Column::name).toList());
                 tables.add(new TableHeader(t.name(), t.exportClass(),
-                    t.primaryKey().stream().map(Column::name).toList(), columns));
+                    keyed.primaryKey().stream().map(Column::name).toList(), columns));
             }
             var models = ctx.select(EMBEDDING_MODELS.fields())
                 .from(EMBEDDING_MODELS)
@@ -201,9 +216,65 @@ public final class TenantExportReads {
      */
     public Page page(String snapshotId, String tenant, ExportTable table, List<Object> after, int targetBytes,
                      int maxRows) {
+        return pageKeyed(snapshotId, tenant, table, keyed -> after, targetBytes, maxRows);
+    }
+
+    /**
+     * As {@link #page(String, String, ExportTable, List, int, int)} with the cursor still as text: it is decoded against the key the
+     * table has in this snapshot ({@link TenantExport#keyedFor}), because the chunk family's key is by name before the P4.1 drop
+     * and by collection id after it. A malformed cursor is a {@link TenantExportKeys.MalformedKeyException}.
+     */
+    public Page pageAfterText(String snapshotId, String tenant, ExportTable table, String afterText, int targetBytes, int maxRows) {
+        return pageKeyed(snapshotId, tenant, table, keyed -> afterText == null ? null
+            : TenantExportKeys.binds(keyed.primaryKey(), TenantExportKeys.decode(afterText, keyed.primaryKey())), targetBytes, maxRows);
+    }
+
+    private Page pageKeyed(String snapshotId, String tenant, ExportTable declared,
+                      java.util.function.Function<ExportTable, List<Object>> afterFor, int targetBytes, int maxRows) {
+        List<String> snapshotColumns = new ArrayList<>();   // the table's columns as the session's snapshot has them, once this read has read them
+        try {
+            return pageIn(snapshotId, tenant, declared, afterFor, targetBytes, maxRows, snapshotColumns);
+        } catch (RuntimeException e) {
+            // 42703 undefined_column is a closed session ONLY when the table's shape really changed under it (RDR-229 P4.1's drop move commits
+            // while a session is open); any other 42703 is a bug in a statement and stays what it was, a 500
+            if (!(e instanceof SnapshotGoneException) && hasSqlState(e, UNDEFINED_COLUMN) && columnsLostSinceTheSnapshot(declared, snapshotColumns)) {
+                throw SnapshotGoneException.schemaChanged(e);
+            }
+            throw e;
+        }
+    }
+
+    private static boolean hasSqlState(Throwable e, String state) {
+        for (Throwable c = e; c != null; c = c.getCause()) {
+            if (c instanceof SQLException s && state.equals(s.getSQLState())) return true;
+        }
+        return false;
+    }
+
+    /**
+     * Whether the table's live columns, read now on a fresh connection (outside every snapshot: a transaction that imported the session's
+     * snapshot sees the old catalog), lack one the snapshot's read had. An empty {@code snapshotColumns} (the read never got that far) or a failed
+     * catalog read is no evidence of a change.
+     */
+    private boolean columnsLostSinceTheSnapshot(ExportTable table, List<String> snapshotColumns) {
+        if (snapshotColumns.isEmpty()) return false;
+        try (Connection fresh = dataSource.getConnection()) {
+            List<String> now = liveColumns(DSL.using(fresh, SQLDialect.POSTGRES), table).stream().map(c -> c.column().name()).toList();
+            return !now.containsAll(snapshotColumns);
+        } catch (SQLException | org.jooq.exception.DataAccessException e) {
+            return false;
+        }
+    }
+
+    private Page pageIn(String snapshotId, String tenant, ExportTable declared,
+                      java.util.function.Function<ExportTable, List<Object>> afterFor, int targetBytes, int maxRows,
+                      List<String> snapshotColumns) {
         return inSnapshot(snapshotId, tenant, txn -> {
             DSLContext ctx = txn.ctx;
-            List<LiveColumn> columns = liveColumns(ctx, table);
+            List<LiveColumn> columns = liveColumns(ctx, declared);
+            columns.forEach(c -> snapshotColumns.add(c.column().name()));
+            ExportTable table = TenantExport.keyedFor(declared, columns.stream().map(c -> c.column().name()).toList());
+            List<Object> after = afterFor.apply(table);
             pinOrderedScan(ctx, table);
             Long tableRows = null;
             if (after == null) {

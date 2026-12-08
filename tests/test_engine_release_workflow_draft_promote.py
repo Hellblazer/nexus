@@ -19,6 +19,8 @@ from pathlib import Path
 
 import yaml
 
+from tests._workflow_steps import evaluate_if
+
 WORKFLOW = (
     Path(__file__).parent.parent
     / ".github"
@@ -57,14 +59,36 @@ def test_release_is_a_draft_until_only_promote_release_publishes() -> None:
         assert "--draft=false" not in text and "gh release edit" not in text
 
 
-def test_promote_release_needs_both_matrices_to_have_succeeded() -> None:
-    """fail-fast is false, so a skipped or failed leg still reports through the matrix result:
-    require success, not merely not-failed."""
+_TAG = "refs/tags/engine-service-v0.1.99"
+
+
+def _promote_publishes(needs: dict[str, str], *, ref: str = _TAG, windows: str = "off", cancelled: bool = False) -> bool:
+    """promote-release's own `if:` for the given results of the jobs it needs, the ref and the Windows switch."""
     promote = _jobs()["promote-release"]
-    for matrix in _MATRICES:
-        assert matrix in promote["needs"], f"promote-release must need {matrix}"
-        assert f"needs.{matrix}.result == 'success'" in promote["if"]
-    assert "startsWith(github.ref, 'refs/tags/engine-service-v')" in promote["if"]
+    contexts = {f"needs.{job}.result": needs.get(job, "success") for job in promote["needs"]}
+    contexts.update({"github.ref": ref, "vars.NX_WINDOWS_RELEASE_LEGS": windows})
+    return evaluate_if(promote["if"], contexts, cancelled=cancelled)
+
+
+def test_promote_release_publishes_only_when_every_leg_succeeded_on_an_engine_tag() -> None:
+    """fail-fast is false, so a skipped or failed leg still reports through its result: evaluate the job's own
+    condition over every outcome of every job it needs, rather than reading which strings it contains. A leg that
+    failed, was skipped or cancelled must keep the draft a draft; only all-success on an engine tag publishes."""
+    promote = _jobs()["promote-release"]
+    always_needed = [n for n in promote["needs"] if "windows" not in n]
+    assert set(_MATRICES) <= set(always_needed)
+    assert _promote_publishes({}) is True
+    for job in always_needed:
+        for outcome in ("failure", "skipped", "cancelled"):
+            assert _promote_publishes({job: outcome}) is False, f"promote-release would publish with {job} {outcome}"
+    assert _promote_publishes({}, ref="refs/heads/develop") is False, "a branch run must never publish"
+    assert _promote_publishes({}, ref="refs/tags/v8.6.0") is False, "only an engine tag publishes"
+    assert _promote_publishes({}, cancelled=True) is False
+    # the Windows legs are required exactly when the switch is on
+    for job in (n for n in promote["needs"] if "windows" in n):
+        assert _promote_publishes({job: "failure"}, windows="on") is False, job
+        assert _promote_publishes({job: "skipped"}, windows="on") is False, job
+        assert _promote_publishes({job: "failure"}, windows="off") is True, job
     text = _step_text(promote)
     assert "scripts/promote_engine_release.sh" in text
     assert "--draft=false" not in text, "the flip lives in the script, driven by its own test"

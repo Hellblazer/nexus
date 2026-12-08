@@ -43,6 +43,13 @@ import java.util.stream.Stream;
  *       {@code tests/test_changelog_continue_precondition_chunks_lint.py}; this gate does not repeat that.</li>
  * </ol>
  *
+ * <p>A fourth rule (RDR-229 P4.0 option C, nexus-p2m1x.34): a schema-qualified function called as a statement ({@code SELECT f(...)}, {@code PERFORM}, {@code CALL}) is
+ * refused, because its body is invisible to the three rules above. Allowed: functions of {@code pg_catalog}, the one function
+ * {@code nexus.data_move_complete_on_empty} (it validates the CHECKs of a move's own EMPTY table, from names an allow-list read, with every error caught; this
+ * is the named carve-out from rule 2's boot-time VALIDATE) and the two shipped statements listed in {@code DataMoveChangesetRules.SHIPPED_FUNCTION_STATEMENTS}.
+ * No exemption line lifts it. It sees a top-level statement only: a call inside a {@code DO} or function body, in a {@code FROM}/{@code JOIN}, a CTE
+ * or a subselect, or without a schema qualifier is not seen (see {@code DataMoveChangesetRules.ALLOWED_FUNCTION_STATEMENTS}).
+ *
  * <p><b>Exemption line.</b> A line {@code data-move-exempt: <table>: <reason>} in the changeset's {@code <comment>}, naming a table
  * the changeset touches whose size does not grow with user data, lifts the rules for that table in that changeset; a changeset touching two small tables carries one line for each. The RDR fixes
  * the meaning, not the spelling; this is the spelling. The line lifts only the findings whose table is the named one: a finding on
@@ -136,6 +143,24 @@ class DataMoveChangesetGateTest {
             .as("changesets that rewrite or scan a table that grows with user data at boot. Register the move through nexus.data_moves "
                 + "(RDR-246) instead; the frozen list is closed and an exemption line names only a table that does not grow")
             .isEmpty();
+    }
+
+    @Test
+    void ruleFour_theShippedFunctionStatementsAreExactlyTheListedOnesAndTheOneAllowedFunction() throws Exception {
+        List<Changeset> shipped = DataMoveChangesetRules.read(shippedFiles(DataMoveChangesetRules.includes(MASTER)));
+        Frozen frozen = Frozen.parse(Files.readAllLines(FROZEN));
+        Map<String, Set<String>> calling = new TreeMap<>();
+        for (Changeset cs : shipped) {
+            Set<String> fns = DataMoveChangesetRules.functionsCalledAsStatements(cs);
+            // a changeset on the frozen list is exempt from every rule, as it is from the others (vectors-030-1 is one: its two calls shipped with its findings)
+            if (!fns.isEmpty() && !frozen.keys().contains(cs.key())) calling.put(cs.key(), fns);
+        }
+        Map<String, Set<String>> expected = new TreeMap<>();
+        DataMoveChangesetRules.SHIPPED_FUNCTION_STATEMENTS.forEach((k, f) -> expected.put(k, Set.of(f)));
+        expected.put("vectors-087-rdr229-complete-on-empty.xml::vectors-087-2::nexus-p2m1x.34", Set.of("nexus.data_move_complete_on_empty"));
+        assertThat(calling).as("every shipped changeset off the frozen list that calls a schema-qualified function as a statement is listed (a stale listing fails too), "
+            + "and the complete-on-empty step is the only other").isEqualTo(expected);
+        assertThat(DataMoveChangesetRules.ALLOWED_FUNCTION_STATEMENTS).containsExactly("nexus.data_move_complete_on_empty");
     }
 
     @Test
@@ -239,6 +264,16 @@ class DataMoveChangesetGateTest {
     @Test
     void aRegisteringInsertTheGateCannotRead_isRed() throws Exception {
         scenario("registering-unreadable");
+    }
+
+    @Test
+    void rule4_aSchemaQualifiedFunctionCalledAsAStatement_isRed_exceptTheCompleteOnEmptyStep() throws Exception {
+        scenario("rule4-red");
+    }
+
+    @Test
+    void rule4_theCompleteOnEmptyStepAndBareOrCatalogBuiltins_areGreen() throws Exception {
+        scenario("rule4-green");
     }
 
     // ---- the frozen list ---------------------------------------------------------------------------------------------

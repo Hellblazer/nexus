@@ -39,7 +39,11 @@ from structlog.testing import capture_logs
 from nexus.db.http_vector_client import HttpVectorClient
 import pytest
 
-pytestmark = pytest.mark.t2_tenant
+from tests._hvc_logging import owned_hvc_logging  # noqa: F401 -- fixture, applied below
+
+# nexus-2jomg.7: the events are read through ``HttpVectorClient``'s lazy ``_log`` proxy, which an earlier
+# test can leave with a stale bound logger; ``owned_hvc_logging`` gives each test a fresh one.
+pytestmark = [pytest.mark.t2_tenant, pytest.mark.usefixtures("owned_hvc_logging")]
 
 _COLL = "code__x__stub-code-1024__v1"
 

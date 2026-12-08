@@ -13,6 +13,8 @@
 #       completion check (ci.yml's PR trip-wire, nexus-clfse.4), booted in the cloud shape (dummy
 #       Voyage key unless NX_VOYAGE_API_KEY is set, empty model dir, dead-port proxy). Unset runs everything.
 #   NATIVE_SMOKE_COMPLETION_WAIT_S  — seconds the completion poll waits (default 60).
+#   NATIVE_SMOKE_BOOT_FLOOR_WAIT_S  — seconds the boot-floor poll waits for /v1/status boot_floor.held (default 240,
+#       nexus-p2m1x.34); the wait fails at once if the engine exits, and each poll is bounded at 5 s.
 #
 # The two "real Python client" probes below (T1, then memory/plans/taxonomy/
 # chash) live in service/smoke-probes/*.py, not inline here (nexus-cm5km) --
@@ -315,6 +317,43 @@ if [ "${NATIVE_SMOKE_ONLY:-}" = "completion" ]; then
   echo "native-smoke (completion only): ok, stopped before the jOOQ runtime path"
   exit 0
 fi
+
+# nexus-p2m1x.34 (RDR-229 P4.0): a fresh engine answers /health and serves migration-only until gate 3 latches and the
+# name-key drop move completes, refusing every collection-scoped route (taxonomy, chash, catalog, ...) with 503 boot_floor.
+# Poll /v1/status once a second until boot_floor.held is true, bounded like the Windows smoke (scripts/engine_windows_smoke.py
+# wait_boot_floor, 3f95915198); a floor that never lifts fails here naming what it waits for, not as a wall of 503s below.
+echo "RDR-229 boot floor (nexus-p2m1x.34):"
+BF_WAIT="${NATIVE_SMOKE_BOOT_FLOOR_WAIT_S:-240}"
+case "$BF_WAIT" in ''|*[!0-9]*) echo "FAIL: NATIVE_SMOKE_BOOT_FLOOR_WAIT_S='$BF_WAIT' is not a whole number of seconds"; exit 2 ;; esac
+bf_floor() { # prints the boot_floor block of /v1/status as JSON, or nothing when the body has none
+  python3 -c 'import json,sys
+try:
+    b=json.load(sys.stdin).get("boot_floor")
+except Exception:
+    b=None
+print(json.dumps(b) if isinstance(b,dict) else "")'
+}
+bf_waited=0
+while :; do
+  # -m 5: a connection that hangs must not outlast the bound; the status is read before it is parsed so a curl failure
+  # (unreachable) is told apart from a body with no boot_floor block.
+  bf_body=$(curl -fsS -m 5 "${A[@]}" "$U/v1/status" 2>/dev/null); bf_rc=$?
+  bf_block=$(printf '%s' "$bf_body" | bf_floor)
+  if [[ "$bf_block" == *'"held": true'* ]]; then break; fi
+  if ! kill -0 "$SVCPID" 2>/dev/null; then
+    echo "  FAIL the engine exited during the boot-floor wait (after ${bf_waited} s); the end of its log:"
+    tail -40 "$SMOKE_TMP/svc.log"; exit 1
+  fi
+  if [ "$bf_waited" -ge "$BF_WAIT" ]; then
+    if [ "$bf_rc" != "0" ]; then bf_seen="/v1/status unreachable (curl exit $bf_rc)"
+    elif [ -z "$bf_block" ]; then bf_seen="/v1/status has no boot_floor field"
+    else bf_seen="boot_floor: $bf_block"; fi
+    echo "  FAIL the engine's boot floor did not lift within ${BF_WAIT} s on a fresh store ($bf_seen)"
+    tail -40 "$SMOKE_TMP/svc.log"; exit 1
+  fi
+  sleep 1; bf_waited=$((bf_waited + 1))
+done
+echo "  ok   boot floor held after ${bf_waited} s (boot_floor: $bf_block)"
 
 echo "jOOQ runtime path:"
 assert "memory/put (INSERT)"   200 "${A[@]}" "${J[@]}" -X POST -d '{"project":"smoke","title":"a","content":"native ok","tags":"t","ttl":30}' "$U/v1/memory/put"

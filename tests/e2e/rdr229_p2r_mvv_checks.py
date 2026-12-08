@@ -36,10 +36,14 @@ that examined nothing fails (non-vacuity): ``examined`` must be positive.
 Expected red on develop until the Phase 2 steps land are listed by the gate's summary, not here. A check is
 never weakened to be green.
 
-CHECK 6 IS STILL ERROR ON THE HEAD SCHEMA (nexus-clfse.2). Only its document_aspects insert is fixed (it stamps
-collection_id, vectors-068). Its "re-opening the repair moves" fixture still targets the rdr229-residue-* moves, which
-catalog-052 supersedes on a fresh install with rdr229-p31-residue-* replacements, so its DELETE from nexus.data_moves
-violates data_moves_supersedes_fk and the check records ERROR until the clfse.2 plan's step 6 redesigns that fixture.
+CHECK 6 ON THE HEAD SCHEMA (nexus-clfse.2 steps 5 and 6). catalog-052 supersedes the P2.10 repair moves
+(rdr229-residue-*) on a fresh install with rdr229-p31-residue-* replacements, so the moves this check re-opens are the
+replacements; the old rows, their supersedes links and paused_* are never touched. A move that has run over an empty
+table is re-opened by writing the data-move ledger, and that is never done against a running engine (halcyon, 2026-11-27):
+the check lets the first boot's moves settle, STOPS the engine (the pid is gone and the port closed, checked), applies its
+fixture and the re-open as plain SQL on the stopped substrate, and restarts the engine on the same PGDATA and port, where
+its worker meets the fixture. The fixture rows (the chroma:// source_uri values and the aspects row) are the seed file's
+counted ``nx_seed_invalid_source_uri`` and ``nx_seed_aspects``.
 """
 from __future__ import annotations
 
@@ -68,7 +72,8 @@ from nexus.db.http_vector_client import HttpVectorClient
 from nexus.scoring import _resolve_calibration_factors
 from nexus.search_engine import _threshold_for_collection_model, search_cross_corpus
 from nexus.sensitivity import read_sensitivity
-from tests._chunk_seed import _lit, _pg_state, _psql_superuser, collection_id_for, seed_chunks_direct
+from tests import _engine_substrate as _substrate
+from tests._chunk_seed import _lit, _pg_state, _psql_superuser, seed_chunks_direct, seed_file_include
 from tests._reapable_age import age_chunks_past_grace
 
 pytestmark = [pytest.mark.t2_tenant]
@@ -81,6 +86,16 @@ NAME_MODEL = "voyage-context-3"
 NAME_OWNER = "p2rnameowner"
 ROW_OWNER = "p2r-row-owner"
 QUERY = "p2r mvv unique marker phrase zebra quokka"
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _require_gate_driver() -> None:
+    """Refuse a bare run before the engine substrate boots: module-scoped, so it runs ahead of ``t2_service_env``. It
+    checks only P2R_RESULTS, which the gate script always sets; without it a plain ``pytest`` of this file used to fail
+    both tests only after a 15 to 20 s engine boot, which reads as an engine regression. Both tests now ERROR at setup."""
+    if not os.environ.get("P2R_RESULTS"):
+        pytest.fail("P2R_RESULTS is not set: this file is a gate's check module, not a test file; run "
+                    "tests/e2e/rdr229-p2r-mvv.sh", pytrace=False)
 
 
 def _results_path() -> Path:
@@ -157,10 +172,10 @@ def _row(tenant: str, name: str) -> dict[str, str] | None:
 
 
 def _insert_row(tenant: str, name: str, *, owner: str, state: str) -> None:
-    """A registry row with exactly *state*, whatever the name says (substrate SQL, not the code under test)."""
-    _sql("INSERT INTO nexus.catalog_collections (tenant_id, name, content_type, owner_id, embedding_model, "
-         f"lifecycle_state) VALUES ({_lit(tenant)}, {_lit(name)}, 'knowledge', {_lit(owner)}, "
-         f"{_lit(ROW_MODEL)}, {_lit(state)})")
+    """A registry row with exactly *state*, whatever the name says: the seed file's ``nx_seed_invalid_collection`` (nexus-clfse.2),
+    the one place a deliberately contradictory row is written, counted and stamped with the registry id."""
+    _sql(seed_file_include() + f"SELECT pg_temp.nx_seed_invalid_collection({_lit(tenant)}, {_lit(name)}, 'knowledge', {_lit(owner)}, "
+         f"{_lit(ROW_MODEL)}, '', {_lit(state)});")
 
 
 def _chunk_count(tenant: str, collection: str) -> int:
@@ -391,8 +406,7 @@ def test_rdr229_p2r_mvv_phase2_half(t2_service_env: str, tmp_path: Path, monkeyp
                                                "embedding_model": ROW_MODEL, "model_version": "v1"})
     ensure_collection_registered(control, kwargs={"content_type": "knowledge", "owner_id": f"p2rctl{suffix}",
                                                   "embedding_model": ROW_MODEL, "model_version": "v1"})
-    _sql(f"UPDATE nexus.catalog_collections SET owner_id = {_lit(ROW_OWNER)} "
-         f"WHERE tenant_id = {_lit(tenant)} AND name = {_lit(name)}")
+    _sql(seed_file_include() + f"SELECT pg_temp.nx_seed_invalid_collection_owner({_lit(tenant)}, {_lit(name)}, {_lit(ROW_OWNER)});")
     # One chunk the row can be read through from the first write (a collection with no chunk has no visible row,
     # item 1's NoRow outcome until P3.8), and the orphan check 3 quarantines.
     orphan = hashlib.sha256(f"{name}/orphan".encode()).hexdigest()
@@ -428,10 +442,12 @@ def test_rdr229_p2r_mvv_phase2_half(t2_service_env: str, tmp_path: Path, monkeyp
 # gate ERROR (exit 2), not a FAIL. A surface that develop lacks (no registered repair move, a verb that refuses
 # residue the rule relaxes) is a FAIL that says so and names P2.10.
 
-RESIDUE_PREFIX = "rdr229-residue-"
-RESIDUE_MOVES = (RESIDUE_PREFIX + "catalog-documents", RESIDUE_PREFIX + "document-aspects",
-                 RESIDUE_PREFIX + "document-highlights")
-DOCS_MOVE = RESIDUE_MOVES[0]
+#: catalog-052's replacements (RDR-229 P3.1) of the P2.10 moves rdr229-residue-*: what a fresh install actually runs. The old moves are
+#: superseded and never run, so this check neither reads nor writes their rows.
+P31_PREFIX = "rdr229-p31-residue-"
+P31_DOCS_MOVE = P31_PREFIX + "catalog-documents"
+P31_SATELLITES = (P31_PREFIX + "document-aspects", P31_PREFIX + "document-highlights")
+P31_MOVES = (P31_DOCS_MOVE, *P31_SATELLITES)
 WORKER_DEADLINE_S = 300.0
 BOOT_WORK_DEADLINE_S = 90.0
 WORKER_ENTRY_IDS = ("data-move-worker", "data-move-boot-work")
@@ -464,25 +480,69 @@ def _seed(what: str, fn: Callable[[], Any]) -> Any:
         raise _GateError(f"fixture: {what} failed: {type(exc).__name__}: {exc}") from exc
 
 
-def document_aspects_insert_sql(tenant: str, collection: str, source_path: str, source_uri: str, doc_id: str) -> str:
-    """The one ``nexus.document_aspects`` row of check 6, as a statement that returns the count of rows it inserted.
+def reopen_script_sql(tenant: str, uris: list[tuple[str, str]], aspects: tuple[str, str, str, str]) -> str:
+    """The check's fixture and the re-open of the repair moves, as ONE psql script for the STOPPED substrate. Pure: the text the check
+    sends, so a test can read it.
 
-    Pure: the text the check sends, so a test can read it. RDR-229 P3.1 (vectors-068): a row that names a collection
-    carries its registry id (``document_aspects_collection_id_check``), stamped by a subselect on the registry row,
-    which ``_p210_collection`` has made before this runs. The statement returns the count so the caller can assert it.
+    The fixture is the seed file's (``nexus_seed.sql``, its text at the head of the script): a ``chroma://`` source_uri for each ``(tumbler, uri)`` in
+    *uris* (``nx_seed_invalid_source_uri``: no client call spells that value) and the one aspects row ``aspects = (collection, doc_id,
+    source_path, source_uri)`` (``nx_seed_aspects``, which stamps the registry's collection id). Each is counted by the file.
+
+    The re-open is catalog-052's documents move (``rdr229-p31-residue-catalog-documents``) as the first boot left it, completed over an
+    empty table: archive the runs it and its two satellites left (labelled ``<move label>/<phase>``, so by each move's own prefix), set ``completed_at`` back to NULL (one row), delete its two satellites (two rows; its
+    ``on_complete`` registers them again when it completes, and that INSERT has no ON CONFLICT). The old ``rdr229-residue-*`` rows, the
+    ``supersedes`` links and ``paused_*`` are not touched. Each count is asserted in SQL, so a re-open that changed other rows raises.
     """
-    return ("WITH ins AS (INSERT INTO nexus.document_aspects (tenant_id, collection, source_path, extracted_at, model_version, "
-            "extractor_name, source_uri, doc_id, collection_id) "
-            f"VALUES ({_lit(tenant)}, {_lit(collection)}, {_lit(source_path)}, now(), "
-            f"'m', 'e', {_lit(source_uri)}, {_lit(doc_id)}, {collection_id_for(_lit(tenant), collection)}) RETURNING 1) "
-            "SELECT count(*) FROM ins")
+    lines = [seed_file_include().rstrip("\n")]
+    for tumbler, uri in uris:
+        lines.append(f"SELECT pg_temp.nx_seed_invalid_source_uri({_lit(tenant)}, {_lit(tumbler)}, {_lit(uri)});")
+    collection, doc_id, source_path, source_uri = aspects
+    lines.append(f"SELECT pg_temp.nx_seed_aspects({_lit(tenant)}, {_lit(collection)}, {_lit(doc_id)}, {_lit(source_path)}, {_lit(source_uri)});")
+    # a run is labelled <move label>/<phase>. The documents move's own runs are archived (halcyon, 2026-12-04), and so are the two satellites' runs:
+    # the satellites' rows are deleted here and registered again by the documents move's on_complete, and a worker that finds a completed run of that
+    # label counts it done over zero rows, so the aspects move failed its verification on the first narrow run (hellmini, 2026-12-04). No other move's
+    # row or run is touched: the old rdr229-residue-* moves keep both.
+    runs = "ARRAY[" + ", ".join(_lit(m + "/%") for m in P31_MOVES) + "]"
+    satellites = ", ".join(_lit(m) for m in P31_SATELLITES)
+    lines.append(f"""DO $reopen$
+DECLARE n integer;
+BEGIN
+    SELECT count(*) INTO n FROM dml_utils_data.migration_run WHERE archived_at IS NULL AND label LIKE ANY({runs});
+    RAISE NOTICE 'reopen: % unarchived migration_run(s) of the p31 moves', n;
+    PERFORM dml_utils.archive_migration_run(label) FROM dml_utils_data.migration_run WHERE archived_at IS NULL AND label LIKE ANY({runs});
+    SELECT count(*) INTO n FROM dml_utils_data.migration_run WHERE archived_at IS NULL AND label LIKE ANY({runs});
+    IF n <> 0 THEN
+        RAISE EXCEPTION 'reopen: % migration_run(s) of the p31 moves are still unarchived', n;
+    END IF;
+    UPDATE nexus.data_moves SET completed_at = NULL WHERE label = {_lit(P31_DOCS_MOVE)} AND completed_at IS NOT NULL;
+    GET DIAGNOSTICS n = ROW_COUNT;
+    IF n <> 1 THEN
+        RAISE EXCEPTION 'reopen: % completed documents move row(s) re-opened, wanted 1', n;
+    END IF;
+    DELETE FROM nexus.data_moves WHERE label IN ({satellites});
+    GET DIAGNOSTICS n = ROW_COUNT;
+    IF n <> 2 THEN
+        RAISE EXCEPTION 'reopen: % satellite move row(s) deleted, wanted 2', n;
+    END IF;
+END
+$reopen$;""")
+    return "\n".join(lines) + "\n"
 
 
-def _insert_document_aspects(tenant: str, collection: str, source_path: str, source_uri: str, doc_id: str) -> None:
-    """Run ``document_aspects_insert_sql`` and require that it wrote exactly the one row."""
-    got = _sql(document_aspects_insert_sql(tenant, collection, source_path, source_uri, doc_id))
-    if got != "1":
-        raise RuntimeError(f"the aspects row of {doc_id} under {collection!r}: inserted {got!r} rows, wanted 1")
+def _reopen_on_stopped_substrate(ctx: dict[str, Any], ev: dict[str, Any], uris: list[tuple[str, str]],
+                                 aspects: tuple[str, str, str, str]) -> None:
+    """Stop the engine, apply ``reopen_script_sql`` while it is down, and start it again on the same PGDATA and port."""
+    state = _substrate.ensure_engine()
+    _substrate.stop_engine(state)
+    stopped = _substrate.engine_is_stopped(state)
+    ev["engine_stopped"] = {"pid": state["svc"].pid, "port": state["svc_port"], "still_up": stopped}
+    if stopped is not None:
+        raise _GateError(f"fixture: the engine is still up after the stop: {stopped}")
+    try:
+        _substrate.apply_on_stopped_substrate(state, reopen_script_sql(ctx["tenant"], uris, aspects))
+    finally:
+        _substrate.restart_engine(state)   # the substrate is shared by the rest of the session: it must serve again whatever the script did
+    ev["engine_restarted"] = {"pid": state["svc"].pid, "port": state["svc_port"]}
 
 
 def _p210_collection(ctx: dict[str, Any], name: str, content_type: str) -> None:
@@ -497,9 +557,10 @@ def _p210_collection(ctx: dict[str, Any], name: str, content_type: str) -> None:
 
 
 def _p210_doc(ctx: dict[str, Any], collection: str, uri: str, *, owner: Any = None,
-              content_type: str = "prose") -> str:
-    """A catalog document filed under *collection* whose source_uri is exactly *uri* (substrate SQL sets it: no
-    client call spells a ``chroma://`` value). Returns the tumbler."""
+              content_type: str = "prose", staged: list[tuple[str, str]] | None = None) -> str:
+    """A catalog document filed under *collection* whose source_uri is exactly *uri* (the seed file's ``nx_seed_invalid_source_uri``
+    sets it: no client call spells a ``chroma://`` value). Returns the tumbler. With *staged*, the document is registered and
+    ``(tumbler, uri)`` is appended to it for the stopped-substrate script to set (``reopen_script_sql``)."""
     def go() -> str:
         ctx["n"] += 1
         n = ctx["n"]
@@ -508,8 +569,10 @@ def _p210_doc(ctx: dict[str, Any], collection: str, uri: str, *, owner: Any = No
         tumbler = str(ctx["cat"].register(owner or ctx["owner"], f"p210-doc-{n}", content_type=content_type,
                                           physical_collection=collection, source_uri=f"file://{root}/{n}.md",
                                           file_path=f"p2r210-{n}.md", head_hash="H0"))
-        _sql(f"UPDATE nexus.catalog_documents SET source_uri = {_lit(uri)} "
-             f"WHERE tenant_id = {_lit(ctx['tenant'])} AND tumbler = {_lit(tumbler)}")
+        if staged is not None:
+            staged.append((tumbler, uri))
+            return tumbler
+        _sql(seed_file_include() + f"SELECT pg_temp.nx_seed_invalid_source_uri({_lit(ctx['tenant'])}, {_lit(tumbler)}, {_lit(uri)});")
         if _doc_uri(ctx, tumbler) != uri:
             raise RuntimeError(f"source_uri of {tumbler} is not {uri!r} after the seed")
         return tumbler
@@ -559,29 +622,30 @@ def _p210_preflight(ctx: dict[str, Any]) -> None:
 
 
 def _wait_for_moves(ev: dict[str, Any]) -> None:
-    """Wait on the registry and on /v1/status boot_work: all three moves have completed_at, then boot_work lists none
+    """Wait on the registry and on /v1/status boot_work: all three p31 moves have completed_at, then boot_work lists none
     of them. Each wait is a bounded poll of a condition (a deadline, one read per second), not a sleep standing in
-    for the condition."""
+    for the condition. Run twice by part 2: once to let the first boot's own run of the moves finish (so the engine can be
+    stopped with the ledger at rest), once after the restart, where the worker meets the fixture."""
     deadline = time.monotonic() + WORKER_DEADLINE_S
     while True:
         rows = _sql("SELECT label || '|' || (completed_at IS NOT NULL) FROM nexus.data_moves "
-                    f"WHERE label LIKE {_lit(RESIDUE_PREFIX + '%')} ORDER BY label")
+                    f"WHERE label LIKE {_lit(P31_PREFIX + '%')} ORDER BY label")
         state = dict(r.split("|") for r in rows.splitlines() if r)
         work = _boot_work()
         ev["moves"] = state
         if [e for e in work if e.get("id") in WORKER_ENTRY_IDS]:
             raise _GateError(f"the data-move worker stopped while the repair moves ran: {work}")
-        bad = [e for e in work if str(e.get("id", "")).startswith("data-move:" + RESIDUE_PREFIX)
+        bad = [e for e in work if str(e.get("id", "")).startswith("data-move:" + P31_PREFIX)
                and str(e.get("what", "")).startswith(("failed:", "blocked:"))]
         if bad:
             raise _CheckFailed(f"a repair move failed or is blocked: {bad}", ev)
-        if set(state) == set(RESIDUE_MOVES) and set(state.values()) == {"true"}:
+        if set(state) == set(P31_MOVES) and set(state.values()) == {"true"}:
             break
         if time.monotonic() > deadline:
             raise _CheckFailed(f"the repair moves did not complete in {WORKER_DEADLINE_S:.0f}s: {state}", ev)
         time.sleep(1)
     deadline = time.monotonic() + BOOT_WORK_DEADLINE_S
-    while [e["id"] for e in _boot_work() if str(e.get("id", "")).startswith("data-move:" + RESIDUE_PREFIX)]:
+    while [e["id"] for e in _boot_work() if str(e.get("id", "")).startswith("data-move:" + P31_PREFIX)]:
         if time.monotonic() > deadline:
             raise _CheckFailed("boot_work still lists a repair move after all three completed", ev)
         time.sleep(1)
@@ -592,40 +656,31 @@ def _p210_part_repair(ctx: dict[str, Any]) -> dict[str, Any]:
     ev: dict[str, Any] = {}
     _p210_collection(ctx, "gate-stem", "docs")
     _p210_collection(ctx, "ctl-know", "knowledge")
-    r = _p210_doc(ctx, "gate-stem", "chroma://gate-stem//abs/path/r.md")
-    ctrl_note = _p210_doc(ctx, "ctl-know", "chroma://ctl-know//abs/note")
-    ctrl_elsewhere = _p210_doc(ctx, "ctl-know", "chroma://elsewhere//abs/z.md")
-    _seed("the aspects row of the repairable document", lambda: _insert_document_aspects(
-        ctx["tenant"], "gate-stem", "abs/path/r.md", "chroma://gate-stem//abs/path/r.md", r))
+    staged: list[tuple[str, str]] = []
+    r = _p210_doc(ctx, "gate-stem", "chroma://gate-stem//abs/path/r.md", staged=staged)
+    ctrl_note = _p210_doc(ctx, "ctl-know", "chroma://ctl-know//abs/note", staged=staged)
+    ctrl_elsewhere = _p210_doc(ctx, "ctl-know", "chroma://elsewhere//abs/z.md", staged=staged)
     ctx["r"] = r
-    before = _doctor_documents()
-    ev["doctor_before"] = {"file_typed": before["chroma_prefix_free"]["file_typed"],
-                           "other": before["chroma_prefix_free"]["other"],
-                           "chroma_file_routed_segment": before["chroma_file_routed_segment"]}
-    ft = before["chroma_prefix_free"]["file_typed"]
-    if not (ft["rows"] == 1 and ft["segment_not_collection"] == 0 and before["chroma_file_routed_segment"] == 0):
-        raise _GateError(f"fixture: the doctor does not see exactly the one repairable row before the moves: "
-                         f"{ev['doctor_before']}", ev)
 
-    labels = _sql(f"SELECT label FROM nexus.data_moves WHERE label LIKE {_lit(RESIDUE_PREFIX + '%')} ORDER BY label")
+    labels = _sql("SELECT label FROM nexus.data_moves WHERE label LIKE 'rdr229-%residue-%' ORDER BY label")
     ev["registered_moves"] = labels.splitlines()
-    _require(DOCS_MOVE in labels.splitlines(),
-             f"surface absent: no registered data move {DOCS_MOVE!r} (P2.10 registers the repair of residue already "
+    _require(P31_DOCS_MOVE in labels.splitlines(),
+             f"surface absent: no registered data move {P31_DOCS_MOVE!r} (catalog-052 registers the repair of residue already "
              "moved, one move per table); the engine never repairs it", ev)
 
-    # STALE ON THE HEAD SCHEMA (nexus-clfse.2, step 6): the rdr229-residue-* moves below are superseded by catalog-052's
-    # rdr229-p31-residue-* replacements, so the DELETE violates data_moves_supersedes_fk and check 6 ends in ERROR.
-    # Only the document_aspects seed above was fixed (collection_id); this re-open is not.
-    # The substrate engine booted before this fixture existed, so its worker found nothing and completed the moves
-    # over an empty table. Re-open the documents move exactly as the changeset registered it (the satellites it
-    # registers on completion go too: that INSERT has no ON CONFLICT), so the worker meets the fixture.
-    cols = "label, template, driving_schema, driving_table, chunk_size, sleep_ms, statement_timeout_ms, verification, on_complete, changeset_id"
-    _seed("re-opening the repair moves", lambda: _sql(
-        f"CREATE TEMP TABLE p2r_move AS SELECT * FROM nexus.data_moves WHERE label = {_lit(DOCS_MOVE)};\n"
-        "SELECT dml_utils.archive_migration_run(label) FROM dml_utils_data.migration_run "
-        f"WHERE archived_at IS NULL AND label LIKE {_lit(RESIDUE_PREFIX + '%')};\n"
-        f"DELETE FROM nexus.data_moves WHERE label LIKE {_lit(RESIDUE_PREFIX + '%')};\n"
-        f"INSERT INTO nexus.data_moves ({cols}) SELECT {cols} FROM p2r_move;"))
+    # The first boot's worker found no residue and completed the moves over an empty table. Let it finish, so the ledger is at rest,
+    # then stop the engine, seed the residue and re-open the documents move by SQL on the stopped substrate, and restart on the same
+    # PGDATA: the worker meets the fixture. Never a ledger write against a running engine (halcyon, 2026-11-27).
+    _wait_for_moves(ev)
+    aspects = ("gate-stem", r, "abs/path/r.md", "chroma://gate-stem//abs/path/r.md")
+    _seed("stopping the engine, seeding the residue and re-opening the repair move",
+          lambda: _reopen_on_stopped_substrate(ctx, ev, staged, aspects))
+    seeded = _sql("SELECT count(*) FROM nexus.catalog_documents "
+                  f"WHERE tenant_id = {_lit(ctx['tenant'])} AND source_uri LIKE 'chroma://%'")
+    ev["residue_rows_seeded"] = seeded
+    if seeded != str(len(staged)):
+        raise _GateError(f"fixture: {seeded} chroma:// rows in the tenant after the seed, wanted {len(staged)}", ev)
+    mi.invalidate_collections_cache()
     _wait_for_moves(ev)
 
     after = _doctor_documents()
@@ -705,11 +760,13 @@ def _mv_rehome(ctx: dict[str, Any], old: str, new: str, docs: list[str]) -> None
 
 
 def _mv_update(ctx: dict[str, Any], old: str, new: str, docs: list[str]) -> None:
+    _p210_collection(ctx, new, "docs")  # P3.1: the engine refuses a document filed under a collection with no registry row (422)
     for tumbler in docs:
         ctx["cat"].update(tumbler, physical_collection=new)
 
 
 def _mv_reconcile_commit(ctx: dict[str, Any], old: str, new: str, docs: list[str]) -> None:
+    _p210_collection(ctx, new, "docs")  # P3.1: as in _mv_update, the target must be registered
     paths = [_file_path(ctx, t) for t in docs]
     rows = [{"seq": i, "kind": "present", "file_path": path, "content_type": "docs", "title": path,
              "physical_collection": new, "head_hash": "H1", "source_mtime": 1.0, "content_hash": "",

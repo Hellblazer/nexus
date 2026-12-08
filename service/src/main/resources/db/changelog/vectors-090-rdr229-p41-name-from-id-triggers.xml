@@ -1,0 +1,779 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+    Bead nexus-p2m1x.35 (RDR-229 P4.1 step 0, A3a): the W-B triggers. A BEFORE INSERT OR UPDATE row trigger on each of the 15 tables that carry a
+    collection name column (the 17 name columns of p31-checks.tsv) sets the name from the registry by id, so a Java writer can write the id only and
+    still leave a row whose name column holds the registry's label while the column exists. P4.1's drop move and its step-4 changesets drop each trigger
+    with its table's name column (DROP TRIGGER before DROP COLUMN), so a writer that never names the column meets no 42703 on either side of the drop.
+
+    WHEN IT ACTS, per (name column, id column) pair. The id is set and (a) the name is NULL or '' (an INSERT that left the name out takes the column's
+    default, '' on catalog_documents, or NULL; an UPDATE that blanked it), or (b) an UPDATE changed the id and left the name as it was. The name is then
+    the registry row's name for (tenant_id, id): the registry's unique key (tenant_id, collection_id), one index probe. A row that already carries a
+    name, a row with no id, and an UPDATE that moves neither column cost the function call and nothing more. A registry row that is not found (the id
+    names no collection the writer can see) leaves the name as supplied: the table's own keys then refuse the row as before.
+
+    TWO CONSEQUENCES TO KNOW. (1) A name BLANKED while the id stays (an UPDATE to NULL or '' on a row that has an id) is RESTORED from the registry, where the
+    P3.1 NAME_ID CHECK would have refused the blank: the trigger runs first and the CHECK then sees a name. (2) An UPDATE that moves the id MOVES THE NAME WITH
+    IT: a writer that repoints a row by id alone gets the new collection's name, and a writer that wants to keep a name beside a moved id must write both (a
+    fixture that plants a name beside another collection's id runs with the trigger off, P31CheckReplay.withNameFromIdTriggerOff).
+
+    THE THREE CHUNK CHILDREN (catalog_document_chunks, chunk_orphaned_at, topic_assignments) AGREE WITH vectors-079. Their keys into nexus.chunks are by
+    NAME, and a one-row rename leaves a chunk under its OLD label while the registry holds the new one, so the registry's label is the wrong answer for a
+    child whose chunk exists. On those three tables the lookup is: the stored name of the chunk of (tenant, id, chash, embedding_model) when there is one,
+    else the registry's label (a chunk written later in the same transaction or statement; the chunk key is checked at the end). A child written by id alone
+    for an existing chunk is filled by vectors-079 first; this trigger fills what 079 did not (a chunk it could not see) and re-decides an UPDATE that moved
+    the id, which 079's early return leaves alone. The chunk row it reads is taken FOR KEY SHARE (A1 round 2, review S2): the lock is held to the end of the
+    child write's transaction, so a concurrent UPDATE of the chunk's key columns or DELETE of the chunk waits for the child instead of slipping between the read
+    of the stored name and the write of the row that carries it (A3b's rename race). The writer already holds UPDATE on nexus.chunks, which a row lock needs.
+
+    WHAT IT DOES NOT TOUCH. A writer that supplies both name and id is unchanged, as is every stamp (the stamp sets the id from the name; the lookup
+    returns the same name). The vectors-079 triggers on the three chunk-family children (trg_<table>_name_from_chunk) sort before these (name from
+    chunk < name from id) and fill the name from the referenced chunk first; a row they leave without a name gets the registry's here.
+
+    POSTURE. SECURITY INVOKER (the lookup reads nexus.catalog_collections under the writer's own row-level security, as vectors-079's does), every
+    object schema-qualified, no SET clause (a function-level SET costs a GUC save and restore per row), EXECUTE revoked from PUBLIC (a trigger function
+    needs none to fire). One changeset per table, so the SHARE ROW EXCLUSIVE lock CREATE TRIGGER takes is held for one table at a time and not to the end
+    of one transaction over fifteen, each under a 5 s lock_timeout (vectors-079-1's posture). A plain changeset, never CONTINUE: the CONTINUE-chunks
+    lint refuses a chunk-family table there and the trigger is part of the schema every boot must have (vectors-079-1 is the precedent for the chunk
+    family; the lint does not read a plain changeset's DDL). chunks and taxonomy_centroids are partitioned: the trigger is created on the parent and
+    PostgreSQL clones it onto every partition, existing and future, including the leaves nexus.partition_ensure_leaf makes.
+
+    aspect_extraction_queue (retired by aspects-005, kept only on a store whose queue held rows) is guarded as vectors-088-10 and vectors-068-18 are:
+    the changeset is skipped, unrecorded and retried at every boot, while the table exists and the migration role does not own it; when the table or its
+    collection_id column is absent (a fresh install and almost every other) the changeset does nothing and is recorded as run.
+
+    Function and trigger definitions only: DATA EFFECT none on every changeset, no row of any table is read or written. The rollbacks drop the trigger and
+    the function. The number follows vectors-089 and is reserved by the P4.1 plan (T2 nexus rdr229-p41-plan-2026-12-05, K6). Before the
+    grants-nexus-svc.xml runAlways block.
+
+    ROLLBACK GUARD (nexus-p2m1x.35, fix round 1, review 7f85e7be7f finding 3): every <rollback> below begins with the registration guard vectors-068's rollbacks carry (P41DropGuard.LOCK_KEY_NAME,
+    P41DropGuard.LABEL): it takes the registration advisory lock, then refuses with 55000 once nexus.data_moves holds a row labelled rdr229-p41-drop, in any state. A rollback is not part of a
+    changeset's checksum (Rdr229P41RollbackGuardsTest computes both), so adding the guard changes no stored checksum.
+-->
+<databaseChangeLog
+    xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+    xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+        http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-4.4.xsd">
+
+    <changeSet id="vectors-090-1" author="nexus-p2m1x.35">
+        <comment>nexus.chunks (RDR-229 P4.1 step 0, A3a): the W-B trigger trg_chunks_name_from_id and its function nexus.chunks_name_from_id(). A BEFORE INSERT OR UPDATE row trigger sets collection from the registry by id when the id is set and the name is NULL or '' or an UPDATE moved the id and left the name, so a writer can write the id only. SECURITY INVOKER, EXECUTE revoked from PUBLIC. DATA EFFECT: none. A function and a trigger definition; no row of any table is read or written. Dropped with the name column in P4.1. The rollback drops the trigger and the function.</comment>
+        <sql splitStatements="false" stripComments="false"><![CDATA[
+SET LOCAL lock_timeout = '5s';
+
+CREATE OR REPLACE FUNCTION nexus.chunks_name_from_id()
+ RETURNS trigger
+ LANGUAGE plpgsql
+AS $function$
+DECLARE
+    v_name_0 text;
+BEGIN
+    IF NEW.collection_id IS NOT NULL
+       AND (NEW.collection IS NULL OR NEW.collection = ''
+            OR (TG_OP = 'UPDATE' AND NEW.collection_id IS DISTINCT FROM OLD.collection_id AND NEW.collection IS NOT DISTINCT FROM OLD.collection)) THEN
+        SELECT r.name INTO v_name_0
+          FROM nexus.catalog_collections r
+         WHERE r.tenant_id = NEW.tenant_id AND r.collection_id = NEW.collection_id;
+        IF FOUND THEN
+            NEW.collection := v_name_0;
+        END IF;
+    END IF;
+    RETURN NEW;
+END;
+$function$;
+
+CREATE OR REPLACE TRIGGER trg_chunks_name_from_id
+    BEFORE INSERT OR UPDATE ON nexus.chunks
+    FOR EACH ROW
+    EXECUTE FUNCTION nexus.chunks_name_from_id();
+REVOKE EXECUTE ON FUNCTION nexus.chunks_name_from_id() FROM PUBLIC;
+]]></sql>
+        <rollback>
+            <sql splitStatements="false" stripComments="false">
+DO $g$ BEGIN PERFORM pg_advisory_xact_lock(hashtextextended('nexus.p41_drop_registration', 0)); IF to_regclass('nexus.data_moves') IS NOT NULL THEN IF EXISTS (SELECT 1 FROM nexus.data_moves WHERE label = 'rdr229-p41-drop') THEN RAISE EXCEPTION 'rollback refused: the P4.1 drop move (rdr229-p41-drop) is registered, so these triggers are the ones its on_complete relies on or the ones that move leaves in place and, once it completes, the name columns they name are gone; a rollback past P4.1 is the PITR point taken before the arm' USING ERRCODE = '55000'; END IF; END IF; END $g$;
+            </sql>
+            <sql splitStatements="false" stripComments="false">
+DROP TRIGGER IF EXISTS trg_chunks_name_from_id ON nexus.chunks;
+DROP FUNCTION IF EXISTS nexus.chunks_name_from_id();
+            </sql>
+        </rollback>
+    </changeSet>
+
+    <changeSet id="vectors-090-2" author="nexus-p2m1x.35">
+        <comment>nexus.taxonomy_centroids (RDR-229 P4.1 step 0, A3a): the W-B trigger trg_taxonomy_centroids_name_from_id and its function nexus.taxonomy_centroids_name_from_id(). A BEFORE INSERT OR UPDATE row trigger sets collection from the registry by id when the id is set and the name is NULL or '' or an UPDATE moved the id and left the name, so a writer can write the id only. SECURITY INVOKER, EXECUTE revoked from PUBLIC. DATA EFFECT: none. A function and a trigger definition; no row of any table is read or written. Dropped with the name column in P4.1. The rollback drops the trigger and the function.</comment>
+        <sql splitStatements="false" stripComments="false"><![CDATA[
+SET LOCAL lock_timeout = '5s';
+
+CREATE OR REPLACE FUNCTION nexus.taxonomy_centroids_name_from_id()
+ RETURNS trigger
+ LANGUAGE plpgsql
+AS $function$
+DECLARE
+    v_name_0 text;
+BEGIN
+    IF NEW.collection_id IS NOT NULL
+       AND (NEW.collection IS NULL OR NEW.collection = ''
+            OR (TG_OP = 'UPDATE' AND NEW.collection_id IS DISTINCT FROM OLD.collection_id AND NEW.collection IS NOT DISTINCT FROM OLD.collection)) THEN
+        SELECT r.name INTO v_name_0
+          FROM nexus.catalog_collections r
+         WHERE r.tenant_id = NEW.tenant_id AND r.collection_id = NEW.collection_id;
+        IF FOUND THEN
+            NEW.collection := v_name_0;
+        END IF;
+    END IF;
+    RETURN NEW;
+END;
+$function$;
+
+CREATE OR REPLACE TRIGGER trg_taxonomy_centroids_name_from_id
+    BEFORE INSERT OR UPDATE ON nexus.taxonomy_centroids
+    FOR EACH ROW
+    EXECUTE FUNCTION nexus.taxonomy_centroids_name_from_id();
+REVOKE EXECUTE ON FUNCTION nexus.taxonomy_centroids_name_from_id() FROM PUBLIC;
+]]></sql>
+        <rollback>
+            <sql splitStatements="false" stripComments="false">
+DO $g$ BEGIN PERFORM pg_advisory_xact_lock(hashtextextended('nexus.p41_drop_registration', 0)); IF to_regclass('nexus.data_moves') IS NOT NULL THEN IF EXISTS (SELECT 1 FROM nexus.data_moves WHERE label = 'rdr229-p41-drop') THEN RAISE EXCEPTION 'rollback refused: the P4.1 drop move (rdr229-p41-drop) is registered, so these triggers are the ones its on_complete relies on or the ones that move leaves in place and, once it completes, the name columns they name are gone; a rollback past P4.1 is the PITR point taken before the arm' USING ERRCODE = '55000'; END IF; END IF; END $g$;
+            </sql>
+            <sql splitStatements="false" stripComments="false">
+DROP TRIGGER IF EXISTS trg_taxonomy_centroids_name_from_id ON nexus.taxonomy_centroids;
+DROP FUNCTION IF EXISTS nexus.taxonomy_centroids_name_from_id();
+            </sql>
+        </rollback>
+    </changeSet>
+
+    <changeSet id="vectors-090-3" author="nexus-p2m1x.35">
+        <comment>nexus.catalog_document_chunks (RDR-229 P4.1 step 0, A3a): the W-B trigger trg_catalog_document_chunks_name_from_id and its function nexus.catalog_document_chunks_name_from_id(). A BEFORE INSERT OR UPDATE row trigger sets collection from the registry by id when the id is set and the name is NULL or '' or an UPDATE moved the id and left the name, so a writer can write the id only. On this chunk child the name is the stored name of the chunk of (tenant, id, chash, embedding_model) when one exists (the chunk's key is by name and a one-row rename leaves the chunk under its old label, as vectors-079 decides), and the registry's label only where no chunk is found; the chunk row is read FOR KEY SHARE, so it is held until the child write ends and a concurrent update or delete of its key waits. SECURITY INVOKER, EXECUTE revoked from PUBLIC. DATA EFFECT: none. A function and a trigger definition; no row of any table is read or written. Dropped with the name column in P4.1. The rollback drops the trigger and the function.</comment>
+        <sql splitStatements="false" stripComments="false"><![CDATA[
+SET LOCAL lock_timeout = '5s';
+
+CREATE OR REPLACE FUNCTION nexus.catalog_document_chunks_name_from_id()
+ RETURNS trigger
+ LANGUAGE plpgsql
+AS $function$
+DECLARE
+    v_name_0 text;
+BEGIN
+    IF NEW.collection_id IS NOT NULL
+       AND (NEW.collection IS NULL OR NEW.collection = ''
+            OR (TG_OP = 'UPDATE' AND NEW.collection_id IS DISTINCT FROM OLD.collection_id AND NEW.collection IS NOT DISTINCT FROM OLD.collection)) THEN
+        -- the chunk of the row's collection and chash wins, as vectors-079's trigger decides (a one-row rename leaves the chunk under its
+        -- old label and the chunk key is by name); the registry's label is the answer only where no chunk is found. FOR KEY SHARE holds the
+        -- chunk row until this child write ends, so a concurrent rename or delete of the chunk key cannot slip between the read and the write
+        SELECT ch.collection INTO v_name_0
+          FROM nexus.chunks ch
+         WHERE ch.tenant_id = NEW.tenant_id AND ch.collection_id = NEW.collection_id
+           AND ch.chash = NEW.chash AND ch.embedding_model = NEW.embedding_model
+         LIMIT 1
+           FOR KEY SHARE OF ch;
+        IF NOT FOUND THEN
+            SELECT r.name INTO v_name_0
+              FROM nexus.catalog_collections r
+             WHERE r.tenant_id = NEW.tenant_id AND r.collection_id = NEW.collection_id;
+        END IF;
+        IF FOUND THEN
+            NEW.collection := v_name_0;
+        END IF;
+    END IF;
+    RETURN NEW;
+END;
+$function$;
+
+CREATE OR REPLACE TRIGGER trg_catalog_document_chunks_name_from_id
+    BEFORE INSERT OR UPDATE ON nexus.catalog_document_chunks
+    FOR EACH ROW
+    EXECUTE FUNCTION nexus.catalog_document_chunks_name_from_id();
+REVOKE EXECUTE ON FUNCTION nexus.catalog_document_chunks_name_from_id() FROM PUBLIC;
+]]></sql>
+        <rollback>
+            <sql splitStatements="false" stripComments="false">
+DO $g$ BEGIN PERFORM pg_advisory_xact_lock(hashtextextended('nexus.p41_drop_registration', 0)); IF to_regclass('nexus.data_moves') IS NOT NULL THEN IF EXISTS (SELECT 1 FROM nexus.data_moves WHERE label = 'rdr229-p41-drop') THEN RAISE EXCEPTION 'rollback refused: the P4.1 drop move (rdr229-p41-drop) is registered, so these triggers are the ones its on_complete relies on or the ones that move leaves in place and, once it completes, the name columns they name are gone; a rollback past P4.1 is the PITR point taken before the arm' USING ERRCODE = '55000'; END IF; END IF; END $g$;
+            </sql>
+            <sql splitStatements="false" stripComments="false">
+DROP TRIGGER IF EXISTS trg_catalog_document_chunks_name_from_id ON nexus.catalog_document_chunks;
+DROP FUNCTION IF EXISTS nexus.catalog_document_chunks_name_from_id();
+            </sql>
+        </rollback>
+    </changeSet>
+
+    <changeSet id="vectors-090-4" author="nexus-p2m1x.35">
+        <comment>nexus.chunk_orphaned_at (RDR-229 P4.1 step 0, A3a): the W-B trigger trg_chunk_orphaned_at_name_from_id and its function nexus.chunk_orphaned_at_name_from_id(). A BEFORE INSERT OR UPDATE row trigger sets collection from the registry by id when the id is set and the name is NULL or '' or an UPDATE moved the id and left the name, so a writer can write the id only. On this chunk child the name is the stored name of the chunk of (tenant, id, chash, embedding_model) when one exists (the chunk's key is by name and a one-row rename leaves the chunk under its old label, as vectors-079 decides), and the registry's label only where no chunk is found; the chunk row is read FOR KEY SHARE, so it is held until the child write ends and a concurrent update or delete of its key waits. SECURITY INVOKER, EXECUTE revoked from PUBLIC. DATA EFFECT: none. A function and a trigger definition; no row of any table is read or written. Dropped with the name column in P4.1. The rollback drops the trigger and the function.</comment>
+        <sql splitStatements="false" stripComments="false"><![CDATA[
+SET LOCAL lock_timeout = '5s';
+
+CREATE OR REPLACE FUNCTION nexus.chunk_orphaned_at_name_from_id()
+ RETURNS trigger
+ LANGUAGE plpgsql
+AS $function$
+DECLARE
+    v_name_0 text;
+BEGIN
+    IF NEW.collection_id IS NOT NULL
+       AND (NEW.collection IS NULL OR NEW.collection = ''
+            OR (TG_OP = 'UPDATE' AND NEW.collection_id IS DISTINCT FROM OLD.collection_id AND NEW.collection IS NOT DISTINCT FROM OLD.collection)) THEN
+        -- the chunk of the row's collection and chash wins, as vectors-079's trigger decides (a one-row rename leaves the chunk under its
+        -- old label and the chunk key is by name); the registry's label is the answer only where no chunk is found. FOR KEY SHARE holds the
+        -- chunk row until this child write ends, so a concurrent rename or delete of the chunk key cannot slip between the read and the write
+        SELECT ch.collection INTO v_name_0
+          FROM nexus.chunks ch
+         WHERE ch.tenant_id = NEW.tenant_id AND ch.collection_id = NEW.collection_id
+           AND ch.chash = NEW.chash AND ch.embedding_model = NEW.embedding_model
+         LIMIT 1
+           FOR KEY SHARE OF ch;
+        IF NOT FOUND THEN
+            SELECT r.name INTO v_name_0
+              FROM nexus.catalog_collections r
+             WHERE r.tenant_id = NEW.tenant_id AND r.collection_id = NEW.collection_id;
+        END IF;
+        IF FOUND THEN
+            NEW.collection := v_name_0;
+        END IF;
+    END IF;
+    RETURN NEW;
+END;
+$function$;
+
+CREATE OR REPLACE TRIGGER trg_chunk_orphaned_at_name_from_id
+    BEFORE INSERT OR UPDATE ON nexus.chunk_orphaned_at
+    FOR EACH ROW
+    EXECUTE FUNCTION nexus.chunk_orphaned_at_name_from_id();
+REVOKE EXECUTE ON FUNCTION nexus.chunk_orphaned_at_name_from_id() FROM PUBLIC;
+]]></sql>
+        <rollback>
+            <sql splitStatements="false" stripComments="false">
+DO $g$ BEGIN PERFORM pg_advisory_xact_lock(hashtextextended('nexus.p41_drop_registration', 0)); IF to_regclass('nexus.data_moves') IS NOT NULL THEN IF EXISTS (SELECT 1 FROM nexus.data_moves WHERE label = 'rdr229-p41-drop') THEN RAISE EXCEPTION 'rollback refused: the P4.1 drop move (rdr229-p41-drop) is registered, so these triggers are the ones its on_complete relies on or the ones that move leaves in place and, once it completes, the name columns they name are gone; a rollback past P4.1 is the PITR point taken before the arm' USING ERRCODE = '55000'; END IF; END IF; END $g$;
+            </sql>
+            <sql splitStatements="false" stripComments="false">
+DROP TRIGGER IF EXISTS trg_chunk_orphaned_at_name_from_id ON nexus.chunk_orphaned_at;
+DROP FUNCTION IF EXISTS nexus.chunk_orphaned_at_name_from_id();
+            </sql>
+        </rollback>
+    </changeSet>
+
+    <changeSet id="vectors-090-5" author="nexus-p2m1x.35">
+        <comment>nexus.topic_assignments (RDR-229 P4.1 step 0, A3a): the W-B trigger trg_topic_assignments_name_from_id and its function nexus.topic_assignments_name_from_id(). A BEFORE INSERT OR UPDATE row trigger sets source_collection from the registry by id when the id is set and the name is NULL or '' or an UPDATE moved the id and left the name, so a writer can write the id only. On this chunk child the name is the stored name of the chunk of (tenant, id, doc_id, embedding_model) when one exists (the chunk's key is by name and a one-row rename leaves the chunk under its old label, as vectors-079 decides), and the registry's label only where no chunk is found; the chunk row is read FOR KEY SHARE, so it is held until the child write ends and a concurrent update or delete of its key waits. SECURITY INVOKER, EXECUTE revoked from PUBLIC. DATA EFFECT: none. A function and a trigger definition; no row of any table is read or written. Dropped with the name column in P4.1. The rollback drops the trigger and the function.</comment>
+        <sql splitStatements="false" stripComments="false"><![CDATA[
+SET LOCAL lock_timeout = '5s';
+
+CREATE OR REPLACE FUNCTION nexus.topic_assignments_name_from_id()
+ RETURNS trigger
+ LANGUAGE plpgsql
+AS $function$
+DECLARE
+    v_name_0 text;
+BEGIN
+    IF NEW.source_collection_id IS NOT NULL
+       AND (NEW.source_collection IS NULL OR NEW.source_collection = ''
+            OR (TG_OP = 'UPDATE' AND NEW.source_collection_id IS DISTINCT FROM OLD.source_collection_id AND NEW.source_collection IS NOT DISTINCT FROM OLD.source_collection)) THEN
+        -- the chunk of the row's collection and chash wins, as vectors-079's trigger decides (a one-row rename leaves the chunk under its
+        -- old label and the chunk key is by name); the registry's label is the answer only where no chunk is found. FOR KEY SHARE holds the
+        -- chunk row until this child write ends, so a concurrent rename or delete of the chunk key cannot slip between the read and the write
+        SELECT ch.collection INTO v_name_0
+          FROM nexus.chunks ch
+         WHERE ch.tenant_id = NEW.tenant_id AND ch.collection_id = NEW.source_collection_id
+           AND ch.chash = NEW.doc_id AND ch.embedding_model = NEW.embedding_model
+         LIMIT 1
+           FOR KEY SHARE OF ch;
+        IF NOT FOUND THEN
+            SELECT r.name INTO v_name_0
+              FROM nexus.catalog_collections r
+             WHERE r.tenant_id = NEW.tenant_id AND r.collection_id = NEW.source_collection_id;
+        END IF;
+        IF FOUND THEN
+            NEW.source_collection := v_name_0;
+        END IF;
+    END IF;
+    RETURN NEW;
+END;
+$function$;
+
+CREATE OR REPLACE TRIGGER trg_topic_assignments_name_from_id
+    BEFORE INSERT OR UPDATE ON nexus.topic_assignments
+    FOR EACH ROW
+    EXECUTE FUNCTION nexus.topic_assignments_name_from_id();
+REVOKE EXECUTE ON FUNCTION nexus.topic_assignments_name_from_id() FROM PUBLIC;
+]]></sql>
+        <rollback>
+            <sql splitStatements="false" stripComments="false">
+DO $g$ BEGIN PERFORM pg_advisory_xact_lock(hashtextextended('nexus.p41_drop_registration', 0)); IF to_regclass('nexus.data_moves') IS NOT NULL THEN IF EXISTS (SELECT 1 FROM nexus.data_moves WHERE label = 'rdr229-p41-drop') THEN RAISE EXCEPTION 'rollback refused: the P4.1 drop move (rdr229-p41-drop) is registered, so these triggers are the ones its on_complete relies on or the ones that move leaves in place and, once it completes, the name columns they name are gone; a rollback past P4.1 is the PITR point taken before the arm' USING ERRCODE = '55000'; END IF; END IF; END $g$;
+            </sql>
+            <sql splitStatements="false" stripComments="false">
+DROP TRIGGER IF EXISTS trg_topic_assignments_name_from_id ON nexus.topic_assignments;
+DROP FUNCTION IF EXISTS nexus.topic_assignments_name_from_id();
+            </sql>
+        </rollback>
+    </changeSet>
+
+    <changeSet id="vectors-090-6" author="nexus-p2m1x.35">
+        <comment>nexus.document_aspects (RDR-229 P4.1 step 0, A3a): the W-B trigger trg_document_aspects_name_from_id and its function nexus.document_aspects_name_from_id(). A BEFORE INSERT OR UPDATE row trigger sets collection from the registry by id when the id is set and the name is NULL or '' or an UPDATE moved the id and left the name, so a writer can write the id only. SECURITY INVOKER, EXECUTE revoked from PUBLIC. DATA EFFECT: none. A function and a trigger definition; no row of any table is read or written. Dropped with the name column in P4.1. The rollback drops the trigger and the function.</comment>
+        <sql splitStatements="false" stripComments="false"><![CDATA[
+SET LOCAL lock_timeout = '5s';
+
+CREATE OR REPLACE FUNCTION nexus.document_aspects_name_from_id()
+ RETURNS trigger
+ LANGUAGE plpgsql
+AS $function$
+DECLARE
+    v_name_0 text;
+BEGIN
+    IF NEW.collection_id IS NOT NULL
+       AND (NEW.collection IS NULL OR NEW.collection = ''
+            OR (TG_OP = 'UPDATE' AND NEW.collection_id IS DISTINCT FROM OLD.collection_id AND NEW.collection IS NOT DISTINCT FROM OLD.collection)) THEN
+        SELECT r.name INTO v_name_0
+          FROM nexus.catalog_collections r
+         WHERE r.tenant_id = NEW.tenant_id AND r.collection_id = NEW.collection_id;
+        IF FOUND THEN
+            NEW.collection := v_name_0;
+        END IF;
+    END IF;
+    RETURN NEW;
+END;
+$function$;
+
+CREATE OR REPLACE TRIGGER trg_document_aspects_name_from_id
+    BEFORE INSERT OR UPDATE ON nexus.document_aspects
+    FOR EACH ROW
+    EXECUTE FUNCTION nexus.document_aspects_name_from_id();
+REVOKE EXECUTE ON FUNCTION nexus.document_aspects_name_from_id() FROM PUBLIC;
+]]></sql>
+        <rollback>
+            <sql splitStatements="false" stripComments="false">
+DO $g$ BEGIN PERFORM pg_advisory_xact_lock(hashtextextended('nexus.p41_drop_registration', 0)); IF to_regclass('nexus.data_moves') IS NOT NULL THEN IF EXISTS (SELECT 1 FROM nexus.data_moves WHERE label = 'rdr229-p41-drop') THEN RAISE EXCEPTION 'rollback refused: the P4.1 drop move (rdr229-p41-drop) is registered, so these triggers are the ones its on_complete relies on or the ones that move leaves in place and, once it completes, the name columns they name are gone; a rollback past P4.1 is the PITR point taken before the arm' USING ERRCODE = '55000'; END IF; END IF; END $g$;
+            </sql>
+            <sql splitStatements="false" stripComments="false">
+DROP TRIGGER IF EXISTS trg_document_aspects_name_from_id ON nexus.document_aspects;
+DROP FUNCTION IF EXISTS nexus.document_aspects_name_from_id();
+            </sql>
+        </rollback>
+    </changeSet>
+
+    <changeSet id="vectors-090-7" author="nexus-p2m1x.35">
+        <comment>nexus.topics (RDR-229 P4.1 step 0, A3a): the W-B trigger trg_topics_name_from_id and its function nexus.topics_name_from_id(). A BEFORE INSERT OR UPDATE row trigger sets collection from the registry by id when the id is set and the name is NULL or '' or an UPDATE moved the id and left the name, so a writer can write the id only. SECURITY INVOKER, EXECUTE revoked from PUBLIC. DATA EFFECT: none. A function and a trigger definition; no row of any table is read or written. Dropped with the name column in P4.1. The rollback drops the trigger and the function.</comment>
+        <sql splitStatements="false" stripComments="false"><![CDATA[
+SET LOCAL lock_timeout = '5s';
+
+CREATE OR REPLACE FUNCTION nexus.topics_name_from_id()
+ RETURNS trigger
+ LANGUAGE plpgsql
+AS $function$
+DECLARE
+    v_name_0 text;
+BEGIN
+    IF NEW.collection_id IS NOT NULL
+       AND (NEW.collection IS NULL OR NEW.collection = ''
+            OR (TG_OP = 'UPDATE' AND NEW.collection_id IS DISTINCT FROM OLD.collection_id AND NEW.collection IS NOT DISTINCT FROM OLD.collection)) THEN
+        SELECT r.name INTO v_name_0
+          FROM nexus.catalog_collections r
+         WHERE r.tenant_id = NEW.tenant_id AND r.collection_id = NEW.collection_id;
+        IF FOUND THEN
+            NEW.collection := v_name_0;
+        END IF;
+    END IF;
+    RETURN NEW;
+END;
+$function$;
+
+CREATE OR REPLACE TRIGGER trg_topics_name_from_id
+    BEFORE INSERT OR UPDATE ON nexus.topics
+    FOR EACH ROW
+    EXECUTE FUNCTION nexus.topics_name_from_id();
+REVOKE EXECUTE ON FUNCTION nexus.topics_name_from_id() FROM PUBLIC;
+]]></sql>
+        <rollback>
+            <sql splitStatements="false" stripComments="false">
+DO $g$ BEGIN PERFORM pg_advisory_xact_lock(hashtextextended('nexus.p41_drop_registration', 0)); IF to_regclass('nexus.data_moves') IS NOT NULL THEN IF EXISTS (SELECT 1 FROM nexus.data_moves WHERE label = 'rdr229-p41-drop') THEN RAISE EXCEPTION 'rollback refused: the P4.1 drop move (rdr229-p41-drop) is registered, so these triggers are the ones its on_complete relies on or the ones that move leaves in place and, once it completes, the name columns they name are gone; a rollback past P4.1 is the PITR point taken before the arm' USING ERRCODE = '55000'; END IF; END IF; END $g$;
+            </sql>
+            <sql splitStatements="false" stripComments="false">
+DROP TRIGGER IF EXISTS trg_topics_name_from_id ON nexus.topics;
+DROP FUNCTION IF EXISTS nexus.topics_name_from_id();
+            </sql>
+        </rollback>
+    </changeSet>
+
+    <changeSet id="vectors-090-8" author="nexus-p2m1x.35">
+        <comment>nexus.taxonomy_meta (RDR-229 P4.1 step 0, A3a): the W-B trigger trg_taxonomy_meta_name_from_id and its function nexus.taxonomy_meta_name_from_id(). A BEFORE INSERT OR UPDATE row trigger sets collection from the registry by id when the id is set and the name is NULL or '' or an UPDATE moved the id and left the name, so a writer can write the id only. SECURITY INVOKER, EXECUTE revoked from PUBLIC. DATA EFFECT: none. A function and a trigger definition; no row of any table is read or written. Dropped with the name column in P4.1. The rollback drops the trigger and the function.</comment>
+        <sql splitStatements="false" stripComments="false"><![CDATA[
+SET LOCAL lock_timeout = '5s';
+
+CREATE OR REPLACE FUNCTION nexus.taxonomy_meta_name_from_id()
+ RETURNS trigger
+ LANGUAGE plpgsql
+AS $function$
+DECLARE
+    v_name_0 text;
+BEGIN
+    IF NEW.collection_id IS NOT NULL
+       AND (NEW.collection IS NULL OR NEW.collection = ''
+            OR (TG_OP = 'UPDATE' AND NEW.collection_id IS DISTINCT FROM OLD.collection_id AND NEW.collection IS NOT DISTINCT FROM OLD.collection)) THEN
+        SELECT r.name INTO v_name_0
+          FROM nexus.catalog_collections r
+         WHERE r.tenant_id = NEW.tenant_id AND r.collection_id = NEW.collection_id;
+        IF FOUND THEN
+            NEW.collection := v_name_0;
+        END IF;
+    END IF;
+    RETURN NEW;
+END;
+$function$;
+
+CREATE OR REPLACE TRIGGER trg_taxonomy_meta_name_from_id
+    BEFORE INSERT OR UPDATE ON nexus.taxonomy_meta
+    FOR EACH ROW
+    EXECUTE FUNCTION nexus.taxonomy_meta_name_from_id();
+REVOKE EXECUTE ON FUNCTION nexus.taxonomy_meta_name_from_id() FROM PUBLIC;
+]]></sql>
+        <rollback>
+            <sql splitStatements="false" stripComments="false">
+DO $g$ BEGIN PERFORM pg_advisory_xact_lock(hashtextextended('nexus.p41_drop_registration', 0)); IF to_regclass('nexus.data_moves') IS NOT NULL THEN IF EXISTS (SELECT 1 FROM nexus.data_moves WHERE label = 'rdr229-p41-drop') THEN RAISE EXCEPTION 'rollback refused: the P4.1 drop move (rdr229-p41-drop) is registered, so these triggers are the ones its on_complete relies on or the ones that move leaves in place and, once it completes, the name columns they name are gone; a rollback past P4.1 is the PITR point taken before the arm' USING ERRCODE = '55000'; END IF; END IF; END $g$;
+            </sql>
+            <sql splitStatements="false" stripComments="false">
+DROP TRIGGER IF EXISTS trg_taxonomy_meta_name_from_id ON nexus.taxonomy_meta;
+DROP FUNCTION IF EXISTS nexus.taxonomy_meta_name_from_id();
+            </sql>
+        </rollback>
+    </changeSet>
+
+    <changeSet id="vectors-090-9" author="nexus-p2m1x.35">
+        <comment>nexus.document_highlights (RDR-229 P4.1 step 0, A3a): the W-B trigger trg_document_highlights_name_from_id and its function nexus.document_highlights_name_from_id(). A BEFORE INSERT OR UPDATE row trigger sets collection from the registry by id when the id is set and the name is NULL or '' or an UPDATE moved the id and left the name, so a writer can write the id only. SECURITY INVOKER, EXECUTE revoked from PUBLIC. DATA EFFECT: none. A function and a trigger definition; no row of any table is read or written. Dropped with the name column in P4.1. The rollback drops the trigger and the function.</comment>
+        <sql splitStatements="false" stripComments="false"><![CDATA[
+SET LOCAL lock_timeout = '5s';
+
+CREATE OR REPLACE FUNCTION nexus.document_highlights_name_from_id()
+ RETURNS trigger
+ LANGUAGE plpgsql
+AS $function$
+DECLARE
+    v_name_0 text;
+BEGIN
+    IF NEW.collection_id IS NOT NULL
+       AND (NEW.collection IS NULL OR NEW.collection = ''
+            OR (TG_OP = 'UPDATE' AND NEW.collection_id IS DISTINCT FROM OLD.collection_id AND NEW.collection IS NOT DISTINCT FROM OLD.collection)) THEN
+        SELECT r.name INTO v_name_0
+          FROM nexus.catalog_collections r
+         WHERE r.tenant_id = NEW.tenant_id AND r.collection_id = NEW.collection_id;
+        IF FOUND THEN
+            NEW.collection := v_name_0;
+        END IF;
+    END IF;
+    RETURN NEW;
+END;
+$function$;
+
+CREATE OR REPLACE TRIGGER trg_document_highlights_name_from_id
+    BEFORE INSERT OR UPDATE ON nexus.document_highlights
+    FOR EACH ROW
+    EXECUTE FUNCTION nexus.document_highlights_name_from_id();
+REVOKE EXECUTE ON FUNCTION nexus.document_highlights_name_from_id() FROM PUBLIC;
+]]></sql>
+        <rollback>
+            <sql splitStatements="false" stripComments="false">
+DO $g$ BEGIN PERFORM pg_advisory_xact_lock(hashtextextended('nexus.p41_drop_registration', 0)); IF to_regclass('nexus.data_moves') IS NOT NULL THEN IF EXISTS (SELECT 1 FROM nexus.data_moves WHERE label = 'rdr229-p41-drop') THEN RAISE EXCEPTION 'rollback refused: the P4.1 drop move (rdr229-p41-drop) is registered, so these triggers are the ones its on_complete relies on or the ones that move leaves in place and, once it completes, the name columns they name are gone; a rollback past P4.1 is the PITR point taken before the arm' USING ERRCODE = '55000'; END IF; END IF; END $g$;
+            </sql>
+            <sql splitStatements="false" stripComments="false">
+DROP TRIGGER IF EXISTS trg_document_highlights_name_from_id ON nexus.document_highlights;
+DROP FUNCTION IF EXISTS nexus.document_highlights_name_from_id();
+            </sql>
+        </rollback>
+    </changeSet>
+
+    <changeSet id="vectors-090-10" author="nexus-p2m1x.35">
+        <comment>nexus.canary_query_ring (RDR-229 P4.1 step 0, A3a): the W-B trigger trg_canary_query_ring_name_from_id and its function nexus.canary_query_ring_name_from_id(). A BEFORE INSERT OR UPDATE row trigger sets collection from the registry by id when the id is set and the name is NULL or '' or an UPDATE moved the id and left the name, so a writer can write the id only. SECURITY INVOKER, EXECUTE revoked from PUBLIC. DATA EFFECT: none. A function and a trigger definition; no row of any table is read or written. Dropped with the name column in P4.1. The rollback drops the trigger and the function.</comment>
+        <sql splitStatements="false" stripComments="false"><![CDATA[
+SET LOCAL lock_timeout = '5s';
+
+CREATE OR REPLACE FUNCTION nexus.canary_query_ring_name_from_id()
+ RETURNS trigger
+ LANGUAGE plpgsql
+AS $function$
+DECLARE
+    v_name_0 text;
+BEGIN
+    IF NEW.collection_id IS NOT NULL
+       AND (NEW.collection IS NULL OR NEW.collection = ''
+            OR (TG_OP = 'UPDATE' AND NEW.collection_id IS DISTINCT FROM OLD.collection_id AND NEW.collection IS NOT DISTINCT FROM OLD.collection)) THEN
+        SELECT r.name INTO v_name_0
+          FROM nexus.catalog_collections r
+         WHERE r.tenant_id = NEW.tenant_id AND r.collection_id = NEW.collection_id;
+        IF FOUND THEN
+            NEW.collection := v_name_0;
+        END IF;
+    END IF;
+    RETURN NEW;
+END;
+$function$;
+
+CREATE OR REPLACE TRIGGER trg_canary_query_ring_name_from_id
+    BEFORE INSERT OR UPDATE ON nexus.canary_query_ring
+    FOR EACH ROW
+    EXECUTE FUNCTION nexus.canary_query_ring_name_from_id();
+REVOKE EXECUTE ON FUNCTION nexus.canary_query_ring_name_from_id() FROM PUBLIC;
+]]></sql>
+        <rollback>
+            <sql splitStatements="false" stripComments="false">
+DO $g$ BEGIN PERFORM pg_advisory_xact_lock(hashtextextended('nexus.p41_drop_registration', 0)); IF to_regclass('nexus.data_moves') IS NOT NULL THEN IF EXISTS (SELECT 1 FROM nexus.data_moves WHERE label = 'rdr229-p41-drop') THEN RAISE EXCEPTION 'rollback refused: the P4.1 drop move (rdr229-p41-drop) is registered, so these triggers are the ones its on_complete relies on or the ones that move leaves in place and, once it completes, the name columns they name are gone; a rollback past P4.1 is the PITR point taken before the arm' USING ERRCODE = '55000'; END IF; END IF; END $g$;
+            </sql>
+            <sql splitStatements="false" stripComments="false">
+DROP TRIGGER IF EXISTS trg_canary_query_ring_name_from_id ON nexus.canary_query_ring;
+DROP FUNCTION IF EXISTS nexus.canary_query_ring_name_from_id();
+            </sql>
+        </rollback>
+    </changeSet>
+
+    <changeSet id="vectors-090-11" author="nexus-p2m1x.35">
+        <comment>nexus.catalog_documents (RDR-229 P4.1 step 0, A3a): the W-B trigger trg_catalog_documents_name_from_id and its function nexus.catalog_documents_name_from_id(). A BEFORE INSERT OR UPDATE row trigger sets physical_collection from the registry by id when the id is set and the name is NULL or '' or an UPDATE moved the id and left the name, so a writer can write the id only. SECURITY INVOKER, EXECUTE revoked from PUBLIC. DATA EFFECT: none. A function and a trigger definition; no row of any table is read or written. Dropped with the name column in P4.1. The rollback drops the trigger and the function.</comment>
+        <sql splitStatements="false" stripComments="false"><![CDATA[
+SET LOCAL lock_timeout = '5s';
+
+CREATE OR REPLACE FUNCTION nexus.catalog_documents_name_from_id()
+ RETURNS trigger
+ LANGUAGE plpgsql
+AS $function$
+DECLARE
+    v_name_0 text;
+BEGIN
+    IF NEW.physical_collection_id IS NOT NULL
+       AND (NEW.physical_collection IS NULL OR NEW.physical_collection = ''
+            OR (TG_OP = 'UPDATE' AND NEW.physical_collection_id IS DISTINCT FROM OLD.physical_collection_id AND NEW.physical_collection IS NOT DISTINCT FROM OLD.physical_collection)) THEN
+        SELECT r.name INTO v_name_0
+          FROM nexus.catalog_collections r
+         WHERE r.tenant_id = NEW.tenant_id AND r.collection_id = NEW.physical_collection_id;
+        IF FOUND THEN
+            NEW.physical_collection := v_name_0;
+        END IF;
+    END IF;
+    RETURN NEW;
+END;
+$function$;
+
+CREATE OR REPLACE TRIGGER trg_catalog_documents_name_from_id
+    BEFORE INSERT OR UPDATE ON nexus.catalog_documents
+    FOR EACH ROW
+    EXECUTE FUNCTION nexus.catalog_documents_name_from_id();
+REVOKE EXECUTE ON FUNCTION nexus.catalog_documents_name_from_id() FROM PUBLIC;
+]]></sql>
+        <rollback>
+            <sql splitStatements="false" stripComments="false">
+DO $g$ BEGIN PERFORM pg_advisory_xact_lock(hashtextextended('nexus.p41_drop_registration', 0)); IF to_regclass('nexus.data_moves') IS NOT NULL THEN IF EXISTS (SELECT 1 FROM nexus.data_moves WHERE label = 'rdr229-p41-drop') THEN RAISE EXCEPTION 'rollback refused: the P4.1 drop move (rdr229-p41-drop) is registered, so these triggers are the ones its on_complete relies on or the ones that move leaves in place and, once it completes, the name columns they name are gone; a rollback past P4.1 is the PITR point taken before the arm' USING ERRCODE = '55000'; END IF; END IF; END $g$;
+            </sql>
+            <sql splitStatements="false" stripComments="false">
+DROP TRIGGER IF EXISTS trg_catalog_documents_name_from_id ON nexus.catalog_documents;
+DROP FUNCTION IF EXISTS nexus.catalog_documents_name_from_id();
+            </sql>
+        </rollback>
+    </changeSet>
+
+    <changeSet id="vectors-090-12" author="nexus-p2m1x.35">
+        <comment>nexus.chash_remap (RDR-229 P4.1 step 0, A3a): the W-B trigger trg_chash_remap_name_from_id and its function nexus.chash_remap_name_from_id(). A BEFORE INSERT OR UPDATE row trigger sets source_collection, target_collection from the registry by id when the id is set and the name is NULL or '' or an UPDATE moved the id and left the name, so a writer can write the id only. SECURITY INVOKER, EXECUTE revoked from PUBLIC. DATA EFFECT: none. A function and a trigger definition; no row of any table is read or written. Dropped with the name column in P4.1. The rollback drops the trigger and the function.</comment>
+        <sql splitStatements="false" stripComments="false"><![CDATA[
+SET LOCAL lock_timeout = '5s';
+
+CREATE OR REPLACE FUNCTION nexus.chash_remap_name_from_id()
+ RETURNS trigger
+ LANGUAGE plpgsql
+AS $function$
+DECLARE
+    v_name_0 text;
+    v_name_1 text;
+BEGIN
+    IF NEW.source_collection_id IS NOT NULL
+       AND (NEW.source_collection IS NULL OR NEW.source_collection = ''
+            OR (TG_OP = 'UPDATE' AND NEW.source_collection_id IS DISTINCT FROM OLD.source_collection_id AND NEW.source_collection IS NOT DISTINCT FROM OLD.source_collection)) THEN
+        SELECT r.name INTO v_name_0
+          FROM nexus.catalog_collections r
+         WHERE r.tenant_id = NEW.tenant_id AND r.collection_id = NEW.source_collection_id;
+        IF FOUND THEN
+            NEW.source_collection := v_name_0;
+        END IF;
+    END IF;
+    IF NEW.target_collection_id IS NOT NULL
+       AND (NEW.target_collection IS NULL OR NEW.target_collection = ''
+            OR (TG_OP = 'UPDATE' AND NEW.target_collection_id IS DISTINCT FROM OLD.target_collection_id AND NEW.target_collection IS NOT DISTINCT FROM OLD.target_collection)) THEN
+        SELECT r.name INTO v_name_1
+          FROM nexus.catalog_collections r
+         WHERE r.tenant_id = NEW.tenant_id AND r.collection_id = NEW.target_collection_id;
+        IF FOUND THEN
+            NEW.target_collection := v_name_1;
+        END IF;
+    END IF;
+    RETURN NEW;
+END;
+$function$;
+
+CREATE OR REPLACE TRIGGER trg_chash_remap_name_from_id
+    BEFORE INSERT OR UPDATE ON nexus.chash_remap
+    FOR EACH ROW
+    EXECUTE FUNCTION nexus.chash_remap_name_from_id();
+REVOKE EXECUTE ON FUNCTION nexus.chash_remap_name_from_id() FROM PUBLIC;
+]]></sql>
+        <rollback>
+            <sql splitStatements="false" stripComments="false">
+DO $g$ BEGIN PERFORM pg_advisory_xact_lock(hashtextextended('nexus.p41_drop_registration', 0)); IF to_regclass('nexus.data_moves') IS NOT NULL THEN IF EXISTS (SELECT 1 FROM nexus.data_moves WHERE label = 'rdr229-p41-drop') THEN RAISE EXCEPTION 'rollback refused: the P4.1 drop move (rdr229-p41-drop) is registered, so these triggers are the ones its on_complete relies on or the ones that move leaves in place and, once it completes, the name columns they name are gone; a rollback past P4.1 is the PITR point taken before the arm' USING ERRCODE = '55000'; END IF; END IF; END $g$;
+            </sql>
+            <sql splitStatements="false" stripComments="false">
+DROP TRIGGER IF EXISTS trg_chash_remap_name_from_id ON nexus.chash_remap;
+DROP FUNCTION IF EXISTS nexus.chash_remap_name_from_id();
+            </sql>
+        </rollback>
+    </changeSet>
+
+    <changeSet id="vectors-090-13" author="nexus-p2m1x.35">
+        <comment>nexus.pdf_pipeline (RDR-229 P4.1 step 0, A3a): the W-B trigger trg_pdf_pipeline_name_from_id and its function nexus.pdf_pipeline_name_from_id(). A BEFORE INSERT OR UPDATE row trigger sets collection from the registry by id when the id is set and the name is NULL or '' or an UPDATE moved the id and left the name, so a writer can write the id only. SECURITY INVOKER, EXECUTE revoked from PUBLIC. DATA EFFECT: none. A function and a trigger definition; no row of any table is read or written. Dropped with the name column in P4.1. The rollback drops the trigger and the function.</comment>
+        <sql splitStatements="false" stripComments="false"><![CDATA[
+SET LOCAL lock_timeout = '5s';
+
+CREATE OR REPLACE FUNCTION nexus.pdf_pipeline_name_from_id()
+ RETURNS trigger
+ LANGUAGE plpgsql
+AS $function$
+DECLARE
+    v_name_0 text;
+BEGIN
+    IF NEW.collection_id IS NOT NULL
+       AND (NEW.collection IS NULL OR NEW.collection = ''
+            OR (TG_OP = 'UPDATE' AND NEW.collection_id IS DISTINCT FROM OLD.collection_id AND NEW.collection IS NOT DISTINCT FROM OLD.collection)) THEN
+        SELECT r.name INTO v_name_0
+          FROM nexus.catalog_collections r
+         WHERE r.tenant_id = NEW.tenant_id AND r.collection_id = NEW.collection_id;
+        IF FOUND THEN
+            NEW.collection := v_name_0;
+        END IF;
+    END IF;
+    RETURN NEW;
+END;
+$function$;
+
+CREATE OR REPLACE TRIGGER trg_pdf_pipeline_name_from_id
+    BEFORE INSERT OR UPDATE ON nexus.pdf_pipeline
+    FOR EACH ROW
+    EXECUTE FUNCTION nexus.pdf_pipeline_name_from_id();
+REVOKE EXECUTE ON FUNCTION nexus.pdf_pipeline_name_from_id() FROM PUBLIC;
+]]></sql>
+        <rollback>
+            <sql splitStatements="false" stripComments="false">
+DO $g$ BEGIN PERFORM pg_advisory_xact_lock(hashtextextended('nexus.p41_drop_registration', 0)); IF to_regclass('nexus.data_moves') IS NOT NULL THEN IF EXISTS (SELECT 1 FROM nexus.data_moves WHERE label = 'rdr229-p41-drop') THEN RAISE EXCEPTION 'rollback refused: the P4.1 drop move (rdr229-p41-drop) is registered, so these triggers are the ones its on_complete relies on or the ones that move leaves in place and, once it completes, the name columns they name are gone; a rollback past P4.1 is the PITR point taken before the arm' USING ERRCODE = '55000'; END IF; END IF; END $g$;
+            </sql>
+            <sql splitStatements="false" stripComments="false">
+DROP TRIGGER IF EXISTS trg_pdf_pipeline_name_from_id ON nexus.pdf_pipeline;
+DROP FUNCTION IF EXISTS nexus.pdf_pipeline_name_from_id();
+            </sql>
+        </rollback>
+    </changeSet>
+
+    <changeSet id="vectors-090-14" author="nexus-p2m1x.35">
+        <comment>nexus.reembed_jobs (RDR-229 P4.1 step 0, A3a): the W-B trigger trg_reembed_jobs_name_from_id and its function nexus.reembed_jobs_name_from_id(). A BEFORE INSERT OR UPDATE row trigger sets source_collection, target_collection from the registry by id when the id is set and the name is NULL or '' or an UPDATE moved the id and left the name, so a writer can write the id only. SECURITY INVOKER, EXECUTE revoked from PUBLIC. DATA EFFECT: none. A function and a trigger definition; no row of any table is read or written. Dropped with the name column in P4.1. The rollback drops the trigger and the function.</comment>
+        <sql splitStatements="false" stripComments="false"><![CDATA[
+SET LOCAL lock_timeout = '5s';
+
+CREATE OR REPLACE FUNCTION nexus.reembed_jobs_name_from_id()
+ RETURNS trigger
+ LANGUAGE plpgsql
+AS $function$
+DECLARE
+    v_name_0 text;
+    v_name_1 text;
+BEGIN
+    IF NEW.source_collection_id IS NOT NULL
+       AND (NEW.source_collection IS NULL OR NEW.source_collection = ''
+            OR (TG_OP = 'UPDATE' AND NEW.source_collection_id IS DISTINCT FROM OLD.source_collection_id AND NEW.source_collection IS NOT DISTINCT FROM OLD.source_collection)) THEN
+        SELECT r.name INTO v_name_0
+          FROM nexus.catalog_collections r
+         WHERE r.tenant_id = NEW.tenant_id AND r.collection_id = NEW.source_collection_id;
+        IF FOUND THEN
+            NEW.source_collection := v_name_0;
+        END IF;
+    END IF;
+    IF NEW.target_collection_id IS NOT NULL
+       AND (NEW.target_collection IS NULL OR NEW.target_collection = ''
+            OR (TG_OP = 'UPDATE' AND NEW.target_collection_id IS DISTINCT FROM OLD.target_collection_id AND NEW.target_collection IS NOT DISTINCT FROM OLD.target_collection)) THEN
+        SELECT r.name INTO v_name_1
+          FROM nexus.catalog_collections r
+         WHERE r.tenant_id = NEW.tenant_id AND r.collection_id = NEW.target_collection_id;
+        IF FOUND THEN
+            NEW.target_collection := v_name_1;
+        END IF;
+    END IF;
+    RETURN NEW;
+END;
+$function$;
+
+CREATE OR REPLACE TRIGGER trg_reembed_jobs_name_from_id
+    BEFORE INSERT OR UPDATE ON nexus.reembed_jobs
+    FOR EACH ROW
+    EXECUTE FUNCTION nexus.reembed_jobs_name_from_id();
+REVOKE EXECUTE ON FUNCTION nexus.reembed_jobs_name_from_id() FROM PUBLIC;
+]]></sql>
+        <rollback>
+            <sql splitStatements="false" stripComments="false">
+DO $g$ BEGIN PERFORM pg_advisory_xact_lock(hashtextextended('nexus.p41_drop_registration', 0)); IF to_regclass('nexus.data_moves') IS NOT NULL THEN IF EXISTS (SELECT 1 FROM nexus.data_moves WHERE label = 'rdr229-p41-drop') THEN RAISE EXCEPTION 'rollback refused: the P4.1 drop move (rdr229-p41-drop) is registered, so these triggers are the ones its on_complete relies on or the ones that move leaves in place and, once it completes, the name columns they name are gone; a rollback past P4.1 is the PITR point taken before the arm' USING ERRCODE = '55000'; END IF; END IF; END $g$;
+            </sql>
+            <sql splitStatements="false" stripComments="false">
+DROP TRIGGER IF EXISTS trg_reembed_jobs_name_from_id ON nexus.reembed_jobs;
+DROP FUNCTION IF EXISTS nexus.reembed_jobs_name_from_id();
+            </sql>
+        </rollback>
+    </changeSet>
+
+    <changeSet id="vectors-090-15" author="nexus-p2m1x.35">
+        <preConditions onFail="CONTINUE" onError="CONTINUE">
+            <sqlCheck expectedResult="0">SELECT count(*) FROM pg_class WHERE oid = to_regclass('nexus.aspect_extraction_queue') AND NOT pg_has_role(current_user, relowner, 'USAGE')</sqlCheck>
+        </preConditions>
+        <comment>nexus.aspect_extraction_queue (RDR-229 P4.1 step 0, A3a): the W-B trigger trg_aspect_extraction_queue_name_from_id and its function nexus.aspect_extraction_queue_name_from_id(). A BEFORE INSERT OR UPDATE row trigger sets collection from the registry by id when the id is set and the name is NULL or '' or an UPDATE moved the id and left the name, so a writer can write the id only. SECURITY INVOKER, EXECUTE revoked from PUBLIC. DATA EFFECT: none. A function and a trigger definition; no row of any table is read or written. Dropped with the name column in P4.1. The rollback drops the trigger and the function. Guarded the way vectors-088-10 is: when to_regclass('nexus.aspect_extraction_queue') is NULL, or the table has no collection_id, the DO block does nothing and the changeset is recorded as run; a precondition with onFail="CONTINUE" onError="CONTINUE" skips it, unrecorded and retried at every boot, while the table exists and the migration role does not own it.</comment>
+        <sql splitStatements="false" stripComments="false"><![CDATA[
+SET LOCAL lock_timeout = '5s';
+DO $q$
+BEGIN
+    IF to_regclass('nexus.aspect_extraction_queue') IS NOT NULL
+       AND EXISTS (SELECT 1 FROM pg_attribute a
+                    WHERE a.attrelid = to_regclass('nexus.aspect_extraction_queue') AND a.attname = 'collection_id' AND NOT a.attisdropped) THEN
+        EXECUTE $ddl$
+CREATE OR REPLACE FUNCTION nexus.aspect_extraction_queue_name_from_id()
+ RETURNS trigger
+ LANGUAGE plpgsql
+AS $function$
+DECLARE
+    v_name_0 text;
+BEGIN
+    IF NEW.collection_id IS NOT NULL
+       AND (NEW.collection IS NULL OR NEW.collection = ''
+            OR (TG_OP = 'UPDATE' AND NEW.collection_id IS DISTINCT FROM OLD.collection_id AND NEW.collection IS NOT DISTINCT FROM OLD.collection)) THEN
+        SELECT r.name INTO v_name_0
+          FROM nexus.catalog_collections r
+         WHERE r.tenant_id = NEW.tenant_id AND r.collection_id = NEW.collection_id;
+        IF FOUND THEN
+            NEW.collection := v_name_0;
+        END IF;
+    END IF;
+    RETURN NEW;
+END;
+$function$;
+$ddl$;
+        EXECUTE $ddl$
+CREATE OR REPLACE TRIGGER trg_aspect_extraction_queue_name_from_id
+    BEFORE INSERT OR UPDATE ON nexus.aspect_extraction_queue
+    FOR EACH ROW
+    EXECUTE FUNCTION nexus.aspect_extraction_queue_name_from_id();
+$ddl$;
+        EXECUTE $ddl$
+REVOKE EXECUTE ON FUNCTION nexus.aspect_extraction_queue_name_from_id() FROM PUBLIC;
+$ddl$;
+    END IF;
+END
+$q$;
+]]></sql>
+        <rollback>
+            <sql splitStatements="false" stripComments="false">
+DO $g$ BEGIN PERFORM pg_advisory_xact_lock(hashtextextended('nexus.p41_drop_registration', 0)); IF to_regclass('nexus.data_moves') IS NOT NULL THEN IF EXISTS (SELECT 1 FROM nexus.data_moves WHERE label = 'rdr229-p41-drop') THEN RAISE EXCEPTION 'rollback refused: the P4.1 drop move (rdr229-p41-drop) is registered, so these triggers are the ones its on_complete relies on or the ones that move leaves in place and, once it completes, the name columns they name are gone; a rollback past P4.1 is the PITR point taken before the arm' USING ERRCODE = '55000'; END IF; END IF; END $g$;
+            </sql>
+            <sql splitStatements="false" stripComments="false">
+DO $q$
+BEGIN
+    IF to_regclass('nexus.aspect_extraction_queue') IS NOT NULL THEN
+        DROP TRIGGER IF EXISTS trg_aspect_extraction_queue_name_from_id ON nexus.aspect_extraction_queue;
+    END IF;
+END
+$q$;
+DROP FUNCTION IF EXISTS nexus.aspect_extraction_queue_name_from_id();
+            </sql>
+        </rollback>
+    </changeSet>
+
+</databaseChangeLog>

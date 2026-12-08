@@ -22,6 +22,7 @@ import time
 from pathlib import Path
 
 import pytest
+import yaml
 
 import build_pg_bundle_windows as bw
 import pg_bundle_windows_smoke as sm
@@ -55,17 +56,50 @@ def _runtime_dlls_are_signed(monkeypatch: pytest.MonkeyPatch) -> None:
 # --------------------------------------------------------------------------- #
 
 
-def test_defaults_equal_the_shell_script_and_the_workflow_pins() -> None:
-    sh = (REPO / "scripts" / "build_pg_bundle.sh").read_text()
-    sh_pg = re.search(r'PG_VERSION="\$\{PG_VERSION:-([^}]+)\}"', sh)
-    sh_pgv = re.search(r'PGVECTOR_VERSION="\$\{PGVECTOR_VERSION:-([^}]+)\}"', sh)
-    assert sh_pg and sh_pgv
-    assert bw.DEFAULT_PG_VERSION == sh_pg.group(1)
-    assert bw.DEFAULT_PGVECTOR_VERSION == sh_pgv.group(1)
+def _shell_pins(env: dict[str, str]) -> tuple[str, str]:
+    """The PG and pgvector versions scripts/build_pg_bundle.sh resolves under ``env``: its own assignment lines,
+    executed by bash (the rest of the script builds PostgreSQL and is not run)."""
+    sh = (REPO / "scripts" / "build_pg_bundle.sh").read_text(encoding="utf-8")
+    lines = [ln for ln in sh.splitlines() if re.match(r"(PG|PGVECTOR)_VERSION=", ln)]
+    assert len(lines) == 2, f"expected the two version assignments, found {lines}"
+    out = subprocess.run(
+        ["bash", "-c", "\n".join(lines) + '\nprintf "%s %s" "$PG_VERSION" "$PGVECTOR_VERSION"'],
+        capture_output=True, text=True, check=True, env={"PATH": os.environ.get("PATH", "/usr/bin:/bin"), **env},
+    )
+    pg, pgvector = out.stdout.split()
+    return pg, pgvector
+
+
+def _env_blocks_naming_the_pins(node: object, found: list[dict[str, str]]) -> list[dict[str, str]]:
+    """Every mapping in a parsed workflow that sets PG_VERSION or PGVECTOR_VERSION (an ``env:`` block)."""
+    if isinstance(node, dict):
+        if "PG_VERSION" in node or "PGVECTOR_VERSION" in node:
+            found.append({k: str(v) for k, v in node.items() if k in ("PG_VERSION", "PGVECTOR_VERSION")})
+        for value in node.values():
+            _env_blocks_naming_the_pins(value, found)
+    elif isinstance(node, list):
+        for value in node:
+            _env_blocks_naming_the_pins(value, found)
+    return found
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the shell builder runs on Linux and macOS (as in tests/test_pg_bundle_contrib_set.py)")
+def test_the_windows_and_the_shell_builders_resolve_the_same_pins_under_every_workflow_env() -> None:
+    """A PG or pgvector version that differs between the Linux/macOS build script and the Windows builder ships
+    different bundles per platform. Run both resolutions: with no environment (their defaults), and under each
+    ``PG_VERSION``/``PGVECTOR_VERSION`` environment the release and cache-seed workflows hand them."""
+    defaults = bw.pins_from_env({})
+    assert _shell_pins({}) == (defaults.pg_version, defaults.pgvector_version)
+    seen = 0
     for wf in ("engine-service-release.yml", "pg-bundle-cache-seed.yml"):
-        text = (WORKFLOWS / wf).read_text()
-        assert f'PG_VERSION: "{bw.DEFAULT_PG_VERSION}"' in text, wf
-        assert f'PGVECTOR_VERSION: "{bw.DEFAULT_PGVECTOR_VERSION}"' in text, wf
+        for env in _env_blocks_naming_the_pins(yaml.safe_load((WORKFLOWS / wf).read_text(encoding="utf-8")), []):
+            windows = bw.pins_from_env(env)
+            assert _shell_pins(env) == (windows.pg_version, windows.pgvector_version), (wf, env)
+            assert env == {"PG_VERSION": defaults.pg_version, "PGVECTOR_VERSION": defaults.pgvector_version}, (
+                f"{wf} pins {env}, but the builders default to {defaults}: a workflow build would differ from "
+                "the bundle a default build makes")
+            seen += 1
+    assert seen >= 3, "non-vacuity: expected the release job and both cache-seed jobs to pin the versions"
 
 
 def test_pins_from_env_overrides_and_falls_back() -> None:
@@ -1229,13 +1263,6 @@ def test_pgvector_must_resolve_to_the_pinned_commit(tmp_path: Path) -> None:
     (tmp_path / "other").mkdir()
     with pytest.raises(bw.BuildError, match="no pinned commit for pgvector v0.9.0"):
         _build(tmp_path / "other", pins=bw.Pins("17.5", "v0.9.0"))
-
-
-def test_the_docstring_names_only_test_files_that_exist() -> None:
-    named = set(re.findall(r"tests/test_[\w]+\.py", SCRIPT.read_text(encoding="utf-8")))
-    assert named, "non-vacuity: the script names its pinning test"
-    for name in named:
-        assert (REPO / name).is_file(), f"{SCRIPT.name} names {name}, which does not exist"
 
 
 # --------------------------------------------------------------------------- #

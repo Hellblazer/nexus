@@ -76,8 +76,18 @@ final class Rdr229RenameEngine implements AutoCloseable {
     private int boots;
     private int minted;
     private volatile boolean workerAtBoot = true;
+    /** RDR-229 P4.0 stage A: whether the engine serves behind the boot floor, as {@code Main} wires it. Off by default: the P3 tests run the dual path. */
+    private volatile boolean bootFloor;
+    /** RDR-229 P4.0 stage B: serve {@code /v1/vectors} through a {@link dev.nexus.service.vectors.PgVectorRepository} (a fake 384-wide embedder over the latched gate 3); off by default, as before. */
+    private volatile boolean vectorServing;
+    /**
+     * RDR-229 P4.0: run the engine's passes and the worker on the schedules production gives them ({@code Main}), not the 100-200 ms ones the chain tests
+     * use, so a test can bound how long a fresh install waits for its floor. Off by default.
+     */
+    private volatile boolean productionSchedules;
+    private dev.nexus.service.datamove.MoveBootWork moveBootWork;
 
-    private DmlUtilsInstaller installer;
+    DmlUtilsInstaller installer;
     private HikariDataSource ds;
     private NexusService service;
     private BootWorkRegistry bootWork;
@@ -92,17 +102,79 @@ final class Rdr229RenameEngine implements AutoCloseable {
 
     /** A database on the pg_background image with the roles and libraries a data-move engine needs; nothing is walked yet. */
     Rdr229RenameEngine() throws Exception {
+        this(true);
+    }
+
+    /**
+     * {@code libraries} false is an engine with no data-move worker libraries (RDR-229 P4.0, nexus-p2m1x.34): the same container, but the
+     * pg_background extension is never created and the library roles are never bootstrapped, so the install reports "pg_background is not installed"
+     * and no move can run through dml_utils, as on a bundle older than 0.1.190 or the Python substrates. Only the pgvector
+     * extension the walk needs is created.
+     */
+    Rdr229RenameEngine(boolean libraries) throws Exception {
+        this(libraries, false);
+    }
+
+    /**
+     * {@code oneRole} true is the BYO posture (RDR-246): the migrating role IS {@code nexus_svc}, as in {@code Rdr229P31SingleRoleSupersededByCheckTest},
+     * so the owner-read policies of vectors-065 and vectors-070 are skipped, the FORCE row-secured tables show the migrating role no row, and the
+     * installer is the one an engine with no separate admin role builds.
+     */
+    Rdr229RenameEngine(boolean libraries, boolean oneRole) throws Exception {
         this.pg = PgContainerHelper.startDataMove();
+        this.oneRole = oneRole;
         try (Connection su = pg.createConnection("")) {
             su.setAutoCommit(true);
-            PgContainerHelper.createDataMoveExtensions(su);
-            DmlUtilsTestFixtures.createAdmin(su);
-            DmlUtilsTestFixtures.bootstrapDmlUtils(su);
+            if (libraries) {
+                PgContainerHelper.createDataMoveExtensions(su);
+            }
+            if (oneRole) {
+                PgContainerHelper.bootstrapNonSuperuserOwner(su, PgContainerHelper.SVC_USERNAME, PgContainerHelper.SVC_PASSWORD);
+            } else {
+                DmlUtilsTestFixtures.createAdmin(su);
+            }
+            if (libraries) {
+                DmlUtilsTestFixtures.bootstrapDmlUtils(su);
+            }
         }
-        this.admin = new AdminConnection(pg.getJdbcUrl(), DmlUtilsTestFixtures.ADMIN, DmlUtilsTestFixtures.ADMIN_PASSWORD);
+        this.admin = oneRole
+            ? new AdminConnection(pg.getJdbcUrl(), PgContainerHelper.SVC_USERNAME, PgContainerHelper.SVC_PASSWORD)
+            : new AdminConnection(pg.getJdbcUrl(), DmlUtilsTestFixtures.ADMIN, DmlUtilsTestFixtures.ADMIN_PASSWORD);
+    }
+
+    private final boolean oneRole;
+
+    /** A one-role engine with no worker libraries ({@link #Rdr229RenameEngine(boolean, boolean)}). */
+    static Rdr229RenameEngine oneRoleWithoutLibraries() throws Exception {
+        return new Rdr229RenameEngine(false, true);
+    }
+
+    /** An engine with no worker libraries ({@link #Rdr229RenameEngine(boolean)}); {@code Rdr229RenameEngine.withoutLibraries()}. */
+    static Rdr229RenameEngine withoutLibraries() throws Exception {
+        return new Rdr229RenameEngine(false);
     }
 
     // ---- boot and restart -----------------------------------------------------------------------------------------------
+
+    /**
+     * Turns the walk's complete-on-empty step (RDR-229 P4.0 option C, {@code vectors-087}) on or off for this database, before the first {@link #boot}.
+     * The test containers start with the step OFF ({@code PgContainerRecipe.baseCommand}: {@code nexus.complete_move_on_empty=off}), because the
+     * engine suites build a store with rows by walking the changelog on an empty database and then seeding it, and a registration that completes
+     * on empty tables would leave nothing open for them to run; so an engine behaves here as it does on an upgraded store, whose tables hold rows, until
+     * a test calls {@code completeOnEmpty(true)} and gets what a fresh install gets.
+     */
+    Rdr229RenameEngine completeOnEmpty(boolean on) {
+        if (boots > 0) {
+            throw new IllegalStateException("completeOnEmpty is read by the walk: set it before the first boot");
+        }
+        try (Connection c = pg.createConnection("")) {
+            c.setAutoCommit(true);
+            PgContainerHelper.setCompleteOnEmpty(c, on);
+        } catch (Exception e) {
+            throw new IllegalStateException(e);
+        }
+        return this;
+    }
 
     /** Whether {@link #boot} starts the data-move worker (default true); false leaves every move open until a test calls {@link #startWorker}. */
     Rdr229RenameEngine workerAtBoot(boolean start) {
@@ -110,9 +182,42 @@ final class Rdr229RenameEngine implements AutoCloseable {
         return this;
     }
 
+    /**
+     * Serves behind the boot floor, as {@code Main} wires it (RDR-229 P4.0 stage A, nexus-p2m1x.34): the floor reads the check through a reference set only
+     * after the listener is up, so the first requests meet the closed floor, and the data moves are reported in {@code boot_work}. Call before {@link #boot}.
+     */
+    Rdr229RenameEngine bootFloor(boolean on) {
+        bootFloor = on;
+        return this;
+    }
+
+    /** Serves {@code /v1/vectors} through a vector repository (fake embedder, the latched gate 3) instead of answering 503. Call before {@link #boot}. */
+    Rdr229RenameEngine vectorServing(boolean on) {
+        vectorServing = on;
+        return this;
+    }
+
+    /** Runs the data-move worker, the id-unique-index pass and the name-key drop pass on production schedules (the leaf pass always does). Call before {@link #boot}. */
+    Rdr229RenameEngine productionSchedules(boolean on) {
+        productionSchedules = on;
+        return this;
+    }
+
     /** How many times the engine has booted (a restart is a second boot). */
     int boots() {
         return boots;
+    }
+
+    /** The gate 3 source the next boot hands the check instead of the simulation ({@link #simulatedGate3}); null (the default) keeps the simulation. */
+    private volatile CompletionCheck.Gate3Source gate3SourceOverride;
+
+    /**
+     * RDR-229 P4.0 stage B: the next boot reads gate 3's PCI clause from {@code source}, a REAL one (a {@code PciReconciler#gate3Source()} the test builds),
+     * not the harness's simulation. Call before {@link #boot} or {@link #restart}; {@code null} goes back to the simulation.
+     */
+    Rdr229RenameEngine gate3Source(CompletionCheck.Gate3Source source) {
+        this.gate3SourceOverride = source;
+        return this;
     }
 
     /** Opens or closes the simulated P3.4 input of gate 3, for the next boot and for the running check (read on its next sample). */
@@ -124,7 +229,7 @@ final class Rdr229RenameEngine implements AutoCloseable {
     /** One boot: walk the schema, start the engine, the worker and the completion check. */
     void boot() throws Exception {
         boots++;
-        installer = new DmlUtilsInstaller(true);
+        installer = new DmlUtilsInstaller(!oneRole);
         try (HikariDataSource migration = pool(2, "rename-engine-migration")) {
             SchemaMigrator.migrate(migration, installer);
         }
@@ -139,28 +244,35 @@ final class Rdr229RenameEngine implements AutoCloseable {
         scope = new TenantScope(ds);
         bootWork = new BootWorkRegistry(Clock.systemUTC());
         // as Main wires it: the latch row is written by the check's own writer (RenameLatchLock exclusive, in its own transaction)
-        check = new CompletionBootWork(bootWork, admin, CompletionCheck.ReadSet.boot(), this::simulatedGate3, java.util.List.of(IdUniqueIndexPass::allValid),
+        check = new CompletionBootWork(bootWork, admin, CompletionCheck.ReadSet.boot(),
+            gate3SourceOverride != null ? gate3SourceOverride : this::simulatedGate3, java.util.List.of(IdUniqueIndexPass::allValid),
             CompletionCheck.Gate3LatchWriter.IMMEDIATE, dev.nexus.service.datamove.Gate3Latch.readAtBoot(admin), Duration.ZERO,
             this::p35bList);   // ZERO: the coverage is read every sample, so a test can dip the live gate 3 after the latch
         // the one-row regime is exercised here, and this base has no id readers (IdReaders.PRESENT is false until P3.5c): the test-only seam says they are present
         dev.nexus.service.datamove.CompletionBootWorkTestSupport.idReadersPresent(check, () -> true);
         readiness = check.renameReadiness();
         var latched = check;
-        service = new NexusService(0, ROOT, ds, null, null, null, null, null, null, System::getenv,
+        var vectorRepo = vectorServing
+            ? new dev.nexus.service.vectors.PgVectorRepository(scope, new PgVectorRepositoryContractTest.FakeEmbedder(384),
+                new PgVectorRepositoryContractTest.FakeEmbedder(384), latched::gate3Latched)
+            : null;
+        service = new NexusService(0, ROOT, ds, null, vectorRepo, null, null, null, null, System::getenv,
             () -> dev.nexus.service.db.PgSession.startupPciSettings().enabled(), null, null, latched::gate3Latched, readiness);
         service.bootWork(bootWork);
+        var checkRef = new java.util.concurrent.atomic.AtomicReference<CompletionBootWork>();
+        if (bootFloor) {
+            service.bootFloor(dev.nexus.service.datamove.BootFloor.over(checkRef::get));
+        }
         service.start();
         if (workerAtBoot) {
             startWorker();
         }
         check.start();
+        checkRef.set(check);
         // P3.3b's pass, as Main starts it: it registers the two swap moves once gate 1 holds, and the worker completes them and their validations; gate 2 of
         // the boot read set (P3.3c) waits for them. Gate 3 itself stays simulated at its input.
         var watchedCheck = check;
-        leafPass = new dev.nexus.service.vectors.LeafIndexPass(admin, bootWork, () -> {
-            var latest = watchedCheck.latest();
-            return latest != null && latest.gate1();
-        }, ENGINE_VERSION);
+        leafPass = new dev.nexus.service.vectors.LeafIndexPass(admin, bootWork, watchedCheck::gate1HoldsOrLatched, ENGINE_VERSION);   // as Main wires it
         leafPass.start();
         startRegistrar();
         startIdUniquePass();
@@ -176,10 +288,12 @@ final class Rdr229RenameEngine implements AutoCloseable {
      */
     private void startIdUniquePass() {
         CompletionBootWork watched = check;
-        idPass = new dev.nexus.service.datamove.IdUniqueIndexPass(admin, bootWork, () -> {
-            var latest = watched.latest();
-            return latest != null && latest.gate2();
-        });
+        idPass = new dev.nexus.service.datamove.IdUniqueIndexPass(admin, bootWork, watched::gate2HoldsOrLatched);   // as Main wires it
+        if (productionSchedules) {
+            idPass.onBuilt(watched::onIdIndexPassBuilt);   // as Main wires it
+            idPass.start();   // the schedule Main gives it
+            return;
+        }
         idPassTicker = java.util.concurrent.Executors.newSingleThreadScheduledExecutor(r -> {
             Thread t = new Thread(r, "rename-engine-id-unique-pass");
             t.setDaemon(true);
@@ -257,7 +371,11 @@ final class Rdr229RenameEngine implements AutoCloseable {
     private void startRegistrar() {
         CompletionBootWork watched = check;
         registrar = new NameKeyDropPass(admin, watched::latest, ENGINE_VERSION);
-        registrar.start(Duration.ofMillis(100), Duration.ofMillis(100));
+        if (productionSchedules) {
+            registrar.start();
+        } else {
+            registrar.start(Duration.ofMillis(100), Duration.ofMillis(100));
+        }
     }
 
     /** Stops the engine, the worker and the check, and boots again on the same database (the engine's restart). */
@@ -266,16 +384,34 @@ final class Rdr229RenameEngine implements AutoCloseable {
         boot();
     }
 
+    /** Stops the id-unique-index pass (waiting for a tick in flight), then the engine, the worker and the check, and leaves the database (and its container) up: the window a post-drop fixture shapes the store in. {@link #boot} starts it again. */
+    void stop() throws InterruptedException {
+        stopIdUniquePass();   // waits for a tick in flight: no CREATE INDEX CONCURRENTLY is running when DDL follows (the deadlock stopIdUniquePass documents)
+        stopEngine();
+    }
+
     /** Starts the data-move worker (it is started by {@link #boot} already; this is for a test that stopped it). */
     void startWorker() {
         if (worker != null) {
             worker.close();
         }
         worker = DataMoveWorker.create(admin, installer,
-            new DataMoveWorker.Settings(Duration.ofMillis(100), Duration.ofMillis(100), 0),
+            productionSchedules ? DataMoveWorker.Settings.of(null) : new DataMoveWorker.Settings(Duration.ofMillis(100), Duration.ofMillis(100), 0),
             BackendReaper.newApplicationName("rdr229-rename-engine-" + boots), true);
         worker.onMoveCompleted(check::onMoveCompleted);
+        check.workerCause(worker::libraryCause);   // as Main wires it
+        if (productionSchedules) {
+            var watched = check;
+            worker.hurryWhile(() -> !watched.bootFloor().held());   // as Main wires it
+        }
         worker.start();
+        if (bootFloor) {
+            if (moveBootWork != null) {
+                moveBootWork.close();
+            }
+            moveBootWork = new dev.nexus.service.datamove.MoveBootWork(bootWork, worker, admin);
+            moveBootWork.start();
+        }
     }
 
     /** Stops the data-move worker, so a move that is open stays open: a test stands in the window before it completes. */
@@ -286,6 +422,10 @@ final class Rdr229RenameEngine implements AutoCloseable {
         worker.close();
         worker.awaitStopped(Duration.ofSeconds(30));
         worker = null;
+        if (moveBootWork != null) {
+            moveBootWork.close();
+            moveBootWork = null;
+        }
     }
 
     private void stopEngine() {
@@ -304,6 +444,10 @@ final class Rdr229RenameEngine implements AutoCloseable {
         if (registrar != null) {
             registrar.close();
             registrar = null;
+        }
+        if (moveBootWork != null) {
+            moveBootWork.close();
+            moveBootWork = null;
         }
         if (worker != null) {
             worker.close();
@@ -348,7 +492,7 @@ final class Rdr229RenameEngine implements AutoCloseable {
         Set<String> live = new TreeSet<>();
         for (Long id : ctx.select(DSL.field(DSL.name("collection_id"), Long.class))
                 .from(DSL.table(DSL.name("nexus", "catalog_collections")))
-                .where(DSL.field(DSL.name("superseded_by"), String.class).eq(""))
+                .where(DSL.field(DSL.name("superseded_by_id"), Long.class).isNull())   // live, as the validated CHECK equates it with superseded_by = '': works before the drop and after
                 .fetch(0, Long.class)) {
             if (id != null) {
                 live.add(String.valueOf(id));
@@ -389,6 +533,17 @@ final class Rdr229RenameEngine implements AutoCloseable {
     JsonNode statusCompletion() throws Exception {
         HttpResponse<String> r = http.send(TestHttp.request(url("/v1/status")).GET().build(), HttpResponse.BodyHandlers.ofString());
         return MAPPER.readTree(r.body()).path("rdr229_completion");
+    }
+
+    /** {@code GET /v1/status} (unauthenticated), parsed: {@code boot_work}, {@code boot_floor} and the rest. */
+    JsonNode status() throws Exception {
+        HttpResponse<String> r = http.send(TestHttp.request(url("/v1/status")).GET().build(), HttpResponse.BodyHandlers.ofString());
+        return MAPPER.readTree(r.body());
+    }
+
+    /** The floor as the engine reads it now, from the check's latest sample. */
+    dev.nexus.service.datamove.BootFloor.State floorState() {
+        return check.bootFloor();
     }
 
     /** {@code GET /v1/status}'s {@code catalog_epoch_available}: whether the engine's role can read the cluster epoch a rename answers with. */
@@ -464,7 +619,7 @@ final class Rdr229RenameEngine implements AutoCloseable {
         }
         // the tenant's ghost sweep (RDR-204) runs at its first catalog request and deletes a registry row that holds nothing: a test that seeds bare rows
         // afterwards (an empty tombstone is the point of some) must not meet it, so the sweep runs here, on an empty tenant
-        HttpResponse<String> warm = call("GET", "/v1/catalog/collections/list", token, null);
+        HttpResponse<String> warm = bootFloor ? who : call("GET", "/v1/catalog/collections/list", token, null);   // behind the floor the route is refused: whoami ran the sweep
         if (warm.statusCode() != 200) {
             throw new IllegalStateException("the first catalog request for " + tenant + " answered " + warm.statusCode() + ": " + warm.body());
         }

@@ -30,6 +30,7 @@ from tests import _git_target_bypass_catalogue as CAT
 from tests import _git_target_cases as C
 from tests import _git_target_repos as R
 from tests import _git_target_replay as REPLAY
+from tests._platform import WINDOWS_SHEBANG, install_windows_exe_fake
 from tests.hooks.audience_harness import plain_home, write_user_settings
 
 import _git_target as G  # noqa: E402 -- the cases module puts the routing directory on sys.path
@@ -693,10 +694,49 @@ def test_the_windows_budget_never_exceeds_four_seconds_or_falls_below_its_floor(
         assert RS.WINDOWS_BUDGET_FLOOR_S <= RS.windows_budget(start_up) <= 4.0, start_up
 
 
-def test_the_stop_comparison_leaves_the_hooks_own_timeout_a_margin() -> None:
-    """The SubagentStop comparison runs before the nudge verb and takes ``AT_STOP_S``; hooks.json gives the stop hook 10 s."""
+def test_the_stop_hook_still_delivers_its_nudge_when_the_comparison_takes_its_whole_budget(tmp_path: pathlib.Path) -> None:
+    """hooks.json gives the SubagentStop hook a timeout and Claude Code cancels the hook silently at that mark, so
+    the nudge would vanish. Run the real shim (``nx_hook_shim.main``) with the oracle forced to its worst case (the
+    comparison sleeps ``AT_STOP_S``) and a stub ``nx-hook`` that prints a nudge: the nudge must reach stdout with at
+    least 3 s to spare (an ASSUMED figure for the real verb's own cost: the stub returns at once, so nothing here measures it) under the timeout the registration gives the hook."""
     hooks = json.loads((PROJECT_ROOT / "conexus" / "hooks" / "hooks.json").read_text(encoding="utf-8"))
-    entries = [h for e in hooks["hooks"]["SubagentStop"] for h in e["hooks"]]
-    timeout = min(int(h["timeout"]) for h in entries)
-    assert O.AT_STOP_S + 3.0 <= timeout, f"AT_STOP_S {O.AT_STOP_S} leaves under 3 s of the stop hook's {timeout} s for the nudge verb"
+    timeout = min(int(h["timeout"]) for e in hooks["hooks"]["SubagentStop"] for h in e["hooks"])
+    layout = R.build(tmp_path / "repos", settings={"subagent_git": "target"})
+    home = plain_home(tmp_path / "home")
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    stub_script = "import sys\nsys.stdin.buffer.read()\nprint('NUDGE-DELIVERED')\n"
+    if WINDOWS:
+        # The plugin's PATH lookup refuses a .cmd/.bat hit, so the stub is a real nx-hook.exe (setuptools' console launcher
+        # running nx-hook-script.py beside it).
+        install_windows_exe_fake(bindir, "nx-hook", WINDOWS_SHEBANG + "\n" + stub_script)
+    else:
+        stub = bindir / "nx-hook"
+        stub.write_text(f"#!{sys.executable}\n" + stub_script, encoding="utf-8")
+        stub.chmod(0o755)
+    code = (
+        "import sys, time\n"
+        f"sys.path.insert(0, {str(SCRIPTS)!r})\n"
+        f"sys.path.append({str(SCRIPTS / 'routing')!r})\n"
+        "import _audience\n"
+        f"_audience._ACCOUNT_HOME_OVERRIDE = {home!r}\n"
+        "import _git_target_oracle as O\n"
+        "O.compare_and_store = lambda *a, **k: time.sleep(O.AT_STOP_S)\n"
+        "import nx_hook_shim as shim\n"
+        "sys.exit(shim.main(['subagent-stop-t1-nudge']))\n"
+    )
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env["CLAUDE_PROJECT_DIR"] = str(layout.primary)
+    env["PATH"] = str(bindir) + os.pathsep + env.get("PATH", "")
+    env["NX_TOOLS_DIR"] = str(tmp_path / "no-tools")  # the shim reads the generation layout before PATH: never the developer's install
+    started = time.monotonic()
+    done = subprocess.run([sys.executable, "-c", code], input=json.dumps({"cwd": str(layout.primary), "session_id": "s"}).encode(),
+                          capture_output=True, env=env, timeout=timeout + 20)
+    elapsed = time.monotonic() - started
+    assert done.returncode == 0 and b"NUDGE-DELIVERED" in done.stdout, (done.returncode, done.stdout, done.stderr)
+    assert elapsed >= O.AT_STOP_S, "non-vacuity: the comparison really took its whole budget"
+    assert elapsed + 3.0 <= timeout, f"the stop hook took {elapsed:.1f} s of its {timeout} s registration timeout"
+
+
+def test_the_pre_tool_use_oracle_keeps_the_rdrs_one_second() -> None:
     assert O.MAX_S <= 1.0, "the PreToolUse oracle keeps the RDR's one second"

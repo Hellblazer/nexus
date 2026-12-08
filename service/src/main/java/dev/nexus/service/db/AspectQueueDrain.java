@@ -29,7 +29,6 @@ import java.util.Properties;
 import java.util.TreeMap;
 import java.util.function.Supplier;
 
-import static dev.nexus.service.jooq.nexus.Tables.CATALOG_COLLECTIONS;
 import static dev.nexus.service.jooq.nexus.Tables.CATALOG_DOCUMENTS;
 
 /**
@@ -140,7 +139,10 @@ public final class AspectQueueDrain {
         this(scope, tuples, census, fallbackTenants, Gate3.never());
     }
 
-    /** RDR-229 P3.5c: from gate 3 a document's home collection is the registry's current label of its {@code physical_collection_id}. */
+    /**
+     * RDR-229 P3.5c's constructor, kept for its callers. A document's home collection is the registry's current label of its
+     * {@code physical_collection_id} whatever gate 3 says (P4.1: the name columns are gone after the drop), so the signal is held and not read.
+     */
     public AspectQueueDrain(TenantScope scope, TupleRepository tuples, Census census,
                             Supplier<? extends Collection<String>> fallbackTenants, Gate3 gate3) {
         this.scope = scope;
@@ -315,12 +317,10 @@ public final class AspectQueueDrain {
     }
 
     private List<Row> readBatch(DSLContext ctx, String tenant, long afterId, long retentionCap) {
-        CollectionKey k = CollectionKey.of(gate3);
         OffsetDateTime now = ctx.select(DSL.currentOffsetDateTime()).fetchOne(0, OffsetDateTime.class);
         Table<?> q = QUEUE.as("q");
         Field<Long> qId = DSL.field(DSL.name("q", "id"), Long.class);
         Field<String> qTenant = DSL.field(DSL.name("q", "tenant_id"), String.class);
-        Field<String> qCollection = DSL.field(DSL.name("q", "collection"), String.class);
         Field<String> qSourcePath = DSL.field(DSL.name("q", "source_path"), String.class);
         Field<String> qDocId = DSL.field(DSL.name("q", "doc_id"), String.class);
         Field<String> qHash = DSL.field(DSL.name("q", "content_hash"), String.class);
@@ -328,22 +328,20 @@ public final class AspectQueueDrain {
         Field<OffsetDateTime> qNext = DSL.field(DSL.name("q", "next_retry_at"), OffsetDateTime.class);
         var d = CATALOG_DOCUMENTS;
         List<Row> out = new ArrayList<>();
-        // rows from gate 3 that name no collection by an id (no home, no queue collection_id): their stored name must resolve to a LIVE registry row
-        Map<Long, String> nameOnly = new java.util.LinkedHashMap<>();
         int danglingSkipped = 0;
-        // the document's home: its own name column before gate 3; the registry's current label of its id after (NULL for none)
-        Field<String> homeOf = k.label(tenant, d.PHYSICAL_COLLECTION, d.PHYSICAL_COLLECTION_ID).as("home");
-        // the retired queue's own collection as a fallback: from gate 3 the registry's current label of the queue row's
-        // collection_id when the table kept that column (an install that kept it), else the row's own name
+        int noCollectionSkipped = 0;
+        // RDR-229 P4.1: a collection is named by its id and by nothing else, whatever gate 3 says (the name columns of the document and of
+        // the retired queue are gone after the drop, and the floor serves no collection route before the latch). The document's home is
+        // the registry's current label of its physical_collection_id (NULL for none).
+        Field<String> homeOf = IdOnlyReads.label(tenant, d.PHYSICAL_COLLECTION_ID).as("home");
+        // the retired queue's own collection: the registry's current label of the row's collection_id, when the table kept that column
         Field<Long> qCollectionId = DSL.field(DSL.name("q", "collection_id"), Long.class);
-        boolean queueHasId = k.byId() && queueHasCollectionId(ctx);
-        // the queue row's own collection id when the table kept the column (selected so the row can say it names no collection by id)
+        boolean queueHasId = queueHasCollectionId(ctx);
+        // the queue row's own collection id (selected so the row can say it names no collection)
         Field<Long> qCid = queueHasId ? qCollectionId : DSL.castNull(Long.class).as("q_cid");
         // the registry's label of the queue row's own id, NULL when no registry row holds that id (a dangling id: the row is skipped)
-        Field<String> qIdLabel = queueHasId ? k.label(tenant, qCollection, qCollectionId).as("queue_id_label") : DSL.castNull(String.class).as("queue_id_label");
-        Field<String> queueLabel = queueHasId ? DSL.coalesce(k.label(tenant, qCollection, qCollectionId), qCollection).as("queue_label") : qCollection;
-        for (Record r : ctx.select(qId, queueLabel, qSourcePath, qDocId, qHash, qStatus, qNext,
-                    k.byId() ? homeOf : d.PHYSICAL_COLLECTION, qCid, qIdLabel)
+        Field<String> qIdLabel = queueHasId ? IdOnlyReads.label(tenant, qCollectionId).as("queue_id_label") : DSL.castNull(String.class).as("queue_id_label");
+        for (Record r : ctx.select(qId, qSourcePath, qDocId, qHash, qStatus, qNext, homeOf, qCid, qIdLabel)
                 .from(q)
                 .leftJoin(d).on(d.TENANT_ID.eq(qTenant).and(d.TUMBLER.eq(qDocId)))
                 .where(qTenant.eq(tenant).and(qId.gt(afterId)))
@@ -356,21 +354,24 @@ public final class AspectQueueDrain {
                 long ms = java.time.Duration.between(now, next).toMillis();
                 delay = Math.min(retentionCap, (ms + 999) / 1000);
             }
-            // The row's collection name is as old as the row: a collection rename or a re-embed move since then
-            // re-homed the DOCUMENT (catalog_documents.physical_collection) and not this retired table. The
-            // document's current home is the name a task must carry; the row's own is the fallback (the retired queue has an id
-            // column only on an install that kept it, so its own name stays the fallback after gate 3 too).
-            String home = r.get(k.byId() ? homeOf : d.PHYSICAL_COLLECTION);
-            String queueName = r.get(queueLabel);
-            String collection = home == null || home.isEmpty() ? queueName : home;
-            if (k.byId() && (home == null || home.isEmpty()) && r.get(qCid) != null && r.get(qIdLabel) == null) {
-                // the queue row names a collection by an id no registry row holds: skipped like the no-live-row case, never dispatched
-                // under its stored name (linda 2026-11-23)
-                danglingSkipped++;
+            // The row's collection is as old as the row: a collection rename or a re-embed move since then re-homed the DOCUMENT
+            // (catalog_documents.physical_collection_id) and not this retired table. The document's current home is the collection a task
+            // must carry; the row's own id is the fallback.
+            String home = r.get(homeOf);
+            String collection;
+            if (home != null && !home.isEmpty()) {
+                collection = home;
+            } else if (r.get(qCid) != null) {
+                collection = r.get(qIdLabel);
+                if (collection == null) {
+                    // the queue row names a collection by an id no registry row holds: skipped, never dispatched (linda 2026-11-23)
+                    danglingSkipped++;
+                    continue;
+                }
+            } else {
+                // no home and no collection id: the row names no collection, and a task is never dispatched under a name nothing holds
+                noCollectionSkipped++;
                 continue;
-            }
-            if (k.byId() && (home == null || home.isEmpty()) && r.get(qCid) == null) {
-                nameOnly.put(r.get(qId), queueName);
             }
             out.add(new Row(r.get(qId), collection, r.get(qSourcePath), nz(r.get(qDocId)),
                 nz(r.get(qHash)), r.get(qStatus), delay));
@@ -379,41 +380,19 @@ public final class AspectQueueDrain {
             SKIPPED_NO_LIVE_COLLECTION.addAndGet(danglingSkipped);
             log.warn("event=aspect_queue_rows_skipped tenant={} rows={} reason=dangling_collection_id", tenant, danglingSkipped);
         }
-        return nameOnly.isEmpty() ? out : dispatchable(ctx, tenant, out, nameOnly);
-    }
-
-    /** Queued rows from gate 3 whose name no live registry row holds, skipped (left in the table) and counted, never dispatched. */
-    private static final java.util.concurrent.atomic.AtomicLong SKIPPED_NO_LIVE_COLLECTION = new java.util.concurrent.atomic.AtomicLong();
-
-    /** The number of queued rows skipped so far because their stored name resolves to no live registry row, or their collection id names no registry row (for tests and the log). */
-    public static long skippedNoLiveCollection() {
-        return SKIPPED_NO_LIVE_COLLECTION.get();
-    }
-
-    /**
-     * From gate 3 a queued row that carries no collection id (no home document, no queue collection_id) resolves its stored name to a
-     * LIVE registry row; if one exists it is dispatched under that name, if none does the row is skipped with a WARN and counted and stays
-     * in the table: a task is never dispatched under a label nothing holds (linda 2026-11-23).
-     */
-    private static List<Row> dispatchable(DSLContext ctx, String tenant, List<Row> rows, Map<Long, String> nameOnly) {
-        var c = CATALOG_COLLECTIONS;
-        java.util.Set<String> live = new java.util.HashSet<>(ctx.select(c.NAME).from(c)
-            .where(c.TENANT_ID.eq(tenant)).and(CollectionIds.live(c)).and(c.NAME.in(nameOnly.values())).fetch(c.NAME));
-        List<Row> out = new ArrayList<>(rows.size());
-        int skipped = 0;
-        for (Row row : rows) {
-            String name = nameOnly.get(row.id());
-            if (name != null && !live.contains(name)) {
-                skipped++;
-                continue;
-            }
-            out.add(row);
-        }
-        if (skipped > 0) {
-            SKIPPED_NO_LIVE_COLLECTION.addAndGet(skipped);
-            log.warn("event=aspect_queue_rows_skipped tenant={} rows={} reason=no_live_collection", tenant, skipped);
+        if (noCollectionSkipped > 0) {
+            SKIPPED_NO_LIVE_COLLECTION.addAndGet(noCollectionSkipped);
+            log.warn("event=aspect_queue_rows_skipped tenant={} rows={} reason=no_collection_id", tenant, noCollectionSkipped);
         }
         return out;
+    }
+
+    /** Queued rows that name no live collection (no home, and no collection id or an id no registry row holds), skipped (left in the table) and counted, never dispatched. */
+    private static final java.util.concurrent.atomic.AtomicLong SKIPPED_NO_LIVE_COLLECTION = new java.util.concurrent.atomic.AtomicLong();
+
+    /** The number of queued rows skipped so far because they name no collection, or an id no registry row holds (for tests and the log). */
+    public static long skippedNoLiveCollection() {
+        return SKIPPED_NO_LIVE_COLLECTION.get();
     }
 
     private static boolean queueHasCollectionId(DSLContext ctx) {

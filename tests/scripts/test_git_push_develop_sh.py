@@ -105,11 +105,6 @@ def _remote_tip(origin: Path) -> str:
     return _git("rev-parse", "refs/heads/develop", cwd=origin)
 
 
-class TestScriptShape:
-    def test_executable(self) -> None:
-        assert SCRIPT.exists() and os.access(SCRIPT, os.X_OK)
-
-
 class TestHappyPath:
     def test_nothing_outbound_and_nothing_vouched_is_a_noop(self, repos) -> None:
         origin, work = repos

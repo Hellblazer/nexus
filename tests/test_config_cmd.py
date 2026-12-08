@@ -440,8 +440,8 @@ def test_get_credential_returns_empty_when_unset(fake_home) -> None:
 # Until the restart the engine's profile and the client's intent differ
 # invisibly, so ``nx config set`` prints a one-line hint for exactly those
 # two keys and no other. The hint and docs/cli-reference.md "Local mode with
-# Voyage" must say the same thing; ``test_restart_hint_matches_the_documented_recipe``
-# pins that.
+# Voyage" must say the same thing;
+# ``test_the_restart_command_nx_config_set_prints_is_the_one_the_docs_give`` pins that.
 
 from nexus.commands.config_cmd import (  # noqa: E402
     RESTART_HINT_KEYS,
@@ -494,14 +494,18 @@ def test_other_keys_print_no_restart_hint(runner, fake_home, key: str, value: st
     assert "restart" not in out.lower()
 
 
-def test_restart_hint_matches_the_documented_recipe() -> None:
-    """docs/cli-reference.md 'Local mode with Voyage' and the hint carry the
-    same restart command, so neither can drift without the other."""
+def test_the_restart_command_nx_config_set_prints_is_the_one_the_docs_give(runner, fake_home) -> None:
+    """The user follows what the CLI prints. Run ``nx config set`` for a profile key, take the restart command off
+    the hint it printed (the text after the hint's last colon), and require docs/cli-reference.md 'Local mode with
+    Voyage' to carry that same command."""
+    out = _set(runner, "local.embed_model", "voyage-3")
+    hint_line = out.splitlines()[1]  # the line after "Set <key>  ->  <path>"
+    printed_command = hint_line.rsplit(": ", 1)[1].strip()
+    assert printed_command, hint_line
     text = _CLI_REFERENCE.read_text()
     start = text.index("**Local mode with Voyage")
     section = text[start : text.index("**What happens to a corpus", start)]
-    assert SERVICE_RESTART_COMMAND in section
-    assert "a restart is required" in section
+    assert printed_command in section, f"the CLI prints {printed_command!r} but the docs section does not carry it"
 
 
 # ── nexus-6fvwo: credentials never on argv, never partially printed ─────────

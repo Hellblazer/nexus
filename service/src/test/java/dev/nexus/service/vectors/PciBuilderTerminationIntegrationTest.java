@@ -713,6 +713,9 @@ class PciBuilderTerminationIntegrationTest {
         // P3.5b ids and completed the stamps, so they wait for nothing and the retrying set is the two data-move changesets alone.
         if (!dev.nexus.service.Rdr229CompleteStamps.formAApplied()) {
             ids.add("db/changelog/aspects-006-doc-id-unique-index.xml::aspects-006-2");
+            for (String id : dev.nexus.service.P35bContinueChangesets.P41_VALIDATE_WAITS) {   // RDR-229 P4.1 A1: vectors-088's stamp-waiting validations
+                ids.add("db/changelog/vectors-088-rdr229-p41-id-not-null.xml::" + id);
+            }
             for (String id : dev.nexus.service.P35bContinueChangesets.ids()) {
                 ids.add(dev.nexus.service.P35bContinueChangesets.file(id) + "::" + id);
             }

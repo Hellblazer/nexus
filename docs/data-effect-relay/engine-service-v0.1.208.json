@@ -1,0 +1,8 @@
+{
+  "changeset_ids": [
+    "catalog-054-drop-legacy-grandfathered.xml:catalog-054-1"
+  ],
+  "engine_tag": "engine-service-v0.1.208",
+  "from_tag": "engine-service-v0.1.207",
+  "recorded_at": "2026-12-07T23:43:57Z"
+}

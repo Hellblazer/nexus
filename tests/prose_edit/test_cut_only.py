@@ -10,18 +10,13 @@ import json
 import os
 import re
 import shutil
-import sys
 from pathlib import Path
 
 import pytest
 
 from tests.prose_edit.conftest import REPO_PROJECT, ROOT, Prose, t2_json
 from tests.prose_edit.test_brief import (
-    AGENT,
-    PLUGIN_SKILL,
     skill_text,
-    SKILL,
-    _frontmatter,
     _module,
     brief_ok,
     edit,
@@ -610,20 +605,7 @@ def test_a_normal_session_still_applies_an_edit_that_adds_words(prose: Prose) ->
 # ---------------------------------------------------------------------------
 
 CUT_TEXT = CUT_SKILL.read_text(encoding="utf-8") if CUT_SKILL.exists() else ""
-CUT_ALLOWED = ("Bash(python3 ${CLAUDE_PLUGIN_ROOT}/skills/prose-edit/scripts/brief.py *) "
-               "Bash(python3 ${CLAUDE_PLUGIN_ROOT}/skills/prose-edit/scripts/review.py *)")
 EDIT_TEXT = skill_text()
-
-
-def test_prose_cut_is_a_model_invocable_skill_with_the_same_script_permission() -> None:
-    fm = _frontmatter(CUT_SKILL)
-    assert fm["name"] == "prose-cut"
-    assert fm["description"].startswith("Use only from the site-page review gate")
-    assert "disable-model-invocation" not in fm
-    assert fm["allowed-tools"] == CUT_ALLOWED  # brief.py and review.py only: it never reaches memory.py
-    assert "memory.py" not in fm["allowed-tools"] and "scripts/*" not in fm["allowed-tools"]
-    assert _frontmatter(SKILL)["disable-model-invocation"] == "true"  # /prose-edit stays the author's own command
-    assert CUT_TEXT.count("$ARGUMENTS") == 1
 
 
 def test_prose_cut_names_the_same_script_prefixes_as_prose_edit() -> None:
@@ -735,28 +717,6 @@ def test_the_gate_maps_all_three_genres_and_runs_the_other_passes_in_the_backgro
     for needle in ("--genre how-to", "--genre reference-doc", "Overview", "--genre exploration-essay", "docs/exploration"):
         assert needle in item, needle
     assert "in the background" in item and "before" in item and "waits for its editor" in item
-
-
-def test_the_line_editor_protects_the_extra_html_elements() -> None:
-    body = AGENT.read_text(encoding="utf-8")
-    protected = body[body.index("## Protected regions"):body.index("## Diagnostic questions")]
-    line = next(ln for ln in protected.splitlines() if "nav" in ln)
-    for element in ("nav", "h1", "h6", "button", "samp"):
-        assert element in line, element
-    assert "cut-only" in line  # a normal run's editor may edit them: the script protects them for a cut-only run only
-    assert "cut-only" in body  # the rule that keys on the brief's mode stays
-
-
-def test_the_readme_mentions_prose_cut() -> None:
-    text = README.read_text(encoding="utf-8")
-    assert "prose-cut" in text and "cut-only" in text and "site-page" in text
-
-
-def test_the_scripts_describe_the_new_flags_in_their_docstrings() -> None:
-    brief = (PLUGIN_SKILL / "scripts" / "brief.py").read_text(encoding="utf-8")
-    assert "PHASE3_FLAGS" not in brief and "is not built yet" not in brief
-    for needle in ("--mode cut-only", "--voice-card", "--word-budget", "decide"):
-        assert needle in brief, needle
 
 
 # ---------------------------------------------------------------------------

@@ -63,7 +63,7 @@ import httpx
 import structlog
 
 from nexus import clock as nxclock
-from nexus.collection_errors import SupersededCollectionWriteError
+from nexus.collection_errors import LabelReservedError, RetiredNoSuccessorError, SupersededCollectionWriteError
 from nexus.db.t2.records import QueueRow
 
 _log = structlog.get_logger(__name__)
@@ -123,6 +123,9 @@ class HeldClaim:
     row: QueueRow | None
     #: Set at claim time when this host cannot place the task (:func:`placed_on_another_host`).
     elsewhere: bool = False
+    #: The registry id of the collection the task names, read at claim time (RDR-229 P4.0). The write goes by it, so a rename
+    #: between the claim and the write lands the row in the renamed collection; ``None`` when the registry could not say.
+    collection_id: int | None = None
 
 
 @dataclass(frozen=True)
@@ -361,6 +364,44 @@ class ClaimRenewer:
                     )
 
 
+_id_read_failure_logged = False
+
+
+def registry_collection_id(label: str) -> int | None:
+    """The registry's ``collection_id`` for *label*, or ``None`` when there is no row, the engine sends no id, or the read fails.
+
+    The write by id is an optimisation of the write by label, never a condition of it: every ``None`` leaves the write as it was."""
+    from nexus import aspect_worker as w  # noqa: PLC0415 — deferred: aspect_worker imports this module lazily
+
+    global _id_read_failure_logged
+    try:
+        get = getattr(w._resolve_catalog_reader(), "get_collection", None)
+        row = get(label) if get is not None else None
+    except Exception:  # noqa: BLE001 — an unanswerable registry read is "no id": the write goes by label
+        # once per outage at WARNING (a registry that cannot answer is worth one line, re-armed by the next answer), then at
+        # debug: every claim of a batch asks
+        (_log.debug if _id_read_failure_logged else _log.warning)(
+            "aspect_worker_collection_id_read_failed", collection=label, exc_info=True,
+        )
+        _id_read_failure_logged = True
+        return None
+    _id_read_failure_logged = False  # an answer re-arms the warning: the next outage is news again
+    cid = row.get("collection_id") if isinstance(row, dict) else None
+    return cid if isinstance(cid, int) and not isinstance(cid, bool) else None
+
+
+def _is_unknown_collection_id(exc: httpx.HTTPStatusError) -> bool:
+    """True for the engine's 404 ``unknown_collection_id``: the id names no row of this tenant (a collection deleted after the claim)."""
+    from nexus.db.engine_reasons import UNKNOWN_COLLECTION_ID_REASON, error_reason  # noqa: PLC0415 — deferred: keeps this module's import light
+
+    if exc.response.status_code != 404:
+        return False
+    try:
+        return error_reason(exc.response.json()) == UNKNOWN_COLLECTION_ID_REASON
+    except ValueError:
+        return False
+
+
 class TupleQueueSide:
     """Claims, renews and finishes tasks of the ``aspects`` queue for one worker.
 
@@ -377,7 +418,7 @@ class TupleQueueSide:
         worker_id: str,
         batch_size: int,
         tuples_call: Callable[[Callable[[Any], Any]], Any],
-        complete: Callable[[dict[str, Any], str, str], Any],
+        complete: Callable[..., Any],
         extract: Callable[[list[HeldClaim]], list[Any]],
         on_self_fault: Callable[[str, HeldClaim, BaseException], None],
         lease_s: int = LEASE_S,
@@ -386,6 +427,7 @@ class TupleQueueSide:
         deadline_s: Callable[[int], float] | None = None,
         document_gone: Callable[[str], bool] | None = None,
         document_sensitive: Callable[[str], bool] | None = None,
+        collection_id_for: Callable[[str], int | None] | None = None,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         from nexus.aspect_extractor import worst_case_extract_seconds  # noqa: PLC0415 — deferred: heavy module
@@ -404,6 +446,8 @@ class TupleQueueSide:
         )
         self._document_gone = document_gone or (lambda _doc_id: False)
         self._document_sensitive = document_sensitive or (lambda _doc_id: False)
+        self._collection_id_for = collection_id_for or (lambda _label: None)
+        self._batch_ids: dict[str, int | None] = {}
         self._clock = clock
         self._held: dict[str, HeldClaim] = {}
         self._held_lock = threading.Lock()
@@ -461,6 +505,7 @@ class TupleQueueSide:
         )
 
         claims: list[HeldClaim] = []
+        self._batch_ids = {}  # one registry read per collection per batch: a batch is mostly one collection
         order = list(range(1, self._batch_size)) + [0]
         try:
             for slot in order:
@@ -508,9 +553,18 @@ class TupleQueueSide:
                 elsewhere = placed_on_another_host(queue_row.collection, queue_row.source_path, queue_row.doc_id)
             except Exception:  # noqa: BLE001 — an unanswerable placement check is not "elsewhere": extraction decides
                 _log.debug("aspect_worker_placement_check_failed", task_id=row.id, exc_info=True)
+        collection_id = None
+        if queue_row is not None and not elsewhere:
+            try:
+                if queue_row.collection not in self._batch_ids:
+                    self._batch_ids[queue_row.collection] = self._collection_id_for(queue_row.collection)
+                collection_id = self._batch_ids[queue_row.collection]
+            except Exception:  # noqa: BLE001 — no id is the write by label
+                _log.debug("aspect_worker_collection_id_failed", task_id=row.id, exc_info=True)
         claim = HeldClaim(
             slot=slot, claimant=claimant, claim_id=claim_id, task_id=row.id,
             attempts=int(getattr(row, "attempts", 0) or 0), row=queue_row, elsewhere=elsewhere,
+            collection_id=collection_id,
         )
         with self._held_lock:
             self._held[claim_id] = claim
@@ -717,7 +771,8 @@ class TupleQueueSide:
             return
         lapse = _lapse_errors()
         try:
-            self._complete(dataclasses.asdict(attributed), claim.claim_id, claim.claimant)
+            by_id = {} if claim.collection_id is None else {"collection_id": claim.collection_id}
+            self._complete(dataclasses.asdict(attributed), claim.claim_id, claim.claimant, **by_id)
         except lapse:
             # 404 or 403: the claim is not ours any more. Write nothing, do not ack.
             _log.warning(
@@ -726,7 +781,12 @@ class TupleQueueSide:
             )
             self._forget(claim)
             return
-        except SupersededCollectionWriteError as exc:
+        except (SupersededCollectionWriteError, RetiredNoSuccessorError, LabelReservedError) as exc:
+            # RDR-229 R7: a retired collection with no live successor is refused like a superseded one (it has no
+            # successor to rewrite the task to, so its repeat is dead-lettered). A freed label the write named is the same
+            # event (RDR-229 P4.0): a rename landed between the claim and the id read, so there was no id to write by, and the
+            # label by then belongs to no collection the write may register (409 label_reserved, P3.7 until P4.1 drops the name
+            # columns). Never retried as a failure: released once, dead on the second.
             self._superseded_verdict(claim, exc)
             return
         except AspectUpsertBadRequestError as exc:
@@ -742,6 +802,15 @@ class TupleQueueSide:
             )
             if self._gone_now(row.doc_id):
                 self._gone_verdict(claim)
+            elif claim.collection_id is None and self._label_has_no_registry_row(row.collection):
+                # RDR-229 P4.0, the window: no id was read for the claimed label (a rename landed between the claim and the read,
+                # which frees the label) and the registry still has no row for it, so the write by label could only register it
+                # again and the engine refused ("both live for the tuple"). That is the retired name's event, not an integrity
+                # fault of this record: released once with no attempt counted, dead on the second.
+                # Why only on a refusal, not on every claim whose label has no registry row: a never-registered collection and a
+                # renamed-away one look the same (the one-row rename leaves no tombstone), and the first registers by label on write,
+                # as it always did. Only the engine's refusal of that registration says the label is gone.
+                self._superseded_verdict(claim, exc)
             else:
                 self._retry_or_dead(claim)
             return
@@ -750,6 +819,17 @@ class TupleQueueSide:
             # engine is unwell. The generic retry predicate accepts only
             # 429/502/503/504, so a 500 was dead-lettered (nexus-5r2sc.3.9). Any
             # other status keeps the old route (raise -> _route_failure -> dead).
+            if _is_unknown_collection_id(exc):
+                # RDR-229 P4.0 (engine 404 before the claim fence): the collection this claim was written by id for was deleted
+                # after the claim. Its documents went with it, so nothing can be written for the task now, and a dead row would
+                # sit until an operator requeued it into the same 404: consumed as moot, logged by name.
+                _log.warning(
+                    "aspect_task_dropped_collection_gone",
+                    task_id=claim.task_id, collection=row.collection, collection_id=claim.collection_id,
+                    action="acked: the collection was deleted after the claim",
+                )
+                self._ack(claim)
+                return
             if exc.response.status_code < 500:
                 raise
             _log.warning(
@@ -797,8 +877,18 @@ class TupleQueueSide:
                 task_id=claim.task_id, attempts=claim.attempts + 1, interval_seconds=interval,
             )
 
-    def _superseded_verdict(self, claim: HeldClaim, exc: SupersededCollectionWriteError) -> None:
-        """409: the collection name was retired. The rename rewrote the task body
+    def _label_has_no_registry_row(self, label: str) -> bool:
+        """True when the registry answers that *label* holds no id now; a read that raises is not an answer (False)."""
+        try:
+            return self._collection_id_for(label) is None
+        except Exception:  # noqa: BLE001 — an unanswerable read is not "gone": the conflict stays a counted retry
+            _log.debug("aspect_worker_collection_id_failed", collection=label, exc_info=True)
+            return False
+
+    def _superseded_verdict(
+        self, claim: HeldClaim, exc: BaseException,
+    ) -> None:
+        """409: the collection name was retired (or freed: ``label_reserved``). The rename rewrote the task body
         to the successor, so the claim is released (no attempt counted) and the
         next claim extracts under the new name. Bounded: a task that answers 409
         a second time in this process (enqueued under a retired name after the

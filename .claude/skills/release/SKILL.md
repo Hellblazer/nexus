@@ -7,8 +7,8 @@ description: Use when cutting a release, bumping version, tagging, or publishing
 
 Follow every step in order. Do not skip or reorder.
 
-**This file is the authority for cutting a release.** AGENTS.md § Cutting a
-release is a pointer to it, not a parallel copy — the authority was inverted
+**This file is the authority for cutting a release.** `.claude/rules/releases-and-engine.md` § Cutting a
+release is a pointer to it (AGENTS.md points at that rules file), not a parallel copy — the authority was inverted
 deliberately (2026-09-20) because the two had drifted and a reader had no way
 to tell which was current: AGENTS.md carried a retirement the skill contradicted
 57 lines later, a `git add` block here absorbed its own commit, and a rule
@@ -27,7 +27,7 @@ ran. The battery is now six legs behind one preflight: the fresh-install MVV
 (mvv), the package-upgrade convergence MVV (pkgup), the local-service gate
 (lsg), the dual-embedder gate (dual), the constraints resolve gate (resolve) and
 the plugin out-of-repo gate (plugins). Steps that remain:
-0, 0c, 1, 2, 3, 4, 4a, 5, 6d, 6e, 7, 8, 8a, 9, 10, 11, 11b, 11c, 12, 12a.
+0, 0c, 1, 2, 3, 4, 4a, 4b, 5, 6d, 6e, 6f, 7, 8, 8a, 8b, 9, 10, 11, 11b, 11c, 12, 12a.
 
 **RDR-237 prerequisite (the release that first carries MinerU-only extraction).**
 That release (every PDF through MinerU, the old extractor removed, no default-on MinerU
@@ -41,7 +41,7 @@ Later releases need only Step 11c's check.
 ### Where to run the battery
 
 In the release worktree, on the release branch — never in the shared primary
-checkout. `docs/agents/worktrees.md` (moved from AGENTS.md § "Worktrees: one session, one worktree") rule 4 carries the
+checkout. `docs/agents/worktrees.md` (the reference copy of AGENTS.md § "Worktrees: one session, one worktree") rule 4 carries the
 reason and the incident; the short version is that rule 9 fast-forwards the
 primary on every push to `develop`, and a tree that moves mid-battery changes
 what the remaining legs build and gate. Cut the worktree before Step 1's
@@ -284,7 +284,7 @@ must fetch MinerU's pipeline weights as its own step before the first page, and
 the added chunk's extraction method must be `mineru`. Until 8.5.5 this check ran
 only post-publish (Step 11c, `--published`), so the battery never parsed a PDF
 through MinerU and a first-run MinerU defect shipped in 8.5.4. The mvv row of the
-verdict table carries `formula-PDF check (MinerU, candidate wheel, local layer): ran`;
+verdict table carries `formula-PDF check (MinerU, candidate wheel, local layer): ran` (the script prints `formula-PDF check (MinerU, $FORMULA_PDF_LAYER)`; the layer is `candidate wheel, local layer` for the battery's local wheel and `published bytes, uv-tool layer` for `--published`);
 anything else there (SKIPPED with its reason, or no status line) is not a release
 pass unless the skip was recorded on purpose. It adds the MinerU stack install and
 the weight download (about 1.2 GB) to the leg, so its work tree is several GB larger
@@ -372,7 +372,7 @@ any new hard failure is real signal — compensate with live validation of the
 release's changed paths (the v6.3.5/v6.3.6 pattern: exercise the advertised
 claims against the real deployment).
 
-If a PR CI unit shard on Py3.13 (the release runs no hand unit suite) surfaces a known nexus-9eaz-family flake (`test_migration_guard_*`, `test_concurrent_apply_pending_*`, `test_concurrent_bootstrap`, `test_concurrent_t2database_construction`, `test_stop_claiming_on_running_worker_causes_exit`): these are marked with `@_skip_on_gha_flake` on main, so they shouldn't fire there. If they DO fire, that's signal: investigate before proceeding.
+If a PR CI unit shard on Py3.13 (the release runs no hand unit suite) surfaces a nexus-9eaz-family flake (`test_stop_claiming_on_running_worker_causes_exit` is the one that remains; the `@_skip_on_gha_flake` skip helper was retired in RDR-120 P3b, so nothing skips it on main): that is signal, not noise. Investigate before proceeding.
 
 ### 2. Audit docs against changes since last tag
 
@@ -581,10 +581,11 @@ below, `nx doctor`, `nx search` and the package upgrade. The 1800 s hang guard, 
 900 s PCI end wait, the 50,000-row floor and the ten probe errors named below are the
 gate's own, not his. The ceilings are per start, measured on 2026-11-10 on chas lab-m:
 
-- `nx upgrade` from the newest release below the candidate: 120 s (12.7 s from 8.0.0,
+- `nx upgrade` from the newest release below the candidate: 600 s (Sam 2026-12-07 for engine 0.1.208's
+  boot-floor wait: 362 s from 8.6.0; before that 120 s, 12.7 s from 8.0.0,
   a real engine change, 0.1.184 to 0.1.186).
-- `nx upgrade` from the last 7.x: 120 s (12.6 to 14.2 s from 7.99.0).
-- `nx upgrade` from 7.76.0: 420 s, calibrated on chas lab-m. Measured 209 to 211 s on chas lab-m with the
+- `nx upgrade` from the last 7.x: 600 s (441 s from 7.99.0 on 2026-12-07; before that 120 s, 12.6 to 14.2 s from 7.99.0).
+- `nx upgrade` from 7.76.0: 600 s (448 s on 2026-12-07, Sam's 8.7.0 ruling; before that 420 s, calibrated on chas lab-m). Measured 209 to 211 s on chas lab-m with the
   rung-scan fix (nexus-mjmjl, conexus 8.1.1: 211 s at e979863a6, 209.1 s on develop
   after 8.1.1) for 140,000 rows in five collections (2.6 GB); 460 to 662 s before that
   fix. The ceiling is twice the measurement, because the same upgrade varied about 1.45
@@ -729,8 +730,8 @@ against a local engine. After Step 4b has moved this release's ledger entries to
 (run `scripts/build-gate-jar.sh` first: the local slot boots the gate jar):
 
 ```bash
-uv build --wheel -o dist-candidate/
-tests/e2e/cloud-leg.sh --wheel dist-candidate/conexus-X.Y.Z-py3-none-any.whl --window <window-id> --release vX.Y.Z
+rm -rf output/candidate-wheel && uv build --wheel -o output/candidate-wheel/   # output/ is git-ignored
+tests/e2e/cloud-leg.sh --wheel output/candidate-wheel/conexus-X.Y.Z-py3-none-any.whl --window <window-id> --release vX.Y.Z
 ```
 
 It installs the wheel into a scratch HOME, drives the core write paths (identity-line T2 write, seat and identity,
@@ -743,7 +744,7 @@ release with none says `--no-ledger-entries-ok "<reason>"`). A route whose engin
 does not clear the tag. The run that clears it passes `--require-deployed`, which fails on any such skip. When every
 paired entry is `[additive]` the engine deploys first and that run precedes the tag; when a non-additive entry holds
 the deploy for the client tag, the leg cannot drive those routes before the tag, so say so on the cut bead and run the
-`--require-deployed` leg right after the deploy. A red blocks the tag. It refuses without the window marker
+`--require-deployed` leg right after the deploy. A red in the run before the tag blocks the tag; a red in the rerun after the deploy is a release fault, to roll forward or escalate, since the tag already stands. It refuses without the window marker
 (`~/.config/nexus-cloud-windows/<id>.window`, mode 0600, at most 4 h, written by the releaser after announcing the window:
 it records an announcement and does not verify one), on any credential but the `release-test` tenant's (1Password item
 `nexus cloud test tenant (release-test)`, read with `op-auto`), and on any edge but `api.conexus-nexus.com`.
@@ -1166,7 +1167,7 @@ PUBLISHED dependency resolution indexes a real formula PDF through MinerU
 (`tests/fixtures/bft-to-smr.pdf`, `--extractor mineru`) and that the added chunk's
 `extraction_method` is literally `mineru`. It installs `conexus[pdf]` for that, so the
 plain command above runs it; the summary block above the PASSED sentinel (two lines up,
-with the leg 9b line between) reads `formula-PDF check (MinerU, published bytes): ran`.
+with the leg 9b line between) reads `formula-PDF check (MinerU, published bytes, uv-tool layer): ran`.
 
 Since RDR-237 every PDF goes to MinerU, PR CI carries no MinerU end-to-end check by
 decision, and the shakedown that used to cover it was deleted in cleanup step 11.
@@ -1183,7 +1184,7 @@ NX_MVV_FORMULA_PDF_CHECK=0 NX_MVV_FORMULA_PDF_SKIP_REASON='<why>' \
 ```
 
 Without the reason the script refuses (exit 2) before it does anything. With it, the
-summary line reads `formula-PDF check (MinerU, published bytes): SKIPPED (reason: <why>)`;
+summary line reads `formula-PDF check (MinerU, published bytes, uv-tool layer): SKIPPED (reason: <why>)`;
 copy that line and the reason into the ship record. A skip is a release decision: take
 it to Sam. The first release that carries RDR-237 also needs the Minimum Viable
 Validation done before the tag (see the prerequisite near the top of this file).

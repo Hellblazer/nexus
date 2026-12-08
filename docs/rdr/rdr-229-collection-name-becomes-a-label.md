@@ -654,8 +654,10 @@ does Phase 4 drop the name columns and the parsers. Up to P3.4 the old
 path still works, so each of those steps ships on its own and can stop.
 P3.5 and P3.7 ship in one engine cut, because P3.5a's rename refusal
 ends only when the name-key drop move that P3.7 ships and registers has
-completed and every P3.5b changeset has applied, which needs a restart,
-and the engine can read that readiness (`RenameReadiness.java:28-58`;
+completed and every P3.5b changeset has applied, which needs a restart on a
+store whose stamp moves had rows to stamp (a fresh install's first walk completes
+its stamp moves over empty tables and applies them, `vectors-087-2`; Sam,
+2026-12-04), and the engine can read that readiness (`RenameReadiness.java:28-58`;
 T2 `229-research-329`; the changesets are the fifteen that
 `p35b-continue-changesets.txt` lists, twelve of `vectors-078` and three of
 `vectors-084`, each to be in `databasechangelog`,
@@ -704,9 +706,9 @@ site. Three are callers of `legacy_names`: **mint** (the name is the user's
 own input or one `nx` is about to register, so no row exists yet; this class
 keeps the parsers of the names a user types and the names `nx` is about to
 register, so it does not empty at Phase 3. The census pins it at 129
-(`tests/test_collection_name_parse_census.py:418`; an equality, so the count
+(`tests/test_collection_name_parse_census.py:434`; an equality, so the count
 can neither grow nor fall without a re-pin),
-and it retires with the Phase 4 parsers, an inference from P4.3, which deletes every parser outside `legacy_names`), **migration
+and it stays at that pin through Phase 4: P4.3 deletes the parsers that are neither in `legacy_names` nor in this class (Sam, 2026-12-04, ask `rdr229-p43-mint`, option 1)), **migration
 source** (the name comes from another install or an older era: recovery
 bundle import, migrate-fallback, legacy-collection migration), or
 **diagnostic** (doctor, reconcile and shape checks whose purpose is to
@@ -735,8 +737,17 @@ whose ledger note names the P2.n step that moves it (45 at the P1.R re-pin: P2.2
 and P2.7 have since landed and no holdover names either, so the live total was
 23: P2.2 19, P2.4 4; at the Phase 2 integration re-pin, 7817cd3251, P2.2 takes
 it 23 -> 4 and P2.4 4 -> 0, so the class is empty).
-Two non-parse labels cover `fnmatch` sites, `label-pattern` and `file-path`
-(5), with one exception. `label-pattern` is 10 since P2.7: nine `fnmatch` sites and one that is not, the
+One non-parse label, `label-pattern`, covers the `fnmatch` sites that remain. An
+`fnmatch` over a source file path, or over a glob the user configured against a
+label, reads no fact out of a collection name, so it is no census site: P4.3's
+non-mint subset (nexus-p2m1x.37) removed 14 such calls by judgement
+(`tests/_collection_name_census_exclusions.py`), five over file paths and nine over
+configured globs, and the `file-path` class went with them
+(`test_the_ledger_holds_no_file_path_class`). An `fnmatch` whose glob is spelled in
+code is never one of them (`test_no_fnmatch_exclusion_has_a_literal_glob`).
+`label-pattern` is 2: one `fnmatch` site, `entity_keys`' match of a configured glob
+against the name a registry row renders, which stays counted because its meaning
+depends on the name grammar (item 5), and one site that is not an `fnmatch`, the
 `resolve_corpus` stage-3 fallback, a prefix match on the label the user typed
 that decomposes nothing; the census accepts a non-`fnmatch` `label-pattern` site
 only with that one note (`LABEL_TYPED`). The client census is a content-anchored per-site ledger pinned by total,
@@ -746,7 +757,11 @@ routing 36, diagnostic 30, migration-source 14), 244 with the one-off P1.2
 collections-census parse (a diagnostic, deleted before Phase 4), and 265 at the
 P1.R fix round (mint 111, holdover 45, routing 36, diagnostic 40,
 migration-source 17): the helper set now takes roots across modules
-(`tests/_collection_name_census_cross.py`), which added 21 sites. RDR-204's
+(`tests/_collection_name_census_cross.py`), which added 21 sites. The pin is 198
+now (mint 129, diagnostic 43, migration-source 22, label-pattern 2,
+uri-classifier 2): 212 at P3.8, 207 when P4.3's non-mint subset removed the five
+file-path `fnmatch` calls, 197 when it removed the configured-glob ones, and 198
+when `entity_keys`' rendered-name match went back on the ledger. RDR-204's
 four dispositions (a) to (d) map onto the first three; its class (b),
 write-model resolution, becomes a row read and leaves the list.
 
@@ -841,7 +856,13 @@ These name reads stay, as named residuals (P2.5, nexus-p2m1x.10):
   conformant name for the ETL import fallback and for the re-embed
   target's minted name (Sam's D1, T2
   `nexus/sam-ruling-rdr229-p12-row-decisions-2026-11-20`). It is a
-  migration source and goes away at P4 with the name parsers.
+  migration source with two callers. The import caller reads an export that carries no `model_version`
+  and goes with the ETL import route (RDR-187 .11). The re-embed caller read the `v1` of the target
+  name every client mints, because the route had no version field. Sam ruled on 2026-12-05 (ask
+  `rdr229-p43-engine-reads`, choice 2) that the request carry the version: `POST /v1/vectors/reembed/plan`
+  and `/jobs` take an optional `model_version` (a positive integer, stored as `v<n>`), and the name read
+  stays only as the fallback for a client that predates the field. That read is a legacy fallback, not a
+  migration source, and it retires at Phase 4's P4.4 step, when no supported client lacks the field.
 - *The chunk-key allow-list bypass set.* `ChunkKeyPlan.BYPASS_PREFIXES`
   and its readers (`ChunkConstraintAdmin`'s `chunks_allow_list` CHECK,
   `ChunkKeyAllowlistCheck`, `ChunkKeySweep`) still exempt a `quarantine-`
@@ -895,8 +916,10 @@ gates are widened and re-pinned at the measured count:
   bound by a loop or comprehension over a prefix constant, a prefix-keyed
   dict or its `.items()`/`.keys()`. It also matches a default glob string
   `<type>__*`, client SQL text with `starts_with(..., '<type>__')`, `LIKE
-  '<type>...'` or `split_part(..., '__', ...)`, and every `fnmatch` call,
-  each labelled as a label pattern, a file path or routing.
+  '<type>...'` or `split_part(..., '__', ...)`, and every `fnmatch` call. One
+  over a source file path or over a glob the user configured against a label is
+  removed as no site (P4.3 non-mint subset); one that remains is labelled a
+  label pattern or routing, and a glob spelled in code is never removed.
 - Engine: the Java gate also counts the `quarantine-` literal outside the
   one constant that renders it. A new SQL gate resolves each live plpgsql
   function to its last definer, as the research census did, and pins the
@@ -1952,7 +1975,8 @@ while the engine serves:
     its own: the boot that latches gate 3 applies every listed changeset
     that does not fail (`vectors-078-4` has `failOnError="false"` and a 5 s
     `lock_timeout`, so lock contention can skip it, which is a restart
-    case), so a fresh or half-stamped install normally sees
+    case), so a fresh install (its first boot: `vectors-087-2` completes its stamp
+    moves in the walk) or a half-stamped one (after its restart) normally sees
     `name_key_drop_move` and then `none` (`Rdr229P37RestartValueTest`,
     `Rdr229FreshInstallRenameRestartTest`; the corrected versions of these are
     on develop). The same
@@ -2013,7 +2037,7 @@ while the engine serves:
     not-retried read move to Phase 4, to P4.0 (bead nexus-p2m1x.34; Sam, ask
     `rdr229-r7-defer`, option 1, 2026-11-27, T2 `nexus/sam-ruling-rdr229-p3-mint-pin-and-fresh-rename-2026-11-27`; the split itself is Sam's
     "Split" and linda's, 2026-11-24; T2 `229-research-328`, `229-research-336`).
-    The acceptance that the chunks of a no-successor tombstone are readable by no route travels with them to P4.0, undecided (it goes back to Sam with R7). In Phase 3 a read by id is refused already (409, `CollectionRetiredNoSuccessorReadersTest`); a read by label is not (it answers 200). The per-reader
+    Sam accepted that the chunks of a no-successor tombstone are readable by no route (ask `r7-no-successor-unreadable`, option 1, 2026-12-04), and R7 landed on develop at ffcf776fae, ahead of P4.0's cut (Sam's ruling that RDR-229 work lands on develop, 2026-12-04, T2 `nexus/sam-ruling-rdr229-p4-on-develop-2026-12-04`). In Phase 3 a read by id was refused already (409, `CollectionRetiredNoSuccessorReadersTest`); a read by label was not (it answered 200). The per-reader
     tests over today's 409 shipped after the P3.5c landing line:
     `CollectionRetiredNoSuccessorReadersTest` sends the id of such a tombstone
     to every read route of the census (51 readers, in both gate states;
@@ -2036,7 +2060,11 @@ while the engine serves:
     name-key and P4.1 drop moves, the Java readers, the one-row rename and
     P4.0's floor) take effect once they hold, with no restart of their own (T2 `229-research-64`). A
     CONTINUE changeset still "applies at the first boot after the move
-    completes" (RDR-246 lines 942-944): P3.5b's SQL readers on tables
+    completes" (RDR-246 lines 942-944), except on a fresh install, whose stamp
+    moves the walk completes over empty tables (`vectors-087-2`, the exception
+    RDR-246 records; Sam, 2026-12-04, T2
+    `nexus/sam-ruling-rdr229-p40-fresh-and-p43-mint-2026-12-04`), so that its
+    P3.5b changesets apply in its first boot: P3.5b's SQL readers on tables
     outside the chunk family, and P4.1's CONTINUE changesets (the registry
     and other-table drops). Until P3.5b's apply,
     those readers read the name columns, which a one-row rename no longer
@@ -2059,10 +2087,15 @@ while the engine serves:
     which nx doctor shows, reads `none` until gate 3 has latched
     (`CompletionBootWork.java:199-203`), and then `restart` only once the
     drop move has `completed_at` and a listed changeset is still unapplied
-    (`CompletionCheck.java:424-437`). On a fresh or half-stamped store the
-    restart is asked for by the notice alone: `rename_missing` reads `none`
-    until gate 3 latches, which happens only at the boot that applies
-    `vectors-078` and `vectors-084` (P3.5). That boot's walk applies every
+    (`CompletionCheck.java:424-437`). On a half-stamped store (stamp
+    moves over tables that hold rows) the restart is asked for by the notice
+    alone: `rename_missing` reads `none` until gate 3 latches, which happens only
+    at the boot that applies `vectors-078` and `vectors-084` (P3.5). A fresh
+    install is asked for none: its first walk applies every listed changeset, so
+    gate 1 holds with nothing unapplied and the notice is not published
+    (`Rdr229FreshInstallRenameRestartTest` asserts `restartEntryPresent` false;
+    the notice needs a listed changeset still unapplied when gate 1 holds,
+    `CompletionCheck.java:444-446`). That boot's walk applies every
     listed P3.5b changeset that does not fail, so after the latch the wait is
     normally `name_key_drop_move`; `rename_missing` reads `restart` only when
     a listed changeset fails to apply on its own (`vectors-078-4` skipped
@@ -2074,8 +2107,10 @@ while the engine serves:
     `engine_busy_reason` and the boot-write harness's `boot_work_settled`
     skip by its id (`pg_bundle_refresh.py:393-397`, `:418`;
     `upgrade_boot_writes.py:531-542`). P4.0 owns no separate request (Sam,
-    T2 `nexus/sam-ruling-rdr229-restart-request-follows-p37-code-2026-11-24`; T2 `229-research-329`). That is the one restart the
-    chain from a half-stamped store needs. A client cache
+    T2 `nexus/sam-ruling-rdr229-restart-request-follows-p37-code-2026-11-24`; T2 `229-research-329`); the 2026-12-04 ruling changes which installs reach the
+    notice, not who asks for it. That is the one restart the
+    chain from a half-stamped store needs, and a fresh install needs it for no
+    P3.5b changeset (the tuple index below is the one thing that waits). A client cache
     keyed by id holds a stable id only from the name-key drop move's
     `completed_at` on the install, and only once the rename answer's
     `ids_stable` says so (`http_catalog_client.py:518-524`), when the
@@ -2225,7 +2260,10 @@ Labels are compared as exact strings, with no Unicode normalization, so
 the NFC and NFD spellings of one word are two labels. The engine enforces
 the rule (`CollectionLabel`) on a new collection's registration, on a
 rename target that does not exist yet, on a re-embed target that does not
-exist yet, and on a new row in a catalog import. An existing row keeps its
+exist yet, and on a new row in a catalog import. A new row in a catalog
+import that carries the no-successor word `retired_no_successor` is refused
+under `not_reserved`; existing rows and a whole-tenant restore are exempt.
+An existing row keeps its
 label even if the rule refuses it, as item 8 says existing collections keep
 their names. The client checks it at the rename target and leaves
 registration to the engine. The rule may drop the conformant shape only
@@ -2454,7 +2492,16 @@ restart (T2 `229-research-193`, `229-research-195`).
 client stops deriving it, and `collectionForTuple` drops its
 `legacy_grandfathered = false` filter (a grandfathered collection has the
 same attributes as any other). Phase 4 drops the column and
-`idx_catalog_collections_legacy` with it.
+`idx_catalog_collections_legacy` with it. P4.2 (nexus-p2m1x.36) ships that as
+changeset `catalog-054-1` (`catalog-054-drop-legacy-grandfathered.xml`): on an install
+whose registry holds rows it waits for the `rdr229-stamp-catalog_collections` move's
+`completed_at`, and an empty registry drops at the first boot where the migrating role
+sees every tenant's rows (the owner-read policy names it, or it is a superuser or has
+BYPASSRLS; Sam, 2026-12-04, ask `rdr229-p40-fresh`, option 2), and `scripts/release-holds.txt` keeps it out of every engine tag until
+every Phase 3 bead is deployed on both production tenants. The engine reads and writes
+neither; a `.nxtenant` backup written before the drop still restores, the import
+skipping the column (`TenantExport.RETIRED`); and the client has no reader of the key,
+no `is_legacy_collection` and no `grandfathered-relic` doctor finding.
 
 *Amended 2026-11-20 (lead ruling, T2
 `nexus_rdr/229-lead-ruling-for-tuple-filter-drop-to-phase-2-2026-11-20`).* The
@@ -2508,8 +2555,8 @@ has. The routing class is 24 sites plus the `taxonomy__` half of the 12
   bounded to one extra listing per interval) and Unreadable answer with the
   candidate name's content type (`corpus.candidate_content_type`, the one
   parse, which P2.2 points at `legacy_names`), one mint entry per caller; those
-  entries stay in the mint class, which the census pins at 129 (an equality, so a re-pin lowers it too) and which retires
-  with the Phase 4 parsers (inferred from P4.3). A prefix-free label with no row derives nothing and stays
+  entries stay in the mint class, which the census pins at 129 (an equality, so a re-pin lowers it too) and which stays at
+  that pin through Phase 4 (Sam, 2026-12-04, ask `rdr229-p43-mint`, option 1). A prefix-free label with no row derives nothing and stays
   unrouted until P3.8's writer uses the registering call's row. The
   `note_tags_array` rung reads strictly, so a failed listing is not "no
   strings". A read-only router that sees only a search hit's collection
@@ -2555,7 +2602,10 @@ has. The routing class is 24 sites plus the `taxonomy__` half of the 12
   179 -> 177). One P3.8 fallout site follows: `entity_keys` matches a minted
   label's configured glob against the name its row renders, a second
   label-pattern `fnmatch` (label-pattern 10 -> 11, fnmatch 14 -> 15), so the
-  total is 212, the current `PARSE_SITE_PIN`.
+  total is 212. P4.3's non-mint subset (nexus-p2m1x.37) then removed the 14 `fnmatch`
+  calls that read no name, the five over file paths and nine over configured globs
+  (fnmatch 15 -> 1, label-pattern 11 -> 2, file-path 5 -> 0), so the total is 198,
+  the current `PARSE_SITE_PIN`.
 - *The shipped default exclude pattern.* `config.py:1391`
   (`"local_exclude_collections": ["code__*"]`) excludes code collections
   from local-mode taxonomy by name. P2.9 replaces that default with a
@@ -2802,7 +2852,9 @@ every script and note URI that names one.
   move completes (Sam, 2026-11-20, "Only before a stamp completes"). The
   registry's own stamp, `rdr229-stamp-catalog_collections`, does not close
   the window (Sam, 2026-11-21): it registers first, is small, and completes
-  about a minute after the first boot wherever the moves run, and what a
+  about a minute after the first boot wherever the moves run (on a fresh
+  install it completes in the first walk, before the engine serves, so no
+  window is left to read: inferred, not read, from `vectors-087-2`), and what a
   previous engine writes to the registry meanwhile is repaired by the
   re-add and `nexus.rdr229_restamp('catalog_collections')`. Outside the
   window a downgrade is PITR only. In practice the window lasts until the
@@ -2951,7 +3003,7 @@ its acceptance is that test green plus the census pin it lowers.
 
 - P1.1 Widen the client census (new shapes, derived helper set, class label
   per site, an interim `holdover` class, and the non-parse labels `label-pattern`
-  and `file-path`) and re-pin at the measured count (243; 265 after P1.R's
+  and `file-path`; P4.3's non-mint subset retired `file-path`) and re-pin at the measured count (243; 265 after P1.R's
   cross-module roots). The shapes include every shape
   of the routing census (item 4; T2 `229-research-39`), so the routing
   class is measured, not listed. First live run pasted into the bead.
@@ -2961,8 +3013,10 @@ its acceptance is that test green plus the census pin it lowers.
   partial UNIQUE (Critical Assumption 6); live `(content_type, owner_id,
   embedding_model)` tuples with more than one candidate row, which
   `collectionForTuple` settled by `NAME ASC` behind a grandfathered
-  filter D5 drops (P1.4 moved the tie to `created_at` then name; the filter
-  drops at 0.1.200, item 11); and live names that already match `^c[0-9]+$`, the
+  filter D5 dropped (P1.4 moved the tie to `created_at` then name; the filter
+  went in 0.1.200, item 11; since P4.2 dropped the column, the census reports one
+  candidate view, `multi_candidate` and `tied_at_top_version`, not a with and a
+  without pair); and live names that already match `^c[0-9]+$`, the
   minted form (T2 `229-research-38`); and tombstones whose `superseded_by`
   names no row of their tenant, which the stamp cannot give an id (item 6;
   T2 `229-research-50`). Bounded load, results in T2.
@@ -3435,8 +3489,17 @@ its acceptance is that test green plus the census pin it lowers.
   waits for, an engine pass registers the name-key drop move, and from the
   latch until that move completes a rename is refused (409 `rename_refused`,
   `missing` = `name_key_drop_move`); after it the rename is the one-row path
-  and the id survives. A fresh install follows the same chain, its stamp moves
-  completing on empty tables in boot 1. The rename behaviour of this chain is
+  and the id survives. A fresh install does not follow it: its stamp moves
+  are over empty tables, the walk completes them (`vectors-087-2`, RDR-246's
+  recorded exception) and applies `vectors-078-8` and `vectors-084-1` to `-3` in
+  the same walk, so gate 3 latches in boot 1 once the id-index pass has built
+  what it waits for, the name-key drop move completes, a boot-1 rename is the
+  one-row path (`ids_stable` true) and no `rdr229-restart` notice is published
+  (`Rdr229FreshInstallRenameRestartTest`). The re-own move is outside that
+  step's scope (RDR-246), so `catalog_collections_live_tuple_uq`
+  (`collections-001-2`, which waits for it) still lands at the second boot, and
+  `nx doctor`'s collection-tuple row says so as it does today. The rename
+  behaviour of this chain is
   tested over HTTP on a booted engine running the production id-index pass,
   which simulates only gate 3's PCI-coverage input: `Rdr229P35HalfStampedStoreTest`
   (half-stamped), `Rdr229FreshInstallRenameRestartTest` (fresh install) and
@@ -3731,18 +3794,22 @@ its acceptance is that test green plus the census pin it lowers.
     the marker, because a client sweep found that a released client breaks
     against it once a tombstone with no successor still holds chunks (bead
     nexus-p2m1x.25, comments of 2026-11-24 04:53, 10:52 and 10:53 UTC;
-    owner elsinore). No code of it is in this tree: `git grep
-    RETIRED_NO_SUCCESSOR -- . ':!docs/rdr'` finds nothing, and `service/`,
-    `src/` and `tests/` hold no such marker. Only the partial R7 ships in
-    this cut, on the stack: a re-embed refusal names the successor's label
-    or says the collection is retired with no successor, the by-id 409, and
-    `TargetSelection` refusing a target with no successor. Deferred to
-    Phase 4, P4.0 (bead nexus-p2m1x.34; linda's ruling of 2026-11-24, bead
+    owner elsinore). No code of it was in the Phase 3 cuts: `git grep
+    RETIRED_NO_SUCCESSOR -- . ':!docs/rdr'` found nothing there. Only the
+    partial R7 shipped in them, on the stack: a re-embed refusal names the
+    successor's label or says the collection is retired with no successor,
+    the by-id 409, and `TargetSelection` refusing a target with no
+    successor. Deferred to Phase 4, P4.0, and built there (bead
+    nexus-p2m1x.34; linda's ruling of 2026-11-24, bead
     nexus-p2m1x.25, corrected at 10:53 UTC, first put it in the next paired
     cut, after 0.1.202 / 8.5.6, and Sam's ruling on ask `rdr229-r7-defer`,
     2026-11-27, T2 `nexus/sam-ruling-rdr229-p3-mint-pin-and-fresh-rename-2026-11-27`, moved it to Phase 4): the
-    label-addressed read refusal, the marker on the wire, the typed client
-    error and the client's not-retried read of it. The acceptance that the chunks of a no-successor tombstone are readable by no route travels with them to P4.0, undecided (it goes back to Sam with R7). In Phase 3 a read by id is refused already (409, `CollectionRetiredNoSuccessorReadersTest`); a read by label is not (it answers 200). The per-reader tests Sam's wording put in
+    label-addressed read refusal (`RetiredLabelReadGuard`, for the routes in
+    `CollectionSelectors.RETIRED_LABEL_REFUSED`), the marker on the wire (the
+    `retired_no_successor` reason, `HttpUtil.RETIRED_NO_SUCCESSOR_REASON`,
+    `HttpUtil.java:980`), the typed client error (`RetiredNoSuccessorError`,
+    `src/nexus/collection_errors.py:299`) and the client's not-retried read of
+    it. Sam accepted that the chunks of a no-successor tombstone are readable by no route (ask `r7-no-successor-unreadable`, option 1, 2026-12-04), and R7 landed on develop at ffcf776fae, ahead of P4.0's cut (Sam's ruling that RDR-229 work lands on develop, 2026-12-04, T2 `nexus/sam-ruling-rdr229-p4-on-develop-2026-12-04`). In Phase 3 a read by id was refused already (409, `CollectionRetiredNoSuccessorReadersTest`); a read by label was not (it answered 200). The per-reader tests Sam's wording put in
     this cut shipped after the landing line, over today's 409:
     `CollectionRetiredNoSuccessorReadersTest` (commits 21c4b06b57, 28fd6a73fe
     and 3904bdc8a7; its 51 readers in both gate states), beside the
@@ -3753,33 +3820,43 @@ its acceptance is that test green plus the census pin it lowers.
     through `ReembedSourceReader.java:77-91`) and names its current label,
     or, with none, says "collection X was retired and has no successor" and
     names none: for the source of a plan or a start
-    (`ReembedHandler.java:378-391`) and for the target of a re-entry
-    (`ReembedHandler.java:614-623`). `TargetSelection.decide` refuses a
+    (`ReembedHandler.java:378-392`) and for the target of a re-entry
+    (`ReembedHandler.java:618-627`). `TargetSelection.decide` refuses a
     retired target with no live successor, "it cannot be this job's
     target", where it revived the target when the dead text happened to be
     this job's source, and `select` keeps the row's id for it to follow
-    (`TargetSelection.java:110-116`, `:349-366`; `ReembedHandler.java:428-437`).
-    By label, for a source with no successor, the 409 carries `error` and
-    `collection`, with no `reason` and no `superseded_by`; with a live
-    successor the body carries `superseded_by` naming its current label
-    (`ReembedHandler.java:387-390`; `docs/wire-contract-pending.md:119`). By id a request keeps today's 409
-    `collection_superseded`, whose body names no successor when none is
-    live (`CollectionSupersededBody.java:31-51`). The ledger line is
-    [additive], and says no released client reads the changed
-    `superseded_by` of a re-embed 409 (`docs/wire-contract-pending.md:119`;
-    `src/nexus/commands/collection.py:1991-2010` prints `error` and reads
-    `job_id` and `state`). Tests: `ReembedRetiredNoSuccessorTest` (plan and
+    (`TargetSelection.java:110-116`, `:355-372`; `ReembedHandler.java:429-441`).
+    By label, for a source or a target with no successor, the 409 carries
+    `error`, `collection` and `reason` `retired_no_successor`, with no
+    `superseded_by` (`ReembedHandler.java:383-387`, `:431-435`;
+    `docs/wire-contract-pending.md:71`); with a live successor the source's
+    body carries `superseded_by` naming its current label and no `reason`
+    (`ReembedHandler.java:388-391`; `docs/wire-contract-pending.md:126`). By id a request keeps the 409
+    `collection_superseded`, and when no successor is live its `reason` is
+    `retired_no_successor` and it names none
+    (`CollectionSupersededBody.java:32-52`, `:35`; its own ledger entry,
+    `docs/wire-contract-pending.md:70`, is [not-additive]). The re-embed
+    ledger lines are [additive]: the P3.5c entry says no released client
+    reads the changed `superseded_by` of a re-embed 409
+    (`docs/wire-contract-pending.md:126`), and the R7 entry says a released
+    client ignores the new `reason` (`docs/wire-contract-pending.md:71`);
+    `src/nexus/commands/collection.py:2056-2082` prints `error` and reads
+    `job_id` and `state`. Tests: `ReembedRetiredNoSuccessorTest` (plan and
     start, source and target, by label and by id, with the live-successor,
     renamed-successor and revive controls and an unregistered source),
     `TargetSelectionTest` (its R7 block) and `ReembedTargetTest`; every
     other reader class is covered by `CollectionRetiredNoSuccessorReadersTest`
-    (its 409 at the route boundary, not each reader's own id path). Not changed: the supersede and writer messages that still
-    print the stored text (`CatalogHandler.java:2707-2708`, `:2721`,
-    `:2758-2760`; `CatalogHandler.java:2931`, `:2993`;
-    `ReembedRunner.java:567`; `CollectionSupersededException.java:28-29`), which linda
-    moved to the paired cut with a `CollectionSuccessor` lookup and a test
-    each (bead nexus-p2m1x.25, comment of 2026-11-24 10:42 UTC), and which
-    now go to P4.0 (bead nexus-p2m1x.34) with R7's remainder. P3.1 builds
+    (its 409 at the route boundary, not each reader's own id path). Not changed in the Phase 3 cuts: the supersede and writer messages that
+    printed the stored text, which linda moved to the paired cut with a
+    `CollectionSuccessor` lookup and a test each (bead nexus-p2m1x.25,
+    comment of 2026-11-24 10:42 UTC), and which P4.0 (bead nexus-p2m1x.34)
+    changed with R7's remainder: every one now finds the successor by id and
+    names its current label, or says the collection names no live successor
+    (`SuccessorWording` at `CatalogHandler.java:2702`, `:2715`, `:2749`,
+    `:2922`, `:2986`; `ReembedRunner.java:568-571`;
+    `CollectionSupersededException.noSuccessor` and `hasSuccessor`,
+    `CollectionSupersededException.java:48-57`, chosen at
+    `CollectionRegistry.java:1207-1208`). P3.1 builds
     only R7's pre-flight counts and the doctor's listing queries (item 6).
 - P3.6 Label rule, after P2.9 and P2.10: partial UNIQUE on live `(tenant_id, name)`;
   `validate_collection_name` becomes the label rule (item 7). Test: a
@@ -3845,7 +3922,9 @@ its acceptance is that test green plus the census pin it lowers.
   `completed_at` or a P3.5b changeset has not applied, the engine refuses
   a rename with a typed error that names the missing condition (item 6
   lists the values; P3.7 also asks for the restart that applies the P3.5b
-  changesets, with the `rdr229-restart` notice and `rename_missing`, item 6), because
+  changesets, with the `rdr229-restart` notice and `rename_missing`, item 6, on a
+  store whose stamp moves had rows to stamp: a fresh install's walk applies them
+  and asks for none), because
   readers are on the id and the name-path rename would give the
   collection a new id (item 6; T2 `229-research-63`). P3.7 ships in one
   engine cut with P3.5: the rename refusal, the name-key drop move's
@@ -3999,7 +4078,154 @@ its acceptance is that test green plus the census pin it lowers.
   worker records a `completed_at` and when a reconciler pass ends, so the
   floor lifts in the running process once it holds (item 6). From a
   half-stamped store the chain needs one restart: the boot after the
-  stamp moves complete, which applies P3.5b's CONTINUE changesets. P3.7's
+  stamp moves complete, which applies P3.5b's CONTINUE changesets. A fresh
+  install needs none for the floor (Sam, ask `rdr229-p40-fresh`, option 2,
+  2026-12-04, T2 `nexus/sam-ruling-rdr229-p40-fresh-and-p43-mint-2026-12-04`):
+  the walk completes its stamp moves over empty tables (`vectors-087-2`,
+  RDR-246's recorded exception, scope the stamp moves only), P3.5b applies in the
+  same walk, gate 3 latches once the id-index pass has built its indexes, the
+  drop move completes and the floor lifts in boot 1 (`Rdr229FreshInstallRenameRestartTest`:
+  the floor held, the drop move completed and a collection route served in the
+  same process). The tuple unique index still lands at boot 2, because the re-own
+  move it waits for is outside that scope; with no worker library it does not land
+  until the libraries exist, because the worker finishes no move outside its list
+  below, and the floor does not wait for it. The floor needs no worker library on an
+  empty store (Sam, ask `rdr229-p40-noworker`, option 1, 2026-12-05, T2
+  `nexus/sam-ruling-rdr229-p40-p43-p41-asks-2026-12-05`): where the install has no
+  `pg_background` (a bundle older than 0.1.190, the Java test
+  image, the Python substrates) the worker finishes a move over an empty driving
+  table, through its verifying finisher and no run
+  (`DataMoveWorker#finishedOnEmpty`, under the same `nexus.complete_move_on_empty`
+  switch and `nexus.data_move_reads_every_row` guard as `vectors-087`), but only
+  for a closed allow-list, `DataMoveWorker.EMPTY_STORE_FINISHABLE`: the moves gate
+  3 waits on (the registry stamp moves, the FK-twin and child validations, the two
+  swaps, the quarantine-origin backfill: `CompletionCheck.ReadSet.boot()`) and the
+  name-key drop move, the chunks foreign-key adoption move the chunks swap waits on and
+  that key's per-leaf validation moves (by label prefix), nothing else (`DataMoveWorkerNoLibrariesIntegrationTest`
+  pins the members). Why that list is safe without a per-move proof: a run over a
+  table with no row makes no chunk, so the run the libraries path would make is a
+  zero-row run, and what follows a run, the move's verification and its
+  `on_complete`, is the same reviewed finisher either way; the worker path is the
+  libraries path with the run left out. Per member, what the run does and why zero
+  rows means it has no effect:
+
+  | Label | Driving table | What the run does | Why zero rows is no effect |
+  |---|---|---|---|
+  | `rdr229-stamp-<table>`, one per table of `p31-checks.tsv` | that table | re-stamps rows whose id is NULL from their name | no row to re-stamp; `on_complete` is NULL or the guarded `VALIDATE CONSTRAINT` of that table |
+  | `rdr229-fkvalidate-<table>`, the seven id-twin keys (`p33a-fk-twins.tsv`) | the referencing table | re-stamps the twin's source id | no row to re-stamp; the validation is the finisher's `on_complete` |
+  | `rdr229-swap-chunks`, `rdr229-swap-taxonomy_centroids` | that table | a no-op re-stamp (matches no row once the stamp has run) | the run never changed a row; the swap is DDL in `on_complete`, the finisher's |
+  | `rdr229-fkvalidate-<child>-chunk-fk`, three children of chunks | the child table | re-stamps the child's id | no row to re-stamp; the validation is the finisher's |
+  | `rdr229-quarantine-origin-id` | `nexus.chunks` | writes the origin id on quarantine chunks | no chunk, so none to write |
+  | `rdr229-name-key-drop` | `nexus.catalog_collections` | a no-op | the key drops are `on_complete`, the finisher's |
+  | `rdr229-fkadopt-chunks` | `nexus.catalog_collections` | a registry re-stamp | an empty registry has none; adopting the leaf keys is `on_complete`, the finisher's |
+  | `rdr229-fkvalidate-chunks-leaf-<leaf>`, by prefix | `nexus.catalog_collections` | a registry re-stamp | as the adoption move |
+
+  For the last two the driving table is the registry, so the registry's emptiness is the
+  run's emptiness; the work on `nexus.chunks` (adopting and validating the leaf keys) is
+  the finisher's `on_complete`, which runs the same with and without libraries, and the
+  worker's check does not read chunks. Beyond the list a move has no such
+  argument, and `vectors-087`'s widening rule (a proof, per move, that a later
+  write cannot leave rows the move would have finished) still applies, so the
+  worker leaves it to its libraries. That reaches the FK-twin validations, the swaps,
+  the quarantine backfill and the name-key drop move, so gate 3 latches and the
+  floor lifts in boot 1 (`Rdr229NoWorkerFloorTest`). On a store with rows and no
+  `pg_background` the floor holds, and the 503, `/v1/status` `boot_floor.missing`
+  and `nx doctor` name the cause, only when an allow-listed move is blocked over a
+  table that is not empty, the evidence being a row the probe read or, where row
+  security narrowed the read (one role), a heap that has blocks: `pg_background` when the install
+  reports exactly that, `data_move_libraries` for another install failure (a
+  missing role, a failed install, a lock timeout on the install, for which the
+  message says to restart the engine). The floor never names the cause on a probe
+  error (a lock held past the session's `lock_timeout` among them), with the switch
+  off, for a move off the list or for a table the proof cannot read (missing, not a
+  table, or a partition tree deeper than it reads). The clients
+  raise at the first answer instead of waiting out their minute, and the message
+  says to refresh the bundle with `nx upgrade`. The one-role (BYO) install, where
+  the migrating role is `nexus_svc` and row security shows it no row, lifts the floor
+  in boot 1 on an empty store too (Sam, ask `rdr229-p40-one-role`, option 2,
+  2026-12-05, T2 `nexus/sam-ruling-rdr229-p43-orphans-p40-one-role-2026-12-05`;
+  `Rdr229NoWorkerFloorTest`
+  `aFreshOneRoleInstallWithNoWorkerLibraries_liftsTheFloorInBoot1_andServesACollectionRoute`),
+  and a populated one holds and names `data_move_libraries` (its message says to
+  give the engine a separate admin role: `NX_DB_ADMIN_URL`, `NX_DB_ADMIN_USER`
+  and `NX_DB_ADMIN_PASS`, all three or none, as `Main` and `AdminConnection`
+  read them). A store whose rows were all deleted is a populated store here: its heap
+  keeps its blocks until a vacuum truncates it, so the floor holds and `nx doctor` says
+  to vacuum. The storage proof is a divergence from the ruling's wording ("a
+  policy or a SECURITY DEFINER function"), made for the reason below; its design was written down
+  and approved before it was built, and it is not a reading of the ruling. FORCE row
+  security binds the table owner, so a SECURITY DEFINER function owned by
+  `nexus_svc` runs as `nexus_svc` and is filtered exactly as its caller is; only a
+  superuser, a BYPASSRLS role or a policy that admits the role is not filtered. On a
+  BYO database the engine controls no superuser and cannot grant BYPASSRLS (that
+  needs one), and it cannot create the other role a definer function would need
+  (the library roles come from the cloud bootstrap, outside the engine). A policy is
+  left: a blanket owner-read policy for `nexus_svc` would end tenant isolation,
+  because `nexus_svc` is also the role that serves tenants (`vectors-065` skips it
+  in this posture for that reason), and a policy gated on a setting adds a policy
+  and a copy per partition to every allow-listed table, with a migration to clean
+  up, for a gate any session of that role can set. So the empty-store check does
+  not read rows: `StorageProof` asks whether the heap has a block
+  (`pg_relation_size(rel, 'main') = 0`, summed over the table's partition tree
+  through `pg_inherits`). A tuple, live, dead or in flight, occupies a block, so zero
+  blocks proves no row ever sat there since the table was created or truncated; a
+  table whose rows were deleted and not yet vacuumed still reads as having blocks,
+  which holds the floor, the safe side. It needs no privilege, ignores row security
+  because it reads a size and no row, and creates nothing: no function, policy,
+  changeset or rule 4 entry. It runs in two places, and a fresh one-role install
+  needs both to lift in boot 1: in the worker (`StorageProof`, which returns one
+  boolean and takes the table from the registry row of an allow-listed label; no
+  route and no tenant session reaches it), and inside the walk's
+  `nexus.data_move_complete_on_empty` (`vectors-087`, not on develop, so edited in
+  place: the same size test over the table and its `pg_inherits` tree, in place of
+  the `EXISTS` read, where `nexus.data_move_reads_every_row` is false). The walk's
+  step is what completes the stamp moves before the P3.5b changesets are
+  evaluated, and with it narrowed to nothing on one role those changesets waited
+  for the restart the engine asks for; the worker alone finishes the allow-list
+  moves but cannot apply a changeset of the walk. Both are tried only where the
+  read guard is false, so a two-role install keeps its exact read. That meets the ruling's goal,
+  an empty one-role install that lifts the floor in boot 1 and a populated one that
+  holds, with the tenant isolation of the posture untouched. (`pg_partition_tree` is
+  not used: on a plain table it returns no row, measured on the test image, so a
+  sum over it reads zero for a plain table that holds rows.) Why a row landing
+  between the proof and the finish is not caught, and why that is safe: on one role
+  the finisher's own verification and its re-check run under the same narrowed row
+  security, so they cannot see it; but the floor is closed, and the floor refuses
+  every route that writes a collection-named row of a table the allow-listed moves drive (the refused
+  prefixes of `BootFloorFilter`: `/v1/vectors`, `/v1/catalog`, `/v1/taxonomy`,
+  `/v1/aspects`, `/v1/chash`, `/v1/remap`, `/v1/pipeline`, `/v1/tenant` and the
+  telemetry routes that write collection rows: `relevance`, `search`,
+  `rename_collection`, `hook_failures`, and, added by the r2 fix round, `import`
+  and `import_batch`, which write `relevance_log` and `search_telemetry`), bound
+  before the listener starts (`MainBootFloorWiringTest`). No route-to-table map exists
+  in code to derive this from (a handler reaches its tables through repositories), so
+  `BootFloorFilterTest.everyStampMoveDrivingTableHasAnAuditedWriterRoute_behindTheFloor`
+  holds the audited map: every table of `p31-checks.tsv` has an entry, and every
+  route named is behind the floor. That map is a pin of this audit, not a proof of
+  it: a new writer route that nobody lists would pass the test. Per class of table,
+  why a write the floor lets through is safe: on a CHECK-bound table (the id-or-name
+  CHECKs of `p31-checks.tsv`, NOT VALID but binding every new row) a row with a
+  name and no id is refused by the CHECK, so no unstamped row can land. On the
+  history tables (`gc_audit`, `relevance_log`, `search_telemetry`, `hook_failures`)
+  a row that names a collection is written only by the refused routes above, and the
+  two unrefused routes that write one, `/v1/group` (`GroupRepository`) and
+  `/v1/identity` (`IdentityRetention`), both through
+  `CatalogRepository.insertGcAuditRow`, write collection `""`, so the id of the row
+  they add stays NULL and the move has nothing to stamp. The other `gc_audit` writers
+  that name a collection (`QuarantineOrigin` and the manifest sweep's
+  `sweep_superseded_chunks` row) also go through `insertGcAuditRow`, which sets
+  `collection_id` from the label at insert (`CollectionIds.idOf`), so their rows are
+  born stamped and the stamp move has nothing to do for them either. The writers that are not routes act on rows or jobs
+  that already exist or that a refused route created: the chunk reaper reaps
+  existing chunks, the re-embed runner runs jobs a refused `/v1/vectors/reembed`
+  route creates, the aspect queue drain drains rows a refused route queued, the
+  canary query ring records searches a refused search route answered, the index
+  passes build indexes and write no row, and the data-move worker with no
+  libraries finishes moves and runs none. None can write a first row to a table
+  whose heap has no block, so the proof stays true until the floor lifts, and the
+  floor lifts only after the finishes it waits for. The paired
+  Phase 4 release requires `pg_background`: an install that holds rows is not
+  served by it until its bundle has the extension. P3.7's
   engine asks for that restart with the `rdr229-restart` notice
   (`rename_missing` reads `none` until gate 3 has latched), and P4.0 owns
   no separate request (item 6; Sam,
@@ -4010,16 +4236,16 @@ its acceptance is that test green plus the census pin it lowers.
   completes `boot_work` carries the `rdr229-restart` notice and
   `rename_missing` stays `none`; after that one restart, gates 1 to 3,
   the name-key drop move and the floor follow in one process with no
-  further restart, and it then serves by the id. P4.0's cut also carries
-  R7's remainder, deferred from P3.5c (Sam, ask `rdr229-r7-defer`,
-  2026-11-27, T2 `nexus/sam-ruling-rdr229-p3-mint-pin-and-fresh-rename-2026-11-27`; bead nexus-p2m1x.34; the engine and
-  client halves are held on branches): the `RETIRED_NO_SUCCESSOR` marker on
+  further restart, and it then serves by the id. R7's remainder,
+  deferred from P3.5c (Sam, ask `rdr229-r7-defer`,
+  2026-11-27, T2 `nexus/sam-ruling-rdr229-p3-mint-pin-and-fresh-rename-2026-11-27`; bead nexus-p2m1x.34), landed on
+  develop at ffcf776fae ahead of P4.0's cut (Sam, 2026-12-04, T2 `nexus/sam-ruling-rdr229-p4-on-develop-2026-12-04`): the `RETIRED_NO_SUCCESSOR` marker on
   the wire; the typed client error for a chunk write to a no-successor
   tombstone (a released client gets a generic 409 today,
-  `aspect_worker_tuples.py:513`, `corpus.py:2500`); the label-addressed read
+  `aspect_worker_tuples.py:729`, `corpus.py:2500`); the label-addressed read
   refusal; and the `CollectionSuccessor` message sites
-  (`CatalogHandler.java:2708-2993`, `ReembedRunner.java:567`,
-  `CollectionSupersededException.java:28-29`). The client half ships first
+  (`CatalogHandler.java:2702-2986`, `ReembedRunner.java:568-571`,
+  `CollectionSupersededException.java:48-57`). The client half ships first
   (the reverse of the usual order, Versioning): the label-read refusal breaks
   a released client that meets a no-successor tombstone that still holds
   chunks, in an inventory loop or `get_by_id`, so the release that skips such
@@ -4181,13 +4407,65 @@ its acceptance is that test green plus the census pin it lowers.
   exactly on live rows. Test: a superseded
   row's label can be reused by a new live collection, and P3.6's test that
   refuses a second live row with one label still passes.
-- P4.2 Drop `legacy_grandfathered` and `idx_catalog_collections_legacy`.
-- P4.3 Delete every parser outside `legacy_names`; both census gates fall to
-  the migration-source and diagnostic floor. The routing class has been
-  zero since P2.9, as P1.1's widened census measures it.
+- P4.2 Drop `legacy_grandfathered` and `idx_catalog_collections_legacy`. Shipped
+  (nexus-p2m1x.36): changeset `catalog-054-1` drops both, waits for the
+  `rdr229-stamp-catalog_collections` move on an install whose registry holds rows, and
+  is held out of every engine tag by `scripts/release-holds.txt` until every Phase 3
+  bead is deployed on both production tenants (Sam's ruling, T2
+  `nexus/sam-ruling-rdr229-p4-on-develop-2026-12-04`). The engine reads and writes
+  neither (the collection row loses the key, additive on the wire, engine first), an old
+  `.nxtenant` backup skips the column (`TenantExport.RETIRED`), and the client's
+  readers go: `is_legacy_collection`, the `grandfathered-relic` doctor finding and the
+  census's grandfathered views. Tests: `CatalogCollectionsLegacyGrandfatheredDropTest`,
+  `SchemaRollbackRoundTripIntegrationTest`.
+- P4.3 Delete every parser that is neither in `legacy_names` nor in the mint class; both
+  census gates fall to the migration-source and diagnostic floor plus the mint class, pinned
+  at 129 (Sam, 2026-11-27 and 2026-12-04, ask `rdr229-p43-mint`, option 1), and the census
+  alarm line is 203, the pin of 198 plus 5. P4.3 closes on the non-mint cleanup plus its
+  engine items, which find the engine census at its floor. `COLLECTION_LITERAL_TOTAL_CEILING`
+  stays 4 (`CollectionRegistration`'s version regex 1, `NoteUri`'s three file-routed prefixes
+  of the fifth class). The `quarantine-` literal pin is 0 and its read pin stays 36: each read
+  is a name where none exists or none can answer (the row-less fallback, the engine's own
+  sibling name, a registration-side guard, an operator setting, the CHECK's bypass set). The
+  SQL live-body name-parsing pin is already 0. The routing class has been zero since P2.9, as
+  P1.1's widened census measures it.
+
+  The engine's two reads of a name, `versionOfConformantName` and `modelOfConformantName`, were
+  decided by Sam on 2026-12-05 (ask `rdr229-p43-engine-reads`, choice 2: "retire both properly"),
+  and one engine change, one client change and one schema migration carry it (nexus-p2m1x.37).
+  `modelOfConformantName` is retired and deleted: `reembed_jobs` gets a nullable
+  `source_embedding_model` column (`vectors-091-1`) that the job start fills from the locked source
+  row, and `TargetSelection.foreignOrigin` reads it, never the name; its callers are pinned at zero by
+  `NameModelReadCensusTest`. The engine therefore reads no model from a name at run time. Jobs that
+  predate the column are backfilled once by the registered data move `rdr229-reembed-source-model`
+  (`vectors-091-2`): from the source's registry row, else, where that row is already gone, from the
+  model token of the source's conformant name, read there and nowhere else. The ruling's "at migration
+  time" is met by that post-serve data move: `reembed_jobs` is driven by the registered stamp move
+  `rdr229-stamp-reembed_jobs`, so RDR-246's rule 1 refuses an UPDATE in a changeset and its small-table
+  exemption does not reach the table; the changeset adds the column and registers the move and rewrites
+  no row at boot. The backfill has a permanent gap. A job the stamp move never reached (name set, id
+  NULL) whose source row is already gone is never filled: the table's NOT VALID id check refuses its
+  UPDATE, so it stays unrecorded for good, reads as an unknown model and refuses a sibling move into a
+  target it filled. It never merges. A job whose model neither source tells reads the same way. Sam accepted the gap on 2026-12-05 (ask `rdr229-p43-orphan-jobs`, option 1, T2 `nexus/sam-ruling-rdr229-p43-orphans-p40-one-role-2026-12-05`): such a job stays an unknown model and refuses a sibling move, and a user re-embeds from a live source instead. `ReembedSourceModelBackfillMoveIntegrationTest` pins it with an unstamped orphan row the move leaves whole. Until the move completes on an upgraded install, a job whose source row is
+  gone and whose column is unfilled also reads as unknown; `nx doctor` shows the move's state.
+  `versionOfConformantName` stays with two callers, both fallbacks: the import (a migration source) and
+  `ReembedHandler.targetModelVersion` (a legacy fallback for a client that predates the request's
+  `model_version`, retired at Phase 4's P4.4 step). `model_version` is bounded at 2147483647, because
+  the newest-version ordering casts the stored digits to a 32-bit integer. `nx collection re-embed`
+  sends the field only to an engine whose release is at or above the one that carries it
+  (`REEMBED_MODEL_VERSION_MIN_ENGINE_VERSION`, provisional until the engine tag is cut) and, if an
+  engine answers the field with the 400 an engine that predates it sends, retries once without it, so
+  the floor is not the only guard. The literal pin stays at 4: the one version regex remains for the
+  two fallbacks.
+
+  The `taxonomy__` install census (the P2.9 paragraph on the routing helper) was not run at
+  P4.3, so the taxonomy handling stays migration-source, `ChunkKeyPlan.TAXONOMY_PREFIX` in the
+  bypass set included, until a census shows that no install holds a `taxonomy__` collection.
 - P4.4 At minor release N+1 after P3.9 (Open Item O1): old bundles refused with the
   re-export message naming the last version that imports them;
-  `legacy_names` loses its bundle callers.
+  `legacy_names` loses its bundle callers; and `ReembedHandler.targetModelVersion`'s
+  name fallback (the version read for re-embed clients that predate the `model_version`
+  field) is deleted with them (RDR-229 P4.3 review r2, nexus-p2m1x.37).
 - P4.G Phase-review gate across all four phases before close.
 
 ### Phase dependencies
@@ -4213,7 +4491,8 @@ also for the name-key drop move's `completed_at` and for every P3.5b
 changeset to have applied, and from the latch until then the engine refuses
 a rename. P3.5b's SQL readers outside the chunk family wait for
 the stamp moves, and apply at the first boot after them
-(`vectors-078:3-5`); those on the chunk family read both shapes, except the
+(`vectors-078:3-5`; on a fresh install the walk completes the stamp moves
+first, `vectors-087-2`, so in its first boot); those on the chunk family read both shapes, except the
 search functions, which keep their name bodies beside `_by_id` twins, and
 apply at once (`vectors-077:3-5`; T2 `229-research-315`). P4.0's engine
 serves migration-only until gate 3, the
@@ -4276,8 +4555,10 @@ None.
   until the restart, and `rename_missing` reads `none` until the latch. From the latch until the name-key drop move completes, a rename is
   refused (409 `rename_refused`, `missing` = `name_key_drop_move`); after it
   the rename is the one-row path (the same id, `ids_stable` true). A fresh
-  install follows the same chain, its stamp moves completing on empty tables
-  in boot 1. `missing` = `restart` appears only when a listed P3.5b changeset
+  install does not need the restart: the walk completes its stamp moves over
+  empty tables (`vectors-087-2`), applies P3.5b in the same walk, gate 3 latches
+  in boot 1, the drop move completes and a rename is then the one-row path; the
+  tuple unique index still waits for boot 2. `missing` = `restart` appears only when a listed P3.5b changeset
   fails to apply on its own. Tests of the rename behaviour (search is pinned
   at the repository, see P3.5): `Rdr229P35HalfStampedStoreTest`,
   `Rdr229FreshInstallRenameRestartTest`, `Rdr229P37RenameStagesTest` and
@@ -4289,9 +4570,35 @@ None.
   `rdr229-restart` notice once the stamp completes, `rename_missing`
   staying `none`, and after that restart it reaches gate 3, the
   name-key drop move and the floor in one process and serves by the id.
+- **Scenario**: an engine with P4.0 boots on a fresh store (every stamp move
+  over an empty table) — **Verify**: with the complete-on-empty step at its
+  production default, every stamp move has `completed_at` and every P3.5b
+  changeset is in `databasechangelog` when the walk returns, with no worker run;
+  no `rdr229-restart` notice is published; gate 3 latches, the drop move
+  completes and the floor is held in the same process, and a collection route is
+  served with no restart; `catalog_collections_live_tuple_uq` is absent until the
+  next boot (the re-own move is open) and present after it
+  (`Rdr229FreshInstallRenameRestartTest`).
+- **Scenario**: an engine with P4.0 boots with no `pg_background`, on a fresh
+  store and on a store with rows — **Verify**: the fresh store lifts the floor in
+  boot 1 with the drop move completed and serves a collection route; the store
+  with rows holds the floor, its 503 and `/v1/status` name `pg_background` in
+  `missing`, and a collection route stays refused
+  (`Rdr229NoWorkerFloorTest`; the client message and doctor row:
+  `tests/test_boot_floor_client.py`, `tests/test_health_rdr229_completion.py`).
+- **Scenario**: an engine with P4.0 boots with no `pg_background` and one database
+  role (the migrating role is `nexus_svc`, row security shows it no row), on a fresh
+  store and on a store with rows — **Verify**: the fresh store lifts the floor in
+  boot 1 and serves a collection route; the store with rows holds the floor and names
+  `data_move_libraries`; a store whose rows were all deleted holds it too until a vacuum
+  (`Rdr229NoWorkerFloorTest`, the two one-role tests; `StorageProofIntegrationTest`;
+  `DataMoveWorkerNoLibrariesIntegrationTest`). Caveat: the one-role fixture runs on the
+  Java test image, whose role has no BYPASSRLS, and not on a real BYO database; the
+  posture it reproduces (FORCE row security on a role that owns the tables, no separate
+  admin) is the one the ruling names, but no managed-database run has been made.
 - **Scenario**: rename a collection that has chunk and `canary_query_ring`
   rows after P3.7, on a store that has had its restart: a rename test on a
-  fresh or half-stamped fixture first boots, waits for the stamp moves,
+  half-stamped fixture first boots, waits for the stamp moves,
   restarts, waits for gate 3 to latch and for the engine's readiness
   (`RenameReadiness`) to read `none`, the name-key drop move done too
   (`Rdr229RenameRestartPrecondition`), and then renames — **Verify**: one registry
@@ -4481,7 +4788,7 @@ found these in those fixes, now resolved in the text:
   every P3.5b changeset has applied (item 6, P3.5a, P3.7, Versioning; T2
   `229-research-63`, `229-research-69`).
 - P4.0's floor waited on restarts with no trigger: the check is re-read
-  in process, and the one restart the chain needs is asked for (item 6,
+  in process, and the one restart a half-stamped store's chain needs is asked for (item 6,
   P3.7, P4.0, Test Plan; T2 `229-research-64`).
 - `backfill-source-uri` refused moved and repaired residue: P2.10 relaxes
   its check to the residue's own segment (P2.10; T2 `229-research-65`).
@@ -4867,8 +5174,15 @@ large, and moved under a ratchet.
 - 2026-11-26: the delete's lock modes follow the quarantine lane's fix round (grant 3, nexus-p2m1x.23 and .27; the commits of feature/rdr229-nextcut-quarantine, unpublished until the stack lands; T2 `nexus/nextcut-quarantine-lane-2026-11-26`): a delete by id takes the origin's row and its quarantine siblings' rows FOR UPDATE in one `collection_id`-ordered statement, a delete by label the siblings FOR UPDATE and the origin FOR KEY SHARE in the same order, and a rename's retag key-shares each sibling's row before it reads the rows; the `CollectionDeleteFence.java` cites are re-read from that tree.
 - 2026-11-26: the reaper's two expiry functions guard a quarantine row by its own origin id (grant 3, nexus-p2m1x.28; Sam's ruling, T2 `nexus/sam-ruling-rdr229-nextcut-ddl-cap-2961-2026-11-26`): `vectors-086` redefines `reaper_expire_quarantine` and `reaper_expire_client_quarantine`; after a one-row rename a move that commits after the retag leaves a row tagged with the old label, which the label-resolved guard missed; the I8 census's basis for the two reaper rows no longer says the call was ruled safe.
 - 2026-11-27: the fresh-install and half-stamped chain, matching the engine as measured (grant 3, nexus-p2m1x.48 step 2; tests Rdr229P35HalfStampedStoreTest, Rdr229FreshInstallRenameRestartTest, Rdr229P37RenameStagesTest and Rdr229P37RestartValueTest, the corrected versions were on the P3.7 lane, and develop held older versions of the second and third): gate 3 does not latch in boot 1, so a boot-1 rename is the name path; the restart's walk applies every P3.5b changeset and latches gate 3; renames are refused naming `name_key_drop_move` until that move completes, then the one-row rename runs; `missing` = `restart` appears only when a listed changeset fails on its own. P3.5's Test loses "inferred from code, not tested"; item 6's order and restart-signal text, the half-stamped Test Plan scenario's Verify clause and the rename scenario's setup (which now waits for the stamp moves, the restart, the latch and readiness `none`) say so. No decision changed.
-- 2026-11-27: the mint class does not empty at Phase 3 (Sam's ruling, T2 `nexus/sam-ruling-rdr229-p3-mint-pin-and-fresh-rename-2026-11-27`, ask `rdr229-mint-pin`, option 1; grant 3, nexus-p2m1x.28): item 12's census paragraph and the routing paragraph's "all empty at P3.8" now say the class keeps the parsers of the names a user types and the names `nx` is about to register, is pinned at 129 (`tests/test_collection_name_parse_census.py:418`) so it cannot grow, and retires with the Phase 4 parsers (inferred from P4.3).
+- 2026-11-27: the mint class does not empty at Phase 3 (Sam's ruling, T2 `nexus/sam-ruling-rdr229-p3-mint-pin-and-fresh-rename-2026-11-27`, ask `rdr229-mint-pin`, option 1; grant 3, nexus-p2m1x.28): item 12's census paragraph and the routing paragraph's "all empty at P3.8" now say the class keeps the parsers of the names a user types and the names `nx` is about to register, is pinned at 129 (`tests/test_collection_name_parse_census.py:434`) so it cannot grow, and retires with the Phase 4 parsers (inferred from P4.3).
 - 2026-11-27: item 6's list says `topic_assignments_chunk_fk` is not dropped in Phase 3 and why (linda; Rdr229P37OneRowRenameTest, nexus-p2m1x.27): after the drop move the one-row rename rewrites no assignment row, so the key stays satisfied; `topic_assignments_collection_fk` still refuses the rename by its cascade and is dropped by the move. P4.1's child-key drop step removes the key with the other two name child keys.
 - 2026-11-27: R7 is deferred to Phase 4 (Sam, ask `rdr229-r7-defer`, option 1, T2 `nexus/sam-ruling-rdr229-p3-mint-pin-and-fresh-rename-2026-11-27`; grant 3, nexus-p2m1x.25 and .34): the label-addressed read refusal, `RETIRED_NO_SUCCESSOR`, its typed client error and not-retried read, go to P4.0 (nexus-p2m1x.34), not nexus-p2m1x.25, and so does the open acceptance that a no-successor tombstone's chunks are readable by no route (undecided, back to Sam with R7; reads by id are refused already in Phase 3, a read by label is not); the per-reader tests over today's 409 are named as shipped (`CollectionRetiredNoSuccessorReadersTest`, 3904bdc8a7 and its two predecessors), not as owed. The 2026-11-24 lines above that say they stay on .25 are the record of that date.
 - 2026-11-27: correction batch 2 (grant 3, nexus-p2m1x.48, .34, .28; fix check `229-fix-check-4a034623990a`): P4.0's bullet and the Versioning paragraph carry R7's remainder, its client-first pairing and the open acceptance (readable by no route; reads by id are refused already, a read by label is not), which goes to P4.0 undecided; the restart signal and the order sentence say `restart` is reached only when a listed changeset fails on its own, `vectors-078-4` under lock contention included; the `rdr229-restart` notice needs gate 1; the P3.7 lane tests are cited as corrected versions on the lane with develop's older versions named, and search is cited to its repository-level pins; `topic_assignments_collection_fk` is named where `that key` stood; the mint class's retirement is marked as inferred from P4.3; item 12's census arithmetic reaches 212, the current pin. No decision changed.
 - 2026-11-27: the test-location wording: the corrected fresh-install, refusal-window, restart-value and half-stamped tests are on develop, no longer on a separate lane (both lanes are stacked on one branch before the push; no decision changed).
+- 2026-12-04: P4.2 and P4.3's non-mint subset landed (grant 3, nexus-p2m1x.36 and .37; T2 `nexus/confirm-crit-8d5dbf5cbe-2026-12-04-r2`): P4.2's drop of `legacy_grandfathered` and its index is changeset `catalog-054-1`, held from release (item 11 and P4.2 say what shipped); P4.3's non-mint subset removes the 14 `fnmatch` calls that read no collection name from the client census (five over file paths, nine over configured globs; `file-path` retired), the pin is 198 (mint 129, diagnostic 43, migration-source 22, label-pattern 2, uri-classifier 2), and the pin history, the shape list and the label-pattern paragraph say so. The mint class stays at 129 through Phase 4, P4.3's floor line names it and the census alarm line is 203 (Sam, 2026-12-04, ask `rdr229-p43-mint`, option 1; T2 `nexus/sam-ruling-rdr229-p40-fresh-and-p43-mint-2026-12-04`), and `catalog-054-1`'s empty-registry arm is no longer provisional (ask `rdr229-p40-fresh`, option 2). The 2026-11-27 line above that says the mint class retires with the Phase 4 parsers is the record of that date.
+- 2026-12-05: P4.3's two engine name reads are decided (Sam, ask `rdr229-p43-engine-reads`, choice 2, T2 `nexus/sam-ruling-rdr229-p40-p43-p41-asks-2026-12-05`; grant 3, nexus-p2m1x.37): the engine no longer reads a model from a name at run time, and reads a version only as the fallback for a client that predates the request's new optional `model_version`, which retires at Phase 4's P4.4 step. `modelOfConformantName` is deleted, replaced by `reembed_jobs.source_embedding_model` (filled at job start, backfilled once by the post-serve data move `rdr229-reembed-source-model` from the registry row or, for a gone row, the name; an unstamped job whose row is gone is never filled, which Sam accepted on the same day, ask `rdr229-p43-orphan-jobs`, option 1). The "open ruling" wording of 2026-12-04 is the record of that date. The version regex literal pin stays at 4.
+- 2026-12-04: P4.0 option C, the fresh-install chain (Sam's ruling, ask `rdr229-p40-fresh`, option 2, T2 `nexus/sam-ruling-rdr229-p40-fresh-and-p43-mint-2026-12-04`; reviewed code, bead nexus-p2m1x.34; RDR-246 records the exception and its rule 2 carve-out): the stamp moves complete in the walk over empty tables (`vectors-087-2`, scope the stamp moves only), so a fresh install applies P3.5b, latches gate 3, completes the drop move and lifts P4.0's floor in boot 1, with no `rdr229-restart` notice; the re-own move is outside the scope, so `catalog_collections_live_tuple_uq` still lands at boot 2 and the doctor row says so; the half-stamped chain and its one restart are unchanged, and the restart notice stays P3.7's (Sam, 2026-11-24). Item 6's order text, P3.5's and P3.7's tests, P4.0's bullet and test, the Test Plan's fresh-install scenarios and the downgrade window say so. Supersedes the 2026-11-27 "Accept for now" for fresh installs. No other decision changed.
+- 2026-12-05: P4.0's floor with no worker library (Sam's ruling, ask `rdr229-p40-noworker`, option 1, T2 `nexus/sam-ruling-rdr229-p40-p43-p41-asks-2026-12-05`; bead nexus-p2m1x.34): on an empty store a move on a closed allow-list (`DataMoveWorker.EMPTY_STORE_FINISHABLE`, the per-member table in P4.0) whose driving table is empty finishes in the worker through its verifying finisher with no run, so the floor lifts in boot 1 where `pg_background` is absent; on a store with rows the floor holds and names `pg_background` (client and `nx doctor`: refresh the bundle with `nx upgrade`, no waiting); the paired Phase 4 release requires `pg_background`. The mechanism is the worker's, not `vectors-087`'s function (which never runs a move's text, and the swaps' and the drop move's `on_complete` are DDL only the finisher runs). The walk's step is unchanged for the two-role install and gains the storage proof in the next entry. No other decision changed.
+- 2026-12-05: the allow-list round (fix round r1, nexus-p2m1x.34): the worker's finish is no longer "every move whose driving table is empty" but the closed allow-list `EMPTY_STORE_FINISHABLE` plus the leaf-validation prefix, pinned by `DataMoveWorkerNoLibrariesIntegrationTest`; the cause the floor names is observed (rows seen) and never guessed; the lock-timeout message says to restart.
+- 2026-12-05: one role, empty store (Sam's ruling, ask `rdr229-p40-one-role`, option 2, T2 `nexus/sam-ruling-rdr229-p43-orphans-p40-one-role-2026-12-05`; nexus-p2m1x.34): an empty one-role install lifts the floor in boot 1 and a populated one holds, naming `data_move_libraries`. The proof is `StorageProof` (`pg_relation_size(rel, 'main')` summed over the `pg_inherits` tree), not the ruling's "policy or SECURITY DEFINER function": FORCE row security binds the owner, so a definer function owned by `nexus_svc` is filtered like its caller, the engine has no superuser or BYPASSRLS on a BYO database, and a policy for `nexus_svc` would end tenant isolation; the proof reads a size, creates nothing, and meets the ruling's goal. `vectors-087` is edited in place (not on develop) so the walk's function takes the same branch where `nexus.data_move_reads_every_row` is false. The cause rule is "rows seen, or a narrowed read whose heap has blocks", so a store emptied by deletes holds until a vacuum truncates it.
+- 2026-12-05: fix round r2 (nexus-p2m1x.34): the engine's admin variables are `NX_DB_ADMIN_URL`, `NX_DB_ADMIN_USER` and `NX_DB_ADMIN_PASS` (the earlier text said `NX_DB_ADMIN_PASSWORD`); `/v1/telemetry/import` and `/v1/telemetry/import_batch` are refused while the floor is closed (the writers audit named them under "telemetry routes that write collection rows" without their being in `REFUSED_PREFIXES`); the per-member table; `StorageProof` answers UNKNOWN for a view and for a tree deeper than it reads; the worker's emptiness probe runs under `lock_timeout` 5 s and `statement_timeout` 60 s, as the walk's step does (a lock held on the driving table had made it wait with no bound; the r2 probe-error test found it), and puts the session's own bounds back before the finisher runs. No decision changed.

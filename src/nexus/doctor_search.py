@@ -52,6 +52,9 @@ from typing import Any, Callable
 
 import click
 
+from nexus.collection_errors import RetiredNoSuccessorError
+from nexus.db.engine_errors.retired_rows import RetiredSkips
+
 _CHASH_SHAPE = re.compile(r"chash:[0-9a-f]{64}(:\d+-\d+)?")
 
 
@@ -66,7 +69,7 @@ _FAIL_OUTCOMES = {"error", "model_drift"}
 class ProbeResult:
     name: str
     surface: str
-    outcome: str  # matched | empty | error | threshold_drop | model_drift
+    outcome: str  # matched | empty | error | threshold_drop | model_drift | retired_skipped
     error: str | None = None
     shape_note: str = ""
     # Probe 3b-specific context (None on probe 3a rows).
@@ -80,6 +83,16 @@ class ProbeResult:
     nearest_distance: float | None = None
     threshold: float | None = None
     probe_chunks: int | None = None
+
+
+def _retired_result(col: str, expected: str = "", actual: str = "") -> "ProbeResult":
+    """The result for a collection the engine refuses to read: it is retired and has no live successor (RDR-229 R7).
+    Skipped and shown, never an error and never a failure."""
+    return ProbeResult(
+        name=col, surface="retrieval_quality", outcome="retired_skipped",
+        error="retired with no live successor; not probed",
+        expected_model=expected or None, actual_model=actual or None,
+    )
 
 
 # ── Surface runners (probe 3a, production-wired) ────────────────────────────
@@ -154,7 +167,12 @@ def _model_for_rows(rows: list[dict[str, Any]]) -> Callable[[str], str]:
     (``quarantine-docs``) means its origin's type. A collection whose row has no content type, or one that function does not know, is
     judged by its label as before.
     """
-    content_type = {str(r["name"]): str(r["content_type"]) for r in rows if r.get("name") and r.get("content_type")}
+    # RDR-229 P4.1 A8: a label reads its live row's content type, never a tombstone's that shares it
+    from nexus.db.rows.registry_rows import label_rows_map  # noqa: PLC0415 — deferred, as the other imports in this module
+
+    content_type = {
+        str(name): str(r["content_type"]) for name, r in label_rows_map(x for x in rows if x.get("name")).items() if r.get("content_type")
+    }
 
     def model_for(col: str) -> str:
         ct = content_type.get(col)
@@ -363,6 +381,8 @@ def _neighbour_probe(
                 kept += sum(1 for d in real if d <= threshold)
             if real:
                 nearest.append(min(real))
+    except RetiredNoSuccessorError:
+        return _retired_result(col, expected, actual)
     except Exception as exc:  # noqa: BLE001 — probe captures any failure as ProbeResult outcome=error (diagnostic)
         return ProbeResult(name=col, surface="retrieval_quality", outcome="error",
                            error=f"{type(exc).__name__}: {exc}",
@@ -430,6 +450,9 @@ def run_retrieval_quality_probe(
             expected = model_for(col)
             meta = metadata_fn(col) or {}
             actual = str(meta.get("embedding_model") or "")
+        except RetiredNoSuccessorError:
+            out.append(_retired_result(col, expected, actual))
+            continue
         except Exception as exc:  # noqa: BLE001 — probe captures any failure as ProbeResult outcome=error (diagnostic)
             out.append(
                 ProbeResult(
@@ -455,7 +478,11 @@ def run_retrieval_quality_probe(
             )
             continue
 
-        samples = probe_for(col) if probe_for is not None else None
+        try:
+            samples = probe_for(col) if probe_for is not None else None
+        except RetiredNoSuccessorError:
+            out.append(_retired_result(col, expected, actual))
+            continue
         if samples:
             out.append(_neighbour_probe(
                 col, samples, t3=t3, search_fn=search_fn, n_results=n_results,
@@ -469,6 +496,9 @@ def run_retrieval_quality_probe(
                 query, [col], n_results, t3,
                 diagnostics_out=diag_list, sensitivity="include",
             )
+        except RetiredNoSuccessorError:
+            out.append(_retired_result(col, expected, actual))
+            continue
         except Exception as exc:  # noqa: BLE001 — probe captures any failure as ProbeResult outcome=error (diagnostic)
             out.append(
                 ProbeResult(
@@ -538,6 +568,7 @@ _GLYPH = {
     "error": "[\u2717]",
     "threshold_drop": "[!]",
     "model_drift": "[\u2717]",
+    "retired_skipped": "[-]",
 }
 
 
@@ -598,6 +629,7 @@ def format_combined_human(
         f"{rq.get('empty', 0)} empty, "
         f"{rq.get('threshold_drop', 0)} threshold_drop (warning), "
         f"{rq.get('model_drift', 0)} model_drift, "
+        f"{rq.get('retired_skipped', 0)} retired_skipped (not probed), "
         f"{rq.get('error', 0)} error."
     )
     return "\n".join(lines)
@@ -668,14 +700,17 @@ def run_check_search(*, json_out: bool) -> None:
                     )
                 )
             else:
-                retrieval_results.extend(
-                    run_retrieval_quality_probe(
-                        t3=t3,
-                        collections=collections,
-                        model_for=_model_for_rows(rows),
-                        probe_for=lambda col: _default_probe_for(t3, col),
-                    )
+                probed = run_retrieval_quality_probe(
+                    t3=t3,
+                    collections=collections,
+                    model_for=_model_for_rows(rows),
+                    probe_for=lambda col: _default_probe_for(t3, col),
                 )
+                retrieval_results.extend(probed)
+                skips = RetiredSkips("doctor_check_search")
+                for r in probed:
+                    if r.outcome == "retired_skipped":
+                        skips.add(r.name)  # logged: a skip is never silent
 
     if json_out:
         click.echo(format_combined_json(name_results, retrieval_results))

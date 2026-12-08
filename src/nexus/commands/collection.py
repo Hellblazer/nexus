@@ -10,12 +10,26 @@ from typing import Any
 import click
 import structlog
 
-from nexus.collection_errors import LabelReservedError, label_reserved_error_from_body
+from nexus.collection_errors import (
+    LabelReservedError,
+    RetiredNoSuccessorError,
+    label_reserved_error_from_body,
+    retired_no_successor_message,
+)
 from nexus.commands._collection_delete import collection_busy_message as _collection_busy_message
 from nexus.commands._collection_delete import run_delete
 from nexus.commands._help_links import COLLECTIONS_RULES_EPILOG
 from nexus.commands.store import _t3
 from nexus.config import DEFAULT_EXTRACTOR
+from nexus.db.rows.registry_rows import (
+    by_id,
+    is_tombstone,
+    label_row,
+    label_rows_map,
+    names_no_successor,
+    row_key,
+    successor_label,
+)
 from nexus.corpus import (
     CANONICAL_EMBEDDING_MODELS,
     LOCAL_EMBEDDING_MODELS,
@@ -100,18 +114,18 @@ _LIST_COLUMNS: tuple[tuple[str, str], ...] = (
 )
 
 
-def _catalog_collection_rows() -> tuple[dict[str, dict], str]:
-    """The catalog's collection rows keyed by name, and an error text
-    ("" on success). The rows are the columns of record (RDR-204); the
-    vectors stats join carries four of the five but not ``dimension``."""
-    # Keyed by name until P4.1 moves the registry's key to the id; then this rekeys by id (nexus-p2m1x.35).
+def _catalog_collection_rows() -> tuple[dict[int | str, dict], str]:
+    """The catalog's collection rows keyed by ``collection_id`` (by name for a row the engine sent no id for), and an error text
+    ("" on success). The rows are the columns of record (RDR-204); the vectors stats join carries four of the five but not
+    ``dimension``. Two rows of one label (a tombstone beside the live row, after label reuse, RDR-229 P4.1) are two entries; read a
+    label through :func:`nexus.db.rows.registry_rows.label_row`."""
     try:
         from nexus.catalog.factory import make_catalog_reader  # noqa: PLC0415 — deferred to avoid import cycle / CLI startup cost
 
         cat = make_catalog_reader()
         if cat is None:
             return {}, "catalog reader unavailable"
-        return {str(r.get("name", "")): r for r in cat.list_collections()}, ""
+        return by_id(cat.list_collections()), ""
     except Exception as exc:  # noqa: BLE001 — boundary: the listing still prints names and counts; the columns are reported as unread, never parsed from the name
         return {}, f"{type(exc).__name__}: {exc}"
 
@@ -145,44 +159,79 @@ def list_cmd(show_all: bool) -> None:
     # nexus-sis0m.1: strict, so a service error is reported rather than read
     # as "No collections found." at exit 0.
     listed = _t3().list_collections(strict=True)
-    counts = {c["name"]: c.get("count", 0) for c in listed}
+    rows, rows_error = _catalog_collection_rows()
+    label_rows = label_rows_map(rows.values())
+
+    # RDR-229 P4.1 A8: one item per collection, not per label. A listed entry joins the registry row of its own id (by label, live
+    # first, for an engine that sends no ids); a registry row no entry names (no chunk) is an item of its own. Two rows of one
+    # label are two items, each printed with its own ID.
+    items: list[tuple[dict, dict]] = []
+    covered: set[int | str] = set()
+    for entry in listed:
+        cid = entry.get("collection_id")
+        row = rows.get(cid) if isinstance(cid, int) and cid in rows else label_rows.get(str(entry["name"]), {})
+        if isinstance(cid, int) and isinstance(row.get("collection_id"), int) and row["collection_id"] != cid:
+            row = {}   # the label's resolving row is another collection's, not this entry's
+        if not isinstance(cid, int) and row:
+            # an entry with no id of its own must not claim a registry row an id-carrying entry already holds
+            if row_key(row) in covered:
+                row = {}
+        if row:
+            covered.add(row_key(row))
+        items.append((entry, row))
+    items.extend(({}, row) for key, row in rows.items() if key not in covered)
+
+    def _name(item: tuple[dict, dict]) -> str:
+        entry, row = item
+        return str(entry.get("name") or row.get("name") or "")
+
+    def _tombstone(item: tuple[dict, dict]) -> bool:
+        entry, row = item
+        return is_tombstone(row) or is_tombstone(entry)
+
+    def _stored(item: tuple[dict, dict]) -> int:
+        entry = item[0]
+        return entry.get("stored_count", entry.get("count", 0))
+
     # nexus-7q8zg: CHUNKS is live (owned) chunks; STORED is what physically
     # sits in the collection. They differ for quarantine siblings and for
     # chunks with no manifest owner, which shape and catalog verify count.
-    stored = {c["name"]: c.get("stored_count", c.get("count", 0)) for c in listed}
-    rows, rows_error = _catalog_collection_rows()
-
-    def _successor(name: str) -> str:
-        return str(rows.get(name, {}).get("superseded_by") or "")
-
-    names = sorted(
-        n for n in set(counts) | set(rows)
-        if show_all or not _successor(n) or stored.get(n, 0)
+    shown = sorted(
+        (i for i in items if show_all or not _tombstone(i) or _stored(i)),
+        key=lambda i: (_name(i), _tombstone(i), -(i[1].get("collection_id") or i[0].get("collection_id") or 0)),
     )
-    if not names:
+    if not shown:
         click.echo("No collections found.")
         return
     if rows_error:
         click.echo(f"catalog columns could not be read ({rows_error}); names and counts only")
-    width = max(len(n) for n in names)
-    def _cell(name: str, key: str) -> str:
-        if key == "lifecycle_state" and _successor(name):
-            return f"superseded->{_successor(name)}"
-        val = rows.get(name, {}).get(key)
+    width = max(len(_name(i)) for i in shown)
+
+    def _cell(item: tuple[dict, dict], key: str) -> str:
+        entry, row = item
+        if key == "lifecycle_state" and _tombstone(item):
+            merged = {**entry, **row}
+            if names_no_successor(merged):
+                return "retired, no successor"
+            return f"superseded->{successor_label(merged)}"
+        val = row.get(key)
+        if val is None and key == "collection_id":
+            val = entry.get("collection_id")   # a registry that could not be read: the stats row still names the id
         return "-" if val is None or val == "" else str(val)
 
-    cells = {n: [_cell(n, key) for _, key in _LIST_COLUMNS] for n in names}
+    cells = [[_cell(i, key) for _, key in _LIST_COLUMNS] for i in shown]
     col_widths = [
-        max(len(label), *(len(cells[n][i]) for n in names))
-        for i, (label, _) in enumerate(_LIST_COLUMNS)
+        max(len(label), *(len(c[idx]) for c in cells))
+        for idx, (label, _) in enumerate(_LIST_COLUMNS)
     ]
     header = f"{'NAME':<{width}}  {'CHUNKS':>6}  {'STORED':>6}  " + "  ".join(
         f"{label:<{w}}" for (label, _), w in zip(_LIST_COLUMNS, col_widths)
     )
     click.echo(header.rstrip())
-    for n in names:
-        line = f"{n:<{width}}  {counts.get(n, 0):>6}  {stored.get(n, 0):>6}  " + "  ".join(
-            f"{cell:<{w}}" for cell, w in zip(cells[n], col_widths)
+    for item, row_cells in zip(shown, cells):
+        entry = item[0]
+        line = f"{_name(item):<{width}}  {entry.get('count', 0):>6}  {_stored(item):>6}  " + "  ".join(
+            f"{cell:<{w}}" for cell, w in zip(row_cells, col_widths)
         )
         click.echo(line.rstrip())
 
@@ -281,14 +330,20 @@ def info_cmd(name: str) -> None:
     """Show details for a single collection."""
     db = _t3()
     cols = db.list_collections()
-    match = next((c for c in cols if c["name"] == name), None)
+    # RDR-229 P4.1 A8: a label names its live row, else its newest tombstone, as the engine resolves it.
+    match = label_row(cols, name)
     if match is None:
         # nexus-sis0m.3: a collection retired by a re-entry job, or renamed on an engine older than 0.1.202, keeps
         # a retired catalog row naming its successor; say where it went. A one-row rename leaves no row.
-        successor = str(_catalog_collection_rows()[0].get(name, {}).get("superseded_by") or "")
+        retired = label_row(_catalog_collection_rows()[0].values(), name) or {}
+        successor = successor_label(retired)
         if successor:
             raise click.ClickException(
                 f"collection {name!r} was renamed to {successor} — use: nx collection info {shlex.quote(successor)}"
+            )
+        if names_no_successor(retired):
+            raise click.ClickException(
+                f"collection {name!r} was retired and names no successor — use: nx collection list --all"
             )
         raise click.ClickException(
             f"collection not found: {name!r} — use: nx collection list "
@@ -325,6 +380,8 @@ def info_cmd(name: str) -> None:
     last_indexed = _latest_document_indexed_at(name)
 
     click.echo(f"Collection:  {match['name']}")
+    if match.get("collection_id") is not None:
+        click.echo(f"ID:          {match['collection_id']}")
     stored_count = match.get("stored_count", match["count"])
     if stored_count != match["count"]:
         click.echo(f"Chunks:      {match['count']} live, {stored_count} stored "
@@ -2061,6 +2118,10 @@ def _reembed_job_error(exc: Exception) -> click.ClickException:
     if reserved is not None:
         return click.ClickException(str(reserved))
     text = str(body.get("error")) if isinstance(body, dict) and body.get("error") else str(exc)
+    if isinstance(exc, RetiredNoSuccessorError):  # a read by label that the engine refused by its by-id body
+        return click.ClickException(str(exc))
+    if (retired := _retired_no_successor_of(code, body, text)) is not None:
+        return click.ClickException(retired_no_successor_message(retired))
     if code == 404 and not _ENGINE_404_MESSAGES.match(text):
         return click.ClickException(
             f"this engine does not serve the re-embed routes ({text}); upgrade it "
@@ -2071,6 +2132,25 @@ def _reembed_job_error(exc: Exception) -> click.ClickException:
     if isinstance(body, dict) and body.get("job_id"):
         return click.ClickException(f"{text} (job {body['job_id']}, {body.get('state', '?')})")
     return click.ClickException(text)
+
+
+_RETIRED_NO_SUCCESSOR_TEXT = re.compile(r"^collection (\S+) was retired and has no successor(?:;|$)")
+
+
+def _retired_no_successor_of(code: object, body: object, text: str) -> str | None:
+    """The collection a re-embed plan or start refused as retired with no successor (engine 0.1.202+), else None.
+
+    The engine answers a plain 409 ``{error, collection}`` with no ``reason`` and no ``job_id``; the only discriminator
+    is the text it builds (``TargetSelection.retiredWithNoSuccessor``: ``collection X was retired and has no
+    successor``, then ``; a retired collection is not re-embedded`` or ``; it cannot be this job's target``). A body
+    with a ``reason`` or a ``job_id`` is some other 409 and is left alone."""
+    if code != 409 or not isinstance(body, dict) or body.get("reason") or body.get("job_id"):
+        return None
+    found = _RETIRED_NO_SUCCESSOR_TEXT.match(text)
+    if found is None:
+        return None
+    named = body.get("collection")
+    return named if isinstance(named, str) and named else found.group(1)
 
 
 def _end_refused_reason(exc: Exception) -> str | None:
@@ -2310,6 +2390,7 @@ def _plan_source(
     """Plan one source: the profile's model, can the engine serve it, the engine's plan, the cap."""
     from nexus.reembed_job import (  # noqa: PLC0415 — deferred to avoid import cycle / CLI startup cost
         effective_token_cap,
+        TARGET_MODEL_VERSION,
         TargetNameError,
         missing_piece,
         target_collection_name,
@@ -2334,7 +2415,9 @@ def _plan_source(
         planned.refusal = f"{name}: {exc}"
         return planned
     try:
-        planned.plan = db.reembed_plan(name, target_collection=target_name)  # type: ignore[attr-defined]
+        planned.plan = db.reembed_plan(  # type: ignore[attr-defined]
+            name, target_collection=target_name, model_version=TARGET_MODEL_VERSION,
+        )
     except Exception as exc:  # noqa: BLE001 — boundary: the engine's refusal is this source's reason
         planned.refusal = f"{name}: {_reembed_job_error(exc).message}"
         return planned
@@ -2375,6 +2458,8 @@ def _reembed_jobs(
     before any write". A re-entry is not planned: the engine's job keeps its own target, cap and flags, so
     ``--keep-source``, ``--force-delete`` and ``--token-cap`` do not reach it (the run says so).
     """
+    from nexus.reembed_job import TARGET_MODEL_VERSION  # noqa: PLC0415 — deferred to avoid import cycle / CLI startup cost
+
     served = db.served_embedding_models()  # type: ignore[attr-defined]
     planned = [_plan_source(db, row, profile, served, token_cap) for row in sources]
     for p in planned:
@@ -2452,6 +2537,7 @@ def _reembed_jobs(
                 token_cap=p.cap,
                 keep_source=keep_source,
                 force_delete=force_delete,
+                model_version=TARGET_MODEL_VERSION,
             )
         except Exception as exc:  # noqa: BLE001 — boundary: one source's refusal must not stop the others
             failures += 1
@@ -2560,19 +2646,30 @@ def _reembed_all(
     )
 
 
-def _kept_tombstoned_job(db: object, name: str, row: dict) -> dict | None:
-    """The newest job on *name* when it ended ``done``/``kept_tombstoned`` and *name* is still superseded by its target."""
+def _kept_tombstoned_job(db: object, name: str, row: dict, reader: object | None = None) -> dict | None:
+    """The newest job on *name* when it ended ``done``/``kept_tombstoned`` and *name* is still superseded by its target.
+
+    "Superseded by its target" is :func:`nexus.reembed_job.superseded_by_target`, the rule ``--all`` uses (RDR-229 P4.1): the engine's
+    ``retired_no_successor`` marker stands for a successor that is gone, so it matches a target with no live row."""
+    from nexus.reembed_job import superseded_by_target  # noqa: PLC0415 — deferred to avoid import cycle / CLI startup cost
+
     try:
         jobs = db.reembed_status()  # type: ignore[attr-defined]
     except Exception:  # noqa: BLE001 — a hint only: an unreadable status leaves the plain refusal
         return None
     newest = next((j for j in jobs if j.get("source_collection") == name), None)
-    if (
-        newest is not None and newest.get("state") == "done" and newest.get("disposition") == "kept_tombstoned"
-        and newest.get("target_collection") == row.get("superseded_by")
-    ):
-        return newest
-    return None
+    if newest is None or newest.get("state") != "done" or newest.get("disposition") != "kept_tombstoned":
+        return None
+    target = str(newest.get("target_collection"))
+    target_rows: dict[str, dict] = {}
+    if reader is not None and row.get("superseded_by") != target:   # the row names no label of its own: the target's row decides
+        try:
+            target_row = reader.get_collection(target)  # type: ignore[attr-defined]
+        except Exception:  # noqa: BLE001 — a hint only: an unreadable target row leaves the plain refusal
+            return None
+        if target_row is not None:
+            target_rows[target] = target_row
+    return newest if superseded_by_target(row, target, target_rows) else None
 
 
 def _reembed_cross_model(
@@ -2592,16 +2689,19 @@ def _reembed_cross_model(
         raise _reembed_job_error(exc) from exc
     if row is None:
         raise click.ClickException(f"collection {name!r} has no catalog row; there is nothing to move.")
-    if row.get("lifecycle_state") == "live" and is_superseded(row) and _kept_tombstoned_job(db, name, row) is not None:
+    if row.get("lifecycle_state") == "live" and is_superseded(row) and _kept_tombstoned_job(db, name, row, reader) is not None:
         raise click.ClickException(
             f"collection {name!r} is the superseded source of a re-embed job that kept it because tombstoned "
             f"documents still held it. Once they are purged or restored, `nx collection re-embed --all` re-enters "
             f"that job; NAME --to MODEL starts new jobs only."
         )
     if row.get("lifecycle_state") != "live" or is_superseded(row):
+        by = ""
+        if is_superseded(row):
+            # the engine's marker for a retired collection with no live successor is not a label (RDR-229 P4.1)
+            by = f", superseded by {successor_label(row)}" if successor_label(row) else ", retired with no successor"
         raise click.ClickException(
-            f"collection {name!r} is not a live, current collection ({row.get('lifecycle_state')}"
-            f"{', superseded by ' + str(row['superseded_by']) if is_superseded(row) else ''}); it is not re-embedded."
+            f"collection {name!r} is not a live, current collection ({row.get('lifecycle_state')}{by}); it is not re-embedded."
         )
     want = profile.get(str(row.get("content_type")))
     if want is None:

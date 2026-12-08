@@ -261,8 +261,8 @@ missing_mvv_needles() {  # <body>: each MVV check predicate that is absent from 
   for needle in \
       'grep -qF "dry-run: 2 job\(s\) would start"' \
       're-embed --all --no-dry-run --yes --wait --token-cap' \
-      "j.get\('source_collection'\)=='\\\$DG_BGE_COLL' and j.get\('state'\)=='done'" \
-      "j.get\('source_collection'\)=='\\\$DG_MVV_NOTE_COLL' and j.get\('state'\)=='done'" \
+      "j.get\('target_collection'\)=='\\\$DG_VOY_COLL' and j.get\('state'\)=='done' and j.get\('disposition'\)=='deleted'" \
+      "j.get\('state'\)=='done' and j.get\('disposition'\)=='deleted' and j.get\('target_collection'\)!='\\\$DG_VOY_COLL'" \
       'dg_mvv_require_gone "\$DG_BGE_COLL"' \
       'dg_mvv_require_gone "\$DG_MVV_NOTE_COLL"' \
       "len\(d\['by_coll'\].get\('\\\$DG_MVV_NOTE_COLL', \[\]\)\) == 1" \

@@ -13,11 +13,12 @@ import org.junit.jupiter.api.TestInstance;
 import java.time.Duration;
 
 /**
- * RDR-229 residual S-7 (nexus-p2m1x.45, R6): the rename route's {@code ids_stable} is true exactly when the rename that answered it was the one-row
- * rename (the id survived), and false when it was the name path (a new id). Walked through the stages the engine really reaches on the rename harness's
- * engine, with REAL renames, read from the route's own answer: in boot 1 (before gate 3 can hold) the name path says false; after the restart, from the
- * latch until the drop move completes, the rename is refused (there is no answer); after the move the one-row rename says true, and a live dip of gate 3
- * (an id index going INVALID) does not turn it back, because the rename path follows the latch row.
+ * RDR-229 residual S-7 (nexus-p2m1x.45, R6): the rename route's {@code ids_stable} is true on every rename that answers, because the one-row rename is
+ * the only rename left (the id survived; P4.0 stage B, nexus-p2m1x.34, retired the name path, whose answer was false: a new id). Walked through the
+ * stages the engine really reaches on the rename harness's engine, with REAL renames, read from the route's own answer: in boot 1 (before gate 3 can
+ * hold) the rename is refused naming the latch (there is no answer); after the restart, from the latch until the drop move completes, it is refused
+ * naming the move (there is no answer); after the move the one-row rename says true, and a live dip of gate 3 (an id index going INVALID) does not
+ * turn it back, because the rename path follows the latch row.
  *
  * <p>The pairing with {@code catalog_epoch}: every rename answer that carries {@code ids_stable} carries {@code catalog_epoch} where {@code /v1/status}
  * says {@code catalog_epoch_available}, and where it does not carries {@code ids_stable} with no {@code catalog_epoch} key (omitted, never null).
@@ -58,9 +59,9 @@ class Rdr229P37IdsStableTest {
     @Test
     void idsStableFollowsThePathTheRenameTook_andAPairedCatalogEpochTravelsWithIt() throws Exception {
         var before = renameOne("ids-a", "idsa");
-        assertThat(before.status()).as("before gate 3 the rename is the name path: " + before).isEqualTo(200);
-        assertThat(engine.body(before).path("ids_stable").asBoolean(true)).as("a new id: not stable").isFalse();
-        assertThat(engine.body(before).has("collection_id")).as("the route still names the renamed row").isTrue();
+        assertThat(before.refused()).as("before gate 3 there is no rename, so no ids_stable at all: " + before).isTrue();
+        assertThat(before.missing()).isEqualTo("gate3_latch");
+        assertThat(engine.body(before).has("ids_stable")).as("a refusal carries no ids_stable").isFalse();
 
         engine.workerAtBoot(false);
         engine.restart();   // boot 2: gate 3 latches, the drop move registers, and with no worker it cannot run

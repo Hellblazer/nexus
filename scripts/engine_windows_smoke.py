@@ -144,6 +144,9 @@ _CHANGESET_ID_RE = re.compile(r'<changeSet\b[^>]*?\bid="([^"]+)"')
 #: RDR-229 P3.5b's CONTINUE-gated changesets (vectors-078 and vectors-084), one id a line, kept equal to the changelog by
 #: tests/test_rdr229_p35b_continue_list.py. Absent on a tree without P3.5b, where it adds nothing.
 P35B_CONTINUE_LIST: Path = Path(__file__).resolve().parents[1] / "service" / "src" / "main" / "resources" / "db" / "rdr229" / "p35b-continue-changesets.txt"
+#: RDR-229 P4.1 A1's VALIDATE changesets (vectors-088-13 to -19 and -21), same format, kept equal to the changelog by
+#: tests/test_rdr229_p41_continue_list.py and read by the Java fresh-walk census too (nexus-p2m1x.35). Absent on a tree without A1.
+P41_CONTINUE_LIST: Path = P35B_CONTINUE_LIST.with_name("p41-continue-changesets.txt")
 
 
 def continue_list_ids(path: Path) -> list[str]:
@@ -155,14 +158,22 @@ def continue_list_ids(path: Path) -> list[str]:
     return [line for line in lines if line and not line.startswith("#")]
 
 
-FRESH_BOOT_PENDING: dict[str, str] = {
-    "collections-001-2": "the live-tuple unique index waits for the rdr229-reown-repo-stems-from-curator move "
-                         "(RDR-229 P3.8), which runs after the first boot; applied on a later boot",
-    "aspects-006-2": "the document_aspects unique doc_id index waits for the rdr229-stamp-document_aspects move "
-                     "(nexus-8ps97), which runs after the first boot; applied on a later boot",
-    **{cid: "P3.5b: CONTINUE-gated on the gate 3 state a fresh install reaches after its first boot; retried at every boot"
-       for cid in continue_list_ids(P35B_CONTINUE_LIST)},
-}
+def fresh_boot_pending(p35b_list: Path, p41_list: Path) -> dict[str, str]:
+    """The allowlist: the two hand entries plus every id of the two CONTINUE list files, each with its reason."""
+    return {
+        "collections-001-2": "the live-tuple unique index waits for the rdr229-reown-repo-stems-from-curator move "
+                             "(RDR-229 P3.8), which runs after the first boot; applied on a later boot",
+        "aspects-006-2": "the document_aspects unique doc_id index waits for the rdr229-stamp-document_aspects move "
+                         "(nexus-8ps97), which runs after the first boot; applied on a later boot",
+        **{cid: "P3.5b: CONTINUE-gated on the gate 3 state a fresh install reaches after its first boot; retried at every boot"
+           for cid in continue_list_ids(p35b_list)},
+        **{cid: "P4.1 A1: its VALIDATE waits, behind a CONTINUE precondition, for its table's rdr229-stamp-* move, which completes "
+                "after the first boot; retried at every boot"
+           for cid in continue_list_ids(p41_list)},
+    }
+
+
+FRESH_BOOT_PENDING: dict[str, str] = fresh_boot_pending(P35B_CONTINUE_LIST, P41_CONTINUE_LIST)
 
 
 def changeset_ids(changelog_dir: Path) -> set[str]:
@@ -338,6 +349,43 @@ def wait_completion(
             f"/v1/status has no rdr229_completion after {timeout_s}s: the completion work did not start; "
             f"log tail:\n{_tail(log, 1500)}"
         )
+
+
+#: RDR-229 P4.0's boot floor: the same bound as the local-service gate's NX_GATE_FLOOR_WAIT_S (b0f116051e).
+BOOT_FLOOR_WAIT_S = 240
+
+
+def boot_floor_block(text: str) -> dict | None:
+    """The ``boot_floor`` block of a ``/v1/status`` body (``{"held":bool,"missing":[names]}``), or None when absent."""
+    try:
+        body = json.loads(text)
+    except ValueError:
+        return None
+    block = body.get("boot_floor") if isinstance(body, dict) else None
+    return block if isinstance(block, dict) else None
+
+
+def wait_boot_floor(
+    http: Http, base: str, auth: dict[str, str], log: Path, *, timeout_s: int, sleep: Callable[[float], None]
+) -> int:
+    """nexus-p2m1x.35: a fresh engine answers /health and serves migration-only until gate 3 latches and the name-key drop
+    move completes, refusing every collection-scoped route (the embed is one) with a 503 ``boot_floor``. Poll ``/v1/status``
+    once a second until ``boot_floor.held`` is true, bounded; a floor that never lifts fails here naming what it waits for.
+    Returns the polls it took."""
+    waited = 0
+    while True:
+        status, text = http.get(f"{base}/v1/status", auth)
+        block = boot_floor_block(text) if status == 200 else None
+        if block is not None and block.get("held") is True:
+            return waited
+        if waited >= timeout_s:
+            seen = block if block is not None else f"HTTP {status}: {text[:200]!r}"
+            raise SmokeError(
+                f"the engine's boot floor did not lift within {timeout_s}s on a fresh store (boot_floor: {seen}); "
+                f"log tail:\n{_tail(log, 1500)}"
+            )
+        sleep(1)
+        waited += 1
 
 
 def check_embedding(text: str) -> int:
@@ -649,6 +697,7 @@ def run(
     keep: bool = False,
     health_timeout_s: int = 120,
     completion_timeout_s: int = COMPLETION_WAIT_S,
+    boot_floor_timeout_s: int = BOOT_FLOOR_WAIT_S,
     fresh_boot_pending: Mapping[str, str] = FRESH_BOOT_PENDING,
 ) -> None:
     declared = changeset_ids(changelog_dir)
@@ -737,6 +786,11 @@ def run(
             raise SmokeError(f"/version returned {status}: {text[:200]!r}")
         emit(f"SMOKE version: {check_version(text, len(applied))}")
 
+        t_floor = time.monotonic()
+        polls = wait_boot_floor(http, base, auth, log, timeout_s=boot_floor_timeout_s, sleep=sleep)
+        emit(f"SMOKE boot floor: held after {time.monotonic() - t_floor:.1f}s ({polls} poll(s) at 1s; "
+             f"{time.monotonic() - t0:.1f}s after the engine started)")
+
         status, text = http.post_json(f"{base}/v1/vectors/embed", auth, {"model": EMBED_MODEL, "texts": [EMBED_TEXT]})
         if status != 200:
             raise SmokeError(f"/v1/vectors/embed returned {status}: {text[:300]!r}; log tail:\n{_tail(log, 1500)}")
@@ -803,6 +857,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     p.add_argument("--keep", action="store_true")
     p.add_argument("--health-timeout", type=int, default=120)
     p.add_argument("--completion-timeout", type=int, default=COMPLETION_WAIT_S)
+    p.add_argument("--boot-floor-timeout", type=int, default=BOOT_FLOOR_WAIT_S)
     p.add_argument("--no-model-download", action="store_true", help="fail instead of fetching a missing model")
     args = p.parse_args(argv)
     model_root = args.model_root or (Path.home() / ".cache" / "nexus" / "onnx_models")
@@ -817,7 +872,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             changelog_dir=args.changelog_dir, workdir=args.workdir, platform=sm.Platform.current(),
             runner=sm.Runner(), launcher=ProcessLauncher(), http=UrllibHttp(), base_env=os.environ,
             keep=args.keep, health_timeout_s=args.health_timeout,
-            completion_timeout_s=args.completion_timeout,
+            completion_timeout_s=args.completion_timeout, boot_floor_timeout_s=args.boot_floor_timeout,
         )
     except SmokeError as exc:
         print(f"SMOKE FAILED: {exc}", file=sys.stderr)

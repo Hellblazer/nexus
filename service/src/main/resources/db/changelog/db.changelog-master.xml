@@ -2396,6 +2396,15 @@
     <include file="db/changelog/vectors-071-collection-id-restamp.xml"/>
 
     <!--
+        Bead nexus-p2m1x.34 (RDR-229 P4.0, option C of nexus-p2m1x.48): a stamp move over empty tables registers complete in the walk (nexus.data_move_complete_on_empty), so a fresh
+        install's first walk reaches the P3.5b changesets below (vectors-078, vectors-084) and the engine reaches gate 3 and the name-key drop move in its first process, with no restart.
+        A store with rows keeps today's path. ORDER: after vectors-070 (the stamp moves and the owner-read policies the emptiness read needs) and vectors-071, before vectors-078 and
+        vectors-084, whose CONTINUE gates read the moves' completed_at and the CHECKs' convalidated. DATA EFFECT: completed_at on stamp moves over empty tables; their CHECKs validated;
+        no user-data row written. See the included file's header (caveats 1 and 2, the switch).
+    -->
+    <include file="db/changelog/vectors-087-rdr229-complete-on-empty.xml"/>
+
+    <!--
         Bead nexus-p2m1x.17 (RDR-229 P3.1, linda's ruling): nexus.catalog_reconcile_commit refuses a staged present row whose physical_collection has no
         registry row (reason unregistered_collection, no tumbler), as it refuses a path outside the owner root, and commits the other rows; without it the
         write fails catalog_documents_physical_collection_id_check (23514) and the whole commit fails write_failed. The CHECK is not loosened. One
@@ -2571,6 +2580,72 @@
         See the included file's header.
     -->
     <include file="db/changelog/aspects-006-doc-id-unique-index.xml"/>
+
+    <!--
+        Bead nexus-p2m1x.36 (RDR-229 P4.2, D5): catalog-054-1 drops nexus.catalog_collections.legacy_grandfathered and nexus.idx_catalog_collections_legacy.
+        A preCondition with onFail="CONTINUE" onError="CONTINUE" (RDR-246 rule 3): the stamp move rdr229-stamp-catalog_collections has completed or the
+        registry holds no row, so a fresh install drops at its first boot and an upgraded one at the first boot after the move; a skip records nothing
+        and is retried at every boot. HELD in scripts/release-holds.txt until every Phase 3 bead is deployed on both production tenants. DATA EFFECT: drops the column
+        with its values (irreversible for an older row's value), no row changes. After aspects-006, before the grants-nexus-svc.xml runAlways block. See the included file's header.
+    -->
+    <include file="db/changelog/catalog-054-drop-legacy-grandfathered.xml"/>
+
+    <!--
+        Bead nexus-p2m1x.35 (RDR-229 P4.1 step 0, A1): the id twins' NULL guard. vectors-088-1 to -10 add CHECK (<id> IS NOT NULL) NOT VALID to every table whose name
+        column was NOT NULL (chunks and taxonomy_centroids have theirs); -11 and -12 register the two chunk-family validation moves (rdr229-p41-idnn-<table>); -13 to -20
+        are CONTINUE changesets that validate the others once their stamp label has completed; -21 validates the registry's superseded_by_id CHECK the same way. DATA EFFECT:
+        two rows added to nexus.data_moves; no row of any table changes at boot. After catalog-054, before the grants-nexus-svc.xml runAlways block. See the included file's header.
+    -->
+    <include file="db/changelog/vectors-088-rdr229-p41-id-not-null.xml"/>
+
+    <!--
+        Bead nexus-p2m1x.35 (RDR-229 P4.1 step 0, A2): nexus.partition_ensure_leaf finds the id key on the parent whether it is a UNIQUE or a PRIMARY KEY constraint (vectors-073-1's body, the
+        existence check widened), so a leaf made after taxonomy_centroids' key is promoted to a primary key (P4.1 step 4) gets no second unique index. Function definition only. DATA EFFECT: none.
+        After vectors-088, before the grants-nexus-svc.xml runAlways block. See the included file's header.
+    -->
+    <include file="db/changelog/vectors-089-rdr229-p41-leaf-promoted-key.xml"/>
+
+    <!--
+        Bead nexus-p2m1x.35 (RDR-229 P4.1 step 0, A3a): the W-B triggers. vectors-090-1 to -15, one changeset per table, create a BEFORE INSERT OR UPDATE row trigger on each of the 15 tables
+        that carry a collection name column (aspect_extraction_queue, retired, guarded as vectors-088-10 is) that sets the name from the registry by id, so a writer can write the id only. A
+        plain changeset on every table, the chunk family included (vectors-079-1's precedent; never CONTINUE). DATA EFFECT: none. Function and trigger definitions; no row of any table is read
+        or written. After vectors-089, before the grants-nexus-svc.xml runAlways block. See the included file's header.
+    -->
+    <include file="db/changelog/vectors-090-rdr229-p41-name-from-id-triggers.xml"/>
+
+    <!--
+        Bead nexus-kp0xx: service-tokens-008-1 widens chk_service_tokens_scope to admit 'board-read', the credential that reads the threads
+        board and the ask answer records (GET /v1/memory/list, /get, /all; projects threads and asks). DDL only (one DROP CONSTRAINT and one ADD
+        CONSTRAINT), no row touched. After vectors-090, before the grants-nexus-svc.xml runAlways block. See the included file's header.
+    -->
+    <include file="db/changelog/service-tokens-008-board-read-scope.xml"/>
+
+    <!--
+        Bead nexus-p2m1x.37 (RDR-229 P4.3; Sam's ruling 2026-12-05, ask rdr229-p43-engine-reads): vectors-091-1 adds nexus.reembed_jobs.source_embedding_model
+        (nullable TEXT, the job's source model, filled by the engine at job start), and vectors-091-2 REGISTERS the data move rdr229-reembed-source-model
+        that backfills it on older rows, from the source's registry row or, where that row is gone, from its conformant name once, at migration time.
+        DATA EFFECT: none at boot (a nullable column, one INSERT into nexus.data_moves). After vectors-068 and vectors-070 (the columns and the owner-read policy
+        the move needs) and after vectors-090, before the grants-nexus-svc.xml runAlways block. See the included file's header.
+    -->
+    <include file="db/changelog/vectors-091-reembed-source-model.xml"/>
+
+    <!--
+        Bead nexus-p2m1x.35 (RDR-229 P4.1 phase C, round 4): vectors-092-1 redefines nexus.rdr229_restamp so its orphan-probe loop skips a row whose name column the live
+        table no longer has (after the P4.1 drop move the four chunk-family tables have none; a NOT VALID listed CHECK of one raised 42703 on the dropped column), and so it
+        refuses, naming the CHECK to validate, when the table has lost any name column. Function
+        definition only. DATA EFFECT: none. A plain changeset, not part of the drop move's on_complete. After vectors-090 and vectors-091 (the P4.3 reembed changeset), before the grants-nexus-svc.xml runAlways block.
+        The number is K6's: renumbered at merge if the stage B branches land a changeset first. See the included file's header.
+    -->
+    <include file="db/changelog/vectors-092-rdr229-p41-restamp-dropped-column.xml"/>
+
+    <!--
+        Bead nexus-p2m1x.35 (RDR-229 P4.1, Phase B; Sam's ruling 2026-12-05, ask rdr229-p41-arming, option 2): vectors-093-1 creates nexus.irreversible_move_arms, the table an operator
+        writes an arm row into, after taking a restore point, before the P4.1 drop move may register on an install whose deploy sets NX_IRREVERSIBLE_MOVE_ARM_REQUIRED. Ships
+        inert (Sam's ruling 2026-12-06, ask p41-hold-093-for-0208): the drop cannot register while NamePathRetired.PRESENT is false, and
+        scripts/release-holds.txt holds that constant at false until the cloud's deploy config has the setting on. DATA EFFECT: none; one empty table. After vectors-091 (vectors-092 is the
+        restamp changeset of Phase C, which lands with this one), before the grants-nexus-svc.xml runAlways block. See the included file's header.
+    -->
+    <include file="db/changelog/vectors-093-rdr229-p41-arming.xml"/>
 
     <!--
         Consolidated nexus_svc DML grants (bead nexus-net63) — runAlways="true".

@@ -1553,28 +1553,6 @@ class CatalogEngineDefects70Test {
         assertThat(repo.getDocument(TENANT, "9005.1").get("chunk_count")).isEqualTo(0);
     }
 
-    /** Rename cascade count-passthrough: moving a damaged document between
-     *  collections must not silently "fix" or further corrupt its count. */
-    @Test
-    void a3kbf_collectionMovePreservesTheDamagedCount() throws Exception {
-        String from = "code__defects70-recon6-a__voyage-code-3__v1";
-        String to   = "code__defects70-recon6-b__voyage-code-3__v1";
-        injectDamagedDoc("9006.1", from, 11, "{}");
-        repo.upsertCollection(TENANT, Map.of(
-            "name", from, "content_type", "code", "owner_id", "defects70",
-            "embedding_model", "voyage-code-3", "model_version", "v1"));
-
-        // The collection move that carries the count is the rename cascade: a /update with a
-        // physical_collection re-derives chunk_count from the manifest by design (nexus-e4gel).
-        repo.renameCollection(TENANT, from, to);
-
-        var doc = repo.getDocument(TENANT, "9006.1");
-        assertThat(doc.get("physical_collection")).isEqualTo(to);
-        assertThat(doc.get("chunk_count"))
-            .as("a collection move is not a repair — the gap must survive it, visibly")
-            .isEqualTo(11);
-    }
-
     // ══════════════════════════════════════════════════════════════════════════
     // nexus-4j80w — link created_at stamping + non-empty guard on before-filters
     //

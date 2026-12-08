@@ -153,8 +153,21 @@ things to avoid carefully; they are impossible.
    the CI board adapter's default branches are develop and main, so `board/ci/nexus-main--done`
    is the other topic). It
    posts one `kind=sha` row per completed run set of a sha, after the last push
-   run for it completes, with body `{state: concluded, sha, runs, n, url}`;
-   each `runs` entry is `[run, attempt, workflow, conclusion]` with GitHub's
+   run for it completes, with body `{state: concluded, sha, runs, n, url}`.
+   A failure does not wait for that: when a push run completes, another run of
+   the sha is still unfinished (queued behind a concurrency group, as the Windows
+   rehearsal can be for an hour) and the runs that have completed already fold
+   to failure, the adapter posts an earlier row on the same topic with body
+   `{state: failing, sha, runs, n, url}`, `outcome=failure` (and
+   `branch_outcome=failure` when that switch is on), and the unfinished runs in
+   `runs` with a null conclusion. The owner stamper and `nx ci check-hold` act on
+   it as on any red `--done` row, so the hold starts when the run fails, not when
+   the last sibling finishes. A `failing` row is not a settled sha: the full
+   `concluded` row still follows under its own nonce once every run completes,
+   and a second failing run (or a failing rerun attempt) posts another
+   `failing` row, while a sibling that merely completes later posts none that
+   differs. A sha whose finished runs are all green so far posts nothing early.
+   Each `runs` entry is `[run, attempt, workflow, conclusion]` with GitHub's
    own conclusion (nexus-1d6pz.11.1; rows from before it hold `[run, attempt]`
    pairs and no conclusion), and `n` is the number of runs, which is more than
    `len(runs)` when the body cap dropped trailing entries. Completed includes
@@ -186,6 +199,13 @@ things to avoid carefully; they are impossible.
    you expect the run to be done, read the check runs once. A redelivered
    webhook for the same run set posts nothing new; a rerun (a new attempt)
    posts a new row (conexus-5wjs, nexus-1d6pz.2).
+   A subscriber therefore sees up to two notices for one sha, a `failing`
+   row and then the `concluded` one. `nx ci wait <sha>` exits on the first
+   `--done` row for the sha, so on a red it now exits at the `failing` row, with
+   the same failure exit code, and its line shows the unfinished runs as
+   `unknown`; a wait started after the `concluded` row reads that row. Read the
+   check runs, or wait for the `concluded` row, when you need the other runs'
+   results. (conexus PR #760, live 2026-12-04.)
 
    The wake for your own push, end to end (nexus-1d6pz.11). After `PUSH_OK`,
    `scripts/git-push-develop.sh` prints two `PUSH_WAIT` lines on stderr, one

@@ -53,13 +53,18 @@ from nexus.db.gateway_backoff import (
     _EMBED_WRITE_504_BACKOFF_FLOOR_S,
     _GATEWAY_RETRY_CODES,
     _GATEWAY_RETRY_SLEEPS,
+    boot_floor_is_permanent,
+    boot_floor_schedule,
     _is_embed_server_side_write_path,
     is_non_idempotent_sweep_path,
 )
 from nexus.db.client_identity import client_identity_headers
 from nexus.db.expire_sweep import ExpireIncompleteError, ExpireReport, RetiredNote, sweep_expired  # noqa: F401 — the report types are re-exported: callers import them from here
-from nexus.collection_errors import chunk_key_refused_error_from_body, superseded_write_error_from_body
+from nexus.collection_errors import RetiredNoSuccessorError, chunk_key_refused_error_from_body, retired_no_successor_error_from_body, superseded_write_error_from_body
+from nexus.db.engine_errors.vector_errors import VectorServiceError  # noqa: F401 — defined in a leaf module so collection_errors can subclass it; re-exported here
+from nexus.db.rows.registry_rows import by_label, is_tombstone, label_rows_map, row_key
 from nexus.db.engine_reasons import (
+    BOOT_FLOOR_REASON,
     QUARANTINE_RESTORE_BUSY_REASON,
     RENAME_BUSY_REASON,
     UNREGISTERED_COLLECTION_REASON,
@@ -1566,6 +1571,22 @@ def _error_body(exc: Any) -> bytes:
         return b""
 
 
+def _peek_error_body(exc: Any) -> bytes:
+    """An ``HTTPError``'s body as :func:`_error_body` reads it, with the stream put back so the caller that gets the
+    exception raised still reads the same bytes (RDR-229 P4.0 reads the reason of every 503 before deciding to raise)."""
+    raw = _error_body(exc)
+    try:
+        import io  # noqa: PLC0415 — deferred import — branch-local
+
+        buf = io.BytesIO(raw)
+        # HTTPError delegates read() to its file once and caches the bound method on itself, so the cached one is replaced too.
+        exc.fp = exc.file = buf
+        exc.read = buf.read
+    except Exception:  # noqa: BLE001 — a body that cannot be put back was already unreadable to the caller
+        pass
+    return raw
+
+
 def _request(
     method: str, path: str, *, tenant: str, timeout: float, body: dict | None
 ) -> Any:
@@ -1620,7 +1641,12 @@ def _request(
     def _once_with_gateway_retry() -> Any:
         slept_until: float | None = None
         sent_to = ""  # the endpoint the previous attempt reached
-        for i, delay in enumerate((*_GATEWAY_RETRY_SLEEPS, None)):
+        schedule: tuple[float | None, ...] = (*_GATEWAY_RETRY_SLEEPS, None)
+        on_floor_schedule = False   # RDR-229 P4.0: a boot_floor 503 swaps in the longer, Retry-After-paced schedule once
+        i = -1   # the index into schedule, and the attempt count the log lines show less one
+        while True:
+            i += 1
+            delay = schedule[i]
             # nexus-v1929: another process's 503 holds this one too, before every send.
             _prefetched_endpoint.value = None  # a pair left by an interrupted attempt is not this one's
             if (
@@ -1636,6 +1662,16 @@ def _request(
                     method, path, tenant=tenant, timeout=timeout, body=body
                 )
             except urllib.error.HTTPError as exc:
+                floor_body = _peek_error_body(exc) if exc.code == 503 else b""
+                reason = gateway_hold.reason_from_body(floor_body) if exc.code == 503 else None
+                if reason == BOOT_FLOOR_REASON and boot_floor_is_permanent(floor_body):
+                    raise   # RDR-229 P4.0: the engine names a cause no wait lifts (pg_background); the typed error carries it to the CLI
+                if reason == BOOT_FLOOR_REASON and not on_floor_schedule and not no_auto_retry:
+                    # RDR-229 P4.0: the engine is serving migration-only for a bounded while; keep asking at its Retry-After.
+                    schedule = boot_floor_schedule(parse_retry_after(exc.headers))
+                    on_floor_schedule, i = True, 0
+                    delay = schedule[0]
+                    _log.warning("vector_boot_floor_wait", path=path, note="engine boot floor: waiting for it to lift")
                 if exc.code not in _GATEWAY_RETRY_CODES or delay is None or no_auto_retry:
                     raise
                 sent_to = _attempt_url()
@@ -1654,7 +1690,7 @@ def _request(
                     # about one tenant, not the edge, so it holds no one else.
                     sleep_s = gateway_hold.record_503(
                         sleep_s, retry_after=parse_retry_after(exc.headers), url=sent_to,
-                        reason=gateway_hold.reason_from_body(_error_body(exc)),
+                        reason=reason,
                     )
                 _log.warning(
                     "vector_gateway_retry_embed_write_504" if floored else "vector_gateway_retry",
@@ -1668,7 +1704,6 @@ def _request(
             else:
                 gateway_hold.record_success(url=_attempt_url())
                 return result
-        raise AssertionError("unreachable")  # loop always returns or raises
 
     try:
         return _once_with_gateway_retry()
@@ -2066,6 +2101,10 @@ def _post(path: str, body: dict, *, tenant: str = "default", timeout: float = 12
         _key_refused = chunk_key_refused_error_from_body(e.code, err)
         if _key_refused is not None:
             raise _key_refused from e
+        # RDR-229 R7: a read by label of a retired collection that names no successor (the same body, no successor).
+        _retired = retired_no_successor_error_from_body(e.code, err)
+        if _retired is not None:
+            raise _retired from e
         # nexus-8ooxn: a 401/403 body can echo the rejected credential;
         # redact where it enters the message so every renderer sees it gone.
         msg = f"POST {path} → HTTP {e.code}: {redact_credentials(str(err.get('error', err)))}"
@@ -2199,6 +2238,9 @@ def _get(path: str, *, tenant: str = "default", timeout: float = 30) -> Any:
             err = json.loads(body_bytes)
         except Exception:  # noqa: BLE001 — error-body decode is best-effort; fall back to raw bytes
             err = {"error": body_bytes.decode(errors="replace")}
+        _retired = retired_no_successor_error_from_body(e.code, err)
+        if _retired is not None:  # RDR-229 R7: see _post
+            raise _retired from e
         msg = f"GET {path} → HTTP {e.code}: {redact_credentials(str(err.get('error', err)))}"
         _unregistered = _unregistered_collection_message(e.code, err)
         if _unregistered:
@@ -2738,44 +2780,6 @@ def _take_embeddings(envelope: dict, payload: Any) -> None:
         decoded.append(raw)
     envelope["embedding_dim"] = dim
     envelope["result_embeddings"] = decoded
-
-
-class VectorServiceError(RuntimeError):
-    """Raised when the vector service returns an error.
-
-    ``code`` carries the HTTP status when the failure was an HTTP error
-    response (404 from an older service JAR, 422 model-unavailable, ...);
-    ``None`` for transport-level failures. Callers use it for
-    deployment-skew fallbacks (RDR-156 P3: /stats absent on a pre-catalog-005
-    JAR → fall back to /collections + /count).
-    """
-
-    def __init__(
-        self,
-        message: str,
-        *,
-        code: int | None = None,
-        edge_refusal: bool = False,
-        reason: str | None = None,
-        engine_body: dict | None = None,
-    ) -> None:
-        super().__init__(message)
-        self.code = code
-        #: The engine's decoded error body when it sent a JSON object, else
-        #: ``None``. A typed error carries fields beyond ``reason`` that a caller
-        #: acts on (``nothing_moved`` / ``audit_ids`` on the restore verb's
-        #: ``quarantine_restore_busy`` 503, nexus-wbfpw.55); a caller reads them
-        #: with ``.get`` since an older engine sends none of them.
-        self.engine_body = engine_body
-        #: nexus-bgvnx: the engine's stable machine-readable ``reason`` from a
-        #: typed error body (``unregistered_collection`` on the 422 for a
-        #: collection with no catalog row); ``None`` when the body carried
-        #: none, which includes every engine that predates the field.
-        self.reason = reason
-        #: nexus-1jtob: True when the EDGE (AWS ALB/WAF) generated this
-        #: response and the application never saw the request. Deterministic
-        #: in the request body — a caller must not retry it.
-        self.edge_refusal = edge_refusal
 
 
 class SensitivityExcludeUnavailable(VectorServiceError):
@@ -3387,7 +3391,9 @@ def is_live_collection_row(row: Any) -> bool:
     # nexus-4w07i: a rename's old name keeps lifecycle 'live' as a tombstone
     # with superseded_by naming its successor; it is not a routing target
     # even when it holds chunks. An engine that predates the key omits it.
-    if row.get("superseded_by"):
+    # RDR-229 P4.1 A8: "names a successor" reads the successor's id where the engine sends it, and the text (a label, or the engine's
+    # fixed retired_no_successor marker, both non-empty) otherwise.
+    if is_tombstone(row):
         return False
     return row.get("lifecycle_state", "live") == "live"
 
@@ -3685,7 +3691,7 @@ class HttpVectorClient:
         """
         names = list(dict.fromkeys(collections))
         if self._row_resolver is None and self._tenant != _process_default_tenant():
-            listing = {row.get("name"): row for row in self.list_collections(routing=True)}
+            listing = label_rows_map(self.list_collections(routing=True))
             return {
                 n: row if (row := listing.get(n)) is not None and "content_type" in row else None
                 for n in names
@@ -5198,6 +5204,9 @@ class HttpVectorClient:
     def get_by_id(self, collection: str, doc_id: str, *, sensitivity: Sensitivity) -> dict | None:
         """Fetch a single chunk by ID.
 
+        A collection retired with no live successor raises :class:`~nexus.collection_errors.RetiredNoSuccessorError`
+        (RDR-229 R7): that is not a missing chunk, so it is not read as one.
+
         ``sensitivity`` (RDR-243 Phase 2, nexus-rfvyy.7.8; see :meth:`search`): under ``exclude`` a chunk with a
         live sensitive owner is absent from the engine's answer and this returns ``None``. A refusal
         (:class:`SensitivityExcludeUnavailable`) is raised BEFORE the request, outside the ``try`` below that reads
@@ -5216,6 +5225,8 @@ class HttpVectorClient:
         self._stamp_sensitivity(request, sensitivity)
         try:
             result = _post("/v1/vectors/store-get", request, tenant=self._tenant)
+        except RetiredNoSuccessorError:
+            raise  # RDR-229 R7: a read of a retired collection with no live successor is refused, never "no such chunk"
         except VectorServiceError:
             return None
 
@@ -6088,19 +6099,67 @@ class HttpVectorClient:
 
     _REEMBED = "/v1/vectors/reembed"
 
-    def reembed_plan(self, source_collection: str, *, target_collection: str | None = None) -> dict:
+    def _reembed_accepts_model_version(self) -> bool:
+        """Does the serving engine take ``model_version`` on the plan and start bodies (RDR-229 P4.3)?
+
+        True only when ``GET /version``'s ``release_version`` parses to at or above
+        :data:`~nexus.catalog.engine_writes.floors.REEMBED_MODEL_VERSION_MIN_ENGINE_VERSION`. An older engine answers an unknown
+        field 400, so any other answer (an unreadable engine, a null release on a tree-built one) is False and the client sends
+        the body it always sent. A release that was read is remembered for the life of this client; an unreadable one is asked again.
+        """
+        known = getattr(self, "_reembed_mv_accepted", None)
+        if known is not None:
+            return known
+        from nexus.catalog.engine_writes.floors import REEMBED_MODEL_VERSION_MIN_ENGINE_VERSION  # noqa: PLC0415 — deferred: rare, branch-local
+        from nexus.engine_version import parse_engine_version  # noqa: PLC0415 — leaf module, deferred with the rest
+
+        try:
+            info = _get("/version", tenant=self._tenant, timeout=10.0)
+        except Exception as exc:  # noqa: BLE001 — advisory read: "cannot tell" sends no field
+            _log.debug("reembed_model_version_probe_unread", error=str(exc))
+            return False
+        release = parse_engine_version(info.get("release_version")) if isinstance(info, dict) else None
+        if release is None:
+            return False
+        self._reembed_mv_accepted = release >= REEMBED_MODEL_VERSION_MIN_ENGINE_VERSION
+        return self._reembed_mv_accepted
+
+    def _reembed_post(self, path: str, body: dict[str, Any], model_version: int | None) -> dict:
+        """POST a re-embed plan or start body, with ``model_version`` when the engine takes it.
+
+        The version floor is a prediction, so it is not the only guard: an engine that answers the field with the 400 an
+        engine that predates it sends (``unknown field model_version``) gets the same body once more without it, and the
+        refusal is remembered for the life of this client so the next call does not send it either. A 400 about the VALUE
+        (``model_version must be a positive integer``), or any other failure, is raised as it came.
+        """
+        if model_version is None or not self._reembed_accepts_model_version():
+            return _post(path, body, tenant=self._tenant)
+        try:
+            return _post(path, {**body, "model_version": int(model_version)}, tenant=self._tenant)
+        except VectorServiceError as exc:
+            if exc.code != 400 or "unknown field model_version" not in str(exc):
+                raise
+            _log.info("reembed_model_version_refused_retrying_without", path=path)
+            self._reembed_mv_accepted = False
+            return _post(path, body, tenant=self._tenant)
+
+    def reembed_plan(
+        self, source_collection: str, *, target_collection: str | None = None, model_version: int | None = None,
+    ) -> dict:
         """POST /v1/vectors/reembed/plan: what a job on ``source_collection`` would do, writing nothing.
 
         ``target_collection`` is the conformant name the engine registers when no live sibling of the
         source's ``(content_type, owner_id)`` carries the profile model; it is ignored when one does, and it
-        goes on the start request too. Returns the plan as the engine sends it (counts, token estimate,
+        goes on the start request too. ``model_version`` is the version a registered target gets; it is sent only to an engine
+        that takes it (:meth:`_reembed_accepts_model_version`), and an older engine reads it off ``target_collection``.
+        Returns the plan as the engine sends it (counts, token estimate,
         target and what would happen to it); 409 raises :class:`VectorServiceError` with the engine's
         reason, naming the holding job when a job holds the source.
         """
         body: dict[str, Any] = {"source_collection": source_collection}
         if target_collection:
             body["target_collection"] = target_collection
-        return _post(f"{self._REEMBED}/plan", body, tenant=self._tenant)
+        return self._reembed_post(f"{self._REEMBED}/plan", body, model_version)
 
     def reembed_start(
         self,
@@ -6110,11 +6169,13 @@ class HttpVectorClient:
         token_cap: int | None = None,
         keep_source: bool = False,
         force_delete: bool = False,
+        model_version: int | None = None,
     ) -> dict:
         """POST /v1/vectors/reembed/jobs: start the job (201, the job row).
 
         ``keep_source``, ``force_delete`` and ``token_cap`` are stored on the job row, so the runner and a
-        later re-entry honour them with no client. ``token_cap`` is omitted when ``None`` (no cap). A resent
+        later re-entry honour them with no client. ``token_cap`` is omitted when ``None`` (no cap). ``model_version`` is the
+        version a registered target gets, sent only to an engine that takes it (see :meth:`reembed_plan`). A resent
         start finds the source's lock and answers 409 naming the existing job.
         """
         body: dict[str, Any] = {
@@ -6126,7 +6187,7 @@ class HttpVectorClient:
             body["target_collection"] = target_collection
         if token_cap is not None:
             body["token_cap"] = int(token_cap)
-        return _post(f"{self._REEMBED}/jobs", body, tenant=self._tenant)
+        return self._reembed_post(f"{self._REEMBED}/jobs", body, model_version)
 
     def reembed_reenter(self, source_collection: str) -> dict:
         """POST /v1/vectors/reembed/jobs for a ``kept_tombstoned`` source: re-enter the job that kept it (201, its row).
@@ -6200,6 +6261,8 @@ class HttpVectorClient:
         "content_type", "owner_id", "embedding_model", "lifecycle_state", "superseded_by",
         # RDR-229 P2.2: kept when the listing sends them (collection_id is P3.1's).
         "collection_id", "model_version", "dimension",
+        # RDR-229 P4.1 A8 (ledger L1): the successor's id, where the engine sends it (absent on a live row and on an older engine).
+        "superseded_by_id",
     )
 
     def list_collections(
@@ -6336,24 +6399,28 @@ class HttpVectorClient:
         routing_form = bool(stats) and not any(
             isinstance(r, dict) and ("count" in r or "dim" in r) for r in stats
         )
-        merged: dict[str, dict] = {}
+        # RDR-229 P4.1 A8 (ledger L1): a row is keyed by its collection_id when the engine sends one, so a tombstone and a live row of one
+        # label (label reuse) are two entries; a row with no id keys by name, as every row did before. A collection in two dims is one id.
+        merged: dict[int | str, dict] = {}
         for row in stats:
             name = row.get("name", "")
             if not name:
                 continue
+            key = row_key(row)
             if routing_form:
-                entry = merged.setdefault(name, {"name": name})
+                entry = merged.setdefault(key, {"name": name})
             else:
-                entry = merged.setdefault(name, {"name": name, "count": 0, "stored_count": 0})
+                entry = merged.setdefault(key, {"name": name, "count": 0, "stored_count": 0})
                 # `or 0` guards an explicit null count, not just an absent key
                 entry["count"] += int(row.get("count") or 0)
                 # A row from an engine older than the RDR-192 Step 5 amendment has
                 # no stored_count; its single count then stands for both.
                 entry["stored_count"] += int(row.get("stored_count", row.get("count")) or 0)
-            for key in self._STATS_CATALOG_ATTR_KEYS:
-                if key in row and key not in entry:
-                    entry[key] = row[key]
-        return [merged[n] for n in sorted(merged)]
+            for attr in self._STATS_CATALOG_ATTR_KEYS:
+                if attr in row and attr not in entry:
+                    entry[attr] = row[attr]
+        groups = by_label(merged.values())
+        return [row for name in sorted(groups) for row in groups[name]]
 
     def list_live_collections(self, *, routing: bool = False) -> list[dict]:
         """The ROUTING view of :meth:`list_collections` (nexus-bc7ps): rows

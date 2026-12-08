@@ -192,7 +192,7 @@ def version_from_for_tuple_row(
     upsert never rewrites it, so such rows exist and cannot be repaired by
     re-registering) falls back to the returned conformant name, with a warning.
     When the name carries no version either (a legacy slug or a non-conformant
-    label: ``for_tuple`` answers such a ``legacy_grandfathered`` row since engine
+    label: ``for_tuple`` answers such a pre-RDR-103 row since engine
     0.1.200, RDR-229 P2.8) the answer is ``None``, a row with no readable version:
     the caller answers the row as it is and refuses only a bump. A name that
     parses to version 0 raises.

@@ -358,15 +358,15 @@ final class TopicRouteArm {
         final int statementBoundMs = boundMs;
         // RDR-229 P3.5c: gate 3 read once. From gate 3 the chunk rows are found by the registry id the routed labels resolve to,
         // and keyed by it (the row's own name is stale after a one-row rename; the row the search returned carries the label).
-        final CollectionSelector sel = CollectionSelector.of(gate3, tenantScope, tenant, collections);
+        final CollectionSelector sel = IdOnly.selector(tenantScope, tenant, collections);
         var found = tenantScope.withTenant(tenant, ctx -> {
             PgSession.setSearchStatementTimeout(ctx, statementBoundMs);
-            org.jooq.Field<String> key = sel.byId() ? DSL.cast(ch.collectionId(), String.class) : ch.collection();
+            org.jooq.Field<String> key = DSL.cast(ch.collectionId(), String.class);
             return ctx.select(key, ch.chash(), ch.metadata())
                       .from(ch.table())
                       .where(ch.embeddingModel().eq(model))
                       .and(ch.tenantId().eq(tenant))
-                      .and(sel.in(ch.collection(), ch.collectionId()))
+                      .and(IdOnly.in(sel, ch.collectionId()))
                       .and(ch.chash().in(chashes))
                       .fetch();
         });

@@ -210,7 +210,7 @@ class PciIndexBytesPerRowChurnMeasurementTest {
         String tenant = newTenant("vac");
         String collection = collectionName("vac");
         String leaf = prepare(tenant, collection);
-        String index = PciCatalog.indexName(MODEL, tenant, collection);
+        String index = PciCatalog.indexNameById(MODEL, tenant, collectionId(tenant, collection));
         Rows rows = new Rows(tenant, collection, SEED);
 
         rows.insert(N);
@@ -227,7 +227,7 @@ class PciIndexBytesPerRowChurnMeasurementTest {
 
         // The same rows, built fresh: a second partial index on the collection, read and dropped at once so it takes
         // no later write. Reading six of the bead: the ingested index against a build made at the same size.
-        String fresh = PciCatalog.indexName(MODEL, tenant, collection + "~fresh2n");
+        String fresh = index + "_fresh2n";
         t = System.nanoTime();
         buildIndex(leaf, fresh, collection);
         Reading freshAt2n = read("A", "fresh build at 2N rows (comparison index, dropped after)", leaf, fresh,
@@ -265,7 +265,7 @@ class PciIndexBytesPerRowChurnMeasurementTest {
         String tenant = newTenant("ctl");
         String collection = collectionName("ctl");
         String leaf = prepare(tenant, collection);
-        String index = PciCatalog.indexName(MODEL, tenant, collection);
+        String index = PciCatalog.indexNameById(MODEL, tenant, collectionId(tenant, collection));
         Rows rows = new Rows(tenant, collection, SEED + 1);
 
         rows.insert(2 * N);
@@ -416,10 +416,33 @@ class PciIndexBytesPerRowChurnMeasurementTest {
         return leaf;
     }
 
+    /** The id-predicate index the builder builds on a latched store (RDR-229 P4.0 stage B): {@code WHERE collection_id = '<id>'}. */
     private void buildIndex(String leaf, String index, String collection) throws Exception {
+        long collectionId = collectionId(tenantOf(collection), collection);
         try (Connection su = pg.createConnection("")) {
-            PgContainerHelper.createBuilderHnswIndexConcurrently(su, "nexus", leaf, index, COLUMN, collection,
+            PgContainerHelper.createBuilderHnswIdIndexConcurrently(su, "nexus", leaf, index, COLUMN, collectionId,
                 PciBuilderSession.BUILD_M, PciBuilderSession.BUILD_EF_CONSTRUCTION);
+        }
+    }
+
+    /** The tenant that registered {@code collection} (this class registers each collection under one tenant). */
+    private String tenantOf(String collection) throws Exception {
+        try (Connection su = pg.createConnection("")) {
+            return DSL.using(su, SQLDialect.POSTGRES).select(dev.nexus.service.jooq.nexus.Tables.CATALOG_COLLECTIONS.TENANT_ID)
+                .from(dev.nexus.service.jooq.nexus.Tables.CATALOG_COLLECTIONS)
+                .where(dev.nexus.service.jooq.nexus.Tables.CATALOG_COLLECTIONS.NAME.eq(collection))
+                .fetchOne(dev.nexus.service.jooq.nexus.Tables.CATALOG_COLLECTIONS.TENANT_ID);
+        }
+    }
+
+    /** The registry id of {@code collection} under {@code tenant}. */
+    private long collectionId(String tenant, String collection) throws Exception {
+        try (Connection su = pg.createConnection("")) {
+            return DSL.using(su, org.jooq.SQLDialect.POSTGRES).select(dev.nexus.service.jooq.nexus.Tables.CATALOG_COLLECTIONS.COLLECTION_ID)
+                .from(dev.nexus.service.jooq.nexus.Tables.CATALOG_COLLECTIONS)
+                .where(dev.nexus.service.jooq.nexus.Tables.CATALOG_COLLECTIONS.TENANT_ID.eq(tenant))
+                .and(dev.nexus.service.jooq.nexus.Tables.CATALOG_COLLECTIONS.NAME.eq(collection))
+                .fetchOne(dev.nexus.service.jooq.nexus.Tables.CATALOG_COLLECTIONS.COLLECTION_ID);
         }
     }
 

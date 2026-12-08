@@ -9,15 +9,20 @@ import dev.nexus.service.db.PgSession;
 import dev.nexus.service.db.TenantScope;
 import dev.nexus.service.jooq.nexus.Routines;
 import org.jooq.DSLContext;
+import org.jooq.Field;
 import org.jooq.SQLDialect;
+import org.jooq.Table;
 import org.jooq.impl.DSL;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.testcontainers.containers.PostgreSQLContainer;
 
 import java.sql.Connection;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -47,6 +52,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class RouterProbeShapeIntegrationTest {
 
+    private static final Logger LOG = LoggerFactory.getLogger(RouterProbeShapeIntegrationTest.class);
+
     static final String TENANT = "rps-tenant";
     static final String SVC_ROLE = "svc_rps";
     static final String SVC_PASS = "svc_rps_pass";
@@ -63,6 +70,20 @@ class RouterProbeShapeIntegrationTest {
     static final int HI_OTHER_ROWS = 300;
     String hiScope;
     String hiLeaf;
+
+    /** How long {@link #vacuumUntilAllVisible} keeps re-VACUUMing before failing. */
+    static final Duration VACUUM_DEADLINE = Duration.ofSeconds(120);
+    static final List<String> PLANNER_COSTS = List.of("seq_page_cost", "random_page_cost", "cpu_tuple_cost",
+        "cpu_index_tuple_cost", "cpu_operator_cost", "effective_cache_size", "plan_cache_mode");
+    static final Table<?> PG_CLASS = DSL.table(DSL.name("pg_catalog", "pg_class")).as("c");
+    static final Table<?> PG_NAMESPACE = DSL.table(DSL.name("pg_catalog", "pg_namespace")).as("n");
+    static final Field<Object> NS_OID = DSL.field(DSL.name("n", "oid"));
+    static final Field<Object> REL_NAMESPACE = DSL.field(DSL.name("c", "relnamespace"));
+    static final Field<String> NSPNAME = DSL.field(DSL.name("n", "nspname"), String.class);
+    static final Field<String> RELNAME = DSL.field(DSL.name("c", "relname"), String.class);
+
+    /** One line per VACUUM pass in {@link #startAll}: what the leaves looked like after it. */
+    final List<String> vacuumPasses = new ArrayList<>();
 
     final List<String> scopes = new ArrayList<>();
     String other;
@@ -94,7 +115,10 @@ class RouterProbeShapeIntegrationTest {
         // A production leaf is vacuumed, which sets its visibility map: that is what lets the probe's index scan
         // answer from the index alone. A leaf that has only been inserted into and analyzed has no map, so every
         // index probe would also cost a heap fetch and the comparison would not be production's.
-        try (Connection su = pg.createConnection("")) {
+        // These commits follow the seed's, so they are on the same synchronous footing as it: see
+        // syncSuperuser(). An async commit here would take a commit-log LSN group (32 xids) shared with the hi
+        // leaf's last insert xids and could make those rows unhintable again until the WAL writer's next flush.
+        try (Connection su = syncSuperuser()) {
             // nexus_svc has MAINTAIN on the table in production (grants-005-chunks-unify-maintain); the test's
             // per-class role gets the same grant.
             PgContainerHelper.grantMaintainOnChunks(su, SVC_ROLE);
@@ -105,8 +129,160 @@ class RouterProbeShapeIntegrationTest {
                 "nexus.chunks", true);
             assertThat(synced).as("the leaves took the parent's privileges").isPositive();
         }
-        var vacuumed = tenantScope.vacuumAnalyze(List.of("nexus.chunks"));
-        assertThat(vacuumed.get("nexus.chunks").vacuumed()).as("the leaf was vacuumed: %s", vacuumed).isTrue();
+        vacuumUntilAllVisible();
+    }
+
+    /**
+     * VACUUM until both leaves are all-visible, and fail naming the cause if they never are.
+     *
+     * <p>A VACUUM that reports success has not necessarily set the visibility map. It marks a page all-visible only
+     * when every row on it is hinted committed and older than the oldest snapshot open in this database, and it
+     * cannot hint a row whose commit record has not been flushed yet. The test clusters commit asynchronously
+     * ({@code synchronous_commit=off}), so the flush position trails the insert position by up to the WAL writer's
+     * delay, longer under load. When the class VACUUMed before the hi tenant's commits (seeded last) were flushed,
+     * none of that leaf's rows could be hinted (they share commit-log LSN groups with the commits that followed),
+     * its {@code relallvisible} stayed 0 of 625 pages, and at an 88 percent share the planner rightly picked a Seq
+     * Scan (a captured failure: Seq Scan at cost 665.63 after a VACUUM that returned vacuumed=true; a second VACUUM
+     * 250 ms later set the map). {@link #seed} now commits synchronously, and this loop states the precondition the probe
+     * pins are about, a VACUUMED leaf, rather than assuming it: a pass that leaves a page not-all-visible records the
+     * WAL positions and any snapshot holder, and the next pass tries again.
+     */
+    private void vacuumUntilAllVisible() throws Exception {
+        long deadline = System.nanoTime() + VACUUM_DEADLINE.toNanos();
+        for (int pass = 1; ; pass++) {
+            // One superuser connection serves the pass's reads; the VACUUM itself runs as the service role.
+            try (Connection su = pg.createConnection("")) {
+                DSLContext dsl = DSL.using(su, SQLDialect.POSTGRES);
+                String before = walPosition(dsl);
+                var vacuumed = tenantScope.vacuumAnalyze(List.of("nexus.chunks"));
+                assertThat(vacuumed.get("nexus.chunks").vacuumed()).as("the leaf was vacuumed: %s", vacuumed).isTrue();
+                Visibility lo = visibility(dsl, leaf);
+                Visibility hi = visibility(dsl, hiLeaf);
+                boolean done = lo.allVisible() && hi.allVisible();
+                vacuumPasses.add("pass " + pass + ": " + lo + "; " + hi + "; WAL before it " + before
+                    + (done ? "" : "; WAL after it " + walPosition(dsl) + "; " + horizonHolders(dsl)));
+                LOG.info("event=router_probe_vacuum_pass {}", vacuumPasses.get(vacuumPasses.size() - 1));
+                if (done) return;
+            }
+            if (System.nanoTime() > deadline) {
+                throw new AssertionError("the leaves never became all-visible within " + VACUUM_DEADLINE
+                    + " of VACUUM passes, so the probe pins would not be about a vacuumed leaf:"
+                    + String.join("", vacuumPasses.stream().map(p -> System.lineSeparator() + "  " + p).toList()));
+            }
+            Thread.sleep(250);
+        }
+    }
+
+    /** A leaf's page counts as the planner reads them from {@code pg_class}. */
+    record Visibility(String relname, int relpages, float reltuples, int relallvisible) {
+        boolean allVisible() {
+            return relpages > 0 && relallvisible >= relpages;
+        }
+
+        @Override
+        public String toString() {
+            return relname + " relpages=" + relpages + " reltuples=" + reltuples + " relallvisible=" + relallvisible;
+        }
+    }
+
+    private static Visibility visibility(DSLContext dsl, String relname) {
+        var r = dsl
+            .select(DSL.field(DSL.name("c", "relpages"), Integer.class),
+                DSL.field(DSL.name("c", "reltuples"), Float.class),
+                DSL.field(DSL.name("c", "relallvisible"), Integer.class))
+            .from(PG_CLASS.join(PG_NAMESPACE).on(NS_OID.eq(REL_NAMESPACE)))
+            .where(NSPNAME.eq("nexus").and(RELNAME.eq(relname)))
+            .fetchOne();
+        assertThat(r).as("leaf %s is in pg_class", relname).isNotNull();
+        return new Visibility(relname, r.value1(), r.value2(), r.value3());
+    }
+
+    /**
+     * The cluster's WAL insert, write and flush positions. A row whose commit record is past the flush position
+     * cannot be hinted committed, so VACUUM leaves its page not-all-visible.
+     */
+    private static String walPosition(DSLContext dsl) {
+        try {
+            var r = dsl
+                .select(DSL.function("pg_current_wal_insert_lsn", String.class),
+                    DSL.function("pg_current_wal_lsn", String.class),
+                    DSL.function("pg_current_wal_flush_lsn", String.class))
+                .fetchOne();
+            return "insert=" + r.value1() + " write=" + r.value2() + " flush=" + r.value3();
+        } catch (Exception e) {
+            return "WAL position unavailable: " + e;
+        }
+    }
+
+    /**
+     * Backends on the cluster whose snapshot or transaction could hold VACUUM's horizon back, each with its
+     * database (only this class's database counts for its leaves; the rest are context), and any replication slot.
+     */
+    private static String horizonHolders(DSLContext dsl) {
+        try {
+            var a = DSL.table(DSL.name("pg_catalog", "pg_stat_activity")).as("a");
+            Field<String> xmin = DSL.field(DSL.name("a", "backend_xmin"), String.class);
+            Field<String> xid = DSL.field(DSL.name("a", "backend_xid"), String.class);
+            StringBuilder out = new StringBuilder("horizon holders (this database is ")
+                .append(dsl.select(DSL.currentCatalog()).fetchOne(0, String.class)).append("):");
+            dsl.select(DSL.field(DSL.name("a", "datname")), DSL.field(DSL.name("a", "pid")),
+                    DSL.field(DSL.name("a", "backend_type")), DSL.field(DSL.name("a", "state")), xid, xmin,
+                    DSL.field(DSL.name("a", "xact_start")),
+                    DSL.left(DSL.field(DSL.name("a", "query"), String.class), 120))
+                .from(a)
+                .where(DSL.field(DSL.name("a", "pid"), Integer.class).ne(DSL.function("pg_backend_pid", Integer.class)))
+                .and(xmin.isNotNull().or(xid.isNotNull()))
+                .forEach(r -> out.append(" [").append(r.formatCSV(false).strip()).append(']'));
+            var slots = DSL.table(DSL.name("pg_catalog", "pg_replication_slots")).as("s");
+            dsl.select(DSL.field(DSL.name("s", "slot_name")), DSL.field(DSL.name("s", "xmin"), String.class))
+                .from(slots)
+                .forEach(r -> out.append(" slot[").append(r.formatCSV(false).strip()).append(']'));
+            return out.toString();
+        } catch (Exception e) {
+            return "horizon holders unavailable: " + e;
+        }
+    }
+
+    /**
+     * What the planner costed the probe from, for a failure message: both leaves' {@code pg_class} pages and
+     * statistics rows (an autovacuum ANALYZE shows in {@code last_autoanalyze}), the planner settings of the session
+     * the probe runs in as {@code tenant}, and the VACUUM passes.
+     */
+    private String plannerInputs(String tenant) {
+        StringBuilder out = new StringBuilder("planner inputs:");
+        try (Connection su = pg.createConnection("")) {
+            var s = DSL.table(DSL.name("pg_catalog", "pg_stat_user_tables")).as("s");
+            DSL.using(su, SQLDialect.POSTGRES)
+                .select(RELNAME, DSL.field(DSL.name("c", "relpages")), DSL.field(DSL.name("c", "reltuples")),
+                    DSL.field(DSL.name("c", "relallvisible")), DSL.field(DSL.name("s", "n_live_tup")),
+                    DSL.field(DSL.name("s", "n_dead_tup")), DSL.field(DSL.name("s", "last_vacuum")),
+                    DSL.field(DSL.name("s", "last_autovacuum")), DSL.field(DSL.name("s", "last_analyze")),
+                    DSL.field(DSL.name("s", "last_autoanalyze")), DSL.field(DSL.name("s", "autoanalyze_count")))
+                .from(PG_CLASS.join(PG_NAMESPACE).on(NS_OID.eq(REL_NAMESPACE))
+                    .leftJoin(s).on(DSL.field(DSL.name("s", "relid")).eq(DSL.field(DSL.name("c", "oid")))))
+                .where(NSPNAME.eq("nexus").and(RELNAME.in(leaf, hiLeaf)))
+                .orderBy(RELNAME)
+                .forEach(r -> out.append(System.lineSeparator()).append("  ").append(r.intoMap()));
+        } catch (Exception e) {
+            out.append(" pg_class unavailable: ").append(e);
+        }
+        try {
+            var settings = DSL.table(DSL.name("pg_catalog", "pg_settings")).as("g");
+            Field<String> name = DSL.field(DSL.name("g", "name"), String.class);
+            Field<String> setting = DSL.field(DSL.name("g", "setting"), String.class);
+            String gucs = tenantScope.withTenant(tenant, ctx -> {
+                PgSession.setSearchPlanCacheMode(ctx);
+                return String.join(" ", ctx.select(name, setting).from(settings)
+                    .where(name.in(PLANNER_COSTS).or(name.like("enable%")))
+                    .orderBy(name)
+                    .fetch(r -> r.value1() + "=" + r.value2()));
+            });
+            out.append(System.lineSeparator()).append("  settings: ").append(gucs);
+        } catch (Exception e) {
+            out.append(" settings unavailable: ").append(e);
+        }
+        vacuumPasses.forEach(p -> out.append(System.lineSeparator()).append("  vacuum ").append(p));
+        return out.toString();
     }
 
     @AfterAll
@@ -115,9 +291,38 @@ class RouterProbeShapeIntegrationTest {
         if (pg != null) pg.stop();
     }
 
-    private void seed() throws Exception {
-        try (Connection su = pg.createConnection("")) {
+    /**
+     * A superuser connection whose commits are synchronous, for everything the class commits before its VACUUM.
+     *
+     * <p>The test clusters run {@code synchronous_commit=off}, so a commit returns before its WAL is flushed, and
+     * VACUUM will not mark a page all-visible while any row on it was inserted by a commit still past the flush
+     * position (PostgreSQL cannot set the row's committed hint bit until then). The commit log keeps one LSN per
+     * group of 32 xids, so a later async commit in the group blocks the earlier rows too. A synchronous commit
+     * flushes the WAL up to itself, so after the last of them every commit of this class's own, async or not, is
+     * flushed and the rows can be hinted. Choosing this over a separate WAL flush: it needs no new statement, and
+     * a plain connection setting is how production's default commit behaves anyway.
+     *
+     * <p>Order. Today the in-seed {@code ANALYZE} (on this synchronous connection, after the inserts) is also what
+     * hints the rows: it reads every page and sets each row's committed hint once its commit is flushed. With every
+     * commit before the VACUUM synchronous, VACUUM would hint them itself, so moving the ANALYZE is safe for the
+     * class's own commits. What is not under the class's control is another session's async commit that lands in a
+     * shared 32-xid group during the window (autovacuum's, or a neighbour on the shared cluster). That is what the
+     * VACUUM loop in {@link #vacuumUntilAllVisible} is for.
+     */
+    private Connection syncSuperuser() throws Exception {
+        Connection su = pg.createConnection("");
+        try {
             su.setAutoCommit(true);
+            DSL.using(su, SQLDialect.POSTGRES).set(DSL.name("synchronous_commit"), DSL.inline("on")).execute();
+            return su;
+        } catch (Exception e) {
+            su.close();
+            throw e;
+        }
+    }
+
+    private void seed() throws Exception {
+        try (Connection su = syncSuperuser()) {
             DSLContext dsl = DSL.using(su, SQLDialect.POSTGRES);
             Random rnd = new Random(225);
             for (int i = 0; i < SCOPE_ROWS.length; i++) {
@@ -138,6 +343,7 @@ class RouterProbeShapeIntegrationTest {
             hiLeaf = Routines.partitionName(dsl.configuration(), "chunks", MODEL, HI_TENANT);
             leafRows = OTHER_ROWS;
             for (int n : SCOPE_ROWS) leafRows += n;
+            // This ANALYZE, on the synchronous connection, also hints the rows today: see syncSuperuser().
             PgContainerHelper.analyzeTable(su, CHUNKS);
             leaf = Routines.partitionName(dsl.configuration(), "chunks", MODEL, TENANT);
         }
@@ -177,12 +383,29 @@ class RouterProbeShapeIntegrationTest {
         });
     }
 
+    /**
+     * What decides between the index scan and the sequential scan here: the share of the leaf's pages the visibility map marks all-visible (an index
+     * scan answers from the index alone only for those) and the sessions whose snapshot could have held VACUUM's horizon back while the fixture was
+     * vacuumed. Read from the catalogs and shown in the failure message, so a failure on a loaded box says whether the vacuum set the map.
+     */
+    private String leafVisibility(String leafName) {
+        return tenantScope.withTenant(HI_TENANT, ctx -> {
+            var klass = DSL.table(DSL.name("pg_catalog", "pg_class"));
+            var rows = ctx.select(DSL.field(DSL.name("relpages"), Integer.class), DSL.field(DSL.name("relallvisible"), Integer.class))
+                .from(klass).where(DSL.field(DSL.name("relname"), String.class).eq(leafName)).fetch();
+            var activity = DSL.table(DSL.name("pg_catalog", "pg_stat_activity"));
+            int holders = ctx.fetchCount(activity, DSL.field(DSL.name("backend_xmin")).isNotNull()
+                .and(DSL.field(DSL.name("datname"), String.class).eq(DSL.function("current_database", String.class))));
+            return "leaf " + leafName + " relpages/relallvisible=" + rows + ", sessions holding a snapshot in this database now: " + holders;
+        });
+    }
+
     @Test
     void probe_readsOneLeaf_byIndex_whenTheScopeIsMostOfTheLeaf() {
         String plan = planOf(HI_TENANT, hiScope);
         assertThat(plan)
-            .as("scope of %d rows in a leaf of %d: the probe reads that tenant's leaf by index. Plan:%n%s",
-                HI_SCOPE_ROWS, HI_SCOPE_ROWS + HI_OTHER_ROWS, plan)
+            .as(() -> String.format("scope of %d rows in a leaf of %d: the probe reads that tenant's leaf by index. %s. "
+                + "Plan:%n%s%n%s", HI_SCOPE_ROWS, HI_SCOPE_ROWS + HI_OTHER_ROWS, leafVisibility(hiLeaf), plan, plannerInputs(HI_TENANT)))
             .contains(hiLeaf)
             .doesNotContain("Seq Scan")
             .containsPattern("Index (Only )?Scan using \"?" + hiLeaf);
@@ -209,9 +432,11 @@ class RouterProbeShapeIntegrationTest {
                 .contains(leaf)
                 .doesNotContain("Subplans Removed")
                 .doesNotContain("Append");
+            final int rows = SCOPE_ROWS[i];
             assertThat(plan)
-                .as("scope of %d rows (%d percent of the leaf): an index scan on the primary-key prefix, not a "
-                    + "sequential scan of the leaf. Plan:%n%s", SCOPE_ROWS[i], 100 * SCOPE_ROWS[i] / leafRows, plan)
+                .as(() -> String.format("scope of %d rows (%d percent of the leaf): an index scan on the primary-key "
+                    + "prefix, not a sequential scan of the leaf. Plan:%n%s%n%s", rows, 100 * rows / leafRows, plan,
+                    plannerInputs(TENANT)))
                 .doesNotContain("Seq Scan")
                 .containsPattern("Index (Only )?Scan using \"?" + leaf);
         }

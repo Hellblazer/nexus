@@ -206,11 +206,18 @@ public final class ReembedRunner {
      */
     boolean drive(String tenant, UUID jobId, int maxBatches) {
         boolean profileChecked = false;
+        boolean stampChecked = false;
         int batches = 0;
         while (true) {
             Job job = jobs.get(tenant, jobId).orElse(null);
             if (job == null) {
                 return false;
+            }
+            if (!stampChecked) {
+                if (!stampedForRead(tenant, job)) {
+                    return false;
+                }
+                stampChecked = true;
             }
             switch (State.fromWire(job.state())) {
                 case PLANNED -> {
@@ -242,6 +249,28 @@ public final class ReembedRunner {
                 }
             }
         }
+    }
+
+    /**
+     * Whether the job's rows can be read by registry id yet (P4.0 stage B). This worker runs before the boot floor lifts, on a store
+     * whose gate 3 may not have latched and whose stamp may not have reached every row. A job end with no id names no collection, and a
+     * source or target with an unstamped document, manifest or chunk row looks emptier to a read by id than it is: the runner must skip
+     * such a job (say so, leave its state for a later tick), never fail it, finish it on what it cannot see, or delete the source.
+     */
+    private boolean stampedForRead(String tenant, Job job) {
+        if (job.sourceCollectionId() == null || job.targetCollectionId() == null) {
+            log.warn("event=reembed_job_skipped_unstamped tenant={} job={} state={} source_id={} target_id={}",
+                tenant, job.jobId(), job.state(), job.sourceCollectionId(), job.targetCollectionId());
+            return false;
+        }
+        long source = reader.unstampedRows(tenant, job.sourceCollection());
+        long target = reader.unstampedRows(tenant, job.targetCollection());
+        if (source + target > 0) {
+            log.warn("event=reembed_job_skipped_unstamped_rows tenant={} job={} state={} source_rows={} target_rows={}",
+                tenant, job.jobId(), job.state(), source, target);
+            return false;
+        }
+        return true;
     }
 
     // ── profile ──────────────────────────────────────────────────────────────
@@ -542,7 +571,7 @@ public final class ReembedRunner {
             Map<String, Object> row = catalog.getCollection(tenant, source);
             if (reader.anyCandidate(tenant, source)) {
                 boolean superseded = job.cutoverStep() != null
-                    || (row != null && job.targetCollection().equals(String.valueOf(row.get("superseded_by"))));
+                    || dev.nexus.service.db.SupersededByTarget.is(row, job.targetCollection(), job.targetCollectionId(), l -> catalog.getCollection(tenant, l));
                 if (!superseded) {
                     transition(tenant, job, Event.CUTOVER_SKIPS, Transition.NONE);
                 } else if (reader.anyUntriedCandidate(tenant, source, job.jobId())) {
@@ -564,8 +593,11 @@ public final class ReembedRunner {
             }
             int superseded = catalog.supersedeCollection(tenant, source, job.targetCollection(), null);
             if (superseded == 0) {
-                blocked(tenant, job, "the source is already superseded by " + row.get("superseded_by")
-                    + ", not by " + job.targetCollection());
+                // the successor is found by id: the text of a tombstone whose successor was deleted is its own dead label (RDR-229 R7)
+                blocked(tenant, job, reader.liveSuccessorLabel(tenant, row)
+                    .map(l -> "the source is already superseded by " + l + ", not by " + job.targetCollection())
+                    .orElse("the source is already retired and names no live successor, so it is not superseded by "
+                        + job.targetCollection()));
                 return;
             }
             if (!jobs.setCutoverStep(tenant, job.jobId(), ReembedStateMachine.CUTOVER_STEP_SUPERSEDED)) {

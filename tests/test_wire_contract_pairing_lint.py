@@ -616,6 +616,63 @@ def test_the_report_mode_is_quiet_when_the_ledger_is_clean(tmp_path: pathlib.Pat
     assert not summary.exists()
 
 
+# ---------------------------------------------------------------------------
+# The report-only duplicate check (RDR-258 rule (h); incident 2026-12-06, a407cbc45a
+# re-added a stale copy of the 8777703c6c entry): a warning line, never an exit code.
+# ---------------------------------------------------------------------------
+
+_DUP_WARNING = "duplicate ledger entry for"
+
+
+def _entry(sha: str, note: str) -> str:
+    return f"- `{sha}` -- bead nexus-x -- engine tag `engine-service-v9.9.9` -- {note} [additive]\n"
+
+
+def _run_check(repo: pathlib.Path, ledger: pathlib.Path, capsys: pytest.CaptureFixture[str]) -> tuple[int, str]:
+    code = wctp.check(ledger_path=ledger, repo_root=repo)
+    return code, capsys.readouterr().err
+
+
+def test_a_duplicated_unshipped_sha_is_warned_with_its_lines_and_the_exit_status_is_unchanged(
+    tmp_path: pathlib.Path, capsys: pytest.CaptureFixture[str],
+) -> None:
+    repo, ledger, sha = _undeclared_pair_repo(tmp_path)
+    ledger.write_text(f"## Unshipped\n\n{_entry(sha, 'the current entry')}{_entry(sha, 'a stale older copy')}\n## Shipped\n")
+    code, err = _run_check(repo, ledger, capsys)
+    assert code == 0
+    assert f"{_DUP_WARNING} {sha} in ## Unshipped" in err and "lines 3, 4" in err
+    assert not _FINDING_HEADER.search(err), "a duplicate is a warning, never an UNDECLARED/STALE finding"
+
+    # Same exit status as the ledger without the duplicate, in a failing state too: the pair is undeclared and the
+    # duplicated entry (the tagged base commit) is stale.
+    stale = _git_in(repo, "rev-parse", "v1.0.0")
+    ledger.write_text(f"## Unshipped\n\n{_entry(stale, 'one')}{_entry(stale, 'two')}\n## Shipped\n")
+    code, err = _run_check(repo, ledger, capsys)
+    assert code == 1 and f"{_DUP_WARNING} {stale}" in err and re.search(r"UNDECLARED \(1\)", err)
+    ledger.write_text(f"## Unshipped\n\n{_entry(stale, 'one')}\n## Shipped\n")
+    code, err = _run_check(repo, ledger, capsys)
+    assert code == 1 and _DUP_WARNING not in err and re.search(r"UNDECLARED \(1\)", err)
+
+
+def test_a_ledger_with_no_duplicate_is_not_warned(tmp_path: pathlib.Path, capsys: pytest.CaptureFixture[str]) -> None:
+    repo, ledger, sha = _undeclared_pair_repo(tmp_path)
+    ledger.write_text(f"## Unshipped\n\n{_entry(sha, 'the pair')}\n## Shipped\n")
+    code, err = _run_check(repo, ledger, capsys)
+    assert code == 0 and _DUP_WARNING not in err
+
+
+def test_a_sha_repeated_only_under_shipped_is_not_warned(tmp_path: pathlib.Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """Shipped is append-at-release and multi-bullet by design (one bullet per route of one commit)."""
+    repo, ledger, sha = _undeclared_pair_repo(tmp_path)
+    shipped = "- `{s}` -- bead nexus-x -- shipped in `v9.9.9` -- engine half engine-service-v9.9.9 -- [additive] {n}\n"
+    ledger.write_text(
+        f"## Unshipped\n\n{_entry(sha, 'the pair')}\n## Shipped\n\n{shipped.format(s='c' * 10, n='route one')}{shipped.format(s='c' * 10, n='route two')}"
+    )
+    assert len(wctp.parse_ledger(ledger).shipped) == 1, "non-vacuity: both Shipped bullets parse, onto one key"
+    code, err = _run_check(repo, ledger, capsys)
+    assert code == 0 and _DUP_WARNING not in err
+
+
 def test_the_pre_push_lint_sweep_reports_like_the_push_gate() -> None:
     """scripts/meta_tests.py runs the lint bucket's meta-tests before a develop push; it agrees with the push gate (report).
     No other caller sets the mode, so unset keeps blocking everywhere else."""
@@ -636,3 +693,51 @@ def test_develop_ci_reports_and_only_a_pull_request_into_main_blocks() -> None:
     assert jobs["release-ledger-gate"]["if"] == "github.event_name == 'pull_request' && github.base_ref == 'main'"
     # pytest-gate still needs test-lint, and fails on it unless skipped on a docs-only diff.
     assert "test-lint" in jobs["pytest-gate"]["needs"]
+
+
+_COLLECTION_SELECTORS = _REPO_ROOT / "service/src/main/java/dev/nexus/service/http/CollectionSelectors.java"
+_LEDGER_ROUTE = re.compile(r"`(?:GET|POST) (/v1/[A-Za-z0-9_\-/]+)`")
+
+
+def _engine_refused_routes() -> set[str]:
+    """The paths in ``CollectionSelectors.RETIRED_LABEL_REFUSED``, read from the Java source."""
+    match = re.search(r"RETIRED_LABEL_REFUSED\s*=\s*java\.util\.Set\.of\((.*?)\);", _COLLECTION_SELECTORS.read_text(), re.S)
+    assert match, "CollectionSelectors no longer declares RETIRED_LABEL_REFUSED as a Set.of(...)"
+    return set(re.findall(r'"(/v1/[^"]+)"', match.group(1)))
+
+
+def _ledger_refused_routes(note: str) -> set[str]:
+    """The backticked ``VERB /v1/...`` routes the label-read entry lists between its RETIRED_LABEL_REFUSED mention and
+    its description of the body. A bare path (no verb) is not read, so the form ``cloud_leg._ROUTE_RE`` reads is the form checked."""
+    head, sep, rest = note.partition("`CollectionSelectors.RETIRED_LABEL_REFUSED`")
+    assert sep, "the entry no longer cites CollectionSelectors.RETIRED_LABEL_REFUSED"
+    listed, sep, _ = rest.partition("The body is")
+    assert sep, "the entry no longer says 'The body is' after its route list"
+    return set(_LEDGER_ROUTE.findall(listed))
+
+
+def _label_read_entry_note() -> str:
+    ledger = wctp.parse_ledger(_LEDGER)
+    notes = [e.note for e in [*ledger.unshipped.values(), *ledger.shipped.values()] if "RETIRED_LABEL_REFUSED" in e.note]
+    assert len(notes) == 1, f"expected one ledger entry citing RETIRED_LABEL_REFUSED, found {len(notes)}"
+    return notes[0]
+
+
+def test_the_label_read_entry_names_exactly_the_routes_the_engine_refuses() -> None:
+    """RDR-229 R7 (nexus-p2m1x.25): the ledger line lists the routes the engine refuses by label, and a route dropped from
+    either side turns this red. Before it, only test_live_repo_ledger_is_clean could notice, and it is red while an entry's
+    sha is a placeholder."""
+    engine = _engine_refused_routes()
+    assert len(engine) >= 20, f"the engine set is {len(engine)} routes: the read of the Java source is vacuous"
+    assert _ledger_refused_routes(_label_read_entry_note()) == engine
+
+
+def test_the_route_comparison_sees_a_dropped_route_and_a_bare_path() -> None:
+    """Non-vacuity of the comparison above: an entry that drops a route, or writes one without its verb, differs from the engine's set."""
+    note = _label_read_entry_note()
+    full = _ledger_refused_routes(note)
+    some = sorted(full)[0]
+    verb_form = re.search(rf"`((?:GET|POST) {re.escape(some)})`", note)
+    assert verb_form
+    assert _ledger_refused_routes(note.replace(f"`{verb_form.group(1)}`", "", 1)) == full - {some}
+    assert _ledger_refused_routes(note.replace(f"`{verb_form.group(1)}`", f"`{some}`", 1)) == full - {some}

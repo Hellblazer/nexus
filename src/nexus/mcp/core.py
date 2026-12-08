@@ -9184,7 +9184,7 @@ def tuple_out(
 
     Size limits (refused with the `TooLarge` typed error before any write):
     - `body`: at most 4096 bytes UTF-8 (a template may set a lower cap; the
-      `directory/<name>`'s is 0, null or empty only).
+      `board/<topic>`'s is 1024).
     - Each `keys`/`dims` value: at most 256 bytes UTF-8.
     - `subspace`: at most 256 bytes UTF-8.
     - `nonce`: at most 128 bytes UTF-8.

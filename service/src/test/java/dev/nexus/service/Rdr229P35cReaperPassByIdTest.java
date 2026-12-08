@@ -103,7 +103,7 @@ class Rdr229P35cReaperPassByIdTest extends AtomicWriteTestBase {
     }
 
     @Test
-    void collectionsWithChunks_listsADanglingIdUnderItsStoredName_andEveryIdOnce() throws Exception {
+    void collectionsWithChunks_listsEveryRegisteredIdOnce_andNotADanglingId() throws Exception {
         String tenant = "p35crp-lst-" + seq.incrementAndGet();
         String old = docs("lst-old"), renamed = docs("lst-renamed"), dangling = docs("lst-dangling");
         su(ctx -> {
@@ -115,14 +115,13 @@ class Rdr229P35cReaperPassByIdTest extends AtomicWriteTestBase {
         });
 
         assertThat(new ReaperRepository(tenantScope, LATCHED).collectionsWithChunks(tenant, Duration.ofSeconds(20)))
-            .as("the renamed id under the registry's current name, the dangling id under its stored name, each once, sorted")
-            .containsExactly(java.util.stream.Stream.of(renamed, dangling).sorted().toArray(String[]::new));
-        assertThat(new ReaperRepository(tenantScope, Gate3.never()).collectionsWithChunks(tenant, Duration.ofSeconds(20)))
-            .as("before gate 3 the chunk rows' own names, as ever").containsExactlyInAnyOrder(old, dangling);
+            .as("the renamed id under the registry's current name; a dangling id has no label, and the chunk row has no name to list it under "
+                + "(P4.0 stage B: id-only)")
+            .containsExactly(renamed);
     }
 
     @Test
-    void passTenant_reapsARenamedCollectionUnderItsNewLabel_andListsADanglingIdUnderItsStoredName() throws Exception {
+    void passTenant_reapsARenamedCollectionUnderItsNewLabel_andLeavesADanglingIdAlone() throws Exception {
         String tenant = "p35crp-pass-" + seq.incrementAndGet();
         String old = docs("pass-old"), renamed = docs("pass-renamed"), dangling = docs("pass-dangling");
         su(ctx -> {
@@ -145,11 +144,7 @@ class Rdr229P35cReaperPassByIdTest extends AtomicWriteTestBase {
         assertThat(renamedResult.moved()).as("its reapable chunks are reaped").isEqualTo(2);
         assertThat(run.tenant(tenant).collection(old)).as("the old name is no collection from gate 3").isNull();
 
-        CollectionResult danglingResult = run.tenant(tenant).collection(dangling);
-        assertThat(danglingResult).as("a dangling id is listed under its stored name").isNotNull();
-        assertThat(danglingResult.refusal()).as("and refused, since no registry row holds it")
-            .isEqualTo(Refusal.UNREGISTERED_COLLECTION);
-        assertThat(danglingResult.moved()).isZero();
+        assertThat(run.tenant(tenant).collection(dangling)).as("a dangling id has no label to be listed under (P4.0 stage B: id-only)").isNull();
         su(ctx -> assertThat(ctx.fetchCount(CHUNKS, CHUNKS.TENANT_ID.eq(tenant).and(CHUNKS.COLLECTION.eq(dangling))))
             .as("the dangling id's rows are untouched").isEqualTo(2));
     }

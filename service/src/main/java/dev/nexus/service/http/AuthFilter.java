@@ -68,6 +68,17 @@ public final class AuthFilter extends Filter {
      */
     public static final String BOOTSTRAP_ANY_TENANT = dev.nexus.service.db.TenantConstants.BOOTSTRAP_ANY_TENANT;
 
+    /**
+     * Every scope this filter has a decision for: root, tenant and data pass to the handlers (which narrow data and
+     * root further), mint, mint-locked, board-ci and board-read are confined by their branches in
+     * {@code authenticateAndDispatch}. A scope outside this set is refused (nexus-kp0xx).
+     */
+    public static final java.util.Set<String> CLASSIFIED_SCOPES = java.util.Set.of(
+        dev.nexus.service.db.TokenStore.SCOPE_ROOT, dev.nexus.service.db.TokenStore.SCOPE_TENANT,
+        dev.nexus.service.db.TokenStore.SCOPE_DATA, dev.nexus.service.db.TokenStore.SCOPE_MINT,
+        dev.nexus.service.db.TokenStore.SCOPE_MINT_LOCKED, dev.nexus.service.db.TokenStore.SCOPE_BOARD_CI,
+        dev.nexus.service.db.TokenStore.SCOPE_BOARD_READ);
+
     private static final String BEARER_PREFIX = "Bearer ";
     private static final String TENANT_HEADER = "X-Nexus-Tenant";
     private static final String SESSION_HEADER = "X-Nexus-T1-Session";
@@ -332,6 +343,31 @@ public final class AuthFilter extends Filter {
                 sendError(exchange, 403, "forbidden");
                 return;
             }
+        }
+
+        // nexus-kp0xx (choke point, same shape as board-ci above): a board-read credential reads the threads board and
+        // the ask answer records and nothing else. BoardReadGuard judges the parsed request (method, exact path, the
+        // one project as a query parameter, no id lookup); MemoryHandler re-checks it as defense in depth layer 2.
+        if (dev.nexus.service.db.TokenStore.SCOPE_BOARD_READ.equals(scope)
+                && !BoardReadGuard.admits(exchange.getRequestMethod(), exchange.getRequestURI())) {
+            log.debug("event=auth_rejected path={} method={} reason=board_read_scope_surface_forbidden",
+                LogText.escapeControl(exchange.getRequestURI().getPath()),
+                LogText.escapeControl(exchange.getRequestMethod()));
+            HttpUtil.send(exchange, 403, BoardReadGuard.REFUSAL_BODY);
+            return;
+        }
+
+        // nexus-kp0xx (terminal default-deny): every per-scope branch above narrows ONE named scope, so a scope none of
+        // them names would pass through with a tenant's full power. That is what an engine rolled back below a scope's
+        // changeset does with a leftover row, and what a future scope added to TokenStore.VALID_SCOPES without a branch
+        // here would do. A scope outside CLASSIFIED_SCOPES is refused outright; a test pins every VALID_SCOPES entry
+        // into CLASSIFIED_SCOPES, so adding a scope forces this class to be read.
+        if (scope == null || !CLASSIFIED_SCOPES.contains(scope)) {
+            log.warn("event=auth_rejected path={} reason=unclassified_token_scope scope={}",
+                LogText.escapeControl(exchange.getRequestURI().getPath()), LogText.escapeControl(String.valueOf(scope)));
+            HttpUtil.send(exchange, 403, "{\"error\":\"forbidden: the token's scope '"
+                + String.valueOf(scope).replaceAll("[^A-Za-z0-9._-]", "?") + "' is not one this engine recognises\"}");
+            return;
         }
 
         // nexus-45ykb (defense in depth): deny any token that resolves to the wildcard

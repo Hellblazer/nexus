@@ -644,6 +644,30 @@ class TenantExportRoutesTest {
     }
 
     @Test
+    void aMalformedAfterWhileAPageIsInFlightIs400NotPageInFlight() throws Exception {
+        service.exportSessions(new TenantExportSessions(ds,
+            TenantExportSessions.Config.defaults().withLockTimeoutMs(60_000).withSweepInterval(Duration.ofHours(1)),
+            java.time.Clock.systemUTC()));
+        var id = open(A_TOKEN).get("session_id").asText();
+        try (Connection holder = lockedBy(MEMORY)) {
+            var first = async(() -> rowsBytes(A_TOKEN, id, rowsQuery("memory", null)));
+            awaitBlockedBackends(1);
+
+            // the same session, its page gate held by the first read: a well-formed second page is 409 (above), a cursor no key decodes is
+            // the client's mistake and is answered 400 before the gate is asked
+            var bad = rowsBytes(A_TOKEN, id, rowsQuery("chunks", "%%%"));
+            assertThat(bad.statusCode()).as(new String(bad.body(), StandardCharsets.UTF_8)).isEqualTo(400);
+            assertThat(new String(bad.body(), StandardCharsets.UTF_8)).contains("malformed_after");
+            var wellFormed = rowsBytes(A_TOKEN, id, rowsQuery("chunks", null));
+            assertThat(wellFormed.statusCode()).as("non-vacuity: the gate is held, a good cursor is 409").isEqualTo(409);
+            assertThat(first).as("the first page is still waiting on the lock").isNotDone();
+
+            holder.rollback();
+            assertThat(first.get(30, TimeUnit.SECONDS).statusCode()).isEqualTo(200);
+        }
+    }
+
+    @Test
     void aPageThatWaitsOutItsLockIs503ExportPageBusyWithRetryAfter() throws Exception {
         service.exportSessions(new TenantExportSessions(ds,
             TenantExportSessions.Config.defaults().withLockTimeoutMs(300).withSweepInterval(Duration.ofHours(1)),

@@ -17,6 +17,7 @@ import io
 import json
 import lzma
 import re
+import subprocess
 import sys
 import tarfile
 from pathlib import Path
@@ -272,7 +273,7 @@ class FakeLauncher:
         return proc
 
 
-GOOD_STATUS = '{"embedding_mode":"onnx-local","rdr229_completion":{"gate1":{"state":"open"}}}'
+GOOD_STATUS = '{"embedding_mode":"onnx-local","rdr229_completion":{"gate1":{"state":"open"}},"boot_floor":{"held":true,"missing":[]}}'
 
 
 class FakeHttp:
@@ -429,7 +430,7 @@ def test_the_happy_path_runs_every_stage_in_order(tmp_path: Path, windows: bool)
     assert pg_calls[1][-1] == "start" and pg_calls[-1][-1] == "stop"
     assert all("public.databasechangelog" in c[-1] for c in pg_calls if Path(c[0]).name == f"psql{exe}")
     kinds = [(m, u.rsplit("/", 1)[-1]) for m, u in http.calls]
-    first = [("GET", "health"), ("GET", "version"), ("POST", "embed"), ("GET", "status")]
+    first = [("GET", "health"), ("GET", "version"), ("GET", "status"), ("POST", "embed"), ("GET", "status")]
     reboot = [("GET", "health"), ("GET", "version")]
     assert kinds == (first + reboot if windows else first)
     assert (len([c for c in runner.calls if "powershell" in str(c[0]).lower()]) == 1) is windows
@@ -618,11 +619,11 @@ def test_the_completion_status_is_read_from_the_rdr229_completion_block() -> Non
 def test_a_run_whose_status_never_reports_the_completion_work_fails(tmp_path: Path) -> None:
     """The v0.1.200 to v0.1.202 shape on a Windows binary: the engine boots, migrates and embeds, and /v1/status
     never carries rdr229_completion. The wait is bounded (2 ticks here) and the failure names the field."""
-    http = FakeHttp(version=GOOD_VERSION, embed=GOOD_EMBED, status="{}")
+    http = FakeHttp(version=GOOD_VERSION, embed=GOOD_EMBED, status='{"boot_floor":{"held":true,"missing":[]}}')
     launcher = FakeLauncher()
     with pytest.raises(es.SmokeError, match="/v1/status has no rdr229_completion after 2s"):
         _run(tmp_path, windows=True, http=http, launcher=launcher, runner=_ListingRunner(launcher), completion_timeout_s=2)
-    assert [u for m, u in http.calls if u.endswith("/v1/status")] == ["http://127.0.0.1:55002/v1/status"] * 3
+    assert [u for m, u in http.calls if u.endswith("/v1/status")] == ["http://127.0.0.1:55002/v1/status"] * 4  # the floor read, then 3
 
 
 @pytest.mark.parametrize("line", [
@@ -660,12 +661,16 @@ def test_the_default_launcher_is_windows_aware_and_never_used_in_tests() -> None
     assert es.ProcessLauncher.WINDOWS_FLAGS_ATTR == "CREATE_NEW_PROCESS_GROUP"
 
 
-def test_the_script_is_pure_stdlib_and_imports_only_sibling_scripts() -> None:
-    src = (REPO / "scripts" / "engine_windows_smoke.py").read_text(encoding="utf-8")
-    tops = {m.split(".")[0] for m in re.findall(r"^(?:from|import) ([a-zA-Z_][\w.]*)", src, re.M)}
-    siblings = {"pg_bundle_windows_smoke", "windows_engine_release"}
-    assert siblings <= tops, "the smoke reuses the PG smoke's helpers and the packaging script's layout check"
-    assert not (tops - siblings - set(sys.stdlib_module_names))
+def test_the_script_starts_with_no_site_packages_and_only_its_sibling_scripts() -> None:
+    """The smoke runs on a Windows runner with no project dependencies: ``-S`` drops site-packages (and with it
+    nexus and every third-party module), so only the stdlib and the scripts beside it can be imported. ``-E`` keeps
+    PYTHONPATH out, and the script's own directory stays on sys.path for its two sibling scripts."""
+    done = subprocess.run(
+        [sys.executable, "-S", "-E", str(REPO / "scripts" / "engine_windows_smoke.py"), "--help"],
+        capture_output=True, text=True, cwd=REPO / "docs",
+    )
+    assert done.returncode == 0, done.stderr
+    assert "--engine-archive" in done.stdout
 
 
 def test_the_engine_archive_checked_here_is_the_one_package_builds(tmp_path: Path) -> None:
@@ -909,6 +914,36 @@ def test_the_p35b_continue_list_is_allowed_pending_on_a_fresh_boot_when_the_tree
     ids = es.continue_list_ids(es.P35B_CONTINUE_LIST)
     assert set(ids) <= set(es.FRESH_BOOT_PENDING)
     assert es.P35B_CONTINUE_LIST.is_file() == bool(ids)
+
+
+_P41_VALIDATE_WAITS = [f"vectors-088-{n}" for n in (13, 14, 15, 16, 17, 18, 19, 21)]
+
+
+def test_the_p41_a1_validate_waits_are_allowed_pending_on_a_fresh_boot() -> None:
+    """nexus-p2m1x.35: RDR-229 P4.1 A1's VALIDATE changesets wait, behind CONTINUE preconditions, for their stamp move's on_complete, so a
+    fresh install's first boot leaves exactly these eight unrecorded. The smoke passes that, and a fresh set missing one more fails."""
+    ids = es.changeset_ids(CHANGELOG)
+    assert set(es.continue_list_ids(es.P41_CONTINUE_LIST)) == set(_P41_VALIDATE_WAITS)
+    assert set(_P41_VALIDATE_WAITS) <= set(es.FRESH_BOOT_PENDING)
+    # develop 260d84b787's fresh install: every deferral unrecorded, the eight A1 ids among them
+    fresh = ids - set(es.FRESH_BOOT_PENDING)
+    assert not set(_P41_VALIDATE_WAITS) & fresh
+    assert "vectors-088-13" in es.check_applied(fresh, ids)
+    with pytest.raises(es.SmokeError, match=r"did not apply 1 changeset\(s\): \['vectors-088-12'\]"):
+        es.check_applied(fresh - {"vectors-088-12"}, ids)  # a changeset that is not a listed wait still fails
+
+
+def test_removing_an_id_from_the_p41_list_makes_the_fresh_install_check_fail(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The smoke's allowance is the file, not a copy of it: a list without vectors-088-13 does not allow it pending."""
+    ids = es.changeset_ids(CHANGELOG)
+    shortened = tmp_path / "p41-continue-changesets.txt"
+    shortened.write_text("".join(f"{cid}\n" for cid in _P41_VALIDATE_WAITS if cid != "vectors-088-13"), encoding="utf-8")
+    allow = es.fresh_boot_pending(es.P35B_CONTINUE_LIST, shortened)
+    assert "vectors-088-13" not in allow and "vectors-088-14" in allow
+    fresh_a1_missing = ids - set(_P41_VALIDATE_WAITS) - set(es.FRESH_BOOT_PENDING)
+    with pytest.raises(es.SmokeError, match=r"did not apply 1 changeset\(s\): \['vectors-088-13'\]"):
+        es.check_applied(fresh_a1_missing, ids, allow)
+    es.check_applied(fresh_a1_missing, ids, es.fresh_boot_pending(es.P35B_CONTINUE_LIST, es.P41_CONTINUE_LIST))
 
 
 def test_check_applied_passes_only_an_allowed_deferral_and_names_it() -> None:

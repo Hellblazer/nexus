@@ -269,12 +269,11 @@ def test_rename_conformant_new_succeeds(t3_db, active_catalog, runner):
         )
     assert result.exit_code == 0, result.output
 
-    # Collections projection: new is registered with parsed segments and
-    # not legacy (explicit-segment register_collection path — correct on
-    # both arms; the BARE path's derivation gap is nexus-cecqy item 16).
+    # Collections projection: new is registered with parsed segments
+    # (explicit-segment register_collection path).
     new_row = active_catalog.get_collection(f"knowledge__1-1__{_KNOWLEDGE_MODEL}__v1")
     assert new_row is not None
-    assert new_row["legacy_grandfathered"] is False
+    assert "legacy_grandfathered" not in new_row, "the column is gone (RDR-229 P4.2)"
     assert new_row["content_type"] == "knowledge"
     assert new_row["embedding_model"] == _KNOWLEDGE_MODEL
 

@@ -766,7 +766,19 @@ from __future__ import annotations
 #: additive operator route GET /v1/admin/storage (nexus-6np86), the engine half
 #: of the Storage rows in nx doctor. Additive (3e702d6c26): the pin rises with it,
 #: and the deploy pairs with this release at the tag push.
-REQUIRED_ENGINE_VERSION: tuple[int, int, int] = (0, 1, 207)
+#: 0.1.208 (conexus 8.7.0): pairs with engine-service-v0.1.208. It carries
+#: RDR-229 Phase 4: P4.0's boot floor (the 503 boot_floor answer and the
+#: GET /v1/status boot_floor field, not additive), R7's typed refusal of a
+#: label-addressed read of a retired collection with no live successor (409
+#: reason retired_no_successor, not additive), P4.1's registry-row wire and
+#: id-not-null changesets, P4.2's drop of legacy_grandfathered (catalog-054-1),
+#: P4.3's re-embed model_version field (REEMBED_MODEL_VERSION_MIN_ENGINE_VERSION
+#: is 0.1.208), the board-read token scope (service-tokens-008), and RDR-253's
+#: retirement of the directory/<name> tuple template and the session
+#: address_kind (not additive; client floor 8.6.0). Paired: the cloud deploy
+#: waits on the non-additive entries, so conexus confirms a staged redeploy
+#: before the client tag.
+REQUIRED_ENGINE_VERSION: tuple[int, int, int] = (0, 1, 208)
 
 #: nexus-5uoxu: the first engine version whose telemetry trim honors the
 #: ``dry_run`` field (the 3-arg ``trimSearchTelemetry`` overload, re-landed

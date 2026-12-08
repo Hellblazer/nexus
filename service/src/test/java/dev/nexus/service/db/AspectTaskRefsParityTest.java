@@ -55,27 +55,29 @@ import static org.assertj.core.api.Assertions.assertThat;
  * <h2>What it does not guarantee</h2>
  * That the call is the RIGHT verb for the site (a count where a rewrite is needed), that a site reached
  * through another file's call is covered, or that a new file holding such a statement is scanned: add it to
- * {@link #SCANNED}. The behaviour is held by {@code AspectTaskRefsRenameTest}.
+ * {@link #SCANNED}. The behaviour is held by {@code AspectTaskRefsRenameTest} and {@code AspectTaskRefsOneRowRenameTest}.
  */
 class AspectTaskRefsParityTest {
 
     private static final Path DB = Path.of("src", "main", "java", "dev", "nexus", "service", "db");
     private static final List<String> SCANNED = List.of("CatalogRepository", "AspectRepository", "ReembedSourceReader");
 
-    /** The ten census sites of the RDR, as {@code File#method}. */
+    /**
+     * The census sites of the RDR that still exist, as {@code File#method}. {@code AspectRepository#renameAspectCollection} was one of the ten
+     * until its name body was deleted (P4.0 stage B: the verb is the one-row no-op and the rename's task rewrite is
+     * {@code CollectionOneRowRename.apply}'s, pinned by {@code AspectTaskRefsOneRowRenameTest}).
+     */
     private static final TreeSet<String> EXPECTED_METHODS = new TreeSet<>(List.of(
-        "AspectRepository#renameAspectCollection",
         "CatalogRepository#completeMove",
         "CatalogRepository#deleteCollectionTxn",
         "ReembedSourceReader#residue",
         "ReembedSourceReader#deleteCounts",
         "CatalogRepository#blockingTable",
         "CatalogRepository#collectionHoldsContent",
-        "CatalogRepository#renameCollectionTxn",
         "CatalogRepository#rehomeCollection",
         "CatalogRepository#rehomeStatus"));
 
-    /** The non-vacuity floor: the census names ten sites. */
+    /** The non-vacuity floor: the statements the scan sees in the census methods that remain. 11 measured on the P4.0 stage B merge tree (was 10 at the base: the aspects and catalog rename name bodies are deleted, the id-keyed statements count as the name-keyed ones did). */
     private static final int MIN_SITES = 10;
 
     // nexus-hbnml: the sites were keyed on ASPECT_EXTRACTION_QUEUE until that table was retired. The tasks that
@@ -92,7 +94,13 @@ class AspectTaskRefsParityTest {
             + "|\\.set\\s*\\(\\s*DOCUMENT_ASPECTS\\s*\\.\\s*COLLECTION\\b"
             + "|\\.where\\s*\\(\\s*scope\\s*\\.\\s*aspects\\s*\\(\\s*\\)"
             // RDR-229 P3.5c: the id-keyed read, CollectionKey.eq over the name and id columns (the name column before gate 3, the id from it)
-            + "|\\bk\\s*\\.\\s*eq\\s*\\(\\s*tenant\\s*,\\s*DOCUMENT_ASPECTS\\s*\\.\\s*COLLECTION\\b");
+            + "|\\bk\\s*\\.\\s*eq\\s*\\(\\s*tenant\\s*,\\s*DOCUMENT_ASPECTS\\s*\\.\\s*COLLECTION\\b"
+            // RDR-229 P4.0 stage B (nexus-p2m1x.34): the same statements keyed by the id column once the reads went id-only: the id the
+            // collection's label resolves to (.eq over COLLECTION_ID, IdOnlyReads' idIs), or the id a rename sets from the new label. A set of
+            // COLLECTION_ID from the row's own id (an owner stamp, the aspect upsert) is not collection-keyed and is not a site.
+            + "|DOCUMENT_ASPECTS\\s*\\.\\s*COLLECTION_ID\\s*\\.\\s*eq\\s*\\("
+            + "|\\bidIs\\s*\\(\\s*tenant\\s*,\\s*DOCUMENT_ASPECTS\\s*\\.\\s*COLLECTION_ID\\b"
+            + "|\\.set\\s*\\(\\s*DOCUMENT_ASPECTS\\s*\\.\\s*COLLECTION_ID\\s*,\\s*CollectionIds\\s*\\.\\s*idOf\\b");
     private static final Pattern ASPECTS_ROW_KEY = Pattern.compile(
         "DOCUMENT_ASPECTS\\s*\\.\\s*SOURCE_PATH\\s*\\.\\s*eq\\s*\\(");
     private static final Pattern REGISTRY_LOOP = Pattern.compile(

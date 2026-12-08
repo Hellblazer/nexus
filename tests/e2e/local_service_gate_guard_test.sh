@@ -51,6 +51,10 @@ unset NX_BUILD_LEASE_ROOT NX_SUITE_LEASE_WAIT NX_SUITE_LEASE_HELD_BY
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # HERE is tests/e2e; REPO_ROOT (the repo checkout root) is two levels up.
 REPO_ROOT="$(cd "$HERE/../.." && pwd)"
+# the boot-floor loop under Test 5 runs the gate's own "$E2E_PYTHON" line: give it the harness's one resolved interpreter, never a bare python3 (nexus-u67ow)
+# shellcheck source=lib/python.sh disable=SC1091
+source "$REPO_ROOT/tests/e2e/lib/python.sh"
+e2e_python_resolve || { echo "no usable python for the harness (tests/e2e/lib/python.sh)" >&2; exit 2; }
 WORKDIR="$(mktemp -d "${TMPDIR:-/tmp}/local_service_gate_guard_test.XXXXXX")"
 trap 'rm -rf "$WORKDIR"' EXIT
 # Never the real per-user lease-events log (nexus-jqk5c).
@@ -249,6 +253,52 @@ other_sets="$(grep -n 'TESTCONTAINERS_RYUK_DISABLED' "$GATE_FILE" | grep -v "^${
 leased_default="$(grep -oE 'TESTCONTAINERS_RYUK_DISABLED="\$\{TESTCONTAINERS_RYUK_DISABLED:-[a-z]+\}"' "$REPO_ROOT/scripts/lib/leased-build.sh" | sed -E 's/.*:-([a-z]+)\}"/\1/')"
 gate_default="$(sed -n "${build_line}p" "$GATE_FILE" | grep -oE 'TESTCONTAINERS_RYUK_DISABLED="\$\{TESTCONTAINERS_RYUK_DISABLED:-[a-z]+\}"' | sed -E 's/.*:-([a-z]+)\}"/\1/')"
 [[ -n "$leased_default" && "$leased_default" == "$gate_default" ]] && ok "Test 4: the gate's Ryuk default ($gate_default) matches leased_build_run's" || bad "Test 4: Ryuk defaults differ: leased-build.sh '$leased_default', gate '$gate_default'"
+
+# Test 5 (RDR-229 P4.0, the boot floor): the gate's wait for the engine's boot floor really waits. The REAL loop is extracted from the gate (the
+# lines from FLOOR_WAIT_S= to the "boot floor lifted" echo) and run against a stub smoke_request that answers /v1/status with boot_floor.held
+# false for N polls and true after, so a loop that fired its first write at once (the race that failed 2 of 6 fresh-engine runs) is caught: it
+# would return after one poll. The timeout path must fail with the boot_floor body, and a status that is not 200 must not count as held.
+echo "Test 5 (RDR-229 P4.0): the gate waits for the boot floor, bounded, and fails naming it"
+floor_start="$(grep -n '^FLOOR_WAIT_S=' "$GATE_FILE" | tail -1 | cut -d: -f1)"
+floor_end="$(grep -n 'echo "\[gate\] boot floor lifted' "$GATE_FILE" | tail -1 | cut -d: -f1)"
+[[ -n "$floor_start" && -n "$floor_end" && "$floor_end" -gt "$floor_start" ]] || fail_loud_and_exit "boot-floor wait anchors matched nothing -- the wait loop moved or was removed from local-service-gate.sh; this test needs updating, not a silent pass"
+floor_fragment="$(sed -n "${floor_start},${floor_end}p" "$GATE_FILE")"
+[[ "$floor_fragment" == *"/v1/status"* && "$floor_fragment" == *"boot_floor"* && "$floor_fragment" == *"smoke_fail"* && "$floor_fragment" == *"sleep"* ]] || fail_loud_and_exit "boot-floor wait extraction is not the wait loop: $floor_fragment"
+ok "Test 5: boot-floor wait extraction non-vacuous ($((floor_end - floor_start + 1)) lines)"
+
+floor_run() {  # floor_run <held-after-n-polls> <wait-seconds> [<status-code>] -- runs the real loop; prints "polls=N rc=R failed=<msg>" and the output
+  local held_after="$1" wait_s="$2" code="${3:-200}" d="$WORKDIR/floor.$RANDOM"
+  mkdir -p "$d"
+  {
+    echo 'set -u'
+    echo "SMOKE_DIR='$d'; E2E_PYTHON='$E2E_PYTHON'; NX_GATE_FLOOR_WAIT_S=$wait_s; POLLS=0; SMOKE_CODE=''"
+    cat <<STUB
+smoke_request() {
+  POLLS=\$((POLLS + 1))
+  if [ "\$POLLS" -gt $held_after ]; then h=true; else h=false; fi
+  printf '{"boot_floor":{"held":%s,"missing":["gate3_latch"]}}' "\$h" > "\$SMOKE_DIR/resp.json"
+  SMOKE_CODE=$code
+}
+smoke_fail() { echo "SMOKE_FAIL: \$1 body=\$(cat "\$SMOKE_DIR/resp.json")"; echo "polls=\$POLLS"; exit 9; }
+STUB
+    printf '%s\n' "$floor_fragment"
+    echo 'echo "polls=$POLLS"'
+  } > "$d/run.sh"
+  bash "$d/run.sh" 2>&1
+  echo "rc=$?"
+}
+out_wait="$(floor_run 3 30)"
+[[ "$out_wait" == *"polls=4"* && "$out_wait" == *"rc=0"* && "$out_wait" == *"boot floor lifted after"* ]] \
+  && ok "Test 5: held=false for 3 polls -> the loop polls 4 times and then proceeds" \
+  || bad "Test 5: the loop did not wait for the floor: $out_wait"
+out_now="$(floor_run 0 30)"
+[[ "$out_now" == *"polls=1"* && "$out_now" == *"rc=0"* ]] && ok "Test 5: a floor already held proceeds after one poll" || bad "Test 5: a held floor was not taken at once: $out_now"
+out_timeout="$(floor_run 1000 2)"
+[[ "$out_timeout" == *"SMOKE_FAIL: the engine's boot floor did not lift within 2s"* && "$out_timeout" == *'"missing":["gate3_latch"]'* && "$out_timeout" == *"rc=9"* ]] \
+  && ok "Test 5: a floor that never lifts fails after the bound, naming the boot_floor body" \
+  || bad "Test 5: the timeout path did not fail with the boot_floor body: $out_timeout"
+out_503="$(floor_run 0 2 503)"
+[[ "$out_503" == *"SMOKE_FAIL"* && "$out_503" == *"rc=9"* ]] && ok "Test 5: held=true under a 503 does not count as the floor lifted" || bad "Test 5: a non-200 status was taken as the floor lifted: $out_503"
 
 echo
 echo "local_service_gate_guard_test.sh: $PASS passed, $FAIL failed"

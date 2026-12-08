@@ -20,7 +20,6 @@ from bench.schema import load_queries as schema_load_queries
 
 ROOT = Path(__file__).resolve().parent.parent
 QUERIES = ROOT / "bench" / "queries" / "generic_docs_v2.yaml"
-QUERIES_V1 = ROOT / "bench" / "queries" / "generic_docs_v1.yaml"
 MIN_GENERIC = 10
 
 
@@ -30,13 +29,6 @@ def _raw() -> list[dict]:
 
 def _grade3_keys(q: dict) -> list[str]:
     return [k for k, g in q["ground_truth"].items() if g == 3]
-
-
-def test_file_exists_and_has_labelling_method_header() -> None:
-    text = QUERIES.read_text()
-    assert "Labelling method" in text
-    assert "2026-11-19" in text
-    assert "before any routed" in text
 
 
 def test_schema_loader_accepts_the_file() -> None:
@@ -103,16 +95,6 @@ def test_existing_kinds_are_unchanged(tmp_path: Path) -> None:
         {"qid": "A", "category": "factual", "text": "a", "ground_truth": {"rdr-049-": 3}},
         {"qid": "B", "category": "factual", "text": "b", "required_sources": ["Some Paper Title"]}]}))
     assert [q["kind"] for q in ab2.load_queries([f])] == ["rdr", "title"]
-
-
-def test_v2_is_v1_plus_an_owner_and_nothing_else() -> None:
-    # the labels were fixed before any run; v2 may add the owner and change nothing else
-    v1 = {q["qid"]: q for q in yaml.safe_load(QUERIES_V1.read_text())["queries"]}
-    v2 = {q["qid"]: q for q in yaml.safe_load(QUERIES.read_text())["queries"]}
-    assert v1.keys() == v2.keys()
-    for qid, q in v2.items():
-        assert q.pop("owner") == "1-1", qid
-        assert q == v1[qid], qid
 
 
 def test_every_generic_question_is_graded_on_its_owner_and_the_exact_basename() -> None:

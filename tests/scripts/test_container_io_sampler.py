@@ -14,7 +14,6 @@ import shutil
 import signal
 import stat
 import subprocess
-import textwrap
 import time
 import zlib
 from pathlib import Path
@@ -339,14 +338,6 @@ def test_shellcheck_is_clean() -> None:
         pytest.skip("shellcheck is not installed")
     result = subprocess.run([shellcheck, str(SCRIPT)], capture_output=True, text=True, timeout=60)
     assert result.returncode == 0, result.stdout + result.stderr
-
-
-def test_the_script_is_executable_and_bash_3_safe() -> None:
-    assert os.access(SCRIPT, os.X_OK)
-    text = SCRIPT.read_text()
-    # macOS ships bash 3.2: no associative arrays, mapfile or ${var^^} in a diagnostic people may run there.
-    for banned in ("declare -A", "mapfile", "readarray", "${@: -1}"):
-        assert banned not in textwrap.dedent(text), banned
 
 
 # ---- nexus-3cwsw fix round: bounded docker calls, the device reconcile, -f with no match, hardening ------

@@ -4,6 +4,7 @@ package dev.nexus.service.db;
 
 import org.jooq.DSLContext;
 import org.jooq.Field;
+import org.jooq.impl.DSL;
 
 import java.time.OffsetDateTime;
 import java.util.LinkedHashSet;
@@ -30,18 +31,24 @@ final class TrashPurgeRegistryReads {
     private TrashPurgeRegistryReads() {}
 
     /** Reads, {@code FOR KEY SHARE} in id order, the rows of every collection the purge of tombstones aged past {@code threshold} reaches. */
-    static void lockCollectionsOfAgedTombstones(DSLContext ctx, String tenant, Field<OffsetDateTime> threshold) {
+    static void lockCollectionsOfAgedTombstones(DSLContext ctx, String tenant, Field<OffsetDateTime> threshold,
+                                                dev.nexus.service.datamove.Gate3 gate3) {
         Set<Long> ids = new TreeSet<>();
         Set<String> labels = new LinkedHashSet<>();
+        // RDR-229 P4.0 stage B (nexus-p2m1x.34): from gate 3 every row carries its id (the CHECKs hold) and the name columns are not read, which
+        // P4.1 drops; before it a row the stamp has not reached is found by its label
+        CollectionKey key = CollectionKey.of(gate3);
+        Field<String> documentLabel = key.byId() ? DSL.castNull(String.class) : CATALOG_DOCUMENTS.PHYSICAL_COLLECTION;
+        Field<String> manifestLabel = key.byId() ? DSL.castNull(String.class) : CATALOG_DOCUMENT_CHUNKS.COLLECTION;
         // TOMBSTONE-EXEMPT in purpose: the aged tombstones are the population being purged
-        for (var r : ctx.selectDistinct(CATALOG_DOCUMENTS.PHYSICAL_COLLECTION_ID, CATALOG_DOCUMENTS.PHYSICAL_COLLECTION)
+        for (var r : ctx.selectDistinct(CATALOG_DOCUMENTS.PHYSICAL_COLLECTION_ID, documentLabel)
                 .from(CATALOG_DOCUMENTS)
                 .where(CATALOG_DOCUMENTS.TENANT_ID.eq(tenant).and(CATALOG_DOCUMENTS.DELETED_AT.isNotNull())
                     .and(CATALOG_DOCUMENTS.DELETED_AT.le(threshold)))
                 .fetch()) {
             add(ids, labels, r.value1(), r.value2());
         }
-        for (var r : ctx.selectDistinct(CATALOG_DOCUMENT_CHUNKS.COLLECTION_ID, CATALOG_DOCUMENT_CHUNKS.COLLECTION)
+        for (var r : ctx.selectDistinct(CATALOG_DOCUMENT_CHUNKS.COLLECTION_ID, manifestLabel)
                 .from(CATALOG_DOCUMENT_CHUNKS)
                 .join(CATALOG_DOCUMENTS)
                     .on(CATALOG_DOCUMENTS.TENANT_ID.eq(CATALOG_DOCUMENT_CHUNKS.TENANT_ID)

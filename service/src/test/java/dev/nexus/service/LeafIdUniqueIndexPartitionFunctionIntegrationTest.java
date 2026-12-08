@@ -218,4 +218,58 @@ class LeafIdUniqueIndexPartitionFunctionIntegrationTest {
             }
         }
     }
+
+    /**
+     * RDR-229 P4.1 step 0, A2 (nexus-p2m1x.35): taxonomy_centroids takes a plain PRIMARY KEY on the id key at P4.1's step 4, in place of the
+     * UNIQUE the pass attached. PostgreSQL creates (and attaches) the PK's index on a leaf made under such a parent, exactly as for a UNIQUE,
+     * so {@code partition_ensure_leaf} must find the parent's key whether its contype is 'u' or 'p'; it looked only for 'u' and made a second
+     * unique index, {@code <leaf>_cid_uq}, on the same columns. The fixture swaps the table's name-key primary key for one on the id key (the
+     * way step 4 does) and puts the name-key one back at the end.
+     */
+    @Test
+    @SuppressWarnings("deprecation")
+    void withThePrimaryKeyOnTheIdKeyANewLeafEndsWithExactlyOneUniqueIdIndex() throws Exception {
+        var key = IdKeyIndexProbe.KEYS.stream().filter(k -> k.table().equals("taxonomy_centroids")).findFirst().orElseThrow();
+        var table = DSL.table(DSL.name("nexus", key.table()));
+        String oldPk = asOwner(ctx -> dev.nexus.service.PgCatalogProbes.constraintDefinitionsIn(ctx, List.of("nexus")).stream()
+            .filter(c -> c.table().equals(key.table()) && c.conname().equals("taxonomy_centroids_pk")).map(c -> c.definition()).findFirst()
+            .orElseThrow());
+        var oldPkColumns = java.util.Arrays.stream(oldPk.substring(oldPk.indexOf('(') + 1, oldPk.lastIndexOf(')')).split(", "))
+            .map(c -> DSL.field(DSL.name(c))).toList();
+        asOwner(ctx -> {
+            ctx.alterTable(table).dropConstraint(DSL.name("taxonomy_centroids_pk")).execute();
+            return ctx.alterTable(table).add(DSL.constraint(DSL.name("p41_fixture_taxonomy_centroids_cid_pk"))
+                .primaryKey(java.util.Arrays.stream(key.columns().split(", ")).map(c -> DSL.field(DSL.name(c))).toList())).execute();
+        });
+        try {
+            String viaCreate = "p41-pk-create-" + System.nanoTime();
+            String viaEnsure = "p41-pk-ensure-" + System.nanoTime();
+            tenants.add(viaCreate);
+            tenants.add(viaEnsure);
+            asOwner(ctx -> {
+                dev.nexus.service.jooq.nexus.Routines.createTenantPartitions(ctx.configuration(), "nexus.taxonomy_centroids", viaCreate, true, true);
+                return null;
+            });
+            String modelPartition = asOwner(ctx -> IdKeyIndexProbe.modelPartitions(ctx, key)).get(0);
+            boolean created = asOwner(ctx -> ensureLeaf(ctx, "nexus." + key.table(), modelPartition, viaEnsure));
+            assertThat(created).as("the helper created the leaf").isTrue();
+
+            assertThat(asOwner(ctx -> IdKeyIndexProbe.indexes(ctx, key)).stream().filter(i -> i.level() == 0).toList())
+                .as("precondition: the parent carries one unique id index, the primary key's").hasSize(1);
+            for (String tenant : List.of(viaCreate, viaEnsure)) {
+                List<String> leaves = tenantLeaves(key, tenant);
+                assertThat(leaves).as("%s: leaves", tenant).isNotEmpty();
+                assertThat(leafIndexes(key, leaves).stream().map(Idx::relation).toList())
+                    .as("%s: exactly one unique id index on every new leaf, PostgreSQL's own, no <leaf>_cid_uq beside it", tenant)
+                    .containsExactlyInAnyOrderElementsOf(leaves);
+                assertThat(leafIndexes(key, leaves)).as("%s: valid and attached to the model partition's", tenant)
+                    .allMatch(i -> i.valid() && i.parentIndex() != null);
+            }
+        } finally {
+            asOwner(ctx -> {
+                ctx.alterTable(table).dropConstraintIfExists(DSL.name("p41_fixture_taxonomy_centroids_cid_pk")).execute();
+                return ctx.alterTable(table).add(DSL.constraint(DSL.name("taxonomy_centroids_pk")).primaryKey(oldPkColumns)).execute();
+            });
+        }
+    }
 }

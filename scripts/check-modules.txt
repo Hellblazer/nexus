@@ -46,9 +46,13 @@ scripts/scrub_check.py
 scripts/select_docs_reader_tests.py
 scripts/skill_routing_census.py
 scripts/sleep_ratchet.py
+tests/_cc_validation_scenario_count.py
+tests/_collection_name_census_report.py
+tests/_pipefail_or_true_report.py
 tests/_shard_collection.py
 tests/_storage_touch_fan_in.py
 tests/_storage_touch_guard.py
+tests/_taxonomy_write_site_report.py
 tests/catalog/test_blank_filter_guard_census.py
 tests/catalog/test_fake_catalog_handler_route_census.py
 tests/daemon/test_java_floor_matches_pom.py
@@ -61,7 +65,6 @@ tests/e2e/release-preflight.sh
 tests/scripts/test_ledger_gate_parity.py
 tests/test_agent_conditional_wording_lint.py
 tests/test_audience_predicate_lint.py
-tests/test_beads_prime_md_lint.py
 tests/test_changelog_analyze_lint.py
 tests/test_changelog_continue_precondition_chunks_lint.py
 tests/test_changelog_markran_lint.py
@@ -80,7 +83,6 @@ tests/test_install_census_core_is_bootstrap_safe.py
 tests/test_install_census_ps_twin.py
 tests/test_install_census_twins_agree.py
 tests/test_local_agent_copies.py
-tests/test_mode_string_site_census.py
 tests/test_native_boot_shapes_smoke_lint.py
 tests/test_native_libs_mac_abi_floor_pin.py
 tests/test_native_smoke_scratch_dir_lint.py

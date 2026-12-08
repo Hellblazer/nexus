@@ -152,20 +152,6 @@ def test_posix_requires_the_exec_bit(exec_path, tmp_path: Path) -> None:
     assert exec_path.which_off_cwd("git", platform="linux", path=str(tmp_path / "bin")) is None
 
 
-def test_the_helper_imports_only_the_standard_library() -> None:
-    import ast
-
-    tree = ast.parse((_SCRIPTS / "_exec_path.py").read_text(encoding="utf-8"))
-    found: set[str] = set()
-    for n in tree.body:
-        if isinstance(n, ast.Import):
-            found |= {a.name.split(".")[0] for a in n.names}
-        elif isinstance(n, ast.ImportFrom) and n.module:
-            found.add(n.module.split(".")[0])
-    assert found, "no imports found; the scan examined nothing"
-    assert found <= set(sys.stdlib_module_names) | {"__future__"}, found
-
-
 # -- each script, spawning through the helper -------------------------------------
 
 

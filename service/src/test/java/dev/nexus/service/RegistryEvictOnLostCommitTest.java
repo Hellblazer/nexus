@@ -22,8 +22,9 @@ import static org.assertj.core.api.Assertions.assertThat;
  * repository whose connections apply a COMMIT and then throw ({@link CommitThenThrowDataSource}), and holds that the verb threw, that
  * the database has the change, and that no cache entry survives.
  *
- * <p>The sites are the repository's: the upsert, the supersede, the rename, the delete and the ghost sweep. The one-row rename's
- * lost commit is {@code Rdr229P37OneRowRenameLostCommitTest}'s, and the tenant import's is {@code TenantImportUnconfirmedCommitTest}'s.
+ * <p>The sites are the repository's: the upsert, the supersede, the delete and the ghost sweep. The rename's lost commit is
+ * {@code Rdr229P37OneRowRenameLostCommitTest}'s (the name-path rename this class's own test ran is retired, RDR-229 P4.0 stage B, and a
+ * rename before the latch is refused before it writes), and the tenant import's is {@code TenantImportUnconfirmedCommitTest}'s.
  */
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class RegistryEvictOnLostCommitTest {
@@ -97,19 +98,6 @@ class RegistryEvictOnLostCommitTest {
         assertThat(fx.supersededBy(a)).as("PostgreSQL applied the supersede").isEqualTo(b);
         assertThat(CollectionRegistry.cached(fx.tenant, a)).as("the retired label").isEmpty();
         assertThat(CollectionRegistry.cached(fx.tenant, b)).as("the successor, whose owner the supersede may have re-derived").isEmpty();
-    }
-
-    @Test
-    void aRenameWhoseCommitIsLostLeavesNeitherLabelCached() {
-        String a = registered("rename-a");
-        String b = label("lostcommit-rename-b-" + (n++));
-        cache(fx.tenant, a);
-
-        lostCommit(() -> repo.renameCollection(fx.tenant, a, b, null, null, null, null));
-
-        assertThat(fx.supersededBy(a)).as("PostgreSQL applied the rename").isEqualTo(b);
-        assertThat(CollectionRegistry.cached(fx.tenant, a)).as("the retired old label").isEmpty();
-        assertThat(CollectionRegistry.cached(fx.tenant, b)).as("the new label").isEmpty();
     }
 
     @Test

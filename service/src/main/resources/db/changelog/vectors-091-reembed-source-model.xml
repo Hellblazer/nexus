@@ -1,0 +1,89 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+    Bead nexus-p2m1x.37 (RDR-229 P4.3; Sam's ruling of 2026-12-05, ask rdr229-p43-engine-reads, choice 2): a re-embed job records the embedding model
+    of the source it moves out of, so the engine no longer reads that model out of the source's NAME.
+
+    WHY. TargetSelection.foreignOrigin decides whether a live target already holds documents another source with this source's model moved into
+    it. It needs that other source's model. While the other source's registry row exists the row says it; a default cutover deletes the row, and
+    reembed_jobs held no model, so the engine parsed the model token out of the deleted source's conformant name (CollectionRegistration.
+    modelOfConformantName), assuming the token is what the row held, which nothing enforces. The column removes the assumption: the model is a fact
+    the job row recorded when the job started.
+
+    vectors-091-1 adds the column: nullable TEXT, DDL only, so an upgrade boot rewrites nothing. The engine fills it in the start's own
+    transaction, from the source row it has locked (ReembedJobRepository.startMarking).
+
+    vectors-091-2 REGISTERS the move rdr229-reembed-source-model, which fills the column on the rows that predate it. THIS CHANGESET ONLY REGISTERS:
+    one INSERT into nexus.data_moves (RDR-246: DataMoveChangesetGateTest rule 1 refuses an UPDATE here, and the exemption for a small table is not
+    available, because reembed_jobs is driven by the registered stamp move rdr229-stamp-reembed_jobs). The move runs after the engine serves, in
+    chunks of 1000 rows.
+
+    THE TEMPLATE. A job row is PENDING when its source_embedding_model is NULL, its source name is set, and the model can be told: the registry row of
+    its source (found by source_collection_id, or by name while the id is still unset) has an embedding_model, or, where that row is gone, the source's
+    name is a conformant collection name (content type, owner, model and version joined by double underscores, the shape of CollectionRegistration.CONFORMANT_VERSION, which the SQL below repeats as a regex), whose model token is the
+    value. The registry row wins over the name, as the live source row did before the column; the name is read only where no row exists, once, here, at
+    migration time (Sam: "backfilled once from the catalog row or, for jobs whose source row is gone, from the name at migration time"). A row whose
+    model cannot be told (no registry row and no conformant name) is not pending: it stays NULL, the move completes, and foreignOrigin reads such a
+    job as an unknown model, which refuses (never merges).
+
+    THE STAMP'S GUARD. reembed_jobs has the NOT VALID checks vectors-068-16 added (a name set means its id set, per column), and an UPDATE of a row is
+    judged by them even while they are NOT VALID. A row the stamp move has not reached has a name and no id. This move therefore also fills the two id
+    twins by the stamp's own rule (COALESCE over an id already set; the registry row of the same tenant and name), and does not touch a row whose name
+    set resolves to no registry row and has no id (an orphan, left whole as the stamp leaves it). An UNSTAMPED job (name set, id NULL) whose source row is already gone is such an orphan: the id
+    check refuses its UPDATE, so the move never fills it, whatever its name says. It stays NULL for good, reads as an unknown model and refuses a
+    sibling move into a target it filled; it never merges. (A job the stamp had already reached keeps its id after the row is deleted and is filled
+    from the name.) The same holds for a job whose target name resolves to nothing and has no target id. A row this move wrote is not pending again, so a
+    re-run, a resumed run and a row a new engine writes (which fills the column at start) are not written twice.
+
+    THE VERIFICATION is the pending text as SELECT 1 FROM nexus.reembed_jobs t WHERE <pending> AND (t.tenant_id = $1 OR $1 IS NULL). No on_complete: the
+    move adds no constraint. reembed_jobs is a job log (one row per re-embed job a tenant ever started), so chunk_size 1000, sleep_ms 1000 and
+    statement_timeout_ms 60000, the bound every small stamp move carries. NX_DATA_MOVE_SLEEP_MS overrides the pause engine-wide.
+
+    DATA EFFECT: vectors-091-1 none (a nullable column). vectors-091-2 one row added to the global registry nexus.data_moves; no existing row of any
+    table changes at boot. The rollbacks drop the column and unregister the move; neither undoes a backfill that ran. Both begin with the P4.1 registration guard of vectors-090 (nexus-p2m1x.35, fix round 2, review 54322 F1;
+    P41DropGuard.LABEL, 55000): a rollback runs 093, 092 and 091 before 090's guard, and without their own the half rollback deleted this move's row and the jobs' source models. A rollback is not
+    part of a changeset's checksum (Rdr229P41RollbackGuardsTest computes it for 091, 092 and 093 too).
+-->
+<databaseChangeLog
+    xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+    xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+        http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-4.4.xsd">
+
+    <changeSet id="vectors-091-1" author="nexus-p2m1x.37">
+        <comment>nexus.reembed_jobs.source_embedding_model (RDR-229 P4.3, nexus-p2m1x.37): the embedding model of the job's source, recorded when the job starts. DATA EFFECT: none; a nullable ADD COLUMN touches no row. Filled by the engine at job start and, for older rows, by the move vectors-091-2 registers.</comment>
+        <sql splitStatements="true" stripComments="false">
+ALTER TABLE nexus.reembed_jobs ADD COLUMN IF NOT EXISTS source_embedding_model TEXT;
+        </sql>
+        <rollback>
+            <sql splitStatements="false" stripComments="false">
+DO $g$ BEGIN PERFORM pg_advisory_xact_lock(hashtextextended('nexus.p41_drop_registration', 0)); IF to_regclass('nexus.data_moves') IS NOT NULL THEN IF EXISTS (SELECT 1 FROM nexus.data_moves WHERE label = 'rdr229-p41-drop') THEN RAISE EXCEPTION 'rollback refused: the P4.1 drop move (rdr229-p41-drop) is registered, so this column is the source of the source models of the reembed jobs, which step 4 of the drop reads and which nothing refills once the name columns are gone; a rollback past P4.1 is the PITR point taken before the arm' USING ERRCODE = '55000'; END IF; END IF; END $g$;
+            </sql>
+            <sql splitStatements="false" stripComments="false">
+ALTER TABLE nexus.reembed_jobs DROP COLUMN IF EXISTS source_embedding_model;
+            </sql>
+        </rollback>
+    </changeSet>
+
+    <changeSet id="vectors-091-2" author="nexus-p2m1x.37">
+        <comment>Register the data move rdr229-reembed-source-model over nexus.reembed_jobs (RDR-229 P4.3, nexus-p2m1x.37): one INSERT into nexus.data_moves, no policy (reembed_jobs_owner_read is vectors-070's), no row of reembed_jobs read or written. chunk_size 1000, sleep_ms 1000, statement_timeout_ms 60000, no on_complete. DATA EFFECT: one row added to the global registry nexus.data_moves; no existing row of any table changes at boot. The registered move, run by the engine after it serves, sets source_embedding_model on each job row that has none: from the registry row of its source, else from the model token of its source's conformant name; it also sets source_collection_id and target_collection_id where NULL by the stamp's rule; the rollback unregisters it and does not undo a backfill that ran.</comment>
+        <sql splitStatements="false" stripComments="false"><![CDATA[
+INSERT INTO nexus.data_moves (label, template, driving_schema, driving_table, chunk_size, sleep_ms,
+                              statement_timeout_ms, verification, on_complete, changeset_id)
+VALUES ('rdr229-reembed-source-model',
+        'UPDATE <driving_table> SET source_collection_id = COALESCE(t.source_collection_id, (SELECT cc.collection_id FROM nexus.catalog_collections cc WHERE cc.tenant_id = t.tenant_id AND cc.name = t.source_collection)), target_collection_id = COALESCE(t.target_collection_id, (SELECT cc.collection_id FROM nexus.catalog_collections cc WHERE cc.tenant_id = t.tenant_id AND cc.name = t.target_collection)), source_embedding_model = COALESCE((SELECT NULLIF(cc.embedding_model, '''') FROM nexus.catalog_collections cc WHERE cc.tenant_id = t.tenant_id AND (cc.collection_id = t.source_collection_id OR (t.source_collection_id IS NULL AND cc.name = t.source_collection)) LIMIT 1), substring(t.source_collection from ''^[a-z][a-z0-9-]*__.+__([a-z][a-z0-9-]*)__v[0-9]+$'')) WHERE t.source_embedding_model IS NULL AND NULLIF(t.source_collection, '''') IS NOT NULL AND (t.source_collection_id IS NOT NULL OR EXISTS (SELECT 1 FROM nexus.catalog_collections cc WHERE cc.tenant_id = t.tenant_id AND cc.name = t.source_collection)) AND (NULLIF(t.target_collection, '''') IS NULL OR t.target_collection_id IS NOT NULL OR EXISTS (SELECT 1 FROM nexus.catalog_collections cc WHERE cc.tenant_id = t.tenant_id AND cc.name = t.target_collection)) AND (EXISTS (SELECT 1 FROM nexus.catalog_collections cc WHERE cc.tenant_id = t.tenant_id AND (cc.collection_id = t.source_collection_id OR (t.source_collection_id IS NULL AND cc.name = t.source_collection)) AND NULLIF(cc.embedding_model, '''') IS NOT NULL) OR t.source_collection ~ ''^[a-z][a-z0-9-]*__.+__([a-z][a-z0-9-]*)__v[0-9]+$'') AND <chunking_clause>',
+        'nexus', 'reembed_jobs', 1000, 1000, 60000,
+        'SELECT 1 FROM nexus.reembed_jobs t WHERE t.source_embedding_model IS NULL AND NULLIF(t.source_collection, '''') IS NOT NULL AND (t.source_collection_id IS NOT NULL OR EXISTS (SELECT 1 FROM nexus.catalog_collections cc WHERE cc.tenant_id = t.tenant_id AND cc.name = t.source_collection)) AND (NULLIF(t.target_collection, '''') IS NULL OR t.target_collection_id IS NOT NULL OR EXISTS (SELECT 1 FROM nexus.catalog_collections cc WHERE cc.tenant_id = t.tenant_id AND cc.name = t.target_collection)) AND (EXISTS (SELECT 1 FROM nexus.catalog_collections cc WHERE cc.tenant_id = t.tenant_id AND (cc.collection_id = t.source_collection_id OR (t.source_collection_id IS NULL AND cc.name = t.source_collection)) AND NULLIF(cc.embedding_model, '''') IS NOT NULL) OR t.source_collection ~ ''^[a-z][a-z0-9-]*__.+__([a-z][a-z0-9-]*)__v[0-9]+$'') AND (t.tenant_id = $1 OR $1 IS NULL)',
+        NULL,
+        'vectors-091-2');
+        ]]></sql>
+        <rollback>
+            <sql splitStatements="false" stripComments="false">
+DO $g$ BEGIN PERFORM pg_advisory_xact_lock(hashtextextended('nexus.p41_drop_registration', 0)); IF to_regclass('nexus.data_moves') IS NOT NULL THEN IF EXISTS (SELECT 1 FROM nexus.data_moves WHERE label = 'rdr229-p41-drop') THEN RAISE EXCEPTION 'rollback refused: the P4.1 drop move (rdr229-p41-drop) is registered, so the row of the move rdr229-reembed-source-model is one the registration of the drop required complete and step 4 reads again, and deleting it loses the record that its backfill ran; a rollback past P4.1 is the PITR point taken before the arm' USING ERRCODE = '55000'; END IF; END IF; END $g$;
+            </sql>
+            <sql splitStatements="false" stripComments="false">
+DELETE FROM nexus.data_moves WHERE label = 'rdr229-reembed-source-model'
+            </sql>
+        </rollback>
+    </changeSet>
+
+</databaseChangeLog>

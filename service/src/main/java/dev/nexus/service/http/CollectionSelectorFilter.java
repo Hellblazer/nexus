@@ -151,12 +151,18 @@ public final class CollectionSelectorFilter extends Filter {
 
         /** The live successor the retired row {@code retiredId} names by {@code superseded_by_id}, if it names one. */
         Optional<CollectionSuccessor.Successor> successorOf(String tenant, long retiredId);
+
+        /**
+         * The row each of {@code labels} resolves to (the live row, else the newest tombstone, as every label read resolves it); a label no row
+         * has is absent. ONE registry read for all of the labels the registry's cache does not hold. The read routes that refuse a retired
+         * collection ask it ({@link RetiredLabelReadGuard}); every implementation answers it.
+         */
+        Map<String, CollectionRow> byLabels(String tenant, java.util.Collection<String> labels);
     }
 
-    private final Rows rows;
-
-    public CollectionSelectorFilter(CollectionRegistry registry, TenantScope scope) {
-        this(new Rows() {
+    /** The production {@link Rows}: the registry's own cache and one read for the labels it does not hold. */
+    static Rows registryRows(CollectionRegistry registry, TenantScope scope) {
+        return new Rows() {
             @Override public CollectionRow byId(String tenant, long id) {
                 return registry.lookupId(scope, tenant, id);
             }
@@ -164,7 +170,30 @@ public final class CollectionSelectorFilter extends Filter {
             @Override public Optional<CollectionSuccessor.Successor> successorOf(String tenant, long retiredId) {
                 return CollectionSuccessor.of(scope, tenant, retiredId);
             }
-        });
+
+            @Override public Map<String, CollectionRow> byLabels(String tenant, java.util.Collection<String> labels) {
+                Map<String, CollectionRow> out = new LinkedHashMap<>();
+                List<String> cold = new ArrayList<>();
+                for (String label : labels) {
+                    Optional<CollectionRow> hit = registry.cachedByLabel(tenant, label);   // the cache never holds a tombstone
+                    if (hit.isPresent()) {
+                        out.put(label, hit.get());
+                    } else {
+                        cold.add(label);
+                    }
+                }
+                if (!cold.isEmpty()) {
+                    out.putAll(scope.withTenant(tenant, ctx -> registry.readLabels(ctx, tenant, cold)));
+                }
+                return out;
+            }
+        };
+    }
+
+    private final Rows rows;
+
+    public CollectionSelectorFilter(CollectionRegistry registry, TenantScope scope) {
+        this(registryRows(registry, scope));
     }
 
     CollectionSelectorFilter(Rows rows) {
@@ -204,16 +233,29 @@ public final class CollectionSelectorFilter extends Filter {
         HttpExchange next = exchange;
         Resolver resolver = new Resolver(tenant);
         try {
+            List<String> labels = List.of();
+            boolean refusesRetired = CollectionSelectors.RETIRED_LABEL_REFUSED.contains(exchange.getRequestURI().getPath());
             if (route.where() == CollectionSelectors.Where.QUERY
                 || (route.where() == CollectionSelectors.Where.EITHER && !hasBody(exchange.getRequestMethod()))) {
                 String rewritten = rewriteQuery(route, resolver, exchange.getRequestURI().getRawQuery());
                 if (rewritten != null) {
                     next = new WithQuery(exchange, rewritten);
                 }
+                if (refusesRetired) {
+                    labels = RetiredLabelReadGuard.labelsInQuery(route, next.getRequestURI().getRawQuery());
+                }
             } else if (hasBody(exchange.getRequestMethod())) {
                 byte[] in = exchange.getRequestBody().readAllBytes();
-                exchange.setStreams(new ByteArrayInputStream(rewriteBody(route, resolver, in)), null);
+                byte[] out = rewriteBody(route, resolver, in);
+                exchange.setStreams(new ByteArrayInputStream(out), null);
+                if (refusesRetired) {
+                    labels = RetiredLabelReadGuard.labelsInBody(route, out);
+                }
             }
+            // RDR-229 R7: a read by LABEL of a retired collection that names no live successor is refused as the same read by id is
+            RetiredLabelReadGuard.refusal(rows, tenant, resolver.expected.keySet(), labels).ifPresent(body -> {
+                throw new Refusal(409, body);
+            });
         } catch (Refusal refusal) {
             HttpUtil.send(exchange, refusal.status, refusal.body);
             return;

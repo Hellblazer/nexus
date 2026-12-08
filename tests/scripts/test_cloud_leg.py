@@ -19,12 +19,12 @@ import stat
 import subprocess
 import sys
 import threading
-from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
 
 from tests._cloud_leg_ledger import check_routes
+from tests._cloud_leg_window import marker as _marker
 from tests._ledger_terminal import ledger_terminal  # noqa: F401  (a fixture, used by name)
 from tests._module_seam import setattr_in
 from tests._tmp_root import child_env_with_tmpdir
@@ -42,62 +42,6 @@ _spec = importlib.util.spec_from_file_location("cloud_leg", LEG_PY)
 cl = importlib.util.module_from_spec(_spec)
 sys.modules["cloud_leg"] = cl
 _spec.loader.exec_module(cl)
-
-
-def _now() -> datetime:
-    return datetime.now(timezone.utc)
-
-
-def _iso(dt: datetime) -> str:
-    return dt.strftime("%Y-%m-%dT%H:%M:%SZ")
-
-
-# ── refusals: window ────────────────────────────────────────────────────────
-
-def _marker(d: Path, wid: str = "w1", **over: str) -> Path:
-    doc = {"window": wid, "scope": "cloud-leg", "tenant": "release-test", "opened_by": "sam",
-           "announced": "in the halcyon session", "opened_at": _iso(_now() - timedelta(minutes=5)),
-           "expires_at": _iso(_now() + timedelta(hours=2))}
-    doc.update(over)
-    p = d / f"{wid}.window"
-    p.write_text("\n".join(f"{k}: {v}" for k, v in doc.items()) + "\n")
-    p.chmod(0o600)
-    return p
-
-
-def test_window_in_effect_is_accepted(tmp_path: Path) -> None:
-    _marker(tmp_path)
-    assert "in effect" in cl.check_window("w1", tmp_path)
-
-
-@pytest.mark.parametrize("why, wid, over, fragment", [
-    ("no id", "", {}, "no announced cloud window"),
-    ("path traversal id", "../x", {}, "no announced cloud window"),
-    ("no marker file", "nope", {}, "does not exist"),
-    ("marker names another window", "w1", {"window": "w2"}, "names window"),
-    ("wrong scope", "w1", {"scope": "other"}, "scope"),
-    ("wrong tenant", "w1", {"tenant": "nexus"}, "tenant"),
-    ("expired", "w1", {"expires_at": _iso(_now() - timedelta(minutes=1))}, "not in effect"),
-    ("not yet open", "w1", {"opened_at": _iso(_now() + timedelta(hours=1)), "expires_at": _iso(_now() + timedelta(hours=2))}, "not in effect"),
-    ("unreadable instant", "w1", {"expires_at": "tomorrow"}, "readable"),
-    ("longer than 4h", "w1", {"expires_at": _iso(_now() + timedelta(hours=5))}, "more than"),
-])
-def test_window_refusals(tmp_path: Path, why: str, wid: str, over: dict, fragment: str) -> None:
-    _marker(tmp_path, "w1", **over)
-    with pytest.raises(cl.Refusal, match=fragment):
-        cl.check_window(wid, tmp_path)
-
-
-def test_window_marker_must_be_0600_and_the_users_own(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    m = _marker(tmp_path)
-    m.chmod(0o644)
-    with pytest.raises(cl.Refusal, match="0600"):
-        cl.check_window("w1", tmp_path)
-    m.chmod(0o600)
-    cl.check_window("w1", tmp_path)
-    setattr_in(monkeypatch, cl, "os.getuid", lambda: os.stat(m).st_uid + 1)
-    with pytest.raises(cl.Refusal, match="owned by the current user"):
-        cl.check_window("w1", tmp_path)
 
 
 # ── refusals: target ────────────────────────────────────────────────────────

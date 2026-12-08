@@ -115,6 +115,10 @@
             the exclusion alone does not take it back on the roll-forward. The checksum of the text before this second
             edit (9:6e8c...) is listed too, for the same insurance reason.
 
+            nexus-p2m1x.35 (RDR-229 P4.1, fix round 1) edited the body a third time: the loop skips nexus.irreversible_move_arms and
+            a second REVOKE takes back nexus_svc's privileges on it (the arm row is the operator's, the application must not write
+            it). The checksum of the text before this edit (the third entry) is listed too, by the same rule.
+
             DO NOT ALSO LIST THE NEW CHECKSUM: Liquibase accepts a stored checksum when the changeset's CURRENT
             checksum equals any validCheckSum entry, so listing the current one turns validation into a wildcard.
             GrantsNexusSvcChecksumTest pins it. A later edit to this SQL adds the checksum of the text it
@@ -122,6 +126,7 @@
         -->
         <validCheckSum>9:15c9a38e1a6119c0702314e7d6922d73</validCheckSum>
         <validCheckSum>9:6e8c092f58aba2818bb3f31943dd8f2f</validCheckSum>
+        <validCheckSum>9:2d7a2244ff0b35bf3490f9c86d516ea8</validCheckSum>
         <comment>
             Grant nexus_svc role the DML privileges it needs on the nexus and t1 schemas.
             REQUIRED: nexus_svc must exist before first migration; if missing, GRANT fails
@@ -161,6 +166,8 @@ BEGIN
           AND pg_get_userbyid(c.relowner) = current_user
           -- nexus.data_moves (RDR-246, datamoves-001-registry.xml) is admin-connection only: no nexus_svc grant.
           AND NOT (n.nspname = 'nexus' AND c.relname = 'data_moves')
+          -- nexus.irreversible_move_arms (RDR-229 P4.1, vectors-093-1) is operator-connection only: no nexus_svc grant.
+          AND NOT (n.nspname = 'nexus' AND c.relname = 'irreversible_move_arms')
     LOOP
         IF rel.relkind = 'S' THEN
             EXECUTE format(
@@ -216,6 +223,29 @@ BEGIN
                        WHERE t.attrelid = to_regclass('nexus.data_moves') AND t.attacl IS NOT NULL
                          AND a.grantee = (SELECT r.oid FROM pg_roles r WHERE r.rolname = 'nexus_svc'))) THEN
         REVOKE ALL ON TABLE nexus.data_moves FROM nexus_svc;
+    END IF;
+END
+$$;
+
+-- nexus.irreversible_move_arms (RDR-229 P4.1, vectors-093-1) is operator-connection only: nexus_svc holds NO privilege on it. The loop above skips it,
+-- but ALTER DEFAULT PRIVILEGES (below, installed by an earlier boot) grants DML on every table this role creates AFTER the default exists, so
+-- on an upgrade the table is born with nexus_svc DML, and a rollback to an engine whose loop has no exclusion re-grants it. The arm row is the
+-- operator's word that a restore point exists: the application must not be able to write it (INSERT) or retract it (DELETE). Same guards as
+-- the data_moves REVOKE above: only where this role owns the table, never where the migrating role IS nexus_svc, and only when nexus_svc holds
+-- an ACL entry on the table or one of its columns.
+DO $$
+BEGIN
+    IF current_user &lt;&gt; 'nexus_svc'
+       AND to_regclass('nexus.irreversible_move_arms') IS NOT NULL
+       AND EXISTS (SELECT 1 FROM pg_class c
+                   WHERE c.oid = to_regclass('nexus.irreversible_move_arms') AND pg_get_userbyid(c.relowner) = current_user)
+       AND (EXISTS (SELECT 1 FROM pg_class c, aclexplode(c.relacl) a
+                    WHERE c.oid = to_regclass('nexus.irreversible_move_arms')
+                      AND a.grantee = (SELECT r.oid FROM pg_roles r WHERE r.rolname = 'nexus_svc'))
+            OR EXISTS (SELECT 1 FROM pg_attribute t, aclexplode(t.attacl) a
+                       WHERE t.attrelid = to_regclass('nexus.irreversible_move_arms') AND t.attacl IS NOT NULL
+                         AND a.grantee = (SELECT r.oid FROM pg_roles r WHERE r.rolname = 'nexus_svc'))) THEN
+        REVOKE ALL ON TABLE nexus.irreversible_move_arms FROM nexus_svc;
     END IF;
 END
 $$;

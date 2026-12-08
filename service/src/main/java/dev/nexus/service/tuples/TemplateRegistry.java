@@ -78,12 +78,12 @@ public final class TemplateRegistry {
     public static final String SOURCE_RESOURCES = "resources";
 
     /**
-     * The shipped v1 templates (RDR-205, plus {@code directory/<name>} from
-     * RDR-208 Phase 1 Step 1, bead nexus-galkv.1, and {@code board/<topic>},
+     * The shipped v1 templates (RDR-205, plus {@code board/<topic>},
      * {@code lock/<resource>}, {@code queue/<name>} from RDR-211 Phase 1
      * Step 2, bead nexus-rplay.8, and the literal one-segment {@code aspects}
      * from RDR-235 E3, bead nexus-5r2sc.2.4; the RDR-205 {@code ledger/<session_id>}
-     * template was retired by bead nexus-onjvw). Loaded by explicit name — never by
+     * template was retired by bead nexus-onjvw, and the RDR-208 {@code directory/<name>} template by bead
+     * nexus-hczdo.2.1, RDR-253 Phase 2 step 7). Loaded by explicit name — never by
      * classpath directory enumeration, which native image has none of. List
      * order here does not determine {@link #templates()} order — {@link
      * #load} sorts the final list by name — but is still the load order used
@@ -96,7 +96,6 @@ public final class TemplateRegistry {
             "/tuples/templates/aspects.yaml",
             "/tuples/templates/board.yaml",
             "/tuples/templates/board-ci.yaml",
-            "/tuples/templates/directory.yaml",
             "/tuples/templates/lock.yaml",
             "/tuples/templates/mailbox.yaml",
             "/tuples/templates/queue.yaml");

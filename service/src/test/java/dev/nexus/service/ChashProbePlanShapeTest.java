@@ -31,7 +31,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  * three embedding-column populations — the cloud store's magnitude) and
  * pins, permanently:
  * <ol>
- *   <li>EXPLAIN of the SHIPPED probe SQL ({@link ChashRepository#PROBE_SQL},
+ *   <li>EXPLAIN of the SHIPPED probe ({@link ChashRepository#idProbe},
  *       the exact statement {@code lookup} executes) through the real
  *       {@code nexus_svc}/FORCE-RLS path chooses {@code
  *       idx_chunks_tenant_chash} with no sequential scan — on real
@@ -48,10 +48,14 @@ import static org.assertj.core.api.Assertions.assertThat;
  * unified {@code nexus.chunks} table (vectors-004-unify-chunks.xml) with a
  * SINGLE {@code idx_chunks_tenant_chash} index — seeding now writes all
  * three embedding populations into the same table (one row per generated
- * id, embedding landing in its dim-typed column), and {@code PROBE_SQL} is
- * a single-leg SELECT rather than a three-leg {@code UNION ALL} (see that
- * constant's own javadoc for why a union of the identical predicate against
- * the identical post-unification table would triple-return every row).
+ * id, embedding landing in its dim-typed column), and the probe is
+ * a single-leg SELECT rather than a three-leg {@code UNION ALL} (a union of
+ * the identical predicate against the identical post-unification table
+ * would triple-return every row).
+ *
+ * <p>RDR-229 P4.0 stage B (nexus-p2m1x.34): the probe is {@code idProbe}, a join of
+ * the chunk's {@code collection_id} to the registry label; the name probe constant
+ * ({@code PROBE_SQL}, which read {@code chunks.collection}) is gone with the column.
  *
  * <p>Method mirrors the spike class: server-side {@code generate_series}
  * seeding; HNSW / tsv-GIN / trgm-GIN indexes dropped first (superuser,
@@ -166,41 +170,18 @@ class ChashProbePlanShapeTest {
         }
     }
 
-    @Test
-    void shippedProbeSqlKeepsTenantChashIndexUnderRlsAtScale() {
-        byte[] bytes = Chash.fromHex(liveChash(768, 42)).toBytes();
-        // The product's own constant with the product's own bind (ChashRepository#lookup), explained as a whole plan.
-        String plan = tenantScope.withTenant(TENANT, ctx ->
-            PgContainerHelper.explainPlan(ctx, ctx.resultQuery(ChashRepository.PROBE_SQL, bytes)));
-        // RDR-225: nexus.chunks is LIST-partitioned by model then tenant, so the plan names the tenant's
-        // LEAF under each model partition (and each leaf's own copy of idx_chunks_tenant_chash, named
-        // <leaf>_tenant_id_chash_idx by Postgres), not the parent index. The three leaves that hold the seeded rows must each be
-        // probed through an index and never scanned sequentially; the leaves of models with no rows are
-        // empty, and the planner is free to seq-scan an empty relation.
-        for (int dim : new int[] {384, 768, 1024}) {
-            String leaf = leafName(modelFor(dim), TENANT);
-            assertThat(plan)
-                .as("lookup must use an index on the seeded leaf %s at 255k-row scale", leaf)
-                .contains(leaf + "_tenant_id_chash_idx");
-            assertThat(plan)
-                .as("lookup may not degrade to a sequential scan of the seeded leaf %s", leaf)
-                .doesNotContainPattern("Seq Scan on (nexus\\.)?" + leaf);
-        }
-    }
-
     /**
-     * RDR-229 P3.5c: from gate 3 {@code lookup} runs {@link ChashRepository#idProbe}, a different statement from {@link ChashRepository#PROBE_SQL}
-     * (a join of the chunk's {@code collection_id} to the registry label). Its plan keeps the same tenant-chash index at the same scale, and
-     * answers the same two collections.
+     * {@code lookup} runs {@link ChashRepository#idProbe}, a join of the chunk's {@code collection_id} to the registry label. Its plan uses the
+     * tenant-chash index of each seeded leaf at scale, through the real {@code nexus_svc}/FORCE-RLS path, and {@code lookup} answers both collections.
      */
     @Test
-    void idArmProbeKeepsTenantChashIndexUnderRlsAtScale() {
+    void idProbeKeepsTenantChashIndexUnderRlsAtScale() {
         byte[] bytes = Chash.fromHex(liveChash(768, 42)).toBytes();
         String plan = tenantScope.withTenant(TENANT, ctx -> PgContainerHelper.explainPlan(ctx, ChashRepository.idProbe(ctx, TENANT, bytes)));
         for (int dim : new int[] {384, 768, 1024}) {
             String leaf = leafName(modelFor(dim), TENANT);
-            assertThat(plan).as("the id arm must use an index on the seeded leaf %s at 255k-row scale", leaf).contains(leaf + "_tenant_id_chash_idx");
-            assertThat(plan).as("the id arm may not degrade to a sequential scan of the seeded leaf %s", leaf)
+            assertThat(plan).as("the probe must use an index on the seeded leaf %s at 255k-row scale", leaf).contains(leaf + "_tenant_id_chash_idx");
+            assertThat(plan).as("the probe may not degrade to a sequential scan of the seeded leaf %s", leaf)
                 .doesNotContainPattern("Seq Scan on (nexus\\.)?" + leaf);
         }
         var latched = new ChashRepository(tenantScope, () -> true);

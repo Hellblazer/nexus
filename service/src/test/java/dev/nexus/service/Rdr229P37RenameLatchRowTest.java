@@ -37,8 +37,8 @@ import java.util.function.Function;
  * also holds is the readers' signal and has no say here: the path follows the row against a contrary flag in both directions, and a row that cannot be
  * read fails the rename with nothing written (no guess either way).
  *
- * <p>Ordered: the name path runs first, while the name keys are still in place; the latch row and the keys' drop (the name-key drop move, as far as this
- * class needs it) follow.
+ * <p>Ordered: the name path is retired (P4.0 stage B), so a rename with no latch row is refused ({@code RenameGuardLatchRecheckTest}); this class starts
+ * at the latch row and the keys' drop (the name-key drop move, as far as this class needs it).
  */
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 @TestMethodOrder(MethodOrderer.OrderAnnotation.class)
@@ -114,22 +114,6 @@ class Rdr229P37RenameLatchRowTest {
 
     @Test
     @Order(1)
-    void noLatchRow_theRenameIsTheNamePath_whateverTheFlagSays() {
-        flag.set(true);   // contrary: the flag says latched, the row does not exist
-        readiness.set(Missing.NAME_KEY_DROP_MOVE);
-        String from = seeded("lr-a");
-        long idBefore = su(ctx -> Rdr229RenameChecks.registryId(ctx, TENANT, from));
-
-        var out = repo.renameCollectionOutcome(TENANT, from, coll("lr-a", 2), null, null, null, null);
-
-        assertThat(out.idsStable()).as("the name path mints a new id").isFalse();
-        assertThat(out.collectionId()).isNotEqualTo(idBefore);
-        assertThat(chunksNamed(coll("lr-a", 2))).as("the name path re-homes the chunks").isEqualTo(2);
-        assertThat(chunksNamed(from)).isZero();
-    }
-
-    @Test
-    @Order(2)
     void aLatchRow_theRenameIsOneRow_whateverTheFlagSays() {
         // the name-key drop move, as far as this class needs it: every inbound foreign key on a registry key that holds the name, then the latch row
         su(ctx -> {
@@ -164,7 +148,7 @@ class Rdr229P37RenameLatchRowTest {
     }
 
     @Test
-    @Order(3)
+    @Order(2)
     void aRowThatCannotBeRead_failsTheRename_andWritesNothing() {
         String from = seeded("lr-c");
         long idBefore = su(ctx -> Rdr229RenameChecks.registryId(ctx, TENANT, from));

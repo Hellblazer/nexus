@@ -201,6 +201,11 @@ public final class PciReconcilePlanner {
         BULK_DELETE("bulk_delete"),
         /** The recall canary is red on at least {@link PciReindexPolicy#RED_CANARY_MIN_QUERIES} queries. */
         RED_CANARY("red_canary"),
+        /**
+         * The engine's rebuild at {@link PciRedRemedyPolicy}'s numbers stands and the canary reads it unused
+         * ({@code unmeasured index_not_used}): its rollback did not land. Retried, with no REINDEX first (nexus-enew7).
+         */
+        REBUILD_ROLLBACK("rebuild_rollback"),
         /** A leaf's own HNSW index grew to {@link PciReindexPolicy#LEAF_SIZE_RATIO} of the reference (RDR-230 P2.3). */
         LEAF_SIZE("leaf_size");
 
@@ -217,7 +222,8 @@ public final class PciReconcilePlanner {
 
     /**
      * {@code REINDEX INDEX CONCURRENTLY} of the existing index {@code name}, which serves {@code collection} (null for
-     * a leaf's own HNSW index, which serves none). {@code bytes} is the index's size when it was read: the order of the
+     * a leaf's own HNSW index, which serves none). For an id index {@code collection} is the state key {@code #id:<id>}, not a label;
+     * the id comes from the subject's index ({@code PciReindexState.Subject#index}). {@code bytes} is the index's size when it was read: the order of the
      * pass's REINDEXes is largest first. After the REINDEX the executor writes a fresh anchor and re-measures the
      * canary; after a {@link Trigger#BULK_DELETE} REINDEX it also runs {@code VACUUM (ANALYZE)} on the index's leaf
      * ({@link #vacuumAfter()}).

@@ -81,15 +81,24 @@ def test_the_catalog_server_flags_nothing() -> None:
     assert flagged == []
 
 
-def test_the_nexus_server_entry_has_no_always_load_key() -> None:
-    """Absent, not false.
+def _eager_tools(entry: dict, tools: list[dict]) -> set[str]:
+    """The tools Claude Code puts in the first request for a server: a server-level ``alwaysLoad`` overrides every
+    per-tool flag (``true`` loads all, ``false`` defers all); with the key absent each tool's own flag decides."""
+    if "alwaysLoad" in entry:
+        return {t["name"] for t in tools} if entry["alwaysLoad"] else set()
+    return {t["name"] for t in tools if t.get("_meta", {}).get(_META_KEY) is True}
 
-    A server-level ``alwaysLoad: false`` overrides every per-tool flag, so
-    all tools defer and the eight above stop loading eagerly. ``true`` loads
-    every tool and gives the saving back.
-    """
+
+def test_the_nexus_server_entry_leaves_the_eager_set_to_the_per_tool_flags() -> None:
+    """The plugin's ``.mcp.json`` entry plus the tools the server really lists give the eager set: it is exactly the
+    core. ``alwaysLoad: false`` would defer all of them (the losing arm of the measurement); ``true`` would load every
+    tool and give the saving back."""
     entry = json.loads((_REPO_ROOT / "conexus" / ".mcp.json").read_text())["nexus"]
-    assert "alwaysLoad" not in entry
+    tools = _wire_tools(_core.mcp)
+    assert _eager_tools(entry, tools) == _EXPECTED_CORE
+    # the rule is checked, not assumed: the same tools under either server-level value leave the core set
+    assert _eager_tools({**entry, "alwaysLoad": False}, tools) == set()
+    assert _eager_tools({**entry, "alwaysLoad": True}, tools) == {t["name"] for t in tools} != _EXPECTED_CORE
 
 
 def test_flagging_a_tool_that_is_not_registered_fails_loud() -> None:

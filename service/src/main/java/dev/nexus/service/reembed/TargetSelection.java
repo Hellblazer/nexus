@@ -2,7 +2,6 @@
 // Copyright (c) 2026 Hal Hildebrand. All rights reserved.
 package dev.nexus.service.reembed;
 
-import dev.nexus.service.db.CollectionRegistration;
 import dev.nexus.service.db.ReembedJobRepository.Job;
 
 import java.time.Instant;
@@ -25,9 +24,9 @@ import java.util.regex.Pattern;
  * <p><b>Selection</b> ({@link #select}) uses {@code CatalogRepository#collectionForTuple}'s order but a narrower
  * filter: a row is a candidate when its content type, owner and embedding model equal the wanted tuple, its
  * lifecycle state is {@code live} (collectionForTuple excludes only quarantine; a dormant or disputed row is not
- * a move target, so it reads as absent here). A {@code legacy_grandfathered} row is a candidate, as it is for
+ * a move target, so it reads as absent here). A pre-RDR-103 slug is a candidate, as it is for
  * {@code collectionForTuple} (RDR-229 P2.8, engine 0.1.200: both dropped the filter together, so the two never
- * disagree on a tuple's winner). A candidate that is not superseded wins; a superseded
+ * disagree on a tuple's winner; the {@code legacy_grandfathered} column is gone, RDR-229 P4.2). A candidate that is not superseded wins; a superseded
  * one is chosen only when no non-superseded candidate exists. Among the pool, the highest numeric
  * {@code model_version} wins, then the lowest {@code collection_id} (a row with none sorts after every row with one),
  * then the first registered ({@code created_at} ascending, compared as instants), then the lexically lower name:
@@ -59,14 +58,14 @@ public final class TargetSelection {
 
     /** A catalog collection row: the fields of {@code CatalogRepository}'s list-route row that selection reads. */
     public record CollectionRow(String name, String contentType, String ownerId, String embeddingModel,
-                                String modelVersion, boolean legacyGrandfathered, String supersededBy,
+                                String modelVersion, String supersededBy,
                                 String lifecycleState, String createdAt, Long collectionId) {
 
         /** A row with no registration stamp and no id: it ties on age with every other, so the name decides. */
         public CollectionRow(String name, String contentType, String ownerId, String embeddingModel,
-                             String modelVersion, boolean legacyGrandfathered, String supersededBy,
+                             String modelVersion, String supersededBy,
                              String lifecycleState) {
-            this(name, contentType, ownerId, embeddingModel, modelVersion, legacyGrandfathered, supersededBy,
+            this(name, contentType, ownerId, embeddingModel, modelVersion, supersededBy,
                 lifecycleState, "", null);
         }
 
@@ -75,7 +74,6 @@ public final class TargetSelection {
             return new CollectionRow(
                 str(m.get("name")), str(m.get("content_type")), str(m.get("owner_id")),
                 str(m.get("embedding_model")), str(m.get("model_version")),
-                Boolean.TRUE.equals(m.get("legacy_grandfathered")),
                 str(m.get("superseded_by")), str(m.get("lifecycle_state")), str(m.get("created_at")),
                 m.get("collection_id") instanceof Number n ? n.longValue() : null);
         }
@@ -252,16 +250,14 @@ public final class TargetSelection {
      * documents copied; a job that was aborted or failed before copying one put nothing in the target), and whose
      * source has this source's embedding MODEL. Only the model is compared: the target itself fixed the content type
      * and owner the foreign source had when its job ran, and a later re-own of that source does not take its
-     * documents out of the target, so its current owner is never read. The model is the row's {@code embedding_model}
-     * while the row exists (superseded rows are listed), else the model token of the conformant name (a default
-     * cutover deletes the row; a model never changes on a collection); a name that is not conformant reads as an
-     * unknown model, which counts (a refusal, never a merge). The newest such job wins ({@code jobs} is newest
-     * first). The name read is a
-     * migration-source site, declared in {@code NameModelReadCensusTest.NAME_MODEL_READ_CALLS}: a re-embed source
-     * row deleted by cutover; retires at RDR-229 P4. When it retires, a job whose source row is gone reads as an
-     * unknown model and refuses, so the sibling narrowing reverts to conservative for a deleted source (a sibling on
-     * another model is refused again once the first source's row has been deleted); one whose row is kept is read
-     * by its row, as now.
+     * documents out of the target, so its current owner is never read. The model is the one the job row recorded when the
+     * job started ({@code reembed_jobs.source_embedding_model}, RDR-229 P4.3): filled at start from the locked source row,
+     * backfilled once by the move {@code rdr229-reembed-source-model} from the registry row or, where that row was already
+     * gone, from the source's name at migration time. The name is never read here. A job whose column the backfill could
+     * not fill (no registry row and no conformant name) is read by its source's row while the row exists (superseded rows
+     * are listed), else as an unknown model, which counts (a refusal, never a merge). Until the backfill completes on an
+     * install that upgraded with such jobs, a job whose row is gone also reads as unknown: a refusal that clears when the
+     * move finishes. The newest such job wins ({@code jobs} is newest first).
      *
      * <p><b>Scope:</b> this closes same-model twins only. The target is keyed on content type, owner and the PROFILE
      * model, while both guards key on the SOURCE model, so two shared-curator sources on different source models
@@ -281,10 +277,12 @@ public final class TargetSelection {
                 || j.documentsMoved() <= 0) {
                 continue;
             }
-            CollectionRow row = rows.stream().filter(r -> r.name().equals(j.sourceCollection())).findFirst()
-                .orElse(null);
-            String model = row != null ? row.embeddingModel()
-                : CollectionRegistration.modelOfConformantName(j.sourceCollection());
+            String model = j.sourceEmbeddingModel();
+            if (model == null) {
+                CollectionRow row = rows.stream().filter(r -> r.name().equals(j.sourceCollection())).findFirst()
+                    .orElse(null);
+                model = row == null ? null : row.embeddingModel();
+            }
             if (model == null || model.equals(embeddingModel)) {
                 return j;
             }
@@ -335,8 +333,14 @@ public final class TargetSelection {
         }
     }
 
-    /** Refuse the start (a 409); {@code reason} names the row, its successor or the holding job. */
-    public record Refuse(String reason) implements Decision {
+    /**
+     * Refuse the start (a 409); {@code reason} names the row, its successor or the holding job. {@code retiredNoSuccessor} marks the refusal of
+     * a retired row that names no live successor, which the wire carries as the {@code retired_no_successor} reason (RDR-229 R7).
+     */
+    public record Refuse(String reason, boolean retiredNoSuccessor) implements Decision {
+        public Refuse(String reason) {
+            this(reason, false);
+        }
     }
 
     /**
@@ -355,7 +359,7 @@ public final class TargetSelection {
                     ? Optional.ofNullable(s.supersededBy()).filter(t -> !t.isEmpty())
                     : successors.liveLabelOf(s.collectionId());
                 if (successor.isEmpty()) {
-                    yield new Refuse(retiredWithNoSuccessor(s.name()) + "; it cannot be this job's target");
+                    yield new Refuse(retiredWithNoSuccessor(s.name()) + "; it cannot be this job's target", true);
                 }
                 if (!source.equals(successor.get())) {
                     yield new Refuse("target " + s.name() + " is superseded by " + successor.get()

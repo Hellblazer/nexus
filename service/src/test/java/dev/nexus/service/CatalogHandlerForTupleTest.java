@@ -20,14 +20,15 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 /**
  * RDR-229 P2.8 (nexus-p2m1x.13), the engine half of item 11: {@code GET
- * /v1/catalog/collections/for_tuple} answers a {@code legacy_grandfathered} row, so a
+ * /v1/catalog/collections/for_tuple} answers a pre-RDR-103 slug (the old {@code legacy_grandfathered} row), so a
  * knowledge collection registered under a label that is not of the conformant shape is found
  * by its tuple. Through the real route, over a real Postgres: the repository-level
  * ordering cases live in {@link CatalogRepositoryTest}.
  *
  * <p>The rows are registered the way {@code HttpCatalogClient.register_collection} registers a
- * non-conformant name: {@code POST /collections/upsert} with {@code legacy_grandfathered} true
- * (the client derives the flag from the name until P3.8 stops writing it).
+ * non-conformant name: {@code POST /collections/upsert} (the client stopped sending
+ * {@code legacy_grandfathered} at P3.8, and the column is gone, P4.2; one test sends the old key to
+ * pin that a released client's body is still accepted).
  */
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class CatalogHandlerForTupleTest {
@@ -86,18 +87,18 @@ class CatalogHandlerForTupleTest {
 
     /**
      * The acceptance of P2.8 against the real route: before the filter drop this tuple answered
-     * 404, because the only row on it is flagged {@code legacy_grandfathered}.
+     * 404, because the only row on it was flagged {@code legacy_grandfathered}.
      */
     @Test
     void forTuple_answersAGrandfatheredKnowledgeRowUnderANonConformantLabel() throws Exception {
         var up = post("/v1/catalog/collections/upsert",
             "{\"name\":\"notes-from-2024\",\"content_type\":\"knowledge\",\"owner_id\":\"field-notes\","
                 + "\"embedding_model\":\"" + KNOWLEDGE_MODEL + "\",\"model_version\":\"v1\","
-                + "\"display_name\":\"\",\"legacy_grandfathered\":true}");
+                + "\"display_name\":\"\"}");
         assertThat(up.statusCode()).as("guard: the row registers").isEqualTo(200);
         var got = get("/v1/catalog/collections/get?name=notes-from-2024");
-        assertThat(mapper.readValue(got.body(), MAP_T).get("legacy_grandfathered"))
-            .as("guard: the row is flagged legacy_grandfathered").isEqualTo(true);
+        assertThat(mapper.readValue(got.body(), MAP_T)).as("the row carries no legacy_grandfathered key (RDR-229 P4.2)")
+            .doesNotContainKey("legacy_grandfathered");
 
         var resp = get(forTuple("knowledge", "field-notes", KNOWLEDGE_MODEL));
 
@@ -107,6 +108,22 @@ class CatalogHandlerForTupleTest {
         assertThat(row.get("model_version")).isEqualTo("v1");
         assertThat(row.get("owner_id")).isEqualTo("field-notes");
         assertThat(row.get("content_type")).isEqualTo("knowledge");
+    }
+
+    /**
+     * A released client (before P3.8) sends {@code "legacy_grandfathered":true} for a non-conformant name. The engine ignores the
+     * key now that the column is gone: the registration answers 200 and the row answers its tuple.
+     */
+    @Test
+    void upsert_acceptsAReleasedClientsLegacyGrandfatheredKey() throws Exception {
+        var up = post("/v1/catalog/collections/upsert",
+            "{\"name\":\"old-client-notes-p42\",\"content_type\":\"knowledge\",\"owner_id\":\"old-client-notes\","
+                + "\"embedding_model\":\"" + KNOWLEDGE_MODEL + "\",\"model_version\":\"v1\","
+                + "\"display_name\":\"\",\"legacy_grandfathered\":true}");
+        assertThat(up.statusCode()).as(up.body()).isEqualTo(200);
+        var resp = get(forTuple("knowledge", "old-client-notes", KNOWLEDGE_MODEL));
+        assertThat(resp.statusCode()).isEqualTo(200);
+        assertThat(mapper.readValue(resp.body(), MAP_T)).doesNotContainKey("legacy_grandfathered");
     }
 
     /** A tuple no row backs still answers 404 (the client's "no row" outcome). */
@@ -125,12 +142,12 @@ class CatalogHandlerForTupleTest {
         post("/v1/catalog/collections/upsert",
             "{\"name\":\"old-notes-p28\",\"content_type\":\"knowledge\",\"owner_id\":\"retired-notes\","
                 + "\"embedding_model\":\"" + KNOWLEDGE_MODEL + "\",\"model_version\":\"v1\","
-                + "\"display_name\":\"\",\"legacy_grandfathered\":true}");
+                + "\"display_name\":\"\"}");
         // the successor is v2: a second live row on the old row's tuple is refused by the registration (RDR-229 P3.8)
         post("/v1/catalog/collections/upsert",
             "{\"name\":\"new-notes-p28\",\"content_type\":\"knowledge\",\"owner_id\":\"retired-notes\","
                 + "\"embedding_model\":\"" + KNOWLEDGE_MODEL + "\",\"model_version\":\"v2\","
-                + "\"display_name\":\"\",\"legacy_grandfathered\":true}");
+                + "\"display_name\":\"\"}");
         var sup = post("/v1/catalog/collections/supersede",
             "{\"name\":\"old-notes-p28\",\"superseded_by\":\"new-notes-p28\"}");
         assertThat(sup.statusCode()).as("guard: the supersession applies").isEqualTo(200);

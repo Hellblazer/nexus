@@ -6,6 +6,10 @@ hooks.json validation, MCP version check, doctor --check-schema.
 from __future__ import annotations
 
 import json
+import os
+import re
+import subprocess
+import sys
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -14,7 +18,8 @@ from click.testing import CliRunner
 from structlog.testing import capture_logs
 
 from nexus.cli import main
-from tests._hook_wiring import NX_SETUP_NOTICE, command_verb, launcher_script_args, runs_cli_program
+from tests._hook_wiring import HOOKS_JSON, REPO_ROOT
+from tests._platform import posix_only
 
 
 def _warnings(logs: list[dict]) -> list[dict]:
@@ -35,37 +40,44 @@ def runner() -> CliRunner:
 
 
 class TestHooksJson:
-    def test_valid_json(self) -> None:
-        hooks_path = Path(__file__).parent.parent / "conexus" / "hooks" / "hooks.json"
-        data = json.loads(hooks_path.read_text())
-        assert "hooks" in data
-
-    def test_upgrade_auto_is_first_cli_session_start_hook(self) -> None:
-        hooks_path = Path(__file__).parent.parent / "conexus" / "hooks" / "hooks.json"
-        data = json.loads(hooks_path.read_text())
-        startup_hooks = next(
-            h["hooks"]
-            for h in data["hooks"]["SessionStart"]
-            if "startup" in h["matcher"]
-        )
-        # Ahead of it, and only it: the setup notice (RDR-228), which starts no
-        # CLI program and is silent when the CLI is installed. The self-upgrade
-        # must come before every entry that does run one, so a stale CLI is
-        # upgraded before anything depends on it.
-        #
-        # The verb is read by identity (`command_verb`), not by the spelling of
-        # `command`/`args`: RDR-215 moved it from a shell string to exec form
-        # and RDR-228 moved it behind the launcher, and each move broke an
-        # assertion on the spelling that was never about the spelling.
-        assert launcher_script_args(startup_hooks[0])[:1] == [NX_SETUP_NOTICE]
-        assert not runs_cli_program(startup_hooks[0])
-        cli_hooks = [h for h in startup_hooks if runs_cli_program(h)]
-        assert cli_hooks, "no SessionStart hook runs a CLI program: the order below would be vacuous"
-        assert command_verb(cli_hooks[0]) == "upgrade-auto"
-        # 30 s for its own work; the cold-start allowance on top is pinned in
-        # test_session_start_cold_start_allowance.py (nexus-3ya9d).
-        assert cli_hooks[0]["timeout"] >= 30
-        assert startup_hooks.index(cli_hooks[0]) == 1
+    @posix_only("the recording uv and nx-hook are #!-scripts")
+    def test_upgrade_auto_is_first_cli_session_start_hook(self, tmp_path: Path) -> None:
+        """The self-upgrade must run before any other SessionStart hook that runs a CLI program, so a stale CLI is
+        upgraded before anything depends on it. Run the ``startup`` entries of hooks.json in the order the file lists
+        them, as Claude Code would, through a recording ``uv`` (it logs the entry and runs the python it is handed) and
+        a recording ``nx-hook``; the first CLI program started must be ``upgrade-auto``, and the setup notice, which
+        starts no CLI, must have run before it."""
+        data = json.loads(HOOKS_JSON.read_text())
+        entries = [
+            h for group in data["hooks"]["SessionStart"] if re.fullmatch(group["matcher"], "startup") for h in group["hooks"]
+        ]
+        assert len(entries) >= 3, "non-vacuity: hooks.json lists the startup entries"
+        bindir = tmp_path / "bin"
+        bindir.mkdir()
+        log = tmp_path / "order.log"
+        (bindir / "uv").write_text(
+            f"#!{sys.executable}\nimport os, sys\nargs = sys.argv[1:]\nscript = args[args.index('python') + 1:]\n"
+            f"open({str(log)!r}, 'a').write('entry ' + os.path.basename(script[0]) + '\\n')\n"
+            f"os.execv({sys.executable!r}, [{sys.executable!r}, *script])\n")
+        (bindir / "nx-hook").write_text(
+            f"#!/bin/sh\ncat >/dev/null\necho \"cli $1\" >> {log}\n")
+        for stub in bindir.iterdir():
+            stub.chmod(0o755)
+        home = tmp_path / "home"
+        home.mkdir()
+        env = {**os.environ, "HOME": str(home), "XDG_CONFIG_HOME": str(home / ".config"), "XDG_DATA_HOME": str(home / ".local"),
+               "PATH": str(bindir) + os.pathsep + os.environ["PATH"], "CLAUDE_PROJECT_DIR": str(tmp_path),
+               "CLAUDE_PLUGIN_ROOT": str(REPO_ROOT / "conexus")}
+        payload = json.dumps({"hook_event_name": "SessionStart", "source": "startup", "cwd": str(tmp_path)}).encode()
+        for entry in entries:
+            argv = [entry["command"], *(a.replace("${CLAUDE_PLUGIN_ROOT}", env["CLAUDE_PLUGIN_ROOT"]) for a in entry["args"])]
+            subprocess.run(argv, input=payload, capture_output=True, env=env, cwd=tmp_path, timeout=60)
+            if "cli " in (log.read_text() if log.exists() else ""):
+                break
+        lines = log.read_text().splitlines()
+        assert lines[0].startswith("entry nx_setup_notice"), lines
+        cli = [ln for ln in lines if ln.startswith("cli ")]
+        assert cli and cli[0] == "cli upgrade-auto", lines
 
 
 # ── MCP version check tests ────────────────────────────────────────────────

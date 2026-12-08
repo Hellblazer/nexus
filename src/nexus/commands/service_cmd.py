@@ -85,7 +85,7 @@ def _print_issued(result: dict[str, object]) -> None:
 @click.option("--label", default=None, help="Optional human-readable label.")
 @click.option("--ttl", "ttl_seconds", type=int, default=None,
               help="Optional lifetime in seconds (default: no expiry).")
-@click.option("--scope", type=click.Choice(["tenant", "mint", "mint-locked", "board-ci"]), default=None,
+@click.option("--scope", type=click.Choice(["tenant", "mint", "mint-locked", "board-ci", "board-read"]), default=None,
               help="Token scope: default 'tenant'; 'mint' issues the "
                    "cross-tenant data-token mint credential (operator/root bearer required); "
                    "'mint-locked' issues a tenant-bound mint credential that may only mint "
@@ -94,6 +94,9 @@ def _print_issued(result: dict[str, object]) -> None:
                    "POST /v1/tuples/out to write the board/ci/<topic> template — the "
                    "narrow scope CI board-status posting needs instead of a full "
                    "tenant token; issuable by the operator or by a tenant for itself. "
+                   "'board-read' issues a read-only credential: it may ONLY GET "
+                   "/v1/memory/list, /get and /all for the threads and asks projects "
+                   "(what `nx ask list` reads), same issuing rule as board-ci. "
                    "'data' tokens are minted only by POST /v1/data-tokens/mint, never issued here.")
 def issue(tenant: str, label: str | None, ttl_seconds: int | None, scope: str | None) -> None:
     """Issue a new bound token for TENANT. Printed once; only the hash is stored."""
@@ -108,7 +111,7 @@ def issue(tenant: str, label: str | None, ttl_seconds: int | None, scope: str | 
 @click.option("--tenant", required=True, help="Tenant whose tokens to rotate.")
 @click.option("--grace", "grace_seconds", type=int, default=None,
               help="Overlap window in seconds before old tokens expire (service default: 300).")
-@click.option("--scope", type=click.Choice(["tenant", "mint", "mint-locked", "board-ci"]), default=None,
+@click.option("--scope", type=click.Choice(["tenant", "mint", "mint-locked", "board-ci", "board-read"]), default=None,
               help="Rotate only tokens of this scope, leaving the tenant's other-scoped "
                    "tokens untouched. Required when the tenant holds live "
                    "tokens of more than one scope — the engine refuses (409) rather than "

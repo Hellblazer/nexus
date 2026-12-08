@@ -4,6 +4,7 @@ package dev.nexus.service.db;
 
 import org.jooq.Condition;
 import org.jooq.DSLContext;
+import org.jooq.Field;
 import org.jooq.impl.DSL;
 
 import java.util.ArrayList;
@@ -61,10 +62,7 @@ final class RegistryRowLocks {
         Condition match = DSL.falseCondition();
         if (!idList.isEmpty()) match = match.or(CATALOG_COLLECTIONS.COLLECTION_ID.in(idList));
         if (!labelList.isEmpty()) match = match.or(CATALOG_COLLECTIONS.NAME.in(labelList));
-        var ordered = ctx.select(CATALOG_COLLECTIONS.NAME, CATALOG_COLLECTIONS.COLLECTION_ID,
-                CATALOG_COLLECTIONS.CONTENT_TYPE, CATALOG_COLLECTIONS.OWNER_ID, CATALOG_COLLECTIONS.EMBEDDING_MODEL,
-                CATALOG_COLLECTIONS.DIMENSION, CATALOG_COLLECTIONS.LIFECYCLE_STATE, CATALOG_COLLECTIONS.SUPERSEDED_BY)
-            .from(CATALOG_COLLECTIONS)
+        var ordered = RegistryRowRead.select(ctx, null)
             .where(CATALOG_COLLECTIONS.TENANT_ID.eq(tenant).and(match))
             .orderBy(CATALOG_COLLECTIONS.COLLECTION_ID);
         List<CollectionRow> rows = (forUpdate ? ordered.forUpdate().of(CATALOG_COLLECTIONS) : ordered.forKeyShare().of(CATALOG_COLLECTIONS))
@@ -72,7 +70,7 @@ final class RegistryRowLocks {
                 r.get(CATALOG_COLLECTIONS.EMBEDDING_MODEL),
                 // the dimension is not read by anything that holds one of these rows; a NULL is 0, never a guess
                 r.get(CATALOG_COLLECTIONS.DIMENSION) == null ? 0 : r.get(CATALOG_COLLECTIONS.DIMENSION),
-                r.get(CATALOG_COLLECTIONS.LIFECYCLE_STATE), r.get(CATALOG_COLLECTIONS.SUPERSEDED_BY),
+                r.get(CATALOG_COLLECTIONS.LIFECYCLE_STATE), RegistryRowRead.supersededBy(r),
                 r.get(CATALOG_COLLECTIONS.COLLECTION_ID), r.get(CATALOG_COLLECTIONS.NAME)));
         for (CollectionRow row : rows) {
             WriteRegistryMemo.put(ctx, tenant, memoKey(row.collectionId()), row);

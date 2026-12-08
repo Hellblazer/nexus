@@ -196,7 +196,7 @@ public final class TokenStore {
     // derived privilege would let any /v1/service-tokens/issue caller
     // self-escalate by crafting a label). The DB CHECK constraint mirrors this
     // set (service-tokens-003, extended by service-tokens-004 for mint-locked
-    // and service-tokens-006 for board-ci).
+    // service-tokens-006 for board-ci and service-tokens-008 for board-read).
 
     /** The single operator credential (bootstrap). Cross-tenant admin. */
     public static final String SCOPE_ROOT = "root";
@@ -215,10 +215,15 @@ public final class TokenStore {
      *  template — the security-critical narrowing "post a CI verdict" needs, versus
      *  the full corpus read/write/delete a tenant token carries. */
     public static final String SCOPE_BOARD_CI = "board-ci";
+    /** Board-read credential (nexus-kp0xx): reads the threads board and the ask answer records and nothing else
+     *  ({@code GET /v1/memory/list}, {@code /get} and {@code /all}, projects {@code threads} and {@code asks}).
+     *  The credential a lab panel runs {@code nx ask list --json} with. */
+    public static final String SCOPE_BOARD_READ = "board-read";
 
-    private static final java.util.Set<String> VALID_SCOPES =
+    /** Every scope the CHECK constraint and issuance accept; AuthFilter classifies each (a test pins the two together). */
+    public static final java.util.Set<String> VALID_SCOPES =
         java.util.Set.of(SCOPE_ROOT, SCOPE_TENANT, SCOPE_MINT, SCOPE_MINT_LOCKED, SCOPE_DATA,
-                          SCOPE_BOARD_CI);
+                          SCOPE_BOARD_CI, SCOPE_BOARD_READ);
 
     /**
      * A live (non-revoked) service token: its tenant, optional expiry instant, and
@@ -634,7 +639,7 @@ public final class TokenStore {
      *  {@code scope} — mirrors {@code TokenAdminHandler}'s issuable-scope set: {@code data}
      *  and {@code root} tokens are never minted through rotation. */
     private static final java.util.Set<String> ROTATABLE_SCOPES =
-        java.util.Set.of(SCOPE_TENANT, SCOPE_MINT, SCOPE_MINT_LOCKED, SCOPE_BOARD_CI);
+        java.util.Set.of(SCOPE_TENANT, SCOPE_MINT, SCOPE_MINT_LOCKED, SCOPE_BOARD_CI, SCOPE_BOARD_READ);
 
     /**
      * Zero-downtime rotation: set {@code expires_at = now + grace} on every currently-live

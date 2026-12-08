@@ -83,225 +83,6 @@ pytestmark = [
     ),
 ]
 
-# ── Bootstrap SQL (catalog-001-baseline.xml extracted) ────────────────────────
-#
-# The Java service does NOT run Liquibase at startup (nexus-net63 is the bead
-# tracking that). Schema is applied here directly from the changelog DDL, the
-# same pattern as test_http_memory_store_integration.py.
-#
-# Changesets in order: 1 owners, 2 documents+FTS, 3 links, 4 chunks, 5 collections,
-# 6 meta, 7 RLS, 9 next_seq, 8 nexus_svc grants (skips if role absent).
-# Followed by svc_inttest_catalog setup for the RLS probe.
-
-_BOOTSTRAP_SQL = """\
-CREATE SCHEMA IF NOT EXISTS nexus;
-
--- ── cs1: catalog_owners ───────────────────────────────────────────────────────
-CREATE TABLE nexus.catalog_owners (
-    tenant_id      TEXT NOT NULL,
-    tumbler_prefix TEXT NOT NULL,
-    name           TEXT NOT NULL,
-    owner_type     TEXT NOT NULL,
-    repo_hash      TEXT,
-    description    TEXT,
-    repo_root      TEXT NOT NULL DEFAULT '',
-    head_hash      TEXT,
-    next_seq       BIGINT NOT NULL DEFAULT 0,
-    CONSTRAINT catalog_owners_pk PRIMARY KEY (tenant_id, tumbler_prefix),
-    CONSTRAINT catalog_owners_unique_name_type UNIQUE (tenant_id, name, owner_type)
-);
-
-CREATE UNIQUE INDEX idx_catalog_owners_repo_hash
-    ON nexus.catalog_owners (tenant_id, repo_hash)
-    WHERE repo_hash IS NOT NULL AND repo_hash != '';
-
--- ── cs2: catalog_documents + FTS ─────────────────────────────────────────────
-CREATE TABLE nexus.catalog_documents (
-    tenant_id           TEXT             NOT NULL,
-    tumbler             TEXT             NOT NULL,
-    title               TEXT             NOT NULL,
-    author              TEXT,
-    year                INTEGER,
-    content_type        TEXT,
-    file_path           TEXT,
-    corpus              TEXT,
-    physical_collection TEXT,
-    chunk_count         INTEGER,
-    head_hash           TEXT,
-    indexed_at          TEXT,
-    metadata            JSONB,
-    source_mtime        DOUBLE PRECISION NOT NULL DEFAULT 0,
-    alias_of            TEXT             NOT NULL DEFAULT '',
-    source_uri          TEXT             NOT NULL DEFAULT '',
-    bib_year                  INTEGER NOT NULL DEFAULT 0,
-    bib_authors               TEXT    NOT NULL DEFAULT '',
-    bib_venue                 TEXT    NOT NULL DEFAULT '',
-    bib_citation_count        INTEGER NOT NULL DEFAULT 0,
-    bib_semantic_scholar_id   TEXT    NOT NULL DEFAULT '',
-    bib_openalex_id           TEXT    NOT NULL DEFAULT '',
-    bib_doi                   TEXT    NOT NULL DEFAULT '',
-    bib_enriched_at           TEXT    NOT NULL DEFAULT '',
-    fts_vector tsvector GENERATED ALWAYS AS (
-        to_tsvector('english', coalesce(title, ''))
-        || to_tsvector('simple',  coalesce(author, ''))
-        || to_tsvector('simple',  coalesce(corpus, ''))
-        || to_tsvector('simple',  coalesce(file_path, ''))
-    ) STORED,
-    CONSTRAINT catalog_documents_pk PRIMARY KEY (tenant_id, tumbler)
-);
-
-CREATE INDEX idx_catalog_documents_fts
-    ON nexus.catalog_documents USING GIN (fts_vector);
-
-CREATE INDEX idx_catalog_documents_collection
-    ON nexus.catalog_documents (tenant_id, physical_collection);
-
-CREATE INDEX idx_catalog_documents_source_uri
-    ON nexus.catalog_documents (tenant_id, source_uri)
-    WHERE source_uri != '';
-
-CREATE INDEX idx_catalog_documents_bib_s2_id
-    ON nexus.catalog_documents (tenant_id, bib_semantic_scholar_id)
-    WHERE bib_semantic_scholar_id != '';
-
-CREATE INDEX idx_catalog_documents_bib_oa_id
-    ON nexus.catalog_documents (tenant_id, bib_openalex_id)
-    WHERE bib_openalex_id != '';
-
--- ── cs3: catalog_links ────────────────────────────────────────────────────────
-CREATE TABLE nexus.catalog_links (
-    tenant_id    TEXT    NOT NULL,
-    id           BIGSERIAL,
-    from_tumbler TEXT    NOT NULL,
-    to_tumbler   TEXT    NOT NULL,
-    link_type    TEXT    NOT NULL,
-    from_span    TEXT,
-    to_span      TEXT,
-    created_by   TEXT    NOT NULL,
-    created_at   TEXT,
-    metadata     JSONB,
-    CONSTRAINT catalog_links_pk PRIMARY KEY (tenant_id, id),
-    CONSTRAINT catalog_links_unique UNIQUE (tenant_id, from_tumbler, to_tumbler, link_type)
-);
-
-CREATE INDEX idx_catalog_links_from      ON nexus.catalog_links (tenant_id, from_tumbler);
-CREATE INDEX idx_catalog_links_to        ON nexus.catalog_links (tenant_id, to_tumbler);
-CREATE INDEX idx_catalog_links_type      ON nexus.catalog_links (tenant_id, link_type);
-CREATE INDEX idx_catalog_links_created_by ON nexus.catalog_links (tenant_id, created_by);
-CREATE INDEX idx_catalog_links_from_type ON nexus.catalog_links (tenant_id, from_tumbler, link_type);
-CREATE INDEX idx_catalog_links_to_type   ON nexus.catalog_links (tenant_id, to_tumbler, link_type);
-CREATE INDEX idx_catalog_links_created_by_type ON nexus.catalog_links (tenant_id, created_by, link_type);
-
--- ── cs4: catalog_document_chunks ─────────────────────────────────────────────
-CREATE TABLE nexus.catalog_document_chunks (
-    tenant_id   TEXT    NOT NULL,
-    doc_id      TEXT    NOT NULL,
-    position    INTEGER NOT NULL,
-    chash       TEXT    NOT NULL,
-    chunk_index INTEGER,
-    line_start  INTEGER,
-    line_end    INTEGER,
-    char_start  INTEGER,
-    char_end    INTEGER,
-    CONSTRAINT catalog_document_chunks_pk PRIMARY KEY (tenant_id, doc_id, position)
-);
-
-CREATE INDEX idx_catalog_chunks_chash
-    ON nexus.catalog_document_chunks (tenant_id, chash);
-CREATE INDEX idx_catalog_chunks_doc_id
-    ON nexus.catalog_document_chunks (tenant_id, doc_id);
-
--- ── cs5: catalog_collections ─────────────────────────────────────────────────
-CREATE TABLE nexus.catalog_collections (
-    tenant_id            TEXT NOT NULL,
-    name                 TEXT NOT NULL,
-    content_type         TEXT NOT NULL DEFAULT '',
-    owner_id             TEXT NOT NULL DEFAULT '',
-    embedding_model      TEXT NOT NULL DEFAULT '',
-    model_version        TEXT NOT NULL DEFAULT '',
-    display_name         TEXT NOT NULL DEFAULT '',
-    legacy_grandfathered INTEGER NOT NULL DEFAULT 0,
-    superseded_by        TEXT NOT NULL DEFAULT '',
-    superseded_at        TEXT NOT NULL DEFAULT '',
-    created_at           TEXT NOT NULL DEFAULT '',
-    CONSTRAINT catalog_collections_pk PRIMARY KEY (tenant_id, name)
-);
-
-CREATE INDEX idx_catalog_collections_legacy
-    ON nexus.catalog_collections (tenant_id, legacy_grandfathered);
-CREATE INDEX idx_catalog_collections_owner
-    ON nexus.catalog_collections (tenant_id, owner_id);
-CREATE INDEX idx_catalog_collections_tuple
-    ON nexus.catalog_collections (tenant_id, content_type, owner_id, embedding_model);
-
--- ── cs6: catalog_meta ────────────────────────────────────────────────────────
-CREATE TABLE nexus.catalog_meta (
-    tenant_id TEXT NOT NULL,
-    key       TEXT NOT NULL,
-    value     TEXT,
-    CONSTRAINT catalog_meta_pk PRIMARY KEY (tenant_id, key)
-);
-
--- ── cs7: RLS on all catalog tables ───────────────────────────────────────────
-ALTER TABLE nexus.catalog_owners          ENABLE ROW LEVEL SECURITY;
-ALTER TABLE nexus.catalog_owners          FORCE  ROW LEVEL SECURITY;
-CREATE POLICY tenant_isolation ON nexus.catalog_owners
-    USING      (tenant_id = current_setting('nexus.tenant', true))
-    WITH CHECK (tenant_id = current_setting('nexus.tenant', true));
-
-ALTER TABLE nexus.catalog_documents       ENABLE ROW LEVEL SECURITY;
-ALTER TABLE nexus.catalog_documents       FORCE  ROW LEVEL SECURITY;
-CREATE POLICY tenant_isolation ON nexus.catalog_documents
-    USING      (tenant_id = current_setting('nexus.tenant', true))
-    WITH CHECK (tenant_id = current_setting('nexus.tenant', true));
-
-ALTER TABLE nexus.catalog_links           ENABLE ROW LEVEL SECURITY;
-ALTER TABLE nexus.catalog_links           FORCE  ROW LEVEL SECURITY;
-CREATE POLICY tenant_isolation ON nexus.catalog_links
-    USING      (tenant_id = current_setting('nexus.tenant', true))
-    WITH CHECK (tenant_id = current_setting('nexus.tenant', true));
-
-ALTER TABLE nexus.catalog_document_chunks ENABLE ROW LEVEL SECURITY;
-ALTER TABLE nexus.catalog_document_chunks FORCE  ROW LEVEL SECURITY;
-CREATE POLICY tenant_isolation ON nexus.catalog_document_chunks
-    USING      (tenant_id = current_setting('nexus.tenant', true))
-    WITH CHECK (tenant_id = current_setting('nexus.tenant', true));
-
-ALTER TABLE nexus.catalog_collections     ENABLE ROW LEVEL SECURITY;
-ALTER TABLE nexus.catalog_collections     FORCE  ROW LEVEL SECURITY;
-CREATE POLICY tenant_isolation ON nexus.catalog_collections
-    USING      (tenant_id = current_setting('nexus.tenant', true))
-    WITH CHECK (tenant_id = current_setting('nexus.tenant', true));
-
-ALTER TABLE nexus.catalog_meta            ENABLE ROW LEVEL SECURITY;
-ALTER TABLE nexus.catalog_meta            FORCE  ROW LEVEL SECURITY;
-CREATE POLICY tenant_isolation ON nexus.catalog_meta
-    USING      (tenant_id = current_setting('nexus.tenant', true))
-    WITH CHECK (tenant_id = current_setting('nexus.tenant', true));
-
--- ── nexus_app: non-superuser service role (subject to FORCE RLS) ─────────────
--- The OS superuser bypasses all RLS in PostgreSQL. The Java service must connect
--- as a non-superuser so that FORCE ROW LEVEL SECURITY applies.
--- Trust auth allows login without password in this hermetic initdb instance.
-DO $$ BEGIN
-  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'nexus_app') THEN
-    CREATE ROLE nexus_app LOGIN
-    NOSUPERUSER NOINHERIT NOCREATEDB NOCREATEROLE NOBYPASSRLS;
-  END IF;
-END $$;
-
-GRANT CONNECT ON DATABASE nexuscattest TO nexus_app;
-GRANT USAGE ON SCHEMA nexus TO nexus_app;
-GRANT SELECT, INSERT, UPDATE, DELETE ON nexus.catalog_owners          TO nexus_app;
-GRANT SELECT, INSERT, UPDATE, DELETE ON nexus.catalog_documents       TO nexus_app;
-GRANT SELECT, INSERT, UPDATE, DELETE ON nexus.catalog_links           TO nexus_app;
-GRANT SELECT, INSERT, UPDATE, DELETE ON nexus.catalog_document_chunks TO nexus_app;
-GRANT SELECT, INSERT, UPDATE, DELETE ON nexus.catalog_collections     TO nexus_app;
-GRANT SELECT, INSERT, UPDATE, DELETE ON nexus.catalog_meta            TO nexus_app;
-GRANT USAGE ON SEQUENCE nexus.catalog_links_id_seq TO nexus_app;
-ALTER ROLE nexus_app SET search_path TO nexus, public;
-"""
-
 
 # ── Port helpers ───────────────────────────────────────────────────────────────
 
@@ -384,7 +165,6 @@ def pg_instance():
         # nexus_svc (NOSUPERUSER NOBYPASSRLS) is the app pool role; Liquibase grants it DML.
         _psql(pg, SERVICE_ROLES_SQL)
 
-        # No _BOOTSTRAP_SQL pre-application: Liquibase owns the full DDL lifecycle.
         yield pg
     finally:
         subprocess.run(
@@ -453,6 +233,10 @@ def cat(service):
     _saved_token = os.environ.get("NX_SERVICE_TOKEN")
     os.environ["NX_SERVICE_TOKEN"] = token
     c = HttpCatalogClient(base_url=base_url, tenant="default", _token=token)
+    # A tenant's first request runs the engine's ghost sweep (AuthFilter.ensureGhostSweepRanOnce), which deletes an empty
+    # registry row; spent here, so a stub row a test seeds by SQL and then registers under survives a run of that test
+    # alone (it 422'd "not registered" before, nexus-p2m1x.37).
+    c.stats()
     yield c
     c.close()
     # Restore: leaking this module's token past its service's lifetime poisons
@@ -1285,9 +1069,8 @@ class TestETLFidelity:
             label, content_type="knowledge", owner_id="p213-field-notes",
             embedding_model="bge-base-en-v15-768", model_version="v1",
         )
-        # RDR-229 item 11 (D5): Phase 3 stops writing legacy_grandfathered (P3.8's register_collection derives nothing
-        # from the name), so a label registered now is unflagged; the seeded flagged row is the test below.
-        assert cat.get_collection(label)["legacy_grandfathered"] is False, "D5: a new registration writes no flag"
+        # RDR-229 item 11 (D5): the column is dropped (P4.2, catalog-054-1), so the row carries no flag.
+        assert "legacy_grandfathered" not in cat.get_collection(label), "D5: the registry has no such column"
 
         found = cat.find_collection("knowledge", "p213-field-notes", "bge-base-en-v15-768")
 
@@ -1298,7 +1081,8 @@ class TestETLFidelity:
 
     def test_a_grandfathered_slug_with_a_blank_version_is_answered_as_it_is(self, cat, pg_instance) -> None:
         """RDR-229 P2.8, engine 0.1.200 (RDR-229 Technical Design item 11 (legacy_grandfathered goes, D5): "the P2.8 test for that row is not yet written"): the lead's row through the real engine
-        route: ``legacy_grandfathered`` true, a non-conformant slug name, an empty ``model_version``.
+        route: a non-conformant slug name (the pre-RDR-103 shape the dropped ``legacy_grandfathered`` flag marked), an
+        empty ``model_version``.
         ``for_tuple`` answers it; the client answers the row as it is with no version, and only a
         bump refuses, naming both fixes."""
         slug = "p213-blank-notes-from-2024"
@@ -1308,11 +1092,10 @@ class TestETLFidelity:
         _psql(pg_instance, (
             "INSERT INTO nexus.catalog_collections "
             "(tenant_id, name, content_type, owner_id, embedding_model, model_version, "
-            "legacy_grandfathered, lifecycle_state) "
-            f"VALUES ('default', '{slug}', 'knowledge', '1-213', '{model}', '', true, 'live') "
+            "lifecycle_state) "
+            f"VALUES ('default', '{slug}', 'knowledge', '1-213', '{model}', '', 'live') "
             "ON CONFLICT DO NOTHING;"
         ))
-        assert cat.get_collection(slug)["legacy_grandfathered"] is True, "guard: the row is flagged"
         assert cat.get_collection(slug)["model_version"] == "", "guard: the version is blank"
 
         found = cat.find_collection("knowledge", "1-213", model)

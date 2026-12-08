@@ -496,25 +496,6 @@ def _engine_error_detail(exc: httpx.HTTPStatusError) -> str:
     return f"HTTP {exc.response.status_code}"
 
 
-def _coerce_legacy_grandfathered(d: dict) -> dict:
-    """Coerce a collection row's ``legacy_grandfathered`` to ``bool`` (nexus-u26b4).
-
-    ``CatalogRepository.collRow()``'s ``legacy_grandfathered`` was a boxed
-    Integer on the wire (JSON number, 0/1) until catalog-031-type-hygiene
-    (nexus-cefa1.2) made the column boolean; engines from that changeset on
-    send JSON true/false, and ``bool()`` accepts both shapes. Local
-    ``Catalog.list_collections()`` (via ``_row_to_collection_dict``) already casts
-    it to a real Python ``bool``. Mirrors that cast here so raw dict-returning
-    callers (``get_collection``/``list_collections``/``collections_by_owner``) get
-    the same type local gives, not just ``is_legacy_collection()`` which papered
-    over the divergence at its own call site with a local ``bool(...)`` cast.
-    """
-    d = dict(d)
-    if "legacy_grandfathered" in d:
-        d["legacy_grandfathered"] = bool(d["legacy_grandfathered"])
-    return d
-
-
 def _coerce_collection_id(d: dict) -> dict:
     """A collection row's ``collection_id`` as ``int`` or ``None``, the key always present (RDR-229 P3.5a, nexus-p2m1x.23).
 
@@ -3782,10 +3763,7 @@ class HttpCatalogClient(RefreshableHttpStoreMixin):
         result = self._get(
             "/collections/list", lifecycle_state=lifecycle_state, content_type=content_type,
         )
-        return [
-            _coerce_collection_id(_coerce_legacy_grandfathered(c))
-            for c in (result.get("collections", []) if result else [])
-        ]
+        return [_coerce_collection_id(c) for c in (result.get("collections", []) if result else [])]
 
     def get_collection(self, name: str) -> dict | None:
         """One registry row via ``GET /v1/catalog/collections/get``, or ``None`` when unregistered.
@@ -3801,11 +3779,7 @@ class HttpCatalogClient(RefreshableHttpStoreMixin):
             raise
         if not result or not result.get("name"):
             return None
-        return _coerce_collection_id(_coerce_legacy_grandfathered(result))
-
-    def is_legacy_collection(self, name: str) -> bool:
-        coll = self.get_collection(name)
-        return bool(coll.get("legacy_grandfathered", False)) if coll else False
+        return _coerce_collection_id(result)
 
     def set_collection_aspects_enabled(self, name: str, enabled: bool) -> int:
         """POST ``/v1/catalog/collections/set_aspects_enabled`` — set the

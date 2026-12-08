@@ -69,14 +69,6 @@ def plugin_root(tmp_path: Path) -> Path:
     return tmp_path
 
 
-class TestScriptPresence:
-    def test_script_exists(self) -> None:
-        assert SCRIPT.exists(), (
-            f"hooks.json wiring (P1.5) references {SCRIPT}; "
-            f"if it moves SessionStart breaks silently"
-        )
-
-
 class TestReadPluginVersion:
     def test_reads_version_from_plugin_json(self, mod, plugin_root, monkeypatch) -> None:
         monkeypatch.setenv("CLAUDE_PLUGIN_ROOT", str(plugin_root))

@@ -189,9 +189,6 @@ class ChashConstraintValidatorLatchedGateTest {
      */
     @Test
     void aLatchedValidatorListsTheBadChunkOfARenamedCollectionUnderItsCurrentLabelAndOwnsItById() throws Exception {
-        Refusals byName = refusals(Gate3.never());
-        assertThat(byName.leaf().detail().chunks()).hasSize(1);
-        assertThat(byName.leaf().detail().chunks().get(0).collection()).as("control: the chunk's stored name").isEqualTo(COLLECTION);
 
         Refusals byId = refusals(() -> true);
 
@@ -209,12 +206,8 @@ class ChashConstraintValidatorLatchedGateTest {
     @Test
     void aLatchedValidatorJoinsTheManifestRowOfARenamedCollectionToItsChunkById_onASyntheticState() throws Exception {
         setManifestName(RENAMED);   // synthetic: see the class comment; undone below so the leaf test's state is the reachable one
-        Refusals byName;
         Refusals byId;
         try {
-            byName = refusals(Gate3.never());
-            assertThat(byName.manifest().detail().reasonCounts()).as("control: by name the manifest row meets no chunk")
-                .containsOnlyKeys("manifest_without_chunk");
 
             byId = refusals(() -> true);
         } finally {

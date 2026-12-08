@@ -250,23 +250,9 @@ class RawSqlGateTest {
      */
     private static final Map<String, Map<String, Map<String, Integer>>> SANCTIONED_STATEMENTS =
         Map.ofEntries(
-        Map.entry("ChashRepository.java", Map.of(
-            // SANCTIONED RAW (nexus-piwya.3): lookup executes PROBE_SQL, the
-            // PUBLISHED probe constant that ChashProbePlanShapeTest EXPLAINs
-            // verbatim to pin index usage at 255k-row scale — executed SQL
-            // and tested SQL must be the same string by construction; a DSL
-            // rendering would decouple them. Every other ChashRepository
-            // method uses typed DSL (DimTables). EMPTY statement multiset
-            // (nexus-4okz4 increment 5): PROBE_SQL is passed BY NAME
-            // (`ctx.resultQuery(PROBE_SQL, ...)`), not as a literal, so the
-            // RAW_EXECUTE regex's name-based heuristic never matches inside
-            // this method at all — a documented, pre-existing KNOWN
-            // RESIDUAL (see this class's own javadoc above), not something
-            // increment 5 introduced or is asked to close. Registered here
-            // anyway so a future LITERAL raw call accidentally added to
-            // lookup() is caught immediately rather than silently inheriting
-            // a blanket excuse.
-            "lookup", Map.of())),
+        // ChashRepository.java's "lookup" entry: REMOVED (nexus-p2m1x.34, RDR-229 P4.0 stage B). lookup executed PROBE_SQL, the published
+        // name probe over chunks.collection; that column goes in P4.1, so lookup runs ChashRepository.idProbe, a typed join on the
+        // collection id, which ChashProbePlanShapeTest explains. A registration for a method with no raw statement is removed outright.
         // PgVectorRepository.java's "rawVectorFetch" entry: REMOVED (nexus-zrcj7,
         // 2026-09-03). rawVectorFetch (the single execution chokepoint for
         // searchWithTokens()/hybridSearch()'s raw SQL) is deleted outright --
@@ -3127,6 +3113,9 @@ class RawSqlGateTest {
         "superuser-login-role", "create-policy", "drop-policy", "table-row-security",
         "hnsw-index-collection-concurrently", "hnsw-index-builder-concurrently", "reindex-index-concurrently",
         "vacuum-table", "auto-explain-reset",
+        // nexus-p2m1x.34 (RDR-229 P4.0 stage B): PgContainerHelper#createBuilderHnswIdIndexConcurrently validates index, schema, table,
+        // column; the id and the two build numbers are positive integers
+        "hnsw-index-builder-by-id-concurrently",
         // nexus-4lnn1.1.1 (RDR-230 P1.1): the anchor is an index comment; each text is fixed in its changelog
         "index-comment-not-an-anchor", "index-comment-wrong-version", "index-comment-clear",
         // nexus-4lnn1.1.10: an anchor text with no relfilenode, behind PgContainerHelper.commentIndexAnchorWithoutRelfilenode
@@ -3134,6 +3123,10 @@ class RawSqlGateTest {
         // nexus-p2m1x.27 (RDR-229 P3.7): ALTER TABLE ... DISABLE/ENABLE TRIGGER, the control of the vectors-079 tests, behind
         // PgContainerHelper.disableTrigger and enableTrigger (both names through requireTestIdentifier)
         "trigger-disable", "trigger-enable",
+        // nexus-p2m1x.35 (RDR-229 P4.1 Phase 0): Rdr229PostDropSchemaFixture's statements with no typed form, behind
+        // PgContainerHelper.addPrimaryKeyUsingIndex, dropTrigger, dropFunction and dropIndex (identifiers through requireTestIdentifier, the
+        // table rendered from a jOOQ Table)
+        "rdr229-promote-twin", "rdr229-drop-trigger", "rdr229-drop-function", "rdr229-drop-index",
         // earlier batches, each behind a requireTestIdentifier helper (or taking no caller input) and named nowhere
         // else in code
         "role-planner-guc", "nologin-role", "schema-usage", "schema-default-select-acl", "table-owner",
@@ -3162,6 +3155,9 @@ class RawSqlGateTest {
      * on {@link #VALIDATED_PARAMETER_CHANGELOGS} behind a validating helper.
      */
     private static final Map<String, String> EXEMPT_PARAMETERISED_CHANGELOGS = Map.ofEntries(
+        Map.entry("p40b-rename-name-kept", "Rdr229ByIdRoutingRunsNoNameKeptFunctionIntegrationTest runs it with the fixed list of the "
+            + "name-kept SQL function names (nexus-p2m1x.34); the one parameter is a comma-separated list of test literals, passed to "
+            + "string_to_array and a %I-quoted rename, never concatenated into a statement"),
         Map.entry("role", "bootstrapServiceRole runs it through new Liquibase with the fixed service role and password; "
             + "named by ChangelogBulkGrantConformanceTest's sanctioned-changelog set"),
         Map.entry("admin-role", "bootstrapAdminRole runs it through new Liquibase with fixed literals; named by "
@@ -3607,11 +3603,6 @@ class RawSqlGateTest {
         new ExemptionEntry("PoolerModeCheck.java", "fetchShowConfig",
             "SHOW CONFIG is a PgBouncer admin-console meta-command, not SQL against any "
             + "nexus-owned table/schema — no jOOQ DSL form exists.",
-            false),
-        new ExemptionEntry("ChashRepository.java", "lookup",
-            "Executes the PUBLISHED PROBE_SQL constant BY NAME; a DSL rendering would "
-            + "decouple the EXECUTED statement from the one ChashProbePlanShapeTest "
-            + "EXPLAINs verbatim to pin index usage at 255k-row scale.",
             false)
     );
 

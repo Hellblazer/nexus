@@ -98,6 +98,26 @@ _NEW = "knowledge__new"
 _SRC = "doc.md"
 
 
+def _register(*names: str) -> None:
+    """Register the collections in the registry. A fresh store has latched gate 3 (RDR-229 P4.0), so a document_aspects row follows its
+    collection's id and the registry is where a rename starts."""
+    import nexus.corpus as corpus
+    from nexus.catalog.http_catalog_client import HttpCatalogClient
+
+    with HttpCatalogClient() as cat:
+        for name in names:
+            cat.register_collection(name, **corpus.collection_registration_kwargs(name))
+
+
+def _rename_in_registry(old: str, new: str) -> None:
+    """The registry renames the label first; the T2 cascade after it is then the no-op that checks the label moved (409
+    ``rename_not_in_registry`` when it has not, test_collection_rename.py TestDocumentAspectsRename)."""
+    from nexus.catalog.http_catalog_client import HttpCatalogClient
+
+    with HttpCatalogClient() as cat:
+        cat.rename_collection_cascade(old, new)
+
+
 # ── Scenario 2a: complete_aspect's two writes are never split by a cascade ────
 
 
@@ -109,22 +129,28 @@ class TestCompleteAspectCascadeAtomicity:
     (before the cascade), ``document_aspects`` lands under exactly one collection.
     """
 
-    def test_complete_before_cascade_leaves_no_drift(
+    def test_a_row_written_before_the_rename_is_read_under_the_new_label(
         self, tmp_path: Path
     ) -> None:
-        """Deterministic ordering: complete_aspect fully, then cascade.
+        """Deterministic ordering: complete_aspect fully, then the rename.
 
-        document_aspects(OLD) is written, then the cascade renames it OLD->NEW. Final state
-        is consistent: one document_aspects row under NEW, nothing under OLD.
+        RDR-229 P4.0: the row follows the collection id, so the REGISTRY rename alone puts it under NEW and nothing under OLD;
+        the T2 cascade that follows is a no-op check that re-homes nothing (it 409s if the registry has not moved). This
+        test therefore pins the registry rename's effect on a row already written, and that the cascade after it is harmless
+        and reports 0 rows per table; it cannot tell a broken T2 cascade from a working one, because there is no data
+        for a cascade to move any more.
         """
         db_path = tmp_path / "memory.db"
         db = _make_db(db_path)
         try:
+            _register(_OLD)
             db.complete_aspect(_aspect_fields(_OLD, _SRC))
-            db.rename_collection_cascade(old=_OLD, new=_NEW)
+            _rename_in_registry(_OLD, _NEW)
+            moved = db.rename_collection_cascade(old=_OLD, new=_NEW)
         finally:
             db.close()
 
+        assert not any(moved.values()), f"the cascade re-homed rows after the registry rename: {moved}"
         da_old, da_new = _aspect_presence(db_path, _OLD, _NEW, _SRC)
         assert not da_old, "document_aspects drifted: row left under OLD"
         assert da_new, "extraction not preserved under NEW"
@@ -143,6 +169,7 @@ class TestCompleteAspectCascadeAtomicity:
         db_path = tmp_path / "memory.db"
         db = _make_db(db_path)
         try:
+            _register(_OLD)
 
             mid_call = threading.Event()
             may_proceed = threading.Event()
@@ -185,6 +212,7 @@ class TestCompleteAspectCascadeAtomicity:
             )
 
             # complete_aspect ran fully; now run the (previously blocked) cascade.
+            _rename_in_registry(_OLD, _NEW)
             db.rename_collection_cascade(old=_OLD, new=_NEW)
         finally:
             db.close()
@@ -195,33 +223,68 @@ class TestCompleteAspectCascadeAtomicity:
         )
 
 
-# ── Scenario 2b: documented self-healing residue (cascade before complete) ────
+# ── Scenario 2b: a write that names the collection by a label a rename has freed ────
 
 
-class TestGap3StaleCollectionResidue:
-    """The stale-name residue the fix does NOT close.
+def _registry_id(label: str) -> int:
+    from nexus.catalog.http_catalog_client import HttpCatalogClient
 
-    Ordering ``cascade(OLD->NEW) -> complete_aspect(collection=OLD)``: complete_aspect writes
-    the OLD name it was given, after the cascade already moved the rows to NEW, so
-    document_aspects drifts under OLD. The concurrent case is closed by the tests above;
-    this ordering is accepted residue (2026-05-29 direction decision: test the guarantee,
-    note the residue, no code change). This test locks the residue in as a KNOWN state.
-    """
+    with HttpCatalogClient() as cat:
+        row = cat.get_collection(label)
+    assert row is not None and isinstance(row["collection_id"], int), row
+    return row["collection_id"]
 
-    def test_cascade_before_complete_drifts_under_the_stale_name(self, tmp_path: Path) -> None:
+
+def _registry_has(label: str) -> bool:
+    from nexus.catalog.http_catalog_client import HttpCatalogClient
+
+    with HttpCatalogClient() as cat:
+        return cat.get_collection(label) is not None
+
+
+# conformant names: the engine refuses to register the freed label beside the renamed collection of the same tuple
+_FREED = "knowledge__nx138t-freed__bge-base-en-v15-768__v1"
+_RENAMED = "knowledge__nx138t-freed__bge-base-en-v15-768__v2"
+_FREED2 = "knowledge__nx138t-freedb__bge-base-en-v15-768__v1"
+_RENAMED2 = "knowledge__nx138t-freedb__bge-base-en-v15-768__v2"
+
+
+class TestWriteAfterTheLabelIsFreed:
+    """RDR-229 P3.7 / P4.0. A rename on a store that has latched gate 3 renames the registry row in place and frees the old
+    label. A writer that read the label BEFORE the rename (an extraction under way, ``nx enrich aspects``) used to write it
+    after: the client registered the freed label again and the write drifted under a ghost collection (the residue this class
+    once locked in as accepted). Now such a write either names the collection by the registry id it read when its work started
+    and lands in the renamed collection, or names the freed label and is refused. Neither re-registers the label. (The names are
+    conformant: a legacy name has no tuple to conflict, so the engine takes the freed label as a new collection.)"""
+
+    def test_a_write_after_a_rename_follows_the_id_or_is_refused_and_never_registers_the_freed_label(self, tmp_path: Path) -> None:
+        import httpx
+
+        from nexus.collection_errors import LabelReservedError
+
         db_path = tmp_path / "memory.db"
         db = _make_db(db_path)
         try:
-            db.rename_collection_cascade(old=_OLD, new=_NEW)
-            # complete_aspect with the stale OLD collection, after the cascade moved on.
-            db.complete_aspect(_aspect_fields(_OLD, _SRC))
+            # by the id read before the rename: the row lands in the renamed collection
+            _register(_FREED)
+            collection_id = _registry_id(_FREED)
+            _rename_in_registry(_FREED, _RENAMED)
+            assert db.complete_aspect(_aspect_fields(_FREED, _SRC), collection_id=collection_id) is True
+            by_id = _aspect_presence(db_path, _FREED, _RENAMED, _SRC)
+            assert not _registry_has(_FREED), "the freed label was registered again"
+
+            # by the freed label: refused, and nothing is registered or written
+            _register(_FREED2)
+            _rename_in_registry(_FREED2, _RENAMED2)
+            with pytest.raises((httpx.HTTPStatusError, LabelReservedError)):
+                db.complete_aspect(_aspect_fields(_FREED2, _SRC))
+            by_label = _aspect_presence(db_path, _FREED2, _RENAMED2, _SRC)
+            assert not _registry_has(_FREED2), "the freed label was registered again"
         finally:
             db.close()
 
-        da_old, da_new = _aspect_presence(db_path, _OLD, _NEW, _SRC)
-        assert da_old and not da_new, (
-            f"unexpected document_aspects residue: old={da_old} new={da_new}"
-        )
+        assert by_id == (False, True), f"the write did not follow the collection: (old, new)={by_id}"
+        assert by_label == (False, False), f"a refused write left a row: (old, new)={by_label}"
 
 
 # ── Hardening (T4 test-validator follow-ups) ──────────────────────────────────
@@ -295,7 +358,7 @@ class TestCompleteAspectReleasesLockOnError:
             db.document_aspects.upsert = boom  # type: ignore[method-assign]
 
             with pytest.raises(RuntimeError, match="upsert exploded"):
-                db.complete_aspect(_aspect_fields(_OLD, _SRC))
+                db.complete_aspect(_aspect_fields(_FREED, _SRC))
 
             # Lock must be free — a leaked lock would wedge all renames.
             got = db.RENAME_LOCK.acquire(blocking=False)

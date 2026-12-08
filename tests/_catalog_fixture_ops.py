@@ -662,9 +662,14 @@ def fk_dropped_for_dangling_seed():
     body, never in a module- or class-scoped fixture: the restore runs after
     the first test that follows the seed.
     """
+    # RDR-229 P3.5b: once gate 3 has latched (a fresh install latches in its first process, P4.0) the manifest holds a second key
+    # into chunks, the id key, and a dangling row has to get past it too. It is dropped with the name key and put back the same way
+    # (NOT VALID, deferrable initially deferred, as Rdr229SwapMove adds it) only when it was there.
+    id_key_was_there = _manifest_id_key_exists()
     _run_psql(
         "ALTER TABLE nexus.catalog_document_chunks "
         "DROP CONSTRAINT IF EXISTS fk_catalog_chunks_chunk;"
+        + _DROP_MANIFEST_ID_KEY
     )
     _DANGLING_SEED_PENDING[0] = True
     try:
@@ -676,7 +681,41 @@ def fk_dropped_for_dangling_seed():
             "FOREIGN KEY (tenant_id, collection, chash, embedding_model) "
             "REFERENCES nexus.chunks (tenant_id, collection, chash, embedding_model) "
             "ON UPDATE CASCADE DEFERRABLE INITIALLY IMMEDIATE NOT VALID;"
+            + (_ADD_MANIFEST_ID_KEY if id_key_was_there else "")
         )
+
+
+_DROP_MANIFEST_ID_KEY = "ALTER TABLE nexus.catalog_document_chunks DROP CONSTRAINT IF EXISTS fk_catalog_chunks_chunk_id;"
+_ADD_MANIFEST_ID_KEY = (
+    "ALTER TABLE nexus.catalog_document_chunks ADD CONSTRAINT fk_catalog_chunks_chunk_id "
+    "FOREIGN KEY (tenant_id, collection_id, chash, embedding_model) "
+    "REFERENCES nexus.chunks (tenant_id, collection_id, chash, embedding_model) "
+    "ON UPDATE CASCADE DEFERRABLE INITIALLY DEFERRED NOT VALID;"
+)
+_VALIDATE_MANIFEST_ID_KEY = (
+    "DO $v$ BEGIN IF EXISTS (SELECT 1 FROM pg_catalog.pg_constraint "
+    "WHERE conrelid = 'nexus.catalog_document_chunks'::pg_catalog.regclass AND conname = 'fk_catalog_chunks_chunk_id') "
+    "THEN ALTER TABLE nexus.catalog_document_chunks VALIDATE CONSTRAINT fk_catalog_chunks_chunk_id; END IF; END $v$;"
+)
+
+
+def _manifest_id_key_exists() -> bool:
+    """Whether the manifest's id key into chunks (``fk_catalog_chunks_chunk_id``) is on the substrate: it is once gate 3 has latched."""
+    import subprocess
+
+    from tests._engine_substrate import _DBNAME, ensure_engine
+
+    state = ensure_engine()
+    proc = subprocess.run(
+        [str(state["pg_bin"] / "psql"), "-h", "127.0.0.1", "-p", str(state["pg_port"]),
+         "-U", state["pg_user"], "-d", _DBNAME, "-v", "ON_ERROR_STOP=1", "-t", "-A", "-c",
+         "SELECT count(*) FROM pg_catalog.pg_constraint WHERE conrelid = 'nexus.catalog_document_chunks'::pg_catalog.regclass "
+         "AND conname = 'fk_catalog_chunks_chunk_id'"],
+        capture_output=True, text=True, encoding="utf-8",
+    )
+    if proc.returncode != 0:
+        raise RuntimeError(f"_manifest_id_key_exists: psql failed: {proc.stderr}")
+    return proc.stdout.strip() == "1"
 
 
 # Set by fk_dropped_for_dangling_seed, cleared by restore_fk_after_dangling_seeds.
@@ -705,6 +744,7 @@ def restore_fk_after_dangling_seeds() -> None:
         "AND c.chash = d.chash AND c.embedding_model = d.embedding_model); "
         "ALTER TABLE nexus.catalog_document_chunks "
         "VALIDATE CONSTRAINT fk_catalog_chunks_chunk;"
+        + _VALIDATE_MANIFEST_ID_KEY
     )
 
 

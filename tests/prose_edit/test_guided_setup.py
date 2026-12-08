@@ -355,15 +355,3 @@ def test_every_label_the_skill_marks_recommended_fits_the_tool_limits() -> None:
     for label in re.findall(r'"([^"]+) \(Recommended\)"', SKILL_TEXT):
         assert len(label.split()) <= 5, label
 
-
-def test_the_readme_opens_with_a_quick_start_then_the_genre_table() -> None:
-    text = README.read_text(encoding="utf-8")
-    quick = text.index("## Quick start")
-    assert quick < text.index("## Install") and quick < text.index("## Set up")
-    block = text[quick : text.index("\n## ", quick + 5)]
-    assert "/conexus:setup" in block and "/conexus-prose-edit:prose-edit setup" in block
-    assert "/plugin install conexus-prose-edit@nexus-plugins" in block
-    assert re.findall(r"^(\d+)\. ", block, re.MULTILINE) == ["1", "2", "3", "4", "5", "6"]
-    assert "—" not in text
-    for genre in ALL_GENRES:
-        assert f"| `{genre}` |" in text

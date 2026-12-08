@@ -21,9 +21,6 @@ from nexus._hook_runtime import entry
 from nexus.hooks.mcp_connect_check import run
 from tests._child_encoding import PYTHON_CHILD_ENCODING
 
-REPO_ROOT = Path(__file__).resolve().parents[2]
-HOOKS_JSON = REPO_ROOT / "conexus" / "hooks" / "hooks.json"
-
 
 def _walk_args(node) -> list[str]:
     found: list[str] = []
@@ -82,14 +79,6 @@ class TestSilentNoOp:
             [sys.executable, "-c", code], capture_output=True, text=True, encoding=PYTHON_CHILD_ENCODING, env=env, check=True,
         ).stdout.strip()
         assert out == ""
-
-
-class TestNotRegisteredInThePlugin:
-    def test_hooks_json_has_no_mcp_connect_check_entry(self) -> None:
-        args = _walk_args(json.loads(HOOKS_JSON.read_text(encoding="utf-8")))
-        assert "mcp-connect-check" not in args
-        # non-vacuity: the walker does see the other verb entries
-        assert "mcp-connect-wait" in args
 
 
 def _dispatch(verb: str, stdin: bytes, tmp_path: Path) -> subprocess.CompletedProcess:

@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+    nexus-p2m1x.35 (fix round 3, review 0d32958a77 M2): puts the catalog_documents owner trigger back to its catalog-044-2 definition
+    (AFTER INSERT OR UPDATE OF physical_collection, deleted_at), the one an engine serves between running this tree's changelog and
+    vectors-078-4 recording, and adds a probe trigger of the same event list that records each firing. Run by
+    DocumentMoveOwnerTriggerWindowTest through PgContainerHelper.runSuperuserTestChangelog (jOOQ OSS has no CREATE TRIGGER).
+-->
+<databaseChangeLog
+    xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+    xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+        http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-4.4.xsd">
+
+    <changeSet id="owner-window-probe" author="nexus-p2m1x.35" runAlways="true">
+        <sql splitStatements="false" stripComments="false">
+DROP TRIGGER IF EXISTS catalog_documents_owner_to_collection ON nexus.catalog_documents;
+CREATE TRIGGER catalog_documents_owner_to_collection AFTER INSERT OR UPDATE OF physical_collection, deleted_at ON nexus.catalog_documents
+    FOR EACH ROW EXECUTE FUNCTION nexus.catalog_documents_owner_to_collection();
+CREATE TABLE nexus.zz_owner_window_probe (tumbler text NOT NULL, fired_at timestamptz NOT NULL DEFAULT clock_timestamp());
+CREATE FUNCTION nexus.zz_owner_window_probe_fn() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER AS $f$
+BEGIN
+    INSERT INTO nexus.zz_owner_window_probe (tumbler) VALUES (NEW.tumbler);
+    RETURN NEW;
+END
+$f$;
+CREATE TRIGGER zz_owner_window_probe AFTER INSERT OR UPDATE OF physical_collection, deleted_at ON nexus.catalog_documents
+    FOR EACH ROW EXECUTE FUNCTION nexus.zz_owner_window_probe_fn();
+        </sql>
+    </changeSet>
+</databaseChangeLog>

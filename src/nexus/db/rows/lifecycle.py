@@ -24,6 +24,7 @@ from typing import Any
 import structlog
 
 from nexus.catalog.rows.legacy_names import is_taxonomy_collection_name
+from nexus.db.rows.registry_rows import label_rows_map
 
 _log = structlog.get_logger(__name__)
 
@@ -62,7 +63,8 @@ def registry_rows_by_name(cat: Any) -> dict[str, dict]:
     name decides, as it did before this read existed; the failure is logged, not hidden.
     """
     try:
-        return {r["name"]: r for r in cat.list_collections() if isinstance(r, Mapping) and r.get("name")}
+        # RDR-229 P4.1 A8: a label names its live row, never the tombstone that shares it (label_rows_map).
+        return label_rows_map([r for r in cat.list_collections() if isinstance(r, Mapping) and r.get("name")])
     except Exception as exc:  # noqa: BLE001 — a registry read that fails leaves the prefix outcome in force, reported below
         _log.warning("collection_registry_unreadable_for_lifecycle", error=str(exc))
         return {}

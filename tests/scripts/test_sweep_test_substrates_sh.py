@@ -77,12 +77,6 @@ def _run_script(
     )
 
 
-class TestScriptExistsAndIsExecutable:
-    def test_script_is_executable(self) -> None:
-        assert SCRIPT.exists(), f"missing: {SCRIPT}"
-        assert os.access(SCRIPT, os.X_OK), f"not executable: {SCRIPT}"
-
-
 class TestCleanMachineIsANoOp:
     def test_empty_tempdir_reports_clean_and_exits_zero(self, tmp_path) -> None:
         fake_tmpdir = tmp_path / "empty_root"

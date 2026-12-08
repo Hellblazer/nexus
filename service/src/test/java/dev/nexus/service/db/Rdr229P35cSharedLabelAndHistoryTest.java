@@ -346,17 +346,6 @@ class Rdr229P35cSharedLabelAndHistoryTest extends AtomicWriteTestBase {
         }
     }
 
-    @Test
-    void theSuccessorIdOfASharedLabelIsAFreshDrawNowThatTheNameKeyIsGone() throws Exception {
-        String shared = label("succ");
-        long tombstone = registerRetiredNoSuccessor(shared, "gone-" + seq.incrementAndGet(), "succowner-t");
-        registerRow(shared, "", null, "succowner-l");
-
-        long drawn = tenantScope.withTenant(TENANT, ctx -> CollectionRename.successorId(ctx, TENANT, shared));
-
-        assertThat(drawn).as("no TooManyRows, and not the tombstone's id: the new row gets its own").isNotEqualTo(tombstone);
-    }
-
     /**
      * folio review F4: repointTombstones takes the tombstone rows FOR UPDATE in collection_id order (a retiring verb's lockRows order) before it
      * updates them. A session holds the HIGHER id x2; the re-point must wait on it HOLDING the lower x1, which a third session sees as a refused
@@ -458,29 +447,30 @@ class Rdr229P35cSharedLabelAndHistoryTest extends AtomicWriteTestBase {
             return null;
         });
 
-        latched.set(false);
-        assertThat(gated.documentsByCollection(TENANT, shared, 0, 0)).as("the name path: both, as today").hasSize(2);
         latched.set(true);
         assertThat(gated.documentsByCollection(TENANT, shared, 0, 0)).as("the id path: the live collection's own").hasSize(1)
             .allSatisfy(m -> assertThat(String.valueOf(m.get("tumbler"))).startsWith("new.doc."));
     }
 
-    // ---- Q4: the wire stays byte-identical -----------------------------------------------------------------------------
+    // ---- Q4: the wire label (revised 2026-12-05, P4.1 A8: the marker replaces the dead label from the latch) --------------------
 
     @Test
-    void aRetiredNoSuccessorRowsWireOutputIsTheStoredText_andALiveRowsIsEmpty_beforeAndAfterTheLatch() throws Exception {
+    void aRetiredNoSuccessorRowsWireOutputIsTheStoredTextThenTheMarker_andALiveRowsIsEmpty_beforeAndAfterTheLatch() throws Exception {
         String dead = "the-dead-successor-" + seq.incrementAndGet();
         String retired = label("retired");
         registerRetiredNoSuccessor(retired, dead, "wireowner-r");
         String live = label("wirelive");
         registerRow(live, "", null, "wireowner-l");
+        // the pre-latch half is a worker's path (ReembedRunner.cutover -> getCollection -> successor/liveFirst): this database has no latch row, so the
+        // registry reads the stored text and the marker is shown from the gate (RegistryLive; P4.0 stage B merge)
         for (boolean gate : new boolean[] {false, true}) {
             latched.set(gate);
-            assertThat(gated.getCollection(TENANT, retired).get("superseded_by")).as("gate " + gate + ": the stored text, not its own name")
-                .isEqualTo(dead);
+            String shown = gate ? "retired_no_successor" : dead;
+            assertThat(gated.getCollection(TENANT, retired).get("superseded_by")).as("gate " + gate + ": the stored text before the latch, the marker from it, never its own name")
+                .isEqualTo(shown);
             assertThat(gated.getCollection(TENANT, live).get("superseded_by")).as("gate " + gate + ": live").isEqualTo("");
             assertThat(gated.listCollections(TENANT, null, null)).filteredOn(m -> retired.equals(m.get("name")))
-                .extracting(m -> m.get("superseded_by")).containsExactly(dead);
+                .extracting(m -> m.get("superseded_by")).containsExactly(shown);
             assertThat(gated.collectionForTuple(TENANT, "knowledge", "wireowner-l", MODEL).get("superseded_by")).isEqualTo("");
         }
     }
@@ -607,10 +597,10 @@ class Rdr229P35cSharedLabelAndHistoryTest extends AtomicWriteTestBase {
     // ---- no gate flip-back in these readers ---------------------------------------------------------------------------
 
     @Test
-    void theLabelHelpersReadTheGateWhenTheyBuildTheClause() {
-        var live = CollectionIdReads.live(Gate3.never(), CATALOG_COLLECTIONS.SUPERSEDED_BY, CATALOG_COLLECTIONS.SUPERSEDED_BY_ID);
-        var latchedLive = CollectionIdReads.live(() -> true, CATALOG_COLLECTIONS.SUPERSEDED_BY, CATALOG_COLLECTIONS.SUPERSEDED_BY_ID);
-        assertThat(live.toString()).contains("superseded_by\" = ''");
-        assertThat(latchedLive.toString()).contains("superseded_by_id\" is null");
+    void theLiveClauseIsTheOneLatchAwareDefinitionAndNamesBothColumnsOnADatabaseThatHasNotLatched() {
+        // rendered for its text (no connection), RegistryLive gives the two-column form: a tombstone whose id the stamp has not reached is not live
+        var live = dev.nexus.service.db.RegistryLive.ofRegistry().toString();
+        assertThat(live).contains("superseded_by\" = ''").contains("superseded_by_id\" is null");
+        assertThat(CollectionIds.live(CATALOG_COLLECTIONS).toString()).isEqualTo(live);
     }
 }

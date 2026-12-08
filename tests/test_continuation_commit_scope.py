@@ -17,7 +17,6 @@ from nexus.commands.commit_scope_block import commit_scope_audit_block
 from tests._audience_fixtures import broken_audience_import
 
 ROOT = Path(__file__).resolve().parents[1]
-CONTINUATION = ROOT / "conexus" / "commands" / "continuation.md"
 PROJECT_FILE = ROOT / ".nexus" / "project.json"
 COMMAND = "bash tools/audit.sh <session-start-ref>.. <intended pathspecs...>"
 
@@ -27,19 +26,6 @@ def pinned_home(src_user_settings, monkeypatch):
     """The src settings reader sees an account with no settings, and no ``CLAUDE_PROJECT_DIR``."""
     monkeypatch.delenv("CLAUDE_PROJECT_DIR", raising=False)
     return src_user_settings()
-
-
-def test_the_command_text_names_no_nexus_script_and_no_nexus_url() -> None:
-    text = CONTINUATION.read_text(encoding="utf-8")
-    assert "commit_scope_audit.sh" not in text
-    assert "github.com/Hellblazer/nexus" not in text
-
-
-def test_the_command_text_keeps_the_by_hand_comparison_for_a_project_with_no_audit() -> None:
-    text = CONTINUATION.read_text(encoding="utf-8")
-    assert "git diff --name-only <session-start-ref>.." in text
-    assert "FOREIGN FILE" not in text, "that string is one project's script output, not plugin text"
-    assert "file the audit command reports as outside the intended scope" in text
 
 
 def test_the_block_prints_the_projects_command_under_its_label(pinned_home, project_settings_repo) -> None:

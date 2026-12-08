@@ -405,17 +405,28 @@ def test_the_stale_jar_code_is_in_the_exit_code_list_and_distinct() -> None:
     assert len({wht.STALE_JAR, wht.SETUP_FAILED, wht.FLOOR_FAILED, wht.NO_SUMMARY}) == 4
 
 
-def test_the_build_destination_is_absolute_because_the_script_copies_from_service() -> None:
+def test_the_build_script_hands_the_jar_builder_an_absolute_destination(tmp_path: Path) -> None:
     """build-gate-jar.sh does `cd "$repo_root/service"` before its copy, so a relative --copy-to resolved there and
-    failed (live run 2026-11-29). The remote sh expands $PWD, which no local shell ever sees."""
-    assert "--copy-to lab-out" not in wht.ENGINE_BUILD_SCRIPT and "--copy-to " + '"$PWD/lab-out/' in wht.ENGINE_BUILD_SCRIPT
-    assert '--copy-to "$PWD/lab-out/' in wht.ENGINE_BUILD_SCRIPT
-    assert 'mkdir -p "$PWD/lab-out"' in wht.ENGINE_BUILD_SCRIPT
-    script = (REPO_ROOT / "scripts" / "build-gate-jar.sh").read_text()
-    assert 'cd "$repo_root/service"' in script, "the premise: the script leaves the repo root before it copies"
-    # The stamp sidecar is written locally, beside the fetched jar, from the bytes that arrived; the host writes only
-    # the tree and status records.
-    assert wht.STAMP_SUFFIX not in wht.ENGINE_BUILD_SCRIPT
+    failed (live run 2026-11-29). Run the REAL ENGINE_BUILD_SCRIPT with sh in a git tree whose build-gate-jar.sh is a
+    stub that does the same cd before it writes the jar: the jar must land in the tree's lab-out, the --copy-to it
+    was given is absolute, and the host records the tree and status but no stamp (that is written locally)."""
+    (tmp_path / "service").mkdir()
+    (tmp_path / "service" / "pom.xml").write_text("<project/>\n")
+    (tmp_path / "scripts").mkdir()
+    stub = tmp_path / "scripts" / "build-gate-jar.sh"
+    stub.write_text('#!/bin/sh\nprintf "%s\\n" "$@" > "$(dirname "$0")/../argv.txt"\n'
+                    'cd "$(dirname "$0")/../service" && echo jar > "$2"\n')
+    stub.chmod(0o755)
+    for cmd in (["init", "-q"], ["add", "."], ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "x"]):
+        subprocess.run(["git", "-C", str(tmp_path), *cmd], check=True, capture_output=True)
+    done = subprocess.run(["sh", "-c", wht.ENGINE_BUILD_SCRIPT], cwd=tmp_path, capture_output=True, text=True)
+    assert done.returncode == 0, done.stderr
+    jar = tmp_path / wht.ENGINE_OUT_DIR / wht.ENGINE_JAR_NAME
+    assert jar.read_text() == "jar\n"
+    flag, dest = (tmp_path / "argv.txt").read_text().split("\n")[:2]
+    assert flag == "--copy-to" and Path(dest).is_absolute() and Path(dest).resolve() == jar.resolve(), dest
+    assert (tmp_path / wht.ENGINE_OUT_DIR / (wht.ENGINE_JAR_NAME + wht.BUILD_TREE_SUFFIX)).read_text().strip()
+    assert not list((tmp_path / wht.ENGINE_OUT_DIR).glob("*" + wht.STAMP_SUFFIX))
 
 
 # --- the script the tool writes must parse (a live run 2026-11-29 died on an apostrophe in a single-quoted message) ---

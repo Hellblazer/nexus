@@ -2016,7 +2016,7 @@ class TestCheckCollectionShape:
         name = "knowledge__knowledge__voyage-context-3__v1"
         row = {"name": name, "content_type": "knowledge", "owner_id": "knowledge",
                "embedding_model": "voyage-context-3", "model_version": "v1",
-               "legacy_grandfathered": False, "superseded_by": ""}
+               "superseded_by": ""}
         self._patch(monkeypatch, [row], [{"name": name, "dim": 1024, "count": 1464}], {name: 90})
         result = runner.invoke(main, ["doctor", "--check-collection-shape"])
         assert result.exit_code == 0, result.output
@@ -2027,7 +2027,7 @@ class TestCheckCollectionShape:
         name = "code__1-1__voyage-code-3__v1"
         row = {"name": name, "content_type": "code", "owner_id": "1-1",
                "embedding_model": "voyage-code-3", "model_version": "v1",
-               "legacy_grandfathered": False, "superseded_by": ""}
+               "superseded_by": ""}
         self._patch(monkeypatch, [row], [{"name": name, "dim": 1024, "count": 39981}], {name: 900})
         result = runner.invoke(main, ["doctor", "--check-collection-shape"])
         assert result.exit_code == 0, result.output

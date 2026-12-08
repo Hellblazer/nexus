@@ -273,13 +273,16 @@ class CollectionRoutesByIdTest {
             int idx = 0;
             for (Route route : CollectionRouteCensus.ROUTES) {
                 int n = idx++;
-                if (gate3 && route.tier() == Tier.RENAME) {
-                    continue;   // from gate 3 a rename is refused: CollectionRenameRefusalTest
+                if (!gate3 && route.tier() == Tier.RENAME) {
+                    continue;   // RDR-229 P4.0 stage B: before the latch a rename is refused (there is no name path): CollectionRenameRefusalTest
                 }
                 String stem = "r" + n + (gate3 ? "g1" : "g0");
                 Prepared[] holder = new Prepared[1];
                 java.util.function.Supplier<Prepared> prep = () -> {
                     fixtureFor(route).gate3.set(gate3);
+                    if (route.tier() == Tier.RENAME) {
+                        fixtureFor(route).renameWindow.set(dev.nexus.service.datamove.RenameReadiness.Missing.NONE);   // the one state a rename answers 200 in
+                    }
                     if (holder[0] == null) {
                         holder[0] = new Prepared(route, stem);
                     }
@@ -417,15 +420,15 @@ class CollectionRoutesByIdTest {
     }
 
     /**
-     * Residual S-7 acceptance (bead note on nexus-p2m1x.23): "Rename, then look up by the old id: not found". A rename
-     * while gate 3 does not hold is the name path, which gives the collection a new id (RDR line 2662: "until then a
-     * rename gives the collection a new id"), so the old id no longer answers as the collection. Under linda's D3 ruling
-     * (2026-11-23, which replaces this test's earlier 404) the old id is the id of a retired row, so it answers 409
-     * {@code collection_superseded} naming the new label and id; 404 {@code unknown_collection_id} is for an id with no row at all.
+     * Residual S-7 (bead note on nexus-p2m1x.23): "Rename, then look up by the old id". The name path gave the collection a new id, so the old id
+     * answered 409 {@code collection_superseded} naming the new label (linda's D3 ruling, 2026-11-23). RDR-229 P4.0 stage B retired the name path:
+     * the one-row rename keeps the id, so the old id IS the renamed row's, and answers it, by its new label. 404 {@code unknown_collection_id} stays
+     * for an id with no row at all, and the old label names no row.
      */
     @Test
-    void afterANamePathRenameTheOldIdIsRefusedNamingTheNewOne() {
-        fx.gate3.set(false);
+    void afterARenameTheOldIdAnswersTheRenamedRowByItsNewLabel() {
+        fx.gate3.set(true);
+        fx.renameWindow.set(dev.nexus.service.datamove.RenameReadiness.Missing.NONE);
         String from = CollectionRouteFixture.label("ren-old");
         String to = CollectionRouteFixture.label("ren-new");
         fx.register(from);
@@ -433,11 +436,12 @@ class CollectionRoutesByIdTest {
         Resp renamed = fx.post("/v1/catalog/collections/rename",
             "{\"old_name\":" + json(from) + ",\"new_name\":" + json(to) + "}");
         assertThat(renamed.status()).as(renamed.body()).isEqualTo(200);
+        assertThat(fx.idOf(to)).as("setup: the one-row rename keeps the id").isEqualTo(oldId);
         Resp byOldId = fx.get("/v1/catalog/collections/get?collection_id=" + oldId);
-        assertThat(byOldId.status()).as(byOldId.body()).isEqualTo(409);
-        assertThat(byOldId.reason()).isEqualTo("collection_superseded");
-        assertThat(byOldId.json().path("superseded_by").asText()).isEqualTo(to);
-        assertThat(byOldId.json().path("successor_collection_id").asLong(-1)).isEqualTo(fx.idOf(to));
+        assertThat(byOldId.status()).as(byOldId.body()).isEqualTo(200);
+        assertThat(byOldId.json().path("name").asText()).isEqualTo(to);
+        assertThat(byOldId.json().path("collection_id").asLong(-1)).isEqualTo(oldId);
+        assertThat(fx.exists(from)).as("the old label names no row").isFalse();
         assertThat(fx.get("/v1/catalog/collections/get?name=" + enc(to)).status()).as("the new label resolves").isEqualTo(200);
     }
 

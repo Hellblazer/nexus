@@ -1,5 +1,5 @@
 {
- "_comment": "RDR-229 item 7, the collection label rule (nexus-mrmqw, nexus-pqirj). One case table for both halves: tests/test_rdr229_label_rule.py (nexus.corpus.label_breach) and CollectionLabelTest (shapeBreach, then the minted form). rules is the clause order both check in; rule is the first clause a label breaks, or null for a legal label. A case is a label, or parts: [text, times] pairs joined in order.",
+ "_comment": "RDR-229 item 7, the collection label rule (nexus-mrmqw, nexus-pqirj). One case table for both halves: tests/test_rdr229_label_rule.py (nexus.corpus.label_breach) and CollectionLabelTest (shapeBreach, then the minted form, then the reserved word). rules is the clause order both check in; rule is the first clause a label breaks, or null for a legal label. A case is a label, or parts: [text, times] pairs joined in order.",
  "rules": [
   "non_empty",
   "valid_utf8",
@@ -8,7 +8,8 @@
   "no_slash",
   "no_comma",
   "no_edge_whitespace",
-  "not_minted"
+  "not_minted",
+  "not_reserved"
  ],
  "cases": [
   {
@@ -340,6 +341,18 @@
    ],
    "rule": "within_byte_limit",
    "note": "256 bytes and a slash: the byte limit is checked first"
+  },
+  {
+   "label": "retired_no_successor",
+   "rule": "not_reserved"
+  },
+  {
+   "label": "retired_no_successor2",
+   "rule": null
+  },
+  {
+   "label": "Retired_No_Successor",
+   "rule": null
   }
  ]
 }

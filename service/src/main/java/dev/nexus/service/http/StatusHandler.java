@@ -201,6 +201,39 @@ public final class StatusHandler implements HttpHandler {
         return this;
     }
 
+    /**
+     * The deploy setting read from {@code env}; null when its value is neither on nor off. The engine does not refuse to start on such a value
+     * ({@code MoveArming.armRequired} throws, and the drop pass that reads it records the refusal), so the status route answers by leaving the key out.
+     */
+    private static Boolean armRequiredFromEnv(java.util.function.Function<String, String> env) {
+        try {
+            return dev.nexus.service.datamove.MoveArming.armRequired(env);
+        } catch (IllegalArgumentException e) {
+            return null;
+        }
+    }
+
+    private volatile java.util.function.Function<String, String> environment = System::getenv;
+
+    /** The environment the default reading of the arm setting uses (the process environment unless a test says otherwise). */
+    public StatusHandler environment(java.util.function.Function<String, String> environment) {
+        this.environment = environment;
+        return this;
+    }
+
+    private volatile Supplier<Boolean> irreversibleMoveArmRequired = () -> armRequiredFromEnv(environment);   // default: the setting itself; null supplier or value: key omitted
+
+    /**
+     * RDR-229 P4.1 (nexus-p2m1x.35, plan K9), [additive]: {@code irreversible_move_arm_required} (bool): the engine's deploy setting
+     * ({@code NX_IRREVERSIBLE_MOVE_ARM_REQUIRED}, {@code MoveArming}), true when an irreversible data move registers only after an operator has written an arm
+     * row. The operator's runbook step 0 reads it from the running engine before the held arming changeset may ship. Default false (off means automatic). Absent = an
+     * engine that predates the field; a client must not read an absent key as false. One boolean, no tenant, collection or move text.
+     */
+    public StatusHandler irreversibleMoveArmRequired(Supplier<Boolean> irreversibleMoveArmRequired) {
+        this.irreversibleMoveArmRequired = irreversibleMoveArmRequired;
+        return this;
+    }
+
     private volatile Supplier<java.util.List<dev.nexus.service.BootWorkRegistry.Entry>> bootWork;   // null: always []
 
     /**
@@ -231,6 +264,18 @@ public final class StatusHandler implements HttpHandler {
      */
     public StatusHandler rdr229Completion(Supplier<String> rdr229Completion) {
         this.rdr229Completion = rdr229Completion;
+        return this;
+    }
+
+    private volatile Supplier<String> bootFloor;   // null: key omitted
+
+    /**
+     * RDR-229 P4.0 stage A (nexus-p2m1x.34), [additive]: bind the source of {@code boot_floor}, {@code {"held":bool,"missing":[names]}}: whether the
+     * engine serves collection-scoped routes yet and, if not, which conditions it waits for (the spelling of the 409 {@code rename_refused}'s
+     * {@code missing}, plus {@code gate3_latch}). From memory; a supplier that returns null omits the key (an engine with no floor).
+     */
+    public StatusHandler bootFloor(Supplier<String> bootFloor) {
+        this.bootFloor = bootFloor;
         return this;
     }
 
@@ -742,6 +787,12 @@ public final class StatusHandler implements HttpHandler {
         if (completionJson != null) {
             body.append(",\"rdr229_completion\":").append(completionJson);
         }
+        // RDR-229 P4.0 stage A, [additive]: the boot floor; absent on an engine that has none.
+        Supplier<String> floorSource = bootFloor;
+        String floorJson = floorSource == null ? null : floorSource.get();
+        if (floorJson != null) {
+            body.append(",\"boot_floor\":").append(floorJson);
+        }
 
         // nexus-wbfpw.48, [additive]: false when a permissive policy other than tenant_isolation on
         // nexus.chunks applies to the role this engine serves traffic as (it would read or write every tenant's
@@ -798,6 +849,15 @@ public final class StatusHandler implements HttpHandler {
             Boolean available = epoch.get();
             if (available != null) {
                 body.append(",\"catalog_epoch_available\":").append(available);
+            }
+        }
+
+        // RDR-229 P4.1 (nexus-p2m1x.35, K9), [additive]: does the deploy require an arm row before the irreversible drop registers? Absent = cannot tell.
+        Supplier<Boolean> armRequired = irreversibleMoveArmRequired;
+        if (armRequired != null) {
+            Boolean required = armRequired.get();
+            if (required != null) {
+                body.append(",\"irreversible_move_arm_required\":").append(required);
             }
         }
 

@@ -52,6 +52,11 @@ COLLECTION_MODEL_MISMATCH_REASON: str = "collection_model_mismatch"
 #: explicit registration revives a name.
 COLLECTION_SUPERSEDED_REASON: str = "collection_superseded"
 
+#: A request named a retired collection that has no live successor (HTTP 409, RDR-229 R7): its successor was deleted, so the row names no
+#: collection to go to. The body keeps ``error`` ``collection_superseded`` and carries ``collection`` and ``collection_id`` but no
+#: ``superseded_by`` and no ``successor_collection_id``; nothing the client holds can be redirected, so it is never retried.
+RETIRED_NO_SUCCESSOR_REASON: str = "retired_no_successor"
+
 #: A collection route was given a ``collection_id`` no row of the tenant has (HTTP 404, RDR-229 P3.5a). Also carries
 #: ``collection_id`` (the id sent). The id of a retired row (a rename's or supersede's tombstone) is the 409
 #: ``collection_superseded`` instead, on every route (linda's D3 ruling). A label with no row keeps the
@@ -129,14 +134,23 @@ COLLECTION_BUSY_REASON: str = "collection_busy"
 
 #: A collection rename (``POST /v1/catalog/collections/rename`` and the per-store rename routes) while the engine cannot yet
 #: run the one-row rename (HTTP 409, RDR-229 P3.5a). Also carries ``error`` and ``missing``. The normal window, on a fresh or
-#: half-stamped install, is ``name_key_drop_move``: it starts at the latch of gate 3 (which the restart brings; before the latch a
-#: rename is the name path and is not refused) and lasts as long as the drop move, about 10 s on an empty store and longer while the
+#: half-stamped install, is ``name_key_drop_move``: it starts at the latch of gate 3 (which a fresh install reaches in its first boot,
+#: ``vectors-087-2`` having completed its stamp moves over empty tables, and a half-stamped one reaches at its restart; before the
+#: latch a rename is the name path and is not refused) and lasts as long as the drop move, about 10 s on an empty store and longer while the
 #: move waits behind an index build; a rename run again after it succeeds, and a stalled move gives the same refusal. ``restart`` is
-#: not that window: the restart's walk normally applies every listed
+#: not that window: the walk that latches gate 3 normally applies every listed
 #: P3.5b changeset, so ``restart`` appears only when one fails or is skipped on its own (``vectors-078-4`` under lock contention)
 #: and the engine must restart to apply it. The
-#: others are ``p35b_list_missing``, ``readiness_unreadable``, ``p35c_readers_absent`` and ``latch_row_missing``. Nothing was renamed.
+#: others are ``p35b_list_missing``, ``readiness_unreadable``, ``p35c_readers_absent``, ``latch_row_missing`` and ``gate3_latch`` (no gate 3 latch row: there is no name-path rename, so a rename waits for the latch). Nothing was renamed.
 RENAME_REFUSED_REASON: str = "rename_refused"
+
+#: A collection-scoped route while the engine serves migration-only (HTTP 503 with ``Retry-After``, RDR-229 P4.0). The engine
+#: refuses every route that reads or writes a collection-keyed table until gate 3 has latched, the name-key drop move has
+#: completed and every P3.5b changeset has applied; the routes that name no collection keep serving. Also carries ``error``,
+#: ``missing`` (the conditions it waits for, spelled as the ``missing`` of ``rename_refused`` plus ``gate3_latch``) and
+#: ``retry_after_seconds``. A 503 so the gateway retry rides out a window of seconds; it is about the route class, not the edge,
+#: so it records no shared hold. ``nx doctor`` shows where the floor stands (``GET /v1/status`` ``boot_floor``).
+BOOT_FLOOR_REASON: str = "boot_floor"
 
 
 def error_reason(body: Any) -> str | None:

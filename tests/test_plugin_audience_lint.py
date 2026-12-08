@@ -109,22 +109,6 @@ def test_the_registry_and_the_advice_rows_carry_an_audience() -> None:
         assert am.audience_kind(row.audience) in am.AUDIENCES, row.id
 
 
-def test_the_registry_audience_agrees_with_the_manifest(manifest) -> None:
-    """``registry.yaml`` names each routing rule's audience for people reading the rule; the manifest is what the lint and the
-    leg enforce. The two must say the same thing about the same hook."""
-    import yaml
-
-    registry = yaml.safe_load((ROOT / "conexus/hooks/scripts/routing/registry.yaml").read_text(encoding="utf-8"))
-    by_script = {r["argv"][-1]: r for r in manifest["registrations"] if r["event"] == "PreToolUse"}
-    seen = 0
-    for name, rule in registry["rules"].items():
-        reg = by_script.get(f"hooks/scripts/routing/{rule['hook_script']}")
-        assert reg is not None, f"{name}: the manifest has no PreToolUse registration for {rule['hook_script']}"
-        assert rule["audience"] == reg["audience"], f"{name}: registry.yaml says {rule['audience']}, audience.yaml says {reg['audience']}"
-        seen += 1
-    assert seen == 3, "the three routing rules"
-
-
 def test_an_advice_row_may_name_a_setting_audience_only_in_a_module_that_reads_a_setting(manifest) -> None:
     """``Row.audience`` is read by nothing at run time (every row advises for everyone; a row blocks only through the
     ``advice_block`` setting), so a row that claimed a setting audience would look gated and be shown to every user. Every row

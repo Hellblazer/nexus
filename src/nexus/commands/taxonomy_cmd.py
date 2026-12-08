@@ -3159,7 +3159,9 @@ def _without_superseded(collections: list[str]) -> list[str]:
     except Exception as exc:  # noqa: BLE001 - best-effort early cut; the engine guard is authoritative
         _log.warning("taxonomy_project_superseded_listing_unavailable", error=repr(exc))
         return collections
-    retired = {str(r.get("name")) for r in rows if isinstance(r, dict) and r.get("superseded_by")}
+    from nexus.db.rows.registry_rows import retired_labels  # noqa: PLC0415 — command-local import (RDR-229 P4.1 A8: a label with a live row is not retired)
+
+    retired = retired_labels(r for r in rows if isinstance(r, dict))
     kept = [c for c in collections if c not in retired]
     if len(kept) != len(collections):
         _log.info(

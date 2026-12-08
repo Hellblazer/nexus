@@ -107,6 +107,10 @@ def _ledger() -> ConstraintLedger:
             "a row naming a collection without a collection_id (or the reverse) is refused 23514; the id comes from the registry "
             "the twin was given (ANY_COLLECTION: from first sight, for the dry-run buffer that has no registry)",
             "CHECK ((NULLIF(collection, '') IS NULL) = (collection_id IS NULL))")
+    enforce(_PIPELINE, "check", "pdf_pipeline_collection_id_not_null",
+            "a row with no collection_id is refused 23514, the ('', NULL) row included (RDR-229 P4.1 A1, vectors-088; NOT VALID "
+            "binds every new row)",
+            "CHECK (collection_id IS NOT NULL) NOT VALID")
     enforce(_PAGES, "pk", "pdf_pages_pk", "one row per (pipeline_id, page_index): a write of the same page replaces it",
             "PRIMARY KEY (tenant_id, pipeline_id, page_index)")
     enforce(_CHUNKS, "pk", "pdf_chunks_pk", "one row per (pipeline_id, chunk_index): a write of the same chunk is ignored",
@@ -326,6 +330,8 @@ class InMemoryPipelineEngine:
             raise ConstraintViolation(CHECK, constraint="pdf_pipeline_keyed_by_chk", table=_PIPELINE)
         if (not row["collection"]) != (collection_id is None):  # (NULLIF(collection, '') IS NULL) = (collection_id IS NULL)
             raise ConstraintViolation(CHECK, constraint="pdf_pipeline_collection_id_check", table=_PIPELINE)
+        if collection_id is None:  # vectors-088: CHECK (collection_id IS NOT NULL) NOT VALID, after _check by name order
+            raise ConstraintViolation(CHECK, constraint="pdf_pipeline_collection_id_not_null", table=_PIPELINE)
         pid = row["pipeline_id"]
         if pid in self.pipelines:
             raise ConstraintViolation(UNIQUE, constraint="pdf_pipeline_pk", table=_PIPELINE)

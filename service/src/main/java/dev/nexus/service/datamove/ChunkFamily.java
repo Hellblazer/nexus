@@ -51,18 +51,43 @@ final class ChunkFamily {
 
     /**
      * True when a completion attempt of {@code move} waits for in-flight index builds instead of ending them: the name-key drop move
-     * ({@link NameKeyDropMove#LABEL}). Its {@code on_complete} names {@code nexus.chunks}, so {@link #touches} classes it as chunk-family,
-     * but its completion defers while any build runs (Sam 2026-11-23, T2 {@code nexus/sam-ruling-rdr229-drop-move-waits-for-id-builds-2026-11-24}:
-     * "Fix: wait, don't end"). The builds after gate 3 are id-index builds the reconciler keeps making, and ending one on every attempt
-     * throws an HNSW build away.
+     * ({@link NameKeyDropMove#LABEL}) and P4.1's drop move ({@link P41DropMove#LABEL}). Their {@code on_complete} names {@code nexus.chunks}, so
+     * {@link #touches} classes them as chunk-family, but their completion defers while any build runs (Sam 2026-11-23, T2
+     * {@code nexus/sam-ruling-rdr229-drop-move-waits-for-id-builds-2026-11-24}: "Fix: wait, don't end"; the row 23 ruling extends it to P4.1's drop,
+     * the move the RDR's own row 23 text names, nexus-p2m1x.35). The builds after gate 3 are id-index builds the reconciler keeps making, and ending
+     * one on every attempt throws an HNSW build away. Named by label, one by one, never by prefix: a move registered later under a prefix would
+     * wait without a decision that it should.
      */
     static boolean waitsForIndexBuilds(DataMove move) {
-        return NameKeyDropMove.LABEL.equals(move.label());
+        return NameKeyDropMove.LABEL.equals(move.label()) || P41DropMove.LABEL.equals(move.label());
     }
 
-    /** True when a completion attempt of {@code move} ends the in-flight index builds: chunk-family, and not a move that waits for them. */
+    /**
+     * The labels of RDR-229 P4.1's id NOT NULL validation moves (vectors-088-11, -12 and -23), named one by one: a prefix would exempt a move
+     * registered under it later without a decision that its completion conflicts with no build.
+     */
+    static final java.util.Set<String> ID_NOT_NULL_LABELS = java.util.Set.of(
+        "rdr229-p41-idnn-chunk_orphaned_at", "rdr229-p41-idnn-catalog_document_chunks", "rdr229-p41-idnn-topic_assignments");
+
+    /**
+     * True for the P4.1 id NOT NULL moves: chunk-family by their driving table ({@code catalog_document_chunks}, {@code chunk_orphaned_at},
+     * {@code topic_assignments}), but their completion is the validation of a CHECK of that one table. the validating statement takes SHARE UPDATE
+     * EXCLUSIVE on it, the mode {@code CREATE INDEX CONCURRENTLY} takes on the table it indexes, and that mode conflicts with itself. So the validation
+     * conflicts with no build on a chunk leaf ({@code pci_...} indexes a leaf, a different relation) and has nothing to end there or wait for (A1 fix
+     * round, review S5; Sam 2026-11-23: do not end a build that is not in the way). It does conflict with the builds of {@link IdUniqueIndexPass}
+     * on its own table, which indexes {@code topic_assignments}, {@code catalog_document_chunks} and {@code chunk_orphaned_at} themselves: the two queue
+     * behind each other and the later one waits and retries. Nothing is lost.
+     */
+    static boolean validatesWithoutConflict(DataMove move) {
+        return ID_NOT_NULL_LABELS.contains(move.label());
+    }
+
+    /**
+     * True when a completion attempt of {@code move} ends the in-flight index builds: chunk-family, and not a move that waits for them or one whose
+     * completion conflicts with no build ({@link #validatesWithoutConflict}).
+     */
     static boolean endsIndexBuilds(DataMove move) {
-        return touches(move) && !waitsForIndexBuilds(move);
+        return touches(move) && !waitsForIndexBuilds(move) && !validatesWithoutConflict(move);
     }
 
     static String normalise(String text) {

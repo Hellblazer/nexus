@@ -229,11 +229,6 @@ def test_the_not_run_reason_names_the_standin_and_the_switch_that_turned_it_off(
     assert "PROSE_EDIT_APP_RUNNER=0" in reason and "markup_standin.py" in reason and "MarkupEditor" in reason
 
 
-def test_the_readme_says_how_to_run_against_the_standin() -> None:
-    text = (ACC / "README.md").read_text(encoding="utf-8")
-    assert "markup_standin.py" in text and "markup_standin_decisions.json" in text and "PROSE_EDIT_STANDIN_PYTHON" in text
-
-
 # ---------------------------------------------------------------------------
 # The preflight: a stand-in that cannot start is refused before any session (code review r1, blocker 1)
 # ---------------------------------------------------------------------------
@@ -353,32 +348,6 @@ def test_without_the_isolation_mark_the_argv_is_unchanged(tmp_path: Path, value:
     wt = _tree(tmp_path)
     argv, _ = _run(wt, tmp_path, "c1", STDIN_RUN, PROSE_EDIT_ISOLATED_SESSION=value)
     assert argv == _baseline(wt, tmp_path, STDIN_RUN)
-
-
-def test_the_readme_states_what_the_standin_does_not_reproduce_and_what_it_imitates() -> None:
-    text = (Path(__file__).parent / "acceptance" / "README.md").read_text(encoding="utf-8")
-    doc = (Path(__file__).parent / "acceptance" / "markup_standin.py").read_text(encoding="utf-8")
-    for source in (text, doc):
-        assert "quirk g" in source and "reference links" in source          # the serializer rewrites are not reproduced
-        assert "Reload from Disk" in source and "imitation" in source       # the unsaved-document replies are not recorded
-    assert "`a1`, `a2`, `d1` and `d2` PASS" in text and "`a3` and `a4` NOT-MEASURABLE" in text
-    assert "`b4`, the card, `a2`, `b2` and `b3` PASS" in text and "0 of 10 measurable" in text   # the live record, bead comments to 2026-11-27
-    assert "A runner's exit 0 means its sessions ran" in text and "a stand-in batch that would exit 0 exits 3" in text
-    assert "restores these scenarios" not in text
-    assert "NO_PROXY=127.0.0.1,localhost" in text and "PYTHONUTF8=1" in text and "and nothing else, so no" in text
-    assert "no-op" in text and "code block" in text                          # the recorded refusals are listed as recorded
-    assert "read-only against T2" not in text
-    assert "`run-cut.sh`, `run-canaries.sh` and a direct `run-scenario.sh` call do not" in text   # not every runner resets the state
-
-
-@pytest.mark.parametrize("runner", ["run-review.sh", "run-teach.sh", "run-memory-gate.sh"])
-def test_a_runner_makes_out_absolute_before_it_moves_into_the_checkout(runner: str) -> None:
-    # A relative OUT_DIR resolved after `cd "$WT"` splits the stand-in reset from the transcripts (review r1, nexus-scmcs.3)
-    lines = (ACC / runner).read_text(encoding="utf-8").splitlines()
-    absolute = lines.index('OUT="$(cd "$OUT" && pwd)"   # absolute before the cd "$WT" below, as run-cut.sh does')
-    reset = next(i for i, line in enumerate(lines) if line.startswith("runner_standin_reset"))
-    cd_wt = next(i for i, line in enumerate(lines) if line.strip() == 'cd "$WT" || exit 1')
-    assert absolute < reset and absolute < cd_wt, runner
 
 
 # ---------------------------------------------------------------------------

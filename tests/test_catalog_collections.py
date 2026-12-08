@@ -16,8 +16,6 @@ Covered here:
     append-only; idempotency check is at the projector, not the writer).
   - ``Catalog.list_collections`` and ``Catalog.get_collection`` return
     the projected rows.
-  - ``Catalog.is_legacy_collection`` reads the projection's
-    ``legacy_grandfathered`` flag.
   - ``Catalog.supersede_collection`` updates the row and emits
     CollectionSuperseded.
   - Replay of a CollectionCreated event from a fresh Catalog produces
@@ -25,7 +23,7 @@ Covered here:
 
 CATALOG SUBSTRATE (nexus-i711w Stage 2). The caller-facing protocol verbs
 ``register_collection`` / ``get_collection`` / ``list_collections`` /
-``is_legacy_collection`` / ``update_document_collection`` are implemented on
+``update_document_collection`` are implemented on
 BOTH substrates, so the tests whose subject is one of those seed and read
 through :class:`tests._catalog_fixture_ops.ActiveCatalog`, i.e. whichever
 catalog is live.
@@ -129,13 +127,8 @@ def test_register_conformant_collection_marks_not_legacy(active_catalog):
     assert row["owner_id"] == "1-1"
     assert row["embedding_model"] == _CODE_MODEL
     assert row["model_version"] == "v1"
-    # NOTE (nexus-cecqy): the ``False`` half of the legacy flag holds on both
-    # substrates, but for DIFFERENT reasons — local DERIVES it from
-    # ``is_conformant_collection_name``, service just echoes the caller's
-    # default. So this assertion is real coverage locally and vacuous
-    # service-side; the ``True`` half (which is not vacuous) is the pinned
-    # ``test_register_non_conformant_collection_marks_legacy`` below.
-    assert row["legacy_grandfathered"] is False
+    # RDR-229 P4.2: the legacy_grandfathered column is dropped; the row carries no such key.
+    assert "legacy_grandfathered" not in row
 
 
 @pytest.mark.t2_tenant
@@ -180,14 +173,10 @@ def test_list_collections_returns_all(active_catalog):
 
 
 @pytest.mark.t2_tenant
-def test_is_legacy_collection_unknown_returns_false(active_catalog):
-    """An unknown name has no row; treat as non-legacy (safer default).
-
-    Read-time is operationally hostile to fail-loud per the bead spec,
-    so callers querying is_legacy_collection on an unregistered name
-    do not get a hard error.
-    """
-    assert active_catalog.is_legacy_collection("never_seen") is False
+def test_is_legacy_collection_is_gone(active_catalog):
+    """RDR-229 P4.2: the flag and its reader are gone; an unknown name still has no row."""
+    assert not hasattr(active_catalog, "is_legacy_collection")
+    assert active_catalog.get_collection("never_seen") is None
 
 
 # ── supersede_collection ─────────────────────────────────────────────────

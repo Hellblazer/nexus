@@ -85,7 +85,7 @@ class RegistryCacheAcrossEnginesTest {
 
         void register(String name, String owner) throws Exception {
             String body = "{\"name\":\"" + name + "\",\"content_type\":\"knowledge\",\"owner_id\":\"" + owner + "\","
-                + "\"embedding_model\":\"" + MODEL + "\",\"model_version\":\"v1\",\"display_name\":\"\",\"legacy_grandfathered\":true}";
+                + "\"embedding_model\":\"" + MODEL + "\",\"model_version\":\"v1\",\"display_name\":\"\"}";
             var up = http.send(TestHttp.request("http://127.0.0.1:" + service.getPort() + "/v1/catalog/collections/upsert")
                 .header("Authorization", "Bearer " + TOKEN).header("Content-Type", "application/json")
                 .POST(java.net.http.HttpRequest.BodyPublishers.ofString(body)).build(), HttpResponse.BodyHandlers.ofString());

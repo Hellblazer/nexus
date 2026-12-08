@@ -34,6 +34,14 @@ final class TenantKeyedStateTablesRdr229 {
             + "written on the pass's own thread under its pass lock");
         notKeyed.put("LeafIndexPass.beforeDdl", LEAF_INDEX_PASS_ENGINE_WIDE + "a test seam: a consumer that sees each DDL statement "
             + "(its kind, relation and text) before the pass sends it; null in production");
+        notKeyed.put("Main.buildsSource", "the engine's one build declaration (NamePathRetired.builds(), constants of the build); a test replaces it to flip what the pass and the worker are given; "
+            + "holds no tenant or collection value");
+        notKeyed.put("ManifestReplace.idOrderChosenForTests", "a test seam: a Consumer the replace calls with the boolean chunk-lock order it chose (the P4.1 drop-transition test reads it); "
+            + "null in production, holds no tenant or collection value");
+        notKeyed.put("ManifestReplace.atEntryForTests", "a test seam: a Runnable the replace calls on entry, before it has read or locked anything (the P4.1 drop-transition test lets "
+            + "the drop complete there); null in production, holds no tenant or collection value");
+        notKeyed.put("ManifestReplace.afterManifestLockForTests", "a test seam: a Runnable the replace calls right after it locks the stored "
+            + "manifest rows (the P4.1 drop-transition test parks the drop behind that lock); null in production, holds no tenant or collection value");
         notKeyed.put("LeafIndexCatalog.Tree.models", LEAF_INDEX_PASS_ENGINE_WIDE + "a snapshot of one table's model partitions, "
             + "read per step and dropped with it");
         notKeyed.put("LeafIndexCatalog.Tree.leaves", LEAF_INDEX_PASS_ENGINE_WIDE + "a snapshot of one table's leaf partitions "
@@ -184,8 +192,6 @@ final class TenantKeyedStateTablesRdr229 {
         notKeyed.put("AspectDocCollectionLocks.Held.ids", REGISTRY_READ_PER_TRANSACTION + "the stored collection ids an aspect or "
             + "highlight write holds");
         notKeyed.put("TaxonomyRegistryReads.afterFirstReadHookForTests", "a test-only hook, null in production");
-        notKeyed.put("AspectDocCollectionLocks.Held.labels", REGISTRY_READ_PER_TRANSACTION + "the labels of unstamped rows the same "
-            + "write holds");
     }
 
     /** RDR-229 P3.7 row 23 (nexus-p2m1x.27): the name-key drop move's wait for in-flight index builds. */
@@ -196,6 +202,32 @@ final class TenantKeyedStateTablesRdr229 {
         notKeyed.put("PciBuilders.Building.pids", "the process ids of the index-builder backends one read of pg_stat_progress_create_index "
             + "found: a per-call snapshot of the engine's own sessions, carried in a record that lives for one deferral, no tenant, "
             + "collection or row");
+    }
+
+    private static final String BOOT_FLOOR_ENGINE_WIDE = "RDR-229 P4.0's boot floor is engine-wide, never a tenant's: it is read from the "
+        + "global registry and the migration state (nexus.data_moves, databasechangelog) and holds labels and condition names, no tenant "
+        + "id and no row of any tenant; ";
+
+    /** RDR-229 P4.0 (nexus-p2m1x.34): the boot floor, the worker's empty-store finish and the callbacks that wire them. */
+    static void fillBootFloor(Map<String, String> notKeyed) {
+        notKeyed.put("BootFloor.State.missing", BOOT_FLOOR_ENGINE_WIDE + "the conditions a closed floor waits for (gate3_latch, "
+            + "name_key_drop_move, pg_background, ...), a component of the state record, replaced whole by each read");
+        notKeyed.put("NexusService.bootFloor", BOOT_FLOOR_ENGINE_WIDE + "the one floor object the engine binds at boot for the "
+            + "request filter and the status route; set once, it holds no per-tenant state");
+        notKeyed.put("StatusHandler.bootFloor", "the supplier of /v1/status's boot_floor, bound once at boot; it renders the floor "
+            + "above from memory and holds no tenant data itself");
+        notKeyed.put("DataMoveWorker.hurry", "whether the worker should look again each second, bound once at boot to \"the boot floor is "
+            + "closed\"; a callback over the engine-wide floor, no data");
+        notKeyed.put("DataMoveWorker.EMPTY_STORE_FINISHABLE", "the closed allow-list of registry move labels the worker may finish over an "
+            + "empty table with no libraries, built once from the completion check's read set and two constants; immutable, labels only, "
+            + "no tenant, collection or row");
+        notKeyed.put("DataMoveWorker.libraryBlocked", "the labels of allow-listed moves whose last pass found a table that is not empty "
+            + "and no worker libraries: registry move labels only, added and removed by the worker's own thread as each pass finds them, "
+            + "emptied as moves finish or leave the open set; engine-wide, no tenant, collection or row, and a restart starts it again");
+        notKeyed.put("CompletionBootWork.workerCause", "the supplier of the worker's library cause (DataMoveWorker#libraryCause), bound "
+            + "once at boot: it returns a condition name (pg_background or data_move_libraries) and holds no tenant data");
+        notKeyed.put("IdUniqueIndexPass.onBuilt", ID_UNIQUE_INDEX_PASS_ENGINE_WIDE + "the callback the engine hands the pass at boot, "
+            + "run when an index has been built so the completion check reads again; a callback, no data");
     }
 
     private static final String DATA_MOVE_REPORT_SESSION_COMPLETION = "the completion check's own read-only admin "

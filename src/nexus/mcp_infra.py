@@ -16,6 +16,7 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 from nexus.config import default_db_path
+from nexus.db.rows.registry_rows import by_id, label_rows_map
 from nexus.service_handles import SharedClientSlot, cached_endpoint_key
 
 if TYPE_CHECKING:
@@ -116,6 +117,8 @@ _t3_lock = threading.Lock()
 #: SAME ``/v1/vectors/stats`` round trip this cache already makes -- see
 #: :func:`get_collection_row`.
 _collections_cache: tuple[list[str], dict[str, int], dict[str, dict], float] = ([], {}, {}, 0.0)
+#: The listed rows by ``collection_id`` (RDR-229 P4.1 A8), filled and dropped with :data:`_collections_cache` under its lock.
+_collections_by_id: dict[int, dict] = {}
 #: How long NAMES and registry ROWS are served from the cache. They refresh from the catalog-only
 #: routing listing, which is cheap, and another process can create or retire a collection at any
 #: time, so this stays at a minute.
@@ -940,6 +943,35 @@ def _now() -> float:
     return time.monotonic()
 
 
+#: The registry attributes a cached row carries (the ones ``HttpVectorClient.list_collections()`` joins through).
+_CACHED_ROW_KEYS = (
+    "content_type", "owner_id", "embedding_model", "lifecycle_state",
+    # nexus-50uw6: a renamed or re-embedded source keeps lifecycle 'live' and
+    # names its successor here; the sibling resolver must not read it twice.
+    "superseded_by",
+    # RDR-229 P2.2: the rest of the registry row's attributes, kept when the listing
+    # sends them (collection_id is the surrogate key, P3.1's to send), so
+    # resolve_collection answers a Row with them and get_collection_row_by_id can match.
+    "collection_id", "model_version", "dimension",
+    # RDR-229 P4.1 A8 (ledger L1): the successor's id, where the engine sends it.
+    "superseded_by_id",
+)
+
+
+def _row_attrs(row: dict) -> dict:
+    return {key: row[key] for key in _CACHED_ROW_KEYS if key in row}
+
+
+def _collections_by_id_from_rows(rows: list[dict]) -> dict[int, dict]:
+    """Every listed row that carries a ``collection_id``, by it, each with its ``name``: the rows :func:`get_collection_row_by_id` answers.
+    Two rows of one label are two entries; the by-name cache holds only the one the label resolves to."""
+    return {
+        row["collection_id"]: {"name": row["name"], **_row_attrs(row)}
+        for row in by_id(rows).values()
+        if isinstance(row.get("collection_id"), int) and not isinstance(row.get("collection_id"), bool)
+    }
+
+
 def _collections_cache_tuple_from_rows(
     rows: list[dict],
 ) -> tuple[list[str], dict[str, int], dict[str, dict], float]:
@@ -971,35 +1003,26 @@ def _collections_cache_tuple_from_rows(
     any other "never seen this collection's size" case, which every
     consumer already treats as unknown / fail-open.
     """
-    new_names = [row["name"] for row in rows]
+    # RDR-229 P4.1 A8: a label can name two rows (a tombstone beside the live row, after label reuse). The cache is by label (every
+    # reader asks by label), so it holds the row the label RESOLVES to, live first; the other rows are in the by-id index
+    # (:func:`_collections_by_id_from_rows`), so no row is lost and no tombstone replaces its live namesake.
+    resolving = label_rows_map(rows)
+    new_names = list(resolving)
     new_counts: dict[str, int] = {}
     new_rows: dict[str, dict] = {}
-    for row in rows:
+    for name, row in resolving.items():
         raw = row.get("count")
         if raw is not None:
             count = int(raw)
             if count >= 0:
-                new_counts[row["name"]] = count
+                new_counts[name] = count
             # count < 0 is the failed-count sentinel (see docstring) --
             # unknown, not a real size; dropped from new_counts only.
         # RDR-204 Phase 3 (nexus-ft04v.26): carry the catalog attributes
         # HttpVectorClient.list_collections() now joins through, keyed
         # by name -- a field read on the SAME round trip, never a
         # second cache. Absent when no catalog row backs this name.
-        new_rows[row["name"]] = {
-            key: row[key]
-            for key in (
-                "content_type", "owner_id", "embedding_model", "lifecycle_state",
-                # nexus-50uw6: a renamed or re-embedded source keeps lifecycle 'live' and
-                # names its successor here; the sibling resolver must not read it twice.
-                "superseded_by",
-                # RDR-229 P2.2: the rest of the registry row's attributes, kept when the listing
-                # sends them (collection_id is the surrogate key, P3.1's to send), so
-                # resolve_collection answers a Row with them and get_collection_row_by_id can match.
-                "collection_id", "model_version", "dimension",
-            )
-            if key in row
-        }
+        new_rows[name] = _row_attrs(row)
     return new_names, new_counts, new_rows, _now()
 
 
@@ -1022,8 +1045,9 @@ def _install_collections_cache(
     60 s names refresh never discards counts that are good for 15 minutes.
     """
     global _collections_cache, _collections_counts_loaded, _collections_counts_ts
-    global _collections_refresh_failure
+    global _collections_refresh_failure, _collections_by_id
     cache = _collections_cache_tuple_from_rows(rows)
+    ids = _collections_by_id_from_rows(rows)
     with _collections_cache_lock:
         if generation is not None and generation != _collections_cache_generation:
             return _collections_cache
@@ -1035,6 +1059,7 @@ def _install_collections_cache(
         else:
             cache = (cache[0], _collections_cache[1], cache[2], cache[3])
         _collections_cache = cache
+        _collections_by_id = ids
     return cache
 
 
@@ -1400,7 +1425,10 @@ def get_collection_row_by_id(collection_id: int, *, strict: bool = False) -> dic
             raise
         return None
     with _collections_cache_lock:
+        by_id_rows = _collections_by_id.get(collection_id)
         rows = dict(_collections_cache[2])
+    if by_id_rows is not None and "content_type" in by_id_rows:
+        return dict(by_id_rows)
     for name, row in rows.items():
         if row.get("collection_id") == collection_id and "content_type" in row:
             return {"name": name, **row}
@@ -1604,9 +1632,10 @@ def invalidate_collections_cache() -> None:
     write sites in ``nexus.mcp.core``.
     """
     global _collections_cache, _collections_counts_loaded, _collections_counts_ts
-    global _collections_cache_generation, _collections_refresh_failure
+    global _collections_cache_generation, _collections_refresh_failure, _collections_by_id
     with _collections_cache_lock:
         _collections_cache = ([], {}, {}, 0.0)
+        _collections_by_id = {}
         _collections_refresh_failure = None
         _collections_counts_loaded = False
         _collections_counts_ts = 0.0

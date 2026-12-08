@@ -134,22 +134,25 @@ final class CollectionDeleteFence {
     }
 
     /** The job in a lock state that holds the origin as its source or target, else nothing: the delete refuses on it. */
-    private static void refuseWhileAJobHolds(DSLContext ctx, String tenant, String name, Long originId, List<CollectionRow> locked) {
+    static void refuseWhileAJobHolds(DSLContext ctx, String tenant, String name, Long originId, List<CollectionRow> locked) {
         Condition holds = DSL.falseCondition();
         boolean haveRow = false;
         for (CollectionRow row : locked) {
             if (originId != null ? row.collectionId() == originId : row.label().equals(name)) {
                 haveRow = true;
+                // a job holds the collection by the id its end stores (P4.0 stage B: the label columns of a job are not read; P4.1 drops them)
                 holds = holds
-                    .or(ReembedJobHold.endIs(REEMBED_JOBS.SOURCE_COLLECTION_ID, REEMBED_JOBS.SOURCE_COLLECTION, tenant, row.collectionId(), row.label()))
-                    .or(ReembedJobHold.endIs(REEMBED_JOBS.TARGET_COLLECTION_ID, REEMBED_JOBS.TARGET_COLLECTION, tenant, row.collectionId(), row.label()));
+                    .or(REEMBED_JOBS.SOURCE_COLLECTION_ID.eq(row.collectionId()))
+                    .or(REEMBED_JOBS.TARGET_COLLECTION_ID.eq(row.collectionId()));
             }
         }
         if (!haveRow) {
-            // no registry row to take an id from (a label with no row): a job that recorded the label still holds it
-            holds = REEMBED_JOBS.SOURCE_COLLECTION.eq(name).or(REEMBED_JOBS.TARGET_COLLECTION.eq(name));
+            refuseByLabelOrCount(ctx, tenant, name);   // no registry row to take an id from: a job can name it only by a label it stored
+            return;
         }
-        var held = ctx.select(REEMBED_JOBS.JOB_ID, REEMBED_JOBS.STATE, REEMBED_JOBS.SOURCE_COLLECTION, REEMBED_JOBS.TARGET_COLLECTION)
+        var held = ctx.select(REEMBED_JOBS.JOB_ID, REEMBED_JOBS.STATE,
+                CollectionIdReads.labelOf(REEMBED_JOBS.TENANT_ID, REEMBED_JOBS.SOURCE_COLLECTION_ID),
+                CollectionIdReads.labelOf(REEMBED_JOBS.TENANT_ID, REEMBED_JOBS.TARGET_COLLECTION_ID))
             .from(REEMBED_JOBS)
             .where(REEMBED_JOBS.TENANT_ID.eq(tenant))
             .and(REEMBED_JOBS.STATE.in(ReembedJobRepository.LOCK_STATES))
@@ -162,6 +165,55 @@ final class CollectionDeleteFence {
                 + held.value2() + ") is moving documents from " + held.value3() + " to " + held.value4()
                 + ". Abort or finish the job first.", held.value1());
         }
+    }
+
+    /** Deletes the guard could not match by a label or an id: counted, never silent (see {@link #refuseByLabelOrCount}). */
+    private static final java.util.concurrent.atomic.AtomicLong UNMATCHABLE = new java.util.concurrent.atomic.AtomicLong();
+
+    private static final org.slf4j.Logger log = org.slf4j.LoggerFactory.getLogger(CollectionDeleteFence.class);
+
+    /** How many deletes of a label with no registry row went through with no way to match a job against them (P4.1 dropped the job's label columns). */
+    static long unmatchableLabelGuards() {
+        return UNMATCHABLE.get();
+    }
+
+    private static final org.jooq.Field<String> JOB_SOURCE_LABEL = DSL.field(DSL.name("reembed_jobs", "source_collection"), String.class);
+    private static final org.jooq.Field<String> JOB_TARGET_LABEL = DSL.field(DSL.name("reembed_jobs", "target_collection"), String.class);
+
+    /**
+     * A delete of a label that has no registry row: no id to match a job's ends by. While the job table still has its label columns (P4.1 step 5
+     * drops them) a job that stored the label as an end holds it, as it always did, and the delete is refused. Once they are gone the label arm is not
+     * rendered (it would fail 42703): a job in a lock state with an end that stored no id could be the one, so the delete is refused on it; with none,
+     * no job can name a label that no row bears, and the skip is counted ({@link #unmatchableLabelGuards}) and logged, never silent.
+     * The label columns are named untyped, so nothing here refers to a column the drop removes.
+     */
+    private static void refuseByLabelOrCount(DSLContext ctx, String tenant, String name) {
+        boolean labelColumns = dev.nexus.service.datamove.CompletionCheck.columnExists(ctx, "reembed_jobs", "source_collection")
+            && dev.nexus.service.datamove.CompletionCheck.columnExists(ctx, "reembed_jobs", "target_collection");
+        var base = ctx.select(REEMBED_JOBS.JOB_ID, REEMBED_JOBS.STATE).from(REEMBED_JOBS)
+            .where(REEMBED_JOBS.TENANT_ID.eq(tenant)).and(REEMBED_JOBS.STATE.in(ReembedJobRepository.LOCK_STATES));
+        if (labelColumns) {
+            var held = ctx.select(REEMBED_JOBS.JOB_ID, REEMBED_JOBS.STATE, JOB_SOURCE_LABEL, JOB_TARGET_LABEL).from(REEMBED_JOBS)
+                .where(REEMBED_JOBS.TENANT_ID.eq(tenant)).and(REEMBED_JOBS.STATE.in(ReembedJobRepository.LOCK_STATES))
+                .and(JOB_SOURCE_LABEL.eq(name).or(JOB_TARGET_LABEL.eq(name)))
+                .orderBy(REEMBED_JOBS.STARTED_AT, REEMBED_JOBS.JOB_ID).limit(1).fetchOne();
+            if (held != null) {
+                throw new CatalogRepository.CollectionHeldByReembedJob("cannot delete " + name + ": re-embed job " + held.value1() + " ("
+                    + held.value2() + ") is moving documents from " + held.value3() + " to " + held.value4()
+                    + ". Abort or finish the job first.", held.value1());
+            }
+            return;
+        }
+        var unstamped = base.and(REEMBED_JOBS.SOURCE_COLLECTION_ID.isNull().or(REEMBED_JOBS.TARGET_COLLECTION_ID.isNull()))
+            .orderBy(REEMBED_JOBS.STARTED_AT, REEMBED_JOBS.JOB_ID).limit(1).fetchOne();
+        if (unstamped != null) {
+            throw new CatalogRepository.CollectionHeldByReembedJob("cannot delete " + name + ": re-embed job " + unstamped.value1() + " ("
+                + unstamped.value2() + ") has an end that stored no collection id, so it cannot be told apart from this label. "
+                + "Abort or finish the job first.", unstamped.value1());
+        }
+        long n = UNMATCHABLE.incrementAndGet();
+        log.warn("event=reembed_delete_guard_unmatchable tenant={} collection={} count={} reason=\"no registry row for the label and the job table has no label column\"",
+            tenant, name, n);
     }
 
     /**
@@ -239,7 +291,7 @@ final class CollectionDeleteFence {
                 // is then locked by label below, so a label that moved while this ran is still the row held)
                 Long position = originId != null ? originId : ctx.select(CATALOG_COLLECTIONS.COLLECTION_ID).from(CATALOG_COLLECTIONS)
                     .where(CATALOG_COLLECTIONS.TENANT_ID.eq(tenant)).and(CATALOG_COLLECTIONS.NAME.eq(origin))
-                    .and(CollectionIdReads.live(gate3, CATALOG_COLLECTIONS.SUPERSEDED_BY, CATALOG_COLLECTIONS.SUPERSEDED_BY_ID))
+                    .and(RegistryLive.ofRegistry())
                     .fetchOne(CATALOG_COLLECTIONS.COLLECTION_ID);
                 // nexus-p2m1x.23 residual (b): a sibling is taken FOR UPDATE, the origin FOR KEY SHARE, in collection_id order across both modes (the
                 // delete by id's order, lockInIdOrder): the siblings below the origin's id, the origin, the siblings above it

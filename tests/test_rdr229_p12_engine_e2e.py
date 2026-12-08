@@ -23,8 +23,8 @@ from tests._chunk_seed import collection_id_sql
 
 pytestmark = pytest.mark.t2_tenant
 
-LABEL = "e2elabel"                                        # a prefix-free label, content type docs, grandfathered
-LABEL2 = "e2elabel2"                                      # the same tuple as LABEL, not grandfathered
+LABEL = "e2elabel"                                        # a prefix-free label, content type docs
+LABEL2 = "e2elabel2"                                      # the same tuple as LABEL
 DOCS = "docs__99-1__bge-base-en-v15-768__v1"
 DOCS_V2 = "docs__99-1__bge-base-en-v15-768__v2"
 KNOW = "knowledge__e2esub__bge-base-en-v15-768__v1"
@@ -113,16 +113,13 @@ def _seed(tenant: str) -> None:
         "INSERT INTO nexus.document_highlights (tenant_id, doc_id, source_uri, collection, ingested_at, collection_id) VALUES "
         f"({_sql_str(tenant)}, {_sql_str(asp_hl_tumbler)}, {_sql_str(f'chroma://{LABEL}/hl')}, {_sql_str(LABEL)}, now(), "
         f"{_collection_id(tenant, LABEL)});")
-    # RDR-229 P3.8 (item 11): the client no longer writes legacy_grandfathered, so the grandfathered rows of the
-    # census are flagged here, the way a pre-RDR-103 install carries them.
+    # RDR-229 P4.2 (item 11): the legacy_grandfathered column is dropped, so no row can be flagged and the census
+    # has one candidate view.
     for second in (LABEL2, TIE_CONF):
         sql.append(f"UPDATE nexus.catalog_collections SET model_version = 'v1' "
                    f"WHERE tenant_id = {_sql_str(tenant)} AND name = {_sql_str(second)};")
     sql.append(f"UPDATE nexus.catalog_collections SET name = {_sql_str(MINTED)} "
                f"WHERE tenant_id = {_sql_str(tenant)} AND name = {_sql_str(MINTED_SEED)};")
-    for flagged in (LABEL, MINTED, NOVER):
-        sql.append(f"UPDATE nexus.catalog_collections SET legacy_grandfathered = true "
-                   f"WHERE tenant_id = {_sql_str(tenant)} AND name = {_sql_str(flagged)};")
     sql.append(f"UPDATE nexus.catalog_collections SET model_version = '' "
                f"WHERE tenant_id = {_sql_str(tenant)} AND name = {_sql_str(NOVER)};")
     # the dangling tombstone: OLD is superseded by NEW, and NEW's row goes away
@@ -175,18 +172,14 @@ def test_the_residue_row_and_the_census_on_a_local_engine(t2_service_env) -> Non
     assert cj["label_clash"]["clashing_names"] == 0, "the registry's primary key makes a live clash impossible today"
     mt = cj["multi_candidate_tuples"]
     names = lambda groups: sorted([c["name"] for c in t["candidates"]] for t in groups["tuples"])  # noqa: E731
-    assert names(mt["with_grandfathered_filter"]) == sorted([[DOCS, DOCS_V2], [TIE_CONF, TIE_LEGACY]])
-    assert names(mt["without_grandfathered_filter"]) == sorted([[DOCS, DOCS_V2], [LABEL, LABEL2], [TIE_CONF, TIE_LEGACY]])
-    assert all(c["model_version"] for t in mt["with_grandfathered_filter"]["tuples"] for c in t["candidates"])
-    assert mt["ambiguous_only_without_the_filter"] == 1, "the 99-5 tuple is ambiguous only once the grandfathered filter goes"
-    tied = mt["tied_at_top_version"]["with_grandfathered_filter"]
-    assert [t["tied"] for t in tied["tuples"]] == [[TIE_CONF, TIE_LEGACY]], "only the 99-6 tuple ties at its top version"
-    wc = mt["winner_changes_when_filter_dropped"]
-    assert [(t["winner_with_filter"], t["winner_without_filter"]) for t in wc["tuples"]] == [(LABEL2, LABEL)]
-    assert wc["tuples_that_only_gain_a_winner"]["count"] == 2, "the c123 and e2e-nover tuples hold only grandfathered rows"
+    both = sorted([[DOCS, DOCS_V2], [LABEL, LABEL2], [TIE_CONF, TIE_LEGACY]])
+    assert names(mt["multi_candidate"]) == both
+    assert all(c["model_version"] for t in mt["multi_candidate"]["tuples"] for c in t["candidates"])
+    tied = mt["tied_at_top_version"]
+    assert [t["tied"] for t in tied["tuples"]] == [[LABEL, LABEL2], [TIE_CONF, TIE_LEGACY]], "the 99-5 and 99-6 tuples tie at their top version"
     p14 = mt["p14_created_at_tie_break"]
     _show("=== P1.4 tie-break ===\n" + json.dumps(p14, indent=1, sort_keys=True))
-    assert p14["tied_tuples_with_filter"] == 1
+    assert p14["tied_tuples"] == 2
     assert p14["tied_candidates_without_created_at"] == 0, "list_collections carries created_at"
     [diff] = p14["created_at_winner_differs"]["tuples"]
     assert diff["winner_name_asc"] == TIE_CONF and diff["winner_created_at_then_name"] == TIE_LEGACY
@@ -195,8 +188,10 @@ def test_the_residue_row_and_the_census_on_a_local_engine(t2_service_env) -> Non
     uv = cj["unusable_model_versions"]
     assert uv["count"] == 1 and uv["empty"] == 1 and [x["name"] for x in uv["rows"]] == [NOVER]
     nc = {x["name"]: x for x in rv["not_conformant_rows"]}
-    assert nc[NOVER]["empty_fields"] == ["model_version"] and nc[NOVER]["legacy_grandfathered"] is True
+    assert nc[NOVER]["empty_fields"] == ["model_version"] and "legacy_grandfathered" not in nc[NOVER]
     assert nc[LABEL]["empty_fields"] == [] and nc[LABEL]["content_type"] == "docs"
     assert cj["minted_form_names"]["names"] == [MINTED]
-    assert cj["dangling_tombstones"]["rows"] == [{"name": OLD, "superseded_by": NEW}]
+    # RDR-229 P4.0: a fresh store has latched gate 3, so the tombstone's successor is read through its id. With NEW's row deleted the
+    # engine names no successor label and sends the R7 reason in its place; the census still counts the tombstone as dangling.
+    assert cj["dangling_tombstones"]["rows"] == [{"name": OLD, "superseded_by": "retired_no_successor"}]
     assert cj["dangling_tombstones"]["dangling"] == 1

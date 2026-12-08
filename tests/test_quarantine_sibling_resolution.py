@@ -335,13 +335,15 @@ def test_a_shared_sibling_never_loses_another_origins_tagged_rows(
     engine, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
 ) -> None:
     """Two origins, one sibling (what the row rule gave a slug collection and its conformant twin), plus a row
-    with no ``origin_collection`` tag. The engine's expiry and restore read ``COALESCE(tag, <the origin being
-    processed>)``, so:
+    with no ``origin_collection`` tag. The engine reads a row's origin from its tag, so:
 
     * a row tagged for ANOTHER origin is never expired by, or restored into, this one (asserted for both the
       re-reference restore and the expiry, through ``nx index repo``'s pass and ``nx t3 gc``'s);
-    * a row with NO tag is read as the processing origin's own, so the first origin to expire takes it. That is
-      pinned here rather than implied. The client's own move always tags (the move statement writes the tag),
+    * a row with NO tag belongs to no origin once gate 3 has latched (RDR-229 P3.7, vectors-086): the expiry
+      leaves a row with no ``origin_collection_id`` key alone, so it leaks instead of being deleted by whichever
+      origin expires first. Before the latch the engine read ``COALESCE(tag, <the origin being processed>)``
+      and the first origin to expire took it; a fresh store latches in its first process (P4.0), so that is
+      the engine this test runs against. The client's own move always tags (the move statement writes the tag),
       so an untagged row exists only if something else wrote it; it is not a state the client produces.
     """
     from nexus.indexer import _prune_deleted_files
@@ -372,15 +374,15 @@ def test_a_shared_sibling_never_loses_another_origins_tagged_rows(
     monkeypatch.delenv("NX_GC_QUARANTINE_DAYS")
     capsys.readouterr()
     _gc(db, s1)
-    assert s1.ids(shared) == set(s2.orphans), (
-        "s1's expiry takes s1's own four and the untagged row (COALESCE reads it as s1's), "
-        f"and leaves every row tagged for s2; left: {s1.ids(shared)}"
+    assert s1.ids(shared) == set(s2.orphans) | {untagged}, (
+        "s1's expiry takes s1's own four and leaves every row tagged for s2 and the untagged row "
+        f"(no origin_collection_id key, so no origin's to delete after the latch); left: {s1.ids(shared)}"
     )
-    assert f"{len(s1.orphans) + 1} expired" in capsys.readouterr().out
+    assert f"{len(s1.orphans)} expired" in capsys.readouterr().out
 
-    # s2's expiry then takes its own.
+    # s2's expiry then takes its own, and the untagged row still leaks.
     _gc(db, s2)
-    assert s1.ids(shared) == set()
+    assert s1.ids(shared) == {untagged}
 
 
 def test_a_bulk_aged_quarantine_expires_through_nx_t3_gc_with_no_force(

@@ -1,0 +1,342 @@
+# RDR-229 P4.0 stage B (nexus-p2m1x.34): the read-route table of the stage B merge gate (Sam, T2 nexus/sam-ruling-rdr229-p40b-merge-gate-2026-12-05).
+# Hand-kept. Rdr229P40StageBReadRouteEnumerationTest reads the engine's router (every createContext of the sources and every case/op.equals route of its handler) and fails
+# unless each dispatched path is a READ row, a NOT_READ row, or under a NOT_READ_PREFIX row, and each READ/NOT_READ row names a dispatched path.
+# Rdr229P40StageBReadGateIntegrationTest runs the READ rows against the latched store (control), POST2 and POST5, and compares each answer with the control's.
+#
+# READ <method> <path> <request> <expect> <check>
+#   method   GET (request is the query string), POST (request is the JSON body), FLOW (a multi-step read the test code drives by name)
+#   request  placeholders: {tenant} {live} {liveId} {tomb} {tombId} {doc} {chash} (hex of the manifest chunk) {docHex} (hex of a topic-assigned doc) {topicId} {emb384}
+#            a collection is named BY ID (collection_id, source_collection_id, collection_ids, prefer_collection_id): the post-drop read path
+#   expect   the HTTP status the control answers; the row fails as a harness defect when the control differs
+#   check    - (none) | has:<text> (the body contains it, placeholders expanded) | status-only (the body carries sizes and clocks of the run: only the status is compared); every row also asserts the post-drop answer equals the control's
+# NOT_READ <path> <category> <reason>      category: write | admin | gap | t2-store | auth | probe | direct
+# NOT_READ_PREFIX <prefix> <category> <reason>
+#
+# Scan gaps: routes the handlers dispatch below the router's case labels (a path variable) are READ rows marked EXTRA by the test: it requires their path literal in the handler source.
+READ	GET	/v1/catalog/show	tumbler={doc}	200	has:{doc}
+READ	GET	/v1/catalog/list	collection_id={liveId}&limit=5	200	has:{doc}
+READ	GET	/v1/catalog/list	limit=5	200	has:{doc}
+READ	GET	/v1/catalog/descendants	prefix={doc}	200	-
+READ	GET	/v1/catalog/search	q=Doc&limit=5	200	-
+READ	GET	/v1/catalog/trash	limit=5	200	-
+READ	GET	/v1/catalog/resolve	collection_id={liveId}&file_path=none.txt	404	-
+READ	GET	/v1/catalog/resolve	title=Doc+1	200	has:Doc 1
+READ	GET	/v1/catalog/by_title	title=Doc%201	200	has:{doc}
+READ	GET	/v1/catalog/stats		200	-
+READ	GET	/v1/catalog/links	tumbler={doc}	200	-
+READ	GET	/v1/catalog/link_query	tumbler={doc}&limit=5	200	-
+READ	GET	/v1/catalog/manifest/get	doc_id={doc}	200	has:{chash}
+READ	GET	/v1/catalog/manifest/chashes	collection_id={liveId}	200	has:{chash}
+READ	GET	/v1/catalog/manifest/null_collection		200	-
+READ	GET	/v1/catalog/manifest/section_label_fillable	limit=5	200	-
+READ	GET	/v1/catalog/manifest/fillable	kind=labels&limit=5	200	-
+READ	GET	/v1/catalog/manifest/foreign_collection	limit=5	200	-
+READ	GET	/v1/catalog/chash/conformance	dim=384	200	-
+READ	GET	/v1/catalog/links/orphaned		200	-
+READ	GET	/v1/catalog/collections/list		200	has:{live}
+READ	GET	/v1/catalog/collections/get	collection_id={liveId}	200	has:{live}
+READ	GET	/v1/catalog/collections/get	collection_id={tombId}	409	has:collection_superseded
+READ	GET	/v1/catalog/collections/for_tuple	content_type=knowledge&owner_id=p40bgate&embedding_model=minilm-l6-v2-384	200	-
+READ	GET	/v1/catalog/collections/health	collection_id={liveId}	200	-
+READ	GET	/v1/catalog/collections/owner-root	collection_id={liveId}	200	-
+READ	GET	/v1/catalog/embedding_profile		200	-
+READ	GET	/v1/catalog/coverage		200	-
+READ	GET	/v1/catalog/docs/distinct-collections		200	has:{live}
+READ	GET	/v1/catalog/docs/collection-counts		200	-
+READ	GET	/v1/catalog/docs/collection-counts-all		200	-
+READ	GET	/v1/catalog/docs/orphaned		200	-
+READ	GET	/v1/catalog/docs/absolute-paths		200	-
+READ	GET	/v1/catalog/docs/by-scheme	scheme=file	200	-
+READ	GET	/v1/catalog/docs/by-author	author=x	200	-
+READ	GET	/v1/catalog/docs/by-meta	sensitive=true	200	-
+READ	GET	/v1/catalog/sensitive	limit=5	200	-
+READ	GET	/v1/catalog/sensitive/locators	limit=5	200	-
+READ	GET	/v1/catalog/stub-metadata	limit=5	200	-
+READ	GET	/v1/catalog/index-run/census	limit=5	200	-
+READ	GET	/v1/catalog/uri_segment_census	limit=5	200	-
+READ	GET	/v1/catalog/rdr229_completion_counts		200	-
+READ	GET	/v1/catalog/owners/list		200	-
+READ	GET	/v1/catalog/owners/all-with-roots		200	-
+READ	GET	/v1/catalog/owners/next_seq_drift	limit=5	200	-
+READ	GET	/v1/catalog/owners/by_repo	repo_hash=none	404	-
+READ	GET	/v1/catalog/owners/by_name	name=none	200	-
+READ	GET	/v1/catalog/owners/show	tumbler_prefix=none	404	-
+READ	POST	/v1/catalog/owners/by_type	{"owner_type":"repo"}	200	-
+READ	GET	/v1/catalog/resolve_span	collection_id={liveId}&span_chash={chash}	200	-
+READ	GET	/v1/catalog/resolve_chash	chash={chash}&prefer_collection_id={liveId}	200	-
+READ	GET	/v1/catalog/resolve_chunk	tumbler=1.1.1.1	404	-
+READ	GET	/v1/catalog/gc_audit/list	collection_id={liveId}	200	-
+READ	POST	/v1/catalog/resolve_many	{"doc_ids":["{doc}"]}	200	-
+READ	POST	/v1/catalog/manifest/get_many	{"doc_ids":["{doc}"]}	200	-
+READ	POST	/v1/catalog/manifest/chashes_many	{"doc_ids":["{doc}"]}	200	-
+READ	POST	/v1/catalog/manifest/docs_for_chashes	{"chashes":["{chash}"]}	200	-
+READ	POST	/v1/catalog/manifest/chash_positions	{"chashes":["{chash}"],"include_tombstoned":true}	200	-
+READ	POST	/v1/catalog/docs/chunk-counts	{"doc_ids":["{doc}"]}	200	-
+READ	POST	/v1/catalog/list_by_file_paths	{"file_paths":["none.md"]}	200	-
+READ	POST	/v1/catalog/traverse	{"seeds":["{doc}"],"depth":1}	200	-
+READ	POST	/v1/catalog/verify/relation-counts	{"relations":["documents"]}	200	-
+READ	POST	/v1/catalog/links/from-batch	{"tumblers":["{doc}"]}	200	-
+READ	POST	/v1/catalog/collections/rehome/status	{"source_id":{liveId},"target_id":{tombId}}	409	-
+READ	GET	/v1/vectors/collections		200	-
+READ	GET	/v1/vectors/count	collection_id={liveId}	200	has:4
+READ	GET	/v1/vectors/stats		200	-
+READ	GET	/v1/vectors/stats	routing=true	200	-
+READ	POST	/v1/vectors/get	{"collection_id":{liveId},"limit":10}	200	has:{chash}
+READ	POST	/v1/vectors/get-all-metadata	{"collection_id":{liveId}}	200	-
+READ	POST	/v1/vectors/store-get	{"collection_id":{liveId},"ids":["{chash}"]}	200	has:{chash}
+READ	POST	/v1/vectors/get-embeddings	{"collection_id":{liveId},"ids":["{chash}"]}	200	-
+READ	POST	/v1/vectors/store-list	{"collection_id":{liveId},"limit":10}	200	-
+READ	POST	/v1/vectors/query	{"collection_ids":[{liveId}],"query":"x"}	200	-
+READ	POST	/v1/vectors/search	{"collection_ids":[{liveId}],"query":"x"}	200	-
+READ	POST	/v1/vectors/search-per-collection	{"collection_ids":[{liveId}],"query":"x","limit":5,"per_collection_k":5}	200	-
+READ	POST	/v1/vectors/hybrid-search	{"collection_ids":[{liveId}],"query":"x"}	200	-
+READ	POST	/v1/vectors/search-metadata-scoped	{"collection_ids":[{liveId}],"query":"x"}	200	-
+READ	POST	/v1/vectors/search-topic-scoped	{"collection_id":{liveId},"query":"x","topic":"topic-rn"}	200	-
+READ	POST	/v1/vectors/search-graph-hop	{"collection_ids":[{liveId}],"query":"x","seeds":["{doc}"]}	200	-
+READ	POST	/v1/vectors/search-aspect-scoped	{"collection_ids":[{liveId}],"query":"x"}	200	-
+READ	POST	/v1/vectors/manifest-less-census	{"collection_id":{liveId}}	200	-
+READ	POST	/v1/vectors/reapable	{"collection_id":{liveId}}	200	-
+READ	GET	/v1/taxonomy/topics	collection_id={liveId}	200	has:topic-rn
+READ	GET	/v1/taxonomy/topics/root		200	-
+READ	GET	/v1/taxonomy/topics/children	parent_id={topicId}	200	-
+READ	GET	/v1/taxonomy/topics/unreviewed	collection_id={liveId}&limit=5	200	has:topic-rn
+READ	GET	/v1/taxonomy/topics/by_id	id={topicId}	200	has:topic-rn
+READ	GET	/v1/taxonomy/topics/resolve	collection_id={liveId}&label=topic-rn	200	-
+READ	GET	/v1/taxonomy/topics/collections		200	-
+READ	GET	/v1/taxonomy/topics/count_assignments	topic_id={topicId}	200	-
+READ	GET	/v1/taxonomy/topics/doc_count_drift		200	-
+READ	GET	/v1/taxonomy/assignments/docs	topic_id={topicId}&limit=5	200	-
+READ	GET	/v1/taxonomy/assignments/by_label	label=topic-rn	200	-
+READ	GET	/v1/taxonomy/meta/last_count	collection_id={liveId}	200	-
+READ	GET	/v1/taxonomy/icf/source_count		200	-
+READ	GET	/v1/taxonomy/icf/rows	n_effective=2	200	-
+READ	GET	/v1/taxonomy/top_topics	collection_id={liveId}&top_n=3	200	-
+READ	GET	/v1/taxonomy/chunk_grounded	source_collection_id={liveId}&doc_id={docHex}	404	-
+READ	GET	/v1/taxonomy/projection_counts		200	-
+READ	GET	/v1/taxonomy/icf/map		200	-
+READ	GET	/v1/taxonomy/hubs	min_collections=1	200	-
+READ	GET	/v1/taxonomy/audit	collection_id={liveId}&top_n=3	200	-
+READ	GET	/v1/taxonomy/rebuild/old_state	collection_id={liveId}	200	-
+READ	GET	/v1/taxonomy/centroids/count	collection_id={liveId}	200	has:3
+READ	GET	/v1/taxonomy/centroids/dimension		200	-
+READ	GET	/v1/taxonomy/centroids/by_collection	collection_id={liveId}	200	-
+READ	GET	/v1/taxonomy/centroids/foreign	collection_id={liveId}	200	-
+READ	POST	/v1/taxonomy/topics/by_ids	{"ids":[{topicId}]}	200	has:topic-rn
+READ	POST	/v1/taxonomy/assignments/details	{"doc_ids":["{docHex}"]}	200	-
+READ	POST	/v1/taxonomy/assignments/for_docs	{"doc_ids":["{docHex}"]}	200	-
+READ	POST	/v1/taxonomy/assignments/unassigned	{"collection_id":{liveId}}	200	-
+READ	POST	/v1/taxonomy/assignments/cross-preview	{"collection_id":{liveId},"chashes":["{chash}"]}	200	-
+READ	POST	/v1/taxonomy/centroids/query	{"collection_id":{liveId},"embedding":{emb384}}	200	-
+READ	POST	/v1/taxonomy/links/pairs	{"topic_ids":[{topicId}]}	200	-
+READ	POST	/v1/taxonomy/links/drift	{"limit":5}	200	-
+READ	POST	/v1/taxonomy/meta/last_discover_batch	{"collection_ids":[{liveId}]}	200	-
+READ	GET	/v1/aspects/get	collection_id={liveId}&source_path=/p/a1.md	200	has:docling
+READ	GET	/v1/aspects/get_by_doc_id	doc_id={doc}	200	-
+READ	GET	/v1/aspects/list_by_collection	collection_id={liveId}	200	has:/p/a1.md
+READ	GET	/v1/aspects/list_by_extractor_version	extractor_name=docling&max_version=v9	200	-
+READ	GET	/v1/aspects/salient_sentences/get	doc_id={doc}	404	-
+READ	GET	/v1/aspects/highlights/get	doc_id={doc}	200	-
+READ	GET	/v1/aspects/highlights/get_by_source_uri	source_uri=file:///rn-doc-1-hl	200	-
+READ	GET	/v1/aspects/highlights/list	limit=5	200	-
+READ	GET	/v1/aspects/promotion/list		200	-
+READ	POST	/v1/aspects/operator-query	{"op":"groupby","field":"confidence","source_uris":["file:///p/a1.md"]}	200	-
+READ	GET	/v1/chash/lookup	chash={chash}	200	-
+READ	GET	/v1/chash/distinct_collections		200	-
+READ	GET	/v1/chash/is_empty		200	-
+READ	GET	/v1/chash/count_for_collection	collection_id={liveId}	200	-
+READ	GET	/v1/chash/registered_chashes	collection_id={liveId}	200	-
+READ	GET	/v1/remap/entries	source_collection_id={liveId}	200	-
+READ	GET	/v1/remap/pairs		200	-
+READ	GET	/v1/remap/source_collections		200	-
+READ	GET	/v1/remap/count	source_collection_id={liveId}	200	-
+READ	GET	/v1/pipeline/list		200	-
+READ	GET	/v1/pipeline/state	content_hash=none&collection_id={liveId}	200	-
+READ	GET	/v1/pipeline/pages	content_hash=none&collection_id={liveId}	200	-
+READ	GET	/v1/pipeline/chunks	content_hash=none&collection_id={liveId}	200	-
+READ	GET	/v1/pipeline/counts	content_hash=none&collection_id={liveId}	200	-
+READ	GET	/v1/telemetry/relevance/query		200	-
+READ	GET	/v1/telemetry/relevance/stats		200	-
+READ	GET	/v1/telemetry/search/stats	collection_id={liveId}	200	has:row_count
+READ	GET	/v1/telemetry/tier_writes/query		200	-
+READ	GET	/v1/telemetry/tier_writes/list		200	-
+READ	GET	/v1/telemetry/agent_dispatches/list		200	-
+READ	GET	/v1/telemetry/retention/markers		200	-
+READ	GET	/v1/telemetry/nx_answer_runs/query		200	-
+READ	GET	/v1/telemetry/hook_failures/list		200	-
+READ	GET	/v1/telemetry/index_failures/list		200	-
+READ	GET	/v1/telemetry/index_failures/acks	file_path=none	200	-
+READ	GET	/v1/telemetry/capability_census/query		200	-
+READ	GET	/v1/telemetry/routing_events/list		200	-
+READ	GET	/v1/ladder/completions		200	-
+READ	GET	/v1/_whoami		200	-
+READ	GET	/v1/admin/storage		200	status-only
+READ	GET	/v1/schema/chash-conformance		200	-
+READ	FLOW	/v1/tenant/export	-	200	-
+NOT_READ	/v1/admin/catalog-ttl-check/add	admin	root-scope ADD CONSTRAINT job: a write
+NOT_READ	/v1/admin/catalog-ttl-check/census	admin	root-scope constraint census over pg_constraint; reads no row of the drop-list tables
+NOT_READ	/v1/admin/chunk-keys/add-constraints	admin	root-scope ADD CONSTRAINT job: a write
+NOT_READ	/v1/admin/chunk-keys/sweep	admin	root-scope chunk-key sweep job: a write
+NOT_READ	/v1/admin/chunk-keys/validate-constraints	admin	root-scope VALIDATE CONSTRAINT job: a write
+NOT_READ	/v1/admin/chunks-leaves	gap	serves the chunks leaf bloat sweep's cache, which the engine harness does not start (503 until a sweep has read); the sweep is driven at POST2 and POST5 by Rdr229P40StageBPciWorkersIntegrationTest (LeafBloatSweep.refresh, status().everRead())
+NOT_READ	/v1/aspects/delete	write	POST handler Aspect: writes
+NOT_READ	/v1/aspects/highlights/delete	write	POST handler Aspect: writes
+NOT_READ	/v1/aspects/highlights/import	write	POST handler Aspect: writes
+NOT_READ	/v1/aspects/highlights/rename_collection	write	POST handler Aspect: writes
+NOT_READ	/v1/aspects/highlights/upsert	write	POST handler Aspect: writes
+NOT_READ	/v1/aspects/import	write	POST handler Aspect: writes
+NOT_READ	/v1/aspects/promotion/import	write	POST handler Aspect: writes
+NOT_READ	/v1/aspects/promotion/record	write	POST handler Aspect: writes
+NOT_READ	/v1/aspects/rename_collection	write	POST handler Aspect: writes
+NOT_READ	/v1/aspects/salient_sentences/set	write	POST handler Aspect: writes
+NOT_READ	/v1/aspects/salient_sentences/set_by_key	write	POST handler Aspect: writes
+NOT_READ	/v1/aspects/upsert	write	POST handler Aspect: writes
+NOT_READ	/v1/catalog/collections/delete	write	POST handler Catalog: writes
+NOT_READ	/v1/catalog/collections/rehome	write	POST handler Catalog: writes
+NOT_READ	/v1/catalog/collections/rename	write	POST handler Catalog: writes
+NOT_READ	/v1/catalog/collections/set_aspects_enabled	write	POST handler Catalog: writes
+NOT_READ	/v1/catalog/collections/supersede	write	POST handler Catalog: writes
+NOT_READ	/v1/catalog/collections/upsert	write	POST handler Catalog: writes
+NOT_READ	/v1/catalog/delete	write	POST,DELETE handler Catalog: writes
+NOT_READ	/v1/catalog/delete_many	write	POST handler Catalog: writes
+NOT_READ	/v1/catalog/doc/register	write	POST handler Catalog: writes
+NOT_READ	/v1/catalog/doc/register_many	write	POST handler Catalog: writes
+NOT_READ	/v1/catalog/doc/resolve_or_register	write	POST handler Catalog: writes
+NOT_READ	/v1/catalog/documents/move	write	POST handler Catalog: writes
+NOT_READ	/v1/catalog/gc_audit/record	write	POST handler Catalog: writes
+NOT_READ	/v1/catalog/ghost-sweep	write	POST handler Catalog: writes
+NOT_READ	/v1/catalog/import/chunk	write	POST handler Catalog: writes
+NOT_READ	/v1/catalog/import/collection	write	POST handler Catalog: writes
+NOT_READ	/v1/catalog/import/document	write	POST handler Catalog: writes
+NOT_READ	/v1/catalog/import/link	write	POST handler Catalog: writes
+NOT_READ	/v1/catalog/import/owner	write	POST handler Catalog: writes
+NOT_READ	/v1/catalog/index-run/begin	write	POST handler Catalog: writes
+NOT_READ	/v1/catalog/index-run/begin-many	write	POST handler Catalog: writes
+NOT_READ	/v1/catalog/index-run/complete	write	POST handler Catalog: writes
+NOT_READ	/v1/catalog/index-run/fail	write	POST handler Catalog: writes
+NOT_READ	/v1/catalog/link	write	POST handler Catalog: writes
+NOT_READ	/v1/catalog/links/same_content	write	POST handler Catalog: writes
+NOT_READ	/v1/catalog/links/upsert_many	write	POST handler Catalog: writes
+NOT_READ	/v1/catalog/manifest/append	write	POST handler Catalog: writes
+NOT_READ	/v1/catalog/manifest/append_many	write	POST handler Catalog: writes
+NOT_READ	/v1/catalog/manifest/fill	write	POST handler Catalog: writes
+NOT_READ	/v1/catalog/manifest/purge	write	POST handler Catalog: writes
+NOT_READ	/v1/catalog/manifest/resync	write	POST handler Catalog: writes
+NOT_READ	/v1/catalog/manifest/write	write	POST handler Catalog: writes
+NOT_READ	/v1/catalog/manifest/write_many	write	POST handler Catalog: writes
+NOT_READ	/v1/catalog/merge	write	POST handler Catalog: writes
+NOT_READ	/v1/catalog/note_uri_repair	write	POST handler Catalog: writes
+NOT_READ	/v1/catalog/owners/deactivate	write	POST handler Catalog: writes
+NOT_READ	/v1/catalog/owners/head_hash	write	POST handler Catalog: writes
+NOT_READ	/v1/catalog/owners/move	write	POST handler Catalog: writes
+NOT_READ	/v1/catalog/owners/reactivate	write	POST handler Catalog: writes
+NOT_READ	/v1/catalog/owners/sweep_next_seq_drift	write	POST handler Catalog: writes
+NOT_READ	/v1/catalog/owners/upsert	write	POST handler Catalog: writes
+NOT_READ	/v1/catalog/purge-trash	write	POST handler Catalog: writes
+NOT_READ	/v1/catalog/reconcile/commit	write	POST handler Catalog: writes
+NOT_READ	/v1/catalog/reconcile/stage	write	POST handler Catalog: writes
+NOT_READ	/v1/catalog/register	write	POST handler Catalog: writes
+NOT_READ	/v1/catalog/restore	write	POST handler Catalog: writes
+NOT_READ	/v1/catalog/sensitivity	write	POST handler Catalog: writes
+NOT_READ	/v1/catalog/unlink	write	POST handler Catalog: writes
+NOT_READ	/v1/catalog/update	write	POST handler Catalog: writes
+NOT_READ	/v1/catalog/update_many	write	POST handler Catalog: writes
+NOT_READ	/v1/chash/rename_collection	write	POST handler Chash: writes
+NOT_READ	/v1/ladder/record	write	POST handler Ladder: writes
+NOT_READ	/v1/pipeline/clear_wal	write	POST handler Pipeline: writes
+NOT_READ	/v1/pipeline/complete	write	POST handler Pipeline: writes
+NOT_READ	/v1/pipeline/create	write	POST handler Pipeline: writes
+NOT_READ	/v1/pipeline/delete	write	POST handler Pipeline: writes
+NOT_READ	/v1/pipeline/delete_collection	write	POST handler Pipeline: writes
+NOT_READ	/v1/pipeline/extraction_meta	write	POST handler Pipeline: writes
+NOT_READ	/v1/pipeline/fail	write	POST handler Pipeline: writes
+NOT_READ	/v1/pipeline/mark_uploaded	write	POST handler Pipeline: writes
+NOT_READ	/v1/pipeline/progress	write	POST handler Pipeline: writes
+NOT_READ	/v1/pipeline/reset_uploaded	write	POST handler Pipeline: writes
+NOT_READ	/v1/remap/clear_leg	write	POST handler Remap: writes
+NOT_READ	/v1/remap/record_batch	write	POST handler Remap: writes
+NOT_READ	/v1/status	direct	read by the gate itself: boot_floor, rdr229_completion and boot_work are asserted from it at every stage
+NOT_READ	/v1/taxonomy/assignments/assign	write	POST handler Taxonomy: writes
+NOT_READ	/v1/taxonomy/assignments/assign_from_chashes	write	POST handler Taxonomy: writes
+NOT_READ	/v1/taxonomy/assignments/assign_many	write	POST handler Taxonomy: writes
+NOT_READ	/v1/taxonomy/assignments/prune_projection	write	POST handler Taxonomy: writes
+NOT_READ	/v1/taxonomy/assignments/purge_doc	write	POST handler Taxonomy: writes
+NOT_READ	/v1/taxonomy/centroids/delete	write	POST handler Taxonomy: writes
+NOT_READ	/v1/taxonomy/centroids/purge	write	POST handler Taxonomy: writes
+NOT_READ	/v1/taxonomy/centroids/upsert	write	POST handler Taxonomy: writes
+NOT_READ	/v1/taxonomy/import/assignment	write	POST handler Taxonomy: writes
+NOT_READ	/v1/taxonomy/import/link	write	POST handler Taxonomy: writes
+NOT_READ	/v1/taxonomy/import/meta	write	POST handler Taxonomy: writes
+NOT_READ	/v1/taxonomy/import/topic	write	POST handler Taxonomy: writes
+NOT_READ	/v1/taxonomy/import_batch	write	POST handler Taxonomy: writes
+NOT_READ	/v1/taxonomy/links/generate_cooccurrence	write	POST handler Taxonomy: writes
+NOT_READ	/v1/taxonomy/links/refresh_projection	write	POST handler Taxonomy: writes
+NOT_READ	/v1/taxonomy/links/upsert	write	POST handler Taxonomy: writes
+NOT_READ	/v1/taxonomy/meta/record	write	POST handler Taxonomy: writes
+NOT_READ	/v1/taxonomy/purge_collection	write	POST handler Taxonomy: writes
+NOT_READ	/v1/taxonomy/rename_collection	write	POST handler Taxonomy: writes
+NOT_READ	/v1/taxonomy/topics/delete	write	POST handler Taxonomy: writes
+NOT_READ	/v1/taxonomy/topics/insert	write	POST handler Taxonomy: writes
+NOT_READ	/v1/taxonomy/topics/mark_reviewed	write	POST handler Taxonomy: writes
+NOT_READ	/v1/taxonomy/topics/merge	write	POST handler Taxonomy: writes
+NOT_READ	/v1/taxonomy/topics/persist_discovered	write	POST handler Taxonomy: writes
+NOT_READ	/v1/taxonomy/topics/persist_rebuild	write	POST handler Taxonomy: writes
+NOT_READ	/v1/taxonomy/topics/persist_split	write	POST handler Taxonomy: writes
+NOT_READ	/v1/taxonomy/topics/recount_doc_count	write	POST handler Taxonomy: writes
+NOT_READ	/v1/taxonomy/topics/rename	write	POST handler Taxonomy: writes
+NOT_READ	/v1/taxonomy/topics/update_label	write	POST handler Taxonomy: writes
+NOT_READ	/v1/telemetry/agent_dispatches/record	write	POST handler Telemetry: writes
+NOT_READ	/v1/telemetry/capability_census/record	write	POST handler Telemetry: writes
+NOT_READ	/v1/telemetry/capability_census/trim	write	POST handler Telemetry: writes
+NOT_READ	/v1/telemetry/hook_failures/record	write	POST handler Telemetry: writes
+NOT_READ	/v1/telemetry/hook_failures/trim	write	POST handler Telemetry: writes
+NOT_READ	/v1/telemetry/ids/probe	write	POST handler Telemetry: writes
+NOT_READ	/v1/telemetry/import	write	POST handler Telemetry: writes
+NOT_READ	/v1/telemetry/import_batch	write	POST handler Telemetry: writes
+NOT_READ	/v1/telemetry/index_failures/acknowledge	write	POST handler Telemetry: writes
+NOT_READ	/v1/telemetry/index_failures/record	write	POST handler Telemetry: writes
+NOT_READ	/v1/telemetry/index_failures/record_batch	write	POST handler Telemetry: writes
+NOT_READ	/v1/telemetry/index_failures/trim	write	POST handler Telemetry: writes
+NOT_READ	/v1/telemetry/index_failures/unacknowledge	write	POST handler Telemetry: writes
+NOT_READ	/v1/telemetry/nx_answer_runs/complete	write	POST handler Telemetry: writes
+NOT_READ	/v1/telemetry/nx_answer_runs/record	write	POST handler Telemetry: writes
+NOT_READ	/v1/telemetry/relevance/batch	write	POST handler Telemetry: writes
+NOT_READ	/v1/telemetry/relevance/expire	write	POST handler Telemetry: writes
+NOT_READ	/v1/telemetry/relevance/log	write	POST handler Telemetry: writes
+NOT_READ	/v1/telemetry/rename_collection	write	POST handler Telemetry: writes
+NOT_READ	/v1/telemetry/routing_events/batch	write	POST handler Telemetry: writes
+NOT_READ	/v1/telemetry/routing_events/record	write	POST handler Telemetry: writes
+NOT_READ	/v1/telemetry/routing_events/trim	write	POST handler Telemetry: writes
+NOT_READ	/v1/telemetry/search/batch	write	POST handler Telemetry: writes
+NOT_READ	/v1/telemetry/search/trim	write	POST handler Telemetry: writes
+NOT_READ	/v1/telemetry/tier_writes/record	write	POST handler Telemetry: writes
+NOT_READ	/v1/vectors/embed	write	POST handler Vector: writes
+NOT_READ	/v1/vectors/gc/expire-quarantine	write	POST handler Vector: writes
+NOT_READ	/v1/vectors/gc/quarantine-orphans	write	POST handler Vector: writes
+NOT_READ	/v1/vectors/gc/quarantine-restore	write	POST handler Vector: writes
+NOT_READ	/v1/vectors/gc/restore-rereferenced	write	POST handler Vector: writes
+NOT_READ	/v1/vectors/reembed/jobs	gap	re-embed job start: 503 without a local embedder; a write
+NOT_READ	/v1/vectors/reembed/plan	gap	re-embed plan reads reembed_jobs and the registry, but answers 503 before reading on an engine without a local embedder (the harness has none); the re-embed move is P4.3 (nexus-p2m1x)
+NOT_READ	/v1/vectors/reembed/status	gap	re-embed status reads reembed_jobs.source_collection and target_collection; answers 503 on an engine without a local embedder (the harness has none)
+NOT_READ	/v1/vectors/store-delete	write	POST handler Vector: writes
+NOT_READ	/v1/vectors/store-put	write	POST handler Vector: writes
+NOT_READ	/v1/vectors/update-metadata	write	POST handler Vector: writes
+NOT_READ	/v1/vectors/upsert-chunks	write	POST handler Vector: writes
+NOT_READ	/v1/vectors/upsert-reference-only	write	POST handler Vector: writes
+NOT_READ_PREFIX	/v1/memory	t2-store	T2 memory: no table of the drop list (memories, memory_summaries); not behind the floor
+NOT_READ_PREFIX	/v1/plans	t2-store	T2 plans: no table of the drop list; not behind the floor
+NOT_READ_PREFIX	/v1/t1	t2-store	T1 scratch: session scratch rows, no table of the drop list
+NOT_READ_PREFIX	/v1/tuples	t2-store	tuple space: no table of the drop list
+NOT_READ_PREFIX	/v1/sessions	auth	session tokens: no table of the drop list
+NOT_READ_PREFIX	/v1/service-tokens	auth	service-token admin: no table of the drop list
+NOT_READ_PREFIX	/v1/tenants	auth	tenant admin: no table of the drop list
+NOT_READ_PREFIX	/v1/identity	t2-store	identity records: no table of the drop list
+NOT_READ_PREFIX	/v1/group	t2-store	group records: no table of the drop list
+NOT_READ_PREFIX	/health	probe	liveness and readiness probe: reads no table of the drop list
+NOT_READ_PREFIX	/livez	probe	liveness probe
+NOT_READ_PREFIX	/version	probe	version and changeset census; reads databasechangelog
+NOT_READ_PREFIX	/v1/install-ping	probe	install ping: a write of the ping record
+NOT_READ_PREFIX	/v1/data-tokens	auth	data-token mint: a write
+NOT_READ_PREFIX	/v1/requests	probe	request-id lookup of the engine log ring: no table
+NOT_READ_PREFIX	/v1/_test/tenant-reset	write	test-only tenant reset (a write, bound only by a test setting)
+NOT_READ_PREFIX	/v1/tenant/import	write	tenant import session: a write
+NOT_READ_PREFIX	/v1/admin/validate-constraints	admin	VALIDATE CONSTRAINT job over the id CHECKs: a maintenance write

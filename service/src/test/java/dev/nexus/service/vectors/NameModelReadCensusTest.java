@@ -17,26 +17,20 @@ import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
 /**
- * The callers of {@code CollectionRegistration.modelOfConformantName}, pinned (nexus-p2m1x.28). The engine's collection-name
- * parse census ({@link CollectionParseGateTest}) counts string literals per file, not call sites, and this read reuses
- * the version regex, so it adds no literal and that census cannot see it. It is a migration-source name-read site: a
- * re-embed source row deleted by cutover leaves only its name in the job log. It lives in its own class because
- * {@code CollectionParseGateTest} is at the test file size cap.
+ * The callers of {@code CollectionRegistration.modelOfConformantName}, pinned at ZERO (nexus-p2m1x.28, RDR-229 P4.3 nexus-p2m1x.37). The
+ * method read the model token out of a re-embed job's source name, for a source row a default cutover had deleted. Sam ruled on 2026-12-05
+ * (ask {@code rdr229-p43-engine-reads}, choice 2) that the read be retired properly: {@code reembed_jobs.source_embedding_model} records the
+ * model when the job starts, a data move backfills older rows, and {@code TargetSelection.foreignOrigin} reads the column. The method is deleted,
+ * so a new caller cannot compile; this class keeps the pin so a reintroduction under the same name (or a statically imported copy) is a finding,
+ * not a quiet return. The engine's collection-name parse census ({@link CollectionParseGateTest}) counts string literals per file, not call sites,
+ * so it could not see such a read. This class lives apart from it because {@code CollectionParseGateTest} is at the test file size cap.
  */
 class NameModelReadCensusTest {
 
     private static final Pattern IMPORT_LINE = Pattern.compile("(?m)^\\s*import\\s[^;]*;");
 
-    /**
-     * Per-file declared count of calls to {@code CollectionRegistration.modelOfConformantName}, the engine's one
-     * read of a model out of a collection name (nexus-p2m1x.28). A migration-source site: a re-embed source row
-     * deleted by cutover leaves only its name in the job log, and {@code TargetSelection.foreignOrigin} reads the
-     * model token from it to tell a sibling on another model from a twin. It reuses the version regex, so the literal
-     * literal census in CollectionParseGateTest does not count it; this pin does, in both directions. Retires at RDR-229 P4 (P4.3 finds it here):
-     * delete the call, treat a gone row's model as unknown (which refuses), and empty this map.
-     */
-    private static final Map<String, Integer> NAME_MODEL_READ_CALLS = Map.of(
-        "dev/nexus/service/reembed/TargetSelection.java", 1);
+    /** Per-file declared count of uses of {@code modelOfConformantName}: none, the read is retired (RDR-229 P4.3). */
+    private static final Map<String, Integer> NAME_MODEL_READ_CALLS = Map.of();
 
     /** Every use of the read's name: a qualified call, a bare call under a static import, a method reference. */
     private static final Pattern NAME_MODEL_READ = Pattern.compile("\\bmodelOfConformantName\\b");
@@ -49,8 +43,12 @@ class NameModelReadCensusTest {
      * qualified call does.
      */
     static int countNameModelReads(String rawSource) {
+        return countReads(rawSource, NAME_MODEL_READ);
+    }
+
+    private static int countReads(String rawSource, Pattern read) {
         String blanked = IMPORT_LINE.matcher(CollectionParseGateTest.blankComments(rawSource)).replaceAll(m -> " ".repeat(m.group().length()));
-        Matcher m = NAME_MODEL_READ.matcher(blanked);
+        Matcher m = read.matcher(blanked);
         int n = 0;
         while (m.find()) {
             if (!DECLARED_AS_STRING_METHOD.matcher(blanked.substring(Math.max(0, m.start() - 12), m.start())).find()) {
@@ -60,24 +58,26 @@ class NameModelReadCensusTest {
         return n;
     }
 
-    /** The model-out-of-a-name read has exactly its declared callers (see {@link #NAME_MODEL_READ_CALLS}). */
-    @Test
-    void nameModelReads_areExactlyTheDeclaredMigrationSourceCallers() throws IOException {
+    private static Map<String, Integer> callersOf(java.util.function.ToIntFunction<String> counter) throws IOException {
         Path root = Path.of("src", "main", "java");
         Map<String, Integer> actual = new TreeMap<>();
-        int filesWalked;
         try (Stream<Path> files = Files.walk(root)) {
             List<Path> javaFiles = files.filter(p -> p.toString().endsWith(".java")).toList();
-            filesWalked = javaFiles.size();
+            assertThat(javaFiles.size()).as("non-vacuity: the walk saw the tree").isGreaterThan(0);
             for (Path p : javaFiles) {
-                int n = countNameModelReads(Files.readString(p));
+                int n = counter.applyAsInt(Files.readString(p));
                 if (n > 0) actual.put(root.relativize(p).toString().replace(java.io.File.separatorChar, '/'), n);
             }
         }
-        assertThat(filesWalked).as("non-vacuity: the walk saw the tree").isGreaterThan(0);
-        assertThat(NAME_MODEL_READ_CALLS).as("non-vacuity: a declared caller exists to find").isNotEmpty();
-        assertThat(actual).as("callers of modelOfConformantName: a new one is a new name-read site and needs a "
-            + "declared reason; a removed one lowers this pin (nexus-p2m1x.28, retires at RDR-229 P4)")
+        return actual;
+    }
+
+    /** Nothing in the engine reads a model out of a collection name (see {@link #NAME_MODEL_READ_CALLS}). */
+    @Test
+    void nameModelReads_areRetired_noCallerRemains() throws IOException {
+        assertThat(callersOf(NameModelReadCensusTest::countNameModelReads))
+            .as("callers of modelOfConformantName: the read was retired at RDR-229 P4.3 (a job row records its source's model); "
+                + "a new one is a new name-read site, and the column is the source of that model")
             .isEqualTo(NAME_MODEL_READ_CALLS);
     }
 

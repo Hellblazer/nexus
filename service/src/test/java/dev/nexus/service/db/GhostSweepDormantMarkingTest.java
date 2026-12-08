@@ -203,11 +203,11 @@ class GhostSweepDormantMarkingTest {
                     // nexus-4lnn1.1.2 (RDR-230): the ring is the one table of this set with a foreign key to the
                     // registry (ON DELETE CASCADE), so reclaiming the ghost takes its ring rows with it; a
                     // breadcrumb that outlived the registry row would be the foreign key not holding.
-                    assertThat(ctx.fetchExists(ctx.selectOne().from(t.table()).where(t.collection().eq(coll))))
+                    assertThat(ctx.fetchExists(ctx.selectOne().from(t.table()).where(t.table().field(t.nameColumn(), String.class).eq(coll))))
                         .as("canary_query_ring rows go with the registry row (ON DELETE CASCADE)").isFalse();
                     return;
                 }
-                assertThat(ctx.fetchExists(ctx.selectOne().from(t.table()).where(t.collection().eq(coll))))
+                assertThat(ctx.fetchExists(ctx.selectOne().from(t.table()).where(t.table().field(t.nameColumn(), String.class).eq(coll))))
                     .as(t.countKey() + " breadcrumb outlives the registry row").isTrue();
                 return;
             }

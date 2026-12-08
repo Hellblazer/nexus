@@ -67,6 +67,7 @@ class CollectionSelectorFilterRowsTest {
         byId.put(5L, row(5, "live-five", ""));
         byId.put(7L, row(7, "retired-seven", "successor-nine"));
         byId.put(8L, row(8, "retired-eight", "successor-gone"));
+        byId.put(10L, row(10, "retired ten/10", "successor-gone"));   // a label that only travels percent-encoded in a query
         byId.put(6L, row(99, "liar", ""));       // the registry answers id 6 with the row of id 99
         successors.put(7L, new CollectionSuccessor.Successor(9, "successor-nine"));
 
@@ -81,6 +82,14 @@ class CollectionSelectorFilterRowsTest {
 
             @Override public Optional<CollectionSuccessor.Successor> successorOf(String tenant, long retiredId) {
                 return Optional.ofNullable(successors.get(retiredId));
+            }
+
+            @Override public Map<String, CollectionRow> byLabels(String tenant, java.util.Collection<String> labels) {
+                Map<String, CollectionRow> out = new HashMap<>();
+                for (String label : labels) {   // a stub label is held by one row
+                    byId.values().stream().filter(r -> r.label().equals(label)).findFirst().ifPresent(r -> out.put(label, r));
+                }
+                return out;
             }
         };
         filter = new CollectionSelectorFilter(rows);
@@ -207,6 +216,83 @@ class CollectionSelectorFilterRowsTest {
         assertThat(j.path("successor_collection_id").asLong()).isEqualTo(9);
     }
 
+    // ---- R7: a read by LABEL of a retired row with no live successor ------------------------------------------------------------
+
+    @Test
+    void r7_aRetiredLabelSentPercentEncodedInTheQueryIsRefused() throws Exception {
+        int before = handlerCalls;
+        Resp r = get("/v1/taxonomy/topics?collection=" + enc("retired ten/10"));
+        assertThat(r.status()).as(r.body()).isEqualTo(409);
+        assertThat(r.json().path("reason").asText()).isEqualTo("retired_no_successor");
+        assertThat(r.json().path("collection").asText()).isEqualTo("retired ten/10");
+        assertThat(r.json().path("collection_id").asLong()).isEqualTo(10);
+        assertThat(handlerCalls).as("the handler never ran").isEqualTo(before);
+    }
+
+    @Test
+    void r7_aLabelOfARetiredRowWithNoSuccessorIsRefusedOnAReadRoute_andAWriteRouteAndOtherLabelsAreNot() throws Exception {
+        int before = handlerCalls;
+        Resp body = post("/v1/vectors/store-get", "{\"collection\":\"retired-eight\"}");
+        Resp query = get("/v1/taxonomy/topics?collection=" + enc("retired-eight"));
+        Resp list = post("/v1/vectors/search", "{\"collections\":[\"live-five\",\"retired-eight\"],\"query\":\"q\"}");
+        for (Resp r : new Resp[] {body, query, list}) {
+            assertThat(r.status()).as(r.body()).isEqualTo(409);
+            assertThat(r.json().path("reason").asText()).isEqualTo("retired_no_successor");
+            assertThat(r.json().path("collection").asText()).isEqualTo("retired-eight");
+            assertThat(r.json().path("collection_id").asLong()).isEqualTo(8);
+            assertThat(r.json().has("superseded_by")).as(r.body()).isFalse();
+            assertThat(r.json().has("successor_collection_id")).isFalse();
+        }
+        assertThat(handlerCalls).as("the handler never ran").isEqualTo(before);
+
+        // not refused: a live label, a retired label WITH a live successor, a label no row has, a write route, a readable route
+        for (Resp r : new Resp[] {
+                post("/v1/vectors/store-get", "{\"collection\":\"live-five\"}"),
+                post("/v1/vectors/store-get", "{\"collection\":\"retired-seven\"}"),
+                post("/v1/vectors/store-get", "{\"collection\":\"nobody\"}"),
+                post("/v1/vectors/store-delete", "{\"collection\":\"retired-eight\"}"),
+                get("/v1/catalog/collections/get?name=retired-eight")}) {
+            assertThat(r.status()).as(r.body()).isEqualTo(200);
+        }
+    }
+
+    /**
+     * Every route of {@link CollectionSelectors#RETIRED_LABEL_REFUSED}, sent its OWN label field (read from its table slot, as the filter
+     * reads it: a query parameter or a body key, a single label or a list) naming a retired row with no successor: each answers the
+     * no-successor 409 and its handler never runs. The count must equal the set's size, so a route the loop cannot send (a slot with no
+     * top-level label field, a route missing from the table) fails instead of passing unexercised.
+     */
+    @Test
+    void r7_everyRefusedRouteRefusesItsOwnLabelField_andItsHandlerNeverRuns() throws Exception {
+        int before = handlerCalls;
+        int exercised = 0;
+        java.util.List<String> notRefused = new java.util.ArrayList<>();
+        for (String path : CollectionSelectors.RETIRED_LABEL_REFUSED) {
+            CollectionSelectors.Route route = CollectionSelectors.ROUTES.get(path);
+            assertThat(route).as("%s is a route of the table", path).isNotNull();
+            java.util.List<CollectionSelectors.Slot> top = route.slots().stream().filter(sl -> !sl.nested()).toList();
+            assertThat(top).as("%s has a top-level label slot", path).isNotEmpty();
+            CollectionSelectors.Slot slot = top.get(0);
+            Resp r;
+            if (route.where() == CollectionSelectors.Where.QUERY) {
+                r = get(path + "?" + slot.labelField() + "=" + enc("retired-eight"));
+            } else {
+                String value = slot.list() ? "[\"retired-eight\"]" : "\"retired-eight\"";
+                r = post(path, "{\"" + slot.labelField() + "\":" + value + "}");
+            }
+            exercised++;
+            if (r.status() != 409 || !"retired_no_successor".equals(r.json().path("reason").asText())
+                    || r.json().path("collection_id").asLong() != 8 || r.json().has("superseded_by")
+                    || r.json().has("successor_collection_id")) {
+                notRefused.add(path + " -> " + r.status() + " " + r.body());
+            }
+        }
+        assertThat(notRefused).as("routes that did not answer the no-successor 409").isEmpty();
+        assertThat(exercised).as("every refused route was exercised").isEqualTo(CollectionSelectors.RETIRED_LABEL_REFUSED.size());
+        assertThat(exercised).as("non-vacuity").isGreaterThanOrEqualTo(27);
+        assertThat(handlerCalls).as("no handler ran").isEqualTo(before);
+    }
+
     @Test
     void d3_aRetiredIdAnswers409OnAQueryRoute_aBodyRoute_aListRoute_aNestedRoute_andTheDelete() throws Exception {
         int before = handlerCalls;
@@ -229,7 +315,7 @@ class CollectionSelectorFilterRowsTest {
         Resp r = get("/v1/catalog/collections/get?collection_id=8");
         assertThat(r.status()).as(r.body()).isEqualTo(409);
         JsonNode j = r.json();
-        assertThat(j.path("reason").asText()).isEqualTo("collection_superseded");
+        assertThat(j.path("reason").asText()).isEqualTo("retired_no_successor");
         assertThat(j.path("collection").asText()).isEqualTo("retired-eight");
         assertThat(j.path("collection_id").asLong()).isEqualTo(8);
         assertThat(j.has("superseded_by")).as("no successor, no successor fields: %s", r.body()).isFalse();

@@ -38,6 +38,9 @@ class TestNoAutomaticTrigger:
         "tests/test_retire_keys.py",
         "tests/test_retire_keys_no_trigger.py",
         "service/src/main/java/dev/nexus/service/http/ChunkKeysSweepJobs.java",
+        # RDR-229 P4.0 (nexus-p2m1x.34): the engine's boot floor lists /v1/admin/chunk-keys among the route families it refuses with 503 while
+        # it is closed; it serves nothing there and triggers nothing
+        "service/src/main/java/dev/nexus/service/http/BootFloorFilter.java",
         "service/src/test/java/dev/nexus/service/ChunkKeySweepAsyncIntegrationTest.java",
         "service/src/test/java/dev/nexus/service/http/ChunkKeysSweepJobsTest.java",
         # reads the engine's null_span_rows through the dry run (nothing is written) to compare it with the span-fill rung's summary
@@ -69,6 +72,9 @@ class TestNoAutomaticTrigger:
         "tests/integration/test_retire_keys_sweep_rung_engine.py",
         "tests/upgrade/test_ladder_registry.py",
         "tests/test_doctor_ladder_row_production_registry.py",
+        # the stage B merge gate's read-route table (nexus-p2m1x.34) classifies every route the engine's router dispatches as READ or NOT_READ,
+        # /v1/admin/chunk-keys among them (NOT_READ); a table of routes names them and calls none, and only the engine's route enumeration test reads it
+        "service/src/test/resources/rdr229/p40b-routes.tsv",
     }
     #: Tables that list repository paths with a count beside each (the file-size, context-budget and scrub ratchets,
     #: nexus-3ceda.1/.12/.7): one names tests/test_retire_keys.py as a path, which calls nothing. Each is checked to

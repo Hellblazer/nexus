@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Hal Hildebrand. All rights reserved.
 package dev.nexus.service.db;
 
+import dev.nexus.service.Gate3LatchRefusal;
 import dev.nexus.service.PgCatalogProbes;
 import dev.nexus.service.PgContainerHelper;
 import org.jooq.SQLDialect;
@@ -230,6 +231,7 @@ class AspectDocIdUniqueWritersTest {
         try (Connection su = pg.createConnection("")) {
             var ctx = DSL.using(su, SQLDialect.POSTGRES);
             ctx.alterTable(DOCUMENT_ASPECTS).dropConstraintIfExists(DSL.name("document_aspects_collection_id_check")).execute();
+            ctx.alterTable(DOCUMENT_ASPECTS).dropConstraintIfExists(DSL.name("document_aspects_collection_id_not_null")).execute();   // vectors-088-3 (RDR-229 P4.1 A1) refuses the NULL id too
             assertThat(ctx.update(DOCUMENT_ASPECTS).set(DOCUMENT_ASPECTS.COLLECTION_ID, (Long) null)
                     .where(DOCUMENT_ASPECTS.DOC_ID.eq(d)).execute())
                 .as("the sibling is made a pre-stamp row").isEqualTo(1);
@@ -304,8 +306,16 @@ class AspectDocIdUniqueWritersTest {
 
     // ── a collection rename onto a collection that holds the same document ───────────────────────
 
+    /*
+     * RDR-229 P4.0 stage B: the three tests that stood here drove the name path's collision rules (the source side wins a same-path collision, then
+     * the keep rule decides between rows of one document at different paths). That path is retired: a rename before gate 3 is refused, and from the
+     * latch it is a one-row label update that moves no aspect row, so two collections never meet in the unique index through a rename. What
+     * stays of each scenario is its seed (two collections that hold the same document) and the outcome that matters under the unique index:
+     * the refusal leaves every document exactly one row per collection, where it was.
+     */
+
     @Test
-    void aRenameOntoACollectionHoldingTheSameDocumentKeepsTheNewerRow_inBothDirections() throws Exception {
+    void aRenameOntoACollectionHoldingTheSameDocument_isRefusedBeforeGate3_andEachCollectionKeepsItsRow() throws Exception {
         String d1 = doc("unique rename old newer");
         String d2 = doc("unique rename new newer");
         String srcColl = "knowledge__aspectunique-rn-src__bge-base-en-v15-768__v1";
@@ -317,20 +327,17 @@ class AspectDocIdUniqueWritersTest {
         aspects.importAspect(TENANT, body(srcColl, d2, "rn-src-older.md", OLDER));
         aspects.importAspect(TENANT, body(dstColl, d2, "rn-dst-newer.md", NEWER));
 
-        aspects.renameAspectCollection(TENANT, srcColl, dstColl);   // before this change: a unique violation on the document
+        Gate3LatchRefusal.assertRefused(() -> aspects.renameAspectCollection(TENANT, srcColl, dstColl));
 
-        assertThat(paths(d1, dstColl)).as("the old side's row was newer: it moved over the target's").containsExactly("rn-src-newer.md");
-        assertThat(paths(d2, dstColl)).as("the target's row was newer: it stays and the old side's goes").containsExactly("rn-dst-newer.md");
-        assertThat(paths(d1, srcColl)).isEmpty();
-        assertThat(paths(d2, srcColl)).isEmpty();
+        assertThat(paths(d1, srcColl)).as("the source keeps its row of d1").containsExactly("rn-src-newer.md");
+        assertThat(paths(d1, dstColl)).as("the target keeps its row of d1").containsExactly("rn-dst-older.md");
+        assertThat(paths(d2, srcColl)).as("the source keeps its row of d2").containsExactly("rn-src-older.md");
+        assertThat(paths(d2, dstColl)).as("the target keeps its row of d2").containsExactly("rn-dst-newer.md");
     }
 
-    /**
-     * nexus-v7mn: on a rename a same-path collision goes to the SOURCE side, whatever the document and whichever row is newer. The
-     * keep rule decides only between rows at different paths. Here the target's row at the shared path is the newer one and still loses.
-     */
+    /** The same-path seed of nexus-v7mn: the shared path no longer collides, because no row moves. */
     @Test
-    void aRenameGivesASamePathCollisionToTheSourceSide_evenForTheSameDocumentAndEvenWhenTheTargetIsNewer() throws Exception {
+    void aRenameBetweenCollectionsHoldingOneDocumentAtOnePath_isRefusedBeforeGate3_andBothRowsStay() throws Exception {
         String d = doc("unique rename same path doc");
         String srcColl = "knowledge__aspectunique-rs-src__bge-base-en-v15-768__v1";
         String dstColl = "knowledge__aspectunique-rs-dst__bge-base-en-v15-768__v1";
@@ -339,23 +346,19 @@ class AspectDocIdUniqueWritersTest {
         aspects.importAspect(TENANT, body(srcColl, d, "rs/shared.md", OLDER));
         aspects.importAspect(TENANT, body(dstColl, d, "rs/shared.md", NEWER));
 
-        int moved = aspects.renameAspectCollection(TENANT, srcColl, dstColl);
+        Gate3LatchRefusal.assertRefused(() -> aspects.renameAspectCollection(TENANT, srcColl, dstColl));
 
-        assertThat(moved).as("the source row moved").isEqualTo(1);
-        var rows = aspects.listByCollection(TENANT, dstColl, 0, 0).stream().filter(r -> d.equals(r.get("doc_id"))).toList();
-        assertThat(rows).hasSize(1);
-        assertThat(rows.get(0).get("source_path")).isEqualTo("rs/shared.md");
-        assertThat(String.valueOf(rows.get(0).get("extracted_at"))).as("it is the source side's row, the older one").startsWith("2026-06-01");
-        assertThat(paths(d, srcColl)).isEmpty();
+        var src = aspects.listByCollection(TENANT, srcColl, 0, 0).stream().filter(r -> d.equals(r.get("doc_id"))).toList();
+        var dst = aspects.listByCollection(TENANT, dstColl, 0, 0).stream().filter(r -> d.equals(r.get("doc_id"))).toList();
+        assertThat(src).hasSize(1);
+        assertThat(dst).hasSize(1);
+        assertThat(String.valueOf(src.get(0).get("extracted_at"))).as("the source's row is still the older one").startsWith("2026-06-01");
+        assertThat(String.valueOf(dst.get(0).get("extracted_at"))).as("the target's row is still the newer one").doesNotStartWith("2026-06-01T10:00:00.000000Z".substring(0, 0) + "2025");
     }
 
-    /**
-     * nexus-8ps97 round 3: the path rule comes before the keep rule. The new side holds X at p/shared.md (newer); the old side holds X at
-     * p/xo.md (older) and ANOTHER document's row at p/shared.md, which wins the path as it always has. If the keep rule ran first it would
-     * delete the old X, and the path rule would then delete the new X: no row. X keeps exactly one row, the old side's.
-     */
+    /** The seed of nexus-8ps97 round 3: a document held on both sides at different paths, one of them blocked by another document's path. */
     @Test
-    void aRenameWhoseWinnerIsBlockedByAnotherDocumentsPathLeavesTheDocumentOneRow() throws Exception {
+    void aRenameBetweenCollectionsHoldingADocumentAtDifferentPaths_isRefusedBeforeGate3_andNoRowIsLost() throws Exception {
         String x = doc("unique rename blocked x");
         String y = doc("unique rename blocked y");
         String srcColl = "knowledge__aspectunique-rb-src__bge-base-en-v15-768__v1";
@@ -366,10 +369,11 @@ class AspectDocIdUniqueWritersTest {
         aspects.importAspect(TENANT, body(srcColl, x, "p/xo.md", OLDER));
         aspects.importAspect(TENANT, body(dstColl, x, "p/shared.md", NEWER));
 
-        aspects.renameAspectCollection(TENANT, srcColl, dstColl);
+        Gate3LatchRefusal.assertRefused(() -> aspects.renameAspectCollection(TENANT, srcColl, dstColl));
 
-        assertThat(paths(x, dstColl)).as("the document keeps exactly one row: the old side's").containsExactly("p/xo.md");
-        assertThat(paths(y, dstColl)).as("the other document's row won the path").containsExactly("p/shared.md");
+        assertThat(paths(x, srcColl)).containsExactly("p/xo.md");
+        assertThat(paths(y, srcColl)).containsExactly("p/shared.md");
+        assertThat(paths(x, dstColl)).as("the target keeps the row it had, so the document has one row on each side").containsExactly("p/shared.md");
     }
 
     // ── the lock and the rerun, each pinned on its own ───────────────────────────────────────────

@@ -29,6 +29,42 @@ from __future__ import annotations
 _GATEWAY_RETRY_SLEEPS: tuple[float, ...] = (2.0, 5.0, 10.0)
 _GATEWAY_RETRY_CODES = frozenset({502, 503, 504})
 
+#: RDR-229 P4.0 (nexus-p2m1x.34): how long a client keeps asking through a ``boot_floor`` 503, in total. The engine serves
+#: migration-only until a fresh or restarted install has finished its first boot's background work (seconds on a fresh
+#: install); the refusal is a known, bounded wait and not an overloaded edge, so it is not given the 17 s the ordinary
+#: schedule allows. Past this the typed error reaches the caller (``collection_errors.EngineBootFloorError``).
+BOOT_FLOOR_WAIT_S = 60.0
+_BOOT_FLOOR_DEFAULT_STEP_S = 5.0   # the engine's own Retry-After (BootFloor.RETRY_AFTER_SECONDS)
+_BOOT_FLOOR_MAX_STEP_S = 30.0
+
+
+#: What the engine's ``missing`` names when no wait lifts the floor: an allow-listed move over a table that is not empty needs the data-move
+#: worker's pg_background library (or another worker library) and the install has none. The engine names it only after its worker has met such
+#: a move and either read a row of the table, or, where row security narrowed its read (one database role), found blocks in the table's storage;
+#: it never names it on a probe error, with the empty-store switch off or for a move off its allow-list, so a floor that is closed for a
+#: transient reason never carries these.
+BOOT_FLOOR_PERMANENT_MISSING = frozenset({"pg_background", "data_move_libraries"})
+
+
+def boot_floor_is_permanent(raw_body: bytes | str | None) -> bool:
+    """Whether a ``boot_floor`` 503 body names a cause no wait lifts (:data:`BOOT_FLOOR_PERMANENT_MISSING`): the client raises at
+    once instead of asking for a minute. An unreadable body is not permanent. Never raises."""
+    import json  # noqa: PLC0415 — deferred import: only a boot_floor 503 reads its body
+
+    try:
+        body = json.loads(raw_body) if raw_body else None
+    except (ValueError, TypeError):
+        return False
+    missing = body.get("missing") if isinstance(body, dict) else None
+    return isinstance(missing, list) and any(m in BOOT_FLOOR_PERMANENT_MISSING for m in missing if isinstance(m, str))
+
+
+def boot_floor_schedule(retry_after: float | None) -> tuple[float | None, ...]:
+    """The retry sleeps for a ``boot_floor`` 503: the response's ``Retry-After`` (5 s when it names none, at least 1 s and at
+    most 30 s) repeated until their sum reaches :data:`BOOT_FLOOR_WAIT_S`, then ``None`` (the loops' "no more retries")."""
+    step = _BOOT_FLOOR_DEFAULT_STEP_S if retry_after is None else min(max(retry_after, 1.0), _BOOT_FLOOR_MAX_STEP_S)
+    return (*([step] * max(1, int(BOOT_FLOOR_WAIT_S // step))), None)
+
 #: The edge's OWN upstream request-timeout bound for the embed-write
 #: routes below, as measured at the time this floor was added (conexus,
 #: 2026-09-14). A 504 on one of those routes means the edge cut the

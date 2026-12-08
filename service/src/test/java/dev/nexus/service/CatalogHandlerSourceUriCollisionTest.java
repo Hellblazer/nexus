@@ -53,6 +53,8 @@ class CatalogHandlerSourceUriCollisionTest {
         pg = PgContainerHelper.start();
         try (Connection su = pg.createConnection("")) {
             PgContainerHelper.applyProductSchema(su);
+            // RDR-229 P4.0 stage B: the rename route runs only past the gate 3 latch.
+            LatchedRename.latchForService(DSL.using(su, SQLDialect.POSTGRES));
         }
         try (Connection su = pg.createConnection("")) {
             PgContainerHelper.bootstrapServiceRole(su, SVC_ROLE, SVC_PASS);
@@ -65,8 +67,8 @@ class CatalogHandlerSourceUriCollisionTest {
         cfg.setMaximumPoolSize(4);
         cfg.setAutoCommit(true);
         svcDs = new com.zaxxer.hikari.HikariDataSource(cfg);
-        repo = new CatalogRepository(new TenantScope(svcDs));
-        service = new NexusService(0, TOKEN, svcDs);
+        repo = new CatalogRepository(new TenantScope(svcDs), () -> true, LatchedRename.guard());
+        service = LatchedRename.latchedService(TOKEN, svcDs);
         service.start();
         http = HttpClient.newHttpClient();
         // The tenant's first request runs the once-per-process ghost sweep, which deletes registered-but-chunkless

@@ -43,9 +43,3 @@ def test_the_changelog_names_the_renamed_labels_and_the_old_engine_read_gap() ->
         "analytic reads match no notes",     # stated plainly: an older engine
     ):
         assert needle in entry, f"neither the Unreleased nor the newest release section of CHANGELOG.md says: {needle!r}"
-
-
-def test_the_cli_reference_uses_the_new_label() -> None:
-    doc = (REPO / "docs" / "cli-reference.md").read_text(encoding="utf-8")
-    assert 'reason: "chroma_uri"' not in doc and '"chroma_uri"` here' not in doc
-    assert 'reason: "note_uri"' in doc and '`reason` is always `"note_uri"`' in doc

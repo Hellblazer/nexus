@@ -3,6 +3,8 @@
 package dev.nexus.service.db;
 
 import org.jooq.DSLContext;
+import org.jooq.Field;
+import org.jooq.impl.DSL;
 import org.jooq.Record4;
 
 import java.util.HashSet;
@@ -46,13 +48,17 @@ public final class CollectionSuccessor {
     /** The live successor of the retired row {@code retiredId}, or empty when it names none. */
     public static Optional<Successor> of(DSLContext ctx, String tenant, long retiredId) {
         Set<Long> seen = new HashSet<>();
+        final boolean idOnly = RegistryLive.readIdOnly(ctx);
         long current = retiredId;
         for (int hop = 0; hop <= MAX_HOPS; hop++) {
             if (!seen.add(current)) {
                 return Optional.empty();   // a cycle
             }
+            // RDR-229 P4.0 stage B (nexus-p2m1x.34): a database that is id-only (RegistryLive: the column is gone, or the latch row is there with
+            // its CHECK valid) names no superseded_by; the id alone says whether the row is live, so the text is not read and no row is older than the stamp
+            Field<String> textColumn = idOnly ? DSL.inline("") : CATALOG_COLLECTIONS.SUPERSEDED_BY;
             Record4<Long, String, String, Long> row = ctx.select(CATALOG_COLLECTIONS.COLLECTION_ID, CATALOG_COLLECTIONS.NAME,
-                    CATALOG_COLLECTIONS.SUPERSEDED_BY, CATALOG_COLLECTIONS.SUPERSEDED_BY_ID)
+                    textColumn, CATALOG_COLLECTIONS.SUPERSEDED_BY_ID)
                 .from(CATALOG_COLLECTIONS)
                 .where(CATALOG_COLLECTIONS.TENANT_ID.eq(tenant)).and(CATALOG_COLLECTIONS.COLLECTION_ID.eq(current))
                 .fetchOne();

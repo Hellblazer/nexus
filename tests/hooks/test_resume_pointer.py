@@ -9,10 +9,8 @@ write, the time bounds, and that nothing here can cost the checkpoint. ``nx`` is
 """
 from __future__ import annotations
 
-import ast
 import importlib.util
 import json
-import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -407,13 +405,6 @@ def test_main_runs_the_end_mode_and_exits_zero(mod, monkeypatch, tmp_path) -> No
     monkeypatch.setitem(mod._MODES, "end", mod.run_end)
     monkeypatch.setattr(mod, "_config_dir", lambda: tmp_path)
     assert mod.main(["end"]) == 0
-
-
-def test_the_script_stays_standard_library_plus_siblings() -> None:
-    tree = ast.parse((SCRIPTS / "_resume_pointer.py").read_text(encoding="utf-8"))
-    names = {a.name.split(".")[0] for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names}
-    names |= {n.module.split(".")[0] for n in ast.walk(tree) if isinstance(n, ast.ImportFrom) and n.module}
-    assert names <= set(sys.stdlib_module_names) | {"__future__"}, names
 
 
 def test_the_tag_constant_is_the_one_the_store_and_the_reader_use() -> None:

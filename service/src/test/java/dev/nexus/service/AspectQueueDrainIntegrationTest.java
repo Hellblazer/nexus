@@ -82,6 +82,14 @@ class AspectQueueDrainIntegrationTest {
         final TupleRepository tuples;
 
         Fixture(java.util.function.Consumer<DSLContext> seed) throws Exception {
+            this(seed, true);
+        }
+
+        /**
+         * @param stamp whether the rows seeded by name are stamped with their registry ids after the migration (RDR-229 P4.1: the drain
+         *              names a collection by its id column only, and the seed runs before the registry has the id column)
+         */
+        Fixture(java.util.function.Consumer<DSLContext> seed, boolean stamp) throws Exception {
             pg = PgContainerHelper.startEmptyDatabase();
             try {
                 try (Connection su = pg.createConnection("")) {
@@ -93,6 +101,11 @@ class AspectQueueDrainIntegrationTest {
                     seed.accept(DSL.using(su, SQLDialect.POSTGRES));
                 }
                 SchemaMigrator.migrate(adminDs);
+                if (stamp) {
+                    try (Connection su = pg.createConnection("")) {
+                        stampIds(DSL.using(su, SQLDialect.POSTGRES));
+                    }
+                }
                 svcDs = pool(pg, "nexus_svc", PgContainerHelper.SVC_PASSWORD, 6);
                 scope = new TenantScope(svcDs);
                 tuples = new TupleRepository(scope,
@@ -100,6 +113,20 @@ class AspectQueueDrainIntegrationTest {
             } catch (Exception | Error e) {
                 pg.stop();
                 throw e;
+            }
+        }
+
+        /** The documents' home ids and the queue rows' collection ids from the names the seed wrote (what the engine's writers stamp). */
+        private static void stampIds(DSLContext ctx) {
+            ctx.update(CATALOG_DOCUMENTS)
+                .set(CATALOG_DOCUMENTS.PHYSICAL_COLLECTION_ID,
+                    CollectionIds.idOf(CATALOG_DOCUMENTS.TENANT_ID, CATALOG_DOCUMENTS.PHYSICAL_COLLECTION))
+                .where(CATALOG_DOCUMENTS.PHYSICAL_COLLECTION_ID.isNull()).execute();
+            if (PgCatalogProbes.tableExists(ctx, "nexus", "aspect_extraction_queue")) {
+                var qId = DSL.field(DSL.name("collection_id"), Long.class);
+                ctx.update(QUEUE)
+                    .set(qId, CollectionIds.idOf(DSL.field(DSL.name("tenant_id"), String.class), DSL.field(DSL.name("collection"), String.class)))
+                    .where(qId.isNull()).execute();
             }
         }
 
@@ -244,7 +271,7 @@ class AspectQueueDrainIntegrationTest {
             AspectQueueDrain.Result byName = fx.drain().run();
             assertThat(byName.moved()).isEqualTo(1);
             assertThat(JSON.readTree(tasks(fx).get("a.1").get(TUPLES.BODY)).get("collection").asText())
-                .as("before the latch: the document's own name column").isEqualTo(COLL_A);
+                .as("whatever gate 3 says: the registry's current label of the document's id, never its own name column").isEqualTo(renamed);
 
             fx.su(ctx -> {
                 // a document row the stamp reached: name COLL_A, the id of the renamed registry row
@@ -291,26 +318,30 @@ class AspectQueueDrainIntegrationTest {
     }
 
     /**
-     * RDR-229 P3.5c (linda 2026-11-23, census L2): from gate 3 a queued row with no home document and no collection id resolves its stored
-     * name to a LIVE registry row. One that does is dispatched under that name; one that names nothing is skipped with a WARN, counted, and
-     * left in the table: never dispatched under a label nothing holds.
+     * RDR-229 P4.1: a queued row with no home document and no collection id names no collection (the name column is gone after the drop, and the
+     * drain never reads it): it is skipped with a WARN, counted, and left in the table, even when the name it recorded is one a live registry
+     * row holds. It is never dispatched under a label nothing resolves by id.
      */
     @Test
-    void aQueuedRowWithNoIdResolvesItsNameToALiveRow_orIsSkippedAndLeftInTheTable() throws Exception {
-        String nobody = "knowledge__drain-nobody__minilm-l6-v2-384__v1";
+    void aQueuedRowWithNoIdAndNoHomeNamesNoCollection_soItIsSkippedAndLeftInTheTable() throws Exception {
         try (Fixture fx = new Fixture(ctx -> {
             PgContainerHelper.insertCollection(ctx, TENANT_A, COLL_A);
-            // two documents with no home, two queue rows with no collection_id: one names a registered live collection, one names nothing
             PgContainerHelper.insertCatalogDocument(ctx, TENANT_A, "a.live");
             PgContainerHelper.insertCatalogDocument(ctx, TENANT_A, "a.nobody");
-            row(ctx, TENANT_A, COLL_A, "a.live", "/a/live.md", "pending", null, "hl");
-            ctx.set(DSL.name("session_replication_role"), DSL.inline("replica")).execute();   // the queue row names a collection nothing registers
+            // two queue rows with no collection_id: one records the name of a registered live collection, one a name nothing registers
+            ctx.set(DSL.name("session_replication_role"), DSL.inline("replica")).execute();   // one row names a collection nothing registers
             try {
-                row(ctx, TENANT_A, nobody, "a.nobody", "/a/nobody.md", "pending", null, "hn");
+                for (String[] r : new String[][] {{"a.live", COLL_A, "hl"}, {"a.nobody", "knowledge__drain-nobody__minilm-l6-v2-384__v1", "hn"}}) {
+                    ctx.insertInto(QUEUE, DSL.field(DSL.name("tenant_id")), DSL.field(DSL.name("collection")), DSL.field(DSL.name("source_path")),
+                            DSL.field(DSL.name("doc_id")), DSL.field(DSL.name("status")), DSL.field(DSL.name("enqueued_at")),
+                            DSL.field(DSL.name("content_hash")))
+                        .values(TENANT_A, r[1], "/a/" + r[0] + ".md", r[0], "pending", OffsetDateTime.now(), r[2])
+                        .execute();
+                }
             } finally {
                 ctx.set(DSL.name("session_replication_role"), DSL.inline("origin")).execute();
             }
-        })) {
+        }, false)) {
             long before = AspectQueueDrain.skippedNoLiveCollection();
             AspectQueueDrain latched = new AspectQueueDrain(fx.scope, fx.tuples,
                 new AspectQueueDrain.AdminCensus(new AdminConnection(fx.pg.getJdbcUrl(), ADMIN_ROLE, ADMIN_PASS)),
@@ -318,13 +349,11 @@ class AspectQueueDrainIntegrationTest {
 
             latched.run();
 
-            var tasks = tasks(fx);
-            assertThat(tasks).as("the row whose name a live registry row holds is dispatched, the other is not")
-                .containsKey("a.live").doesNotContainKey("a.nobody");
-            assertThat(JSON.readTree(tasks.get("a.live").get(TUPLES.BODY)).get("collection").asText()).isEqualTo(COLL_A);
-            assertThat(AspectQueueDrain.skippedNoLiveCollection()).as("counted (the row is read again on a later batch)").isGreaterThanOrEqualTo(before + 1);
-            int left = fx.su(ctx -> ctx.fetchCount(QUEUE, DSL.field(DSL.name("doc_id")).eq("a.nobody")));
-            assertThat(left).as("and left in the table").isEqualTo(1);
+            assertThat(tasks(fx)).as("neither row names a collection by an id: neither is dispatched").isEmpty();
+            assertThat(AspectQueueDrain.skippedNoLiveCollection()).as("counted (the rows are read again on a later batch)")
+                .isGreaterThanOrEqualTo(before + 2);
+            int left = fx.su(ctx -> ctx.fetchCount(QUEUE));
+            assertThat(left).as("and left in the table").isEqualTo(2);
         }
     }
 

@@ -296,6 +296,8 @@ public final class Main {
             System.exit(1);
         }
         migrationDs.close();
+        // nexus-p2m1x.35 (RDR-229 P4.1 step 0, A1): one WARN listing each id NOT NULL CHECK of vectors-088 still NOT VALID (a catalog read).
+        dev.nexus.service.datamove.IdNotNullSignal.warnAtBoot(ds);
 
         // nexus-wbfpw.48: identity-based tenant-isolation backstop for nexus.chunks, on the SERVICE pool so
         // current_user is the role that actually serves tenant traffic, whatever NX_DB_USER names. Refuses to
@@ -654,6 +656,11 @@ public final class Main {
         // Which accessor a reader uses: code that runs before the completion check below exists reads THIS
         // Gate3Latch (latched(), pciOff()), already read, never a guess (the gate3 adapter above does, then reads the check); code wired after it reads completionCheck.gate3Latched(), which is seeded
         // from this same object and sticky once true. The two agree from the first request of the engine, so no reader sees a window.
+        // RDR-229 P4.0 stage A (nexus-p2m1x.34): the boot floor, bound BEFORE the listener starts. It reads the completion check through the same reference
+        // the gate 3 signal reads, and answers closed while that is unset, so in the window between the listener and the check's first sample no
+        // collection-scoped route serves with the floor unknown. The engine never exits at boot for it: the worker and the reconciler below start after
+        // service.start() and are what the floor waits for.
+        service.bootFloor(dev.nexus.service.datamove.BootFloor.over(completionRef::get));
         service.start();
         // The read half runs in every engine, whatever NX_SEARCH_PCI says: one read now, then one per
         // NX_SEARCH_PCI_SWEEP_SECONDS. Started after the service so the pool is serving; stopped in the
@@ -717,7 +724,13 @@ public final class Main {
         // nexus-f3yqd.2.13 (RDR-246): the data-move worker works the open moves of nexus.data_moves, one at a time, on its
         // own admin connections, after the listener is bound. It reads the library install the migration above recorded.
         // Never takes the engine down: a worker that cannot start is logged and the engine serves without it.
-        var dataMoveWorker = startDataMoveWorker(adminConnection, dmlUtilsInstaller, applicationName, singletonLock != null);
+        // RDR-229 P4.1: the worker and the drop move's registration pass are started together, from ONE build declaration (startDataMoves): the pass registers the move only on an
+        // engine that carries P4.0 stage B (NamePathRetired.PRESENT, held by Rdr229NamePathRetiredPinTest) and the B3 requirements on the completion check and the floor
+        // (NamePathRetired.B3_PRESENT), and the worker grants the move's on_complete its setting on the same two facts. It reads every condition itself and refuses, naming the cause, until they hold.
+        var dataMoves = startDataMoves(adminConnection, dmlUtilsInstaller, applicationName, singletonLock != null,
+            dev.nexus.service.datamove.DataMoveWorker.Settings.fromEnv(System::getenv), dev.nexus.service.http.VersionHandler.resolveReleaseVersion());
+        var dataMoveWorker = dataMoves.worker();
+        var p41DropPass = dataMoves.pass();
         // nexus-f3yqd.2.17: each open or failed move is an entry of /v1/status boot_work, sampled on its own thread
         // because the worker's is in a CALL for hours; nx doctor turns a blocked: or failed: one into a red row.
         var moveBootWork = startMoveBootWork(bootWork, dataMoveWorker, adminConnection);
@@ -730,14 +743,19 @@ public final class Main {
             completionRef.set(completionCheck);
             if (dataMoveWorker != null) {
                 dataMoveWorker.onMoveCompleted(completionCheck::onMoveCompleted);
+                // RDR-229 P4.0: the floor names the worker libraries as its cause while a move over a table with rows waits for them
+                completionCheck.workerCause(dataMoveWorker::libraryCause);
+                // RDR-229 P4.0: while the boot floor is closed the worker looks for work every second, not every poll interval, so a fresh install's
+                // chain of moves (each registered by a pass and finished here) is not paid a 10 s idle at every link.
+                dataMoveWorker.hurryWhile(() -> !completionCheck.bootFloor().held());
             }
             pciReconciler.onPassEnded(completionCheck::onReconcilerPassEnded);
         }
         // nexus-p2m1x.22 (RDR-229 P3.4): the reconciler builds the id-predicate indexes only once gate 2 of that check holds (its
         // latest read; no check, no id build), so a chunk-family on_complete cannot end one.
         pciReconciler.idBuildGate(() -> {
-            var latest = completionCheck == null ? null : completionCheck.latest();
-            return latest != null && latest.gate2();
+            // RDR-229 P4.0 stage B: gate 2 holds now, or gate 3 has latched (the latch implies gates 1 and 2 held): P4.1's drops never close the id builds
+            return completionCheck != null && completionCheck.gate2HoldsOrLatched();
         });
         // linda, 2026-11-22: once gate 3 has LATCHED (the check's cached read of the latch row, never the live gate 3) and the id readers are present (IdReaders.PRESENT, a constant P3.5c flips) the name-predicate indexes retire: a name index is dropped where its collection's id index is VALID, and none is built.
         pciReconciler.retireNameIndexesWhen(() -> singletonLock != null && (gate3Latch.latched() || completionCheck != null && completionCheck.gate3Latched()));
@@ -814,6 +832,9 @@ public final class Main {
             if (nameKeyDropPass != null) {
                 nameKeyDropPass.close();
             }
+            if (p41DropPass != null) {
+                p41DropPass.close();
+            }
             if (idUniqueIndexPass != null) {
                 idUniqueIndexPass.close();   // a build in flight keeps running in Postgres
             }
@@ -869,15 +890,38 @@ public final class Main {
     }
 
     /**
-     * Starts the data-move worker, or returns null when it cannot start. Any failure here is logged and swallowed: the
-     * engine serves whether or not a move can run, and every registered move then shows as not worked.
+     * The one source of the build declaration the engine hands out: {@code NamePathRetired.builds()}. {@link #startDataMoves} reads it once and gives that value to the
+     * pass and to the worker; a test replaces it to flip what the engine declares, and restores it.
      */
-    private static dev.nexus.service.datamove.DataMoveWorker startDataMoveWorker(
+    static volatile java.util.function.Supplier<dev.nexus.service.datamove.P41DropPass.Builds> buildsSource = dev.nexus.service.datamove.NamePathRetired::builds;
+
+    /** The engine's data-move worker and the drop move's registration pass (either may be null: each is logged and swallowed when it cannot start), and the one declaration both were given. */
+    record DataMoves(dev.nexus.service.datamove.DataMoveWorker worker, dev.nexus.service.datamove.P41DropPass pass,
+                     dev.nexus.service.datamove.P41DropPass.Builds builds) { }
+
+    /**
+     * Starts the worker and the drop pass from one declaration, read once from {@link #buildsSource}. The engine calls this and nothing else to start either, so neither
+     * can be given a Builds of its own (fix round 3, folio 54471 item 5): {@code MainDataMoveWorkerBuildsTest} flips the source and checks that the pass and the worker
+     * both act on the flipped value.
+     */
+    static DataMoves startDataMoves(dev.nexus.service.db.AdminConnection admin, dev.nexus.service.db.DmlUtilsInstaller installer, String engineApplicationName,
+            boolean singletonLockHeld, dev.nexus.service.datamove.DataMoveWorker.Settings settings, String releaseVersion) {
+        var builds = buildsSource.get();
+        var worker = startDataMoveWorker(admin, installer, engineApplicationName, singletonLockHeld, settings, builds);
+        var pass = dev.nexus.service.datamove.P41DropPass.startForEngine(admin, releaseVersion, builds);
+        return new DataMoves(worker, pass, builds);
+    }
+
+    /**
+     * Starts the data-move worker with its schedule and its build declaration supplied, or returns null when it cannot start. Any failure here is logged and swallowed: the
+     * engine serves whether or not a move can run, and every registered move then shows as not worked. {@link #startDataMoves} calls it.
+     */
+    static dev.nexus.service.datamove.DataMoveWorker startDataMoveWorker(
             dev.nexus.service.db.AdminConnection admin, dev.nexus.service.db.DmlUtilsInstaller installer,
-            String engineApplicationName, boolean singletonLockHeld) {
+            String engineApplicationName, boolean singletonLockHeld, dev.nexus.service.datamove.DataMoveWorker.Settings settings,
+            dev.nexus.service.datamove.P41DropPass.Builds builds) {
         try {
-            var worker = dev.nexus.service.datamove.DataMoveWorker.create(admin, installer,
-                dev.nexus.service.datamove.DataMoveWorker.Settings.fromEnv(System::getenv), engineApplicationName, singletonLockHeld);
+            var worker = dev.nexus.service.datamove.DataMoveWorker.create(admin, installer, settings, engineApplicationName, singletonLockHeld, builds);
             worker.start();
             return worker;
         } catch (VirtualMachineError e) {
@@ -928,10 +972,9 @@ public final class Main {
         }
         try {
             String version = dev.nexus.service.http.VersionHandler.resolveReleaseVersion();
-            var pass = new dev.nexus.service.vectors.LeafIndexPass(admin, bootWork, () -> {
-                var latest = completionCheck.latest();
-                return latest != null && latest.gate1();
-            }, version == null ? "dev" : version);
+            var pass = new dev.nexus.service.vectors.LeafIndexPass(admin, bootWork,
+                () -> completionCheck.gate1HoldsOrLatched(),   // gate 1 holds now, or gate 3 has latched (RDR-229 P4.0 stage B)
+                version == null ? "dev" : version);
             pass.start();
             return pass;
         } catch (VirtualMachineError e) {
@@ -977,10 +1020,10 @@ public final class Main {
             return null;
         }
         try {
-            var pass = new dev.nexus.service.datamove.IdUniqueIndexPass(admin, bootWork, () -> {
-                var latest = completionCheck.latest();
-                return latest != null && latest.gate2();
-            });
+            var pass = new dev.nexus.service.datamove.IdUniqueIndexPass(admin, bootWork,
+                () -> completionCheck.gate2HoldsOrLatched());   // gate 2 holds now, or gate 3 has latched (RDR-229 P4.0 stage B)
+            // gate 3 waits for these indexes: the check reads again as soon as the pass has built, not at its next 60 s poll (RDR-229 P4.0)
+            pass.onBuilt(completionCheck::onIdIndexPassBuilt);
             pass.start();
             return pass;
         } catch (VirtualMachineError e) {

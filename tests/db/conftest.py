@@ -17,7 +17,7 @@ from __future__ import annotations
 import os
 
 import pytest
-
+from tests._hvc_logging import owned_hvc_logging  # noqa: F401 -- fixture, used file-wide in test_http_vector_client.py
 from tests.db._service_fixture import (
     jar_freshness_skip_reason,
     unstamped_jar_skip_reason,

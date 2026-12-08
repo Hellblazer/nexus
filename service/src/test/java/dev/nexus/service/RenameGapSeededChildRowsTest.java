@@ -142,11 +142,11 @@ class RenameGapSeededChildRowsTest {
 
         assertThat(r.status()).as(r.body()).isEqualTo(200);
         var t = TAXONOMY_CENTROIDS;
-        List<org.jooq.Record2<String, Integer>> rows = fx.asSuperuser(ctx -> ctx.select(t.COLLECTION, t.DOC_COUNT).from(t)
-            .where(t.COLLECTION_ID.eq(x).and(t.TOPIC_ID.eq(topic))).fetch());
-        assertThat(rows).as("one centroid of the topic, not the old one beside a new one").hasSize(1);
-        assertThat(rows.get(0).value1()).as("under the row's current label").isEqualTo(c);
-        assertThat(rows.get(0).value2()).as("with the new count").isEqualTo(7);
+        List<Integer> counts = fx.asSuperuser(ctx -> ctx.select(t.DOC_COUNT).from(t)
+            .where(t.COLLECTION_ID.eq(x).and(t.TOPIC_ID.eq(topic))).fetch(t.DOC_COUNT));
+        assertThat(counts).as("one centroid of the topic, not the old one beside a new one, with the new count").containsExactly(7);
+        // RDR-229 P4.1 A3b: the writer names the id alone, so the stored name is not refreshed to the current label (c) here; the id is the row's key
+        assertThat(c).isNotEqualTo(b);
     }
 
     @Test

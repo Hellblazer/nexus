@@ -548,6 +548,6 @@ class CatalogRdr241RouteStatementSpikeTest {
         }
         // the sensitive half alone, the statement /v1/catalog/sensitive runs today (baseline)
         measure("sensitive-locators", "sensitive leg only (CatalogSensitiveReads.listQuery, baseline)",
-            ctx -> dev.nexus.service.db.CatalogSensitiveReads.listQuery(ctx, TENANT, fetchLimit));
+            ctx -> dev.nexus.service.db.CatalogSensitiveReads.listQuery(ctx, TENANT, fetchLimit, dev.nexus.service.db.CollectionKey.of(() -> true)));
     }
 }

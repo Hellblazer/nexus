@@ -171,14 +171,16 @@ class Rdr229ValidationBoundsCensusIntegrationTest extends DataMoveIntegrationBas
             if (validate == 0 && add == 0) {
                 continue;
             }
-            assertThat(m.label()).as("a booted move with a constraint statement is one of the two families vectors-081-1 classifies")
-                .matches("rdr229-(stamp|fkvalidate)-.*");
+            assertThat(m.label()).as("a booted move with a constraint statement is one of the families vectors-081-1 classifies, or P4.1's id NOT NULL validations")
+                .matches("rdr229-(stamp|fkvalidate|p41-idnn)-.*");
             rule(new Text(m.label(), text, m.bound()), add, validate);
             assertThat(validate).as("%s: validates", m.label()).isGreaterThanOrEqualTo(1);
             validating.add(m.label());
         }
         assertThat(validating.stream().filter(l -> l.startsWith("rdr229-stamp-")).count()).as("the stamp moves (15: the queue's table is absent)").isEqualTo(15L);
         assertThat(validating.stream().filter(l -> l.startsWith("rdr229-fkvalidate-")).count()).as("the P3.3a twin validation moves (6: same)").isEqualTo(6L);
+        assertThat(validating.stream().filter(l -> l.startsWith("rdr229-p41-idnn-")).count())
+            .as("the P4.1 id NOT NULL validation moves (3, vectors-088-11, -12 and -23: the chunk family's three CHECKs, validated by a registered move, never at boot)").isEqualTo(3L);
     }
 
     /**

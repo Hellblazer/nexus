@@ -38,6 +38,14 @@ A test file is selected when ANY of these holds (over-selecting is fine, under-s
    (``service/src/main/java/``, ``service/src/main/resources/``, the script, its helpers, its committed census);
    a changed path under one selects that test, in both tiers.
 
+7. **Naming scans.** A test that walks every tracked file and holds an allowed set of engine source files (the
+   ``*_no_trigger`` scans: only these classes may name a route, a table or a key) reads the files it scans, not by
+   import or by path, so a new file that names the thing fails it with no edit to the test: a Java class, but as
+   likely a Python verb, a hook, a doctor row or a deploy file. It is found by shape (``walks_engine_sources`` in
+   ``extract_facts``), not by name. A changed path selects it unless the scan skips that path: a ``.md`` file, or a
+   directory in the scan's own ``SKIP_DIRS`` (read from the scan's source, never copied here). Selected in both
+   tiers and left out of the size the cutoff judges (nexus-kp0xx: develop red on 78a8b679c5).
+
 **Cutoff (Sam 2026-11-23).** When that selection is more than ``DEFAULT_CAP_PCT`` (30%) of the suite's test files,
 the direct tier is printed instead and stderr says so: the changed test files, the tests that import a changed
 module themselves (one hop, not through a conftest), the tests that name a changed file by path or basename, the
@@ -74,7 +82,7 @@ SCRIPTS_DIR = Path(__file__).resolve().parent
 SCAN_ROOTS = ("src/nexus", "tests", "scripts", "conexus")
 SKIP_DIRS = {"__pycache__", ".venv", "node_modules", ".git", "output", ".pytest_cache", "fixtures_big"}
 CACHE_REL = ".pytest_cache/select_affected_index.json"
-CACHE_VERSION = 11
+CACHE_VERSION = 14
 #: Paths whose change selects every test.
 RUN_EVERYTHING = ("tests/conftest.py", "pyproject.toml", "uv.lock", "pytest.ini", "tox.ini", "setup.cfg")
 #: A single-segment directory literal selects only for these (a bare ``"docs"`` or ``"src"`` is a collection
@@ -122,6 +130,20 @@ CENSUS_TESTS: dict[str, tuple[str, ...]] = {
         _CENSUS_OUT + "p35c-i8-stored-label-census.tsv",
     ),
 }
+#: An engine source file as a scan's allowed set names it, and how many of them make a set an allowed set (a dict of
+#: fixture files or a lone pinned path is not one).
+_ENGINE_SOURCE_RE = re.compile(r"service/src/(?:main|test)/\S+\.java")
+ALLOWED_SET_MIN = 3
+#: Prose is not scanned: every naming scan skips ``*.md`` (the ``path.suffix == ".md"`` test in its ``_scan``). The
+#: skipped directories are read from each scan's own ``SKIP_DIRS`` (``scan_skip_dirs`` in its facts).
+NAMING_SCAN_PROSE = ".md"
+#: How a scan lists the tracked tree. ``rglob`` and ``walk`` are the recursive calls (``walk`` on ``ast`` visits syntax
+#: nodes, not files); ``glob`` and ``iglob`` count only for a ``**`` pattern or a pattern the code does not spell, since a
+#: flat ``glob("x_*.py")`` lists one directory. A command counts as a whole string (``git ls-files -z``) or as a word of
+#: an argv list, never as text inside a longer string (a fixture's source code names it without running it).
+_WALK_FROM = {"os": {"walk"}, "glob": {"glob", "iglob"}}
+_NOT_FILE_WALKERS = {"ast"}
+_GIT_LIST_RE = re.compile(r"git\s+(?:ls-files|grep)\b")
 DEFAULT_WORKERS = 8
 #: A closure larger than this share of the suite's test files is not printed: the direct tier is (Sam 2026-11-23,
 #: "why would we do the expensive horrible thing"). Develop CI runs the whole suite after every push, so the hand
@@ -273,9 +295,94 @@ def _div_parts(node: ast.AST, acc: list[ast.Constant | None], skip: set[int]) ->
         acc.append(_const_str(node))
 
 
+def _static_text(node: ast.AST, consts: dict[str, str]) -> str:
+    """The text of a string expression, its unknown parts as ``*``: a constant, a module constant by name, a ``+`` of
+    those, or an f-string (its fields are the unknown parts)."""
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return node.value
+    if isinstance(node, ast.Name):
+        return consts.get(node.id, "*")
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+        return _static_text(node.left, consts) + _static_text(node.right, consts)
+    if isinstance(node, ast.JoinedStr):
+        return "".join(_static_text(v, consts) if isinstance(v, ast.Constant) else "*" for v in node.values)
+    return "*"
+
+
+def _module_strings(tree: ast.AST) -> dict[str, str]:
+    """``NAME = "text"`` (or a ``+`` of such) assignments, for a path a scan builds from a prefix constant."""
+    consts: dict[str, str] = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
+            text = _static_text(node.value, consts)
+            if "*" not in text and isinstance(node.value, (ast.Constant, ast.BinOp, ast.Name)):
+                consts[node.targets[0].id] = text
+    return consts
+
+
+def _is_tree_walk(call: ast.Call, bare: dict[str, str]) -> bool:
+    """``os.walk``, ``Path.walk``, ``rglob``, or a ``glob`` that recurses; never ``ast.walk``. ``bare`` maps a name
+    imported from ``os`` or ``glob`` to what it is."""
+    fn = call.func
+    if isinstance(fn, ast.Name):
+        attr = bare.get(fn.id)
+    elif isinstance(fn, ast.Attribute):
+        attr = fn.attr
+    else:
+        return False
+    if attr == "rglob":
+        return True
+    if attr == "walk":
+        return not (isinstance(fn, ast.Attribute) and isinstance(fn.value, ast.Name) and fn.value.id in _NOT_FILE_WALKERS)
+    if attr in ("glob", "iglob"):
+        pattern = call.args[0] if call.args else None
+        spelled = isinstance(pattern, ast.Constant) and isinstance(pattern.value, str)
+        return not spelled or "**" in pattern.value
+    return False
+
+
+def _walks_engine_sources(tree: ast.AST) -> bool:
+    """True for a naming scan: the file lists every tracked file (``git ls-files``, ``git grep``, ``os.walk``,
+    ``rglob``, ``glob``) and holds an allowed set (a set, list or tuple display, never a dict) of at least
+    ``ALLOWED_SET_MIN`` engine source paths, however it spells them (a constant, a ``+``, an f-string)."""
+    consts = _module_strings(tree)
+    bare: dict[str, str] = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and node.module in _WALK_FROM:
+            bare.update({a.asname or a.name: a.name for a in node.names if a.name in _WALK_FROM[node.module]})
+    walks = allowed = False
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            walks = walks or bool(_GIT_LIST_RE.match(node.value))
+        elif isinstance(node, ast.Call):
+            walks = walks or _is_tree_walk(node, bare)
+        if isinstance(node, (ast.Set, ast.List, ast.Tuple)):
+            words = [e.value for e in node.elts if isinstance(e, ast.Constant) and isinstance(e.value, str)]
+            walks = walks or "ls-files" in words or ("git" in words and "grep" in words)
+            named = sum(1 for e in node.elts if _ENGINE_SOURCE_RE.fullmatch(_static_text(e, consts)))
+            allowed = allowed or named >= ALLOWED_SET_MIN
+    return walks and allowed
+
+
+def _scan_skip_dirs(tree: ast.AST) -> list[str]:
+    """The directory names a scan skips: every ``SKIP_DIRS = {...}`` in it (a module or class attribute)."""
+    out: set[str] = set()
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Assign):
+            continue
+        if not any((isinstance(t, ast.Name) and t.id == "SKIP_DIRS") or (isinstance(t, ast.Attribute) and t.attr == "SKIP_DIRS") for t in node.targets):
+            continue
+        val = node.value
+        if isinstance(val, ast.Call) and val.args:  # set([...]), frozenset({...})
+            val = val.args[0]
+        if isinstance(val, (ast.Set, ast.List, ast.Tuple)):
+            out.update(e.value for e in val.elts if isinstance(e, ast.Constant) and isinstance(e.value, str))
+    return sorted(out)
+
+
 def extract_facts(text: str, rel: str) -> dict:
     """Imports, dotted-module strings and path-ish tokens of one Python file."""
-    facts: dict = {"imports": [], "modrefs": [], "tokens": [], "mentions": [], "scans": False, "spawns_nx": False, "words": [], "idents": [], "registrar": {}, "substrate": False}
+    facts: dict = {"imports": [], "modrefs": [], "tokens": [], "mentions": [], "scans": False, "spawns_nx": False, "words": [], "idents": [], "registrar": {}, "substrate": False, "walks_engine_sources": False, "scan_skip_dirs": []}
     try:
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
@@ -368,6 +475,8 @@ def extract_facts(text: str, rel: str) -> dict:
     facts["words"] = sorted(words)[:4000]
     facts["idents"] = sorted(idents)
     facts["substrate"] = is_test and bool(_SUBSTRATE_RE.search(text))
+    facts["walks_engine_sources"] = is_test and _walks_engine_sources(tree)
+    facts["scan_skip_dirs"] = _scan_skip_dirs(tree) if facts["walks_engine_sources"] else []
     facts["imports"] = sorted(imports)
     facts["modrefs"] = sorted(modrefs)
     facts["tokens"] = sorted(tokens)[:600]
@@ -649,6 +758,17 @@ def _census(changed: list[str], sel: Selection) -> None:
                 break
 
 
+def _naming_scans(idx: Index, changed: list[str], tbl: Selection) -> None:
+    """Rule 7: a changed path a naming scan reads (not ``.md``, not under its own SKIP_DIRS) selects that scan."""
+    for f, facts in sorted(idx.files.items()):
+        if not (is_test_file(f) and facts.get("walks_engine_sources")):
+            continue
+        skip = set(facts.get("scan_skip_dirs", ()))
+        hit = next((c for c in changed if not c.endswith(NAMING_SCAN_PROSE) and not skip.intersection(c.split("/")[:-1])), None)
+        if hit is not None:
+            tbl.add(f, f"walks every tracked file and holds an allowed set of engine files; {hit} changed and may name what it forbids")
+
+
 def _service(
     repo: Path, idx: Index, changed: list[str], sel: Selection, seeds: dict[str, str], service_substrate: bool, wide: Selection,
     tbl: Selection,
@@ -668,6 +788,17 @@ def _service(
         for suffix in ("Test", "IntegrationTest"):
             found = list((repo / "service/src/test/java").rglob(f"{stem}{suffix}.java")) if (repo / "service/src/test/java").is_dir() else []
             classes.extend(f.stem for f in found)
+    # A test resource (a shared case table) is read by the Java test classes that name it: the class is the one to run.
+    test_java = repo / "service/src/test/java"
+    for c in svc:
+        if "/src/test/resources/" in c and test_java.is_dir():
+            base = c.rsplit("/", 1)[-1]
+            for f in test_java.rglob("*.java"):
+                try:
+                    if base in f.read_text(encoding="utf-8", errors="replace"):
+                        classes.append(f.stem)
+                except OSError:
+                    continue
     classes = sorted(set(classes))
     if classes:
         sel.notes.append(
@@ -800,8 +931,8 @@ def select(
     #: through a directory or a glob (lints that walk the tree), and every test that boots the engine substrate
     #: when service/src/main changed (a few hundred files; the wire-route readers stay in the direct tier)
     wide = Selection()
-    #: the tests that name a table a changed engine file reads or writes (nexus-8ps97): in both tiers, and not part
-    #: of the size the cutoff judges, or a few of them tip a selection over it and drop the whole engine-booting set
+    #: the tests that name a table a changed engine file reads or writes (nexus-8ps97), and the naming scans (rule 7):
+    #: in both tiers, and not part of the size the cutoff judges, or a few of them tip a selection over it and drop the whole engine-booting set
     tbl = Selection()
     seeds: dict[str, str] = {}
     #: the seeds that are themselves changed (a changed module, a module beside changed package data). The rest
@@ -837,6 +968,7 @@ def select(
 
     _service(repo, idx, changed, sel, seeds, service_substrate, wide, tbl)
     _census(changed, sel)
+    _naming_scans(idx, changed, tbl)
 
     cl_files, cl_everything = _closure_tier(idx, seeds, max_depth, direct=False)
 

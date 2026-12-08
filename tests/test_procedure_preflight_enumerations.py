@@ -188,19 +188,6 @@ def test_r22_to_r26_the_tuple_check_text_lists_every_mirror_no_test_pins(repo: P
     assert "grep src/nexus and conexus for one existing template name in prose (queue/<name>)" in text
 
 
-def test_the_files_the_enumeration_rows_name_exist() -> None:
-    """A guessed name makes a reader (or pytest) find nothing: every path the new check texts
-    name, outside the tests/ and scripts/ files the contract module already census-checks."""
-    src = (REPO_ROOT / ".nexus" / "procedures" / "preflight.lua").read_text("utf-8")
-    named = set(
-        re.findall(
-            r"\b((?:docs|src/nexus|service/src/test|service/src/main)/[A-Za-z0-9_./-]*\.(?:md|py|java))\b", src
-        )
-    )
-    assert {"docs/tuple-space.md", "src/nexus/mcp/hooks.py", "src/nexus/health.py"} <= named, named
-    assert {p for p in named if not (REPO_ROOT / p).exists()} == set()
-
-
 # ---- the schema class (R10, R13, R17) -----------------------------------------------------
 
 

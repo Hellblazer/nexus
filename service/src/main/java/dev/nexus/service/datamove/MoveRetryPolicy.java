@@ -125,17 +125,21 @@ final class MoveRetryPolicy {
         private final Map<String, Run> byLabel = new ConcurrentHashMap<>();
 
         /** Records the transient that made the row's count {@code retries}; {@code bound} is whether it is a bound failure. */
-        Step record(String label, int retries, boolean bound) {
+        Step record(String label, int retries, boolean bound, boolean immediate) {
             Step[] out = new Step[1];
             byLabel.compute(label, (k, prior) -> {
                 boolean chained = prior != null && prior.retries() == retries - 1;
-                int run = bound ? (chained ? prior.count() : 0) + 1 : 0;
+                int run = immediate ? NEEDS_OPERATOR_AT_ON_COMPLETE : bound ? (chained ? prior.count() : 0) + 1 : 0;
                 boolean before = chained && prior.latched();
                 boolean latched = before || run >= NEEDS_OPERATOR_AT_ON_COMPLETE;
                 out[0] = new Step(before, latched, run);
                 return new Run(retries, run, latched);
             });
             return out[0];
+        }
+
+        Step record(String label, int retries, boolean bound) {
+            return record(label, retries, bound, false);
         }
 
         /** The move completed or is gone: nothing more is kept for it. */
@@ -170,8 +174,23 @@ final class MoveRetryPolicy {
      * {@code statement_timeout_ms} (the lock timeout, half of it, for 55P03); for the first verification pass,
      * {@code verify_statement_timeout_ms}.
      */
+    /** What every refusal a move's text raises for a precondition reads: {@code rdr229 p41 drop refused: ...}. The server's lock timeout never contains it. */
+    static final String MOVE_REFUSAL_MARKER = " refused: ";
+
     static int boundMs(FailureHandler.Stage stage, DataMove move, String sqlstate) {
+        return boundMs(stage, move, sqlstate, null);
+    }
+
+    /**
+     * As above, given the error's text ({@code detail}, null when not known). A 55P03 that the move's own text raised ({@link #MOVE_REFUSAL_MARKER}: its gate, its
+     * recheck, a precondition that does not hold yet) waited on no lock and missed no bound, and a page that named 700 ms for it would send an operator to raise a
+     * bound that is not the problem. The server's own lock timeout, and any text this does not recognise, still names the bound.
+     */
+    static int boundMs(FailureHandler.Stage stage, DataMove move, String sqlstate, String detail) {
         if (!isTimeout(sqlstate)) {
+            return FailureHandler.PageInfo.NO_BOUND;
+        }
+        if ("55P03".equals(sqlstate) && detail != null && detail.contains(MOVE_REFUSAL_MARKER)) {
             return FailureHandler.PageInfo.NO_BOUND;
         }
         return switch (stage) {

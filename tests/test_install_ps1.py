@@ -312,56 +312,6 @@ def test_a_powershell_is_present_where_it_must_be() -> None:
         pytest.fail("no PowerShell was found; set NX_TEST_PWSH or install pwsh")
 
 
-# ---- the script's shape (no interpreter needed) -----------------------------------------------
-
-
-def test_the_script_exists() -> None:
-    assert SCRIPT.is_file(), f"{SCRIPT} is the published installer"
-
-
-def test_everything_is_inside_one_function_called_on_the_last_line() -> None:
-    """A download cut short must run nothing: no command sits outside ``Install-Nexus`` and
-    the call is the last thing in the file."""
-    lines = SCRIPT.read_text(encoding="utf-8").splitlines()
-    code = [line for line in lines if line.strip() and not line.lstrip().startswith("#")]
-    assert code[-1] == "Install-Nexus -ArgumentList $args"
-    # Lines at column 0, leaving out the here-string of the help text.
-    inside_help = False
-    top_level: list[str] = []
-    for line in code:
-        if line.startswith("        Say @'"):
-            inside_help = True
-            continue
-        if inside_help:
-            if line == "'@":
-                inside_help = False
-            continue
-        if not line[0].isspace():
-            top_level.append(line)
-    assert top_level == ["function Install-Nexus {", "}", "Install-Nexus -ArgumentList $args"], top_level
-
-
-def test_it_never_exits_unless_it_was_run_as_a_file() -> None:
-    """``exit`` in text that ``iex`` runs closes the user's window."""
-    exits = [n for n, line in enumerate(SCRIPT.read_text(encoding="utf-8").splitlines(), 1) if line.strip().startswith("if ($PSCommandPath) { exit")]
-    assert len(exits) == 1
-    assert [line for line in SCRIPT.read_text(encoding="utf-8").splitlines() if line.lstrip().startswith("exit ")] == []
-
-
-def test_it_does_not_use_the_plugins_setup_process() -> None:
-    text = SCRIPT.read_text(encoding="utf-8")
-    assert "nx_setup" not in text
-    assert "NX_SETUP_SCRIPT" not in text
-
-
-def test_it_never_edits_the_user_path_itself() -> None:
-    """The uv installer and the bootstrap do that. A second edit here would be an unreviewed
-    write to the registry."""
-    text = SCRIPT.read_text(encoding="utf-8")
-    for forbidden in ("SetEnvironmentVariable", "HKCU", "Set-ItemProperty", "[Environment]::SetEnvironment"):
-        assert forbidden not in text, forbidden
-
-
 # ---- help and flags --------------------------------------------------------------------------
 
 

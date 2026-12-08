@@ -97,6 +97,12 @@ QUARANTINE_REGISTRY = "tests/quarantine.toml"
 DEFAULT_SLUG = "Hellblazer/nexus"
 ARTIFACT_PREFIX = "class-a-items"
 LOG_JOB = "pytest-gate"
+#: A numeric check that runs inside the blocking lint legs (the collection-name parse census, RDR-258 Phase 0 step 5) prints its
+#: value line in those jobs' logs, not the gate's: the two ``pytest (lint markers, group N/2)`` jobs.
+LINT_LOG_JOB_PREFIX = "pytest (lint markers"
+LINT_LOG_NAME = "test-lint"
+#: Only a job that ran has a log: a skipped one answers 404, and so does one whose logs expired.
+LOG_CONCLUSIONS = ("success", "failure")
 TARGET_SHARE = "0.30"
 RDR_FIGURE = {"accounting_runs_max": 122, "other_runs": 286, "accounting_runs": 501, "source": "RDR-258 Phase 1 step 7 (strand B baseline)"}
 DISPOSITIONS = ("delete", "retire-early", "keep")
@@ -105,14 +111,51 @@ RECORD_MARK = "<!-- check-review-record:json -->"
 #: alarm-line key is one. Phase 3 (nexus-2jomg.4) added its four ceilings: sleep, DDL/WAL, file-size and context budgets.
 NUMERIC_MODULES = (
     "tests/_storage_touch_fan_in.py", "scripts/sleep_ratchet.py", "scripts/ddl_ratchet.py", "scripts/file_size_ratchet.py",
-    "scripts/context_budgets.py",
+    "scripts/context_budgets.py", "tests/_collection_name_census_report.py", "tests/test_host_harness_scratch_scope_lint.py",
+    "tests/test_mode_string_site_census.py", "tests/test_ddl_uncounted_clusters_lint.py",
+    "tests/test_nexus_config_dir_setattr_lint.py", "tests/test_skip_bound_lint.py",
+    "tests/test_engine_test_http_timeout_lint.py",
+    "tests/test_structlog_event_names.py",
+    "tests/_pipefail_or_true_report.py",
+    "tests/test_walk_site_ratchet.py",
+    "tests/_cc_validation_scenario_count.py",
+    "tests/test_private_handle_access_census.py",
+    "tests/test_nx_init_autostart_collision_lint.py",
+    "tests/test_release_artifact_log_event_rot.py",
+    "tests/test_hook_drift_guard.py", "tests/test_no_new_sqlite.py",
+    "tests/_taxonomy_write_site_report.py",
+    "tests/test_nx_required_option_callers_lint.py",
+    "tests/test_beads_prime_md_lint.py",
+    "tests/test_eval_corpus_lint.py",
 )
 #: The alarm keys a module may carry: ``alarm_line`` in any compound (``alarm_line_tests``, ``alarm_line_migration_ddl_per_worker``),
 #: and the two total-line keys of the file-size exceptions and the context ceilings files (written ``@alarm_...`` there).
 ALARM_KEYS = ("alarm_line", "alarm_excess_lines", "alarm_total_bytes")
 #: A module that prints several value lines is reviewed on one of them: the DDL fan-in's migration DDL (the other, the WAL bytes,
 #: is on the same fan-in's summary, not in a second review row).
-NUMERIC_VALUE_KEYS = {"scripts/ddl_ratchet.py": "migration_ddl_per_worker"}
+NUMERIC_VALUE_KEYS: dict[str, str | tuple[str, ...]] = {
+    "scripts/ddl_ratchet.py": "migration_ddl_per_worker",
+    "tests/_collection_name_census_report.py": "collection_name_parse_census",
+    "tests/test_host_harness_scratch_scope_lint.py": "host_harness_scratch_scope_lint",
+    # A module that prints several value lines lists every key, the first the primary: its series, trend and headroom are the row's, and
+    # each other key's series and headroom are in the row's ``extra_values`` (and any key over its own line makes a run failing).
+    "tests/test_ddl_uncounted_clusters_lint.py": ("ddl_uncounted_clusters_lint", "ddl_uncounted_start_sites"),
+    "tests/test_nexus_config_dir_setattr_lint.py": ("nexus_config_dir_by_value_imports", "nexus_config_dir_setattr_exemptions"),
+    "tests/test_engine_test_http_timeout_lint.py": ("engine_test_http_timeout_bare_clients", "engine_test_http_timeout_timeoutless_requests"),
+    "tests/test_release_artifact_log_event_rot.py": ("release_artifact_log_event_rot", "release_artifact_log_event_rot_dead_filters"),
+    "tests/test_eval_corpus_lint.py": ("eval_corpus_lint", "eval_corpus_lint_graders"),
+    "tests/_pipefail_or_true_report.py": "pipefail_early_exit_consumer_lint",
+    "tests/_cc_validation_scenario_count.py": "cc_validation_plugin_install",
+    "tests/_taxonomy_write_site_report.py": "storage_boundary_lint",
+}
+
+
+def value_keys(path: str) -> tuple[str, ...]:
+    """The value-line names the review reads for a numeric module, primary first (empty: take the one whose name is in the stem)."""
+    keys = NUMERIC_VALUE_KEYS.get(path, ())
+    return (keys,) if isinstance(keys, str) else tuple(keys)
+
+
 #: What steps 1 to 4 of Phase 1 demote, named as the red-run report names them.
 STEPS_1_4 = frozenset({"storage-touch ratchet", "docs_reference_rot", "mode-declarations census", "module_seam"})
 #: Checks another phase owns, by exact check name or module stem (a pattern would catch ``ddl`` in ``middleware``).
@@ -459,11 +502,11 @@ def run_gh(endpoint: str, binary: bool = False) -> Any:
 def fetch_artifacts(slug: str, since: date, until: date, out: Path, gh: Callable[..., Any] = run_gh,
                     log_job: str | None = LOG_JOB, workflow: str = "ci.yml") -> Row:
     """Download the ``class-a-items*`` artifacts of develop's push runs in the window into ``out/<head sha>/``, and (when
-    ``log_job`` is set) that job's ``<name> value=...`` lines for the numeric checks. Writes ``_runs.json`` (head sha and
+    ``log_job`` is set) that job's ``<name> value=...`` lines for the numeric checks, and those of the lint legs. Writes ``_runs.json`` (head sha and
     creation time of every run, for the clock) and ``_fetch.json`` (what could not be read: expired artifacts, runs with
     no artifact, a run list at the API's cap) and returns the second as a dict, also printed to stderr."""
     runs_seen: list[Row] = []
-    info: Row = {"runs": 0, "with_data": 0, "expired": [], "missing": [], "total_count": 0, "capped": False}
+    info: Row = {"runs": 0, "with_data": 0, "expired": [], "missing": [], "total_count": 0, "capped": False, "log_errors": []}
     page = 1
     while True:
         data = gh(f"repos/{slug}/actions/workflows/{workflow}/runs?branch=develop&event=push&status=completed"
@@ -491,12 +534,22 @@ def fetch_artifacts(slug: str, since: date, until: date, out: Path, gh: Callable
                             wrote = True
             if log_job:
                 jobs = gh(f"repos/{slug}/actions/runs/{run['id']}/jobs?per_page=100").get("jobs", [])
-                for job in (j for j in jobs if j.get("name") == log_job):
-                    log = gh(f"repos/{slug}/actions/jobs/{job['id']}/logs", binary=True).decode(errors="replace")
-                    lines = [ln for ln in log.splitlines() if VALUE_RE.search(ln)]
+                by_file: dict[str, list[str]] = {}
+                for job in jobs:
+                    name = job.get("name", "")
+                    stem = log_job if name == log_job else LINT_LOG_NAME if name.startswith(LINT_LOG_JOB_PREFIX) else ""
+                    if not stem or job.get("conclusion") not in LOG_CONCLUSIONS:
+                        continue   # a skipped job (its name still the unexpanded matrix expression) has no log
+                    try:
+                        log = gh(f"repos/{slug}/actions/jobs/{job['id']}/logs", binary=True).decode(errors="replace")
+                    except ReviewError as exc:   # an expired or missing log costs that job's lines, not the review
+                        info["log_errors"].append({**row, "job": job["id"], "name": name, "error": str(exc)})
+                        continue
+                    by_file.setdefault(stem, []).extend(ln for ln in log.splitlines() if VALUE_RE.search(ln))
+                for stem, lines in by_file.items():
                     if lines:
                         dest.mkdir(parents=True, exist_ok=True)
-                        (dest / f"{log_job}.log").write_text("\n".join(lines) + "\n", encoding="utf-8")
+                        (dest / f"{stem}.log").write_text("\n".join(lines) + "\n", encoding="utf-8")
                         wrote = True
             info["with_data"] += wrote
         info["runs"] += len(runs)
@@ -510,7 +563,7 @@ def fetch_artifacts(slug: str, since: date, until: date, out: Path, gh: Callable
     (out / "_runs.json").write_text(json.dumps(runs_seen), encoding="utf-8")
     (out / "_fetch.json").write_text(json.dumps(info), encoding="utf-8")
     sys.stderr.write(f"fetched {info['runs']} run(s) of {info['total_count']}: {info['with_data']} with data, "
-                     f"{len(info['expired'])} expired artifact(s), {len(info['missing'])} run(s) with none"
+                     f"{len(info['expired'])} expired artifact(s), {len(info['missing'])} run(s) with none, {len(info['log_errors'])} unreadable job log(s)"
                      f"{', RUN LIST CAPPED at ' + str(RUN_LIST_CAP) if info['capped'] else ''}\n")
     return info
 
@@ -612,17 +665,18 @@ def evaluate(ctx: Ctx, mod: Module) -> tuple[Row, list[Row]]:
     guards = header.guard_paths if header else ()
     if header is not None and header.klass == "U":
         finding("class: U header on a class_a-marked check: the mark and the class disagree, so it is never due")
-    wanted = NUMERIC_VALUE_KEYS.get(mod.path, "")
+    wanted = (value_keys(mod.path) or ("",))[0]
     name_key = (wanted if any(wanted in s.values for s in ctx.snaps) else next((k for s in ctx.snaps for k in s.values if k in name), "")) \
         if mod.numeric else ""
+    extra_keys = [k for k in value_keys(mod.path)[1:] if k != name_key and any(k in s.values for s in ctx.snaps)] if mod.numeric else []
 
     def usable(s: Snap) -> bool:
         return name_key in s.values if mod.numeric else s.has_items and s.examined(mod.path) >= 1
 
     def failing(s: Snap) -> list[str]:
         if mod.numeric:
-            value, alarm = s.values[name_key]
-            return ["over the alarm line"] if value > alarm else []
+            over = [k for k in (name_key, *extra_keys) if k in s.values and s.values[k][0] > s.values[k][1]]
+            return ["over the alarm line"] if over else []
         return s.items.get(name, [])
 
     same = [c for c in _prior_checks(ctx, name) if c["demotion_sha"] == sha]
@@ -715,6 +769,13 @@ def evaluate(ctx: Ctx, mod: Module) -> tuple[Row, list[Row]]:
                             "alarm_line": _num(s.values[name_key][1])} for s in window]
         entry["trend"] = _num(counts[-1] - counts[0]) if len(counts) >= 2 else None
         entry["headroom"] = _num(window[-1].values[name_key][1] - window[-1].values[name_key][0]) if window else None
+        if extra_keys:
+            entry["extra_values"] = {
+                k: {"values": [{"sha": s.sha, "date": s.date.isoformat(), "value": _num(s.values[k][0]), "alarm_line": _num(s.values[k][1])}
+                               for s in window if k in s.values],
+                    "headroom": next((_num(s.values[k][1] - s.values[k][0]) for s in reversed(window) if k in s.values), None),
+                    "trend": (lambda v: _num(v[-1] - v[0]) if len(v) >= 2 else None)([s.values[k][0] for s in series if k in s.values])}
+                for k in extra_keys}
     else:
         entry["runs"] = [{"sha": s.sha, "date": s.date.isoformat(), "failing_items": len(failing(s)), "passed": s.passed,
                           "failed": s.failed, "skipped": s.skipped, "errored": s.errored, "examined": s.examined(mod.path)} for s in window]
@@ -781,6 +842,8 @@ def build_record(repo: Path, rev: str, since: date, until: date, art: Path, prio
                "reopen_condition": "", "evidence": {}}
         if c["kind"] == "numeric":
             row.update(headroom=c.get("headroom"), trend=c.get("trend"))
+            if c.get("extra_values"):   # a module that prints several value lines: each other line's headroom and trend reach the row
+                row["extra_values"] = {k: {"headroom": v["headroom"], "trend": v["trend"]} for k, v in c["extra_values"].items()}
         due.append(row)
     inventory = class_a_inventory(repo, rev)
     clocked = {m.path for m in modules}
@@ -840,6 +903,7 @@ def render_markdown(rec: Row) -> str:
                 "`non_substantive_reason` on that catch.", ""]
         for e in rec["due_for_deletion"]:
             extra = f"; headroom {e['headroom']}, trend {e['trend']}" if "headroom" in e else ""
+            extra += "".join(f"; {k} headroom {v['headroom']}, trend {v['trend']}" for k, v in e.get("extra_values", {}).items())
             prev = f"; PREVIOUS REVIEW KEPT IT: {e['previous_keep_reason']}" if e["previous_keep_reason"] else ""
             out.append(f"- `{e['check']}` ({e['module']}, {e['days_since_demotion']} days, no catch, {e['opportunity']} commit(s) touched its guards in the window"
                        f"{extra}): disposition `{e['disposition']}`; {len(e['marked_tests'])} marked test(s), {len(e['unmarked_tests'])} unmarked left in the module{prev}")

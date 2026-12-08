@@ -367,9 +367,24 @@ class CollectionMintGuardsTest {
         indexState(true);
         String owner = "guards-race-rename";
         repo.upsertCollection(TENANT, named("race-source-rename", "guards-race-rename-source"), true);
+        // the rename that races is the one-row rename (P4.0 stage B retired the name path), which runs only past the latch: the store is brought there
+        // for this test and the latch row is taken away again after it, so the class's other tests meet the store they were written for
+        su(ctx -> {
+            LatchedRename.latch(ctx);
+            return null;
+        });
+        var latched = new CatalogRepository(new TenantScope(svcDs), () -> true, LatchedRename.guard());
 
-        Throwable thrown = registrationLosingTheRace("race-blocker-rename", owner,
-            () -> repo.renameCollection(TENANT, "race-source-rename", "race-racer-rename", null, "knowledge", owner));
+        Throwable thrown;
+        try {
+            thrown = registrationLosingTheRace("race-blocker-rename", owner,
+                () -> latched.renameCollection(TENANT, "race-source-rename", "race-racer-rename", null, "knowledge", owner));
+        } finally {
+            su(ctx -> {
+                LatchedRename.unlatch(ctx);
+                return null;
+            });
+        }
 
         assertThat(thrown).as("not a bare unique violation, and named as the service role")
             .isInstanceOf(CollectionMint.LiveTupleConflict.class)

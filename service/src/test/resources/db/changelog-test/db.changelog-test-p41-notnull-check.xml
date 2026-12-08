@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+    RDR-229 P4.1 (P41-A6, nexus-p2m1x.35; Sam's rule nexus-zrcj7: no SQL strings in Java, tests included): a CHECK (collection_id IS NOT NULL)
+    added NOT VALID to nexus.topics, whose collection_id is nullable on the booted schema, so TenantExportRegistryParityP41Test can show that a
+    NOT VALID check guarantees nothing to the UNIQUE-key rule and the same check, validated, does. Run as the superuser on a throwaway database.
+-->
+<databaseChangeLog
+    xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+    xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+        http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-4.4.xsd">
+
+    <changeSet id="p41-notnull-check" author="nexus-p2m1x.35">
+        <sql splitStatements="true" stripComments="false">
+ALTER TABLE nexus.topics ADD CONSTRAINT topics_collection_id_p41_notnull CHECK (collection_id IS NOT NULL) NOT VALID;
+        </sql>
+    </changeSet>
+</databaseChangeLog>

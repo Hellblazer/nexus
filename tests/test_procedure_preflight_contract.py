@@ -26,7 +26,6 @@ from tests._preflight_harness import (
     BASH,
     EVERYTHING,
     REPO_ROOT,
-    SOURCE,
     _change,
     _command,
     collect_env,
@@ -154,16 +153,6 @@ def test_every_step_that_names_files_collects_a_test_from_each_under_its_own_arg
                     bad.append(f"{c['check']}: no test collected from {f}; argv: {argv}")
     assert not bad, "\n".join(bad)
     assert len(steps) >= 12, [c["check"] for c in steps]  # non-vacuity: the rows fired
-
-
-def test_every_file_a_row_names_exists() -> None:
-    """R48 for the rows themselves: a guessed file name makes pytest collect nothing."""
-    src = SOURCE.decode("ascii")
-    named = set(re.findall(r"\b((?:tests|scripts)/[A-Za-z0-9_./-]*\.(?:py|sh|txt|json|toml))\b", src))
-    # The step texts name a fixture and a ceiling file too (file-3 review r1).
-    assert {"tests/fixtures/mcp_wire_snapshot.json", "tests/ddl_ceiling.toml"} <= named, named
-    assert len(named) >= 14, named  # non-vacuity: the rows' files were found
-    assert {p for p in named if not (REPO_ROOT / p).exists()} == set()
 
 
 # ---- the result contract on every pytest command (R44, R55) ---------------------------

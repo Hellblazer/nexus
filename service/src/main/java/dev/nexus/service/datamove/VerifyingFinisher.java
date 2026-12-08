@@ -123,6 +123,20 @@ final class VerifyingFinisher implements MoveFinisher {
     /** The wait of a move that does not end index builds (the name-key drop); its clock and detector are test seams. */
     final BuildWait buildWait = new BuildWait();
 
+    /**
+     * What this engine's build carries (stage B, the B3 requirements): the drop move's {@code on_complete} runs only where both are true
+     * ({@link P41DropBuilds}). The constructor with none declares neither, so the drop refuses: fail closed.
+     */
+    private final P41DropPass.Builds builds;
+
+    VerifyingFinisher() {
+        this(new P41DropPass.Builds(false, false));
+    }
+
+    VerifyingFinisher(P41DropPass.Builds builds) {
+        this.builds = java.util.Objects.requireNonNull(builds, "builds");
+    }
+
     @Override
     public Result finish(Context context) {
         Result result = finishOnce(context);
@@ -364,6 +378,7 @@ final class VerifyingFinisher implements MoveFinisher {
                             log.error("event=pci_builders_terminate_failed cause=\"{}\"", FailureHandler.oneLine(e.toString()));
                         }
                     }
+                    P41DropBuilds.grant(tx, move, builds);
                     tx.connection(c -> MoveSql.runOnComplete(c, onComplete));
                 }
                 return true;
@@ -457,7 +472,7 @@ final class VerifyingFinisher implements MoveFinisher {
      * @return null on success, otherwise the result that ends the finish
      */
     private Result validateBeforeClaim(DSLContext admin, DataMove move, Context context) {
-        if (ChunkFamily.touches(move) && !isLeafValidation(move)) {
+        if (ChunkFamily.endsIndexBuilds(move) && !isLeafValidation(move)) {
             Optional<DataMove> now = DataMoveRegistry.reload(admin, move.label());
             if (now.isEmpty()) {
                 return Result.gone();
@@ -499,6 +514,7 @@ final class VerifyingFinisher implements MoveFinisher {
                     stoppedBefore[0] = true;
                     return;
                 }
+                P41DropBuilds.grant(tx, move, builds);
                 tx.connection(c -> MoveSql.runOnComplete(c, move.onComplete()));
             });
             if (stoppedBefore[0]) {

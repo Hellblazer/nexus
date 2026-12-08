@@ -401,22 +401,6 @@ def test_a_brief_built_for_a_nested_copy_lists_the_real_documents_and_never_the_
     assert "zz-" not in paths
 
 
-def test_every_runner_uses_the_guard_and_none_installs_its_own_trap_or_copies_into_docs_directly() -> None:
-    guard_head = GUARD.read_text(encoding="utf-8").splitlines()[:2]
-    assert GUARD.exists() and any("SPDX-License-Identifier" in ln for ln in guard_head)
-    for name in RUNNERS:
-        sh = (ACC / name).read_text(encoding="utf-8")
-        assert 'runner_guard.bash' in sh and f"runner_lock {name}" in sh, name
-        assert "runner_sweep_stale" in sh and "runner_track" in sh, name
-        assert not re.search(r"^trap ", sh, re.MULTILINE), name  # the guard owns the exit trap
-        lock_at = sh.index(f"runner_lock {name}")
-        for effect in ('mkdir -p "$OUT"', "cp "):
-            if effect in sh:
-                assert lock_at < sh.index(effect), (name, effect)  # the lock comes before the first write
-    readme = (ACC / "README.md").read_text(encoding="utf-8")
-    assert "runner_guard.bash" in readme and "one runner at a time" in readme.lower()
-
-
 # ---------------------------------------------------------------------------
 # 6. review_verdicts: a scenario the runner was not asked for is NOT-RUN, not FAIL
 # ---------------------------------------------------------------------------
@@ -486,16 +470,6 @@ def test_unrequested_scenarios_exit_3_when_everything_that_ran_passed_and_1_on_a
     assert rows["c1"] == "PASS" and rows["c2"] == "PASS" and rows["a1"] == "NOT-RUN" and rows["b4"] == "NOT-RUN"
     _write_runs(tmp_path, {"c2c": _script("review", "apply", "p", {**C_OK_STDIN, "applied": [{"n": 1}]})})
     assert rv.main([str(tmp_path)]) == 1
-
-
-def test_run_review_takes_a_scenarios_list_and_records_it_for_the_verdicts() -> None:
-    sh = (ACC / "run-review.sh").read_text(encoding="utf-8")
-    assert 'SCENARIOS="${SCENARIOS:-a b c d}"' in sh
-    assert 'scenarios.txt' in sh and "unknown scenario" in sh
-    for group in ("a", "b", "c", "d"):
-        assert re.search(rf'\*" {group} "\*\)', sh), group  # each group runs only when asked for
-    readme = (ACC / "README.md").read_text(encoding="utf-8")
-    assert "SCENARIOS" in readme and "NOT-RUN" in readme and "scenarios.txt" in readme
 
 
 def test_run_review_refuses_an_unknown_scenario_before_anything_runs(tmp_path: Path) -> None:

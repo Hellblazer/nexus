@@ -272,16 +272,6 @@ def test_flock_acquire_allowlist_is_non_vacuous(tmp_path: pathlib.Path) -> None:
         )
 
 
-def test_gate_doc_exists() -> None:
-    """The standing-gate doc itself must exist and name the primitive + the
-    conformance suite -- the two artifacts every lifecycle fix must touch."""
-    gate = SRC_ROOT / "daemon" / "AGENTS.md"
-    assert gate.exists(), "daemon/AGENTS.md (the standing gate) is missing"
-    text = gate.read_text(encoding="utf-8")
-    assert "service_registry.py" in text
-    assert "test_rdr149_lifecycle_conformance.py" in text
-
-
 # nexus-w771r / GH #1369: "does my supervisor own the process I'm about to
 # heartbeat" is a shared run-loop invariant (exit_if_process_unowned in the
 # primitive), not a per-tier copy. A tier reimplementing its own

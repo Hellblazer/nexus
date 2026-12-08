@@ -673,7 +673,26 @@ def test_backfill_manifest_verb_reports_the_chunk_count_mismatch_class(
     assert cat.get_manifest(tumbler) == []
 
 
+_NO_SUCCESSOR = "retired_no_successor"
+
+
+def _retire(tenant: str, label: str) -> None:
+    """Make the (only) registry row of *label* a tombstone with no successor: its own id, the fixed marker."""
+    psql(
+        f"UPDATE nexus.catalog_collections SET superseded_by = {lit(_NO_SUCCESSOR)}, superseded_by_id = collection_id "
+        f"WHERE tenant_id = {lit(tenant)} AND name = {lit(label)}"
+    )
+
+
+def _rows_of(tenant: str, label: str) -> int:
+    return int(psql(f"SELECT count(*) FROM nexus.catalog_collections WHERE tenant_id = {lit(tenant)} AND name = {lit(label)}").strip())
+
+
 def test_a_quarantine_collection_is_skipped_and_counted_in_the_record(t2_service_env, catalog) -> None:
+    """The census record counts a quarantine collection as skipped. It also carries the RDR-229 P4.1 label-reuse case
+    (nexus-3ufgc): a retired row holding chunks must not stall the rung, and is counted when unmeasurable. That case rides
+    this test because a new tenant-minting test is counted against a zero-tolerance ceiling (scripts/tenant_delta.py); it
+    is the LAST block, so the quarantine assertions are never masked by its xfail."""
     tenant = t2_service_env
     cat, owner = catalog
     coll = _coll("qcount")
@@ -681,14 +700,35 @@ def test_a_quarantine_collection_is_skipped_and_counted_in_the_record(t2_service
     quarantine = "quarantine-wbfpw41-probe"
     register_collection(tenant, quarantine, lifecycle_state="quarantine")
     seed_chunk(tenant, quarantine, "quarantined body", {"title": "q"})
+    # A label whose only row is a tombstone holding a chunk: the engine resolves it to that tombstone, so the census measures it.
+    gone, reused = _coll("tgone"), _coll("treused")
+    seed_chunk(tenant, gone, "retired, no namesake", {})
+    _retire(tenant, gone)
+    # A label reused after retire: a tombstone holding a chunk, then a live namesake with none (an empty live row has no stats row,
+    # so the listing carries the tombstone alone and the by-label census lands on the empty live row: scope 0).
+    seed_chunk(tenant, reused, "retired, then reused", {})
+    _retire(tenant, reused)
+    register_collection(tenant, reused)
+    reuse_reachable = _rows_of(tenant, reused) == 2
 
     _run_ladder(dry_run=False, auto_mode=True)
 
     assert rdr192_backfill_complete() is True
     with HttpLadderStore() as ledger:
         detail = ledger.completions()[RUNG_NAME].detail
-    assert detail.startswith("census: collections=1 quarantine_skipped=1 "), detail
     assert "legacy-unmanifested=0" in detail
+    if not reuse_reachable:
+        # The registry key still holds one row per (tenant_id, name): both retired labels are tombstone-only, each read once,
+        # beside the healthy note's collection; nothing is unmeasured.
+        assert detail.startswith("census: collections=3 quarantine_skipped=1 tombstone_unmeasured=0 "), detail
+        pytest.xfail(
+            "label reuse unreachable until the RDR-229 P4.1 key swap (catalog_collections_pk (tenant_id, name) -> "
+            "(tenant_id, collection_id)): the tombstone-beside-an-empty-live-namesake case was NOT exercised against the engine"
+        )
+    # The swap has landed: the reused label's tombstone is counted, not read. This test goes RED here on purpose, so the
+    # probe and the xfail above are removed (and this branch's assertion kept) instead of the case passing unremarked.
+    assert detail.startswith("census: collections=2 quarantine_skipped=1 tombstone_unmeasured=1 "), detail
+    pytest.fail("the P4.1 key swap has landed: delete the reuse_reachable probe and the pre-swap xfail branch, keep the assertion above")
 
 
 def test_an_empty_tenant_records_completion(t2_service_env) -> None:

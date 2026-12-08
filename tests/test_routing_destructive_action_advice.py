@@ -624,22 +624,58 @@ def test_a_project_lists_rows_and_the_user_lists_add_to_it(tmp_path: Path) -> No
 # ---- wiring ---------------------------------------------------------------------------------
 
 
-def test_the_hook_is_registered_once_on_bash_and_the_edit_tools() -> None:
-    manifest = json.loads((REPO_ROOT / "conexus" / "hooks" / "hooks.json").read_text(encoding="utf-8"))
-    groups = [
-        g for g in manifest["hooks"]["PreToolUse"]
-        if any("destructive_action_advice.py" in " ".join(h.get("args", [])) for h in g["hooks"])
-    ]
-    assert len(groups) == 1
-    assert set(groups[0]["matcher"].split("|")) == {"Bash", "Edit", "Write", "MultiEdit"}
-    assert len(groups[0]["hooks"]) == 1 and groups[0]["hooks"][0]["timeout"] == 5
+_ADVICE_TOOLS = ("Bash", "Edit", "Write", "MultiEdit")
 
 
-def test_the_registry_names_the_rule_and_it_is_fail_open() -> None:
-    text = (SCRIPT.parent / "registry.yaml").read_text(encoding="utf-8")
-    block = text.split("  destructive_action_advice:\n", 1)[1]
-    assert "hook_script: destructive_action_advice.py" in block
-    assert "fail_closed: false" in block
+@pytest.mark.parametrize("tool", _ADVICE_TOOLS)
+def test_the_advice_arrives_once_for_each_tool_it_is_registered_on(tool: str, tmp_path: Path) -> None:
+    """Start every PreToolUse command ``hooks.json`` registers for *tool*, as registered, on a payload that trips a row, and
+    count the advice in what they print: once. Not at all would mean the hook is not registered for that tool; twice, that two
+    registrations give the model the same advice."""
+    from tests.hooks._registered import Box, matching  # noqa: PLC0415 -- the helper starts uv
+
+    box = Box(tmp_path)
+    if tool == "Bash":
+        row_id, tool_input = "pattern_kill", {"command": "pkill -f pytest"}
+    else:
+        if sys.platform == "win32" or shutil.which("pgrep") is None:
+            pytest.skip("the edit-tool rows need pgrep and ps (a live shell running the script being edited)")
+        bash = shutil.which("bash")
+        assert bash, "bash is the interpreter under test"
+        script = tmp_path / "daa_registered_probe.sh"
+        script.write_text("#!/bin/bash\nsleep 60\n")
+        row_id, tool_input = "running_script_edit", {"file_path": str(script)}
+        runner = subprocess.Popen([bash, str(script)])
+    try:
+        registered = matching("PreToolUse", tool)
+        assert registered, f"nothing is registered for PreToolUse {tool}"
+        payload = {"hook_event_name": "PreToolUse", "tool_name": tool, "tool_input": tool_input, "session_id": "daa-registered"}
+        stdout = "".join(box.run(r.hook, payload).stdout for r in registered)
+    finally:
+        if tool != "Bash":
+            runner.kill()
+            runner.wait(timeout=10)
+    assert stdout.count(f"[{row_id}]") == 1, (tool, [r.label for r in registered], stdout)
+
+
+def test_a_crash_inside_the_hook_neither_blocks_the_call_nor_denies(tmp_path: Path) -> None:
+    """A guard that crashes must not take the user's tool call with it: the hook runs under the routing runner failing open, so an
+    exception raised after a row matched exits 0 and prints no decision."""
+    driver = (
+        "import importlib.util, io, sys\n"
+        "s = importlib.util.spec_from_file_location('daa', sys.argv[1])\n"
+        "m = importlib.util.module_from_spec(s); s.loader.exec_module(m)\n"
+        "def boom(*a, **k): raise RuntimeError('injected')\n"
+        "m.emit = boom\n"
+        "sys.stdin = io.StringIO(sys.argv[2])\n"
+        "m.main()\n"
+    )
+    proc = subprocess.run(
+        [sys.executable, "-c", driver, str(SCRIPT), json.dumps(_payload("pkill -f pytest"))],
+        capture_output=True, text=True, timeout=30, env=_env(tmp_path),
+    )
+    assert proc.returncode == 0, (proc.returncode, proc.stderr)
+    assert "deny" not in proc.stdout and "block" not in proc.stdout, proc.stdout
 
 
 def test_a_broken_audience_helper_leaves_every_row_advising(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -14,6 +14,7 @@ monkeypatches on ``nexus.config.default_db_path`` reach the live
 binding via attribute access at call time. The ``from x import y``
 form captures ``y`` at import time and silently bypasses the patch.
 """
+import json
 import sys
 from contextlib import contextmanager
 from pathlib import Path
@@ -106,6 +107,33 @@ def default_db_path() -> Path:
     return _config.default_db_path()
 
 
+def _board_read_refusal(exc: Any) -> str | None:
+    """The message for a 403 from a ``board-read`` service token (nexus-kp0xx), or ``None`` for any other error.
+
+    The engine's refusal body names the scope and what it may read. Without this a refused command ended in "T2 storage
+    service error ... Check the storage service: nx doctor", which sends the reader to a service that is working. The
+    message carries the engine's own error text (why this request was refused) and then says what the command needs."""
+    response = getattr(exc, "response", None)
+    if response is None or response.status_code != 403:
+        return None
+    try:
+        body = response.text
+    except Exception:  # noqa: BLE001 -- an unreadable body is no evidence of the scope, and the caller reports the status
+        return None
+    if "'board-read'" not in body:
+        return None
+    engine_text = body.strip()
+    try:
+        parsed = json.loads(body)
+        if isinstance(parsed, dict) and isinstance(parsed.get("error"), str):
+            engine_text = parsed["error"]
+    except ValueError:
+        pass  # not JSON: the raw body is the engine's text
+    return (
+        f"{engine_text}. This command needs a read-write token; the configured token is board-read (read-only)."
+    )
+
+
 @contextmanager
 def t2_handle() -> Iterator[Any]:
     """Open a T2 handle for the user-facing CLI memory / plan commands.
@@ -170,6 +198,8 @@ def t2_handle() -> Iterator[Any]:
 
             if (refusal := identity_refusal(exc)) is not None:
                 raise click.ClickException(refusal) from exc
+            if (read_only := _board_read_refusal(exc)) is not None:
+                raise click.ClickException(read_only) from exc
         # Narrow to transport/status failures (unreachable/erroring service).
         # Decode/redirect/protocol httpx errors are service-side bugs that
         # should keep their traceback during go-live, not be aliased to a

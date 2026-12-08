@@ -56,6 +56,22 @@ final class Rdr229RenameSeeds {
             .execute();
     }
 
+    /**
+     * The ring row of {@link #ring} without its {@code collection_id}: a name-only write, as a writer that predates RDR-229 makes it. The
+     * table's CHECK (a name and an id are both set or both null) refuses it.
+     */
+    static void ringNameOnly(DSLContext ctx, String tenant, String coll) {
+        String model = PgContainerHelper.collectionModel(ctx, tenant, coll);
+        ctx.insertInto(CANARY_QUERY_RING)
+            .set(CANARY_QUERY_RING.TENANT_ID, tenant)
+            .set(CANARY_QUERY_RING.COLLECTION, coll)
+            .set(CANARY_QUERY_RING.EMBEDDING_MODEL, model)
+            .set(CANARY_QUERY_RING.EMBEDDING_384, vector(384))
+            .set(CANARY_QUERY_RING.VECTOR_DIGEST, new byte[32])
+            .set(CANARY_QUERY_RING.ADDED_AT, OffsetDateTime.now())
+            .execute();
+    }
+
     static void full(DSLContext ctx, String tenant, String coll) {
         PgContainerHelper.insertCollection(ctx, tenant, coll);
         ctx.insertInto(CATALOG_DOCUMENTS, CATALOG_DOCUMENTS.TENANT_ID, CATALOG_DOCUMENTS.TUMBLER,

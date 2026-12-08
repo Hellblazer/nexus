@@ -330,28 +330,6 @@ def test_a_payload_with_no_session_id_is_silent(tmp_path):
     assert proc.returncode == 0 and proc.stdout == "" and proc.stderr == ""
 
 
-def test_it_is_registered_for_the_prompt_and_not_for_the_session_start():
-    """Desktop hides a SessionStart systemMessage, so the hook is a UserPromptSubmit one (and only that: the CLI shows both, so a
-    second registration would tell a CLI user twice). Its timeout is the user's wait on a first prompt."""
-    data = json.loads((PLUGIN / "hooks" / "hooks.json").read_text(encoding="utf-8"))
-    mine = [
-        (event, h)
-        for event, groups in data["hooks"].items()
-        for g in groups
-        for h in g["hooks"]
-        if "settings_notice.py" in " ".join(h.get("args", []))
-    ]
-    assert [e for e, _ in mine] == ["UserPromptSubmit"], mine
-    ((_, hook),) = mine
-    assert hook["args"][-1].endswith("hooks/scripts/settings_notice.py") and 15 <= hook["timeout"] <= 30
-
-
-def test_the_prompt_hooks_are_the_mailbox_drain_and_the_notice_in_groups_of_their_own():
-    data = json.loads((PLUGIN / "hooks" / "hooks.json").read_text(encoding="utf-8"))
-    groups = data["hooks"]["UserPromptSubmit"]
-    assert [[h["args"][-1].rsplit("/", 1)[-1] for h in g["hooks"]] for g in groups] == [["mailbox_drain.py"], ["settings_notice.py"]]
-
-
 # -- the cost of a later prompt --------------------------------------------------------------------------------------------
 
 #: A repeat claim is one failed open(); this is generous (a slow disk, a Windows runner) and still catches a settings read

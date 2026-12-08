@@ -58,6 +58,10 @@ class TestFloorNamedByChangelog:
 
 class TestRequiredEngineVersion:
     def test_pinned_floor_is_current(self) -> None:
+        """The engine floor a client release pins equals the engine its newest
+        released CHANGELOG section names (nexus-9gggv). The release skill's
+        engine-service pin step relies on this being the one check of the value;
+        kept out of the RDR-258 Phase 6 deletions for that reason."""
         # (0,1,5)->(0,1,8) for nexus-x2g1z; ->(0,1,34) for 6.5.0: the client
         # hard-requires catalog-012 (graph-hop `where` — pre-012 engines
         # silently ignore the key, the H2 version-skew failure class) and

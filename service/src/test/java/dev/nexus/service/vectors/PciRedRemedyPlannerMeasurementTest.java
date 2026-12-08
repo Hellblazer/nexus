@@ -1,0 +1,177 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (c) 2026 Hal Hildebrand. All rights reserved.
+package dev.nexus.service.vectors;
+
+import dev.nexus.service.PgContainerHelper;
+import dev.nexus.service.db.Chash;
+import dev.nexus.service.db.PgSession;
+import dev.nexus.service.db.PgSession.PciSettings;
+import dev.nexus.service.db.TenantScope;
+import dev.nexus.service.jooq.binding.Vector;
+import org.jooq.JSONB;
+import org.jooq.impl.DSL;
+import org.junit.jupiter.api.Tag;
+import org.junit.jupiter.api.Test;
+
+import java.sql.Connection;
+import java.util.Arrays;
+import java.util.List;
+import java.util.Locale;
+
+import static dev.nexus.service.jooq.nexus.Tables.CHUNKS;
+
+/**
+ * nexus-enew7 fix round: does the planner use a partial HNSW index built at (32,200) for the canary's query shape, at the sizes
+ * where the router sends a collection to the index (above {@code NX_SEARCH_EXACT_MAX_ROWS}, 20,000 rows by default)? One leaf
+ * per dimension, grown through {@code enew7.planner.sizes}; at each size and each parameter pair an index is built, the
+ * canary ({@link PciCanary}, the same EXPLAIN check production runs) reads it at ef 600, and the index is dropped. Output is
+ * {@code ENEW7-PLANNER} lines: rows, dimensions, (m, ef_construction), build seconds, the canary's reading.
+ *
+ * <p>Data is {@link PciRedFixtureData} seed 7 (the shape of {@link PciRedRemedyMeasurementTest}). Run on the lab host:
+ * {@code scripts/mvnw-leased.sh --lab-run lab-m test -Dtest.excluded.groups= -Dgroups=measurement
+ * -Dtest=PciRedRemedyPlannerMeasurementTest -Dnexus.test.fork.timeout=0}.
+ */
+@Tag("measurement")
+class PciRedRemedyPlannerMeasurementTest extends PciIdIndexSupport {
+
+    static final String ADMIN_ROLE = PgContainerHelper.TEMPLATE_OWNER;
+    static final String ADMIN_PASS = PgContainerHelper.TEMPLATE_OWNER_PASSWORD;
+    static final long SEED = 7;
+    static final double OFF_SHARE = 0.05;
+    static final int EF = 600;
+    static final int QUERIES = 32;
+    static final String SIZES = System.getProperty("enew7.planner.sizes", "20000,50000,110000");
+    static final String PARAMS = System.getProperty("enew7.planner.params", "16:64,32:200");
+    static final String DIMS = System.getProperty("enew7.planner.dims", "768,1024");
+    static final PciSettings ON = new PciSettings(true, B, EF, 16);
+
+    @Override
+    org.testcontainers.containers.PostgreSQLContainer<?> startContainer() throws Exception {
+        var c = PgContainerHelper.startDedicated("8g", 12L * 1024 * 1024 * 1024);
+        try (Connection su = c.createConnection("")) {
+            PgContainerHelper.bootstrapNonSuperuserOwner(su, ADMIN_ROLE, ADMIN_PASS);
+            var cfg = new com.zaxxer.hikari.HikariConfig();
+            cfg.setJdbcUrl(c.getJdbcUrl());
+            cfg.setUsername(ADMIN_ROLE);
+            cfg.setPassword(ADMIN_PASS);
+            cfg.setMaximumPoolSize(2);
+            try (var owner = new com.zaxxer.hikari.HikariDataSource(cfg)) {
+                dev.nexus.service.db.SchemaMigrator.migrate(owner);
+                try (Connection oc = owner.getConnection()) {
+                    PgContainerHelper.installTestObjectsAfterProductSchema(oc);
+                }
+            }
+        }
+        return c;
+    }
+
+    /** The container is discarded; dropping a 110,000 row tenant's partitions waited out five lock retries after a clean run. */
+    @Override
+    void removeTenants() { }
+
+    @Test
+    void measure() throws Exception {
+        for (String d : DIMS.split(",")) {
+            measureDim(Integer.parseInt(d.trim()));
+        }
+    }
+
+    private void measureDim(int dim) throws Exception {
+        String model = dim == 768 ? PciCatalogIntegrationTest.M768 : PciCatalogIntegrationTest.M1024;
+        String column = "embedding_" + dim;
+        String tenant = newTenant("planner" + dim);
+        String collection = "code__" + tenant + "__" + model + "__v1";
+        String leaf = PciCatalogIntegrationTest.leafName(model, tenant);
+        var data = new PciRedFixtureData(dim, SEED);
+        var queries = data.offManifoldQueries(QUERIES, SEED + 1, OFF_SHARE);
+        asSuperuser(su -> {
+            PgContainerHelper.insertCollection(su, tenant, collection, model);
+            return null;
+        });
+        // RDR-229 P4.0 stage B: the search selects by id, so the index measured is the id-predicate one the builder builds
+        long collectionId;
+        try (Connection su = pg.createConnection("")) {
+            collectionId = DSL.using(su, org.jooq.SQLDialect.POSTGRES).select(dev.nexus.service.jooq.nexus.Tables.CATALOG_COLLECTIONS.COLLECTION_ID)
+                .from(dev.nexus.service.jooq.nexus.Tables.CATALOG_COLLECTIONS)
+                .where(dev.nexus.service.jooq.nexus.Tables.CATALOG_COLLECTIONS.TENANT_ID.eq(tenant))
+                .and(dev.nexus.service.jooq.nexus.Tables.CATALOG_COLLECTIONS.NAME.eq(collection))
+                .fetchOne(dev.nexus.service.jooq.nexus.Tables.CATALOG_COLLECTIONS.COLLECTION_ID);
+        }
+        String index = PciCatalog.indexNameById(model, tenant, collectionId);
+        var sweep = PciIndexSweep.create(svcDs, ON);
+        var embedder = new PciRedRemedyIntegrationTest.QueryEmbedder();
+        var repo = new PgVectorRepository(new TenantScope(svcDs), embedder, embedder, sweep,
+            new PciPlanCheck(Integer.MAX_VALUE, (ctx, q) -> ctx.explain(q).plan()));
+        PgSession.overrideSearchExactMaxRowsForTests(100);
+        PgSession.overrideEfSearchFloorForTests(EF);
+        int have = 0;
+        for (String s : SIZES.split(",")) {
+            int size = Integer.parseInt(s.trim());
+            long t0 = System.nanoTime();
+            insert(data, dim, tenant, collection, model, have, size);
+            have = size;
+            try (Connection su = pg.createConnection("")) {
+                su.setAutoCommit(true);
+                for (String table : List.of("chunks", "catalog_documents", "catalog_document_chunks", "catalog_collections")) {
+                    PgContainerHelper.analyzeTable(su, DSL.table(DSL.name("nexus", table)));
+                }
+            }
+            out("rows=%d dim=%d model=%s insert=%.1fs", size, dim, model, secs(t0));
+            for (String pair : PARAMS.split(",")) {
+                int m = Integer.parseInt(pair.split(":")[0]);
+                int efc = Integer.parseInt(pair.split(":")[1]);
+                long t = System.nanoTime();
+                try (Connection su = pg.createConnection("")) {
+                    PgContainerHelper.createBuilderHnswIdIndexConcurrently(su, "nexus", leaf, index, column, collectionId, m, efc);
+                }
+                double build = secs(t);
+                sweep.refresh();
+                var ring = queries.stream().limit(PciCanaryPolicy.MAX_QUERIES)
+                    .map(v -> new PciQueryRingReader.RingEntry(model, v, java.time.OffsetDateTime.now())).toList();
+                var canary = new PciCanary((tg, c) -> ring, repo.canaryStatements(PciRedRemedyIntegrationTest.LATCHED));
+                var reading = canary.run(new PciCanary.Target("nexus." + leaf, tenant, model, collection, index, collectionId), "probe");
+                out("rows=%d dim=%d m=%d efc=%d build=%.1fs ef=%d %s", size, dim, m, efc, build, EF, PciCanary.line(reading));
+                PciRedRemedyIntegrationTest.dropIndexNamed(this, index);
+                sweep.refresh();
+            }
+        }
+        PgSession.resetEfSearchFloorForTests();
+        PgSession.resetSearchExactMaxRowsForTests();
+    }
+
+    private void insert(PciRedFixtureData data, int dim, String tenant, String collection, String model, int from, int to)
+        throws Exception {
+        final int batch = 2000;
+        for (int at = from; at < to; at += batch) {
+            int n = Math.min(batch, to - at);
+            List<float[]> docs = data.documents(n, 1000 + at / batch, 0.5, 0.05);
+            final int base = at;
+            asSuperuser(su -> {
+                String[] hex = new String[n];
+                for (int s = 0; s < n; s += 250) {
+                    var step = su.insertInto(CHUNKS, CHUNKS.TENANT_ID, CHUNKS.COLLECTION, CHUNKS.CHASH, CHUNKS.EMBEDDING_MODEL,
+                        CHUNKS.CHUNK_TEXT, dim == 768 ? CHUNKS.EMBEDDING_768 : CHUNKS.EMBEDDING_1024, CHUNKS.METADATA);
+                    for (int i = s; i < Math.min(n, s + 250); i++) {
+                        hex[i] = Chash.ofText(tenant + "/" + collection + "/" + (base + i)).toHex();
+                        step = step.values(tenant, collection, Chash.fromHex(hex[i]).toBytes(), model, "row " + (base + i),
+                            Vector.of(docs.get(i)), JSONB.jsonb("{}"));
+                    }
+                    step.onConflictDoNothing().execute();
+                }
+                for (int s = 0; s < n; s += 1000) {
+                    PgContainerHelper.ownChunks(su, tenant, collection, Arrays.copyOfRange(hex, s, Math.min(n, s + 1000)));
+                }
+                return null;
+            });
+        }
+        stamp(tenant, collection);
+    }
+
+    private static double secs(long start) {
+        return (System.nanoTime() - start) / 1e9;
+    }
+
+    private static void out(String fmt, Object... args) {
+        System.out.println("ENEW7-PLANNER " + String.format(Locale.ROOT, fmt, args));
+    }
+}

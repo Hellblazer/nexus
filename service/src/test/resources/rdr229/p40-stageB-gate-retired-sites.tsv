@@ -1,0 +1,6 @@
+# RDR-229 P4.0 stage B (nexus-p2m1x.34): census lines of an id group in Rdr229P35cDispositionSitesTest's files that no longer read through the gate,
+# because their read is id-only whatever the gate. One row per census line (file, line as the census gives it, table, name_column, op), with its reason;
+# the test skips exactly these lines, counts them, and fails on a row that names no id-group census line of its files. Linda's ruling 4 (2026-12-06):
+# no class leaves the test's file set; a retired site is listed here.
+file	line	table	name_column	op	reason
+# (none left on the stage B merge tree: the three DepartedWriterSpans sites were the string aliases "collection" of its derived tables, which the A3b chunk branch renamed to a key alias; ruling stageb-shrink-floors, Sam 2026-12-06: was 3, final 0)

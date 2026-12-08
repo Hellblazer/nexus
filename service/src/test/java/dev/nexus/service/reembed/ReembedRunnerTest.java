@@ -445,7 +445,8 @@ class ReembedRunnerTest extends ReembedFixture {
         assertThat(failed.state()).isEqualTo(FAILED);
         assertThat(failed.failureReason()).as("an unregistered target is a failed job, not a profile change")
             .isEqualTo("batch_failed");
-        assertThat(failed.lastError()).contains(fx.tgt());
+        assertThat(failed.lastError()).as("the target's row is gone and the job keeps its id only: the message names it by the stand-in")
+            .contains("is not registered").contains("(deleted collection ");
         assertThat(failed.lastError()).as("refused at the profile check, before any batch: no token note")
             .doesNotContain("tokens may have been billed");
         assertThat(failed.documentsMoved()).isZero();

@@ -672,7 +672,17 @@ class T3Database:
         """
         from nexus.corpus import validate_collection_name  # noqa: PLC0415 — deferred to avoid import cycle / CLI startup cost
         from nexus.catalog.rows.legacy_names import is_conformant_collection_name  # noqa: PLC0415 — deferred to avoid import cycle / CLI startup cost
-        validate_collection_name(name)
+        # The label rule gates the CREATION of a label (RDR-229 item 8: an existing row keeps its label whatever it is), so a
+        # refusal is final only for a collection that does not exist. A legacy collection the engine keeps under a label the
+        # rule now refuses (``retired_no_successor``, ``c<digits>``) opens as it always did (nexus-qkj8a). The probe runs
+        # only on a refusal, so the common path adds no round trip, and its answer is carried to the conformance check below.
+        known_to_exist = False
+        try:
+            validate_collection_name(name)
+        except ValueError:
+            if not self.collection_exists(name):
+                raise
+            known_to_exist = True
 
         if strict is None:
             strict = True
@@ -680,6 +690,7 @@ class T3Database:
         if (
             strict
             and not _bypass_canonical_schema(name)
+            and not known_to_exist
             and not self.collection_exists(name)
             and not is_conformant_collection_name(name)
         ):

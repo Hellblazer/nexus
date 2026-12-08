@@ -25,6 +25,7 @@ import static dev.nexus.service.jooq.nexus.Tables.CHUNKS;
 import static dev.nexus.service.jooq.nexus.Tables.TOPICS;
 import static dev.nexus.service.jooq.nexus.Tables.TOPIC_ASSIGNMENTS;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 /**
@@ -1139,26 +1140,21 @@ class CollectionRegistryFkTest {
     }
 
     // ══════════════════════════════════════════════════════════════════════════
-    // GROUP 12 — CatalogRepository.renameCollection coherent re-home (RDR-164 P3)
+    // GROUP 12 — CatalogRepository.renameCollection on a store the chunks FK still binds (RDR-164 P3, RDR-229 P4.0 stage B)
     //
-    // Position: the chunks FK is ON UPDATE NO ACTION, so a bare
-    // `UPDATE catalog_collections SET name=Y` is blocked while a chunks_384
-    // row still references the old name. Pre-P3 the rename did exactly that
-    // bare UPDATE and this test asserted the resulting FK violation. RDR-164
-    // P3 (bead nexus-77vve) replaced it with the coherent re-home
-    // (INSERT new registry Y → re-home children X→Y → DELETE old registry X),
-    // which never touches catalog_collections.name. The chunks-present case
-    // that used to fail now SUCCEEDS and re-homes the chunk row — this test
-    // now pins that coherent success. RDR-191 Phase 4: chunks_384/768/1024
-    // unified into nexus.chunks; CatalogRepository.COLLECTION_SCOPED_TABLES'
-    // count key collapsed from three ("chunks_384" etc.) to one ("chunks").
+    // Position: the chunks FK is ON UPDATE NO ACTION, so a bare `UPDATE catalog_collections SET name=Y` is
+    // blocked while a chunk row still references the old name. RDR-164 P3 (bead nexus-77vve) replaced the
+    // bare UPDATE with a coherent re-home (INSERT new registry Y, re-home children X to Y, retire old registry
+    // X), which never touched catalog_collections.name; this test pinned that coherent success. RDR-229 P4.0
+    // stage B (nexus-p2m1x.34) retired that name path: a rename is the one-row rename, which runs only past the
+    // gate 3 latch, and the latch comes only after the name-key drop move has removed this FK. So on a store
+    // where the FK still binds (this one: no latch row) the rename is refused naming the latch, and the chunk
+    // and the registry row are where they were: no FK violation, no orphan, no half-moved collection.
+    // RDR-191 Phase 4: chunks_384/768/1024 unified into nexus.chunks.
     // ══════════════════════════════════════════════════════════════════════════
 
     @Test @Order(120)
-    void renameCollection_withChunkRows_reHomesCoherently() throws Exception {
-        // Register a collection, insert a chunk row, then rename the collection. Under the
-        // coherent re-home the chunk row must move from the old name to the new name and the
-        // registry row must move with it — no FK violation, no orphan under the old name.
+    void renameCollection_withChunkRows_beforeTheLatchIsRefused_andLeavesTheChunkAndTheRegistryRowWhereTheyWere() throws Exception {
         String tenant  = "grp12-rename-tenant";
         String oldName = "code__nexus__minilm-l6-v2-384__v1";
         String newName = "code__nexus__minilm-l6-v2-384__v2";
@@ -1172,7 +1168,7 @@ class CollectionRegistryFkTest {
             PgContainerHelper.insertChunk384(ctx, tenant, oldName, chashAscii("grp12chunk1"), vector(384));
         }
 
-        // TenantScope / CatalogRepository via svc role.
+        // TenantScope / CatalogRepository via svc role, behind a real rename guard over a store with no latch row.
         var cfg = new com.zaxxer.hikari.HikariConfig();
         cfg.setJdbcUrl(pg.getJdbcUrl());
         cfg.setUsername(SVC_ROLE);
@@ -1181,38 +1177,33 @@ class CollectionRegistryFkTest {
         cfg.setAutoCommit(true);
         try (var ds = new com.zaxxer.hikari.HikariDataSource(cfg)) {
             TenantScope scope = new TenantScope(ds);
-            var repo = new dev.nexus.service.db.CatalogRepository(scope);
+            var repo = new dev.nexus.service.db.CatalogRepository(scope, dev.nexus.service.datamove.Gate3.never(),
+                new dev.nexus.service.db.RenameGuard(() -> dev.nexus.service.datamove.RenameReadiness.Missing.NAME_KEY_DROP_MOVE,
+                    dev.nexus.service.db.OneRowRename.failClosed()));
 
-            // The coherent re-home succeeds (no FK violation) and reports the moved chunk.
-            var counts = repo.renameCollection(tenant, oldName, newName);
-            assertThat(counts.get("chunks"))
-                .as("the chunks-present case re-homes the chunk row").isEqualTo(1);
-            assertThat(counts.get("catalog_collections_inserted")).as("registry Y inserted").isEqualTo(1);
-            assertThat(counts.get("catalog_collections_superseded"))
-                .as("registry X retired as a superseded tombstone (nexus-cecqy)").isEqualTo(1);
+            assertThatThrownBy(() -> repo.renameCollection(tenant, oldName, newName))
+                .isInstanceOf(dev.nexus.service.db.RenameRefusedException.class)
+                .hasMessageContaining("a collection rename is refused until gate 3 has latched");
         }
 
-        // Verify the move at the SQL layer: chunk + registry under NEW, and under OLD a
-        // superseded tombstone with no chunks (nexus-cecqy — step 3 retires, not deletes).
+        // Verify at the SQL layer: the chunk and the live registry row are under the OLD name, and the new name has no registry row.
         try (Connection su = pg.createConnection("")) {
             DSLContext ctx = DSL.using(su, SQLDialect.POSTGRES);
             int chunksUnderOld = ctx.selectCount().from(CHUNKS)
                 .where(CHUNKS.TENANT_ID.eq(tenant)).and(CHUNKS.COLLECTION.eq(oldName)).fetchOne(0, int.class);
-            assertThat(chunksUnderOld).as("no chunk orphan under old name").isZero();
+            assertThat(chunksUnderOld).as("the chunk is still under the old name").isEqualTo(1);
             int chunksUnderNew = ctx.selectCount().from(CHUNKS)
                 .where(CHUNKS.TENANT_ID.eq(tenant)).and(CHUNKS.COLLECTION.eq(newName)).fetchOne(0, int.class);
-            assertThat(chunksUnderNew).as("chunk re-homed under new name").isEqualTo(1);
-            int oldTombstoned = ctx.selectCount().from(CATALOG_COLLECTIONS)
-                .where(CATALOG_COLLECTIONS.TENANT_ID.eq(tenant))
-                .and(CATALOG_COLLECTIONS.NAME.eq(oldName))
-                .and(CATALOG_COLLECTIONS.SUPERSEDED_BY.eq(newName))
-                .and(CATALOG_COLLECTIONS.SUPERSEDED_AT.isNotNull())
+            assertThat(chunksUnderNew).as("nothing under the new name").isZero();
+            int oldLive = ctx.selectCount().from(CATALOG_COLLECTIONS)
+                .where(CATALOG_COLLECTIONS.TENANT_ID.eq(tenant)).and(CATALOG_COLLECTIONS.NAME.eq(oldName))
+                .and(CATALOG_COLLECTIONS.SUPERSEDED_BY.eq(""))
                 .fetchOne(0, int.class);
-            assertThat(oldTombstoned).as("old registry row retired as a tombstone").isEqualTo(1);
+            assertThat(oldLive).as("the old registry row is live, not a tombstone").isEqualTo(1);
             int newRegistryPresent = ctx.selectCount().from(CATALOG_COLLECTIONS)
                 .where(CATALOG_COLLECTIONS.TENANT_ID.eq(tenant)).and(CATALOG_COLLECTIONS.NAME.eq(newName))
                 .fetchOne(0, int.class);
-            assertThat(newRegistryPresent).as("new registry row present").isEqualTo(1);
+            assertThat(newRegistryPresent).as("no registry row for the new name").isZero();
         }
     }
 

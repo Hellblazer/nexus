@@ -28,7 +28,6 @@ MCP_JSONS = {
     "conexus": REPO_ROOT / "conexus" / ".mcp.json",
     "sn": REPO_ROOT / "sn" / ".mcp.json",
 }
-SEQ_SCRIPT = REPO_ROOT / "conexus" / "mcp" / "sequential_thinking.py"
 
 #: Commands a stdio server may name. Each is a real executable on Windows
 #: (uv.exe, uvx.exe, and the nx console-script .exe shims), so Claude Code
@@ -106,30 +105,6 @@ def test_the_shape_check_rejects_the_old_forms(command: str) -> None:
 def test_context7_is_the_hosted_http_endpoint() -> None:
     cfg = json.loads(MCP_JSONS["sn"].read_text())["context7"]
     assert cfg == {"type": "http", "url": CONTEXT7_URL, "alwaysLoad": True}
-
-
-@pytest.mark.parametrize(
-    ("server", "program", "always_load"),
-    [("nexus", "nx-mcp", None), ("nexus-catalog", "nx-mcp-catalog", False)],
-)
-def test_the_nexus_servers_start_through_the_launcher(server: str, program: str, always_load: bool | None) -> None:
-    """RDR-228 Phase 1 Step 4: the hardened uv form, the launcher, one program.
-    With the CLI absent the launcher serves a stand-in; a bare `nx-mcp` entry
-    failed to start."""
-    cfg = json.loads(MCP_JSONS["conexus"].read_text())[server]
-    assert cfg == {
-        "command": "uv",
-        "args": [*SEQ_ARGS[:-1], "${CLAUDE_PLUGIN_ROOT}/launch/nx_launch.py", program],
-        **({} if always_load is None else {"alwaysLoad": always_load}),
-    }
-    assert (REPO_ROOT / "conexus" / "launch" / "nx_launch.py").is_file()
-
-
-def test_sequential_thinking_launch_argv() -> None:
-    cfg = json.loads(MCP_JSONS["conexus"].read_text())["sequential-thinking"]
-    assert cfg["command"] == "uv"
-    assert cfg["args"] == SEQ_ARGS
-    assert SEQ_SCRIPT.is_file()
 
 
 def _rpc(proc: subprocess.Popen, message: dict) -> dict | None:

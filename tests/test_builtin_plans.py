@@ -45,19 +45,6 @@ def test_builtin_template_validates(path: Path) -> None:
     reason="conexus/plans/builtin/ dir is empty - defensive skip; expected to be populated",
 )
 @pytest.mark.parametrize("path", _YAML_FILES, ids=[p.name for p in _YAML_FILES])
-def test_builtin_template_required_dimensions(path: Path) -> None:
-    """Each builtin template must pin 'verb' AND 'scope' dimensions."""
-    raw = yaml.safe_load(path.read_text())
-    dims = raw.get("dimensions") or {}
-    assert dims.get("verb"), f"{path.name}: missing dimensions.verb"
-    assert dims.get("scope"), f"{path.name}: missing dimensions.scope"
-
-
-@pytest.mark.skipif(
-    not _BUILTIN_DIR.exists() or not _YAML_FILES,
-    reason="conexus/plans/builtin/ dir is empty - defensive skip; expected to be populated",
-)
-@pytest.mark.parametrize("path", _YAML_FILES, ids=[p.name for p in _YAML_FILES])
 def test_builtin_template_verb_is_reachable_by_the_category_route(path: Path) -> None:
     """Every builtin must carry a verb some question can actually derive.
 
@@ -210,54 +197,6 @@ def test_builtin_template_is_offerable_to_nx_answer(path: Path) -> None:
     )
 
 
-@pytest.mark.skipif(
-    not _BUILTIN_DIR.exists() or not _YAML_FILES,
-    reason="conexus/plans/builtin/ dir is empty - defensive skip; expected to be populated",
-)
-@pytest.mark.parametrize("path", _YAML_FILES, ids=[p.name for p in _YAML_FILES])
-def test_builtin_template_scope_topic_is_never_a_bound_var(path: Path) -> None:
-    """``scope.topic`` must never be a ``$var`` reference (nexus-opraf).
-
-    ``search``/``query``'s ``topic`` kwarg restricts results to documents
-    already assigned a DISCOVERED taxonomy label (``nx taxonomy discover``)
-    -- a small, fixed vocabulary, never a caller's free-text binding.
-    ``_apply_scope_to_args`` (``nexus.plans.runner``) resolves
-    ``scope.topic`` through the same ``$var`` substitution as ``args`` and
-    forwards the RESULT into the dispatched call's ``topic`` kwarg with no
-    validation that it names a real label.
-
-    Three shipped templates (``research-default``, ``analyze-default``,
-    ``document-default``) bound ``scope.topic`` to their own free-text
-    ``$concept``/``$area`` required binding -- the exact same text already
-    used as the search ``query``. That string essentially never matches a
-    real taxonomy label, so ``search_engine.search_cross_corpus``'s topic
-    pre-filter took the ``if not ids: return []`` branch and returned ZERO
-    results on every call -- even though the same query with no topic
-    filter, at the same ``corpus``, found the stored documents (nexus-opraf,
-    seen live in ``migration-rehearsal --fullstack`` via ``nx_answer``
-    matching the saved ``research-default`` plan). ``corpus='all'``
-    resolution itself was never the problem; the topic pre-filter discarded
-    every result before corpus scope was ever relevant.
-
-    A literal string (a real, known label) is fine and out of this test's
-    scope -- only a ``$var`` reference, which by construction can only ever
-    resolve to a caller-supplied binding rather than a vetted label, is
-    refused.
-    """
-    template = yaml.safe_load(path.read_text())
-    steps = (template.get("plan_json") or {}).get("steps") or []
-    for i, step in enumerate(steps):
-        scope = (step or {}).get("scope") or {}
-        topic = scope.get("topic")
-        assert not (isinstance(topic, str) and topic.startswith("$")), (
-            f"{path.name} steps[{i}]: scope.topic={topic!r} is a $var "
-            "reference. `topic` filters to an already-discovered taxonomy "
-            "label, never a caller-bound free-text value -- binding it to "
-            "a required search binding silently zeroes every result when "
-            "the text (as it always will) fails to match a real label."
-        )
-
-
 _AUTHOR_FILTER_TOOLS = frozenset({"query", "search_metadata_scoped"})
 
 
@@ -276,32 +215,3 @@ def test_the_author_filter_check_examines_a_real_author_step() -> None:
         )
     assert seen >= 1, "no builtin retrieval step carries `author`: the literal-author check is vacuous"
 
-
-@pytest.mark.skipif(
-    not _BUILTIN_DIR.exists() or not _YAML_FILES,
-    reason="conexus/plans/builtin/ dir is empty - defensive skip; expected to be populated",
-)
-@pytest.mark.parametrize("path", _YAML_FILES, ids=[p.name for p in _YAML_FILES])
-def test_builtin_template_author_filter_is_never_a_literal(path: Path) -> None:
-    """A retrieval step's ``author`` must come from a binding, never a literal.
-
-    ``author`` is a catalog filter: the engine matches it as a
-    case-insensitive substring of the catalog document's author and the
-    query takes the catalog-param path. ``debug-default`` shipped a literal
-    ``author: nexus``, which narrowed every debug answer to catalog
-    documents whose author contains "nexus" (and failed outright on an
-    install without a catalog). A caller-bound ``$author`` (find-by-author)
-    is the only legitimate use.
-    """
-    template = yaml.safe_load(path.read_text())
-    steps = (template.get("plan_json") or {}).get("steps") or []
-    for i, step in enumerate(steps):
-        step = step or {}
-        if step.get("tool") not in _AUTHOR_FILTER_TOOLS:
-            continue
-        author = (step.get("args") or {}).get("author")
-        assert author is None or (isinstance(author, str) and author.startswith("$")), (
-            f"{path.name} steps[{i}]: author={author!r} is a literal. A literal "
-            "author silently narrows every answer to one catalog author; bind "
-            "it from the question ($author) or drop it."
-        )

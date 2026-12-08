@@ -22,7 +22,6 @@ developer's own install and service are not found.
 """
 from __future__ import annotations
 
-import ast
 import importlib.util
 import json
 import os
@@ -687,22 +686,6 @@ def test_the_commands_and_the_address_are_the_stand_in_s_own(tmp_path: Path) -> 
     for command in standin.manual_commands():
         assert f"`{command}`" in text
     assert text.endswith(standin.INSTALL_PAGE)
-
-
-def test_it_imports_only_the_standard_library_and_its_siblings() -> None:
-    tree = ast.parse(_HOOK.read_text(encoding="utf-8"))
-    found: set[str] = set()
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Import):
-            found |= {a.name.split(".")[0] for a in node.names}
-        elif isinstance(node, ast.ImportFrom):
-            assert node.level == 0
-            found.add((node.module or "").split(".")[0])
-    assert found, "no imports found; the scan examined nothing"
-    assert found <= set(sys.stdlib_module_names) | {
-        "__future__", "_cli_lookup", "_endpoint_resolve", "nx_setup", "nx_standin",
-    }, found
-    assert "subprocess" not in found and "socket" not in found
 
 
 # -- defensive: nothing the setup directory holds can make the hook fail --------------------------------

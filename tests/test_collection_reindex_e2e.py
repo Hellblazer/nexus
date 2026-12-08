@@ -121,6 +121,45 @@ def _quarantined_ids(db, sibling: str) -> set[str]:
         return set()
 
 
+def _index_and_quarantine_orphans(runner: CliRunner, db, tmp_path: Path, corpus: str) -> tuple[str, str, list[str]]:
+    """Index a real doc into *corpus*, seed three orphan chunks into its collection and move them into the quarantine
+    sibling the way ``nx index repo``/``nx t3 gc`` do. Returns (collection, sibling, the orphans' chashes), the sibling
+    asserted to hold exactly them."""
+    import hashlib
+    from datetime import UTC, datetime, timedelta
+
+    import nexus.catalog.chunk_quarantine as cq
+    from tests._chunk_seed import seed_chunks_direct
+    from tests._reapable_age import age_chunks_past_grace
+
+    md = tmp_path / f"{corpus}.md"
+    md.write_text(
+        "# Reindex Quarantine Doc\n\n"
+        "Rendezvous hashing picks the node with the highest score for a key, "
+        "so adding a node moves only the keys that node now wins.\n"
+    )
+    idx = runner.invoke(main, ["index", "md", str(md), "--corpus", corpus])
+    assert idx.exit_code == 0, idx.output
+    docs = documents_by_file_path(str(md.resolve()))
+    assert len(docs) == 1, docs
+    collection = docs[0].physical_collection
+    assert collection
+    sibling = cq.quarantine_collection_name(collection)
+
+    orphans = [hashlib.sha256(f"{collection}:rf87b-orphan:{i}".encode()).hexdigest() for i in range(3)]
+    seed_chunks_direct(
+        collection, ids=orphans,
+        documents=[f"orphan text {i}, owned by no catalog document\n" for i in range(len(orphans))],
+        metadatas=[{"chunk_text_hash": h, "title": f"orphan_{i}.md:1-1"} for i, h in enumerate(orphans)],
+    )
+    age_chunks_past_grace(collection)
+    long_ago = (datetime.now(UTC) - timedelta(days=100)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    moved = cq.quarantine_orphans_serverside(db, collection, sibling, long_ago)
+    assert moved is not None and moved[0] == len(orphans), moved
+    assert _quarantined_ids(db, sibling) == set(orphans), "setup: the orphans sit in the sibling"
+    return collection, sibling, orphans
+
+
 @pytest.mark.scenario
 def test_collection_reindex_leaves_the_origins_quarantine_rows_and_delete_takes_them(
     t2_service_env, tmp_path: Path,
@@ -134,47 +173,29 @@ def test_collection_reindex_leaves_the_origins_quarantine_rows_and_delete_takes_
     Setup: index a real doc, seed orphan chunks into the same collection and move them
     into the quarantine sibling the way ``nx index repo``/``nx t3 gc`` do. After the
     reindex the sibling must still hold exactly those chashes. Non-vacuity: the control
-    ``nx collection delete`` on the same name must take the rows, so a pass cannot be
-    "the engine never deletes quarantine".
+    ``nx collection delete`` on a SECOND origin set up the same way (no reindex) must take
+    its rows, so a pass cannot be "the engine never deletes quarantine".
+
+    RDR-229 P3.5c / P4.0: a fresh store has latched gate 3, and a quarantine row names its
+    origin by collection id. The reindexed name is a NEW collection (a new id), so the rows
+    the reindex kept are tagged with the old incarnation's id and a delete of the new one
+    no longer takes them; the control therefore runs on an origin that was not reindexed.
     """
-    import hashlib
-
-    import nexus.catalog.chunk_quarantine as cq
     import nexus.db.http_vector_client as hvc
-    from tests._chunk_seed import seed_chunks_direct
-    from tests._reapable_age import age_chunks_past_grace
 
-    md = tmp_path / "reindex-quarantine-e2e.md"
-    md.write_text(
-        "# Reindex Quarantine Doc\n\n"
-        "Rendezvous hashing picks the node with the highest score for a key, "
-        "so adding a node moves only the keys that node now wins.\n"
-    )
     runner = CliRunner()
-    idx = runner.invoke(main, ["index", "md", str(md), "--corpus", "rfq87breindex"])
-    assert idx.exit_code == 0, idx.output
-    docs = documents_by_file_path(str(md.resolve()))
-    assert len(docs) == 1, docs
-    collection = docs[0].physical_collection
-    assert collection
-
     db = hvc.HttpVectorClient(tenant=t2_service_env)
-    sibling = cq.quarantine_collection_name(collection)
 
-    orphans = [hashlib.sha256(f"{collection}:rf87b-orphan:{i}".encode()).hexdigest() for i in range(3)]
-    seed_chunks_direct(
-        collection, ids=orphans,
-        documents=[f"orphan text {i}, owned by no catalog document\n" for i in range(len(orphans))],
-        metadatas=[{"chunk_text_hash": h, "title": f"orphan_{i}.md:1-1"} for i, h in enumerate(orphans)],
+    # Control first, on its own origin: a delete takes the origin's quarantine rows.
+    control, control_sibling, _ = _index_and_quarantine_orphans(runner, db, tmp_path, "rfq87bcontrol")
+    delete = runner.invoke(main, ["collection", "delete", control, "--yes"])
+    assert delete.exit_code == 0, (delete.exception, delete.output)
+    assert _quarantined_ids(db, control_sibling) == set(), (
+        "control: nx collection delete takes the origin's quarantine rows, so the reindex "
+        "assertion below is not satisfied by an engine that never deletes them"
     )
-    age_chunks_past_grace(collection)
-    from datetime import UTC, datetime, timedelta
 
-    long_ago = (datetime.now(UTC) - timedelta(days=100)).strftime("%Y-%m-%dT%H:%M:%SZ")
-    moved = cq.quarantine_orphans_serverside(db, collection, sibling, long_ago)
-    assert moved is not None and moved[0] == len(orphans), moved
-    assert _quarantined_ids(db, sibling) == set(orphans), "setup: the orphans sit in the sibling"
-
+    collection, sibling, orphans = _index_and_quarantine_orphans(runner, db, tmp_path, "rfq87breindex")
     reindex = runner.invoke(main, ["collection", "reindex", collection])
     assert reindex.exit_code == 0, (reindex.exception, reindex.output)
     assert "-> 0 chunks" not in reindex.output, reindex.output
@@ -184,10 +205,65 @@ def test_collection_reindex_leaves_the_origins_quarantine_rows_and_delete_takes_
         f"the sibling {sibling!r} now holds {sorted(_quarantined_ids(db, sibling))}"
     )
 
-    # Control: the same engine, asked to delete the name WITHOUT keep_quarantine, takes them.
+
+_KEPT_ROWS_REASON = (
+    "kept quarantine rows keep the old origin_collection_id after reindex "
+    "(pre-existing on latched installs; fix tracked on nexus-p2m1x.34)"
+)
+
+
+def _reindexed_with_kept_rows(t2_service_env, tmp_path: Path, corpus: str):
+    """An origin whose orphans sit in its quarantine sibling, reindexed (keep_quarantine=True). Returns
+    (runner, db, collection, sibling, orphans); the kept rows are asserted to be there."""
+    import nexus.db.http_vector_client as hvc
+
+    runner = CliRunner()
+    db = hvc.HttpVectorClient(tenant=t2_service_env)
+    collection, sibling, orphans = _index_and_quarantine_orphans(runner, db, tmp_path, corpus)
+    reindex = runner.invoke(main, ["collection", "reindex", collection])
+    assert reindex.exit_code == 0, (reindex.exception, reindex.output)
+    assert _quarantined_ids(db, sibling) == set(orphans), "setup: the reindex kept the origin's quarantine rows"
+    return runner, db, collection, sibling, orphans
+
+
+@pytest.mark.xfail(strict=True, raises=AssertionError, reason=_KEPT_ROWS_REASON)
+def test_a_delete_of_the_reindexed_name_takes_the_rows_the_reindex_kept(t2_service_env, tmp_path: Path) -> None:
+    """The reindexed name is a new collection (a new id) and the rows ``keep_quarantine`` kept still name the old id as their
+    origin, so a delete of the name does not find them. After the fix the delete takes them, as it does for an origin that was
+    never reindexed (the control in the test above); strict, so the fix flips this test."""
+    runner, db, collection, sibling, _orphans = _reindexed_with_kept_rows(t2_service_env, tmp_path, "rfq87bkeptdel")
     delete = runner.invoke(main, ["collection", "delete", collection, "--yes"])
     assert delete.exit_code == 0, (delete.exception, delete.output)
     assert _quarantined_ids(db, sibling) == set(), (
-        "control: nx collection delete takes the origin's quarantine rows, so the reindex "
-        "assertion above is not satisfied by an engine that never deletes them"
+        f"a delete of the reindexed name left the rows the reindex kept in {sibling!r}: {sorted(_quarantined_ids(db, sibling))}"
+    )
+
+
+@pytest.mark.xfail(strict=True, raises=AssertionError, reason=_KEPT_ROWS_REASON)
+def test_a_restore_into_the_reindexed_collection_finds_the_rows_the_reindex_kept(t2_service_env, tmp_path: Path) -> None:
+    """After a reindex, the new incarnation re-references one of the kept chashes (the chunk is written again and a manifest row
+    names it). The engine's re-reference restore must find the kept row and take it out of the sibling; today it reads the row's
+    old origin id and leaves it. Strict, so the fix flips this test."""
+    from nexus.catalog.chunk_quarantine import restore_rereferenced_serverside
+    from tests._catalog_fixture_ops import ActiveCatalog
+    from tests._chunk_seed import seed_chunks_direct
+
+    _runner, db, collection, sibling, orphans = _reindexed_with_kept_rows(t2_service_env, tmp_path, "rfq87bkeptrest")
+    healed = orphans[0]
+    seed_chunks_direct(
+        collection, ids=[healed], documents=["orphan text 0, owned by no catalog document\n"],
+        metadatas=[{"chunk_text_hash": healed, "title": "orphan_0.md:1-1"}],
+    )
+    cat = ActiveCatalog()
+    owner = cat.register_owner("rfq87b-kept-restore", "curator", repo_hash="")
+    tumbler = str(cat.register(
+        owner, "healed.md", content_type="text", file_path=f"/tmp/{collection}/healed.md",
+        physical_collection=collection, chunk_count=1,
+    ))
+    cat.write_manifest(tumbler, [{"chash": healed, "position": 0}], collection=collection)
+
+    restored = restore_rereferenced_serverside(db, sibling, collection)
+    assert restored == 1 and healed not in _quarantined_ids(db, sibling), (
+        f"the restore into the reindexed collection took {restored} row(s); the sibling still holds "
+        f"{sorted(_quarantined_ids(db, sibling))}"
     )

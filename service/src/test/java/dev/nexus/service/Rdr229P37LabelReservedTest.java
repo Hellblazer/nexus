@@ -328,8 +328,10 @@ class Rdr229P37LabelReservedTest {
                 PgContainerHelper.insertChunks(ctx, tenant, a, List.of(chash), List.of("t"), List.of(new float[384]), List.of(Map.of()));
                 // the state a one-row rename A to B leaves: the chunk still named A, under B's id; A has no registry row of its own
                 long idB = Rdr229RenameChecks.registryId(ctx, tenant, b);
-                ctx.update(dev.nexus.service.jooq.nexus.Tables.CHUNKS).set(dev.nexus.service.jooq.nexus.Tables.CHUNKS.COLLECTION_ID, idB)
-                    .where(dev.nexus.service.jooq.nexus.Tables.CHUNKS.TENANT_ID.eq(tenant)).and(dev.nexus.service.jooq.nexus.Tables.CHUNKS.COLLECTION.eq(a)).execute();
+                // the W-B trigger (vectors-090) would move the name with the id; this is the state a one-row rename leaves
+                P31CheckReplay.withNameFromIdTriggerOff(ctx, "chunks", () -> ctx.update(dev.nexus.service.jooq.nexus.Tables.CHUNKS)
+                    .set(dev.nexus.service.jooq.nexus.Tables.CHUNKS.COLLECTION_ID, idB)
+                    .where(dev.nexus.service.jooq.nexus.Tables.CHUNKS.TENANT_ID.eq(tenant)).and(dev.nexus.service.jooq.nexus.Tables.CHUNKS.COLLECTION.eq(a)).execute());
                 // a registry row with no row of its own can exist only once the name keys are gone (the drop move's effect, as ImportTestEnv#startOneRow does it)
                 var keys = new java.util.ArrayList<>(dev.nexus.service.datamove.NameKeyDropMove.NAME_KEYS);
                 keys.add(dev.nexus.service.datamove.NameKeyDropMove.QUEUE_KEY);

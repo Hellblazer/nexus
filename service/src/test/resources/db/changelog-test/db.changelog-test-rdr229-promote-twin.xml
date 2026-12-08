@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+    RDR-229 P4.1 Phase 0 (nexus-p2m1x.35, P41-0): ALTER TABLE ${table} ADD CONSTRAINT ${index} PRIMARY KEY USING INDEX ${index}, the id twin
+    becoming the table's primary key under its own name (design section 2: so IdUniqueIndexPass and the census, which look the twin up by name,
+    still find it). jOOQ has no USING INDEX form. Run by Rdr229PostDropSchemaFixture with ${table} as nexus.<table> and ${index} a validated
+    identifier. runAlways, bookkeeping in its own table.
+-->
+<databaseChangeLog
+    xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+    xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+        http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-4.4.xsd">
+
+    <changeSet id="rdr229-promote-twin" author="nexus-p2m1x.35" runAlways="true">
+        <sql>ALTER TABLE ${table} ADD CONSTRAINT ${index} PRIMARY KEY USING INDEX ${index}</sql>
+    </changeSet>
+</databaseChangeLog>

@@ -62,7 +62,8 @@ final class PciReindexPolicy {
     /**
      * The install reference for {@code dimension}: the median bytes per row over the anchors in
      * {@code anchorsAtDimension} whose origin is {@code built} (an adopted anchor is a snapshot of an index of unknown
-     * age, not a build figure). The caller passes the anchors of this install's indexes at that dimension; an anchor
+     * age, not a build figure) and that has no {@code build} parameters (an index rebuilt at stronger ones is bigger per row at
+     * some dimensions, and is not the default build the reference stands for). The caller passes the anchors of this install's indexes at that dimension; an anchor
      * with no rows or no bytes carries no ratio and is skipped. With none left, {@link #FALLBACK_BYTES_PER_ROW} at
      * {@link #FALLBACK_DIMENSION}, and empty at any other dimension (the rule that needs it is then inactive).
      *
@@ -72,7 +73,8 @@ final class PciReindexPolicy {
     static OptionalDouble installReference(int dimension, Collection<PciCatalog.Anchor> anchorsAtDimension) {
         List<Double> perRow = new ArrayList<>();
         for (PciCatalog.Anchor a : anchorsAtDimension) {
-            if (PciCatalog.ORIGIN_BUILT.equals(a.origin()) && a.rows() > 0 && a.bytes() > 0) {
+            // A graph the engine rebuilt at other parameters (nexus-enew7) is not a default build's size.
+            if (PciCatalog.ORIGIN_BUILT.equals(a.origin()) && a.rows() > 0 && a.bytes() > 0 && a.buildParams() == null) {
                 perRow.add((double) a.bytes() / a.rows());
             }
         }
@@ -105,22 +107,45 @@ final class PciReindexPolicy {
      * @param reference      the install reference (bytes per row) for the index's dimension, for an adopted anchor
      * @param redQueries     {@link PciQueryRing#queryIds} of the queries that read red in the canary's latest run when it
      *                       was red, or null: what a {@code red_unfixed} in the anchor is compared with
+     * @param canaryReason   {@link PciCanary.Result#reason} of the canary's latest result (set for an unmeasured one), or null.
+     *                       {@code index_not_used} covers two causes, told apart by {@code canaryDetail}; any other reason is
+     *                       an unmeasured index for a cause that is not the planner's
+     * @param canaryDetail   {@link PciCanary.Result#detail} of that result, or null: {@link PciCanary#ROUTED_EXACT} when the router
+     *                       sent the statement exact (the index is healthy and was not walked), otherwise for
+     *                       {@code index_not_used} the plan's top node, which is the planner skipping the index
      */
     record Candidate(String name, String collection, int dimension, PciCatalog.Anchor anchor, long bytes, long rows,
                      long writtenSince, OptionalLong previousRows, boolean bulkPending, PciCanary.State canary,
                      int canaryQueries, Instant lastRedReindexAt, boolean backedOff, OptionalDouble reference,
-                     java.util.List<String> redQueries) {
+                     java.util.List<String> redQueries, String canaryReason, String canaryDetail) {
+        Candidate(String name, String collection, int dimension, PciCatalog.Anchor anchor, long bytes, long rows,
+                  long writtenSince, OptionalLong previousRows, boolean bulkPending, PciCanary.State canary,
+                  int canaryQueries, Instant lastRedReindexAt, boolean backedOff, OptionalDouble reference,
+                  java.util.List<String> redQueries, String canaryReason) {
+            this(name, collection, dimension, anchor, bytes, rows, writtenSince, previousRows, bulkPending, canary,
+                canaryQueries, lastRedReindexAt, backedOff, reference, redQueries, canaryReason, null);
+        }
+
+        Candidate(String name, String collection, int dimension, PciCatalog.Anchor anchor, long bytes, long rows,
+                  long writtenSince, OptionalLong previousRows, boolean bulkPending, PciCanary.State canary,
+                  int canaryQueries, Instant lastRedReindexAt, boolean backedOff, OptionalDouble reference,
+                  java.util.List<String> redQueries) {
+            this(name, collection, dimension, anchor, bytes, rows, writtenSince, previousRows, bulkPending, canary,
+                canaryQueries, lastRedReindexAt, backedOff, reference, redQueries, null, null);
+        }
+
         Candidate(String name, String collection, int dimension, PciCatalog.Anchor anchor, long bytes, long rows,
                   long writtenSince, OptionalLong previousRows, boolean bulkPending, PciCanary.State canary,
                   int canaryQueries, Instant lastRedReindexAt, boolean backedOff, OptionalDouble reference) {
             this(name, collection, dimension, anchor, bytes, rows, writtenSince, previousRows, bulkPending, canary,
-                canaryQueries, lastRedReindexAt, backedOff, reference, null);
+                canaryQueries, lastRedReindexAt, backedOff, reference, null, null, null);
         }
     }
 
     /**
      * The trigger that fires for {@code c} at {@code now}, if any; a pure function of its arguments. When several fire
-     * the label is the first of: bulk delete (its VACUUM must not be lost), red canary, deletes since build, size.
+     * the label is the first of: bulk delete (its VACUUM must not be lost), red canary, rebuild rollback, deletes since
+     * build, size.
      * An index with no rows has nothing to rebuild, and a backed-off one waits for its retry time, whatever the rules say.
      */
     static Optional<PciReconcilePlanner.Trigger> trigger(Candidate c, Instant now) {
@@ -132,6 +157,9 @@ final class PciReindexPolicy {
         }
         if (redCanary(c, now)) {
             return Optional.of(PciReconcilePlanner.Trigger.RED_CANARY);
+        }
+        if (rollbackOwed(c, now)) {
+            return Optional.of(PciReconcilePlanner.Trigger.REBUILD_ROLLBACK);
         }
         if (deletesSinceBuild(c)) {
             return Optional.of(PciReconcilePlanner.Trigger.DELETES_SINCE_BUILD);
@@ -178,6 +206,31 @@ final class PciReindexPolicy {
             || !now.isBefore(c.lastRedReindexAt().plus(RED_REINDEX_MIN_INTERVAL));
     }
 
+    /**
+     * The remedy's rebuild stands (the anchor's {@code build} is the policy's target) and the canary reads the index unused
+     * ({@code unmeasured index_not_used}): the rollback the remedy ran after that rebuild did not land (a lock timeout, a lost
+     * connection, an ended pass, or the engine restarted between the two), so every search over the collection scans. The
+     * rollback is tried again, under the red-canary trigger's own limits: a day since the anchor's {@code built_at} and since the
+     * engine's last red-canary attempt on this index, which {@link PciReindexPhase} resets on every attempt, whether it lands or not.
+     * No hold is read: a failed rollback may have written none (an ended pass writes nothing), and one it wrote does not matter. An
+     * index with an {@code exact_route} is unmeasured for that reason, not this one, and neither is one the router sends exact
+     * under {@code NX_SEARCH_EXACT_MAX_ROWS} (the canary reads {@code index_not_used} with detail {@code routed_exact}): its
+     * (32,200) graph is healthy and only unwalked, and a rollback would throw it away.
+     */
+    static boolean rollbackOwed(Candidate c, Instant now) {
+        PciRedRemedyPolicy.Choice choice = PciRedRemedyPolicy.current();
+        if (choice.remedy() != PciRedRemedyPolicy.Remedy.REBUILD || c.canary() != PciCanary.State.UNMEASURED
+            || !PciCanary.INDEX_NOT_USED.equals(c.canaryReason()) || PciCanary.ROUTED_EXACT.equals(c.canaryDetail())
+            || c.anchor().exactRoute() != null
+            || !choice.rebuildAt().equals(c.anchor().buildParams())) {
+            return false;
+        }
+        if (now.isBefore(c.anchor().builtAt().plus(RED_REINDEX_MIN_INTERVAL))) {
+            return false;
+        }
+        return c.lastRedReindexAt() == null || !now.isBefore(c.lastRedReindexAt().plus(RED_REINDEX_MIN_INTERVAL));
+    }
+
     /** The collection's rows have grown by this fraction since a {@code red_unfixed} was recorded, and it no longer holds. */
     static final int RED_UNFIXED_GROWTH_PERCENT = 10;
 
@@ -187,16 +240,38 @@ final class PciReindexPolicy {
      * that reads red in the canary's latest run ({@code redQueries}, never empty) is among the ones the field lists, and
      * the collection's rows have not grown by {@value #RED_UNFIXED_GROWTH_PERCENT}% or more since. The window of the
      * newest ten queries moves with every new search, so the red set can shrink (the oldest red query left it) while the
-     * graph is the same: that keeps the hold. A red query the field does not list is a new cause and lifts it.
+     * graph is the same: that keeps the hold. A red query the field does not list is a new cause and lifts it, except under
+     * the reason {@link PciRedRemedy#ROLLED_BACK}: that hold says the planner does not use the remedy's index at this size, which
+     * a new red query does not change, so only growth (or a rebuild) lifts it.
      * Growth is read from {@code rows}, the uncapped count the deletes rule also divides by ({@code PciReconciler}'s
      * reading: retaken at least every 24 h, and sooner on a delete, an update or a size that could change a verdict),
      * against the count recorded at the red. A rebuild, a new red query or that growth lifts it; a green run clears it.
      */
     static boolean redUnfixedHolds(PciCatalog.Anchor anchor, java.util.List<String> redQueries, long rows) {
         PciCatalog.RedUnfixed red = anchor.redUnfixed();
+        if (remedyDue(anchor, red)) {
+            return false;
+        }
         return red != null && anchor.relfilenode() != null && anchor.relfilenode() == red.relfilenode()
-            && redQueries != null && !redQueries.isEmpty() && red.queries().containsAll(redQueries)
+            && redQueries != null && !redQueries.isEmpty()
+            && (red.queries().containsAll(redQueries) || plannerSkipsRemedy(red))
             && rows * 100 < red.rows() * (100 + RED_UNFIXED_GROWTH_PERCENT);
+    }
+
+    /** The hold records that the remedy's rebuild was unused by the planner and rolled back: a fact about the size, not the queries. */
+    private static boolean plannerSkipsRemedy(PciCatalog.RedUnfixed red) {
+        return red.reason() != null && red.reason().startsWith(PciRedRemedy.ROLLED_BACK);
+    }
+
+    /**
+     * A remedy is configured ({@link PciRedRemedyPolicy}) and the index's {@code red_unfixed} predates it: the anchor records no
+     * remedy outcome (no rebuild's {@code build}, no {@code exact_route}, no reason). The hold lifts until the remedy records an outcome (a reason, a build or a route), and the 24 hour floor still gates retries, so the red-canary
+     * REINDEX the remedy runs inside can happen; the remedy's own outcome, written by that run, holds it again. With no remedy
+     * configured this is false and the hold is what it always was.
+     */
+    private static boolean remedyDue(PciCatalog.Anchor anchor, PciCatalog.RedUnfixed red) {
+        return red != null && PciRedRemedyPolicy.current().remedy() != PciRedRemedyPolicy.Remedy.NONE
+            && anchor.buildParams() == null && anchor.exactRoute() == null && red.reason() == null;
     }
 
     /** {@code max(0, anchor.rows + written_since - rows_now)} is at least {@link #DELETES_SINCE_BUILD_FRACTION} of the rows. */

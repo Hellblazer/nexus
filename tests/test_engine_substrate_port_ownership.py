@@ -126,6 +126,7 @@ class _Harness:
         setattr_in(monkeypatch, sub, "tempfile.mkdtemp", _fake_mkdtemp)
         monkeypatch.setattr(sub, "sweep_stale_substrate_clusters", lambda **_kw: sub.SweepResult())
         monkeypatch.setattr(sub, "_boot_semaphore_slot", contextlib.nullcontext)
+        monkeypatch.setattr(sub, "_wait_past_boot_floor", lambda _port: None)  # the fake engines only accept a connect
         monkeypatch.setattr(sub, "jar_freshness_skip_reason", lambda *_a, **_kw: None)
         monkeypatch.setattr(sub, "_pg_bin_resolved", tmp_path)
         monkeypatch.setattr(sub, "_read_postmaster_pid", lambda _pgdata: 313131)

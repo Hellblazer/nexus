@@ -37,6 +37,8 @@ public final class RenameRefusedException extends RuntimeException {
                 + "the restart is the missing condition";
             case LATCH_ROW_MISSING -> "a collection rename is refused: the rename readiness says the name-key drop move is complete but "
                 + "this install has no gate 3 latch row (as after a partial restore); the latch row is the missing condition";
+            case GATE3_LATCH -> "a collection rename is refused until gate 3 has latched on this install: there is no name-path rename, "
+                + "and the one-row rename runs only past the latch; the latch is the missing condition";
             case NONE -> "";
         };
     }
@@ -46,7 +48,7 @@ public final class RenameRefusedException extends RuntimeException {
         return missing;
     }
 
-    /** The wire value of {@code missing}: {@code name_key_drop_move}, {@code p35b_list_missing}, {@code restart}, {@code readiness_unreadable}, {@code p35c_readers_absent} or {@code latch_row_missing}. */
+    /** The wire value of {@code missing}: {@code name_key_drop_move}, {@code p35b_list_missing}, {@code restart}, {@code readiness_unreadable}, {@code p35c_readers_absent}, {@code latch_row_missing} or {@code gate3_latch}. */
     public String wireValue() {
         return wireValue(missing);
     }
@@ -60,6 +62,7 @@ public final class RenameRefusedException extends RuntimeException {
             case READINESS_UNREADABLE -> "readiness_unreadable";
             case P35C_READERS_ABSENT -> "p35c_readers_absent";
             case LATCH_ROW_MISSING -> "latch_row_missing";
+            case GATE3_LATCH -> "gate3_latch";
             case NONE -> "";
         };
     }

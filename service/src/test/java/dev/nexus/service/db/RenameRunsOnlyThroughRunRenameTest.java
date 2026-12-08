@@ -16,7 +16,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 /**
  * RDR-229 P3.5a (linda, R-A; bead nexus-p2m1x.23): no code outside {@code RenameGuard.runRename} takes the rename path. A source scan
- * of {@code src/main}: each of the six label-changing primitives (the catalog's {@code renameCollectionTxn}, and the chash, taxonomy,
+ * of {@code src/main}: each of the six label-changing primitives (the catalog's {@code renameOneRow}, and the chash, taxonomy,
  * telemetry, aspects and highlights renames) opens its transaction only through one {@code runRename} call, so its name body (the
  * lambda that rewrites the name columns) is reachable only from there; no method outside the guard decides a rename; and the old
  * entry checks are gone. The scan fails when it finds fewer than the six primitives.
@@ -27,7 +27,7 @@ class RenameRunsOnlyThroughRunRenameTest {
 
     /** {@code file, method name}: the primitives, each the one place its store's name columns are rewritten by a rename. */
     private static final String[][] PRIMITIVES = {
-        {"db/CatalogRepository.java", "renameCollectionTxn"},
+        {"db/CatalogRepository.java", "renameOneRow"},
         {"db/ChashRepository.java", "renameCollection"},
         {"db/TaxonomyRepository.java", "renameCollection"},
         {"db/TelemetryRepository.java", "renameCollection"},
@@ -253,14 +253,29 @@ class RenameRunsOnlyThroughRunRenameTest {
         }
         java.util.Map<String, Integer> allowed = allowlist("src/test/resources/rename-name-write-allowlist.txt");
         // The telemetry rename's two name writes (search_telemetry, hook_failures) went into the generic helper TelemetryRepository.retag
-        // (RDR-229 P3.5c: retagged by id), whose .set(<field parameter>, ...) the column scan cannot see: 10 became 8. They stay covered by
-        // the pin that retag is declared once and called only inside runRename.
-        assertThat(inside).as("the primitives' own name writes, inside runRename: exact").isEqualTo(8);
-        NameWrites retag = writes(Pattern.compile("\\bretag\\("), code(MAIN.resolve("dev/nexus/service/db/TelemetryRepository.java")));
-        assertThat(retag.inside()).as("TelemetryRepository.retag is called by the rename's two tables, inside its runRename call").isEqualTo(2);
-        assertThat(retag.outside().keySet()).as("and nowhere else: the one text outside runRename is its own declaration")
-            .hasSize(1).allMatch(site -> site.contains("DSLContext ctx"));
-        assertThat(outside.values().stream().mapToInt(Integer::intValue).sum()).as("sites outside runRename: exact").isEqualTo(39);
+        // (RDR-229 P3.5c: retagged by id), whose .set(<field parameter>, ...) the column scan cannot see: 10 became 8, and 7 once the catalog's name body was
+        // retired (P4.0 stage B: the catalog rename is the one-row rename only, CatalogRepository.renameOneRow). The per-store name bodies are deleted
+        // (stage B, dead-body cleanup), retag with them; the pin below is that it is gone. 7 became 2 when the taxonomy writers went id-only (A3b,
+        // RDR-229 P4.1: the topic and assignment re-home writes named no name column any more) and the aspects and telemetry name bodies were
+        // deleted, and then 2 became 0 when ChashRepository.renameCollection's name body (its chunk and manifest re-home) was: no name write is left
+        // inside a runRename call.
+        // 38 outside sites became 28 with the merge of the taxonomy writers' id-only conversion (A3b, nexus-p2m1x.35: the TaxonomyRepository and
+        // TaxonomyCentroidRepository name writes are gone, 9 sites, and their allowlist lines with them) and the document move's highlight re-key
+        // (CatalogMoves, 1 site, no longer writes the name).
+        // 39 outside sites became 38 when the catalog's re-home went id-only (bcf0cc9e51): rehomeCollection's per-table
+        // .set(t.collection(), target) is gone, and its allowlist line with it; the rows move by .set(t.collectionId(), targetId) alone.
+        // 22 became 21 when the combined write's chunk upsert stopped writing the name (P4.0 stage B round 4, nexus-p2m1x.34): its
+        // .set(ch.collection(), excluded) is gone, and its allowlist line with it.
+        // 21 became 18 when the manifest insert and the re-home's manifest UPDATE stopped naming catalog_document_chunks.collection (A3b,
+        // nexus-p2m1x.35): the insert's two conflict-arm .set(CATALOG_DOCUMENT_CHUNKS.COLLECTION, EX_CHK_COLL) and the re-home's .set(..., tgt) are gone,
+        // 3 sites, and their two allowlist lines with them.
+        // 18 became 15 when the document move's three name writes (completeMove: catalog_documents.physical_collection, document_aspects.collection,
+        // document_highlights.collection) went id-only, so the move runs on both sides of the P4.1 drop (nexus-p2m1x.34): the W-B triggers fill the
+        // names while the columns exist. Three sites, and their three allowlist lines with them.
+        assertThat(inside).as("the primitives' own name writes, inside runRename: exact").isEqualTo(0);
+        assertThat(code(MAIN.resolve("dev/nexus/service/db/TelemetryRepository.java"))).as("the telemetry name body's helper is deleted with the body")
+            .doesNotContain("retag(");
+        assertThat(outside.values().stream().mapToInt(Integer::intValue).sum()).as("sites outside runRename: exact").isEqualTo(15);
         assertThat(unlisted(outside, allowed)).as("a name-column write outside runRename that is not on the allowlist").isEmpty();
     }
 
@@ -292,10 +307,10 @@ class RenameRunsOnlyThroughRunRenameTest {
                 w.outside().forEach((site, count) -> found.put(f.getFileName() + " | " + site, count));
             }
         }
-        // 20 on the name path's side, plus one in P3.7's one-row body: CollectionOneRowRename.apply's tombstone repoint, .set(CATALOG_COLLECTIONS.SUPERSEDED_BY,
+        // 18 on the name path's side (the catalog's name body and CollectionRename were retired in P4.0 stage B: 20 became 18), plus one in P3.7's one-row body: CollectionOneRowRename.apply's tombstone repoint, .set(CATALOG_COLLECTIONS.SUPERSEDED_BY,
         // newName) (listed in retire-write-allowlist.txt with its reason). The body runs only inside runRename's one-row branch (see
         // theOneRowBodyIsReachedOnlyThroughRenameGuardOneRow), so the write is inside runRename's transaction though not inside its lexical call.
-        assertThat(total).as("retirement-column writes: exact").isEqualTo(21);
+        assertThat(total).as("retirement-column writes: exact").isEqualTo(19);
         assertThat(found).as("the one-row body's one retirement write, by file and site: it is the only one in CollectionOneRowRename.java")
             .containsEntry("CollectionOneRowRename.java | .set(CATALOG_COLLECTIONS.SUPERSEDED_BY, newName)", 1);
         assertThat(found.keySet().stream().filter(k -> k.startsWith("CollectionOneRowRename.java | ")).count()).isEqualTo(1);
@@ -306,7 +321,7 @@ class RenameRunsOnlyThroughRunRenameTest {
     /**
      * The aspect task bodies name their collection in a JSON field, which the column scan cannot see: {@code AspectTaskRefs.rewriteCollection}
      * and its per-document form are called, outside runRename, only by the document move and rehome (a move changes no label), and
-     * inside it by the catalog rename and the aspects rename.
+     * from the one-row body, which runs inside runRename's one-row branch.
      */
     @Test
     void theAspectTaskRewriteIsCalledInsideRunRenameOrByTheMovesOnly() throws Exception {
@@ -330,7 +345,7 @@ class RenameRunsOnlyThroughRunRenameTest {
                 }
             }
         }
-        assertThat(inside).as("the catalog rename's and the aspects rename's own calls: exact").isEqualTo(2);
+        assertThat(inside).as("no call inside a runRename call: the aspects rename's name body is deleted and the catalog's is in the one-row body, listed below").isEqualTo(0);
         // CatalogRepository.java=2: the document move (rewriteCollectionForDoc) and the rehome (rewriteCollection), neither changes a label.
         // CollectionOneRowRename.java=1: apply's rewriteCollection(ctx, tenant, oldName, newName), the one-row rename's own rewrite of the queued tasks; the body is
         // reached only through RenameGuard.oneRow inside runRename's one-row branch (theOneRowBodyIsReachedOnlyThroughRenameGuardOneRow), so it is inside runRename's
@@ -491,7 +506,7 @@ class RenameRunsOnlyThroughRunRenameTest {
     @Test
     void theCatalogRenameTransactionIsCalledFromTheOutcomeMethodOnly() throws Exception {
         String src = code(MAIN.resolve("dev/nexus/service/db/CatalogRepository.java"));
-        var calls = Pattern.compile("renameCollectionTxn\\(").matcher(src);
+        var calls = Pattern.compile("renameOneRow\\(").matcher(src);
         int n = 0;
         while (calls.find()) n++;
         assertThat(n).as("the definition and its one call").isEqualTo(2);
@@ -500,6 +515,6 @@ class RenameRunsOnlyThroughRunRenameTest {
         assertThat(overload).as("the overload that takes the requested source id").isGreaterThan(0);
         int paren = src.indexOf('(', overload);
         int brace = src.indexOf('{', paren + balanced(src, paren, '(', ')').length() - 1);
-        assertThat(balanced(src, brace, '{', '}')).contains("renameCollectionTxn(");
+        assertThat(balanced(src, brace, '{', '}')).contains("renameOneRow(");
     }
 }

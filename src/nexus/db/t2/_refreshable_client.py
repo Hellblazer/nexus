@@ -67,11 +67,14 @@ import structlog
 # against a future local-redefinition drift.
 from nexus._log_safe_url import log_endpoint
 from nexus.collection_errors import (
+    RetiredNoSuccessorError,
     chunk_key_refused_error_from_body,
     label_reserved_error_from_body,
+    retired_no_successor_error_from_body,
     superseded_write_error_from_body,
 )
 from nexus.db.client_identity import client_identity_headers
+from nexus.db.engine_reasons import BOOT_FLOOR_REASON
 from nexus.db.t2.bearer_transport import bearer_httpx_kwargs as _bearer_httpx_kwargs
 from nexus.identity.token_header import request_with_identity, superseded_from_response
 from nexus.db import gateway_hold
@@ -81,6 +84,8 @@ from nexus.db.gateway_backoff import (
     _GATEWAY_RETRY_CODES,
     _GATEWAY_RETRY_SLEEPS,
     _is_embed_server_side_write_path,
+    boot_floor_is_permanent,
+    boot_floor_schedule,
 )
 from nexus.rate_brake import DEADLINE_OUTCOME_HEADER, parse_retry_after
 from nexus.db.service_endpoint import (
@@ -524,6 +529,16 @@ def _numeric_timeout(value: Any) -> float | None:
         return float(value)
     read = getattr(value, "read", None)
     return float(read) if isinstance(read, (int, float)) else None
+
+
+class _RetiredNoSuccessorHttpError(RetiredNoSuccessorError, httpx.HTTPStatusError):
+    """:class:`RetiredNoSuccessorError` as this transport raises it: also the ``httpx.HTTPStatusError`` this 409 was
+    before the type existed, with its ``request`` and ``response``, so a caller that recovers from a 409 by catching the
+    status error (or a ``VectorServiceError``) still does, and the CLI boundary sees the specific type."""
+
+    def __init__(self, typed: RetiredNoSuccessorError, failure: httpx.HTTPStatusError) -> None:
+        RetiredNoSuccessorError.__init__(self, typed.name, typed.collection_id, engine_body=typed.engine_body)
+        httpx.HTTPStatusError.__init__(self, str(typed), request=failure.request, response=failure.response)
 
 
 class RefreshableHttpStoreMixin:
@@ -1313,7 +1328,12 @@ class RefreshableHttpStoreMixin:
         """
         embed_write_path = _is_embed_server_side_write_path(path, kwargs.get("json"))
         slept_until: float | None = None
-        for i, delay in enumerate((*_GATEWAY_RETRY_SLEEPS, None)):
+        schedule: tuple[float | None, ...] = (*_GATEWAY_RETRY_SLEEPS, None)
+        on_floor_schedule = False   # RDR-229 P4.0: a boot_floor 503 swaps in the longer, Retry-After-paced schedule once
+        i = -1   # the index into schedule, and the attempt count the log lines show less one
+        while True:
+            i += 1
+            delay = schedule[i]
             # nexus-v1929: another process's 503 holds this one too, before every send.
             hold_url = getattr(self, "_base_url", "")
             if not isinstance(hold_url, str):
@@ -1334,6 +1354,15 @@ class RefreshableHttpStoreMixin:
             try:
                 result = self._request_once(method, path, **kwargs)
             except httpx.HTTPStatusError as exc:
+                reason = gateway_hold.reason_from_body(_response_body(exc.response)) if exc.response.status_code == 503 else None
+                if reason == BOOT_FLOOR_REASON and boot_floor_is_permanent(_response_body(exc.response)):
+                    raise   # RDR-229 P4.0: the engine names a cause no wait lifts (pg_background); the typed error carries it to the CLI
+                if reason == BOOT_FLOOR_REASON and not on_floor_schedule:
+                    # RDR-229 P4.0: the engine is serving migration-only for a bounded while; keep asking at its Retry-After.
+                    schedule = boot_floor_schedule(parse_retry_after(exc.response.headers))
+                    on_floor_schedule, i = True, 0
+                    delay = schedule[0]
+                    _log.warning("refreshable_http_store.boot_floor_wait", store=type(self).__name__, path=path, note="engine boot floor: waiting for it to lift")
                 if exc.response.status_code not in _GATEWAY_RETRY_CODES or delay is None:
                     raise
                 floored = exc.response.status_code == 504 and embed_write_path
@@ -1347,7 +1376,7 @@ class RefreshableHttpStoreMixin:
                         sleep_s,
                         retry_after=parse_retry_after(exc.response.headers),
                         url=hold_url,
-                        reason=gateway_hold.reason_from_body(_response_body(exc.response)),
+                        reason=reason,
                     )
                 hook_left = _hook_deadline_left()
                 if hook_left is not None and sleep_s >= hook_left:
@@ -1374,7 +1403,6 @@ class RefreshableHttpStoreMixin:
             else:
                 gateway_hold.record_success(url=hold_url)
                 return result
-        raise AssertionError("unreachable")  # loop always returns or raises
 
     def _request_once(self, method: str, path: str, **kwargs: Any) -> Any:
         """One HTTP round-trip against the CURRENTLY resolved base_url.
@@ -1436,8 +1464,8 @@ class RefreshableHttpStoreMixin:
         # nexus-mp8ys, nexus-i15oc: the engine refused a write to a retired collection
         # name: a chunk write (the combined write_many / append / append_many), or a
         # taxonomy, aspect, highlight or aspect-queue write. Typed, naming the
-        # successor. It is not an HTTPStatusError, so neither retry ladder in
-        # this mixin (both key on that type) can resend it.
+        # successor. The superseded and label_reserved types are not HTTPStatusErrors, and the retired
+        # no-successor one is a 409 that no ladder retries (both key on 502/503/504 and request_in_flight), so none is resent.
         if resp.status_code == 422:
             # nexus-6pfgb.66 (RDR-236 Phase 4): the engine refused chunk metadata keys on a chunk write
             # (append, append_many, write_many). Typed and final, like the 409s below: not an HTTPStatusError.
@@ -1454,6 +1482,12 @@ class RefreshableHttpStoreMixin:
                 superseded = None
             if superseded is not None:
                 raise superseded from failure
+            try:
+                retired = retired_no_successor_error_from_body(409, resp.json())
+            except Exception:  # noqa: BLE001 — an unreadable body is never this error; the generic 409 stands
+                retired = None
+            if retired is not None:  # RDR-229 R7: retired with no successor; a 409 either way, so no retry ladder resends it
+                raise _RetiredNoSuccessorHttpError(retired, failure) from failure
             try:
                 reserved = label_reserved_error_from_body(409, resp.json())
             except Exception:  # noqa: BLE001 — an unreadable body is never this error; the generic 409 stands

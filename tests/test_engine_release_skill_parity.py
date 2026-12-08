@@ -38,10 +38,14 @@ of.
 from __future__ import annotations
 
 import re
+import subprocess
 from pathlib import Path
 
+import check_engine_release_floor as gate
 import pytest
 import yaml
+
+from nexus.engine_version import REQUIRED_ENGINE_VERSION
 
 REPO_ROOT = Path(__file__).parent.parent
 RUN_SH = REPO_ROOT / "tests" / "e2e" / "migration-rehearsal" / "run.sh"
@@ -116,11 +120,6 @@ def _prescribed_flags() -> set[str]:
 
 
 # ── Non-vacuity ─────────────────────────────────────────────────────────────
-
-
-def test_both_files_exist() -> None:
-    assert RUN_SH.is_file(), f"harness moved: {RUN_SH}"
-    assert SKILL.is_file(), f"skill moved: {SKILL}"
 
 
 def test_parsers_are_not_vacuous() -> None:
@@ -352,57 +351,51 @@ def test_governance_doc_states_the_one_engine_rule(doc: str) -> None:
     )
 
 
-def test_the_pin_currency_gate_exists_and_is_wired_into_the_release_workflow() -> None:
-    """The directive is only as strong as the check that enforces it.
+def _git(cwd: Path, *args: str) -> None:
+    subprocess.run(["git", "-C", str(cwd), "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", *args], check=True,
+                   capture_output=True, text=True)
 
-    Three things must hold together: the gate implements the pin direction, the
-    release workflow runs the gate, and the checkout fetches full history (without
-    which the gate sees no tags — it fails closed by design, so missing tag
-    history breaks every release rather than passing vacuously, but either way the
-    release is not protected as intended).
 
-    nexus-dhs30 / gap 5 (T2 [22511]): the checkout does NOT use `fetch-tags: true`
-    — on a shallow checkout that flag does not deliver tags whose commits sit
-    outside the fetched history, so release.yml deliberately uses
-    `fetch-depth: 0` (full history, which does bring every tag) instead. A prior
-    version of this assertion substring-matched `"fetch-tags: true" in wf` and
-    was satisfied by the explanatory COMMENT stating the opposite ("fetch-depth:
-    0, NOT fetch-tags") — a purely textual match that a fetch-depth regression
-    would not have caught. This parses the actual checkout step's `with:` block
-    instead of substring-matching prose.
-    """
-    gate_src = (REPO_ROOT / "scripts" / "check_engine_release_floor.py").read_text(encoding="utf-8")
-    assert "def check_pin_currency" in gate_src
-    assert "def newest_published_engine" in gate_src
+def _remote_with_engine_tags(tmp_path: Path, *tags: str) -> Path:
+    """A remote whose engine tags sit on its FIRST commit, with two commits after it (so a depth-1 clone cannot reach them)."""
+    remote = tmp_path / "remote"
+    remote.mkdir()
+    _git(remote, "init", "-q", "-b", "main")
+    (remote / "f").write_text("1")
+    _git(remote, "add", "f")
+    _git(remote, "commit", "-q", "-m", "one")
+    for tag in tags:
+        _git(remote, "tag", tag)
+    for n in ("2", "3"):
+        (remote / "f").write_text(n)
+        _git(remote, "commit", "-q", "-am", n)
+    return remote
 
-    wf_path = REPO_ROOT / ".github" / "workflows" / "release.yml"
-    wf_text = wf_path.read_text(encoding="utf-8")
-    assert "check_engine_release_floor.py" in wf_text, "release workflow no longer runs the gate"
 
-    wf = yaml.safe_load(wf_text)
-    publish_steps = wf["jobs"]["publish"]["steps"]
-    checkout_steps = [
-        step for step in publish_steps if step.get("uses", "").startswith("actions/checkout@")
-    ]
-    assert checkout_steps, "release.yml publish job no longer has an actions/checkout step"
-    checkout_with = checkout_steps[0].get("with", {})
+def test_the_pin_currency_gate_needs_full_history_and_release_yml_checks_out_with_it(tmp_path: Path) -> None:
+    """The gate reads engine-service-v* tags from the checkout it runs in. Run it against a full clone and against a
+    depth-1 clone (what actions/checkout makes by default) of the same remote: the full one sees the pinned tag and
+    passes, one with a newer unpinned tag fails, the shallow one sees no tag and fails CLOSED (exit 2), never green.
+    Then the only thing only Actions can run: release.yml's publish checkout must ask for full history."""
+    pinned = "engine-service-v" + ".".join(str(p) for p in REQUIRED_ENGINE_VERSION)
+    newer = "engine-service-v" + ".".join(str(p) for p in (*REQUIRED_ENGINE_VERSION[:-1], REQUIRED_ENGINE_VERSION[-1] + 1))
+    remote = _remote_with_engine_tags(tmp_path, pinned)
+    full, shallow = tmp_path / "full", tmp_path / "shallow"
+    subprocess.run(["git", "clone", "-q", remote.as_uri(), str(full)], check=True, capture_output=True)
+    subprocess.run(["git", "clone", "-q", "--depth", "1", remote.as_uri(), str(shallow)], check=True, capture_output=True)
+    assert gate.check_pin_currency(gate.newest_published_engine(full)) == 0
+    assert gate.check_pin_currency(gate.newest_published_engine(shallow)) == 2, "a checkout with no tags must fail closed"
+    _git(remote, "tag", newer)
+    ahead = tmp_path / "ahead"
+    subprocess.run(["git", "clone", "-q", remote.as_uri(), str(ahead)], check=True, capture_output=True)
+    assert gate.check_pin_currency(gate.newest_published_engine(ahead)) == 1, "a published but unpinned engine tag fails"
 
-    assert checkout_with.get("fetch-depth") == 0, (
-        "release.yml checkout must set fetch-depth: 0 (full history) or the "
-        "pin-currency half cannot see any engine-service-v* tag whose commit "
-        f"sits outside a shallow fetch; got with: {checkout_with!r}"
-    )
-    # Kill-control for the exact bug this test replaces: a shallow checkout
-    # (fetch-depth left at its default of 1) plus `fetch-tags: true` looks
-    # tag-aware but is NOT — see nexus-dhs30 in the comment above the
-    # checkout step in release.yml. Assert the flag is genuinely absent so a
-    # future edit cannot silently swap the working fetch-depth: 0 config for
-    # this look-alike, broken one.
-    assert "fetch-tags" not in checkout_with, (
-        "release.yml checkout sets fetch-tags, which on a non-full-history "
-        "checkout does NOT reliably deliver engine-service-v* tags (nexus-dhs30) "
-        "— use fetch-depth: 0 instead, not fetch-tags: true"
-    )
+    wf = yaml.safe_load((REPO_ROOT / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8"))
+    steps = wf["jobs"]["publish"]["steps"]
+    checkout = next(s for s in steps if s.get("uses", "").startswith("actions/checkout@"))
+    assert checkout.get("with", {}).get("fetch-depth") == 0, "the publish checkout must fetch full history, or the gate sees no tags"
+    assert "fetch-tags" not in checkout.get("with", {}), "fetch-tags does not deliver tags outside a shallow history (nexus-dhs30)"
+    assert any("check_engine_release_floor.py" in s.get("run", "") for s in steps), "the publish job no longer runs the gate"
 
 
 @pytest.mark.parametrize("doc", GOVERNANCE_DOCS)

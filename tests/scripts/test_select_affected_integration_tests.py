@@ -193,19 +193,19 @@ def test_cli_all(tree: pathlib.Path) -> None:
     assert len(out.splitlines()) == 3
 
 
-def test_script_is_stdlib_only() -> None:
-    """ci.yml runs it under the runner's bare python3, before any uv sync."""
-    allowed = set(sys.stdlib_module_names) | {"__future__"}
-    tree = ast.parse(SCRIPT.read_text())
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Import):
-            names = [a.name for a in node.names]
-        elif isinstance(node, ast.ImportFrom) and node.level == 0:
-            names = [node.module or ""]
-        else:
-            continue
-        for n in names:
-            assert n.split(".")[0] in allowed, n
+def test_the_script_runs_under_a_bare_interpreter_with_no_site_packages(tree: pathlib.Path) -> None:
+    """ci.yml runs it under the runner's bare python3, before any uv sync: ``-I -S`` leaves no site-packages
+    and no current directory on sys.path, so a third-party (or nexus) import on the path the run takes would raise."""
+    for args, stdin, expected in (
+        (["--all"], "", 3),
+        ([], "src/nexus/other.py\n", 1),
+    ):
+        done = subprocess.run(
+            [sys.executable, "-I", "-S", str(SCRIPT), "--repo", str(tree), *args],
+            input=stdin, capture_output=True, text=True, cwd=tree,
+        )
+        assert done.returncode == 0, done.stderr
+        assert len(done.stdout.splitlines()) == expected, done.stdout
 
 
 def test_ci_mark_expression_matches_the_nightly_gate() -> None:

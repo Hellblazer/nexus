@@ -170,6 +170,12 @@ def test_scratch_search_shape_parity_live(service, _token_env):
 
 _TELEMETRY_ALLOW: frozenset[str] = frozenset()
 
+# From gate 3 a relevance-log row names its collection by id (RDR-229 P3.5c,
+# TelemetryRepository.putHistoryCollection). The engine fixtures wait past the
+# boot floor since P4.0, so the store is latched, and a row logged against a
+# collection the registry does not hold carries no id: it adds pre_id = true.
+_ORACLE_RELEVANCE_ROW_PRE_ID: frozenset[str] = _ORACLE_RELEVANCE_ROW | {"pre_id"}
+
 
 def test_telemetry_relevance_shape_parity_live(service, _token_env):
     from nexus.db.t2.http_telemetry_store import HttpTelemetryStore
@@ -186,9 +192,11 @@ def test_telemetry_relevance_shape_parity_live(service, _token_env):
         r_rows = http.get_relevance_log(limit=1)
         assert r_rows
         _assert_shape(
-            r_rows[0], _ORACLE_RELEVANCE_ROW, _TELEMETRY_ALLOW,
+            r_rows[0], _ORACLE_RELEVANCE_ROW_PRE_ID, _TELEMETRY_ALLOW,
             "telemetry.get_relevance_log",
         )
+        assert r_rows[0]["pre_id"] is True, r_rows[0]
+        assert r_rows[0]["collection"] == "knowledge__shape", r_rows[0]
     finally:
         http.close()
 

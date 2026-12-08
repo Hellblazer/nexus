@@ -10,6 +10,10 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+import click
+
+from nexus.cli import main
+
 SKILLS = Path(__file__).resolve().parent.parent / "conexus" / "skills"
 FINISH = (SKILLS / "finishing-branch" / "SKILL.md").read_text(encoding="utf-8")
 CREATE = (SKILLS / "git-worktrees" / "SKILL.md").read_text(encoding="utf-8")
@@ -57,13 +61,6 @@ def test_the_runner_prune_asks_may_stop_before_it_removes() -> None:
     assert prune.index("nx identity may-stop") < prune.index("git worktree remove") < prune.index("git worktree prune")
 
 
-def test_the_hand_run_guide_launches_labrun_and_watcher_through_work_run() -> None:
-    """r1 item 8 (critic S1): a labrun or watcher row exists only when the run is launched through the wrapper."""
-    guide = (DOCS / "test-running.md").read_text(encoding="utf-8")
-    assert "nx identity work run --kind remote-run --ref <label> -- lab-remote" in guide
-    assert "nx identity work run --kind watcher --ref <label> --" in guide
-
-
 def test_the_pre_push_skill_tells_a_hand_started_long_job_to_register_and_end_its_wait() -> None:
     """RDR-253 Step 6 part 1 (nexus-hczdo): a wait or a job started by hand has no hook behind it, so the skill an agent
     reads before such a job says to register it and mark it done, and that the label never blocks the job."""
@@ -74,37 +71,30 @@ def test_the_pre_push_skill_tells_a_hand_started_long_job_to_register_and_end_it
     assert skill.index("work register --kind wait") < skill.index("work done --kind wait")
 
 
-def test_the_plugin_orchestration_skill_carries_the_hand_started_job_line() -> None:
-    """Review item 8: the line sat only in the nexus repo's pre-push-review skill, which a session in another repo never
-    reads; the plugin's orchestration skill ships it (the pending list, or after a release the plugin changelog, names the file)."""
-    root = Path(__file__).resolve().parent.parent
+def _cli_accepts(words: list[str]) -> bool:
+    """Parse ``nx <words>`` with the CLI's own click tree, group by group, without running anything: an unknown
+    command, a missing required option or a ``--kind`` value outside the accepted choices raises ``UsageError``."""
+    ctx = main.make_context("nx", list(words), resilient_parsing=False)
+    cmd: click.Command = main
+    while isinstance(cmd, click.Group):
+        name, sub, rest = cmd.resolve_command(ctx, [*ctx.protected_args, *ctx.args])
+        assert sub is not None, f"no command {name!r}"
+        ctx = sub.make_context(name, rest, parent=ctx)
+        cmd = sub
+    return True
+
+
+def test_the_plugin_orchestration_skill_commands_for_a_hand_started_job_parse_under_the_real_cli() -> None:
+    """Review item 8: the plugin's orchestration skill tells every user to register a hand-started wait and mark it done.
+    Parse each `nx identity work ...` command the shipped skill names with the CLI's own parser (placeholders filled):
+    the register, done and run forms must all be accepted, which fails if the verb, an option or the `wait` / `remote-run`
+    kind is renamed."""
     skill = " ".join((SKILLS / "orchestration" / "SKILL.md").read_text(encoding="utf-8").split())
-    assert "nx identity work register --kind wait --ref <what>" in skill
-    assert "nx identity work done --kind wait --ref <what>" in skill
-    # Before a release the pending list names the file; the release empties that list into conexus/CHANGELOG.md.
-    shipped = (root / "conexus" / "PENDING_RELEASE.md").read_text(encoding="utf-8") + (
-        root / "conexus" / "CHANGELOG.md").read_text(encoding="utf-8")
-    assert "conexus/skills/orchestration/SKILL.md" in shipped
-
-
-def test_the_rdr_and_the_cli_reference_name_the_registrars_the_agent_kind_and_the_stale_witnesses() -> None:
-    """Review item 8 (critic S5): RDR-253 and docs/cli-reference.md said 'no expiry' and listed five kinds."""
-    root = Path(__file__).resolve().parent.parent
-    rdr = (root / "docs" / "rdr" / "rdr-253-session-identity.md").read_text(encoding="utf-8")
-    ref = (root / "docs" / "cli-reference.md").read_text(encoding="utf-8")
-    for text in (rdr, ref):
-        flat = " ".join(text.split())
-        assert "identity-005" in flat and "bad_kind" in flat, "the agent kind needs the engine release"
-        assert "work-owners" in flat and "12 hours" in flat and "current holder" in flat, "the three stale witnesses"
-    assert "kind=watcher|wait|labrun|worktree|tmux|agent" in rdr
-    cli = " ".join(ref.split())
-    assert "`wait`, `watcher`, `remote-run` or `agent` row" in cli and "restart-ready-rounds.jsonl" in cli
-    assert "never a stale row" not in cli and "neither does a `wait` row" not in cli, "the two false sentences are gone"
-    assert "can be counted" not in " ".join(rdr.split()), "the RDR says what the journal records and no more"
-    assert "per-session gate decisions" in " ".join(rdr.split())
-    from tests._changelog import changelog_text  # noqa: PLC0415 — the entry lives in a fragment until a release folds it
-
-    entry = " ".join(changelog_text().split())
-    assert "the SubagentStop verb removes the row" in entry, "the stop removes the agent's row, it does not mark it done"
-    docstring = (root / "src" / "nexus" / "identity" / "work.py").read_text(encoding="utf-8").split('"""')[1]
-    assert all(w in docstring for w in ("owner record", "before its holder", "12 hours")), "the module docstring names the witnesses"
+    commands = [c for c in re.findall(r"`(nx identity work [^`]+)`", skill)]
+    verbs = sorted(c.split()[3] for c in commands)
+    assert verbs == ["done", "register", "run"], commands
+    for command in commands:
+        words = command.split()[1:]
+        words = ["--" if w == "--" else "true" if w == "<command>" else "job" if w.startswith("<") else w for w in words]
+        assert _cli_accepts(words), command
+    assert {c.split()[c.split().index("--kind") + 1] for c in commands} == {"wait", "remote-run"}

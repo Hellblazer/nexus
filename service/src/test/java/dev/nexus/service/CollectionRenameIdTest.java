@@ -6,6 +6,7 @@ import dev.nexus.service.db.CatalogMoves;
 import dev.nexus.service.db.CatalogRepository;
 import dev.nexus.service.db.ChashRepository;
 import dev.nexus.service.db.CollectionIds;
+import dev.nexus.service.db.RenameRefusedException;
 import dev.nexus.service.db.TenantScope;
 import org.jooq.DSLContext;
 import org.jooq.Field;
@@ -42,16 +43,17 @@ import static dev.nexus.service.jooq.nexus.Tables.TAXONOMY_META;
 import static dev.nexus.service.jooq.nexus.Tables.TOPICS;
 import static dev.nexus.service.jooq.nexus.Tables.TOPIC_ASSIGNMENTS;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
- * RDR-229 P3.1 stage 2b (nexus-p2m1x.17), catalog family: a name-path rename, a re-home, the chash rename and the
- * curator moves give every row they rewrite the id of the registry row the name now points at.
+ * RDR-229 P3.1 stage 2b (nexus-p2m1x.17), catalog family: a re-home and the curator moves give every row they rewrite the id of the registry row the
+ * name now points at; a rename keeps every row's id.
  *
- * <p>The bead's test: "a name-path rename gives every rewritten row, and the collection's chunk_orphaned_at rows,
- * the new registry row's id." The check is one invariant, run after each operation over every table the writers
- * touch: no row's id disagrees with the registry row of its own name. The rows the chunk foreign keys carry (the
- * manifest, the topic assignments, chunk_orphaned_at) are the case that a plain UPDATE of {@code chunks.collection}
- * would leave behind, so each seed holds one.
+ * <p>The bead's test was: "a name-path rename gives every rewritten row, and the collection's chunk_orphaned_at rows, the new registry row's id."
+ * P4.0 stage B (nexus-p2m1x.34) retired the name path, so the rename the class runs is the one-row rename on a latched store, and the same bead's
+ * invariant reads the other way: the registry row keeps its id, so every row of every table the writers touch (the manifest, the topic assignments
+ * and chunk_orphaned_at, which the chunk foreign keys carried, among them) still carries it and none is rewritten. The re-home's check is one
+ * invariant, run after it over every table the writers touch: no row's id disagrees with the registry row of its own name.
  */
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class CollectionRenameIdTest {
@@ -111,9 +113,12 @@ class CollectionRenameIdTest {
         cfg.setMaximumPoolSize(4);
         cfg.setAutoCommit(true);
         svcDs = new com.zaxxer.hikari.HikariDataSource(cfg);
+        try (Connection su = pg.createConnection("")) {
+            LatchedRename.latch(DSL.using(su, SQLDialect.POSTGRES));   // a rename runs only past the latch (stage B retired the name path)
+        }
         var scope = new TenantScope(svcDs);
-        repo = new CatalogRepository(scope);
-        chash = new ChashRepository(scope);
+        repo = new CatalogRepository(scope, () -> true, LatchedRename.guard());
+        chash = new ChashRepository(scope);   // no guard: its rename is refused, which the chash test below pins
     }
 
     @AfterAll
@@ -231,8 +236,13 @@ class CollectionRenameIdTest {
 
     // ── tests ─────────────────────────────────────────────────────────────────
 
+    /** How many rows of each probed table carry {@code id}, in the probes' order. */
+    private List<Integer> rowsCarrying(long id) {
+        return su(ctx -> PROBES.stream().map(p -> ctx.fetchCount(p.table(), p.tenant().eq(T).and(p.id().eq(id)))).toList());
+    }
+
     @Test
-    void nameRename_givesEveryRewrittenRowAndTheOrphanedAtRowsTheNewRegistryRowsId() {
+    void oneRowRename_keepsTheIdOfEveryRow_andTheNewLabelIsTheSameRegistryRow() {
         String x = "knowledge__rn-x__minilm-l6-v2-384__v1";
         String y = "knowledge__rn-y__minilm-l6-v2-384__v1";
         su(ctx -> {
@@ -240,30 +250,24 @@ class CollectionRenameIdTest {
             return null;
         });
         Long idX = regId(x);
-        int seeded = rowsNamed(x);
-        assertThat(seeded).as("precondition: at least one row in each probed table").isGreaterThanOrEqualTo(PROBES.size());
+        List<Integer> seeded = rowsCarrying(idX);
+        assertThat(seeded).as("precondition: at least one row in each probed table, under the collection's id")
+            .hasSize(PROBES.size()).allMatch(count -> count >= 1);
 
         repo.renameCollection(T, x, y);
 
-        Long idY = regId(y);
-        assertThat(idY).as("the rename inserted a new registry row, so a new id").isNotNull().isNotEqualTo(idX);
-        assertThat(rowsNamed(y)).as("every row moved to the new name").isEqualTo(seeded);
-        assertIdsAgreeWithNames("after the rename");
-        // chunk_orphaned_at is not in COLLECTION_SCOPED_TABLES: the chunk cascade renames it
+        assertThat(regId(y)).as("the registry row keeps its id: no new row, no new id").isEqualTo(idX);
+        assertThat(regId(x)).as("and leaves no tombstone under the old label").isNull();
+        assertThat(rowsCarrying(idX)).as("every row of every probed table still carries the id: none was rewritten").isEqualTo(seeded);
         Long orphanedId = su(ctx -> ctx.select(CHUNK_ORPHANED_AT.COLLECTION_ID).from(CHUNK_ORPHANED_AT)
-            .where(CHUNK_ORPHANED_AT.TENANT_ID.eq(T)).and(CHUNK_ORPHANED_AT.COLLECTION.eq(y))
+            .where(CHUNK_ORPHANED_AT.TENANT_ID.eq(T)).and(CHUNK_ORPHANED_AT.COLLECTION_ID.eq(idX))
             .fetchOne(CHUNK_ORPHANED_AT.COLLECTION_ID));
-        assertThat(orphanedId).isEqualTo(idY);
-        Long tombstoneId = su(ctx -> ctx.select(CATALOG_COLLECTIONS.SUPERSEDED_BY_ID).from(CATALOG_COLLECTIONS)
-            .where(CATALOG_COLLECTIONS.TENANT_ID.eq(T)).and(CATALOG_COLLECTIONS.NAME.eq(x))
-            .fetchOne(CATALOG_COLLECTIONS.SUPERSEDED_BY_ID));
-        assertThat(tombstoneId).as("the retired old name points at the new row's id").isEqualTo(idY);
+        assertThat(orphanedId).as("including the orphaned-at record the name path's chunk cascade used to carry without its id").isEqualTo(idX);
 
-        // the round trip revives the old registry row, which keeps its id; the rows follow it back
+        // the round trip: the collection takes its own old label back, as a label it was renamed away from is reserved for it alone
         repo.renameCollection(T, y, x);
-        assertThat(regId(x)).as("a revived tombstone keeps its id").isEqualTo(idX);
-        assertIdsAgreeWithNames("after the round trip");
-        assertThat(rowsNamed(x)).isEqualTo(seeded);
+        assertThat(regId(x)).as("the same row again").isEqualTo(idX);
+        assertThat(rowsCarrying(idX)).isEqualTo(seeded);
     }
 
     @Test
@@ -288,8 +292,9 @@ class CollectionRenameIdTest {
         assertThat(orphanedUnderZ).as("the orphaned-at records the cascade moved carry it too").isEqualTo(2);
     }
 
+    /** The chash rename is a rename like the catalog's: with no latch behind it, it is refused naming the latch, and no row's id moves. */
     @Test
-    void chashRename_givesTheRowsTheNewCollectionsId() {
+    void chashRename_withoutTheGuard_isRefused_andEveryRowKeepsItsId() {
         String x = "knowledge__ch-x__minilm-l6-v2-384__v1";
         String y = "knowledge__ch-y__minilm-l6-v2-384__v1";
         su(ctx -> {
@@ -297,49 +302,41 @@ class CollectionRenameIdTest {
             PgContainerHelper.insertCollection(ctx, T, y);
             return null;
         });
-        chash.renameCollection(T, x, y);
-        su(ctx -> {
-            for (Probe p : List.of(PROBES.get(0), PROBES.get(1), PROBES.get(2), PROBES.get(3))) {
-                int bad = ctx.selectCount().from(p.table())
-                    .join(CATALOG_COLLECTIONS).on(CATALOG_COLLECTIONS.TENANT_ID.eq(p.tenant()))
-                    .and(CATALOG_COLLECTIONS.NAME.eq(p.name()))
-                    .where(p.tenant().eq(T)).and(p.name().eq(y)).and(p.id().isDistinctFrom(CATALOG_COLLECTIONS.COLLECTION_ID))
-                    .fetchOne(0, int.class);
-                assertThat(bad).as("chash rename: " + p.label()).isZero();
-                assertThat(ctx.fetchCount(p.table(), p.tenant().eq(T).and(p.name().eq(y)))).as(p.label() + " moved")
-                    .isPositive();
-            }
-            return null;
-        });
+        Long idX = regId(x);
+        List<Integer> seeded = rowsCarrying(idX);
+
+        assertThatThrownBy(() -> chash.renameCollection(T, x, y)).isInstanceOf(RenameRefusedException.class)
+            .hasMessageContaining("a collection rename is refused until gate 3 has latched");
+
+        assertThat(rowsCarrying(idX)).as("every row still carries its collection's id").isEqualTo(seeded);
+        assertIdsAgreeWithNames("after the refused chash rename");
+        assertThat(rowsNamed(y)).as("nothing was filed under the target").isZero();
     }
 
     // ── the curator moves, on rows the stamp has not reached ──────────────────
 
     @Test
-    void documentMove_stampsTheUnstampedRowsItRewrites() {
+    void documentMove_keepsTheIdsOfTheStampedRowsItRewrites() {
+        // since P4.0 stage B a move reads no name column to stamp a row: the engine serves no write before gate 3 latches, and a latched store has
+        // every row stamped, so the rows are stamped here and the move leaves their ids as they were
         String coll = "knowledge__mv-x__minilm-l6-v2-384__v1";
         repo.upsertOwner(T, Map.of("tumbler_prefix", "1.9", "name", "curator-mv", "owner_type", "curator",
             "repo_hash", "", "description", "", "repo_root", ""));
         su(ctx -> {
             PgContainerHelper.insertCollection(ctx, T, coll);
-            P31CheckReplay.lift(ctx, P31CheckReplay.CATALOG_DOCUMENTS);
-            P31CheckReplay.lift(ctx, P31CheckReplay.DOCUMENT_ASPECTS);
-            P31CheckReplay.lift(ctx, P31CheckReplay.DOCUMENT_HIGHLIGHTS);
+            final Long cid = CollectionIds.require(ctx, T, coll);
             ctx.insertInto(CATALOG_DOCUMENTS, CATALOG_DOCUMENTS.TENANT_ID, CATALOG_DOCUMENTS.TUMBLER,
-                    CATALOG_DOCUMENTS.TITLE, CATALOG_DOCUMENTS.PHYSICAL_COLLECTION, CATALOG_DOCUMENTS.SOURCE_URI,
-                    CATALOG_DOCUMENTS.FILE_PATH)
-                .values(T, "1.9.1", "moving", coll, "file:///old/a.md", "/old/a.md").execute();
-            ctx.insertInto(DOCUMENT_ASPECTS, DOCUMENT_ASPECTS.TENANT_ID, DOCUMENT_ASPECTS.COLLECTION,
+                    CATALOG_DOCUMENTS.TITLE, CATALOG_DOCUMENTS.PHYSICAL_COLLECTION, CATALOG_DOCUMENTS.PHYSICAL_COLLECTION_ID,
+                    CATALOG_DOCUMENTS.SOURCE_URI, CATALOG_DOCUMENTS.FILE_PATH)
+                .values(T, "1.9.1", "moving", coll, cid, "file:///old/a.md", "/old/a.md").execute();
+            ctx.insertInto(DOCUMENT_ASPECTS, DOCUMENT_ASPECTS.TENANT_ID, DOCUMENT_ASPECTS.COLLECTION, DOCUMENT_ASPECTS.COLLECTION_ID,
                     DOCUMENT_ASPECTS.SOURCE_PATH, DOCUMENT_ASPECTS.EXTRACTED_AT, DOCUMENT_ASPECTS.MODEL_VERSION,
                     DOCUMENT_ASPECTS.EXTRACTOR_NAME, DOCUMENT_ASPECTS.DOC_ID, DOCUMENT_ASPECTS.SOURCE_URI)
-                .values(T, coll, "/old/a.md", OffsetDateTime.now(), "v1", "docling", "1.9.1", "file:///old/a.md").execute();
+                .values(T, coll, cid, "/old/a.md", OffsetDateTime.now(), "v1", "docling", "1.9.1", "file:///old/a.md").execute();
             ctx.insertInto(DOCUMENT_HIGHLIGHTS, DOCUMENT_HIGHLIGHTS.TENANT_ID, DOCUMENT_HIGHLIGHTS.DOC_ID,
-                    DOCUMENT_HIGHLIGHTS.COLLECTION, DOCUMENT_HIGHLIGHTS.SOURCE_URI, DOCUMENT_HIGHLIGHTS.HIGHLIGHTS_MD,
-                    DOCUMENT_HIGHLIGHTS.INGESTED_AT)
-                .values(T, "1.9.1", coll, "file:///old/a.md", "hi", OffsetDateTime.now()).execute();
-            P31CheckReplay.restore(ctx, P31CheckReplay.CATALOG_DOCUMENTS);
-            P31CheckReplay.restore(ctx, P31CheckReplay.DOCUMENT_ASPECTS);
-            P31CheckReplay.restore(ctx, P31CheckReplay.DOCUMENT_HIGHLIGHTS);
+                    DOCUMENT_HIGHLIGHTS.COLLECTION, DOCUMENT_HIGHLIGHTS.COLLECTION_ID, DOCUMENT_HIGHLIGHTS.SOURCE_URI,
+                    DOCUMENT_HIGHLIGHTS.HIGHLIGHTS_MD, DOCUMENT_HIGHLIGHTS.INGESTED_AT)
+                .values(T, "1.9.1", coll, cid, "file:///old/a.md", "hi", OffsetDateTime.now()).execute();
             return null;
         });
         new CatalogMoves(repo).moveDocument(T, "1.9.1", "file:///new/a.md", "/new/a.md", false);

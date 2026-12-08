@@ -54,6 +54,7 @@ from tests.db._service_fixture import (
     spawn_service,
     wait_for_service,
 )
+from tests.db._service_registry_ops import rename_in_registry
 from tests._pg_ctl import pg_ctl_start
 
 # ── Prerequisite paths ────────────────────────────────────────────────────────
@@ -277,7 +278,6 @@ def _register_collections(service):
     names = (
         "knowledge__inttest",
         "knowledge__rename-src-inttest",
-        "knowledge__rename-dst-inttest",
         "knowledge__rls-inttest",
         "knowledge__etl-inttest",
         "knowledge__highlights-inttest",
@@ -389,15 +389,19 @@ class TestDocumentAspectsMVV:
         assert fetched is not None, "get_by_doc_id must return record when doc_id matches"
         assert fetched.source_path == "/papers/paper-mvv-b.pdf"
 
-    def test_c_rename_collection(self, aspects_store) -> None:
+    def test_c_rename_collection(self, aspects_store, service) -> None:
         """c) rename_collection re-points all rows from old to new collection."""
         coll_old = "knowledge__rename-src-inttest"
         coll_new = "knowledge__rename-dst-inttest"
         record = _make_aspect("mvv-c", collection=coll_old)
         aspects_store.upsert(record)
 
-        count = aspects_store.rename_collection(old=coll_old, new=coll_new)
-        assert count >= 1, f"rename_collection must return >= 1, got {count}"
+        # RDR-229 P3.7 / P4.0: the service is fresh and has latched gate 3, so the registry renames the label first and the rows
+        # follow their collection id; the store's own rename after it re-homes nothing (409 when the registry has not moved).
+        # The new label is never registered beforehand: a rename onto a live collection is refused.
+        base_url, token, _ = service
+        rename_in_registry(base_url, token, coll_old, coll_new)
+        assert aspects_store.rename_collection(old=coll_old, new=coll_new) == 0
 
         rows_new = aspects_store.list_by_collection(coll_new)
         assert any(r.source_path == "/papers/paper-mvv-c.pdf" for r in rows_new), (

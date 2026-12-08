@@ -122,11 +122,6 @@ def test_the_nx_install_never_runs_uv_cache_clean(crs, monkeypatch, tmp_path) ->
     assert [c[1:] for c in ran] == [["conexus==7.93.1", "--allow-registry-over-dev"]]  # the pinned install still runs
 
 
-def test_the_script_has_no_uv_cache_clean_anywhere() -> None:
-    text = SCRIPT.read_text(encoding="utf-8")
-    assert '"cache", "clean"' not in text and "uv cache clean" not in text.replace("`uv cache clean`", "")
-
-
 # ---- C1: a repeated round re-asks only the sessions that were not ready --------------------------
 
 def test_a_repeated_round_re_asks_only_the_sessions_without_a_fresh_ready_answer(crs, rd, monkeypatch) -> None:

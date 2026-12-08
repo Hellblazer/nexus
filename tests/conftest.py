@@ -52,6 +52,7 @@ pytest_plugins = [
     "tests._quarantine",
     "tests._user_path_guard",  # a test that writes the real Windows user PATH fails (no-op off Windows)
     "tests._named_rows",  # RDR-229 P2.9: the named_collection_rows fixture (prefix-named fixtures get a catalog row)
+    "tests._report_mode_plugin",  # RDR-258: a report-mode value line (a warning) is printed at line start for the CI log reader
 ]
 if _sys.platform != "win32":
     pytest_plugins.insert(1, "tests._posix_spawn")
@@ -325,8 +326,8 @@ _RETIRED_T2_SUBSTRATES: dict[str, str] = {
 #: default addopts apply, because they deselect the marker. ``quarantine`` is
 #: here because quarantined tests leave the default selection (nexus-2jomg.6), so
 #: no default-selection census examines them; the nightly runs them with
-#: ``-o addopts= -m quarantine``. Every marker the addopts deselect must be listed
-#: (``test_every_marker_the_default_addopts_deselect_is_uncensused``).
+#: ``-o addopts= -m quarantine``. Every marker the addopts deselect belongs in this
+#: list; nothing checks that since RDR-258 Phase 6, so add a new one by hand.
 _UNCENSUSED_MARKERS: tuple[str, ...] = ("integration", "slow", "lint", "quarantine")
 
 
@@ -3268,6 +3269,9 @@ def _restore_manifest_fk_after_dangling_seed():
     ops = _sys.modules.get("tests._catalog_fixture_ops")
     if ops is not None:
         ops.restore_fk_after_dangling_seeds()
+    upgrade_state = _sys.modules.get("tests._upgrade_state")
+    if upgrade_state is not None:
+        upgrade_state.restore_p31_checks()
 
 
 def _reset_index_run_collectors_if_loaded() -> None:
@@ -4830,6 +4834,14 @@ _MODE_LINT_EXCLUDE_NODEIDS: frozenset[str] = frozenset({
     # so swapping the literal would make the test assert the opposite thing.
     "tests/test_hf29s_cross_family_ranking.py::test_bge_factor_is_the_measured_ratio_within_1e_6",
     "tests/test_hf29s_cross_family_ranking.py::test_a_listed_model_does_not_log_as_unlisted",
+    # Reason class "docstring-or-comment" (nexus-p2m1x.37, 2026-12-05): the only voyage token in this test's source is
+    # in its docstring, which records why it must NOT declare cloud_mode (cloud_mode plus the file's autouse
+    # NX_STORAGE_BACKEND_VECTORS=local is the retired non-service-embedding combination); it runs in default local mode.
+    "tests/test_indexer_e2e.py::test_smart_index_rdr_routing",
+    # Reason class "string-literal-as-name" (nexus-p2m1x.37, 2026-12-05): the voyage token is only a segment of the
+    # collection name this test registers and reads back; the catalog round trip runs against the local ONNX engine
+    # whatever the client posture, so cloud_mode would declare a posture the test does not exercise.
+    "tests/db/test_http_catalog_integration.py::TestRegisterAndResolve::test_register_all_fields_round_trip",
 })
 
 

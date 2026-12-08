@@ -63,12 +63,10 @@ class Rdr229P35cHelpersByIdIntegrationTest extends AtomicWriteTestBase {
         Map<String, Set<String>> asked = Map.of(c.newName(), new LinkedHashSet<>(c.chashes()));
 
         var latched = new ManifestLabelStage(tenantScope, LATCHED).firstOwners(TENANT, asked, false);
-        var never = new ManifestLabelStage(tenantScope, Gate3.never()).firstOwners(TENANT, asked, false);
 
         assertThat(latched.keySet()).containsExactlyInAnyOrderElementsOf(
             c.chashes().stream().map(h -> ManifestLabelStage.ownerKey(c.newName(), h)).toList());
         assertThat(latched.values()).extracting(ManifestLabelStage.Occurrence::docId).containsOnly(c.docId());
-        assertThat(never).as("the name path finds no manifest row named the new label").isEmpty();
         assertThat(new ManifestLabelStage(tenantScope, LATCHED).firstOwners(TENANT,
             Map.of(c.oldName(), new LinkedHashSet<>(c.chashes())), false)).as("the old label holds nothing now").isEmpty();
     }
@@ -111,13 +109,5 @@ class Rdr229P35cHelpersByIdIntegrationTest extends AtomicWriteTestBase {
             RequestDeadlineProbe.NONE);
 
         assertThat(rows).extracting(r -> r.get("p35c-m")).containsExactly("one", "two");
-        List<Map<String, Object>> byName = new ArrayList<>();
-        Map<String, Object> row = new LinkedHashMap<>();
-        row.put("id", c.chashes().get(0));
-        row.put("collection", c.newName());
-        byName.add(row);
-        new TopicRouteArm(tenantScope, Gate3.never()).attachMetadata(TENANT, "minilm-l6-v2-384", 384, byName,
-            Set.of(c.newName()), 5_000, RequestDeadlineProbe.NONE);
-        assertThat(byName.get(0)).as("the name path finds no chunk named the new label").doesNotContainKey("p35c-m");
     }
 }

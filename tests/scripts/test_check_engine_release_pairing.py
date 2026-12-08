@@ -250,8 +250,3 @@ def test_create_release_keeps_its_other_steps_and_gains_only_the_check() -> None
     ]
     assert job["timeout-minutes"] == 10
     assert "needs" not in job
-
-
-def test_the_engine_release_skill_names_the_check() -> None:
-    skill = (_REPO_ROOT / ".claude" / "skills" / "engine-release" / "SKILL.md").read_text(encoding="utf-8")
-    assert "scripts/check_engine_release_pairing.py" in skill

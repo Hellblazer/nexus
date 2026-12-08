@@ -55,6 +55,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  */
 @Tag("integration")
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
+@NoRedRemedy
 class PciLeafIndexIntegrationTest {
 
     static final String ADMIN_ROLE = PgContainerHelper.TEMPLATE_OWNER;

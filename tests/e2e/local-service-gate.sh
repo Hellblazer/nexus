@@ -785,6 +785,27 @@ else
     "d.get('build_ref')=='$GATE_BUILD_REF'"
 fi
 
+# b2. The boot floor (RDR-229 P4.0). A fresh engine serves migration-only until gate 3 has latched and the name-key drop move has completed, which
+# takes seconds on an empty store (the latch comes with the worker's first completions, the engine registers the move at once and the worker completes it).
+# Every collection-scoped leg below is refused 503 until then, so a gate that fires its first write at once races the floor and fails about one run in
+# three. Wait for the floor, bounded, and fail HERE naming what it still waits for: a floor that never lifts is a real defect, and it reads as one.
+# Not a smoke check: it adds nothing to SMOKE_PASSED, so SMOKE_EXPECTED is unchanged.
+FLOOR_WAIT_S="${NX_GATE_FLOOR_WAIT_S:-240}"
+FLOOR_T0=$SECONDS
+while :; do
+  smoke_request GET /v1/status
+  if [ "$SMOKE_CODE" = "200" ] \
+     && "$E2E_PYTHON" -c "import json,sys;sys.exit(0 if json.load(open('$SMOKE_DIR/resp.json')).get('boot_floor',{}).get('held') else 1)" 2>/dev/null; then
+    break
+  fi
+  if [ $((SECONDS - FLOOR_T0)) -ge "$FLOOR_WAIT_S" ]; then
+    FLOOR_MISSING="$("$E2E_PYTHON" -c "import json;print(json.load(open('$SMOKE_DIR/resp.json')).get('boot_floor'))" 2>&1 || true)"
+    smoke_fail "the engine's boot floor did not lift within ${FLOOR_WAIT_S}s on a fresh store (boot_floor: ${FLOOR_MISSING:-unreadable})"
+  fi
+  sleep 1
+done
+echo "[gate] boot floor lifted after $((SECONDS - FLOOR_T0))s"
+
 # c. Catalog round-trip: owner upsert -> doc/register -> show, title round-trips.
 SMOKE_OWNER_PREFIX="9.$SMOKE_UID"
 SMOKE_BODY="$("$E2E_PYTHON" -c "import json;print(json.dumps({'tumbler_prefix':'$SMOKE_OWNER_PREFIX','name':'gate-smoke-owner','owner_type':'gate_smoke'}))")"

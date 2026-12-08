@@ -12,6 +12,7 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import re
 import time
 import uuid
 from collections.abc import Iterator
@@ -19,6 +20,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from unittest.mock import patch
 
+import click
 import pytest
 from click.testing import CliRunner
 
@@ -934,28 +936,17 @@ def test_the_tuple_row_does_not_wait_for_the_transcripts(world: dict[str, Path])
 # ── the docs match the code ──────────────────────────────────────────────────────────
 
 
-def test_the_docs_describe_cold() -> None:
-    root = Path(__file__).resolve().parents[1]
-    ref = (root / "docs" / "cli-reference.md").read_text(encoding="utf-8")
-    section = ref.split("**`curate` flags:**", 1)[1].split("**`promote` flags:**", 1)[0]
-    bullet = next(ln for ln in section.splitlines() if ln.startswith("- `--cold`"))
-    for needle in ("MCP tool", "CLI verb", "nested", "K6", "not available", "Tuple subspaces", "invoked by a hook",
-                   "last_accessed", ".claude/rules", "once per section", "no CLAUDE.md", "run by a slash command",
-                   "src/nexus/hooks", "`tests/CLAUDE.md` itself is judged", "tools, memory or loads query",
-                   "Six kinds", "`newest_created_at`", "`Unverified: `", "the engine predates the dictionary",
-                   "does not depend on the transcripts"):
-        assert needle in bullet, needle
-    assert "three times" not in section
-    assert "until Step 3" not in section and "RDR-240's tools, loads" not in section
-    assert "not covered yet" not in section and "wait for RDR-239" not in section
-    assert "K6" in cold.__doc__ and "--cold" in cold.__doc__
-    # The entry lives in its fragment until a release folds it into CHANGELOG.md
-    # (scripts/changelog_fold.py deletes the fragment), so read whichever holds it.
-    frag_path = root / "changelog" / "unreleased" / "nexus-qo7ie.19.md"
-    if frag_path.exists():
-        fragment = frag_path.read_text(encoding="utf-8")
-        assert fragment.startswith("### Added") and "--cold" in fragment
-    else:
-        changelog = (root / "CHANGELOG.md").read_text(encoding="utf-8")
-        entry = next(ln for ln in changelog.splitlines() if "(nexus-qo7ie.19," in ln)
-        assert "--cold" in entry
+def test_the_docs_list_every_option_of_nx_memory_curate() -> None:
+    """docs/cli-reference.md must describe the real ``nx memory curate`` flags: walk the live click command and
+    require each option's long name on its ``curate`` flags line, so a flag added to the command without a
+    docs line (or kept in the docs after it was removed) fails."""
+    ctx = click.Context(main)
+    memory = main.get_command(ctx, "memory")
+    curate = memory.get_command(click.Context(memory), "curate")
+    real = {o for p in curate.params if isinstance(p, click.Option) for o in p.opts if o.startswith("--")}
+    assert "--cold" in real and len(real) >= 4, f"non-vacuity: curate's options were read as {sorted(real)}"
+    ref = (Path(__file__).resolve().parents[1] / "docs" / "cli-reference.md").read_text(encoding="utf-8")
+    flags_line = ref.split("**`curate` flags:**", 1)[1].splitlines()[0]
+    documented = set(re.findall(r"`(--[a-z0-9-]+)", flags_line))
+    assert real <= documented, f"options of nx memory curate with no line in the docs: {sorted(real - documented)}"
+    assert documented <= real | {"--help"}, f"flags the docs list that nx memory curate does not have: {sorted(documented - real)}"

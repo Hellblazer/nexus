@@ -70,7 +70,15 @@ class Rdr229P35bReaderCensusLiveCatalogTest {
         "view\tnexus.collection_health_meta",                                    // 078-14
         "view\tnexus.topics_with_counts");                                       // 078-15
 
+    /**
+     * vectors-090-15 (RDR-229 P4.1 step 0, A3a) is guarded the way vectors-088-10 is: it creates the retired aspect queue's name-from-id trigger
+     * function only where the queue table exists, and a fresh walk has none (aspects-005 retired it). The census reads changelog text, so it lists
+     * the function; the catalog of a walk without the table does not have it: absent by design, and only this one, and only without the table.
+     */
+    private static final Set<String> ABSENT_WITHOUT_THE_RETIRED_QUEUE = Set.of("function\tnexus.aspect_extraction_queue_name_from_id");
+
     private PostgreSQLContainer<?> pg;
+    private boolean queueTablePresent;
     private final Map<String, String> live = new LinkedHashMap<>();
     private final TreeSet<String> census = new TreeSet<>();
     private List<String> nameColumns;
@@ -86,6 +94,7 @@ class Rdr229P35bReaderCensusLiveCatalogTest {
             liveFunctions(ctx);
             liveTriggers(ctx);
             livePolicies(ctx);
+            queueTablePresent = PgCatalogProbes.tableExists(ctx, "nexus", "aspect_extraction_queue");
         }
     }
 
@@ -143,9 +152,11 @@ class Rdr229P35bReaderCensusLiveCatalogTest {
                 .isEqualTo(ABSENT_UNDER_FORM_A);
             return;
         }
-        // the fresh walk: every one is live (formAApplied() is false, so nothing was redefined and nothing is absent)
-        assertThat(missing).as("census objects the catalog query did not find (%d live, %d census)", live.size(), census.size())
-            .isEmpty();
+        // the fresh walk: every one is live (formAApplied() is false, so nothing was redefined), but the retired queue's trigger function
+        // when the walk has no queue table
+        assertThat(missing.stream().map(k -> k.replace(' ', '\t')).collect(java.util.stream.Collectors.toSet()))
+            .as("census objects the catalog query did not find (%d live, %d census)", live.size(), census.size())
+            .isEqualTo(queueTablePresent ? Set.<String>of() : ABSENT_WITHOUT_THE_RETIRED_QUEUE);
     }
 
     // ---- the catalog side --------------------------------------------------------------------------------------------

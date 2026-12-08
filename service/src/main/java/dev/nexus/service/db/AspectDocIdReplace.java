@@ -27,10 +27,8 @@ import static dev.nexus.service.jooq.nexus.Tables.DOCUMENT_ASPECTS;
  * that inserted its row first and removed the document's other rows after would be refused by the database, so every aspect
  * writer removes the document's other rows BEFORE it writes, and this class is the one place that says which rows those are.
  *
- * <p>The sibling match is the collection's identity as the rest of the aspect writers read it: the row's {@code collection_id},
- * or its label while its id is still NULL (vectors-068 added the id with a NOT VALID check, and the rows written before
- * RDR-229 are stamped by a data move that runs after boot). The id is what the index is keyed on, so a label a one-row
- * rename left stale on an old row does not hide it.
+ * <p>The sibling match is the collection's identity as the rest of the aspect writers read it: the row's {@code collection_id}, the
+ * column the index is keyed on (RDR-229 P4.1: the name column is gone, and from the latch every row of a collection carries its id).
  *
  * <p>Two writers of one document can still race: both read no sibling, both insert, and the second waits for the first to
  * commit and is refused by the index. {@link #lockDocument} makes the live write wait instead; {@link #retryOnRace}
@@ -76,10 +74,9 @@ final class AspectDocIdReplace {
             .fetch();
     }
 
-    /** The rows of {@code collection} (by id, or by label while the row's id is NULL). */
-    static Condition inCollection(String collection, Long collectionId) {
-        return DOCUMENT_ASPECTS.COLLECTION_ID.eq(collectionId)
-            .or(DOCUMENT_ASPECTS.COLLECTION_ID.isNull().and(DOCUMENT_ASPECTS.COLLECTION.eq(collection)));
+    /** The rows of the collection of this id. A NULL id (a label no registry row holds) matches nothing, and so does a row with no id. */
+    static Condition inCollection(Long collectionId) {
+        return DOCUMENT_ASPECTS.COLLECTION_ID.eq(collectionId);
     }
 
     /**
@@ -93,7 +90,7 @@ final class AspectDocIdReplace {
             return incomingDocId;
         }
         String own = ctx.select(DOCUMENT_ASPECTS.DOC_ID).from(DOCUMENT_ASPECTS)
-            .where(DOCUMENT_ASPECTS.TENANT_ID.eq(tenant).and(inCollection(collection, collectionId))
+            .where(DOCUMENT_ASPECTS.TENANT_ID.eq(tenant).and(inCollection(collectionId))
                 .and(DOCUMENT_ASPECTS.SOURCE_PATH.eq(sourcePath)))
             .fetchOne(DOCUMENT_ASPECTS.DOC_ID);
         return own == null || own.isBlank() ? incomingDocId : own;
@@ -110,7 +107,7 @@ final class AspectDocIdReplace {
             return 0;
         }
         List<Long> ids = ctx.select(DOCUMENT_ASPECTS.ID).from(DOCUMENT_ASPECTS)
-            .where(DOCUMENT_ASPECTS.TENANT_ID.eq(tenant).and(inCollection(collection, collectionId))
+            .where(DOCUMENT_ASPECTS.TENANT_ID.eq(tenant).and(inCollection(collectionId))
                 .and(DOCUMENT_ASPECTS.DOC_ID.eq(docId))
                 .and(DOCUMENT_ASPECTS.SOURCE_PATH.ne(keepSourcePath)))
             .fetch(DOCUMENT_ASPECTS.ID);
@@ -232,7 +229,7 @@ final class AspectDocIdReplace {
                 Map<String, List<Long>> strayByDoc = new HashMap<>();
                 for (var r : ctx.select(DOCUMENT_ASPECTS.ID, DOCUMENT_ASPECTS.DOC_ID, DOCUMENT_ASPECTS.SOURCE_PATH, DOCUMENT_ASPECTS.EXTRACTED_AT)
                         .from(DOCUMENT_ASPECTS)
-                        .where(DOCUMENT_ASPECTS.TENANT_ID.eq(tenant).and(inCollection(collection, collectionIds.get(collection)))
+                        .where(DOCUMENT_ASPECTS.TENANT_ID.eq(tenant).and(inCollection(collectionIds.get(collection)))
                             .and(DOCUMENT_ASPECTS.DOC_ID.in(chunk)))
                         .fetch()) {
                     var incoming = wanted.get(r.value2());
@@ -260,31 +257,6 @@ final class AspectDocIdReplace {
             log.info("event=aspect_import_reconciled replaced_stored={} kept_stored_over_incoming={}", replaced, losers.size());
         }
         return new Reconciled(losers, replaced);
-    }
-
-    /**
-     * A collection rename onto a collection that already holds rows of the same documents: for each document held on both sides the row
-     * that {@link #beats} the other stays and the other is deleted, so the rename's UPDATE never meets the unique index. The caller has
-     * already deleted every new-side row whose source_path an old-side row holds (the source side wins a same-path collision, nexus-v7mn),
-     * so this decides only between rows at different paths. Label-keyed, as the name-path rename is. Returns the rows deleted.
-     */
-    static int resolveRenameCollisions(DSLContext ctx, String tenant, String oldColl, String newColl) {
-        var o = DOCUMENT_ASPECTS.as("rename_old");
-        var n = DOCUMENT_ASPECTS.as("rename_new");
-        // the new side's row loses to an old side's row that beats it
-        int deleted = ctx.deleteFrom(n)
-            .where(n.TENANT_ID.eq(tenant).and(n.COLLECTION.eq(newColl))
-                .and(DSL.exists(ctx.selectOne().from(o)
-                    .where(o.TENANT_ID.eq(tenant).and(o.COLLECTION.eq(oldColl)).and(o.DOC_ID.eq(n.DOC_ID))
-                        .and(beats(o.EXTRACTED_AT, o.SOURCE_PATH, n.EXTRACTED_AT, n.SOURCE_PATH))))))
-            .execute();
-        // a new-side row that is left beats or ties every old row of its document: those old rows go
-        deleted += ctx.deleteFrom(o)
-            .where(o.TENANT_ID.eq(tenant).and(o.COLLECTION.eq(oldColl))
-                .and(DSL.exists(ctx.selectOne().from(n)
-                    .where(n.TENANT_ID.eq(tenant).and(n.COLLECTION.eq(newColl)).and(n.DOC_ID.eq(o.DOC_ID))))))
-            .execute();
-        return deleted;
     }
 
     /**

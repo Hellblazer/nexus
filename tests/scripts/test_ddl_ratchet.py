@@ -97,63 +97,41 @@ def _jv_ceilings(tmp_path, suite="java_main", **overrides) -> Path:
 # ── the committed file ───────────────────────────────────────────────────────
 
 
-def test_the_committed_ceiling_file_names_every_suite_and_metric() -> None:
-    committed = tomllib.loads((_REPO / "tests" / "ddl_ceiling.toml").read_text())
-    assert set(committed) == set(ratchet.SUITES)
-    shape = {
-        "python_unit": ratchet.PYTHON_METRICS,
-        "java_main": ratchet.JAVA_METRICS,
-        "java_integration": ratchet.JAVA_METRICS,
-    }
-    for section, entry in committed.items():
-        own = {f"{name}_tolerance" for name in shape[section]}
-        # RDR-258 Phase 3: the migration's two metrics carry an alarm line (test_ddl_report_mode.py pins the values)
-        alarms = {f"alarm_line_{n}" for n in ("migration_ddl_per_worker", "migration_wal_bytes_per_worker")}
-        marker = {"measured_on", *alarms} if section == "python_unit" else set()
-        assert {"bytes_tolerance", "ddl_tolerance", *shape[section]} <= set(entry) <= {
-            "bytes_tolerance", "ddl_tolerance", *shape[section], *own, *marker}, section
-        assert all(isinstance(v, (int, float)) and v >= 0 for k, v in entry.items() if k.endswith("_tolerance")), section
-        # "measure" until a full run supplies the number, then a positive number; a Java section may still be
-        # "measure" (see the test below), so committing its measured ceilings is not a test change.
-        for name in shape[section]:
-            value = entry[name]
-            assert value == ratchet.MEASURE or (isinstance(value, (int, float)) and value > 0), (section, name, value)
+def _report_at(tmp_path: Path, values: dict[str, float]) -> Path:
+    """A python report whose four intensive metrics read exactly ``values`` (1 booted worker, 1000 tests)."""
+    return _py_report(
+        tmp_path, workers=1, tests_run=1000, wal_tests=round(values["wal_bytes_per_test"] * 1000),
+        tests_ddl=round(values["ddl_per_test"] * 1000), wal_migration=round(values["migration_wal_bytes_per_worker"]),
+        migration_ddl=round(values["migration_ddl_per_worker"]))
 
 
-def test_the_committed_header_does_not_overclaim_what_the_ceilings_are() -> None:
-    """The review's wording blocker: a set ceiling was called "the WORST value measured" where it was an estimate,
-    and WAL was presented as the disk target when it lands on tmpfs and never reaches the NVMe."""
-    toml_text = (_REPO / "tests" / "ddl_ceiling.toml").read_text()
-    script_text = (_REPO / "scripts" / "ddl_ratchet.py").read_text()
-    assert "WORST value measured" not in toml_text
-    assert "THE TARGET IS BYTES WRITTEN" not in toml_text and "THE TARGET IS BYTES WRITTEN" not in script_text
-    for text in (toml_text, script_text):
-        flat = " ".join(text.replace("#", " ").split())
-        assert "churn proxy" in flat.lower(), "WAL must be called a churn proxy"
-        assert "NVMe" in flat and "tmpfs" in flat
-        assert "labrun" in flat
-        assert "DDL PER TEST" in flat.upper()
-
-
-def test_the_committed_python_ceilings_are_unarmed_until_a_linux_measurement_sets_the_marker() -> None:
-    py = tomllib.loads((_REPO / "tests" / "ddl_ceiling.toml").read_text())["python_unit"]
-    marker = py.get("measured_on")
-    assert marker is None or (isinstance(marker, str) and marker.strip()), marker
-    # the marker is the one non-metric, non-tolerance key a section may carry
-    assert ratchet.measured_on("python_unit", _REPO / "tests" / "ddl_ceiling.toml") == (marker.strip() if marker else None)
-
-
-def test_the_python_gate_has_real_ceilings_and_a_ceiling_never_sits_on_a_zero() -> None:
-    """nexus-ekp7w: the ratchet held no line while every ceiling read "measure" (exit 11 never reaches
-    a number). The python section gates CI through the fan-in, so every metric of it is a number. The Java
-    sections are advisory in CI until nexus-0ty8z's DDL cut lands; each is either all numbers or all "measure"."""
-    committed = tomllib.loads((_REPO / "tests" / "ddl_ceiling.toml").read_text())
-    py = committed["python_unit"]
+def test_the_committed_python_ceilings_arm_the_gate_and_a_metric_above_one_fails_it(tmp_path) -> None:
+    """nexus-ekp7w: the ratchet held no line while every ceiling read "measure" (exit 11 never reaches a number),
+    and a ceiling sitting on a zero admits nothing real. Run the real check over the COMMITTED
+    tests/ddl_ceiling.toml: a report at every ceiling passes, and a report with any one metric pushed past what the
+    section tolerates (its alarm line where it has one, else its tolerance band) fails with the over-ceiling exit."""
+    path = _REPO / "tests" / "ddl_ceiling.toml"
+    entry = tomllib.loads(path.read_text())["python_unit"]
+    unarmed = [n for n in ratchet.PYTHON_METRICS if not (isinstance(entry[n], (int, float)) and entry[n] > 0)]
+    assert not unarmed, f"python_unit ceilings that are not a positive number: {unarmed}"
+    at_ceiling = {name: entry[name] for name in ratchet.PYTHON_METRICS}
+    code, message = ratchet.check("python_unit", _report_at(tmp_path, at_ceiling), path)
+    assert code == ratchet.EXIT_OK, message
     for name in ratchet.PYTHON_METRICS:
-        assert isinstance(py[name], (int, float)) and py[name] > 0, f"python_unit.{name} is {py[name]!r}"
-    for section in ("java_main", "java_integration"):
-        kinds = {committed[section][name] == ratchet.MEASURE for name in ratchet.JAVA_METRICS}
-        assert len(kinds) == 1, f"{section} is half set; set all four from one run"
+        limit = entry.get(f"alarm_line_{name}")
+        if limit is None:
+            tolerance = entry.get(f"{name}_tolerance", entry["bytes_tolerance" if "wal" in name else "ddl_tolerance"])
+            limit = entry[name] * (1 + tolerance)
+        over = {**at_ceiling, name: limit * 1.5}
+        code, message = ratchet.check("python_unit", _report_at(tmp_path, over), path)
+        assert code == ratchet.EXIT_OVER and name in message, (name, code, message)
+    # The Java sections are advisory in CI, so a malformed one would only ever print: run each through the same check
+    # with a well-formed measurement; whatever the verdict (the numbers may still be "measure"), it must be comparable.
+    for section, suite in (("java_main", "main"), ("java_integration", "integration")):
+        reports = tmp_path / section
+        _java_fork(reports, f"ddl-{suite}-r1-1.json", suite=suite)
+        code, message = ratchet.check(section, reports, path)
+        assert code != ratchet.EXIT_NOT_COMPARABLE, (section, message)
 
 
 def test_the_exit_codes_are_distinct_from_argparse_and_from_a_crash() -> None:

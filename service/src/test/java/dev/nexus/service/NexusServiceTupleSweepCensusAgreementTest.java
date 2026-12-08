@@ -88,11 +88,11 @@ class NexusServiceTupleSweepCensusAgreementTest {
         String a = "tenant-a";
         String b = "tenant-b";
 
-        // Tenant A: a directory lease that lapses (ttl 1), a heartbeated directory lease (ttl 300, re-sent),
+        // Tenant A: a board post that lapses (ttl 1), a re-sent board post (ttl 300),
         // board/ci posts: 5 short-ttl, 5 default.
-        repo.out(a, "directory/nexus_4c7", Map.of("name", "nexus_4c7"), Map.of("session_id", "s-dead"),
+        repo.out(a, "board/nexus_4c7", Map.of("topic", "nexus_4c7"), Map.of("from", "s-dead"),
                 null, "n-dead", 1L);
-        repo.out(a, "directory/nexus_live", Map.of("name", "nexus_live"), Map.of("session_id", "s-live"),
+        repo.out(a, "board/nexus_live", Map.of("topic", "nexus_live"), Map.of("from", "s-live"),
                 null, "n-live", 300L);
         for (int i = 0; i < 5; i++) {
             repo.out(a, "board/ci/nexus-develop", Map.of("topic", "nexus-develop"), Map.of("from", "gh"),
@@ -106,8 +106,8 @@ class NexusServiceTupleSweepCensusAgreementTest {
                     "q" + i, "b-short-" + i, 1L);
         }
         Thread.sleep(2_500);
-        // Heartbeat re-send of the live lease: same id, expires_at moves, created_at does not.
-        repo.out(a, "directory/nexus_live", Map.of("name", "nexus_live"), Map.of("session_id", "s-live"),
+        // Re-send of the live post: same id, expires_at moves, created_at does not.
+        repo.out(a, "board/nexus_live", Map.of("topic", "nexus_live"), Map.of("from", "s-live"),
                 null, "n-live", 300L);
 
         var beforeA = repo.subspaceList(a, null);
@@ -128,8 +128,8 @@ class NexusServiceTupleSweepCensusAgreementTest {
         assertThat(r.purged()).isEqualTo(11);
         assertThat(expiredOf(afterA)).as("tenant A expired_unpurged after sweep").isZero();
         assertThat(expiredOf(afterB)).as("tenant B expired_unpurged after sweep").isZero();
-        // The heartbeated lease is live: one row, not purged.
-        assertThat(afterA.stream().filter(c -> c.subspace().equals("directory/nexus_live")).findFirst())
+        // The re-sent post is live: one row, not purged.
+        assertThat(afterA.stream().filter(c -> c.subspace().equals("board/nexus_live")).findFirst())
                 .hasValueSatisfying(c -> assertThat(c.total()).isEqualTo(1));
     }
 }

@@ -60,6 +60,7 @@ SELF_ID_LABEL = "RDR-229 self-id tombstones"
 ID_INDEX_LABEL = "RDR-229 id-predicate index"
 LATCH_POSTURE_LABEL = "RDR-229 gate 3 latch posture"
 RENAME_LABEL = "RDR-229 collection rename"
+BOOT_FLOOR_LABEL = "RDR-229 boot floor"
 NOT_KNOWN = (
     "not known: the engine has not reported its RDR-229 completion state yet (it has not read it, or it predates the check)"
 )
@@ -76,16 +77,21 @@ SUPERSEDED_BY_CHECK = "catalog_collections_superseded_by_id_check"
 #: The registry's tombstones whose ``superseded_by`` names no row of their tenant: the engine's count
 #: (``CompletionCheck.danglingTombstones``) as a listing by name. Pinned against a real registry by
 #: ``tests/test_rdr229_completion_queries.py``.
+#:
+#: Column-aware (RDR-229 P4.1 A8): step 5 drops ``catalog_collections.superseded_by``. The text is read as ``to_jsonb(c) ->> 'superseded_by'``,
+#: which is NULL for a column that is gone, so the query runs on both shapes (before: the text; after: no text names a missing row, so it
+#: lists nothing, as the engine's check reads an absent name column as complete).
 DANGLING_QUERY = (
     "SELECT c.tenant_id, c.content_type, c.name FROM nexus.catalog_collections c "
-    "WHERE c.superseded_by <> '' AND NOT EXISTS (SELECT 1 FROM nexus.catalog_collections s "
-    "WHERE s.tenant_id = c.tenant_id AND s.name = c.superseded_by) ORDER BY 1, 2, 3;"
+    "WHERE COALESCE(to_jsonb(c) ->> 'superseded_by', '') <> '' AND NOT EXISTS (SELECT 1 FROM nexus.catalog_collections s "
+    "WHERE s.tenant_id = c.tenant_id AND s.name = to_jsonb(c) ->> 'superseded_by') ORDER BY 1, 2, 3;"
 )
 
-#: The tombstones the stamp resolved to their own id (retired, no successor): ``superseded_by_id`` equals ``collection_id``.
+#: The tombstones the stamp resolved to their own id (retired, no successor): ``superseded_by_id`` equals ``collection_id``. The id
+#: columns survive step 5, and a row with its own id is a tombstone whatever the text said, so this reads no dropped column.
 SELF_ID_QUERY = (
     "SELECT c.tenant_id, c.content_type, c.name FROM nexus.catalog_collections c "
-    "WHERE c.superseded_by <> '' AND c.superseded_by_id = c.collection_id ORDER BY 1, 2, 3;"
+    "WHERE c.superseded_by_id = c.collection_id ORDER BY 1, 2, 3;"
 )
 
 
@@ -168,6 +174,49 @@ def _rename_row(field: dict[str, Any]) -> HealthResult | None:
         return None
     what = RENAME_WAITS.get(missing, f"the condition the engine names {missing!r}")
     return HealthResult(label=RENAME_LABEL, ok=True, detail=f"a collection rename is refused (409 rename_refused, missing={missing}) until {what}.")
+
+
+#: ``boot_floor.missing`` values that no wait lifts (``BootFloor.PG_BACKGROUND``, ``BootFloor.DATA_MOVE_LIBRARIES``).
+_FLOOR_NEEDS_LIBRARY = ("pg_background", "data_move_libraries")
+
+
+#: The evidence behind the two library causes is blocks in a table's storage, which a store emptied by deletes also has until a vacuum returns them.
+_VACUUM_NOTE = ("a store whose rows were all deleted holds the floor until the database vacuums its tables and returns the space; "
+                "if that is yours, run VACUUM on them and the floor lifts")
+
+
+def _boot_floor_row(status: dict[str, Any]) -> HealthResult | None:
+    """The engine's boot floor (RDR-229 P4.0, the top-level ``boot_floor`` of ``/v1/status``): nothing when it holds or the engine
+    says nothing; a warning when it names a worker library no wait supplies (a store with rows and no pg_background); information
+    while it waits for anything else (a fresh install lifts it within seconds)."""
+    floor = status.get("boot_floor")
+    if not isinstance(floor, dict) or floor.get("held") is not False:
+        return None
+    raw = floor.get("missing")
+    missing = [m for m in (raw if isinstance(raw, list) else []) if isinstance(m, str) and m]
+    if "pg_background" in missing:
+        return HealthResult(
+            label=BOOT_FLOOR_LABEL, ok=False, warn=True,
+            detail=("collection operations are refused (503 boot_floor): the engine's data moves over tables whose storage is not empty need pg_background, "
+                    "and this install's PostgreSQL bundle does not have it. Waiting does not lift it."),
+            fix_suggestions=["nx upgrade replaces the bundle with one that has pg_background (it restarts PostgreSQL and the storage service; "
+                             "`nx upgrade --dry-run` lists it)",
+                             _VACUUM_NOTE],
+        )
+    if "data_move_libraries" in missing:
+        return HealthResult(
+            label=BOOT_FLOOR_LABEL, ok=False, warn=True,
+            detail=("collection operations are refused (503 boot_floor): the engine could not install its data-move libraries, and its moves over "
+                    "tables whose storage is not empty need them. Waiting does not lift it."),
+            fix_suggestions=["The 'RDR-246 data moves' row shows why the install was skipped or failed",
+                             "if it failed on a lock timeout, restart the engine: the install runs again at boot",
+                             "on a one-role install, give the engine a separate admin role (NX_DB_ADMIN_URL, NX_DB_ADMIN_USER and NX_DB_ADMIN_PASS, all three or none)",
+                             _VACUUM_NOTE],
+        )
+    return HealthResult(
+        label=BOOT_FLOOR_LABEL, ok=True,
+        detail="the engine is serving migration-only (collection routes answer 503 boot_floor) until: " + (", ".join(missing) or "its migration state is read"),
+    )
 
 
 def _check_row(constraint: str, what: str, counts: dict[str, Any] | None = None) -> HealthResult:
@@ -334,6 +383,9 @@ def check_rdr229_completion(
     rename_row = _rename_row(field)
     if rename_row is not None:
         rows.append(rename_row)
+    floor_row = _boot_floor_row(status)
+    if floor_row is not None:
+        rows.append(floor_row)
     for c in _dicts(field.get("checks_missing")):
         constraint = c.get("constraint")
         if isinstance(constraint, str) and constraint:

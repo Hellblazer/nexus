@@ -10,12 +10,33 @@ A ``dual`` engine reports a third value, so every site that branches on
 third value. This test finds those sites by AST (so comments and docstrings do not
 count) and fails on any file whose count differs from the reviewed list: a new site
 is a prompt to review it, not a lint to silence. Non-vacuity: it asserts it found at
-least the reviewed total.
+least one site.
+
+REPORT MODE (RDR-258 Phase 0 step 5, nexus-2jomg.1). Incident answered: the exact per-file count made each new site a red develop
+run (5 in the 2026-09-23..11-23 window, rises of +2 and +3; T2 ``nexus/rdr258-phase0-first-report-2026-12-03`` section 4, item 3).
+The census now fails only when the total of mode-string sites is above ``ALARM_LINE`` (49: today's 45 sites in 15 files plus 20 days
+of growth, above its largest red rise of 3; T2 ``nexus/sam-ruling-rdr258-phase0-first-report-2026-12-04``, line 3). Below it each
+run prints one report line and lists every file whose count differs from ``REVIEWED``: a new site, a site in a file with no entry,
+a site removed, a stale entry. ``REVIEWED`` stays the reported baseline. A file whose reviewed disposition is a bare count still
+fails (``test_every_reviewed_file_carries_a_reason``), a defect in the ledger's own text.
 """
 from __future__ import annotations
 
 import ast
+import warnings
 from pathlib import Path
+
+import pytest
+
+from tests import _count_report as count
+
+pytestmark = pytest.mark.lint
+
+NAME = "mode_string_site_census"
+KEY = "sites"
+HISTORY_ENV = "NX_MODE_STRING_CENSUS_HISTORY"
+#: Sam's line (2026-12-04): the census fails only above it.
+ALARM_LINE = 49
 
 SRC = Path(__file__).resolve().parent.parent / "src" / "nexus"
 
@@ -70,19 +91,30 @@ def _census() -> dict[str, int]:
     return found
 
 
-def test_every_mode_string_site_is_on_the_reviewed_list() -> None:
-    found = _census()
-    reviewed = {f: n for f, (n, _why) in REVIEWED.items()}
-    assert sum(found.values()) >= sum(reviewed.values()), "census found fewer sites than reviewed: vacuous"
-    drift = {
-        f: (reviewed.get(f, 0), found.get(f, 0))
-        for f in sorted(set(reviewed) | set(found))
-        if reviewed.get(f, 0) != found.get(f, 0)
-    }
-    assert not drift, (
-        "mode-string decision sites changed (file: reviewed, found). Review each new site "
-        f"for the `dual` value (RDR-210 TD10), then update REVIEWED: {drift}"
+def _assess(found: dict[str, int], reviewed: dict[str, int], alarm_line: int = ALARM_LINE, env: count.Environment | None = None) -> count.Assessment:
+    """The verdict of one run: the live total against Sam's line, the reviewed sum as the baseline, every drifted file a report item."""
+    notes = [
+        f"file {f}: {reviewed.get(f, 0)} -> {found.get(f, 0)}" + (" (no entry: review it for the `dual` value)" if f not in reviewed else "")
+        for f in sorted(found.keys() | reviewed.keys()) if found.get(f, 0) != reviewed.get(f, 0)
+    ]
+    return count.assess(
+        name=NAME, key=KEY, live_total=sum(found.values()), pin=sum(reviewed.values()), alarm_line=alarm_line, notes=notes,
+        previous_runs=env.previous if env else (), label=env.label if env else "", unit="mode-string sites",
+        context="nexus-yx833, RDR-210 TD10; alarm line RDR-258 Phase 0 step 5",
+        directive="Review each new site for the `dual` value (RDR-210 TD10), then update REVIEWED to the live counts above.",
     )
+
+
+def test_every_mode_string_site_is_on_the_reviewed_list() -> None:
+    """Fails only above ``ALARM_LINE``; every change against ``REVIEWED`` is a report item (a new site, an unlisted file, a fall)."""
+    found = _census()
+    assert found, "census found no mode-string site at all: the scan is vacuous"
+    env = count.environment(KEY, HISTORY_ENV)
+    outcome = _assess(found, {f: n for f, (n, _why) in REVIEWED.items()}, env=env)
+    count.publish(outcome, env, KEY, "mode-string site census", "mode-string-census")
+    if outcome.failed:
+        pytest.fail(outcome.failure())
+    warnings.warn(outcome.report(), stacklevel=1)  # tests/_report_mode_plugin.py prints the line again at line start
 
 
 def test_every_reviewed_file_carries_a_reason() -> None:

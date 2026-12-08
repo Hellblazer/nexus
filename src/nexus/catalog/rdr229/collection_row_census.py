@@ -20,10 +20,10 @@ cloud client, so no agent runs it against a managed tenant.
   ``(tenant_id, name)`` (P3.6) would refuse. The registry's primary key makes it zero today; the count is the proof.
 * **Multi-candidate tuples.** Live ``(content_type, owner_id, embedding_model)`` tuples (the row's columns) with more
   than one candidate row, where a candidate is what ``CatalogRepository.collectionForTuple`` would consider: not
-  superseded, ``lifecycle_state`` not ``quarantine``, and, counted both ways, ``legacy_grandfathered`` false (the filter
-  today) and unfiltered (what D5 leaves). A tuple with an empty component is no tuple a caller can ask for and is
-  counted apart.
-  P1.4's tie-break question rides on this: for each tuple tied at the TOP version (with the filter), the winner under
+  superseded and ``lifecycle_state`` not ``quarantine`` (the ``legacy_grandfathered`` filter this once also counted is
+  gone with its column, RDR-229 P4.2; a row sent without the key, or with it, reads the same). A tuple with an empty
+  component is no tuple a caller can ask for and is counted apart.
+  P1.4's tie-break question rides on this: for each tuple tied at the TOP version, the winner under
   ``NAME ASC`` and under ``created_at ASC`` then ``NAME ASC``, and every tuple where they differ (Sam's ruling
   ``nexus/sam-ruling-rdr229-p14-tie-2026-11-20``: the switch holds only if that count is zero).
 * **Unusable model versions.** Live rows whose ``model_version`` is empty or not ``v<digits>``: P1.4's client falls back
@@ -118,7 +118,7 @@ def _row_vs_name(live: list[dict]) -> dict[str, Any]:
             not_conformant.append(name)
             attrs = {k: _str(r, k) for k in ("content_type", "embedding_model", "model_version")}
             not_conformant_rows.append({
-                "name": name, **attrs, "legacy_grandfathered": bool(r.get("legacy_grandfathered")),
+                "name": name, **attrs,
                 "empty_fields": [k for k, v in attrs.items() if not v]})
         else:
             if quarantine:
@@ -160,19 +160,18 @@ def _label_clash(live: list[dict]) -> dict[str, Any]:
 
 
 def _legacy_or_nonconformant(r: dict) -> bool:
-    return bool(r.get("legacy_grandfathered")) or _parse(r["name"])[0] is None
+    return _parse(r["name"])[0] is None
 
 
 def _tuples(live: list[dict]) -> dict[str, Any]:
-    """Candidate rows per ``(content_type, owner_id, embedding_model)``, with and without the grandfathered filter.
+    """Candidate rows per ``(content_type, owner_id, embedding_model)``.
 
-    The other filters are ``collectionForTuple``'s (CatalogRepository.java, ``SUPERSEDED_BY = ''`` and
+    The filters are ``collectionForTuple``'s (CatalogRepository.java, ``SUPERSEDED_BY = ''`` and
     ``LIFECYCLE_STATE <> 'quarantine'``); ``live`` already excludes the superseded rows. ``collectionForTuple`` orders
     ``COL_VERSION_NUM DESC, NAME ASC`` and takes the first row, so a tuple whose candidates tie at the top version is
     settled by the name alone."""
     incomplete = 0
-    with_f: dict[tuple[str, str, str], list[dict]] = {}
-    without_f: dict[tuple[str, str, str], list[dict]] = {}
+    groups: dict[tuple[str, str, str], list[dict]] = {}
     for r in live:
         key = (_str(r, "content_type"), _str(r, "owner_id"), _str(r, "embedding_model"))
         if not all(key):
@@ -180,9 +179,7 @@ def _tuples(live: list[dict]) -> dict[str, Any]:
             continue
         if _str(r, "lifecycle_state") == "quarantine":
             continue
-        without_f.setdefault(key, []).append(r)
-        if not r.get("legacy_grandfathered"):
-            with_f.setdefault(key, []).append(r)
+        groups.setdefault(key, []).append(r)
 
     def head(key: tuple[str, str, str]) -> dict[str, Any]:
         return {"content_type": key[0], "owner_id": key[1], "embedding_model": key[2]}
@@ -211,21 +208,10 @@ def _tuples(live: list[dict]) -> dict[str, Any]:
                             "tied": sorted(r["name"] for r in t), "winner_name_asc": name_asc_winner(v)})
         return {"count": len(out), "tuples": out}
 
-    only_without = sum(1 for k, v in without_f.items() if len(v) > 1 and len(with_f.get(k, ())) <= 1)
-    changes, gains = [], []
-    for k, v in sorted(without_f.items()):
-        w_without = name_asc_winner(v)
-        w_with = name_asc_winner(with_f[k]) if k in with_f else None
-        entry = {**head(k), "winner_with_filter": w_with, "winner_without_filter": w_without}
-        if w_with is None:
-            gains.append(entry)
-        elif w_with != w_without:
-            changes.append(entry)
-
-    # P1.4 (Sam's ruling nexus/sam-ruling-rdr229-p14-tie-2026-11-20): tuples tied at the top version WITH the filter,
+    # P1.4 (Sam's ruling nexus/sam-ruling-rdr229-p14-tie-2026-11-20): tuples tied at the top version,
     # the winner under NAME ASC and under created_at ASC then NAME ASC.
     differ, created_missing, created_unreadable, legacy_winners = [], 0, 0, 0
-    tied_with = [(k, top(v)) for k, v in sorted(with_f.items()) if len(top(v)) > 1]
+    tied_with = [(k, top(v)) for k, v in sorted(groups.items()) if len(top(v)) > 1]
     for k, t in tied_with:
         created_missing += sum(1 for r in t if not _str(r, "created_at"))
         by_name = min(t, key=lambda r: r["name"])
@@ -243,15 +229,10 @@ def _tuples(live: list[dict]) -> dict[str, Any]:
             "conformant_siblings": sorted(r["name"] for r in t
                                           if r["name"] != by_created["name"] and not _legacy_or_nonconformant(r))})
     return {
-        "with_grandfathered_filter": listing(with_f),
-        "without_grandfathered_filter": listing(without_f),
-        "ambiguous_only_without_the_filter": only_without,
-        "tied_at_top_version": {"with_grandfathered_filter": tied(with_f), "without_grandfathered_filter": tied(without_f)},
-        "winner_changes_when_filter_dropped": {
-            "count": len(changes), "tuples": changes,
-            "tuples_that_only_gain_a_winner": {"count": len(gains), "tuples": gains}},
+        "multi_candidate": listing(groups),
+        "tied_at_top_version": tied(groups),
         "p14_created_at_tie_break": {
-            "tied_tuples_with_filter": len(tied_with),
+            "tied_tuples": len(tied_with),
             "created_at_winner_differs": {"count": len(differ), "tuples": differ},
             "created_at_winner_is_legacy_or_nonconformant_count": legacy_winners,
             "tied_candidates_without_created_at": created_missing,

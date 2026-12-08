@@ -184,21 +184,36 @@ class CollectionSupersedeIdTest {
         assertThat(supersededId(a)).as("but it must not name the id that went").isEqualTo(id(a));
     }
 
+    /**
+     * Before the latch a tombstone may still lack its id (the stamp has not reached it), and the delete of its successor repairs it by the
+     * {@code superseded_by} text (P4.0 stage B keeps that arm until the latch, and only while the column exists). Its own tenant: the unstamped
+     * tombstone it leaves for a moment must not be seen by the other tests of the class.
+     */
     @Test
     void deletingASuccessor_repairsAPreStampTombstoneByName() {
+        String t = "ss-id-prestamp";
         String a = name("d4-a"), b = name("d4-b");
-        registerWithDocument(a);
-        register(b);
+        su(ctx -> {
+            PgContainerHelper.insertCollection(ctx, t, a);
+            PgContainerHelper.insertCollection(ctx, t, b);
+            return null;
+        });
+        repo.upsertDocument(t, Map.of("tumbler", "doc-" + a, "title", "holds content", "content_type", "paper",
+            "corpus", "knowledge", "physical_collection", a, "chunk_count", 0));
         su(ctx -> {
             P31CheckReplay.lift(ctx, P31CheckReplay.COLLECTIONS_SUPERSEDED);
             ctx.update(CATALOG_COLLECTIONS).set(CATALOG_COLLECTIONS.SUPERSEDED_BY, b)
-                .where(CATALOG_COLLECTIONS.TENANT_ID.eq(T)).and(CATALOG_COLLECTIONS.NAME.eq(a)).execute();
+                .where(CATALOG_COLLECTIONS.TENANT_ID.eq(t)).and(CATALOG_COLLECTIONS.NAME.eq(a)).execute();
             P31CheckReplay.restore(ctx, P31CheckReplay.COLLECTIONS_SUPERSEDED);
             return null;
         });
-        assertThat(supersededId(a)).as("precondition: unstamped tombstone naming b").isNull();
-        repo.deleteCollection(T, b);
-        assertThat(supersededId(a)).isEqualTo(id(a));
+        Function<String, Long> idOf = n -> su(ctx -> ctx.select(CATALOG_COLLECTIONS.COLLECTION_ID).from(CATALOG_COLLECTIONS)
+            .where(CATALOG_COLLECTIONS.TENANT_ID.eq(t)).and(CATALOG_COLLECTIONS.NAME.eq(n)).fetchOne(CATALOG_COLLECTIONS.COLLECTION_ID));
+        Function<String, Long> supersededIdOf = n -> su(ctx -> ctx.select(CATALOG_COLLECTIONS.SUPERSEDED_BY_ID).from(CATALOG_COLLECTIONS)
+            .where(CATALOG_COLLECTIONS.TENANT_ID.eq(t)).and(CATALOG_COLLECTIONS.NAME.eq(n)).fetchOne(CATALOG_COLLECTIONS.SUPERSEDED_BY_ID));
+        assertThat(supersededIdOf.apply(a)).as("precondition: unstamped tombstone naming b").isNull();
+        repo.deleteCollection(t, b);
+        assertThat(supersededIdOf.apply(a)).isEqualTo(idOf.apply(a));
     }
 
     /**
@@ -338,18 +353,5 @@ class CollectionSupersedeIdTest {
         repo.importCollection(T, reg(d));
         assertThat(supersededId(c)).isEqualTo(id(d));
         assertInvariant("after the imports");
-    }
-
-    @Test
-    void aRenameOntoANameATombstoneNames_repointsTheTombstoneAtTheNewRow() {
-        String t = name("p5-t"), gone = name("p5-gone"), x = name("p5-x");
-        registerWithDocument(t);
-        register(gone, x);
-        repo.supersedeCollection(T, t, gone, "");
-        repo.deleteCollection(T, gone);
-        assertThat(supersededId(t)).isEqualTo(id(t));
-        repo.renameCollection(T, x, gone);
-        assertThat(supersededId(t)).as("the rename's new row is the name t names").isEqualTo(id(gone));
-        assertInvariant("after the rename");
     }
 }

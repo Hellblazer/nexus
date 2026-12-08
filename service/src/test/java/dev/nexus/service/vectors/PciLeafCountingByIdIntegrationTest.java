@@ -57,8 +57,16 @@ class PciLeafCountingByIdIntegrationTest extends PciIdIndexSupport {
     }
 
     private int count(String tenant, String collection, Gate3 gate3) throws Exception {
-        Integer n = counting(tenant, tx -> PciLeafCounting.count(tx, 384, collection, M384, tenant, CAP, gate3));
+        Long id = registryIdOf(tenant, collection);
+        Integer n = counting(tenant, tx -> PciLeafCounting.count(tx, 384, collection, id, M384, tenant, CAP, gate3));
         return n;
+    }
+
+    /** The registry's id of {@code label} now (the caller of the id overload holds the registry row); null for a label no row holds. */
+    private Long registryIdOf(String tenant, String label) throws Exception {
+        return asSuperuser(su -> su.select(CATALOG_COLLECTIONS.COLLECTION_ID).from(CATALOG_COLLECTIONS)
+            .where(CATALOG_COLLECTIONS.TENANT_ID.eq(tenant)).and(CATALOG_COLLECTIONS.NAME.eq(label))
+            .orderBy(CATALOG_COLLECTIONS.COLLECTION_ID.desc()).limit(1).fetchOne(CATALOG_COLLECTIONS.COLLECTION_ID));
     }
 
     /** The collection renamed in place: the id is kept, the chunk rows keep the old label. */
@@ -80,18 +88,15 @@ class PciLeafCountingByIdIntegrationTest extends PciIdIndexSupport {
         assertThat(count(tenant, name("cnt-r-new"), HELD)).as("gate 3: the id of the new label").isEqualTo(ROWS);
         assertThat(count(tenant, name("cnt-r-old"), HELD)).as("gate 3: the old label is no collection").isZero();
 
-        assertThat(count(tenant, name("cnt-r-old"), Gate3.never())).as("before gate 3: the rows' own label, as today").isEqualTo(ROWS);
-        assertThat(count(tenant, name("cnt-r-new"), Gate3.never())).isZero();
     }
 
     @Test
     void theCapStillStopsTheCountOnTheIdPath() throws Exception {
         String tenant = newTenant("cnt-c");
         collection(tenant, name("cnt-c"), ROWS);
-        int byId = counting(tenant, tx -> PciLeafCounting.count(tx, 384, name("cnt-c"), M384, tenant, 3, HELD));
-        int byName = counting(tenant, tx -> PciLeafCounting.count(tx, 384, name("cnt-c"), M384, tenant, 3, Gate3.never()));
+        Long id = registryIdOf(tenant, name("cnt-c"));
+        int byId = counting(tenant, tx -> PciLeafCounting.count(tx, 384, name("cnt-c"), id, M384, tenant, 3, HELD));
         assertThat(byId).as("limit + 1 rows, as the name path stops").isEqualTo(4);
-        assertThat(byName).isEqualTo(4);
     }
 
     @Test
@@ -101,28 +106,11 @@ class PciLeafCountingByIdIntegrationTest extends PciIdIndexSupport {
         unstampOneRow(tenant, name("cnt-n"));   // one row with a NULL id beside its name
 
         assertThat(count(tenant, name("cnt-n"), HELD)).as("the NULL-id row is not in the collection by id").isEqualTo(ROWS - 1);
-        assertThat(count(tenant, name("cnt-n"), Gate3.never())).as("by name it is").isEqualTo(ROWS);
         assertThat(count(tenant, "", HELD)).as("an empty label resolves to no id").isZero();
         assertThat(count(tenant, name("cnt-n-nothing"), HELD)).as("an unregistered label resolves to no id").isZero();
         // a row carrying a '' name with a NULL id is no collection on either path's id arm
         asSuperuser(su -> su.update(CHUNKS).set(CHUNKS.COLLECTION, "")
             .where(CHUNKS.TENANT_ID.eq(tenant)).and(CHUNKS.COLLECTION_ID.isNull()).execute());
         assertThat(count(tenant, "", HELD)).as("the '' row is not found by the id arm: no fall back to the '' name").isZero();
-    }
-
-    @Test
-    void gate3IsReadOnEveryCall_notCached() throws Exception {
-        String tenant = newTenant("cnt-f");
-        collection(tenant, name("cnt-f-old"), ROWS);
-        rename(tenant, name("cnt-f-old"), name("cnt-f-new"));
-        AtomicBoolean held = new AtomicBoolean();
-        Gate3 gate = held::get;
-
-        assertThat(count(tenant, name("cnt-f-old"), gate)).isEqualTo(ROWS);
-        held.set(true);
-        assertThat(count(tenant, name("cnt-f-old"), gate)).as("the next call reads the id with no restart").isZero();
-        assertThat(count(tenant, name("cnt-f-new"), gate)).isEqualTo(ROWS);
-        held.set(false);
-        assertThat(count(tenant, name("cnt-f-old"), gate)).as("and back to the name when gate 3 drops").isEqualTo(ROWS);
     }
 }

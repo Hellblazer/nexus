@@ -1,5 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (c) 2026 Hal Hildebrand. All rights reserved.
+# owner: client
+# guards: nexus-hczdo.2.1; src/nexus,conexus/hooks/scripts,scripts/git-push-develop.sh
+# class: U
 """RDR-253 Phase 2: nothing reads or writes the retired session paths (nexus-hczdo.2.1).
 
 Phase 2 retires four things a session used to be found by, now that every session is bound to an identity that

@@ -152,10 +152,10 @@ class TupleHandlerWiringTest {
         var body = mapper.readValue(resp.body(), MAP_T);
         assertThat(body).containsKey("digest");
         // 6, not 3: RDR-211 Phase 1 Step 2 (bead nexus-rplay.8) added board/<topic>,
-        // lock/<resource>, queue/<name> beside directory/mailbox (and the since-retired ledger).
+        // lock/<resource>, queue/<name> beside mailbox (and the since-retired ledger and directory).
         // 7 since RDR-220 added board/ci/<topic>; 8 since RDR-235 E3 added aspects;
-        // 7 again since nexus-onjvw retired ledger/<session_id>.
-        assertThat((java.util.List<?>) body.get("templates")).hasSize(7);
+        // 7 again since nexus-onjvw retired ledger/<session_id>; 6 since nexus-hczdo.2.1 retired directory/<name>.
+        assertThat((java.util.List<?>) body.get("templates")).hasSize(6);
     }
 
     /**
@@ -178,25 +178,16 @@ class TupleHandlerWiringTest {
         var templates = (java.util.List<Map<String, Object>>) body.get("templates");
         // The retired ledger/<session_id> carried this test's dimensions-and-pinned-values
         // assertions (agent_type, the optional commit/t2_ref/verify dims, kind pinned to
-        // {start, report}); aspects (a pinned key) and directory (a required dim) now carry them.
+        // {start, report}); aspects (a pinned key) and mailbox (a required dim) now carry them.
         Map<String, Object> aspects = templates.stream()
                 .filter(t -> "aspects".equals(t.get("name")))
                 .findFirst().orElseThrow();
         var keyValues = (Map<String, Object>) aspects.get("key_values");
         assertThat(keyValues).containsEntry("queue", java.util.List.of("aspects"));
 
-        Map<String, Object> directory = templates.stream()
-                .filter(t -> "directory/<name>".equals(t.get("name")))
-                .findFirst().orElseThrow();
-        var directoryDims = (Map<String, Object>) directory.get("dimensions");
-        assertThat(directoryDims).containsKey("session_id");
-        var sessionId = (Map<String, Object>) directoryDims.get("session_id");
-        assertThat(sessionId.get("type")).isEqualTo("string");
-        assertThat(directory).doesNotContainKey("key_values");
-
         assertThat(templates.stream().map(t -> (String) t.get("name")))
-                .as("the retired ledger template is gone from the wire registry")
-                .doesNotContain("ledger/<session_id>");
+                .as("the retired ledger and directory templates are gone from the wire registry")
+                .doesNotContain("ledger/<session_id>", "directory/<name>");
 
         Map<String, Object> mailbox = templates.stream()
                 .filter(t -> "mailbox/<address>".equals(t.get("name")))

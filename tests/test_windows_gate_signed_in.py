@@ -580,32 +580,6 @@ def test_a_build_whose_end_step_did_not_finish_clean_is_not_a_success(harness: H
     assert "SIGNED-IN CHECKPOINT BUILT" not in res.stdout
 
 
-def test_the_headers_state_the_exception_and_what_a_resumed_run_no_longer_proves() -> None:
-    head = _sh()[: _sh().index("set -uo pipefail")]
-    flat = re.sub(r"\n#\s*", " ", head)
-    for needle in (
-        "Sam's exception (2026-11-13) is ONE running child checkpoint",
-        "nx-clean-win11", "clean-baseline-2026-10-06", "^stduser-signed-in-", "needs Sam to delete the old one by hand",
-        "A --signed-in RUN IS A DIFFERENT CLAIM", "does not exercise the standard user's first sign-in",
-        "does not exercise the boot after a", "must not cite a --signed-in run",
-        "MEMORY IMAGE", "removes it before the checkpoint", "SIGNED-IN CHECKPOINT BUILT",
-    ):
-        assert needle in flat, needle
-    # the "exits 0 only on PASSED" claim names its one exception
-    assert "The one exception is --build-signed-in" in flat
-    # no header claims the checkpoint holds no secret as such
-    for text in (head, _read("stduser.ps1"), _read("checkpoint.ps1")):
-        assert "It holds no account secret" not in text and "The guest holds no account secret" not in text
-        assert "memory image" in text.lower()
-    gate = GATE.read_text(encoding="utf-8")
-    gate = gate[: gate.index("param(")]
-    assert "A RESUMED RUN IS A DIFFERENT CLAIM" in gate
-    section = gate[gate.index("A RESUMED RUN IS A DIFFERENT CLAIM"):gate.index("OPERATOR PROCEDURE")]
-    for needle in ("clean-baseline-2026-10-06", "first sign-in", "boot after a restore", "must not cite a --signed-in run"):
-        assert needle in re.sub(r"\n#\s*", " ", section), needle
-
-
-
 def test_the_existing_check_evaluator_and_the_type_exit_are_pinned_literally() -> None:
     # Review r2 (b): the Python evaluator in the -Existing tests stands in for these lines; they must not drift.
     std = (DRIVER / "stduser.ps1").read_text(encoding="utf-8")

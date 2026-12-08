@@ -25,6 +25,8 @@ from typing import Any, Callable, Iterable, Mapping
 
 import structlog
 
+from nexus.db.rows.registry_rows import NO_SUCCESSOR_LABEL, is_tombstone
+
 _log = structlog.get_logger(__name__)
 
 #: The job states that hold a source's lock (the engine's partial unique index). A source in one of them is
@@ -72,6 +74,12 @@ def effective_token_cap(target_model: str, flag: int | None) -> int | None:
     return flag if flag is not None else DEFAULT_TOKEN_CAP
 
 
+#: The ``model_version`` of every target sibling the client mints (``target_collection_name`` renders it as ``__v1``), and the
+#: value the plan and start calls send in ``model_version`` so the engine registers the target at it without reading it out of the name
+#: (RDR-229 P4.3, Sam 2026-12-05).
+TARGET_MODEL_VERSION: int = 1
+
+
 class TargetNameError(ValueError):
     """The source's row gives no usable owner to name its target sibling after; the message says why."""
 
@@ -107,7 +115,7 @@ def target_collection_name(
             f"its owner_id is the placeholder {owner!r} (no real owner was recorded), so a target named after it "
             "would belong to no one; give the collection an owner before re-embedding it"
         )
-    name = f"{content_type}__{owner.replace('.', '-')}__{target_model}__v1"
+    name = f"{content_type}__{owner.replace('.', '-')}__{target_model}__v{TARGET_MODEL_VERSION}"
     if not is_conformant_collection_name(name):
         raise TargetNameError(f"owner_id {owner!r} does not make a conformant collection name ({name!r})")
     return name
@@ -148,7 +156,20 @@ def missing_piece(target_model: str, served: Iterable[str]) -> str | None:
 
 
 def is_superseded(row: dict) -> bool:
-    return bool(row.get("superseded_by"))
+    return is_tombstone(row)
+
+
+def superseded_by_target(row: dict, target: object, rows_by_name: Mapping[str, dict | list[dict]]) -> bool:
+    """Whether *row* is superseded BY *target*. The text of a collection retired with no live successor is the engine's marker
+    (RDR-229 P4.1), where it was the dead successor's label: the marker names nothing, so it reads as "superseded by a successor that is
+    gone", which is *target* when *target* has no live row. A live *target* is not the row's successor, whatever the text says."""
+    text = row.get("superseded_by")
+    if text == target:
+        return True
+    if text != NO_SUCCESSOR_LABEL:
+        return False
+    target_row = pick_row(rows_by_name, str(target))
+    return target_row is None or is_superseded(target_row)
 
 
 def stale_rows(rows: Iterable[dict], profile: dict[str, str]) -> list[dict]:
@@ -259,7 +280,7 @@ def reentry_candidates(
         if job.get("state") != "done" or job.get("disposition") != "kept_tombstoned" or source in locked:
             continue
         row = pick_row(rows_by_name, source, superseded_by=job.get("target_collection"))
-        if row is None or row.get("superseded_by") != job.get("target_collection"):
+        if row is None or not superseded_by_target(row, job.get("target_collection"), rows_by_name):
             continue
         if live_docs(source) > 0:
             out.append(Reentry(job, row, "running"))

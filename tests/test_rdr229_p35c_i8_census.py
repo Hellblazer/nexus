@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # owner: engine
 # guards: nexus-p2m1x.25, RDR-229; service/src/main/java
-# class: U
+# class: A
 """RDR-229 P3.5c (nexus-p2m1x.25), census invariant I8: the stored-label census is a fresh run, covers every writer, and has no violation.
 
 ``service/src/test/resources/rdr229/p35c-i8-stored-label-census.tsv`` has one row per (writer, table) of the P3.1 writer census that writes
@@ -47,8 +47,12 @@ def test_every_row_has_a_verdict_and_a_basis_and_none_violates():
 
 def test_the_writers_this_slice_fixed_or_pinned_hold():
     held = {(r[0], r[1]) for r in _rows() if r[3] == "holds"}
+    listed = {(r[0], r[1]) for r in _rows()}
+    # These seven used to hold the verdict (they filed the locked row's current label). RDR-229 P4.1 A3b (nexus-p2m1x.35) made each write the
+    # collection id only (the W-B trigger fills the name while the column exists), so the writer census lists no name column for them and
+    # this census, which has one row per writer that WRITES a name column, no longer has a row: "holds" is vacuous, absence is the pin.
     for writer, table in [
-        ("TaxonomyRepository.java", "topic_assignments"),   # assign_from_chashes' function argument is the row's current label (P3.5c)
+        ("TaxonomyRepository.java", "topic_assignments"),
         ("TaxonomyRepository.java", "topics"),
         ("TaxonomyRepository.java", "taxonomy_meta"),
         ("CatalogRepository.java", "catalog_document_chunks"),
@@ -56,5 +60,5 @@ def test_the_writers_this_slice_fixed_or_pinned_hold():
         ("PgVectorRepository.java", "chunks"),
         ("TaxonomyCentroidRepository.java", "taxonomy_centroids"),
     ]:
-        assert (writer, table) in held, (writer, table)
+        assert (writer, table) not in listed, f"{writer} {table} writes a name column again: it needs a verdict row, and a reason it is not an id-only write"
     assert any(w.startswith("nexus.assign_from_chashes_") and t == "topic_assignments" for w, t in held)

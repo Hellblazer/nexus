@@ -97,11 +97,6 @@ def _run(script: Path) -> subprocess.CompletedProcess:
     )
 
 
-class TestLibExists:
-    def test_lib_file_exists(self) -> None:
-        assert LIB.exists(), f"missing: {LIB}"
-
-
 class TestMechanismFiresOnFailure:
     """Mutation: a real, uncaught command failure inside a function must
     produce a FATAL diagnostic naming the exact failing line and command."""

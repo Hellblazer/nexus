@@ -36,29 +36,87 @@ final class PciReindexPhase {
         boolean write(PciBuilderSession.Pass pass, Leaf leaf, int dimension, Build build, boolean afterReindex);
     }
 
-    /** Records {@code red_unfixed} in the anchor of an index whose red-canary REINDEX re-measured still red. */
+    /**
+     * Records {@code red_unfixed} in the anchor of an index whose red-canary REINDEX re-measured still red. It is given the index itself
+     * (of either family): an id index's REINDEX names its collection {@code "#id:<id>"}, which no name index carries, so a write keyed
+     * on that label is refused as not the builder's index.
+     */
     @FunctionalInterface
     interface RedMarker {
         /** @return whether the field is written */
-        boolean mark(PciBuilderSession.Pass pass, Leaf leaf, String index, String collection, Instant at,
-                     List<String> queries);
+        boolean mark(PciBuilderSession.Pass pass, Leaf leaf, PciCatalog.Index index, Instant at, List<String> queries);
     }
+
+    /**
+     * What the remedy ({@link PciRedRemedyPolicy}) needs of the anchor's ledger: the anchor the engine holds for an index, and the
+     * two fields a remedy writes. {@link PciAnchorLedger} is the production one.
+     */
+    interface RemedyMarks {
+        /** The anchor the engine holds for the index (its fresh one after a REINDEX), or null when it holds none. */
+        PciCatalog.Anchor anchor(Leaf leaf, String index);
+
+        /** Records {@code red_unfixed} with {@code reason}; @return whether the field is written */
+        boolean unfixed(PciBuilderSession.Pass pass, Leaf leaf, PciCatalog.Index index, Instant at, List<String> queries,
+                        String reason);
+
+        /** The remedy rebuilt the index at {@code params}: the engine's anchor for it records them before its fresh anchor is written. */
+        void noteBuild(Leaf leaf, String index, PciCatalog.BuildParams params);
+
+        /** Records the {@code exact_route}; @return whether the field is written */
+        boolean route(PciBuilderSession.Pass pass, Leaf leaf, PciCatalog.Index index, Instant at, int maxRows);
+    }
+
+    private static final RemedyMarks NO_MARKS = new RemedyMarks() {
+        @Override public PciCatalog.Anchor anchor(Leaf leaf, String index) {
+            return null;
+        }
+
+        @Override public boolean unfixed(PciBuilderSession.Pass pass, Leaf leaf, PciCatalog.Index index, Instant at,
+                                         List<String> queries, String reason) {
+            return false;
+        }
+
+        @Override public boolean route(PciBuilderSession.Pass pass, Leaf leaf, PciCatalog.Index index, Instant at,
+                                       int maxRows) {
+            return false;
+        }
+
+        @Override public void noteBuild(Leaf leaf, String index, PciCatalog.BuildParams params) { }
+    };
 
     private final PciReindexState state;
     private final PciCanarySchedule canary;
     private final Clock clock;
     private final Anchorer anchorer;
     private final RedMarker redMarker;
+    private final RemedyMarks marks;
+    /** The remedy's rebuild: {@link PciBuilderSession.Pass#rebuildAt}; a test replaces it to script an outcome. */
+    @FunctionalInterface
+    interface Rebuilder {
+        DdlOutcome rebuild(PciBuilderSession.Pass pass, Leaf leaf, PciCatalog.Index index, PciCatalog.BuildParams params);
+    }
+
+    private volatile Rebuilder rebuilder = PciBuilderSession.Pass::rebuildAt;
+
+    void rebuilderForTests(Rebuilder replacement) {
+        this.rebuilder = Objects.requireNonNull(replacement, "replacement");
+    }
     /** Whether the canary measures id indexes now: the reconciler's latch (gate 3 latched, id readers present). Before it an id REINDEX is not re-measured. */
     private volatile java.util.function.BooleanSupplier idCanary = () -> false;
 
     /** @param canary the canary's schedule, or null (a reconciler built without one measures nothing) */
     PciReindexPhase(PciReindexState state, PciCanarySchedule canary, Clock clock, Anchorer anchorer) {
-        this(state, canary, clock, anchorer, (pass, leaf, index, collection, at, ring) -> false);
+        this(state, canary, clock, anchorer, (pass, leaf, index, at, ring) -> false);
     }
 
     PciReindexPhase(PciReindexState state, PciCanarySchedule canary, Clock clock, Anchorer anchorer,
                     RedMarker redMarker) {
+        this(state, canary, clock, anchorer, redMarker, NO_MARKS);
+    }
+
+    PciReindexPhase(PciReindexState state, PciCanarySchedule canary, Clock clock, Anchorer anchorer,
+                    RedMarker redMarker, RemedyMarks marks) {
+        this.marks = Objects.requireNonNull(marks, "marks");
         this.state = Objects.requireNonNull(state, "state");
         this.canary = canary;
         this.clock = Objects.requireNonNull(clock, "clock");
@@ -111,12 +169,38 @@ final class PciReindexPhase {
     }
 
     /**
+     * The collection the canary's target and the fresh anchor's Build name: a name index's own, an id index's registry label (null when
+     * the pass read none), never the REINDEX's {@code #id:} state key. An id Build is written by its id whatever this holds.
+     */
+    private static String canaryCollection(Reindex r, Long id, String idLabel) {
+        return id == null ? r.collection() : idLabel;
+    }
+
+    /**
+     * The registry's current label for {@code collectionId} on {@code leaf}, as the pass's counting transaction read it into
+     * {@code idLabels} (keyed by {@link PciCatalog#idKey}), or null when it read none. The canary's id targets are named by it.
+     */
+    static String idLabel(Map<String, String> idLabels, Leaf leaf, long collectionId) {
+        return idLabels == null ? null : idLabels.get(PciCatalog.idKey(leaf.model(), leaf.tenant(), collectionId));
+    }
+
+    /**
      * REINDEX {@code subject}'s index for {@code r}, then its fresh anchor, then (a bulk delete) the leaf's VACUUM, then
      * the canary again.
      *
+     * <p>{@code idLabels} are the registry labels the pass's counting transaction read, by {@link PciCatalog#idKey} (null reads as
+     * none). The REINDEX names an id index's collection {@code "#id:<id>"} ({@link PciReindexState#collectionLabel}), which is no
+     * registry label; the canary's id target resolves its label to the id as the serving path does, so it is given the label read for
+     * the subject's id, and an id index with none is not re-measured, as {@code runCanaries} skips it.
+     *
      * @return whether the REINDEX finished
      */
-    boolean reindexOne(PciBuilderSession.Pass pass, PciReindexState.Subject subject, Reindex r) {
+    boolean reindexOne(PciBuilderSession.Pass pass, PciReindexState.Subject subject, Reindex r, Map<String, String> idLabels) {
+        Long subjectId = subject.index().collectionId();
+        String idLabel = subjectId == null ? null : idLabel(idLabels, subject.leaf(), subjectId);
+        if (r.trigger() == PciReconcilePlanner.Trigger.REBUILD_ROLLBACK) {
+            return retryRollback(pass, subject, r, idLabel);
+        }
         Leaf leaf = subject.leaf();
         String name = r.name();
         // Red counts only when it met the floor that makes a red actionable: a red on fewer queries is shown, and is
@@ -141,16 +225,22 @@ final class PciReindexPhase {
                 // A fresh graph, a fresh anchor (built, rows and bytes now). One that is not written is retried at the
                 // start of the next pass, and the index is not judged against its old anchor meanwhile.
                 Long id = subject.index().collectionId();
-                boolean anchored = writeAnchor(pass, leaf, subject.dimension(), new Build(name, r.collection(), id));
+                boolean anchored = writeAnchor(pass, leaf, subject.dimension(), new Build(name, canaryCollection(r, id, idLabel), id));
                 if (!anchored) {
-                    state.anchorOwed(name, leaf, subject.dimension(), r.collection(), id);
+                    state.anchorOwed(name, leaf, subject.dimension(), canaryCollection(r, id, idLabel), id);
                 }
                 if (r.vacuumAfter() && pass.live()) {
                     vacuumLeaf(pass, leaf);
                 }
                 // The canary measures the family the serving statement selects by: a name index before the latch, an id index once it holds.
                 if (id == null || idCanary.getAsBoolean()) {
-                    remeasure(pass, leaf, name, r, wasRed, id);
+                    String measured = canaryCollection(r, id, idLabel);
+                    if (measured != null) {
+                        remeasure(pass, subject, r, wasRed, id, measured);
+                    } else {
+                        log.info("event=pci_canary_skipped stage=after_reindex index={} reason=no_label detail=\"the pass read no "
+                            + "registry label for the id; a scheduled run measures it once a pass reads its label again\"", name);
+                    }
                 }
                 return true;
             }
@@ -168,6 +258,51 @@ final class PciReindexPhase {
         return false;
     }
 
+    /**
+     * An earlier rollback did not land: the index stands at the remedy's rebuild, which the planner does not use
+     * ({@link PciReindexPolicy#rollbackOwed}). No REINDEX first: put it back at the build's own numbers
+     * ({@link PciRedRemedy#DEFAULTS}; the anchor holds no earlier {@code build} to restore, since the rebuild's anchor replaced it) and
+     * re-measure. Green is cured; red is held as the first rollback would have held it; anything else records nothing, and the index
+     * is no longer at the remedy's numbers, so this trigger does not fire again.
+     *
+     * @return whether the rollback's REINDEX finished
+     */
+    private boolean retryRollback(PciBuilderSession.Pass pass, PciReindexState.Subject subject, Reindex r, String idLabel) {
+        Leaf leaf = subject.leaf();
+        String name = r.name();
+        Long id = subject.index().collectionId();
+        String measured = canaryCollection(r, id, idLabel);
+        if (measured == null) {
+            // Counted as the remedy's attempt, so rollbackOwed waits its day instead of firing (and taking a REINDEX slot) every pass.
+            state.redAttempted(name, clock.instant());
+            log.info("event=pci_red_remedy_rollback_retry_deferred index={} reason=no_label detail=\"the pass read no registry "
+                + "label for the id, so the rollback could not be re-measured; it is tried again a day on\"", name);
+            return false;
+        }
+        PciCatalog.BuildParams tried = PciRedRemedyPolicy.current().rebuildAt();
+        log.info("event=pci_red_remedy_rollback_retry index={} leaf={} collection={} detail=\"an earlier rollback did not land; the "
+            + "index is still at the remedy's numbers, which the planner does not use\"", name, PciReconciler.leafId(leaf),
+            r.collection());
+        state.redAttempted(name, clock.instant());
+        Rebuilt done;
+        try {
+            var target = new PciCanary.Target(PciReconciler.leafId(leaf), leaf.tenant(), leaf.model(), measured, name, id);
+            done = rollback(pass, subject, r, target, null, id, tried, null);
+        } catch (RuntimeException e) {
+            log.warn("event=pci_red_remedy_rollback_retry_failed index={} error={}", name, PciQueryRing.sanitize(e));
+            return false;
+        }
+        boolean ran = done.reason() == null || !done.reason().startsWith(PciRedRemedy.ROLLBACK_FAILED);
+        if (!done.cured() && done.after() != null) {
+            state.stillRed(name);
+            log.warn("event=pci_red_after_reindex leaf={} index={} collection={} queries={} detail=\"still red after the "
+                + "rollback; no red-canary REINDEX while the index, the red queries and the collection's size are unchanged\" "
+                + "reason=\"{}\"", PciReconciler.leafId(leaf), name, r.collection(), done.after().queries(), done.reason());
+            markRedUnfixed(pass, leaf, subject.index(), r, done.after(), done.reason());
+        }
+        return ran;
+    }
+
     private void vacuumLeaf(PciBuilderSession.Pass pass, Leaf leaf) {
         DdlOutcome outcome = pass.vacuum(leaf);
         if (outcome == DdlOutcome.DONE) {
@@ -178,48 +313,207 @@ final class PciReindexPhase {
         }
     }
 
-    /** The second COMMENT: its own failure is logged as its own event and never charged to the canary. */
-    private void markRedUnfixed(PciBuilderSession.Pass pass, Leaf leaf, String name, Reindex r, PciCanary.Result after) {
+    /**
+     * The second COMMENT: its own failure is logged as its own event and never charged to the canary. With no {@code reason}
+     * (no remedy in force) it is the one {@link RedMarker} writes, as before the remedies; with one it is {@link RemedyMarks}'s.
+     */
+    private void markRedUnfixed(PciBuilderSession.Pass pass, Leaf leaf, PciCatalog.Index index, Reindex r,
+                                PciCanary.Result after, String reason) {
         try {
             if (after.redQueries() != null && pass.live()) {
-                redMarker.mark(pass, leaf, name, r.collection(), clock.instant(),
-                    PciQueryRing.queryIds(after.redQueries()));
+                List<String> ids = PciQueryRing.queryIds(after.redQueries());
+                if (reason == null) {
+                    redMarker.mark(pass, leaf, index, clock.instant(), ids);
+                } else {
+                    marks.unfixed(pass, leaf, index, clock.instant(), ids, reason);
+                }
             }
         } catch (RuntimeException e) {
             log.warn("event=pci_red_unfixed_failed index={} leaf={} error={} detail=\"the REINDEX and its anchor stand; "
-                + "the next red-canary REINDEX records it\"", name, PciReconciler.leafId(leaf), PciQueryRing.sanitize(e));
+                + "the next red-canary REINDEX records it\"", r.name(), PciReconciler.leafId(leaf), PciQueryRing.sanitize(e));
         }
     }
 
     /**
      * The canary again on the REINDEXed index, with a red run's own queries when there are some (the same in-memory
      * queries, so before and after are comparable). When the canary was red at the start (on at least ten queries),
-     * whatever the trigger's label, a re-measure that is still red is {@code red_after_reindex}: reported, and recorded in
-     * the index's anchor as {@code red_unfixed} (a second COMMENT, after the fresh anchor the REINDEX wrote), which stops
+     * whatever the trigger's label, a re-measure that is still red is {@code red_after_reindex} ({@link #stillRed}): the
+     * remedy in force ({@link PciRedRemedyPolicy}) is tried, and what it does not cure is reported and recorded in the
+     * index's anchor as {@code red_unfixed} (a second COMMENT, after the fresh anchor the REINDEX wrote), which stops
      * the daily red-canary trigger while the index, the queries that read red and the collection's size stay as they
      * were. A later green run clears the flag and the field; the 24 hour floor, which holds the index's next red-canary
      * REINDEX whatever the canary reads (a REINDEX of a graph under a day old rebuilds essentially the same graph), is
      * independent of both.
      */
-    private void remeasure(PciBuilderSession.Pass pass, Leaf leaf, String name, Reindex r, boolean wasRed, Long id) {
+    private void remeasure(PciBuilderSession.Pass pass, PciReindexState.Subject subject, Reindex r, boolean wasRed,
+                           Long id, String measured) {
         if (canary == null) {
             return;
         }
+        Leaf leaf = subject.leaf();
+        String name = r.name();
         try {
             PciCanary.Result before = canary.latest(name);
             List<float[]> sample = before != null && before.state() == PciCanary.State.RED ? before.redSample() : null;
-            var target = new PciCanary.Target(PciReconciler.leafId(leaf), leaf.tenant(), leaf.model(), r.collection(),
-                name, id);
+            var target = new PciCanary.Target(PciReconciler.leafId(leaf), leaf.tenant(), leaf.model(), measured, name, id);
             PciCanary.Result after = canary.remeasure(target, sample);
             if (wasRed && after.state() == PciCanary.State.RED) {
-                state.stillRed(name);
-                log.warn("event=pci_red_after_reindex leaf={} index={} collection={} queries={} detail=\"still red "
-                    + "after the REINDEX; no red-canary REINDEX while the index, the red queries and the collection's "
-                    + "size are unchanged\"", PciReconciler.leafId(leaf), name, r.collection(), after.queries());
-                markRedUnfixed(pass, leaf, name, r, after);
+                stillRed(pass, subject, r, target, sample, after, id);
             }
         } catch (RuntimeException e) {
             log.warn("event=pci_canary_failed stage=after_reindex index={} error={}", name, PciQueryRing.sanitize(e));
         }
+    }
+
+    /**
+     * A red-canary REINDEX re-measured still red: do what {@link PciRedRemedyPolicy} says, and report and record what is left.
+     * With {@link PciRedRemedyPolicy.Remedy#NONE} that is what this phase did before the remedies: {@code state.stillRed}, the
+     * {@code pci_red_after_reindex} warning and {@code red_unfixed} with no reason.
+     */
+    private void stillRed(PciBuilderSession.Pass pass, PciReindexState.Subject subject, Reindex r, PciCanary.Target target,
+                          List<float[]> sample, PciCanary.Result after, Long id) {
+        Leaf leaf = subject.leaf();
+        String name = r.name();
+        PciRedRemedy.Decision d = PciRedRemedy.decide(PciRedRemedyPolicy.current(), marks.anchor(leaf, name));
+        String reason = d.reason();
+        PciCanary.Result last = after;
+        switch (d.kind()) {
+            case ROUTE -> {
+                if (pass.live() && marks.route(pass, leaf, subject.index(), clock.instant(), d.maxRows())) {
+                    log.info("event=pci_red_remedied remedy=exact_route index={} leaf={} collection={} max_rows={} "
+                        + "detail=\"the router sends this collection exact while it has at most that many rows\"", name,
+                        PciReconciler.leafId(leaf), r.collection(), d.maxRows());
+                    return;
+                }
+                reason = "route_not_written";
+            }
+            case REBUILD -> {
+                Rebuilt rebuilt = rebuild(pass, subject, r, target, sample, id, d.params());
+                if (rebuilt.cured()) {
+                    return;
+                }
+                if (rebuilt.retry()) {
+                    // A lock timeout, a deadlock or an ended pass says nothing about the index: no hold, so the normal
+                    // 24 hour REINDEX floor decides when the remedy is tried again.
+                    log.warn("event=pci_red_remedy_retry remedy=rebuild index={} leaf={} reason=\"{}\" detail=\"the index stands "
+                        + "as the REINDEX left it; the remedy is tried at the next red-canary REINDEX\"", name,
+                        PciReconciler.leafId(leaf), rebuilt.reason());
+                    return;
+                }
+                last = rebuilt.after() != null ? rebuilt.after() : after;
+                reason = rebuilt.reason();
+            }
+            default -> { }
+        }
+        state.stillRed(name);
+        log.warn("event=pci_red_after_reindex leaf={} index={} collection={} queries={} detail=\"still red "
+            + "after the REINDEX; no red-canary REINDEX while the index, the red queries and the collection's "
+            + "size are unchanged\"{}", PciReconciler.leafId(leaf), name, r.collection(), last.queries(),
+            reason == null ? "" : " reason=\"" + reason + "\"");
+        markRedUnfixed(pass, leaf, subject.index(), r, last, reason);
+    }
+
+    /** The end of a remedy rebuild: cured, or not and why; {@code after} is the red re-measure when there is one. */
+    private record Rebuilt(boolean cured, PciCanary.Result after, String reason, boolean retry) {
+        Rebuilt(boolean cured, PciCanary.Result after, String reason) {
+            this(cured, after, reason, false);
+        }
+    }
+
+    /** Remedy A: rebuild at {@code params}, record the parameters in the fresh anchor, and re-measure with the same queries. */
+    private Rebuilt rebuild(PciBuilderSession.Pass pass, PciReindexState.Subject subject, Reindex r,
+                            PciCanary.Target target, List<float[]> sample, Long id, PciCatalog.BuildParams params) {
+        Leaf leaf = subject.leaf();
+        String name = r.name();
+        log.info("event=pci_red_remedy remedy=rebuild index={} leaf={} collection={} m={} ef_construction={}", name,
+            PciReconciler.leafId(leaf), r.collection(), params.m(), params.efConstruction());
+        state.running(name);
+        DdlOutcome outcome;
+        try {
+            outcome = rebuilder.rebuild(pass, leaf, subject.index(), params);
+        } finally {
+            state.running(null);
+        }
+        if (outcome != DdlOutcome.DONE) {
+            log.warn("event=pci_red_remedy_failed remedy=rebuild index={} leaf={} outcome={} detail=\"the index stands as "
+                + "the REINDEX left it\"", name, PciReconciler.leafId(leaf), outcome);
+            return new Rebuilt(false, null, "rebuild_" + outcome.name().toLowerCase(java.util.Locale.ROOT),
+                PciRedRemedy.retryable(outcome));
+        }
+        PciCatalog.Anchor prior = marks.anchor(leaf, name);
+        PciCatalog.BuildParams priorBuild = prior == null ? null : prior.buildParams();
+        marks.noteBuild(leaf, name, params);
+        state.finished(name, PciReconcilePlanner.Trigger.RED_CANARY, clock.instant(), true);
+        if (!writeAnchor(pass, leaf, subject.dimension(), new Build(name, canaryCollection(r, id, target.collection()), id))) {
+            state.anchorOwed(name, leaf, subject.dimension(), canaryCollection(r, id, target.collection()), id);
+        }
+        PciCanary.Result again = canary.remeasure(target, sample);
+        if (again.state() == PciCanary.State.UNMEASURED && PciCanary.INDEX_NOT_USED.equals(again.reason())) {
+            return rollback(pass, subject, r, target, sample, id, params, priorBuild);
+        }
+        if (again.state() == PciCanary.State.GREEN) {
+            log.info("event=pci_red_remedied remedy=rebuild index={} leaf={} collection={} m={} ef_construction={} "
+                + "mean_recall={} min_recall={}", name, PciReconciler.leafId(leaf), r.collection(), params.m(),
+                params.efConstruction(), again.meanRecall(), again.minRecall());
+            return new Rebuilt(true, again, null);
+        }
+        boolean red = again.state() == PciCanary.State.RED;
+        return new Rebuilt(false, red ? again : null, red
+            ? "rebuild_exhausted m=" + params.m() + " ef_construction=" + params.efConstruction()
+            : "rebuild_remeasure_" + again.state().wire());
+    }
+
+    /**
+     * The planner does not use the index the remedy just built ({@code index_not_used} on the re-measure), so every search over
+     * the collection would scan: put the index back at what it had, the anchor's earlier {@code build} or, when the anchor held
+     * none, the build's own parameters ({@link PciRedRemedy#DEFAULTS}), with the same {@code ALTER INDEX} and
+     * {@code REINDEX CONCURRENTLY} the remedy used, and re-measure. The engine does not read reloptions, so "what it had" is what
+     * the anchor says; an index someone built at other parameters comes back at the defaults. The retry after a rollback that did not land
+     * ({@link #retryRollback}) passes no prior build, because the rebuild's anchor replaced it, so it always restores the defaults, (16,64).
+     *
+     * <p>Green is cured and nothing is held (a fresh graph at the earlier numbers reads green: more likely build variance than a
+     * weaker graph curing it). Anything else ends held as {@code red_unfixed} with the reason {@code rebuild_unused_rolled_back},
+     * which lifts on the collection's growth ({@link PciReindexPolicy#RED_UNFIXED_GROWTH_PERCENT}%) or a rebuild, not on a new red
+     * query: the planner skipping the rebuilt index is a fact about the size. If the rollback itself fails the index stands unused,
+     * the hold (written when the pass is still live) says {@code rebuild_unused_rollback_<outcome>}, and
+     * {@link PciReindexPolicy#rollbackOwed} fires the next day so {@link #retryRollback} tries again, with or without that hold.
+     */
+    private Rebuilt rollback(PciBuilderSession.Pass pass, PciReindexState.Subject subject, Reindex r, PciCanary.Target target,
+                             List<float[]> sample, Long id, PciCatalog.BuildParams tried, PciCatalog.BuildParams priorBuild) {
+        Leaf leaf = subject.leaf();
+        String name = r.name();
+        PciCatalog.BuildParams back = priorBuild != null ? priorBuild : PciRedRemedy.DEFAULTS;
+        String reason = PciRedRemedy.ROLLED_BACK + " m=" + tried.m() + " ef_construction=" + tried.efConstruction();
+        log.warn("event=pci_red_remedy_rollback index={} leaf={} collection={} tried_m={} tried_ef_construction={} m={} "
+            + "ef_construction={} detail=\"the planner does not use the rebuilt index; restoring the earlier parameters\"", name,
+            PciReconciler.leafId(leaf), r.collection(), tried.m(), tried.efConstruction(), back.m(), back.efConstruction());
+        state.running(name);
+        DdlOutcome outcome;
+        try {
+            outcome = rebuilder.rebuild(pass, leaf, subject.index(), back);
+        } finally {
+            state.running(null);
+        }
+        if (outcome != DdlOutcome.DONE) {
+            log.warn("event=pci_red_remedy_rollback_failed index={} leaf={} outcome={} detail=\"the index stands at m={} "
+                + "ef_construction={}, which the planner does not use\"", name, PciReconciler.leafId(leaf), outcome, tried.m(),
+                tried.efConstruction());
+            state.redAttempted(name, clock.instant());   // a rollback that cannot run is tried again a day on, not every pass
+            return new Rebuilt(false, null, PciRedRemedy.ROLLBACK_FAILED + outcome.name().toLowerCase(java.util.Locale.ROOT));
+        }
+        marks.noteBuild(leaf, name, priorBuild);
+        state.finished(name, PciReconcilePlanner.Trigger.RED_CANARY, clock.instant(), true);
+        if (!writeAnchor(pass, leaf, subject.dimension(), new Build(name, canaryCollection(r, id, target.collection()), id))) {
+            state.anchorOwed(name, leaf, subject.dimension(), canaryCollection(r, id, target.collection()), id);
+        }
+        PciCanary.Result restored = canary.remeasure(target, sample);
+        if (restored.state() == PciCanary.State.GREEN) {
+            // The earlier parameters read green on a fresh graph (an index someone built below the build's own numbers): cured, not held.
+            log.info("event=pci_red_remedied remedy=rebuild_rolled_back index={} leaf={} collection={} m={} ef_construction={} "
+                + "mean_recall={} min_recall={}", name, PciReconciler.leafId(leaf), r.collection(), back.m(), back.efConstruction(),
+                restored.meanRecall(), restored.minRecall());
+            return new Rebuilt(true, restored, null);
+        }
+        return new Rebuilt(false, restored.state() == PciCanary.State.RED ? restored : null, reason);
     }
 }

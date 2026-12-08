@@ -3,10 +3,10 @@
 package dev.nexus.service.db;
 
 import dev.nexus.service.datamove.Gate3;
-import dev.nexus.service.jooq.nexus.tables.records.ReembedJobsRecord;
 import org.jooq.Condition;
 import org.jooq.DSLContext;
 import org.jooq.Field;
+import org.jooq.Record;
 import org.jooq.impl.DSL;
 import org.jooq.impl.SQLDataType;
 
@@ -79,14 +79,19 @@ public final class ReembedJobRepository {
      */
     static final String SOURCE_ID_LOCK_INDEX = "idx_reembed_jobs_source_id_lock";
 
-    /** One job row. {@code tokenCap} null means no cap; {@code disposition} and {@code cutoverStep} may be null. */
+    /**
+     * One job row. {@code tokenCap} null means no cap; {@code disposition} and {@code cutoverStep} may be null.
+     * {@code sourceEmbeddingModel} is the embedding model of the source the job moves out of, as the registry row said when the
+     * job started (RDR-229 P4.3); null on a row that predates the column and that its backfill could not fill.
+     */
     public record Job(UUID jobId, String sourceCollection, String targetCollection, String state,
                       String disposition, String docCursor, int passNumber, String cutoverStep,
                       long documentsMoved, long documentsSkipped, long chunksEmbedded, long chunksReused,
                       long tokensBilled, Long tokenCap, boolean keepSource, boolean forceDelete,
                       OffsetDateTime startedAt, OffsetDateTime updatedAt, OffsetDateTime finishedAt,
                       String failureReason, String lastError,
-                      Long sourceCollectionId, Long targetCollectionId, boolean sourceGone, boolean targetGone) {
+                      Long sourceCollectionId, Long targetCollectionId, boolean sourceGone, boolean targetGone,
+                      String sourceEmbeddingModel) {
 
         /** The job as it was before the collection ids and gone flags were reported (the 21 original components). */
         public Job(UUID jobId, String sourceCollection, String targetCollection, String state,
@@ -97,24 +102,37 @@ public final class ReembedJobRepository {
                    String failureReason, String lastError) {
             this(jobId, sourceCollection, targetCollection, state, disposition, docCursor, passNumber, cutoverStep,
                 documentsMoved, documentsSkipped, chunksEmbedded, chunksReused, tokensBilled, tokenCap, keepSource,
-                forceDelete, startedAt, updatedAt, finishedAt, failureReason, lastError, null, null, false, false);
+                forceDelete, startedAt, updatedAt, finishedAt, failureReason, lastError, null, null, false, false, null);
         }
 
-        /** The job with its stored names, as before gate 3. */
-        static Job from(ReembedJobsRecord r) {
-            return from(r, r.getSourceCollection(), r.getTargetCollection(), false, false);
-        }
-
-        /** The job with {@code source} and {@code target} as its collections: from gate 3 the live registry label of each id, else the stored name. */
-        static Job from(ReembedJobsRecord r, String source, String target, boolean sourceGone, boolean targetGone) {
-            return new Job(r.getJobId(), source, target, r.getState(),
-                r.getDisposition(), r.getDocCursor(), r.getPassNumber(), r.getCutoverStep(),
-                r.getDocumentsMoved(), r.getDocumentsSkipped(), r.getChunksEmbedded(), r.getChunksReused(),
-                r.getTokensBilled(), r.getTokenCap(), r.getKeepSource(), r.getForceDelete(),
-                r.getStartedAt(), r.getUpdatedAt(), r.getFinishedAt(), r.getFailureReason(), r.getLastError(),
-                r.getSourceCollectionId(), r.getTargetCollectionId(), sourceGone, targetGone);
+        /** The job read from {@code r} ({@link #JOB_COLUMNS}) with {@code source} and {@code target} as the labels of its ends. */
+        static Job from(Record r, String source, String target, boolean sourceGone, boolean targetGone) {
+            return new Job(r.get(REEMBED_JOBS.JOB_ID), source, target, r.get(REEMBED_JOBS.STATE),
+                r.get(REEMBED_JOBS.DISPOSITION), r.get(REEMBED_JOBS.DOC_CURSOR), r.get(REEMBED_JOBS.PASS_NUMBER),
+                r.get(REEMBED_JOBS.CUTOVER_STEP),
+                r.get(REEMBED_JOBS.DOCUMENTS_MOVED), r.get(REEMBED_JOBS.DOCUMENTS_SKIPPED), r.get(REEMBED_JOBS.CHUNKS_EMBEDDED),
+                r.get(REEMBED_JOBS.CHUNKS_REUSED),
+                r.get(REEMBED_JOBS.TOKENS_BILLED), r.get(REEMBED_JOBS.TOKEN_CAP), r.get(REEMBED_JOBS.KEEP_SOURCE),
+                r.get(REEMBED_JOBS.FORCE_DELETE),
+                r.get(REEMBED_JOBS.STARTED_AT), r.get(REEMBED_JOBS.UPDATED_AT), r.get(REEMBED_JOBS.FINISHED_AT),
+                r.get(REEMBED_JOBS.FAILURE_REASON), r.get(REEMBED_JOBS.LAST_ERROR),
+                r.get(REEMBED_JOBS.SOURCE_COLLECTION_ID), r.get(REEMBED_JOBS.TARGET_COLLECTION_ID), sourceGone, targetGone,
+                r.get(REEMBED_JOBS.SOURCE_EMBEDDING_MODEL));
         }
     }
+
+    /**
+     * The columns a {@link Job} is read from. A job row is read by this list and never whole ({@code selectFrom}, {@code returning()}):
+     * a whole-row read names every column the table has, and P4.1 drops {@code source_collection} and {@code target_collection}, which
+     * a job no longer reads (its ends are the labels of its two ids, {@link #jobs}).
+     */
+    private static final Field<?>[] JOB_COLUMNS = {
+        REEMBED_JOBS.JOB_ID, REEMBED_JOBS.STATE, REEMBED_JOBS.DISPOSITION, REEMBED_JOBS.DOC_CURSOR, REEMBED_JOBS.PASS_NUMBER,
+        REEMBED_JOBS.CUTOVER_STEP, REEMBED_JOBS.DOCUMENTS_MOVED, REEMBED_JOBS.DOCUMENTS_SKIPPED, REEMBED_JOBS.CHUNKS_EMBEDDED,
+        REEMBED_JOBS.CHUNKS_REUSED, REEMBED_JOBS.TOKENS_BILLED, REEMBED_JOBS.TOKEN_CAP, REEMBED_JOBS.KEEP_SOURCE,
+        REEMBED_JOBS.FORCE_DELETE, REEMBED_JOBS.STARTED_AT, REEMBED_JOBS.UPDATED_AT, REEMBED_JOBS.FINISHED_AT,
+        REEMBED_JOBS.FAILURE_REASON, REEMBED_JOBS.LAST_ERROR, REEMBED_JOBS.SOURCE_COLLECTION_ID, REEMBED_JOBS.TARGET_COLLECTION_ID,
+        REEMBED_JOBS.SOURCE_EMBEDDING_MODEL};
 
     /**
      * Another job holds the source's lock. {@code existingJobId} and {@code existingState} name it, so a
@@ -314,20 +332,17 @@ public final class ReembedJobRepository {
         this.lockRetryHookForTests = hook;
     }
 
-    private final Gate3 gate3;
-
     public ReembedJobRepository(TenantScope scope) {
         this(scope, Gate3.never());
     }
 
-    /** RDR-229 P3.5c: from gate 3 on the install the readers name a collection by its id column ({@link CollectionKey}). */
+    /**
+     * RDR-229 P3.5c took gate 3 here for the readers' choice between the name and the id column. P4.0 stage B (nexus-p2m1x.34) reads the
+     * id always (the name columns are P4.1's to drop), so the signal is accepted and unused; the callers' constructor does not change.
+     */
     public ReembedJobRepository(TenantScope scope, Gate3 gate3) {
         this.scope = scope;
-        this.gate3 = java.util.Objects.requireNonNull(gate3, "gate3");
-    }
-
-    private CollectionKey ck() {
-        return CollectionKey.of(gate3);
+        java.util.Objects.requireNonNull(gate3, "gate3");
     }
 
     /**
@@ -380,21 +395,21 @@ public final class ReembedJobRepository {
                 // the earlier job went target -> source: the locked rows' ids are its ends
                 Optional<Job> revived = markRevived ? markRevivedIn(ctx, tenant, targetRow, sourceRow) : Optional.empty();
                 hook("after_start_reads", 0);
-                return new Started(Job.from(ctx.insertInto(REEMBED_JOBS)
+                return new Started(job(ctx, tenant, ctx.insertInto(REEMBED_JOBS)
                 .set(REEMBED_JOBS.TENANT_ID, tenant)
                 .set(REEMBED_JOBS.JOB_ID, jobId)
-                .set(REEMBED_JOBS.SOURCE_COLLECTION, sourceRow.label())
-                .set(REEMBED_JOBS.TARGET_COLLECTION, targetRow.label())
-                // RDR-229 P3.1: both ends' registry ids, from the locked rows
+                // RDR-229 P3.1: both ends' registry ids, from the locked rows (the names are the W-B trigger's while the columns exist)
                 .set(REEMBED_JOBS.SOURCE_COLLECTION_ID, sourceRow.collectionId())
                 .set(REEMBED_JOBS.TARGET_COLLECTION_ID, targetRow.collectionId())
+                // RDR-229 P4.3: the source's model, as the locked row says now; foreignOrigin reads it back, never the source's name
+                .set(REEMBED_JOBS.SOURCE_EMBEDDING_MODEL, sourceRow.embeddingModel())
                 .set(REEMBED_JOBS.STATE, PLANNED)
                 .set(REEMBED_JOBS.TOKEN_CAP, tokenCap)
                 .set(REEMBED_JOBS.KEEP_SOURCE, keepSource)
                 .set(REEMBED_JOBS.FORCE_DELETE, forceDelete)
                 .set(REEMBED_JOBS.STARTED_AT, clock())
                 .set(REEMBED_JOBS.UPDATED_AT, clock())
-                .returning()
+                .returningResult(JOB_COLUMNS)
                 .fetchOne()), revived);
             }));
     }
@@ -405,10 +420,10 @@ public final class ReembedJobRepository {
      * that job. A target that is the SOURCE of a job still in a lock state is being drained by it; filling it from
      * another job would race the drain. Either is {@link JobLockHeld} naming that job.
      */
-    private void requireNotHeldFromTheOtherSide(DSLContext ctx, String tenant, String source, String target) {
+    void requireNotHeldFromTheOtherSide(DSLContext ctx, String tenant, String source, String target) {
         var intoSource = ctx.select(REEMBED_JOBS.JOB_ID, REEMBED_JOBS.STATE).from(REEMBED_JOBS)
             .where(REEMBED_JOBS.TENANT_ID.eq(tenant))
-            .and(ck().eqHistory(tenant, REEMBED_JOBS.TARGET_COLLECTION, REEMBED_JOBS.TARGET_COLLECTION_ID, source))
+            .and(LedgerLabels.is(tenant, REEMBED_JOBS.TARGET_COLLECTION_ID, source))
             .and(REEMBED_JOBS.STATE.in(LOCK_STATES))
             .orderBy(REEMBED_JOBS.STARTED_AT, REEMBED_JOBS.JOB_ID)
             .limit(1)
@@ -418,7 +433,7 @@ public final class ReembedJobRepository {
         }
         var outOfTarget = ctx.select(REEMBED_JOBS.JOB_ID, REEMBED_JOBS.STATE).from(REEMBED_JOBS)
             .where(REEMBED_JOBS.TENANT_ID.eq(tenant))
-            .and(ck().eqHistory(tenant, REEMBED_JOBS.SOURCE_COLLECTION, REEMBED_JOBS.SOURCE_COLLECTION_ID, target))
+            .and(LedgerLabels.is(tenant, REEMBED_JOBS.SOURCE_COLLECTION_ID, target))
             .and(REEMBED_JOBS.STATE.in(LOCK_STATES))
             .orderBy(REEMBED_JOBS.STARTED_AT, REEMBED_JOBS.JOB_ID)
             .limit(1)
@@ -453,7 +468,7 @@ public final class ReembedJobRepository {
     }
 
     public Optional<Job> get(String tenant, UUID jobId) {
-        return scope.withTenant(tenant, ctx -> ctx.selectFrom(REEMBED_JOBS)
+        return scope.withTenant(tenant, ctx -> ctx.select(JOB_COLUMNS).from(REEMBED_JOBS)
             .where(REEMBED_JOBS.TENANT_ID.eq(tenant))
             .and(REEMBED_JOBS.JOB_ID.eq(jobId))
             .fetchOptional()
@@ -462,7 +477,7 @@ public final class ReembedJobRepository {
 
     /** Every job row of the tenant, newest first (the status route; the table is a job log and stays small). */
     public List<Job> listAll(String tenant) {
-        return scope.withTenant(tenant, ctx -> jobs(ctx, tenant, ctx.selectFrom(REEMBED_JOBS)
+        return scope.withTenant(tenant, ctx -> jobs(ctx, tenant, ctx.select(JOB_COLUMNS).from(REEMBED_JOBS)
             .where(REEMBED_JOBS.TENANT_ID.eq(tenant))
             .orderBy(REEMBED_JOBS.STARTED_AT.desc(), REEMBED_JOBS.JOB_ID.desc())
             .fetch()));
@@ -473,7 +488,7 @@ public final class ReembedJobRepository {
         if (states.isEmpty()) {
             return List.of();
         }
-        return scope.withTenant(tenant, ctx -> jobs(ctx, tenant, ctx.selectFrom(REEMBED_JOBS)
+        return scope.withTenant(tenant, ctx -> jobs(ctx, tenant, ctx.select(JOB_COLUMNS).from(REEMBED_JOBS)
             .where(REEMBED_JOBS.TENANT_ID.eq(tenant))
             .and(REEMBED_JOBS.STATE.in(states))
             .orderBy(REEMBED_JOBS.STARTED_AT, REEMBED_JOBS.JOB_ID)
@@ -500,9 +515,7 @@ public final class ReembedJobRepository {
             scope.withTenant(tenant, ctx -> {
                 var update = ctx.update(REEMBED_JOBS)
                     .set(REEMBED_JOBS.STATE, to)
-                    .set(REEMBED_JOBS.UPDATED_AT, clock())
-                    .set(REEMBED_JOBS.SOURCE_COLLECTION_ID, sourceOwnId())
-                    .set(REEMBED_JOBS.TARGET_COLLECTION_ID, targetOwnId());
+                    .set(REEMBED_JOBS.UPDATED_AT, clock());
                 if (change.failureReason() != null) {
                     update = update.set(REEMBED_JOBS.FAILURE_REASON, change.failureReason());
                 } else if (!keepsReason) {
@@ -525,7 +538,7 @@ public final class ReembedJobRepository {
                     .and(REEMBED_JOBS.JOB_ID.eq(jobId))
                     .and(REEMBED_JOBS.STATE.eq(from))
                     .and(REEMBED_JOBS.CUTOVER_STEP.isNotDistinctFrom(expectedCutoverStep))
-                    .returning()
+                    .returningResult(JOB_COLUMNS)
                     .fetchOptional()
                     .map(r -> job(ctx, tenant, r));
             }));
@@ -554,8 +567,7 @@ public final class ReembedJobRepository {
         }
         return retryingOnLock(tenant, jobId, () -> sourceOf(tenant, jobId), () ->
             scope.withTenant(tenant, ctx -> {
-                var row = ctx.select(REEMBED_JOBS.SOURCE_COLLECTION, REEMBED_JOBS.TARGET_COLLECTION,
-                        REEMBED_JOBS.SOURCE_COLLECTION_ID, REEMBED_JOBS.TARGET_COLLECTION_ID)
+                var row = ctx.select(REEMBED_JOBS.SOURCE_COLLECTION_ID, REEMBED_JOBS.TARGET_COLLECTION_ID)
                     .from(REEMBED_JOBS)
                     .where(REEMBED_JOBS.TENANT_ID.eq(tenant))
                     .and(REEMBED_JOBS.JOB_ID.eq(jobId))
@@ -567,14 +579,14 @@ public final class ReembedJobRepository {
                 }
                 // The guards a start takes (see start): the rename/rehome guard, and neither end of this job in a
                 // lock state as the other end of another job. The source-lock index covers only same-source jobs.
-                takeStartGuard(ctx, tenant, row.value1());
+                // The job keeps its ends' ids and no names: a label for the guard's message is the registry's, or the id when it is gone.
+                takeStartGuard(ctx, tenant, endLabel(ctx, tenant, row.value1()));
                 // RDR-229 P3.5a row 14: both ends' rows FOR KEY SHARE by the ids the job stored (a done job holds no lock, so its
                 // target can have been deleted and its label taken, or renamed one-row, since); the job is filed under their CURRENT labels
-                ReembedJobEnds.Ends ends = ReembedJobEnds.lockForReentry(ctx, tenant, jobId, row.value3(), row.value4(), row.value1(), row.value2());
+                ReembedJobEnds.Ends ends = ReembedJobEnds.lockForReentry(ctx, tenant, jobId, row.value1(), row.value2(),
+                    endLabel(ctx, tenant, row.value1()), endLabel(ctx, tenant, row.value2()));
                 requireNotHeldFromTheOtherSide(ctx, tenant, ends.source().label(), ends.target().label());
                 return ctx.update(REEMBED_JOBS)
-                    .set(REEMBED_JOBS.SOURCE_COLLECTION, ends.source().label())
-                    .set(REEMBED_JOBS.TARGET_COLLECTION, ends.target().label())
                     .set(REEMBED_JOBS.STATE, to)
                     .set(REEMBED_JOBS.PASS_NUMBER, (short) 1)
                     .set(REEMBED_JOBS.DOC_CURSOR, "")
@@ -583,13 +595,11 @@ public final class ReembedJobRepository {
                     .setNull(REEMBED_JOBS.LAST_ERROR)
                     .setNull(REEMBED_JOBS.FINISHED_AT)
                     .set(REEMBED_JOBS.UPDATED_AT, clock())
-                    .set(REEMBED_JOBS.SOURCE_COLLECTION_ID, sourceOwnId())
-                    .set(REEMBED_JOBS.TARGET_COLLECTION_ID, targetOwnId())
                     .where(REEMBED_JOBS.TENANT_ID.eq(tenant))
                     .and(REEMBED_JOBS.JOB_ID.eq(jobId))
                     .and(REEMBED_JOBS.STATE.eq(DONE))
                     .and(REEMBED_JOBS.DISPOSITION.eq("kept_tombstoned"))
-                    .returning()
+                    .returningResult(JOB_COLUMNS)
                     .fetchOptional()
                     .map(r -> job(ctx, tenant, r));
             }));
@@ -611,13 +621,11 @@ public final class ReembedJobRepository {
             .set(REEMBED_JOBS.DOC_CURSOR, "")
             .setNull(REEMBED_JOBS.FAILURE_REASON)
             .set(REEMBED_JOBS.UPDATED_AT, clock())
-            .set(REEMBED_JOBS.SOURCE_COLLECTION_ID, sourceOwnId())
-            .set(REEMBED_JOBS.TARGET_COLLECTION_ID, targetOwnId())
             .where(REEMBED_JOBS.TENANT_ID.eq(tenant))
             .and(REEMBED_JOBS.JOB_ID.eq(jobId))
             .and(REEMBED_JOBS.STATE.eq(CUTOVER))
             .and(REEMBED_JOBS.CUTOVER_STEP.isNotDistinctFrom(expectedCutoverStep))
-            .returning()
+            .returningResult(JOB_COLUMNS)
             .fetchOptional()
             .map(r -> job(ctx, tenant, r)));
     }
@@ -717,9 +725,7 @@ public final class ReembedJobRepository {
                 .set(REEMBED_JOBS.CHUNKS_EMBEDDED, REEMBED_JOBS.CHUNKS_EMBEDDED.plus(batch.chunksEmbedded()))
                 .set(REEMBED_JOBS.CHUNKS_REUSED, REEMBED_JOBS.CHUNKS_REUSED.plus(batch.chunksReused()))
                 .set(REEMBED_JOBS.TOKENS_BILLED, REEMBED_JOBS.TOKENS_BILLED.plus(batch.tokensBilled()))
-                .set(REEMBED_JOBS.UPDATED_AT, clock())
-                .set(REEMBED_JOBS.SOURCE_COLLECTION_ID, sourceOwnId())
-                .set(REEMBED_JOBS.TARGET_COLLECTION_ID, targetOwnId());
+                .set(REEMBED_JOBS.UPDATED_AT, clock());
             if (batch.cursor() != null) {
                 update = update.set(REEMBED_JOBS.DOC_CURSOR,
                     DSL.greatest(REEMBED_JOBS.DOC_CURSOR, DSL.val(batch.cursor())));
@@ -730,7 +736,7 @@ public final class ReembedJobRepository {
             return update
                 .where(REEMBED_JOBS.TENANT_ID.eq(tenant))
                 .and(REEMBED_JOBS.JOB_ID.eq(jobId))
-                .returning()
+                .returningResult(JOB_COLUMNS)
                 .fetchOptional()
                 .map(r -> job(ctx, tenant, r));
         });
@@ -753,13 +759,11 @@ public final class ReembedJobRepository {
             .set(REEMBED_JOBS.PASS_NUMBER, (short) (fromPass + 1))
             .set(REEMBED_JOBS.DOC_CURSOR, "")
             .set(REEMBED_JOBS.UPDATED_AT, clock())
-            .set(REEMBED_JOBS.SOURCE_COLLECTION_ID, sourceOwnId())
-            .set(REEMBED_JOBS.TARGET_COLLECTION_ID, targetOwnId())
             .where(REEMBED_JOBS.TENANT_ID.eq(tenant))
             .and(REEMBED_JOBS.JOB_ID.eq(jobId))
             .and(REEMBED_JOBS.STATE.eq(RUNNING))
             .and(REEMBED_JOBS.PASS_NUMBER.eq((short) fromPass))
-            .returning()
+            .returningResult(JOB_COLUMNS)
             .fetchOptional()
             .map(r -> job(ctx, tenant, r)));
     }
@@ -802,9 +806,7 @@ public final class ReembedJobRepository {
             }
             var update = ctx.update(REEMBED_JOBS)
                 .set(REEMBED_JOBS.CUTOVER_STEP, step)
-                .set(REEMBED_JOBS.UPDATED_AT, clock())
-                .set(REEMBED_JOBS.SOURCE_COLLECTION_ID, sourceOwnId())
-                .set(REEMBED_JOBS.TARGET_COLLECTION_ID, targetOwnId());
+                .set(REEMBED_JOBS.UPDATED_AT, clock());
             if (note != null) {
                 update = update.set(REEMBED_JOBS.LAST_ERROR, note.isEmpty() ? null : note);
             }
@@ -814,7 +816,7 @@ public final class ReembedJobRepository {
                 .and(REEMBED_JOBS.STATE.eq(CUTOVER))
                 .and(markerBehind)
                 .execute();
-            return set == 1 || ctx.fetchExists(ctx.selectFrom(REEMBED_JOBS)
+            return set == 1 || ctx.fetchExists(ctx.selectOne().from(REEMBED_JOBS)
                 .where(REEMBED_JOBS.TENANT_ID.eq(tenant))
                 .and(REEMBED_JOBS.JOB_ID.eq(jobId))
                 .and(REEMBED_JOBS.STATE.eq(CUTOVER))
@@ -837,15 +839,13 @@ public final class ReembedJobRepository {
             int set = ctx.update(REEMBED_JOBS)
                 .set(REEMBED_JOBS.LAST_ERROR, message)
                 .set(REEMBED_JOBS.UPDATED_AT, clock())
-                .set(REEMBED_JOBS.SOURCE_COLLECTION_ID, sourceOwnId())
-                .set(REEMBED_JOBS.TARGET_COLLECTION_ID, targetOwnId())
                 .where(REEMBED_JOBS.TENANT_ID.eq(tenant))
                 .and(REEMBED_JOBS.JOB_ID.eq(jobId))
                 .and(REEMBED_JOBS.STATE.eq(state))
                 .and(message == null ? REEMBED_JOBS.LAST_ERROR.isNotNull()
                     : REEMBED_JOBS.LAST_ERROR.isNull().or(REEMBED_JOBS.LAST_ERROR.ne(message)))
                 .execute();
-            return set == 1 || ctx.fetchExists(ctx.selectFrom(REEMBED_JOBS)
+            return set == 1 || ctx.fetchExists(ctx.selectOne().from(REEMBED_JOBS)
                 .where(REEMBED_JOBS.TENANT_ID.eq(tenant))
                 .and(REEMBED_JOBS.JOB_ID.eq(jobId))
                 .and(REEMBED_JOBS.STATE.eq(state)));
@@ -875,10 +875,8 @@ public final class ReembedJobRepository {
     private Optional<Job> markRevivedIn(DSLContext ctx, String tenant, CollectionRow earlierSource, CollectionRow earlierTarget) {
         var latest = ctx.select(REEMBED_JOBS.JOB_ID, REEMBED_JOBS.DISPOSITION).from(REEMBED_JOBS)
             .where(REEMBED_JOBS.TENANT_ID.eq(tenant))
-            .and(ReembedJobHold.endIs(REEMBED_JOBS.SOURCE_COLLECTION_ID, REEMBED_JOBS.SOURCE_COLLECTION, tenant,
-                earlierSource.collectionId(), earlierSource.label()))
-            .and(ReembedJobHold.endIs(REEMBED_JOBS.TARGET_COLLECTION_ID, REEMBED_JOBS.TARGET_COLLECTION, tenant,
-                earlierTarget.collectionId(), earlierTarget.label()))
+            .and(ReembedJobHold.endIs(REEMBED_JOBS.SOURCE_COLLECTION_ID, earlierSource.collectionId()))
+            .and(ReembedJobHold.endIs(REEMBED_JOBS.TARGET_COLLECTION_ID, earlierTarget.collectionId()))
             .and(REEMBED_JOBS.STATE.in(DONE, ABORTED))
             .orderBy(REEMBED_JOBS.FINISHED_AT.desc().nullsLast(), REEMBED_JOBS.STARTED_AT.desc())
             .limit(1)
@@ -890,11 +888,9 @@ public final class ReembedJobRepository {
         return ctx.update(REEMBED_JOBS)
             .set(REEMBED_JOBS.DISPOSITION, "revived")
             .set(REEMBED_JOBS.UPDATED_AT, clock())
-            .set(REEMBED_JOBS.SOURCE_COLLECTION_ID, sourceOwnId())
-            .set(REEMBED_JOBS.TARGET_COLLECTION_ID, targetOwnId())
             .where(REEMBED_JOBS.TENANT_ID.eq(tenant))
             .and(REEMBED_JOBS.JOB_ID.eq(latest.get().get(REEMBED_JOBS.JOB_ID)))
-            .returning()
+            .returningResult(JOB_COLUMNS)
             .fetchOptional()
             .map(r -> job(ctx, tenant, r));
     }
@@ -954,8 +950,6 @@ public final class ReembedJobRepository {
             .set(REEMBED_JOBS.DOCUMENTS_SKIPPED, REEMBED_JOBS.DOCUMENTS_SKIPPED.plus(skippedDelta))
             .set(REEMBED_JOBS.DOC_CURSOR, DSL.greatest(REEMBED_JOBS.DOC_CURSOR, DSL.val(docId)))
             .set(REEMBED_JOBS.UPDATED_AT, clock())
-            .set(REEMBED_JOBS.SOURCE_COLLECTION_ID, SOURCE_OWN_NAME_ID)
-            .set(REEMBED_JOBS.TARGET_COLLECTION_ID, TARGET_OWN_NAME_ID)
             .where(REEMBED_JOBS.TENANT_ID.eq(tenant))
             .and(REEMBED_JOBS.JOB_ID.eq(jobId))
             .execute();
@@ -963,64 +957,55 @@ public final class ReembedJobRepository {
 
     // ── helpers ──────────────────────────────────────────────────────────────
 
-    /** RDR-229 P3.1: the ids of the row's own source and target names, set by every UPDATE of a job row (the NOT VALID
-     *  CHECKs look at each updated row, and a row not stamped yet has names and no ids). An id already stored is kept
-     *  (no UPDATE here changes a name), because a cutover deletes the source's registry row and a live subselect would
-     *  then null the id beside a non-empty name. */
-    // coalesce reads the stored id first, so it is the row's own id once stamped: the static recordMoveInTxn keeps it (no Gate3 reaches it)
-    private static final Field<Long> SOURCE_OWN_NAME_ID = DSL.coalesce(REEMBED_JOBS.SOURCE_COLLECTION_ID,
-        CollectionIds.idOf(REEMBED_JOBS.TENANT_ID, REEMBED_JOBS.SOURCE_COLLECTION));
-    private static final Field<Long> TARGET_OWN_NAME_ID = DSL.coalesce(REEMBED_JOBS.TARGET_COLLECTION_ID,
-        CollectionIds.idOf(REEMBED_JOBS.TENANT_ID, REEMBED_JOBS.TARGET_COLLECTION));
-
-    /** From gate 3 the row's own id outright (P3.5c: its name may be stale after a one-row rename); before it, the id else the name's. */
-    private Field<Long> sourceOwnId() {
-        return ck().byId() ? REEMBED_JOBS.SOURCE_COLLECTION_ID : SOURCE_OWN_NAME_ID;
-    }
-
-    private Field<Long> targetOwnId() {
-        return ck().byId() ? REEMBED_JOBS.TARGET_COLLECTION_ID : TARGET_OWN_NAME_ID;
-    }
-
     private static Field<OffsetDateTime> clock() {
         return DSL.function("clock_timestamp", SQLDataType.TIMESTAMPWITHTIMEZONE);
     }
 
-    private Job job(DSLContext ctx, String tenant, ReembedJobsRecord r) {
+    private Job job(DSLContext ctx, String tenant, Record r) {
         return jobs(ctx, tenant, List.of(r)).get(0);
     }
 
     /**
-     * The jobs of {@code rows} as callers read them. reembed_jobs is history with no registry foreign key (linda 2026-11-23): from
-     * gate 3 a job's source and target are the live registry label of its ids, which a one-row rename moves, else the name stored
-     * at write time (its last label) when the collection is gone, with the ids and a gone flag for each end. Before gate 3 the
-     * stored names. One registry read for all the rows.
+     * The jobs of {@code rows} ({@link #JOB_COLUMNS}) as callers read them. reembed_jobs is history with no registry foreign key (linda
+     * 2026-11-23): a job's source and target are the registry's name of each id, which a one-row rename moves, with the ids and a gone
+     * flag for each end (no LIVE registry row: deleted, or retired to a tombstone, which keeps its name). A deleted collection has no
+     * label, the row keeping only its id from P4.1 (nexus-p2m1x.34), so its end reads as {@link LedgerLabels#shown}'s stand-in. One registry read for all the rows.
      */
-    private List<Job> jobs(DSLContext ctx, String tenant, List<ReembedJobsRecord> rows) {
-        if (!ck().byId()) {
-            return rows.stream().map(Job::from).toList();
-        }
+    private List<Job> jobs(DSLContext ctx, String tenant, List<Record> rows) {
         var ids = new java.util.HashSet<Long>();
         for (var r : rows) {
-            if (r.getSourceCollectionId() != null) ids.add(r.getSourceCollectionId());
-            if (r.getTargetCollectionId() != null) ids.add(r.getTargetCollectionId());
+            if (r.get(REEMBED_JOBS.SOURCE_COLLECTION_ID) != null) ids.add(r.get(REEMBED_JOBS.SOURCE_COLLECTION_ID));
+            if (r.get(REEMBED_JOBS.TARGET_COLLECTION_ID) != null) ids.add(r.get(REEMBED_JOBS.TARGET_COLLECTION_ID));
         }
         var labels = new java.util.HashMap<Long, String>();
+        var live = new java.util.HashSet<Long>();
         if (!ids.isEmpty()) {
             var c = dev.nexus.service.jooq.nexus.Tables.CATALOG_COLLECTIONS;
-            ctx.select(c.COLLECTION_ID, c.NAME).from(c).where(c.TENANT_ID.eq(tenant)).and(c.COLLECTION_ID.in(ids)).and(c.SUPERSEDED_BY.eq("")).and(c.SUPERSEDED_BY_ID.isNull())
-                .forEach(x -> labels.put(x.value1(), x.value2()));
+            ctx.select(c.COLLECTION_ID, c.NAME, c.SUPERSEDED_BY_ID).from(c).where(c.TENANT_ID.eq(tenant)).and(c.COLLECTION_ID.in(ids))
+                .forEach(x -> {
+                    labels.put(x.value1(), x.value2());
+                    if (x.value3() == null) live.add(x.value1());
+                });
         }
         return rows.stream().map(r -> {
-            String s = labels.get(r.getSourceCollectionId()), t = labels.get(r.getTargetCollectionId());
-            return Job.from(r, s != null ? s : r.getSourceCollection(), t != null ? t : r.getTargetCollection(), s == null, t == null);
+            Long sid = r.get(REEMBED_JOBS.SOURCE_COLLECTION_ID), tid = r.get(REEMBED_JOBS.TARGET_COLLECTION_ID);
+            return Job.from(r, LedgerLabels.shown(labels.get(sid), sid), LedgerLabels.shown(labels.get(tid), tid), !live.contains(sid), !live.contains(tid));
         }).toList();
     }
 
-    /** The job's source, or null when the job row is absent. */
+    /** An end's label for a message: the registry's name of {@code id}, else the stand-in for a deleted collection ({@link LedgerLabels#shown}). */
+    private static String endLabel(DSLContext ctx, String tenant, Long id) {
+        if (id == null) {
+            return LedgerLabels.shown(null, null);
+        }
+        var c = dev.nexus.service.jooq.nexus.Tables.CATALOG_COLLECTIONS;
+        return LedgerLabels.shown(ctx.select(c.NAME).from(c).where(c.TENANT_ID.eq(tenant)).and(c.COLLECTION_ID.eq(id)).fetchOne(c.NAME), id);
+    }
+
+    /** The job's source label, or null when the job row is absent or its source has no registry row. */
     private String sourceOf(String tenant, UUID jobId) {
         return scope.withTenant(tenant, ctx -> {
-            var lbl = ck().labelOrName(tenant, REEMBED_JOBS.SOURCE_COLLECTION, REEMBED_JOBS.SOURCE_COLLECTION_ID);
+            var lbl = LedgerLabels.label(tenant, REEMBED_JOBS.SOURCE_COLLECTION_ID);
             return ctx.select(lbl).from(REEMBED_JOBS)
                 .where(REEMBED_JOBS.TENANT_ID.eq(tenant))
                 .and(REEMBED_JOBS.JOB_ID.eq(jobId))
@@ -1072,10 +1057,8 @@ public final class ReembedJobRepository {
         return scope.withTenant(tenant, ctx -> ctx.select(REEMBED_JOBS.JOB_ID, REEMBED_JOBS.STATE)
                 .from(REEMBED_JOBS)
                 .where(REEMBED_JOBS.TENANT_ID.eq(tenant))
-                // by its name, or by its registry id: after a one-row rename the holder still carries the old label (RDR-229 P3.4)
-                .and(ck().byId()
-                    ? ck().eqHistory(tenant, REEMBED_JOBS.SOURCE_COLLECTION, REEMBED_JOBS.SOURCE_COLLECTION_ID, source)
-                    : REEMBED_JOBS.SOURCE_COLLECTION.eq(source).or(REEMBED_JOBS.SOURCE_COLLECTION_ID.eq(CollectionIds.idOf(tenant, source))))
+                // by its registry id: after a one-row rename the holder is still the job whose source id is this label's
+                .and(LedgerLabels.is(tenant, REEMBED_JOBS.SOURCE_COLLECTION_ID, source))
                 .and(REEMBED_JOBS.STATE.in(LOCK_STATES))
                 .and(REEMBED_JOBS.JOB_ID.ne(self))
                 .fetchOptional())

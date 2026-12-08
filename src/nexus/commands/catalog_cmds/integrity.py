@@ -543,7 +543,9 @@ def _class_a_vanished_collections(
         return [], set()
 
     try:
-        t3_rows = {c["name"]: c for c in t3.list_collections()}
+        from nexus.db.rows.registry_rows import label_rows_map  # noqa: PLC0415 — command-local import (RDR-229 P4.1 A8: a label's live row)
+
+        t3_rows = label_rows_map(t3.list_collections())
     except Exception as exc:  # noqa: BLE001 — isolated: reported, not swallowed
         unreadable.append("t3:list_collections")
         _log.warning("catalog_verify_t3_list_collections_failed", error=str(exc))

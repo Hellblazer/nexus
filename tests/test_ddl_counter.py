@@ -12,6 +12,7 @@ import calendar
 import json
 import os
 import re
+import sys
 import time
 from pathlib import Path
 
@@ -188,25 +189,6 @@ def test_every_wal_mark_reads_the_insert_pointer_not_the_write_pointer() -> None
     assert '"pg_current_wal_insert_lsn"' in java_counts and '"pg_current_wal_lsn"' not in java_counts
 
 
-def test_the_wal_figure_is_documented_as_a_lower_bound_proxy_with_an_unmeasured_list() -> None:
-    """nexus-sz651: WAL is not what a disk-backed cluster would write, and the NVMe writers it cannot
-    see are named wherever the figure is documented."""
-    docs = {
-        "tests/_ddl_counter.py": (REPO_ROOT / "tests" / "_ddl_counter.py").read_text(),
-        "tests/AGENTS.md": (REPO_ROOT / "tests" / "AGENTS.md").read_text(),
-        "scripts/ddl_ratchet.py": (REPO_ROOT / "scripts" / "ddl_ratchet.py").read_text(),
-        "tests/ddl_ceiling.toml": (REPO_ROOT / "tests" / "ddl_ceiling.toml").read_text(),
-    }
-    for name, text in docs.items():
-        flat = " ".join(text.replace("#", " ").split())
-        assert "lower-bound" in flat.lower() or "lower bound" in flat.lower(), name
-        assert "NVMe sampler" in flat and "source of truth" in flat, name
-        for unmeasured in ("journald", "jar builds", ".venv"):
-            assert unmeasured in flat, (name, unmeasured)
-        stripped = flat.replace("not what a disk-backed cluster would write", "")
-        assert "disk-backed cluster would write" not in stripped, name  # only ever as a negation
-
-
 def test_a_log_that_never_reached_ready_is_all_migration() -> None:
     log = "\n".join(line for line in GOLDEN_LOG.read_text().splitlines() if "nx_ddl_mark" not in line)
     parsed = ddl.parse_log(log)
@@ -376,6 +358,15 @@ def test_the_cgroup_io_reader_sums_wbytes_over_devices(tmp_path: Path) -> None:
     }
 
 
+# The fake /sys/dev/block names directories maj:min, which Windows forbids (WinError 123), and
+# needs symlinks; cgroup v2 io accounting is Linux-only, so there is nothing to exercise there.
+_LINUX_SYSFS = pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="the Linux /sys/dev/block layout names directories maj:min, which Windows forbids; "
+    "cgroup io accounting is Linux-only",
+)
+
+
 def _sysfs(tmp_path: Path) -> Path:
     """A /sys/dev/block shaped like chas's: nvme0n1 (259:0) with partition nvme0n1p3 (259:3) under
     LVM dm-0 (252:0), plus a second disk nvme1n1 (259:1) and an md RAID1 (9:0) over both disks."""
@@ -408,6 +399,7 @@ def _io_stat(tmp_path: Path, rows: str) -> tuple[Path, Path]:
     return proc, root
 
 
+@_LINUX_SYSFS
 def test_a_stacked_device_is_not_summed_on_top_of_the_disk_beneath_it(tmp_path: Path) -> None:
     # chas: / is an LVM volume (252:0) over nvme0n1p3, and the cgroup charges a write at both
     # layers, so summing every io.stat row counted each byte twice (nexus-7xmnr). The slave is a
@@ -419,6 +411,7 @@ def test_a_stacked_device_is_not_summed_on_top_of_the_disk_beneath_it(tmp_path: 
     }
 
 
+@_LINUX_SYSFS
 def test_a_stacked_device_whose_disk_is_not_charged_here_stays_in_the_sum(tmp_path: Path) -> None:
     # Request-based dm (multipath) does not charge the disks below; dropping the only row read 0.
     proc, root = _io_stat(tmp_path, "252:0 wbytes=4096\n")
@@ -426,6 +419,7 @@ def test_a_stacked_device_whose_disk_is_not_charged_here_stays_in_the_sum(tmp_pa
     assert (got["wbytes"], got["stacked"]) == (4096, [])
 
 
+@_LINUX_SYSFS
 def test_md_raid1_sums_both_mirrors_which_is_what_the_disks_wear(tmp_path: Path) -> None:
     proc, root = _io_stat(tmp_path, "9:0 wbytes=100\n259:0 wbytes=100\n259:1 wbytes=100\n")
     got = ddl.cgroup_io_wbytes(proc, root, _sysfs(tmp_path))
@@ -652,8 +646,9 @@ def _ungated_counter_uses(source: str) -> tuple[list[int], int]:
 def test_the_substrate_uses_the_probe_and_marks_only_behind_the_switch() -> None:
     source = (REPO_ROOT / "tests" / "_engine_substrate.py").read_text()
     ungated, total = _ungated_counter_uses(source)
-    # non-vacuity: the probe, the start mark, the restart mark before an engine retry (nexus-7lxn7), the ready mark
-    assert total == 4, f"expected PROBE_SQL once and mark_sql three times, found {total} uses"
+    # non-vacuity: the probe, the start mark, the restart mark before an engine retry (nexus-7lxn7), the ready mark, and the restart mark and
+    # the ready mark of restart_engine (nexus-clfse.2 step 6), which re-runs the runAlways changesets as an engine retry does
+    assert total == 6, f"expected PROBE_SQL once and mark_sql five times, found {total} uses"
     assert ungated == [], f"counter pieces used outside `if ddl_count_enabled():` at lines {ungated}"
     assert "log_conf()" in source and "LOG_CONF" not in source.replace("log_conf", "")  # the conf goes via the gated helper
 

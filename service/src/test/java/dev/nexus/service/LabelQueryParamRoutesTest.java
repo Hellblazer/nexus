@@ -103,8 +103,7 @@ class LabelQueryParamRoutesTest {
     @Test
     void aTaxonomyGetReadsAnEncodedLabelOnce() throws Exception {
         var reg = post("/v1/catalog/collections/upsert", Map.of("name", LABEL, "content_type", "knowledge",
-            "owner_id", "label-notes", "embedding_model", "voyage-context-3", "model_version", "v1",
-            "legacy_grandfathered", true));
+            "owner_id", "label-notes", "embedding_model", "voyage-context-3", "model_version", "v1"));
         assertThat(reg.statusCode()).as(reg.body()).isEqualTo(200);
         var ins = post("/v1/taxonomy/topics/insert", Map.of("label", "a topic", "collection", LABEL, "doc_count", 1));
         assertThat(ins.statusCode()).as(ins.body()).isEqualTo(200);

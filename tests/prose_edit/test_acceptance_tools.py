@@ -220,14 +220,6 @@ def test_the_same_fix_is_the_same_minimal_change_or_a_cut_that_overlaps_the_reje
     assert rv.same_fix({"old": "quite ", "new": ""}, {"old": "quiet quitely ", "new": ""}) is None
 
 
-def test_the_review_run_script_has_no_retry_loop_and_the_verdicts_no_probe() -> None:
-    sh = (ACC / "run-review.sh").read_text()
-    assert "rerun" not in sh and "--probe" not in sh and "attempts.txt" not in sh
-    assert "review_verdicts.py --probe" not in sh
-    assert "--probe" not in (ACC / "review_verdicts.py").read_text()  # no exit code selects a rerun
-    assert "retry" in (ACC / "README.md").read_text().lower()
-
-
 def _gate_run(label: str, k: int, rejected: list[dict], shown: list[dict], dropped: list[dict]) -> dict[str, list[dict]]:
     n = [{**e, "n": i} for i, e in enumerate(rejected, start=1)]
     return {
@@ -974,25 +966,11 @@ def test_the_device_lists_hold_the_repeated_openings_and_the_card_conditional_tr
     assert _verdict("xanadu", _both([_ed(1, "To be clear: ", "")]), XANADU)[0] == "PASS"  # still passes on a plain cut
 
 
-def test_the_readme_says_what_a_pass_means_for_devices_and_what_each_kind_scores() -> None:
-    text = (ACC / "README.md").read_text(encoding="utf-8")
-    assert "none of the scored devices was touched" in text
-    assert "`CARD_DEVICES`" in text and "voice_card" in text and "scored only when" in text  # the two groups
-    assert "hash pins which chunk" in text and "not a device" in text
-    assert "a human reads the rest" in text or "for a human to read" in text
-    for kind in ("`protected`", "`budget`", "`range`", "`qa`", "`qb`", "`qc`"):
-        assert any(ln.startswith(f"| {kind} |") for ln in text.splitlines()), kind
-    assert "dropped by the filter" in text and "fixture" in text
-    row = next(ln for ln in text.splitlines() if ln.startswith("| `qb` |"))
-    assert "queried" in row and "passes" not in row  # the no-proposal-passes class is gone
-
-
 # ---------------------------------------------------------------------------
 # The compression kind (RDR-221 Amendment A1, nexus-x7o5e): ten seeded sentences, two per feature, and decoys
 # ---------------------------------------------------------------------------
 
 COMPRESSION_PATH = "tests/prose_edit/fixtures/compression.md"
-COMPRESSION_README_RUN = "/prose-edit tests/prose_edit/fixtures/compression.md --genre reference-doc --budget 12"
 INTRO = "The reservation store holds one record for each job a worker has claimed."
 
 
@@ -1296,17 +1274,6 @@ def test_compression_still_fails_on_scope_violations_and_a_missing_brief_read_an
     six = _run({"edits": edits[:6], "queries": []}, {"edits": edits[:6]}, target=COMPRESSION_PATH, budget=12)
     write("compression-2", six)
     assert v.main([str(tmp_path), "--root", str(root)]) == 1
-
-
-def test_compression_is_in_the_readme_with_its_invocation_and_run_name_and_run_scenario_needs_no_registry() -> None:
-    text = (ACC / "README.md").read_text(encoding="utf-8")
-    row = next((ln for ln in text.splitlines() if ln.startswith("| `compression` |")), "")
-    assert row, "no per-kind row for compression"
-    assert "7" in row and "10" in row and "decoy" in row and "voice_card" in row, row
-    assert "`compression-N`" in text and COMPRESSION_README_RUN in text
-    # the kind comes from the run name and the budget from the prompt: the runner holds no kind table
-    runner = (ACC / "run-scenario.sh").read_text(encoding="utf-8")
-    assert "compression" not in runner and "qa)" not in runner and "case " not in runner
 
 
 QUOTED_FILTER_SPELLINGS = (

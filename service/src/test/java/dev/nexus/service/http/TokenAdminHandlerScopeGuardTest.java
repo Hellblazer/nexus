@@ -62,6 +62,12 @@ class TokenAdminHandlerScopeGuardTest {
         assertScopeRejected("board-ci");
     }
 
+    @Test
+    void boardReadScope_directDispatch_403OnEveryRoute() throws Exception {
+        // nexus-kp0xx: a board-read token reads the board and issues nothing, same shape as board-ci.
+        assertScopeRejected("board-read");
+    }
+
     private void assertScopeRejected(String scope) throws Exception {
         var handler = new TokenAdminHandler(null, null, Clock.systemUTC());
         for (String route : ROUTES) {

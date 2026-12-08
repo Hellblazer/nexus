@@ -442,7 +442,7 @@ def _gh(calls: list[str], runs: list[dict], total: int | None = None, artifacts:
         if endpoint.endswith("/zip"):
             return _zipped("class-a-items.json", '{"items": []}')
         if endpoint.endswith("/jobs?per_page=100"):
-            return {"jobs": [{"id": 9, "name": "pytest-gate"}, {"id": 10, "name": "other"}]} if jobs else {"jobs": []}
+            return {"jobs": [{"id": 9, "name": "pytest-gate", "conclusion": "success"}, {"id": 10, "name": "other", "conclusion": "success"}]} if jobs else {"jobs": []}
         if endpoint.endswith("/jobs/9/logs"):
             return b"noise\n2026-11-1 storage_touch value=5400 baseline=5394 alarm_line=5544 verdict: report\nmore noise\n"
         raise AssertionError(endpoint)
@@ -487,6 +487,83 @@ def test_fetch_reads_the_gate_job_log_for_a_numeric_checks_value_line(tmp_path):
     log = (tmp_path / "o" / ("1" * 40) / "pytest-gate.log").read_text()
     assert log.count("storage_touch value=5400") == 1 and "noise" not in log
     assert any(c.endswith("/jobs/9/logs") for c in calls) and not any(c.endswith("/jobs/10/logs") for c in calls)
+
+
+def test_fetch_reads_the_lint_legs_logs_for_the_parse_censuss_value_line(tmp_path):
+    """The census runs in the blocking lint legs, not the gate: its value line is in those logs (RDR-258 Phase 0 step 5)."""
+    census = "collection_name_parse_census value=212 baseline=212 vs_baseline=+0 delta=n/a trend(10)=n/a (no earlier run recorded) alarm_line=217 verdict: ok"
+    logs = {20: f"noise\n/x.py:730: UserWarning: {census}\n", 21: "no value line here\n", 9: "storage_touch value=5400 baseline=5394 alarm_line=5544 verdict: report\n"}
+    jobs = [{"id": 20, "name": "pytest (lint markers, group 1/2)", "conclusion": "failure"},
+            {"id": 21, "name": "pytest (lint markers, group 2/2)", "conclusion": "success"},
+            {"id": 9, "name": "pytest-gate", "conclusion": "success"}, {"id": 10, "name": "other", "conclusion": "success"}]
+    calls: list[str] = []
+
+    def gh(endpoint: str, binary: bool = False):
+        calls.append(endpoint)
+        if "/workflows/ci.yml/runs" in endpoint:
+            return {"workflow_runs": [{"id": 11, "head_sha": "1" * 40, "created_at": "2026-11-20T10:00:00Z"}], "total_count": 1}
+        if endpoint.endswith("/artifacts?per_page=100"):
+            return {"artifacts": []}
+        if endpoint.endswith("/jobs?per_page=100"):
+            return {"jobs": jobs}
+        return logs[int(endpoint.split("/jobs/")[1].split("/")[0])].encode()
+
+    cr.fetch_artifacts("o/r", date(2026, 11, 1), UNTIL, tmp_path / "o", gh=gh)
+    sha = tmp_path / "o" / ("1" * 40)
+    assert (sha / "test-lint.log").read_text().count("collection_name_parse_census value=212") == 1
+    assert "storage_touch value=5400" in (sha / "pytest-gate.log").read_text()
+    assert not any(c.endswith("/jobs/10/logs") for c in calls)
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    git(repo, "init", "-q", "-b", "develop")
+    head = commit(repo, {"f": "x"}, 5, "c")
+    art = tmp_path / "art"
+    (art / head).mkdir(parents=True)
+    (art / head / "test-lint.log").write_text((sha / "test-lint.log").read_text())
+    snaps, _ = cr.load_snapshots(repo, art, "HEAD", UNTIL)
+    assert snaps and snaps[0].values["collection_name_parse_census"] == (212.0, 217.0)
+
+
+def _log_gh(jobs: list[dict], logs: dict[int, str | None], calls: list[str]):
+    """A gh stand-in whose job log answers 404 (``ReviewError``, as ``run_gh`` raises it) where *logs* has None."""
+    def gh(endpoint: str, binary: bool = False):
+        calls.append(endpoint)
+        if "/workflows/ci.yml/runs" in endpoint:
+            return {"workflow_runs": [{"id": 11, "head_sha": "1" * 40, "created_at": "2026-11-20T10:00:00Z"}], "total_count": 1}
+        if endpoint.endswith("/artifacts?per_page=100"):
+            return {"artifacts": []}
+        if endpoint.endswith("/jobs?per_page=100"):
+            return {"jobs": jobs}
+        text = logs[int(endpoint.split("/jobs/")[1].split("/")[0])]
+        if text is None:
+            raise cr.ReviewError(f"gh api {endpoint}: HTTP 404: BlobNotFound")
+        return text.encode()
+    return gh
+
+
+def test_fetch_does_not_read_a_skipped_lint_jobs_log(tmp_path):
+    """A docs-only push skips the lint legs: the job keeps its unexpanded matrix name and its log is a 404 (run 47078401936)."""
+    value = "storage_touch value=5400 baseline=5394 alarm_line=5544 verdict: report"
+    jobs = [{"id": 5, "name": "pytest (lint markers, group ${{ matrix.group }}/2)", "conclusion": "skipped"},
+            {"id": 9, "name": "pytest-gate", "conclusion": "success"}, {"id": 6, "name": "pytest (lint markers, group 1/2)", "conclusion": "cancelled"}]
+    calls: list[str] = []
+    info = cr.fetch_artifacts("o/r", date(2026, 11, 1), UNTIL, tmp_path / "o", gh=_log_gh(jobs, {9: value + "\n"}, calls))
+    assert not any(c.endswith("/jobs/5/logs") or c.endswith("/jobs/6/logs") for c in calls), "only a job that ran has a log"
+    assert info["log_errors"] == [] and "storage_touch value=5400" in (tmp_path / "o" / ("1" * 40) / "pytest-gate.log").read_text()
+
+
+def test_a_404_on_one_job_log_is_recorded_and_the_review_goes_on(tmp_path, capsys):
+    census = "collection_name_parse_census value=212 baseline=212 vs_baseline=+0 delta=n/a trend(10)=n/a (no earlier run recorded) alarm_line=217 verdict: ok"
+    jobs = [{"id": 20, "name": "pytest (lint markers, group 1/2)", "conclusion": "success"},
+            {"id": 21, "name": "pytest (lint markers, group 2/2)", "conclusion": "success"},
+            {"id": 9, "name": "pytest-gate", "conclusion": "failure"}]
+    info = cr.fetch_artifacts("o/r", date(2026, 11, 1), UNTIL, tmp_path / "o", gh=_log_gh(jobs, {20: None, 21: f"x {census}\n", 9: None}, []))
+    assert [(e["job"], e["name"]) for e in info["log_errors"]] == [(20, "pytest (lint markers, group 1/2)"), (9, "pytest-gate")]
+    assert all("HTTP 404" in e["error"] and e["head_sha"] == "1" * 40 for e in info["log_errors"])
+    sha = tmp_path / "o" / ("1" * 40)
+    assert "collection_name_parse_census value=212" in (sha / "test-lint.log").read_text() and not (sha / "pytest-gate.log").exists()
+    assert json.loads((tmp_path / "o" / "_fetch.json").read_text())["log_errors"] == info["log_errors"]
+    assert "2 unreadable job log(s)" in capsys.readouterr().err
 
 
 def test_run_gh_only_ever_issues_a_get(monkeypatch):

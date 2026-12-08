@@ -84,17 +84,36 @@ def test_the_stop_writes_its_lines_to_the_hook_log(monkeypatch, tmp_path) -> Non
     assert subagent_work.register_stop(PAYLOAD) is True and seen == [True]
 
 
-def test_the_stop_retry_fits_the_hooks_budget() -> None:
-    import json
-    from pathlib import Path
+#: What ``uv`` starting the hook, the imports and the T1 nudge cost before the stop runs: the registered hook's own timeout has to
+#: cover this and the stop together.
+HOOK_STARTUP_S = 3.0
 
+
+def test_a_stalled_labeler_leaves_the_stop_inside_the_registered_timeout(monkeypatch, log) -> None:
+    """Every call to the labeler uses its whole bound (a stalled engine). Time is simulated: each ``forget_own`` advances the clock
+    by the timeout it was given, so the stop's total is exactly what the host would wait. The SubagentStop registration's own
+    ``timeout`` must outlast that and the hook's start-up, or the host kills the hook between the first call and the retry."""
     from nexus.hooks import subagent_work
     from nexus.identity import work
+    from tests._module_seam import setattr_in
+    from tests.hooks._registered import registrations
 
-    hooks = json.loads((Path(__file__).resolve().parents[2] / "conexus" / "hooks" / "hooks.json").read_text(encoding="utf-8"))
-    budget = min(h["timeout"] for group in hooks["hooks"]["SubagentStop"] for h in group["hooks"])
-    assert subagent_work.STOP_BUDGET_S <= budget - 3.0, "3 s of the hook's budget go to uv, the imports and the nudge first"
-    assert work.LABEL_TIMEOUT_S + subagent_work.STOP_RETRY_FLOOR_S <= subagent_work.STOP_BUDGET_S
+    now = [0.0]
+    setattr_in(monkeypatch, subagent_work, "time.monotonic", lambda: now[0])
+    monkeypatch.setattr(work, "caller_identity", lambda: "i1")
+    asked: list[float] = []
+
+    def stalled(kind: str, ref: str, *, timeout: float = work.LABEL_TIMEOUT_S, **_: object) -> bool:
+        asked.append(timeout)
+        now[0] += timeout
+        return False
+
+    monkeypatch.setattr(work, "forget_own", stalled)
+    assert subagent_work.register_stop(PAYLOAD) is False
+    assert len(asked) == 2, f"the stalled first call must still be retried once: {asked}"
+    timeouts = [r.hook["timeout"] for r in registrations("SubagentStop")]
+    assert timeouts, "no SubagentStop registration to bound the stop"
+    assert now[0] + HOOK_STARTUP_S <= min(timeouts), (now[0], timeouts)
 
 
 def test_a_label_whose_end_fails_retries_once_and_logs_a_second_failure(monkeypatch) -> None:

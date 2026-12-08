@@ -49,6 +49,14 @@ import org.junit.jupiter.api.TestInstance;
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class Rdr229P35cSearchByIdIntegrationTest extends AtomicWriteTestBase {
 
+    /** RDR-229 P4.1 A3b: the taxonomy writers arbitrate on the id keys, whose unique indexes production builds after boot (idempotent, so per test: the base class's container starts in its own BeforeAll). */
+    @org.junit.jupiter.api.BeforeEach
+    void taxonomyIdArbiters() throws Exception {
+        try (Connection su = pg.createConnection("")) {
+            TaxonomyIdArbiterFixture.ensure(su);
+        }
+    }
+
     /**
      * The fixture latches gate 3 by hand on the fresh walk, which skips vectors-084 (CONTINUE-gated); in production gate 3 waits for
      * those three changesets, and annQuery calls their by-id overload with no fallback. So the by-id overloads are applied here, for the
@@ -178,13 +186,6 @@ class Rdr229P35cSearchByIdIntegrationTest extends AtomicWriteTestBase {
             .containsExactly(c.newName());
     }
 
-    @Test
-    void plainSearchBeforeGate3CallsTheNameFunctionAndFindsNothingUnderTheNewLabel() throws Exception {
-        Renamed c = renamedCollection("plainname");
-
-        assertThat(repository(Gate3.never()).search(TENANT, "alpha", List.of(c.newName()), 10, null)).isEmpty();
-    }
-
     /** One call with two renamed collections: the id array carries both, and each row answers its own label. */
     @Test
     void aMultiCollectionSearchTakesTheIdArrayAndKeepsEachRowsOwnLabel() throws Exception {
@@ -254,7 +255,6 @@ class Rdr229P35cSearchByIdIntegrationTest extends AtomicWriteTestBase {
         assertThat(ids(selective)).as("probe, then text_gated_search_by_chash").isEqualTo(c.chashes());
         assertThat(labels(selective)).containsExactly(c.newName());
         assertThat(ids(dense)).as("probe, then text_gated_search_hnsw_first").isEqualTo(c.chashes());
-        assertThat(repository(Gate3.never()).hybridSearch(TENANT, "alpha", List.of(c.newName()), 10, null, 1000)).isEmpty();
     }
 
     @Test
@@ -312,8 +312,6 @@ class Rdr229P35cSearchByIdIntegrationTest extends AtomicWriteTestBase {
 
         assertThat(rows).isNotEmpty();
         assertThat(labels(rows)).containsExactly(c.newName());
-        assertThat(repository(Gate3.never()).searchMetadataScoped(TENANT, "alpha", List.of(c.newName()), null, null, null,
-            null, 10)).isEmpty();
     }
 
     @Test
@@ -326,8 +324,6 @@ class Rdr229P35cSearchByIdIntegrationTest extends AtomicWriteTestBase {
         assertThat(rows).isNotEmpty();
         assertThat(ids(rows)).contains(c.docId());
         assertThat(labels(rows)).containsExactly(c.newName());
-        assertThat(repository(Gate3.never()).searchAspectScopedWithTokens(TENANT, "alpha", List.of(c.newName()), null, null,
-            null, null, 10).value()).isEmpty();
     }
 
     @Test
@@ -339,8 +335,6 @@ class Rdr229P35cSearchByIdIntegrationTest extends AtomicWriteTestBase {
 
         assertThat(ids(rows)).contains(c.docId());
         assertThat(labels(rows)).containsExactly(c.newName());
-        assertThat(repository(Gate3.never()).searchGraphHopWithTokens(TENANT, "alpha", List.of(c.seedDoc()),
-            List.of(c.newName()), "cites", 1, "out", null, 10).value()).isEmpty();
     }
 
     @Test
@@ -379,11 +373,9 @@ class Rdr229P35cSearchByIdIntegrationTest extends AtomicWriteTestBase {
     void getGetWhereGetAllMetadataListAndCountSelectTheRenamedCollectionByIdFromGate3() throws Exception {
         Renamed c = renamedCollection("gets");
         var latched = repository(LATCHED);
-        var never = repository(Gate3.never());
         List<String> ids = List.copyOf(c.chashes());
 
         assertThat(idsOf(latched.get(TENANT, c.newName(), ids, 10, 0, false))).isEqualTo(c.chashes());
-        assertThat(idsOf(never.get(TENANT, c.newName(), ids, 10, 0, false))).isEmpty();
         assertThat(idsOf(latched.getWhere(TENANT, c.newName(), null, 10, 0))).isEqualTo(c.chashes());
         assertThat(idsOf(latched.getWhere(TENANT, c.newName(), Map.of("title", c.title()), 10, 0)))
             .as("a manifest label key is answered per owner, handed the label").isEqualTo(c.chashes());
@@ -392,7 +384,6 @@ class Rdr229P35cSearchByIdIntegrationTest extends AtomicWriteTestBase {
             .isEqualTo(c.chashes());
         assertThat(idsOf(latched.list(TENANT, c.newName(), 10, 0))).isEqualTo(c.chashes());
         assertThat(latched.count(TENANT, c.newName())).isEqualTo(3);
-        assertThat(never.count(TENANT, c.newName())).isZero();
         assertThat(idsOf(latched.presentRows(TENANT, c.newName(), ids, false))).isEqualTo(c.chashes());
         assertThat(idsOf(latched.getEmbeddings(TENANT, c.newName(), ids))).isEqualTo(c.chashes());
     }
@@ -411,8 +402,6 @@ class Rdr229P35cSearchByIdIntegrationTest extends AtomicWriteTestBase {
 
         assertThat(latched.updateMetadata(TENANT, c.newName(), List.of(firstChash), List.of(Map.of("p35c", "stamped"))))
             .isEqualTo(1);
-        assertThat(repository(Gate3.never()).updateMetadata(TENANT, c.newName(), List.of(firstChash),
-            List.of(Map.of("p35c", "never")))).as("the name path finds no chunk named the new label").isZero();
         @SuppressWarnings("unchecked")
         var metas = (List<Map<String, Object>>) latched.get(TENANT, c.newName(), List.of(firstChash), 10, 0, false)
             .get("metadatas");
@@ -452,7 +441,6 @@ class Rdr229P35cSearchByIdIntegrationTest extends AtomicWriteTestBase {
             var dsl = DSL.using(su, SQLDialect.POSTGRES);
             assertThat(PgVectorRepository.liveOwnedChashes(dsl, TENANT, c.newName(), hexes, LATCHED))
                 .containsExactlyInAnyOrderElementsOf(hexes);
-            assertThat(PgVectorRepository.liveOwnedChashes(dsl, TENANT, c.newName(), hexes, Gate3.never())).isEmpty();
         }
     }
 
@@ -471,9 +459,13 @@ class Rdr229P35cSearchByIdIntegrationTest extends AtomicWriteTestBase {
         }
     }
 
-    /** linda Q4: the wire stays byte-identical. A retired tombstone with no successor reports the stored text, never itself. */
+    /**
+     * linda Q4 (revised 2026-12-05, P4.1 A8): before the latch the stats rows say what they always did, the stored text. From it a retired
+     * tombstone with no successor reports the fixed marker {@code retired_no_successor}, never a dead label and never itself; the id and
+     * the successor id ride beside it. Both stats routes.
+     */
     @Test
-    void aTombstoneWithNoSuccessorReportsTheStoredSupersededByOnTheNameAndTheIdPath() throws Exception {
+    void aTombstoneWithNoSuccessorReportsTheStoredTextBeforeTheLatchAndTheMarkerFromIt() throws Exception {
         String name = "code__p35ctomb" + seq.incrementAndGet() + "__minilm-l6-v2-384__v1";
         registerCollection(name);
         seededCollection(name, "tomb");
@@ -495,10 +487,13 @@ class Rdr229P35cSearchByIdIntegrationTest extends AtomicWriteTestBase {
             .filter(r -> name.equals(r.get("name"))).toList();
 
         assertThat(statsName).hasSize(1);
-        assertThat(statsName.get(0)).containsEntry("superseded_by", "gone-successor");
-        assertThat(statsId).as("stats: byte-identical to the name path").isEqualTo(statsName);
+        assertThat(statsName.get(0)).as("before the latch (this database has none): the stored text").containsEntry("superseded_by", "gone-successor");
+        assertThat(statsId).hasSize(1);
+        assertThat(statsId.get(0)).as("stats from the latch: the marker").containsEntry("superseded_by", "retired_no_successor");
+        assertThat(statsId.get(0)).containsEntry("superseded_by_id", statsId.get(0).get("collection_id"));
         assertThat(routingName.get(0)).containsEntry("superseded_by", "gone-successor");
-        assertThat(routingId).as("routing: byte-identical to the name path").isEqualTo(routingName);
+        assertThat(routingId.get(0)).as("routing from the latch: the marker").containsEntry("superseded_by", "retired_no_successor");
+        assertThat(routingId.get(0)).containsEntry("superseded_by_id", routingId.get(0).get("collection_id"));
     }
 
     @Test
@@ -528,8 +523,6 @@ class Rdr229P35cSearchByIdIntegrationTest extends AtomicWriteTestBase {
         assertThat(repository(LATCHED).resolveQuarantineSiblings(TENANT, origin))
             .as("the renamed sibling is found through its chunk's id, under its registry label")
             .contains(sibling, renamedSibling + "x");
-        assertThat(repository(Gate3.never()).resolveQuarantineSiblings(TENANT, origin))
-            .as("the name path finds only the reaper's own sibling").containsExactly(sibling);
     }
 
     // ---- NULL id is no collection, through readers --------------------------------------------------------------------------
@@ -549,7 +542,6 @@ class Rdr229P35cSearchByIdIntegrationTest extends AtomicWriteTestBase {
                 .and(CHUNKS.COLLECTION.eq(name)).execute();
         }
 
-        assertThat(repository(Gate3.never()).count(TENANT, name)).as("the name path still sees the row").isEqualTo(1);
         assertThat(repository(LATCHED).count(TENANT, name)).as("a NULL id is no collection").isZero();
         assertThat(idsOf(repository(LATCHED).list(TENANT, name, 10, 0))).isEmpty();
         assertThat(repository(LATCHED).delete(TENANT, name, List.of(chash))).isZero();
@@ -707,8 +699,6 @@ class Rdr229P35cSearchByIdIntegrationTest extends AtomicWriteTestBase {
         Renamed c = renamedCollection("census");
 
         assertThat(repository(LATCHED).manifestLessCensus(TENANT, c.newName(), 10, 0).scopeChunkTotal()).isEqualTo(3L);
-        assertThat(repository(Gate3.never()).manifestLessCensus(TENANT, c.newName(), 10, 0).scopeChunkTotal())
-            .as("the name statement finds no chunk row named the new label").isZero();
     }
 
     // ---- the centroid readers -------------------------------------------------------------------------------------------
@@ -729,7 +719,7 @@ class Rdr229P35cSearchByIdIntegrationTest extends AtomicWriteTestBase {
         rename(oldName, newName);
 
         assertThat(latched.count(TENANT, newName)).isEqualTo(2);
-        assertThat(never.count(TENANT, newName)).as("the name path finds no centroid named the new label").isZero();
+        assertThat(never.count(TENANT, newName)).as("the centroid readers select by id whatever the latch says (RDR-229 P4.0 stage B)").isEqualTo(2);
         var mine = latched.getByCollection(TENANT, newName);
         assertThat(mine).extracting(TaxonomyCentroidRepository.CentroidRecord::topicId).containsExactly(11L, 12L);
         assertThat(mine).extracting(TaxonomyCentroidRepository.CentroidRecord::collection).containsOnly(newName);

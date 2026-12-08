@@ -8,8 +8,10 @@ import dev.nexus.service.jooq.binding.Vector;
 import org.jooq.DSLContext;
 import org.jooq.Field;
 import org.jooq.JSONB;
+import org.jooq.impl.DSL;
 
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 
 import static dev.nexus.service.jooq.nexus.Tables.CATALOG_COLLECTIONS;
@@ -27,9 +29,10 @@ import static dev.nexus.service.jooq.nexus.Tables.CHUNKS;
  * is the registry's, read through {@link CollectionIds} on the seed's own connection, so the collection must already
  * be registered ({@link PgContainerHelper#insertCollection}), as the chunk seeds already required for the model.
  *
- * <p>Layouts: the id columns exist only from vectors-068. Containers migrated part way (the pre-walk fixtures, the
- * upgrade rehearsals) seed an older layout, so every seed asks {@link #hasIdColumns} first and writes the older row
- * unchanged when it is false.
+ * <p>Layouts: the id columns exist only from vectors-068. On a schema that has them (the head layout) every seed here passes
+ * to {@code seed/nexus_seed.sql} through {@link SeedFile} (nexus-clfse.2 step 4), so a schema change breaks the one file and not
+ * a hand-kept INSERT. Containers migrated part way (the pre-walk fixtures, the upgrade rehearsals) seed an older layout the file
+ * does not model, so every seed asks {@link #hasIdColumns} first and writes the older row unchanged when it is false.
  *
  * <p>Row shape: the seeds build a column-to-value map ({@link Registered#chunkKey}) and add what they carry, because the set
  * of columns depends on the layout and a positional {@code values(...)} cannot vary.
@@ -91,10 +94,89 @@ public final class CollectionIdSeeds {
     /** One {@code nexus.chunks} row with text {@code "text"} and one embedding, the shape of {@code insertChunk384/768/1024}. */
     public static void insertChunk(DSLContext ctx, String tenant, String collection, byte[] chash,
                                    Field<Vector> embedding, Vector v) {
+        if (viaFile(ctx, tenant, collection, List.of())) {
+            // the file picks the embedding column from the collection's registered model; a vector of another width is refused
+            SeedFile.chunks(ctx, tenant, collection, List.of(hex(chash)), List.of("text"), List.of(v.toString()), null);
+            return;
+        }
         var row = Registered.of(ctx, tenant, collection).chunkKey(tenant, collection, chash);
         row.put(CHUNKS.CHUNK_TEXT, "text");
         row.put(embedding, v);
         ctx.insertInto(CHUNKS).set(row).execute();
+    }
+
+    /** The metadata keys only the engine's quarantine functions write; {@code nexus_seed.sql} refuses a chunk seed that carries one. */
+    private static final List<String> QUARANTINE_KEYS = List.of(
+        "quarantined_at", "quarantined_by", "reaper_quarantined_at", "origin_collection", "origin_collection_id");
+
+    /**
+     * True when {@code seed/nexus_seed.sql} takes a chunk seed into {@code (tenant, collection)}: the head schema, a collection whose
+     * lifecycle is not {@code quarantine}, and no metadata that carries a quarantine-only key. The file refuses the rest by design (a
+     * quarantine is the engine's own work, {@code nx_seed_quarantine}), and halcyon's ruling leaves the hand-written quarantine rows
+     * (marker and unregistered-origin shapes) to the engine Java tests that exist to probe them, so those seeds keep the older INSERT
+     * below. A metadata value that merely contains a key's text routes to the older INSERT too; the test is the file's, made cheaply.
+     */
+    static boolean viaFile(DSLContext ctx, String tenant, String collection, java.util.Collection<JSONB> metadata) {
+        if (!SeedFile.applies(ctx)) {
+            return false;
+        }
+        String life = ctx.select(CATALOG_COLLECTIONS.LIFECYCLE_STATE).from(CATALOG_COLLECTIONS)
+            .where(CATALOG_COLLECTIONS.TENANT_ID.eq(tenant), CATALOG_COLLECTIONS.NAME.eq(collection)).fetchOne(0, String.class);
+        if ("quarantine".equals(life)) {
+            return false;
+        }
+        if (!conflictKeyExists(ctx)) {
+            return false;
+        }
+        for (JSONB m : metadata) {
+            String text = m == null ? "" : m.data();
+            for (String key : QUARANTINE_KEYS) {
+                if (text.contains("\"" + key + "\"")) {
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+
+    private static final org.jooq.Table<?> PG_INDEX = DSL.table(DSL.name("pg_catalog", "pg_index")).as("i");
+    private static final org.jooq.Table<?> PG_CLASS = DSL.table(DSL.name("pg_catalog", "pg_class")).as("c");
+    private static final org.jooq.Table<?> PG_NAMESPACE = DSL.table(DSL.name("pg_catalog", "pg_namespace")).as("n");
+
+    /**
+     * True when the unique key the seed file will conflict on exists on {@code nexus.chunks}: the id key once the gate-3 latch row is there,
+     * the name key before it (what the store route does, which the file follows). A schema in a state the real migration never leaves
+     * (the latch row written but the id key not built, or the name keys dropped with no latch) has no key to conflict on; the file would
+     * refuse with "no unique or exclusion constraint matching the ON CONFLICT specification", so such a test keeps the older INSERT,
+     * which conflicts on nothing in particular.
+     */
+    private static boolean conflictKeyExists(DSLContext ctx) {
+        boolean byId = dev.nexus.service.datamove.CompletionCheck.readLatch(ctx, dev.nexus.service.datamove.CompletionCheck.GATE3).isPresent();
+        String columns = byId ? "(tenant_id, collection_id, chash, embedding_model)" : "(tenant_id, collection, chash, embedding_model)";
+        Field<String> def = DSL.function("pg_get_indexdef", String.class, DSL.field(DSL.name("i", "indexrelid")));
+        return ctx.fetchExists(DSL.selectOne().from(PG_INDEX)
+            .join(PG_CLASS).on(DSL.field(DSL.name("c", "oid")).eq(DSL.field(DSL.name("i", "indrelid"))))
+            .join(PG_NAMESPACE).on(DSL.field(DSL.name("n", "oid")).eq(DSL.field(DSL.name("c", "relnamespace"))))
+            .where(DSL.field(DSL.name("n", "nspname"), String.class).eq("nexus"), DSL.field(DSL.name("c", "relname"), String.class).eq("chunks"),
+                DSL.field(DSL.name("i", "indisunique"), Boolean.class).isTrue(), def.like("%" + columns + "%")));
+    }
+
+    /**
+     * True when every chash has a {@code nexus.chunks} row in {@code (tenant, collection)}. The seed file's manifest function refuses a
+     * manifest row whose chunk is absent ({@code fk_catalog_chunks_chunk}); a test that seeds such a dangling row on purpose (the chunk
+     * swept, or the key dropped) keeps the older INSERT.
+     */
+    private static boolean chunksExist(DSLContext ctx, String tenant, String collection, String[] chashHex) {
+        if (chashHex.length == 0) {
+            return true;
+        }
+        var chashes = java.util.Arrays.stream(chashHex).distinct().map(h -> Chash.fromHex(h).toBytes()).toList();
+        return ctx.fetchCount(CHUNKS, CHUNKS.TENANT_ID.eq(tenant), CHUNKS.COLLECTION.eq(collection), CHUNKS.CHASH.in(chashes)) >= chashes.size();
+    }
+
+    /** The 64 lowercase hex characters of a 32 byte chash, the form the seed file takes. */
+    static String hex(byte[] chash) {
+        return java.util.HexFormat.of().formatHex(chash);
     }
 
     /** A chunk with text, one embedding and metadata, the first-write shape of {@code PgContainerHelper.insertChunks}; a repeat is left alone. */
@@ -110,6 +192,10 @@ public final class CollectionIdSeeds {
     /** A reference-only chunk ({@code chunk_text} NULL); a repeat refreshes the embedding and replaces the metadata. */
     public static void upsertReferenceOnlyChunk(DSLContext ctx, String tenant, String collection, byte[] chash,
                                                 Field<Vector> embedding, Vector v, JSONB metadata) {
+        if (viaFile(ctx, tenant, collection, List.of(metadata))) {
+            SeedFile.referenceChunks(ctx, tenant, collection, List.of(hex(chash)), List.of(v.toString()), List.of(metadata));
+            return;
+        }
         var row = Registered.of(ctx, tenant, collection).chunkKey(tenant, collection, chash);
         row.put(CHUNKS.CHUNK_TEXT, null);
         row.put(embedding, v);
@@ -128,6 +214,12 @@ public final class CollectionIdSeeds {
      * {@code physical_collection} and, on an id layout, {@code physical_collection_id}. Idempotent.
      */
     public static void ownerDocument(DSLContext ctx, String tenant, String docId, String collection) {
+        if (SeedFile.applies(ctx)) {
+            if (!ctx.fetchExists(CATALOG_DOCUMENTS, CATALOG_DOCUMENTS.TENANT_ID.eq(tenant), CATALOG_DOCUMENTS.TUMBLER.eq(docId))) {
+                SeedFile.document(ctx, tenant, docId, collection, "Owner " + docId);
+            }
+            return;
+        }
         var doc = new LinkedHashMap<Field<?>, Object>();
         doc.put(CATALOG_DOCUMENTS.TENANT_ID, tenant);
         doc.put(CATALOG_DOCUMENTS.TUMBLER, docId);
@@ -146,6 +238,10 @@ public final class CollectionIdSeeds {
      */
     public static void manifestRows(DSLContext ctx, String tenant, String docId, String collection, int firstPosition,
                                     String... chashHex) {
+        if (SeedFile.applies(ctx) && chunksExist(ctx, tenant, collection, chashHex)) {
+            SeedFile.manifest(ctx, tenant, docId, collection, List.of(chashHex), firstPosition);
+            return;
+        }
         var reg = Registered.of(ctx, tenant, collection);
         boolean partitioned = reg.partitioned();
         String model = reg.model();

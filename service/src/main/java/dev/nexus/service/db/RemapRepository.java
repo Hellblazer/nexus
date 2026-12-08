@@ -65,8 +65,13 @@ public final class RemapRepository {
             String targetCollection,
             String provenance) {}
 
-    // the conflict keys are ArbiterTwins' name and id columns for the table, not retyped here
-    private static final Field<?>[] NAME_KEY = CollectionKey.fields(CHASH_REMAP, TwinKeyUpsert.pair("chash_remap").orElseThrow().nameKey());
+    // the conflict keys are ArbiterTwins' name and id columns for the table, not retyped here. The name key is resolved when the upsert
+    // takes it (before gate 3), never at class load: P4.1 drops the name columns, and a class that resolved them in its initializer
+    // would not load. The upsert is a write (P4.1 A3b's); only the class's load is stage B's.
+    private static Field<?>[] nameKey() {
+        return CollectionKey.fields(CHASH_REMAP, TwinKeyUpsert.pair("chash_remap").orElseThrow().nameKey());
+    }
+
     private static final Field<?>[] ID_KEY = CollectionKey.fields(CHASH_REMAP, TwinKeyUpsert.pair("chash_remap").orElseThrow().idKey());
 
     private final TenantScope tenantScope;
@@ -76,24 +81,19 @@ public final class RemapRepository {
         this(tenantScope, Gate3.never());
     }
 
-    /** RDR-229 P3.5c: from gate 3 on the install the readers name a collection by its id column ({@link CollectionKey}). */
+    /**
+     * RDR-229 P3.5c took gate 3 here for the readers' choice between the name and the id column. P4.0 stage B (nexus-p2m1x.34) reads the
+     * id always (the name column is P4.1's to drop); gate 3 now chooses only the upsert's arbiter, a write that P4.1 A3b reduces to the id.
+     */
     public RemapRepository(TenantScope tenantScope, Gate3 gate3) {
         this.tenantScope = tenantScope;
         this.gate3 = java.util.Objects.requireNonNull(gate3, "gate3");
     }
 
-    private CollectionKey ck() {
-        return CollectionKey.of(gate3);
-    }
-
-    // chash_remap is history with no registry foreign key (linda 2026-11-23): a value matches the row's id, or its stored name when its
-    // collection is gone ({@link CollectionKey#eqHistory})
+    // chash_remap is history with no registry foreign key (linda 2026-11-23): a value matches the row's id, which is the collection the
+    // value names now. The row keeps no name after P4.1, so a label with no registry row matches nothing ({@link LedgerLabels}).
     private Condition sourceIs(String tenant, String c) {
-        return ck().eqHistory(tenant, CHASH_REMAP.SOURCE_COLLECTION, CHASH_REMAP.SOURCE_COLLECTION_ID, c);
-    }
-
-    private Condition targetIs(String tenant, String c) {
-        return ck().eqHistory(tenant, CHASH_REMAP.TARGET_COLLECTION, CHASH_REMAP.TARGET_COLLECTION_ID, c);
+        return LedgerLabels.is(tenant, CHASH_REMAP.SOURCE_COLLECTION_ID, c);
     }
 
     /**
@@ -166,40 +166,32 @@ public final class RemapRepository {
             }
             CollectionRegistry.requireAllForWrite(ctx, tenant, touched);
             var ids = new HashMap<String, Long>();
-            var current = new HashMap<String, String>();   // each name as asked -> the registry row's CURRENT label (the id is the identity)
             for (RemapEntry e : deduped) {
                 for (String n : new String[] {e.sourceCollection(), e.targetCollection()}) {
-                    current.computeIfAbsent(n, k -> CollectionRegistry.requireForWrite(ctx, tenant, k).label());
-                    ids.computeIfAbsent(n, k -> CollectionIds.require(ctx, tenant, k));
+                    ids.computeIfAbsent(n, k -> CollectionIds.require(ctx, tenant, k));   // the id is the identity; the name is the W-B trigger's
                 }
             }
             var insert = ctx.insertInto(CHASH_REMAP,
-                    CHASH_REMAP.TENANT_ID, CHASH_REMAP.SOURCE_COLLECTION,
-                    CHASH_REMAP.OLD_ID, CHASH_REMAP.NEW_CHASH,
-                    CHASH_REMAP.TARGET_COLLECTION, CHASH_REMAP.CREATED_AT,
+                    CHASH_REMAP.TENANT_ID, CHASH_REMAP.OLD_ID, CHASH_REMAP.NEW_CHASH, CHASH_REMAP.CREATED_AT,
                     CHASH_REMAP.PROVENANCE,
                     CHASH_REMAP.SOURCE_COLLECTION_ID, CHASH_REMAP.TARGET_COLLECTION_ID);
-            var step = insert.values(tenant,
-                    current.get(deduped.get(0).sourceCollection()), deduped.get(0).oldId(),
-                    newChashBytes(deduped.get(0).newChash()), current.get(deduped.get(0).targetCollection()),
+            var step = insert.values(tenant, deduped.get(0).oldId(), newChashBytes(deduped.get(0).newChash()),
                     now, deduped.get(0).provenance(),
                     ids.get(deduped.get(0).sourceCollection()), ids.get(deduped.get(0).targetCollection()));
             for (int i = 1; i < deduped.size(); i++) {
                 RemapEntry e = deduped.get(i);
-                step = step.values(tenant, current.get(e.sourceCollection()), e.oldId(),
-                        newChashBytes(e.newChash()), current.get(e.targetCollection()), now, e.provenance(),
+                step = step.values(tenant, e.oldId(), newChashBytes(e.newChash()), now, e.provenance(),
                         ids.get(e.sourceCollection()), ids.get(e.targetCollection()));
             }
             final var rows = step;
-            final boolean byId1 = ck().byId();
+            final boolean byId1 = gate3.holds();
             TwinKeyUpsert.run(ctx, "chash_remap", byId1 ? TwinKeyUpsert.Arbiter.ID_KEY : TwinKeyUpsert.Arbiter.NAME_KEY,
-                c -> { Field<?>[] key = byId1 ? ID_KEY : NAME_KEY; return rows.onConflict(key)
+                c -> { Field<?>[] key = byId1 ? ID_KEY : nameKey(); return rows.onConflict(key)
                 .doUpdate()
                 .set(CHASH_REMAP.NEW_CHASH, DSL.field("EXCLUDED.new_chash", byte[].class))
-                .set(CHASH_REMAP.TARGET_COLLECTION, DSL.field("EXCLUDED.target_collection", String.class))
                 .set(CHASH_REMAP.CREATED_AT, DSL.field("EXCLUDED.created_at", OffsetDateTime.class))
                 .set(CHASH_REMAP.PROVENANCE, DSL.field("EXCLUDED.provenance", String.class))
-                // the conflict branch re-stamps both ids: a row not stamped yet has names and no ids
+                // the conflict branch re-stamps both ids (a row not stamped yet has names and no ids); the target's name follows its id by the W-B trigger
                 .set(CHASH_REMAP.SOURCE_COLLECTION_ID, DSL.field("EXCLUDED.source_collection_id", Long.class))
                 .set(CHASH_REMAP.TARGET_COLLECTION_ID, DSL.field("EXCLUDED.target_collection_id", Long.class))
                 .execute(); });
@@ -231,30 +223,48 @@ public final class RemapRepository {
     public int clearLeg(String tenant, String sourceCollection, String targetCollection) {
         requireNonBlank(sourceCollection, "source_collection");
         requireNonBlank(targetCollection, "target_collection");
+        // a leg that is a deleted collection's stand-in (what the reads show for it) names its id; no registry row exists to lock or to read
+        Long sourceStandIn = LedgerLabels.standInId(sourceCollection);
+        Long targetStandIn = LedgerLabels.standInId(targetCollection);
         int deleted = tenantScope.withTenant(tenant, ctx -> {
-            // P3.5a: a request naming either leg by id reads that id first, FOR KEY SHARE, in this transaction
-            CollectionRegistry.requireAllForWrite(ctx, tenant, java.util.List.of(sourceCollection, targetCollection));   // both legs, id order
-            // each leg by the CURRENT label of the row the request names (a row renamed in place since the route boundary resolved its id
-            // bears another label, and before gate 3 the history rule below is name = label: ced0ada045 matched the request's); a leg whose
-            // collection is gone keeps the label the request carried, which the history rule matches against the dangling rows' stored name
-            var sourceRow = RequestedCollectionRead.require(ctx, tenant, sourceCollection);
-            var targetRow = RequestedCollectionRead.require(ctx, tenant, targetCollection);
-            String source = sourceRow.map(CollectionRow::label).orElse(sourceCollection);
-            String target = targetRow.map(CollectionRow::label).orElse(targetCollection);
-            // the rows of each leg by the history rule (CollectionKey#eqHistory): the id of the row each leg names, and the stored name of a
-            // row whose collection is gone, so the dangling rows of a deleted collection clear too
-            return ctx.deleteFrom(CHASH_REMAP)
-               .where(CHASH_REMAP.TENANT_ID.eq(tenant)
-                       // a leg with no registry row was read without a lock: only its dangling rows, never a collection registered since
-                       .and(sourceRow.isPresent() ? sourceIs(tenant, source)
-                           : DanglingLedger.of(gate3, tenant, CHASH_REMAP.SOURCE_COLLECTION, CHASH_REMAP.SOURCE_COLLECTION_ID, source))
-                       .and(targetRow.isPresent() ? targetIs(tenant, target)
-                           : DanglingLedger.of(gate3, tenant, CHASH_REMAP.TARGET_COLLECTION, CHASH_REMAP.TARGET_COLLECTION_ID, target)))
-               .execute();
+            // P3.5a: a request naming either live leg reads that leg first, FOR KEY SHARE, in this transaction
+            var labelled = new java.util.ArrayList<String>();
+            if (sourceStandIn == null) labelled.add(sourceCollection);
+            if (targetStandIn == null) labelled.add(targetCollection);
+            if (!labelled.isEmpty()) {
+                CollectionRegistry.requireAllForWrite(ctx, tenant, labelled);   // the live legs, id order
+            }
+            // each live leg by the id of the row the request names (a row renamed in place since the route boundary resolved its id bears another
+            // label, and the id is the identity); a leg whose collection is gone has no row to name and clears nothing unless it is named by id
+            Long sourceId = sourceStandIn != null ? sourceStandIn
+                : RequestedCollectionRead.require(ctx, tenant, sourceCollection).map(CollectionRow::collectionId).orElse(null);
+            Long targetId = targetStandIn != null ? targetStandIn
+                : RequestedCollectionRead.require(ctx, tenant, targetCollection).map(CollectionRow::collectionId).orElse(null);
+            return sourceId == null || targetId == null ? 0 : deleteLeg(ctx, tenant, sourceId, targetId);
         });
         log.info("event=remap_clear_leg tenant={} source={} target={} deleted={}",
                 tenant, sourceCollection, targetCollection, deleted);
         return deleted;
+    }
+
+    /**
+     * {@link #clearLeg} for a leg named by collection id: the only way to name the leg of a collection whose registry row is deleted
+     * (a ledger row keeps its id and no label), and the same as the label form for a live one. Takes no registry lock: an id is never
+     * reused, so the rows it names cannot be another collection's.
+     */
+    public int clearLegById(String tenant, long sourceCollectionId, long targetCollectionId) {
+        int deleted = tenantScope.withTenant(tenant, ctx -> deleteLeg(ctx, tenant, sourceCollectionId, targetCollectionId));
+        log.info("event=remap_clear_leg tenant={} source_id={} target_id={} deleted={}",
+                tenant, sourceCollectionId, targetCollectionId, deleted);
+        return deleted;
+    }
+
+    private static int deleteLeg(org.jooq.DSLContext ctx, String tenant, long sourceId, long targetId) {
+        return ctx.deleteFrom(CHASH_REMAP)
+           .where(CHASH_REMAP.TENANT_ID.eq(tenant))
+           .and(CHASH_REMAP.SOURCE_COLLECTION_ID.eq(sourceId))
+           .and(CHASH_REMAP.TARGET_COLLECTION_ID.eq(targetId))
+           .execute();
     }
 
     /**
@@ -265,11 +275,9 @@ public final class RemapRepository {
     public List<Map<String, String>> entriesForCollection(String tenant, String sourceCollection) {
         requireNonBlank(sourceCollection, "source_collection");
         return tenantScope.withTenant(tenant, ctx -> {
-            var k = ck();
-            // the target as a label (the live registry label of its id, else its stored name: a gone target keeps its last label), with
-            // its id and whether it is gone, from gate 3; before it, the stored name alone
-            var target = k.labelOrName(tenant, CHASH_REMAP.TARGET_COLLECTION, CHASH_REMAP.TARGET_COLLECTION_ID);
-            var gone = k.gone(tenant, CHASH_REMAP.TARGET_COLLECTION_ID);
+            // the target as a label (the registry's name of its id, blank for a deleted collection) with its id and whether it is gone
+            var target = LedgerLabels.label(tenant, CHASH_REMAP.TARGET_COLLECTION_ID);
+            var gone = LedgerLabels.gone(tenant, CHASH_REMAP.TARGET_COLLECTION_ID);
             return ctx.select(CHASH_REMAP.OLD_ID, CHASH_REMAP.NEW_CHASH, target, CHASH_REMAP.TARGET_COLLECTION_ID, gone)
                .from(CHASH_REMAP)
                .where(CHASH_REMAP.TENANT_ID.eq(tenant)
@@ -279,13 +287,11 @@ public final class RemapRepository {
                    var m = new LinkedHashMap<String, String>();
                    m.put("old_id", r.value1());
                    m.put("new_chash", newChashHex(r.value2()));
-                   m.put("target_collection", r.value3());
-                   if (k.byId()) {
-                       if (r.value4() != null) {
-                           m.put("target_collection_id", String.valueOf(r.value4()));
-                       }
-                       m.put("target_gone", String.valueOf(r.value5()));
+                   m.put("target_collection", LedgerLabels.shown(r.value3(), r.value4()));
+                   if (r.value4() != null) {
+                       m.put("target_collection_id", String.valueOf(r.value4()));
                    }
+                   m.put("target_gone", String.valueOf(r.value5()));
                    return m;
                });
         });
@@ -297,7 +303,7 @@ public final class RemapRepository {
     /**
      * Paged global {@code (old_id, new_chash)} view — the remap cascade's
      * input ({@code all_pairs}). Deterministically ordered by
-     * {@code (source_collection, old_id)} so OFFSET pagination is stable.
+     * {@code (source_collection_id, old_id)} so OFFSET pagination is stable.
      */
     public List<List<String>> pairs(String tenant, int limit, int offset) {
         if (limit < 1 || limit > MAX_PAGE) {
@@ -310,7 +316,7 @@ public final class RemapRepository {
             ctx.select(CHASH_REMAP.OLD_ID, CHASH_REMAP.NEW_CHASH)
                .from(CHASH_REMAP)
                .where(CHASH_REMAP.TENANT_ID.eq(tenant))
-               .orderBy(ck().key(CHASH_REMAP.SOURCE_COLLECTION, CHASH_REMAP.SOURCE_COLLECTION_ID), CHASH_REMAP.OLD_ID)
+               .orderBy(CHASH_REMAP.SOURCE_COLLECTION_ID, CHASH_REMAP.OLD_ID)
                .limit(limit)
                .offset(offset)
                .fetch(r -> List.of(r.value1(), newChashHex(r.value2()))));
@@ -334,25 +340,20 @@ public final class RemapRepository {
         });
     }
 
-    /** Distinct source collections, the live label of each (its stored name when it is gone) from gate 3. The prior-collections (source-gone) probe input. */
+    /**
+     * Distinct source collections, the registry's label of each source id; a source whose collection is deleted has no label and is listed
+     * under {@link LedgerLabels#shown}'s stand-in for its id. The prior-collections (source-gone) probe input.
+     */
     public List<String> sourceCollections(String tenant) {
         return tenantScope.withTenant(tenant, ctx -> {
-            if (!ck().byId()) {
-                return ctx.selectDistinct(CHASH_REMAP.SOURCE_COLLECTION)
-                   .from(CHASH_REMAP)
-                   .where(CHASH_REMAP.TENANT_ID.eq(tenant))
-                   .orderBy(CHASH_REMAP.SOURCE_COLLECTION)
-                   .fetch(CHASH_REMAP.SOURCE_COLLECTION);
-            }
-            // the distinct (id, stored name) pairs first (few), then the registry label of each id once; a gone source keeps its name
-            var pairs = ctx.selectDistinct(CHASH_REMAP.SOURCE_COLLECTION_ID.as("cid"), CHASH_REMAP.SOURCE_COLLECTION.as("nm"))
-                .from(CHASH_REMAP).where(CHASH_REMAP.TENANT_ID.eq(tenant)).asTable("ckpairs");
+            // the distinct ids first (few), then the registry label of each once
+            var ids = ctx.selectDistinct(CHASH_REMAP.SOURCE_COLLECTION_ID.as("cid"))
+                .from(CHASH_REMAP).where(CHASH_REMAP.TENANT_ID.eq(tenant)).asTable("ckids");
             var cc = CATALOG_COLLECTIONS.as("ckrl");
-            Field<String> shown = DSL.coalesce(cc.NAME, pairs.field("nm", String.class));
-            return new java.util.ArrayList<>(new java.util.LinkedHashSet<>(
-                ctx.select(shown).from(pairs).leftJoin(cc)
-                   .on(cc.TENANT_ID.eq(tenant).and(cc.COLLECTION_ID.eq(pairs.field("cid", Long.class))))
-                   .orderBy(shown).fetch(shown)));
+            Field<Long> cid = ids.field("cid", Long.class);
+            return ctx.select(cid, cc.NAME).from(ids).leftJoin(cc)
+                   .on(cc.TENANT_ID.eq(tenant).and(cc.COLLECTION_ID.eq(cid)))
+                   .fetch(r -> LedgerLabels.shown(r.value2(), r.value1())).stream().sorted().distinct().toList();
         });
     }
 

@@ -60,6 +60,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  */
 @Tag("integration")
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
+@NoRedRemedy
 class PciReindexIntegrationTest {
 
     static final String ADMIN_ROLE = PgContainerHelper.TEMPLATE_OWNER;
@@ -766,7 +767,7 @@ class PciReindexIntegrationTest {
         var builder = new PciBuilderSession(pg.getJdbcUrl(), ADMIN_ROLE, ADMIN_PASS, NONCE, ON);
 
         try (PciBuilderSession.Pass pass = builder.open()) {
-            assertThat(phase.reindexOne(pass, subject, reindex)).as("the REINDEX itself finished").isTrue();
+            assertThat(phase.reindexOne(pass, subject, reindex, null)).as("the REINDEX itself finished").isTrue();
         }
         assertThat(state.reindexes()).isEqualTo(1);
         assertThat(state.owedAnchors()).as("owed its anchor").containsOnlyKeys(idx.name());
@@ -852,7 +853,7 @@ class PciReindexIntegrationTest {
         schedule.remeasure(new PciCanary.Target(PciReconciler.leafId(leaf), tenant, M384, coll, idx.name()), null);
         var state = new PciReindexState();
         var phase = new PciReindexPhase(state, schedule, Clock.systemUTC(), (pass, l, dim, build, after) -> true,
-            (pass, l, index, collection, at, queries) -> {
+            (pass, l, index, at, queries) -> {
                 throw new IllegalStateException("the marker failed");
             });
         var reindex = new PciReconcilePlanner.Reindex(idx.name(), coll, PciReconcilePlanner.Trigger.RED_CANARY, 1000);
@@ -862,7 +863,7 @@ class PciReindexIntegrationTest {
 
         try (PciBuilderSession.Pass pass = new PciBuilderSession(pg.getJdbcUrl(), ADMIN_ROLE, ADMIN_PASS, NONCE, ON)
             .open()) {
-            assertThat(phase.reindexOne(pass, subject, reindex)).as("the REINDEX finished").isTrue();
+            assertThat(phase.reindexOne(pass, subject, reindex, null)).as("the REINDEX finished").isTrue();
         }
 
         assertThat(logged("event=pci_red_unfixed_failed")).isEqualTo(1);
@@ -896,7 +897,7 @@ class PciReindexIntegrationTest {
         var builder = new PciBuilderSession(pg.getJdbcUrl(), ADMIN_ROLE, ADMIN_PASS, NONCE, ON);
 
         try (PciBuilderSession.Pass pass = builder.open()) {
-            assertThat(phase.reindexOne(pass, subject, reindex)).as("the REINDEX finished").isTrue();
+            assertThat(phase.reindexOne(pass, subject, reindex, null)).as("the REINDEX finished").isTrue();
             assertThat(state.owedAnchors()).as("owed, and nothing escaped").containsOnlyKeys(idx.name());
             assertThat(phase.retryOwedAnchors(pass, java.util.Set.of(idx.name()))).as("a retry that throws is none")
                 .isEmpty();
@@ -935,7 +936,7 @@ class PciReindexIntegrationTest {
             var phase = new PciReindexPhase(state, schedule, Clock.systemUTC(), (pass, l, dim, b, after) -> true);
 
             try (PciBuilderSession.Pass pass = builder.open()) {
-                assertThat(phase.reindexOne(pass, subject, reindex)).isTrue();
+                assertThat(phase.reindexOne(pass, subject, reindex, null)).isTrue();
             }
 
             var candidate = state.candidates(List.of(new PciReindexState.Look(leaf, 384, java.util.Map.of(idx.name(),
@@ -949,51 +950,5 @@ class PciReindexIntegrationTest {
                 assertThat(state.redAfterReindex(idx.name(), Instant.now())).isFalse();
             }
         }
-    }
-
-    /** RDR-229 P3.4 (critic S2): an id index's REINDEX is re-measured with an id target once the canary follows the latch (not before); a still-red one is reported and marked. */
-    @Test
-    @Timeout(value = 300, unit = TimeUnit.SECONDS)
-    void anIdIndexReindex_isReMeasuredWithAnIdTarget_onceTheCanaryFollowsTheLatch_andAStillRedOneIsReportedAndMarked() throws Exception {
-        String tenant = newTenant("idremeasure");
-        String coll = name("idremeasure");
-        collection(tenant, coll, 300);
-        long id = asSuperuser(su -> CollectionIds.require(su, tenant, coll));
-        var canary = new ScriptedCanary();
-        canary.state = State.RED;
-        var schedule = new PciCanarySchedule(canary, Clock.systemUTC(), System::nanoTime);
-        try (var pass = new PciBuilderSession(pg.getJdbcUrl(), ADMIN_ROLE, ADMIN_PASS, NONCE, ON).open()) {
-            assertThat(pass.buildById(leaf(tenant), 384, id)).isEqualTo(PciBuilderSession.DdlOutcome.DONE);
-        }
-        PciCatalog.Leaf leaf = leaf(tenant);
-        var idx = leaf.indexes().stream().filter(i -> i.idParsed() && i.valid()).findFirst().orElseThrow();
-        var target = new PciCanary.Target(PciReconciler.leafId(leaf), tenant, M384, coll, idx.name(), id);
-        schedule.remeasure(target, null);   // the canary's latest result for the index: red on ten queries
-        var reindex = new PciReconcilePlanner.Reindex(idx.name(), coll, PciReconcilePlanner.Trigger.RED_CANARY, 1000);
-        var subject = new PciReindexState.Subject(leaf, 384, idx, new PciReconciler.IndexReading(null, 1000, 300, 0, Instant.now()));
-        var marked = new java.util.concurrent.atomic.AtomicInteger();
-        PciReindexPhase.RedMarker marker = (pass, l, index, collection, at, queries) -> marked.incrementAndGet() > 0;
-        int before = canary.remeasuredTargets.size();
-
-        // control: before the latch (the canary does not measure id indexes) the REINDEX is not re-measured
-        var phase = new PciReindexPhase(new PciReindexState(), schedule, Clock.systemUTC(), (pass, l, dim, build, after) -> true, marker);
-        phase.idCanaryWhen(() -> false);
-        try (PciBuilderSession.Pass pass = new PciBuilderSession(pg.getJdbcUrl(), ADMIN_ROLE, ADMIN_PASS, NONCE, ON).open()) {
-            assertThat(phase.reindexOne(pass, subject, reindex)).isTrue();
-        }
-        assertThat(canary.remeasuredTargets).as("not re-measured before the latch").hasSize(before);
-        assertThat(marked).hasValue(0);
-
-        // latched: re-measured with the id target; still red, so reported and marked
-        long reported = logged("event=pci_red_after_reindex");   // latched next
-        phase.idCanaryWhen(() -> true);
-        try (PciBuilderSession.Pass pass = new PciBuilderSession(pg.getJdbcUrl(), ADMIN_ROLE, ADMIN_PASS, NONCE, ON).open()) {
-            assertThat(phase.reindexOne(pass, subject, reindex)).isTrue();
-        }
-        assertThat(canary.remeasuredTargets).hasSize(before + 1);
-        assertThat(canary.remeasuredTargets.get(before)).as("an id target on the id index").extracting(PciCanary.Target::collectionId,
-            PciCanary.Target::index).containsExactly(id, idx.name());
-        assertThat(logged("event=pci_red_after_reindex")).as("the still-red re-measure of an id index is reported").isEqualTo(reported + 1);
-        assertThat(marked).as("and marked red_unfixed").hasValue(1);
     }
 }

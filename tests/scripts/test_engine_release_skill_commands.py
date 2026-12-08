@@ -9,25 +9,17 @@ the relay text remain.)
 """
 from __future__ import annotations
 
-import glob
 import re
 import shlex
 import subprocess
 import sys
 from pathlib import Path
 
+import pytest
 import yaml
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SKILL = (REPO_ROOT / ".claude" / "skills" / "engine-release" / "SKILL.md").read_text()
-
-
-def test_step_6_1_asserts_the_live_ownerless_mode_in_both_postures() -> None:
-    section = SKILL.split("### 6.1.")[1].split("### 7.")[0]
-    assert "NX_EXPECTED_OWNERLESS_WRITE_MODE=log-only" in section
-    assert "NX_EXPECTED_OWNERLESS_WRITE_MODE=enforce" in section
-    gate = (REPO_ROOT / "tests" / "e2e" / "cloud-client-path-gate.sh").read_text()
-    assert "NX_EXPECTED_OWNERLESS_WRITE_MODE" in gate and "ownerless_write_mode" in gate
 
 
 def test_the_relay_text_asks_for_the_image_smoke_with_the_production_mode() -> None:
@@ -39,63 +31,6 @@ def test_the_size_ceilings_are_named_as_blocking_at_promotion() -> None:
     section = SKILL.split("### 5c.")[1].split("### 6.")[0]
     assert "promote_engine_release.sh" in section
     assert "BLOCKING" in section
-
-
-def test_the_relay_does_not_claim_image_smoke_catches_a_valid_wrong_mode() -> None:
-    """image-smoke booting with the production value catches only an INVALID value; the first
-    deploy's relay must carry a /v1/status log-only assertion before the push."""
-    assert "not its own default, so a mis-wired parameter fails before the push" not in SKILL
-    assert "catches only an INVALID value" in SKILL
-    assert "`ownerless_write_mode` must equal `log-only`" in SKILL
-    runbook = (REPO_ROOT / "docs" / "operations" / "ownerless-write-cutover.md").read_text()
-    assert "catches only an INVALID value" in runbook
-    assert "must equal `log-only`" in runbook
-    assert "must boot the image with the production value so a bad value fails before" not in runbook
-
-
-def test_unverified_conexus_side_facts_are_marked_unverified_in_the_runbook() -> None:
-    runbook = (REPO_ROOT / "docs" / "operations" / "ownerless-write-cutover.md").read_text()
-    assert "the CloudWatch log group\n   is unverified" in runbook or "CloudWatch log group\n   is unverified" in runbook
-    assert "share one egress" not in runbook
-    assert "is **unverified**" in runbook
-
-
-def test_the_enforce_flip_is_a_named_bead_that_follows_the_cut() -> None:
-    """Critique S2: nexus-z0o2p.40 is named where a cut reader would otherwise wait on, or sign off
-    without, the flip."""
-    s61 = SKILL.split("### 6.1.")[1].split("### 7.")[0]
-    assert "nexus-z0o2p.40" in s61 and "FOLLOWS the cut" in s61 and "NOT a Step 6.1 or Step 7 precondition" in s61
-    s7 = SKILL.split("### 7.")[1].split("### 8.")[0]
-    assert "nexus-z0o2p.40" in s7 and "follows the cut" in s7
-    runbook = (REPO_ROOT / "docs" / "operations" / "ownerless-write-cutover.md").read_text()
-    assert "nexus-z0o2p.40" in runbook and "FOLLOWS the\n   cut" in runbook
-
-
-def test_the_pre_push_mode_assertion_is_named_as_conexus_owned_in_every_place_that_states_it() -> None:
-    """Critique S1: no nexus code reads the mode before the push, so every document that states the
-    assertion must say it is conexus's hold-the-push line."""
-    runbook = (REPO_ROOT / "docs" / "operations" / "ownerless-write-cutover.md").read_text()
-    for name, text in (("skill", SKILL), ("runbook", " ".join(runbook.split()))):
-        assert "hold-the-push line" in text, name
-        assert "nothing in this repo checks it" in text, name
-    # the gate's own reader really does not know the field: the claim above is checkable
-    floor = (REPO_ROOT / "scripts" / "check_engine_release_floor.py").read_text()
-    assert "ownerless_write_mode" not in floor
-
-
-def test_standing_instructions_that_run_the_cloud_gate_name_the_mode_variable() -> None:
-    """Critique round 3 L1: run plain, the gate FAILS leg B3 on any engine that reports a mode, so
-    every instruction that tells an operator to run it must say what to set."""
-    for rel in (".claude/rules/releases-and-engine.md", "docs/agents/engine-service-release.md", "docs/contributing.md", "docs/runbooks/rdr-191-phase5-cloud-fk.md"):
-        text = (REPO_ROOT / rel).read_text()
-        assert "cloud-client-path-gate.sh" in text, rel
-        for m in re.finditer(r"cloud-client-path-gate\.sh", text):
-            window = text[max(0, m.start() - 700): m.end() + 900]
-            if "NX_EXPECTED_OWNERLESS_WRITE_MODE" in window:
-                break
-        else:
-            raise AssertionError(f"{rel} runs the cloud gate without naming NX_EXPECTED_OWNERLESS_WRITE_MODE nearby")
-    assert "ONLY an engine from before the refusal" in SKILL.split("### 6.1.")[1].split("### 7.")[0]
 
 
 # --------------------------------------------------------------------------- #
@@ -128,11 +63,32 @@ def test_step_3f_has_the_two_commands_a_pre_cut_reader_runs() -> None:
     assert len(cmds) == 2, f"a third command was added to step 3f without a pin: {cmds}"
 
 
-def test_step_3g_checks_the_release_holds_on_the_tree_it_will_tag() -> None:
-    """nexus-3wh8d.28: the pre-tag release-holds check runs the real script against the worktree being tagged."""
-    cmds = _bash_commands(S3G)
-    assert ["uv", "run", "python", "scripts/check_release_holds.py", "--root", "$TAG_TREE"] in cmds, cmds
-    assert (Path(__file__).resolve().parents[2] / "scripts" / "check_release_holds.py").is_file()
+def _plant_holds_tree(root: Path, *, held: bool) -> None:
+    """A tree the release-holds script reads: its holds file and one changelog defining the changeset."""
+    (root / "scripts").mkdir(parents=True)
+    (root / "scripts" / "release-holds.txt").write_text("# held changesets\n" + ("cs-held bead-1 not yet\n" if held else ""))
+    changelog = root / "service" / "src" / "main" / "resources" / "db" / "changelog"
+    changelog.mkdir(parents=True)
+    (changelog / "db.xml").write_text('<databaseChangeLog><changeSet id="cs-held" author="t"/></databaseChangeLog>')
+
+
+def test_step_3g_check_runs_as_written_and_refuses_a_tree_carrying_a_held_changeset(tmp_path: Path) -> None:
+    """nexus-3wh8d.28: run the command Step 3g tells the releaser to type, against a tree standing in for $TAG_TREE.
+
+    Clean tree: exit 0. A tree whose holds file names a changeset the tree defines: exit 1, so the cut stops."""
+    cmd = next(c for c in _bash_commands(S3G) if "scripts/check_release_holds.py" in c)
+    assert cmd[:4] == ["uv", "run", "python", "scripts/check_release_holds.py"], cmd
+    assert "$TAG_TREE" in cmd, cmd
+    argv = [sys.executable, *cmd[3:]]  # the skill's `uv run python` is the repo interpreter here
+    results = {}
+    for held in (False, True):
+        tree = tmp_path / f"tree-{held}"
+        _plant_holds_tree(tree, held=held)
+        run = [str(tree) if a == "$TAG_TREE" else a for a in argv]
+        proc = subprocess.run(run, capture_output=True, text=True, cwd=REPO_ROOT, timeout=60)
+        results[held] = (proc.returncode, proc.stdout)
+    assert results[False][0] == 0 and "RELEASE_HOLDS_CLEAR" in results[False][1], results
+    assert results[True][0] == 1 and "RELEASE_HOLD cs-held" in results[True][1], results
 
 
 def test_the_switch_variable_step_3f_reads_is_the_one_the_workflows_use() -> None:
@@ -166,21 +122,44 @@ def test_the_dispatch_run_listing_names_a_real_workflow_a_real_trigger_and_real_
     assert fields and fields <= GH_RUN_LIST_FIELDS, fields - GH_RUN_LIST_FIELDS
 
 
-def test_every_path_in_the_named_windows_surface_exists_and_nothing_windows_is_left_out() -> None:
-    """The bullet lists the globs whose equality with the tagged commit the dispatch run proves. Each glob
-    must match something, and every windows-named script and action in the repo must be matched."""
+def _git(cwd: Path, *args: str) -> str:
+    return subprocess.run(["git", "-C", str(cwd), "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", *args],
+                          capture_output=True, text=True, check=True).stdout
+
+
+def test_the_named_windows_surface_picks_up_a_new_windows_file_in_the_diff_step_3f_runs(tmp_path: Path) -> None:
+    """Step 3f has the releaser run `git diff --stat TAG_SHA origin/develop -- <the Windows surface>`; the surface is
+    only as good as that pathspec. Take the globs the skill names and let git evaluate them: every tracked Windows-named
+    script and action of this repository must be selected, and in a tree committed twice a new Windows script and a new
+    Windows-named action must show in the diff while a script that is not Windows surface must not."""
     bullet = S3F.split("was GREEN on a commit whose Windows surface")[1].split("equals the")[0]
     globs = [g for g in re.findall(r"`([^`]+)`", bullet) if "/" in g]
     assert {"scripts/*windows*", "scripts/windows_*.py", ".github/actions/*windows*", "service/pom.xml"} <= set(globs), globs
+    tracked = _git(REPO_ROOT, "ls-files").splitlines()
+    covered = set(_git(REPO_ROOT, "ls-files", "--", *globs).splitlines())
     for g in globs:
-        assert glob.glob(str(REPO_ROOT / g)), f"step 3f names {g}, which matches nothing"
-    covered = {p for g in globs for p in glob.glob(str(REPO_ROOT / g))}
-    for pattern in ("scripts/*windows*", ".github/actions/*windows*"):
-        for p in glob.glob(str(REPO_ROOT / pattern)):
-            assert p in covered, f"{p} is Windows surface the skill's globs miss"
-    assert (REPO_ROOT / ".github" / "actions" / "resolve-windows-python").is_dir(), (
-        "the premise of the *windows* glob: an action whose name does not START with windows-"
-    )
+        assert _git(REPO_ROOT, "ls-files", "--", g).strip(), f"step 3f names {g}, which matches no tracked file"
+    for path in tracked:
+        if re.fullmatch(r"scripts/[^/]*windows[^/]*|\.github/actions/[^/]*windows[^/]*/.*", path):
+            assert path in covered, f"{path} is Windows surface the skill's globs miss"
+    repo = tmp_path / "tree"
+    for rel in tracked:
+        if rel.startswith(("scripts/", ".github/actions/")) or rel == "service/pom.xml":
+            (repo / rel).parent.mkdir(parents=True, exist_ok=True)
+            (repo / rel).write_text("x\n")
+    _git(repo, "init", "-q")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "base")
+    new = ("scripts/windows_future_probe.py", "scripts/future_windows_step.sh", ".github/actions/future-windows-setup/action.yml")
+    for rel in (*new, "scripts/not_a_platform_script.py"):
+        (repo / rel).parent.mkdir(parents=True, exist_ok=True)
+        (repo / rel).write_text("y\n")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "new")
+    stat = _git(repo, "diff", "--stat", "HEAD~1", "HEAD", "--", *globs)
+    for rel in new:
+        assert rel in stat, f"{rel} is new Windows surface and the diff the skill names does not show it:\n{stat}"
+    assert "not_a_platform_script" not in stat, stat
 
 
 # nexus-f3yqd.1: the upgrade-boot write gate (Sam's release criterion, 2026-11-10).
@@ -292,12 +271,22 @@ def test_step_3h_scopes_the_bounds_and_names_what_it_does_not_cover() -> None:
     assert "TAG_TREE" in s and "engine tree equals the tag commit's" in s and "new_jar_identity" in s
 
 
-def test_every_harness_flag_step_3h_names_exists_in_the_harness() -> None:
-    harness = (REPO_ROOT / "scripts" / "upgrade_boot_writes.py").read_text()
-    used = set()
-    for leg in _legs().values():
-        cmd = leg.split("upgrade_boot_writes.py", 1)[1]
-        used |= set(re.findall(r"(--[a-z][a-z-]+)", cmd))
-    assert used, "Step 3h names no harness flag"
-    missing = sorted(f for f in used if not re.search(r'add_argument\(\s*"' + re.escape(f) + r'"', harness))
-    assert not missing, f"Step 3h names flags the harness does not define: {missing}"
+@pytest.mark.parametrize("leg_name", ["A", "B", "C"])
+def test_each_step_3h_leg_parses_under_the_harnesss_own_argument_parser(leg_name: str, tmp_path: Path) -> None:
+    """Run each leg's harness options through scripts/upgrade_boot_writes.py itself, with a jar that does not exist.
+
+    argparse rejects an unknown flag or a bad value (exit 2 `unrecognized arguments`), and main's own cross-option
+    checks (--ceiling-reboot with --restart-mid-queue, the retired --ceiling) refuse next; the first thing a clean
+    command reaches is the missing-jar refusal, so seeing exactly that proves the command the skill prints is accepted
+    without booting an engine."""
+    _host, _steps, opts = _leg_parts(_legs()[leg_name])
+    subst = {"$PREV": "7.76.0", "$TAG": "0" * 12}
+    argv = [sys.executable, str(REPO_ROOT / "scripts" / "upgrade_boot_writes.py")]
+    for flag, value in opts.items():
+        argv.append(flag)
+        if value is not None:
+            argv.append(str(tmp_path / "gate.json") if flag == "--json" else subst.get(value, value))
+    argv += ["--new-jar", str(tmp_path / "absent.jar")]
+    proc = subprocess.run(argv, capture_output=True, text=True, timeout=120, cwd=tmp_path)
+    assert proc.returncode == 2 and "no engine jar" in proc.stderr, (
+        f"Leg {leg_name}: the harness did not accept the skill's command.\n{proc.stderr}")

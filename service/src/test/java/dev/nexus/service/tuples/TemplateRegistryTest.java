@@ -42,17 +42,20 @@ class TemplateRegistryTest {
         TemplateRegistry registry = TemplateRegistry.loadAtBoot(null, null, SWEEP_INTERVAL_SECONDS);
         assertEquals(List.of(TemplateRegistry.SOURCE_RESOURCES), registry.sources());
         List<String> names = registry.templates().stream().map(TemplateSchema::name).toList();
-        // Sorted by name (load() sorts the final list): board, directory,
+        // Sorted by name (load() sorts the final list): board,
         // lock, mailbox, queue -- RDR-211 Phase 1 Step 2 (bead nexus-rplay.8) added
         // board/<topic>, lock/<resource>, queue/<name> beside the RDR-205/208
         // templates.
         // RDR-220 added board/ci/<topic> (sorts after board/<topic>).
         // RDR-235 E3 added the literal aspects (sorts first).
         // nexus-onjvw retired ledger/<session_id>: it is not here, and not a resolvable subspace.
-        assertEquals(List.of("aspects", "board/<topic>", "board/ci/<topic>", "directory/<name>",
+        // nexus-hczdo.2.1 (RDR-253 Phase 2 step 7) retired directory/<name> the same way.
+        assertEquals(List.of("aspects", "board/<topic>", "board/ci/<topic>",
                 "lock/<resource>", "mailbox/<address>", "queue/<name>"), names);
         assertNull(TemplateRegistry.loadAtBoot(null, null, SWEEP_INTERVAL_SECONDS).resolve("ledger/some-session"),
                 "the retired ledger subspace resolves to no template");
+        assertNull(TemplateRegistry.loadAtBoot(null, null, SWEEP_INTERVAL_SECONDS).resolve("directory/some-name"),
+                "the retired directory subspace resolves to no template");
     }
 
     @Test
@@ -81,19 +84,7 @@ class TemplateRegistryTest {
         assertEquals(TemplateSchema.IdFrom.KEYS_NONCE, mailbox.idFrom());
         assertEquals(List.of("from"), mailbox.idDims());
         assertTrue(mailbox.dimensions().get("from").required());
-        assertEquals(List.of("agent", "session", "identity"), mailbox.dimensions().get("address_kind").values());
-
-        TemplateSchema directory = registry.templates().stream()
-                .filter(t -> t.name().equals("directory/<name>")).findFirst().orElseThrow();
-        assertEquals(Set.of("name"), Set.copyOf(directory.keys()));
-        assertTrue(directory.keyValues().isEmpty());
-        assertFalse(directory.take().enabled());
-        assertEquals(604_800L, directory.retentionSeconds());
-        assertEquals(TemplateSchema.IdFrom.KEYS_NONCE, directory.idFrom());
-        assertEquals(List.of("session_id"), directory.idDims());
-        assertTrue(directory.dimensions().get("session_id").required());
-        assertEquals("string", directory.dimensions().get("session_id").type());
-        assertEquals(0L, directory.maxBodyBytes());
+        assertEquals(List.of("agent", "identity"), mailbox.dimensions().get("address_kind").values());
     }
 
     /**
@@ -106,7 +97,7 @@ class TemplateRegistryTest {
     void everyShippedTemplateCarriesAValidatedDocBlock() {
         TemplateRegistry registry = TemplateRegistry.loadAtBoot(null, null, SWEEP_INTERVAL_SECONDS);
         List<TemplateSchema> templates = registry.templates();
-        assertEquals(7, templates.size());
+        assertEquals(6, templates.size());
         int examined = 0;
         for (TemplateSchema t : templates) {
             TemplateDoc doc = t.doc();
@@ -120,7 +111,7 @@ class TemplateRegistryTest {
                     t.name() + "'s example subspace resolves to another template");
             examined++;
         }
-        assertEquals(7, examined);
+        assertEquals(6, examined);
     }
 
     // ── registry() digest ───────────────────────────────────────────────
@@ -331,8 +322,8 @@ class TemplateRegistryTest {
         // override either.
         TemplateRegistry registry = TemplateRegistry.loadAtBoot(null, null, SWEEP_INTERVAL_SECONDS);
         // 8 since RDR-235 E3 added the literal aspects (its own 100-day claim-log TTL);
-        // 7 again since nexus-onjvw retired ledger/<session_id>.
-        assertEquals(7, registry.templates().size());
+        // 7 again since nexus-onjvw retired ledger/<session_id>; 6 since nexus-hczdo.2.1 retired directory/<name>.
+        assertEquals(6, registry.templates().size());
     }
 
     @Test
@@ -637,8 +628,8 @@ class TemplateRegistryTest {
         // 7, not 4: RDR-211 Phase 1 Step 2 (bead nexus-rplay.8) added board/<topic>,
         // lock/<resource>, queue/<name> beside the three bundled resource templates;
         // 8 since RDR-220 added board/ci/<topic>; 9 since RDR-235 E3 added aspects;
-        // 8 again since nexus-onjvw retired ledger/<session_id>.
-        assertEquals(8, registry.templates().size());
+        // 8 again since nexus-onjvw retired ledger/<session_id>; 7 since nexus-hczdo.2.1 retired directory/<name>.
+        assertEquals(7, registry.templates().size());
         assertTrue(registry.templates().stream().anyMatch(t -> t.name().equals("test/<id>")));
     }
 
@@ -990,7 +981,7 @@ class TemplateRegistryTest {
                 box[0] = TemplateRegistry.loadAtBoot(dir.toString(), null, SWEEP_INTERVAL_SECONDS));
         assertEquals(1, warnings.size(), warnings.toString());
         assertNull(box[0].byName("alpha/<x>").doc());
-        assertEquals(8, box[0].templates().size());
+        assertEquals(7, box[0].templates().size());
     }
 
     // M1: a directory template that shadows a classpath template's example owner

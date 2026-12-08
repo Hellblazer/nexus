@@ -7,20 +7,19 @@ timeout-ordering arithmetic, the parked-502 gateway retry) that do not need
 a live tuple row and are cheaper and more deterministic as mock-transport /
 monkeypatch tests than as engine round trips.
 
-Seven templates are loaded at engine boot (``service/src/main/resources/
-tuples/templates/{aspects,board,board-ci,directory,lock,mailbox,queue}.yaml``;
-the ``ledger/<session_id>`` template was retired by nexus-onjvw). The tests
-below exercise mailbox and directory, plus ``lock/<resource>`` as the
-``id_from=keys`` reply target:
+Six templates are loaded at engine boot (``service/src/main/resources/
+tuples/templates/{aspects,board,board-ci,lock,mailbox,queue}.yaml``; the
+``ledger/<session_id>`` template was retired by nexus-onjvw and
+``directory/<name>`` by nexus-hczdo.2.1). The tests below exercise mailbox and
+board, plus ``lock/<resource>`` as the ``id_from=keys`` reply target:
 
   - ``mailbox/<address>``: keys ``[to]``, dims ``{from (required), kind,
     correlation_id, address_kind}``, ``id_from=keys+nonce``,
     ``id_dims=[from]``, ``take.enabled=true``, ``max_attempts=3``,
     ``max_lease_seconds=900``, ``retention_seconds=604800``.
-  - ``directory/<name>`` (RDR-208 Phase 1 Step 1, bead nexus-galkv.1): keys
-    ``[name]``, dims ``{session_id (required)}``, ``id_from=keys+nonce``,
-    ``id_dims=[session_id]``, ``take.enabled=false``,
-    ``retention_seconds=604800``, ``max_body_bytes=0``.
+  - ``board/<topic>`` (RDR-211): keys ``[topic]``, dims ``{from (required),
+    kind}``, ``id_from=keys+nonce``, ``id_dims=[from]``, ``take.enabled=false``,
+    ``retention_seconds=604800``, ``max_body_bytes=1024``.
 
 ``t2_service_env`` mints a FRESH tenant per test function and the engine's
 tenant tables carry forced RLS, so tests reusing the SAME literal subspace
@@ -82,11 +81,11 @@ def _clean_rejected_session_memo(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(HttpTupleStore, "_rejected_sessions", {})
 
 
-def _out_directory(store: "HttpTupleStore", subspace: str, name: str = "a1") -> str:
-    """Write one ``directory/<name>`` row: the take-disabled bundled template
+def _out_board(store: "HttpTupleStore", subspace: str, topic: str = "a1") -> str:
+    """Write one ``board/<topic>`` row: the take-disabled bundled template
     (the stand-in for the retired ledger in the read-only and census tests)."""
     return store.out(
-        subspace, {"name": name}, {"session_id": "sess-a"}, None, nonce=_uniq("nonce"),
+        subspace, {"topic": topic}, {"from": "sess-a"}, None, nonce=_uniq("nonce"),
     )
 
 
@@ -200,12 +199,12 @@ class TestRd:
     def test_rd_finds_nothing_before_out_and_the_row_after(self, t2_service_env) -> None:
         store = HttpTupleStore()
         session = _uniq("sess")
-        assert store.rd(f"directory/{session}", {"name": "a1"}) == []
+        assert store.rd(f"board/{session}", {"topic": "a1"}) == []
 
-        _out_directory(store, f"directory/{session}")
-        rows = store.rd(f"directory/{session}", {"name": "a1"}, n=2)
+        _out_board(store, f"board/{session}")
+        rows = store.rd(f"board/{session}", {"topic": "a1"}, n=2)
         assert len(rows) == 1, f"expected one row, got {len(rows)}"
-        assert rows[0].keys == {"name": "a1"}
+        assert rows[0].keys == {"topic": "a1"}
 
     def test_unknown_subspace_is_unknown_subspace_error(self, t2_service_env) -> None:
         store = HttpTupleStore()
@@ -217,7 +216,7 @@ class TestRd:
         store = HttpTupleStore()
         session = _uniq("sess")
         with pytest.raises(TimeoutTooLongError) as exc_info:
-            store.rd(f"directory/{session}", {"name": "a1"}, timeout_s=26)
+            store.rd(f"board/{session}", {"topic": "a1"}, timeout_s=26)
         assert exc_info.value.code == "TimeoutTooLong"
 
 
@@ -267,9 +266,9 @@ class TestIn:
     def test_in_against_take_disabled_template_is_take_disabled(self, t2_service_env) -> None:
         store = HttpTupleStore()
         session = _uniq("sess")
-        _out_directory(store, f"directory/{session}")
+        _out_board(store, f"board/{session}")
         with pytest.raises(TakeDisabledError) as exc_info:
-            store.in_(f"directory/{session}", {"name": "a1"}, claimant="c1", lease_s=30)
+            store.in_(f"board/{session}", {"topic": "a1"}, claimant="c1", lease_s=30)
         assert exc_info.value.code == "TakeDisabled"
 
 
@@ -547,7 +546,8 @@ class TestRegistry:
         reg = store.registry()
         assert reg["digest"]
         names = {t["name"] for t in reg["templates"]}
-        assert {"mailbox/<address>", "directory/<name>"} <= names
+        assert {"mailbox/<address>", "board/<topic>"} <= names
+        assert "directory/<name>" not in names, "retired by nexus-hczdo.2.1"
         assert "ledger/<session_id>" not in names, "retired by nexus-onjvw"
 
 
@@ -556,8 +556,8 @@ class TestSubspaceList:
     def test_subspace_list_filters_by_prefix(self, t2_service_env) -> None:
         store = HttpTupleStore()
         session = _uniq("sess")
-        subspace = f"directory/{session}"
-        _out_directory(store, subspace)
+        subspace = f"board/{session}"
+        _out_board(store, subspace)
 
         censuses = store.subspace_list(prefix=subspace)
         assert len(censuses) == 1
@@ -571,8 +571,8 @@ class TestSubspaceList:
         tuples.oldest_unclaimed doctor row) that never opts into paging."""
         store = HttpTupleStore()
         session = _uniq("sess")
-        subspace = f"directory/{session}"
-        _out_directory(store, subspace)
+        subspace = f"board/{session}"
+        _out_board(store, subspace)
 
         result = store.subspace_list(prefix=subspace)
         assert isinstance(result, list)
@@ -580,10 +580,10 @@ class TestSubspaceList:
 
     def test_subspace_list_with_limit_pages_to_completion(self, t2_service_env) -> None:
         store = HttpTupleStore()
-        prefix = f"directory/{_uniq('page')}-"
+        prefix = f"board/{_uniq('page')}-"
         sessions = [f"{prefix}{i}" for i in range(5)]
         for session in sessions:
-            _out_directory(store, session)
+            _out_board(store, session)
 
         collected: list = []
         after = None
@@ -604,8 +604,8 @@ class TestSubspaceList:
     def test_subspace_list_with_limit_and_nothing_truncated_has_no_cursor(self, t2_service_env) -> None:
         store = HttpTupleStore()
         session = _uniq("sess")
-        subspace = f"directory/{session}"
-        _out_directory(store, subspace)
+        subspace = f"board/{session}"
+        _out_board(store, subspace)
 
         rows, next_cursor = store.subspace_list(prefix=subspace, limit=100)
         assert len(rows) == 1
@@ -617,8 +617,8 @@ class TestSubspaceStats:
     def test_subspace_stats_matches_a_written_row(self, t2_service_env) -> None:
         store = HttpTupleStore()
         session = _uniq("sess")
-        subspace = f"directory/{session}"
-        _out_directory(store, subspace)
+        subspace = f"board/{session}"
+        _out_board(store, subspace)
 
         census = store.subspace_stats(subspace)
         assert census.subspace == subspace

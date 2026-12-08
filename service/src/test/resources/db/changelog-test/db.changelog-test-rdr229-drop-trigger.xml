@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+    RDR-229 P4.1 Phase 0 (nexus-p2m1x.35, P41-0): DROP TRIGGER ${trigger} ON ${table}, then DROP FUNCTION ${function} (RESTRICT, the default), the
+    name-fill triggers and functions the drop move's on_complete drops in design section 6 step 2 item 6. jOOQ (open source) has neither
+    statement. Run by Rdr229PostDropSchemaFixture with identifiers it has validated and ${table} as nexus.<table>. runAlways, bookkeeping in
+    its own table.
+-->
+<databaseChangeLog
+    xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+    xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+        http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-4.4.xsd">
+
+    <changeSet id="rdr229-drop-name-fill-trigger" author="nexus-p2m1x.35" runAlways="true">
+        <sql>DROP TRIGGER ${trigger} ON ${table}</sql>
+    </changeSet>
+</databaseChangeLog>

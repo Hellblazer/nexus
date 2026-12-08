@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Hal Hildebrand. All rights reserved.
 package dev.nexus.service.datamove;
 
+import dev.nexus.service.db.P41DropGuard;
 import dev.nexus.service.db.PgSession;
 import dev.nexus.service.vectors.LeafIndexPass;
 import dev.nexus.service.vectors.Rdr229SwapMove;
@@ -15,6 +16,7 @@ import org.jooq.impl.SQLDataType;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -70,6 +72,13 @@ import java.util.TreeSet;
  *       With per-collection indexing off ({@code NX_SEARCH_PCI=0}) the clause is not applicable ({@link IdIndexCoverage#pciOff}).
  *       A store with no index of either kind but a collection at the build threshold does not pass.</li>
  * </ol>
+ * <p><b>After P4.1's drops</b> (RDR-229 P4.0 stage B, nexus-p2m1x.34): a name column and the CHECKs on it go together, and {@code superseded_by} with its
+ * registry CHECK. The check reads column-aware and never raises 42703 on such a schema: a stamp label whose name column is absent from its table reads
+ * complete (the NOT NULL guard on the id still has to be there and valid), a listed CHECK on an absent column is not reported missing, the registry CHECK is not
+ * missing once {@code superseded_by} is gone, the manifest's id key is accepted under the name step 2 renames it to, and the registry reads (live, dangling,
+ * self-pointing tombstones) go by {@code superseded_by_id} once {@code superseded_by} is gone, or gate 3 has latched with the CHECK VALID
+ * ({@link dev.nexus.service.db.RegistryLive}).
+ *
  * Every gate also refuses while {@value #SUPERSEDED_BY_CHECK} is missing (linda's ruling 2026-11-21, item c): that CHECK
  * waits on D2's data (vectors-068-19) and lands on a later boot, and the switch must not run without it.
  */
@@ -123,6 +132,22 @@ public final class CompletionCheck {
         m.put(LeafIndexPass.swapLabel("chunks"), new ConstraintRef("chunks", Rdr229SwapMove.COMPOSITE_CONSTRAINT));
         return Map.copyOf(m);
     }
+
+    /**
+     * RDR-229 P4.1: the drop move renames the manifest's id key ({@link Rdr229SwapMove#MANIFEST_KEY_AFTER_P41_DROP}). Once the move's
+     * {@code completed_at} is set only the new name is read, so a completed move whose key kept the old name reads as missing; before it, the
+     * old name. There is no window between the two: the move is bounded (statement_timeout {@link P41DropMove#STATEMENT_TIMEOUT_MS}), so
+     * {@code VerifyingFinisher} runs its {@code on_complete} in the transaction that writes {@code completed_at}, and a bounded move's
+     * {@code completed_at} is written nowhere else. Any other key is returned as it is.
+     */
+    private static ConstraintRef p41ManifestKey(ConstraintRef ref, boolean p41Dropped) {
+        if (!p41Dropped || !ref.table().equals(MANIFEST_TABLE) || !ref.constraint().equals(Rdr229SwapMove.childKeyConstraint(MANIFEST_TABLE))) {
+            return ref;
+        }
+        return new ConstraintRef(ref.table(), Rdr229SwapMove.MANIFEST_KEY_AFTER_P41_DROP);
+    }
+
+    private static final String MANIFEST_TABLE = "catalog_document_chunks";
 
     /** The labels each gate reads. A later release adds its labels here (and to the test that pins the set). */
     public record ReadSet(List<String> gate1Labels, List<String> gate2Labels) {
@@ -247,14 +272,20 @@ public final class CompletionCheck {
      * and {@code missing}: the P3.5b changeset ids the list names ({@link P35bChangesets}) and those {@code databasechangelog} does
      * not record as applied. A missing or empty list is refused: {@link #p35bApplied} is false then.
      */
-    public record RenameState(boolean dropMoveComplete, int listed, List<String> missing, boolean unreadable) {
+    public record RenameState(boolean dropMoveComplete, int listed, List<String> missing, boolean unreadable, P41Restart p41) {
         public RenameState {
             missing = List.copyOf(missing);
+            p41 = p41 == null ? P41Restart.NONE : p41;
+        }
+
+        /** A state that was read, with no P4.1 restart read. */
+        public RenameState(boolean dropMoveComplete, int listed, List<String> missing, boolean unreadable) {
+            this(dropMoveComplete, listed, missing, unreadable, P41Restart.NONE);
         }
 
         /** A state that was read. */
         public RenameState(boolean dropMoveComplete, int listed, List<String> missing) {
-            this(dropMoveComplete, listed, missing, false);
+            this(dropMoveComplete, listed, missing, false, P41Restart.NONE);
         }
 
         /**
@@ -269,6 +300,36 @@ public final class CompletionCheck {
         /** Every changeset of a non-empty list has applied. */
         public boolean p35bApplied() {
             return listed > 0 && missing.isEmpty();
+        }
+    }
+
+    /**
+     * RDR-229 P4.1 (nexus-p2m1x.35, Phase D, design step 3): the changesets that apply only at a boot after the drop move completes ({@link P41RestartChangesets}:
+     * step 4's per-table changesets and step 5's registry changeset) and which of them {@code databasechangelog} does not record as applied. {@code dropMoveComplete}:
+     * {@link P41DropMove#LABEL} has {@code completed_at}. An empty list means nothing is pending a restart; a restart cannot fix a list that is wrong, so
+     * there is no "missing list" state here.
+     */
+    public record P41Restart(boolean dropMoveComplete, int listed, List<String> missing, boolean restartCanHelp) {
+        public P41Restart {
+            missing = List.copyOf(missing);
+        }
+
+        /** A state read where a restart can still help (the move completed during this engine's life, or the engine's start is not known). */
+        public P41Restart(boolean dropMoveComplete, int listed, List<String> missing) {
+            this(dropMoveComplete, listed, missing, true);
+        }
+
+        /** Not read, or built by hand: nothing pending. */
+        public static final P41Restart NONE = new P41Restart(false, 0, List.of());
+
+        /**
+         * The drop move has completed, a listed changeset has not applied, and a restart can still apply it. A restart cannot when this engine started
+         * after the move completed ({@code restartCanHelp} false): its own boot ran Liquibase with the move complete, so a listed changeset that is still
+         * unrecorded was skipped for another reason (a CONTINUE precondition records nothing, so the journal never shows it applied), and asking again
+         * would ask for ever.
+         */
+        public boolean pending() {
+            return dropMoveComplete && listed > 0 && !missing.isEmpty() && restartCanHelp;
         }
     }
 
@@ -445,6 +506,14 @@ public final class CompletionCheck {
             return gate1 && rename.listed() > 0 && !rename.p35bApplied();
         }
 
+        /**
+         * RDR-229 P4.1 (Phase D): the drop move has completed and a changeset that applies only at a boot after it has not applied. Not read while the rename's
+         * own read failed ({@code rename.unreadable()}): an unreadable sample does not ask for a restart.
+         */
+        public boolean p41RestartNeeded() {
+            return !rename.unreadable() && rename.p41().pending();
+        }
+
         public List<LabelState> incomplete() {
             return labels.stream().filter(l -> !l.satisfied()).toList();
         }
@@ -612,6 +681,33 @@ public final class CompletionCheck {
     static Result evaluate(DSLContext ctx, ReadSet readSet, Gate3Source gate3, ViolatorCounter counter,
                            List<java.util.function.Predicate<DSLContext>> gate3Extras, LatchWriter latchWriter,
                            java.util.function.Supplier<Set<String>> p35b) {
+        return evaluate(ctx, readSet, gate3, counter, gate3Extras, latchWriter, p35b, P41RestartChangesets.resource(), ENGINE_START);
+    }
+
+    /**
+     * When this engine's process started: the boot that ran Liquibase. A move that completed before it was seen complete by that run ({@link P41Restart#pending}).
+     */
+    static final Instant ENGINE_START = Instant.ofEpochMilli(java.lang.management.ManagementFactory.getRuntimeMXBean().getStartTime());
+
+    /**
+     * As above, with the P4.1 changesets that wait for a boot after the drop move supplied by {@code p41} ({@link P41RestartChangesets#resource()} in
+     * production; a test passes its own list). It reads {@link #ENGINE_START}, as production does: a test of another start passes it to the form below.
+     */
+    static Result evaluate(DSLContext ctx, ReadSet readSet, Gate3Source gate3, ViolatorCounter counter,
+                           List<java.util.function.Predicate<DSLContext>> gate3Extras, LatchWriter latchWriter,
+                           java.util.function.Supplier<Set<String>> p35b, java.util.function.Supplier<Set<String>> p41) {
+        return evaluate(ctx, readSet, gate3, counter, gate3Extras, latchWriter, p35b, p41, ENGINE_START);
+    }
+
+    /**
+     * As above, with the instant this engine started supplied ({@link #ENGINE_START} in production; a test passes {@link Instant#MIN} to read
+     * every completion as one this engine has not yet applied the changesets of).
+     */
+    static Result evaluate(DSLContext ctx, ReadSet readSet, Gate3Source gate3, ViolatorCounter counter,
+                           List<java.util.function.Predicate<DSLContext>> gate3Extras, LatchWriter latchWriter,
+                           java.util.function.Supplier<Set<String>> p35b, java.util.function.Supplier<Set<String>> p41, Instant engineStart) {
+        Objects.requireNonNull(engineStart, "engineStart");
+        Objects.requireNonNull(p41, "p41");
         Objects.requireNonNull(gate3Extras, "gate3Extras");
         Objects.requireNonNull(latchWriter, "latchWriter");
         Objects.requireNonNull(readSet, "readSet");
@@ -622,7 +718,9 @@ public final class CompletionCheck {
         Map<String, List<P31Checks.Row>> checksByTable = P31Checks.checksByTable();
         Set<String> tables = tablesPresent(ctx);
         Map<String, Boolean> checkValidated = readChecks(ctx, checksByTable, tables);
-        Map<String, Boolean> twinValidated = readTwins(ctx, tables);
+        // RDR-229 P4.0 stage B: P4.1's drops take a name column and the CHECKs on it away together; a row whose name column is absent has nothing to check
+        Set<String> nameColumns = nameColumnsPresent(ctx, tables);
+        Map<String, Boolean> twinValidated = readTwins(ctx, tables, nameColumns);
 
         List<CheckState> checks = new ArrayList<>();
         for (var e : checksByTable.entrySet()) {
@@ -630,19 +728,27 @@ public final class CompletionCheck {
                 continue;
             }
             for (P31Checks.Row row : e.getValue()) {
+                if (nameColumnGone(row, nameColumns)) {
+                    continue;
+                }
                 Boolean validated = checkValidated.get(row.constraint());
                 checks.add(new CheckState(row.table(), row.constraint(), validated != null, Boolean.TRUE.equals(validated)));
             }
         }
-        boolean supersededByPresent = checkValidated.containsKey(SUPERSEDED_BY_CHECK);
+        // The registry CHECK is not missing once superseded_by is gone (the CHECK went with the column, P4.1 step 5): nothing waits on it.
+        boolean supersededByColumn = nameColumns.contains(REGISTRY_TABLE + "." + SUPERSEDED_BY_COLUMN);
+        boolean supersededByPresent = checkValidated.containsKey(SUPERSEDED_BY_CHECK)
+            || tables.contains(REGISTRY_TABLE) && !supersededByColumn;
         long waiting = supersededByPresent ? 0L : supersededByWaiting(ctx, tables, null);
+        boolean idOnly = registryIdOnly(ctx, tables, supersededByColumn, checkValidated.get(SUPERSEDED_BY_CHECK));
 
         List<Violators> violators = new ArrayList<>();
+        boolean p41Dropped = complete(ctx, P41DropGuard.LABEL, moves, new HashSet<>());   // once per pass: every label reads the same manifest key name
         Set<String> labelsRead = new LinkedHashSet<>(readSet.gate1Labels());
         labelsRead.addAll(readSet.gate2Labels());
         Map<String, LabelState> states = new LinkedHashMap<>();
         for (String label : labelsRead) {
-            states.put(label, labelState(ctx, label, moves, checksByTable, tables, checkValidated, twinValidated, counter, violators));
+            states.put(label, labelState(ctx, label, moves, checksByTable, tables, checkValidated, twinValidated, nameColumns, p41Dropped, counter, violators));
         }
 
         boolean gate1 = supersededByPresent
@@ -668,7 +774,7 @@ public final class CompletionCheck {
                     why = furtherConditionWhy(ctx);
                 }
             } else if (coverage.get().planned().isEmpty() && !coverage.get().nothingToIndex()
-                && liveCollections(ctx, tables, null) > 0) {
+                && liveCollections(ctx, tables, null, idOnly) > 0) {
                 // Review F5: an empty plan over a populated registry is a planner that found nothing, or failed quietly; it
                 // is a pass only when there is nothing to plan.
                 // no count: the text goes out on the unauthenticated /v1/status, and a count of collections describes tenants
@@ -710,8 +816,8 @@ public final class CompletionCheck {
             latch = written ? readLatch(ctx, tables, GATE3) : Optional.empty();
         }
         return new Result(gate1, gate2, gate3Holds, List.copyOf(states.values()), List.copyOf(checks), supersededByPresent,
-            waiting, List.copyOf(violators), List.copyOf(uncovered), why, danglingTombstones(ctx, tables, null), pciNotApplicable,
-            latch.isPresent(), idInvalid, latch.orElse(false), readRenameState(ctx, moves, p35b));
+            waiting, List.copyOf(violators), List.copyOf(uncovered), why, danglingTombstones(ctx, tables, null, idOnly), pciNotApplicable,
+            latch.isPresent(), idInvalid, latch.orElse(false), readRenameState(ctx, moves, p35b, p41, engineStart));
     }
 
     /** The most quarantine chunks without the origin key the probe counts: it stops there (it needs existence, and a count to report). */
@@ -795,15 +901,17 @@ public final class CompletionCheck {
      * {@link #renameState} under {@link #READINESS_READ_TIMEOUT_MS}, total: any failure or timeout, of the list or of the database, is
      * {@link RenameState#UNREADABLE} and never an exception or a NONE (a sample that threw would leave the last answer standing; this one says so).
      */
-    private static RenameState readRenameState(DSLContext ctx, Map<String, Move> moves, java.util.function.Supplier<Set<String>> p35b) {
+    private static RenameState readRenameState(DSLContext ctx, Map<String, Move> moves, java.util.function.Supplier<Set<String>> p35b,
+                                               java.util.function.Supplier<Set<String>> p41, Instant engineStart) {
         Integer original = networkTimeoutOf(ctx);   // the session's own bound, read before setLocal binds the short one
         try {
             Set<String> listed = p35b.get();
+            Set<String> p41Listed = p41.get();
             return ctx.transactionResult(cfg -> {
                 DSLContext tx = cfg.dsl();
                 // PgSession.setLocal binds the matching network timeout with the statement bound (nexus-u9zkn)
                 PgSession.setLocal(tx, "statement_timeout", Long.toString(READINESS_READ_TIMEOUT_MS));
-                return renameState(tx, moves, listed);
+                return renameState(tx, moves, listed, p41Listed, engineStart);
             });
         } catch (RuntimeException e) {
             log.warn("event=rdr229_rename_readiness_unreadable cause=\"{}\"", e.toString());
@@ -831,20 +939,31 @@ public final class CompletionCheck {
     }
 
     /** P3.7: the name-key drop move's completion (a label with no row is incomplete) and the P3.5b changesets not yet in databasechangelog. */
-    private static RenameState renameState(DSLContext ctx, Map<String, Move> moves, Set<String> listed) {
+    private static RenameState renameState(DSLContext ctx, Map<String, Move> moves, Set<String> listed, Set<String> p41Listed, Instant engineStart) {
         boolean dropped = complete(ctx, NameKeyDropMove.LABEL, moves, new HashSet<>());
+        boolean readable = ctx.fetchExists(DSL.selectOne().where(DSL.function("to_regclass", Object.class, DSL.val("public.databasechangelog")).isNotNull()));
+        OffsetDateTime p41CompletedAt = completedAtOf(P41DropMove.LABEL, moves, new HashSet<>());
+        // a restart helps while the move completed after this engine started; a completion time that is not known (a failed move whose table is gone) is read as one it can help
+        boolean restartCanHelp = p41CompletedAt == null || p41CompletedAt.toInstant().isAfter(engineStart);
+        P41Restart p41 = new P41Restart(complete(ctx, P41DropMove.LABEL, moves, new HashSet<>()), p41Listed.size(),
+            readable ? unapplied(ctx, p41Listed) : List.copyOf(new TreeSet<>(p41Listed)), restartCanHelp);
         if (listed.isEmpty()) {
-            return new RenameState(dropped, 0, List.of());
+            return new RenameState(dropped, 0, List.of(), false, p41);
+        }
+        return new RenameState(dropped, listed.size(), readable ? unapplied(ctx, listed) : List.copyOf(new TreeSet<>(listed)), false, p41);
+    }
+
+    /** The ids of {@code listed} that {@code databasechangelog} does not record as applied (EXECUTED, RERAN or MARK_RAN), sorted. */
+    private static List<String> unapplied(DSLContext ctx, Set<String> listed) {
+        if (listed.isEmpty()) {
+            return List.of();
         }
         Set<String> missing = new TreeSet<>(listed);
         var log = DSL.table(DSL.name("public", "databasechangelog"));
-        if (ctx.fetchExists(DSL.selectOne().where(DSL.function("to_regclass", Object.class, DSL.val("public.databasechangelog")).isNotNull()))) {
-            Field<String> id = DSL.field(DSL.name("id"), String.class);
-            Field<String> execType = DSL.field(DSL.name("exectype"), String.class);
-            missing.removeAll(ctx.select(id).from(log).where(id.in(listed)).and(execType.in("EXECUTED", "RERAN", "MARK_RAN"))
-                .fetch(id));
-        }
-        return new RenameState(dropped, listed.size(), List.copyOf(missing));
+        Field<String> id = DSL.field(DSL.name("id"), String.class);
+        Field<String> execType = DSL.field(DSL.name("exectype"), String.class);
+        missing.removeAll(ctx.select(id).from(log).where(id.in(listed)).and(execType.in("EXECUTED", "RERAN", "MARK_RAN")).fetch(id));
+        return List.copyOf(missing);
     }
 
     // ---- one label ---------------------------------------------------------------------------------------------------
@@ -852,9 +971,9 @@ public final class CompletionCheck {
     private static LabelState labelState(DSLContext ctx, String label, Map<String, Move> moves,
                                          Map<String, List<P31Checks.Row>> checksByTable, Set<String> tables,
                                          Map<String, Boolean> checkValidated, Map<String, Boolean> twinValidated,
-                                         ViolatorCounter counter, List<Violators> violators) {
+                                         Set<String> nameColumns, boolean p41Dropped, ViolatorCounter counter, List<Violators> violators) {
         Optional<ConstraintRef> twin = FkTwins.byLabel(label).map(r -> new ConstraintRef(r.table(), r.twin()))
-            .or(() -> Optional.ofNullable(P33C_CONSTRAINTS.get(label)));
+            .or(() -> Optional.ofNullable(P33C_CONSTRAINTS.get(label)).map(r -> p41ManifestKey(r, p41Dropped)));
         String table = twin.map(ConstraintRef::table).orElseGet(() -> StampLabels.tableOf(label).orElse(null));
         Move row = moves.get(label);
 
@@ -891,6 +1010,9 @@ public final class CompletionCheck {
         // of the table is counted, not the first: on a table with two name columns the orphan may sit behind the second.
         List<Violators> waiting = new ArrayList<>();
         for (P31Checks.Row check : checksByTable.get(table)) {
+            if (nameColumnGone(check, nameColumns)) {
+                continue;   // the name column is gone (P4.1 dropped it), and its CHECK with it: nothing to be present or valid
+            }
             Boolean validated = checkValidated.get(check.constraint());
             if (validated == null) {
                 if (!tables.contains(table)) {
@@ -935,7 +1057,7 @@ public final class CompletionCheck {
     }
 
     /** A move row, as far as the check reads it. */
-    private record Move(String label, boolean completed, boolean failed, String schema, String table, String supersedes) { }
+    private record Move(String label, boolean completed, boolean failed, String schema, String table, String supersedes, OffsetDateTime completedAt) { }
 
     private static Map<String, Move> readMoves(DSLContext ctx) {
         Field<String> label = DSL.field(DSL.name("label"), String.class);
@@ -947,7 +1069,7 @@ public final class CompletionCheck {
         Map<String, Move> out = new HashMap<>();
         for (var r : ctx.select(label, completedAt, failedAt, schema, table, supersedes).from(MOVES).fetch()) {
             out.put(r.value1(), new Move(r.value1(), r.value2() != null, r.value3() != null, r.value4(), r.value5(),
-                r.value6()));
+                r.value6(), r.value2()));
         }
         return out;
     }
@@ -969,6 +1091,26 @@ public final class CompletionCheck {
         // to_regclass of the driving table is NULL (the table is gone): the move cannot ever run, and a table that is gone
         // has nothing to stamp (RDR-246: how aspect_extraction_queue ends, 42P01 is permanent).
         return m.failed() && !relationExists(ctx, m.schema(), m.table());
+    }
+
+    /** When {@code label} completed: its own {@code completed_at}, else a completed superseding move's; null when it is not complete that way (including a failed move whose table is gone). */
+    private static OffsetDateTime completedAtOf(String label, Map<String, Move> moves, Set<String> seen) {
+        Move m = moves.get(label);
+        if (m == null || !seen.add(label)) {
+            return null;
+        }
+        if (m.completed()) {
+            return m.completedAt();
+        }
+        for (Move other : moves.values()) {
+            if (label.equals(other.supersedes())) {
+                OffsetDateTime at = completedAtOf(other.label(), moves, seen);
+                if (at != null) {
+                    return at;
+                }
+            }
+        }
+        return null;
     }
 
     private static boolean relationExists(DSLContext ctx, String schema, String table) {
@@ -1028,8 +1170,23 @@ public final class CompletionCheck {
         return out;
     }
 
+    /**
+     * The id key an id twin is known by once P4.1 step 2 has dropped its table's name column: the manifest's id key
+     * {@code fk_catalog_chunks_chunk_id} is renamed to the name key's name, {@code fk_catalog_chunks_chunk} (design section 6, step 2 item 5). The alias
+     * applies only while the table's name column is absent: before the drop that name is the NAME key, a different constraint, and must not stand for the id key.
+     */
+    private record TwinAlias(String table, String nameColumn, String alias) { }
+
+    private static final Map<String, TwinAlias> TWIN_ALIASES = Map.of(
+        Rdr229SwapMove.childKeyConstraint("catalog_document_chunks"), new TwinAlias("catalog_document_chunks", "collection", "fk_catalog_chunks_chunk"));
+
     /** constraint name to {@code convalidated}, for the P3.3a id twins and P3.3c's id keys found on their own table. */
     static Map<String, Boolean> readTwins(DSLContext ctx, Set<String> tables) {
+        return readTwins(ctx, tables, nameColumnsPresent(ctx, tables));
+    }
+
+    /** As above; {@code nameColumns} ({@link #nameColumnsPresent}) says which name columns still exist, for a twin that is renamed once its table's is gone. */
+    static Map<String, Boolean> readTwins(DSLContext ctx, Set<String> tables, Set<String> nameColumns) {
         Map<String, String> tableOfTwin = new HashMap<>();
         for (FkTwins.Row r : FkTwins.load()) {
             if (tables.contains(r.table())) {
@@ -1041,10 +1198,23 @@ public final class CompletionCheck {
                 tableOfTwin.put(r.constraint(), r.table());
             }
         }
+        if (tables.contains(MANIFEST_TABLE)) {
+            tableOfTwin.put(Rdr229SwapMove.MANIFEST_KEY_AFTER_P41_DROP, MANIFEST_TABLE);   // P4.1: the key under the name the drop move gives it
+        }
         Map<String, Boolean> out = new HashMap<>();
         if (tableOfTwin.isEmpty()) {
             return out;
         }
+        // a twin renamed by P4.1 step 2 is looked up under its new name too, and counted only where its table's name column is gone
+        Map<String, String> aliasOf = new HashMap<>();   // alias -> the twin it stands for
+        for (var e : TWIN_ALIASES.entrySet()) {
+            TwinAlias a = e.getValue();
+            if (tableOfTwin.containsKey(e.getKey()) && tables.contains(a.table()) && !nameColumns.contains(a.table() + "." + a.nameColumn())) {
+                aliasOf.put(a.alias(), e.getKey());
+            }
+        }
+        Set<String> lookup = new HashSet<>(tableOfTwin.keySet());
+        lookup.addAll(aliasOf.keySet());
         var con = DSL.table(DSL.name("pg_catalog", "pg_constraint")).as("con");
         var cls = DSL.table(DSL.name("pg_catalog", "pg_class")).as("cls");
         var ns = DSL.table(DSL.name("pg_catalog", "pg_namespace")).as("ns");
@@ -1058,16 +1228,88 @@ public final class CompletionCheck {
                 .and(DSL.field(DSL.name("con", "contype"), String.class).eq("f"))
                 // the key itself, not the copies PostgreSQL keeps per referenced partition of a key into a partitioned table (chunks)
                 .and(DSL.field(DSL.name("con", "conparentid"), Long.class).eq(0L))
-                .and(conname.in(tableOfTwin.keySet())).fetch()) {
+                .and(conname.in(lookup)).fetch()) {
+            String twin = aliasOf.getOrDefault(r.value1(), r.value1());
             // the constraint of its own table only
-            if (r.value2().equals(tableOfTwin.get(r.value1()))) {
-                out.put(r.value1(), r.value3());
+            if (r.value2().equals(tableOfTwin.get(twin))) {
+                out.putIfAbsent(twin, r.value3());
+                out.putIfAbsent(r.value1(), r.value3());   // and under the name it was found by: the drop move's own read (p41ManifestKey) asks for the new name
             }
         }
         return out;
     }
 
-    static boolean columnExists(DSLContext ctx, String table, String column) {
+    private static final String REGISTRY_TABLE = "catalog_collections";
+    private static final String SUPERSEDED_BY_COLUMN = "superseded_by";
+
+    /**
+     * RDR-229 P4.0 stage B (nexus-p2m1x.34): the name columns of {@code p31-checks.tsv} (NAME_ID and SUPERSEDED rows) that exist, as
+     * {@code table.column}, in one catalog read over the tables present. P4.1 drops a name column and the CHECKs on it in one statement, so a row
+     * whose column is absent has no CHECK to find and no data to count.
+     */
+    static Set<String> nameColumnsPresent(DSLContext ctx, Set<String> tables) {
+        Set<String> wantedTables = new HashSet<>();
+        Set<String> wantedColumns = new HashSet<>();
+        Set<String> wanted = new HashSet<>();
+        for (P31Checks.Row r : P31Checks.load()) {
+            if (!"-".equals(r.nameColumn()) && tables.contains(r.table())) {
+                wantedTables.add(r.table());
+                wantedColumns.add(r.nameColumn());
+                wanted.add(r.table() + "." + r.nameColumn());
+            }
+        }
+        Set<String> out = new HashSet<>();
+        if (wanted.isEmpty()) {
+            return out;
+        }
+        var a = DSL.table(DSL.name("pg_catalog", "pg_attribute")).as("a");
+        var c = DSL.table(DSL.name("pg_catalog", "pg_class")).as("c");
+        var n = DSL.table(DSL.name("pg_catalog", "pg_namespace")).as("n");
+        Field<String> relname = DSL.field(DSL.name("c", "relname"), String.class);
+        Field<String> attname = DSL.field(DSL.name("a", "attname"), String.class);
+        for (var r : ctx.select(relname, attname).from(a)
+                .join(c).on(DSL.field(DSL.name("c", "oid")).eq(DSL.field(DSL.name("a", "attrelid"))))
+                .join(n).on(DSL.field(DSL.name("n", "oid")).eq(DSL.field(DSL.name("c", "relnamespace"))))
+                .where(DSL.field(DSL.name("n", "nspname"), String.class).eq("nexus"))
+                .and(relname.in(wantedTables)).and(attname.in(wantedColumns))
+                .and(DSL.field(DSL.name("a", "attisdropped"), Boolean.class).isFalse()).fetch()) {
+            String key = r.value1() + "." + r.value2();
+            if (wanted.contains(key)) {
+                out.add(key);
+            }
+        }
+        return out;
+    }
+
+    /** True for a row that names a column (a NAME_ID or SUPERSEDED row) which is absent from its table: the row has nothing left to check. The NOT NULL guard names none. */
+    private static boolean nameColumnGone(P31Checks.Row row, Set<String> nameColumns) {
+        return !"-".equals(row.nameColumn()) && !nameColumns.contains(row.table() + "." + row.nameColumn());
+    }
+
+    /**
+     * Whether registry reads go by {@code superseded_by_id} alone (RDR-229 P4.0 stage B, design section 6 B3): when {@code superseded_by} is gone,
+     * or when gate 3 has latched and {@value #SUPERSEDED_BY_CHECK} is VALID, which makes {@code superseded_by_id IS NULL} exactly
+     * {@code superseded_by = ''}. Before both hold the two-column form stays.
+     */
+    static boolean registryIdOnly(DSLContext ctx, Set<String> tables) {
+        if (!tables.contains(REGISTRY_TABLE)) {
+            return false;
+        }
+        boolean column = columnExists(ctx, REGISTRY_TABLE, SUPERSEDED_BY_COLUMN);
+        Boolean validated = column ? readChecks(ctx, Map.of(REGISTRY_TABLE, P31Checks.checksByTable().getOrDefault(REGISTRY_TABLE, List.of())), tables)
+            .get(SUPERSEDED_BY_CHECK) : null;
+        return registryIdOnly(ctx, tables, column, validated);
+    }
+
+    /** As above with the column's presence and the CHECK's {@code convalidated} (null: the CHECK is absent) already read. */
+    private static boolean registryIdOnly(DSLContext ctx, Set<String> tables, boolean supersededByColumn, Boolean checkValidated) {
+        // the rule is RegistryLive's alone; this holds only the census one evaluation already read
+        return dev.nexus.service.db.RegistryLive.readIdOnly(tables.contains(REGISTRY_TABLE), supersededByColumn, Boolean.TRUE.equals(checkValidated),
+            () -> readLatch(ctx, tables, GATE3).isPresent());
+    }
+
+    /** Whether {@code nexus.<table>.<column>} exists (a dropped column does not count). */
+    public static boolean columnExists(DSLContext ctx, String table, String column) {
         var a = DSL.table(DSL.name("pg_catalog", "pg_attribute")).as("a");
         var c = DSL.table(DSL.name("pg_catalog", "pg_class")).as("c");
         var n = DSL.table(DSL.name("pg_catalog", "pg_namespace")).as("n");
@@ -1085,8 +1327,9 @@ public final class CompletionCheck {
      * {@code tenant} is given (the authenticated counts route), of every tenant otherwise (the in-memory result only).
      */
     static long supersededByWaiting(DSLContext ctx, Set<String> tables, String tenant) {
-        if (!tables.contains("catalog_collections") || !columnExists(ctx, "catalog_collections", "superseded_by_id")) {
-            return 0L;
+        if (!tables.contains("catalog_collections") || !columnExists(ctx, "catalog_collections", "superseded_by_id")
+            || !columnExists(ctx, REGISTRY_TABLE, SUPERSEDED_BY_COLUMN)) {
+            return 0L;   // no superseded_by column (P4.1 step 5 dropped it): no text left that waits for an id
         }
         Table<?> c = DSL.table(DSL.name("nexus", "catalog_collections"));
         Field<String> supersededBy = DSL.field(DSL.name("superseded_by"), String.class);
@@ -1102,11 +1345,20 @@ public final class CompletionCheck {
 
     /** Live registry rows (not a tombstone, not a quarantine): what the planner could index; one tenant's when {@code tenant} is given. */
     static long liveCollections(DSLContext ctx, Set<String> tables, String tenant) {
+        return liveCollections(ctx, tables, tenant, registryIdOnly(ctx, tables));
+    }
+
+    /**
+     * As above; {@code idOnly} ({@link #registryIdOnly}) reads a row as live by {@code superseded_by_id IS NULL}, which the validated registry CHECK
+     * equates with {@code superseded_by = ''}, and reads no {@code superseded_by} at all.
+     */
+    static long liveCollections(DSLContext ctx, Set<String> tables, String tenant, boolean idOnly) {
         if (!tables.contains("catalog_collections")) {
             return 0L;
         }
         Table<?> c = DSL.table(DSL.name("nexus", "catalog_collections"));
-        Condition live = DSL.field(DSL.name("superseded_by"), String.class).eq("");
+        Condition live = idOnly ? DSL.field(DSL.name("superseded_by_id"), Long.class).isNull()
+            : DSL.field(DSL.name("superseded_by"), String.class).eq("");
         if (columnExists(ctx, "catalog_collections", "lifecycle_state")) {
             live = live.and(DSL.field(DSL.name("lifecycle_state"), String.class).eq("live"));
         }
@@ -1115,12 +1367,35 @@ public final class CompletionCheck {
 
     /** R7's pre-flight: see {@link Dangling}. A read, bounded by the registry's size (hundreds of rows); one tenant's when {@code tenant} is given. */
     static Dangling danglingTombstones(DSLContext ctx, Set<String> tables, String tenant) {
+        return danglingTombstones(ctx, tables, tenant, registryIdOnly(ctx, tables));
+    }
+
+    /**
+     * As above. {@code idOnly} ({@link #registryIdOnly}) reads {@code superseded_by_id} and no {@code superseded_by}: a tombstone is dangling when
+     * its id is its own {@code collection_id} (the stamp's fallback for a text that named no row: retired, no successor) or names no row of its tenant,
+     * and self-pointing when the id is its own. On a consistent registry that is the count the text form gives, since the stamp resolves every text that
+     * names no row to the row's own id.
+     */
+    static Dangling danglingTombstones(DSLContext ctx, Set<String> tables, String tenant, boolean idOnly) {
         if (!tables.contains("catalog_collections")) {
             return Dangling.UNREAD;
         }
         Table<?> c = DSL.table(DSL.name("nexus", "catalog_collections")).as("c");
         Table<?> s = DSL.table(DSL.name("nexus", "catalog_collections")).as("s");
         Field<String> contentType = DSL.field(DSL.name("c", "content_type"), String.class);
+        if (idOnly) {
+            Field<Long> successor = DSL.field(DSL.name("c", "superseded_by_id"), Long.class);
+            Field<Long> own = DSL.field(DSL.name("c", "collection_id"), Long.class);
+            Condition scopeById = tenantScope(tenant, "c", "tenant_id");
+            Condition self = successor.isNotNull().and(successor.eq(own));
+            Condition danglingById = successor.isNotNull().and(successor.eq(own).or(DSL.notExists(DSL.selectOne().from(s)
+                .where(DSL.field(DSL.name("s", "tenant_id"), String.class).eq(DSL.field(DSL.name("c", "tenant_id"), String.class)))
+                .and(DSL.field(DSL.name("s", "collection_id"), Long.class).eq(successor))))).and(scopeById);
+            Map<String, Long> byTypeById = countsByType(ctx, c, contentType, danglingById);
+            Map<String, Long> selfById = countsByType(ctx, c, contentType, self.and(scopeById));
+            return new Dangling(ctx.fetchCount(c, scopeById), byTypeById.values().stream().mapToLong(Long::longValue).sum(), byTypeById,
+                selfById.values().stream().mapToLong(Long::longValue).sum(), selfById, true);
+        }
         Field<String> supersededBy = DSL.field(DSL.name("c", "superseded_by"), String.class);
         Condition dangling = supersededBy.ne("").andNotExists(DSL.selectOne().from(s)
             .where(DSL.field(DSL.name("s", "tenant_id"), String.class).eq(DSL.field(DSL.name("c", "tenant_id"), String.class)))
@@ -1180,6 +1455,9 @@ public final class CompletionCheck {
         if ("NOT_NULL".equals(row.kind())) {
             long n = tx.fetchCount(t, id.isNull().and(scope));
             return new Violators(row.table(), row.constraint(), 0L, n, true);
+        }
+        if (!columnExists(tx, row.table(), row.nameColumn())) {
+            return new Violators(row.table(), row.constraint(), 0L, 0L, true);   // the name column is gone (P4.1): no row can violate a CHECK on it
         }
         Field<String> name = DSL.field(DSL.name("t", row.nameColumn()), String.class);
         if ("SUPERSEDED".equals(row.kind())) {

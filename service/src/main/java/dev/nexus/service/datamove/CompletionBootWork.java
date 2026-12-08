@@ -16,11 +16,13 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.concurrent.Executor;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Supplier;
 
 /**
  * RDR-229 P3.1 (nexus-p2m1x.17): runs {@link CompletionCheck} after the schema walk, on its own admin session and its own
@@ -92,6 +94,9 @@ public final class CompletionBootWork implements AutoCloseable {
     private volatile Instant lastSampleAt;
     private volatile Duration safetyPoll = SAFETY_POLL;
     private volatile CompletionCheck.Result latest;
+    /** Where the floor reads why the data-move worker cannot run a move over a table with rows ({@code DataMoveWorker#libraryCause}); none by default. */
+    private volatile Supplier<Optional<String>> workerCause = Optional::empty;
+
     private volatile boolean gate3Latched;
     private volatile boolean gate3LatchPciOff;
     /** True once any sample read the readiness as NONE: its facts are monotone, so a later unreadable sample keeps answering NONE. */
@@ -224,6 +229,23 @@ public final class CompletionBootWork implements AutoCloseable {
     }
 
     /**
+     * Gate 1 holds now, or gate 3 has latched (RDR-229 P4.0 stage B, design section 6 B3 requirement 4). The latch is sticky and written only once gate 3
+     * held, which implies gates 1 and 2 did, so a pass whose work the gates wait on (the leaf index pass, the id unique-index pass, the reconciler's id
+     * builds) is never held back by a live gate that has fallen since: after P4.1's drops a gate can read false for a reason that is not the pass's to wait on.
+     * Before the latch this is the live gate, as the passes always read it.
+     */
+    public boolean gate1HoldsOrLatched() {
+        var r = latest;
+        return gate3Latched() || r != null && r.gate1();
+    }
+
+    /** As {@link #gate1HoldsOrLatched} for gate 2. */
+    public boolean gate2HoldsOrLatched() {
+        var r = latest;
+        return gate3Latched() || r != null && r.gate2();
+    }
+
+    /**
      * What a rename from gate 3 still waits for, read per call ({@link RenameReadiness}), from the latest sample:
      * {@link CompletionCheck.Result#readinessMissing(boolean)}, which does not depend on the latch (NONE implies the latch row exists, since the
      * drop move is registered only once it is latched). Total, cheap and fail closed (linda 2026-11-23): it answers from the last sample (no read
@@ -236,6 +258,39 @@ public final class CompletionBootWork implements AutoCloseable {
      */
     public RenameReadiness renameReadiness() {
         return this::readinessOrUnreadable;
+    }
+
+    /**
+     * RDR-229 P4.0 stage A (nexus-p2m1x.34): where the boot floor stands, from the latest sample (no read of its own, never throws). The floor holds
+     * when gate 3 has latched ({@link #gate3Latched()}, sticky) and the rename readiness is {@link RenameReadiness.Missing#NONE} (the name-key drop
+     * move has {@code completed_at}, every P3.5b changeset has applied, the id readers are present), the one answer a one-row rename waits for.
+     * Before the first sample the readiness is unreadable, so the floor is closed. Monotone, as the readiness is: once it held, an unreadable
+     * sample does not close it. It follows {@link #onMoveCompleted} and {@link #onReconcilerPassEnded}, which re-read, so it lifts in the running
+     * process.
+     */
+    public BootFloor.State bootFloor() {
+        java.util.List<String> missing = new java.util.ArrayList<>(2);
+        if (!gate3Latched()) {
+            missing.add(BootFloor.GATE3_LATCH);
+        }
+        RenameReadiness.Missing m = readinessOrUnreadable();
+        if (m != RenameReadiness.Missing.NONE) {
+            missing.add(dev.nexus.service.db.RenameRefusedException.wireValue(m));
+        }
+        if (!missing.isEmpty()) {
+            // a closed floor with a move that waits for the worker libraries names that cause too: no wait lifts it (RDR-229 P4.0, nexus-p2m1x.34)
+            try {
+                workerCause.get().ifPresent(missing::add);
+            } catch (RuntimeException e) {
+                log.debug("event=boot_floor_worker_cause_unread cause=\"{}\"", e.toString());
+            }
+        }
+        return missing.isEmpty() ? BootFloor.State.HELD : BootFloor.State.refused(missing);
+    }
+
+    /** Sets where the floor reads the worker's cause ({@link #workerCause}). */
+    public void workerCause(Supplier<Optional<String>> cause) {
+        this.workerCause = Objects.requireNonNull(cause, "cause");
     }
 
     private RenameReadiness.Missing readinessOrUnreadable() {
@@ -300,6 +355,14 @@ public final class CompletionBootWork implements AutoCloseable {
 
     /** A PCI reconciler pass ended: read again, as {@link #onMoveCompleted}. */
     public void onReconcilerPassEnded() {
+        requestRead();
+    }
+
+    /**
+     * The id-unique-index pass built or dropped an index (gate 3 requires them): read again, as {@link #onMoveCompleted}, so the latch is written and
+     * the boot floor re-evaluated at once and not at the next 60 s poll (RDR-229 P4.0).
+     */
+    public void onIdIndexPassBuilt() {
         requestRead();
     }
 
@@ -469,17 +532,35 @@ public final class CompletionBootWork implements AutoCloseable {
      * three gates, which are not work ({@link CompletionBootWork}): a restart is the one step an operator takes, and it is what the entry names.
      */
     private void publishRestartEntry(CompletionCheck.Result result) {
+        String what = null;
+        String why = "nothing is lost: the restart is the step that applies them";
         if (result.restartNeeded()) {
-            String what = "restart the engine once: it applies the P3.5b changesets that a collection rename waits for ("
+            what = "restart the engine once: it applies the P3.5b changesets that a collection rename waits for ("
                 + result.rename().missing().size() + " of " + result.rename().listed() + " not applied yet)";
+        } else if (result.p41RestartNeeded()) {
+            what = p41RestartText(result.rename().p41());
+            why = "nothing is lost: the drop of the collection-name columns has completed, and the restart is the step that applies the rest of P4.1";
+        }
+        if (what != null) {
             if (registry.snapshot().stream().anyMatch(e -> RESTART_ENTRY_ID.equals(e.id()))) {
                 registry.update(RESTART_ENTRY_ID, what, null, null, null);   // keeps startedAt: a sample is not a new run
             } else {
-                registry.register(RESTART_ENTRY_ID, what, null, null, null, true, "nothing is lost: the restart is the step that applies them");
+                registry.register(RESTART_ENTRY_ID, what, null, null, null, true, why);
             }
         } else {
             registry.finish(RESTART_ENTRY_ID);
         }
+    }
+
+    /** How many pending ids the entry names before it says "and N more": the text rides {@code /v1/status}, so it stays short. */
+    static final int P41_NAMED = 8;
+
+    /** RDR-229 P4.1 (Phase D): the entry that asks for the one restart after the drop move, naming the changesets that wait for it. */
+    static String p41RestartText(CompletionCheck.P41Restart p41) {
+        java.util.List<String> missing = p41.missing();
+        String named = String.join(", ", missing.subList(0, Math.min(P41_NAMED, missing.size())));
+        return "restart the engine once: it applies the P4.1 changesets that wait for the drop move (" + missing.size() + " of " + p41.listed()
+            + " not applied yet: " + named + (missing.size() > P41_NAMED ? " and " + (missing.size() - P41_NAMED) + " more" : "") + ")";
     }
 
     /** One table whose stamp is done and whose CHECK(s) are still NOT VALID: every such constraint of it, with the summed counts. */

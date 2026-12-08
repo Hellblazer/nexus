@@ -7,8 +7,8 @@ real engine substrate (``t2_service_env``).
 
 Uses the ``mailbox/<address>`` template loaded at engine boot (keys
 ``[to]``, dims ``{from, kind, correlation_id, address_kind}``,
-``take.enabled=true``) and the ``directory/<name>`` template (keys
-``[name]``, dims ``{session_id}``) — see ``tests/db/test_http_tuple_store.py``'s
+``take.enabled=true``) and the ``board/<topic>`` template (keys
+``[topic]``, dims ``{from, kind}``) — see ``tests/db/test_http_tuple_store.py``'s
 module docstring for the full template shapes.
 
 ``TestTupleSubscriptions`` (nexus-rplay.11) is the first class in this
@@ -524,7 +524,8 @@ class TestTupleRegistryListStats:
         names = {t.get("name") for t in reg["templates"]}
         assert "mailbox/<address>" in names
         assert "ledger/<session_id>" not in names, "retired by nexus-onjvw"
-        assert "directory/<name>" in names
+        assert "board/<topic>" in names
+        assert "directory/<name>" not in names, "retired by nexus-hczdo.2.1"
 
     def test_registry_serves_doc_only_on_request_and_returns_it_as_served(self, t2_service_env) -> None:
         """RDR-239 S4 Q1 = B: ``doc`` rides the registry only on ``?doc=1``; the
@@ -874,7 +875,8 @@ class TestTupleSubscriptions:
         assert "Error" in refusal and "not subscribable" in refusal
 
         assert not (tmp_path / "tuple-watch").exists()
-        assert tuple_rd(f"directory/{name}", {"name": name}) == []
+        gone = tuple_rd(f"directory/{name}", {"name": name})
+        assert len(gone) == 1 and "error" in gone[0], "the directory subspace is an unknown subspace (nexus-hczdo.2.1)"
         assert f"mailbox/{name}" not in {e["subspace"] for e in tuple_subscriptions()}
 
         assert "Unsubscribed" in tuple_unsubscribe(f"mailbox/{name}")

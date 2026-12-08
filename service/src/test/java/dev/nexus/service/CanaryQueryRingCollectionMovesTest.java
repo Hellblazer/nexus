@@ -5,6 +5,8 @@ package dev.nexus.service;
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
 import dev.nexus.service.db.CatalogRepository;
+import dev.nexus.service.db.CollectionRegistry;
+import dev.nexus.service.db.RegistryLive;
 import dev.nexus.service.db.TenantScope;
 import dev.nexus.service.jooq.binding.Vector;
 import dev.nexus.service.jooq.nexus.Routines;
@@ -13,8 +15,11 @@ import org.jooq.SQLDialect;
 import org.jooq.impl.DSL;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.MethodOrderer;
+import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
+import org.junit.jupiter.api.TestMethodOrder;
 import org.testcontainers.containers.PostgreSQLContainer;
 
 import java.nio.charset.StandardCharsets;
@@ -27,14 +32,17 @@ import java.util.Set;
 import java.util.stream.Collectors;
 
 import static dev.nexus.service.jooq.nexus.Tables.CANARY_QUERY_RING;
+import static dev.nexus.service.jooq.nexus.Tables.CATALOG_COLLECTIONS;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
  * nexus-4lnn1.1.2 (RDR-230 Phase 1 P1.2a): a collection's {@code nexus.canary_query_ring} rows follow the
- * collection through the two operations that move rows between collection names, through
- * {@link CatalogRepository#renameCollection} and {@link CatalogRepository#rehomeCollection}. The ring is an
- * entry of {@code CatalogRepository.COLLECTION_SCOPED_TABLES}, so both operations move it with the rest, and the
- * tests drive the real operations; no row is moved or deleted by the test itself.
+ * collection through the operations that move it, {@link CatalogRepository#renameCollection} and
+ * {@link CatalogRepository#rehomeCollection}. The ring is an entry of {@code CatalogRepository.COLLECTION_SCOPED_TABLES}, so the
+ * re-home moves it with the rest, and the tests drive the real operations; no row is moved or deleted by the test itself.
+ * RDR-229 P4.0 stage B retired the rename's name path, which moved the ring rows to the new name: before gate 3 the rename is refused, and
+ * from the latch it is a one-row label update, so the ring rows do not move and follow the collection by its id. The rename test is
+ * ordered last because it latches the store.
  *
  * <p>The ring has a foreign key to the registry on (tenant_id, collection, embedding_model). A rename satisfies it
  * (the new registry row is written first and copies the model). A re-home between two collections of one model
@@ -45,6 +53,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  * registered table and now includes this one.
  */
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
+@TestMethodOrder(MethodOrderer.OrderAnnotation.class)
 class CanaryQueryRingCollectionMovesTest {
 
     private static final String SVC_ROLE = "svc_ring_moves_test";
@@ -83,20 +92,34 @@ class CanaryQueryRingCollectionMovesTest {
 
     // ── rename ──────────────────────────────────────────────────────────
 
-    @Test
-    void rename_movesTheRingRowsToTheNewName_andReportsThemUnderTheirKey() throws Exception {
+    /** Ordered last: the latch row and the dropped name keys it leaves are the store's for the rest of the class. */
+    @Test @Order(Integer.MAX_VALUE)
+    void rename_isRefusedBeforeGate3_andFromTheLatchTheRingRowsStayAndFollowTheCollectionById() throws Exception {
         String tenant = "ring-move-rename";
         String oldName = "knowledge__ringren__minilm-l6-v2-384__v1";
         String newName = "knowledge__ringren__minilm-l6-v2-384__v2";
         seed(tenant, oldName, "ren", 3);
+        long id = registryId(tenant, oldName);
 
-        Map<String, Integer> counts = repo.renameCollection(tenant, oldName, newName);
+        Gate3LatchRefusal.assertRefused(() -> repo.renameCollection(tenant, oldName, newName));
+        assertThat(digests(tenant, oldName)).as("the refusal moved no ring row").isEqualTo(digestSet("ren", 3));
 
-        assertThat(counts).as("the per-table counts of the rename carry the ring").containsEntry("canary_query_ring", 3);
-        assertThat(digests(tenant, newName)).as("all three rows now name the new collection")
+        try (Connection su = pg.createConnection("")) {
+            su.setAutoCommit(true);
+            LatchedRename.latch(DSL.using(su, SQLDialect.POSTGRES));
+        }
+        RegistryLive.resetForTest();
+        CollectionRegistry.evictAll();
+        var latched = new CatalogRepository(scope, () -> true, LatchedRename.guard());
+
+        Map<String, Integer> counts = latched.renameCollection(tenant, oldName, newName);
+
+        assertThat(counts).as("the one-row rename moves no ring row, and says so under the ring's key").containsEntry("canary_query_ring", 0);
+        assertThat(registryId(tenant, newName)).as("the registry row keeps its id under the new label").isEqualTo(id);
+        assertThat(registryIdOrNull(tenant, oldName)).as("no tombstone is left under the old label").isNull();
+        assertThat(ringIds(tenant)).as("all three rows still carry the collection's id").containsExactly(id, id, id);
+        assertThat(digests(tenant, oldName)).as("the ring's name column is the dead one: the rows still name the old label")
             .isEqualTo(digestSet("ren", 3));
-        assertThat(digests(tenant, oldName)).as("none is left under the old name (a tombstone row stays in the registry)")
-            .isEmpty();
     }
 
     // ── re-home, same model ─────────────────────────────────────────────
@@ -215,6 +238,23 @@ class CanaryQueryRingCollectionMovesTest {
         } else {
             step.set(CANARY_QUERY_RING.EMBEDDING_384, vector(dims)).execute();
         }
+    }
+
+    private Long registryIdOrNull(String tenant, String name) {
+        return scope.withTenant(tenant, ctx -> ctx.select(CATALOG_COLLECTIONS.COLLECTION_ID).from(CATALOG_COLLECTIONS)
+            .where(CATALOG_COLLECTIONS.TENANT_ID.eq(tenant)).and(CATALOG_COLLECTIONS.NAME.eq(name))
+            .fetchOne(CATALOG_COLLECTIONS.COLLECTION_ID));
+    }
+
+    private long registryId(String tenant, String name) {
+        Long id = registryIdOrNull(tenant, name);
+        assertThat(id).as("a registry row named %s", name).isNotNull();
+        return id;
+    }
+
+    private java.util.List<Long> ringIds(String tenant) {
+        return scope.withTenant(tenant, ctx -> ctx.select(CANARY_QUERY_RING.COLLECTION_ID).from(CANARY_QUERY_RING)
+            .where(CANARY_QUERY_RING.TENANT_ID.eq(tenant)).fetch(CANARY_QUERY_RING.COLLECTION_ID));
     }
 
     private String model(String tenant, String collection) {

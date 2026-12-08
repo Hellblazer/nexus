@@ -70,7 +70,7 @@ from nexus._install.layout_core import exe_name  # noqa: E402
 from nexus.backup import cloud_export as ce  # noqa: E402
 from nexus.db.pg_provision import bootstrap_superuser  # noqa: E402
 from tests._child_process import integration_pg_conf, java_executable, pg_data_tempdir, stop_group  # noqa: E402
-from tests._chunk_seed import collection_id_sql  # noqa: E402
+from tests._chunk_seed import collection_id_sql, seed_file_include  # noqa: E402
 from tests._pg_ctl import pg_ctl_start  # noqa: E402
 from tests.db._service_fixture import (  # noqa: E402
     SERVICE_ROLES_SQL,
@@ -261,15 +261,17 @@ def collection_id() -> str:
 
 
 def seed_registry_sql(chunks: int) -> str:
-    """The registry row and the documents. Pure: the text the run sends, so a test can read it."""
+    """The registry row and the documents, through ``service/src/test/resources/seed/nexus_seed.sql`` (nexus-clfse.2 step 5): the file
+    stamps the registry's id on every row and raises when the rows written are not the rows asked for. A psql script (it
+    carries the file's text). Pure: the text the run sends, so a test can read it. The chunks and their manifest rows stay raw SQL below: at this
+    scale (``generate_series`` over pooled vectors, up to millions of rows) the file's array arguments are not the shape."""
     t, coll, model = _TENANT, _COLLECTION, _MODEL
     docs = max(1, chunks // 10)
-    return f"""
-INSERT INTO nexus.catalog_collections (tenant_id, name, content_type, owner_id, embedding_model, lifecycle_state)
-VALUES ('{t}', '{coll}', 'knowledge', 'scalerun', '{model}', 'live') ON CONFLICT DO NOTHING;
-INSERT INTO nexus.catalog_documents (tenant_id, tumbler, title, physical_collection, physical_collection_id)
-SELECT '{t}', '1.1.' || d, 'document ' || d, '{coll}', {collection_id()} FROM generate_series(1, {docs}) d;
-"""
+    return (
+        seed_file_include()
+        + f"SELECT pg_temp.nx_seed_collection('{t}', '{coll}', 'knowledge', 'scalerun', '{model}', '', NULL, 'live');\n"
+        + f"SELECT pg_temp.nx_seed_document('{t}', '1.1.' || d, '{coll}', 'document ' || d) FROM generate_series(1, {docs}) d;\n"
+    )
 
 
 def seed_chunk_batch_sql(lo: int, hi: int) -> str:

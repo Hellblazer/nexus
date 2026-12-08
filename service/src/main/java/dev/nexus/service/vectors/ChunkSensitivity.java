@@ -57,12 +57,21 @@ public final class ChunkSensitivity {
      */
     public static Condition notSensitive(Gate3 gate3, Field<String> tenantId, Field<String> collection,
                                          Field<Long> collectionId, Field<byte[]> chash) {
+        return notSensitive(tenantId, collectionId, chash);
+    }
+
+    /**
+     * {@link #notSensitive(Gate3, Field, Field, Field, Field)} by the collection's id alone (RDR-229 P4.0 stage B): the chunk
+     * table's name column goes with P4.1 step 2, so this form names none. The four-argument form above keeps its signature for the
+     * callers that still pass the name column, and ignores it.
+     */
+    public static Condition notSensitive(Field<String> tenantId, Field<Long> collectionId, Field<byte[]> chash) {
         var m = CATALOG_DOCUMENT_CHUNKS;
         var d = CATALOG_DOCUMENTS;
         return DSL.notExists(DSL.selectOne().from(m)
             .join(d).on(d.TENANT_ID.eq(m.TENANT_ID).and(d.TUMBLER.eq(m.DOC_ID)))
             .where(m.TENANT_ID.eq(tenantId))
-            .and(gate3.holds() ? m.COLLECTION_ID.eq(collectionId) : m.COLLECTION.eq(collection))
+            .and(m.COLLECTION_ID.eq(collectionId))
             .and(m.CHASH.eq(chash))
             .and(d.DELETED_AT.isNull())
             .and(d.SENSITIVE));
@@ -115,21 +124,55 @@ public final class ChunkSensitivity {
      * sensitive document tombstoned, the chunk not yet reaped), which search and get never serve because they require a
      * live owner; the by-address reads select straight from the chunk table, so they add the live-owner term here.
      *
-     * <p>The collection by id once {@code gate3} holds, by name before it (RDR-229 P3.5c).
+     * <p>The collection by id (RDR-229 P3.5c; id-only since P4.0 stage B).
      *
      * @param chash the chunk row's raw {@code bytea} chash column (not the hex-converted field)
      */
     public static Condition servableUnderExclude(Gate3 gate3, Field<String> tenantId, Field<String> collection,
                                                  Field<Long> collectionId, Field<byte[]> chash) {
+        return servableUnderExclude(tenantId, collectionId, chash);
+    }
+
+    /** {@link #servableUnderExclude(Gate3, Field, Field, Field, Field)} by the collection's id alone (RDR-229 P4.0 stage B). */
+    public static Condition servableUnderExclude(Field<String> tenantId, Field<Long> collectionId, Field<byte[]> chash) {
         var m = CATALOG_DOCUMENT_CHUNKS;
         var d = CATALOG_DOCUMENTS;
         return DSL.exists(DSL.selectOne().from(m)
                 .join(d).on(d.TENANT_ID.eq(m.TENANT_ID).and(d.TUMBLER.eq(m.DOC_ID)))
                 .where(m.TENANT_ID.eq(tenantId))
-                .and(gate3.holds() ? m.COLLECTION_ID.eq(collectionId) : m.COLLECTION.eq(collection))
+                .and(m.COLLECTION_ID.eq(collectionId))
                 .and(m.CHASH.eq(chash))
                 .and(d.DELETED_AT.isNull()))
-            .and(notSensitive(gate3, tenantId, collection, collectionId, chash));
+            .and(notSensitive(tenantId, collectionId, chash));
+    }
+
+    /**
+     * {@link #notSensitive} by the chunk's collection id alone (RDR-229 P4.0 stage B, nexus-p2m1x.34): no name arm, so it names no drop-list
+     * column and survives P4.1's drop of {@code catalog_document_chunks.collection}. A chunk row whose id is NULL matches no manifest row.
+     */
+    public static Condition notSensitiveById(Field<String> tenantId, Field<Long> collectionId, Field<byte[]> chash) {
+        var m = CATALOG_DOCUMENT_CHUNKS;
+        var d = CATALOG_DOCUMENTS;
+        return DSL.notExists(DSL.selectOne().from(m)
+            .join(d).on(d.TENANT_ID.eq(m.TENANT_ID).and(d.TUMBLER.eq(m.DOC_ID)))
+            .where(m.TENANT_ID.eq(tenantId))
+            .and(m.COLLECTION_ID.eq(collectionId))
+            .and(m.CHASH.eq(chash))
+            .and(d.DELETED_AT.isNull())
+            .and(d.SENSITIVE));
+    }
+
+    /** {@link #servableUnderExclude} by the chunk's collection id alone (RDR-229 P4.0 stage B): the live-owner term and {@link #notSensitiveById}. */
+    public static Condition servableUnderExcludeById(Field<String> tenantId, Field<Long> collectionId, Field<byte[]> chash) {
+        var m = CATALOG_DOCUMENT_CHUNKS;
+        var d = CATALOG_DOCUMENTS;
+        return DSL.exists(DSL.selectOne().from(m)
+                .join(d).on(d.TENANT_ID.eq(m.TENANT_ID).and(d.TUMBLER.eq(m.DOC_ID)))
+                .where(m.TENANT_ID.eq(tenantId))
+                .and(m.COLLECTION_ID.eq(collectionId))
+                .and(m.CHASH.eq(chash))
+                .and(d.DELETED_AT.isNull()))
+            .and(notSensitiveById(tenantId, collectionId, chash));
     }
 
     /**

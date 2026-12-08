@@ -267,24 +267,3 @@ def test_loader_distinct_dimensions_coexist() -> None:
     loader = PlanTemplateLoader()
     loader.add(a, source="a.yml")
     loader.add(b, source="b.yml")  # must not raise
-
-
-# ── SC-19: dimensions registry ships with required keys ───────────────────
-
-
-def test_dimensions_registry_ships_required_keys() -> None:
-    """``conexus/plans/dimensions.yml`` registers at least the five canonical
-    dimensions used by the meta-seeds (verb, scope, strategy + 2 more
-    to cover specialisation axes)."""
-    from pathlib import Path
-
-    import yaml
-
-    path = Path(__file__).resolve().parents[1] / "conexus" / "plans" / "dimensions.yml"
-    assert path.exists(), f"missing {path}"
-    data = yaml.safe_load(path.read_text())
-    assert isinstance(data, dict), "dimensions.yml must be a mapping"
-    keys = set(data.keys())
-    for required in ("verb", "scope", "strategy"):
-        assert required in keys, f"required dimension {required} missing"
-    assert len(keys) >= 5, f"need ≥5 registered dimensions, found {len(keys)}: {sorted(keys)}"

@@ -5,6 +5,7 @@ package dev.nexus.service.db;
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
 import dev.nexus.service.PgContainerHelper;
+import dev.nexus.service.Rdr229CompleteStamps;
 import org.jooq.DSLContext;
 import org.jooq.SQLDialect;
 import org.jooq.impl.DSL;
@@ -38,6 +39,9 @@ import static org.assertj.core.api.Assertions.assertThat;
  * (a CHECK that is in place refuses to hold such a row, and it cannot be seeded another way). Each test checks that
  * the repository's update puts the registry's id back. The container is this class's own, so dropping the CHECKs
  * touches no other test. {@link Rdr229AspOpsDualWriteTest} holds the writers' inserts with the CHECKs in force.
+ *
+ * <p>The reembed_jobs tests are the exception, by chash's design (8ae74df363, 7e28b840c8): a job's UPDATE never changes a stored id, so
+ * an end that is NULL stays NULL until the data move rdr229-stamp-reembed_jobs fills it, and the runner skips the job meanwhile.
  */
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class Rdr229AspOpsUnstampedUpdateTest {
@@ -80,6 +84,10 @@ class Rdr229AspOpsUnstampedUpdateTest {
             PgContainerHelper.dropConstraint(su, PDF_PIPELINE, "pdf_pipeline_collection_id_check");
             PgContainerHelper.dropConstraint(su, REEMBED_JOBS, "reembed_jobs_source_collection_id_check");
             PgContainerHelper.dropConstraint(su, REEMBED_JOBS, "reembed_jobs_target_collection_id_check");
+            // vectors-088's CHECK (<id> IS NOT NULL) refuses an unstamped row too (RDR-229 P4.1 step 0, A1)
+            PgContainerHelper.dropConstraint(su, DOCUMENT_ASPECTS, "document_aspects_collection_id_not_null");
+            PgContainerHelper.dropConstraint(su, PDF_PIPELINE, "pdf_pipeline_collection_id_not_null");
+            PgContainerHelper.dropConstraint(su, REEMBED_JOBS, "reembed_jobs_source_collection_id_not_null");
         }
         var cfg = new HikariConfig();
         cfg.setJdbcUrl(pg.getJdbcUrl());
@@ -140,11 +148,12 @@ class Rdr229AspOpsUnstampedUpdateTest {
         assertThat(aspectId("ss.pdf")).isEqualTo(collId);
     }
 
+    /** RDR-229 P4.1: a collection label names the rows that carry its id; a row with no id is not addressed by the label (the name column is gone). */
     @Test
-    void setSalientSentencesByKey_stampsAnUnstampedRow() throws Exception {
+    void setSalientSentencesByKey_doesNotReachAnUnstampedRow() throws Exception {
         seedUnstampedAspect("ssk.pdf", "1.1.2");
-        assertThat(new AspectRepository(scope).setSalientSentencesByKey(T, COLL, "ssk.pdf", "[\"s\"]")).isEqualTo(1);
-        assertThat(aspectId("ssk.pdf")).isEqualTo(collId);
+        assertThat(new AspectRepository(scope).setSalientSentencesByKey(T, COLL, "ssk.pdf", "[\"s\"]")).isZero();
+        assertThat(aspectId("ssk.pdf")).as("left as it was").isNull();
     }
 
     @Test
@@ -217,43 +226,21 @@ class Rdr229AspOpsUnstampedUpdateTest {
             .fetchOne(PDF_PIPELINE.COLLECTION_ID));
     }
 
+    /**
+     * RDR-229 P4.1: a pipeline ref names the collection by its label, resolved to the registry's id, so a run whose id is NULL is found by
+     * no ref (the name column is gone after the drop): the updates reach no row and leave it as it was.
+     */
     @Test
-    void everyPipelineUpdate_stampsAnUnstampedRow() throws Exception {
+    void everyPipelineUpdate_leavesAnUnstampedRowAlone() throws Exception {
         var repo = new PipelineRepository(scope);
         var ref = PipelineRepository.PipelineRef.byDocument("h-upd", COLL, "/p/h-upd.pdf");
 
         long id = unstampedPipeline("h-upd");
+        assertThat(repo.resolve(T, ref)).as("no ref finds a run with no id").isNull();
         repo.updateProgress(T, ref, Map.of("pages_extracted", 3));
-        assertThat(pipelineIdOf(id)).as("updateProgress").isEqualTo(collId);
-
-        for (var step : List.<java.util.function.Consumer<PipelineRepository>>of(
-                r -> r.markCompleted(T, ref),   // first: it only completes a live run
-                r -> r.storeExtractionMeta(T, ref, "{}"),
-                r -> r.markFailed(T, ref, "boom"),
-                r -> r.resetUploaded(T, ref),
-                r -> r.clearOrphanWal(T, ref))) {
-            su(d -> d.update(PDF_PIPELINE).setNull(PDF_PIPELINE.COLLECTION_ID)
-                .where(PDF_PIPELINE.TENANT_ID.eq(T)).and(PDF_PIPELINE.PIPELINE_ID.eq(id)).execute());
-            step.accept(repo);
-            assertThat(pipelineIdOf(id)).isEqualTo(collId);
-        }
-    }
-
-    @Test
-    void pipelineCreate_takeoverAndLeftoverReset_stampAnUnstampedRow() throws Exception {
-        var repo = new PipelineRepository(scope);
-        long id = unstampedPipeline("h-take");
-        repo.markFailed(T, PipelineRepository.PipelineRef.byDocument("h-take", COLL, "/p/h-take.pdf"), "x");
-        su(d -> d.update(PDF_PIPELINE).setNull(PDF_PIPELINE.COLLECTION_ID)
-            .where(PDF_PIPELINE.TENANT_ID.eq(T)).and(PDF_PIPELINE.PIPELINE_ID.eq(id)).execute());
-        assertThat(repo.create(T, "h-take", "/p/h-take.pdf", COLL, true).status()).isEqualTo("resuming");
-        assertThat(pipelineIdOf(id)).as("takeover").isEqualTo(collId);
-
-        repo.markCompleted(T, PipelineRepository.PipelineRef.byDocument("h-take", COLL, "/p/h-take.pdf"));
-        su(d -> d.update(PDF_PIPELINE).setNull(PDF_PIPELINE.COLLECTION_ID)
-            .where(PDF_PIPELINE.TENANT_ID.eq(T)).and(PDF_PIPELINE.PIPELINE_ID.eq(id)).execute());
-        assertThat(repo.create(T, "h-take", "/p/h-take.pdf", COLL, true).status()).isEqualTo("created");
-        assertThat(pipelineIdOf(id)).as("leftover reset").isEqualTo(collId);
+        assertThat(pipelineIdOf(id)).as("updateProgress").isNull();
+        repo.markFailed(T, ref, "boom");
+        assertThat(pipelineIdOf(id)).as("markFailed").isNull();
     }
 
     // ── reembed_jobs ────────────────────────────────────────────────────────────
@@ -270,15 +257,28 @@ class Rdr229AspOpsUnstampedUpdateTest {
             .where(REEMBED_JOBS.TENANT_ID.eq(T)).and(REEMBED_JOBS.JOB_ID.eq(jobId)).execute());
     }
 
-    private void assertStamped(UUID jobId, String what, String src, String tgt) throws Exception {
+    /**
+     * An UPDATE never changes an id already stored, and so never gives one to a row that has none (chash 8ae74df363 dropped the own-id
+     * sets and the name subselects, 7e28b840c8 made ReembedRunner.drive skip a job with a NULL end): the ends stay NULL until the
+     * data move rdr229-stamp-reembed_jobs, which {@link Rdr229CompleteStamps#stampEveryRow} is the typed twin of, fills them.
+     */
+    private void assertEndsStayNull(UUID jobId, String what) throws Exception {
         var row = su(d -> d.select(REEMBED_JOBS.SOURCE_COLLECTION_ID, REEMBED_JOBS.TARGET_COLLECTION_ID).from(REEMBED_JOBS)
             .where(REEMBED_JOBS.TENANT_ID.eq(T)).and(REEMBED_JOBS.JOB_ID.eq(jobId)).fetchOne());
-        assertThat(row.value1()).as(what + " source id").isEqualTo(su(d -> registryId(d, src)));
-        assertThat(row.value2()).as(what + " target id").isEqualTo(su(d -> registryId(d, tgt)));
+        assertThat(row.value1()).as(what + " leaves the source id NULL").isNull();
+        assertThat(row.value2()).as(what + " leaves the target id NULL").isNull();
+    }
+
+    private void assertTheMoveFillsTheEnds(UUID jobId, String src, String tgt) throws Exception {
+        su(d -> { try { Rdr229CompleteStamps.stampEveryRow(d); } catch (java.io.IOException e) { throw new IllegalStateException(e); } return null; });
+        var row = su(d -> d.select(REEMBED_JOBS.SOURCE_COLLECTION_ID, REEMBED_JOBS.TARGET_COLLECTION_ID).from(REEMBED_JOBS)
+            .where(REEMBED_JOBS.TENANT_ID.eq(T)).and(REEMBED_JOBS.JOB_ID.eq(jobId)).fetchOne());
+        assertThat(row.value1()).as("the stamp move fills the source id").isEqualTo(su(d -> registryId(d, src)));
+        assertThat(row.value2()).as("the stamp move fills the target id").isEqualTo(su(d -> registryId(d, tgt)));
     }
 
     @Test
-    void everyReembedJobUpdate_stampsAnUnstampedRow() throws Exception {
+    void everyReembedJobUpdate_leavesAnUnstampedEndNull_untilTheMoveStampsIt() throws Exception {
         String src = "docs__aspopsu-rsrc__bge-base-en-v15-768__v1";
         String tgt = "docs__aspopsu-rtgt__minilm-l6-v2-384__v1";
         var repo = new ReembedJobRepository(scope);
@@ -287,37 +287,39 @@ class Rdr229AspOpsUnstampedUpdateTest {
 
         repo.applyTransition(T, id, ReembedJobRepository.PLANNED, null, ReembedJobRepository.RUNNING,
             ReembedJobRepository.Transition.NONE);
-        assertStamped(id, "applyTransition", src, tgt);
+        assertEndsStayNull(id, "applyTransition");
 
         unstamp(id);
         repo.advanceAfterBatch(T, id, new ReembedJobRepository.BatchResult(List.of(), 1, 0, 1, "1.1.1"));
-        assertStamped(id, "advanceAfterBatch", src, tgt);
+        assertEndsStayNull(id, "advanceAfterBatch");
 
         unstamp(id);
         repo.startNextPass(T, id, 1);
-        assertStamped(id, "startNextPass", src, tgt);
+        assertEndsStayNull(id, "startNextPass");
 
         unstamp(id);
         repo.setLastError(T, id, ReembedJobRepository.RUNNING, "blocked");
-        assertStamped(id, "setLastError", src, tgt);
+        assertEndsStayNull(id, "setLastError");
 
         repo.applyTransition(T, id, ReembedJobRepository.RUNNING, null, ReembedJobRepository.CUTOVER,
             ReembedJobRepository.Transition.NONE);
         unstamp(id);
         repo.setCutoverStep(T, id, "superseded");
-        assertStamped(id, "setCutoverStep", src, tgt);
+        assertEndsStayNull(id, "setCutoverStep");
 
         unstamp(id);
         repo.rescan(T, id, "superseded");
-        assertStamped(id, "rescan", src, tgt);
+        assertEndsStayNull(id, "rescan");
 
         unstamp(id);
         scope.withTenant(T, ctx -> { ReembedJobRepository.recordMoveInTxn(ctx, T, id, "1.1.1"); return 0; });
-        assertStamped(id, "recordMoveInTxn", src, tgt);
+        assertEndsStayNull(id, "recordMoveInTxn");
+
+        assertTheMoveFillsTheEnds(id, src, tgt);
     }
 
     @Test
-    void reembedReenterAndTheRevivedMark_stampAnUnstampedRow() throws Exception {
+    void reembedReenterAndTheRevivedMark_leaveAnUnstampedEndNull_untilTheMoveStampsIt() throws Exception {
         String src = "docs__aspopsu-esrc__bge-base-en-v15-768__v1";
         String tgt = "docs__aspopsu-etgt__minilm-l6-v2-384__v1";
         var repo = new ReembedJobRepository(scope);
@@ -327,17 +329,21 @@ class Rdr229AspOpsUnstampedUpdateTest {
             ReembedJobRepository.Transition.disposition("kept_tombstoned"));
 
         unstamp(id);
-        assertThat(repo.startMarking(T, tgt, src, null, false, false, true).revived()).isPresent();   // the way back marks the earlier job
-        assertStamped(id, "markRevivedIn", src, tgt);
+        // the earlier job is matched by its ends' ids (ReembedJobHold.endIs), so with the ends NULL no job is found to mark: the mark waits for the move
+        assertThat(repo.startMarking(T, tgt, src, null, false, false, true).revived()).isEmpty();
+        assertEndsStayNull(id, "markRevivedIn");
+        assertTheMoveFillsTheEnds(id, src, tgt);
 
-        // the mark took the disposition; put kept_tombstoned back (the repository's own transition, from done)
-        // to reach reenter from a done job.
+        // reenter, on a second job that is done with kept_tombstoned
         var again = unstampedJob("docs__aspopsu-e2src__bge-base-en-v15-768__v1", "docs__aspopsu-e2tgt__minilm-l6-v2-384__v1");
         repo.applyTransition(T, again.jobId(), ReembedJobRepository.PLANNED, null, ReembedJobRepository.DONE,
             ReembedJobRepository.Transition.disposition("kept_tombstoned"));
         unstamp(again.jobId());
-        assertThat(repo.reenter(T, again.jobId(), ReembedJobRepository.RUNNING)).isPresent();
-        assertStamped(again.jobId(), "reenter", "docs__aspopsu-e2src__bge-base-en-v15-768__v1",
-            "docs__aspopsu-e2tgt__minilm-l6-v2-384__v1");
+        // a job whose ends carry no id names no registered collection: the re-entry is refused (typed), changes nothing, and waits for the move
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> repo.reenter(T, again.jobId(), ReembedJobRepository.RUNNING))
+            .isInstanceOf(ReembedJobRepository.EndRefused.class);
+        assertEndsStayNull(again.jobId(), "a refused reenter");
+        assertTheMoveFillsTheEnds(again.jobId(), "docs__aspopsu-e2src__bge-base-en-v15-768__v1", "docs__aspopsu-e2tgt__minilm-l6-v2-384__v1");
+        assertThat(repo.reenter(T, again.jobId(), ReembedJobRepository.RUNNING)).as("once the move has stamped the ends").isPresent();
     }
 }

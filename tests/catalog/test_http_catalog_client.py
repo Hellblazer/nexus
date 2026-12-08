@@ -483,19 +483,16 @@ class FakeCatalogHandler(BaseHTTPRequestHandler):
         # for completeIndexRun — see /index-run/complete below — but this
         # fake never needed a route for that internal call.)
         elif op == "/collections/list":
-            # nexus-8y1tm: full CatalogRepository.collRow() shape (10 keys) —
+            # nexus-8y1tm: full CatalogRepository.collRow() shape (9 keys since catalog-054-1,
+            # RDR-229 P4.2, dropped legacy_grandfathered) —
             # owner_id added so collections_by_owner's client-side filter
             # (c.get("owner_id") == owner_id) has something to match ("1.1" is
             # the tumbler_prefix every fixture owner in this file uses).
-            # legacy_grandfathered is a JSON boolean on the wire since
-            # catalog-031-type-hygiene (nexus-cefa1.2): collRow puts a real
-            # Java Boolean. Engines older than that sent 0/1; the client's
-            # _coerce_legacy_grandfathered bool() cast accepts both.
             self._send_json({"collections": [{
                 "name": "code__test__voyage-code-3__v1", "content_type": "code",
                 "owner_id": "1.1", "embedding_model": "voyage-code-3",
                 "model_version": "v1", "display_name": "code__test__voyage-code-3__v1",
-                "legacy_grandfathered": False, "superseded_by": "", "superseded_at": "",
+                "superseded_by": "", "superseded_at": "",
                 "created_at": "2026-07-01T00:00:00+00:00",
                 # RDR-204 Phase 2 (nexus-ft04v.24/.16): collRow carries the
                 # registry row's dimension and lifecycle_state.
@@ -507,6 +504,8 @@ class FakeCatalogHandler(BaseHTTPRequestHandler):
                 # RDR-229 P3.5a (nexus-p2m1x.23): the registry's identity, a number on
                 # an engine that has the column.
                 "collection_id": 41,
+                # RDR-229 P4.1 A8 (ledger L2): the successor's id, an explicit null on a live row.
+                "superseded_by_id": None,
             }]})
         elif op == "/collections/get":
             # nexus-8y1tm: echo the requested name; full collRow shape.
@@ -522,12 +521,9 @@ class FakeCatalogHandler(BaseHTTPRequestHandler):
                     "embedding_model": "voyage-code-3",
                     "model_version": "v1",
                     "display_name": name,
-                    # legacy_grandfathered: JSON boolean on the wire since
-                    # catalog-031 (collRow's column is boolean now); derived
-                    # from name conformance the way the live server does.
-                    "legacy_grandfathered": "__" not in name,
                     "superseded_by": "", "superseded_at": "",
                     "created_at": "2026-07-01T00:00:00+00:00",
+                    "superseded_by_id": None,   # RDR-229 P4.1 A8 (ledger L2)
                     # No dimension/lifecycle_state: getCollection builds
                     # collRowWithAspects, which only /collections/list's
                     # collRowWithLifecycle widens (nexus-oy689).
@@ -2118,6 +2114,8 @@ class TestHttpCatalogClientRoundTrip:
     def test_collections_list_and_supersede(self, client: HttpCatalogClient) -> None:
         colls = client.list_collections()
         assert len(colls) == 1
+        # RDR-229 P4.1 A8 (ledger L2): the successor's id rides the row untouched, an explicit null on a live row.
+        assert "superseded_by_id" in colls[0] and colls[0]["superseded_by_id"] is None
 
         # nexus-cecqy: the engine returns {"updated": N} and the client used to
         # DISCARD it, asserting only `result is None` — wire shape, not behaviour.

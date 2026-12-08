@@ -54,7 +54,13 @@ public interface RenameReadiness {
          * Not a readiness answer: the rename guard's own refusal when the readiness says {@link #NONE} (the move is done) and there is no
          * gate 3 latch row, an inconsistency such as a partial restore. Wire value {@code latch_row_missing}.
          */
-        LATCH_ROW_MISSING
+        LATCH_ROW_MISSING,
+        /**
+         * Not a readiness answer: the rename guard's refusal when there is no gate 3 latch row and the readiness is not complete. There is no
+         * name-path rename (RDR-229 P4.0 stage B, nexus-p2m1x.34): a rename is the one-row rename, which runs only past the latch. Wire value
+         * {@code gate3_latch}, the name {@code BootFloor.GATE3_LATCH} gives the same condition.
+         */
+        GATE3_LATCH
     }
 
     /**

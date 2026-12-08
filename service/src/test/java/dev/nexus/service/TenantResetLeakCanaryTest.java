@@ -291,7 +291,7 @@ class TenantResetLeakCanaryTest {
         var export = post("/v1/tenant/export", raw, "{}");
         assertThat(export.statusCode()).as(export.body()).isEqualTo(200);
 
-        String subspace = "directory/canary-" + shortId();
+        String subspace = "board/canary-" + shortId();
         return CompletableFuture.supplyAsync(() -> {
             try {
                 return post("/v1/tuples/rd", raw, "{\"subspace\":\"" + subspace + "\",\"timeout_s\":25}");

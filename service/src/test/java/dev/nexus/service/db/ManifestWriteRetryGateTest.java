@@ -87,10 +87,8 @@ class ManifestWriteRetryGateTest {
         "CatalogRepository#importChunk",
         "CatalogRepository#importChunksBatch",
         "CatalogRepository#deleteCollectionTxn",
-        "CatalogRepository#renameCollectionTxn",
         "CatalogRepository#rehomeCollection",
         "CatalogRepository#purgeTrash",
-        "ChashRepository#renameCollection",
         // nexus-f3yqd (R2): the manifest fill job's batch attempt (normal, and skip mode), one UPDATE of labels and spans, retried like the other writers
         "ManifestFill#once"));
 
@@ -108,6 +106,8 @@ class ManifestWriteRetryGateTest {
             + " the refusals read the registry and the blocking tables, and write no row"),
         Map.entry("RestoreOriginMarker", "RDR-229 P3.7: the restore refusal's marker check reads the manifest (an EXISTS over the origin's"
             + " manifest rows); it executes reads only and writes no row"),
+        Map.entry("CompletionCheck", "RDR-229 P4.0 stage B (nexus-p2m1x.34): names the table as a TwinAlias of the completion check's FK-twin census"
+            + " (the manifest's collection twin and its chunk FK); the check only reads the catalog and writes no row"),
         Map.entry("SchemaMigrator", "names the table in the chash-length constraint map: DDL bookkeeping, no DML"),
         Map.entry("Rdr229SwapMove", "nexus-p2m1x.21: the text of the chunks swap's on_complete: ADD CONSTRAINT ... NOT VALID of the manifest's"
             + " id key (DDL) and the registering INSERTs of the move that validates it, whose template is the data-move worker's"

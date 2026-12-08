@@ -172,20 +172,26 @@ public final class CollectionMint {
         // built afresh for each attempt: a jOOQ insert is mutable, and the ON CONFLICT arm must not leak into the plain one
         final String rowState = state;
         final String displayName = nne(CatalogRepository.s(coll, "display_name"));
-        Supplier<InsertSetMoreStep<CatalogCollectionsRecord>> insert = () -> ctx.insertInto(CATALOG_COLLECTIONS)
-            .set(CATALOG_COLLECTIONS.TENANT_ID, tenant)
-            .set(CATALOG_COLLECTIONS.NAME, choice.label())
-            .set(CATALOG_COLLECTIONS.COLLECTION_ID, choice.collectionId())
-            .set(CATALOG_COLLECTIONS.CONTENT_TYPE, contentType)
-            .set(CATALOG_COLLECTIONS.OWNER_ID, owner)
-            .set(CATALOG_COLLECTIONS.EMBEDDING_MODEL, model.model())
-            .set(CATALOG_COLLECTIONS.MODEL_VERSION, version)
-            .set(CATALOG_COLLECTIONS.DISPLAY_NAME, displayName)
-            .set(CATALOG_COLLECTIONS.LEGACY_GRANDFATHERED, false)
-            .set(CATALOG_COLLECTIONS.SUPERSEDED_BY, "")
-            .set(CATALOG_COLLECTIONS.CREATED_AT, java.time.OffsetDateTime.now(java.time.ZoneOffset.UTC))
-            .set(CATALOG_COLLECTIONS.DIMENSION, model.dimension())
-            .set(CATALOG_COLLECTIONS.LIFECYCLE_STATE, rowState);
+        // RDR-229 P4.1 A3b: a live row carries no label text once the registry is id-only (RegistryIdOnly); the id is NULL either way
+        final boolean idOnly = RegistryIdOnly.now(ctx);
+        Supplier<InsertSetMoreStep<CatalogCollectionsRecord>> insert = () -> {
+            var row = ctx.insertInto(CATALOG_COLLECTIONS)
+                .set(CATALOG_COLLECTIONS.TENANT_ID, tenant)
+                .set(CATALOG_COLLECTIONS.NAME, choice.label())
+                .set(CATALOG_COLLECTIONS.COLLECTION_ID, choice.collectionId())
+                .set(CATALOG_COLLECTIONS.CONTENT_TYPE, contentType)
+                .set(CATALOG_COLLECTIONS.OWNER_ID, owner)
+                .set(CATALOG_COLLECTIONS.EMBEDDING_MODEL, model.model())
+                .set(CATALOG_COLLECTIONS.MODEL_VERSION, version)
+                .set(CATALOG_COLLECTIONS.DISPLAY_NAME, displayName)
+                .set(CATALOG_COLLECTIONS.LIFECYCLE_STATE, rowState);
+            if (!idOnly) {
+                row = row.set(CATALOG_COLLECTIONS.SUPERSEDED_BY, "");
+            }
+            return row
+                .set(CATALOG_COLLECTIONS.CREATED_AT, java.time.OffsetDateTime.now(java.time.ZoneOffset.UTC))
+                .set(CATALOG_COLLECTIONS.DIMENSION, model.dimension());
+        };
         int inserted;
         try {
             Integer done = null;
@@ -198,8 +204,7 @@ public final class CollectionMint {
                         // AND lifecycle_state <> 'quarantine') and the id-only one P4.1 builds (superseded_by_id IS NULL AND ...): an
                         // ON CONFLICT predicate needs only to imply the index's own, so the one statement infers its arbiter on either
                         // index (linda 2026-11-23; pinned by Rdr229P35cSharedLabelAndHistoryTest on the id-only index).
-                        .where(CATALOG_COLLECTIONS.SUPERSEDED_BY.eq(DSL.inline(""))
-                            .and(CATALOG_COLLECTIONS.SUPERSEDED_BY_ID.isNull())
+                        .where(RegistryLive.liveArbiter()
                             .and(CATALOG_COLLECTIONS.LIFECYCLE_STATE.ne(DSL.inline("quarantine"))))
                         .doNothing().execute());
                 } catch (DataAccessException e) {
@@ -480,7 +485,7 @@ public final class CollectionMint {
                 .and(CATALOG_COLLECTIONS.OWNER_ID.eq(owner))
                 .and(CATALOG_COLLECTIONS.EMBEDDING_MODEL.eq(model))
                 .and(CATALOG_COLLECTIONS.MODEL_VERSION.eq(version))
-                .and(CollectionIdReads.live(gate3, CATALOG_COLLECTIONS.SUPERSEDED_BY, CATALOG_COLLECTIONS.SUPERSEDED_BY_ID))
+                .and(RegistryLive.ofRegistry())
                 .and(CATALOG_COLLECTIONS.LIFECYCLE_STATE.ne("quarantine"))
                 .and(CATALOG_COLLECTIONS.NAME.ne(exceptName)))
             .orderBy(CATALOG_COLLECTIONS.COLLECTION_ID.asc()).limit(1).fetchOne(CATALOG_COLLECTIONS.NAME);
@@ -497,7 +502,7 @@ public final class CollectionMint {
                 .and(CATALOG_COLLECTIONS.OWNER_ID.eq(owner))
                 .and(CATALOG_COLLECTIONS.EMBEDDING_MODEL.eq(model))
                 .and(CATALOG_COLLECTIONS.MODEL_VERSION.eq(version))
-                .and(CollectionIdReads.live(gate3, CATALOG_COLLECTIONS.SUPERSEDED_BY, CATALOG_COLLECTIONS.SUPERSEDED_BY_ID))
+                .and(RegistryLive.ofRegistry())
                 .and(CATALOG_COLLECTIONS.LIFECYCLE_STATE.ne("quarantine")))
             .orderBy(CATALOG_COLLECTIONS.COLLECTION_ID.asc())
             .limit(1)

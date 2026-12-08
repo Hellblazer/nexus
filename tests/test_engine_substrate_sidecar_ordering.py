@@ -111,6 +111,7 @@ class TestSidecarWrittenBeforeTcpWait:
             )
 
         monkeypatch.setattr(sub, "_wait_engine_ready", _fake_wait_tcp)
+        monkeypatch.setattr(sub, "_wait_past_boot_floor", lambda _port: None)  # nothing serves /v1/status here
 
         sub._boot()
 
@@ -173,6 +174,7 @@ class TestSidecarWrittenBeforeTcpWait:
             sidecar_at_wait_tcp.append(json.loads(sidecar_path.read_text()))
 
         monkeypatch.setattr(sub, "_wait_engine_ready", _fake_wait_tcp)
+        monkeypatch.setattr(sub, "_wait_past_boot_floor", lambda _port: None)  # nothing serves /v1/status here
 
         sub._boot()
 
@@ -240,6 +242,7 @@ class TestClusterDirectoryNeverExistsWithoutASidecar:
         setattr_in(monkeypatch, sub, "subprocess.Popen", _FakePopen)
         monkeypatch.setattr(sub, "_read_postmaster_pid", lambda _pgdata: 313131)
         monkeypatch.setattr(sub, "_wait_engine_ready", lambda *_a, **_kw: None)
+        monkeypatch.setattr(sub, "_wait_past_boot_floor", lambda _port: None)  # nothing serves /v1/status here
 
     def test_no_directory_exists_while_queued_for_the_semaphore(
         self, tmp_path, monkeypatch,

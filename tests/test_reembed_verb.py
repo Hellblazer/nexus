@@ -88,7 +88,7 @@ def _engine(plans=None, *, served=None, jobs=None):
     db.served_embedding_models.return_value = served
     plans = plans or {}
 
-    def plan(source, *, target_collection=None):
+    def plan(source, *, target_collection=None, model_version=None):
         out = plans.get(source, _plan())
         if isinstance(out, Exception):
             raise out
@@ -133,7 +133,7 @@ class TestPlanOutput:
         db = _engine({SRC: _plan()})
         cat = FakeCatalog([_row(SRC)], {"docs": "voyage-3"})
         _invoke(runner, db, cat, [SRC, "--to", "voyage-3"])
-        db.reembed_plan.assert_called_once_with(SRC, target_collection="docs__1-1__voyage-3__v1")
+        db.reembed_plan.assert_called_once_with(SRC, target_collection="docs__1-1__voyage-3__v1", model_version=1)
 
     def test_a_bge_target_states_no_cap_and_sends_none(self, runner):
         src = "docs__1-1__voyage-model-a__v1"
@@ -159,7 +159,7 @@ class TestStartBody:
         assert result.exit_code == 0, result.output
         db.reembed_start.assert_called_once_with(
             SRC, target_collection="docs__1-1__voyage-3__v1", token_cap=20_000, keep_source=True,
-            force_delete=True,
+            force_delete=True, model_version=1,
         )
         assert f"started {JOB}" in result.output
 

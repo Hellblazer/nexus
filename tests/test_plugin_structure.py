@@ -464,7 +464,7 @@ def _frontmatter_description(path: Path) -> str | None:
 # dropping out of the walk unnoticed. sn and tool-spill ship none today;
 # prose-edit ships two skills (prose-edit, prose-cut) and one agent.
 _DESCRIPTION_SURFACES: dict[str, tuple[Path, int]] = {
-    "conexus": (PLUGIN_DIR, 68),
+    "conexus": (PLUGIN_DIR, 69),
     "sn": (REPO_ROOT / "sn", 0),
     "tool-spill": (REPO_ROOT / "tool-spill", 0),
     "prose-edit": (REPO_ROOT / "prose-edit", 3),
@@ -1668,7 +1668,7 @@ class TestPluginRootManifest:
 # preamble <name>`` bash injection and $ARGUMENTS parsing that make
 # `/rdr-gate <id>` a real, argument-taking slash command. Deleting the
 # command would break that; deleting the skill would lose the checklist
-# content test_rdr_audit_skill.py pins across both files. nexus-cnzei.6 renamed the skill side instead — same strategy
+# content the deleted test_rdr_audit_skill.py (RDR-258 Phase 6) pinned across both files. nexus-cnzei.6 renamed the skill side instead — same strategy
 # nexus-cnzei.4 already used for the "debug"/"research"/"review" verb
 # skills: conexus/skills/rdr-gate/ -> rdr-gate-checklist/ (and
 # rdr-fix-checklist, rdr-accept-checklist, rdr-audit-checklist), each

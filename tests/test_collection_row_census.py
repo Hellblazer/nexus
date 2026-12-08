@@ -3,8 +3,7 @@
 
 ``nexus.catalog.rdr229.collection_row_census.census`` is pure: it takes the registry rows ``GET /collections/list`` returns
 (every state, tombstones included) and answers the five questions of the bead. The fixtures below hold one row of
-every shape the bead names: a mismatched row, a label clash, a multi-candidate tuple counted with and without the
-grandfathered filter, a ``c123`` name and a dangling tombstone. ``nx catalog collections-census`` makes the one read
+every shape the bead names: a mismatched row, a label clash, a multi-candidate tuple, a ``c123`` name and a dangling tombstone. ``nx catalog collections-census`` makes the one read
 and prints the report; it writes nothing and never walks the catalog.
 """
 from __future__ import annotations
@@ -21,9 +20,9 @@ NOW = "2026-11-20T00:00:00Z"
 
 
 def row(name: str, content_type: str, owner: str, model: str, version: str = "v1", *, lifecycle: str = "live",
-        superseded_by: str = "", grandfathered: bool = False) -> dict:
+        superseded_by: str = "") -> dict:
     return {"name": name, "content_type": content_type, "owner_id": owner, "embedding_model": model,
-            "model_version": version, "legacy_grandfathered": grandfathered, "superseded_by": superseded_by,
+            "model_version": version, "superseded_by": superseded_by,
             "lifecycle_state": lifecycle, "display_name": "", "superseded_at": "", "created_at": "",
             "dimension": 1024, "aspects_enabled": None}
 
@@ -137,47 +136,54 @@ def test_distinct_names_never_clash() -> None:
     assert report([good(), good(version="v2")])["label_clash"] == {"live_names": 2, "clashing_names": 0, "clashes": []}
 
 
-# ── multi-candidate tuples, with and without the grandfathered filter ────────────────────────────────────────────
+# ── multi-candidate tuples (the registry has no grandfathered flag since RDR-229 P4.2) ───────────────────────────────────────────
 
 
-def test_a_tuple_with_two_candidates_is_counted_by_both_forms() -> None:
+def test_a_tuple_with_two_candidates_is_counted() -> None:
     a = good(version="v1")
     b = row("docs__1-2__minilm-l6-v2-384__v2", "docs", "1-2", "minilm-l6-v2-384", "v2")
     r = report([a, b, good("code", "1-3", "bge-base-en-v15-768")])
     mt = r["multi_candidate_tuples"]
-    assert mt["with_grandfathered_filter"]["count"] == 1
-    assert mt["without_grandfathered_filter"]["count"] == 1
-    [t] = mt["with_grandfathered_filter"]["tuples"]
+    assert mt["multi_candidate"]["count"] == 1
+    [t] = mt["multi_candidate"]["tuples"]
     assert t == {"content_type": "docs", "owner_id": "1-2", "embedding_model": "minilm-l6-v2-384",
                  "candidates": [{"name": a["name"], "model_version": "v1"}, {"name": b["name"], "model_version": "v2"}]}
-    assert mt["ambiguous_only_without_the_filter"] == 0
+    for gone in ("with_grandfathered_filter", "without_grandfathered_filter", "ambiguous_only_without_the_filter",
+                 "winner_changes_when_filter_dropped"):
+        assert gone not in mt, f"{gone}: the filter it measured is gone with the column (RDR-229 P4.2)"
 
 
-def test_the_grandfathered_filter_changes_the_count() -> None:
+def test_a_slug_named_row_is_a_candidate_like_any_other() -> None:
     conformant = good()
-    slug = row("legacy-slug", "docs", "1-2", "minilm-l6-v2-384", grandfathered=True)
-    r = report([conformant, slug])
-    mt = r["multi_candidate_tuples"]
-    assert mt["with_grandfathered_filter"]["count"] == 0, "collectionForTuple drops the grandfathered slug today"
-    assert mt["without_grandfathered_filter"]["count"] == 1, "D5 drops that filter, so this tuple becomes ambiguous"
-    assert [c["name"] for c in mt["without_grandfathered_filter"]["tuples"][0]["candidates"]] == [
+    slug = row("legacy-slug", "docs", "1-2", "minilm-l6-v2-384")
+    mt = report([conformant, slug])["multi_candidate_tuples"]
+    assert mt["multi_candidate"]["count"] == 1
+    assert [c["name"] for c in mt["multi_candidate"]["tuples"][0]["candidates"]] == [
         "docs__1-2__minilm-l6-v2-384__v1", "legacy-slug"]
-    assert mt["ambiguous_only_without_the_filter"] == 1
+
+
+def test_a_row_with_no_legacy_key_counts_the_same_as_one_that_still_carries_it() -> None:
+    """The engine sends no legacy_grandfathered key from catalog-054-1 on; a pre-drop engine sent false everywhere
+    and nothing set it true. Neither reads into the report."""
+    bare = [good(version="v1"), good(version="v2"), row("legacy-slug", "docs", "1-2", "minilm-l6-v2-384", "v1")]
+    assert all("legacy_grandfathered" not in r for r in bare), "the fixture is the post-drop row shape"
+    stale = [dict(r, legacy_grandfathered=True) for r in bare]   # what a pre-drop engine's flagged row looked like
+    assert report(bare) == report(stale)
+    assert "legacy_grandfathered" not in json.dumps(report(bare))
 
 
 def test_quarantine_and_tombstoned_rows_are_never_candidates() -> None:
     q = row("quarantine-docs__1-2__minilm-l6-v2-384__v1", "docs", "1-2", "minilm-l6-v2-384", lifecycle="quarantine")
     tomb = row("docs__1-2__minilm-l6-v2-384__v0", "docs", "1-2", "minilm-l6-v2-384", "v0", superseded_by="x")
     r = report([good(), q, tomb])
-    assert r["multi_candidate_tuples"]["with_grandfathered_filter"]["count"] == 0
-    assert r["multi_candidate_tuples"]["without_grandfathered_filter"]["count"] == 0
+    assert r["multi_candidate_tuples"]["multi_candidate"]["count"] == 0
 
 
 def test_a_row_with_an_empty_tuple_component_is_excluded_and_counted() -> None:
     r = report([row("legacy-a", "", "1-2", "minilm-l6-v2-384"), row("legacy-b", "", "1-2", "minilm-l6-v2-384")])
     mt = r["multi_candidate_tuples"]
     assert mt["rows_without_a_complete_tuple"] == 2
-    assert mt["with_grandfathered_filter"]["count"] == 0
+    assert mt["multi_candidate"]["count"] == 0
 
 
 # ── names matching ^c[0-9]+$ ─────────────────────────────────────────────────────────────────────────────────────
@@ -231,7 +237,7 @@ def test_the_full_fixture_reports_all_five_counts() -> None:
     """The five items of the bead in one registry: each count is non-zero, so none can pass vacuously."""
     a = good()
     b = row("docs__1-2__minilm-l6-v2-384__v2", "docs", "1-2", "minilm-l6-v2-384", "v2")
-    slug = row("legacy-slug", "docs", "1-2", "minilm-l6-v2-384", grandfathered=True)
+    slug = row("legacy-slug", "docs", "1-2", "minilm-l6-v2-384")
     mism = row("code__1-3__bge-base-en-v15-768__v1", "docs", "1-3", "bge-base-en-v15-768")
     clash_a = good("rdr", "1-7")
     clash_b = dict(clash_a, owner_id="other")
@@ -240,8 +246,7 @@ def test_the_full_fixture_reports_all_five_counts() -> None:
     r = report([a, b, slug, mism, clash_a, clash_b, minted, dang])
     assert r["row_vs_name"]["content_type"]["mismatch"] == 1
     assert r["label_clash"]["clashing_names"] == 1
-    assert r["multi_candidate_tuples"]["with_grandfathered_filter"]["count"] == 1
-    assert r["multi_candidate_tuples"]["without_grandfathered_filter"]["count"] == 1
+    assert r["multi_candidate_tuples"]["multi_candidate"]["count"] == 1
     assert r["minted_form_names"]["count"] == 1
     assert r["dangling_tombstones"]["dangling"] == 1
 
@@ -315,7 +320,7 @@ def _good_at(created: str, version: str = "v1", **kw) -> dict:
 
 def test_each_candidate_carries_its_model_version() -> None:
     r = report([good(version="v1"), good(version="v3")])
-    cands = r["multi_candidate_tuples"]["with_grandfathered_filter"]["tuples"][0]["candidates"]
+    cands = r["multi_candidate_tuples"]["multi_candidate"]["tuples"][0]["candidates"]
     assert cands == [{"name": "docs__1-2__minilm-l6-v2-384__v1", "model_version": "v1"},
                      {"name": "docs__1-2__minilm-l6-v2-384__v3", "model_version": "v3"}]
 
@@ -325,39 +330,21 @@ def test_a_tuple_tied_at_the_top_version_is_listed_and_a_lower_version_is_not_a_
     b = row("docs__1-2__minilm-l6-v2-384__v2x", "docs", "1-2", "minilm-l6-v2-384", "v2")   # same version, another name
     low = good(version="v1")
     r = report([a, b, low])
-    tied = r["multi_candidate_tuples"]["tied_at_top_version"]["with_grandfathered_filter"]
+    tied = r["multi_candidate_tuples"]["tied_at_top_version"]
     assert tied["count"] == 1
     [t] = tied["tuples"]
     assert t["tied"] == sorted([a["name"], b["name"]]) and low["name"] not in t["tied"]
     assert t["top_version"] == "v2" and t["winner_name_asc"] == a["name"]
     only_versions = report([good(version="v1"), good(version="v2")])
-    assert only_versions["multi_candidate_tuples"]["tied_at_top_version"]["with_grandfathered_filter"]["count"] == 0
+    assert only_versions["multi_candidate_tuples"]["tied_at_top_version"]["count"] == 0
 
 
-def test_the_tie_at_the_top_is_counted_with_and_without_the_grandfathered_filter() -> None:
+def test_a_slug_named_row_ties_a_conformant_one_at_the_top_version() -> None:
     conformant = good()
-    slug = _legacy("legacy-slug", grandfathered=True)
-    r = report([conformant, slug])
-    tied = r["multi_candidate_tuples"]["tied_at_top_version"]
-    assert tied["with_grandfathered_filter"]["count"] == 0
-    assert tied["without_grandfathered_filter"]["count"] == 1
-
-
-def test_a_tuple_whose_winner_changes_when_the_grandfathered_filter_is_dropped_is_listed() -> None:
-    conformant = good(version="v1")          # wins today (only candidate with the filter)
-    slug = _legacy("aaa-slug", grandfathered=True)   # v-less (version 0): loses on version... make it win on version
-    slug["model_version"] = "v1"            # ties at v1, and "aaa-slug" < "docs__..." so NAME ASC picks it once unfiltered
-    r = report([conformant, slug])
-    wc = r["multi_candidate_tuples"]["winner_changes_when_filter_dropped"]
-    assert wc["count"] == 1
-    assert wc["tuples"][0]["winner_with_filter"] == conformant["name"]
-    assert wc["tuples"][0]["winner_without_filter"] == "aaa-slug"
-
-
-def test_a_tuple_of_only_grandfathered_rows_gains_a_winner_and_is_counted_apart() -> None:
-    r = report([_legacy("only-slug", grandfathered=True)])
-    wc = r["multi_candidate_tuples"]["winner_changes_when_filter_dropped"]
-    assert wc["count"] == 0 and wc["tuples_that_only_gain_a_winner"]["count"] == 1
+    slug = _legacy("legacy-slug")
+    tied = report([conformant, slug])["multi_candidate_tuples"]["tied_at_top_version"]
+    assert tied["count"] == 1
+    assert tied["tuples"][0]["tied"] == sorted([conformant["name"], "legacy-slug"])
 
 
 def test_p14_the_created_at_winner_differs_when_the_older_row_has_the_higher_name() -> None:
@@ -366,7 +353,7 @@ def test_p14_the_created_at_winner_differs_when_the_older_row_has_the_higher_nam
     newer = _good_at("2026-06-01T00:00:00Z")
     r = report([older, newer])
     p14 = r["multi_candidate_tuples"]["p14_created_at_tie_break"]
-    assert p14["tied_tuples_with_filter"] == 1
+    assert p14["tied_tuples"] == 1
     d = p14["created_at_winner_differs"]
     assert d["count"] == 1
     [t] = d["tuples"]
@@ -377,7 +364,7 @@ def test_p14_the_created_at_winner_differs_when_the_older_row_has_the_higher_nam
 
 def test_p14_marks_a_legacy_created_at_winner_and_names_its_conformant_sibling() -> None:
     conformant = _good_at("2026-06-01T00:00:00Z", version="v1")
-    legacy = _legacy("legacy-label", "2026-01-01T00:00:00Z", version="v1")   # not grandfathered, non-conformant name
+    legacy = _legacy("legacy-label", "2026-01-01T00:00:00Z", version="v1")   # a non-conformant name
     r = report([conformant, legacy])
     p14 = r["multi_candidate_tuples"]["p14_created_at_tie_break"]
     [t] = p14["created_at_winner_differs"]["tuples"]
@@ -393,7 +380,7 @@ def test_p14_count_is_zero_when_name_and_created_at_agree() -> None:
     second = row("docs__1-2__minilm-l6-v2-384__v1b", "docs", "1-2", "minilm-l6-v2-384", "v1")
     second["created_at"] = "2026-06-01T00:00:00Z"
     p14 = report([first, second])["multi_candidate_tuples"]["p14_created_at_tie_break"]
-    assert p14["tied_tuples_with_filter"] == 1 and p14["created_at_winner_differs"]["count"] == 0
+    assert p14["tied_tuples"] == 1 and p14["created_at_winner_differs"]["count"] == 0
 
 
 def test_p14_flags_tied_candidates_with_no_created_at() -> None:
@@ -404,12 +391,11 @@ def test_p14_flags_tied_candidates_with_no_created_at() -> None:
 
 
 def test_non_conformant_live_names_list_their_attributes_and_flag_the_empty_ones() -> None:
-    r = report([row("legacy-a", "docs", "o", "minilm-l6-v2-384", "v1", grandfathered=True),
-                row("legacy-b", "", "o", "", "", grandfathered=False)])
+    r = report([row("legacy-a", "docs", "o", "minilm-l6-v2-384", "v1"),
+                row("legacy-b", "", "o", "", "")])
     rows = {x["name"]: x for x in r["row_vs_name"]["not_conformant_rows"]}
     assert rows["legacy-a"] == {"name": "legacy-a", "content_type": "docs", "embedding_model": "minilm-l6-v2-384",
-                                "model_version": "v1", "legacy_grandfathered": True, "empty_fields": []}
-    assert rows["legacy-b"]["legacy_grandfathered"] is False
+                                "model_version": "v1", "empty_fields": []}
     assert rows["legacy-b"]["empty_fields"] == ["content_type", "embedding_model", "model_version"]
 
 
@@ -425,7 +411,7 @@ def test_live_rows_with_an_empty_or_malformed_model_version_are_counted_and_labe
 def test_the_text_names_the_new_counts(reader: _Reader) -> None:
     result = CliRunner().invoke(main, ["catalog", "collections-census"])
     assert result.exit_code == 0, result.output
-    for needle in ("tied at the TOP version", "winner changes when the grandfathered filter is dropped",
+    for needle in ("tied at the TOP version", "multi-candidate",
                    "P1.4 TIE-BREAK", "model_version is empty or not v<digits>"):
         assert needle in result.output, needle
 
@@ -457,13 +443,13 @@ def test_two_spellings_of_one_instant_tie_and_fall_to_the_name() -> None:
     rows = [
         {"name": "docs__1-1__minilm-l6-v2-384__v1", "content_type": "docs", "owner_id": "1-1",
          "embedding_model": "minilm-l6-v2-384", "model_version": "v1", "superseded_by": "",
-         "lifecycle_state": "live", "legacy_grandfathered": False, "created_at": "2026-11-20T09:56:57Z"},
+         "lifecycle_state": "live", "created_at": "2026-11-20T09:56:57Z"},
         {"name": "zslug", "content_type": "docs", "owner_id": "1-1",
          "embedding_model": "minilm-l6-v2-384", "model_version": "v1", "superseded_by": "",
-         "lifecycle_state": "live", "legacy_grandfathered": False, "created_at": "2026-11-20 09:56:57+00"},
+         "lifecycle_state": "live", "created_at": "2026-11-20 09:56:57+00"},
     ]
     report = crc.census(rows, tenant_label="t", generated_at="2026-11-20T00:00:00Z")
     p14 = report["multi_candidate_tuples"]["p14_created_at_tie_break"]
-    assert p14["tied_tuples_with_filter"] == 1
+    assert p14["tied_tuples"] == 1
     assert p14["created_at_winner_differs"]["count"] == 0
     assert "codepoint" in p14["switch_condition"]

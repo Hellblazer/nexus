@@ -311,7 +311,13 @@ class MainPciWiringTest {
     @Test
     void theDataMoveReporterStartsAfterTheWorker_closesWithIt_andANoWorkerBootSaysSo() throws Exception {
         String src = code(main());
-        int worker = src.indexOf("var dataMoveWorker = startDataMoveWorker(");
+        // RDR-229 P4.1 (nexus-p2m1x.35): the worker starts inside startDataMoves, with the drop pass, from one build declaration.
+        int started = src.indexOf("var dataMoves = startDataMoves(");
+        int worker = src.indexOf("var dataMoveWorker = dataMoves.worker();");
+        assertThat(started).as("main starts the worker and the drop pass together").isPositive();
+        assertThat(worker).as("and takes the worker from that start").isGreaterThan(started);
+        assertThat(src.indexOf("startDataMoveWorker(", src.indexOf("static DataMoves startDataMoves(")))
+            .as("startDataMoves is what starts the worker").isPositive();
         int reporter = src.indexOf("var moveBootWork = startMoveBootWork(bootWork, dataMoveWorker, adminConnection);");
         int bind = src.indexOf("service.bootWork(bootWork);");
         int block = shutdownSteps(src);
@@ -556,7 +562,8 @@ class MainPciWiringTest {
         assertThat(gate).as("the id-build gate is wired").isPositive();
         assertThat(src.indexOf("var completionCheck = startCompletionBootWork(")).isLessThan(gate);
         String lambda = src.substring(gate, src.indexOf("});", gate));
-        assertThat(lambda).contains("completionCheck.latest()").contains("latest != null").contains("latest.gate2()");
+        assertThat(lambda).as("gate 2 holds now OR gate 3 has latched (P4.0 stage B: the latch implies gates 1 and 2 held, and after P4.1's drops the live gates need not hold)")
+            .contains("completionCheck != null").contains("completionCheck.gate2HoldsOrLatched()").doesNotContain("latest.gate2()");
         assertThat(src.indexOf("pciReconciler.idBuildGate(", gate + 1)).as("wired once").isNegative();
         int retire = src.indexOf("pciReconciler.retireNameIndexesWhen(");
         assertThat(retire).as("the name family retires on the latched gate 3").isPositive();
@@ -698,8 +705,8 @@ class MainPciWiringTest {
         assertThat(noCheck).as("no completion check, no pass: and said so").isNotNegative();
         assertThat(text.substring(noCheck, text.indexOf('}', noCheck))).contains("leaf_index_pass_not_started").contains("return null;");
         assertThat(build).as("the pass is built after the guard").isGreaterThan(noCheck);
-        assertThat(text).as("the gate is the check's latest read; null holds nothing")
-            .contains("completionCheck.latest()").contains("latest != null && latest.gate1()");
+        assertThat(text).as("the gate is gate 1 holding now or gate 3 latched, read from the check; no check holds nothing (the null guard above)")
+            .contains("completionCheck.gate1HoldsOrLatched()").doesNotContain("latest.gate1()");
     }
 
     /** Index just past the string or char literal that opens at {@code start}. */

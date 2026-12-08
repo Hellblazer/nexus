@@ -132,6 +132,8 @@ final class PciCanary implements PciCanarySchedule.Runner {
 
     static final String NO_QUERIES = "no_queries";
     static final String INDEX_NOT_USED = "index_not_used";
+    /** The {@link Result#detail} of an {@link #INDEX_NOT_USED} result whose statement the router sent exact, not the planner away. */
+    static final String ROUTED_EXACT = "routed_exact";
     static final String ERROR = "error";
 
     /**
@@ -239,7 +241,7 @@ final class PciCanary implements PciCanarySchedule.Runner {
                     boolean explain = qi == 0 && ki == 0;
                     Leg leg = statements.hnsw(target, q, PciCanaryPolicy.KS.get(ki), explain);
                     if (leg.routedExact()) {
-                        return notUsed(target, trigger, n, "routed_exact");
+                        return notUsed(target, trigger, n, ROUTED_EXACT);
                     }
                     if (explain) {
                         if (leg.plan() == null) {
@@ -266,7 +268,7 @@ final class PciCanary implements PciCanarySchedule.Runner {
         }
         Result result = verdict(target, trigger, n, queries, scored);
         if (result.state() == State.RED) {
-            diagnose(target, new PciCanaryEfDiagnosis.Evidence(queries, legs, scored, exacts), startedNanos);
+            diagnose(target, new PciCanaryEfDiagnosis.Evidence(queries, legs, scored, exacts), nanos.getAsLong());
         }
         return result;
     }
@@ -282,12 +284,15 @@ final class PciCanary implements PciCanarySchedule.Runner {
         }
         try {
             PciCatalog.Anchor anchor = anchors.apply(target);
-            if (anchor == null || anchor.redUnfixed() == null) {
+            // An index recorded red_unfixed, or one the engine rebuilt at other parameters (nexus-enew7 step 2: its first re-measure
+            // is the after of a before the red_unfixed run gave).
+            if (anchor == null || (anchor.redUnfixed() == null && anchor.buildParams() == null)) {
                 log.info("event=pci_canary_ef_diag_skipped index={} collection={} tenant={} reason={}", target.index(),
                     target.collection(), target.tenant(), anchor == null ? "no_reading" : "not_red_unfixed");
                 return;
             }
-            PciCanaryEfDiagnosis.run(statements, target, evidence, anchor.redUnfixed().queries(), startedNanos, nanos);
+            PciCanaryEfDiagnosis.run(statements, target, evidence,
+                anchor.redUnfixed() == null ? List.of() : anchor.redUnfixed().queries(), startedNanos, nanos);
         } catch (RuntimeException e) {
             log.warn("event=pci_canary_ef_diag_failed index={} collection={} stage=gate error={}", target.index(),
                 target.collection(), describe(e));

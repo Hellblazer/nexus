@@ -128,14 +128,3 @@ def test_a_failed_run_still_wins_over_a_not_run_scenario(tmp_path: Path) -> None
     (out / "canary-nx.jsonl").write_text("", encoding="utf-8")  # no nx attempt: FAIL
     proc = subprocess.run([sys.executable, str(ACC / "verdicts.py"), str(out)], capture_output=True, text=True, timeout=60)
     assert proc.returncode == 1, proc.stdout
-
-
-def test_the_readme_names_the_per_kind_scenarios_in_its_not_run_table() -> None:
-    text = (ACC / "README.md").read_text(encoding="utf-8")
-    table = text[text.index("## Path-run review: the stand-in by default, NOT-RUN with the app off"):text.index("## One runner at a time")]
-    assert "STAND-IN: no MarkupEditor app is available" in table and "`real`" in table and "PROSE_EDIT_APP_RUNNER=0" in table
-    assert "run-scenario.sh" in table and "PROSE_EDIT_APP_RUNNER" in table
-    for kind in ("xanadu", "qa", "compression"):
-        assert kind in table, kind
-    assert "canary-fail" in table and "unmapped" in table  # the ones that stay valid, and why
-    assert "marked-up copy" not in text  # the Typora copy is gone

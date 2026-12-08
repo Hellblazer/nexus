@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+    RDR-229 P4.0 stage B (nexus-p2m1x.34): CREATE INDEX CONCURRENTLY ${index} ON ${schema}.${table} USING hnsw (${column}
+    nexus.vector_cosine_ops) WITH (m = ${m}, ef_construction = ${ef_construction}) WHERE collection_id = '${collection_id}'.
+    PciBuilderSession's BUILD_BY_ID_TEMPLATE byte for byte in what it sets (its %L renders the id as a quoted literal), so a
+    recall or plan test measures the id-predicate index the builder produces on a latched store, the one stage B's id-only
+    search asks for. The name-predicate twin is db.changelog-test-hnsw-index-builder-concurrently.xml. Run through
+    PciBuilderIdIndex#build, which validates the identifiers, the embedding column and the three integers. runInTransaction="false":
+    PostgreSQL refuses CREATE INDEX CONCURRENTLY inside a transaction block. runAlways; bookkeeping in the table shared by the
+    concurrent-index helpers.
+-->
+<databaseChangeLog
+    xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+    xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+        http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-4.4.xsd">
+
+    <changeSet id="hnsw-index-builder-by-id-concurrently" author="nexus-p2m1x.34" runAlways="true" runInTransaction="false">
+        <sql>CREATE INDEX CONCURRENTLY ${index} ON ${schema}.${table} USING hnsw (${column} nexus.vector_cosine_ops) WITH (m = ${m}, ef_construction = ${ef_construction}) WHERE collection_id = '${collection_id}'</sql>
+    </changeSet>
+</databaseChangeLog>

@@ -28,7 +28,7 @@ stuck): older than an hour with no live claim is red; the same backlog with
 claims in flight (`claimed` minus `lapsed` above zero) is a warning, a slow
 drain. An engine without that field (before `engine-service-v0.1.170`) keeps
 the skip, and `tuples.queue_depth` is then the only aspects signal. Subspaces whose
-template disables `take` (`board/<topic>`, `directory/<name>`) are skipped outright —
+template disables `take` (`board/<topic>`) are skipped outright —
 "oldest unclaimed" carries no signal on a read-only template.
 
 **Action**: `nx tuple rd <subspace>` to see what's sitting there, then check
@@ -183,16 +183,19 @@ ORDER BY created_at;
 
 ## Templates change with an engine release, not with a data changeset
 
-The seven templates (`mailbox/<address>`,
-`directory/<name>`, since RDR-211 `board/<topic>`, `queue/<name>`,
+The six templates (`mailbox/<address>`,
+since RDR-211 `board/<topic>`, `queue/<name>`,
 `lock/<resource>`, since RDR-220 `board/ci/<topic>`, and since RDR-235 the
 literal `aspects`) ship as YAML in engine resources
 (`service/src/main/resources/tuples/templates/`), loaded and validated at
 boot; a breach fails boot with the file and field
 named. Changing a template's shape is an engine-release event — the same
-cadence as any other engine change (see `docs/agents/engine-service-release.md`) — never a Liquibase data changeset. Removing a template that has
-live rows needs an explicit data changeset with a migration note; adding
-or widening one does not.
+cadence as any other engine change (see `docs/agents/engine-service-release.md`) — never a Liquibase data changeset. Removing a template whose rows
+lapse by retention (`directory/<name>` left this way, nexus-hczdo.2.1) needs no data
+changeset: the sweep purges a row on `expires_at` alone, and the engine rewrites no
+data at boot. Removing one whose rows would outlive their retention needs an explicit data
+changeset with a migration note (`ledger/<session_id>`, `tuples-012-1`); adding or widening
+one does not.
 
 Each template also carries a doc block: what it is for, who writes and reads it, what its fields and values mean, and a worked example. `nx tuple dictionary [NAME]` prints it next to the live census of that template's subspaces, and the `tuple_registry` MCP tool returns it with `doc=True`. That block is where a template's meaning is written down, mailbox `kind` values included; the skills still restate call shapes beside it.
 

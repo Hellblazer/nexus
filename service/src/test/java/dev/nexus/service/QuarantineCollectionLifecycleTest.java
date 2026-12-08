@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Hal Hildebrand. All rights reserved.
 package dev.nexus.service;
 
+import dev.nexus.service.db.CatalogRepository;
 import dev.nexus.service.db.ChashRepository;
 import dev.nexus.service.db.Chash;
 import dev.nexus.service.vectors.PgVectorRepository;
@@ -37,147 +38,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  * </ul>
  * Real PostgreSQL throughout. Each test works in its own tenant.
  */
-class QuarantineCollectionLifecycleTest extends AtomicWriteTestBase {
-
-    private static final String DELETE_OP = "collection_delete_quarantine";
-    private static final String SIBLING_DELETE_OP = "quarantine_collection_delete";
-    private static final String RETAG_OP = "quarantine_retag";
-
-    private PgVectorRepository vectors;
-    private ChashRepository chashRepo;
-
-    @BeforeAll
-    void wire() {
-        vectors = new PgVectorRepository(tenantScope, embedder, embedder);
-        chashRepo = new ChashRepository(tenantScope);
-    }
-
-    // ── fixtures ─────────────────────────────────────────────────────────────
-
-    private String newTenant() {
-        return "qcl" + seq.incrementAndGet();
-    }
-
-    private String col(String tag) {
-        return "knowledge__" + tag + seq.incrementAndGet() + "__minilm-l6-v2-384__v1";
-    }
-
-    private static String reaperSibling(String origin) {
-        return "quarantine-" + origin;
-    }
-
-    private void register(String tenant, String collection) throws Exception {
-        try (Connection su = pg.createConnection("")) {
-            PgContainerHelper.insertCollection(DSL.using(su, SQLDialect.POSTGRES), tenant, collection);
-        }
-    }
-
-    /**
-     * The sibling the client derives from the origin's catalog ROW: {@code quarantine-<content_type>__<row owner>
-     * __<model>__<version>}. The fixture registry rows carry no model_version, so the name's own version segment
-     * stands in for it, as in {@code QuarantineRestoreIntegrationTest}; the engine matches the sibling by its
-     * registered attributes and never builds this name.
-     */
-    private String rowDerivedSibling(String tenant, String origin) throws Exception {
-        try (Connection su = pg.createConnection("")) {
-            String owner = DSL.using(su, SQLDialect.POSTGRES).select(CATALOG_COLLECTIONS.OWNER_ID)
-                .from(CATALOG_COLLECTIONS)
-                .where(CATALOG_COLLECTIONS.TENANT_ID.eq(tenant).and(CATALOG_COLLECTIONS.NAME.eq(origin)))
-                .fetchOne(0, String.class);
-            assertThat(owner).as("fixture: the origin has a catalog row").isNotNull();
-            String[] seg = origin.split("__");
-            return "quarantine-" + seg[0] + "__" + owner + "__" + seg[2] + "__" + seg[3];
-        }
-    }
-
-    private void setOwner(String tenant, String collection, String owner) throws Exception {
-        try (Connection su = pg.createConnection("")) {
-            int n = DSL.using(su, SQLDialect.POSTGRES).update(CATALOG_COLLECTIONS)
-                .set(CATALOG_COLLECTIONS.OWNER_ID, owner)
-                .where(CATALOG_COLLECTIONS.TENANT_ID.eq(tenant).and(CATALOG_COLLECTIONS.NAME.eq(collection)))
-                .execute();
-            assertThat(n).isEqualTo(1);
-        }
-    }
-
-    /** One quarantined chunk in {@code sibling}; {@code originTag} null means an untagged row (the reaper's older shape). */
-    private String qrow(String tenant, String sibling, String seed, String originTag) throws Exception {
-        String hex = Chash.ofText(sibling + "/" + seed).toHex();
-        var meta = new java.util.LinkedHashMap<String, Object>();
-        meta.put("title", seed);
-        meta.put("quarantined_at", "2026-09-01T00:00:00Z");
-        if (originTag != null) meta.put("origin_collection", originTag);
-        try (Connection su = pg.createConnection("")) {
-            DSLContext ctx = DSL.using(su, SQLDialect.POSTGRES);
-            PgContainerHelper.insertCollection(ctx, tenant, sibling);
-            // RDR-225: the vector is as wide as the sibling's registered model (a sibling registered under
-            // another model, as the other-model case does, is 768-wide).
-            int dim = switch (PgContainerHelper.collectionModel(ctx, tenant, sibling)) {
-                case "minilm-l6-v2-384" -> 384;
-                case "bge-base-en-v15-768" -> 768;
-                default -> 1024;
-            };
-            PgContainerHelper.insertChunks(ctx, tenant, sibling, List.of(hex), List.of(seed + " text"),
-                List.of(new float[dim]), List.of(meta));
-        }
-        return hex;
-    }
-
-    private int count(String tenant, String collection) throws Exception {
-        try (Connection su = pg.createConnection("")) {
-            return DSL.using(su, SQLDialect.POSTGRES).fetchCount(CHUNKS,
-                CHUNKS.TENANT_ID.eq(tenant).and(CHUNKS.COLLECTION.eq(collection)));
-        }
-    }
-
-    private boolean registered(String tenant, String collection) throws Exception {
-        try (Connection su = pg.createConnection("")) {
-            return DSL.using(su, SQLDialect.POSTGRES).fetchExists(CATALOG_COLLECTIONS,
-                CATALOG_COLLECTIONS.TENANT_ID.eq(tenant).and(CATALOG_COLLECTIONS.NAME.eq(collection)));
-        }
-    }
-
-    private String tag(String tenant, String collection, String hex) throws Exception {
-        try (Connection su = pg.createConnection("")) {
-            return DSL.using(su, SQLDialect.POSTGRES)
-                .select(DSL.jsonbGetAttributeAsText(CHUNKS.METADATA, "origin_collection"))
-                .from(CHUNKS)
-                .where(CHUNKS.TENANT_ID.eq(tenant).and(CHUNKS.COLLECTION.eq(collection))
-                    .and(CHUNKS.CHASH.eq(Chash.fromHex(hex).toBytes())))
-                .fetchOne(0, String.class);
-        }
-    }
-
-    private String quarantinedAt(String tenant, String collection, String hex) throws Exception {
-        try (Connection su = pg.createConnection("")) {
-            return DSL.using(su, SQLDialect.POSTGRES)
-                .select(DSL.jsonbGetAttributeAsText(CHUNKS.METADATA, "quarantined_at"))
-                .from(CHUNKS)
-                .where(CHUNKS.TENANT_ID.eq(tenant).and(CHUNKS.COLLECTION.eq(collection))
-                    .and(CHUNKS.CHASH.eq(Chash.fromHex(hex).toBytes())))
-                .fetchOne(0, String.class);
-        }
-    }
-
-    private List<Map<String, Object>> audit(String tenant, String operation) {
-        return repo.listGcAudit(tenant, null, operation, 500, 0);
-    }
-
-    private static Map<String, Object> only(List<Map<String, Object>> rows, String collection) {
-        var hit = rows.stream().filter(r -> collection.equals(r.get("collection"))).toList();
-        assertThat(hit).as("exactly one audit row for " + collection + " in " + rows).hasSize(1);
-        return hit.get(0);
-    }
-
-    @SuppressWarnings("unchecked")
-    private static List<String> chashes(Map<String, Object> row) {
-        return (List<String>) row.get("chashes");
-    }
-
-    @SuppressWarnings("unchecked")
-    private static Map<String, Object> details(Map<String, Object> row) {
-        return (Map<String, Object>) row.get("details");
-    }
+class QuarantineCollectionLifecycleTest extends QuarantineLifecycleFixture {
 
     // ── A: delete of an origin takes its quarantine rows ─────────────────────
 
@@ -399,6 +260,7 @@ class QuarantineCollectionLifecycleTest extends AtomicWriteTestBase {
         register(t, x);
         String reaper = reaperSibling(x);
         String hex = qrow(t, reaper, "kept", x);
+        long originId = registryId(t, x);
 
         Map<String, Integer> counts = repo.deleteCollection(t, x, true);
 
@@ -409,28 +271,33 @@ class QuarantineCollectionLifecycleTest extends AtomicWriteTestBase {
         assertThat(registered(t, x)).as("the origin itself is deleted as before").isFalse();
         assertThat(audit(t, DELETE_OP)).isEmpty();
 
-        // And the default (false) still takes them: the keep is an explicit opt-out.
+        // From gate 3 a quarantine row is its origin's by the origin's registry id (RDR-229 P3.5c), and the same name registered again is a
+        // new row with a new id: the rows tagged for the deleted one are not its, so the default delete of the new row takes none of them.
+        // (They stay reachable as the quarantine collection's own: expiry and delete of the quarantine collection.)
         register(t, x);
+        assertThat(registryId(t, x)).as("setup: the re-registered name has its own id").isNotEqualTo(Long.valueOf(originId));
         Map<String, Integer> second = repo.deleteCollection(t, x, false);
-        assertThat(second.get("quarantine_chunks")).isEqualTo(1);
-        assertThat(count(t, reaper)).isZero();
+        assertThat(second.get("quarantine_chunks")).isZero();
+        assertThat(count(t, reaper)).as("rows tagged for the old id stay").isEqualTo(1);
     }
 
     @Test
     void deleteOfAnOriginWithNoCatalogRowStillTakesTheRowsTaggedForIt() throws Exception {
-        // The production shape (nexus-wbfpw.65's census): the origin has no registry row in any state.
+        // The production shape (nexus-wbfpw.65's census): the origin has no registry row in any state. From gate 3 a quarantined chunk is its
+        // origin's by the origin's registry id, and such a chunk carries the null marker (origin_collection_id: null, RestoreOriginUnregisteredException):
+        // a delete of that label names no id, so it takes none of them and the rows stay quarantined.
         String t = newTenant();
         String dead = col("a3dead");
         String sibling = reaperSibling(col("a3host"));
-        String mine = qrow(t, sibling, "dead-origin", dead);
-        String keep = qrow(t, sibling, "live-origin", col("a3live"));
+        String mine = qrowNullMarked(t, sibling, "dead-origin", dead);
+        String keep = qrowNullMarked(t, sibling, "live-origin", col("a3live"));
 
         Map<String, Integer> counts = repo.deleteCollection(t, dead);
 
-        assertThat(counts.get("quarantine_chunks")).isEqualTo(1);
-        assertThat(count(t, sibling)).isEqualTo(1);
+        assertThat(counts.get("quarantine_chunks")).as("a label with no registry row names no id").isZero();
+        assertThat(count(t, sibling)).as("the rows stay quarantined").isEqualTo(2);
         assertThat(mine).isNotEqualTo(keep);
-        assertThat(only(audit(t, DELETE_OP), sibling).get("chash_count")).isEqualTo(1);
+        assertThat(audit(t, DELETE_OP)).isEmpty();
     }
 
     @Test
@@ -470,6 +337,7 @@ class QuarantineCollectionLifecycleTest extends AtomicWriteTestBase {
         String x = col("a6x");
         register(t, x);
         String sibling = reaperSibling(x);
+        long originId = registryId(t, x);
         int n = dev.nexus.service.db.CatalogRepository.GC_AUDIT_MAX_CHASHES + 1;
         var hexes = new ArrayList<String>(n);
         var texts = new ArrayList<String>(n);
@@ -479,7 +347,7 @@ class QuarantineCollectionLifecycleTest extends AtomicWriteTestBase {
             hexes.add(Chash.ofText(sibling + "/bulk/" + i).toHex());
             texts.add("bulk " + i);
             vecs.add(new float[384]);
-            metas.add(Map.of("origin_collection", x, "quarantined_at", "2026-09-01T00:00:00Z"));
+            metas.add(Map.of("origin_collection", x, "origin_collection_id", originId, "quarantined_at", "2026-09-01T00:00:00Z"));
         }
         try (Connection su = pg.createConnection("")) {
             DSLContext ctx = DSL.using(su, SQLDialect.POSTGRES);
@@ -618,25 +486,30 @@ class QuarantineCollectionLifecycleTest extends AtomicWriteTestBase {
     }
 
     @Test
-    void theChashRenameRetagsWhenTheSourceIsNotALiveRegisteredCollection() throws Exception {
+    void theChashRenameAfterTheCatalogRenameRetagsNothingAgain() throws Exception {
+        // The catalog's one-row rename retags the origin's quarantine rows (one audit row per sibling). The per-store chash rename that follows
+        // finds the registry already renamed and is a no-op: no second retag, no second audit row.
         String t = newTenant();
         String x = col("c4x");
         String y = col("c4y");
-        // x has no registry row (the dead-origin shape); the quarantine rows are all that is left of it.
-        register(t, y);
+        register(t, x);
         String tagged = qrow(t, reaperSibling(x), "chash-tagged", x);
         String untagged = qrow(t, reaperSibling(x), "chash-untagged", null);
+        repo.renameCollection(t, x, y);
+        assertThat(only(audit(t, RETAG_OP), reaperSibling(x)).get("chash_count")).as("setup: the catalog rename retagged both").isEqualTo(2);
 
-        chashRepo.renameCollection(t, x, y);
+        int moved = chashRepo.renameCollection(t, x, y);
 
+        assertThat(moved).isZero();
         assertThat(tag(t, reaperSibling(x), tagged)).isEqualTo(y);
         assertThat(tag(t, reaperSibling(x), untagged)).isEqualTo(y);
-        assertThat(only(audit(t, RETAG_OP), reaperSibling(x)).get("chash_count")).isEqualTo(2);
+        assertThat(audit(t, RETAG_OP)).as("one audit row, the catalog's").hasSize(1);
     }
 
     @Test
-    void theChashRenameDoesNotRetagWhenTheSourceIsStillALiveRegisteredCollection() throws Exception {
-        // A source that is still a live registered collection keeps its quarantine rows.
+    void theChashRenameIsRefusedWhenTheSourceIsStillALiveRegisteredCollection_andLeavesItsQuarantineRows() throws Exception {
+        // A source that is still a live registered collection (the registry has not been renamed) keeps its quarantine rows: the per-store rename
+        // retags nothing on its own and refuses (RenameGuard#requireRegistryRenamed).
         String t = newTenant();
         String x = col("c4lx");
         String y = col("c4ly");
@@ -644,7 +517,12 @@ class QuarantineCollectionLifecycleTest extends AtomicWriteTestBase {
         register(t, y);
         String tagged = qrow(t, reaperSibling(x), "live-tagged", x);
 
-        chashRepo.renameCollection(t, x, y);
+        assertThatThrownBy(() -> chashRepo.renameCollection(t, x, y))
+            .satisfies(e -> {
+                Throwable c = e;
+                while (c != null && !(c instanceof dev.nexus.service.db.RenameNotInRegistryException)) c = c.getCause();
+                assertThat(c).as("refused as a rename the registry has not made: %s", e).isNotNull();
+            });
 
         assertThat(tag(t, reaperSibling(x), tagged)).as("still X's: X is live").isEqualTo(x);
         assertThat(audit(t, RETAG_OP)).isEmpty();
@@ -726,7 +604,10 @@ class QuarantineCollectionLifecycleTest extends AtomicWriteTestBase {
     }
 
     @Test
-    void twinOrigins_renameOfOneDoesNotTagTheOthersUntaggedRows() throws Exception {
+    void twinOrigins_renameOfOneIsRefusedAsASecondLiveHolderOfTheTuple_andTagsNothing() throws Exception {
+        // Two live origins sharing a tuple are a legacy state. The one-row rename keeps the tuple, so renaming either of them would leave z and
+        // the other both live for it: refused (CollectionMint.LiveTupleConflict), and the transaction that was to retag the tagged rows rolls back.
+        // So neither the twin's untagged rows nor x's tagged ones change tag.
         String t = newTenant();
         String x = col("t2x");
         String twin = col("t2twin");
@@ -738,181 +619,35 @@ class QuarantineCollectionLifecycleTest extends AtomicWriteTestBase {
         String mine = qrow(t, derived, "x-tagged", x);
         String ambiguous = qrow(t, derived, "untagged", null);
 
-        repo.renameCollection(t, x, z);
+        assertThatThrownBy(() -> repo.renameCollection(t, x, z))
+            .isInstanceOf(dev.nexus.service.db.CollectionMint.LiveTupleConflict.class);
 
-        assertThat(tag(t, derived, mine)).as("tagged rows follow the rename").isEqualTo(z);
+        assertThat(registered(t, x)).as("the refused rename leaves x in place").isTrue();
+        assertThat(registered(t, z)).isFalse();
+        assertThat(tag(t, derived, mine)).as("the tagged row keeps its tag").isEqualTo(x);
         assertThat(tag(t, derived, ambiguous)).as("an untagged row the twin may own is not given to z").isNull();
     }
 
     @Test
-    void aRenameTombstoneIsNotATwin_soASoleOriginStillClaimsItsUntaggedRows() throws Exception {
-        // After x -> y, x is a superseded tombstone sharing y's attributes. Renaming y on to z must still tag
-        // y's untagged rows: the tombstone is retired, not a second claimant.
+    void aRetiredRowIsNotATwin_soASoleOriginStillClaimsItsUntaggedRows() throws Exception {
+        // x is retired onto y by a supersede (the one-row rename leaves no tombstone), so x is a superseded row sharing y's attributes.
+        // Renaming y on to z must still tag y's untagged rows: the retired row is not a second claimant.
         String t = newTenant();
         String x = col("t3x");
         String y = col("t3y");
         String z = col("t3z");
         register(t, x);
-        setOwner(t, x, "tomb-owner-" + seq.incrementAndGet());
-        repo.renameCollection(t, x, y);
-        assertThat(registered(t, x)).as("fixture: x is left behind as a tombstone").isTrue();
+        String owner = "tomb-owner-" + seq.incrementAndGet();
+        setOwner(t, x, owner);
+        makeTwin(t, x, y);
+        repo.supersedeCollection(t, x, y, null);
+        assertThat(registered(t, x)).as("fixture: x is left behind as a retired row").isTrue();
         String derived = rowDerivedSibling(t, y);
         String untagged = qrow(t, derived, "untagged", null);
 
         repo.renameCollection(t, y, z);
 
         assertThat(tag(t, derived, untagged)).isEqualTo(z);
-    }
-
-    // ── E: the ghost sweep holds an origin whose rows all sit in quarantine ──
-
-    @Test
-    void theGhostSweepHoldsAnOriginWhoseChunksAllSitInQuarantine_andReclaimsItOnceTheyAreGone() throws Exception {
-        String t = newTenant();
-        String x = col("e1x");
-        String plain = col("e1plain");
-        register(t, x);
-        register(t, plain);
-        String sibling = reaperSibling(x);
-        qrow(t, sibling, "tagged", x);
-        qrow(t, sibling, "untagged", null);
-
-        var held = repo.sweepGhostsAndMarkDormant(t);
-
-        assertThat(registered(t, x)).as("an origin with quarantine rows is held, not deleted").isTrue();
-        assertThat(held.ghostNames()).doesNotContain(x);
-        assertThat(held.dormantNames()).as("and not marked dormant").doesNotContain(x);
-        assertThat(registered(t, plain)).as("an empty collection with no quarantine rows is still a ghost").isFalse();
-        assertThat(held.ghostNames()).contains(plain);
-        assertThat(held.quarantineHeld()).as("the origin hold and the sibling hold both report").isEqualTo(2);
-        assertThat(vectors.resolveQuarantineSiblings(t, x)).as("so a restore still has a live origin")
-            .containsExactly(sibling);
-
-        repo.deleteCollection(t, sibling);
-        var after = repo.sweepGhostsAndMarkDormant(t);
-
-        assertThat(registered(t, x)).as("with the rows gone the origin is a ghost again").isFalse();
-        assertThat(after.ghostNames()).contains(x);
-    }
-
-    @Test
-    void theGhostSweepDryRunReportsTheHoldAndChangesNothing() throws Exception {
-        String t = newTenant();
-        String x = col("e2x");
-        register(t, x);
-        qrow(t, reaperSibling(x), "tagged", x);
-
-        var dry = repo.sweepGhostsAndMarkDormant(t, true);
-
-        assertThat(dry.ghostNames()).doesNotContain(x);
-        assertThat(dry.quarantineHeld()).isEqualTo(2);
-        assertThat(registered(t, x)).isTrue();
-    }
-
-    /** "LEVEL message" for every line logged by anything while {@code body} runs. */
-    private static List<String> captureLogs(Runnable body) {
-        ch.qos.logback.classic.Logger root =
-            (ch.qos.logback.classic.Logger) org.slf4j.LoggerFactory.getLogger(org.slf4j.Logger.ROOT_LOGGER_NAME);
-        ch.qos.logback.core.read.ListAppender<ch.qos.logback.classic.spi.ILoggingEvent> logs =
-            new ch.qos.logback.core.read.ListAppender<>();
-        logs.start();
-        root.addAppender(logs);
-        try {
-            body.run();
-            return logs.list.stream().map(e -> e.getLevel() + " " + e.getFormattedMessage()).toList();
-        } finally {
-            root.detachAppender(logs);
-            logs.stop();
-        }
-    }
-
-    // nexus-rf87b: the response carries a count only, so the held origin's name is in the log line.
-    @Test
-    void theGhostSweepLogsTheOriginItHolds_atInfo_withTenantOriginAndDryRun() throws Exception {
-        String t = newTenant();
-        String x = col("e4x");
-        String plain = col("e4plain");
-        register(t, x);
-        register(t, plain);
-        qrow(t, reaperSibling(x), "tagged", x);
-
-        var result = new Object() { Object value; };
-        List<String> logs = captureLogs(() -> result.value = repo.sweepGhostsAndMarkDormant(t));
-
-        assertThat(result.value).isNotNull();
-        assertThat(logs.stream().filter(l -> l.contains("event=ghost_sweep_held_quarantined_origin")
-                && l.contains("tenant=" + t + " ")).toList())
-            .as("one line, for the held origin only: the plain ghost is deleted, not held")
-            .singleElement()
-            .satisfies(l -> assertThat(l)
-                .startsWith("INFO ")
-                .contains("tenant=" + t + " ")
-                .contains("origin=" + x)
-                .contains("dry_run=false"));
-    }
-
-    @Test
-    void theGhostSweepDryRunLogsTheHeldOriginWithDryRunTrue_andACleanSweepLogsNoSuchLine() throws Exception {
-        String t = newTenant();
-        String x = col("e5x");
-        register(t, x);
-        qrow(t, reaperSibling(x), "tagged", x);
-        String quiet = newTenant();
-        register(quiet, col("e5plain"));
-
-        List<String> dry = captureLogs(() -> repo.sweepGhostsAndMarkDormant(t, true));
-        List<String> clean = captureLogs(() -> repo.sweepGhostsAndMarkDormant(quiet));
-
-        assertThat(dry).anyMatch(l -> l.startsWith("INFO ") && l.contains("event=ghost_sweep_held_quarantined_origin")
-            && l.contains("tenant=" + t + " ") && l.contains("origin=" + x) && l.contains("dry_run=true"));
-        assertThat(clean).as("a sweep that holds nothing logs no hold line")
-            .noneMatch(l -> l.contains("event=ghost_sweep_held_quarantined_origin")
-                && l.contains("tenant=" + quiet + " "));
-    }
-
-    @Test
-    void theGhostSweepDoesNotHoldAnOriginForAnotherOriginsRows() throws Exception {
-        String t = newTenant();
-        String x = col("e3x");
-        String other = col("e3other");
-        register(t, x);
-        register(t, other);
-        qrow(t, reaperSibling(other), "others", other);
-
-        var result = repo.sweepGhostsAndMarkDormant(t);
-
-        assertThat(registered(t, x)).as("x has nothing in quarantine: a ghost").isFalse();
-        assertThat(result.ghostNames()).contains(x).doesNotContain(other);
-        assertThat(registered(t, other)).isTrue();
-    }
-
-    @Test
-    void aRenameWithNoQuarantineRowsWritesNoRetagAudit() throws Exception {
-        String t = newTenant();
-        String x = col("c5x");
-        register(t, x);
-
-        repo.renameCollection(t, x, col("c5y"));
-
-        assertThat(audit(t, RETAG_OP)).isEmpty();
-    }
-
-    @Test
-    void aRenameIsTenantScoped() throws Exception {
-        String t = newTenant();
-        String u = newTenant();
-        String x = col("c6x");
-        String y = col("c6y");
-        register(t, x);
-        register(u, x);
-        String sibling = reaperSibling(x);
-        qrow(t, sibling, "t-row", x);
-        String uRow = qrow(u, sibling, "u-row", x);
-
-        repo.renameCollection(t, x, y);
-
-        assertThat(tag(u, sibling, uRow)).as("the other tenant's tag is not this rename's").isEqualTo(x);
-        assertThat(audit(u, RETAG_OP)).isEmpty();
     }
 
     // ── D: a quarantine name is refused where the verbs would move or delete its rows ──────────────────────

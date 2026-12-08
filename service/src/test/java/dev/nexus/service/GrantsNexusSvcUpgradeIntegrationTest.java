@@ -60,6 +60,7 @@ class GrantsNexusSvcUpgradeIntegrationTest {
     private static final String OLD_GRANTS_FILE = "db/old-grants/grants-nexus-svc.xml";
     private static final String DATAMOVES_INCLUDE = "<include file=\"db/changelog/datamoves-001-registry.xml\"/>";
     private static final String REVOKE_MARKER = "-- nexus.data_moves (RDR-246) is admin-connection only: nexus_svc holds NO privilege";
+    private static final String ARMS_REVOKE_MARKER = "-- nexus.irreversible_move_arms (RDR-229 P4.1, vectors-093-1) is operator-connection only: nexus_svc holds NO privilege";
     private static final List<String> DML = List.of("SELECT", "INSERT", "UPDATE", "DELETE");
 
     @TempDir
@@ -84,6 +85,8 @@ class GrantsNexusSvcUpgradeIntegrationTest {
             assertThat(filenames(sctx, GRANTS_ID)).containsExactly(GRANTS_FILE);
             assertThat(hasTablePriv(sctx, "nexus.chunks", "INSERT"))
                 .as("non-vacuity: the old loop granted nexus_svc a sibling table").isTrue();
+            assertThat(hasTablePriv(sctx, "nexus.irreversible_move_arms", "INSERT"))
+                .as("non-vacuity: the old loop granted nexus_svc DML on the arm table, which the upgrade must take back").isTrue();
             // The default ACL is what makes this test a falsifier of the changeset's REVOKE: a table the admin role
             // creates NOW carries nexus_svc DML from the moment it exists, as data_moves will in the upgrade below.
             // (On a fresh walk the default ACL is installed by grants-nexus-svc-1, after data_moves, so the REVOKE
@@ -117,6 +120,12 @@ class GrantsNexusSvcUpgradeIntegrationTest {
             for (String priv : DML) {
                 assertThat(hasTablePriv(sctx, "nexus.data_moves", priv))
                     .as("after the upgrade nexus_svc holds no " + priv + " on nexus.data_moves").isFalse();
+            }
+            assertThat(PgCatalogProbes.relationOwner(sctx, "nexus", "irreversible_move_arms"))
+                .as("non-vacuity: the old walk made the arm table (vectors-093 is not unborn), owned by the migrating role").isEqualTo(ADMIN_ROLE);
+            for (String priv : DML) {
+                assertThat(hasTablePriv(sctx, "nexus.irreversible_move_arms", priv))
+                    .as("after the upgrade nexus_svc holds no " + priv + " on nexus.irreversible_move_arms").isFalse();
             }
             assertThat(hasTablePriv(sctx, "nexus.chunks", "INSERT"))
                 .as("non-vacuity: the loop ran again and still grants a sibling table").isTrue();
@@ -234,8 +243,12 @@ class GrantsNexusSvcUpgradeIntegrationTest {
 
     /** The text of {@link #REVOKE_MARKER} to the end of its DO block, cut out: the changeset as it stood before the REVOKE. */
     static String withoutTheRevoke(String grants) {
-        int from = grants.indexOf(REVOKE_MARKER);
-        assertThat(from).as("the changeset carries the REVOKE block").isPositive();
+        return withoutTheBlock(grants, REVOKE_MARKER);
+    }
+
+    private static String withoutTheBlock(String grants, String marker) {
+        int from = grants.indexOf(marker);
+        assertThat(from).as("the changeset carries the block " + marker).isPositive();
         int opening = grants.indexOf("$$", from);   // the DO block's dollar quote, then its close
         int to = grants.indexOf("$$;\n", opening + 2) + "$$;\n".length();
         return grants.substring(0, from) + grants.substring(to + 1);
@@ -253,6 +266,9 @@ class GrantsNexusSvcUpgradeIntegrationTest {
         // name: datamoves-001 is the registry itself, taken out above; and grants-nexus-svc.xml, which names data_moves in its REVOKE, is the
         // file this test is ABOUT: the test swaps in that file's old text itself below, and the new text is what the upgrade boot applies.
         // The registering includes alone are also read from ShippedMoveRegistrations, which pins what the scan must at least hold.
+        // The scan reads the forward text only: a <rollback> block is not applied by the walk, so a rollback guard that reads the
+        // registry (the P4.1 registration guard of vectors-090 and vectors-093, 6bf12e7560, behind to_regclass) does not make its include
+        // unborn. Read whole, the guard stripped vectors-093 and the old walk made no arm table, which the assertions below need.
         Pattern touchesRegistry = Pattern.compile("\\bdata_moves\\b", Pattern.CASE_INSENSITIVE);
         List<String> stripped = new ArrayList<>();
         Matcher includes = Pattern.compile("<include\\s+file=\"([^\"]+)\"\\s*/>").matcher(master.replaceAll("(?s)<!--.*?-->", ""));
@@ -261,7 +277,7 @@ class GrantsNexusSvcUpgradeIntegrationTest {
             if (file.equals(GRANTS_FILE) || stripped.contains(file)) {
                 continue;
             }
-            if (touchesRegistry.matcher(read(file).replaceAll("(?s)<!--.*?-->", "")).find()) {
+            if (touchesRegistry.matcher(read(file).replaceAll("(?s)<!--.*?-->", "").replaceAll("(?s)<rollback>.*?</rollback>", "")).find()) {
                 stripped.add(file);
             }
         }
@@ -294,6 +310,9 @@ class GrantsNexusSvcUpgradeIntegrationTest {
         // THE RULE for a future changeset (linda 2026-11-24): any changeset whose bodies name collection_id (the column vectors-068 adds)
         // joins this list, because the old walk runs without it; a real upgrade is unaffected (master order applies 068 first). A miss
         // fails the old walk at that changeset, and the non-vacuity assertion below names every entry, so the list cannot shrink unnoticed.
+        //
+        // RDR-229 P4.1 (nexus-p2m1x.35): vectors-090's name-from-id trigger bodies name collection_id, so THE RULE puts it here. The scan
+        // stripped it only through its rollback's registry guard until the scan read the forward text alone.
         for (String unborn : List.of("db/changelog/vectors-068-collection-id-expand.xml",
                 "db/changelog/vectors-069-collection-id-dual-write-functions.xml",
                 "db/changelog/collections-001-tuple-unique-index.xml",
@@ -303,7 +322,8 @@ class GrantsNexusSvcUpgradeIntegrationTest {
                 "db/changelog/vectors-078-rdr229-p35b-readers-continue.xml",
                 "db/changelog/vectors-083-restore-by-origin-id.xml",
                 "db/changelog/vectors-084-rdr229-ann-query-by-id.xml",
-                "db/changelog/vectors-086-reaper-expiry-by-origin-id.xml")) {
+                "db/changelog/vectors-086-reaper-expiry-by-origin-id.xml",
+                "db/changelog/vectors-090-rdr229-p41-name-from-id-triggers.xml")) {
             if (!stripped.contains(unborn)) {
                 stripped.add(unborn);
             }
@@ -319,7 +339,10 @@ class GrantsNexusSvcUpgradeIntegrationTest {
                 "db/changelog/vectors-081-rdr229-validation-bounds.xml",
                 "db/changelog/vectors-083-restore-by-origin-id.xml",
                 "db/changelog/vectors-086-reaper-expiry-by-origin-id.xml",
-                "db/changelog/catalog-052-residue-moves-supersede.xml");
+                "db/changelog/catalog-052-residue-moves-supersede.xml",
+                "db/changelog/vectors-090-rdr229-p41-name-from-id-triggers.xml");
+        assertThat(stripped).as("the arming changeset is born in the old state: its only registry read is its rollback's guard")
+            .doesNotContain("db/changelog/vectors-093-rdr229-p41-arming.xml");
         for (String registering : stripped) {
             String include = "<include file=\"" + registering + "\"/>";
             assertThat(master).as("the master includes " + registering).contains(include);
@@ -336,6 +359,11 @@ class GrantsNexusSvcUpgradeIntegrationTest {
             + "          AND NOT (n.nspname = 'nexus' AND c.relname = 'data_moves')\n";
         assertThat(grants).as("the loop carries the exclusion").contains(exclusion);
         grants = grants.replace(exclusion, "");
+        String armsExclusion = "          -- nexus.irreversible_move_arms (RDR-229 P4.1, vectors-093-1) is operator-connection only: no nexus_svc grant.\n"
+            + "          AND NOT (n.nspname = 'nexus' AND c.relname = 'irreversible_move_arms')\n";
+        assertThat(grants).as("the loop carries the arms exclusion").contains(armsExclusion);
+        grants = grants.replace(armsExclusion, "");
+        grants = withoutTheBlock(grants, ARMS_REVOKE_MARKER);
         grants = withoutTheRevoke(grants);
         // every validCheckSum entry: the old text carried none (the comment above them is outside the checksum)
         int removed = 0;
@@ -347,7 +375,7 @@ class GrantsNexusSvcUpgradeIntegrationTest {
             grants = grants.substring(0, from) + grants.substring(to);
             removed++;
         }
-        assertThat(removed).as("the changeset lists two earlier checksums").isEqualTo(2);
+        assertThat(removed).as("the changeset lists three earlier checksums").isEqualTo(3);
         String root = "<databaseChangeLog\n";
         assertThat(grants).contains(root);
         grants = grants.replace(root, "<databaseChangeLog logicalFilePath=\"" + GRANTS_FILE + "\"\n");

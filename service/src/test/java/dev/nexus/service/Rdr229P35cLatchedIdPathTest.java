@@ -117,13 +117,6 @@ class Rdr229P35cLatchedIdPathTest extends AtomicWriteTestBase {
      */
     @Test
     void aLatchedManifestReplaceWithTheSameRowsOverARenamedCollectionRewritesNothing() throws Exception {
-        Renamed control = renamedCollection();
-        latched.set(false);
-        var controlBefore = tuples(control.doc());
-        gated.writeManifest(TENANT, control.doc(), control.newLabel(), List.of(row(0, control.chash())));
-        assertThat(tuples(control.doc())).as("control, unlatched: the name path sees the old stored name as a difference and rewrites the row")
-            .isNotEqualTo(controlBefore);
-
         Renamed r = renamedCollection();
         var before = tuples(r.doc());
         assertThat(before).as("fixture: one manifest row").hasSize(1);

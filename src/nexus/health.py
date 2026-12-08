@@ -12358,11 +12358,9 @@ def _check_pdf_stub_metadata() -> list[HealthResult]:
     try:
         from nexus.db import make_t3  # noqa: PLC0415 — deferred to avoid circular import
         from nexus.db.limits import MAX_QUERY_RESULTS  # noqa: PLC0415 — deferred, matches make_t3
-
+        from nexus.db.engine_errors.retired_rows import RetiredSkips  # noqa: PLC0415 — deferred, matches make_t3
         t3 = make_t3()
-        # RDR-229 P2.9: the listing row's own content_type picks the collections, never the name. A
-        # quarantine sibling's row carries its origin's content type, so it is left out by its state
-        # (the name test left it out by its ``quarantine-`` prefix).
+        # RDR-229 P2.9: the row's own content_type picks the collections, never the name; a quarantine sibling is left out by its state.
         listing = list(t3.list_collections())
         names = sorted(
             str(c.get("name", "")) for c in listing
@@ -12407,11 +12405,13 @@ def _check_pdf_stub_metadata() -> list[HealthResult]:
 
     from concurrent.futures import ThreadPoolExecutor  # noqa: PLC0415 — only this check fans out
 
+    retired = RetiredSkips("doctor_pdf_stub_metadata")
     def _scan(name: str) -> tuple[str, dict[str, int] | None, _StubScanCoverage]:
         try:
             found, cover = _pdf_stubs_in_collection(t3, name, MAX_QUERY_RESULTS)
             return name, found, cover
         except Exception as exc:  # noqa: BLE001 — one unreadable collection must not hide the rest
+            if retired.refused(name, exc): return name, {}, _StubScanCoverage()  # R7: retired, no live successor: skipped and logged
             _log.debug("doctor_pdf_stub_metadata_collection_failed", collection=name, error=str(exc))
             return name, None, _StubScanCoverage()
 

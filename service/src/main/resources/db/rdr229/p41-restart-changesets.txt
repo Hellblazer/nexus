@@ -1,0 +1,13 @@
+# RDR-229 P4.1 (nexus-p2m1x.35, Phase D, design step 3): the changesets that apply only at a boot AFTER the drop move (rdr229-p41-drop) has completed:
+# step 4's per-table CONTINUE changesets (the 11 non-chunk tables) and step 5's registry changeset. Each has a precondition on the move's completed_at, so it is
+# skipped at every boot before the move and applies at the first boot after it.
+#
+# While the drop move has completed and a listed id is not recorded as applied in databasechangelog (EXECUTED, RERAN or MARK_RAN), the engine's boot_work lists the
+# entry "rdr229-restart", asking for one restart (CompletionBootWork); it leaves the list when the restart has applied them. An empty list asks for nothing:
+# a restart cannot fix a list that is wrong, and a store with no such changeset has nothing pending.
+# The entry asks only while the move completed AFTER this engine started: an engine that booted after the completion already ran Liquibase with the move complete, so a listed
+# changeset still unrecorded then was skipped by another precondition (an onFail CONTINUE skip records nothing) and another restart cannot apply it (CompletionCheck.P41Restart.pending).
+# A listed changeset may skip with MARK_RAN only for a table that does not exist (P41RestartListDerivedTest).
+#
+# Owner: the author of a step-4 or step-5 changeset adds its id here in the same commit (Phase E and F, bob). The one id per line, "#" comments and blank
+# lines skipped, as p35b-continue-changesets.txt.

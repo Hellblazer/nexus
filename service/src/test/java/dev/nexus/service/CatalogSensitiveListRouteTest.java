@@ -283,7 +283,7 @@ class CatalogSensitiveListRouteTest {
             PgContainerHelper.analyzeTable(su, CATALOG_DOCUMENTS);
             PgContainerHelper.setPlannerGuc(su, "enable_seqscan", "off", false);
             var ctx = DSL.using(su, SQLDialect.POSTGRES);
-            var statement = CatalogSensitiveReads.listQuery(ctx, TENANT, 11);
+            var statement = CatalogSensitiveReads.listQuery(ctx, TENANT, 11, dev.nexus.service.db.CollectionKey.of(() -> true));
             String plan = PgContainerHelper.explainPlanInlined(ctx, statement);
             System.out.println("EXPLAIN list (one statement):\n" + plan);
             assertThat(plan).contains("idx_catalog_documents_sensitive_live").contains("WindowAgg");

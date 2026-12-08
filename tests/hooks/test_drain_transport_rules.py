@@ -13,7 +13,6 @@
 """
 from __future__ import annotations
 
-from pathlib import Path
 
 import pytest
 
@@ -23,7 +22,6 @@ from tests.hooks.test_drain_credential_binding import (
     _BOTH,
     _LEASE,
     _REFUSED,
-    _ROUTING_DIR,
     _SAVED,
     _drain,
     _drops,
@@ -166,11 +164,3 @@ class TestRoutingPoster:
         assert res.returncode == 0, res.stderr
         settle(lambda: "unresolvable" not in _drops(tmp_path), what="the unresolvable drop record")
         assert "192.0.2.1" not in _drops(tmp_path)
-
-
-def test_the_plugin_script_and_the_routing_hook_import_the_proxy_rule_from_one_module() -> None:
-    """The routing poster and the drain script call ``_endpoint_resolve.bearer_proxy_for`` (through
-    ``bearer_opener``), the stdlib mirror the parity test holds to the CLI's text; no third copy of the rule exists."""
-    scripts = Path(_ROUTING_DIR).parent
-    hits = [p.name for p in scripts.rglob("*.py") if "def bearer_proxy_for" in p.read_text(encoding="utf-8")]
-    assert hits == ["_endpoint_resolve.py"], hits

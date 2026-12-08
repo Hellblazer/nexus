@@ -23,6 +23,8 @@ import ast
 import json
 import os
 import pathlib
+import subprocess
+import sys
 import tomllib
 from importlib.metadata import version as _dist_version
 from pathlib import Path
@@ -348,9 +350,8 @@ class TestWiring:
     MCP startup, nx doctor. Behavioral tests where cheap; a source census
     holds the full set (same pattern as test_kmo9h_catalog_gate_census)."""
 
-    #: Wiring markers: an entry point counts as wired when it calls either
-    #: the config assembler directly (CLI/init/doctor surfaces) or the MCP
-    #: instructions-channel wrapper (which calls the assembler internally).
+    #: Wiring markers for the surfaces that are not console scripts (the init command body, the doctor check):
+    #: wired when the source calls the config assembler directly or the MCP instructions-channel wrapper.
     _WIRING_MARKERS = ("detect_stranded_install_default", "apply_stranded_notice")
 
     #: Console-script modules with a rationaled exemption from wiring.
@@ -364,27 +365,76 @@ class TestWiring:
     #: cover are the surfaces a person actually starts a session through.
     _CENSUS_EXEMPT = {"nexus._session_end_launcher", "nexus._hook_runtime.entry"}
 
-    def test_every_console_script_entry_is_wired(self) -> None:
-        """Census derived from ``pyproject.toml`` ``[project.scripts]`` — the
-        ground truth for entry points — so a forgotten console script fails
-        here instead of shipping unwired (critique 21029 Critical 2/3: the
-        original hand-typed list silently omitted nx-mcp-catalog, repeating
-        the nexus-4xgfy dual-MCP-entrypoint bug class)."""
+    #: How to start each non-exempt console script and where its stranded notice shows. ``cli`` entries are run
+    #: with ``doctor --help`` and print the banner to stderr; ``mcp`` entries are sent an ``initialize`` and carry it
+    #: in the server ``instructions``. A console script added to pyproject without a row here (or an exemption
+    #: above) fails the test, so a new entry point cannot ship unwired.
+    _DRIVERS = {"nexus.cli:main": "cli", "nexus.mcp.core:main": "mcp", "nexus.mcp.catalog:main": "mcp"}
+
+    #: Runs ``module:function`` with the detector armed (the release constant is None on this release).
+    _DRIVER_SCRIPT = (
+        "import sys, importlib\n"
+        "import nexus.stranded_install as s\n"
+        f"s.LAST_MIGRATION_CAPABLE = {_PIN!r}\n"
+        "mod, fn = sys.argv[1].split(':')\n"
+        "sys.argv = ['nx', *sys.argv[2:]]\n"
+        "getattr(importlib.import_module(mod), fn)()\n"
+    )
+
+    @staticmethod
+    def _console_scripts() -> dict[str, str]:
         pyproject = tomllib.loads((_SRC_ROOT.parent.parent / "pyproject.toml").read_text())
         scripts: dict[str, str] = pyproject["project"]["scripts"]
         assert scripts, "pyproject [project.scripts] disappeared?"
-        for name, target in scripts.items():
-            module = target.split(":")[0]
-            if module in self._CENSUS_EXEMPT:
-                continue
-            rel = module.removeprefix("nexus.").replace(".", "/") + ".py"
-            src = (_SRC_ROOT / rel).read_text()
-            assert any(m in src for m in self._WIRING_MARKERS), (
-                f"console script `{name}` ({rel}) has no stranded-install "
-                f"wiring (nexus-gynt2): every user-facing entry point must "
-                f"call one of {self._WIRING_MARKERS}, or be added to "
-                f"_CENSUS_EXEMPT with a rationale"
-            )
+        return scripts
+
+    def test_every_console_script_has_a_driver_or_an_exemption(self) -> None:
+        """Census derived from ``pyproject.toml`` ``[project.scripts]`` — the ground truth for entry points — so a
+        forgotten console script fails here instead of shipping unwired (critique 21029 Critical 2/3: the original
+        hand-typed list silently omitted nx-mcp-catalog, repeating the nexus-4xgfy dual-MCP-entrypoint bug class)."""
+        unaccounted = {
+            name: target for name, target in self._console_scripts().items()
+            if target.split(":")[0] not in self._CENSUS_EXEMPT and target not in self._DRIVERS
+        }
+        assert not unaccounted, (
+            f"console scripts with no stranded-install driver and no exemption (nexus-gynt2): {unaccounted}; every "
+            "user-facing entry point must show the notice, or be added to _CENSUS_EXEMPT with a rationale"
+        )
+
+    @pytest.mark.parametrize("target", sorted(_DRIVERS))
+    def test_every_console_script_entry_shows_the_stranded_notice(self, target: str, tmp_path: Path) -> None:
+        """Start each console script's real entry on a stranded box (pre-PG ``t2.db`` beside the config, detector
+        armed) and read the notice where a person sees it: the CLI's stderr banner, the MCP servers' ``initialize``
+        ``instructions``. Run as a child process so the entry's own startup path is what answers."""
+        assert target in self._console_scripts().values(), f"{target} is no longer a console script; drop its driver"
+        config = tmp_path / "cfg"
+        config.mkdir()
+        (config / "t2.db").write_bytes(b"x")
+        driver = tmp_path / "drive.py"
+        driver.write_text(self._DRIVER_SCRIPT, encoding="utf-8")
+        env = {
+            **os.environ, "NEXUS_CONFIG_DIR": str(config), "HOME": str(tmp_path), "USERPROFILE": str(tmp_path),
+            "NX_LOCAL_CHROMA_PATH": str(tmp_path / "chroma-none"), "NX_NO_TELEMETRY": "1",
+        }
+        env.pop("NEXUS_CATALOG_PATH", None)
+        if self._DRIVERS[target] == "cli":
+            proc = subprocess.run([sys.executable, "-I", str(driver), target, "doctor", "--help"],
+                                  capture_output=True, text=True, env=env, timeout=120, check=False)
+            assert "[stranded-install]" in proc.stderr, proc.stderr[-2000:]
+            assert f"conexus=={_PIN}" in proc.stderr
+            return
+        initialize = json.dumps({
+            "jsonrpc": "2.0", "id": 1, "method": "initialize",
+            "params": {"protocolVersion": "2025-06-18", "capabilities": {},
+                       "clientInfo": {"name": "stranded-wiring-test", "version": "0"}},
+        }) + "\n"
+        proc = subprocess.run([sys.executable, "-I", str(driver), target], input=initialize,
+                              capture_output=True, text=True, env=env, timeout=120, check=False)
+        replies = [json.loads(line) for line in proc.stdout.splitlines() if line.startswith("{")]
+        assert replies, (proc.stdout[-1000:], proc.stderr[-2000:])
+        instructions = replies[0]["result"].get("instructions", "")
+        assert "STRANDED INSTALL" in instructions, instructions
+        assert f"conexus=={_PIN}" in instructions
 
     @pytest.mark.parametrize("rel", ["commands/init.py", "health.py", "mcp/catalog.py"])
     def test_non_script_surfaces_wire_detector(self, rel: str) -> None:

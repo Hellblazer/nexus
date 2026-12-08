@@ -35,9 +35,7 @@ def backfill_collections_cmd(dry_run: bool) -> None:
     \b
     Walks both T3 (live ChromaDB collections) and the catalog
     documents.physical_collection column, unions the two sets, and
-    registers each name not already in the projection. The projector's
-    is_conformant_collection_name regex decides each row's
-    legacy_grandfathered flag automatically.
+    registers each name not already in the projection.
 
     \b
     Idempotent: re-running adds only the names that appeared since the
@@ -248,9 +246,8 @@ def _registry_row_moved(cat, old_row: dict, new: str) -> bool:
     is_flag=True,
     default=False,
     help="Skip the is_conformant_collection_name gate on the new name. "
-    "The renamed collection still gets a row in the projection but is "
-    "flagged legacy_grandfathered=True. Use only when migrating between "
-    "two grandfathered names (rare).",
+    "The renamed collection still gets a row in the projection. Use only "
+    "when migrating between two names of the older, non-conformant form (rare).",
 )
 def rename_collection_cmd(
     old: str, new: str, dry_run: bool, yes: bool, allow_legacy: bool,
@@ -317,9 +314,14 @@ def rename_collection_cmd(
             f"is an existing collection that has not been registered."
         )
     if old_row.get("superseded_by"):
+        from nexus.db.rows.registry_rows import successor_label  # noqa: PLC0415 — command-local import (RDR-229 P4.1 A8)
+
+        # The engine's retired_no_successor marker is not a label to print as a successor.
+        by = successor_label(old_row)
         raise click.ClickException(
             f"old name {old!r} is already superseded by "
-            f"{old_row['superseded_by']!r}. Refusing to rename a stale entry."
+            f"{by!r}. Refusing to rename a stale entry." if by else
+            f"old name {old!r} is already retired and names no successor. Refusing to rename a stale entry."
         )
 
     # Source-exists check fires BEFORE collision check so an operator
@@ -457,9 +459,8 @@ def rename_collection_cmd(
             # substitute the latter). parse_conformant_collection_name(new)
             # preserves the typed segments exactly like the code this
             # replaces did. The non-conformant (--allow-legacy) branch stays
-            # on bare name-derivation (nexus-cecqy's legacy_grandfathered
-            # flag), matching register_collection's own pre-existing
-            # internal fallback for that shape.
+            # on bare name-derivation, matching register_collection's own
+            # pre-existing internal fallback for that shape.
             from nexus.corpus import ensure_collection_registered  # noqa: PLC0415  — command-local import (nexus.corpus)
             from nexus.catalog.rows.legacy_names import parse_conformant_collection_name  # noqa: PLC0415  — command-local import (nexus.corpus)
             if is_conformant_collection_name(new):

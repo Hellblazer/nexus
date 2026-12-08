@@ -50,7 +50,7 @@ def render_text(rep: dict) -> list[str]:
         lines.append(f"  live names that do not parse (compared on lifecycle only): {rv['name_not_conformant']}")
         _shown(lines, rv["not_conformant_rows"], lambda x: (
             f"{x['name']}: content_type={x['content_type'] or '(empty)'} embedding_model={x['embedding_model'] or '(empty)'} "
-            f"model_version={x['model_version'] or '(empty)'} legacy_grandfathered={x['legacy_grandfathered']}"
+            f"model_version={x['model_version'] or '(empty)'}"
             + (f"  EMPTY: {', '.join(x['empty_fields'])}" if x["empty_fields"] else "")))
     lc2 = rep["label_clash"]
     lines.append(f"2. label clash under a partial UNIQUE on live (tenant_id, name): {lc2['clashing_names']} of "
@@ -58,26 +58,18 @@ def render_text(rep: dict) -> list[str]:
     _shown(lines, lc2["clashes"], lambda x: f"{x['name']} held by {x['rows']} live rows")
     mt = rep["multi_candidate_tuples"]
     lines.append("3. multi-candidate (content_type, owner_id, embedding_model) tuples: "
-                 f"{mt['with_grandfathered_filter']['count']} with the grandfathered filter (today), "
-                 f"{mt['without_grandfathered_filter']['count']} without it (D5); "
-                 f"{mt['ambiguous_only_without_the_filter']} ambiguous only without it; "
+                 f"{mt['multi_candidate']['count']}; "
                  f"{mt['rows_without_a_complete_tuple']} live row(s) with an incomplete tuple")
-    _shown(lines, mt["without_grandfathered_filter"]["tuples"],
+    _shown(lines, mt["multi_candidate"]["tuples"],
            lambda x: f"({x['content_type']}, {x['owner_id']}, {x['embedding_model']}): "
                      + ", ".join(f"{c['name']}@{c['model_version'] or '(empty)'}" for c in x["candidates"]))
-    for label, grp in (("with", mt["tied_at_top_version"]["with_grandfathered_filter"]),
-                       ("without", mt["tied_at_top_version"]["without_grandfathered_filter"])):
-        lines.append(f"   tuples tied at the TOP version {label} the grandfathered filter (settled by NAME ASC): {grp['count']}")
-        _shown(lines, grp["tuples"], lambda x: f"({x['content_type']}, {x['owner_id']}, {x['embedding_model']}) at "
-                                               f"{x['top_version']}: {', '.join(x['tied'])} -> {x['winner_name_asc']}")
-    wc = mt["winner_changes_when_filter_dropped"]
-    lines.append(f"   tuples whose winner changes when the grandfathered filter is dropped (D5): {wc['count']} "
-                 f"({wc['tuples_that_only_gain_a_winner']['count']} more only gain a winner)")
-    _shown(lines, wc["tuples"], lambda x: f"({x['content_type']}, {x['owner_id']}, {x['embedding_model']}): "
-                                          f"{x['winner_with_filter']} -> {x['winner_without_filter']}")
+    grp = mt["tied_at_top_version"]
+    lines.append(f"   tuples tied at the TOP version (settled by NAME ASC): {grp['count']}")
+    _shown(lines, grp["tuples"], lambda x: f"({x['content_type']}, {x['owner_id']}, {x['embedding_model']}) at "
+                                           f"{x['top_version']}: {', '.join(x['tied'])} -> {x['winner_name_asc']}")
     p14 = mt["p14_created_at_tie_break"]
     d = p14["created_at_winner_differs"]
-    lines.append(f"   P1.4 TIE-BREAK: of {p14['tied_tuples_with_filter']} tuple(s) tied at the top version, "
+    lines.append(f"   P1.4 TIE-BREAK: of {p14['tied_tuples']} tuple(s) tied at the top version, "
                  f"created_at-then-NAME picks a different winner than NAME ASC in {d['count']} "
                  f"({p14['created_at_winner_is_legacy_or_nonconformant_count']} of them a legacy or non-conformant "
                  f"created_at winner; {p14['tied_candidates_without_created_at']} tied candidate(s) have no created_at). "
@@ -110,8 +102,8 @@ def collections_census_cmd(tenant_label: str, as_json: bool) -> None:
 
     One read of the collection registry (every state), no write, no catalog walk. Counts: row vs name for
     content_type, embedding_model, model_version and the quarantine lifecycle (owner differences apart); live label
-    clashes; live (content_type, owner_id, embedding_model) tuples with more than one candidate row, with and without
-    the grandfathered filter; live names matching ^c[0-9]+$; and tombstones whose superseded_by names no row.
+    clashes; live (content_type, owner_id, embedding_model) tuples with more than one candidate row and those
+    tied at the top version; live names matching ^c[0-9]+$; and tombstones whose superseded_by names no row.
     """
     from nexus.catalog.rdr229.collection_row_census import census  # noqa: PLC0415 — command-local import deferred to avoid CLI startup cost
     from nexus.commands import catalog as _cat_cmd  # noqa: PLC0415 — module-routed helper access keeps import acyclic + monkeypatch-visible

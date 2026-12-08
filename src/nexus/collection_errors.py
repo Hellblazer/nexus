@@ -11,6 +11,8 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
+from nexus.db.engine_errors.vector_errors import VectorServiceError
+
 
 class SupersededCollectionWriteError(RuntimeError):
     """A write named a collection the catalog has retired (``superseded_by``
@@ -50,6 +52,12 @@ class SupersededCollectionWriteError(RuntimeError):
             if remedy is not None
             else f"Write to {successor!r} instead."
         )
+        from nexus.db.rows.registry_rows import NO_SUCCESSOR_LABEL  # noqa: PLC0415 — deferred: this module stays import-free for the CLI boundary
+
+        if successor == NO_SUCCESSOR_LABEL:
+            # RDR-229 P4.1: the engine's fixed marker for a retired collection that names no live successor; it is not a label.
+            super().__init__(retired_no_successor_message(name))
+            return
         super().__init__(
             f"collection {name!r} was superseded by {successor!r}, so a write to "
             f"{name!r} is refused. {advice}"
@@ -292,3 +300,141 @@ def chunk_key_refusal_report(stats: Mapping[str, Any], total_files: int) -> tupl
         "If the nx client is older than the engine, upgrade it; otherwise report the Warning above."
     )
     return warning, error
+
+
+class RetiredNoSuccessorError(VectorServiceError):
+    """The engine refused a request because it names a collection that was retired and has no live successor (409
+    ``collection_superseded`` with no ``superseded_by``, RDR-229 R7, engine 0.1.202+).
+
+    A retired collection whose successor was deleted names none. Its id was always refused; from this engine a request
+    that names it by LABEL is refused too, where it used to be served from the tombstone with 200. There is nothing live
+    under the label, so nothing can be read from or written to it; the way out is to use a live collection. Never
+    retried.
+
+    It IS a :class:`~nexus.db.engine_errors.vector_errors.VectorServiceError` with ``code`` 409, ``reason`` ``collection_superseded``
+    and the engine's body as ``engine_body``, exactly what the generic 409 raised before this type existed, so every
+    handler written for the engine's 409 (a degrade path, a "collection unreadable" skip) recovers as it did. Only the
+    message is specific. Catch it BEFORE ``VectorServiceError`` where it deserves its own treatment. Exposes ``name`` and
+    ``collection_id`` (None when the engine named none)."""
+
+    def __init__(self, name: str, collection_id: int | None = None, *, engine_body: dict | None = None) -> None:
+        from nexus.db.engine_reasons import COLLECTION_SUPERSEDED_REASON, error_reason  # noqa: PLC0415 — deferred: engine_reasons is a leaf, kept lazy like the others here
+
+        self.name = name
+        self.collection_id = collection_id
+        # The engine's own reason when its body carried one (retired_no_successor, or collection_superseded from the earlier body).
+        super().__init__(
+            retired_no_successor_message(name), code=409,
+            reason=error_reason(engine_body) or COLLECTION_SUPERSEDED_REASON, engine_body=engine_body,
+        )
+
+
+def retired_no_successor_message(name: str) -> str:
+    """The one message for a collection retired with no successor, whichever route or command met it."""
+    return (
+        f"collection {name!r} was retired and has no successor, so there is nothing to read or write under that label. "
+        f"`nx collection list` shows the live collections; to bring its documents back, index their files into a live "
+        f"collection (`nx index md <path>` or `nx index pdf <path>`). `nx index repo` is refused while the repository's "
+        f"own collection is this retired one. Nothing was changed."
+    )
+
+
+def retired_no_successor_error_from_body(status: int | None, body: Any) -> RetiredNoSuccessorError | None:
+    """The typed error for the engine's 409 body that names a retired collection and no successor, else None.
+
+    Keyed on the status, ``reason`` being ``retired_no_successor`` or ``collection_superseded``, a non-empty
+    ``collection``, and NO ``superseded_by`` and NO ``successor_collection_id`` (absent, null or empty): a body that
+    names a successor is :func:`superseded_write_error_from_body`'s, and every other 409 is left to its own handler.
+
+    The one place that reads the engine's RETIRED_NO_SUCCESSOR reason marker (every transport calls this function). An
+    engine that predates the marker sends ``collection_superseded`` with no successor fields; that body is read the same
+    way."""
+    from nexus.db.engine_reasons import COLLECTION_SUPERSEDED_REASON, RETIRED_NO_SUCCESSOR_REASON, error_reason  # noqa: PLC0415 — deferred: this module stays import-free for the CLI boundary
+
+    # The engine's explicit reason (RETIRED_NO_SUCCESSOR_REASON) and the earlier body, which kept collection_superseded with no successor fields.
+    if status != 409 or not isinstance(body, dict) or error_reason(body) not in (COLLECTION_SUPERSEDED_REASON, RETIRED_NO_SUCCESSOR_REASON):
+        return None
+    if body.get("superseded_by") or body.get("successor_collection_id") not in (None, "", 0):
+        return None
+    name = body.get("collection")
+    if not (isinstance(name, str) and name):
+        return None
+    cid = body.get("collection_id")
+    return RetiredNoSuccessorError(
+        name, cid if isinstance(cid, int) and not isinstance(cid, bool) else None, engine_body=body,
+    )
+
+
+#: What each condition of the engine's boot floor waits for, by the value the engine sends in ``missing`` (RDR-229 P4.0).
+_BOOT_FLOOR_WAITS: dict[str, str] = {
+    "gate3_latch": "the engine has not finished moving collections to ids (it waits for its stamp moves and its id indexes)",
+    "name_key_drop_move": "the engine is running its last background step, the name-key drop move",
+    "restart": "the engine needs one restart to apply changes it has not applied yet, and the operator orders it",
+    "p35b_list_missing": "this engine build does not name its pending changes, and a restart does not fix that: upgrade the engine",
+    "readiness_unreadable": "the engine has not read its own migration state yet (it has just started, or the read failed)",
+    "p35c_readers_absent": "this engine's id readers are not present",
+    "pg_background": "the data-move library pg_background is not in this install's PostgreSQL bundle, and the engine's moves over tables whose storage is not empty need it",
+    "data_move_libraries": "the engine could not install its data-move libraries, and its moves over tables whose storage is not empty need them",
+}
+
+
+class EngineBootFloorError(RuntimeError):
+    """The engine is serving migration-only and refused a collection-scoped route (503 ``boot_floor``, RDR-229 P4.0).
+
+    Until gate 3 has latched, the name-key drop move has completed and every P3.5b changeset has applied, the engine runs its
+    moves and refuses every route that reads or writes a collection table; the routes that name no collection keep serving.
+    The 503 rides the clients' gateway retry, so a floor that lifts within seconds is never seen; this is what a floor that
+    outlasts the retry becomes at the CLI boundary: one message that says what the engine waits for and where to look, never a
+    traceback. Exposes ``missing`` (the engine's condition names, in the order it sends them)."""
+
+    def __init__(self, missing: tuple[str, ...]) -> None:
+        self.missing = tuple(missing)
+        waits = "; ".join(_BOOT_FLOOR_WAITS.get(m, m) for m in self.missing) or "its migration state"
+        self.needs_bundle = "pg_background" in self.missing
+        if self.needs_bundle:
+            # waiting does not help: the move that holds the floor cannot run until the bundle has the library
+            tail = (
+                "Waiting does not lift this: refresh the PostgreSQL bundle with `nx upgrade`, which installs one that has the library "
+                "and restarts the engine; `nx doctor` shows where the engine stands."
+            )
+        elif "data_move_libraries" in self.missing:
+            tail = (
+                "Waiting does not lift this. If the library install failed on a lock timeout, restart the engine and it tries again; "
+                "if the engine runs with one database role, give it a separate admin role (NX_DB_ADMIN_URL, NX_DB_ADMIN_USER and NX_DB_ADMIN_PASS, all three). "
+                "`nx doctor` shows why the libraries are not installed."
+            )
+        else:
+            tail = "Run the command again in a minute or two; `nx doctor` shows where the engine stands."
+        super().__init__(
+            "The engine is serving migration-only: collection operations are refused until it finishes its collection migration "
+            f"(RDR-229). Waiting for: {waits}. {tail}"
+        )
+
+
+def boot_floor_error_from_body(status: int | None, body: Any) -> EngineBootFloorError | None:
+    """The typed error for the engine's 503 ``boot_floor`` body, else None.
+
+    Keyed on the status and the body's ``reason`` (an edge's own 503 carries none, and another engine 503 another reason).
+    ``missing`` is read defensively: a body without it is still the floor, with nothing named. Never raises."""
+    from nexus.db.engine_reasons import BOOT_FLOOR_REASON, error_reason  # noqa: PLC0415 — deferred: this module stays import-free for the CLI boundary
+
+    if status != 503 or not isinstance(body, dict) or error_reason(body) != BOOT_FLOOR_REASON:
+        return None
+    raw = body.get("missing")
+    return EngineBootFloorError(tuple(m for m in (raw if isinstance(raw, list) else ()) if isinstance(m, str) and m))
+
+
+def boot_floor_error_from_exception(exc: BaseException) -> EngineBootFloorError | None:
+    """The typed error behind *exc* when it is a client's rendering of the engine's 503 ``boot_floor``, else None.
+
+    Two shapes reach the CLI boundary after the gateway retry gave up: the vector client's ``VectorServiceError`` (``code``,
+    ``engine_body``) and the T2 and catalog clients' ``httpx.HTTPStatusError`` (``response``). Never raises."""
+    body = getattr(exc, "engine_body", None)
+    status = getattr(exc, "code", None)
+    response = getattr(exc, "response", None)
+    if response is not None:
+        try:
+            status, body = response.status_code, response.json()
+        except Exception:  # noqa: BLE001 — an unreadable body is never the floor
+            return None
+    return boot_floor_error_from_body(status, body)

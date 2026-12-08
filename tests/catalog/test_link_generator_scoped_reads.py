@@ -354,9 +354,8 @@ class TestPdfLinker:
 
     def test_relink_changed_pdfs_is_one_prune_call(self, reader, writer) -> None:
         self._pdfs()
-        State.links.append({
-            "from_tumbler": "1.1.2", "to_tumbler": "1.1.1", "link_type": "same-as",
-            "created_by": "content_hash_dedup", "from_span": "", "to_span": "",
+        State.seed_link({
+            "from_tumbler": "1.1.2", "to_tumbler": "1.1.1", "link_type": "same-as", "created_by": "content_hash_dedup",
         })
         State.documents["1.1.2"]["index_content_hash"] = "new-bytes"
         State.requests.clear()

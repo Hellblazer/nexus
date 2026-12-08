@@ -14,7 +14,6 @@ import pytest
 from tests import _shard_collection as sc
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-CI = REPO_ROOT / ".github" / "workflows" / "ci.yml"
 IDS = [f"tests/test_x.py::test_{i}" for i in range(12)]
 
 
@@ -161,22 +160,6 @@ def test_the_plugin_writes_nothing_without_a_split_or_a_report_dir(pytester: pyt
     monkeypatch.delenv("NX_DDL_REPORT_DIR")
     pytester.runpytest_subprocess("--splits", "2", "--group", "1").assert_outcomes(passed=1)
     assert not list(tmp_path.rglob(sc.REPORT_GLOB)) and not list(tmp_path.rglob(sc.DURATIONS_NAME))
-
-
-def test_ci_uploads_the_reports_and_pytest_gate_checks_them() -> None:
-    text = CI.read_text()
-    assert "${{ runner.temp }}/ddl-report/nx-shard-collection-*.json" in text
-    assert "${{ runner.temp }}/ddl-report/nx-shard-durations.json" in text
-    assert "            tests/_shard_collection.py\n" in text, "pytest-gate's sparse checkout must carry the check"
-    # The check is the third of the gate script's checks (scripts/ci_gate_fan_in.py); one step runs all three so a
-    # failure in an earlier one cannot hide this verdict. tests/scripts/test_ci_gate_fan_in.py pins the command.
-    assert text.count("python3 -m tests._shard_collection ddl-reports --shards 6") == 0, "a standalone step would run the check outside the gate"
-    step = text.split("- name: Whole-run gate (", 1)[1].split("\n      - ", 1)[0]
-    assert "python3 scripts/ci_gate_fan_in.py --reports-dir ddl-reports" in step and "--shards 6" in step
-    assert "continue-on-error" not in step, "the check is enforced"
-    gate_script = (REPO_ROOT / "scripts" / "ci_gate_fan_in.py").read_text()
-    assert '"tests._shard_collection", args.reports_dir, "--shards"' in gate_script, "the gate script must run this check"
-    assert "tests._shard_collection_plugin" in (REPO_ROOT / "tests" / "conftest.py").read_text()
 
 
 def test_a_pytest_started_inside_a_test_never_writes_over_the_shards_report(

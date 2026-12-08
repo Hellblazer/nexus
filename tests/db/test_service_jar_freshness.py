@@ -7,6 +7,7 @@ stale-jar detection is verified without building the real 134MB shaded jar.
 from __future__ import annotations
 
 import os
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -28,7 +29,9 @@ def _no_live_build_lease(tmp_path, monkeypatch):
     monkeypatch.setenv("NX_BUILD_LEASE_ROOT", str(tmp_path / "no-lease"))
 
 from tests.db._service_fixture import (
+    _REPO_ROOT,
     _SERVICE_JAR,
+    _SERVICE_SRC_DIRS,
     build_in_progress_reason,
     jar_freshness_skip_reason,
     pg_bin_dir,
@@ -681,26 +684,49 @@ class TestBootCheckHonoursTheLeaseWait:
         assert sf.jar_freshness_skip_reason(tmp_path / "x.jar") == "held"
 
 
-def test_the_freshness_dirs_sit_inside_the_gate_jar_cache_key_paths() -> None:
-    """nexus-fkhd3: the gate-jar cache keys on pom + src/main + mvnw + .mvn only, so a
-    test-only change under service/ is a cache HIT. The mtime freshness check must agree:
-    every directory it watches has to be covered by the key (else an edit there marks the jar
-    stale while the rebuild HITS and hands back the old jar with a fresh mtime), and none of
-    them may be a test tree (else a test-only commit marks the jar stale for nothing)."""
-    import re
+def _gate_jar_key(repo: Path) -> str:
+    """Run the REAL ``gate_jar_cache_key`` over ``repo`` and return the key."""
+    proc = subprocess.run(
+        ["bash", "-c", 'source "$1" && gate_jar_cache_key "$2" 1.0 ""', "_", str(_GATE_JAR_LIB), str(repo)],
+        capture_output=True, text=True, check=True,
+    )
+    return proc.stdout.strip()
 
-    from tests.db._service_fixture import _REPO_ROOT, _SERVICE_SRC_DIRS
 
-    text = (_REPO_ROOT / "scripts" / "lib" / "gate-jar-cache.sh").read_text(encoding="utf-8")
-    m = re.search(r"^GATE_JAR_KEY_PATHS=\(([^)]*)\)", text, re.MULTILINE)
-    assert m, "GATE_JAR_KEY_PATHS is no longer declared in scripts/lib/gate-jar-cache.sh"
-    key_paths = m.group(1).split()
-    assert key_paths and not any("src/test" in k for k in key_paths), key_paths
+@posix_only("drives the bash gate-jar cache")
+def test_an_edit_under_every_freshness_dir_moves_the_gate_jar_cache_key(tmp_path: Path) -> None:
+    """nexus-fkhd3: the mtime freshness check marks the jar stale when a file under any
+    ``_SERVICE_SRC_DIRS`` entry changes; the rebuild then asks the gate-jar cache. If the key
+    ignored one of those dirs the rebuild would HIT and hand back the old jar with a fresh
+    mtime. Compute the real key over a tree holding a file under each watched dir: an edit
+    in any of them must move the key, and a src/test edit must not (a test-only commit is a
+    hit by design)."""
+    repo = tmp_path / "tree"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    files: dict[str, Path] = {}
     for watched in _SERVICE_SRC_DIRS:
-        rel = watched.relative_to(_REPO_ROOT).as_posix()
-        assert "src/test" not in rel, f"{rel}: a test tree marks the jar stale"
-        assert any(rel == k or rel.startswith(k + "/") for k in key_paths), (
-            f"{rel} is watched for jar staleness but is not part of the gate-jar cache key {key_paths}")
+        rel = watched.relative_to(_REPO_ROOT)
+        f = repo / rel / "probe.txt"
+        f.parent.mkdir(parents=True)
+        f.write_text("v1\n", encoding="utf-8")
+        files[rel.as_posix()] = f
+    (repo / "service" / "pom.xml").write_text("<project/>\n", encoding="utf-8")
+    test_file = repo / "service" / "src" / "test" / "java" / "T.java"
+    test_file.parent.mkdir(parents=True)
+    test_file.write_text("v1\n", encoding="utf-8")
+
+    baseline = _gate_jar_key(repo)
+    test_file.write_text("v2 test-only edit\n", encoding="utf-8")
+    assert _gate_jar_key(repo) == baseline, "a src/test edit must not move the key"
+    for rel, f in files.items():
+        f.write_text("v2 edited\n", encoding="utf-8")
+        edited = _gate_jar_key(repo)
+        assert edited != baseline, (
+            f"{rel} is watched for jar staleness but an edit there leaves the gate-jar cache key "
+            "unchanged: a rebuild would hit the cache and return the stale jar")
+        f.write_text("v1\n", encoding="utf-8")
+        assert _gate_jar_key(repo) == baseline
 
 
 # ── nexus-k6zxp: a linked jar shares its mtime across worktrees ───────────────

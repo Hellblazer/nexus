@@ -50,7 +50,8 @@ import java.util.function.Consumer;
  * <p><b>The supporting indexes.</b> Beside the arbiters, the plain (tenant_id, id) indexes that support P3.3a's id-twin foreign keys where no
  * arbiter's leading columns already do: out of the boot walk by linda's ruling (2026-11-22), because an upgrade boot may write at most
  * 64 MiB and the RDR builds no index on a user-data-growing table inside it. The retired queue's applies only where its table exists with
- * its id column. A unique violation can only come from an arbiter.
+ * its id column. Five more are id twins of name indexes that go with their name column at P4.1 (RDR-229 P4.1 step 0, A1): catalog_documents' two partial ones and its full one,
+ * idx_catalog_chunks_collection_id above, and topic_assignments' {@code idx_ta_tenant_by_source_id}, the twin of {@code idx_ta_tenant_by_source}. A unique violation can only come from an arbiter.
  *
  * <p><b>A duplicate is corruption, not data.</b> Before P3.7 each collection name maps to exactly one id and each table's name-keyed unique
  * already forbids the duplicate, so a unique violation (23505) on one of these builds means the table is corrupt. The pass then drops the
@@ -81,13 +82,18 @@ public final class IdUniqueIndexPass implements AutoCloseable {
     /** ASCII "iduqidxp". */
     public static final long LOCK_KEY = 0x6964757169647870L;
 
-    static final String WHAT = "building the unique id indexes the rename's upserts use";
+    static final String WHAT = "building the id indexes the rename's upserts and reads use";
     static final String UNIT = "indexes";
     static final String HELD_ON_STOP = "nothing is lost and nothing is running: this is a standing condition, which a restart does not clear; the corrupt rows "
         + "or the other index are the operator's to repair";
     static final String ON_STOP = "a build in flight keeps running in the database and finishes there; one that is ended is dropped and built again "
         + "by the next engine";
-    static final Duration INITIAL_DELAY = Duration.ofSeconds(30);
+    /**
+     * The first tick runs at once, as a background task (never in the boot path or {@code service.start()}): the pass reads its gate from memory and
+     * opens no connection until gate 2 holds, so an early tick costs nothing, and on a fresh install it is what lets gate 3 latch within seconds
+     * (RDR-229 P4.0). A tick that finds the gate closed looks again after {@link #GATE_POLL}; a tick that ran waits {@link #PERIOD}.
+     */
+    static final Duration GATE_POLL = Duration.ofSeconds(1);
     static final Duration PERIOD = Duration.ofSeconds(60);
     static final Duration BUILD_STATEMENT_TIMEOUT = Duration.ofHours(6);
     static final int DUPLICATES_LOGGED = 5;
@@ -130,6 +136,11 @@ public final class IdUniqueIndexPass implements AutoCloseable {
             return new Spec(table, index, columns, null, false, optional);
         }
 
+        /** A partial supporting index; {@code predicate} is in the form {@code pg_get_expr} deparses it, without the outer parentheses. */
+        static Spec supportWhere(String table, String index, String columns, String predicate) {
+            return new Spec(table, index, columns, predicate, false, false);
+        }
+
         /** The arguments of {@link #BUILD_TEMPLATE}: the UNIQUE keyword, index, schema, table, column list and WHERE clause (constants of this class and {@link ArbiterTwins}). */
         String[] buildArguments() {
             return new String[] {unique ? "UNIQUE " : "", index, SCHEMA, table, columns, predicate == null ? "" : " WHERE " + predicate};
@@ -137,7 +148,7 @@ public final class IdUniqueIndexPass implements AutoCloseable {
     }
 
     /**
-     * The arbiters ({@link ArbiterTwins#builtByThePass}), then the five supporting indexes. The topics and reembed_jobs predicates are exact; the topics one is exactly the upsert's ({@code ON CONFLICT (tenant_id, collection_id, label) WHERE parent_id IS NULL}),
+     * The arbiters ({@link ArbiterTwins#builtByThePass}), then the nine supporting indexes. The topics and reembed_jobs predicates are exact; the topics one is exactly the upsert's ({@code ON CONFLICT (tenant_id, collection_id, label) WHERE parent_id IS NULL}),
      * or PostgreSQL cannot infer the index as its arbiter.
      */
     public static final List<Spec> SPECS = java.util.stream.Stream.concat(
@@ -147,12 +158,31 @@ public final class IdUniqueIndexPass implements AutoCloseable {
         // the RDR's no-index-builds-at-boot rule forbid) that no arbiter already covers with its leading (tenant_id, id) columns:
         // document_aspects, taxonomy_meta and canary_query_ring are covered; topics' arbiter is partial, which IdKeyIndexCensus does not count.
         Spec.support("topic_assignments", "idx_ta_tenant_source_collection_id", "tenant_id, source_collection_id", false),
+        // the id twin of idx_ta_tenant_by_source (tenant_id, assigned_by, source_collection), which goes with the name column at P4.1 step 2 (RDR-229 P4.1 step 0, A1, linda's
+        // ruling 2026-12-05): GET /v1/taxonomy/projection_counts groups the 'projection' rows by collection and reads these three columns only: an index-only scan
+        // here (5.4 ms at 324k rows, tamsin). Without it, once the name index is gone, the read has the foreign key's index above, which leads with tenant_id and so
+        // selects every row of a table one tenant holds: a seq scan (26.4 ms; TopicProjectionCountsPlanIntegrationTest pins both plans). Not a foreign key's supporting
+        // index: the one above is. The pass builds it at run time by CREATE INDEX CONCURRENTLY after boot, with no write lock; gate 3 waits for it; its duration on the
+        // cloud is unmeasured (a Phase R item).
+        Spec.support("topic_assignments", "idx_ta_tenant_by_source_id", "tenant_id, assigned_by, source_collection_id", false),
         Spec.support("topics", "idx_topics_tenant_collection_id", "tenant_id, collection_id", false),
         Spec.support("document_highlights", "idx_doc_highlights_collection_id", "tenant_id, collection_id", false),
         Spec.support("aspect_extraction_queue", "idx_aspect_queue_collection_id", "tenant_id, collection_id", true),
         // the id twin of idx_catalog_chunks_collection (tenant_id, collection) WHERE collection IS NOT NULL, for the R2 anti-join on the
         // id path (linda 2026-11-22); a full index, and gate 3 requires it
-        Spec.support("catalog_document_chunks", "idx_catalog_chunks_collection_id", "tenant_id, collection_id", false))).toList();
+        Spec.support("catalog_document_chunks", "idx_catalog_chunks_collection_id", "tenant_id, collection_id", false),
+        // The id twins of catalog_documents' two partial name indexes (RDR-229 P4.1 step 0, A1; design [53192] section 1: the name indexes idx_catalog_documents_collection_live
+        // (catalog-003) and idx_catalog_documents_sensitive_live (catalog-047) go with physical_collection at P4.1, and the live-document, sensitivity and per-collection
+        // reads need an index on the id). Built here and not by a changeset: catalog_documents grows with user data (RDR-246 rule 2).
+        Spec.supportWhere("catalog_documents", "idx_catalog_documents_collection_id_live", "tenant_id, physical_collection_id", "deleted_at IS NULL"),
+        Spec.supportWhere("catalog_documents", "idx_catalog_documents_collection_id_sensitive_live", "tenant_id, physical_collection_id",
+            "sensitive AND (deleted_at IS NULL)"),
+        // the id twin of idx_catalog_documents_collection (tenant_id, physical_collection; catalog-001), a FULL index with no predicate: the two partial twins above serve
+        // only a read that names deleted_at IS NULL, and three readers do not (critique C1(1), T2 nexus rdr229-p41-a1-twin-critique-2026-12-05): the hard delete of a
+        // collection's documents (CatalogRepository.deleteCollection through CollectionPurgeScope.documents), the one-row rename's source_uri rewrite
+        // (CollectionOneRowRename) and the re-embed source reader's tombstonedShape (ReembedSourceReader). Each reads the id key from gate 3 (CollectionPurgeScope.byId,
+        // PHYSICAL_COLLECTION_ID.eq(id) past the latch, CollectionKey), so with the name index gone with its column they would otherwise scan the tenant's documents.
+        Spec.support("catalog_documents", "idx_catalog_documents_collection_id", "tenant_id, physical_collection_id", false))).toList();
 
     /** Gate 2 of the completion check; production wires the completion reporter's latest read. */
     @FunctionalInterface
@@ -196,6 +226,8 @@ public final class IdUniqueIndexPass implements AutoCloseable {
     /** When the last pass found every index in place; the pass looks again after {@link #RECHECK}. Null when not finished. */
     private Instant finishedAt;
     private ScheduledExecutorService scheduler;
+    /** Called after a tick that built or dropped an index, so the completion check reads again at once (gate 3 waits for these indexes). */
+    private volatile Runnable onBuilt = () -> { };
 
     /** One index's failed builds: how many in a row and when the next may start. */
     private static final class Backoff {
@@ -207,6 +239,14 @@ public final class IdUniqueIndexPass implements AutoCloseable {
         this.admin = Objects.requireNonNull(admin, "admin");
         this.registry = Objects.requireNonNull(registry, "registry");
         this.gate2 = Objects.requireNonNull(gate2, "gate2");
+    }
+
+    /**
+     * Calls {@code listener} (on this pass's thread, never throwing into it) after a tick that built or dropped an index: gate 3 requires these indexes,
+     * and without the call the completion check would read them at its next event or 60 s poll.
+     */
+    public void onBuilt(Runnable listener) {
+        this.onBuilt = Objects.requireNonNull(listener);
     }
 
     /** Test seam: sees each statement just before it is sent. */
@@ -370,15 +410,50 @@ public final class IdUniqueIndexPass implements AutoCloseable {
             t.setDaemon(true);
             return t;
         });
-        scheduler.scheduleWithFixedDelay(() -> {
-            try {
-                runOnce();
-            } catch (VirtualMachineError e) {
-                throw e;
-            } catch (Throwable e) {
-                log.warn("event=id_unique_index_pass_failed cause=\"{}\"", e.toString());
+        scheduler.schedule(this::tick, 0, TimeUnit.MILLISECONDS);
+    }
+
+    /** One scheduled tick, then the next: soon while gate 2 is closed (a memory read), after {@link #PERIOD} otherwise. Never throws into the executor. */
+    private void tick() {
+        Duration next = PERIOD;
+        try {
+            Result r = runOnce();
+            if (r.built() > 0 || r.dropped() > 0) {
+                notifyBuilt();
             }
-        }, INITIAL_DELAY.toSeconds(), PERIOD.toSeconds(), TimeUnit.SECONDS);
+            if (!r.ran() && !gate2Holds()) {
+                next = GATE_POLL;
+            }
+        } catch (VirtualMachineError e) {
+            throw e;
+        } catch (Throwable e) {
+            log.warn("event=id_unique_index_pass_failed cause=\"{}\"", e.toString());
+        }
+        synchronized (this) {
+            if (scheduler != null) {
+                try {
+                    scheduler.schedule(this::tick, next.toMillis(), TimeUnit.MILLISECONDS);
+                } catch (java.util.concurrent.RejectedExecutionException closed) {
+                    // close() shut the scheduler down between the check and the call
+                }
+            }
+        }
+    }
+
+    private boolean gate2Holds() {
+        try {
+            return gate2.holds();
+        } catch (RuntimeException e) {
+            return false;
+        }
+    }
+
+    private void notifyBuilt() {
+        try {
+            onBuilt.run();
+        } catch (RuntimeException e) {
+            log.warn("event=id_unique_index_pass_listener_failed cause=\"{}\"", oneLine(e));
+        }
     }
 
     @Override

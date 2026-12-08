@@ -9,7 +9,9 @@
 # at RDR-208 Phase 3 (bead nexus-galkv.24): the client release that stops
 # sending it (R3, conexus 7.60.0) shipped first, and only this engine
 # release refuses it -- a value the RDR-205 Phase 6 addressing scheme
-# used before session-id addressing existed.
+# used before session-id addressing existed. session was retired the same way at
+# RDR-253 Phase 2 step 7 (bead nexus-hczdo.2.1): conexus 8.6 stopped sending it, a
+# session id is no address (it changes at every /clear), and this engine refuses it.
 name: mailbox/<address>
 
 keys:
@@ -25,7 +27,7 @@ dimensions:
     type: string
   address_kind:
     type: string
-    values: [agent, session, identity]
+    values: [agent, identity]
 
 id_from: keys+nonce
 id_dims:
@@ -41,16 +43,16 @@ retention_seconds: 604800
 doc:
   summary: A per-address inbox for session-to-session and agent-to-agent messages; a sender posts, the addressee claims, acts and acks, and an ack can carry the reply.
   writers:
-    - the mailbox_send MCP tool, which resolves a name to a session id through the directory and mints a fresh nonce per call
+    - the mailbox_send MCP tool, which resolves a seat's name through alias/NAME to an identity id and mints a fresh nonce per call
     - tuple_ack with a reply, which writes the answer into the requester's mailbox in the ack's own transaction
     - tuple_out or nx tuple out directly, for a sender that already knows the address
   readers:
-    - the mailbox-drain hook claims, acks and renders the session's mailbox on every UserPromptSubmit
-    - the session's nexus MCP server waits on mailbox/SESSION_ID and pushes arrivals through the Claude Code channel
+    - the mailbox-drain hook claims, acks and renders the bound identity's mailbox on every UserPromptSubmit
+    - the session's nexus MCP server waits on mailbox/IDENTITY_ID and pushes arrivals through the Claude Code channel
     - nx tuple wait, and tuple_in for a manual claim
   fields:
-    to: the address, a session id, an agent id or an identity id; the same as the subspace's last segment
-    from: the sender's session or agent id; a claim the engine does not check, and mailbox_send fills it in
+    to: the address, an agent id or an identity id; the same as the subspace's last segment
+    from: the sender's identity id or agent id (a session id when the sender is bound to no identity); a claim the engine does not check, and mailbox_send fills it in
     kind:
       request: ask the addressee to do something and reply
       ack: the reply to a request, written by tuple_ack
@@ -58,19 +60,18 @@ doc:
     correlation_id: pairs a reply with its request
     address_kind:
       agent: to is a subagent id
-      session: to is a session id
       identity: to is an identity id, i followed by a number; the mail follows the seat across /clear and restart
   body: free text up to 4096 bytes
   example:
-    subspace: mailbox/00000000-0000-0000-0000-000000000000
+    subspace: mailbox/example-identity
     nonce: 00000000-0000-0000-0000-000000000006
     keys:
-      to: 00000000-0000-0000-0000-000000000000
+      to: example-identity
     dims:
       from: 00000000-0000-0000-0000-000000000001
       kind: request
       correlation_id: req-0001
-      address_kind: session
+      address_kind: identity
     body: Please review the diff on feature/example and reply with the findings.
   see_also:
     - RDR-205

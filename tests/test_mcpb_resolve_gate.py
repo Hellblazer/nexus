@@ -21,6 +21,9 @@ from pathlib import Path
 
 import pytest
 
+from tests._mcpb_pack import RELEASE_JOB_STEP, pack_release, release_job
+from tests._workflow_steps import run_step, step_index
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 #: The fake uv below is a shebang script, which Windows cannot exec (OSError), so the tests that run the gate through
 #: it skip there. The gate itself runs only on Linux (ci.yml's mcpb-resolve-gate job and release.yml's publish job are
@@ -290,14 +293,28 @@ def test_a_missing_uv_is_a_failure_not_a_skip(tmp_path: Path) -> None:
     assert proc.returncode == 1 and "MCPB RESOLVE GATE FAILED" in proc.stdout
 
 
-def test_the_release_workflow_runs_the_gate_before_publishing() -> None:
-    text = (REPO_ROOT / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
-    step = text[text.index("- name: Pack .mcpb Desktop Extension") : text.index("- name: Publish to PyPI")]
-    assert "scripts/check_mcpb_resolve.py" in step
-    assert step.index("scripts/check_mcpb_resolve.py") < step.index("mcpb pack . conexus.mcpb")
-    # The freshly built wheel is what is resolved: the release is not on the index yet.
-    assert "--conexus" in step and "dist/conexus-" in step
-    assert text.index("- name: Build wheel and sdist") < text.index("- name: Pack .mcpb Desktop Extension")
+@pytest.mark.skipif(sys.platform == "win32", reason="the release job is bash on ubuntu-latest")
+def test_the_release_workflow_runs_the_gate_before_packing_and_a_failed_resolve_publishes_nothing(tmp_path: Path) -> None:
+    """A failed resolve must not publish. Run release.yml's own pack step with the gate standing in: handed the
+    freshly built wheel and this release's version (the release is not on the index yet), a passing gate lets the
+    bundle be packed, and a failing one stops the step before ``mcpb pack`` so no bundle exists to publish."""
+    passed, root = pack_release(tmp_path / "pass")
+    assert passed.returncode == 0, (passed.stdout, passed.stderr)
+    call = json.loads((root / "gate-argv.json").read_text())
+    assert call["staged"], "the gate ran before the lock was staged into the bundle"
+    assert call["argv"] == ["--conexus", str(Path("dist") / "conexus-9.9.9-py3-none-any.whl"), "--conexus-version", "9.9.9"]
+    assert (root / "mcpb-dist" / "conexus.mcpb").is_file()
+
+    failed, root = pack_release(tmp_path / "fail", gate_exit=1)
+    assert failed.returncode != 0
+    assert json.loads((root / "gate-argv.json").read_text())["staged"]
+    assert not (root / "mcpb-dist").exists() and not (root / "mcpb" / "conexus.mcpb").exists()
+
+
+def test_the_wheel_the_gate_resolves_is_built_before_the_pack_step() -> None:
+    """The gate resolves ``dist/conexus-<release>-*.whl``, so the build step that makes it must come first."""
+    job = release_job()
+    assert step_index(job, "Build wheel and sdist") < step_index(job, RELEASE_JOB_STEP)
 
 
 # ── the PR-time run (nexus-zzkko) ────────────────────────────────────────────
@@ -345,12 +362,6 @@ def test_ci_runs_the_gate_on_prs_and_develop_pushes() -> None:
     assert job["timeout-minutes"] <= 15
 
 
-def test_ci_gate_resolves_the_checkout_not_a_wheel() -> None:
-    run = _step(_ci_job(), "scripts/check_mcpb_resolve.py")
-    assert "--conexus" not in run["run"], "the PR-time gate resolves the checkout (the default), not a wheel"
-    assert run["if"].strip() == "steps.changes.outputs.mcpb == 'true'"
-
-
 def test_ci_gate_is_path_filtered_on_every_input_of_the_resolve() -> None:
     import yaml
 
@@ -362,14 +373,29 @@ def test_ci_gate_is_path_filtered_on_every_input_of_the_resolve() -> None:
         assert (REPO_ROOT / path).is_file(), f"{path} is in the filter but is not a file: the filter would never fire"
 
 
-def test_ci_gate_fails_loud_on_an_unusable_filter_output() -> None:
-    """The non-vacuity assert: an empty or malformed `mcpb` output must fail the job, never skip the resolve."""
+@pytest.mark.skipif(sys.platform == "win32", reason="the step is bash on ubuntu-latest")
+@pytest.mark.parametrize(("output", "exit_code"), [("true", 0), ("false", 0), ("", 1), ("garbage", 1), ("TRUE", 1)])
+def test_ci_gate_fails_loud_on_an_unusable_filter_output(output: str, exit_code: int) -> None:
+    """The non-vacuity assert: run the guard step's own shell with the filter's `mcpb` output set to each value. An
+    empty or malformed output must fail the job, never skip the resolve under a green check."""
     job = _ci_job()
     check = _step(job, "produced no usable mcpb output")
-    assert "true|false" in check["run"] and "exit 1" in check["run"]
-    assert "if" not in check
+    done = run_step(check, {"steps.changes.outputs.mcpb": output})
+    assert done.returncode == exit_code, (output, done.stdout, done.stderr)
+    if exit_code:
+        assert "::error::" in done.stdout + done.stderr
+    assert "if" not in check, "the guard must run on every push"
     steps = job["steps"]
     assert steps.index(_step(job, "dorny/paths-filter")) < steps.index(check) < steps.index(_step(job, "scripts/check_mcpb_resolve.py"))
+
+
+def test_ci_gate_resolve_and_its_setup_run_only_when_the_filter_fired() -> None:
+    """The resolve step and the setup-uv step it needs are conditional on the filter's `mcpb` output; losing the
+    condition would run the resolve on every PR, and a wrong one would skip it under a green check."""
+    job = _ci_job()
+    want = "steps.changes.outputs.mcpb == 'true'"
+    for needle in ("scripts/check_mcpb_resolve.py", "astral-sh/setup-uv"):
+        assert _step(job, needle).get("if") == want, needle
 
 
 def test_every_checkout_in_ci_is_pinned_to_a_sha() -> None:

@@ -9,8 +9,12 @@ import static dev.nexus.service.jooq.nexus.Tables.CHUNKS;
 
 import dev.nexus.service.datamove.Gate3;
 import org.jooq.Condition;
+import dev.nexus.service.jooq.nexus.tables.CatalogCollections;
 import org.jooq.Field;
+import org.jooq.RenderContext;
+import org.jooq.impl.CustomField;
 import org.jooq.impl.DSL;
+import org.jooq.impl.SQLDataType;
 
 import java.util.Collection;
 
@@ -33,11 +37,22 @@ import java.util.Collection;
  * index a label may be held by a tombstone beside a live row; the reader of that label means the live collection.
  * {@link #is} and {@link #in} agree on that one row per label.
  *
+ * <p><b>Id-only (RDR-229 P4.0 stage B, nexus-p2m1x.34).</b> The name arms of the content tables are gone: every reader of these helpers sees the id
+ * clause whether or not the {@link Gate3} holds, because the boot floor serves no collection route until gate 3 has latched, and P4.1 drops the name
+ * columns these arms read (a statement naming a dropped column fails 42703, a typed reference fails to compile once the classes are regenerated). The
+ * overloads that still take a {@link Gate3} and a name field exist for callers outside this class; they ignore both and are removed with the last such
+ * caller.
+ *
+ * <p><b>Live and tombstone are not that.</b> Whether a registry row is live is decided by {@link RegistryLive} alone (the id alone from the latch, the
+ * two columns before it, because a tombstone whose id the stamp has not reached reads live by the id): {@link #liveFirst(CatalogCollections)},
+ * {@link #successor()} and {@link #successor(Gate3)} render by the database they run against, and a hand-written {@code superseded_by_id IS NULL} anywhere
+ * else is a defect the source scan {@code RegistryLiveSingleDefinitionScanTest} fails on.
+ *
  * <p><b>The gate is the latched, monotone value</b> (linda 2026-11-23): once it holds on an install it never returns to false, so
  * a clause built from it does not have to survive a return to the names. It is still read on every call, never cached here, so
  * the switch needs no restart.
  */
-final class CollectionIdReads {
+public final class CollectionIdReads {
 
     private CollectionIdReads() {
     }
@@ -58,27 +73,29 @@ final class CollectionIdReads {
         return java.util.List.copyOf(CollectionRegistry.labelResolutionOrder());   // the one definition (P3.5a); the alias form below mirrors it
     }
 
-    /** {@link #liveFirst()} over an alias of the registry ({@link CollectionRegistry#labelResolutionOrder()} cannot take one; the two are the same order). Live means not superseded ({@code superseded_by = '' AND superseded_by_id IS NULL}), not {@code lifecycle_state}. */
-    static java.util.List<org.jooq.OrderField<?>> liveFirst(dev.nexus.service.jooq.nexus.tables.CatalogCollections t) {
+    /** {@link #liveFirst()} over an alias of the registry ({@link CollectionRegistry#labelResolutionOrder()} cannot take one; the two are the same order). Live means not superseded ({@link RegistryLive}), not {@code lifecycle_state}. */
+    static java.util.List<org.jooq.OrderField<?>> liveFirst(CatalogCollections t) {
         // every constant inline: a statement that uses this in a jOOQ batch template (CatalogIdStamps.keep inside CatalogMoves.rewrite's batch) must
         // carry no bind value of its own, or the batch's bind() leaves the template's parameters unset ("No value specified for parameter 4")
-        return java.util.List.of(DSL.when(t.SUPERSEDED_BY.eq(DSL.inline("")).and(t.SUPERSEDED_BY_ID.isNull()), DSL.inline(1)).otherwise(DSL.inline(0)).desc(),
+        return java.util.List.of(DSL.when(RegistryLive.of(t), DSL.inline(1)).otherwise(DSL.inline(0)).desc(),
             t.COLLECTION_ID.desc());
     }
 
-    /** {@code nameCol = label} before gate 3; {@code idCol = <the registry id of label>} from gate 3. */
+    /** {@code idCol = <the registry id of label>}: the live row's, else the newest tombstone's. */
+    static Condition is(String tenant, Field<Long> idCol, String label) {
+        return idCol.eq(idOfLabel(tenant, label));
+    }
+
+    /** {@link #is(String, Field, String)}; the gate and the name field are not read (see the class note). */
     static Condition is(Gate3 gate3, String tenant, Field<String> nameCol, Field<Long> idCol, String label) {
-        return gate3.holds() ? idCol.eq(idOfLabel(tenant, label)) : nameCol.eq(label);
+        return is(tenant, idCol, label);
     }
 
     /**
-     * {@code nameCol IN labels} before gate 3; {@code idCol IN (the registry id of each label)} from gate 3, the one row per label
-     * that {@link #is} resolves. An empty list matches nothing, either way.
+     * {@code idCol IN (the registry id of each label)}, the one row per label that {@link #is(String, Field, String)} resolves. An empty list
+     * matches nothing.
      */
-    static Condition in(Gate3 gate3, String tenant, Field<String> nameCol, Field<Long> idCol, Collection<String> labels) {
-        if (!gate3.holds()) {
-            return nameCol.in(labels);
-        }
+    static Condition in(String tenant, Field<Long> idCol, Collection<String> labels) {
         var c = CATALOG_COLLECTIONS.as("cir");
         var order = new java.util.ArrayList<org.jooq.OrderField<?>>();
         order.add(c.NAME.asc());
@@ -88,50 +105,81 @@ final class CollectionIdReads {
             .orderBy(order));
     }
 
-    /** The label a stored row shows: its name column before gate 3; the registry's current name of its id from gate 3 ({@code ''} for no id). */
-    static Field<String> labelOf(Gate3 gate3, Field<String> tenantCol, Field<String> nameCol, Field<Long> idCol) {
-        if (!gate3.holds()) {
-            return nameCol;
-        }
+    /** {@link #in(String, Field, Collection)}; the gate and the name field are not read (see the class note). */
+    static Condition in(Gate3 gate3, String tenant, Field<String> nameCol, Field<Long> idCol, Collection<String> labels) {
+        return in(tenant, idCol, labels);
+    }
+
+    /** The label a stored row shows: the registry's current name of its id ({@code ''} for no id). */
+    static Field<String> labelOf(Field<String> tenantCol, Field<Long> idCol) {
         var c = CATALOG_COLLECTIONS.as("cil");
         return DSL.coalesce(DSL.field(DSL.select(c.NAME).from(c)
             .where(c.TENANT_ID.eq(tenantCol).and(c.COLLECTION_ID.eq(idCol)))), DSL.inline(""));
     }
 
-    /** Two tables name the same collection: {@code a.name = b.name} before gate 3; {@code a.id = b.id} from gate 3. */
+    /** {@link #labelOf(Field, Field)}; the gate and the name field are not read (see the class note). */
+    static Field<String> labelOf(Gate3 gate3, Field<String> tenantCol, Field<String> nameCol, Field<Long> idCol) {
+        return labelOf(tenantCol, idCol);
+    }
+
+    /** Two tables name the same collection: {@code a.id = b.id}. */
+    static Condition same(Field<Long> idA, Field<Long> idB) {
+        return idA.eq(idB);
+    }
+
+    /** {@link #same(Field, Field)}; the gate and the name fields are not read (see the class note). */
     static Condition same(Gate3 gate3, Field<String> nameA, Field<Long> idA, Field<String> nameB, Field<Long> idB) {
-        return gate3.holds() ? idA.eq(idB) : nameA.eq(nameB);
+        return same(idA, idB);
     }
 
     /**
-     * A registry row is live: {@code superseded_by = ''} before gate 3; from gate 3 both columns, {@code superseded_by = '' AND
-     * superseded_by_id IS NULL}, as {@link CollectionIds#live} tests them (a retired tombstone with no successor has the text of its dead
-     * successor and its own id, so each column alone misses one kind of tombstone).
+     * What {@code superseded_by} says on the wire for a retired row that names no live successor (RDR-229 P4.1, linda's Q4 ruling of
+     * 2026-12-05, board ask rdr229-p41-no-successor-label). A fixed marker, not a label: P4.1 drops the stored label text, and the text
+     * of a tombstone whose successor was deleted was a dead successor's label, which a later registration may take. It is NON-EMPTY, so
+     * every released reader of {@code superseded_by} ("a row that names a successor is not live") still reads the row as not live; it is
+     * a printed text that changes (a released client prints it where it printed the dead label).
      */
-    static Condition live(Gate3 gate3, Field<String> supersededBy, Field<Long> supersededById) {
-        return gate3.holds() ? supersededBy.eq("").and(supersededById.isNull()) : supersededBy.eq("");
-    }
-
-    /** A registry row is a tombstone: the negation of {@link #live}. */
-    static Condition tombstoned(Gate3 gate3, Field<String> supersededBy, Field<Long> supersededById) {
-        return gate3.holds() ? supersededById.isNotNull() : supersededBy.ne("");
-    }
+    public static final String NO_SUCCESSOR_LABEL = "retired_no_successor";
 
     /**
-     * The {@code superseded_by} a registry row shows on the wire (RDR-229 Q4: the Phase 3 wire stays byte-identical). Before gate 3
-     * the text column. From gate 3 a tombstone whose successor still exists shows that successor's current label; a live row
-     * ({@code ''}) and a retired tombstone with no successor (its {@code superseded_by_id} is its own {@code collection_id}) show the
-     * stored text, exactly as before.
+     * The {@code superseded_by} a registry row shows on the wire (RDR-229 P4.1 A8, nexus-p2m1x.35; Q4). Before gate 3 the text column. From
+     * gate 3 it is derived from {@code superseded_by_id}: the successor's CURRENT label for a tombstone whose successor row exists;
+     * {@link #NO_SUCCESSOR_LABEL} for a tombstone that names no live successor (its {@code superseded_by_id} is its own
+     * {@code collection_id}, or names no row); the stored text, {@code ''}, for a row with no {@code superseded_by_id} (a live row). A row
+     * that has the id and a stale text shows the label of the id, never the text. Whatever the gate, a database that is id-only
+     * ({@link RegistryLive}) has no column to read and shows the derived label.
      */
-    static Field<String> successor(Gate3 gate3) {
+    public static Field<String> successor(Gate3 gate3) {
         var t = CATALOG_COLLECTIONS;
-        if (!gate3.holds()) {
-            return t.SUPERSEDED_BY;
-        }
         var c = CATALOG_COLLECTIONS.as("cis");
-        return DSL.when(t.SUPERSEDED_BY_ID.isNull().or(t.SUPERSEDED_BY_ID.eq(t.COLLECTION_ID)), t.SUPERSEDED_BY)
-            .otherwise(DSL.coalesce(DSL.field(DSL.select(c.NAME).from(c)
-                .where(c.TENANT_ID.eq(t.TENANT_ID).and(c.COLLECTION_ID.eq(t.SUPERSEDED_BY_ID)))), t.SUPERSEDED_BY));
+        // every constant inlined, so it binds as the id-only form does (the field picks one at render). The marker is the literal of NO_SUCCESSOR_LABEL:
+        // the inline-vs-bind rule admits only literals (the Rdr229P41WireRowsIntegrationTest pins the text)
+        Field<String> gated = !gate3.holds() ? t.SUPERSEDED_BY
+            : DSL.when(t.SUPERSEDED_BY_ID.isNull(), t.SUPERSEDED_BY)
+                .when(t.SUPERSEDED_BY_ID.eq(t.COLLECTION_ID), DSL.inline("retired_no_successor"))
+                .otherwise(DSL.coalesce(DSL.field(DSL.select(c.NAME).from(c)
+                    .where(c.TENANT_ID.eq(t.TENANT_ID).and(c.COLLECTION_ID.eq(t.SUPERSEDED_BY_ID)))), DSL.inline("retired_no_successor")));
+        return byDatabase(gated);
+    }
+
+    /**
+     * {@link #successor(Gate3)} for a reader that holds no gate: the stored column while the database has it beside the id and the latch has not
+     * validated the CHECK, the label derived from the id once the database is id-only ({@link RegistryLive}).
+     */
+    public static Field<String> successor() {
+        return byDatabase(CATALOG_COLLECTIONS.SUPERSEDED_BY);
+    }
+
+    /**
+     * A database whose registry is id-only (the column is gone, or the latch row is there with its CHECK valid: {@link RegistryLive}) has no column to
+     * read, and the id-only form is the only one that can run (RDR-229 P4.0 stage B); {@code gated} otherwise.
+     */
+    private static Field<String> byDatabase(Field<String> gated) {
+        return CustomField.of(DSL.name("superseded_by"), SQLDataType.VARCHAR, ctx -> {
+            if (ctx instanceof RenderContext) {
+                ctx.visit(RegistryLive.readIdOnly(ctx.configuration()) ? CatalogIdOnly.successor() : gated);
+            }
+        });
     }
 
     /**
@@ -143,7 +191,7 @@ final class CollectionIdReads {
      * tombstone's label still conflicts there.
      */
     static Condition liveLabelConflict() {
-        return CATALOG_COLLECTIONS.SUPERSEDED_BY.eq(DSL.inline("")).and(CATALOG_COLLECTIONS.SUPERSEDED_BY_ID.isNull());
+        return RegistryLive.liveArbiter();
     }
 
     /**
@@ -162,7 +210,7 @@ final class CollectionIdReads {
         }
         var c = CATALOG_COLLECTIONS.as("cihx");
         Condition noLiveHolder = DSL.notExists(DSL.selectOne().from(c)
-            .where(c.TENANT_ID.eq(tenant).and(c.COLLECTION_ID.eq(idCol)).and(c.SUPERSEDED_BY_ID.isNull())));
+            .where(c.TENANT_ID.eq(tenant).and(c.COLLECTION_ID.eq(idCol)).and(RegistryLive.of(c))));
         return idCol.eq(idOfLabel(tenant, label)).or(idCol.isNotNull().and(nameCol.eq(label)).and(noLiveHolder));
     }
 
@@ -188,46 +236,46 @@ final class CollectionIdReads {
 
     /** {@code catalog_documents.physical_collection} as a label. */
     static Field<String> docLabel(Gate3 gate3) {
-        return labelOf(gate3, CATALOG_DOCUMENTS.TENANT_ID, CATALOG_DOCUMENTS.PHYSICAL_COLLECTION, CATALOG_DOCUMENTS.PHYSICAL_COLLECTION_ID);
+        return labelOf(CATALOG_DOCUMENTS.TENANT_ID, CATALOG_DOCUMENTS.PHYSICAL_COLLECTION_ID);
     }
 
     /** {@code catalog_documents} rows of the collection {@code label}. */
     static Condition docIs(Gate3 gate3, String tenant, String label) {
-        return is(gate3, tenant, CATALOG_DOCUMENTS.PHYSICAL_COLLECTION, CATALOG_DOCUMENTS.PHYSICAL_COLLECTION_ID, label);
+        return is(tenant, CATALOG_DOCUMENTS.PHYSICAL_COLLECTION_ID, label);
     }
 
     /** {@code catalog_documents} rows of any of the collections {@code labels}. */
     static Condition docIn(Gate3 gate3, String tenant, Collection<String> labels) {
-        return in(gate3, tenant, CATALOG_DOCUMENTS.PHYSICAL_COLLECTION, CATALOG_DOCUMENTS.PHYSICAL_COLLECTION_ID, labels);
+        return in(tenant, CATALOG_DOCUMENTS.PHYSICAL_COLLECTION_ID, labels);
     }
 
     /** {@code catalog_document_chunks.collection} as a label. */
     static Field<String> manifestLabel(Gate3 gate3) {
-        return labelOf(gate3, CATALOG_DOCUMENT_CHUNKS.TENANT_ID, CATALOG_DOCUMENT_CHUNKS.COLLECTION, CATALOG_DOCUMENT_CHUNKS.COLLECTION_ID);
+        return labelOf(CATALOG_DOCUMENT_CHUNKS.TENANT_ID, CATALOG_DOCUMENT_CHUNKS.COLLECTION_ID);
     }
 
     /** {@code catalog_document_chunks} rows of the collection {@code label}. */
     static Condition manifestIs(Gate3 gate3, String tenant, String label) {
-        return is(gate3, tenant, CATALOG_DOCUMENT_CHUNKS.COLLECTION, CATALOG_DOCUMENT_CHUNKS.COLLECTION_ID, label);
+        return is(tenant, CATALOG_DOCUMENT_CHUNKS.COLLECTION_ID, label);
     }
 
     /** {@code catalog_document_chunks} rows of any of the collections {@code labels}. */
     static Condition manifestIn(Gate3 gate3, String tenant, Collection<String> labels) {
-        return in(gate3, tenant, CATALOG_DOCUMENT_CHUNKS.COLLECTION, CATALOG_DOCUMENT_CHUNKS.COLLECTION_ID, labels);
+        return in(tenant, CATALOG_DOCUMENT_CHUNKS.COLLECTION_ID, labels);
     }
 
     /** {@code chunks} rows of the collection {@code label}. */
     static Condition chunksIs(Gate3 gate3, String tenant, String label) {
-        return is(gate3, tenant, CHUNKS.COLLECTION, CHUNKS.COLLECTION_ID, label);
+        return is(tenant, CHUNKS.COLLECTION_ID, label);
     }
 
     /** {@code chunks} rows of any of the collections {@code labels}. */
     static Condition chunksIn(Gate3 gate3, String tenant, Collection<String> labels) {
-        return in(gate3, tenant, CHUNKS.COLLECTION, CHUNKS.COLLECTION_ID, labels);
+        return in(tenant, CHUNKS.COLLECTION_ID, labels);
     }
 
     /** {@code chunks.collection} as a label. */
     static Field<String> chunksLabel(Gate3 gate3) {
-        return labelOf(gate3, CHUNKS.TENANT_ID, CHUNKS.COLLECTION, CHUNKS.COLLECTION_ID);
+        return labelOf(CHUNKS.TENANT_ID, CHUNKS.COLLECTION_ID);
     }
 }

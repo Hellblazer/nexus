@@ -46,6 +46,13 @@ class ReembedRetiredNoSuccessorTest {
         fx.asSuperuser(ctx -> ctx.insertInto(EMBEDDING_PROFILE, EMBEDDING_PROFILE.TENANT_ID, EMBEDDING_PROFILE.CONTENT_TYPE,
                 EMBEDDING_PROFILE.EMBEDDING_MODEL, EMBEDDING_PROFILE.DIMENSION)
             .values(fx.tenant, "knowledge", MINI, 384).onConflictDoNothing().execute());
+        // RDR-229 P4.0 stage B: the store is latched (the one-row rename runs only past the latch, with the name keys dropped)
+        fx.gate3.set(true);
+        fx.renameWindow.set(dev.nexus.service.datamove.RenameReadiness.Missing.NONE);
+        fx.asSuperuser(ctx -> {
+            LatchedRename.latch(ctx, false);   // production shape: the chunk name keys stay until P4.1
+            return null;
+        });
     }
 
     @AfterAll
@@ -93,6 +100,7 @@ class ReembedRetiredNoSuccessorTest {
 
     private static void assertRetiredWithNoSuccessor(Resp r, String retired, String deadLabel) {
         assertThat(r.status()).as(r.body()).isEqualTo(409);
+        assertThat(r.reason()).as("the refusal carries the retired_no_successor reason: %s", r.body()).isEqualTo("retired_no_successor");
         String error = r.json().path("error").asText();
         assertThat(error).as(r.body()).contains("collection " + retired + " was retired and has no successor");
         assertThat(r.body()).as("its own dead label is no successor").doesNotContain(deadLabel);
@@ -102,7 +110,8 @@ class ReembedRetiredNoSuccessorTest {
 
     private static void assertSupersededBodyWithNoSuccessor(Resp r, String retired, long retiredId) {
         assertThat(r.status()).as(r.body()).isEqualTo(409);
-        assertThat(r.reason()).isEqualTo("collection_superseded");
+        assertThat(r.reason()).isEqualTo("retired_no_successor");
+        assertThat(r.json().path("error").asText()).isEqualTo("collection_superseded");
         assertThat(r.json().path("collection").asText()).isEqualTo(retired);
         assertThat(r.json().path("collection_id").asLong(-1)).isEqualTo(retiredId);
         assertThat(r.json().has("superseded_by")).as("no successor fields: %s", r.body()).isFalse();
@@ -171,7 +180,7 @@ class ReembedRetiredNoSuccessorTest {
         assertThat(byId.json().path("successor_collection_id").asLong(-1)).isEqualTo(successorId);
     }
 
-    /** The successor is found by id, so its label is the one it bears now, not the one the tombstone stored. */
+    /** The successor is found by id, so its label is the one it bears now (the one-row rename keeps the id), not the one the tombstone stored. */
     @Test
     void aRetiredSourceWhoseSuccessorWasRenamed_namesTheLiveEndByItsCurrentLabel() {
         String owner = owner();

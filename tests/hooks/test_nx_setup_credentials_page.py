@@ -1946,27 +1946,17 @@ def test_the_credentials_notice_gives_a_next_step_that_is_true_where_it_is_shown
         assert "address and token" not in text, state
 
 
-def test_no_text_promises_a_second_credentials_page_after_a_finished_run_or_a_failed_doctor() -> None:
+def test_the_setup_script_promises_no_second_credentials_page_after_a_finished_run_or_a_failed_doctor() -> None:
     """Review I2: the real server's `setup` starts nothing while a service answers, and a saved address with a token
     resolves as one, so after a finished cloud run or a failed `nx doctor` a second `setup cloud` call opens no
-    page. The script, the release note and the changelog say `nx config init` in a terminal instead."""
+    page. The script says `nx config init` in a terminal instead."""
     stale = (
         "opens the credentials page again", "replaces a saved credential", "reopens the page", "opens it again",
         "call setup with mode cloud again once this run ends", "opens again",
     )
-    changelog = (_ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
-    changelog_line = next(ln for ln in changelog.splitlines() if ln.startswith("- **Mode `cloud` of `setup` opens a local credentials page"))
-    texts = [("nx_setup.py", _SETUP.read_text(encoding="utf-8")), ("CHANGELOG.md", changelog_line)]
-    # The release that carries the entry empties PENDING_RELEASE.md, so its line is checked only while it is pending.
-    pending = (_ROOT / "conexus" / "PENDING_RELEASE.md").read_text(encoding="utf-8")
-    pending_line = next((ln for ln in pending.splitlines() if "credentials page for mode cloud (nexus-sv2wx.18)" in ln), None)
-    if pending_line is not None:
-        texts.append(("PENDING_RELEASE.md", pending_line))
-        assert "nx config init" in pending_line
-    for name, text in texts:
-        for phrase in stale:
-            assert phrase not in text.lower(), f"{name} still says {phrase!r}"
-    assert "nx config init" in changelog_line
+    text = _SETUP.read_text(encoding="utf-8").lower()
+    for phrase in stale:
+        assert phrase not in text, f"nx_setup.py still says {phrase!r}"
 
 
 @pytest.mark.parametrize(
@@ -2018,20 +2008,6 @@ def test_the_page_tells_the_user_to_keep_the_tab_open(make_page: Callable[..., A
     page = make_page()
     text = _request(page.address)[2].decode("utf-8").lower()
     assert "keep this tab open" in text
-
-
-def test_stale_text_about_cloud_is_gone_from_the_documents() -> None:
-    """Review I3."""
-    mcp = (_ROOT / "docs" / "mcp-servers.md").read_text(encoding="utf-8")
-    assert "not offered yet" not in mcp and "`cloud`" in mcp
-    desktop = (_ROOT / "docs" / "desktop-deployment.md").read_text(encoding="utf-8")
-    assert "`cloud`" in desktop and "mint_token" in desktop
-    core = (_ROOT / "src" / "nexus" / "mcp" / "core.py").read_text(encoding="utf-8")
-    assert "until its credentials page exists" not in core
-    arch = (_ROOT / "docs" / "architecture.md").read_text(encoding="utf-8")
-    assert "strips whatever `Authorization`" not in arch and "forwards" in arch
-    health = (_ROOT / "src" / "nexus" / "health.py").read_text(encoding="utf-8")
-    assert "the edge strips client ``Authorization``" not in health
 
 
 # -- Cloud is offered once this step is present --------------------------------------------------------

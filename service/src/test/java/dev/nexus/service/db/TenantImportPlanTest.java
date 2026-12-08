@@ -146,6 +146,40 @@ class TenantImportPlanTest {
     }
 
     @Test
+    void anIdColumnP41MadeNotNullThatAFileFromBeforeP31LacksIsFilledNotRefused() {
+        // RDR-229 P4.1 (P41-A6): the shape P4.1 leaves has no name column and its id twins NOT NULL with no default (catalog_document_chunks in
+        // step 2, taxonomy_meta where the twin is the promoted key in step 4). A file from before P3.1 has no id: RestoreIdFill computes it before
+        // the insert, so the plan lists it as defaulted and does not call it a mismatch. A column the fill does NOT compute stays required.
+        List<Column> older = List.of(new Column("tenant_id", "text"), new Column("collection", "text"));
+        Map<String, List<TargetColumn>> t = Map.of("taxonomy_meta", List.of(new TargetColumn("tenant_id", "text", true, false),
+            new TargetColumn("collection_id", "bigint", true, false), new TargetColumn("note", "text", true, false)));
+        List<Retired> nameGone = List.of(new Retired("taxonomy_meta", "collection", "p41-drop"));
+        Plan plan = TenantImportPlan.analyze(List.of(new FileTable("taxonomy_meta", older)), t, nameGone);
+        assertThat(plan.refusals()).singleElement().asString().contains("taxonomy_meta.note").doesNotContain("collection_id");
+
+        Map<String, List<TargetColumn>> noNote = Map.of("taxonomy_meta", List.of(new TargetColumn("tenant_id", "text", true, false),
+            new TargetColumn("collection_id", "bigint", true, false)));
+        Plan filled = TenantImportPlan.analyze(List.of(new FileTable("taxonomy_meta", older)), noNote, nameGone);
+        assertThat(filled.refusals()).isEmpty();
+        assertThat(filled.tables().get("taxonomy_meta").defaultedColumns()).containsExactly("collection_id");
+    }
+
+    @Test
+    void anIdColumnNeitherItsNameNorItsIdIsInTheFileIsRefusedNotLeftToFailMidLoad() {
+        // RDR-229 P4.1 (P41-A6 fix round): RestoreIdFill skips a pair whose name column and id column are both absent from the file, so a
+        // NOT NULL id twin of such a file is written by nobody and the load fails with 23502 half way. The plan refuses it up front.
+        List<Column> neither = List.of(new Column("tenant_id", "text"));
+        Map<String, List<TargetColumn>> t = Map.of("taxonomy_meta", List.of(new TargetColumn("tenant_id", "text", true, false),
+            new TargetColumn("collection_id", "bigint", true, false)));
+        Plan plan = TenantImportPlan.analyze(List.of(new FileTable("taxonomy_meta", neither)), t, List.of());
+        assertThat(plan.refusals()).singleElement().asString().contains("taxonomy_meta.collection_id");
+
+        List<Column> idOnly = List.of(new Column("tenant_id", "text"), new Column("collection_id", "bigint"));
+        assertThat(TenantImportPlan.analyze(List.of(new FileTable("taxonomy_meta", idOnly)), t, List.of()).refusals())
+            .as("the file's own id column is filled through the map").isEmpty();
+    }
+
+    @Test
     void aKeyColumnTheFileLacksIsRefusedEvenWhenTheTargetWouldDefaultIt() {
         List<Column> noId = new ArrayList<>(MEMORY);
         noId.removeIf(c -> c.name().equals("id"));
@@ -162,6 +196,25 @@ class TenantImportPlanTest {
         assertThat(plan.refusals()).isEmpty();
         assertThat(plan.tables().get("memory").retiredColumns()).containsExactly("legacy_flag");
         assertThat(plan.tables().get("memory").loadColumns()).doesNotContain("legacy_flag");
+    }
+
+    /**
+     * RDR-229 P4.2 (nexus-p2m1x.36), RDR-248 "a migration that drops an exported column states its effect on old backups": a file
+     * written before catalog-054-1 carries {@code catalog_collections.legacy_grandfathered}; the engine that dropped the column
+     * skips that one column, reports it, and loads every other column of the table.
+     */
+    @Test
+    void anOldBundlesLegacyGrandfatheredColumnIsSkippedByTheShippedRetiredList() {
+        List<Column> registry = List.of(new Column("tenant_id", "text"), new Column("name", "text"),
+            new Column("content_type", "text"), new Column("legacy_grandfathered", "boolean"));
+        List<Column> now = registry.stream().filter(c -> !c.name().equals("legacy_grandfathered")).toList();
+        Map<String, List<TargetColumn>> t = new LinkedHashMap<>();
+        t.put("catalog_collections", target(now));
+        Plan plan = TenantImportPlan.analyze(List.of(new FileTable("catalog_collections", registry)), t, TenantExport.RETIRED);
+        assertThat(plan.refusals()).as("an old backup is not refused for the dropped column").isEmpty();
+        assertThat(plan.tables().get("catalog_collections").retiredColumns()).containsExactly("legacy_grandfathered");
+        assertThat(plan.tables().get("catalog_collections").loadColumns()).containsExactly("tenant_id", "name", "content_type");
+        assertThat(TenantExport.RETIRED).contains(new Retired("catalog_collections", "legacy_grandfathered", "catalog-054-1"));
     }
 
     @Test

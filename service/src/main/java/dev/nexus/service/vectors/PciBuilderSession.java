@@ -105,6 +105,17 @@ public final class PciBuilderSession {
     static final int LOGIN_TIMEOUT_SECONDS = 30;
 
     private static final String BUILD_LOCK_TIMEOUT = "0";
+
+    /**
+     * The remedy's {@code ALTER INDEX ... SET (m, ef_construction)} takes an AccessExclusiveLock on the index (pgvector registers both
+     * reloptions with that lock mode), which waits behind every running search and holds back every new one while it waits. Under
+     * {@link #BUILD_LOCK_TIMEOUT} (no timeout) it would wait for the longest reader, so it has a short one of its own, and a timeout is
+     * a {@link DdlOutcome#BUSY}, tried again later.
+     */
+    static final String ALTER_LOCK_TIMEOUT = "2s";
+
+    /** {@code lock_not_available}, {@code deadlock_detected}, {@code serialization_failure}. */
+    private static final java.util.Set<String> REBUILD_BUSY_STATES = java.util.Set.of("55P03", "40P01", "40001");
     private static final String DROP_LOCK_TIMEOUT = "5s";
     private static final String COMMENT_LOCK_TIMEOUT = "5s";
     private static final String VACUUM_LOCK_TIMEOUT = "5s";
@@ -133,6 +144,13 @@ public final class PciBuilderSession {
 
     /** RDR-230: the old index serves until the swap, and the swap keeps its name. */
     private static final String REINDEX_TEMPLATE = "REINDEX INDEX CONCURRENTLY %I.%I";
+
+    /**
+     * nexus-enew7: the index's own HNSW options, which a {@code REINDEX} reads from the index it replaces. {@code %s} takes two
+     * integers {@link PciCatalog.BuildParams} has already range-checked.
+     */
+    private static final String ALTER_BUILD_OPTIONS_TEMPLATE =
+        "ALTER INDEX %I.%I SET (m = %s, ef_construction = %s)";
 
     /** RDR-230: reaps the leaf's dead tuples after a bulk delete; {@code ANALYZE} refreshes its statistics. */
     private static final String VACUUM_TEMPLATE = "VACUUM (ANALYZE) %I.%I";
@@ -188,7 +206,12 @@ public final class PciBuilderSession {
          * says nothing about the statement: the same build may succeed on the next pass, so a caller that backs off
          * failing builds must not charge it.
          */
-        CONNECTION_LOST
+        CONNECTION_LOST,
+        /**
+         * The remedy's rebuild lost to a lock timeout, a deadlock or a serialization failure (nexus-enew7): the statement did not
+         * run, and says nothing about the index. Only {@link Pass#rebuildAt} returns it.
+         */
+        BUSY
     }
 
     private final String url;
@@ -627,7 +650,11 @@ public final class PciBuilderSession {
                 log.warn("event=pci_ddl_rejected op=build reason=name_shape name={}", name);
                 return DdlOutcome.REJECTED;
             }
-            return run("build", BUILD_LOCK_TIMEOUT, owner.buildStatementTimeout, name, leaf, () -> {
+            // RDR-229 P4.1 A3b (nexus-p2m1x.35): the name-predicate build names the leaf's name column, which P4.1 step 2 drops. It keys on
+            // whether the column EXISTS on the leaf, read from the catalog on this session just before the statement: absent, the build is
+            // refused here and nothing is sent, instead of sent to fail with 42703 and be counted and backed off as a failed build.
+            java.util.function.Supplier<DdlOutcome> nameColumnCheck = collectionId != null ? () -> null : () -> nameColumnAbsent(leaf);
+            return run("build", BUILD_LOCK_TIMEOUT, owner.buildStatementTimeout, name, leaf, nameColumnCheck, () -> {
                 String sql = collectionId == null
                     ? render(BUILD_TEMPLATE, name, leaf.schema(), leaf.name(), column, collection)
                     : render(BUILD_BY_ID_TEMPLATE, name, leaf.schema(), leaf.name(), column, Long.toString(collectionId));
@@ -942,6 +969,35 @@ public final class PciBuilderSession {
         }
 
         /**
+         * nexus-enew7, remedy A: rebuild {@code index} at {@code params}. {@code ALTER INDEX ... SET (m, ef_construction)}
+         * changes the index's options, then {@code REINDEX INDEX CONCURRENTLY} builds the replacement from them (a REINDEX
+         * takes the options of the index it replaces) and swaps it in under the same name, as {@link #reindex} does: the old
+         * graph serves until the swap. Only an index {@link #ownsForReindex} accepts is touched. If the REINDEX fails after the
+         * ALTER, the options stand with no {@code build} recorded in the anchor (the anchor does not read reloptions; only the
+         * remedy's own successful rebuild records them), and the next REINDEX builds at them. {@link PciRedRemedy#decide} then
+         * rebuilds at the target again.
+         */
+        public DdlOutcome rebuildAt(PciCatalog.Leaf leaf, PciCatalog.Index index, PciCatalog.BuildParams params) {
+            if (ended != null) {
+                return ended;
+            }
+            Objects.requireNonNull(leaf, "leaf");
+            Objects.requireNonNull(index, "index");
+            Objects.requireNonNull(params, "params");
+            if (!ownsForReindex(leaf, index)) {
+                log.warn("event=pci_ddl_rejected op=rebuild reason=not_builders_index name={} parsed={} valid={}",
+                    index.name(), index.parsed(), index.valid());
+                return DdlOutcome.REJECTED;
+            }
+            return run("rebuild", ALTER_LOCK_TIMEOUT, owner.buildStatementTimeout, index.name(), leaf, () -> {
+                runReindex(render(ALTER_BUILD_OPTIONS_TEMPLATE, leaf.schema(), index.name(),
+                    Integer.toString(params.m()), Integer.toString(params.efConstruction())));
+                setSession("lock_timeout", BUILD_LOCK_TIMEOUT);   // the REINDEX waits as every build does
+                runReindex(render(REINDEX_TEMPLATE, leaf.schema(), index.name()));
+            });
+        }
+
+        /**
          * {@link #reindex(PciCatalog.Leaf, PciCatalog.Index)} for one of the leaf's own HNSW indexes (RDR-230,
          * nexus-4lnn1.1.10): the same statement, the same {@code run("reindex", ...)} path and timeouts, behind
          * {@link #ownsForReindex(PciCatalog.Leaf, PciCatalog.LeafIndex)}. Any other index is
@@ -1012,6 +1068,27 @@ public final class PciBuilderSession {
         /** The REINDEX guard for the leaf's own HNSW index: what {@code ownsForComment(Leaf, LeafIndex)} accepts. */
         static boolean ownsForReindex(PciCatalog.Leaf leaf, PciCatalog.LeafIndex index) {
             return ownsForComment(leaf, index);
+        }
+
+        /** {@link DdlOutcome#REJECTED} when {@code leaf} has no {@code collection} column, else {@code null}: go on to the name-predicate build. */
+        private DdlOutcome nameColumnAbsent(PciCatalog.Leaf leaf) {
+            boolean present = ctx.fetchExists(ctx.selectOne()
+                .from(DSL.table(DSL.name("pg_catalog", "pg_attribute")).as("a"))
+                .join(DSL.table(DSL.name("pg_catalog", "pg_class")).as("c"))
+                .on(DSL.field(DSL.name("c", "oid")).eq(DSL.field(DSL.name("a", "attrelid"))))
+                .join(DSL.table(DSL.name("pg_catalog", "pg_namespace")).as("n"))
+                .on(DSL.field(DSL.name("n", "oid")).eq(DSL.field(DSL.name("c", "relnamespace"))))
+                .where(DSL.field(DSL.name("n", "nspname"), String.class).eq(leaf.schema()))
+                .and(DSL.field(DSL.name("c", "relname"), String.class).eq(leaf.name()))
+                .and(DSL.field(DSL.name("a", "attname"), String.class).eq("collection"))
+                .and(DSL.field(DSL.name("a", "attnum"), Integer.class).gt(0))
+                .and(DSL.field(DSL.name("a", "attisdropped"), Boolean.class).isFalse()));
+            if (present) {
+                return null;
+            }
+            log.warn("event=pci_ddl_rejected op=build reason=no_name_column leaf={}.{} detail=\"the leaf has no collection column; "
+                + "only the id-predicate index is built\"", leaf.schema(), leaf.name());
+            return DdlOutcome.REJECTED;
         }
 
         /** {@link DdlOutcome#STALE} when the leftover is valid or gone now, else {@code null}: go on to the DROP. */
@@ -1095,7 +1172,10 @@ public final class PciBuilderSession {
                 leaf.schema(), leaf.name(), sqlState, e.getMessage());
             // If the connection is gone (network, or terminated by the migrator) nothing more can run,
             // and the statement is not at fault.
-            return connectionLost(sqlState) ? DdlOutcome.CONNECTION_LOST : DdlOutcome.FAILED;
+            if (connectionLost(sqlState)) {
+                return DdlOutcome.CONNECTION_LOST;
+            }
+            return "rebuild".equals(op) && REBUILD_BUSY_STATES.contains(sqlState) ? DdlOutcome.BUSY : DdlOutcome.FAILED;
         }
 
         private boolean migrationHolds() {

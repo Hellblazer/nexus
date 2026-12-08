@@ -127,9 +127,11 @@ public final class ReembedHandler implements HttpHandler {
     private static final ObjectMapper MAPPER = new ObjectMapper();
     private static final TypeReference<Map<String, Object>> MAP_TYPE = new TypeReference<>() { };
 
+    // RDR-229 P4.3 (Sam 2026-12-05): model_version is the version of a target the request registers, so the engine need not read it
+    // off the target's name; a request without it (a client that predates it) keeps the name read as the fallback.
     private static final Set<String> START_FIELDS = Set.of(
-        "source_collection", "target_collection", "token_cap", "keep_source", "force_delete");
-    private static final Set<String> PLAN_FIELDS = Set.of("source_collection", "target_collection");
+        "source_collection", "target_collection", "token_cap", "keep_source", "force_delete", "model_version");
+    private static final Set<String> PLAN_FIELDS = Set.of("source_collection", "target_collection", "model_version");
     private static final Set<String> RESUME_FIELDS = Set.of("token_cap");
     private static final Set<String> NO_FIELDS = Set.of();
 
@@ -353,7 +355,8 @@ public final class ReembedHandler implements HttpHandler {
                             String profileModel, TargetSelection.Decision decision) {
     }
 
-    private Resolved resolve(String tenant, String source, String requestedTarget) throws JsonProcessingException {
+    private Resolved resolve(String tenant, String source, String requestedTarget, Long modelVersion)
+        throws JsonProcessingException {
         if (source.equals(requestedTarget)) {
             throw new IllegalArgumentException("target_collection must differ from source_collection");
         }
@@ -382,6 +385,7 @@ public final class ReembedHandler implements HttpHandler {
             if (live.isEmpty()) {
                 throw new Reply(409, MAPPER.writeValueAsString(orderedMap(
                     "error", TargetSelection.retiredWithNoSuccessor(source) + "; a retired collection is not re-embedded",
+                    "reason", HttpUtil.RETIRED_NO_SUCCESSOR_REASON,
                     "collection", source)));
             }
             throw new Reply(409, MAPPER.writeValueAsString(orderedMap(
@@ -429,6 +433,9 @@ public final class ReembedHandler implements HttpHandler {
             id -> reader.liveSuccessorLabel(tenant, id));
         if (decision instanceof Refuse r) {
             Map<String, Object> refusal = orderedMap("error", r.reason(), "collection", candidate);
+            if (r.retiredNoSuccessor()) {
+                refusal.put("reason", HttpUtil.RETIRED_NO_SUCCESSOR_REASON);
+            }
             if (holder != null) {
                 refusal.put("job_id", holder.jobId().toString());
                 refusal.put("state", holder.state());
@@ -449,7 +456,7 @@ public final class ReembedHandler implements HttpHandler {
             }
         }
         if (!(decision instanceof UseLive) && !(decision instanceof Revive)) {
-            requireRegistrable(tenant, requestedTarget, contentType, owner, profileModel, locked);
+            requireRegistrable(tenant, requestedTarget, contentType, owner, profileModel, locked, modelVersion);
         }
         return new Resolved(source, sourceModel, contentType, owner, profileModel, decision);
     }
@@ -459,7 +466,8 @@ public final class ReembedHandler implements HttpHandler {
         Map<String, Object> body = readBody(exchange, PLAN_FIELDS);
         String source = requireString(body, "source_collection");
         String requestedTarget = optionalString(body, "target_collection");
-        Resolved r = resolve(tenant, source, requestedTarget);
+        Long modelVersion = optionalModelVersion(body);
+        Resolved r = resolve(tenant, source, requestedTarget, modelVersion);
 
         final String target;
         final String action;
@@ -506,6 +514,7 @@ public final class ReembedHandler implements HttpHandler {
         String source = requireString(body, "source_collection");
         String requestedTarget = optionalString(body, "target_collection");
         Long requestedCap = optionalPositiveLong(body, "token_cap");
+        Long modelVersion = optionalModelVersion(body);
         boolean keepSource = optionalBoolean(body, "keep_source");
         boolean forceDelete = optionalBoolean(body, "force_delete");
 
@@ -520,7 +529,7 @@ public final class ReembedHandler implements HttpHandler {
             return;
         }
 
-        Resolved resolved = resolve(tenant, source, requestedTarget);
+        Resolved resolved = resolve(tenant, source, requestedTarget, modelVersion);
         // An explicit cap wins, higher or lower; none on a billed target is the RDR's default; none on a local one
         // stays none. The runner and the repository read null as "no cap", so the default is applied here.
         Long tokenCap = requestedCap != null ? requestedCap : defaultTokenCap(resolved.profileModel());
@@ -552,7 +561,7 @@ public final class ReembedHandler implements HttpHandler {
             action = "revived";
         } else {
             target = register(tenant, requestedTarget, contentType, owner, resolved.profileModel(),
-                jobs.listByStates(tenant, ReembedJobRepository.LOCK_STATES));
+                jobs.listByStates(tenant, ReembedJobRepository.LOCK_STATES), modelVersion);
             action = "registered";
         }
 
@@ -590,7 +599,7 @@ public final class ReembedHandler implements HttpHandler {
             return null;
         }
         Map<String, Object> row = catalog.getCollection(tenant, source);
-        if (row == null || !newest.targetCollection().equals(String.valueOf(row.get("superseded_by")))) {
+        if (!dev.nexus.service.db.SupersededByTarget.is(row, newest.targetCollection(), newest.targetCollectionId(), l -> catalog.getCollection(tenant, l))) {
             return null;
         }
         return newest;
@@ -611,6 +620,9 @@ public final class ReembedHandler implements HttpHandler {
                 ? "source " + source + " is held by"
                 : "source " + source + " is the target of");
         }
+        // By LABEL, on purpose (RDR-229 P4.1 A8, I3): after label reuse the label can name another collection, which this check lets through,
+        // and the repository's re-entry (it locks both ends by their stored ids) then refuses with its own EndRefused body, "its target T is
+        // no longer registered", as it did before. The job's target IS matched by id where keptTombstonedJobOf decided to re-enter at all.
         Map<String, Object> targetRow = catalog.getCollection(tenant, earlier.targetCollection());
         if (targetRow == null || !String.valueOf(targetRow.get("superseded_by")).isEmpty()) {
             throw new Reply(409, jsonOf(orderedMap(
@@ -717,6 +729,17 @@ public final class ReembedHandler implements HttpHandler {
         return "the engine does not serve " + model + " (it serves " + listed + "): " + piece;
     }
 
+    /**
+     * The {@code model_version} a new target is registered with: the request's {@code model_version} as the row stores it
+     * ({@code v<n>}), else the {@code v<n>} of a conformant target name, else null. The name read is the fallback for a client that
+     * predates the request field (RDR-229 P4.3, Sam 2026-12-05); it is the engine's one remaining name read in this route, a
+     * legacy fallback, and retires when no supported client lacks the field.
+     */
+    private static String targetModelVersion(String requestedTarget, Long modelVersion) {
+        return modelVersion != null ? "v" + modelVersion
+            : dev.nexus.service.db.CollectionRegistration.versionOfConformantName(requestedTarget);
+    }
+
     private static String needOf(String contentType, String owner, String profileModel) {
         return "content type " + contentType + ", owner " + owner + ", model " + profileModel;
     }
@@ -726,7 +749,7 @@ public final class ReembedHandler implements HttpHandler {
      * lock-state job's source, the name already registered. The plan runs them too, so it refuses what the start would.
      */
     private void requireRegistrable(String tenant, String requested, String contentType, String owner,
-                                    String profileModel, List<Job> locked) {
+                                    String profileModel, List<Job> locked, Long modelVersion) {
         String need = needOf(contentType, owner, profileModel);
         if (requested == null) {
             throw new IllegalArgumentException("no registered collection has " + need
@@ -734,12 +757,13 @@ public final class ReembedHandler implements HttpHandler {
         }
         // RDR-229 P3.6: a NUL cannot be bound into the lookups below (a database error, not a 400).
         dev.nexus.service.db.CollectionLabel.requireStorable(requested);
-        if (dev.nexus.service.db.CollectionRegistration.versionOfConformantName(requested) == null) {
-            // The version of a new row is read off the target's minted name (D1), so a name to register must have one.
-            // This applies only when a NEW row would be registered: an existing live target is used as-is.
+        if (targetModelVersion(requested, modelVersion) == null) {
+            // A new row needs a model_version (D1). A request without one (a client that predates the field) gets it off the
+            // target's minted name, so that name must have one. This applies only when a NEW row would be registered: an
+            // existing live target is used as-is.
             throw new IllegalArgumentException("target_collection " + requested + " is not a conformant collection "
                 + "name: a re-embed target is registered under a conformant name (content type, owner, model and a "
-                + "v<n> version, joined by double underscores)");
+                + "v<n> version, joined by double underscores), unless the request sends model_version");
         }
         if (requested.startsWith(dev.nexus.service.db.QuarantineOrigin.PREFIX)) {
             // The prefix is the engine's own: a target registered under it would be a live row named like a quarantine.
@@ -769,13 +793,13 @@ public final class ReembedHandler implements HttpHandler {
      * Nothing is written when the name is missing, held as a lock-state job's source, or already registered.
      */
     private String register(String tenant, String requested, String contentType, String owner, String profileModel,
-                            List<Job> locked) {
-        requireRegistrable(tenant, requested, contentType, owner, profileModel, locked);
+                            List<Job> locked, Long modelVersion) {
+        requireRegistrable(tenant, requested, contentType, owner, profileModel, locked, modelVersion);
         String need = needOf(contentType, owner, profileModel);
-        // D1 (Sam 2026-11-20): a new row needs a model_version. The client mints the target as <...>__v<n>; the version
-        // is read off that name (a migration-source read), and a name with none is refused by the upsert.
+        // D1 (Sam 2026-11-20): a new row needs a model_version: the request's, else (a client that predates the field) the one
+        // the client minted into the name; a request with neither was refused above.
         catalog.upsertCollection(tenant, orderedMap("name", requested, "content_type", contentType, "owner_id", owner,
-            "model_version", dev.nexus.service.db.CollectionRegistration.versionOfConformantName(requested)));
+            "model_version", targetModelVersion(requested, modelVersion)));
         // The profile gate fixed the model and a trigger may have settled the owner: check what is there now.
         Result registered = TargetSelection.select(rows(tenant, contentType), contentType, owner, profileModel);
         if (registered instanceof Live l && l.name().equals(requested)) {
@@ -986,6 +1010,19 @@ public final class ReembedHandler implements HttpHandler {
             throw new IllegalArgumentException(key + " must be a positive integer");
         }
         return ((Number) v).longValue();
+    }
+
+    /**
+     * The request's {@code model_version}: a positive integer no larger than {@link Integer#MAX_VALUE}, because the newest-version ordering
+     * ({@code CatalogRepository.COL_VERSION_NUM}) casts the stored digits to a 32-bit integer, so a registered row above that fails every read
+     * that orders its owner's collections.
+     */
+    private static Long optionalModelVersion(Map<String, Object> body) {
+        Long v = optionalPositiveLong(body, "model_version");
+        if (v != null && v > Integer.MAX_VALUE) {
+            throw new IllegalArgumentException("model_version must be a positive integer no greater than " + Integer.MAX_VALUE);
+        }
+        return v;
     }
 
     private static boolean optionalBoolean(Map<String, Object> body, String key) {

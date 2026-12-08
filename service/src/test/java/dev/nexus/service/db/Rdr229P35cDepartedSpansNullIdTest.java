@@ -33,9 +33,9 @@ class Rdr229P35cDepartedSpansNullIdTest extends AtomicWriteTestBase {
         assertThat(cleared).as("nothing is cleared for a span with no id").isZero();
         assertThat(DepartedWriterSpans.unresolvedSpans()).as("counted, never kept silently: the label is not resolved").isEqualTo(before + 1);
 
-        long beforeName = DepartedWriterSpans.unresolvedSpans();
+        // the gate is not read: the name is never the key, so the same span is counted again whichever Gate3 a caller holds (P4.0 stage B)
         tenantScope.withTenant(TENANT, ctx -> DepartedWriterSpans.clear(ctx, TENANT, List.of(span(name, null)), Gate3.never()));
-        assertThat(DepartedWriterSpans.unresolvedSpans()).as("before the latch the name is the key: not unresolved").isEqualTo(beforeName);
+        assertThat(DepartedWriterSpans.unresolvedSpans()).isEqualTo(before + 2);
     }
 
     /** A pass reads the gate once: a signal that flips between two reads answers the same to everything the pass hands it to (folio F1). */

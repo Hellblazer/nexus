@@ -3,6 +3,7 @@
 package dev.nexus.service.http;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import dev.nexus.service.Gate3LatchRefusal;
 import dev.nexus.service.SupersedeSeeds;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import dev.nexus.service.AtomicWriteTestBase;
@@ -156,35 +157,35 @@ class AspectSupersededWriteTest extends AtomicWriteTestBase {
         assertThat(n).isEqualTo(1);
     }
 
-    // ── renames onto a tombstone: a revive, so the target stays on the plain check ─
+    // ── renames onto a tombstone: refused before gate 3, whatever the target is ─
 
     @Test
-    void renameAspectsOntoATombstone_reviveRoundTrip_isStillAccepted_andMovesTheRows() throws Exception {
-        // The B to A round trip that undoes a rename: A is a tombstone, and re-homing B's rows onto A revives
-        // it (CatalogHandlerRenameTest.post_renameBackOntoATombstonedName_revivesItInsteadOf409).
+    void renameAspectsOntoATombstone_isRefusedBeforeGate3_andMovesNothing() throws Exception {
+        // The name path revived a tombstone target by re-homing the rows onto it (the B to A round trip). That path is retired: the verb is refused
+        // before it looks at either name, and the rows stay under their collection.
         Fx src = fixture("as-rn-asp-src");
         assertThat(post("/upsert", aspectBody(src, "moved.pdf")).status()).isEqualTo(200);
         Fx tomb = fixture("as-rn-asp-tomb");
         retire(tomb);
 
-        int n = aspects.renameAspectCollection(TENANT, src.collection(), tomb.collection());
+        Gate3LatchRefusal.assertRefused(() -> aspects.renameAspectCollection(TENANT, src.collection(), tomb.collection()));
 
-        assertThat(n).isEqualTo(1);
-        assertThat(aspects.getAspect(TENANT, tomb.collection(), "moved.pdf")).isPresent();
-        assertThat(aspects.getAspect(TENANT, src.collection(), "moved.pdf")).isEmpty();
+        assertThat(aspects.getAspect(TENANT, src.collection(), "moved.pdf")).isPresent();
+        assertThat(aspects.getAspect(TENANT, tomb.collection(), "moved.pdf")).isEmpty();
     }
 
     @Test
-    void renameHighlightsOntoATombstone_reviveRoundTrip_isStillAccepted_andMovesTheRows() throws Exception {
+    void renameHighlightsOntoATombstone_isRefusedBeforeGate3_andMovesNothing() throws Exception {
         Fx src = fixture("as-rn-hl-src");
         Resp w = post("/highlights/upsert", highlightBody(src));
         assertThat(w.status()).as(w.body()).isEqualTo(200);
         Fx tomb = fixture("as-rn-hl-tomb");
         retire(tomb);
 
-        int n = aspects.renameHighlightsCollection(TENANT, src.collection(), tomb.collection());
+        Gate3LatchRefusal.assertRefused(() -> aspects.renameHighlightsCollection(TENANT, src.collection(), tomb.collection()));
 
-        assertThat(n).isEqualTo(1);
+        assertThat(aspects.getHighlight(TENANT, src.docId())).as("the highlight stays under its collection").isPresent();
+        assertThat(aspects.getHighlight(TENANT, src.docId()).orElseThrow().get("collection")).isEqualTo(src.collection());
     }
 
     // ── imports onto a tombstone: every kind stays on the plain check ───────────
