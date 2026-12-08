@@ -8,6 +8,7 @@ The engine keeps ``source_collection`` as the stand-in ``(deleted collection <id
 from __future__ import annotations
 
 from nexus.commands.collection import _job_line
+from nexus.health import _reembed_failed_fixes, _reembed_job_summary
 from nexus.reembed_job import source_shown
 
 LABEL = "docs__owner__bge-base-en-v15-768__v1"
@@ -39,8 +40,6 @@ def test_a_row_with_no_label_prints_as_before() -> None:
 
 def test_the_doctor_row_names_a_deleted_source_by_its_recorded_label() -> None:
     """``nx doctor``'s re-embed row and its failed-job fixes print the label, not the stand-in; the stand-in stays for a row with none."""
-    from nexus.health import _reembed_failed_fixes, _reembed_job_summary
-
     labelled = _job(state="failed", failure_reason="token_cap", source_label=LABEL)
     assert f"j1 {LABEL} (deleted) -> docs__owner__minilm-l6-v2-384__v1" in _reembed_job_summary(labelled)
     assert "deleted collection" not in _reembed_job_summary(labelled)
