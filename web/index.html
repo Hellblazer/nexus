@@ -206,7 +206,7 @@ if ($entries -notcontains $git -and $entries -notcontains '%LOCALAPPDATA%\Progra
 <tr><td>CLI only</td><td>Install <code>nx</code> and decide about a service later</td><td>about 0.5 GB down (0.6 GB on Linux), 1.9 to 2.2 GB on disk</td></tr>
 <tr><td>Not now (plugin only)</td><td>Nothing is installed</td><td>none</td></tr>
 </table></div>
-<p class="note">The sizes include PDF support, which <code>--slim</code> leaves out. The first PDF you index then downloads about 1.2 GB of MinerU model weights, once. Windows sizes have not been measured.</p>
+<p class="note">The sizes include PDF support, which <code>--slim</code> leaves out. They don't include MinerU's model weights, about 1.2 GB, which the first PDF you index downloads once. Windows sizes have not been measured.</p>
 </details>
 
 <details><summary>If you press Enter, or choose CLI only</summary>
@@ -218,9 +218,9 @@ if ($entries -notcontains $git -and $entries -notcontains '%LOCALAPPDATA%\Progra
 </details>
 
 <details id="flags"><summary>Skip the question with a flag</summary>
-<p data-os-block="mac linux">Add a flag after <code>sh -s --</code>: <code>--local</code>, <code>--cloud</code> or <code>--cli-only</code>. With <code>--local</code>, also add <code>--autostart</code> or <code>--no-autostart</code>. For example:</p>
+<p data-os-block="mac linux">Add a flag after <code>sh -s --</code>: <code>--local</code>, <code>--cloud</code> or <code>--cli-only</code>. With <code>--local</code>, also add <code>--autostart</code> or <code>--no-autostart</code>. Add <code>--slim</code> to leave out PDF support. For example:</p>
 <div class="cmd" data-os-block="mac linux"><pre>curl -LsSf https://hellblazer.github.io/nexus/install.sh | sh -s -- --local --no-autostart</pre><button class="copy" type="button">Copy</button></div>
-<p class="hidden" data-os-block="windows">The <code>iex</code> form cannot take flags, so run the script as a block:</p>
+<p class="hidden" data-os-block="windows">The <code>iex</code> form cannot take flags, so run the script as a block and put them after it. The flags are the same: <code>--local</code>, <code>--cloud</code> or <code>--cli-only</code>, <code>--autostart</code> or <code>--no-autostart</code> with <code>--local</code>, and <code>--slim</code> to leave out PDF support. For example:</p>
 <div class="cmd hidden" data-os-block="windows"><pre>&amp; ([scriptblock]::Create((irm https://hellblazer.github.io/nexus/install.ps1))) --local --no-autostart</pre><button class="copy" type="button">Copy</button></div>
 </details>
 
