@@ -221,7 +221,7 @@ class Rdr229P41Step4RestoreIdsTest {
             long last = post5.su(ctx -> ctx.select(DSL.field(DSL.name("last_value"), Long.class))
                 .from(DSL.table(DSL.name("nexus", "catalog_collections_collection_id_seq"))).fetchOne().value1());
             source.su(ctx -> ctx.select(DSL.function("setval", Long.class,
-                DSL.cast(DSL.val("nexus.catalog_collections_collection_id_seq"), org.jooq.util.postgres.PostgresDataType.REGCLASS), DSL.val(last), DSL.inline(true)))
+                DSL.function("to_regclass", Object.class, DSL.val("nexus.catalog_collections_collection_id_seq")), DSL.val(last), DSL.inline(true)))
                 .fetchOne().value1());
             String src = "t-p41-seq-src";
             String token = source.newTenant(src);
