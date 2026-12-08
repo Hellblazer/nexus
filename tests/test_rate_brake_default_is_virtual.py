@@ -53,15 +53,19 @@ def test_the_default_brake_sleeps_through_the_patched_time_module(monkeypatch) -
     slept: list[float] = []
     module_time(monkeypatch, "nexus.retry").sleep = lambda seconds: slept.append(seconds)
     brake = RateLimitBrake()
+    tripped_at = time.monotonic()
     brake.trip(3.0, source="test")
 
     started = time.monotonic()
     waited = brake.wait()
     elapsed = time.monotonic() - started
+    # The resume point is on the real clock, so the brake requests 3 s less the real
+    # time that passed since the trip (2.995 s on a loaded CI runner, develop 300d3e908c).
+    owed = 3.0 - (time.monotonic() - tripped_at)
 
     assert elapsed < _REAL_SECONDS_BUDGET, f"wait() blocked {elapsed:.2f}s of real time"
-    assert sum(slept) >= 3.0, slept
-    assert waited >= 3.0, waited
+    assert sum(slept) >= owed, (slept, owed)
+    assert waited >= owed, (waited, owed)
 
 
 def test_the_default_brake_reads_the_patched_monotonic_clock(monkeypatch) -> None:
