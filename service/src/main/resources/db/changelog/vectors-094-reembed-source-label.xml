@@ -13,7 +13,9 @@
     reads as the stand-in, as before: there is no backfill, because the only place an old job's label could come from is the name column that P4.1 drops and
     stage B stopped reading, and a deleted source's name is nowhere else. No data move is registered.
 
-    The rollback drops the column. It carries no P4.1 registration guard (vectors-091's do): the column is display text only, and nothing at P4.1 or after reads it.
+    The rollback begins with the P4.1 registration guard of vectors-091's (P41DropGuard.LABEL, 55000), as 091, 092 and 093 do: a rollback runs 094 before them,
+    and without its own guard a half rollback dropped this column and was then refused by 093's. A rollback is not part of a changeset's checksum
+    (Rdr229P41RollbackGuardsTest computes it for 094 too).
 -->
 <databaseChangeLog
     xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
@@ -27,7 +29,10 @@
 ALTER TABLE nexus.reembed_jobs ADD COLUMN IF NOT EXISTS source_label TEXT;
         </sql>
         <rollback>
-            <sql splitStatements="true" stripComments="false">
+            <sql splitStatements="false" stripComments="false">
+DO $g$ BEGIN PERFORM pg_advisory_xact_lock(hashtextextended('nexus.p41_drop_registration', 0)); IF to_regclass('nexus.data_moves') IS NOT NULL THEN IF EXISTS (SELECT 1 FROM nexus.data_moves WHERE label = 'rdr229-p41-drop') THEN RAISE EXCEPTION 'rollback refused: the P4.1 drop move (rdr229-p41-drop) is registered, so rolling back one changeset of the stage that follows it leaves the schema half rolled back (093 and the changesets before it refuse); a rollback past P4.1 is the PITR point taken before the arm' USING ERRCODE = '55000'; END IF; END IF; END $g$;
+            </sql>
+            <sql splitStatements="false" stripComments="false">
 ALTER TABLE nexus.reembed_jobs DROP COLUMN IF EXISTS source_label;
             </sql>
         </rollback>
