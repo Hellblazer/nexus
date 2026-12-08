@@ -209,7 +209,8 @@ class FakeEngine:
         self.purged.append(identity)
         return {"identity": identity, "purged": True}
 
-    def gone(self, identity: str, expected_generation: int, holder_gone: Mapping[str, Any]) -> dict[str, Any]:
+    def gone(self, identity: str, expected_generation: int, holder_gone: Mapping[str, Any], *,
+             token: Any = None) -> dict[str, Any]:   # token: a data credential's own session token; the fake records no scope
         self.calls.append(("gone", (identity, expected_generation, dict(holder_gone))))
         rec = self._get(identity)
         if rec["generation"] != expected_generation:
