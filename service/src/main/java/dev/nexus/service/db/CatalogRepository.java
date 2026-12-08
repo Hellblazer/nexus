@@ -13928,7 +13928,9 @@ public final class CatalogRepository {
      * file, and the existence read is READ COMMITTED, so two of them could both find a tombstone absent and both insert it (restore-ids, A5 review I1).
      */
     private static void lockCollectionImport(DSLContext ctx, String tenant) {
-        ctx.execute("select pg_advisory_xact_lock(hashtextextended(?, 0))", "nexus.collection_import:" + tenant);
+        ctx.select(DSL.function("pg_advisory_xact_lock", Object.class,
+                DSL.function("hashtextextended", Long.class, DSL.val("nexus.collection_import:" + tenant), DSL.inline(0L))))
+            .fetch();
     }
 
     /** True when a registry row sent on the label-only wire is a tombstone: it names a successor. */
