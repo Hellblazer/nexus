@@ -389,7 +389,6 @@ _MOVE_PACE = "about 18,000 chunks an hour, at 100 chunks per 20 s"
 _BOOT_FLOOR_ENGINE_BUILD: frozenset[str] = frozenset({"p35b_list_missing", "p35c_readers_absent"})
 
 
-
 def boot_floor_waits(missing: tuple[str, ...] | list[str]) -> str:
     """What the engine waits for, in words, for the engine's ``missing`` conditions (a condition the table lacks is named as sent).
 
@@ -430,8 +429,8 @@ def boot_floor_outlook(missing: tuple[str, ...] | list[str], surface: str | None
         )
     if "name_key_drop_move" in missing:
         # The drop move is a short move over catalog_collections that waits only for an index build in progress (unmeasured: minutes).
-        lead = f"{again} in a few minutes" if again else "This takes a few minutes"
-        return f"{lead}: the move waits for any index build in progress, and the engine does this on its own, so nothing needs doing."
+        after = f" Once it has finished, {gerund.lower()} works." if gerund else ""
+        return f"This usually finishes in a few minutes, longer while an index build is in progress. The engine does it on its own.{after}"
     if "readiness_unreadable" in missing:
         # The cause includes a failed read of the migration state, which a wait does not mend: no promise that nothing needs doing.
         retry = f" {again} then." if again else ""

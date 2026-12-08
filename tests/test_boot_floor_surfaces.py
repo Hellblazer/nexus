@@ -25,8 +25,8 @@ from nexus.mcp.core import _mcp_tool_error, store_put
 pytestmark = pytest.mark.usefixtures("t2_service_env")  # a failed registration records a catalog-hook failure (a T2 write)
 
 _COLLECTION = "knowledge__boot-floor-surfaces__bge-base-en-v15-768__v1"
-_CLI_VERB = "Run the command again in a few minutes"
-_MCP_VERB = "Call this tool again in a few minutes"
+_CLI_VERB = "running the command again works"
+_MCP_VERB = "calling this tool again works"
 
 
 def _body(*missing: str, reason: str = "boot_floor") -> dict:
