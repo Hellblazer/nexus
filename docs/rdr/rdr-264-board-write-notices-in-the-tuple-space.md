@@ -1067,7 +1067,7 @@ client release to serve; the next client release carries the `nx service` help f
 
 #### Activation Step 2: The panel switches
 
-Tell labrun_79e the engine tag and the day the `catalog-054-1` hold lifts; the session that owns this RDR sends both messages (Activation Step 1). The panel adopts the reader's loop, keeps the
+Tell labrun_79e the engine tag and the day it deploys; the session that owns this RDR sends both messages (Activation Step 1). The panel adopts the reader's loop, keeps the
 poll as its fallback, and reports whether notices arrive and whether the
 hourly reconcile ever finds a change the notices missed.
 
@@ -1299,12 +1299,12 @@ Validation and is not a substitute for it.
 - **Versioning**: the change is additive on the wire (a new template, two newly
   admitted `board-read` routes, a new 403 code `reserved_template`, a new notice `op` value `reconcile`, and a new 429 for the per-bearer park limit), recorded in
   the wire ledger entry (Phase 1 Step 6). No client or API version changes. It
-  ships in the first engine tag that carries `service-tokens-008`, after the `catalog-054-1` hold lifts.
+  ships in the first engine tag after `engine-service-v0.1.208` that carries this work; no release hold applies.
 - **Build tool compatibility**: N/A. No new dependency (New Dependencies:
   None); the build is the engine's existing Maven build.
 - **Licensing**: N/A. No third-party code or library is added.
 - **Deployment model**: engine-service release through the `engine-release`
-  skill, in the first tag carrying `service-tokens-008` after the `catalog-054-1` hold lifts, with no client release (Phase 2 Activation Step 1).
+  skill, in the first tag after `engine-service-v0.1.208` that carries this work, with no client release needed to serve (Phase 2 Activation Step 1).
   Both modes (local and cloud) run the same engine, so the behaviour is the
   same in each. Rollback is an engine rollback; nothing in the database needs
   undoing (Failure Modes).
