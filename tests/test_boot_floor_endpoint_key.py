@@ -13,6 +13,7 @@ import pytest
 import nexus.db.gateway_backoff as gb
 import nexus.db.http_vector_client as hvc
 import nexus.db.service_endpoint as se
+from nexus.db.t2._refreshable_client import RefreshableHttpStoreMixin
 
 _LEASE = ("http://127.0.0.1:6001", "lease-token")
 
@@ -30,8 +31,6 @@ _CONFIGS = [
 
 
 def _mixin_url() -> str:
-    from nexus.db.t2._refreshable_client import RefreshableHttpStoreMixin
-
     class _Store(RefreshableHttpStoreMixin):
         pass
 

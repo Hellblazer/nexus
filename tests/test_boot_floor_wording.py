@@ -9,7 +9,9 @@ from __future__ import annotations
 
 import pytest
 
-from nexus.collection_errors import EngineBootFloorError
+from nexus.collection_errors import _BOOT_FLOOR_WAITS, EngineBootFloorError
+from nexus.corpus import _SERVICE_RESTART_COMMAND
+from nexus.rdr229_completion_health import BOOT_FLOOR_LABEL, check_rdr229_completion
 
 
 def _flat(text: str) -> str:
@@ -63,7 +65,6 @@ def test_the_name_key_drop_move_alone_is_a_few_minutes_not_hours() -> None:
 @pytest.mark.parametrize("missing", [("restart",), ("restart", "gate3_latch"), ("gate3_latch", "restart", "name_key_drop_move")])
 def test_a_floor_that_needs_a_restart_says_how_and_does_not_promise_waiting_lifts_it(missing) -> None:
     """nexus-p2m1x.35 (critic S2): a wait does not apply a restart. The message names the one restart and the command for it."""
-    from nexus.corpus import _SERVICE_RESTART_COMMAND  # noqa: PLC0415 — the one spelling of the restart command nx doctor names elsewhere
 
     for surface in ("cli", "mcp"):
         text = _flat(str(EngineBootFloorError(missing, surface=surface)))
@@ -88,16 +89,12 @@ def test_the_other_floors_keep_their_short_wait_wording(missing) -> None:
 # ── nx doctor's floor row: the same words, one table ────────────────────────────────────────────────────────────────
 
 def _floor_row(*missing: str) -> str:
-    from nexus.rdr229_completion_health import BOOT_FLOOR_LABEL, check_rdr229_completion
-
     rows = {r.label: r for r in check_rdr229_completion({"boot_floor": {"held": False, "missing": list(missing)}})}
     return _flat(rows[BOOT_FLOOR_LABEL].detail)
 
 
 def test_the_doctor_floor_row_and_the_error_share_one_table_of_what_each_condition_waits_for() -> None:
     """nexus-p2m1x.35 (critic S3): the row used to print the engine's raw condition names beside an error that spells them out."""
-    from nexus.collection_errors import _BOOT_FLOOR_WAITS
-
     for condition, words in _BOOT_FLOOR_WAITS.items():
         if condition in ("pg_background", "data_move_libraries"):
             continue  # the doctor's two library rows say it their own way, with a fix
@@ -119,7 +116,6 @@ def test_the_doctor_floor_row_says_how_long_by_cause() -> None:
 
 
 def test_the_doctor_floor_row_names_the_restart_when_one_is_needed() -> None:
-    from nexus.corpus import _SERVICE_RESTART_COMMAND
 
     for missing in (("restart",), ("restart", "gate3_latch")):
         row = _floor_row(*missing)
