@@ -44,7 +44,9 @@ History, earlier attempts, and design rationale belong in the essay, once. A how
 - "poorly worded": read every sentence aloud. If it is not how a person would say it, rewrite it.
 - Input blocks are labelled "What you type", never "You might say".
 
-Contractions are fine. Active voice, one term per concept.
+Contractions are fine.
+
+- Plain technical English for non-native readers. Active voice, no idioms or phrasal verbs, one term per concept.
 - No semicolons on a `web/` how-to page. A `docs/exploration` essay may use them, and so may its `web/` page. The prose editor applies this rule to how-to pages only.
 - Sentence boundaries follow the logic. When one fact follows from another, join them with because / so / and in one sentence; start a new sentence for a new idea. A paragraph of four-to-ten-word sentences parses but loses the connectives that say why, and reads as a list with the bullets removed. Review pushes only toward shorter sentences (the long-sentence scan has no opposite), so §5's scan measures both directions.
 - Say each thing once. The lede, a figure caption and the body that narrate the same flow are three copies; keep the body, and let the caption name what the figure shows.
