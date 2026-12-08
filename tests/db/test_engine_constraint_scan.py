@@ -250,3 +250,25 @@ def test_the_real_vectors_094_promotions_resolve_to_the_id_keys() -> None:
     assert result.of("canary_query_ring")["canary_query_ring:pk:idx_canary_query_ring_id_digest_uq"] == \
         "PRIMARY KEY (tenant_id, collection_id, vector_digest)"
     assert "chash_remap:pk:idx_chash_remap_id_old_id_uq" in result.of("chash_remap")
+
+
+def test_a_run_time_twin_index_of_a_tracked_table_is_a_unique_index_the_engine_holds(tmp_path: Path) -> None:
+    """``idx_pdf_pipeline_id_uq`` is in no changelog; the engine builds it, so a fake of the table owes it."""
+    changelog = _changelog(tmp_path, ("a.xml", "CREATE TABLE nexus.t (a TEXT NOT NULL, cid BIGINT NOT NULL);"))
+    twins = _twins(tmp_path, '''
+        new ArbiterTwins("t", "a", "a, cid", null, "idx_t_id_uq"),
+        new ArbiterTwins("t", "a", "a", TOPICS_ROOT, "idx_t_part_uq"),
+        new ArbiterTwins("elsewhere", "a", "a", null, "idx_elsewhere_uq")''')
+    held = scan({"t"}, changelog, twin_source=twins).of("t")
+    assert held["t:unique_index:idx_t_id_uq"] == "(a, cid)"
+    assert held["t:unique_index:idx_t_part_uq"] == "(a) WHERE TOPICS_ROOT"
+    assert not [k for k in scan({"t"}, changelog, twin_source=twins).constraints if "elsewhere" in k]
+
+
+def test_a_twin_a_using_index_promotion_spent_is_not_listed_again(tmp_path: Path) -> None:
+    changelog = _changelog(tmp_path, ("a.xml", """
+        CREATE TABLE nexus.t (a TEXT NOT NULL);
+        ALTER TABLE nexus.t ADD CONSTRAINT idx_t_id_uq PRIMARY KEY USING INDEX idx_t_id_uq;
+    """))
+    twins = _twins(tmp_path, 'new ArbiterTwins("t", "a", "a", null, "idx_t_id_uq")')
+    assert set(scan({"t"}, changelog, twin_source=twins).of("t")) == {"t:notnull:a", "t:pk:idx_t_id_uq"}

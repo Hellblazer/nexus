@@ -249,8 +249,8 @@ def test_a_constraint_violation_inside_a_route_is_the_409_body() -> None:
     engine = _twin()
     pid = _run(engine)
     engine._insert_pipeline = lambda *a, **k: (_ for _ in ()).throw(  # type: ignore[method-assign]
-        ConstraintViolation("23505", constraint="pdf_pipeline_document_uq", table="pdf_pipeline"))
+        ConstraintViolation("23505", constraint="idx_pdf_pipeline_id_uq", table="pdf_pipeline"))
     response = _post(engine, "/v1/pipeline/create", {**_CREATE, "content_hash": "other"})
     assert response.status_code == 409
-    assert response.json() == {"error": "integrity constraint violation", "sqlstate": "23505", "constraint": "pdf_pipeline_document_uq"}
+    assert response.json() == {"error": "integrity constraint violation", "sqlstate": "23505", "constraint": "idx_pdf_pipeline_id_uq"}
     assert pid in engine.pipelines
