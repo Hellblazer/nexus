@@ -177,6 +177,22 @@ class ReownMoveCompletionTest {
         }
     }
 
+    /** The cache runs from when a read RETURNS: a read that takes longer than the TTL does not leave an answer that is already stale. */
+    @Test
+    void aSlowReadStillCachesForTheTtlFromWhenItReturned() throws Exception {
+        try (var fake = FakePg.start(false)) {
+            var t0 = Instant.parse("2026-12-08T12:00:00Z");
+            var now = new AtomicReference<>(t0);
+            fake.onConnect = () -> now.set(t0.plusMillis(ReownMoveCompletion.TTL_MILLIS + 1_000));   // the read takes longer than the TTL
+            var supplier = ReownMoveCompletion.statusSupplier(fake.admin(), clockAt(now));
+            assertThat(supplier.get()).isNull();
+            int afterFirst = fake.connections.get();
+            assertThat(afterFirst).as("non-vacuity: the first read connected").isPositive();
+            assertThat(supplier.get()).isNull();
+            assertThat(fake.connections.get()).as("no time passed since the read returned: the answer is still fresh").isEqualTo(afterFirst);
+        }
+    }
+
     /** A database that stays down logs one warning, not one per poll. */
     @Test
     void anUnavailableReadWarnsOnceNotOnEveryPoll() throws Exception {
@@ -205,6 +221,7 @@ class ReownMoveCompletionTest {
      */
     private static final class FakePg implements AutoCloseable {
         final AtomicInteger connections = new AtomicInteger();
+        volatile Runnable onConnect = () -> { };
         private final ServerSocket server;
         private final boolean loginThenSilence;
 
@@ -230,6 +247,7 @@ class ReownMoveCompletionTest {
                 try {
                     Socket c = server.accept();
                     connections.incrementAndGet();
+                    onConnect.run();
                     Thread t = new Thread(() -> serve(c), "fake-pg-conn");
                     t.setDaemon(true);
                     t.start();
