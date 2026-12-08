@@ -16,6 +16,9 @@ from the twin the engine builds at run time (``ArbiterTwins.java``, which ``IdUn
 INDEX``). The index stops being a separate ``unique_index`` entry: PostgreSQL makes it the constraint's index. An index the
 scan cannot resolve, or a partial or expression one (which PostgreSQL refuses for USING INDEX), lands in ``Scan.unparsed``.
 
+A tracked table's run-time twin indexes (``ArbiterTwins`` entries that name an index) are added as ``unique_index`` entries,
+since the engine holds them though no changelog creates them; one a promotion spent is not.
+
 What it cannot read, and says so: a statement that touches a tracked table in a shape it does not parse (a rename of
 the table, a partition attach) lands in ``Scan.unparsed``, and the parity test fails on it. DDL that a function builds at
 run time (``EXECUTE format(...)``) is invisible by construction; the engine's own Java tests pin those.
@@ -54,6 +57,8 @@ class Scan:
     #: how many changelog files and statements were read, for the parity test's non-vacuity floor
     files: int = 0
     statements: int = 0
+    #: unique indexes a ``USING INDEX`` promotion made into constraints: the run-time twin of that name is spent
+    promoted: set[str] = field(default_factory=set)
 
     def of(self, table: str) -> dict[str, str]:
         return {k: v for k, v in self.constraints.items() if k.split(":", 1)[0] == table}
@@ -172,7 +177,8 @@ def _index_columns(rest: str) -> list[str] | None:
     return cols if all(re.fullmatch(r"\w+", c) for c in cols) else None
 
 
-def _promote_index(state: dict[str, str], table: str, m: re.Match[str], twins: dict[str, tuple[str, str, str | None]]) -> bool:
+def _promote_index(state: dict[str, str], table: str, m: re.Match[str], twins: dict[str, tuple[str, str, str | None]],
+                   promoted: set[str]) -> bool:
     """Apply ``ADD [CONSTRAINT c] PRIMARY KEY|UNIQUE USING INDEX idx``; ``False`` when the index's columns cannot be resolved."""
     idx = m.group("idx")
     if (held := state.get(f"{table}:unique_index:{idx}")) is not None:
@@ -186,6 +192,7 @@ def _promote_index(state: dict[str, str], table: str, m: re.Match[str], twins: d
     kind = "pk" if m.group("kind").upper().startswith("P") else "unique"
     _put(state, table, kind, m.group("n") or idx, f"{'PRIMARY KEY' if kind == 'pk' else 'UNIQUE'} ({', '.join(cols)})")
     state.pop(f"{table}:unique_index:{idx}", None)  # the index is the constraint's now, under the constraint's name
+    promoted.add(idx)
     return True
 
 
@@ -261,7 +268,7 @@ def _apply(stmt: str, state: dict[str, str], tracked: set[str], scan: Scan, file
             if re.match(r"(ENABLE|DISABLE|FORCE|NO\s+FORCE|OWNER|SET\s+(?!NOT)|RESET|REPLICA|CLUSTER|VALIDATE)\b", action, re.I) and not re.match(r"ALTER", action, re.I):
                 continue
             if am := _USING_INDEX.match(action):
-                if not _promote_index(state, table, am, twins or {}) and table in tracked:
+                if not _promote_index(state, table, am, twins or {}, scan.promoted) and table in tracked:
                     scan.unparsed.append((file, stmt))
                 continue
             if am := re.match(r"ADD\s+(?P<c>CONSTRAINT\b.*|(?:PRIMARY\s+KEY|UNIQUE|FOREIGN\s+KEY|CHECK)\b.*)$", action, re.I):
@@ -323,4 +330,10 @@ def scan(tracked: set[str] | frozenset[str], changelog_dir: Path = CHANGELOG_DIR
         for stmt in _sql_statements(path.read_text(encoding="utf-8")):
             result.statements += 1
             _apply(stmt, result.constraints, set(tracked), result, name, twins)
+    # The unique indexes the engine builds at run time (IdUniqueIndexPass, from ArbiterTwins) are constraints it holds on a
+    # tracked table too, though no changelog says so; one a USING INDEX promotion spent is the constraint's, not a twin.
+    for idx, (table, cols, predicate) in twins.items():
+        key = f"{table}:unique_index:{idx}"
+        if table in tracked and idx not in result.promoted and key not in result.constraints:
+            result.constraints[key] = f"({cols})" + (f" WHERE {predicate}" if predicate else "")
     return result
