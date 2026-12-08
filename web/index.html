@@ -183,7 +183,7 @@ if ($entries -notcontains $git -and $entries -notcontains '%LOCALAPPDATA%\Progra
 </details>
 
 <h2 id="install">Install with one command</h2>
-<p>Paste this into a terminal. It installs uv if needed, then the <code>nx</code> command, and it asks one question first.</p>
+<p>Paste this into a terminal. Before it downloads anything, it asks <a href="#question">where Nexus should run</a>. Then it installs the <code>nx</code> command, and uv too if you don't have it.</p>
 <p data-for="code cli">It also adds the plugin to Claude Code when <code>claude</code> is on your PATH.</p>
 <p class="hidden" data-for="desktop">It cannot add the plugin to Claude Desktop. You add it below.</p>
 <div class="cmd" data-os-block="mac linux"><pre>curl -LsSf https://hellblazer.github.io/nexus/install.sh | sh</pre><button class="copy" type="button">Copy</button></div>
