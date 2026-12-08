@@ -10058,12 +10058,12 @@ public final class CatalogRepository {
     }
 
     /**
-     * The registry row an upsert of {@code name} finds: the live row of the label, else the newest tombstone, as (embedding model, owner id,
-     * model version, lifecycle state, superseded_by_id, content type); {@code null} for no row. A row is a tombstone when its
+     * The registry row an upsert of {@code name} finds: the live row of the label, else the newest tombstone while the name key still stands (the revive
+     * arm re-registers it), as (embedding model, owner id, model version, lifecycle state, superseded_by_id, content type); {@code null} for no row. A row is a tombstone when its
      * {@code superseded_by_id} is set (RDR-229 P4.0 stage B: the text column {@code superseded_by} is not read).
      */
     static org.jooq.Record6<String, String, String, String, Long, String> existingRegistration(DSLContext ctx, String tenant, String name) {
-        return ctx.select(CATALOG_COLLECTIONS.EMBEDDING_MODEL, CATALOG_COLLECTIONS.OWNER_ID,
+        var found = ctx.select(CATALOG_COLLECTIONS.EMBEDDING_MODEL, CATALOG_COLLECTIONS.OWNER_ID,
                         CATALOG_COLLECTIONS.MODEL_VERSION, CATALOG_COLLECTIONS.LIFECYCLE_STATE,
                         CATALOG_COLLECTIONS.SUPERSEDED_BY_ID, CATALOG_COLLECTIONS.CONTENT_TYPE)
                 .from(CATALOG_COLLECTIONS)
@@ -10071,6 +10071,12 @@ public final class CatalogRepository {
                 .and(CATALOG_COLLECTIONS.NAME.eq(name))
                 .orderBy(CollectionIdReads.liveFirst()).limit(1)   // the live row of the label, else the newest tombstone
                 .fetchOne();
+        // Once the name key is gone (RDR-229 P4.1 step 5) a label that only a tombstone holds is no row to re-register: the upsert writes a new live row of the
+        // model and dimension the request asks for (resolveNewRowModel), not an insert that keeps the tombstone's model and a NULL dimension.
+        if (found != null && found.value5() != null && !CollectionMint.nameKeyExists(ctx)) {
+            return null;
+        }
+        return found;
     }
 
     private void upsertCollectionTxn(String tenant, Map<String, Object> coll, boolean clientRoute, String[] tuple) {

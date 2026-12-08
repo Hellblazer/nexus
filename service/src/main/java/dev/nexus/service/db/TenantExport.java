@@ -100,12 +100,12 @@ public final class TenantExport {
     /**
      * What retires {@code catalog_collections.superseded_by} (step 5, the registry changeset) and each non-chunk table's name column
      * (step 4, one CONTINUE changeset per table, written by Phase E: the table entries name their own ids) of RDR-229 P4.1. Their ids are the
-     * changesets' own once Phases E and F write them; the registry's stands for it until then, and a retired entry's changeset is documentation (nothing matches on it). They are placeholders, and
+     * changesets' own: the registry's is {@code rdr229-p41-step5-catalog_collections} of {@code vectors-095-rdr229-p41-step5-registry.xml} (Phase F), and a retired entry's changeset is documentation (nothing matches on it). They are placeholders, and
      * {@code TenantExportRetiredPlaceholderTest} fails once the real class or changeset exists and a placeholder survives: the move's class
      * {@code dev.nexus.service.datamove.P41DropMove} (for {@link #P41_DROP_CHANGESET}), or a changeset in {@code db/changelog} whose id
      * starts {@code rdr229-p41-step4-} (the table entries) or {@code rdr229-p41-step5-} (the registry entry). Phases B, E and F replace the placeholders with the real ids in the change that adds them.
      */
-    public static final String P41_REGISTRY_CHANGESET = "rdr229-p41-step5-registry";
+    public static final String P41_REGISTRY_CHANGESET = "rdr229-p41-step5-catalog_collections";
     /**
      * The id prefix of the step-4 changesets of {@code vectors-094-rdr229-p41-step4-continue.xml} (Phase E): one per table, {@code rdr229-p41-step4-<table>}, which each table's retired entries name.
      */
