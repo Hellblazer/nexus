@@ -73,14 +73,25 @@ public record BootReadiness(RenameReadiness.Missing missing) {
             return UNKNOWN;
         }
         return readOnce(() -> {
-            try (AdminDdlSession s = AdminDdlSession.open(admin, new AdminDdlSession.Settings("nexus-rdr229-readiness-boot", 0L,
-                    "rdr229 readiness boot read", "nexus", "data_moves", "none"), false, SOCKET_TIMEOUT_SECONDS)) {
-                s.setSession("default_transaction_read_only", "on");
-                s.setSession("lock_timeout", BOUND_MS);
-                s.setSession("statement_timeout", BOUND_MS);
+            try (AdminDdlSession s = openSession(admin)) {
                 return CompletionCheck.readReadiness(s.ctx(), p35b, p41, dev.nexus.service.vectors.IdReaders.present());
             }
         });
+    }
+
+    /** The boot read's session: read-only at the server, with every statement bound by {@link #BOUND_MS}. Package-private so a test can try to write on it. */
+    static AdminDdlSession openSession(AdminConnection admin) {
+        AdminDdlSession s = AdminDdlSession.open(admin, new AdminDdlSession.Settings("nexus-rdr229-readiness-boot", 0L,
+            "rdr229 readiness boot read", "nexus", "data_moves", "none"), false, SOCKET_TIMEOUT_SECONDS);
+        try {
+            s.setSession("default_transaction_read_only", "on");
+            s.setSession("lock_timeout", BOUND_MS);
+            s.setSession("statement_timeout", BOUND_MS);
+            return s;
+        } catch (RuntimeException e) {
+            s.close();
+            throw e;
+        }
     }
 
     /** {@link #readAtBoot} over a given source: the one attempt and the log, so a test drives both without a database. */
