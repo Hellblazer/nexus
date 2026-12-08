@@ -5,6 +5,9 @@ package dev.nexus.service.datamove;
 import dev.nexus.service.http.HttpUtil;
 
 import java.util.List;
+import java.util.Objects;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
 
 /**
@@ -56,6 +59,60 @@ public interface BootFloor {
             CompletionBootWork c = check.get();
             return c == null ? State.UNREAD : c.bootFloor();
         };
+    }
+
+    /**
+     * The floor of an engine whose completion check is built after the listener starts, with {@code beforeCheck} answering while there is no check
+     * (nexus-p2m1x.34): {@link #beforeCheck} on a latched install whose boot read found nothing awaited, so the floor holds from the first request and not
+     * from {@code completionRef.set}. Once the check exists it answers, whatever {@code beforeCheck} said.
+     */
+    static BootFloor over(Supplier<CompletionBootWork> check, Supplier<State> beforeCheck) {
+        return () -> {
+            CompletionBootWork c = check.get();
+            return c == null ? beforeCheck.get() : c.bootFloor();
+        };
+    }
+
+    /**
+     * What the floor answers while the completion check does not exist yet (nexus-p2m1x.34): {@link State#HELD} only when gate 3 has latched, the boot read
+     * ({@link BootReadiness#readAtBoot}) found nothing awaited and the id readers are present, the same three facts {@link CompletionBootWork#atBoot} seeds the
+     * check's own answer from, so the floor does not change its answer when the check takes over; otherwise {@link State#UNREAD}, as always.
+     */
+    final class BeforeCheck implements Supplier<State> {
+        private static final org.slf4j.Logger log = org.slf4j.LoggerFactory.getLogger(BootFloor.class);
+
+        private final boolean holds;
+        private final AtomicBoolean announced = new AtomicBoolean();
+
+        BeforeCheck(Gate3Latch latch, BootReadiness readiness, BooleanSupplier idReadersPresent) {
+            this.holds = Objects.requireNonNull(latch, "latch").latched() && Objects.requireNonNull(readiness, "readiness").ready() && idReadersPresent.getAsBoolean();
+        }
+
+        @Override
+        public State get() {
+            return holds ? State.HELD : State.UNREAD;
+        }
+
+        /**
+         * Called by {@code Main} right after the listener starts serving, the moment clients can pass: logs {@code event=boot_floor_lifted source=boot_read}
+         * once when this floor holds, so its elapsed time is when the engine began answering collection routes, and nothing when it does not.
+         */
+        public void announce() {
+            if (holds && announced.compareAndSet(false, true)) {
+                log.info("event=boot_floor_lifted elapsed_since_start_ms={} source=boot_read",
+                    Math.max(0L, java.time.Duration.between(CompletionCheck.ENGINE_START, java.time.Instant.now()).toMillis()));
+            }
+        }
+    }
+
+    /** {@link BeforeCheck} over the latch and boot read {@code Main} has, with the engine's own id-readers signal. */
+    static BeforeCheck beforeCheck(Gate3Latch latch, BootReadiness readiness) {
+        return beforeCheck(latch, readiness, dev.nexus.service.vectors.IdReaders::present);
+    }
+
+    /** As above with the id-readers signal given (a test). */
+    static BeforeCheck beforeCheck(Gate3Latch latch, BootReadiness readiness, BooleanSupplier idReadersPresent) {
+        return new BeforeCheck(latch, readiness, idReadersPresent);
     }
 
     /**

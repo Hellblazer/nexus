@@ -376,29 +376,32 @@ class CompletionBootWorkReadinessTest {
     }
 
     private static List<String> capturedFloorLines(Runnable body) {
-        Logger log = (Logger) LoggerFactory.getLogger(CompletionBootWork.class);
-        ListAppender<ILoggingEvent> logs = new ListAppender<>();
-        logs.start();
-        log.addAppender(logs);
+        var appender = new ListAppender<ILoggingEvent>();
+        appender.start();
+        var loggers = List.of((Logger) LoggerFactory.getLogger(CompletionBootWork.class), (Logger) LoggerFactory.getLogger(BootFloor.class));
+        loggers.forEach(l -> l.addAppender(appender));
         try {
             body.run();
-            return logs.list.stream().map(ILoggingEvent::getFormattedMessage).filter(m -> m.contains("event=boot_floor_lifted")
+            return appender.list.stream().map(ILoggingEvent::getFormattedMessage).filter(m -> m.contains("event=boot_floor_lifted")
                 || m.contains("event=rdr229_completion_first_sample")).toList();
         } finally {
-            log.detachAppender(logs);
-            logs.stop();
+            loggers.forEach(l -> l.detachAppender(appender));
+            appender.stop();
         }
     }
 
-    /** Q5: one boot_floor_lifted per process, from the boot read when it seeded; the samples after it log no second one, and the first sample is timed once. */
+    /** Q5: one boot_floor_lifted per process, logged when the listener starts serving on the boot read; the seed and the samples after it log no second one. */
     @Test
     void theFloorLiftsOnce_fromTheBootReadWhenItSeeded_andTheFirstSampleIsTimedOnce() {
         var reader = new Scripted();
         reader.next.set(resultLatched(true, new CompletionCheck.RenameState(true, 1, List.of())));
         var work = latchedWork(reader, LATCHED);
 
+        var beforeCheck = BootFloor.beforeCheck(LATCHED, BOOT_NONE);
         List<String> lines = capturedFloorLines(() -> {
+            beforeCheck.announce();   // Main, right after service.start(): the moment clients can pass
             work.seedFromBootRead(LATCHED, BOOT_NONE);
+            beforeCheck.announce();
             work.publish();
             work.publish();
         });
