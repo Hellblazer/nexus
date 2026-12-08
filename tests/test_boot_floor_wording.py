@@ -1,0 +1,64 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""nexus-p2m1x.35: what ``EngineBootFloorError`` says, by cause, on each surface. Pure text: no engine, no transport.
+
+The stamp moves (``gate3_latch``) take hours on a large store; the name-key drop move alone takes minutes; a ``restart`` condition is
+lifted by one restart and no wait; the library causes are permanent; the rest lift within a minute or two. One cause, one
+promise: the message never tells a user to retry when a retry cannot help, and never says hours for a wait of minutes.
+"""
+from __future__ import annotations
+
+import pytest
+
+from nexus.collection_errors import EngineBootFloorError
+
+
+def _flat(text: str) -> str:
+    return " ".join(text.split())
+
+
+_CLI_VERB = "Run the command again in a few minutes"
+_MCP_VERB = "Call this tool again in a few minutes"
+
+
+def test_each_surface_names_its_own_verb_and_never_the_others() -> None:
+    cli = _flat(str(EngineBootFloorError(("name_key_drop_move",))))
+    mcp = _flat(str(EngineBootFloorError(("name_key_drop_move",), surface="mcp")))
+    assert _CLI_VERB in cli and "Call this tool" not in cli
+    assert _MCP_VERB in mcp and "Run the command" not in mcp
+    assert cli.replace(_CLI_VERB, "X") == mcp.replace(_MCP_VERB, "X"), "the two differ in the verb alone"
+    cli = _flat(str(EngineBootFloorError(("gate3_latch",))))
+    mcp = _flat(str(EngineBootFloorError(("gate3_latch",), surface="mcp")))
+    assert "Running the command again will not get through sooner" in cli and "Calling this tool" not in cli
+    assert "Calling this tool again will not get through sooner" in mcp and "Running the command" not in mcp
+    assert cli.replace("Running the command", "X") == mcp.replace("Calling this tool", "X"), "the two differ in the verb alone"
+
+
+@pytest.mark.parametrize("missing", [("gate3_latch",), ("gate3_latch", "name_key_drop_move")])
+def test_a_floor_that_waits_on_the_stamp_moves_says_hours_not_a_minute(missing) -> None:
+    """nexus-p2m1x.35: the stamp moves run at 100 chunks and a 20 s pause, about 12 hours for 215,000 chunks. 'Again in a minute or
+    two' sent the user to retry a command that cannot succeed for hours. Only the stamp window (``gate3_latch``) is hours."""
+    for surface in ("cli", "mcp"):
+        text = _flat(str(EngineBootFloorError(missing, surface=surface)))
+        assert "minute or two" not in text, text
+        assert "hours" in text and "large store" in text, text
+        assert "Memory, plans and tuples keep working" in text, text
+        assert "nx daemon service status" in text and "nx doctor" in text, "both answer in seconds while the collection routes are closed"
+        assert "Waiting does not lift this" not in text, "this wait does lift: it is not the permanent kind"
+
+
+def test_the_name_key_drop_move_alone_is_a_few_minutes_not_hours() -> None:
+    """nexus-p2m1x.35 (critic S1): the drop move runs over the small ``catalog_collections`` and only waits for an index build in progress."""
+    cli = _flat(str(EngineBootFloorError(("name_key_drop_move",))))
+    mcp = _flat(str(EngineBootFloorError(("name_key_drop_move",), surface="mcp")))
+    assert "hours" not in cli and "hours" not in mcp, cli
+    assert "Run the command again in a few minutes" in cli and "Call this tool again in a few minutes" in mcp, cli
+    assert "waits for any index build in progress" in cli, cli
+    assert "Waiting does not lift this" not in cli and "restart" not in cli.lower(), cli
+
+
+@pytest.mark.parametrize("missing", [("restart",), ("readiness_unreadable",), ("p35c_readers_absent",), ("p35b_list_missing",), ()])
+def test_the_other_floors_keep_their_short_wait_wording(missing) -> None:
+    cli = _flat(str(EngineBootFloorError(missing)))
+    mcp = _flat(str(EngineBootFloorError(missing, surface="mcp")))
+    assert "Run the command again in a minute or two" in cli and "hours" not in cli, cli
+    assert "Call this tool again in a minute or two" in mcp and "hours" not in mcp, mcp
