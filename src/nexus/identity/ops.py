@@ -617,8 +617,7 @@ def _sweep_lines(env: IdentityEnv) -> list[str]:
               f"{report.skipped_own} own, {report.skipped_delegated} delegated"
             + (f", {report.skipped_reserved} inside their 10-minute reservation (run it again after)"
                if report.skipped_reserved else "")
-            + (f", {report.skipped_not_lapsed} not lapsed (a holder still renewing; an unleased holder never lapses, so only "
-               f"the tenant credential records it gone)" if report.skipped_not_lapsed else "")]
+            + (f", {report.skipped_not_lapsed} not lapsed (a leased holder still renewing; run it again after its lease lapses)" if report.skipped_not_lapsed else "")]
 
 
 # ── release ─────────────────────────────────────────────────────────────────

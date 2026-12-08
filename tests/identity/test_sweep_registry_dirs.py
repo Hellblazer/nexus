@@ -252,3 +252,30 @@ def test_the_delegated_sweep_counts_reserved_and_not_lapsed_rows_and_marks_a_sta
     marked = SweepReport()
     assert sweep_delegated(stale, procs, views, host=HOST, report=marked, identity_dir=tmp_path / "identity", token="tok-own") == []
     assert marked.forbidden and marked.stale_token and stale.gone_calls == ["i100"]
+
+
+def test_a_dead_unleased_holder_is_swept_and_recorded_gone_with_the_sessions_token(tmp_path: Path) -> None:
+    """Sam 2026-12-08, ask unleased-dead-gone option 1: an unleased holder never lapses, so the sweep's own judgement that its
+    process is absent (no registry file) is the verdict; a running unleased holder is left alone."""
+    procs = FakeProcesses(tmp_path / "sessions")
+    directory = tmp_path / "identity"
+    _token(directory, 100, str(procs.sessions_dir))                        # unleased, crashed
+    _token(directory, 200, str(procs.sessions_dir))                        # unleased, alive
+    procs.start(200, T0)
+    views = [{**_view("i100", 100), "lease": "unleased"}, {**_view("i200", 200), "lease": "unleased"}]
+    engine = _Engine(views)
+    report = sweep_host(engine, procs, host=HOST, own=None, identity_dir=directory, token="tok-own")
+    assert engine.gone_calls == ["i100"] and engine.tokens == ["tok-own"]
+    assert report.recorded_gone == ["i100"] and report.running == 1 and report.checked == 2
+    assert not token_path(directory, 100, 100_000).exists() and token_path(directory, 200, 200_000).exists()
+
+
+def test_a_refused_self_target_row_is_skipped_and_the_sweep_goes_on(tmp_path: Path) -> None:
+    procs = FakeProcesses(tmp_path / "sessions")
+    directory = tmp_path / "identity"
+    _token(directory, 100, str(procs.sessions_dir))
+    _token(directory, 101, str(procs.sessions_dir))
+    engine = _Engine([{**_view("i100", 100), "lease": "unleased"}, {**_view("i101", 101), "lease": "unleased"}],
+                     refuse={"i100": (409, "self_target")})
+    report = sweep_host(engine, procs, host=HOST, own=None, identity_dir=directory, token="tok-own")
+    assert not report.forbidden and report.failed == [] and report.skipped_rebound == 1 and report.recorded_gone == ["i101"]

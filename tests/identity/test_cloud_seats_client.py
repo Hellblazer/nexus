@@ -586,7 +586,7 @@ def test_the_sweep_summary_names_reserved_and_not_lapsed_holders_apart(engine: E
     line = ops.alive_lines(env, None)[0]
     assert "1 recorded gone (i3)" in line
     assert "1 inside their 10-minute reservation (run it again after)" in line
-    assert "1 not lapsed" in line and "unleased holder never lapses" in line and "tenant credential" in line
+    assert "1 not lapsed" in line and "leased holder still renewing" in line and "unleased" not in line and "tenant" not in line
     only_reserved = _sweep_env(engine, tmp_path, {"i1": (409, {"error": "still_reserved", "message": "m"})})
     line = ops.alive_lines(only_reserved, None)[0]
     assert "reservation" in line and "not lapsed" not in line, line
