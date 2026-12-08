@@ -2,11 +2,13 @@
 // Copyright (c) 2026 Hal Hildebrand. All rights reserved.
 package dev.nexus.service;
 
+import static dev.nexus.service.jooq.nexus.Tables.CATALOG_COLLECTIONS;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import dev.nexus.service.datamove.Rdr229PostDropSchemaFixture.Shape;
 import dev.nexus.service.db.CollectionIds;
+import org.jooq.Condition;
 import org.jooq.DSLContext;
 import org.jooq.Field;
 import org.jooq.Record;
@@ -56,23 +58,32 @@ class Rdr229P41Step4SharedLabelRestoreTest {
     }
 
     /** A table with a collection-id column: the marker expression that names a row (null: one row per side, told apart by the id alone) and the id column. */
-    private record Check(String table, String marker, String idColumn, String where) {
-        Check(String table, String marker, String idColumn) {
-            this(table, marker, idColumn, "true");
+    private record Check(String table, Field<String> marker, String idColumn, Condition where) {
+        Check(String table, Field<String> marker, String idColumn) {
+            this(table, marker, idColumn, DSL.trueCondition());
         }
     }
 
+    private static Field<String> text(String column) {
+        return DSL.field(DSL.name(column), String.class);
+    }
+
+    /** {@code encode(<column>, 'hex')}, the form a bytea marker is told apart by. */
+    private static Field<String> hexOf(String column) {
+        return DSL.function("encode", String.class, DSL.field(DSL.name(column), byte[].class), DSL.inline("hex"));
+    }
+
     private static final List<Check> CHECKS = List.of(
-        new Check("catalog_documents", "tumbler", "physical_collection_id"),
-        new Check("topics", "label", "collection_id"),
+        new Check("catalog_documents", text("tumbler"), "physical_collection_id"),
+        new Check("topics", text("label"), "collection_id"),
         new Check("taxonomy_meta", null, "collection_id"),
-        new Check("taxonomy_centroids", "label", "collection_id"),
-        new Check("document_aspects", "source_uri", "collection_id"),
-        new Check("document_highlights", "source_uri", "collection_id"),
-        new Check("chunks", "encode(chash, 'hex')", "collection_id", "chunk_text like 'chunk %'"),
-        new Check("catalog_document_chunks", "encode(chash, 'hex')", "collection_id"),
-        new Check("chunk_orphaned_at", "encode(chash, 'hex')", "collection_id"),
-        new Check("topic_assignments", "encode(doc_id, 'hex')", "source_collection_id"));
+        new Check("taxonomy_centroids", text("label"), "collection_id"),
+        new Check("document_aspects", text("source_uri"), "collection_id"),
+        new Check("document_highlights", text("source_uri"), "collection_id"),
+        new Check("chunks", hexOf("chash"), "collection_id", text("chunk_text").like("chunk %")),
+        new Check("catalog_document_chunks", hexOf("chash"), "collection_id"),
+        new Check("chunk_orphaned_at", hexOf("chash"), "collection_id"),
+        new Check("topic_assignments", hexOf("doc_id"), "source_collection_id"));
 
     /**
      * The NAME_ID tables the restore never carries, because the registry excludes them ({@code TenantExport#excluded}): in-flight and operational state that
@@ -116,7 +127,7 @@ class Rdr229P41Step4SharedLabelRestoreTest {
         });
         for (Check c : CHECKS) {
             if (!exists(post5, c.table())) continue;
-            long rows = post5.su(ctx -> ctx.fetchOne("select count(*) from nexus." + c.table() + " where tenant_id = ? and " + c.where(), src).get(0, Long.class));
+            long rows = post5.su(ctx -> (long) ctx.fetchCount(DSL.table(DSL.name("nexus", c.table())), col("tenant_id").eq(src).and(c.where())));
             assertThat(rows).as("non-vacuity: %s holds a row on each of the two registry rows", c.table()).isEqualTo(2L);
         }
 
@@ -126,8 +137,9 @@ class Rdr229P41Step4SharedLabelRestoreTest {
         assertThat(end.path("status").asText()).as(end.toString()).isEqualTo("committed");
         Map<String, Long> dstIds = post5.su(ctx -> {
             Map<String, Long> ids = new LinkedHashMap<>();
-            for (Record r : ctx.fetch("select collection_id, superseded_by_id from nexus.catalog_collections where tenant_id = ? and name = ?", dst, label)) {
-                ids.put(r.get("superseded_by_id") == null ? "live" : "tomb", r.get("collection_id", Long.class));
+            for (Record r : ctx.select(CATALOG_COLLECTIONS.COLLECTION_ID, CATALOG_COLLECTIONS.SUPERSEDED_BY_ID).from(CATALOG_COLLECTIONS)
+                    .where(CATALOG_COLLECTIONS.TENANT_ID.eq(dst)).and(CATALOG_COLLECTIONS.NAME.eq(label)).fetch()) {
+                ids.put(r.get(CATALOG_COLLECTIONS.SUPERSEDED_BY_ID) == null ? "live" : "tomb", r.get(CATALOG_COLLECTIONS.COLLECTION_ID));
             }
             return ids;
         });
@@ -139,8 +151,9 @@ class Rdr229P41Step4SharedLabelRestoreTest {
             if (!exists(post5, c.table())) continue;
             Map<String, Long> got = post5.su(ctx -> {
                 Map<String, Long> m = new TreeMap<>();
-                String key = c.marker() == null ? "collection_id::text" : c.marker();
-                for (Record r : ctx.fetch("select " + key + " as k, " + c.idColumn() + " as id from nexus." + c.table() + " where tenant_id = ? and " + c.where(), dst)) {
+                Field<String> key = c.marker() == null ? DSL.field(DSL.name("collection_id"), Long.class).cast(String.class) : c.marker();
+                for (Record r : ctx.select(key.as("k"), DSL.field(DSL.name(c.idColumn()), Long.class).as("id")).from(DSL.table(DSL.name("nexus", c.table())))
+                        .where(col("tenant_id").eq(dst)).and(c.where()).fetch()) {
                     m.put(r.get("k", String.class), r.get("id", Long.class));
                 }
                 return m;
@@ -155,8 +168,8 @@ class Rdr229P41Step4SharedLabelRestoreTest {
             checked.add(c.table());
         }
         assertThat(checked).as("non-vacuity: the tables of the check ").hasSize(CHECKS.size());
-        Long successor = post5.su(ctx -> ctx.fetchOne("select superseded_by_id from nexus.catalog_collections where tenant_id = ? and collection_id = ?", dst, dstIds.get("tomb"))
-            .get(0, Long.class));
+        Long successor = post5.su(ctx -> ctx.select(CATALOG_COLLECTIONS.SUPERSEDED_BY_ID).from(CATALOG_COLLECTIONS)
+            .where(CATALOG_COLLECTIONS.TENANT_ID.eq(dst)).and(CATALOG_COLLECTIONS.COLLECTION_ID.eq(dstIds.get("tomb"))).fetchOne().value1());
         assertThat(successor).as("the tombstone names the restored live row as its successor").isEqualTo(dstIds.get("live"));
     }
 
@@ -182,7 +195,7 @@ class Rdr229P41Step4SharedLabelRestoreTest {
         assertThat(open.body()).as("the refusal names the registry and step 5").contains("catalog_collections has no superseded_by")
             .contains("written after P4.1 step 5");
         for (String table : List.of("catalog_collections", "topics", "chunks", "catalog_documents")) {
-            long rows = post4.su(ctx -> ctx.fetchOne("select count(*) from nexus." + table + " where tenant_id = ?", dst).get(0, Long.class));
+            long rows = post4.su(ctx -> (long) ctx.fetchCount(DSL.table(DSL.name("nexus", table)), col("tenant_id").eq(dst)));
             assertThat(rows).as("a refused restore leaves %s empty", table).isZero();
         }
 
@@ -200,7 +213,7 @@ class Rdr229P41Step4SharedLabelRestoreTest {
         String ownDst = "t-p41-s4file-dst";
         JsonNode end = post4.restore(post4.newTenant(ownDst), beforeStep5);
         assertThat(end.path("status").asText()).as(end.toString()).isEqualTo("committed");
-        String restoredLabel = post4.su(ctx -> ctx.fetchOne("select label from nexus.topics where tenant_id = ?", ownDst).get(0, String.class));
+        String restoredLabel = post4.su(ctx -> ctx.select(text("label")).from(DSL.table(DSL.name("nexus", "topics"))).where(col("tenant_id").eq(ownDst)).fetchOne().value1());
         assertThat(restoredLabel).isEqualTo("own-topic");
     }
 
@@ -224,7 +237,8 @@ class Rdr229P41Step4SharedLabelRestoreTest {
         String doc = "1." + side + ".1";
         insert(ctx, "catalog_documents", List.of(col("tenant_id"), col("tumbler"), col("title"), col("physical_collection_id")), t, doc, "doc " + side, collId);
         insert(ctx, "topics", List.of(col("tenant_id"), col("label"), col("collection_id"), col("created_at")), t, side + "-topic", collId, DSL.currentOffsetDateTime());
-        long topic = ctx.fetchOne("select id from nexus.topics where tenant_id = ? and label = ?", t, side + "-topic").get(0, Long.class);
+        long topic = ctx.select(DSL.field(DSL.name("id"), Long.class)).from(DSL.table(DSL.name("nexus", "topics")))
+            .where(col("tenant_id").eq(t)).and(text("label").eq(side + "-topic")).fetchOne().value1();
         insert(ctx, "taxonomy_meta", List.of(col("tenant_id"), col("collection_id")), t, collId);
         insert(ctx, "taxonomy_centroids", List.of(col("tenant_id"), col("collection_id"), col("topic_id"), col("label"), col("embedding_model"), VectorSeeds.centroidEmbedding(768)),
             t, collId, topic, side + "-centroid", BGE, DSL.val(TenantExportBatteryTest.Seed.vector(768, 3), VectorSeeds.centroidEmbedding(768)));
@@ -249,7 +263,7 @@ class Rdr229P41Step4SharedLabelRestoreTest {
     }
 
     private static boolean exists(DSLContext ctx, String table) {
-        return ctx.fetchOne("select to_regclass(?)", "nexus." + table).get(0) != null;
+        return ctx.select(DSL.function("to_regclass", Object.class, DSL.val("nexus." + table))).fetchOne().value1() != null;
     }
 
     private static byte[] digest(String text) {
