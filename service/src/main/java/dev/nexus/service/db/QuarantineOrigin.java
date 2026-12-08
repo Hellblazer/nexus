@@ -318,6 +318,15 @@ public final class QuarantineOrigin {
     }
 
     /**
+     * True when a registered quarantine collection of {@code tenant} holds a row of the RETIRED row {@code originId} that bears {@code label}, by the same rule as
+     * {@link #rowsOf}: a row tagged with that id, or an untagged one in {@code quarantine-<label>} (or in the row-derived sibling, while no live twin shares the row's
+     * attributes). The origin is named by id, because the label now resolves to the live row (the label-reuse guard, {@link LabelReuseGuard}).
+     */
+    static boolean holdsRowsOfRetired(DSLContext ctx, String tenant, String label, long originId) {
+        return ctx.fetchExists(ctx.selectOne().from(CHUNKS).where(rowsOf(tenant, label, null, Gate3.never(), originId)));
+    }
+
+    /**
      * How many quarantine rows are {@code origin}'s: what {@link #deleteRowsOf} would remove. Read-only; the
      * re-embed plan states it before a job deletes its source (RDR-210 Cutover). A quarantine name has none.
      */

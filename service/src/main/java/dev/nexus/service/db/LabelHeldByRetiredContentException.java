@@ -7,7 +7,8 @@ import java.util.List;
 /**
  * A label could not be given to a live collection because a RETIRED collection of that label still holds content (RDR-229 P4.1 step 5, nexus-p2m1x.35; ask
  * {@code p41-label-reuse-scope}, option A). From step 5 a tombstone and a live row may share a label, and a client that still holds the retired row's label
- * would then reach the new live row: so a label is reused only once its retired holders are emptied (no chunk, catalog document or topic under their ids).
+ * would then reach the new live row: so a label is reused only once its retired holders are emptied (no chunk, manifest row ({@code catalog_document_chunks}), catalog document or topic
+ * under their ids, no queued aspect task naming the label, and no quarantined row of the retired holder).
  * Raised by {@link LabelReuseGuard} in the registering transaction, so nothing is written;
  * {@link dev.nexus.service.http.HttpUtil#sendTypedDbError} answers a typed 409 {@code label_held_by_retired_content}.
  */
@@ -38,7 +39,7 @@ public final class LabelHeldByRetiredContentException extends RuntimeException {
         return retiredCollectionIds;
     }
 
-    /** The first content table found holding a row under one of those ids ({@code chunks}, {@code catalog_documents} or {@code topics}). */
+    /** The first content kind found: a table holding a row under one of those ids ({@code chunks}, {@code catalog_document_chunks}, {@code catalog_documents} or {@code topics}), {@code aspect_tasks} for a queued aspect task naming the label, or {@code quarantine} for quarantined rows of the retired holder. */
     public String contentTable() {
         return contentTable;
     }
