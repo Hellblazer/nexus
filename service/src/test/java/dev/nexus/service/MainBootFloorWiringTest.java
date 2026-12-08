@@ -76,6 +76,19 @@ class MainBootFloorWiringTest {
         assertThat(announce).as("announced after the listener starts and before service_ready").isGreaterThan(start).isLessThan(ready);
     }
 
+    /** nexus-p2m1x.34: a check that fails to start leaves completionRef unset, and the floor then stays on the boot read; the reference is set nowhere else. */
+    @Test
+    void aCheckThatFailsToStartLeavesTheFloorOnTheBootRead_completionRefIsSetOnlyWhereTheCheckExists() throws Exception {
+        String main = EgressGuardCensus.stripComments(Files.readString(Path.of("src/main/java/dev/nexus/service/Main.java")));
+        int guard = main.indexOf("if (completionCheck != null) {");
+        assertThat(guard).isPositive();
+        assertThat(main.substring(guard, main.indexOf("completionRef.set(completionCheck);") + 40)).as("set inside the null guard, as its first statement")
+            .startsWith("if (completionCheck != null) {\n            completionRef.set(completionCheck);");
+        assertThat(main.split("completionRef\\.set\\(", -1).length - 1).as("the one place it is set").isEqualTo(1);
+        assertThat(Files.readString(Path.of("src/main/java/dev/nexus/service/Main.java"))).as("the choice is written down at the site")
+            .contains("floor keeps answering from the boot read for the whole process");
+    }
+
     @Test
     void theFloorFilterFollowsTheAuthFilterOnEveryAuthenticatedContext() throws Exception {
         String service = code("NexusService.java");

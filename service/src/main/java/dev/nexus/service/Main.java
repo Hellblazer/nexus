@@ -747,6 +747,8 @@ public final class Main {
         // boot_work; no boot-time data migration, the stamp is a visible data move. Never takes the engine down.
         var completionCheck = startCompletionBootWork(bootWork, adminConnection, pciReconciler.gate3Source(), gate3Latch, bootReadiness);
         // The check reads again when a worker's move completes and when a reconciler pass ends; its 60 s poll backs those up.
+        // When the check could not start (null) completionRef stays unset and the floor keeps answering from the boot read for the whole process (nexus-p2m1x.34):
+        // a latched install whose boot read found nothing awaited keeps serving (those facts are monotone), any other stays closed, as it always was.
         if (completionCheck != null) {
             completionRef.set(completionCheck);
             if (dataMoveWorker != null) {

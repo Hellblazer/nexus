@@ -64,6 +64,17 @@ class BootFloorBeforeCheckTest {
         assertThat(over(unseeded, LATCHED, NONE).state().held()).isFalse();
     }
 
+    /** The completion check failed to start (Main leaves completionRef unset for the whole process): the floor stays on the boot read, call after call. */
+    @Test
+    void ifTheCheckNeverStarts_aSeededFloorStaysHeldAndAnUnseededOneStaysClosed() {
+        var seeded = over(null, LATCHED, NONE);
+        var unseeded = over(null, LATCHED, BootReadiness.UNKNOWN);
+        for (int i = 0; i < 5; i++) {
+            assertThat(seeded.state()).as("call %d", i).isEqualTo(BootFloor.State.HELD);
+            assertThat(unseeded.state()).as("call %d", i).isEqualTo(BootFloor.State.UNREAD);
+        }
+    }
+
     private static List<String> lifted(Runnable body) {
         var appender = new ListAppender<ILoggingEvent>();
         appender.start();
