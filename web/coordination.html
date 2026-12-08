@@ -319,7 +319,7 @@ nx doctor  <span class="c"># includes the tuple rows</span></pre><button class="
 
 <details class="gloss" id="arrive"><summary>How a message arrives</summary><div style="padding:0 14px 12px">
 <p>A message arrives while Claude works on something else. With the channel flag, the session's MCP server pings Claude with the subspace and tuple id, never the body, and never takes the message itself.</p>
-<p>The ping also wakes the drain hook, which claims, acks and shows Claude the body, so Claude claims nothing. The drain hook also delivers an owner's answer to an ask, as an unverified claim.</p>
+<p>The ping also wakes the drain hook, which usually claims, acks and shows Claude the body, so Claude claims nothing. The drain hook also delivers an owner's answer to an ask, as an unverified claim.</p>
 <figure class="fig">
 <svg viewBox="0 0 760 262" role="img" aria-label="The session's own nexus MCP server never takes the message. It announces a reference to it, naming only the subspace and the tuple id. That reference wakes the same prompt's drain hook, which usually claims, acks and renders the body before Claude's turn. Claude acts on the body and claims nothing. If nothing claims the row in time, the drain hook still claims, acks and shows it at the next prompt instead.">
   <rect class="bag" x="290" y="18" width="180" height="46" rx="4"/><text x="380" y="38" text-anchor="middle">mailbox</text><text x="380" y="55" text-anchor="middle" class="lbl">in the engine</text>

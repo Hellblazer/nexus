@@ -188,7 +188,7 @@ if ($entries -notcontains $git -and $entries -notcontains '%LOCALAPPDATA%\Progra
 <div class="cmd" data-os-block="mac linux"><pre>curl -LsSf https://hellblazer.github.io/nexus/install.sh | sh</pre><button class="copy" type="button">Copy</button></div>
 <div class="cmd hidden" data-os-block="windows"><pre>irm https://hellblazer.github.io/nexus/install.ps1 | iex</pre><button class="copy" type="button">Copy</button></div>
 <p class="note" data-os-block="mac linux">If the script says <code>~/.local/bin</code> is not on your PATH, add it and open a new terminal before the next step.</p>
-<p class="note hidden" data-os-block="windows">Install Git first if you want the script to add the plugin.</p>
+<p class="note hidden" data-os-block="windows">Install Git first if you want the script to add the plugin. Open a new PowerShell window after you install uv or Git, so the command is on your PATH.</p>
 
 <h3 id="question">Where Nexus runs</h3>
 <p>The script asks where Nexus should run. Pick Local to run it on this machine, Cloud if you have a managed service, or CLI only to decide later. If you pick Local, it also asks whether to start at login. Type <code>y</code> for yes, anything else means no.</p>
@@ -199,7 +199,7 @@ if ($entries -notcontains $git -and $entries -notcontains '%LOCALAPPDATA%\Progra
 <tr><td>Local</td><td>Install <code>nx</code> and run a Nexus service on this machine</td><td>about 0.8 GB down (1.0 GB on Linux), 2.6 to 2.9 GB on disk</td></tr>
 <tr><td>Cloud</td><td>Install <code>nx</code> and connect it to a managed service</td><td>about 0.5 GB down (0.6 GB on Linux), 1.9 to 2.2 GB on disk</td></tr>
 <tr><td>CLI only</td><td>Install <code>nx</code> and decide about a service later</td><td>about 0.5 GB down (0.6 GB on Linux), 1.9 to 2.2 GB on disk</td></tr>
-<tr><td>Not now</td><td>Nothing is installed</td><td>none</td></tr>
+<tr><td>Not now (plugin only)</td><td>Nothing is installed</td><td>none</td></tr>
 </table></div>
 <p class="note">The sizes include PDF support, which <code>--slim</code> leaves out. The first PDF you index then downloads about 1.2 GB of MinerU model weights, once. Windows sizes have not been measured.</p>
 </details>
@@ -224,7 +224,7 @@ if ($entries -notcontains $git -and $entries -notcontains '%LOCALAPPDATA%\Progra
 <p>If the one command did not add the plugin, start <code>claude</code> and type these two commands inside it, not in the terminal:</p>
 <div class="cmd"><pre>/plugin marketplace add Hellblazer/nexus
 /plugin install conexus@nexus-plugins</pre><button class="copy" type="button">Copy</button></div>
-<p>If you added the plugin before <code>nx</code> existed, run <code>/reload-plugins</code> or start a new session. Claude then asks the install question, and Not now shows one reminder line per session that names <code>/conexus:setup</code>.</p>
+<p>If you added the plugin before <code>nx</code> existed and uv is installed, run <code>/reload-plugins</code> or start a new session. Claude then asks the install question, and Not now shows one reminder line per session that names <code>/conexus:setup</code>.</p>
 <p>Setup runs in the background. When it is done, type <code>/mcp</code>, choose <code>nexus</code>, and choose Reconnect. A new session works too.</p>
 </div>
 <div class="hidden" data-for="desktop">
@@ -252,7 +252,7 @@ if ($entries -notcontains $git -and $entries -notcontains '%LOCALAPPDATA%\Progra
   <div class="cmd"><pre>cd your-project
 nx index repo .
 nx search "how does retry work"</pre><button class="copy" type="button">Copy</button></div>
-  <p class="note">A second run skips unchanged files. Add <code>--monitor</code> for per-file progress on a large repository.
+  <p class="note">A second run skips unchanged files. Add <code>--monitor</code> for per-file progress on a large repository.</p>
 </div></li>
 </ol>
 
@@ -264,13 +264,13 @@ nx search "how does retry work"</pre><button class="copy" type="button">Copy</bu
 nx upgrade        <span class="c"># update the service, the data, and the plugins</span></pre><button class="copy" type="button">Copy</button></div>
 <div class="callout"><p><strong>Do not</strong> update with <code>uv tool install conexus</code>. It builds a second copy that Nexus does not use, and with <code>--force</code> it takes over the <code>nx</code> shims. <code>nx self install</code> puts them back.</p></div>
 <p class="note">After <code>/plugin update</code>, the next Claude Code session runs both commands for you. It does not restart a running service, so run <code>nx upgrade</code> yourself once.</p>
+<p data-for="desktop">In Claude Desktop, remove the <code>Hellblazer/nexus</code> marketplace and add it again. A marketplace stays at the release it was added at.</p>
 <details><summary>If a command says something else</summary>
 <p>If <code>nx self install</code> says there is no such command, run <code>uv tool upgrade conexus</code> once, then both commands. If Nexus names <code>chroma.sqlite3</code>, <code>t2.db</code>, <code>memory.db</code> or <code>.catalog.db</code>, follow the <a href="https://github.com/Hellblazer/nexus/blob/main/docs/migration-runbook.md">migration runbook</a>. If <code>nx upgrade</code> says to run <code>nx backup</code>, see <a href="#problems">Problems</a>.</p>
-<p data-for="desktop">In Claude Desktop, remove the <code>Hellblazer/nexus</code> marketplace and add it again. A marketplace stays at the release it was added at.</p>
 </details>
 
 <h2 id="uninstall">Remove Nexus completely</h2>
-<p>These steps remove only what is on this computer, and none touches a managed cloud tenant.</p>
+<p>These steps remove only what is on this computer, and none touches a managed cloud tenant. Do the four steps in this order. Step 4 removes the <code>nx</code> command that step 3 runs.</p>
 <details><summary>Steps to remove Nexus</summary>
 <ol class="steps">
 <li><div class="step">
@@ -285,7 +285,7 @@ nx upgrade        <span class="c"># update the service, the data, and the plugin
   <p data-for="code cli">In Claude Code:</p>
   <div class="cmd" data-for="code cli"><pre>/plugin uninstall conexus@nexus-plugins</pre><button class="copy" type="button">Copy</button></div>
   <p class="hidden" data-for="desktop">In Claude Desktop, open Customize → Plugins and remove <code>conexus</code>. Remove the <code>Hellblazer/nexus</code> marketplace too if you want it gone.</p>
-  <p>End Claude Code sessions and quit Claude Desktop first. Running sessions hold the Nexus files open, and on Windows the removal fails with "in use" otherwise.</p>
+  <p>Then end Claude Code sessions and quit Claude Desktop, before step 3. Running sessions hold the Nexus files open, and on Windows the removal fails with "in use" otherwise.</p>
 </div></li>
 <li><div class="step">
   <h3>Stop the service and delete the data</h3>
@@ -341,8 +341,9 @@ nx self install
 nx init
 nx doctor</pre><button class="copy" type="button">Copy</button></div>
 <div class="cmd hidden" data-os-block="windows"><pre>uv tool install conexus --python 3.12
-nx self install
-nx init
+nx self install</pre><button class="copy" type="button">Copy</button></div>
+<p class="hidden" data-os-block="windows">Open a new PowerShell window, then run the rest. Programs started before the install keep the old PATH.</p>
+<div class="cmd hidden" data-os-block="windows"><pre>nx init
 nx doctor</pre><button class="copy" type="button">Copy</button></div>
 <p class="note"><code>nx init</code> asks about starting at login first. Use <code>nx init --yes</code> or <code>nx init --no-autostart</code> to answer in advance. Then add the plugin, as <a href="#plugin">Add the plugin</a> shows.</p>
 </details>

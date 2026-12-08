@@ -232,7 +232,7 @@ figure.fig .arrow{fill:currentColor;stroke:none}
 
 <h3>Add the task</h3>
 <p>A producer calls <code>out</code> on a subspace such as <code>queue/site-demo</code>. The queue template wants one key, <code>queue</code>, and one dimension, <code>from</code>. The engine refuses an <code>out</code> that doesn't fit. A task can set a shorter lifetime with <code>--ttl-seconds</code>.</p>
-<p>The identity comes from the keys and the nonce, so a retry after a dropped connection lands on the same task. Reusing a nonce with a different body is refused as <code>NonceReuseConflict</code>. <code>tuple_out</code> also takes <code>mode="replace"</code>, which rewrites the task on a repeat.</p>
+<p>The identity comes from the keys, the <code>from</code> field and the nonce, so a retry after a dropped connection lands on the same task. Reusing a nonce with a different body is refused as <code>NonceReuseConflict</code>. <code>tuple_out</code> also takes <code>mode="replace"</code>, which rewrites the task on a repeat.</p>
 <div class="cmd"><pre>nx tuple out queue/site-demo --key queue=site-demo --dim from=planner --body "rebuild the gate jar" --nonce job-17 --ttl-seconds 120</pre><button class="copy" type="button">Copy</button></div>
 <details class="gloss out"><summary>Example output: the task, the same task again, and a changed body</summary><pre class="out">$ nx tuple out queue/site-demo … --body "rebuild the gate jar" --nonce job-17
 <b>48ba5b597a1e…</b>
@@ -243,7 +243,7 @@ Error: <b>NonceReuseConflictError</b>: tuple id 48ba5b597a1e… already exists i
 
 <h3>Claim it</h3>
 <p>A worker calls <code>in</code> and names every key the template pins, so a wide pattern can't claim a task by accident. It gets the oldest available task and a lease: a time limit, at most 900 seconds on a queue, after which the engine treats the claim as abandoned.</p>
-<p>A worker that finds nothing can wait. With <code>--timeout-s 25</code> the call holds until a task arrives. A longer wait is refused with <code>TimeoutTooLong</code>, so loop instead.</p>
+<p>A worker that finds nothing can wait. With <code>--timeout-s 25</code> the call holds until a task arrives or the timeout ends. A longer wait is refused with <code>TimeoutTooLong</code>, so loop instead.</p>
 <div class="cmd"><pre>nx tuple in queue/site-demo --pattern queue=site-demo --claimant worker-a --lease-s 60</pre><button class="copy" type="button">Copy</button></div>
 <details class="gloss out"><summary>Example output</summary><pre class="out"><b>claim_id=f99cc6e2-759a-4bc2-907f-1f0790fa298f</b>
   id: 48ba5b597a1e…

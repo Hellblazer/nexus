@@ -346,15 +346,16 @@ figure.fig .figscroll{overflow-x:auto}
 <div class="tbl"><table>
 <tr><th>Step</th><th>Done by</th></tr>
 <tr><td>Change, tests, reviews, suites, pushes to <code>develop</code>, release preparation</td><td>Agents</td></tr>
-<tr><td>Routine pushes and closes under standing grants, such as pushing a feature branch, closing a bead, and merging a reviewed, green pull request in the owner's repositories that touches no release or host path</td><td>Agents</td></tr>
+<tr><td>Routine pushes and closes under standing grants, such as pushing a feature branch, closing a bead, and merging a reviewed, green pull request in the owner's repositories that touches no release or host path and no CI configuration</td><td>Agents</td></tr>
 <tr><td>A third review round, acceptance of an RDR, the <code>NX_WINDOWS_RELEASE_LEGS</code> switch</td><td>The owner</td></tr>
-<tr><td>Merge of the release pull request, and each release or engine tag</td><td>The owner, or a session it authorizes for that one tag</td></tr>
+<tr><td>Merge of the release pull request</td><td>The owner</td></tr>
+<tr><td>Each release or engine tag</td><td>The owner, or a session it authorizes for that one tag</td></tr>
 <tr><td>Build, sign and publish after a tag</td><td>GitHub workflows</td></tr>
 <tr><td>Deploy request with evidence</td><td>A session</td></tr>
 <tr><td>Approval of each cloud deploy</td><td>The owner, typed in the cloud-managing session</td></tr>
 <tr><td>Cloud deploy and cloud checks</td><td>The cloud-managing session</td></tr>
 <tr><td>Lab pool machines, classes and capacity</td><td>The labrun session</td></tr>
-<tr><td>Session restarts, cloud data writes, credentials, spending, lab host installs, messages outside the team, deletions, accepting a known gap or risk, and changes to the direction or to test criteria set in advance</td><td>The owner</td></tr>
+<tr><td>Session restarts, cloud data writes, credentials, spending, lab host installs, messages outside the team, deletions, archives, removing public command-line surface, edits to published records, accepting a known gap or risk, and changes to the direction or to test criteria set in advance</td><td>The owner</td></tr>
 </table></div>
 <p>When a decision belongs to the owner, the session raises an ask in its thread. The ask gives the question, the options with irreversible ones marked, a recommendation if there is one, and whether waiting blocks the work. The owner answers with <code>nx ask answer</code>. The asking session reads its own ask again before acting. It acts without asking only when the ask is reversible and the owner's words choose one of its options.</p>
 </section>

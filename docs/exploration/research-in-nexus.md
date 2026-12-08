@@ -74,7 +74,7 @@ Recomputing a reported number from the recorded data found the largest defects. 
 
 ## What it changes for you
 
-Most of the time you say what you want and Claude does the step: index this, read this two ways, map it, propose, have the critic read it with the code, pre-register, run, recompute, render. What changes is what you can rely on afterwards. A reading is a memory entry you can open, with its claims marked sourced or unverified. A proposal comes with the result that would show it wrong, so the next experiment is a decision, not a search. A claim about your system has been checked against the schema before you act on it. A number in a report reproduces from data the harness kept. A reader who was not present can follow the links from the paper through everything done with it. A session next year starts from that chain, not from the paper.
+Most of the time you say what you want and Claude does the step: index this, read this two ways, map it, propose, have the critic read it with the code, pre-register, run, recompute, render. What changes is what you can rely on afterwards. A reading is a memory entry you can open, with its claims marked sourced or unverified. A proposal comes with the result that would show it wrong, because the brief asks for one, so the next experiment is a decision, not a search. A claim about your system has been checked against the schema before you act on it. A number in a report reproduces from data the harness kept. A reader who was not present can follow the links from the paper through everything done with it. A session next year starts from that chain, not from the paper.
 
 ## Further reading
 

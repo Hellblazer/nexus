@@ -235,7 +235,7 @@ figure.fig .you-edge{stroke:var(--brass)}
 <h3>Watch the indexing</h3>
 <div class="see">You might say</div>
 <div class="cmd"><pre>Read the index log while it runs. Tell me if any stage did not complete, if no aspects were extracted, or if the citation lookup returned nothing.</pre><button class="copy" type="button">Copy</button></div>
-<p>A paper with no aspects usually means a broken stage, not a thin paper.</p>
+<p>A paper with no aspects usually means a broken stage, not a thin paper, unless the queue has not drained yet.</p>
 <div class="further"><p class="ttl">Investigate further</p><ul>
 <li><code>nx index pdf --help</code>: the extractor choice, <code>--enrich</code>, and <code>--dir</code> for a folder of papers.</li>
 </ul></div>
@@ -287,7 +287,7 @@ Companion: arXiv:2608.16621 (maintenance study), Takahashi, Wild, Uraki.</pre></
 1.11.533 → 1.12.119   (cites)     by auto-linker</pre></details>
 <p>Every link records its creator, so ask "Only links made by hand" to see just yours.</p>
 <h3>Follow the links</h3>
-<p>Ask <em>"Start from <span class="ph">&lt;THE PAPER&gt;</span>, follow cites links for two steps, and list what you reach."</em> Links also raise a document's rank in search: <code>implements</code> counts most, and <code>relates</code> and <code>cites</code> count half as much. Plain <code>search</code> ignores links. Older links that a path heuristic guessed are marked <code>implements-heuristic</code>, and nothing creates new ones.</p>
+<p>Ask <em>"Start from <span class="ph">&lt;THE PAPER&gt;</span>, follow cites links for two steps, and list what you reach."</em> The <code>query</code> tool also ranks a document higher when it has outgoing links: <code>implements</code> counts most, and <code>relates</code> and <code>cites</code> count half as much. Plain <code>search</code> ignores links. Older links that a path heuristic guessed are marked <code>implements-heuristic</code>, and nothing creates new ones.</p>
 <div class="further"><p class="ttl">Investigate further</p><ul>
 <li><a href="https://github.com/Hellblazer/nexus/blob/main/docs/catalog.md#link-types">Link types</a>: what each means and who creates it.</li>
 </ul></div>
@@ -300,7 +300,7 @@ Companion: arXiv:2608.16621 (maintenance study), Takahashi, Wild, Uraki.</pre></
 <div class="see">You might say</div>
 <div class="cmd"><pre>What do the <span class="ph">&lt;SUBJECT&gt;</span> papers say about <span class="ph">&lt;THE POINT&gt;</span>?</pre><button class="copy" type="button">Copy</button></div>
 <div class="see">What Claude does</div>
-<p>Claude calls <code>nx_answer</code> with the question and the collection,</p>
+<p>Claude calls <code>nx_answer</code> with the question and the collection.</p>
 <details class="gloss out"><summary>What you see</summary><pre class="out">nx_answer  question: What do the semantic operator papers say about batching to reduce model calls?
            scope: knowledge__semantic-operators…
   steps: search, store_get_many, search, store_get_many, extract+generate
