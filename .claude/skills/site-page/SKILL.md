@@ -35,7 +35,16 @@ History, earlier attempts, and design rationale belong in the essay, once. A how
 
 ## 3. Register (both genres)
 
-- Plain technical English for non-native readers. Active voice, no idioms or phrasal verbs, one term per concept.
+**The voice (Sam, 2026-12-08, after reviewing the site).** Write it the way you would say it out loud to a colleague at the next desk who wants to get going. The model is `web/tutorial.html`: "Claude tells you what the first lesson does and waits. Type go to run it and continue for the next one. Quit whenever you like. Running the command again picks up where you stopped." His notes on the drafts he rejected, each a test to apply before review:
+
+- "quite pedantic", "a tedious tutorial of a tutorial": the page explained edge cases, internals and what the reader would see anyway. Cut them, or put an edge case in a collapsed "If ..." block. A how-to page is a launching point. It is fine for a rewrite to halve a page.
+- "dripping with AI speak": tidy triads used for rhythm, "not X but Y" contrasts, bolded verdict lead-ins, hedges, "note that", "this page tells you". Remove them.
+- "too Nathan Fielder": deadpan or arch phrasing ("Typing the command is your permission to install", a heading like "The question"). Say the plain thing ("The script asks where Nexus should run").
+- "this section seems like just a para": a section that is only prose around one idea merges into its neighbour.
+- "poorly worded": read every sentence aloud. If it is not how a person would say it, rewrite it.
+- Input blocks are labelled "What you type", never "You might say".
+
+Contractions are fine. Active voice, one term per concept.
 - No semicolons on a `web/` how-to page. A `docs/exploration` essay may use them, and so may its `web/` page. The prose editor applies this rule to how-to pages only.
 - Sentence boundaries follow the logic. When one fact follows from another, join them with because / so / and in one sentence; start a new sentence for a new idea. A paragraph of four-to-ten-word sentences parses but loses the connectives that say why, and reads as a list with the bullets removed. Review pushes only toward shorter sentences (the long-sentence scan has no opposite), so §5's scan measures both directions.
 - Say each thing once. The lede, a figure caption and the body that narrate the same flow are three copies; keep the body, and let the caption name what the figure shows.
