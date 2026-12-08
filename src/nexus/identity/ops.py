@@ -588,6 +588,15 @@ _NO_GONE = ("this credential may not record gone verdicts (a data credential nee
             "on the holder's host, and an engine that admits it)")
 
 
+#: Said when the sweep ends on the calling session's own token: it is stale (the seat has another holder or was let go) or expired.
+_STALE_TOKEN = ("this session's own identity token is stale, so no gone verdict was recorded; run it from a live session "
+                "that holds its identity")
+
+
+def _stopped_line(report: Any) -> str:
+    return f"checked {report.listed} bindings; {_STALE_TOKEN if report.stale_token else _NO_GONE}"
+
+
 def _sweep_lines(env: IdentityEnv) -> list[str]:
     facts = env.caller()
     entry = read_registry_entry(facts.claude_pid, env.procs.sessions_dir) if facts.claude_pid > 0 else None
@@ -596,18 +605,20 @@ def _sweep_lines(env: IdentityEnv) -> list[str]:
     report = _call(sweep_host, env.client, env.procs, host=env.host, own=own, identity_dir=env.identity_dir,
                    token=token)
     if report.forbidden:
-        return [f"checked {report.listed} bindings; {_NO_GONE}"]
+        return [_stopped_line(report)]
     delegated_gone = _call(sweep_delegated, env.client, env.procs, report.delegated_views, host=env.host, report=report,
                            identity_dir=env.identity_dir, token=token)
     if report.forbidden:
-        return [f"checked {report.listed} bindings; {_NO_GONE}"]
+        return [_stopped_line(report)]
     gone = [*report.recorded_gone, *delegated_gone]
     return [f"{report.listed} bindings on {describe_host(env.host)}: {len(gone)} recorded gone"
             + (f" ({', '.join(gone)})" if gone else "")
             + f", {report.running} running, {report.unknown} not judged, {report.other_host} on other hosts, "
               f"{report.skipped_own} own, {report.skipped_delegated} delegated"
             + (f", {report.skipped_reserved} inside their 10-minute reservation (run it again after)"
-               if report.skipped_reserved else "")]
+               if report.skipped_reserved else "")
+            + (f", {report.skipped_not_lapsed} not lapsed (a holder still renewing; an unleased holder never lapses, so only "
+               f"the tenant credential records it gone)" if report.skipped_not_lapsed else "")]
 
 
 # ── release ─────────────────────────────────────────────────────────────────

@@ -74,14 +74,14 @@ def is_old_engine_seat_refusal(exc: IdentityApiError) -> bool:
 
 #: ``409`` codes of a ``gone`` that name the caller's own token, not the row: the session no longer holds its seat.
 GONE_CALLER_STALE_CODES: frozenset[str] = frozenset({token_contract.SUPERSEDED_CODE, token_contract.NOT_HELD_CODE})
-#: ``409`` codes of a data credential's ``gone`` for a holder that may still wake and renew: a later sweep may record it.
-GONE_NOT_YET_CODES: frozenset[str] = frozenset({"not_lapsed", "still_reserved"})
 #: ``403`` code of a data credential's ``gone`` from a host the holder did not run on: that row is not this host's to mark.
 GONE_OTHER_HOST_CODE: str = "other_host"
 
-GONE_STOP = "stop"
-GONE_WAIT = "wait"
-GONE_ROW = "row"
+GONE_STOP = "stop"          # the credential may not record gone (a 403, no token, an older engine): end the sweep quietly
+GONE_STALE = "stale"        # the session's own token no longer holds its seat, or has expired: end the sweep quietly
+GONE_WAIT = "wait"          # a lapsed holder inside its 10-minute reservation: a later sweep records it
+GONE_NOT_LAPSED = "not_lapsed"   # the holder has not lapsed (its lease is running, or it is unleased and never lapses)
+GONE_ROW = "row"            # this row only: rebound or recorded since the read, or another host's holder
 
 
 def gone_kwargs(token: Any) -> dict[str, Any]:
@@ -90,18 +90,26 @@ def gone_kwargs(token: Any) -> dict[str, Any]:
     return {} if token is None else {"token": token}
 
 
-def gone_refusal(exc: IdentityApiError) -> str:
-    """What a sweep does with the engine's refusal of one ``gone``: ``GONE_STOP`` ends it quietly (a 403 that is not
-    ``other_host``: the credential may not record gone, or sent no token, as an old engine says; or a 409 that says the
-    session's own token no longer holds its seat), ``GONE_WAIT`` skips a holder whose reservation has not passed, and
-    ``GONE_ROW`` skips that one row (rebound or recorded since the read, another host's holder)."""
+def gone_refusal(exc: IdentityApiError) -> str | None:
+    """What a sweep does with the engine's refusal of one ``gone``; None for any status that is not one of its answers (the
+    row is then a failure, logged and counted). ``GONE_STALE`` and ``GONE_STOP`` end the sweep quietly and delete no token
+    file; ``GONE_STALE`` is the caller's own token (409 ``generation_superseded`` or ``identity_not_held``, or a 401), ``GONE_STOP`` any other 403 (the credential may not record gone, no token was sent, or the
+    engine is older). ``GONE_WAIT`` and ``GONE_NOT_LAPSED`` skip a holder that is not yet recordable, ``GONE_ROW`` skips that
+    one row."""
+    if exc.status == 401:
+        # AuthFilter answers an expired or unknown identity token with a bare 401 (body ``unauthorized``; the reason
+        # ``identity_token_expired`` is only logged), on every route but the bind ones. The sweep has just listed the host's
+        # bindings with the same bearer, so a 401 on ``gone`` is the session's token.
+        return GONE_STALE
     if exc.status == 403:
         return GONE_ROW if exc.code == GONE_OTHER_HOST_CODE else GONE_STOP
     if exc.status == 409:
         if exc.code in GONE_CALLER_STALE_CODES:
-            return GONE_STOP
-        return GONE_WAIT if exc.code in GONE_NOT_YET_CODES else GONE_ROW
-    return GONE_ROW
+            return GONE_STALE
+        if exc.code == "still_reserved":
+            return GONE_WAIT
+        return GONE_NOT_LAPSED if exc.code == "not_lapsed" else GONE_ROW
+    return None
 
 
 #: What a seat call's caller says of its own token when the engine refuses it (:func:`seat_refusal_message`).

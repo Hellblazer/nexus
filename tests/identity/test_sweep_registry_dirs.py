@@ -145,7 +145,8 @@ def test_a_holder_still_inside_its_reservation_is_counted_and_left_for_a_later_s
                      refuse={"i100": (409, "still_reserved"), "i200": (409, "not_lapsed")})
     report = sweep_host(engine, procs, host=HOST, own=None, identity_dir=directory, token="tok-own")
     assert engine.gone_calls == ["i100", "i200", "i300"], "the sweep went on past both"
-    assert report.skipped_reserved == 2 and report.recorded_gone == ["i300"] and not report.forbidden
+    assert (report.skipped_reserved, report.skipped_not_lapsed) == (1, 1)
+    assert report.recorded_gone == ["i300"] and not report.forbidden
     assert token_path(directory, 100, 100_000).exists() and token_path(directory, 200, 200_000).exists()
     assert not token_path(directory, 300, 300_000).exists()
 
@@ -180,6 +181,9 @@ def test_the_delegated_sweep_sends_the_token_and_reads_the_same_refusals(tmp_pat
 
 class SweepReportStub:
     forbidden = False
+    stale_token = False
+    skipped_reserved = 0
+    skipped_not_lapsed = 0
 
 
 def test_live_token_reads_only_a_usable_token_from_the_file(tmp_path: Path) -> None:
@@ -194,3 +198,49 @@ def test_live_token_reads_only_a_usable_token_from_the_file(tmp_path: Path) -> N
     assert live_token(path, now=1_000.0) is None
     write_token_file(path, TokenFile(token=None, expires_at=None, **base))
     assert live_token(path) is None
+
+
+def test_an_expired_or_unknown_own_token_ends_the_sweep_quietly_as_a_stale_token(tmp_path: Path) -> None:
+    """A 401 on /gone (the engine's answer to an expired or unknown identity token; the wire body is ``unauthorized``): /gone
+    does not ignore an expired token as the bind routes do. One row ends the sweep; it is not a failure counted per row."""
+    procs, directory = _crashed(tmp_path, 100, 200)
+    engine = _Engine([_view("i100", 100), _view("i200", 200)], refuse={"i100": (401, "unauthorized")})
+    report = sweep_host(engine, procs, host=HOST, own=None, identity_dir=directory, token="tok-own")
+    assert report.forbidden and report.stale_token and engine.gone_calls == ["i100"] and report.failed == []
+    assert token_path(directory, 100, 100_000).exists(), "nothing was recorded, so nothing is deleted"
+    other = _Engine([_view("i100", 100)], refuse={"i100": (403, "identity_token_required")})
+    plain = sweep_host(other, procs, host=HOST, own=None, identity_dir=directory)
+    assert plain.forbidden and not plain.stale_token
+    # any other status is a failed row, as before
+    broken = _Engine([_view("i100", 100), _view("i200", 200)], refuse={"i100": (500, "internal")})
+    again = sweep_host(broken, procs, host=HOST, own=None, identity_dir=directory, token="tok-own")
+    assert not again.forbidden and again.failed == ["i100"] and again.recorded_gone == ["i200"]
+
+
+def test_the_stale_token_codes_mark_the_report_stale_and_not_lapsed_is_counted_apart(tmp_path: Path) -> None:
+    procs, directory = _crashed(tmp_path, 100, 200)
+    for code in ("generation_superseded", "identity_not_held"):
+        engine = _Engine([_view("i100", 100), _view("i200", 200)], refuse={"i100": (409, code)})
+        report = sweep_host(engine, procs, host=HOST, own=None, identity_dir=directory, token="tok-own")
+        assert report.forbidden and report.stale_token, code
+    engine = _Engine([_view("i100", 100), _view("i200", 200)], refuse={"i100": (409, "not_lapsed")})
+    report = sweep_host(engine, procs, host=HOST, own=None, identity_dir=directory, token="tok-own")
+    assert not report.forbidden and report.skipped_not_lapsed == 1 and report.skipped_reserved == 0
+    assert report.recorded_gone == ["i200"]
+
+
+def test_the_delegated_sweep_counts_reserved_and_not_lapsed_rows_and_marks_a_stale_token(tmp_path: Path) -> None:
+    from nexus.identity.delegated import sweep_delegated
+    from nexus.identity.sweep import SweepReport
+
+    procs = FakeProcesses(tmp_path / "sessions")
+    views = [{**_view(f"i{n}", n), "kind": "delegated"} for n in (100, 200, 300)]
+    engine = _Engine(views, refuse={"i100": (409, "still_reserved"), "i200": (409, "not_lapsed")})
+    report = SweepReport()
+    assert sweep_delegated(engine, procs, views, host=HOST, report=report, identity_dir=tmp_path / "identity",
+                           token="tok-own") == ["i300"]
+    assert (report.skipped_reserved, report.skipped_not_lapsed, report.forbidden) == (1, 1, False)
+    stale = _Engine(views, refuse={"i100": (401, "unauthorized")})
+    marked = SweepReport()
+    assert sweep_delegated(stale, procs, views, host=HOST, report=marked, identity_dir=tmp_path / "identity", token="tok-own") == []
+    assert marked.forbidden and marked.stale_token and stale.gone_calls == ["i100"]

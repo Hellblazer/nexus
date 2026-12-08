@@ -26,7 +26,9 @@ from typing import Any
 
 import structlog
 
-from nexus.identity.bind_client import GONE_STOP, IdentityApiError, IdentityUnavailableError, gone_kwargs, gone_refusal
+from nexus.identity.bind_client import (
+    GONE_NOT_LAPSED, GONE_STALE, GONE_STOP, GONE_WAIT, IdentityApiError, IdentityUnavailableError, gone_kwargs, gone_refusal,
+)
 from nexus.identity.hostname import describe_host, is_key
 from nexus.identity.holder import (
     GONE, OTHER_HOST, RUNNING, UNKNOWN, Processes, Verdict, holder_process, normalise_instant,
@@ -107,12 +109,19 @@ def sweep_delegated(client: Any, procs: Processes | Any, views: list[Mapping[str
         try:
             answer = client.gone(view["id"], int(view["generation"]), holder_process(holder), **gone_kwargs(token))
         except IdentityApiError as exc:
-            refusal = gone_refusal(exc) if exc.status in (403, 409) else None
-            if refusal == GONE_STOP:
+            refusal = gone_refusal(exc)
+            if refusal in (GONE_STOP, GONE_STALE):
                 if report is not None:
                     report.forbidden = True
+                    report.stale_token = refusal == GONE_STALE
                 return recorded
-            if refusal is not None:  # rebound, recorded, another host's, or still inside its reservation
+            if refusal == GONE_WAIT and report is not None:  # inside its reservation: counted as in the main sweep
+                report.skipped_reserved += 1
+                continue
+            if refusal == GONE_NOT_LAPSED and report is not None:
+                report.skipped_not_lapsed += 1
+                continue
+            if refusal is not None:  # rebound, recorded, another host's, or counted by no report
                 continue
             _log.warning("delegated_sweep_row_failed", identity=view.get("id"), error=str(exc))
             continue
