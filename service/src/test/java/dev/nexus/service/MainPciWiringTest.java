@@ -543,7 +543,7 @@ class MainPciWiringTest {
         String src = code(main());
 
         assertThat(src).as("gate 3's source is the reconciler's, not NOT_INSTALLED")
-            .contains("startCompletionBootWork(bootWork, adminConnection, pciReconciler.gate3Source(), gate3Latch)");
+            .contains("startCompletionBootWork(bootWork, adminConnection, pciReconciler.gate3Source(), gate3Latch, bootReadiness)");
         // linda 2026-11-23: the latch is read synchronously BEFORE the listener binds, and a read that cannot answer ends the boot.
         int latchRead = src.indexOf("Gate3Latch.readAtBoot(adminConnection)");
         int listener = src.indexOf("service.start();");
