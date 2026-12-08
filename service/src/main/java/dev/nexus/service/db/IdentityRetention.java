@@ -26,7 +26,8 @@ import static dev.nexus.service.jooq.t1.Tables.SCRATCH;
  *
  * <p>Seats, their aliases and their identity records are permanent. An ephemeral or delegated identity is
  * tombstoned 30 days after it ended, or 30 days after the engine recorded its holder gone while it was lapsed
- * (an {@code unleased} ephemeral the same way); a delegated one has no registry file for a holder check to find,
+ * (an {@code unleased} ephemeral never lapses, so only the tenant credential's {@code gone} records its holder gone;
+ * the data credential's {@code gone} reaches lapsed holders only, Sam 2026-12-08); a delegated one has no registry file for a holder check to find,
  * so for it 30 days lapsed is enough. A tombstone deletes the identity row, which cascades to its binding and
  * session-index rows, deletes its board entry, its memberships, its work rows and its mailbox, and writes one
  * {@code gc_audit} row. The counter keeps the numbers: an id is never issued twice. Binding rows older than 180
