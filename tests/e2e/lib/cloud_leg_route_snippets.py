@@ -404,6 +404,10 @@ print("collection_tuple_index_present:", "absent" if index is None else index)
 label_index = status.get("live_label_index_present")
 assert label_index is None or isinstance(label_index, bool), "live_label_index_present is not a boolean"
 print("live_label_index_present:", "absent" if label_index is None else label_index)
+# 8.7.1: /v1/status names reown_move_completed_at (an ISO instant; absent on an older engine, while the move is open, or when its read could not run).
+reown = status.get("reown_move_completed_at")
+assert reown is None or isinstance(reown, str), "reown_move_completed_at is not a string"
+print("reown_move_completed_at:", "absent" if reown is None else reown)
 """
 
 IMPORT_MARKER = r"""
