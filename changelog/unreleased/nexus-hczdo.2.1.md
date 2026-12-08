@@ -1,0 +1,3 @@
+### Fixed
+
+- **A cloud install can now record a crashed session's identity gone, so retention removes it.** The engine's `POST /v1/identity/<id>/gone` admits the data credential when the request carries a live identity token naming an identity held on the holder's own host, for a lapsed holder whose 10-minute reservation has passed (403 `identity_token_required`, 403 `other_host`, 409 `not_lapsed`, 409 `still_reserved`; the verdict checks are unchanged, rename and purge stay tenant-only). The SessionStart sweep, the delegated sweep and `nx identity alive` send the session's own token; an older engine still answers 403 and the sweep ends quietly. `nx identity purge` now says how a lapsed identity with no recorded gone is recorded in cloud mode (nexus-hczdo.2.1).
