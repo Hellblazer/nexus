@@ -30,8 +30,11 @@
     on "already exists" at every boot (failOnError="false": logged and unrecorded, harmless). That cannot happen once the re-own move has completed and no duplicate is left, which is where step 5 stands.
 
     HELD FROM RELEASE. scripts/release-holds.txt holds this id (bead nexus-p2m1x.35) with the step-4 ids: an engine that still reads superseded_by, the name key or a dropped function fails once it is gone.
-    ROLLBACK. Re-adds the column only (values lost). The name key, the name-model UNIQUE, the old indexes and the 44 functions come back from a point-in-time restore; once a label is reused the name key
-    cannot be re-added at all (design step 5, "Rollback").
+    ROLLBACK (bob S1, fix round). One DO block, 55000 guard: it refuses once any label is held by more than one row (a label was reused; the name key cannot be re-added, so from there the way back is the
+    point-in-time restore taken before step 5). Otherwise it re-adds superseded_by FILLED (a tombstone's successor's label from superseded_by_id, its own name when it names itself, empty for a live row;
+    an empty column would read every tombstone as live), puts the name primary key, the name-model UNIQUE and the superseded_by_id CHECK back. It does NOT restore the 44 functions or the old
+    index predicates (the id-only indexes stay, and still serve the old arbiter); those come back from the point-in-time restore. This is not the blanket drop-move guard of vectors-088..093:
+    step 5 requires the drop move to have completed, so that guard would refuse always, and the design (step 5, "Rollback") makes the refusal depend on a reuse.
 
     LOCK DISCIPLINE. ACCESS EXCLUSIVE on the registry for a few statements of catalog-sized work (hundreds of rows), bounded by the 5 s lock_timeout; the function drops take the functions' own pg_proc rows.
     The CONTINUE lint (tests/test_changelog_continue_precondition_chunks_lint.py) refuses a chunk-family, leaf, partition_ or pci_ name in a CONTINUE changeset: none is named here (the function names are not table names).
@@ -104,8 +107,18 @@ DROP FUNCTION IF EXISTS nexus.text_gated_search_hnsw_first_768(nexus.vector, tex
 ALTER TABLE nexus.catalog_collections DROP CONSTRAINT catalog_collections_pk, ADD CONSTRAINT catalog_collections_pk PRIMARY KEY (tenant_id, collection_id);
         </sql>
         <rollback>
-            <sql splitStatements="true">
+            <sql splitStatements="false" stripComments="false">
+DO $r$ BEGIN
+IF EXISTS (SELECT 1 FROM nexus.catalog_collections GROUP BY tenant_id, name HAVING count(*) &gt; 1) THEN
+RAISE EXCEPTION 'rollback refused: a label of nexus.catalog_collections is held by more than one row (a label was reused after step 5), so the name key cannot be restored; from here the way back is the point-in-time restore taken before step 5' USING ERRCODE = '55000';
+END IF;
 ALTER TABLE nexus.catalog_collections ADD COLUMN IF NOT EXISTS superseded_by text NOT NULL DEFAULT '';
+UPDATE nexus.catalog_collections t SET superseded_by = COALESCE((SELECT s.name FROM nexus.catalog_collections s WHERE s.tenant_id = t.tenant_id AND s.collection_id = t.superseded_by_id), t.name) WHERE t.superseded_by_id IS NOT NULL;
+ALTER TABLE nexus.catalog_collections DROP CONSTRAINT IF EXISTS catalog_collections_pk;
+ALTER TABLE nexus.catalog_collections ADD CONSTRAINT catalog_collections_pk PRIMARY KEY (tenant_id, name);
+ALTER TABLE nexus.catalog_collections ADD CONSTRAINT catalog_collections_tenant_name_model_uq UNIQUE (tenant_id, name, embedding_model);
+ALTER TABLE nexus.catalog_collections ADD CONSTRAINT catalog_collections_superseded_by_id_check CHECK ((superseded_by = '') = (superseded_by_id IS NULL));
+END $r$;
             </sql>
         </rollback>
     </changeSet>
