@@ -2,6 +2,9 @@
 // Copyright (c) 2026 Hal Hildebrand. All rights reserved.
 package dev.nexus.service;
 
+import static dev.nexus.service.jooq.nexus.Tables.CATALOG_COLLECTIONS;
+import static dev.nexus.service.jooq.nexus.Tables.TAXONOMY_META;
+import static dev.nexus.service.jooq.nexus.Tables.TOPICS;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import com.fasterxml.jackson.databind.JsonNode;
@@ -96,10 +99,9 @@ class Rdr229P41Step4RestoreIdsTest {
      */
     @Test
     void theRegistryKeysOnTheIdAndItsParityChecksAgreeOnTheStoreStep5Leaves() {
-        List<String> livePk = post5.su(ctx -> ctx.fetch("""
-            select a.attname from pg_index i join pg_attribute a on a.attrelid = i.indrelid and a.attnum = any(i.indkey)
-            where i.indrelid = 'nexus.catalog_collections'::regclass and i.indisprimary order by array_position(i.indkey::int2[], a.attnum)""")
-            .getValues(0, String.class));
+        // the live primary key, by the database's own metadata (key order), not a pg_catalog string query
+        List<String> livePk = post5.su(ctx -> java.util.Arrays.stream(
+            ctx.meta().getTables(DSL.name("nexus", "catalog_collections")).get(0).getPrimaryKey().getFieldsArray()).map(Field::getName).toList());
         assertThat(livePk).as("non-vacuity: step 5 swapped the registry's primary key").containsExactly("tenant_id", "collection_id");
         Map<String, List<String>> found = post5.su(ctx -> TenantExportParityBridge.mismatches(ctx, Set.of("catalog_collections")));
         found.forEach((check, lines) -> assertThat(lines).as("registry parity, %s", check).isEmpty());
@@ -141,23 +143,26 @@ class Rdr229P41Step4RestoreIdsTest {
         assertThat(end.path("status").asText()).as(end.toString()).isEqualTo("committed");
         Map<String, Long> dstIds = post5.su(ctx -> {
             Map<String, Long> ids = new LinkedHashMap<>();
-            for (var r : ctx.fetch("select collection_id, superseded_by_id from nexus.catalog_collections where tenant_id = ? and name = ?", dst, coll)) {
-                ids.put(r.get("superseded_by_id") == null ? "live" : "tomb", r.get("collection_id", Long.class));
+            for (var r : ctx.select(CATALOG_COLLECTIONS.COLLECTION_ID, CATALOG_COLLECTIONS.SUPERSEDED_BY_ID).from(CATALOG_COLLECTIONS)
+                    .where(CATALOG_COLLECTIONS.TENANT_ID.eq(dst)).and(CATALOG_COLLECTIONS.NAME.eq(coll)).fetch()) {
+                ids.put(r.get(CATALOG_COLLECTIONS.SUPERSEDED_BY_ID) == null ? "live" : "tomb", r.get(CATALOG_COLLECTIONS.COLLECTION_ID));
             }
             return ids;
         });
         assertThat(dstIds).as("the restore holds one live row and one tombstone of the label").containsOnlyKeys("live", "tomb");
         Map<String, Long> topicsDst = post5.su(ctx -> {
             Map<String, Long> m = new LinkedHashMap<>();
-            ctx.fetch("select label, collection_id from nexus.topics where tenant_id = ? order by label", dst).forEach(r -> m.put(r.get("label", String.class), r.get("collection_id", Long.class)));
+            ctx.select(TOPICS.LABEL, TOPICS.COLLECTION_ID).from(TOPICS).where(TOPICS.TENANT_ID.eq(dst)).orderBy(TOPICS.LABEL)
+                .forEach(r -> m.put(r.get(TOPICS.LABEL), r.get(TOPICS.COLLECTION_ID)));
             return m;
         });
         assertThat(topicsDst).as("each child on the new id of its own registry row, not on the label's other row")
             .containsEntry("live-topic-1", dstIds.get("live")).containsEntry("live-topic-2", dstIds.get("live"))
             .containsEntry("tomb-topic-1", dstIds.get("tomb")).containsEntry("tomb-topic-2", dstIds.get("tomb")).hasSize(4);
-        Long metaId = post5.su(ctx -> ctx.fetchOne("select collection_id from nexus.taxonomy_meta where tenant_id = ?", dst).get(0, Long.class));
+        Long metaId = post5.su(ctx -> ctx.select(TAXONOMY_META.COLLECTION_ID).from(TAXONOMY_META).where(TAXONOMY_META.TENANT_ID.eq(dst)).fetchOne().value1());
         assertThat(metaId).as("the tombstone's taxonomy_meta row is on the tombstone's new id").isEqualTo(dstIds.get("tomb"));
-        Long successor = post5.su(ctx -> ctx.fetchOne("select superseded_by_id from nexus.catalog_collections where tenant_id = ? and collection_id = ?", dst, dstIds.get("tomb")).get(0, Long.class));
+        Long successor = post5.su(ctx -> ctx.select(CATALOG_COLLECTIONS.SUPERSEDED_BY_ID).from(CATALOG_COLLECTIONS)
+            .where(CATALOG_COLLECTIONS.TENANT_ID.eq(dst)).and(CATALOG_COLLECTIONS.COLLECTION_ID.eq(dstIds.get("tomb"))).fetchOne().value1());
         assertThat(successor).as("the tombstone names the restored live row as its successor").isEqualTo(dstIds.get("live"));
         assertThat(dstIds.values()).as("a restore draws new ids").doesNotContainAnyElementsOf(srcIds.values());
     }
@@ -213,8 +218,11 @@ class Rdr229P41Step4RestoreIdsTest {
     void aRestoreOfAFileWhoseIdsSitAtTheTargetsSequenceLeavesTheNextMintAFreshId() throws Exception {
         ImportTestEnv source = ImportTestEnv.startPostDrop(Shape.POST5);
         try {
-            long last = post5.su(ctx -> ctx.fetchOne("select last_value from " + "nexus.catalog_collections_collection_id_seq").get(0, Long.class));
-            source.su(ctx -> ctx.fetchOne("select setval('nexus.catalog_collections_collection_id_seq', ?, true)", last).get(0, Long.class));
+            long last = post5.su(ctx -> ctx.select(DSL.field(DSL.name("last_value"), Long.class))
+                .from(DSL.table(DSL.name("nexus", "catalog_collections_collection_id_seq"))).fetchOne().value1());
+            source.su(ctx -> ctx.select(DSL.function("setval", Long.class,
+                DSL.cast(DSL.val("nexus.catalog_collections_collection_id_seq"), org.jooq.util.postgres.PostgresDataType.REGCLASS), DSL.val(last), DSL.inline(true)))
+                .fetchOne().value1());
             String src = "t-p41-seq-src";
             String token = source.newTenant(src);
             String coll = TenantExportBatteryTest.Seed.collection(src, 768);
@@ -241,12 +249,21 @@ class Rdr229P41Step4RestoreIdsTest {
 
     /** The registry row {@code live} cloned with every column but its id, as a tombstone naming {@code live} as successor; returns its id. */
     static long cloneRegistryRowAsTombstone(DSLContext ctx, String tenant, long live) {
-        List<String> cols = ctx.fetch("""
-            select column_name from information_schema.columns where table_schema = 'nexus' and table_name = 'catalog_collections'
-            and is_generated = 'NEVER' and column_name not in ('collection_id', 'superseded_by_id') order by ordinal_position""").getValues(0, String.class);
-        String list = String.join(", ", cols.stream().map(c -> "\"" + c + "\"").toList());
-        return ctx.fetchOne("insert into nexus.catalog_collections (" + list + ", superseded_by_id) select " + list + ", ? from nexus.catalog_collections "
-            + "where tenant_id = ? and collection_id = ? returning collection_id", live, tenant, live).get(0, Long.class);
+        var info = DSL.table(DSL.name("information_schema", "columns"));
+        List<Field<Object>> cols = ctx.select(DSL.field(DSL.name("column_name"), String.class)).from(info)
+            .where(DSL.field(DSL.name("table_schema"), String.class).eq("nexus"))
+            .and(DSL.field(DSL.name("table_name"), String.class).eq("catalog_collections"))
+            .and(DSL.field(DSL.name("is_generated"), String.class).eq("NEVER"))
+            .and(DSL.field(DSL.name("column_name"), String.class).notIn("collection_id", "superseded_by_id"))
+            .orderBy(DSL.field(DSL.name("ordinal_position")))
+            .fetch(0, String.class).stream().map(c -> DSL.field(DSL.name(c))).toList();
+        List<Field<?>> into = new ArrayList<>(cols);
+        into.add(CATALOG_COLLECTIONS.SUPERSEDED_BY_ID);
+        List<Field<?>> from = new ArrayList<>(cols);
+        from.add(DSL.val(live));
+        return ctx.insertInto(CATALOG_COLLECTIONS, into)
+            .select(ctx.select(from).from(CATALOG_COLLECTIONS).where(CATALOG_COLLECTIONS.TENANT_ID.eq(tenant)).and(CATALOG_COLLECTIONS.COLLECTION_ID.eq(live)))
+            .returning(CATALOG_COLLECTIONS.COLLECTION_ID).fetchOne().getCollectionId();
     }
 
     private HttpResponse<byte[]> registryPage(String token, String session, String after) throws Exception {
