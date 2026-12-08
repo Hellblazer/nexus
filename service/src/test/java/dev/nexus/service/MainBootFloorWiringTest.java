@@ -35,7 +35,7 @@ class MainBootFloorWiringTest {
         assertThat(bind).as("bound before service.start(): the listener never serves with the floor unbound").isLessThan(start);
         assertThat(ref).isPositive().isLessThan(bind);
         assertThat(main.substring(bind, main.indexOf(";", bind))).as("the floor reads the check through completionRef, closed while it is unset")
-            .contains("BootFloor.over(completionRef::get)");
+            .contains("BootFloor.over(completionRef::get, bootFloorBeforeCheck)");
         assertThat(main.substring(main.lastIndexOf(";", bind - 1) + 1, bind).strip()).as("bound unconditionally: no environment switch turns the floor off").isEmpty();
         assertThat(main).as("completionRef is set where the check is built, after the listener").contains("completionRef.set(completionCheck);");
     }
@@ -56,6 +56,24 @@ class MainBootFloorWiringTest {
         assertThat(main).as("handed to the one factory the check is built through")
             .contains("startCompletionBootWork(bootWork, adminConnection, pciReconciler.gate3Source(), gate3Latch, bootReadiness)")
             .contains("CompletionCheck.Gate3LatchWriter.IMMEDIATE, gate3Latch, bootReadiness);");
+    }
+
+    /**
+     * nexus-p2m1x.34: between the listener and completionRef.set the floor answers from the boot read ({@code BootFloor.beforeCheck}, built from the same latch and
+     * readiness the check is seeded from), and the lift is announced the moment the listener starts serving, not when the check is built.
+     */
+    @Test
+    void theFloorAnswersFromTheBootReadUntilTheCheckExists_andTheLiftIsAnnouncedWhenTheListenerStarts() throws Exception {
+        String main = code("Main.java");
+        int readiness = main.indexOf("BootReadiness.readAtBoot(adminConnection, gate3Latch)");
+        int before = main.indexOf("bootFloorBeforeCheck = dev.nexus.service.datamove.BootFloor.beforeCheck(bootLatch, bootReadiness)");
+        int bind = main.indexOf("service.bootFloor(");
+        int start = main.indexOf("service.start();");
+        int announce = main.indexOf("bootFloorBeforeCheck.announce();");
+        int ready = main.indexOf("event=service_ready");
+        assertThat(before).as("built from the latch and the boot read").isPositive().isGreaterThan(readiness);
+        assertThat(bind).as("and handed to the floor before it is bound").isGreaterThan(before);
+        assertThat(announce).as("announced after the listener starts and before service_ready").isGreaterThan(start).isLessThan(ready);
     }
 
     @Test

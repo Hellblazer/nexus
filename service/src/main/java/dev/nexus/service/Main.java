@@ -664,8 +664,12 @@ public final class Main {
         // the gate 3 signal reads, and answers closed while that is unset, so in the window between the listener and the check's first sample no
         // collection-scoped route serves with the floor unknown. The engine never exits at boot for it: the worker and the reconciler below start after
         // service.start() and are what the floor waits for.
-        service.bootFloor(dev.nexus.service.datamove.BootFloor.over(completionRef::get));
+        // nexus-p2m1x.34: until completionRef is set (below) the floor answers from the boot read, so a latched install whose readiness was read here holds it
+        // from the first request; any other install stays closed in that window, as before.
+        final var bootFloorBeforeCheck = dev.nexus.service.datamove.BootFloor.beforeCheck(bootLatch, bootReadiness);
+        service.bootFloor(dev.nexus.service.datamove.BootFloor.over(completionRef::get, bootFloorBeforeCheck));
         service.start();
+        bootFloorBeforeCheck.announce();
         // The read half runs in every engine, whatever NX_SEARCH_PCI says: one read now, then one per
         // NX_SEARCH_PCI_SWEEP_SECONDS. Started after the service so the pool is serving; stopped in the
         // shutdown hook after the backend reaper and before ds.close(). Until the first read lands the set is empty and every single-collection

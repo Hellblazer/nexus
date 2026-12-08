@@ -188,7 +188,7 @@ public final class CompletionBootWork implements AutoCloseable {
     void seedFromBootRead(Gate3Latch bootLatch, BootReadiness bootReadiness) {
         if (bootLatch.latched() && bootReadiness.ready() && idReadersPresent.getAsBoolean()) {
             readyOnce = true;
-            logFloorLifted("boot_read");
+            floorLiftedLogged.set(true);   // announced where clients can pass: BootFloor.BeforeCheck#announce, right after the listener starts
         }
     }
 
