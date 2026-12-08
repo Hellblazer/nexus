@@ -20,7 +20,7 @@ import java.util.function.Supplier;
  * <p>The floor is a read of the completion check's latest sample ({@link CompletionBootWork#bootFloor()}), so it lifts in the running process when the
  * worker records a {@code completed_at} or a reconciler pass ends (RDR-229 item 6): the check re-reads on those events. It is monotone like the facts
  * behind it (a latch that was written stays, a move that completed stays complete, a changeset that applied stays applied), and closed while there is
- * nothing to read ({@link #over}).
+ * nothing to read ({@link #over}): no sample, and no boot read that found nothing awaited on a latched install ({@link #beforeCheck}, {@link BootReadiness}).
  *
  * <p>{@code missing} reuses the vocabulary of the 409 {@code rename_refused} ({@link RenameReadiness.Missing}, spelled as
  * {@code RenameRefusedException.wireValue}), plus {@link #GATE3_LATCH} for the one condition a rename never waits on by name. It names no collection,
