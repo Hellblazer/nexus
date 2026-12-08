@@ -322,8 +322,8 @@ public final class QuarantineOrigin {
      * {@link #rowsOf}: a row tagged with that id, or an untagged one in {@code quarantine-<label>} (or in the row-derived sibling, while no live twin other than the row named {@code label}, the one being registered,
      * shares the row's attributes). The origin is named by id, because the label now resolves to the live row (the label-reuse guard, {@link LabelReuseGuard}).
      */
-    static boolean holdsRowsOfRetired(DSLContext ctx, String tenant, String label, long originId) {
-        return ctx.fetchExists(ctx.selectOne().from(CHUNKS).where(rowsOf(tenant, label, label, Gate3.never(), originId)));
+    static boolean holdsRowsOfRetired(DSLContext ctx, String tenant, String label, long originId, Gate3 gate3) {
+        return ctx.fetchExists(ctx.selectOne().from(CHUNKS).where(rowsOf(tenant, label, label, gate3, originId)));
     }
 
     /**
