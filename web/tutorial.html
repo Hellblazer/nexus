@@ -401,7 +401,7 @@ The tutorial will pick lesson 1b.</pre></details>
 <div class="cmd"><pre>no</pre><button class="copy" type="button">Copy</button></div>
 <div class="cmd"><pre>go</pre><button class="copy" type="button">Copy</button></div>
 <div class="see">What you see</div>
-<p>In lesson 3 of the RDR track, Claude asks whether to run the paid critic, and you answer no for the free path. Claude then reads the free layers of the gate, which cost nothing, and takes a recorded critique that it labels as a fixture. A tool computes the verdict from that critique and the round number. Round 1 blocks on any Critical finding, so the verdict is not a judgement call. A real critic may miss the flaw that the draft contains or raise a different one, so the lesson checks only that the gate blocks.</p>
+<p>In lesson 3 of the RDR track, Claude asks whether to run the paid critic, and you answer no for the free path. Claude then reads the free layers of the gate and takes a recorded critique that it labels as a fixture. A tool computes the verdict from that critique and the round number. Round 1 blocks on any Critical finding, so the verdict is not a judgement call. A real critic may miss the flaw that the draft contains or raise a different one, so the lesson checks only that the gate blocks.</p>
 <details class="gloss out"><summary>Lesson 3, the free layers and the verdict (a fixture critique, no critic ran)</summary><pre class="out">$ nx rdr preamble rdr-gate -- 001 | grep -E "First gate|Layer|HIGH RISK|plan-grammar"
 …
 First gate. Write the critique as `rdr-tutorial-<span class="ph">&lt;HEX&gt;</span>_rdr/001-gate-critique-<span class="ph">&lt;DATE&gt;</span>-r1`.
@@ -578,7 +578,7 @@ No entries found.</pre></details>
 
 <details class="gloss" id="bounds"><summary>Where the tutorial may write</summary><div class="pad">
 <p>The nexus track writes to T1 entries tagged <code>tutorial</code>, T2 projects <code>tutorial</code> and <code>tutorial-scratch</code>, one T3 subject that you name, and the temporary directory. Lesson 5 also writes one board note and one answer record, and lessons 4 and 5 send mail to your own mailbox only.</p>
-<p>The RDR track writes only to the progress note, to the two T2 projects named after the sandbox, and to the sandbox directory. It writes no T3 and no tracker tasks. The one tracker command it runs is read-only. Lesson 7 declines the post-mortem and skips the reindex, because those are the two steps of the abandoned close that would touch T3.</p>
+<p>The RDR track writes only to the progress note, to the two T2 projects named after the sandbox, and to the sandbox directory. The one tracker command it runs is read-only. Lesson 7 declines the post-mortem and skips the reindex, because those are the two steps of the abandoned close that would touch T3.</p>
 </div></details>
 
 <details class="gloss" id="fixtures"><summary>The RDR fixtures</summary><div class="pad">
