@@ -232,7 +232,7 @@ Setup takes several minutes. I won't install anything until you answer.</pre></d
 <div class="see">You might say</div>
 <div class="cmd"><pre>Local, and do not start the service at login.</pre><button class="copy" type="button">Copy</button></div>
 <div class="see">What happens</div>
-<p>Setup runs in the background, and Claude follows it with the <code>setup_status</code> tool. It takes several minutes.</p>
+<p>Setup runs in the background, and Claude follows it with the <code>setup_status</code> tool. It takes several minutes, and it leaves the service running when it ends.</p>
 <details class="gloss out"><summary>Setup while it runs</summary><pre class="out">A setup run is in progress (mode local).
 Stage: build.
 running: build
@@ -386,7 +386,6 @@ next: 2</pre></details>
 <section class="lesson" id="l7">
 <div class="lhead"><span class="lnum">7</span><h2>Start the RDR track</h2></div>
 <p class="why">The RDR track runs the real RDR skills on a toy decision, in a practice repository that it builds for you. Your own project is never touched, because you restart Claude Code inside the practice repository before the skills run.</p>
-<!-- NEEDS-OUTPUT: RDR track captured against 8.7.0. The RDR output blocks in lessons 7 and 8 come from earlier staged runs of the same lesson text, including the lesson 6 accept flow, and a fresh 8.7.0 run should replace them. -->
 
 <div class="see">You might say</div>
 <div class="cmd"><pre>/conexus:tutorial rdr</pre><button class="copy" type="button">Copy</button></div>
@@ -414,7 +413,13 @@ claude
 /conexus:tutorial rdr</pre><button class="copy" type="button">Copy</button></div>
 <div class="see">What you see</div>
 <p>After the Check, Claude prints the restart instruction with the real path. Start Claude Code in the practice repository, because the RDR skills write into the repository where the session started. Lesson 1b then picks up your progress and checks two names before it writes anything.</p>
-<details class="gloss out"><summary>The restart instruction</summary><pre class="out">Restart now. Start Claude Code in the practice repository: run `cd "/tmp/rdr-tutorial-&lt;HEX&gt;"`, then `claude`, then `/conexus:tutorial rdr`. The tutorial picks lesson 1b.</pre></details>
+<details class="gloss out"><summary>The end of lesson 1a</summary><pre class="out">The note now has `lesson_done: 1a` and `next: 1b`. To continue:
+
+cd "/tmp/rdr-tutorial-&lt;HEX&gt;"
+claude
+/conexus:tutorial rdr
+
+The tutorial will pick lesson 1b.</pre></details>
 <p>The first name is the repository name that <code>nx rdr preamble</code> reports, and the second is the T2 project name that the record builder reports. Both must match the practice directory. If they differ, Claude stops with nothing written and prints the restart instruction again. Claude also checks that both T2 projects are empty, and it stops if they are not.</p>
 <details class="gloss out"><summary>The two name checks in lesson 1b</summary><pre class="out">$ nx rdr preamble rdr-create
 **Repo:** `rdr-tutorial-&lt;HEX&gt;`  **RDR directory:** `docs/rdr`
@@ -473,18 +478,26 @@ Counted: 1 Critical, 1 Significant, 1 marked Ship-blocker: yes.
 001-where-greet-reads-its-greeting-from.md: refused (gate-not-passed) for (status='draft', event='accept') — gate record '001-gate-latest' is a re-gate (it has a `prior:` chain) with no `fix_check:`: a skipped fix check is not a clean one
 exit 1</pre></details>
 <p>Lessons 6 and 7 run on a labelled copy of the RDR that ships with the tutorial. Accept refuses a re-gated record that has no fix check, and the free path cannot make one. On the copy the status flips for real, with the same code that a real repository uses. Lesson 7 closes the copy as abandoned and runs no critic and no bead command. It checks that only the frontmatter changed, so nothing is reindexed, and then it compares T3 with your baseline from lesson 1a.</p>
-<details class="gloss out"><summary>Lesson 6, accept on the copy</summary><pre class="out">$ nx rdr set-status 002 accepted
-set 002-where-greet-reads-its-greeting-from.md status -> accepted
-updated README index row -> Accepted
-updated T2 rdr-tutorial-&lt;HEX&gt;_rdr/002 status -> accepted
+<details class="gloss out"><summary>Lesson 6, the row check and the status flip on the copy</summary><pre class="out">$ grep -n "(002-where-greet-reads-its-greeting-from.md)" docs/rdr/README.md
+12:| [002](002-where-greet-reads-its-greeting-from.md) | Where greet reads its greeting from (fixture) | Draft | Feature | Medium |
+$ nx rdr set-status 002 accepted
+set 002-where-greet-reads-its-greeting-from.md status -&gt; accepted
+updated README index row -&gt; Accepted
+updated T2 rdr-tutorial-&lt;HEX&gt;_rdr/002 status -&gt; accepted
 dependents not marked: no catalog owner registered for this repo (never indexed)</pre></details>
-<details class="gloss out"><summary>Lesson 7, the close and the T3 comparison</summary><pre class="out">FILE: docs/rdr/002-where-greet-reads-its-greeting-from.md
+<details class="gloss out"><summary>Lesson 7, the close</summary><pre class="out">$ nx rdr set-status 002 abandoned
+set 002-where-greet-reads-its-greeting-from.md status -&gt; abandoned
+updated README index row -&gt; Abandoned
+updated T2 rdr-tutorial-&lt;HEX&gt;_rdr/002 status -&gt; abandoned
+dependents not marked: no catalog owner registered for this repo (never indexed)
+FILE: docs/rdr/002-where-greet-reads-its-greeting-from.md
 FRONTMATTER ONLY: skip the reindex
-5:status: abandoned
---- diff vs baseline:
-diff exit=0
---- new collections:
-(end)</pre></details>
+5:status: abandoned</pre></details>
+<details class="gloss out"><summary>Lesson 7, the Check after cleanup</summary><pre class="out">No entries found.
+No entries found.
+ls: cannot access '/tmp/rdr-tutorial-&lt;HEX&gt;': No such file or directory
+No collections found.
+0</pre></details>
 <p>The free path runs no agent at all. Both paths pass each lesson.</p>
 </section>
 
@@ -533,6 +546,7 @@ Error: entry not found — use: nx memory list to see available entries</pre></d
 <tr><td>Directory</td><td>The <code>rdr-tutorial-</code> practice repository.</td><td>Cleanup removes it last.</td></tr>
 </table></div>
 <p>The RDR track writes nothing to T3 and makes no tracker tasks. A real critic run can write more than the track does, such as T1 notes, T2 notes in other projects or T3 entries. Cleanup removes only what the note lists, so the lesson compares <code>nx collection list</code> before and after and reports any difference.</p>
+<p>On the free path, the RDR track's cleanup asks no question. It keeps the progress note, so run <code>/conexus:tutorial rdr reset</code> to remove that too.</p>
 <p>The practice directory is your session's own directory after the restart. When cleanup removes it, start a new session before you run a command that reads the current directory. To reset the RDR track, run <code>/conexus:tutorial rdr reset</code> from a session that started outside the practice repository.</p>
 </section>
 
