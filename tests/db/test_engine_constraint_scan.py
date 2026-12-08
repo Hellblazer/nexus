@@ -177,3 +177,76 @@ def test_a_rename_of_a_tracked_table_is_listed_as_unparsed(tmp_path: Path) -> No
 def test_an_unnamed_constraint_is_keyed_by_its_columns(tmp_path: Path) -> None:
     changelog = _changelog(tmp_path, ("a.xml", "CREATE TABLE nexus.u (a TEXT PRIMARY KEY, b TEXT, UNIQUE (a, b));"))
     assert set(scan({"u"}, changelog).of("u")) == {"u:pk:unnamed(a)", "u:unique:unnamed(a,b)"}
+
+
+def _twins(tmp_path: Path, entries: str) -> Path:
+    src = tmp_path / "ArbiterTwins.java"
+    src.write_text(f"public record ArbiterTwins(String table) {{ public static final List<ArbiterTwins> ALL = List.of({entries}); }}")
+    return src
+
+
+def test_primary_key_using_index_takes_the_columns_of_the_changelogs_own_unique_index(tmp_path: Path) -> None:
+    """The index is consumed (it is the constraint's index now), the key is the constraint's name, and the columns are the index's."""
+    changelog = _changelog(tmp_path, ("a.xml", """
+        CREATE TABLE nexus.t (tenant_id TEXT NOT NULL, cid BIGINT NOT NULL, old TEXT, CONSTRAINT t_old_pk PRIMARY KEY (tenant_id, old));
+        CREATE UNIQUE INDEX t_id_uq ON nexus.t (tenant_id, cid);
+        ALTER TABLE nexus.t DROP COLUMN old;
+        ALTER TABLE nexus.t ADD CONSTRAINT t_pk PRIMARY KEY USING INDEX t_id_uq;
+    """))
+    result = scan({"t"}, changelog, twin_source=None)
+    assert set(result.of("t")) == {"t:notnull:tenant_id", "t:notnull:cid", "t:pk:t_pk"}
+    assert result.of("t")["t:pk:t_pk"] == "PRIMARY KEY (tenant_id, cid)"
+    assert result.unparsed == []
+
+
+def test_unique_using_index_is_a_unique_constraint_and_an_unnamed_form_takes_the_indexs_name(tmp_path: Path) -> None:
+    changelog = _changelog(tmp_path, ("a.xml", """
+        CREATE TABLE nexus.t (a TEXT, b TEXT);
+        CREATE UNIQUE INDEX t_a_uq ON nexus.t (a);
+        CREATE UNIQUE INDEX t_b_uq ON nexus.t (b);
+        ALTER TABLE nexus.t ADD CONSTRAINT t_a_c UNIQUE USING INDEX t_a_uq;
+        ALTER TABLE nexus.t ADD PRIMARY KEY USING INDEX t_b_uq;
+    """))
+    assert scan({"t"}, changelog, twin_source=None).of("t") == {"t:unique:t_a_c": "UNIQUE (a)", "t:pk:t_b_uq": "PRIMARY KEY (b)"}
+
+
+def test_primary_key_using_index_of_a_runtime_built_twin_reads_its_columns_from_the_twin_source(tmp_path: Path) -> None:
+    """vectors-094's indexes are built by IdUniqueIndexPass, never in a changelog: their columns come from ArbiterTwins."""
+    changelog = _changelog(tmp_path, ("a.xml", """
+        CREATE TABLE nexus.t (tenant_id TEXT NOT NULL, collection_id BIGINT NOT NULL);
+        ALTER TABLE nexus.t ADD CONSTRAINT idx_t_id_uq PRIMARY KEY USING INDEX idx_t_id_uq;
+    """))
+    twins = _twins(tmp_path, '''
+        new ArbiterTwins("t", "tenant_id, collection", "tenant_id, collection_id", null, "idx_t_id_uq"),
+        new ArbiterTwins("u", "tenant_id, collection", "tenant_id, collection_id", null, null)''')
+    result = scan({"t"}, changelog, twin_source=twins)
+    assert result.of("t")["t:pk:idx_t_id_uq"] == "PRIMARY KEY (tenant_id, collection_id)"
+    assert result.unparsed == []
+
+
+def test_a_using_index_the_scan_cannot_resolve_is_listed_never_skipped(tmp_path: Path) -> None:
+    """No index definition anywhere, a twin of another table, a partial index and an expression index each stay visible."""
+    changelog = _changelog(tmp_path, ("a.xml", """
+        CREATE TABLE nexus.t (a TEXT, b TEXT);
+        CREATE UNIQUE INDEX t_part ON nexus.t (a) WHERE b IS NULL;
+        CREATE UNIQUE INDEX t_expr ON nexus.t (lower(a));
+        ALTER TABLE nexus.t ADD CONSTRAINT c1 PRIMARY KEY USING INDEX ghost_idx;
+        ALTER TABLE nexus.t ADD CONSTRAINT c2 UNIQUE USING INDEX other_tables_idx;
+        ALTER TABLE nexus.t ADD CONSTRAINT c3 UNIQUE USING INDEX t_part;
+        ALTER TABLE nexus.t ADD CONSTRAINT c4 UNIQUE USING INDEX t_expr;
+    """))
+    twins = _twins(tmp_path, 'new ArbiterTwins("other", "a", "a", null, "other_tables_idx")')
+    result = scan({"t"}, changelog, twin_source=twins)
+    assert [stmt.split()[-1] for _, stmt in result.unparsed] == ["ghost_idx", "other_tables_idx", "t_part", "t_expr"]
+    assert not [k for k in result.of("t") if k.split(":")[1] in ("pk", "unique")]
+
+
+def test_the_real_vectors_094_promotions_resolve_to_the_id_keys() -> None:
+    """The live tree: each USING INDEX promotion of vectors-094 lands as a primary key on the id columns, none is unparsed."""
+    tables = {"taxonomy_meta", "canary_query_ring", "chash_remap"}
+    result = scan(tables)
+    assert result.unparsed == []
+    assert result.of("taxonomy_meta")["taxonomy_meta:pk:idx_taxonomy_meta_id_uq"] == "PRIMARY KEY (tenant_id, collection_id)"
+    assert result.of("canary_query_ring")["canary_query_ring:pk:idx_canary_query_ring_id_digest_uq"] == \
+        "PRIMARY KEY (tenant_id, collection_id, vector_digest)"
+    assert "chash_remap:pk:idx_chash_remap_id_old_id_uq" in result.of("chash_remap")
