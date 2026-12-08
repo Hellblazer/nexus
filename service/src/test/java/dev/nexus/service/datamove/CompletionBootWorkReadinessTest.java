@@ -406,7 +406,7 @@ class CompletionBootWorkReadinessTest {
         assertThat(lines.stream().filter(m -> m.contains("event=boot_floor_lifted"))).as("exactly one lift line, whoever lifted it").hasSize(1)
             .allSatisfy(m -> assertThat(m).contains("source=boot_read").containsPattern("elapsed_since_start_ms=\\d+"));
         assertThat(lines.stream().filter(m -> m.contains("event=rdr229_completion_first_sample"))).as("the first sample is timed once")
-            .hasSize(1).allSatisfy(m -> assertThat(m).containsPattern("elapsed_ms=\\d+"));
+            .hasSize(1).allSatisfy(m -> assertThat(m).contains("outcome=ok").containsPattern("elapsed_ms=\\d+"));
     }
 
     @Test
@@ -432,5 +432,21 @@ class CompletionBootWorkReadinessTest {
         List<String> lines = capturedFloorLines(work::publish);
 
         assertThat(lines.stream().filter(m -> m.contains("event=boot_floor_lifted"))).as("the drop move is incomplete: the floor did not lift").isEmpty();
+    }
+
+    /** The first sample is timed on its first attempt, whatever it answers: one that throws (36 s then an error is the case worth knowing) logs outcome=unreadable. */
+    @Test
+    void theFirstSamplesTimeIsLoggedWhenItsReadThrows_andOnlyForTheFirstAttempt() {
+        var reader = new Scripted();   // next is null: the read throws
+        var work = latchedWork(reader, LATCHED);
+
+        List<String> lines = capturedFloorLines(() -> {
+            assertThat(work.publish()).as("non-vacuity: the first read failed").isEqualTo(-1);
+            reader.next.set(resultLatched(true, new CompletionCheck.RenameState(true, 1, List.of())));
+            work.publish();
+        });
+
+        assertThat(lines.stream().filter(m -> m.contains("event=rdr229_completion_first_sample"))).as("one line, for the first attempt").hasSize(1)
+            .allSatisfy(m -> assertThat(m).contains("outcome=unreadable").containsPattern("elapsed_ms=\\d+"));
     }
 }
