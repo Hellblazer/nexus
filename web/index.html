@@ -190,8 +190,8 @@ if ($entries -notcontains $git -and $entries -notcontains '%LOCALAPPDATA%\Progra
 <p class="note" data-os-block="mac linux">If the script says <code>~/.local/bin</code> is not on your PATH, add it and open a new terminal before the next step.</p>
 <p class="note hidden" data-os-block="windows">Install Git first if you want the script to add the plugin.</p>
 
-<h3 id="question">The question</h3>
-<p>Typing the command is your permission to install, and the script offers Local, Cloud and CLI only. Choose Local to run a Nexus service on this machine. It then asks whether the service should start at login, and the answer is No unless you type <code>y</code>.</p>
+<h3 id="question">Where Nexus runs</h3>
+<p>The script asks where Nexus should run. Pick Local to run it on this machine, Cloud if you have a managed service, or CLI only to decide later. If you pick Local, it also asks whether to start at login. Type <code>y</code> for yes, anything else means no.</p>
 
 <details><summary>What each choice installs, and how big it is</summary>
 <div class="tbl"><table>
