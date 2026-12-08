@@ -162,7 +162,7 @@ RENAME_WAITS: dict[str, str] = {
     "name_key_drop_move": "the name-key drop move (rdr229-name-key-drop), which the engine registers once gate 3 has latched and runs as a data move",
     "p35b_list_missing": "the list of P3.5b changesets this build must carry, which is missing from the build",
     "restart": "an engine restart: a listed P3.5b changeset failed to apply on its own, and the restart applies it (the restart after an upgrade normally applies them; one skipped under lock contention, vectors-078-4, is this case)",
-    "readiness_unreadable": "a readable rename readiness: the engine could not read it on its last check",
+    "readiness_unreadable": "a read of its rename readiness: the engine's first check after boot has not finished, or its latest one could not read it",
     "p35c_readers_absent": "an engine whose readers select by id (P3.5c); this build's do not",
 }
 
@@ -213,10 +213,10 @@ def _boot_floor_row(status: dict[str, Any]) -> HealthResult | None:
                              "on a one-role install, give the engine a separate admin role (NX_DB_ADMIN_URL, NX_DB_ADMIN_USER and NX_DB_ADMIN_PASS, all three or none)",
                              _VACUUM_NOTE],
         )
-    return HealthResult(
-        label=BOOT_FLOOR_LABEL, ok=True,
-        detail="the engine is serving migration-only (collection routes answer 503 boot_floor) until: " + (", ".join(missing) or "its migration state is read"),
-    )
+    detail = "the engine is serving migration-only (collection routes answer 503 boot_floor) until: " + (", ".join(missing) or "its migration state is read")
+    if "readiness_unreadable" in missing:
+        detail += "; readiness_unreadable lifts when the engine's first check after boot has read its migration state"
+    return HealthResult(label=BOOT_FLOOR_LABEL, ok=True, detail=detail)
 
 
 def _check_row(constraint: str, what: str, counts: dict[str, Any] | None = None) -> HealthResult:
@@ -371,7 +371,10 @@ def check_rdr229_completion(
         return _not_known("not applicable: the engine's status endpoint could not be read")
     field = status.get(FIELD)
     if not isinstance(field, dict):
-        return _not_known()
+        # No sample yet (the first completion check of a boot can take most of a minute on a large catalog), but the floor is already answering:
+        # the not-known row stays, and the floor row, which reads no field of the sample, is beside it (nexus-p2m1x.34).
+        floor_row = _boot_floor_row(status)
+        return _not_known() + ([floor_row] if floor_row is not None else [])
     counts, why_unread = _read_counts(counts_reader)
     rows = [_summary_row(field)]
     id_row = _id_index_row(field)
