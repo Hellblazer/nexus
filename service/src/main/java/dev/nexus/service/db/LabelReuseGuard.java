@@ -40,12 +40,17 @@ import static dev.nexus.service.jooq.nexus.Tables.CATALOG_COLLECTIONS;
  * and its label may be reused.
  *
  * <p><b>The lock, and what keeps a retired row empty afterwards.</b> The retired rows of the label are taken {@code FOR UPDATE} (one id-ordered statement,
- * {@link RegistryRowLocks#forUpdateIfPresent}) before the count. The writers of {@code chunks}, {@code catalog_document_chunks} and {@code topics} hold their registry
- * row {@code FOR KEY SHARE} through a foreign key, which {@code FOR UPDATE} conflicts with, so none of them lands a row under a retired row between the count and the end
- * of the registering transaction. {@code catalog_documents} has no foreign key to the registry, and an aspect task is a row of the tuple queue that names a label in its
- * body, so the lock does not hold them. What keeps a retired row empty of those, once the label is reused, is the writers' own registry read: a document write resolves
- * its collection first and a retired id is refused there (409 {@code collection_superseded}; pinned by {@code Rdr229P41Step5LabelReuseDocumentWritesTest}), and a label
- * resolves to the live row. A write already past that read when the guard counts is the same READ COMMITTED window every registry statement has.
+ * {@link RegistryRowLocks#forUpdateIfPresent}) before the count. A writer of {@code chunks}, {@code catalog_document_chunks} or {@code topics} holds its registry row
+ * {@code FOR KEY SHARE} first: the explicit registry read of {@link CollectionRegistry} ({@code forKeyShare()}, the reads at its lines ~381 and ~472), which
+ * {@code FOR UPDATE} conflicts with ({@code topics} also has a foreign key on the id; the other two have none, so for them the read is the whole guarantee). So none of
+ * them lands a row under a retired row between the count and the end of the registering transaction. {@code catalog_documents} has no foreign key to the registry, and
+ * an aspect task is a row of the tuple queue that names a label in its body, so the lock does not hold them. What keeps a retired row empty of those, once the label
+ * is reused, is the writers' own registry read: a document write resolves its collection first and a retired id is refused there (409 {@code collection_superseded};
+ * pinned by {@code Rdr229P41Step5LabelReuseDocumentWritesTest}), and a label resolves to the live row. A write already past that read when the guard counts is the same
+ * READ COMMITTED window every registry statement has.
+ *
+ * <p>Every count carries the tenant predicate. Under {@code FORCE ROW LEVEL SECURITY} another tenant's rows are hidden already, so the predicate is defence in depth
+ * (and the test of the cross-tenant case, which passes either way, pins the outcome, not the predicate).
  */
 final class LabelReuseGuard {
 
@@ -120,6 +125,13 @@ final class LabelReuseGuard {
         if (fresh.isEmpty() || CollectionMint.nameKeyExists(ctx)) {
             return fresh;
         }
+        // one lock pass over the batch: every retired row of every label in it, in ascending collection_id order, as the delete fence takes its ids, so no two
+        // batches (or a batch and a delete) meet crosswise. heldBy then re-takes the rows it needs, which the transaction already holds.
+        List<String> labels = fresh.stream().map(c -> CatalogRepository.s(c, "name")).distinct().toList();
+        List<Long> batchRetired = ctx.select(CATALOG_COLLECTIONS.COLLECTION_ID).from(CATALOG_COLLECTIONS)
+            .where(CATALOG_COLLECTIONS.TENANT_ID.eq(tenant)).and(CATALOG_COLLECTIONS.NAME.in(labels)).and(CATALOG_COLLECTIONS.SUPERSEDED_BY_ID.isNotNull())
+            .orderBy(CATALOG_COLLECTIONS.COLLECTION_ID).fetch(CATALOG_COLLECTIONS.COLLECTION_ID);
+        RegistryRowLocks.forUpdateIfPresent(ctx, tenant, batchRetired);
         List<Map<String, Object>> kept = new ArrayList<>(fresh.size());
         for (Map<String, Object> coll : fresh) {
             LabelHeldByRetiredContentException held = heldBy(ctx, tenant, CatalogRepository.s(coll, "name"));
