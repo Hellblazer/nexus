@@ -101,7 +101,7 @@ public final class ReownMoveCompletion {
                 }
                 String fresh = completedAt(admin, warned);
                 answer = fresh;
-                answeredAt = now;
+                answeredAt = clock.millis();   // after the read: a slow read (a few seconds against the bounds above) must not shorten the cache
                 answered = true;
                 return fresh;
             }
