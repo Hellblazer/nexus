@@ -14,11 +14,19 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
 import org.testcontainers.containers.PostgreSQLContainer;
 
+import java.io.DataInputStream;
+import java.io.DataOutputStream;
+import java.io.IOException;
+import java.net.InetAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
+import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
@@ -89,27 +97,185 @@ class ReownMoveCompletionTest {
         assertThat(ReownMoveCompletion.completedAt(unreachable)).isNull();
     }
 
-    /** The route is polled: one admin read per {@link ReownMoveCompletion#TTL_MILLIS}, whatever the answer. */
-    @Test
-    void theSupplierReadsOncePerTtl() throws Exception {
-        var now = new AtomicReference<>(Instant.parse("2026-12-08T12:00:00Z"));
-        Clock clock = new Clock() {
+    private static Clock clockAt(AtomicReference<Instant> now) {
+        return new Clock() {
             @Override public java.time.ZoneId getZone() { return ZoneOffset.UTC; }
             @Override public Clock withZone(java.time.ZoneId zone) { return this; }
             @Override public Instant instant() { return now.get(); }
         };
+    }
+
+    /**
+     * A completed move never changes, so its answer is kept for good: past the TTL the supplier does not ask again (the route is polled for as long
+     * as the engine lives, and a database that later goes down must not turn a known time back into "cannot tell").
+     */
+    @Test
+    void aCompletedAnswerIsKeptPastTheTtl() throws Exception {
+        var now = new AtomicReference<>(Instant.parse("2026-12-08T12:00:00Z"));
         setMove(OffsetDateTime.parse("2026-12-08T10:00:00Z"), false);
-        var supplier = ReownMoveCompletion.statusSupplier(admin, clock);
+        var supplier = ReownMoveCompletion.statusSupplier(admin, clockAt(now));
         assertThat(supplier.get()).isEqualTo("2026-12-08T10:00:00Z");
 
         setMove(OffsetDateTime.parse("2026-12-08T11:00:00Z"), false);
-        now.set(now.get().plusMillis(ReownMoveCompletion.TTL_MILLIS - 1));
-        assertThat(supplier.get()).as("inside the TTL: the kept answer").isEqualTo("2026-12-08T10:00:00Z");
-        now.set(now.get().plusMillis(2));
-        assertThat(supplier.get()).as("past the TTL: read again").isEqualTo("2026-12-08T11:00:00Z");
+        now.set(now.get().plusMillis(ReownMoveCompletion.TTL_MILLIS * 100));
+        assertThat(supplier.get()).as("far past the TTL: still the answer the completed move gave, no second read").isEqualTo("2026-12-08T10:00:00Z");
+    }
 
-        var unreachable = ReownMoveCompletion.statusSupplier(
-            new AdminConnection("jdbc:postgresql://127.0.0.1:1/none?connectTimeout=2", "nobody", "nothing"), clock);
-        assertThat(unreachable.get()).isNull();
+    /** An open move is asked again once the TTL passes (the answer changes when it completes). */
+    @Test
+    void anOpenAnswerIsReadAgainPastTheTtl() throws Exception {
+        var now = new AtomicReference<>(Instant.parse("2026-12-08T12:00:00Z"));
+        setMove(null, false);
+        var supplier = ReownMoveCompletion.statusSupplier(admin, clockAt(now));
+        assertThat(supplier.get()).isNull();
+        setMove(OffsetDateTime.parse("2026-12-08T10:00:00Z"), false);
+        now.set(now.get().plusMillis(ReownMoveCompletion.TTL_MILLIS - 1));
+        assertThat(supplier.get()).as("inside the TTL").isNull();
+        now.set(now.get().plusMillis(2));
+        assertThat(supplier.get()).as("past the TTL").isEqualTo("2026-12-08T10:00:00Z");
+    }
+
+    /**
+     * A null answer is cached for the TTL too: a database that is down is asked once per period, not once per poll. The counting AdminConnection is a
+     * listener that sees every connection attempt the read makes (a driver may try more than once per read, so the test compares counts, not an exact one).
+     */
+    @Test
+    void aNullAnswerIsNotAskedAgainInsideTheTtl() throws Exception {
+        try (var fake = FakePg.start(false)) {
+            var now = new AtomicReference<>(Instant.parse("2026-12-08T12:00:00Z"));
+            var supplier = ReownMoveCompletion.statusSupplier(fake.admin(), clockAt(now));
+            assertThat(supplier.get()).as("the listener drops every connection: cannot tell").isNull();
+            int afterFirst = fake.connections.get();
+            assertThat(afterFirst).as("non-vacuity: the first read did connect").isPositive();
+
+            now.set(now.get().plusMillis(ReownMoveCompletion.TTL_MILLIS - 1));
+            assertThat(supplier.get()).isNull();
+            assertThat(fake.connections.get()).as("inside the TTL: no new connection").isEqualTo(afterFirst);
+
+            now.set(now.get().plusMillis(2));
+            assertThat(supplier.get()).isNull();
+            assertThat(fake.connections.get()).as("past the TTL: asked again").isGreaterThan(afterFirst);
+        }
+    }
+
+    /**
+     * A server that logs the client in and then never answers the query: the read gives up on its socket timeout (a few seconds), not the driver's
+     * default of never, and answers null.
+     */
+    @Test
+    void aServerThatNeverAnswersTheQueryIsGivenUpOnWithinAFewSeconds() throws Exception {
+        try (var fake = FakePg.start(true)) {
+            long started = System.nanoTime();
+            String answer = ReownMoveCompletion.completedAt(fake.admin());
+            long millis = (System.nanoTime() - started) / 1_000_000;
+            assertThat(fake.connections.get()).as("non-vacuity: the read reached the server").isPositive();
+            assertThat(answer).isNull();
+            assertThat(millis).as("the read returned within a few seconds of a query nobody answers").isLessThan(8_000);
+        }
+    }
+
+    /** A database that stays down logs one warning, not one per poll. */
+    @Test
+    void anUnavailableReadWarnsOnceNotOnEveryPoll() throws Exception {
+        var logger = (ch.qos.logback.classic.Logger) org.slf4j.LoggerFactory.getLogger(ReownMoveCompletion.class);
+        var logs = new ch.qos.logback.core.read.ListAppender<ch.qos.logback.classic.spi.ILoggingEvent>();
+        logs.start();
+        logger.addAppender(logs);
+        try (var fake = FakePg.start(false)) {
+            var now = new AtomicReference<>(Instant.parse("2026-12-08T12:00:00Z"));
+            var supplier = ReownMoveCompletion.statusSupplier(fake.admin(), clockAt(now));
+            for (int i = 0; i < 4; i++) {
+                assertThat(supplier.get()).isNull();
+                now.set(now.get().plusMillis(ReownMoveCompletion.TTL_MILLIS + 1));
+            }
+            assertThat(logs.list.stream().filter(e -> e.getLevel() == ch.qos.logback.classic.Level.WARN).count())
+                .as("four failed reads, one warning").isEqualTo(1);
+        } finally {
+            logger.detachAppender(logs);
+            logs.stop();
+        }
+    }
+
+    /**
+     * A listener that speaks just enough of the Postgres wire protocol: it counts connections, and either drops each at once or logs the client in
+     * (no TLS, no password) and then reads whatever it sends and never replies.
+     */
+    private static final class FakePg implements AutoCloseable {
+        final AtomicInteger connections = new AtomicInteger();
+        private final ServerSocket server;
+        private final boolean loginThenSilence;
+
+        private FakePg(ServerSocket server, boolean loginThenSilence) {
+            this.server = server;
+            this.loginThenSilence = loginThenSilence;
+        }
+
+        static FakePg start(boolean loginThenSilence) throws IOException {
+            var fake = new FakePg(new ServerSocket(0, 50, InetAddress.getLoopbackAddress()), loginThenSilence);
+            Thread t = new Thread(fake::acceptLoop, "fake-pg-accept");
+            t.setDaemon(true);
+            t.start();
+            return fake;
+        }
+
+        AdminConnection admin() {
+            return new AdminConnection("jdbc:postgresql://127.0.0.1:" + server.getLocalPort() + "/none?sslmode=disable", "nobody", "nothing");
+        }
+
+        private void acceptLoop() {
+            while (!server.isClosed()) {
+                try {
+                    Socket c = server.accept();
+                    connections.incrementAndGet();
+                    Thread t = new Thread(() -> serve(c), "fake-pg-conn");
+                    t.setDaemon(true);
+                    t.start();
+                } catch (IOException e) {
+                    return;
+                }
+            }
+        }
+
+        private void serve(Socket c) {
+            try (c) {
+                if (!loginThenSilence) {
+                    return;
+                }
+                var in = new DataInputStream(c.getInputStream());
+                var out = new DataOutputStream(c.getOutputStream());
+                int len = in.readInt();                       // the StartupMessage: length, protocol 3.0, parameters
+                in.readFully(new byte[len - 4]);
+                out.write('R'); out.writeInt(8); out.writeInt(0);                                      // AuthenticationOk
+                parameter(out, "server_version", "17.0");
+                parameter(out, "client_encoding", "UTF8");
+                parameter(out, "DateStyle", "ISO, MDY");
+                parameter(out, "integer_datetimes", "on");
+                parameter(out, "standard_conforming_strings", "on");
+                parameter(out, "TimeZone", "UTC");
+                out.write('K'); out.writeInt(12); out.writeInt(1); out.writeInt(2);                     // BackendKeyData
+                out.write('Z'); out.writeInt(5); out.write('I');                                        // ReadyForQuery
+                out.flush();
+                byte[] sink = new byte[4096];
+                while (in.read(sink) >= 0) {
+                    // the query arrives and is never answered
+                }
+            } catch (IOException ignored) {
+                // the client gave up, as the test expects
+            }
+        }
+
+        private static void parameter(DataOutputStream out, String name, String value) throws IOException {
+            byte[] n = name.getBytes(StandardCharsets.UTF_8);
+            byte[] v = value.getBytes(StandardCharsets.UTF_8);
+            out.write('S');
+            out.writeInt(4 + n.length + 1 + v.length + 1);
+            out.write(n); out.write(0);
+            out.write(v); out.write(0);
+        }
+
+        @Override
+        public void close() throws IOException {
+            server.close();
+        }
     }
 }
