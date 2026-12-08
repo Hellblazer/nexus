@@ -457,41 +457,62 @@ public final class CollectionTombstones {
      * C) needs no leaf-first order. A tombstone that holds nothing is the caller's to list in {@code names}
      * (nexus-s80u9); one that holds content stays and is repaired here.
      *
-     * <p>Keyed on {@code (tenant, name)}: the registry's primary key makes a name one row today, so the delete and the repair act on the
-     * row the caller locked. When P4.1 moves the key a label can name two rows, and a verb that passed
-     * {@link CollectionRefusals#requireSourceById} must use {@link #deleteRegistryRowById} instead of this.
+     * <p>A name is resolved to the one row it names (the live row, else the newest tombstone) and the delete and the repair are keyed by
+     * that row's {@code collection_id} ({@link #deleteRegistryRowsByIds}): from P4.1 step 5 a label can name a tombstone and a live row, and a
+     * delete by the label would take both. A verb that passed {@link CollectionRefusals#requireSourceById} must use
+     * {@link #deleteRegistryRowById} instead of this.
      *
      * @return the number of registry rows deleted
      */
     static int deleteRegistryRows(DSLContext ctx, String tenant, List<String> names, Gate3 gate3) {
         if (names.isEmpty()) return 0;
+        // One row per label: the live one, else the newest tombstone (CatalogIdOnly.idIn). From P4.1 step 5 a label can name a tombstone and a
+        // live row together, and a delete by name alone would take both (nexus-p2m1x.35, bob's C1); before it a label is one row and this is the same set.
+        var c = CATALOG_COLLECTIONS.as("dl");
+        List<Long> ids = ctx.select(c.COLLECTION_ID).from(c).where(c.TENANT_ID.eq(tenant))
+            .and(CatalogIdOnly.idIn(tenant, c.COLLECTION_ID, names)).fetch(c.COLLECTION_ID);
+        return deleteRegistryRowsByIds(ctx, tenant, ids, gate3);
+    }
+
+    /**
+     * {@link #deleteRegistryRows} for rows named by their {@code collection_id}: exactly those rows go and no row that shares a label with
+     * one of them. A survivor that names a deleted row becomes "retired, no successor"; before gate 3 latches, and while the
+     * {@code superseded_by} column exists, one that names it by the text alone is repaired too.
+     *
+     * @return the number of registry rows deleted
+     */
+    static int deleteRegistryRowsByIds(DSLContext ctx, String tenant, List<Long> ids, Gate3 gate3) {
+        if (ids.isEmpty()) return 0;
         WriteRegistryMemo.forget(ctx);
-        var d = CATALOG_COLLECTIONS.as("gone");
-        Field<Long> goneId = d.COLLECTION_ID;
-        Condition byId = CATALOG_COLLECTIONS.SUPERSEDED_BY_ID.in(
-            DSL.select(goneId).from(d).where(d.TENANT_ID.eq(tenant)).and(d.NAME.in(names)));
+        Condition byId = CATALOG_COLLECTIONS.SUPERSEDED_BY_ID.in(ids);
+        Condition repaired = byId;
+        if (preStampByName(ctx, gate3)) {
+            var d = CATALOG_COLLECTIONS.as("gone");
+            repaired = CATALOG_COLLECTIONS.SUPERSEDED_BY.in(
+                DSL.select(d.NAME).from(d).where(d.TENANT_ID.eq(tenant)).and(d.COLLECTION_ID.in(ids))).or(byId);
+        }
         ctx.update(CATALOG_COLLECTIONS)
             .set(CATALOG_COLLECTIONS.SUPERSEDED_BY_ID, CATALOG_COLLECTIONS.COLLECTION_ID)
             .where(CATALOG_COLLECTIONS.TENANT_ID.eq(tenant))
-            .and(CATALOG_COLLECTIONS.NAME.notIn(names))
-            .and(preStampByName(ctx, gate3) ? CATALOG_COLLECTIONS.SUPERSEDED_BY.in(names).or(byId) : byId)
+            .and(CATALOG_COLLECTIONS.COLLECTION_ID.notIn(ids))
+            .and(repaired)
             .execute();
         return ctx.deleteFrom(CATALOG_COLLECTIONS)
-            .where(CATALOG_COLLECTIONS.TENANT_ID.eq(tenant)).and(CATALOG_COLLECTIONS.NAME.in(names))
+            .where(CATALOG_COLLECTIONS.TENANT_ID.eq(tenant)).and(CATALOG_COLLECTIONS.COLLECTION_ID.in(ids))
             .execute();
     }
 
     /**
      * {@link #deleteRegistryRows} for one row named by id (RDR-229 P3.5a, delete by {@code collection_id}): the row with
      * {@code id} goes and no other row that happens to share its label, then the retired predecessors in {@code predecessors}
-     * (empty tombstones of it, listed by name) go through {@link #deleteRegistryRows} first. A survivor that names the deleted
+     * (empty tombstones of it, listed by id) go through {@link #deleteRegistryRowsByIds} first. A survivor that names the deleted
      * row, by its id or by its label, becomes "retired, no successor", as there.
      *
      * @return the number of registry rows deleted for {@code id}: 0 or 1, the predecessors not counted
      */
-    static int deleteRegistryRowById(DSLContext ctx, String tenant, String name, long id, List<String> predecessors, Gate3 gate3) {
+    static int deleteRegistryRowById(DSLContext ctx, String tenant, String name, long id, List<Long> predecessors, Gate3 gate3) {
         WriteRegistryMemo.forget(ctx);
-        deleteRegistryRows(ctx, tenant, predecessors, gate3);
+        deleteRegistryRowsByIds(ctx, tenant, predecessors, gate3);
         ctx.update(CATALOG_COLLECTIONS)
             .set(CATALOG_COLLECTIONS.SUPERSEDED_BY_ID, CATALOG_COLLECTIONS.COLLECTION_ID)
             .where(CATALOG_COLLECTIONS.TENANT_ID.eq(tenant))

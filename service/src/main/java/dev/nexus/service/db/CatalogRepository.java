@@ -10814,15 +10814,16 @@ public final class CatalogRepository {
             //    Skipped under keepQuarantine: that flag means the caller re-registers the SAME name straight away
             //    (nx collection reindex), so the tombstones naming it still name a live successor and are the
             //    redirect that `nx collection info A` and the client's superseded-write refusal read.
-            List<String> retiredRemoved = keepQuarantine || scope.matchesNothing()
-                ? List.of() : retiredPredecessorsOf(ctx, tenant, name);
+            //    From P4.1 step 5 a tombstone and a live row can share a label, so the walk and the delete are by registry id, never by label
+            //    (nexus-p2m1x.35, bob's C1; linda's A5 census items 19 and 20): the successor's id is the row this delete takes.
+            Long rowId = scope.scopedById() ? scope.id() : lockedId;   // the one row to delete, when the delete knows it
+            Long rootId = scope.matchesNothing() ? null : rowId != null ? rowId
+                : ctx.select(CollectionIdReads.idOfLabel(tenant, name)).fetchOne(0, Long.class);
+            List<RetiredRow> retiredRemoved = keepQuarantine || scope.matchesNothing() || rootId == null
+                ? List.of() : retiredPredecessorsOf(ctx, tenant, rootId);
             // 7. registry row LAST (RESTRICT children are now gone), with the retired predecessors of step 8, in one
             //    delete. RDR-229 P3.1 (R7): a survivor that still names one of these rows (a predecessor that holds
             //    content, or one kept under keepQuarantine) is repaired first, in this transaction.
-            Long rowId = scope.scopedById() ? scope.id() : lockedId;   // the one row to delete, when the delete knows it
-            List<String> registryRows = new ArrayList<>(retiredRemoved.size() + 1);
-            registryRows.add(name);
-            registryRows.addAll(retiredRemoved);
             //    catalog-051-2 (RDR-229): an unsuperseded, non-quarantine code/docs/rdr row holds a tuple that may have kept a slug
             //    collection's owner off it; read the row before it goes and re-derive those slug rows after.
             var freed = ctx.select(CATALOG_COLLECTIONS.CONTENT_TYPE, CATALOG_COLLECTIONS.OWNER_ID,
@@ -10833,13 +10834,12 @@ public final class CatalogRepository {
                 .and(CATALOG_COLLECTIONS.LIFECYCLE_STATE.ne("quarantine"))
                 .and(CatalogIdOnly.live())
                 .fetchOne();
-            counts.put("catalog_collections", scope.matchesNothing() ? 0 : rowId != null
-                ? CollectionTombstones.deleteRegistryRowById(ctx, tenant, name, rowId, retiredRemoved, gate3)
-                : CollectionTombstones.deleteRegistryRows(ctx, tenant, registryRows, gate3) - retiredRemoved.size());
+            counts.put("catalog_collections", rootId == null ? 0
+                : CollectionTombstones.deleteRegistryRowById(ctx, tenant, name, rootId, retiredRemoved.stream().map(RetiredRow::id).toList(), gate3));
             if (freed != null) {
                 rederiveOwnersHeldBack(ctx, tenant, freed.value1(), freed.value2(), freed.value3(), freed.value4());
             }
-            return new DeleteOutcome(counts, unregisteredSiblings, retiredRemoved);
+            return new DeleteOutcome(counts, unregisteredSiblings, retiredRemoved.stream().map(RetiredRow::name).toList());
         });
     }
 
@@ -10851,31 +10851,43 @@ public final class CatalogRepository {
      * chunks) or whose rows sit in quarantine is the data's only home and stays, and so does everything that names
      * it. Each pass lists at least one new row or ends, so the loop terminates, a cycle included.
      */
-    private List<String> retiredPredecessorsOf(DSLContext ctx, String tenant, String successor) {
-        // RDR-229 P3.1: names only; the caller deletes them with the successor in one statement (a chain of
+    private List<RetiredRow> retiredPredecessorsOf(DSLContext ctx, String tenant, long successorId) {
+        // RDR-229 P3.1: the rows only; the caller deletes them with the successor in one statement (a chain of
         // tombstones needs no leaf-first order, and survivors are repaired first, CollectionTombstones).
-        List<String> all = new ArrayList<>();
-        List<String> frontier = List.of(successor);
+        // P4.1 step 5 (nexus-p2m1x.35): by id. A retired row names its successor by id, a tombstone's label can be a live row's too, and
+        // the content check reads that tombstone's own rows, not those of the live row that took its label.
+        List<RetiredRow> all = new ArrayList<>();
+        java.util.Set<Long> seen = new java.util.HashSet<>();
+        seen.add(successorId);
+        List<Long> frontier = List.of(successorId);
         while (!frontier.isEmpty()) {
-            List<String> removed = new ArrayList<>();
-            for (String retired : ctx.select(CATALOG_COLLECTIONS.NAME).from(CATALOG_COLLECTIONS)
+            List<Long> removed = new ArrayList<>();
+            for (var retired : ctx.select(CATALOG_COLLECTIONS.COLLECTION_ID, CATALOG_COLLECTIONS.NAME).from(CATALOG_COLLECTIONS)
                     .where(CATALOG_COLLECTIONS.TENANT_ID.eq(tenant))
-                    .and(CatalogIdOnly.idIn(tenant, CATALOG_COLLECTIONS.SUPERSEDED_BY_ID, frontier))
-                    .fetch(CATALOG_COLLECTIONS.NAME)) {
-                // not yet deleted, so a cycle (A names B names A) must be cut here: a name seen once is not walked again
-                if (retired.equals(successor) || all.contains(retired) || removed.contains(retired)) {
+                    .and(CATALOG_COLLECTIONS.SUPERSEDED_BY_ID.in(frontier))
+                    .fetch()) {
+                long id = retired.value1();
+                // not yet deleted, so a cycle (A names B names A) must be cut here: a row seen once is not walked again
+                if (!seen.add(id)) {
                     continue;
                 }
-                if (collectionHoldsContent(ctx, tenant, retired) || QuarantineOrigin.holdsRowsOf(ctx, tenant, retired, gate3)) {
+                String label = retired.value2();
+                boolean liveHoldsLabel = ctx.fetchExists(ctx.selectOne().from(CATALOG_COLLECTIONS)
+                    .where(CATALOG_COLLECTIONS.TENANT_ID.eq(tenant)).and(CATALOG_COLLECTIONS.NAME.eq(label)).and(CatalogIdOnly.live()));
+                if (collectionHoldsContentById(ctx, tenant, id, label, !liveHoldsLabel)
+                        || QuarantineOrigin.holdsRowsOf(ctx, tenant, label, gate3)) {
                     continue;
                 }
-                removed.add(retired);
+                removed.add(id);
+                all.add(new RetiredRow(id, label));
             }
-            all.addAll(removed);
             frontier = removed;
         }
         return all;
     }
+
+    /** A retired registry row the delete of its successor takes with it: its id and the label the cache is evicted under. */
+    private record RetiredRow(long id, String name) { }
 
     private static final String TUMBLER_SHAPED_OWNER = "^[0-9]+(-[0-9]+)*$";
 
@@ -10897,6 +10909,9 @@ public final class CatalogRepository {
            .set(CATALOG_COLLECTIONS.SUPERSEDED_BY_ID, CatalogIdStamps.keepSupersededId(RegistryIdOnly.now(ctx)))
            .where(CATALOG_COLLECTIONS.TENANT_ID.eq(tenant))
            .and(CATALOG_COLLECTIONS.NAME.eq(name))
+           // the live row of the label alone: from step 5 a tombstone can bear it too, and a re-derivation of its owner is not asked for
+           // (nexus-p2m1x.35, linda's A5 census items 8 and 21). Both callers name a live row.
+           .and(CatalogIdOnly.live())
            .execute();
     }
 
@@ -11723,6 +11738,24 @@ public final class CatalogRepository {
         return AspectTaskRefs.countNaming(ctx, tenant, name) > 0;
     }
 
+    /**
+     * {@link #collectionHoldsContent} for the registry row {@code id}: the rows of THAT row, not of whichever row its label resolves to. From
+     * step 5 a tombstone and a live row share a label, and the label's content is the live row's. {@code labelResolvesHere} says whether
+     * {@code label} resolves to this row (it is the live row, or no live row bears the label); only then does an aspects task naming the label count
+     * as this row's content, for a task names a label.
+     */
+    private boolean collectionHoldsContentById(DSLContext ctx, String tenant, long id, String label, boolean labelResolvesHere) {
+        for (CollectionScopedTable t : COLLECTION_SCOPED_TABLES) {
+            if (AUDIT_ONLY_TABLES.contains(t.countKey())) {
+                continue;
+            }
+            if (ctx.fetchExists(ctx.selectOne().from(t.table()).where(t.collectionId().eq(id)))) {
+                return true;
+            }
+        }
+        return labelResolvesHere && AspectTaskRefs.countNaming(ctx, tenant, label) > 0;
+    }
+
     /** The source_uri column of a collection-scoped table that carries one, else null. */
     private static Field<String> noteUriColumn(CollectionScopedTable t) {
         if (t.table() == CATALOG_DOCUMENTS) return CATALOG_DOCUMENTS.SOURCE_URI;
@@ -12431,15 +12464,22 @@ public final class CatalogRepository {
                 .from(CATALOG_COLLECTIONS)
                 .fetch();
             java.util.Set<String> registered = new java.util.HashSet<>();
+            java.util.Set<String> liveLabels = new java.util.HashSet<>();   // labels a live row bears: a tombstone of one does not own the label
             for (var r : nameAndState) {
                 registered.add(r.value1());
+                if (r.value3() == null || r.value3().isEmpty()) {
+                    liveLabels.add(r.value1());
+                }
             }
             List<SweptRow> out = new ArrayList<>(nameAndState.size());
             for (var r : nameAndState) {
                 String name = r.value1();
                 String lifecycleState = r.value2();
                 String supersededBy = r.value3();
-                boolean holdsContent = collectionHoldsContent(ctx, tenant, name);
+                // by the row's own id (nexus-p2m1x.35, linda's A5 census items 16 to 18): from step 5 a tombstone and a live row share a label
+                long rowId = r.value4();
+                boolean holdsContent = collectionHoldsContentById(ctx, tenant, rowId, name,
+                    supersededBy == null || supersededBy.isEmpty() || !liveLabels.contains(name));
                 if (!holdsContent && QuarantineOrigin.holdsRowsOf(ctx, tenant, name, java.util.Optional.ofNullable(lifecycleState), gate3)) {
                     // nexus-wbfpw.71: an ORIGIN whose chunks all sit in quarantine holds no content of its own,
                     // so the ghost branch below would delete its registry row and leave those rows with no live
@@ -12466,7 +12506,7 @@ public final class CatalogRepository {
                     // name (gc_quarantine_orphans keys its row to the origin), so a sibling
                     // ever expired from would otherwise never read as empty again.
                     if (!dryRun) {
-                        CollectionTombstones.deleteRegistryRows(ctx, tenant, List.of(name), gate3);
+                        CollectionTombstones.deleteRegistryRowsByIds(ctx, tenant, List.of(rowId), gate3);
                     }
                     out.add(new SweptRow(name, SweepDisposition.DELETED));
                 } else if ("quarantine".equals(lifecycleState)) {
@@ -12495,7 +12535,7 @@ public final class CatalogRepository {
                             ctx.update(CATALOG_COLLECTIONS)
                                .set(CATALOG_COLLECTIONS.LIFECYCLE_STATE, "dormant")
                                .set(CATALOG_COLLECTIONS.SUPERSEDED_BY_ID, CatalogIdStamps.keepSupersededId(RegistryIdOnly.now(ctx)))
-                               .where(CATALOG_COLLECTIONS.NAME.eq(name))
+                               .where(CATALOG_COLLECTIONS.TENANT_ID.eq(tenant)).and(CATALOG_COLLECTIONS.COLLECTION_ID.eq(rowId))
                                .execute();
                         }
                         out.add(new SweptRow(name, SweepDisposition.MARKED_DORMANT));
@@ -12513,7 +12553,7 @@ public final class CatalogRepository {
                                 update.set(CATALOG_COLLECTIONS.DIMENSION,
                                     DSL.coalesce(CATALOG_COLLECTIONS.DIMENSION, storedDims.get(0)));
                             }
-                            update.where(CATALOG_COLLECTIONS.NAME.eq(name)).execute();
+                            update.where(CATALOG_COLLECTIONS.TENANT_ID.eq(tenant)).and(CATALOG_COLLECTIONS.COLLECTION_ID.eq(rowId)).execute();
                         }
                         out.add(new SweptRow(name, SweepDisposition.PROMOTED_LIVE));
                     } else {

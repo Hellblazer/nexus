@@ -164,6 +164,16 @@ class Rdr229P41Step5RegistryWritersIntegrationTest {
             .hasMessageContaining("w-tomb-live").hasMessageNotContaining("w-tomb-old");
     }
 
+    @Test
+    void aDrawnIdAnotherRowTakesBetweenTheDrawAndTheInsertIsANamedConflict_theKeyIsTheIdNow() throws Exception {
+        // the registry's key is (tenant_id, collection_id) from step 5, still named catalog_collections_pk: a row of ANOTHER label that holds the drawn id
+        // meets the key, not the live-label index, and the mint must name it (LabelLost) rather than leak the bare 23505
+        Throwable thrown = mintLosingTheDrawnLabel("w-id-mint", (ctx, label) ->
+            liveRow(ctx, "w-id-holder-" + label, "w-id-other", MODEL, Long.parseLong(label.substring(1))));
+        assertThat(thrown).isInstanceOf(MintedLabel.LabelsTakenException.class);
+        assertThat(rows("w-id-mint")).as("the mint wrote nothing").isZero();
+    }
+
     // -- a concurrent mint of one tuple -----------------------------------------------------------------------------------
 
     @Test
