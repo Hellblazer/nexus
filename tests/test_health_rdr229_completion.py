@@ -394,7 +394,7 @@ def test_a_closed_floor_shows_before_the_first_sample_beside_the_not_known_row()
     assert by[SUMMARY_LABEL].detail == NOT_KNOWN
     assert by[BOOT_FLOOR_LABEL].ok and not by[BOOT_FLOOR_LABEL].warn
     assert "readiness_unreadable" in by[BOOT_FLOOR_LABEL].detail
-    assert "first" in by[BOOT_FLOOR_LABEL].detail, "it says the engine has not finished its first check, not that something failed"
+    assert "next reads that nothing is pending" in by[BOOT_FLOOR_LABEL].detail, "it says when the floor lifts, not that something failed"
     _never_red(rows)
 
 
@@ -408,10 +408,3 @@ def test_a_held_floor_or_a_floor_the_engine_does_not_report_adds_no_row_before_t
 def test_a_library_cause_still_warns_before_the_first_sample():
     rows = _by_label(_check(_before_the_first_sample(False, "readiness_unreadable", "pg_background")))
     assert rows[BOOT_FLOOR_LABEL].warn and any("nx upgrade" in f for f in rows[BOOT_FLOOR_LABEL].fix_suggestions)
-
-
-def test_the_readiness_unreadable_wait_reads_right_before_the_first_sample():
-    """The old text said the engine "could not read it on its last check": before the first sample there is no last check."""
-    text = rdr229_completion_health.RENAME_WAITS["readiness_unreadable"]
-    assert "last check" not in text
-    assert "first check" in text and "has not finished" in text

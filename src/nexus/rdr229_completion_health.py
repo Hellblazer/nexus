@@ -162,7 +162,7 @@ RENAME_WAITS: dict[str, str] = {
     "name_key_drop_move": "the name-key drop move (rdr229-name-key-drop), which the engine registers once gate 3 has latched and runs as a data move",
     "p35b_list_missing": "the list of P3.5b changesets this build must carry, which is missing from the build",
     "restart": "an engine restart: a listed P3.5b changeset failed to apply on its own, and the restart applies it (the restart after an upgrade normally applies them; one skipped under lock contention, vectors-078-4, is this case)",
-    "readiness_unreadable": "a read of its rename readiness: the engine's first check after boot has not finished, or its latest one could not read it",
+    "readiness_unreadable": "a readable rename readiness: the engine could not read it on its last check",
     "p35c_readers_absent": "an engine whose readers select by id (P3.5c); this build's do not",
 }
 
@@ -215,7 +215,7 @@ def _boot_floor_row(status: dict[str, Any]) -> HealthResult | None:
         )
     detail = "the engine is serving migration-only (collection routes answer 503 boot_floor) until: " + (", ".join(missing) or "its migration state is read")
     if "readiness_unreadable" in missing:
-        detail += "; readiness_unreadable lifts when the engine's first check after boot has read its migration state"
+        detail += "; readiness_unreadable lifts when the engine next reads that nothing is pending"
     return HealthResult(label=BOOT_FLOOR_LABEL, ok=True, detail=detail)
 
 
@@ -371,7 +371,7 @@ def check_rdr229_completion(
         return _not_known("not applicable: the engine's status endpoint could not be read")
     field = status.get(FIELD)
     if not isinstance(field, dict):
-        # No sample yet (the first completion check of a boot can take most of a minute on a large catalog), but the floor is already answering:
+        # No sample yet (the engine's first completion check of this boot has not finished), but the floor is already answering:
         # the not-known row stays, and the floor row, which reads no field of the sample, is beside it (nexus-p2m1x.34).
         floor_row = _boot_floor_row(status)
         return _not_known() + ([floor_row] if floor_row is not None else [])
