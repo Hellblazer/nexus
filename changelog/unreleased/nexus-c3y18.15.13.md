@@ -4,4 +4,4 @@
 
 ### Changed
 
-- **The RDR tutorial track's cost sentence says what runs by default.** The gate critic is the only paid step that runs by default, and lesson 5 asks the opt-in for the fix check and the re-gate with a default of no (nexus-c3y18.15.13).
+- **The RDR tutorial track's cost sentence says what each paid step asks.** Lesson 3 asks the yes for the gate critic, lesson 5 asks the opt-in for the fix check and then the re-gate, a no takes the free path, and no paid step runs without a yes (nexus-c3y18.15.13).
