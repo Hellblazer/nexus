@@ -83,6 +83,7 @@ class Rdr229P41RollbackGuardsIntegrationTest {
         out.add(new String[] {Rdr229P41RollbackGuardsTest.F092, "vectors-092-1"});
         out.add(new String[] {Rdr229P41RollbackGuardsTest.F092, "vectors-092-2"});
         out.add(new String[] {Rdr229P41RollbackGuardsTest.F093, "vectors-093-1"});
+        out.add(new String[] {Rdr229P41RollbackGuardsTest.F094, "vectors-094-1"});   // 8.7.1: the newest, so a rollback runs it first
         return out;
     }
 
@@ -106,7 +107,7 @@ class Rdr229P41RollbackGuardsIntegrationTest {
         } finally {
             ctx.deleteFrom(DATA_MOVES).where(DATA_MOVES.LABEL.eq(P41DropGuard.LABEL)).execute();
         }
-        assertThat(refused).as("non-vacuity: every rollback of the five files was tried").isEqualTo(43);
+        assertThat(refused).as("non-vacuity: every rollback of the six files was tried").isEqualTo(44);
         assertThat(before.get("rows reembed move")).as("non-vacuity: the reembed move's row is there for 091-2's rollback to lose").isEqualTo("1");
 
         List<String[]> reversed = new ArrayList<>(rollbacks());
