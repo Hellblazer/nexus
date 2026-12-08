@@ -974,7 +974,7 @@ fallback and until this ships.
 
 ### Prerequisites
 
-- [ ] All Critical Assumptions verified, or assigned a measurement in Phase 1 Step 4 (the look-back window, whose bound is 501 times the per-notice cost that Step 4 records, and the write-path cost)
+- [ ] All Critical Assumptions verified, or assigned a measurement in Phase 1 Step 4 (the look-back window, whose bound is 1,002 (501 to each subspace) times the per-notice cost that Step 4 records, and the write-path cost)
 - [x] nexus-kp0xx merged to develop: `1de72d4a2d` is an ancestor of `origin/develop` (264-research-21). This RDR extends its `BoardReadGuard` and its board-read check in `AuthFilter` (`AuthFilter.java:348-356`). This RDR adds no changeset, but it ships no earlier than the first engine tag that carries `service-tokens-008`, which is after the `catalog-054-1` hold lifts (Activation Step 1).
 
 ### Minimum Viable Validation
@@ -1062,8 +1062,8 @@ template, a new admitted scope on two tuple routes, a new 403 code, a new notice
 
 #### Activation Step 1: Engine release
 
-Cut and deploy through the `engine-release` skill, in the first engine tag that carries `service-tokens-008`, after the `catalog-054-1` release hold lifts. The hold is the `scripts/release-holds.txt` line for `catalog-054-1` (on origin/develop), held until every Phase 3 bead is deployed on both production tenants. The engine needs no
-client release; the `nx service` help text changes in the next client release, as help text only. The session that owns this RDR tells labrun_79e the day the hold lifts.
+Cut and deploy through the `engine-release` skill, in the first engine tag after `engine-service-v0.1.208` that carries this work. `service-tokens-008` and `catalog-054-1` both shipped in 0.1.208, so no release hold applies to this RDR. The engine needs no
+client release to serve; the next client release carries the `nx service` help for `--scope board-read` and the typed `BoardReadParkCapError` (see the client changes above). The session that owns this RDR tells labrun_79e the day that engine tag deploys.
 
 #### Activation Step 2: The panel switches
 
@@ -1199,7 +1199,7 @@ four points need the reader's attention, and one is a tension inside the RDR.
    establishes that commit latency is under 35 s on these projects. The notices
    are the last statements of a write, so the latency is the time from each notice's
    insert to the commit, which includes the write's remaining notice inserts; the
-   statement-order stamp test checks the stamp, and Step 4's timing gives the per-notice cost that bounds the latency at 501 inserts. The
+   statement-order stamp test checks the stamp, and Step 4's timing gives the per-notice cost that bounds the latency at 1,002 inserts (501 to each subspace). The
    safety margin follows from that timing; the consumer's first-week reconcile is the
    check.
 3. Two research records cite different lines for the same clock call:
