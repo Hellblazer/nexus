@@ -67,7 +67,13 @@ class Requirement:
 
 
 _ROLLBACK = re.compile(r"<rollback\b.*?</rollback>", re.S)
-_DROP_COLUMN = re.compile(r"ALTER TABLE nexus\.(\w+)\s+DROP COLUMN\s+(?:IF EXISTS\s+)?(\w+)", re.I)
+_ALTER_TABLE = re.compile(r"ALTER TABLE nexus\.(\w+)\s+([^;<]*)", re.I)
+_DROP_CLAUSE = re.compile(r"\bDROP COLUMN\s+(?:IF EXISTS\s+)?(\w+)", re.I)
+
+
+def dropped_columns(text: str) -> set[tuple[str, str]]:
+    """Every ``(table, column)`` a statement of *text* drops: each DROP COLUMN clause of an ALTER, not only the first (vectors-094 drops two per ALTER)."""
+    return {(table, column) for table, body in _ALTER_TABLE.findall(text) for column in _DROP_CLAUSE.findall(body)}
 
 
 def requirements_from(texts: list[str]) -> list[Requirement]:
@@ -83,7 +89,7 @@ def requirements_from(texts: list[str]) -> list[Requirement]:
             found[constraint] = Requirement(table, name_col, id_col, constraint)
         for table, constraint, id_col in _NOT_NULL.findall(text):
             found[constraint] = Requirement(table, None, id_col, constraint)
-        dropped.update(_DROP_COLUMN.findall(_ROLLBACK.sub("", text)))   # a rollback's DROP COLUMN undoes an add; it drops nothing live
+        dropped.update(dropped_columns(_ROLLBACK.sub("", text)))   # a rollback's DROP COLUMN undoes an add; it drops nothing live
     return [Requirement(r.table, None, r.id_column, r.constraint) if (r.table, r.name_column) in dropped else r
             for r in found.values()]
 
@@ -355,7 +361,7 @@ _GOOD = ("(SELECT collection_id FROM nexus.catalog_collections WHERE tenant_id =
     # the same through INSERT ... SELECT (the scale scripts' form) and through the physical_ pair
     (f"INSERT INTO nexus.topic_assignments (tenant_id, doc_id, source_collection, source_collection_id) SELECT 't', 'd', 'other', {_GOOD} FROM generate_series(1, 3) g",
      "stamps the id of name 'c'"),
-    (f"INSERT INTO nexus.chash_remap (tenant_id, target_collection, target_collection_id) VALUES ('t', 'other', {_GOOD})",
+    (f"INSERT INTO nexus.chunk_orphaned_at (tenant_id, collection, collection_id) VALUES ('t', 'other', {_GOOD})",
      "stamps the id of name 'c'"),
     # chunks' NOT NULL guard is checked against the sibling pair's name too
     (f"INSERT INTO nexus.chunks (tenant_id, collection, chash, collection_id) VALUES ('t', 'other', 'x', {_GOOD})",
@@ -374,8 +380,8 @@ def test_the_checker_catches_a_missing_id(sql: str, needle: str) -> None:
     f"INSERT INTO nexus.document_aspects (tenant_id, collection, collection_id) VALUES ('t', 'c', {_GOOD})",
     f"INSERT INTO nexus.topics (tenant_id, label, collection, collection_id) SELECT 't', 'l' || g, 'c', {_GOOD} FROM generate_series(1, 3) g",
     f"INSERT INTO nexus.catalog_documents (tenant_id, tumbler, physical_collection, physical_collection_id) VALUES ('t', '1.1', 'c', {_GOOD}), ('t', '1.2', 'c', {_GOOD})",
-    # a name column left out needs no id: '' and NULL mean unset (reembed_jobs' target pair survives step 4; its source id is always supplied)
-    f"INSERT INTO nexus.reembed_jobs (tenant_id, source_collection_id) VALUES ('t', {_GOOD})",
+    # a row with no name column and its id as a registry subselect passes: after step 4 the id alone is what the table requires
+    f"INSERT INTO nexus.chunk_orphaned_at (tenant_id, chash, collection_id) VALUES ('t', 'x', {_GOOD})",
     # a comment holding a comma, a quote and a parenthesis must not move a column
     f"INSERT INTO nexus.document_aspects (tenant_id, collection, collection_id) -- it's (here), really\nVALUES ('t', 'c', {_GOOD})",
 ])
@@ -387,6 +393,19 @@ def test_the_checker_passes_a_complete_seed(sql: str) -> None:
 _P3 = ("ALTER TABLE nexus.widgets ADD CONSTRAINT widgets_collection_id_check "
        "CHECK ((NULLIF(collection, '') IS NULL) = (collection_id IS NULL)) NOT VALID;")
 _P4 = "ALTER TABLE nexus.widgets DROP COLUMN IF EXISTS collection;"
+
+
+def test_every_drop_column_clause_of_a_statement_counts() -> None:
+    """vectors-094 drops two columns in one ALTER (chash_remap, reembed_jobs): both are dropped, so neither target pair is live any more."""
+    two = "ALTER TABLE nexus.chash_remap DROP COLUMN IF EXISTS source_collection, DROP COLUMN IF EXISTS target_collection;"
+    assert dropped_columns(two) == {("chash_remap", "source_collection"), ("chash_remap", "target_collection")}
+    pairs = {(r.table, r.name_column, r.id_column) for r in head_requirements()}
+    for table, id_column in [("chash_remap", "target_collection_id"), ("reembed_jobs", "target_collection_id")]:
+        assert (table, None, id_column) in pairs and not any(p[0] == table and p[1] == "target_collection" for p in pairs)
+    # the pairs the controls above use survive step 4 (no DROP COLUMN of their name column in any changeset)
+    for want in [("catalog_document_chunks", "collection", "collection_id"), ("chunk_orphaned_at", "collection", "collection_id"),
+                 ("topic_assignments", "source_collection", "source_collection_id")]:
+        assert want in pairs, want
 
 
 def test_a_dropped_name_column_makes_the_id_unconditionally_required() -> None:
