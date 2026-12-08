@@ -2657,7 +2657,7 @@
     <include file="db/changelog/vectors-094-rdr229-p41-step4-continue.xml"/>
 
     <!--
-        Bead nexus-p2m1x.35 (RDR-229 P4.1 step 5, Phase F): the 21 registry-by-label SQL functions rewritten live-first (rdr229-p41-step5-name-lookup-functions), so a label shared by a tombstone
+        Bead nexus-p2m1x.35 (RDR-229 P4.1 step 5, Phase F): the 22 registry-by-label SQL functions rewritten live-first (rdr229-p41-step5-name-lookup-functions), so a label shared by a tombstone
         and a live row resolves to the live row; catalog_collection_doc_owner reads the live row only. CONTINUE-gated on the drop move having completed (its on_complete writes the old bodies), and
         included BEFORE the registry changeset below, which requires this id recorded in public.databasechangelog. Held from release (scripts/release-holds.txt). DATA EFFECT: none on a row.
         See the included file's header.

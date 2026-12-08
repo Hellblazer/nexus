@@ -1,18 +1,19 @@
 # RDR-229 P4.1 step 5, Phase F (nexus-p2m1x.35): the census of the schema objects of schema nexus whose text names nexus.catalog_collections, after step 5, each with the verdict on its label lookup.
 # Source: a booted post-step-5 schema (the real drop on_complete, the POST2 shape, one boot of the real changelog tree) on chas, Phase F tree, 2026-12-06: 77 functions and 6 views.
-# Owner: marlowe (Phase F). Incident: bob's F review, 2026-12-06: step 5 lets a tombstone and a live row share a label, and 21 live functions looked the registry up by label with no live predicate
+# Owner: marlowe (Phase F). Incident: bob's F review, 2026-12-06: step 5 lets a tombstone and a live row share a label, and 22 live functions looked the registry up by label with no live predicate
 # (a plpgsql SELECT INTO takes the first heap row; a scalar subselect raises SQLSTATE 21000). Pinned in REPORT MODE by Rdr229P41Step5NameLookupChangesetIntegrationTest: a drift prints, never fails;
-# the 21 rewritten bodies and the four A5 ones are asserted hard elsewhere. A new function that names the registry fails nothing: it is a line to add here with its verdict.
-# Verdicts: REWRITTEN (vectors-095-rdr229-p41-step5-name-lookup-functions, live-first; doc_owner reads the live row only); A5-OWNED (A5 D2 rewrites the reaper and gc expiry functions, not this changeset);
+# the 22 rewritten bodies and the four A5 ones are asserted hard elsewhere. A new function that names the registry fails nothing: it is a line to add here with its verdict.
+# Verdicts: REWRITTEN (vectors-095-rdr229-p41-step5-name-lookup-functions, live-first; doc_owner reads the live row only; the owner-from-docs trigger function skips a retired row); A5-OWNED (A5 D2 rewrites the reaper and gc expiry functions, not this changeset);
 # SAFE-LIVE-FIRST (every label lookup already orders the live row first); SAFE-NO-LABEL-LOOKUP (reads the registry by id, or counts it, and never resolves a label to a row);
-# SAFE-BY-ID (a view that joins the registry by collection_id). Columns: kind TAB identity TAB verdict; a function identity is name(identity arguments) as pg_get_function_identity_arguments prints it.
+# SAFE-BY-ID (a view that joins the registry by collection_id); GROUP-KEY-LABEL-A5 (a view that joins the registry by id but GROUPS BY cc.name, so a tombstone and a live row of one label merge into one group:
+# NOT cleared, it is one of the group-key label merges A5 lists as condition 6 and A5 owns). Columns: kind TAB identity TAB verdict; a function identity is name(identity arguments) as pg_get_function_identity_arguments prints it.
 fn	assign_from_chashes_1024(p_collection text, p_chashes text[], p_cross_collection boolean, p_embedding_model text, p_tenant text)	REWRITTEN
 fn	assign_from_chashes_384(p_collection text, p_chashes text[], p_cross_collection boolean, p_embedding_model text, p_tenant text)	REWRITTEN
 fn	assign_from_chashes_768(p_collection text, p_chashes text[], p_cross_collection boolean, p_embedding_model text, p_tenant text)	REWRITTEN
 fn	canary_query_ring_upsert(p_tenant text, p_collections text[], p_models text[], p_vectors text[], p_digests bytea[])	SAFE-LIVE-FIRST
 fn	catalog_collection_doc_owner(p_tenant text, p_collection text)	REWRITTEN
 fn	catalog_collection_tuple_duplicates_unscoped()	SAFE-NO-LABEL-LOOKUP
-fn	catalog_collections_owner_from_docs()	SAFE-NO-LABEL-LOOKUP
+fn	catalog_collections_owner_from_docs()	REWRITTEN
 fn	catalog_documents_owner_to_collection()	SAFE-NO-LABEL-LOOKUP
 fn	catalog_reconcile_commit(p_owner text, p_run_id text)	REWRITTEN
 fn	chash_conformance_report(dim integer)	SAFE-NO-LABEL-LOOKUP
@@ -84,8 +85,8 @@ fn	text_gated_search_hnsw_first_384_by_id(p_query nexus.vector, p_query_text tex
 fn	text_gated_search_hnsw_first_768_by_id(p_query nexus.vector, p_query_text text, p_collection_ids bigint[], p_where jsonb, p_where_path text, p_n integer, p_embedding_model text, p_tenant text, p_exclude_sensitive boolean)	SAFE-NO-LABEL-LOOKUP
 fn	topics_doc_count_drift(p_tenant_id text)	SAFE-NO-LABEL-LOOKUP
 view	catalog_stats	SAFE-BY-ID
-view	collection_doc_counts	SAFE-BY-ID
-view	collection_health_meta	SAFE-BY-ID
+view	collection_doc_counts	GROUP-KEY-LABEL-A5
+view	collection_health_meta	GROUP-KEY-LABEL-A5
 view	collection_vector_stats	SAFE-BY-ID
 view	live_chunks	SAFE-BY-ID
 view	topics_with_counts	SAFE-BY-ID

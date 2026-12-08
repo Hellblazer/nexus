@@ -29,7 +29,7 @@ import java.util.regex.Pattern;
  *
  * <p>The store is the one the real path leaves: the real drop's {@code on_complete} has redefined the functions, the drop move is planted complete, and ONE boot walks the whole tree, so the
  * functions changeset and step 5's registry changeset apply at the same boot. The tests pin: the ORDER (the functions changeset is recorded ahead of the registry changeset, and what it wrote is
- * what is live: the {@code on_complete}'s bodies are the ones it replaced); the SET (21 bodies changed, no other surviving function's body, none of the four A5 owns); the byte-for-byte
+ * what is live: the {@code on_complete}'s bodies are the ones it replaced); the SET (22 bodies changed, no other surviving function's body, none of the four A5 owns); the byte-for-byte
  * guard (no attribute of any function changed: signature, language, owner, SECURITY DEFINER, config, grants), and the body diff (each rewritten body differs from the live one by the live-first
  * clause at its lookup sites and nothing else; {@code catalog_collection_doc_owner} by the live predicate and its comment).
  */
@@ -42,6 +42,13 @@ class Rdr229P41Step5NameLookupChangesetIntegrationTest {
     private static final Pattern LIVE_FIRST = Pattern.compile(" ORDER BY \\((?:\\w+\\.)?superseded_by_id IS NULL\\) DESC, (?:\\w+\\.)?collection_id DESC LIMIT 1");
     private static final Pattern RETIRED_ORIGIN = Pattern.compile("(?s)    -- A label only a retired row bears.*?END IF;\\n\\n");
     private static final String DOC_OWNER = "catalog_collection_doc_owner";
+    private static final String OWNER_TRIGGER = "catalog_collections_owner_from_docs";
+    /** quarantine_restore_chunks's two origin checks, as the changeset has them and as the on_complete had them: by the row the live-first resolver picked, and live (not retired). */
+    private static final String[][] RESTORE_CHUNKS_CHECKS = {
+        {"    -- The row v_origin_id picked (live first), and live: a label only a retired row bears has a row of lifecycle 'live' too, and a chunk is not restored into it.\n", ""},
+        {"cc.collection_id = v_origin_id\n                      AND cc.superseded_by_id IS NULL AND cc.lifecycle_state = 'live'", "cc.name = p_origin_collection\n                      AND cc.lifecycle_state = 'live'"},
+        {"cc.collection_id = v_quar_id\n                      AND cc.lifecycle_state = 'quarantine'", "cc.name = p_quarantine_collection\n                      AND cc.lifecycle_state = 'quarantine'"},
+    };
     private static final String CHANGESET = P41Step5Support.NAME_LOOKUP_ID;
 
     private static final Table<?> JOURNAL = DSL.table(DSL.name("public", "databasechangelog"));
@@ -128,15 +135,16 @@ class Rdr229P41Step5NameLookupChangesetIntegrationTest {
     }
 
     @Test
-    void exactlyTheTwentyOneBodiesChanged_noOtherSurvivingFunctionAndNoneOfTheFourA5Owns() {
+    void exactlyTheTwentyTwoBodiesChanged_noOtherSurvivingFunctionAndNoneOfTheFourA5Owns() {
         TreeSet<String> changed = new TreeSet<>();
         for (String id : survivors()) {
             if (!before.get(id).src().equals(after.get(id).src())) changed.add(nameOf(id));
         }
         TreeSet<String> expected = new TreeSet<>(SITES.keySet());
         expected.add(DOC_OWNER);
+        expected.add(OWNER_TRIGGER);
         assertThat(changed).as("the functions whose body this boot changed").isEqualTo(expected);
-        assertThat(expected).as("non-vacuity").hasSize(21);
+        assertThat(expected).as("non-vacuity").hasSize(22);
         for (String a5 : List.of("reaper_expire_quarantine", "reaper_expire_client_quarantine", "gc_expire_quarantine", "gc_expire_quarantine_bounded")) {
             assertThat(changed).as("A5 D2 owns %s", a5).doesNotContain(a5);
         }
@@ -161,6 +169,13 @@ class Rdr229P41Step5NameLookupChangesetIntegrationTest {
             boolean restore = name.startsWith("gc_restore_rereferenced");
             // the two origin-registering restores also carry the retired-origin refusal (Phase F, bob's review, second round): one block, before the INSERT that registers the origin
             assertThat(RETIRED_ORIGIN.matcher(body).results().count()).as("%s: the retired-origin refusal is in the restores and only there", name).isEqualTo(restore ? 1L : 0L);
+            if (name.equals("quarantine_restore_chunks")) {
+                // the one function that also pins its two registration checks to the row it resolved: undo those three edits (each present exactly once) and the rest is the live body
+                for (String[] edit : RESTORE_CHUNKS_CHECKS) {
+                    assertThat(body).as("%s: carries the registration-check edit %s", name, edit[0].strip()).contains(edit[0]);
+                    body = body.replace(edit[0], edit[1]);
+                }
+            }
             String stripped = LIVE_FIRST.matcher(RETIRED_ORIGIN.matcher(body).replaceAll("")).replaceAll("");
             String was = LIVE_FIRST.matcher(single(before, name).src()).replaceAll("");
             assertThat(stripped).as("%s: remove the live-first clauses from both and the on_complete's body is what is left, byte for byte", name).isEqualTo(was);
@@ -173,6 +188,15 @@ class Rdr229P41Step5NameLookupChangesetIntegrationTest {
         List<String> now = code(single(after, DOC_OWNER).src());
         List<String> without = new ArrayList<>(now);
         assertThat(without.removeIf(l -> l.equals("AND cc.superseded_by_id IS NULL"))).as("the live predicate is one added line").isTrue();
+        assertThat(without).as("everything else but comments is the live body").isEqualTo(was);
+    }
+
+    @Test
+    void theOwnerFromDocsTriggerFunctionDiffersByTheRetiredRowGuardAndItsCommentOnly() {
+        List<String> was = code(single(before, OWNER_TRIGGER).src());
+        List<String> now = code(single(after, OWNER_TRIGGER).src());
+        List<String> without = new ArrayList<>(now);
+        assertThat(without.removeIf(l -> l.equals("AND NEW.superseded_by_id IS NULL"))).as("the guard is one added line").isTrue();
         assertThat(without).as("everything else but comments is the live body").isEqualTo(was);
     }
 
@@ -211,8 +235,8 @@ class Rdr229P41Step5NameLookupChangesetIntegrationTest {
 
     /**
      * Re-derives the census of {@code p41-step5-name-lookup-census.tsv} from the booted post-step-5 schema: every function and view of schema nexus that names {@code catalog_collections}. A difference
-     * (a function the record lacks, a record row the schema lacks, a verdict the body contradicts) is PRINTED as {@code CENSUS-REPORT} and does not fail: the 21 rewritten bodies and the four A5 ones
-     * are asserted hard by the tests above. What fails is a pass that examined nothing: fewer than 70 functions or 6 views read, or a record that lists fewer than 80 rows.
+     * (a function the record lacks, a record row the schema lacks, a verdict the body contradicts) is PRINTED as {@code CENSUS-REPORT} and does not fail: the 22 rewritten bodies and the four A5 ones
+     * are asserted hard by the tests above. What fails is a pass that examined nothing: fewer than 76 functions or 6 views read (measured 77 and 6), or a record that lists fewer than 82 rows (measured 83).
      */
     @Test
     void theCensusRecordIsRederivedFromTheBootedSchema_andTheReportIsPrinted() throws Exception {
@@ -252,8 +276,8 @@ class Rdr229P41Step5NameLookupChangesetIntegrationTest {
         }
         System.err.println("CENSUS-REPORT examined " + functions + " functions and " + views.size() + " views against " + record.size() + " record rows; " + report.size() + " differences");
         report.forEach(r -> System.err.println("CENSUS-REPORT " + r));
-        assertThat(functions).as("non-vacuity: the pass read the registry-naming functions of the booted schema").isGreaterThanOrEqualTo(70);
+        assertThat(functions).as("non-vacuity: the pass read the registry-naming functions of the booted schema").isGreaterThanOrEqualTo(76);
         assertThat(views.size()).as("non-vacuity: and its views").isGreaterThanOrEqualTo(6);
-        assertThat(record.size()).as("non-vacuity: the record lists them").isGreaterThanOrEqualTo(80);
+        assertThat(record.size()).as("non-vacuity: the record lists them").isGreaterThanOrEqualTo(82);
     }
 }

@@ -7,7 +7,7 @@
 -- owner, an orphan past its grace, a quarantine sibling, a deliberately contradictory registry row) builds it in ONE place,
 -- which breaks in the commit that changes the schema, instead of in a hand-kept INSERT that stays green until a release.
 --
--- RDR-229 P4.1 step 5, Phase F (nexus-p2m1x.35): rdr229-p41-step5-name-lookup-functions (vectors-095, before the registry changeset below) rewrites 21 registry-by-label functions live-first, behind a CONTINUE precondition on the drop move, so on the head
+-- RDR-229 P4.1 step 5, Phase F (nexus-p2m1x.35): rdr229-p41-step5-name-lookup-functions (vectors-095, before the registry changeset below) rewrites 22 registry-by-label functions live-first, behind a CONTINUE precondition on the drop move, so on the head
 -- schema this file is loaded against it is skipped as well and the functions keep the bodies the drop move left; a label here is held by one row, which both bodies resolve to the same row.
 -- Follows the schema through changeset rdr229-p41-step5-catalog_collections (the last changeset before the grants blocks of db.changelog-master.xml; vectors-095's one
 -- step-5 changeset, RDR-229 P4.1 Phase F, nexus-p2m1x.35: it re-creates the registry's live-label and live-tuple indexes over superseded_by_id IS NULL, drops superseded_by, the

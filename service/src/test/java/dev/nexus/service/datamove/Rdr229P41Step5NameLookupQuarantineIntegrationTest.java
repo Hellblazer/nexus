@@ -286,4 +286,17 @@ class Rdr229P41Step5NameLookupQuarantineIntegrationTest {
             .as("no live row was minted beside the tombstone").isEqualTo(1);
         assertThat(env.holds(TENANT, w.ql, c)).as("the chunk stays quarantined").isTrue();
     }
+
+    /** quarantine_restore_chunks checks its origin by the row it resolved (live first), and that row must be live: a label only a retired row bears is not a registered live collection. */
+    @Test
+    void quarantineRestoreChunks_whereOnlyARetiredRowHoldsTheOriginLabel_isRefused_andMovesNothing() {
+        World w = new World().retiredOnlyOrigin();
+        byte[] c = w.quarantined("qr-ret", w.ql);
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> env.ctx.selectFrom(QUARANTINE_RESTORE_CHUNKS.call(TENANT, w.label, w.sibling, new String[] {Step5NameLookupEnv.hex(c)}, "test", null, false, true)).fetch())
+            .as("the tombstone's lifecycle is 'live' but it is retired: not a registered live collection")
+            .hasMessageContaining("is not a registered live collection").hasMessageContaining(w.label);
+        assertThat(env.holds(TENANT, w.ql, c)).as("the chunk stays quarantined").isTrue();
+        assertThat(env.ctx.fetchCount(CATALOG_COLLECTIONS, CATALOG_COLLECTIONS.TENANT_ID.eq(TENANT).and(CATALOG_COLLECTIONS.NAME.eq(w.label))))
+            .as("no row was minted").isEqualTo(1);
+    }
 }
