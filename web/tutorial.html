@@ -158,23 +158,24 @@ figure.fig #a1-y path{fill:var(--brass)}
 <main>
 <div class="topnav"><span class="eyebrow" style="margin:0">Nexus · tutorial</span><a href="./">← Install guide</a></div>
 <h1>The Conexus Tutorial</h1>
-<p class="lede">Claude teaches you Nexus inside your own Claude Code session, one short lesson at a time. Each lesson does one real thing on your machine, checks that it worked, and offers to undo it.</p>
+<p class="lede">Two hands-on tutorials that run in your own Claude Code session. Claude explains a lesson, you tell it to go, and it does the work on your machine while you watch.</p>
 
 <div class="tbl"><table>
 <thead><tr><th>Track</th><th>What you learn</th><th>Start it with</th></tr></thead>
 <tbody>
-<tr><td>Nexus</td><td>The three storage tiers, memory, agents with a shared brief, mail between sessions, the board, guardrails, review and team lessons. 8 lessons.</td><td><code>/conexus:tutorial</code></td></tr>
-<tr><td>RDR</td><td>The decision-record loop: create an RDR, research, gate, fix, accept and close, in a throwaway repository. 8 lessons.</td><td><code>/conexus:tutorial rdr</code></td></tr>
+<tr><td>Nexus</td><td>How Nexus stores things, how agents share work, and how sessions talk to each other.</td><td><code>/conexus:tutorial</code></td></tr>
+<tr><td>RDR</td><td>How to write a decision record and take it through research, review and close, in a scratch repository.</td><td><code>/conexus:tutorial rdr</code></td></tr>
 </tbody></table></div>
-<p>Take the Nexus track first if you are new to Nexus.</p>
+<p>New to Nexus? Do the Nexus track first.</p>
 
 <section class="lesson" id="l1">
 <h2>1. Start</h2>
-<p>You need Nexus installed and set up. If it is not, follow the <a href="./">install guide</a>, then run setup and reconnect so the session has the Nexus tools.</p>
+<p>Nexus has to be installed first. The <a href="./">install guide</a> covers that.</p>
 <div class="see">What you type</div>
 <div class="cmd"><pre>/conexus:tutorial</pre><button class="copy" type="button">Copy</button></div>
 <div class="cmd"><pre>/conexus:tutorial rdr</pre><button class="copy" type="button">Copy</button></div>
-<p>Claude checks your install, says what the first lesson will do, and waits for you to say <code>go</code>. Say <code>continue</code> to move to the next lesson. You can stop at any point, and the same command picks up where you left off. Most lessons cost nothing. The few that start an agent or reach an outside service ask a yes first, and a no takes a free path.</p>
+<p>Claude tells you what the first lesson does and waits. Type <code>go</code> to run it and <code>continue</code> for the next one. Quit whenever you like. Running the command again picks up where you stopped.</p>
+<p>A few lessons start an agent or call an outside service, which can cost money, so Claude asks before it does. Say no and you get a free version instead.</p>
 </section>
 
 <section class="lesson" id="l2">
@@ -182,7 +183,7 @@ figure.fig #a1-y path{fill:var(--brass)}
 <div class="see">What you type</div>
 <div class="cmd"><pre>/conexus:tutorial cleanup</pre><button class="copy" type="button">Copy</button></div>
 <div class="cmd"><pre>/conexus:tutorial reset</pre><button class="copy" type="button">Copy</button></div>
-<p>Cleanup removes what the lessons made and keeps your progress. Reset also forgets your progress, so the next start begins at lesson 1. Add <code>rdr</code> after <code>tutorial</code> to act on the RDR track.</p>
+<p>Cleanup deletes what the lessons created. Reset does the same and starts you over at lesson 1. For the RDR track, put <code>rdr</code> after <code>tutorial</code>.</p>
 </section>
 
 <p class="footer">Corrections are welcome in <a href="https://github.com/Hellblazer/nexus">Hellblazer/nexus</a>. The lessons themselves live in <a href="https://github.com/Hellblazer/nexus/tree/main/conexus/skills/tutorial">the tutorial skill</a>.</p>
