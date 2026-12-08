@@ -185,7 +185,7 @@ figure.fig circle.ev{fill:currentColor;stroke:none}
 <div class="lhead"><span class="lnum">1</span><h2>Ask a peer, and keep working</h2><span class="ltime">4 min</span></div>
 <p class="why">SendMessage works while the reader is live. A request in the tuple space outlives both conversations, so the peer doesn't need to be running when you send.</p>
 
-<div class="see">You might say</div>
+<div class="see">What you type</div>
 <div class="cmd"><pre>Ask <span class="ph">&lt;PEER NAME&gt;</span> to <span class="ph">&lt;DEPLOY THE SERVICE&gt;</span>. The details are in memory <span class="ph">&lt;PROJECT&gt;/&lt;TITLE&gt;</span>. Tell me when the reply arrives.
 Send <span class="ph">&lt;PEER NAME&gt;</span> a note that <span class="ph">&lt;THE RELEASE IS PUBLISHED&gt;</span>.</pre><button class="copy" type="button">Copy</button></div>
 <div class="see">What happens</div>
@@ -266,7 +266,7 @@ nexus mailbox message: subspace mailbox/i9, tuple 8ce10d62…. If its body is re
 <div class="lhead"><span class="lnum">2</span><h2>Correct an agent while it works</h2><span class="ltime">2 min</span></div>
 <p class="why">A background agent works while your session carries on. Its mailbox is named by its agent id: the letter <code>a</code> and 16 hexadecimal digits.</p>
 
-<div class="see">You might say</div>
+<div class="see">What you type</div>
 <div class="cmd"><pre>Tell the agent that works on <span class="ph">&lt;THE TASK&gt;</span> that <span class="ph">&lt;THE CHANGE&gt;</span>.</pre><button class="copy" type="button">Copy</button></div>
 <div class="see">What happens</div>
 <p>Claude sends the correction with <code>mailbox_send</code> and carries on. It waits in the agent's mailbox until the agent reads it. The agent's start hook tells it to check its inbox before it reports back, though no hook enforces that.</p>
@@ -279,7 +279,7 @@ nexus mailbox message: subspace mailbox/i9, tuple 8ce10d62…. If its body is re
 <div class="lhead"><span class="lnum">3</span><h2>See where a name goes and what waits</h2><span class="ltime">3 min</span></div>
 <p class="why">Claude answers from the engine's rows, not from memory of the conversation. Reading takes no message.</p>
 
-<div class="see">You might say</div>
+<div class="see">What you type</div>
 <div class="cmd"><pre>Which identity does the name <span class="ph">&lt;NAME&gt;</span> reach?
 What is waiting in your mailbox?
 Is my channel push working?</pre><button class="copy" type="button">Copy</button></div>

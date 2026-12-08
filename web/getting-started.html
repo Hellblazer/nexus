@@ -173,19 +173,19 @@ ol.plain li,ul.plain li{margin:3px 0}
 <p class="why">Indexing cuts each file into chunks and adds them to the knowledge store. After that, Claude finds code by meaning instead of opening files one at a time.</p>
 
 <h3>Index</h3>
-<div class="see">You might say</div>
+<div class="see">What you type</div>
 <div class="cmd"><pre>Index this repository into Nexus.</pre><button class="copy" type="button">Copy</button></div>
 <div class="see">What Claude does</div>
 <p>Claude runs <code>nx index repo .</code>. A large repository takes a while. Run it again later and Nexus skips the files that have not changed.</p>
 
 <h3>Find out what is in the index</h3>
-<div class="see">You might say</div>
+<div class="see">What you type</div>
 <div class="cmd"><pre>Which topics did Nexus find in this repository? List them with a short description of each.</pre><button class="copy" type="button">Copy</button></div>
 <div class="see">What you see</div>
 <p>Claude runs <code>nx taxonomy list</code>. Each topic is a group of related code that Nexus found by itself. Pick one for the next step.</p>
 
 <h3>Search one topic</h3>
-<div class="see">You might say</div>
+<div class="see">What you type</div>
 <div class="cmd"><pre>Use Nexus search to show me the main files for the topic "<span class="ph">&lt;TOPIC&gt;</span>", and explain in a few sentences what they do.</pre><button class="copy" type="button">Copy</button></div>
 <div class="see">What you see</div>
 <p>Claude calls the <code>search</code> tool on the <code>nexus</code> server and answers from the chunks it gets back, each with a file path and line number. Open one of the files and check the answer against it.</p>
@@ -210,7 +210,7 @@ Which files deal with <span class="ph">&lt;A CONCEPT&gt;</span>, and how are the
 
 <h3>A note in a subject collection</h3>
 <p>A collection is a named group of documents, and its name is a subject.</p>
-<div class="see">You might say</div>
+<div class="see">What you type</div>
 <div class="cmd"><pre>Store this in Nexus knowledge, in the collection "<span class="ph">&lt;SUBJECT&gt;</span>", with the title "<span class="ph">&lt;SHORT-TITLE&gt;</span>":
 <span class="ph">&lt;A LESSON YOU LEARNED THAT IS TRUE BEYOND THIS PROJECT&gt;</span></pre><button class="copy" type="button">Copy</button></div>
 <div class="see">What you see</div>
@@ -218,14 +218,14 @@ Which files deal with <span class="ph">&lt;A CONCEPT&gt;</span>, and how are the
 <div class="callout rule"><p>Name a collection after a subject that will outlast your projects, such as <code>distributed-systems</code>, since Nexus refuses <code>knowledge</code>, <code>notes</code>, <code>default</code>, <code>tmp</code> and <code>test</code>.</p></div>
 
 <h3>Documents</h3>
-<div class="see">You might say</div>
+<div class="see">What you type</div>
 <div class="cmd"><pre>Index <span class="ph">&lt;PATH/TO/A-MARKDOWN-FILE.md&gt;</span> and <span class="ph">&lt;PATH/TO/A-PAPER.pdf&gt;</span> into Nexus.</pre><button class="copy" type="button">Copy</button></div>
 <div class="see">What Claude does</div>
 <p>Claude runs <code>nx index md</code> and <code>nx index pdf</code>, and PDFs go through MinerU, which keeps layout, tables and formulas. The first PDF downloads MinerU's model weights, about 1.2 GB, once. If you installed with <code>--slim</code>, it also installs PDF support first.</p>
 
 <h3>The catalog</h3>
 <p>The catalog lists every repository, note and document, and the links between them. A link has a type, such as <code>cites</code>, <code>implements</code>, <code>supersedes</code> or <code>relates</code>. Search finds text. The catalog tells you which documents exist and how they connect.</p>
-<div class="see">You might say</div>
+<div class="see">What you type</div>
 <div class="cmd"><pre>Which documents in the Nexus catalog are linked to <span class="ph">&lt;THE TITLE OF THE PAPER&gt;</span>?</pre><button class="copy" type="button">Copy</button></div>
 <div class="see">What you see</div>
 <p>Claude calls <code>show</code> or <code>links</code> on the <code>nexus-catalog</code> server and lists the linked documents with each link type.</p>
@@ -241,7 +241,7 @@ Which files deal with <span class="ph">&lt;A CONCEPT&gt;</span>, and how are the
 <p class="why">You ask, Claude searches, you follow what it finds, and the store gets better each time.</p>
 
 <h3>Research a subject</h3>
-<div class="see">You might say</div>
+<div class="see">What you type</div>
 <div class="cmd"><pre>/conexus:research <span class="ph">&lt;A SUBJECT THAT YOUR PROJECT DEPENDS ON&gt;</span></pre><button class="copy" type="button">Copy</button></div>
 <div class="see">What you see</div>
 <p>A research agent searches the knowledge store, then the web, then your code, and returns a summary with sources. The findings go into the store, so the next search on that subject finds them.</p>
@@ -252,13 +252,13 @@ Which files deal with <span class="ph">&lt;A CONCEPT&gt;</span>, and how are the
 
 <h3>Connect a document to code</h3>
 <p>Most links appear on their own. Add one when you know a connection that Nexus does not.</p>
-<div class="see">You might say</div>
+<div class="see">What you type</div>
 <div class="cmd"><pre>Link <span class="ph">&lt;THE PAPER OR DESIGN DOCUMENT&gt;</span> to <span class="ph">&lt;THE FILE OR MODULE THAT IMPLEMENTS IT&gt;</span> with an "implements" link.</pre><button class="copy" type="button">Copy</button></div>
 <p>Claude makes a <code>link</code> call. After that, a question about the design finds the code, and the other way round.</p>
 <p class="note">For indexed papers, ask Claude to <em>"enrich the <span class="ph">&lt;COLLECTION&gt;</span> collection with bibliographic data."</em> It runs <code>nx enrich bib</code>, which adds <code>cites</code> links.</p>
 
 <h3>Shape the topic map</h3>
-<div class="see">You might say</div>
+<div class="see">What you type</div>
 <div class="cmd"><pre>Show me the topic map for this project. Which topics appear in both the code and the documentation?</pre><button class="copy" type="button">Copy</button></div>
 <p>Claude runs <code>nx taxonomy list</code> and <code>nx taxonomy hubs</code>. Hubs connect several collections and are often a project's main ideas. If a topic is wrong, say so and Claude renames it. To review every topic, run <code>nx taxonomy review</code> in a terminal and accept, rename or merge each one.</p>
 
@@ -272,7 +272,7 @@ Which files deal with <span class="ph">&lt;A CONCEPT&gt;</span>, and how are the
 <div class="lhead"><span class="lnum">4</span><h2>Questions that need many documents</h2></div>
 <p class="why">Some questions need more than a search or two, such as comparing the docs with the code. For these, Claude plans several steps and combines the results.</p>
 
-<div class="see">You might say</div>
+<div class="see">What you type</div>
 <div class="cmd"><pre>Compare what the documentation says about <span class="ph">&lt;A CONCEPT FROM LESSON 1&gt;</span> with what the code actually does.</pre><button class="copy" type="button">Copy</button></div>
 <div class="see">What you see</div>
 <p>Claude calls <code>nx_answer</code>, which searches the docs and the code and returns one answer with sources. It is slow, so start it and do something else, and for a simple question just ask normally.</p>
@@ -295,7 +295,7 @@ Which files deal with <span class="ph">&lt;A CONCEPT&gt;</span>, and how are the
 <div class="lhead"><span class="lnum">5</span><h2>Record a decision with an RDR</h2></div>
 <p class="why">An RDR (Research, Design, Review) is a short document you write before you code. It records the problem, the options, and the option you chose. Write one when a problem has more than one good fix, or when a change affects people who depend on it.</p>
 
-<div class="see">You might say</div>
+<div class="see">What you type</div>
 <div class="cmd"><pre>/conexus:rdr-create</pre><button class="copy" type="button">Copy</button></div>
 <div class="see">What you see</div>
 <p>Claude creates the document as a <code>draft</code>, writes the problem from your conversation, and gives it a number. Change a draft as often as you like, and <a href="rdr.html"><strong>Working with RDRs</strong></a> follows one decision from start to close.</p>
@@ -307,7 +307,7 @@ Which files deal with <span class="ph">&lt;A CONCEPT&gt;</span>, and how are the
 <p class="why">Write a handoff before you end a session, and the next session starts from it.</p>
 <p>Closing a session or typing <code>/clear</code> loses the conversation, and <a href="#memory">memory</a> keeps facts and decisions but not where you were. <a href="https://github.com/Hellblazer/nexus/blob/main/conexus/commands/continuation.md"><code>/conexus:continuation</code></a> records that.</p>
 
-<div class="see">You might say, when you are about to stop</div>
+<div class="see">What you type when you are about to stop</div>
 <div class="cmd"><pre>/conexus:continuation</pre><button class="copy" type="button">Copy</button></div>
 <div class="see">What Claude does</div>
 <p>Claude writes one file under <code>/tmp</code> with what is finished, the branch, the open work, and what the next session must keep or avoid. Then it answers with three lines. Copy the third.</p>
@@ -350,23 +350,23 @@ Which files deal with <span class="ph">&lt;A CONCEPT&gt;</span>, and how are the
 <p class="why">A health check, a backup before you update, the update itself, and a current index.</p>
 
 <h3>Health check</h3>
-<div class="see">You might say</div>
+<div class="see">What you type</div>
 <div class="cmd"><pre>Run nx doctor and tell me if anything is wrong.</pre><button class="copy" type="button">Copy</button></div>
 <p>No line may show ✗. Read every ⚠ line. A <code>[ ]</code> line does not apply to your setup, so it is not a failure. Lines that start with <code>Data move</code> or <code>RDR-229</code> can show ⚠ for a while after an update. They clear on their own. "Orphan uv install" is normal right after <code>nx self install</code>, as the <a href="./#after">install guide</a> says.</p>
 
 <h3>Back up before you update</h3>
-<div class="see">You might say</div>
+<div class="see">What you type</div>
 <div class="cmd"><pre>Back up the Nexus database.</pre><button class="copy" type="button">Copy</button></div>
 <p>Claude runs <code>nx backup</code>, which writes the database to one file in <code>~/nexus-backups/</code> while the engine keeps running. The file is about as large as the database. Nothing backs up for you, not <code>nx upgrade</code> and not a hook. If the engine refuses to start because of old-format rows, it needs a backup taken after that refusal. An older backup does not count.</p>
 <p>On a managed service, <code>nx backup</code> writes your tenant to a <code>.nxtenant</code> file. That needs engine 0.1.191 or later. To check the file offline, run <code>nx backup --check <span class="ph">&lt;FILE&gt;</span></code>.</p>
 
 <h3>Update</h3>
-<div class="see">You might say</div>
+<div class="see">What you type</div>
 <div class="cmd"><pre>/conexus:upgrade</pre><button class="copy" type="button">Copy</button></div>
 <p>The skill shows what the update would change and then runs it. In a terminal, follow the <a href="./#update">install guide</a>.</p>
 
 <h3>Keep the index current</h3>
-<div class="see">You might say</div>
+<div class="see">What you type</div>
 <div class="cmd"><pre>Install the Nexus git hooks in this repository.</pre><button class="copy" type="button">Copy</button></div>
 <p>Claude runs <code>nx hooks install</code>, and after that git indexes the changed files after each commit.</p>
 

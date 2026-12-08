@@ -216,7 +216,7 @@ figure.fig .you-edge{stroke:var(--brass)}
 <!-- ============ 1 ============ -->
 <section class="lesson" id="l1">
 <div class="lhead"><span class="lnum">1</span><h2>Add a paper to the store</h2></div>
-<div class="see">You might say</div>
+<div class="see">What you type</div>
 <div class="cmd"><pre>Index <span class="ph">&lt;PATH-TO-THE-PDF&gt;</span> into the <span class="ph">&lt;SUBJECT&gt;</span> collection, with bibliographic enrichment, and show me the catalog entry.</pre><button class="copy" type="button">Copy</button></div>
 <div class="see">What Claude does</div>
 <p>Claude runs <code>nx index pdf</code> with <code>--enrich</code>, which looks the paper up in Semantic Scholar and adds the year, authors, venue, and citation count. A second command, <code>nx enrich bib</code>, adds the DOI and OpenAlex id below.</p>
@@ -233,7 +233,7 @@ figure.fig .you-edge{stroke:var(--brass)}
 <h3>Collections are subjects</h3>
 <p>Name the collection for the paper's subject, such as <code>distributed-systems</code>, never a project or a date. Later questions can then stay within that subject.</p>
 <h3>Watch the indexing</h3>
-<div class="see">You might say</div>
+<div class="see">What you type</div>
 <div class="cmd"><pre>Read the index log while it runs. Tell me if any stage did not complete, if no aspects were extracted, or if the citation lookup returned nothing.</pre><button class="copy" type="button">Copy</button></div>
 <p>A paper with no aspects usually means a broken stage, not a thin paper, unless the queue has not drained yet.</p>
 <div class="further"><p class="ttl">Investigate further</p><ul>
@@ -245,7 +245,7 @@ figure.fig .you-edge{stroke:var(--brass)}
 <section class="lesson" id="l2">
 <div class="lhead"><span class="lnum">2</span><h2>Read a paper with two agents</h2></div>
 <p class="why">A search over chunks is not a reading. Two agents, one inside the paper and one outside it, give you a reading you can build on, and the reconstruction comes from the full text, not the chunks.</p>
-<div class="see">You might say</div>
+<div class="see">What you type</div>
 <div class="cmd"><pre>Two agents on <span class="ph">&lt;THE PAPER&gt;</span>, at the same time. One reads the full text and reconstructs the paper: claims, method, numbers, and what the paper does not say. The other researches everything outside the paper: the authors, independent evaluations, earlier work, and the opinion of the field. The second agent marks every claim with a source or with "could not verify". Both write to memory.</pre><button class="copy" type="button">Copy</button></div>
 <div class="see">What Claude does</div>
 <p>Claude starts two agents and shows you where their notes disagree.</p>
@@ -269,12 +269,12 @@ Companion: arXiv:2608.16621 (maintenance study), Takahashi, Wild, Uraki.</pre></
 <section class="lesson" id="l3">
 <div class="lhead"><span class="lnum">3</span><h2>Link a paper to your code</h2></div>
 <p class="why">Indexing makes most links. The ones that matter most, from a paper to the module or design record it concerns, you add by hand.</p>
-<div class="see">You might say</div>
+<div class="see">What you type</div>
 <div class="cmd"><pre>Link <span class="ph">&lt;THE PAPER&gt;</span> to <span class="ph">&lt;THE MODULE THAT IMPLEMENTS ITS IDEA&gt;</span> with an "implements" link, and to <span class="ph">&lt;THE DESIGN RECORD IT CONCERNS&gt;</span> with "relates".</pre><button class="copy" type="button">Copy</button></div>
 <div class="see">What Claude does</div>
 <p>Claude makes one <code>link</code> call for each link.</p>
 <h3>See what a paper is connected to</h3>
-<div class="see">You might say</div>
+<div class="see">What you type</div>
 <div class="cmd"><pre>What links to <span class="ph">&lt;THE PAPER&gt;</span>, and what does it link to?</pre><button class="copy" type="button">Copy</button></div>
 <details class="gloss out"><summary>What you see</summary><pre class="out">$ nx catalog links "RAG Deserves an Index: Why Ingest-Time Compilation Beats Query-Time Interpretation"
 1.12.119 → 1.14.23    (relates)   by dt_similar
@@ -297,7 +297,7 @@ Companion: arXiv:2608.16621 (maintenance study), Takahashi, Wild, Uraki.</pre></
 <section class="lesson" id="l4">
 <div class="lhead"><span class="lnum">4</span><h2>Ask a question across papers</h2></div>
 <p class="why">A question across papers needs several searches, an extraction, and a comparison. Claude runs them as a plan, and a plan that worked is saved for the next question of the same shape.</p>
-<div class="see">You might say</div>
+<div class="see">What you type</div>
 <div class="cmd"><pre>What do the <span class="ph">&lt;SUBJECT&gt;</span> papers say about <span class="ph">&lt;THE POINT&gt;</span>?</pre><button class="copy" type="button">Copy</button></div>
 <div class="see">What Claude does</div>
 <p>Claude calls <code>nx_answer</code> with the question and the collection.</p>
@@ -319,7 +319,7 @@ per-operator model and backend selection, plan-level cost/quality optimization, 
 … the LOTUS and Palimpzest papers themselves, the DocETL and Helium papers …</pre></details>
 <p>"Not in these passages" is still an answer, because it names the papers to add next. Leave the collection out of the question and the search covers every subject, so name one.</p>
 <h3>See the saved plans</h3>
-<div class="see">You might say</div>
+<div class="see">What you type</div>
 <div class="cmd"><pre>List the saved retrieval plans for this project that match "batching".</pre><button class="copy" type="button">Copy</button></div>
 <details class="gloss out"><summary>What you see</summary><pre class="out">answer_plan_search  query: batching semantic operators   project: nexus
 [365] What do the semantic operator papers say about batching and …
@@ -336,7 +336,7 @@ per-operator model and backend selection, plan-level cost/quality optimization, 
 <div class="lhead"><span class="lnum">5</span><h2>Map a paper and write proposals</h2></div>
 <p class="why">A mapping says, claim by claim, where a paper touches your system. A claim is already handled, already rejected by a design record, or open. Only open claims lead to a proposal, and each proposal says what would show it is wrong.</p>
 <h3>The mapping</h3>
-<div class="see">You might say</div>
+<div class="see">What you type</div>
 <div class="cmd"><pre>Map <span class="ph">&lt;THE PAPER&gt;</span> onto our system. For each claim: does it apply to us, which module or design record does it touch, and does it agree with what we decided. Link the paper to those modules and records in the catalog.</pre><button class="copy" type="button">Copy</button></div>
 <div class="see">What Claude does</div>
 <p>Claude takes the reconstruction from <a href="#l2">lesson 2</a>, checks each claim against the code and design records, and writes the mapping with the links from <a href="#l3">lesson 3</a>.</p>
@@ -350,7 +350,7 @@ per-operator model and backend selection, plan-level cost/quality optimization, 
 - RDR-199, RDR-108, RDR-096, RDR-055 (relates): the paper's tombstoning and redo log correspond
   to the catalog manifest, the tombstones, and the aspect queue.</pre></details>
 <h3>The proposals</h3>
-<div class="see">You might say</div>
+<div class="see">What you type</div>
 <div class="cmd"><pre>Write proposals from the mapping of <span class="ph">&lt;THE PAPER&gt;</span>. Give the agent the mapping, the linked design records, the code paths, and a web check. Every proposal states what it changes, the result that would show it is wrong, and a cost. Include a do-nothing option.</pre><button class="copy" type="button">Copy</button></div>
 <div class="see">What Claude does</div>
 <p>The research agent returns each proposal with its falsifier and cost, plus the do-nothing case. The document goes to the store with a <code>cites</code> link to the paper.</p>
@@ -360,7 +360,7 @@ per-operator model and backend selection, plan-level cost/quality optimization, 
 <section class="lesson" id="l6">
 <div class="lhead"><span class="lnum">6</span><h2>Check the proposals with the critic</h2></div>
 <p class="why">A synthesis can be plausible and still rest on false premises. A second reader with access to your code finds them before anything is built.</p>
-<div class="see">You might say</div>
+<div class="see">What you type</div>
 <div class="cmd"><pre>Have the critic read the proposals on <span class="ph">&lt;THE PAPER&gt;</span> with access to the code, the schema changelogs, and the design records. For each proposal: survives, survives with amendment, or dies, with the artifact that decides it.</pre><button class="copy" type="button">Copy</button></div>
 <div class="see">What Claude does</div>
 <p>The critic reads the paths you name and returns each issue with its evidence and an outcome. Claude writes the verdict and links it to the proposals and the critique.</p>
@@ -397,13 +397,13 @@ Run item 1. Fold item 2 into the existing beads. Do not build item 5 on faith.</
 <div class="lhead"><span class="lnum">7</span><h2>Measure a proposal</h2></div>
 <p class="why">A surviving proposal with a falsifier you can measure becomes an experiment. Pre-register it, build a harness you can audit, and have a second reader recompute the result from the raw data.</p>
 <h3>Pre-register the measurement</h3>
-<div class="see">You might say</div>
+<div class="see">What you type</div>
 <div class="cmd"><pre>Write the pre-registration paragraph for <span class="ph">&lt;THE EXPERIMENT&gt;</span>: the arms, the one variable that differs between them, the confounds you know of, the metrics, the statistic, the budget, and the result that would show the hypothesis is wrong. Do not run anything until I have read it.</pre><button class="copy" type="button">Copy</button></div>
 <h3>Build the harness so it can be audited</h3>
-<div class="see">You might say</div>
+<div class="see">What you type</div>
 <div class="cmd"><pre>Build the harness for <span class="ph">&lt;THE EXPERIMENT&gt;</span>. Fix the random seed and the model identifiers. Retrieve once per question and cache the result. Save, for each trial, the exact text each arm received, the structured flags, and the cost of every model call. Report McNemar, Wilson intervals, and a cluster-robust paired difference.</pre><button class="copy" type="button">Copy</button></div>
 <h3>Recompute the result</h3>
-<div class="see">You might say</div>
+<div class="see">What you type</div>
 <div class="cmd"><pre>Methodology critique of <span class="ph">&lt;THE EXPERIMENT&gt;</span>. Give the critic the raw trial data, not the report. Recompute every number. Classify every outcome as correct, wrong, or no answer. Check that the generated data follows its own generation rules. Validate the grader on a sample labelled by a person.</pre><button class="copy" type="button">Copy</button></div>
 <details class="gloss out"><summary>What you see, from the recompute</summary><pre class="out">Verdict: <b>NOT-JUSTIFIED</b>, confidence high. Do not proceed to an engine change on this evidence.
 
@@ -426,7 +426,7 @@ WHAT A FAIR RERUN NEEDS. …</pre></details>
 <section class="lesson" id="l8">
 <div class="lhead"><span class="lnum">8</span><h2>Write the report</h2></div>
 <p class="why">A rendering is one document written from the current content of the store, for a named reader. Ask again later and you get a current version.</p>
-<div class="see">You might say</div>
+<div class="see">What you type</div>
 <div class="cmd"><pre>Render everything we did with <span class="ph">&lt;THE PAPER&gt;</span> as one document: what the paper claimed, what applied to us, what we proposed, what the critic removed and why, what the experiment showed, and what is still open.</pre><button class="copy" type="button">Copy</button></div>
 <div class="see">What Claude does</div>
 <p>Claude starts at the paper's entry, follows its links, and writes the report from their current content. The report is stored and linked to all of them.</p>
@@ -439,11 +439,11 @@ WHAT A FAIR RERUN NEEDS. …</pre></details>
   1.11.534  findings on the method                    cites   comments 1.11.533</pre></details>
 <p>The verdict supersedes the drafts it reduced.</p>
 <h3>Check that the record was kept</h3>
-<div class="see">You might say</div>
+<div class="see">What you type</div>
 <div class="cmd"><pre>What did you write to the stores today, and what does it link to?</pre><button class="copy" type="button">Copy</button></div>
 <p>If the answer is "nothing", the work exists only in this conversation, so ask after each piece of work.</p>
 <h3>When there is an idea and no paper</h3>
-<div class="see">You might say</div>
+<div class="see">What you type</div>
 <div class="cmd"><pre>Brainstorm the design space around <span class="ph">&lt;THE IDEA&gt;</span>: related designs, what we could merge into existing parts, what would be new. Then write where it sits among systems that do similar things. Store both as exploration, each with a decision line: adopted, parked, or scrapped.</pre><button class="copy" type="button">Copy</button></div>
 <p>An exploration without a decision line stays open, so ask "Which explorations have no decision line?" to list them.</p>
 <div class="further"><p class="ttl">Investigate further</p><ul>

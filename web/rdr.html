@@ -195,7 +195,7 @@ details.gloss>.pad{padding:0 14px 12px}
 
 <h3>When it starts</h3>
 <p>Say so when the problem has several fixes, an unknown cause, or things that depend on it:</p>
-<div class="see">You might say</div>
+<div class="see">What you type</div>
 <div class="cmd"><pre>This is bigger than a patch. Let's make it an RDR. Start from what we just discussed.</pre><button class="copy" type="button">Copy</button></div>
 <div class="see">What Claude does</div>
 <p>Claude creates the file with <a href="https://github.com/Hellblazer/nexus/blob/main/conexus/skills/rdr-create/SKILL.md"><code>/conexus:rdr-create</code></a>, with the next number and the status <code>draft</code>. It also saves a memory entry, so later sessions know the RDR exists.</p>
@@ -216,7 +216,7 @@ details.gloss>.pad{padding:0 14px 12px}
 <p class="why">Research runs in cycles, and each cycle adds findings to the RDR.</p>
 
 <h3>A research cycle</h3>
-<div class="see">You might say</div>
+<div class="see">What you type</div>
 <div class="cmd"><pre>Research how <span class="ph">&lt;THE THING THE DECISION DEPENDS ON&gt;</span> actually behaves. Check our code, our knowledge store, and the outside sources. Add what you find to RDR <span class="ph">&lt;NUMBER&gt;</span>.</pre><button class="copy" type="button">Copy</button></div>
 <div class="see">What Claude does</div>
 <p>Claude runs <a href="https://github.com/Hellblazer/nexus/blob/main/conexus/commands/research.md"><code>/conexus:research</code></a> over the knowledge store, your code, and the web. Earlier RDRs turn up only if you name them or the search includes the <code>rdr</code> collections. Each finding gets a tag:</p>
@@ -232,12 +232,12 @@ details.gloss>.pad{padding:0 14px 12px}
 
 <h3>Read it and react</h3>
 <p>Once the Proposed Solution is clear, read the whole RDR as a new reader would.</p>
-<div class="see">You might say</div>
+<div class="see">What you type</div>
 <div class="cmd"><pre>Show me RDR <span class="ph">&lt;NUMBER&gt;</span> as it is now. The problem, what we know, the options, and which way the design is going.</pre><button class="copy" type="button">Copy</button></div>
 <p>Look for the place where you stop understanding, a claim with no finding behind it, or an option that gets one line while another gets a page. Say so in your own words. If you edit the file yourself, tell Claude, and it updates every place the same fact appears.</p>
 
 <h3>Ask a second reader</h3>
-<div class="see">You might say</div>
+<div class="see">What you type</div>
 <div class="cmd"><pre>Have the critic read RDR <span class="ph">&lt;NUMBER&gt;</span> before I do. Structural problems, unsupported claims, missing alternatives.</pre><button class="copy" type="button">Copy</button></div>
 <p>Claude runs <a href="https://github.com/Hellblazer/nexus/blob/main/conexus/skills/substantive-critique/SKILL.md"><code>/conexus:substantive-critique</code></a> and reports what it finds, most important first. A critic read costs less than the gate, so ask for one as often as you like.</p>
 <p>While the RDR is a draft, nothing is final. Before you ask for the gate, check that you can explain the design in your own words.</p>
@@ -249,7 +249,7 @@ details.gloss>.pad{padding:0 14px 12px}
 <p class="why">The gate is the formal check before acceptance, and an RDR can't be accepted until it passes.</p>
 
 <h3>You say when</h3>
-<div class="see">You might say</div>
+<div class="see">What you type</div>
 <div class="cmd"><pre>Run the gate on RDR <span class="ph">&lt;NUMBER&gt;</span>.</pre><button class="copy" type="button">Copy</button></div>
 <div class="see">What Claude does</div>
 <p>Claude runs <a href="https://github.com/Hellblazer/nexus/blob/main/conexus/skills/rdr-gate-checklist/SKILL.md"><code>/conexus:rdr-gate</code></a>. It checks the structure, checks that the high-risk assumptions are verified or accepted, and gets an independent critique. The result is PASSED, or BLOCKED with findings marked Critical, Significant, or Observation.</p>
@@ -271,7 +271,7 @@ details.gloss>.pad{padding:0 14px 12px}
 <p>Before you accept, ask <em>"What will the plan have to decide that the RDR does not say?"</em> Settle those points now, while the RDR is still a draft.</p>
 
 <h3>What acceptance runs</h3>
-<div class="see">You might say</div>
+<div class="see">What you type</div>
 <div class="cmd"><pre>Accept RDR <span class="ph">&lt;NUMBER&gt;</span>.</pre><button class="copy" type="button">Copy</button></div>
 <div class="see">What Claude does</div>
 <p>Claude runs <a href="https://github.com/Hellblazer/nexus/blob/main/conexus/skills/rdr-accept-checklist/SKILL.md"><code>/conexus:rdr-accept</code></a>. It asks for a commit or a bead for each residual, then sets the status to <code>accepted</code>. With two or more steps in the Implementation Plan, planning follows. With fewer, Claude asks first, and the default is yes. Planning has three parts, and Claude shows you the task tree at the end:</p>
@@ -301,7 +301,7 @@ details.gloss>.pad{padding:0 14px 12px}
 <p>Your part is steering. Say when something feels wrong, often before a review catches it. At the start of a session, ask <em>"Where are we on RDR <span class="ph">&lt;NUMBER&gt;</span>?"</em> and check that the answer matches the continuation.</p>
 
 <h3>The end of a phase</h3>
-<div class="see">You might say</div>
+<div class="see">What you type</div>
 <div class="cmd"><pre>Phase <span class="ph">&lt;N&gt;</span> looks done. Run the phase review.</pre><button class="copy" type="button">Copy</button></div>
 <div class="see">What Claude does</div>
 <p>Claude runs <a href="https://github.com/Hellblazer/nexus/blob/main/conexus/skills/phase-review-gate/SKILL.md"><code>/conexus:phase-review-gate</code></a>. It lists every numbered item in the RDR's Approach, and each one needs a pointer to the task that delivered it, or <code>none</code> if it is out of scope. Nothing blocks the close, so this is a checklist you walk together.</p>
@@ -318,12 +318,12 @@ details.gloss>.pad{padding:0 14px 12px}
 <p class="why">Closing is the last decision, and it is yours.</p>
 
 <h3>Before you close</h3>
-<div class="see">You might say</div>
+<div class="see">What you type</div>
 <div class="cmd"><pre>RDR <span class="ph">&lt;NUMBER&gt;</span> is built. What is still open under it?</pre><button class="copy" type="button">Copy</button></div>
 <p>Claude lists the open tasks under the RDR's epic. Close each one as done, or move it to a named later piece of work. Refuse any proposal to close a blocking task just to pass the gate.</p>
 
 <h3>Close</h3>
-<div class="see">You might say</div>
+<div class="see">What you type</div>
 <div class="cmd"><pre>Close RDR <span class="ph">&lt;NUMBER&gt;</span>, implemented.</pre><button class="copy" type="button">Copy</button></div>
 <div class="see">What Claude does</div>
 <p>Claude runs <a href="https://github.com/Hellblazer/nexus/blob/main/conexus/skills/rdr-close/SKILL.md"><code>/conexus:rdr-close</code></a>. A critic reads the RDR first, and significant issues block an Implemented close unless you give a reason. Claude then writes the post-mortem: what changed from the plan, what took longer, and what was learned. It sets the status to <code>closed</code> and records the close in memory.</p>
