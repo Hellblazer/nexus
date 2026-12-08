@@ -92,10 +92,10 @@ class Rdr229P35cDispositionSitesTest {
         }
         assertThat(retiredSeen).as("every retired site names an id-group census line of these files").isEqualTo(retiredSites);
         // Non-vacuity of the whole sweep (review 0d32958a77 S1, critic S4): the census lines of these files, each asserted above to have a disposition. 75 measured at the
-        // combined tree, 71 on the Phase F tree after the shared-label writers read by id (nexus-p2m1x.35: CollectionTombstones' deleteRegistryRows, the sweep's UPDATEs and
+        // combined tree, 80 on the integrated Phase F tree (nexus-p2m1x.35, develop c5c7eeeede plus Phase F and the label reuse guard: floor 79, just under it), 71 on the Phase F tree after the shared-label writers read by id (nexus-p2m1x.35: CollectionTombstones' deleteRegistryRows, the sweep's UPDATEs and
         // retiredPredecessorsOf left the name-keyed census), the floor just under it (Sam's ruling stageb-shrink-floors, applied by the same rule); a changed path or prefix that skips every line fails here instead of passing over nothing.
         // This is the number of lines visited, not the id-group clause the ruling removed (no id-group line is left).
-        assertThat(visited).as("census lines of these files visited (each must have a disposition)").isGreaterThanOrEqualTo(70);
+        assertThat(visited).as("census lines of these files visited (each must have a disposition)").isGreaterThanOrEqualTo(79);
         // the retired sites: 29 (11 and 18) of the id-group lines at the base, 3 on 0dc6a1ea4e (DepartedWriterSpans' string aliases of its derived tables), none on the
         // stage B merge tree, where the A3b chunk branch renamed those aliases; the file keeps its mechanism and its header, and the equality above holds it to its rows
         // (ruling stageb-shrink-floors, Sam 2026-12-06)

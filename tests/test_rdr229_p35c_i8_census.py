@@ -38,8 +38,9 @@ def test_the_committed_census_is_a_fresh_run():
 def test_every_row_has_a_verdict_and_a_basis_and_none_violates():
     rows = _rows()
     # 60 -> 44 (RDR-229 P4.1 step 5, Phase F, nexus-p2m1x.35): the 22 functions of vectors-095's name-lookup changeset are the live definers now, in the post-drop text that writes the id only, so
-    # their name-column writer rows left the writer census this one is derived from: 45 rows remain; floor just under the measured 45 (Sam 2026-12-06, T2 nexus/sam-ruling-p41-shrink-floors-2026-12-06)
-    assert len(rows) >= 44, f"only {len(rows)} rows: the census stopped seeing the writers"
+    # their name-column writer rows left the writer census this one is derived from; 41 rows measured on the integrated tree (Phase F on develop c5c7eeeede with the label reuse guard), the floor just under it
+    # (Sam 2026-12-06, T2 nexus/sam-ruling-p41-shrink-floors-2026-12-06; was 44 on the Phase F tree, which measured 45)
+    assert len(rows) >= 40, f"only {len(rows)} rows: the census stopped seeing the writers"
     for r in rows:
         assert len(r) == 5, r
         assert r[3] in {"holds", "holds-until-P4.1", "n/a"}, f"{r[0]} {r[1]}: verdict {r[3]!r} (a violation is fixed, never listed)"
@@ -48,7 +49,6 @@ def test_every_row_has_a_verdict_and_a_basis_and_none_violates():
 
 
 def test_the_writers_this_slice_fixed_or_pinned_hold():
-    held = {(r[0], r[1]) for r in _rows() if r[3] == "holds"}
     listed = {(r[0], r[1]) for r in _rows()}
     # These seven used to hold the verdict (they filed the locked row's current label). RDR-229 P4.1 A3b (nexus-p2m1x.35) made each write the
     # collection id only (the W-B trigger fills the name while the column exists), so the writer census lists no name column for them and
@@ -66,4 +66,5 @@ def test_the_writers_this_slice_fixed_or_pinned_hold():
     # nexus.assign_from_chashes_<dim> held it too, until vectors-095's name-lookup changeset made its post-drop text (id writes only) the live body: it writes no name column, so absence is the pin
     for dim in (384, 768, 1024):
         assert (f"nexus.assign_from_chashes_{dim}", "topic_assignments") not in listed, f"assign_from_chashes_{dim} writes a name column again"
-    assert held, "non-vacuity: some writer still holds the verdict"
+    # With vectors-095's name-lookup changeset the last three writers that held the verdict (assign_from_chashes_<dim>) write the id only, so no row of this census holds it any more:
+    # absence is the pin (the loops above); the non-vacuity of the census is the row-count floor in the test above.
