@@ -6,7 +6,7 @@
     because the tests carry no SQL text (nexus-zrcj7: RawSqlGateTest, SqlStringLiteralGateTest); the dynamic EXECUTE of a definition has no typed
     jOOQ form.
 
-    ${probe}.recompile() runs as the connection's role (a superuser: it reads every schema and replaces functions it does not own). Each function
+    nx_step5_probe.recompile() runs as the connection's role (a superuser: it reads every schema and replaces functions it does not own). Each function
     is one sub-block, so one SAVEPOINT: a refusal is caught and recorded with its SQLSTATE and message; a definition that is accepted is rolled back
     by raising a private SQLSTATE (NX001) out of the sub-block, so the store is not changed by the probe even when the caller commits. Scope: every
     non-system schema, minus the probe's own and minus extension members; LANGUAGE sql only; a BEGIN ATOMIC body (prosqlbody set) is recorded
@@ -22,13 +22,13 @@
 
     <changeSet id="step5-recompile-probe-schema" author="nexus-p2m1x.35" runAlways="true">
         <sql splitStatements="false">
-CREATE SCHEMA IF NOT EXISTS ${probe}
+CREATE SCHEMA IF NOT EXISTS nx_step5_probe
         </sql>
     </changeSet>
 
     <changeSet id="step5-recompile-probe-result" author="nexus-p2m1x.35" runAlways="true">
         <sql splitStatements="false">
-CREATE TABLE IF NOT EXISTS ${probe}.recompile_result (
+CREATE TABLE IF NOT EXISTS nx_step5_probe.recompile_result (
     schema_name text NOT NULL,
     signature   text NOT NULL,
     status      text NOT NULL,
@@ -40,12 +40,12 @@ CREATE TABLE IF NOT EXISTS ${probe}.recompile_result (
 
     <changeSet id="step5-recompile-probe-function" author="nexus-p2m1x.35" runAlways="true">
         <sql splitStatements="false" stripComments="false">
-CREATE OR REPLACE FUNCTION ${probe}.recompile() RETURNS integer LANGUAGE plpgsql AS $f$
+CREATE OR REPLACE FUNCTION nx_step5_probe.recompile() RETURNS integer LANGUAGE plpgsql AS $f$
 DECLARE
     r record;
     n integer := 0;
 BEGIN
-    DELETE FROM ${probe}.recompile_result;
+    DELETE FROM nx_step5_probe.recompile_result;
     PERFORM set_config('check_function_bodies', 'on', true);
     FOR r IN
         SELECT p.oid AS fn, ns.nspname AS schema_name, p.proname || '(' || pg_get_function_identity_arguments(p.oid) || ')' AS signature,
@@ -55,13 +55,13 @@ BEGIN
           JOIN pg_language l ON l.oid = p.prolang
          WHERE l.lanname = 'sql'
            AND p.prokind IN ('f', 'p')
-           AND ns.nspname NOT IN ('information_schema', '${probe}')
+           AND ns.nspname NOT IN ('information_schema', 'nx_step5_probe')
            AND ns.nspname !~ '^pg_'
            AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.classid = 'pg_proc'::regclass AND d.objid = p.oid AND d.deptype = 'e')
          ORDER BY ns.nspname, p.proname, 2
     LOOP
         IF r.atomic THEN
-            INSERT INTO ${probe}.recompile_result VALUES (r.schema_name, r.signature, 'skipped-atomic', NULL, NULL);
+            INSERT INTO nx_step5_probe.recompile_result VALUES (r.schema_name, r.signature, 'skipped-atomic', NULL, NULL);
             CONTINUE;
         END IF;
         n := n + 1;
@@ -70,9 +70,9 @@ BEGIN
             RAISE EXCEPTION 'recompiled' USING ERRCODE = 'NX001';
         EXCEPTION WHEN OTHERS THEN
             IF SQLSTATE = 'NX001' THEN
-                INSERT INTO ${probe}.recompile_result VALUES (r.schema_name, r.signature, 'ok', NULL, NULL);
+                INSERT INTO nx_step5_probe.recompile_result VALUES (r.schema_name, r.signature, 'ok', NULL, NULL);
             ELSE
-                INSERT INTO ${probe}.recompile_result VALUES (r.schema_name, r.signature, 'fail', SQLSTATE, SQLERRM);
+                INSERT INTO nx_step5_probe.recompile_result VALUES (r.schema_name, r.signature, 'fail', SQLSTATE, SQLERRM);
             END IF;
         END;
     END LOOP;

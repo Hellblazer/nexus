@@ -6,6 +6,7 @@ import static dev.nexus.service.jooq.nexus.Tables.CATALOG_COLLECTIONS;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import dev.nexus.service.vectors.Rdr229ChunksFk;
+import dev.nexus.service.PgCatalogProbes;
 import org.jooq.DSLContext;
 import org.jooq.SQLDialect;
 import org.jooq.impl.DSL;
@@ -16,8 +17,6 @@ import org.junit.jupiter.api.TestInstance;
 import org.testcontainers.containers.PostgreSQLContainer;
 
 import java.sql.Connection;
-import java.sql.ResultSet;
-import java.sql.Statement;
 
 /**
  * RDR-229 P4.1 step 5, Phase F fix round 1 (nexus-p2m1x.35; marlowe's item 2): the registry statements the chunk foreign key's leaf validation moves and adoption move carry
@@ -68,16 +67,9 @@ class Rdr229P41Step5LeafMoveTextsIntegrationTest {
         return Rdr229ChunksFk.REGISTRY_VERIFICATION.replace("$1", "NULL::text");
     }
 
-    private static int update(Connection c, String sql) throws Exception {
-        try (Statement s = c.createStatement()) {
-            return s.executeUpdate(sql);
-        }
-    }
-
-    private static boolean hasRow(Connection c, String sql) throws Exception {
-        try (Statement s = c.createStatement(); ResultSet rs = s.executeQuery(sql)) {
-            return rs.next();
-        }
+    /** Runs one product text (a registry leaf-move template or verification) on {@code c}, as the move worker does, and returns the rows it returns (0 for an UPDATE). */
+    private static int run(Connection c, String text) {
+        return DSL.using(c, SQLDialect.POSTGRES).resultQuery(text).fetch().size();
     }
 
     private static void registry(DSLContext ctx, long id, String name, String owner, String supersededBy) {
@@ -92,22 +84,26 @@ class Rdr229P41Step5LeafMoveTextsIntegrationTest {
 
     @Test
     void afterStep5_theTemplateAndTheVerificationRunWithNo42703_andFindNothingToStamp() throws Exception {
-        assertThat(hasRow(after, "SELECT 1 FROM information_schema.columns WHERE table_schema = 'nexus' AND table_name = 'catalog_collections' AND column_name = 'superseded_by'"))
-            .as("setup: vectors-095 has dropped superseded_by").isFalse();
-        assertThat(update(after, template())).as("the template runs and stamps nothing").isZero();
-        assertThat(hasRow(after, verification())).as("the verification runs and finds no row to stamp").isFalse();
+        DSLContext a = DSL.using(after, SQLDialect.POSTGRES);
+        assertThat(PgCatalogProbes.columnExists(a, "nexus", "catalog_collections", "superseded_by")).as("setup: vectors-095 has dropped superseded_by").isFalse();
+        run(after, template());   // no 42703: the text reads the column through to_jsonb(t)
+        assertThat(run(after, verification())).as("the verification runs, and nothing is left to stamp").isZero();
     }
 
     @Test
-    void beforeStep5_theTemplateStillStampsATombstoneAndTheVerificationSeesItUntilThen() throws Exception {
+    void beforeStep5_theTemplateStillStampsATombstone() throws Exception {
         DSLContext b = DSL.using(before, SQLDialect.POSTGRES);
         registry(b, 880_001L, "leaf-text-live", "leaf-text-live-owner", null);
         registry(b, 880_002L, "leaf-text-old", "leaf-text-old-owner", "leaf-text-live");   // superseded_by set, superseded_by_id NULL: the rows the stamp exists for
-        assertThat(hasRow(before, verification())).as("a row waits for the stamp").isTrue();
-        assertThat(update(before, template())).as("the template stamps the tombstone").isEqualTo(1);
+        assertThat(run(before, verification())).as("the verification runs before step 5 too, and finds the unstamped tombstone").isEqualTo(1);
+        run(before, template());
         Long stamped = b.select(CATALOG_COLLECTIONS.SUPERSEDED_BY_ID).from(CATALOG_COLLECTIONS)
             .where(CATALOG_COLLECTIONS.TENANT_ID.eq(TENANT)).and(CATALOG_COLLECTIONS.COLLECTION_ID.eq(880_002L)).fetchOne(CATALOG_COLLECTIONS.SUPERSEDED_BY_ID);
         assertThat(stamped).as("the successor's id, found by the text").isEqualTo(880_001L);
-        assertThat(hasRow(before, verification())).as("and nothing waits afterwards").isFalse();
+        assertThat(run(before, verification())).as("nothing is left to stamp").isZero();
+        run(before, template());
+        assertThat(b.select(CATALOG_COLLECTIONS.SUPERSEDED_BY_ID).from(CATALOG_COLLECTIONS)
+            .where(CATALOG_COLLECTIONS.TENANT_ID.eq(TENANT)).and(CATALOG_COLLECTIONS.COLLECTION_ID.eq(880_002L)).fetchOne(CATALOG_COLLECTIONS.SUPERSEDED_BY_ID))
+            .as("a second run leaves the stamp as it is").isEqualTo(880_001L);
     }
 }
