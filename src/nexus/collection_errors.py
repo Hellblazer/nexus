@@ -382,6 +382,12 @@ _BOOT_FLOOR_WAITS: dict[str, str] = {
 #: is not one: it runs over the small ``catalog_collections`` table and only waits for any index build in progress.
 _BOOT_FLOOR_STAMP_WINDOW = "gate3_latch"
 
+#: The shipped pacing of the stamp moves (100 chunks, then a 20 s pause), as a rate a reader can multiply by their own store.
+_MOVE_PACE = "about 18,000 chunks an hour, at 100 chunks per 20 s"
+
+#: The conditions the engine lifts by itself, with no operator action.
+_BOOT_FLOOR_SELF_LIFTING: frozenset[str] = frozenset({"gate3_latch", "name_key_drop_move", "readiness_unreadable"})
+
 
 class EngineBootFloorError(RuntimeError):
     """The engine is serving migration-only and refused a collection-scoped route (503 ``boot_floor``, RDR-229 P4.0).
@@ -418,22 +424,30 @@ class EngineBootFloorError(RuntimeError):
                 f"The engine needs one restart to finish: run {_SERVICE_RESTART_COMMAND}. Waiting does not lift this. "
                 "Memory, plans and tuples keep working. `nx doctor` shows where the engine stands."
             )
+            if _BOOT_FLOOR_STAMP_WINDOW in self.missing:
+                tail += f" After the restart its collection-id moves run on their own and take hours on a large store ({_MOVE_PACE})."
         elif _BOOT_FLOOR_STAMP_WINDOW in self.missing:
             # The stamp moves run in the background at their shipped pacing (100 chunks, then a 20 s pause): about 12 hours for 215,000
             # chunks, so a retry in a minute gets the same answer. T2 routes name no collection and keep serving. `nx daemon service
             # status` reads /health and /v1/status, never a collection route, so it answers while the floor is closed.
             again = "Calling this tool again" if surface == "mcp" else "Running the command again"
             tail = (
-                f"On a large store this takes hours, not minutes, and {again} will not get through sooner. Memory, plans and tuples keep working. "
+                f"On a large store this takes hours ({_MOVE_PACE}, so 215,000 chunks take about 12 hours). The engine does this on its own and "
+                f"nothing needs doing; {again} will not get through sooner. Memory, plans and tuples keep working. "
                 "`nx daemon service status` and `nx doctor` show how far the engine's moves are."
             )
         elif "name_key_drop_move" in self.missing:
             # The drop move is a short move over catalog_collections that waits only for an index build in progress (unmeasured: minutes).
             again = "Call this tool again" if surface == "mcp" else "Run the command again"
-            tail = f"{again} in a few minutes: the move waits for any index build in progress. `nx doctor` shows where the engine stands."
+            tail = (
+                f"{again} in a few minutes: the move waits for any index build in progress, and the engine does this on its own, "
+                "so nothing needs doing. `nx doctor` shows where the engine stands."
+            )
         else:
             again = "Call this tool again" if surface == "mcp" else "Run the command again"
             tail = f"{again} in a minute or two; `nx doctor` shows where the engine stands."
+            if self.missing and set(self.missing) <= _BOOT_FLOOR_SELF_LIFTING:
+                tail += " The engine does this on its own and nothing needs doing."
         super().__init__(
             "The engine is serving migration-only: collection operations are refused until it finishes its collection migration "
             f"(RDR-229). Waiting for: {waits}. {tail}"

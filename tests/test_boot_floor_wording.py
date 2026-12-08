@@ -41,6 +41,9 @@ def test_a_floor_that_waits_on_the_stamp_moves_says_hours_not_a_minute(missing) 
         text = _flat(str(EngineBootFloorError(missing, surface=surface)))
         assert "minute or two" not in text, text
         assert "hours" in text and "large store" in text, text
+        assert "18,000 chunks an hour" in text, "a scale the reader can multiply by their own store"
+        assert "on its own" in text and "nothing needs doing" in text, "the engine does this unattended"
+        assert "restart" not in text.lower(), "no restart is asked for"
         assert "Memory, plans and tuples keep working" in text, text
         assert "nx daemon service status" in text and "nx doctor" in text, "both answer in seconds while the collection routes are closed"
         assert "Waiting does not lift this" not in text, "this wait does lift: it is not the permanent kind"
@@ -53,6 +56,7 @@ def test_the_name_key_drop_move_alone_is_a_few_minutes_not_hours() -> None:
     assert "hours" not in cli and "hours" not in mcp, cli
     assert "Run the command again in a few minutes" in cli and "Call this tool again in a few minutes" in mcp, cli
     assert "waits for any index build in progress" in cli, cli
+    assert "nothing needs doing" in cli and "on its own" in cli, cli
     assert "Waiting does not lift this" not in cli and "restart" not in cli.lower(), cli
 
 
@@ -67,11 +71,15 @@ def test_a_floor_that_needs_a_restart_says_how_and_does_not_promise_waiting_lift
         assert "Waiting does not lift" in text, text
         assert "will not get through sooner" not in text and "minute or two" not in text, "no retry advice: a retry meets the same floor"
         assert "Memory, plans and tuples keep working" in text, text
+        assert ("18,000 chunks an hour" in text) == ("gate3_latch" in missing), "the id moves' scale only where they are still to run"
+        assert "nothing needs doing" not in text, "a restart is something to do"
 
 
 @pytest.mark.parametrize("missing", [("readiness_unreadable",), ("p35c_readers_absent",), ("p35b_list_missing",), ()])
 def test_the_other_floors_keep_their_short_wait_wording(missing) -> None:
     cli = _flat(str(EngineBootFloorError(missing)))
     mcp = _flat(str(EngineBootFloorError(missing, surface="mcp")))
+    # a floor that lifts by itself says nothing needs doing; one that names an engine-build problem does not
+    assert ("nothing needs doing" in cli) == (missing == ("readiness_unreadable",)), cli
     assert "Run the command again in a minute or two" in cli and "hours" not in cli, cli
     assert "Call this tool again in a minute or two" in mcp and "hours" not in mcp, mcp
