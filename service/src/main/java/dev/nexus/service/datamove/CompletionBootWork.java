@@ -358,6 +358,17 @@ public final class CompletionBootWork implements AutoCloseable {
         }
     }
 
+    /**
+     * The first sample's read time, once per process and for the first attempt only, whatever it answered ({@code outcome=ok} or {@code unreadable}): a first
+     * read that ran for most of a minute and then threw is the case worth attributing. A later attempt is not logged.
+     */
+    private void logFirstSample(String outcome, long readStartedNanos) {
+        if (firstSampleLogged.compareAndSet(false, true)) {
+            log.info("event=rdr229_completion_first_sample outcome={} elapsed_ms={} elapsed_since_start_ms={}", outcome,
+                (System.nanoTime() - readStartedNanos) / 1_000_000L, Math.max(0L, Duration.between(CompletionCheck.ENGINE_START, clock.instant()).toMillis()));
+        }
+    }
+
     /** Test seam: while set, publish leaves the service's gate 3 signal as it is, so a test can stand in the window the belt closes. */
     private volatile boolean signalHeldForTests;
 
@@ -545,6 +556,7 @@ public final class CompletionBootWork implements AutoCloseable {
                 result = reader.read();
                 lastError = null;
             } catch (RuntimeException e) {
+                logFirstSample("unreadable", readStarted);
                 String cause = FailureHandler.oneLine(e.toString());
                 if (!cause.equals(lastError)) {
                     log.warn("event=rdr229_completion_unreadable cause=\"{}\"", cause);
@@ -563,10 +575,7 @@ public final class CompletionBootWork implements AutoCloseable {
             if (result.readinessMissing(idReadersPresent.getAsBoolean()) == RenameReadiness.Missing.NONE) {
                 readyOnce = true;   // see the readiness: NONE is monotone
             }
-            if (firstSampleLogged.compareAndSet(false, true)) {
-                log.info("event=rdr229_completion_first_sample elapsed_ms={} elapsed_since_start_ms={}", (System.nanoTime() - readStarted) / 1_000_000L,
-                    Math.max(0L, Duration.between(CompletionCheck.ENGINE_START, clock.instant()).toMillis()));
-            }
+            logFirstSample("ok", readStarted);
             if (!floorLiftedLogged.get() && gate3Latched() && readinessOrUnreadable() == RenameReadiness.Missing.NONE) {   // the floor's own two conditions, without its worker-cause read
                 logFloorLifted("sample");
             }
