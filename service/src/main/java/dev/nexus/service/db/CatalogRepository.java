@@ -10072,8 +10072,9 @@ public final class CatalogRepository {
                 .orderBy(CollectionIdReads.liveFirst()).limit(1)   // the live row of the label, else the newest tombstone
                 .fetchOne();
         // Once the name key is gone (RDR-229 P4.1 step 5) a label that only a tombstone holds is no row to re-register: the upsert writes a new live row of the
-        // model and dimension the request asks for (resolveNewRowModel), not an insert that keeps the tombstone's model and a NULL dimension.
+        // model and dimension the request asks for (resolveNewRowModel), not an insert that keeps the tombstone's model and a NULL dimension; one whose tombstone still has content is refused.
         if (found != null && found.value5() != null && !CollectionMint.nameKeyExists(ctx)) {
+            LabelReuseGuard.requireReusable(ctx, tenant, name);   // ask p41-label-reuse-scope
             return null;
         }
         return found;
