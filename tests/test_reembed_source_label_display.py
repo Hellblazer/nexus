@@ -17,7 +17,7 @@ STAND_IN = "(deleted collection 7)"
 def _job(**over: object) -> dict:
     job: dict = {
         "job_id": "j1", "state": "done", "disposition": "deleted",
-        "source_collection": STAND_IN, "target_collection": "docs__owner__voyage-context-3__v1",
+        "source_collection": STAND_IN, "target_collection": "docs__owner__minilm-l6-v2-384__v1",
         "documents_moved": 3, "documents_skipped": 0, "chunks_embedded": 9, "chunks_reused": 0, "tokens_billed": 12,
     }
     job.update(over)
@@ -26,12 +26,12 @@ def _job(**over: object) -> dict:
 
 def test_a_deleted_source_prints_by_its_recorded_label() -> None:
     line = _job_line(_job(source_label=LABEL))
-    assert f"{LABEL} (deleted) -> docs__owner__voyage-context-3__v1" in line
+    assert f"{LABEL} (deleted) -> docs__owner__minilm-l6-v2-384__v1" in line
     assert "deleted collection 7" not in line
 
 
 def test_a_row_with_no_label_prints_as_before() -> None:
-    assert f"{STAND_IN} -> docs__owner__voyage-context-3__v1" in _job_line(_job())
+    assert f"{STAND_IN} -> docs__owner__minilm-l6-v2-384__v1" in _job_line(_job())
     assert source_shown(_job(source_collection=LABEL)) == LABEL
     assert source_shown(_job(source_label=None)) == STAND_IN
     assert source_shown(_job(source_label="")) == STAND_IN
