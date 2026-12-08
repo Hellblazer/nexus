@@ -7,7 +7,7 @@
 -- owner, an orphan past its grace, a quarantine sibling, a deliberately contradictory registry row) builds it in ONE place,
 -- which breaks in the commit that changes the schema, instead of in a hand-kept INSERT that stays green until a release.
 --
--- Follows the schema through changeset vectors-094-1 (the last changeset before the grants blocks of db.changelog-master.xml; it adds
+-- Follows the schema through changeset vectors-095-1 (the last changeset before the grants blocks of db.changelog-master.xml; it adds
 -- nexus.reembed_jobs.source_label, a nullable display column of a table this file names no column of, nexus-p2m1x.35; before it, changeset
 -- rdr229-p41-step4-reembed_jobs (the last of
 -- vectors-094's eleven step-4 changesets, RDR-229 P4.1 Phase E, nexus-p2m1x.35: each drops a table's collection name column(s) and its W-B trigger, behind a
