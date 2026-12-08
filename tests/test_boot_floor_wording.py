@@ -83,3 +83,45 @@ def test_the_other_floors_keep_their_short_wait_wording(missing) -> None:
     assert ("nothing needs doing" in cli) == (missing == ("readiness_unreadable",)), cli
     assert "Run the command again in a minute or two" in cli and "hours" not in cli, cli
     assert "Call this tool again in a minute or two" in mcp and "hours" not in mcp, mcp
+
+
+# ── nx doctor's floor row: the same words, one table ────────────────────────────────────────────────────────────────
+
+def _floor_row(*missing: str) -> str:
+    from nexus.rdr229_completion_health import BOOT_FLOOR_LABEL, check_rdr229_completion
+
+    rows = {r.label: r for r in check_rdr229_completion({"boot_floor": {"held": False, "missing": list(missing)}})}
+    return _flat(rows[BOOT_FLOOR_LABEL].detail)
+
+
+def test_the_doctor_floor_row_and_the_error_share_one_table_of_what_each_condition_waits_for() -> None:
+    """nexus-p2m1x.35 (critic S3): the row used to print the engine's raw condition names beside an error that spells them out."""
+    from nexus.collection_errors import _BOOT_FLOOR_WAITS
+
+    for condition, words in _BOOT_FLOOR_WAITS.items():
+        if condition in ("pg_background", "data_move_libraries"):
+            continue  # the doctor's two library rows say it their own way, with a fix
+        assert words in _floor_row(condition), condition
+        assert words in _flat(str(EngineBootFloorError((condition,)))), condition
+    assert "gate3_latch" not in _floor_row("gate3_latch", "name_key_drop_move"), "no raw condition name where the table has words"
+    assert "mystery_condition" in _floor_row("mystery_condition"), "a condition the table lacks is named as the engine sent it"
+    assert "its migration state is read" in _floor_row(), "no condition named: the row still says what is pending"
+
+
+def test_the_doctor_floor_row_says_how_long_by_cause() -> None:
+    hours = _floor_row("gate3_latch", "name_key_drop_move")
+    assert "hours" in hours and "large store" in hours and "18,000 chunks an hour" in hours and "nothing needs doing" in hours, hours
+    assert "Run the command" not in hours and "Call this tool" not in hours and "will not get through sooner" not in hours, "a doctor run has no command to repeat"
+    few = _floor_row("name_key_drop_move")
+    assert "a few minutes" in few and "index build in progress" in few and "hours" not in few, few
+    short = _floor_row("readiness_unreadable")
+    assert "a minute or two" in short and "hours" not in short and "Run the command" not in short, short
+
+
+def test_the_doctor_floor_row_names_the_restart_when_one_is_needed() -> None:
+    from nexus.corpus import _SERVICE_RESTART_COMMAND
+
+    for missing in (("restart",), ("restart", "gate3_latch")):
+        row = _floor_row(*missing)
+        assert "one restart" in row and _SERVICE_RESTART_COMMAND in row and "Waiting does not lift" in row, row
+        assert "nothing needs doing" not in row, row

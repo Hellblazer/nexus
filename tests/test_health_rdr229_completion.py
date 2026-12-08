@@ -371,7 +371,8 @@ def test_a_floor_that_names_data_move_libraries_says_a_lock_timeout_install_need
 def test_a_floor_that_waits_for_something_else_is_information_and_a_held_floor_has_no_row():
     waiting = _by_label(_check(_floor_status(False, "gate3_latch")))[BOOT_FLOOR_LABEL]
     assert waiting.ok and not waiting.warn
-    assert "gate3_latch" in waiting.detail and "nx upgrade" not in waiting.detail
+    assert "has not finished moving collections to ids" in waiting.detail and "gate3_latch" not in waiting.detail, "words, not the condition name"
+    assert "nx upgrade" not in waiting.detail
     assert BOOT_FLOOR_LABEL not in _by_label(_check(_floor_status(True)))
     assert BOOT_FLOOR_LABEL not in _by_label(_check(_fixture("all_stamps_done_gate3_waiting"))), "an engine with no boot_floor field says nothing"
     assert BOOT_FLOOR_LABEL not in _by_label(_check({**_fixture("all_stamps_done_gate3_waiting"), "boot_floor": "garbage"}))
@@ -387,7 +388,8 @@ def test_the_floor_row_shows_before_the_first_completion_sample_and_says_the_fir
     assert SUMMARY_LABEL in rows and "not known" in rows[SUMMARY_LABEL].detail, "the summary row is still the not-known one"
     floor = rows[BOOT_FLOOR_LABEL]
     assert floor.ok and not floor.warn
-    assert "first readiness check" in floor.detail and "has not finished" in floor.detail, floor.detail
+    assert "has not read its own migration state yet" in floor.detail, floor.detail
+    assert "readiness_unreadable" not in floor.detail, "words, not the engine's condition name"
     assert "could not read it on its last check" not in floor.detail
 
 
