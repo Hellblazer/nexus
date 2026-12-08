@@ -150,8 +150,7 @@ figure.fig #a1-y path{fill:var(--brass)}
   <div class="eyebrow">The tutorial</div>
   <ol id="toc">
     <li><a href="#l1">1. Start</a></li>
-    <li><a href="#l2">2. Go through the lessons</a></li>
-    <li><a href="#l3">3. Clean up</a></li>
+    <li><a href="#l2">2. Clean up</a></li>
   </ol>
   <div class="meta"><a href="./">← Install guide</a><br><a href="getting-started.html">← Getting started</a><br><a href="rdr.html">Working with RDRs →</a><br><a href="research.html">Research with Nexus →</a><br><a href="research-in-nexus.html">Research in Nexus →</a><br><a href="journey-from-7-6-1.html">From 7.6.1 to 8.1.2 →</a><br><a href="journey-from-8-1-2.html">From 8.1.2 to 8.5.15 →</a><br><a href="tuple-space.html">The tuple space →</a><br><a href="coordination.html">Coordination →</a><br><a href="how-agents-ship.html">How agents ship →</a></div>
 </nav>
@@ -174,20 +173,11 @@ figure.fig #a1-y path{fill:var(--brass)}
 <p>You need Nexus installed and set up. If it is not, follow the <a href="./">install guide</a>, then run setup and reconnect so the session has the Nexus tools.</p>
 <div class="see">What you type</div>
 <div class="cmd"><pre>/conexus:tutorial</pre><button class="copy" type="button">Copy</button></div>
-<p>Claude checks your install, says what the first lesson will do, and waits. Nothing runs before you say go.</p>
+<p>Claude checks your install, says what the first lesson will do, and waits for you to say <code>go</code>. Say <code>continue</code> to move to the next lesson. You can stop at any point, and the same command picks up where you left off. Most lessons cost nothing. The few that start an agent or reach an outside service ask a yes first, and a no takes a free path.</p>
 </section>
 
 <section class="lesson" id="l2">
-<h2>2. Go through the lessons</h2>
-<div class="see">What you type</div>
-<div class="cmd"><pre>go</pre><button class="copy" type="button">Copy</button></div>
-<div class="cmd"><pre>continue</pre><button class="copy" type="button">Copy</button></div>
-<p>Say go to run a lesson and continue to move to the next. You can stop at any point: Claude saves your progress, and the same command picks up where you left off.</p>
-<p>Most lessons cost nothing. A few start an agent or a critic, which spends model calls, or reach an outside service, and Claude asks a yes before each one. A no takes a free path, and the lesson still passes.</p>
-</section>
-
-<section class="lesson" id="l3">
-<h2>3. Clean up</h2>
+<h2>2. Clean up</h2>
 <div class="see">What you type</div>
 <div class="cmd"><pre>/conexus:tutorial cleanup</pre><button class="copy" type="button">Copy</button></div>
 <div class="cmd"><pre>/conexus:tutorial reset</pre><button class="copy" type="button">Copy</button></div>
