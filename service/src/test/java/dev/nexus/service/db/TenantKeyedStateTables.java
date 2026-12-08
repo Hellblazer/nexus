@@ -374,6 +374,8 @@ final class TenantKeyedStateTables {
             + "dies when that request ends");
         notKeyed.put("TenantCreationBusyException.tenant", "payload of an exception thrown to one caller");
         notKeyed.put("UnregisteredCollectionException.tenant", "payload of an exception thrown to one caller");
+        notKeyed.put("LabelHeldByRetiredContentException.retiredCollectionIds", "payload of an exception thrown to one caller (RDR-229 P4.1 step 5, "
+            + "the label reuse guard): the registry ids of the retired rows of the refused label, copied (List.copyOf) from that request's read");
         notKeyed.put("CollectionSupersededException.tenant", "payload of an exception thrown to one caller (nexus-mp8ys)");
         notKeyed.put("UnknownCollectionIdException.tenant", "payload of an exception thrown to one caller (RDR-229 P3.5a)");
         notKeyed.put("CollectionSelectorFilter.Resolver.tenant", "the tenant of one request: the resolver is built per request and dies with it (RDR-229 P3.5a)");
