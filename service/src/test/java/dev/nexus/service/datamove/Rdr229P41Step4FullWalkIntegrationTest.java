@@ -199,8 +199,8 @@ class Rdr229P41Step4FullWalkIntegrationTest {
      * REPORT MODE (house rule h: a new accounting check lands in report mode with an owner and the incident it answers). Owner: bob, bead nexus-p2m1x.35. Incident: the
      * step-4 pg_proc reader scan, 2026-12-06 (on the store the real on_complete leaves, this walk finds six function overloads that read a dropped column after step 4 applies, the name-kept search_topic ones). While {@code true} the two pins of this
      * class, the function readers and the parity foreignKey/goneColumns entries, print what they found against what is dispositioned and fail on neither; the hold-lift
-     * commit flips this to {@code false}, which requires each pin to equal what the scan finds (NEW and STALE both empty: {@link #enforce}), and deletes the step-4 lines of {@code scripts/release-holds.txt}.
-     * {@link Rdr229P41Step4ReleaseHoldGuardTest} fails a commit that removes a step-4 hold line while this is {@code true}.
+     * plan was to flip this to {@code false} (each pin equal to what the scan finds: {@link #enforce}). The step-4 hold lines were instead lifted with this still {@code true}, on
+     * Sam's ruling of 2026-12-08, because the changesets cannot apply while the NamePathRetired.PRESENT hold stands ({@link Rdr229P41Step4ReleaseHoldGuardTest}).
      */
     static final boolean REPORT_MODE = true;
 

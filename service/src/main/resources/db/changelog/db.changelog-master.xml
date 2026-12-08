@@ -2650,7 +2650,7 @@
     <!--
         Bead nexus-p2m1x.35 (RDR-229 P4.1 step 4, Phase E): the eleven per-table CONTINUE changesets rdr229-p41-step4-<table> that take each remaining table's collection name column(s) off
         (W-B trigger and function first; a primary key promoted on taxonomy_meta, canary_query_ring, chash_remap and taxonomy_centroids). Each waits, unrecorded and retried at every boot, for its stamp
-        move, the drop move rdr229-p41-drop, its replacement indexes and its validated id CHECK; the retired queue's records at once where the table is absent. Held from release (scripts/release-holds.txt).
+        move, the drop move rdr229-p41-drop, its replacement indexes and its validated id CHECK; the retired queue's records at once where the table is absent. Released for engine 0.1.209 (Sam, 2026-12-08); the drop move cannot complete while the NamePathRetired.PRESENT hold stands.
         DATA EFFECT: drops the name columns once the id is the key (see each changeset). After vectors-091 (the source-model move reembed_jobs waits for), before the grants-nexus-svc.xml runAlways block.
         See the included file's header. (vectors-092 and -093 are the B+C+D branch's.)
     -->
