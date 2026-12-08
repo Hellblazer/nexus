@@ -411,11 +411,14 @@ class IdentityGoneRouteTest {
         Resp delGone = dataGone(t, caller, 1, del.str("id"), del.integer("generation"), verdictOf(delHolder));
         assertThat(delGone.status()).as(delGone.body().toString()).isEqualTo(200);
         assertThat(delGone.body().get("recorded")).isEqualTo(true);
-        // the same refusals as for a seat: another host's caller is refused, and so is a caller that is the target itself
+        // the same refusals as for a seat: another host's caller is refused (other_host), and so is the target as its own caller (self_target)
         String elsewhere = callerSeat(t, "e-h2", "h2", 63);
         Map<String, Object> remote = with(ev("eph2-s", 64, 640), "lease", "unleased");
         Resp eph2 = env.post(t, "", Map.of("kind", "ephemeral", "display_name", "eph2", "created_by", "session", "bind", remote));
         assertThat(dataGone(t, elsewhere, 1, eph2.str("id"), 1, verdictOf(remote)).error()).isEqualTo("other_host");
+        Resp self = dataGone(t, eph2.str("id"), 1, eph2.str("id"), 1, verdictOf(remote));
+        assertThat(self.status()).as(self.body().toString()).isEqualTo(409);
+        assertThat(self.error()).as("an unleased ephemeral may not record itself gone").isEqualTo("self_target");
     }
 
     @Test
