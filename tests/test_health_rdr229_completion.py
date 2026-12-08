@@ -394,7 +394,7 @@ def test_a_closed_floor_shows_before_the_first_sample_beside_the_not_known_row()
     by = _by_label(rows)
     assert by[SUMMARY_LABEL].detail == NOT_KNOWN
     assert by[BOOT_FLOOR_LABEL].ok and not by[BOOT_FLOOR_LABEL].warn
-    assert "first readiness check" in by[BOOT_FLOOR_LABEL].detail
+    assert "has not read its own migration state" in by[BOOT_FLOOR_LABEL].detail
     assert "next reads that nothing is pending" in by[BOOT_FLOOR_LABEL].detail, "it says when the floor lifts, not that something failed"
     _never_red(rows)
 

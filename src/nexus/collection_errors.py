@@ -434,7 +434,9 @@ def boot_floor_outlook(missing: tuple[str, ...] | list[str], surface: str | None
     if "readiness_unreadable" in missing:
         # The cause includes a failed read of the migration state, which a wait does not mend: no promise that nothing needs doing.
         retry = f" {again} then." if again else ""
-        return f"This usually lifts within a minute.{retry} If it does not, the engine log shows why."
+        # nx doctor's row (no surface) also says what lifts it: the engine's next read finding nothing pending (nexus-p2m1x.34).
+        when = "" if again else ", when the engine next reads that nothing is pending"
+        return f"This usually lifts within a minute{when}.{retry} If it does not, the engine log shows why."
     return f"{again} in a minute or two." if again else "This lifts within a minute or two."
 
 
