@@ -321,7 +321,9 @@ class RenameRunsOnlyThroughRunRenameTest {
         // 18 on the name path's side (the catalog's name body and CollectionRename were retired in P4.0 stage B: 20 became 18), plus one in P3.7's one-row body: CollectionOneRowRename.apply's tombstone repoint, .set(CATALOG_COLLECTIONS.SUPERSEDED_BY,
         // newName) (listed in retire-write-allowlist.txt with its reason). The body runs only inside runRename's one-row branch (see
         // theOneRowBodyIsReachedOnlyThroughRenameGuardOneRow), so the write is inside runRename's transaction though not inside its lexical call.
-        assertThat(total).as("retirement-column writes: exact").isEqualTo(19);
+        // And one more in restore-ids' CollectionTombstones.stampTombstoneById (the import stamps the tombstone it inserted, by id): a verb site that takes
+        // lockRows first, listed in retire-write-allowlist.txt with its reason (19 became 20).
+        assertThat(total).as("retirement-column writes: exact").isEqualTo(20);
         assertThat(found).as("the one-row body's one retirement write, by file and site: it is the only one in CollectionOneRowRename.java")
             .containsEntry("CollectionOneRowRename.java | .set(CATALOG_COLLECTIONS.SUPERSEDED_BY, newName)", 1);
         assertThat(found.keySet().stream().filter(k -> k.startsWith("CollectionOneRowRename.java | ")).count()).isEqualTo(1);
