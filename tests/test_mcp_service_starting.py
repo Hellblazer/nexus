@@ -183,7 +183,7 @@ def test_search_on_an_engine_serving_migration_only_says_what_it_waits_for_not_t
     assert engine.stats_hits > 1, "the floor's retry really ran before the message"
     assert "migration-only" in text
     assert "name-key drop move" in text, text
-    assert "Call this tool again in a few minutes" in text, "an agent has a tool to call, not a command to run"
+    assert "calling this tool again works" in text, "an agent has a tool to call, not a command to run"
     assert "hours" not in text, "the drop move alone is short"
     assert "nx doctor" in text
     for generic in ("Run the command", "not answering", "HTTP 503", "HTTPStatusError", _NO_COLLECTIONS):

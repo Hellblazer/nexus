@@ -19,15 +19,15 @@ def _flat(text: str) -> str:
     return " ".join(text.split())
 
 
-_CLI_VERB = "Run the command again in a few minutes"
-_MCP_VERB = "Call this tool again in a few minutes"
+_CLI_VERB = "running the command again works"
+_MCP_VERB = "calling this tool again works"
 
 
 def test_each_surface_names_its_own_verb_and_never_the_others() -> None:
     cli = _flat(str(EngineBootFloorError(("name_key_drop_move",))))
     mcp = _flat(str(EngineBootFloorError(("name_key_drop_move",), surface="mcp")))
-    assert _CLI_VERB in cli and "Call this tool" not in cli
-    assert _MCP_VERB in mcp and "Run the command" not in mcp
+    assert _CLI_VERB in cli and "calling this tool" not in cli
+    assert _MCP_VERB in mcp and "running the command" not in mcp
     assert cli.replace(_CLI_VERB, "X") == mcp.replace(_MCP_VERB, "X"), "the two differ in the verb alone"
     cli = _flat(str(EngineBootFloorError(("gate3_latch",))))
     mcp = _flat(str(EngineBootFloorError(("gate3_latch",), surface="mcp")))
@@ -57,16 +57,15 @@ def test_the_name_key_drop_move_alone_is_a_few_minutes_not_hours() -> None:
     cli = _flat(str(EngineBootFloorError(("name_key_drop_move",))))
     mcp = _flat(str(EngineBootFloorError(("name_key_drop_move",), surface="mcp")))
     assert "hours" not in cli and "hours" not in mcp, cli
-    assert "Run the command again in a few minutes" in cli and "Call this tool again in a few minutes" in mcp, cli
-    assert "waits for any index build in progress" in cli, cli
-    assert "nothing needs doing" in cli and "on its own" in cli, cli
+    assert "usually finishes in a few minutes" in cli and "longer while an index build is in progress" in cli, cli
+    assert "on its own" in cli and _CLI_VERB in cli and _MCP_VERB in mcp, cli
+    assert "nothing needs doing" not in cli and "Run the command again" not in cli, "no retry-now advice beside a wait that is not over"
     assert "Waiting does not lift this" not in cli and "restart" not in cli.lower(), cli
 
 
 @pytest.mark.parametrize("missing", [("restart",), ("restart", "gate3_latch"), ("gate3_latch", "restart", "name_key_drop_move")])
 def test_a_floor_that_needs_a_restart_says_how_and_does_not_promise_waiting_lifts_it(missing) -> None:
     """nexus-p2m1x.35 (critic S2): a wait does not apply a restart. The message names the one restart and the command for it."""
-
     for surface in ("cli", "mcp"):
         text = _flat(str(EngineBootFloorError(missing, surface=surface)))
         assert "one restart" in text and _SERVICE_RESTART_COMMAND in text, text
@@ -132,7 +131,7 @@ def test_the_doctor_floor_row_says_how_long_by_cause() -> None:
     assert "hours" in hours and "large store" in hours and "18,000 chunks an hour" in hours and "nothing needs doing" in hours, hours
     assert "Run the command" not in hours and "Call this tool" not in hours and "will not get through sooner" not in hours, "a doctor run has no command to repeat"
     few = _floor_row("name_key_drop_move")
-    assert "a few minutes" in few and "index build in progress" in few and "hours" not in few, few
+    assert "usually finishes in a few minutes" in few and "index build is in progress" in few and "hours" not in few, few
     short = _floor_row("readiness_unreadable")
     assert "usually lifts within a minute" in short and "hours" not in short and "Run the command" not in short, short
     build = _floor_row("p35b_list_missing")
