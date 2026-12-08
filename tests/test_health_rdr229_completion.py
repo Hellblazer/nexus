@@ -375,3 +375,43 @@ def test_a_floor_that_waits_for_something_else_is_information_and_a_held_floor_h
     assert BOOT_FLOOR_LABEL not in _by_label(_check(_floor_status(True)))
     assert BOOT_FLOOR_LABEL not in _by_label(_check(_fixture("all_stamps_done_gate3_waiting"))), "an engine with no boot_floor field says nothing"
     assert BOOT_FLOOR_LABEL not in _by_label(_check({**_fixture("all_stamps_done_gate3_waiting"), "boot_floor": "garbage"}))
+
+
+# ── nexus-p2m1x.34: the floor before the engine's first completion sample ─────────────────────────────────────────────
+
+def _before_the_first_sample(held: bool, *missing: str) -> dict:
+    """What the engine answers in its first seconds: ``boot_floor`` is there, ``rdr229_completion`` is not (no sample has been taken)."""
+    return {"boot_work": [], "boot_floor": {"held": held, "missing": list(missing)}}
+
+
+def test_a_closed_floor_shows_before_the_first_sample_beside_the_not_known_row():
+    """A floor that waits for the first sample (36 s measured on a restored catalog) was invisible: the absent field returned before the floor row."""
+    rows = _check(_before_the_first_sample(False, "readiness_unreadable"))
+
+    labels = [r.label for r in rows]
+    assert labels == [SUMMARY_LABEL, BOOT_FLOOR_LABEL], "the not-known row stays, and the floor row is beside it"
+    by = _by_label(rows)
+    assert by[SUMMARY_LABEL].detail == NOT_KNOWN
+    assert by[BOOT_FLOOR_LABEL].ok and not by[BOOT_FLOOR_LABEL].warn
+    assert "readiness_unreadable" in by[BOOT_FLOOR_LABEL].detail
+    assert "first" in by[BOOT_FLOOR_LABEL].detail, "it says the engine has not finished its first check, not that something failed"
+    _never_red(rows)
+
+
+def test_a_held_floor_or_a_floor_the_engine_does_not_report_adds_no_row_before_the_first_sample():
+    for status in (_before_the_first_sample(True), {"boot_work": []}, {"boot_floor": "garbage"}, {"boot_floor": {"held": None}}):
+        rows = _check(status)
+        assert [r.label for r in rows] == [SUMMARY_LABEL], status
+        assert rows[0].detail == NOT_KNOWN
+
+
+def test_a_library_cause_still_warns_before_the_first_sample():
+    rows = _by_label(_check(_before_the_first_sample(False, "readiness_unreadable", "pg_background")))
+    assert rows[BOOT_FLOOR_LABEL].warn and any("nx upgrade" in f for f in rows[BOOT_FLOOR_LABEL].fix_suggestions)
+
+
+def test_the_readiness_unreadable_wait_reads_right_before_the_first_sample():
+    """The old text said the engine "could not read it on its last check": before the first sample there is no last check."""
+    text = rdr229_completion_health.RENAME_WAITS["readiness_unreadable"]
+    assert "last check" not in text
+    assert "first check" in text and "has not finished" in text
