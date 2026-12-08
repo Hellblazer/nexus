@@ -17,8 +17,11 @@ import re
 import stat
 import sys
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
+
+from nexus import beads_cli
 
 from tests import test_install_ps1 as ps1
 from tests import test_install_sh as sh
@@ -251,6 +254,7 @@ def test_without_the_override_install_sh_fetches_the_pinned_commit_and_checks_it
     sh._executable(
         machine.bin / "curl",
         "#!/bin/sh\n"
+        f'printf "%s\\n" "$*" >> "{tmp_path}/curl-args.log"\n'
         f'for a in "$@"; do case $a in http*) printf "%s\\n" "$a" >> "{tmp_path}/curl-urls.log";; esac; done\n'
         'out=""; while [ $# -gt 0 ]; do [ "$1" = -o ] && out=$2; shift; done\n'
         'printf "not the pinned script\\n" > "$out"\n',
@@ -259,18 +263,43 @@ def test_without_the_override_install_sh_fetches_the_pinned_commit_and_checks_it
     assert result.returncode == 0, (result.stdout, result.stderr)
     assert (tmp_path / "curl-urls.log").read_text().split() == [PINNED["install.sh"][0]]
     assert _installer_runs(machine) == [], "bytes that failed the pinned checksum were run"
+    args = (tmp_path / "curl-args.log").read_text()
+    assert "--connect-timeout" in args and "--max-time" in args, args
     assert "checksum" in result.stderr.lower()
     assert "NX_INSTALL_BD_URL" not in result.stdout, "the override is not in use and must not be announced"
 
 
 @pytest.mark.parametrize("name", sorted(PINNED))
 def test_each_script_pins_the_beads_installer_to_a_commit_and_a_hash(name: str) -> None:
+    """The pin lives in the script and in PINNED above. The script's own assignment is parsed, so a
+    stale copy of either fails this one test, and the shape is held too: a full 40-hex commit in the
+    URL (never a branch) and a 64-hex digest."""
     text = (REPO / "web" / name).read_text(encoding="utf-8")
-    url, digest = PINNED[name]
-    assert url in text, f"{name} does not name the pinned beads installer"
-    assert digest in text, f"{name} does not carry the pinned SHA-256"
+    if name == "install.sh":
+        url = re.search(r'^\s*BD_INSTALLER_PINNED_URL="([^"]+)"', text, re.M)
+        digest = re.search(r'^\s*BD_INSTALLER_PINNED_SHA256="([^"]+)"', text, re.M)
+    else:
+        url = re.search(r"^\s*\$bdInstallerUrl = '([^']+)'", text, re.M)
+        digest = re.search(r"^\s*\$bdInstallerSha256 = '([^']+)'", text, re.M)
+    assert url and digest, f"{name} has no pin assignment"
+    assert (url.group(1), digest.group(1)) == PINNED[name], f"{name} and this test disagree about the pin"
+    assert re.fullmatch(r"https://raw\.githubusercontent\.com/gastownhall/beads/[0-9a-f]{40}/\S+", url.group(1))
+    assert re.fullmatch(r"[0-9a-f]{64}", digest.group(1))
     assert not re.search(r"raw\.githubusercontent\.com/gastownhall/beads/(main|master)/", text), "a moving ref"
     assert "BeadsProject" not in text, "BeadsProject/beads is an empty, unrelated repository"
+
+
+def test_the_help_discloses_the_upstream_fallback(box) -> None:
+    flat = " ".join(box.run("--help").stdout.split())
+    assert "go install" in flat and "source build" in flat and "checksums.txt" in flat
+
+
+def test_the_fetch_of_the_pinned_installer_is_bounded() -> None:
+    """curl and wget get a connect and a total time limit; Invoke-WebRequest gets -TimeoutSec."""
+    sh_text = (REPO / "web" / "install.sh").read_text(encoding="utf-8")
+    assert "--connect-timeout 20 --max-time 120" in sh_text and "wget -q -T " in sh_text
+    ps1_text = (REPO / "web" / "install.ps1").read_text(encoding="utf-8")
+    assert "-TimeoutSec $TimeoutSec" in ps1_text
 
 
 def test_no_temporary_file_is_left_behind(box) -> None:
@@ -278,16 +307,156 @@ def test_no_temporary_file_is_left_behind(box) -> None:
     assert box.run("--cli-only").returncode == 0
     assert list((box.root / "tmp").iterdir()) == []
     box.failing("bd-installer")
-    assert box.run("--cli-only", "--no-beads").returncode == 0
-    (box.home / ".local" / "bin" / "bd").unlink(missing_ok=True)
+    (_bd_dir(box) / ("bd" + (ps1.EXT if box.flavor == "ps1" else ""))).unlink(missing_ok=True)
     assert box.run("--cli-only").returncode == 0
     assert list((box.root / "tmp").iterdir()) == []
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="install.sh is a POSIX shell script")
-def test_the_closing_note_about_the_path_covers_bd_too(tmp_path: Path) -> None:
+# ---- what counts as bd, and what a failed or noisy child does ------------------------------------
+
+
+def test_a_program_named_bd_that_is_not_beads_does_not_count(box) -> None:
+    """The directory-jump tool of the same name answers --version with something else: it must
+    neither suppress the install nor be reported as beads."""
+    box.with_uv()
+    if box.flavor == "sh":
+        sh._executable(box.bin / "bd", sh._FOREIGN_NX)
+    else:
+        ps1._executable(box.bin / f"bd{ps1.EXT}", ps1._CMD_FOREIGN_NX if ps1.WINDOWS else ps1._FOREIGN_NX)
+    result = box.run("--cli-only")
+    assert result.returncode == 0, (result.stdout, result.stderr)
+    assert _installer_runs(box) == ["bd-installer"]
+    assert "already installed" not in result.stdout
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="a mode bit is a POSIX notion")
+def test_a_bd_that_is_not_executable_does_not_count(tmp_path: Path) -> None:
     machine = sh.Box(tmp_path).with_uv()
+    target = machine.bin / "bd"
+    target.write_text((machine.root / "bd-standin").read_text())
+    target.chmod(0o644)
     result = machine.run("--cli-only")
     assert result.returncode == 0, (result.stdout, result.stderr)
-    note = next(line for line in result.stdout.splitlines() if "is not on the PATH of this shell" in line)
-    assert "bd" in note
+    assert _installer_runs(machine) == ["bd-installer"]
+
+
+def test_the_child_installers_output_is_shown_and_a_failure_still_warns_with_the_manual_routes(box) -> None:
+    """Both streams of the child reach the console, and the failure branch prints the manual routes
+    whatever the child wrote (on PowerShell a child's stdout used to become the function's return
+    value and hide them)."""
+    box.with_uv()
+    ok = box.run("--cli-only")
+    assert "stand-in bd installer: working" in ok.stdout, ok.stdout
+    (_bd_file(box)).unlink()
+    box.failing("bd-installer")
+    failed = box.run("--cli-only")
+    assert failed.returncode == 0, (failed.stdout, failed.stderr)
+    assert "stand-in bd installer: failed" in failed.stdout
+    assert "brew install beads" in failed.stderr and "gastownhall/beads/releases" in failed.stderr
+
+
+# ---- nx init primes beads unless the user said --no-beads ------------------------------------------
+
+
+def test_nx_init_is_left_to_prime_beads_unless_no_beads_was_given(box) -> None:
+    """bd is a dependency of the install, so nx doctor must not warn about a missing PRIME.md on a
+    fresh install: the scripts no longer pass --no-beads-prime, except for a user who said --no-beads."""
+    box.with_uv()
+    assert box.run("--local", "--no-autostart").returncode == 0
+    assert box.run("--local", "--autostart", "--no-beads").returncode == 0
+    inits = [c for c in box.calls() if c.startswith("nx init")]
+    assert inits == ["nx init --no-autostart", "nx init --yes --no-beads-prime"], inits
+
+
+# ---- a bd that is installed but off the PATH: the exact command ----------------------------------------
+
+
+def test_a_bd_off_the_path_is_named_with_the_command_that_fixes_it(box) -> None:
+    """The scripts do not edit the PATH (install.ps1 never touches the user PATH or the registry), and
+    beads' own installers do not either: a new terminal does not find bd. Say the one command."""
+    box.with_uv()
+    if box.flavor == "sh":
+        box.with_nx_on_path().extra_env["NX_BIN_DIR"] = str(box.root / "elsewhere")
+    result = box.run("--cli-only")
+    assert result.returncode == 0, (result.stdout, result.stderr)
+    directory = _bd_dir(box)
+    note = next(line for line in result.stdout.splitlines() if "bd will not be found" in line)
+    assert str(directory) in note
+    if box.flavor == "sh":
+        assert f'export PATH="{directory}:$PATH"' in note
+    else:
+        command = next(line for line in result.stdout.splitlines() if "SetEnvironmentVariable" in line)
+        assert command.strip() == beads_cli.path_command(directory, windows=True)
+        assert "not change your PATH" in note
+
+
+def test_the_windows_path_command_is_one_text_in_the_script_and_the_doctor() -> None:
+    marker = "@@dir@@"
+    head, tail = beads_cli.path_command(Path(marker), windows=True).split(marker)
+    script = (REPO / "web" / "install.ps1").read_text(encoding="utf-8")
+    assert head in script and tail in script, "install.ps1 prints a different command than nx doctor"
+
+
+# ---- nx doctor ---------------------------------------------------------------------------------------
+
+
+def _bd_row(which, dirs, monkeypatch, *, platform: str | None = None):
+    from nexus.health import _check_tools  # noqa: PLC0415 -- the health module is heavy; only the doctor tests need it
+
+    monkeypatch.setattr(beads_cli, "install_dirs", lambda: dirs)
+    if platform:
+        monkeypatch.setattr(sys, "platform", platform)
+    with patch("nexus.health.shutil.which", side_effect=which):
+        return next(r for r in _check_tools() if r.label.startswith("bd (beads"))
+
+
+def _no_bd(name: str):
+    return None if name == "bd" else f"/usr/bin/{name}"
+
+
+def test_doctor_bd_is_a_dependency_not_optional(monkeypatch, tmp_path: Path) -> None:
+    """A missing bd is a warning row (never a failure, so the exit code stays 0) that names beads' own
+    installers and the releases page, and not a rerun of the Nexus installer (which asks the service
+    question again and can rewrite the setup record)."""
+    missing = _bd_row(_no_bd, [tmp_path], monkeypatch)
+    assert "optional" not in missing.label
+    assert missing.ok is False and missing.warn is True
+    hints = "\n".join(missing.fix_suggestions)
+    assert "brew install beads" in hints
+    assert "gastownhall/beads/main/scripts/install.sh" in hints
+    assert "gastownhall/beads/main/install.ps1" in hints
+    assert "github.com/gastownhall/beads/releases" in hints
+    assert "hellblazer.github.io" not in hints, "the Nexus installer is not the remedy for a missing bd"
+    assert "BeadsProject" not in hints
+
+    present = _bd_row(lambda name: f"/usr/bin/{name}", [tmp_path], monkeypatch)
+    assert present.ok is True and present.warn is False
+    assert present.detail == "/usr/bin/bd"
+
+
+@pytest.mark.parametrize(("platform", "name"), [("linux", "bd"), ("win32", "bd.exe")])
+def test_doctor_finds_an_installed_bd_that_is_off_the_path(monkeypatch, tmp_path: Path, platform: str, name: str) -> None:
+    """The installers do not edit the PATH, so 'installed but not found' is a normal state: the row says
+    where bd is and gives the command that puts it on the PATH, and does not say 'not found'."""
+    installed = tmp_path / "Programs" / "bd"
+    installed.mkdir(parents=True)
+    (installed / name).write_text("#!/bin/sh\n")
+    (installed / name).chmod(0o755)
+    row = _bd_row(_no_bd, [tmp_path / "empty", installed], monkeypatch, platform=platform)
+    assert row.ok is False and row.warn is True
+    assert row.detail == f"installed at {installed / name} but not on PATH"
+    assert "not found" not in row.detail
+    assert row.fix_suggestions == [beads_cli.path_command(installed, windows=platform == "win32")]
+    if platform == "win32":
+        assert row.fix_suggestions[0].startswith("[Environment]::SetEnvironmentVariable('Path'")
+        assert f";{installed}'" in row.fix_suggestions[0]
+    else:
+        assert row.fix_suggestions[0].startswith(f'export PATH="{installed}:$PATH"')
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="a mode bit is a POSIX notion")
+def test_doctor_ignores_a_bd_file_that_is_not_executable(monkeypatch, tmp_path: Path) -> None:
+    (tmp_path / "bd").write_text("x")
+    (tmp_path / "bd").chmod(0o644)
+    row = _bd_row(_no_bd, [tmp_path], monkeypatch, platform="linux")
+    assert row.detail.startswith("not found on PATH")

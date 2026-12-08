@@ -38,7 +38,7 @@ The `iex` form cannot take flags, so on Windows run the script as a script block
 
 When the script asks whether the service should start at login, the answer is No unless you type `y`. If you press Enter at the question, or the script has no terminal, it installs the `nx` command only. `/conexus:setup` in Claude Code, or `nx init` (Local) or `nx config init` (Cloud) in a terminal, sets up a service later.
 
-The script does not need Git, but Claude Code fetches the plugin with Git, so install Git first if you want the script to add the plugin. The script installs PDF support too; add `--slim` to leave it out. It also installs beads (`bd`) when it is missing; add `--no-beads` to skip that. If the build stops with "unexpected argument '--torch-backend'", your `uv` is too old for that option: run `uv self update` and run the script again. Check the result with `nx doctor`; how to read it is under [Install by hand](#install-by-hand).
+The script does not need Git, but Claude Code fetches the plugin with Git, so install Git first if you want the script to add the plugin. The script installs PDF support too; add `--slim` to leave it out. It also installs beads (`bd`) when it is missing, with beads' own installer, which checks the release archive against its `checksums.txt` and needs no admin rights (if that download fails it may try `go install` or a source build, which take minutes); add `--no-beads` to skip that. If the build stops with "unexpected argument '--torch-backend'", your `uv` is too old for that option: run `uv self update` and run the script again. Check the result with `nx doctor`; how to read it is under [Install by hand](#install-by-hand).
 
 **Route two: install `uv`, add the plugin, answer one question.** Install `uv` (and git, if you do not have it), then add the plugin in Claude Code:
 
@@ -47,7 +47,7 @@ The script does not need Git, but Claude Code fetches the plugin with Git, so in
 /plugin install conexus@nexus-plugins
 ```
 
-When the install finishes, run `/reload-plugins` or start a new session. In that session Claude tells you that Nexus is not installed and asks the question. If you want to answer later, type `/conexus:setup`. Setup runs in the background. When Claude says it is done, reconnect the `nexus` server (`/mcp`, the server, Reconnect) or start a new session. Check the result with `nx doctor`; how to read it is under [Install by hand](#install-by-hand).
+When the install finishes, run `/reload-plugins` or start a new session. In that session Claude tells you that Nexus is not installed and asks the question. If you want to answer later, type `/conexus:setup`. Setup runs in the background. It does not install `bd` (beads); `nx doctor` warns about that and prints the install commands. When Claude says it is done, reconnect the `nexus` server (`/mcp`, the server, Reconnect) or start a new session. Check the result with `nx doctor`; how to read it is under [Install by hand](#install-by-hand).
 
 In Claude Desktop, add the plugin in Customize → Plugins, then say "Set up Nexus" in a conversation. When setup is done, quit Desktop fully and open it again; a new conversation keeps the old server. If you added `Hellblazer/nexus` before, remove it and add it again first. An older copy has no setup tool. Do not type `/conexus:setup` in Desktop; it lists the plugin's skills, not its commands. To update the plugin in Desktop, remove the `Hellblazer/nexus` marketplace and add it again.
 
@@ -73,7 +73,7 @@ nx init                                 # download and start the storage service
 nx doctor                               # no line may show ✗; read every ⚠ line
 ```
 
-The commands are the same on every platform. Then add the plugin with the two lines from route two. To have the Python-side bge-768 embedder as well, install `"conexus[local]"` in the first command; the extra carries across `nx self install`. See [Embedding models](#embedding-models-optional).
+The commands are the same on every platform. Then add the plugin with the two lines from route two. These commands do not install `bd` (beads) either: `brew install beads`, or the commands `nx doctor` prints. To have the Python-side bge-768 embedder as well, install `"conexus[local]"` in the first command; the extra carries across `nx self install`. See [Embedding models](#embedding-models-optional).
 
 `nx` must be on your PATH. On macOS and Linux that means `~/.local/bin`; if `nx` is not found after the first command, `uv tool update-shell` puts it there. On Windows, `nx self install` adds `tools\bin` to your user PATH, so open a new PowerShell window afterwards and restart Claude Code if it was open. [Installing nexus on Windows](windows-install.md) has that platform's prerequisites.
 
@@ -243,9 +243,9 @@ If you update the plugin with `/plugin update`, the next Claude Code session upg
 
 An install that still holds a ChromaDB store (5.x, or 6.x that never migrated) cannot go straight to a current release. A current release detects it and prints the path: migrate on `conexus==6.18.1`, the last release that carries the migration, against a local engine, then upgrade to current. The message names the exact install command for your layout. Do not run `nx upgrade` on a current release over a pre-Postgres store: it migrates nothing and searches look empty, but nothing is lost. [Migration Runbook § Installs that predate Postgres](migration-runbook.md#installs-that-predate-postgres) has the steps and the settings to clear first, and [§ Getting that data into the managed cloud](migration-runbook.md#getting-that-data-into-the-managed-cloud) covers a move to the cloud.
 
-### Beads (`bd`) task tracking (optional)
+### Beads (`bd`) task tracking
 
-If `bd` (or its Claude Code plugin) is on this machine, both `nx init` and `nx upgrade` install or refresh a small, generic `PRIME.md` at `bd`'s machine-wide user config path. `bd` reads it when a repo has no `.beads/PRIME.md` of its own (which always wins when present). This applies to **every beads repo on this machine**, not just this one, and `bd` 1.2.x still appends its own `bd remember` memories after this file. Nexus never overwrites a file you edited by hand. Opt out with `--no-beads-prime` on either command, or persistently with `nx config set beads_prime.manage false`; deleting the file restores `bd`'s own default. See [CLI Reference](https://github.com/Hellblazer/nexus/blob/main/docs/cli-reference.md#nx-init) § nx init for the full contract.
+The conexus skills and agents use `bd`, so route one installs it and `nx doctor` warns when it is missing (route two and the by-hand route do not install it: run `brew install beads`, or use the commands `nx doctor` prints). When `bd` (or its Claude Code plugin) is on this machine, both `nx init` and `nx upgrade` install or refresh a small, generic `PRIME.md` at `bd`'s machine-wide user config path. `bd` reads it when a repo has no `.beads/PRIME.md` of its own (which always wins when present). This applies to **every beads repo on this machine**, not just this one, and `bd` 1.2.x still appends its own `bd remember` memories after this file. Nexus never overwrites a file you edited by hand. Opt out with `--no-beads-prime` on either command, or persistently with `nx config set beads_prime.manage false`; deleting the file restores `bd`'s own default. See [CLI Reference](https://github.com/Hellblazer/nexus/blob/main/docs/cli-reference.md#nx-init) § nx init for the full contract.
 
 ## Troubleshooting
 

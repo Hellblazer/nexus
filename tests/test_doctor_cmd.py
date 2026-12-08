@@ -476,7 +476,7 @@ def test_doctor_missing_bd_includes_release_zip_hint(runner, mock_reg):
     """
     def which_side(name):
         return None if name == "bd" else f"/usr/bin/{name}"
-    result = _invoke(runner, mock_reg, which=which_side)
+    result = _invoke(runner, mock_reg, which=which_side, extra_patches=[patch("nexus.beads_cli.install_dirs", return_value=[])])
     assert "github.com/gastownhall/beads/releases" in result.output
     assert "BeadsProject" not in result.output
 
@@ -486,7 +486,7 @@ def test_doctor_missing_bd_includes_release_zip_hint(runner, mock_reg):
 def test_doctor_missing_optional_tool(runner, mock_reg, tool, exit_code):
     def which_side(name):
         return None if name == tool else f"/usr/bin/{name}"
-    result = _invoke(runner, mock_reg, which=which_side)
+    result = _invoke(runner, mock_reg, which=which_side, extra_patches=[patch("nexus.beads_cli.install_dirs", return_value=[])])
     assert result.exit_code == exit_code
 
 
@@ -494,37 +494,10 @@ def test_doctor_missing_optional_tool(runner, mock_reg, tool, exit_code):
 def test_doctor_missing_bd_output(runner, mock_reg):
     def which_side(name):
         return None if name == "bd" else f"/usr/bin/{name}"
-    result = _invoke(runner, mock_reg, which=which_side)
+    result = _invoke(runner, mock_reg, which=which_side, extra_patches=[patch("nexus.beads_cli.install_dirs", return_value=[])])
     assert "bd (beads" in result.output
     assert "not found" in result.output
     assert "gastownhall/beads" in result.output
-
-
-def _bd_row(which):
-    from nexus.health import _check_tools  # noqa: PLC0415
-
-    with patch("nexus.health.shutil.which", side_effect=which):
-        return next(r for r in _check_tools() if r.label.startswith("bd (beads"))
-
-
-def test_doctor_bd_is_a_dependency_not_optional():
-    """Sam 2026-12-08: bd is a dependency of a Nexus install (the one-command installers
-    install it). A missing bd is a warning row (never a failure, so the exit code stays 0)
-    that names the installers and the manual routes, and the label no longer says optional."""
-    missing = _bd_row(lambda name: None if name == "bd" else f"/usr/bin/{name}")
-    assert "optional" not in missing.label
-    assert missing.ok is False and missing.warn is True
-    hints = "\n".join(missing.fix_suggestions)
-    assert "https://hellblazer.github.io/nexus/install.sh" in hints
-    assert "https://hellblazer.github.io/nexus/install.ps1" in hints
-    assert "brew install beads" in hints
-    assert "github.com/gastownhall/beads/releases" in hints
-    assert "BeadsProject" not in hints
-
-    present = _bd_row(lambda name: f"/usr/bin/{name}")
-    assert present.ok is True and present.warn is False
-    assert present.detail == "/usr/bin/bd"
-    assert "optional" not in present.label
 
 
 @pytest.mark.t2_tenant

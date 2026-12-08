@@ -20,6 +20,13 @@ main() {
     # The PATH the user's shell has. uv's directory is added to this script's own PATH
     # below, which says nothing about the shell the user types in afterwards.
     ORIGINAL_PATH=$PATH
+    # Temporary files this script makes (the uv and beads installers). One cleanup removes
+    # them however the script ends; each fetch sets its variable and removes its file itself.
+    fetched=""
+    bdfile=""
+    cleanup() { if [ -n "$fetched" ]; then rm -f "$fetched"; fi; if [ -n "$bdfile" ]; then rm -f "$bdfile"; fi; }
+    trap cleanup EXIT
+    trap 'exit 1' INT TERM
     NX_INSTALL_NAME="install.sh"
     NX_MARKETPLACE="Hellblazer/nexus"
     NX_PLUGIN="conexus@nexus-plugins"
@@ -29,11 +36,13 @@ main() {
     UV_INSTALLER_URL="${NX_INSTALL_UV_URL:-https://astral.sh/uv/install.sh}"
     UV_URL_OVERRIDDEN=no
     if [ -n "${NX_INSTALL_UV_URL:-}" ]; then UV_URL_OVERRIDDEN=yes; fi
-    # beads (bd) is a dependency of a Nexus install (Sam 2026-12-08): the conexus skills and agents
+    # beads (bd) is a dependency of a Nexus install (2026-12-08): the conexus skills and agents
     # call it. The script runs the beads project's own installer (gastownhall/beads), which fetches
-    # the release archive and checks it against the release's checksums.txt. The installer itself is
-    # pinned: its URL names the commit that last changed it, and its SHA-256 is checked before it runs.
-    # To move the pin, read the upstream diff, then set both lines (and tests/test_install_beads_dependency.py).
+    # the release archive and checks it against the release's checksums.txt (if the release download fails
+    # it may fall back to `go install` or a source build, which carry no such check). The installer
+    # itself is pinned: its URL names the commit that last changed it, and its SHA-256 is checked before
+    # it runs. To move the pin, read the upstream diff, then set both lines here and the table in
+    # tests/test_install_beads_dependency.py (a test fails until they agree).
     # NX_INSTALL_BD_URL replaces the URL (a test seam; file: works) and, unless NX_INSTALL_BD_SHA256
     # names the expected hash, switches the check off. The script says the override is in use, by name,
     # and never prints the value; only https: and file: are accepted.
@@ -89,7 +98,12 @@ main() {
 	the uv project's own installer. When nx is already installed it skips the build
 	and says so. After the build it installs beads (bd) when bd is missing, with the
 	beads project's own installer (pinned to a commit and a SHA-256, no admin rights
-	needed); if that fails the script warns and carries on. By default the build installs everything, PDF support included
+	needed); if that fails the script warns and carries on. That installer checks the
+	release archive it downloads against the release's checksums.txt; if the download
+	fails it may try `go install` or a source build instead, which can take minutes
+	(--no-beads skips the whole step).
+
+	By default the build installs everything, PDF support included
 	(MinerU and torch): it downloads about 0.5 GB on macOS and 0.6 GB on Linux
 	for the command-line tool, and the service adds the rest of the --local figure. The
 	sizes were measured on 7.89.0 on macOS and Linux (2026-10-29); Windows was not measured.
@@ -251,9 +265,6 @@ main() {
         # Fetch to a file, then run it: in a pipe, a failed download would be hidden
         # by the shell that runs the empty result. The file goes when the script ends,
         # however it ends.
-        fetched=""
-        trap 'rm -f "$fetched"' EXIT
-        trap 'exit 1' INT TERM
         fetched=$(mktemp "${TMPDIR:-/tmp}/nx-install-uv.XXXXXX") || die "could not create a temporary file."
         fetch_failed="could not download the uv installer. Install uv (https://docs.astral.sh/uv/), then run this again."
         if command -v curl >/dev/null 2>&1; then
@@ -323,13 +334,21 @@ main() {
     fi
 
     # ---- beads (bd) -------------------------------------------------------------------
-    # A bd counts when it is on the PATH or in a directory the beads installer or this script
-    # uses (the install directory, ~/.local/bin, /usr/local/bin). The beads installer needs
-    # bash and no admin rights: it writes to /usr/local/bin when that is writable, else to
-    # ~/.local/bin. Every failure here is a warning: the Nexus install does not depend on it.
+    # A bd counts when it is an executable file that answers --version the way beads does
+    # ("bd version ..."; another program named bd does not count) and is on the PATH or in a
+    # directory this script or the beads installer uses (the install directory, ~/.local/bin).
+    # The beads installer needs bash and no admin rights: it writes to /usr/local/bin when that
+    # is writable (normally on the PATH), else to ~/.local/bin. Every failure here is a warning:
+    # the Nexus install does not depend on it.
+    is_our_bd() {
+        [ -f "$1" ] && [ -x "$1" ] || return 1
+        bdout=$("$1" --version 2>/dev/null) || return 1
+        case $bdout in "bd version "*) return 0 ;; esac
+        return 1
+    }
     find_bd() { # sets BD to the path of bd
-        for c in "$(command -v bd 2>/dev/null || true)" "$BIN_DIR/bd" "$HOME/.local/bin/bd" /usr/local/bin/bd; do
-            if [ -n "$c" ] && [ -x "$c" ]; then BD=$c; return 0; fi
+        for c in "$(command -v bd 2>/dev/null || true)" "$BIN_DIR/bd" "$HOME/.local/bin/bd"; do
+            if [ -n "$c" ] && is_our_bd "$c"; then BD=$c; return 0; fi
         done
         return 1
     }
@@ -347,9 +366,9 @@ main() {
     }
     fetch_bd_installer() { # fetch_bd_installer FILE: the beads installer, checked against the pinned hash
         if command -v curl >/dev/null 2>&1; then
-            curl -LsSf "$BD_INSTALLER_URL" -o "$1" || { warn "could not download the beads installer."; return 1; }
+            curl -LsSf --connect-timeout 20 --max-time 120 "$BD_INSTALLER_URL" -o "$1" || { warn "could not download the beads installer."; return 1; }
         elif command -v wget >/dev/null 2>&1; then
-            wget -q -O "$1" "$BD_INSTALLER_URL" || { warn "could not download the beads installer."; return 1; }
+            wget -q -T 60 -t 2 -O "$1" "$BD_INSTALLER_URL" || { warn "could not download the beads installer."; return 1; }
         else
             warn "curl or wget is needed to download the beads installer."
             return 1
@@ -373,8 +392,6 @@ main() {
         fi
         command -v bash >/dev/null 2>&1 || { warn "bash is needed to run the beads installer."; return 1; }
         bdfile=$(mktemp "${TMPDIR:-/tmp}/nx-install-bd.XXXXXX") || { warn "could not create a temporary file."; return 1; }
-        trap 'rm -f "$bdfile"' EXIT
-        trap 'exit 1' INT TERM
         if fetch_bd_installer "$bdfile" && bash "$bdfile" </dev/null; then bd_rc=0; else bd_rc=1; fi
         rm -f "$bdfile"
         [ "$bd_rc" = 0 ] || return 1
@@ -437,10 +454,13 @@ main() {
     case $MODE in
         local)
             if [ "$AUTOSTART" = yes ]; then flag=--yes; else flag=--no-autostart; fi
-            say "Setting up the local service: nx init $flag --no-beads-prime"
+            # beads is a dependency of the install, so nx init is left to install the user-level
+            # beads PRIME.md (nx doctor reports a bd with no PRIME.md); --no-beads is the decline.
+            if [ "$BEADS" = no ]; then prime=--no-beads-prime; else prime=""; fi
+            say "Setting up the local service: nx init $flag${prime:+ $prime}"
             # NX_LOCAL=1 on this one call: nx init picks the managed arm when a service
             # address is configured, and --local asked for the local service.
-            NX_LOCAL=1 "$NX" init "$flag" --no-beads-prime </dev/null \
+            NX_LOCAL=1 "$NX" init "$flag" ${prime:+"$prime"} </dev/null \
                 || die "nx init did not finish. The CLI is installed; fix the cause above and run \`nx init\` again."
             ;;
         cloud)
@@ -461,13 +481,13 @@ main() {
     # ---- done -------------------------------------------------------------------------
     case ":$ORIGINAL_PATH:" in
         *":$BIN_DIR:"*) ;;
-        *) say "Note: $BIN_DIR is not on the PATH of this shell. Open a new terminal, or add it to your PATH, so that nx, uv and bd are found." ;;
+        *) say "Note: $BIN_DIR is not on the PATH of this shell. Open a new terminal, or add it to your PATH, so that nx and uv are found." ;;
     esac
     if [ "$BEADS" = yes ] && find_bd; then
         bd_dir=$(dirname "$BD")
         case ":$ORIGINAL_PATH:" in
             *":$bd_dir:"*|*":$BIN_DIR:"*) ;;
-            *) say "Note: $bd_dir is not on the PATH of this shell. Open a new terminal, or add it to your PATH, so that bd is found." ;;
+            *) say "Note: $bd_dir is not on the PATH of this shell, so bd will not be found. Add it, for example in your shell profile: export PATH=\"$bd_dir:\$PATH\"" ;;
         esac
     fi
     say "Done. If Claude Code is open, reconnect the nexus server (/mcp) or start a new session."

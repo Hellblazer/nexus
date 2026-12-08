@@ -225,7 +225,7 @@ def run(payload: dict | None) -> HookResult:
     # bd is checked, and named in the FAILED marker, only where the project has beads (nexus-sby49.4): a user with no
     # `.beads/` is not told about a tool they do not use.
     if _project_has_beads(payload):
-        checks.append(_probe("bd (beads, optional)", ["bd", "version"]))
+        checks.append(_probe("bd (beads)", ["bd", "version"]))
     # bd is optional; only nx-being-broken triggers the degraded
     # marker. A missing bd reduces task-tracking convenience but
     # doesn't make the routing guidance unsafe.

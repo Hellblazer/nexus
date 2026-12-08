@@ -118,7 +118,9 @@ if ($IsLinux -or $IsMacOS) {{ & chmod +x (Join-Path $dir 'uv') }}
 # install.ps1) leaves bd.exe in %LOCALAPPDATA%\\Programs\\bd and does not touch the PATH.
 _BD_INSTALLER = """\
 Add-Content -LiteralPath '{root}{sep}bd-installer.log' -Value 'bd-installer'
-if (Test-Path -LiteralPath '{root}{sep}fail-bd-installer') {{ exit 3 }}
+Write-Output 'stand-in bd installer: working (output stream)'
+Write-Host 'stand-in bd installer: working (host)'
+if (Test-Path -LiteralPath '{root}{sep}fail-bd-installer') {{ Write-Output 'stand-in bd installer: failed'; exit 3 }}
 if (Test-Path -LiteralPath '{root}{sep}skip-bd') {{ exit 0 }}
 $dir = Join-Path (Join-Path '{home}' 'AppData{sep}Local') 'Programs{sep}bd'
 New-Item -ItemType Directory -Force -Path $dir | Out-Null
@@ -369,7 +371,7 @@ def test_single_dash_flags_are_accepted_too(box: Box) -> None:
     """PowerShell users type ``-Local``; the same flags work in either spelling."""
     box.with_uv()
     assert box.run("-Local", "-NoAutostart").returncode == 0
-    assert _nx_calls(box) == ["nx init --no-autostart --no-beads-prime"]
+    assert _nx_calls(box) == ["nx init --no-autostart"]
 
 
 # ---- the terminal, through the seam (every platform) ------------------------------------------
@@ -387,7 +389,7 @@ def test_answering_3_builds_the_cli_and_starts_no_service(box: Box) -> None:
 
 @needs_pwsh
 @pytest.mark.parametrize(
-    ("answer", "expected"), [("y", "nx init --yes --no-beads-prime"), ("n", "nx init --no-autostart --no-beads-prime"), ("", "nx init --no-autostart --no-beads-prime")],
+    ("answer", "expected"), [("y", "nx init --yes"), ("n", "nx init --no-autostart"), ("", "nx init --no-autostart")],
     ids=["yes", "no", "empty-is-no"],
 )
 def test_local_answer_then_the_autostart_question(box: Box, answer: str, expected: str) -> None:
@@ -406,7 +408,7 @@ def test_local_alone_with_a_terminal_asks_the_autostart_question_only(box: Box) 
     result = box.run("--local", stdin="y\n")
     assert result.returncode == 0, (result.stdout, result.stderr)
     assert SERVICE_QUESTION not in result.stdout
-    assert _nx_calls(box) == ["nx init --yes --no-beads-prime"]
+    assert _nx_calls(box) == ["nx init --yes"]
 
 
 @needs_pwsh
@@ -415,7 +417,7 @@ def test_an_autostart_flag_with_a_terminal_asks_nothing_about_it(box: Box) -> No
     result = box.run("--local", "--autostart", stdin="")
     assert result.returncode == 0, (result.stdout, result.stderr)
     assert "Start the service at login?" not in result.stdout
-    assert _nx_calls(box) == ["nx init --yes --no-beads-prime"]
+    assert _nx_calls(box) == ["nx init --yes"]
 
 
 @needs_pwsh
@@ -473,7 +475,7 @@ def test_with_a_real_terminal_local_asks_the_autostart_question(box: Box) -> Non
         answers=[("Choose 1, 2 or 3 [3]:", "1"), ("[y/N]:", "y")],
     )
     assert status == 0, output
-    assert _nx_calls(box) == ["nx init --yes --no-beads-prime"], box.calls()
+    assert _nx_calls(box) == ["nx init --yes"], box.calls()
 
 
 @needs_pwsh
@@ -508,12 +510,12 @@ def test_local_with_no_terminal_and_no_autostart_flag_passes_no_autostart(box: B
     box.with_uv()
     result = box.run("--local")
     assert result.returncode == 0, (result.stdout, result.stderr)
-    assert _nx_calls(box) == ["nx init --no-autostart --no-beads-prime"], box.calls()
+    assert _nx_calls(box) == ["nx init --no-autostart"], box.calls()
 
 
 @needs_pwsh
 @pytest.mark.parametrize(
-    ("flag", "expected"), [("--no-autostart", "nx init --no-autostart --no-beads-prime"), ("--autostart", "nx init --yes --no-beads-prime")],
+    ("flag", "expected"), [("--no-autostart", "nx init --no-autostart"), ("--autostart", "nx init --yes")],
 )
 def test_local_with_an_autostart_flag_passes_the_matching_flag(box: Box, flag: str, expected: str) -> None:
     box.with_uv()
@@ -696,7 +698,7 @@ def test_the_second_run_with_local_still_runs_init(box: Box) -> None:
     assert box.run("--local", "--no-autostart").returncode == 0
     assert box.run("--local", "--no-autostart").returncode == 0
     assert box.calls().count(BOOTSTRAP) == 1
-    assert _nx_calls(box) == ["nx init --no-autostart --no-beads-prime"] * 2
+    assert _nx_calls(box) == ["nx init --no-autostart"] * 2
 
 
 @needs_pwsh
@@ -715,7 +717,7 @@ def test_a_cli_that_already_resolves_skips_the_build(box: Box, where: str) -> No
     assert result.returncode == 0, (result.stdout, result.stderr)
     assert BOOTSTRAP not in box.calls()
     assert "already installed" in result.stdout
-    assert _nx_calls(box) == ["nx init --no-autostart --no-beads-prime"]
+    assert _nx_calls(box) == ["nx init --no-autostart"]
 
 
 @needs_pwsh
@@ -772,7 +774,7 @@ def test_a_failing_claude_is_a_warning_not_a_failure(box: Box) -> None:
     result = box.run("--local", "--no-autostart")
     assert result.returncode == 0, (result.stdout, result.stderr)
     assert "/plugin install conexus@nexus-plugins" in result.stdout + result.stderr
-    assert _nx_calls(box) == ["nx init --no-autostart --no-beads-prime"], "the service step still ran"
+    assert _nx_calls(box) == ["nx init --no-autostart"], "the service step still ran"
 
 
 # ---- conduct ---------------------------------------------------------------------------------
@@ -1034,15 +1036,6 @@ def test_cloud_with_a_mint_credential_in_the_environment_goes_ahead(box: Box) ->
 
 
 # ---- nx init runs the way setup runs it --------------------------------------------------------
-
-
-@needs_pwsh
-def test_nx_init_is_told_not_to_install_a_beads_file(box: Box) -> None:
-    box.with_uv()
-    assert box.run("--local", "--autostart").returncode == 0
-    assert box.run("--local", "--no-autostart").returncode == 0
-    assert len(_nx_calls(box)) == 2
-    assert all(c.endswith("--no-beads-prime") for c in _nx_calls(box)), _nx_calls(box)
 
 
 # ---- uv's installer: its directory, its exit status, its temporary file ------------------------

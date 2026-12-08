@@ -65,7 +65,7 @@ class TestCheckBeadsPrime:
         assert r.ok is False
         assert r.warn is True
         assert r.fatal is False
-        assert any("nx init" in s and "nx upgrade" in s for s in r.fix_suggestions)
+        assert any(s.startswith("run `nx upgrade`") and "nx init" in s and "local service" in s for s in r.fix_suggestions)
         assert any("machine-wide" in s and "beads_prime.manage" in s for s in r.fix_suggestions)
 
     def test_check_failure_degrades_to_soft_warn_never_crashes(

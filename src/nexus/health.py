@@ -1485,28 +1485,32 @@ def _check_tools() -> list[HealthResult]:
         ]
     results.append(r)
 
-    # bd (beads): a dependency of a Nexus install since 2026-12-08 (Sam): 15 conexus
-    # skills and agents call it, and install.sh / install.ps1 install it when it is
-    # missing. Missing is a warning, never a failure: the exit code does not move, and
-    # nothing that serves search needs it. The upstream project is gastownhall/beads
-    # (steveyegge/beads redirects there); BeadsProject/beads is an empty, unrelated repo.
+    # bd (beads): a dependency of a Nexus install since 2026-12-08: the conexus skills and
+    # agents call it, and install.sh / install.ps1 install it when it is missing. Missing is
+    # a warning, never a failure: the exit code does not move, and nothing that serves
+    # search needs it. The installers do not edit the PATH, so a bd that is installed and
+    # not found is a normal state: say where it is and the command that puts it on the PATH
+    # (nexus.beads_cli), never "rerun the installer".
+    from nexus import beads_cli  # noqa: PLC0415 -- deferred; the row is the only reader
+
     bd_path = shutil.which("bd")
     if bd_path:
         results.append(HealthResult(label="bd (beads)", ok=True, detail=bd_path))
+    elif (off_path := beads_cli.find_off_path()) is not None:
+        results.append(HealthResult(
+            label="bd (beads)",
+            ok=False,
+            warn=True,
+            detail=f"installed at {off_path} but not on PATH",
+            fix_suggestions=[beads_cli.path_command(off_path.parent, windows=sys.platform == "win32")],
+        ))
     else:
-        # bd has no winget package (verified 2026-05-10); the installers download the
-        # checksummed GitHub release archive into the user's bin directory, no admin.
         results.append(HealthResult(
             label="bd (beads)",
             ok=False,
             warn=True,
             detail="not found on PATH — the conexus skills and agents use it for task tracking",
-            fix_suggestions=[
-                "curl -LsSf https://hellblazer.github.io/nexus/install.sh | sh        (macOS, Linux: installs bd when missing)",
-                "irm https://hellblazer.github.io/nexus/install.ps1 | iex             (Windows: installs bd when missing)",
-                "brew install beads                                                   (macOS)",
-                "https://github.com/gastownhall/beads/releases   (download for your OS)",
-            ],
+            fix_suggestions=list(beads_cli.MISSING_FIXES),
         ))
 
     # No npx (Node.js) row: since nexus-f9bgu no plugin MCP server is started
@@ -9902,7 +9906,7 @@ def _check_beads_prime() -> list[HealthResult]:
     return [HealthResult(
         label=_BEADS_PRIME_LABEL, ok=False, warn=True,
         detail=f"not installed (would be {path})",
-        fix_suggestions=[f"run `nx init` or `nx upgrade` to install it. {UNDO_HINT}"],
+        fix_suggestions=[f"run `nx upgrade` to install it (`nx init` does it too, when you set up the local service). {UNDO_HINT}"],
     )]
 
 

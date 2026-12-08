@@ -119,7 +119,9 @@ echo "bd version 9.9.9"
 
 BD_INSTALLER_SH = """#!/usr/bin/env bash
 printf 'bd-installer\\n' >> "{root}/bd-installer.log"
+echo "stand-in bd installer: working"
 if [ -e "{root}/fail-bd-installer" ]; then
+    echo "stand-in bd installer: failed"
     echo "stand-in bd installer: failed" >&2
     exit 3
 fi

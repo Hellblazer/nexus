@@ -174,7 +174,7 @@ def beads_project(tmp_path: Path) -> dict:
 
 
 class TestTheBdCheckFollowsTheProjectsBeads:
-    """nexus-sby49.4: ``bd (beads, optional)`` is probed, and named in the FAILED marker, only where the project has beads."""
+    """nexus-sby49.4: ``bd (beads)`` is probed, and named in the FAILED marker, only where the project has beads."""
 
     @staticmethod
     def _broken_nx(monkeypatch) -> list[str]:
@@ -198,7 +198,7 @@ class TestTheBdCheckFollowsTheProjectsBeads:
     def test_a_beads_project_still_names_bd(self, monkeypatch, beads_project) -> None:
         probed = self._broken_nx(monkeypatch)
         out = preflight_verb.run(beads_project).stdout
-        assert "bd (beads, optional)" in out and probed == ["nx (conexus CLI)", "bd (beads, optional)"]
+        assert "bd (beads)" in out and probed == ["nx (conexus CLI)", "bd (beads)"]
 
     def test_no_cwd_at_all_is_a_project_without_beads(self, monkeypatch) -> None:
         monkeypatch.delenv("CLAUDE_PROJECT_DIR", raising=False)
