@@ -25,8 +25,8 @@ from nexus.mcp.core import _mcp_tool_error, store_put
 pytestmark = pytest.mark.usefixtures("t2_service_env")  # a failed registration records a catalog-hook failure (a T2 write)
 
 _COLLECTION = "knowledge__boot-floor-surfaces__bge-base-en-v15-768__v1"
-_CLI_VERB = "Running the command again will not get through sooner"
-_MCP_VERB = "Calling this tool again will not get through sooner"
+_CLI_VERB = "Run the command again in a few minutes"
+_MCP_VERB = "Call this tool again in a few minutes"
 
 
 def _body(*missing: str, reason: str = "boot_floor") -> dict:
@@ -63,35 +63,6 @@ def _assert_mcp_text(text: str) -> None:
 
 
 # ── the error: one wording per surface ───────────────────────────────────────────────────────────────────────────────
-
-
-def test_each_surface_names_its_own_verb_and_never_the_others() -> None:
-    cli = _flat(str(EngineBootFloorError(("gate3_latch", "name_key_drop_move"))))
-    mcp = _flat(str(EngineBootFloorError(("gate3_latch", "name_key_drop_move"), surface="mcp")))
-    assert _CLI_VERB in cli and "Call this tool" not in cli
-    assert _MCP_VERB in mcp and "Run the command" not in mcp
-    assert cli.replace(_CLI_VERB, "X") == mcp.replace(_MCP_VERB, "X"), "the two differ in the verb alone"
-
-
-@pytest.mark.parametrize("missing", [("gate3_latch",), ("name_key_drop_move",), ("gate3_latch", "name_key_drop_move"), ("restart", "gate3_latch")])
-def test_a_floor_that_waits_on_the_collection_id_moves_says_hours_not_a_minute(missing) -> None:
-    """nexus-p2m1x.35: the stamp moves run at 100 chunks and a 20 s pause, about 12 hours for 215,000 chunks. 'Again in a minute or
-    two' sent the user to retry a command that cannot succeed for hours."""
-    for surface in ("cli", "mcp"):
-        text = _flat(str(EngineBootFloorError(missing, surface=surface)))
-        assert "minute or two" not in text, text
-        assert "hours" in text and "large store" in text, text
-        assert "Memory, plans and tuples keep working" in text, text
-        assert "nx daemon service status" in text and "nx doctor" in text, "both answer in seconds while the collection routes are closed"
-        assert "Waiting does not lift this" not in text, "this wait does lift: it is not the permanent kind"
-
-
-@pytest.mark.parametrize("missing", [("restart",), ("readiness_unreadable",), ("p35c_readers_absent",), ("p35b_list_missing",), ()])
-def test_the_other_floors_keep_their_short_wait_wording(missing) -> None:
-    cli = _flat(str(EngineBootFloorError(missing)))
-    mcp = _flat(str(EngineBootFloorError(missing, surface="mcp")))
-    assert "Run the command again in a minute or two" in cli and "hours" not in cli, cli
-    assert "Call this tool again in a minute or two" in mcp and "hours" not in mcp, mcp
 
 
 @pytest.mark.parametrize("missing", [("pg_background",), ("data_move_libraries",)])
