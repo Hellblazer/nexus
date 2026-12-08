@@ -276,4 +276,69 @@ class IdentityGoneRouteTest {
         assertThat(r.status()).as("no token, no reservation, any host: the tenant credential records at once").isEqualTo(200);
         assertThat(r.body().get("recorded")).isEqualTo(true);
     }
+
+    @Test
+    void theReservationBoundaryIsExactlyNineHundredSeconds() {
+        String t = IdentityTestEnv.freshTenant();
+        String caller = callerSeat(t, "edge-caller", "h1", 43);
+        String id = env.createSeat(t, "edge-target");
+        Map<String, Object> holder = target(t, id, 44);
+        env.clock.advance(Duration.ofSeconds(899));
+        Resp early = dataGone(t, caller, 1, id, 1, verdictOf(holder));
+        assertThat(early.status()).as("899 s: lapsed at 300 s, reserved until 900 s: " + early.body()).isEqualTo(409);
+        assertThat(early.error()).isEqualTo("still_reserved");
+        env.clock.advance(Duration.ofSeconds(1));
+        assertThat(dataGone(t, caller, 1, id, 1, verdictOf(holder)).status()).as("900 s").isEqualTo(200);
+    }
+
+    @Test
+    void anIdentityMayRecordItselfGoneOnceLapsedPastItsReservation() {
+        // Pinned, not designed for: a session whose own token names the target is on the target's host and the target
+        // is lapsed, so every condition of the ruling holds. It adds no power (the caller holds the identity it marks).
+        String t = IdentityTestEnv.freshTenant();
+        String id = env.createSeat(t, "self-target");
+        Map<String, Object> holder = target(t, id, 45);
+        env.clock.advance(Duration.ofSeconds(1000));
+        Resp r = dataGone(t, id, 1, id, 1, verdictOf(holder));
+        assertThat(r.status()).as(r.body().toString()).isEqualTo(200);
+        assertThat(r.body().get("recorded")).isEqualTo(true);
+    }
+
+    @Test
+    void aDelegatedIdentityIsAValidCallerAndAValidTarget() {
+        String t = IdentityTestEnv.freshTenant();
+        String parent = callerSeat(t, "dispatcher", "h1", 46);
+        Resp child = env.post(t, "/delegated", Map.of("parent", parent, "bind", ev("child-s", 47, 470)));
+        assertThat(child.status()).as(child.body().toString()).isEqualTo(200);
+        String childId = child.str("id");
+        // as the caller: a delegated child's token records a lapsed seat on its host
+        String seat = env.createSeat(t, "seat-target");
+        Map<String, Object> seatHolder = target(t, seat, 48);
+        env.clock.advance(Duration.ofSeconds(1000));
+        Resp byChild = dataGone(t, childId, child.integer("generation"), seat, 1, verdictOf(seatHolder));
+        assertThat(byChild.status()).as(byChild.body().toString()).isEqualTo(200);
+        assertThat(byChild.body().get("recorded")).isEqualTo(true);
+        // as the target: a lapsed delegated identity (its lease ran out with its dispatcher) is recorded by a seat's token
+        String other = callerSeat(t, "other-dispatcher", "h1", 49);
+        Resp child2 = env.post(t, "/delegated", Map.of("parent", other, "bind", ev("child2-s", 50, 500)));
+        assertThat(child2.status()).isEqualTo(200);
+        env.clock.advance(Duration.ofSeconds(1000));
+        Resp asTarget = dataGone(t, other, 1, child2.str("id"), child2.integer("generation"), verdictOf(ev("child2-s", 50, 500)));
+        assertThat(asTarget.status()).as(asTarget.body().toString()).isEqualTo(200);
+        assertThat(asTarget.body().get("recorded")).isEqualTo(true);
+    }
+
+    @Test
+    void anUnleasedHolderNeverLapsesSoOnlyTheTenantCredentialRecordsItGone() {
+        String t = IdentityTestEnv.freshTenant();
+        String caller = callerSeat(t, "unleased-caller", "h1", 51);
+        String id = env.createSeat(t, "unleased-target");
+        Map<String, Object> holder = with(ev("s52", 52, 520), "lease", "unleased");
+        env.bind(t, id, "start", 0, holder);
+        env.clock.advance(Duration.ofDays(2));
+        Resp r = dataGone(t, caller, 1, id, 1, verdictOf(holder));
+        assertThat(r.status()).isEqualTo(409);
+        assertThat(r.error()).isEqualTo("not_lapsed");
+        assertThat(gone(t, id, 1, verdictOf(holder)).status()).as("the tenant credential records it").isEqualTo(200);
+    }
 }

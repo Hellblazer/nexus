@@ -427,6 +427,23 @@ class IdentityDataSelfServiceTest extends IdentityFenceHarness {
     }
 
     @Test
+    void aDataGoneWithAnExpiredOrUnknownTokenIs401ItIsNotIgnored() {
+        // Unlike a bind, /gone does not treat an expired token as none: AuthFilter answers 401 (body error
+        // "unauthorized"; the reason "identity_token_expired" is only logged), on an engine before this change as well.
+        Seat caller = bindSeat("gone-expired-caller", 256);
+        Seat target = bindSeat("gone-expired-target", 257);
+        scope.withTenant(TENANT, ctx -> ctx.update(IDENTITY_TOKENS)
+            .set(IDENTITY_TOKENS.EXPIRES_AT, OffsetDateTime.now(ZoneOffset.UTC).minusMinutes(1))
+            .where(IDENTITY_TOKENS.IDENTITY_ID.eq(caller.id())).execute());
+        Resp expired = dataGone(caller.token(), target);
+        assertThat(expired.status()).as(expired.raw()).isEqualTo(401);
+        assertThat(expired.error()).isEqualTo("unauthorized");
+        Resp unknown = dataGone("not-a-token", target);
+        assertThat(unknown.status()).as(unknown.raw()).isEqualTo(401);
+        assertThat(unknown.error()).isEqualTo("unauthorized");
+    }
+
+    @Test
     void aDataGoneWithASupersededIdentitysTokenIsRefused() {
         Seat target = bindSeat("gone-target-2", 253);
         Seat first = bindSeat("gone-superseded", 254);
