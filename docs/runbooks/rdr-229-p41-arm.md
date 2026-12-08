@@ -67,7 +67,7 @@ one can share a label and a model, and the collection and stats listings carry b
 `collection_id` merges them into one. **The engine enforces no client floor**, so this is a check by hand, and it is the ack condition of the wire-contract entry for step 5
 (`docs/wire-contract-pending.md`): the client release carrying the `collection_id` rekey (client half `879dcd58b0`) is published and is the floor of every client that reaches the
 engine. Do not write the arm row (step 3) until that release is out and its floor is in place on every client of this store. Step 5 is held by its own line in
-`scripts/release-holds.txt`, with seven conditions for lifting it (§ Step 5, below); this is the third of them.
+`scripts/release-holds.txt`, with eight conditions for lifting it (§ Step 5, below); this is the third of them.
 
 ## Step 3: write the arm row
 
@@ -175,7 +175,7 @@ primary key and 44 name-path functions, and keys the registry by `(tenant_id, co
 waits (CONTINUE, retried each boot, nothing recorded) until a precondition holds; the wait is visible on `/v1/status` `rdr229_completion.p41` (`missing` lists the ids not yet applied) and in
 `nx doctor`'s RDR-229 P4.1 row.
 
-It is held out of every engine tag by its own line in `scripts/release-holds.txt`, which is lifted only when all seven hold:
+It is held out of every engine tag by its own line in `scripts/release-holds.txt`, which is lifted only when all eight hold:
 
 1. **restore-ids is merged.** The registry export pages on `collection_id` once step 5 applies.
 2. **A5 is done.** linda's 19 label-keyed sites that still need an id are fixed, her 44 unsure sites are triaged, and phase F's census diffs clean against T2
@@ -186,6 +186,7 @@ It is held out of every engine tag by its own line in `scripts/release-holds.txt
 5. **A5 fix round 1 has landed:** the re-embed cutover reads and writes by `source_collection_id`.
 6. **The A5 census addendum is triaged:** its aliased reads, its label helpers and the views that group by `cc.name`.
 7. **The registry-by-label SQL functions are rewritten** (phase F rewrites 22; A5 D2 rewrites the other four, `reaper_expire_quarantine`, `reaper_expire_client_quarantine`, `gc_expire_quarantine` and `gc_expire_quarantine_bounded`, which stay unqualified until it lands; the list is T2 `nexus/rdr229-p41-step5-name-lookup-functions-2026-12-06`). Live functions that look the registry up by label with no live predicate pick an arbitrary row, or raise 21000, once a label is shared.
+8. **Label reuse is guarded** (ask `p41-label-reuse-scope`, option A). A registration or a rename that would give a label to a live collection while a retired collection that bears it still holds a chunk, a catalog document or a topic is refused: a mint, an upsert and a rename each answer 409 (`label_held_by_retired_content` for the first two, the rename's own merge refusal for the third), and nothing is written. A retired holder that has been emptied releases the label. Twelve client sites send a retired row's label back (T2 `nexus/rdr229-p41-a8-label-roundtrip-2026-12-06`); this keeps them from reaching the new holder.
 
 **What the rollback restores.** The `<rollback>` of `vectors-095` is a 55000 refusal, not the drop-move guard of the older changesets, and it depends on label reuse. If any
 `(tenant_id, name)` is borne by more than one registry row it raises (`rollback refused`) and changes nothing; from then the point-in-time restore of step 2 is the only way back. Otherwise it
