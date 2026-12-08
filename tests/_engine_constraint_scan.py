@@ -156,15 +156,28 @@ _USING_INDEX = re.compile(
     r'ADD\s+(?:CONSTRAINT\s+"?(?P<n>\w+)"?\s+)?(?P<kind>PRIMARY\s+KEY|UNIQUE)\s+USING\s+INDEX\s+"?(?P<idx>\w+)"?', re.I)
 
 
-def _twin_indexes(source: Path | None) -> dict[str, tuple[str, str, str | None]]:
-    """Index name to ``(table, columns, predicate)`` for the unique indexes the engine builds at run time."""
-    if source is None or not source.is_file():
-        return {}
+def _twin_source_text(source: Path) -> str:
+    return _SQL_BLOCK_COMMENT.sub(" ", source.read_text(encoding="utf-8"))
+
+
+def _twin_indexes(source: Path | None) -> tuple[dict[str, tuple[str, str, str | None]], list[str]]:
+    """``(twins, unread)``: index name to ``(table, columns, predicate)`` for the unique indexes the engine builds at run
+    time, and a note for each thing the scan could not read (a missing source file, an ``ArbiterTwins(`` entry whose shape
+    ``_TWIN_ENTRY`` does not match), so a twin it loses is never lost in silence. ``source=None`` opts out: no twins, no notes."""
+    if source is None:
+        return {}, []
+    if not source.is_file():
+        return {}, [f"twin source {source} is missing"]
+    text = _twin_source_text(source)
     out: dict[str, tuple[str, str, str | None]] = {}
-    for m in _TWIN_ENTRY.finditer(_SQL_BLOCK_COMMENT.sub(" ", source.read_text(encoding="utf-8"))):
-        if m.group("idx") != "null":
+    unread: list[str] = []
+    for start in (m.start() for m in re.finditer(r"new\s+ArbiterTwins\(", text)):
+        m = _TWIN_ENTRY.match(text, start)
+        if not m:
+            unread.append(" ".join(text[start:start + 160].split()))
+        elif m.group("idx") != "null":
             out[m.group("idx").strip('"')] = (m.group("table"), m.group("cols"), None if m.group("pred") == "null" else m.group("pred"))
-    return out
+    return out, unread
 
 
 def _index_columns(rest: str) -> list[str] | None:
@@ -320,7 +333,8 @@ def _apply(stmt: str, state: dict[str, str], tracked: set[str], scan: Scan, file
 def scan(tracked: set[str] | frozenset[str], changelog_dir: Path = CHANGELOG_DIR, twin_source: Path | None = TWIN_SOURCE) -> Scan:
     """The net constraints of every table, with ``unparsed`` filled for statements that touch a *tracked* one."""
     result = Scan()
-    twins = _twin_indexes(twin_source)
+    twins, unread = _twin_indexes(twin_source)
+    result.unparsed.extend((TWIN_SOURCE.name, note) for note in unread)
     master = _XML_COMMENT.sub("", (changelog_dir / "db.changelog-master.xml").read_text(encoding="utf-8"))
     for name in _INCLUDE.findall(master):
         path = changelog_dir / name

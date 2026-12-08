@@ -18,8 +18,11 @@ authoritative server contract is pinned by the Java ``PipelineHandlerTest``;
 
 nexus-edjmu (pipeline-002-per-row-identity.xml): a row is one RUN of one
 document, identity ``pipeline_id``, unique on (content_hash, collection_id,
-pdf_path) (``idx_pdf_pipeline_id_uq``; RDR-229 P4.1 step 4 dropped the ``collection``
-column and with it the name-keyed UNIQUE and CHECK, vectors-094); pages and chunks are keyed on (pipeline_id, idx) and carry no
+pdf_path) (``idx_pdf_pipeline_id_uq``; RDR-229 P4.1 step 4 drops the ``collection``
+column and with it the name-keyed UNIQUE and CHECK, vectors-094). The twin models the changelog head, and vectors-094 is held
+from release (``scripts/release-holds.txt``): until it ships, a deployed engine still has the name column and reports
+``pdf_pipeline_document_uq`` and ``pdf_pipeline_collection_id_check`` on a refusal. Accept and refuse decisions are the same,
+because the registry maps names to ids one to one; only the constraint name in the error differs; pages and chunks are keyed on (pipeline_id, idx) and carry no
 content_hash. Every route after ``/create`` names a row by ``pipeline_id``
 or by ``content_hash`` narrowed by ``collection``/``pdf_path``; a hash-only
 caller lands on the hash's ``keyed_by='content_hash'`` row only, never a
@@ -101,7 +104,9 @@ def _ledger() -> ConstraintLedger:
             "PRIMARY KEY (tenant_id, pipeline_id)")
     enforce(_PIPELINE, "unique_index", PIPELINE_DOCUMENT_UQ,
             "a second row for one (content_hash, collection_id, pdf_path) is refused 23505; the index IdUniqueIndexPass builds "
-            "(ArbiterTwins) replaces the name-keyed pdf_pipeline_document_uq that vectors-094 step 4 drops with the column",
+            "(ArbiterTwins) replaces the name-keyed pdf_pipeline_document_uq that vectors-094 step 4 drops with the column; the changelog "
+            "head is modelled, and vectors-094 is held from release (scripts/release-holds.txt), so a deployed engine still reports "
+            "pdf_pipeline_document_uq (and pdf_pipeline_collection_id_check) by name: same accept/refuse, another constraint name",
             "(tenant_id, content_hash, collection_id, pdf_path)")
     enforce(_PIPELINE, "unique_index", "pdf_pipeline_legacy_uq", "a second legacy-keyed row for one content_hash is refused 23505",
             "(tenant_id, content_hash) WHERE keyed_by = 'content_hash'")

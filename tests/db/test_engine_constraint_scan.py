@@ -9,7 +9,9 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from tests._engine_constraint_scan import DO_DDL_PREFIX, _sql_statements, scan
+from tests._engine_constraint_scan import (
+    DO_DDL_PREFIX, TWIN_SOURCE, _TWIN_ENTRY, _sql_statements, _twin_indexes, _twin_source_text, scan,
+)
 
 _PLANT = "ALTER TABLE nexus.t ADD CONSTRAINT planted CHECK (x > 0);"
 
@@ -218,7 +220,7 @@ def test_primary_key_using_index_of_a_runtime_built_twin_reads_its_columns_from_
     """))
     twins = _twins(tmp_path, '''
         new ArbiterTwins("t", "tenant_id, collection", "tenant_id, collection_id", null, "idx_t_id_uq"),
-        new ArbiterTwins("u", "tenant_id, collection", "tenant_id, collection_id", null, null)''')
+        new ArbiterTwins("t", "tenant_id, collection", "tenant_id, collection_id", null, null)''')
     result = scan({"t"}, changelog, twin_source=twins)
     assert result.of("t")["t:pk:idx_t_id_uq"] == "PRIMARY KEY (tenant_id, collection_id)"
     assert result.unparsed == []
@@ -244,6 +246,11 @@ def test_a_using_index_the_scan_cannot_resolve_is_listed_never_skipped(tmp_path:
 def test_the_real_vectors_094_promotions_resolve_to_the_id_keys() -> None:
     """The live tree: each USING INDEX promotion of vectors-094 lands as a primary key on the id columns, none is unparsed."""
     tables = {"taxonomy_meta", "canary_query_ring", "chash_remap"}
+    assert TWIN_SOURCE.is_file(), f"{TWIN_SOURCE} is missing: the run-time twin indexes cannot be read"
+    entries = _twin_source_text(TWIN_SOURCE).count("new ArbiterTwins(")
+    twins, unread = _twin_indexes(TWIN_SOURCE)
+    assert entries >= 10 and unread == [] and len(twins) == sum(1 for m in _TWIN_ENTRY.finditer(_twin_source_text(TWIN_SOURCE))
+                                                                if m.group("idx") != "null"), "every ArbiterTwins entry is read"
     result = scan(tables)
     assert result.unparsed == []
     assert result.of("taxonomy_meta")["taxonomy_meta:pk:idx_taxonomy_meta_id_uq"] == "PRIMARY KEY (tenant_id, collection_id)"
@@ -258,6 +265,7 @@ def test_a_run_time_twin_index_of_a_tracked_table_is_a_unique_index_the_engine_h
     twins = _twins(tmp_path, '''
         new ArbiterTwins("t", "a", "a, cid", null, "idx_t_id_uq"),
         new ArbiterTwins("t", "a", "a", TOPICS_ROOT, "idx_t_part_uq"),
+        new ArbiterTwins("t", "a", "a", null, null),
         new ArbiterTwins("elsewhere", "a", "a", null, "idx_elsewhere_uq")''')
     held = scan({"t"}, changelog, twin_source=twins).of("t")
     assert held["t:unique_index:idx_t_id_uq"] == "(a, cid)"
@@ -272,3 +280,15 @@ def test_a_twin_a_using_index_promotion_spent_is_not_listed_again(tmp_path: Path
     """))
     twins = _twins(tmp_path, 'new ArbiterTwins("t", "a", "a", null, "idx_t_id_uq")')
     assert set(scan({"t"}, changelog, twin_source=twins).of("t")) == {"t:notnull:a", "t:pk:idx_t_id_uq"}
+
+
+def test_a_twin_entry_the_scan_cannot_read_and_a_missing_twin_source_are_listed(tmp_path: Path) -> None:
+    changelog = _changelog(tmp_path, ("a.xml", "CREATE TABLE nexus.t (a TEXT NOT NULL);"))
+    twins = _twins(tmp_path, '''
+        new ArbiterTwins("t", "a", "a", null, "idx_t_ok_uq"),
+        new ArbiterTwins("t", "a", someMethod(), null, "idx_t_odd_uq")''')
+    result = scan({"t"}, changelog, twin_source=twins)
+    assert [stmt.split("(")[1].split(",")[0] for _, stmt in result.unparsed] == ['"t"'] and "someMethod" in result.unparsed[0][1]
+    assert "t:unique_index:idx_t_ok_uq" in result.of("t") and "t:unique_index:idx_t_odd_uq" not in result.of("t")
+    missing = scan({"t"}, changelog, twin_source=tmp_path / "Gone.java")
+    assert len(missing.unparsed) == 1 and "missing" in missing.unparsed[0][1]

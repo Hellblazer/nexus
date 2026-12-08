@@ -123,8 +123,9 @@ def _keyed_by_chk() -> None:
 
 
 def _collection_id_not_null() -> None:
-    # vectors-088 (RDR-229 P4.1 A1): CHECK (collection_id IS NOT NULL) NOT VALID. The ('' , NULL) row the
-    # collection_id_check above still admits is refused; NOT VALID binds every new row.
+    # vectors-088 (RDR-229 P4.1 A1): CHECK (collection_id IS NOT NULL) NOT VALID. The ('' , NULL) row that the
+    # name-keyed pdf_pipeline_collection_id_check (dropped with the column, vectors-094) admitted is refused; NOT VALID
+    # binds every new row.
     with refuses(CHECK, constraint="pdf_pipeline_collection_id_not_null"):
         _bare()._insert_pipeline(_pipeline_row(1, collection=""), None)
 
