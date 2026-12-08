@@ -53,7 +53,7 @@ import java.util.stream.Stream;
  *       who calls a method that takes an {@code AdminConnection} parameter (the rule trusts the parameter);</li>
  *   <li>the URL sources at the {@code DriverManager.getConnection} sites (PciBuilderSession, AspectQueueDrain's
  *       {@code admin.url()}, DrivingTableIsolationCheck's {@code admin.url()}, EngineSingletonLock's {@code jdbcUrl} parameter, BackendReaper, AdminDdlSession,
- *       PoolerModeCheck, LeafIndexPass, IdUniqueIndexPass, NameKeyDropPass, CallConnection):
+ *       ReownMoveCompletion (its {@code admin.url()}), PoolerModeCheck, LeafIndexPass, IdUniqueIndexPass, NameKeyDropPass, CallConnection):
  *       they are counted and pinned, and their arguments are not read, so a reason on the allowlist that says where such a site's URL
  *       comes from ("its url from AdminConnection.url()") is a reviewed reason, not a checked one;</li>
  *   <li>the Hikari forms the URL rule does not read: {@code new HikariConfig(Properties)} or
@@ -216,6 +216,11 @@ final class EgressGuardCensus {
             "JDBC to the engine's own database (NX_DB_ADMIN_*): the boot check's read of nexus.data_moves"
                 + " (nexus-f3yqd.2.16), a global registry only the migrating role can read, on the same admin.url()"
                 + " AspectQueueDrain uses; the policy question itself runs on the service pool."));
+        m.put("dev/nexus/service/db/ReownMoveCompletion.java", Allow.pinned(JDBC_SITE,
+            "JDBC to the engine's own database (NX_DB_ADMIN_*): the /v1/status read of the re-own move's completed_at from nexus.data_moves"
+                + " (nexus-p2m1x.35, 8.7.1), a global registry only the admin role can read, on admin.url() as DrivingTableIsolationCheck's"
+                + " read is (reviewed, not checked: the census does not read the URL at a getConnection site). One read-only connection, bounded"
+                + " by login, socket, statement and lock timeouts; a completed answer is kept for good, any other for a few seconds."));
         m.put("dev/nexus/service/db/PoolerModeCheck.java", Allow.pinned(JDBC_SITE,
             "JDBC to the engine's own database (NX_DB_URL): the pooler-mode probe."));
         m.put("dev/nexus/service/db/EngineSingletonLock.java", Allow.pinned(JDBC_SITE,
