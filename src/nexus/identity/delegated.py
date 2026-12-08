@@ -28,6 +28,7 @@ import structlog
 
 from nexus.identity.bind_client import (
     GONE_NOT_LAPSED, GONE_STALE, GONE_STOP, GONE_WAIT, IdentityApiError, IdentityUnavailableError, gone_kwargs, gone_refusal,
+    gone_token_sent,
 )
 from nexus.identity.hostname import describe_host, is_key
 from nexus.identity.holder import (
@@ -109,7 +110,7 @@ def sweep_delegated(client: Any, procs: Processes | Any, views: list[Mapping[str
         try:
             answer = client.gone(view["id"], int(view["generation"]), holder_process(holder), **gone_kwargs(token))
         except IdentityApiError as exc:
-            refusal = gone_refusal(exc)
+            refusal = gone_refusal(exc, token_sent=gone_token_sent(client, token))
             if refusal in (GONE_STOP, GONE_STALE):
                 if report is not None:
                     report.forbidden = True

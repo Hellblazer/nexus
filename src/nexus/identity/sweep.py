@@ -26,6 +26,7 @@ import structlog
 from nexus.identity import token_contract
 from nexus.identity.bind_client import (
     GONE_NOT_LAPSED, GONE_ROW, GONE_STALE, GONE_STOP, GONE_WAIT, IdentityApiError, gone_kwargs, gone_refusal,
+    gone_token_sent,
 )
 from nexus.identity.hostname import bindings_here
 from nexus.identity.holder import GONE, Processes, check_holder, epoch_seconds, holder_process
@@ -128,7 +129,7 @@ def sweep_host(client: Any, procs: Processes | Any, *, host: str, own: tuple[int
         try:
             answer = client.gone(view["id"], int(view["generation"]), holder_process(holder), **gone_kwargs(token))
         except IdentityApiError as exc:
-            refusal = gone_refusal(exc)
+            refusal = gone_refusal(exc, token_sent=gone_token_sent(client, token))
             if refusal in (GONE_STOP, GONE_STALE):  # this credential may not report gone, or the session's token is stale
                 report.forbidden = True
                 report.stale_token = refusal == GONE_STALE

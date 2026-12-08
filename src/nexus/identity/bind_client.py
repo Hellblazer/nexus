@@ -90,17 +90,25 @@ def gone_kwargs(token: Any) -> dict[str, Any]:
     return {} if token is None else {"token": token}
 
 
-def gone_refusal(exc: IdentityApiError) -> str | None:
+def gone_token_sent(client: Any, token: Any) -> bool:
+    """Whether a ``client.gone(..., token=token)`` puts an identity token on the wire: only a data-scope client sends it
+    (:meth:`IdentityClient.gone` drops it for the tenant credential). A client with no ``scope`` (a test stand-in) is taken
+    to send what it is given."""
+    return token is not None and getattr(client, "scope", SCOPE_DATA) == SCOPE_DATA
+
+
+def gone_refusal(exc: IdentityApiError, *, token_sent: bool = True) -> str | None:
     """What a sweep does with the engine's refusal of one ``gone``; None for any status that is not one of its answers (the
     row is then a failure, logged and counted). ``GONE_STALE`` and ``GONE_STOP`` end the sweep quietly and delete no token
     file; ``GONE_STALE`` is the caller's own token (409 ``generation_superseded`` or ``identity_not_held``, or a 401), ``GONE_STOP`` any other 403 (the credential may not record gone, no token was sent, or the
     engine is older). ``GONE_WAIT`` and ``GONE_NOT_LAPSED`` skip a holder that is not yet recordable, ``GONE_ROW`` skips that
-    one row."""
+    one row. *token_sent* is whether the request carried an identity token (:func:`gone_token_sent`): a 401 with none is
+    not a stale token, so it stays a failed row (None)."""
     if exc.status == 401:
         # AuthFilter answers an expired or unknown identity token with a bare 401 (body ``unauthorized``; the reason
         # ``identity_token_expired`` is only logged), on every route but the bind ones. The sweep has just listed the host's
-        # bindings with the same bearer, so a 401 on ``gone`` is the session's token.
-        return GONE_STALE
+        # bindings with the same bearer, so a 401 on ``gone`` that carried a token is the session's token.
+        return GONE_STALE if token_sent else None
     if exc.status == 403:
         return GONE_ROW if exc.code == GONE_OTHER_HOST_CODE else GONE_STOP
     if exc.status == 409:
