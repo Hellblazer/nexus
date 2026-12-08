@@ -70,8 +70,9 @@ def row_the_hook_leg_binds_sweeps_hands_the_marker_the_identity_and_skips_childr
 class _GoneSpy:
     """The engine client, recording the ``token=`` each ``gone`` was called with."""
 
-    def __init__(self, inner) -> None:
+    def __init__(self, inner, refuse: Exception | None = None) -> None:
         self._inner = inner
+        self._refuse = refuse
         self.gone_tokens: list = []
 
     def __getattr__(self, name: str):
@@ -79,6 +80,8 @@ class _GoneSpy:
 
     def gone(self, identity, generation, holder, **kwargs):
         self.gone_tokens.append(kwargs.get("token"))
+        if self._refuse is not None:
+            raise self._refuse
         return self._inner.gone(identity, generation, holder, **kwargs)
 
 
@@ -101,7 +104,38 @@ def row_the_sweep_carries_the_token_the_binds_own_file_holds(world: World) -> No
     assert spy.gone_tokens == [own.token]
 
 
+def row_a_sweep_that_ends_on_a_refusal_logs_why_by_the_cause_the_engine_named(world: World) -> None:
+    """The hook does not end silently: ``identity_sweep_stopped`` carries the status, the code and a reason worded by cause
+    (a missing token, an engine that does not admit the credential, a stale token), and the token file of the crashed
+    session stays."""
+    from structlog.testing import capture_logs
+
+    from nexus.identity.bind_client import IdentityApiError
+    from nexus.identity.token_file import token_path
+
+    world.seat("crashed")
+    world.process(300, name="crashed", os_start=T1, session_id="c-sid")
+    _leg(world, 300, "startup", "c-sid")
+    world.procs.stop(300, keep_registry=True)
+    cases = (
+        (IdentityApiError(403, "identity_token_required", "no token", {}), "sent no identity token", False),
+        (IdentityApiError(403, "forbidden", "no", {}), "does not admit gone verdicts", False),
+        (IdentityApiError(409, "generation_superseded", "stale", {}), "own identity token is stale", True),
+    )
+    for n, (exc, words, stale) in enumerate(cases):
+        pid, sid = 400 + n, f"sid-{n}"
+        world.process(pid, name=f"sweeper-{n}", session_id=sid)
+        with capture_logs() as logs:
+            started = _leg(world, pid, "startup", sid, client=_GoneSpy(world.client, refuse=exc))
+        stopped = [e for e in logs if e["event"] == "identity_sweep_stopped"]
+        assert len(stopped) == 1, logs
+        assert stopped[0]["status"] == exc.status and stopped[0]["code"] == exc.code and words in stopped[0]["reason"], stopped
+        assert stopped[0]["stale_token"] is stale and started.sweep.forbidden and started.sweep.recorded_gone == []
+        assert token_path(world.identity_dir, 300, 300_000).exists(), "a stopped sweep deletes no token file"
+
+
 ROWS = (
     row_the_hook_leg_binds_sweeps_hands_the_marker_the_identity_and_skips_children,
     row_the_sweep_carries_the_token_the_binds_own_file_holds,
+    row_a_sweep_that_ends_on_a_refusal_logs_why_by_the_cause_the_engine_named,
 )

@@ -115,6 +115,7 @@ def sweep_delegated(client: Any, procs: Processes | Any, views: list[Mapping[str
                 if report is not None:
                     report.forbidden = True
                     report.stale_token = refusal == GONE_STALE
+                    report.stop_status, report.stop_code = exc.status, exc.code
                 return recorded
             if refusal == GONE_WAIT and report is not None:  # inside its reservation: counted as in the main sweep
                 report.skipped_reserved += 1

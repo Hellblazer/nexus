@@ -60,6 +60,9 @@ class SweepReport:
     #: the sweep ended because the calling session's own identity token is stale (409 ``generation_superseded`` or
     #: ``identity_not_held``, or a 401 for an expired token); ``forbidden`` is set with it
     stale_token: bool = False
+    #: the engine's answer that ended the sweep (``forbidden`` is set with it): its status and error code
+    stop_status: int | None = None
+    stop_code: str | None = None
     running: int = 0
     unknown: int = 0
     other_host: int = 0
@@ -82,6 +85,17 @@ def live_token(path: Path | None, *, now: float | None = None) -> str | None:
     if record is None or not token_contract.usable(record.token, record.expires_at, now=now):
         return None
     return record.token
+
+
+def stop_reason(report: SweepReport) -> str:
+    """Why a sweep that ended on a refusal ended, by the cause the engine named."""
+    if report.stale_token:
+        return "the session's own identity token is stale"
+    if report.stop_code == "identity_token_required":
+        return "the data credential sent no identity token, which the engine requires for a gone verdict"
+    if report.stop_status == 403 and report.stop_code == "forbidden":
+        return "the engine does not admit gone verdicts from this credential (an older engine, or a credential that may not)"
+    return f"the engine refused a gone verdict with {report.stop_status} {report.stop_code}"
 
 
 def sweep_host(client: Any, procs: Processes | Any, *, host: str, own: tuple[int, int | None] | None,
@@ -133,6 +147,7 @@ def sweep_host(client: Any, procs: Processes | Any, *, host: str, own: tuple[int
             if refusal in (GONE_STOP, GONE_STALE):  # this credential may not report gone, or the session's token is stale
                 report.forbidden = True
                 report.stale_token = refusal == GONE_STALE
+                report.stop_status, report.stop_code = exc.status, exc.code
                 return report
             if refusal == GONE_WAIT:  # a lapsed holder inside its reservation: a later sweep records it
                 report.skipped_reserved += 1

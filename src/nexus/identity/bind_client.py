@@ -116,6 +116,8 @@ def gone_refusal(exc: IdentityApiError, *, token_sent: bool = True) -> str | Non
             return GONE_STALE
         if exc.code == "still_reserved":
             return GONE_WAIT
+        if exc.code == "self_target":  # the sweep skips its own binding: the caller's own identity here is a fault, not a skip
+            return None
         return GONE_NOT_LAPSED if exc.code == "not_lapsed" else GONE_ROW
     return None
 
