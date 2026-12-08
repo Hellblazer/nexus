@@ -23,8 +23,11 @@ import dev.nexus.service.http.HttpUtil;
  *  "labels_total":n,"labels_incomplete":[{"label","table","why"}],
  *  "checks_missing":[{"table","constraint","what"}],
  *  "validate_waits":[{"table","constraints":[names],"what":operator text}],
- *  "rename_missing":"none"|"name_key_drop_move"|"p35b_list_missing"|"restart"|"readiness_unreadable"|"p35c_readers_absent"}
+ *  "rename_missing":"none"|"name_key_drop_move"|"p35b_list_missing"|"restart"|"readiness_unreadable"|"p35c_readers_absent",
+ *  "p41":{"drop_move_complete":bool,"restart_can_help":bool,"missing":[changeset ids]}}
  * </pre>
+ * {@code p41} (RDR-229 P4.1, Phase F, [additive]) is where the changesets that wait for the drop move stand: the ids not recorded as applied
+ * ({@code missing}) of the changesets the build lists, and whether a restart can still apply them. It carries ids of changesets, no tenant count or name.
  * {@code rename_missing} (RDR-229 P3.7, [additive]) is what a collection rename waits for ({@code readiness_unreadable} when it could not be read, after the latch), spelled as the 409 {@code rename_refused}'s
  * {@code missing}: {@code none} before gate 3 (the rename is the name path) and once the one-row rename can run, {@code name_key_drop_move}
  * from gate 3 until that move has {@code completed_at}, then {@code p35b_list_missing} while this build ships no P3.5b changeset list (a restart
@@ -93,7 +96,18 @@ final class CompletionStatusJson {
             b.append("],\"what\":").append(HttpUtil.jsonString(CompletionBootWork.validateWaits(w))).append('}');
             first = false;
         }
-        return b.append("],\"rename_missing\":").append(HttpUtil.jsonString(missing == RenameReadiness.Missing.NONE ? "none"
-            : dev.nexus.service.db.RenameRefusedException.wireValue(missing))).append('}').toString();
+        b.append("],\"rename_missing\":").append(HttpUtil.jsonString(missing == RenameReadiness.Missing.NONE ? "none"
+            : dev.nexus.service.db.RenameRefusedException.wireValue(missing)));
+        // RDR-229 P4.1 (Phase F, nexus-p2m1x.35, additive): where the changesets that wait for the drop move stand. Install-wide, no tenant count or name: the drop
+        // move's state and the ids of those not recorded as applied (step 4's eleven and step 5's registry changeset).
+        var p41 = r.rename().p41();
+        b.append(",\"p41\":{\"drop_move_complete\":").append(p41.dropMoveComplete())
+            .append(",\"restart_can_help\":").append(p41.restartCanHelp()).append(",\"missing\":[");
+        first = true;
+        for (String id : p41.missing()) {
+            b.append(first ? "" : ",").append(HttpUtil.jsonString(id));
+            first = false;
+        }
+        return b.append("]}}").toString();
     }
 }

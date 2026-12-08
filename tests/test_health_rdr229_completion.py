@@ -44,7 +44,7 @@ FIXTURES = Path(__file__).resolve().parent / "fixtures" / "rdr229_completion_sta
 #: Every key the engine's field carries; the module reads each of them, and a key the engine adds that is not here fails the shape test.
 FIELD_KEYS = {
     "gate1", "gate2", "gate3", "gates_holding", "gates_total", "summary", "gate3_why", "gate3_latched", "id_index_invalid",
-    "gate3_latch_pci_off", "labels_total", "labels_incomplete", "checks_missing", "validate_waits", "rename_missing",
+    "gate3_latch_pci_off", "labels_total", "labels_incomplete", "checks_missing", "validate_waits", "rename_missing", "p41",
 }
 
 #: A number in front of what it counts: the shape of every tenant count the old status text carried.
