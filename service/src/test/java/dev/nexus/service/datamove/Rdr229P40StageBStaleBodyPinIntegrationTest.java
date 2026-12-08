@@ -76,7 +76,9 @@ class Rdr229P40StageBStaleBodyPinIntegrationTest {
             DSLContext ctx = DSL.using(su, SQLDialect.POSTGRES);
             Map<Shape, Integer> counts = new LinkedHashMap<>();
             List<String> failures = new ArrayList<>();
-            for (Shape shape : Shape.values()) {
+            // The two shapes stage B pins, named: Shape.values() also holds POST4 (added for restore-ids, ed1e729707), which this pin never
+            // covered and has no pin file for. Iterating it read the missing post4 pin (develop red c64a0baa66).
+            for (Shape shape : List.of(Shape.POST2, Shape.POST5)) {
                 Rdr229PostDropSchemaFixture.applyShapeOnly(shape, su);
                 Map<String, Pin> actual = inventory(ctx);
                 counts.put(shape, actual.size());
