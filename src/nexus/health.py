@@ -10485,14 +10485,18 @@ _REEMBED_STATUS_COMMAND = "nx collection re-embed --status"
 
 
 def _reembed_job_summary(job: dict) -> str:
+    from nexus.reembed_job import source_shown  # noqa: PLC0415 — deferred to avoid import cycle / CLI startup cost
+
     return (
-        f"{job.get('job_id')} {job.get('source_collection')} -> {job.get('target_collection')} "
+        f"{job.get('job_id')} {source_shown(job)} -> {job.get('target_collection')} "
         f"(moved {job.get('documents_moved', 0)}, skipped {job.get('documents_skipped', 0)})"
     )
 
 
 def _reembed_failed_fixes(job: dict) -> list[str]:
-    job_id, source = job.get("job_id"), job.get("source_collection")
+    from nexus.reembed_job import source_shown  # noqa: PLC0415 — deferred to avoid import cycle / CLI startup cost
+
+    job_id, source = job.get("job_id"), source_shown(job)
     release = f"nx collection re-embed --abort {job_id}  (releases {source}; moved documents stay moved)"
     reason = job.get("failure_reason")
     if reason == "profile_changed":

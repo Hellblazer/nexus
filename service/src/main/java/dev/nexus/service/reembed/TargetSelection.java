@@ -290,15 +290,20 @@ public final class TargetSelection {
         return null;
     }
 
-    /** The 409 reason when {@link #foreignOrigin} finds a job: names the source, the target and the other source. */
+    /**
+     * The 409 reason when {@link #foreignOrigin} finds a job: names the source, the target and the other source. The other source is shown by the label
+     * the job recorded when it started and marked deleted (8.7.1, {@link Job#sourceLabel}), else as the job's {@code sourceCollection}; the match that
+     * found the job already ran on {@code sourceCollection} and this text only displays it.
+     */
     public static String foreignOriginReason(String source, String target, Job origin) {
-        return "the job log shows another source collection, " + origin.sourceCollection() + ", was re-embedded into "
+        String other = origin.sourceLabel() == null ? origin.sourceCollection() : origin.sourceLabel() + " (deleted)";
+        return "the job log shows another source collection, " + other + ", was re-embedded into "
             + "target " + target + " (job " + origin.jobId() + ", " + origin.state() + ", "
             + origin.documentsMoved() + " document(s) moved) from a source with this source's embedding model, so "
-            + source + " would be moved into a target that " + origin.sourceCollection() + " already filled. "
+            + source + " would be moved into a target that " + other + " already filled. "
             + ownerExit(source + " is re-owned, which gives it a different target tuple (re-owning "
-                + origin.sourceCollection() + " does not take its documents out of the target, and "
-                + origin.sourceCollection() + " may be an earlier version of " + source + ")");
+                + other + " does not take its documents out of the target, and "
+                + other + " may be an earlier version of " + source + ")");
     }
 
     /** A job in a lock state whose source is the candidate target: its id and state, to name in a refusal. */

@@ -487,6 +487,25 @@ class TargetSelectionTest {
             .doesNotContain("superseded");
     }
 
+    /**
+     * 8.7.1: the other source of a foreign-origin 409 is shown by the label its job recorded, marked deleted, not by the "(deleted collection N)"
+     * stand-in; the match itself still runs on the stand-in (a re-taken label must not read as the old source).
+     */
+    @Test
+    void theForeignOriginReasonShowsTheRecordedLabel_andTheMatchStillRunsOnTheStandIn() {
+        String standIn = "(deleted collection 77)";
+        Job gone = new Job(UUID.randomUUID(), standIn, TARGET, "done", "deleted", "", 1, null, 3, 0, 0, 0, 0, null,
+            false, false, null, null, null, null, null, 77L, 5L, true, false, VC3, "docs__other__x__v1");
+        assertThat(foreign(List.of(gone), List.of())).as("matched on sourceCollection, as before").isSameAs(gone);
+        String reason = TargetSelection.foreignOriginReason(SOURCE, TARGET, gone);
+        assertThat(reason).contains("docs__other__x__v1 (deleted)").doesNotContain("deleted collection").doesNotContain(standIn)
+            .contains("re-owning docs__other__x__v1 (deleted) does not take its documents out of the target");
+
+        Job unrecorded = new Job(UUID.randomUUID(), standIn, TARGET, "done", "deleted", "", 1, null, 3, 0, 0, 0, 0, null,
+            false, false, null, null, null, null, null, 77L, 5L, true, false, VC3, null);
+        assertThat(TargetSelection.foreignOriginReason(SOURCE, TARGET, unrecorded)).as("no recorded label: the stand-in, as before").contains(standIn);
+    }
+
     // ---- selection: the registry id breaks a tie at one version (RDR-229 P3.8) ----
 
     private static CollectionRow withId(String name, String version, String createdAt, Long id) {
