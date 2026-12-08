@@ -171,11 +171,15 @@ DEFAULT_SILENCE_LIMIT_S: float = (
 #:                 upgrade); 211 s with the rung-scan fix e979863a6 (nexus-mjmjl, in conexus 8.1.1)
 #:                 and 209.1 s on develop after 8.1.1                 -> 420 s (twice: host spread
 #:                 about 1.45x, 365 s qwent vs 531 s chas before the fix; the 460-662 s still fails)
+#: 2026-12-07, conexus 8.7.0 / engine 0.1.208: the first `nx upgrade` waits behind the boot floor while the
+#: P4.1 data moves run (ladder Step 3 retries a boot_floor 503 every 5 s). Measured at a 3600 s ceiling on
+#: qwent lab-m: 8.6.0 362 s, 7.99.0 441 s, 8.2.0 442 s, 7.76.0 448 s (140k rows). Sam (T2
+#: nexus/sam-ruling-870-step6e-2026-12-07): every start's ceiling is 600 s.
 #: A None entry makes that start PENDING: never a PASS, only the hang guard bounding it.
 UPGRADE_CEILINGS_S: dict[str, float | None] = {
-    "newest-below": 120.0,
-    "last-7x": 120.0,
-    "pre-pci": 420.0,
+    "newest-below": 600.0,
+    "last-7x": 600.0,
+    "pre-pci": 600.0,
 }
 UPGRADE_CEILING_PENDING_NOTE: str = (
     "upgrade ceiling PENDING (the start's UPGRADE_CEILINGS_S entry is None: set it from a measurement "

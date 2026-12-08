@@ -91,10 +91,12 @@ def test_the_upgrade_ceiling_is_per_start_and_a_none_entry_is_pending(
 
 
 def test_the_pre_pci_ceiling_is_set_from_the_develop_measurement() -> None:
-    # 2 x the 209-211 s measured with the rung-scan fix; the pre-fix 460-662 s must still fail
-    assert ur.UPGRADE_CEILINGS_S["pre-pci"] == 420.0
-    assert ur.upgrade_ceiling_for("7.76.0") == 420.0
-    assert ur.UPGRADE_CEILINGS_S["pre-pci"] < 460.0
+    # was 2 x the 209-211 s measured with the rung-scan fix (420 s); 600 s since Sam's 2026-12-07 ruling
+    assert ur.UPGRADE_CEILINGS_S["pre-pci"] == 600.0
+    assert ur.upgrade_ceiling_for("7.76.0") == 600.0
+    # Sam 2026-12-07 (nexus/sam-ruling-870-step6e-2026-12-07): 600 s for engine 0.1.208's boot-floor wait.
+    # It no longer sits below the pre-rung-scan-fix 460-662 s, so 6e stops catching that regression (nexus-mjmjl).
+    assert ur.UPGRADE_CEILINGS_S["pre-pci"] == 600.0
 
 
 # --- one start's verdict and the gate's last line ----------------------------------------------------

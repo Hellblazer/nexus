@@ -83,7 +83,7 @@ def test_the_step_names_the_gate_line_and_the_exit_codes() -> None:
 
 def test_the_step_states_the_pre_pci_ceiling_and_what_it_rests_on() -> None:
     step = _step()
-    assert "`nx upgrade` from 7.76.0: 420 s" in step
+    assert "`nx upgrade` from 7.76.0: 600 s" in step
     assert "209 to 211 s" in step and "460 to 662 s" in step
     assert "nexus-mjmjl" in step and "conexus 8.1.1" in step
     assert "twice the measurement" in step and "still fails" in step
@@ -158,12 +158,12 @@ def test_every_driver_limit_is_in_the_step_text_and_sams_values_are_pinned() -> 
     for name, (value, phrase) in limits.items():
         assert value is not None, name
         assert phrase.format(f"{value:g}") in step, (name, value, phrase)
-    # Sam's accepted values, 2026-11-10 (relayed by halcyon)
+    # Sam's accepted values, 2026-11-10 (relayed by halcyon); nx upgrade ceilings 600 s, Sam 2026-12-07 (engine 0.1.208)
     assert {name: value for name, (value, _) in limits.items()} == {
         "silence": 10.0,
-        "newest-below": 120.0,
-        "last-7x": 120.0,
-        "pre-pci": 420.0,
+        "newest-below": 600.0,
+        "last-7x": 600.0,
+        "pre-pci": 600.0,
         "doctor": 60.0,
         "search": 30.0,
         "package": 120.0,
