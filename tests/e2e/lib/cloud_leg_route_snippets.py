@@ -667,6 +667,23 @@ print(json.dumps(IdentityClient.from_config().bind("@identity@", "end", int("@ge
 """
 
 
+#: nexus-hczdo.2.1 (RDR-253, Sam 2026-12-08): the data credential's `gone`. The probe sends the bound session's own token with a verdict
+#: for an identity that does not exist, so it records nothing: an engine that admits the route answers 404 `unknown_identity`, and one that
+#: does not answers a data credential 403 `forbidden` (the tenant credential, which drops the token, answers 404 on either engine).
+IDENTITY_GONE_PROBE = r"""
+import json, os
+from pathlib import Path
+from nexus.identity.bind_client import IdentityApiError, IdentityClient
+from nexus.identity.token_file import read_token_file
+token = read_token_file(Path(os.environ["NX_IDENTITY_TOKEN"]))
+try:
+    IdentityClient.from_config().gone("i999999999999", 1, {"host": "cloud-leg-probe", "pid": 1, "started_at": 1}, token=token)
+    print(json.dumps({"status": 200}))
+except IdentityApiError as exc:
+    print(json.dumps({"status": exc.status, "code": exc.code}))
+"""
+
+
 #: RDR-229 R7 (nexus-p2m1x.25): the 27 read routes that refuse a label-addressed read of a retired collection with no live successor. The leg
 #: cannot make that tombstone (it would delete a collection's successor in the cloud), so the probe is the one request it CAN send to each route: a
 #: read that names a label no registry row has. The route boundary must let that through to the handler (the guard refuses only a retired label), so
