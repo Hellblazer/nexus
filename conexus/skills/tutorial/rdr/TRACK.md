@@ -68,7 +68,7 @@ A real critic or RDR-skill run is an agent whose own instructions allow more. It
 
 ## Paid steps
 
-Each paid step has its own yes, in every storage mode. On a first pass the only paid step is the gate critic, and the other steps take their default.
+Each paid step has its own yes, in every storage mode. On a first pass the only paid step that runs by default is the gate critic. Lesson 5 asks the opt-in for the fix check and the re-gate, and the default is no.
 
 | Step | Default on a first pass | Paid if the learner opts in | Runs if opted in |
 | --- | --- | --- | --- |

@@ -47,4 +47,6 @@ it is until moved back deliberately.
 
 ONE PATH PER BULLET, on the bullet's FIRST line.
 
+- `conexus/skills/tutorial/rdr/TRACK.md`: the paid-steps sentence now says the gate critic is the only paid step that runs by default, and that lesson 5 asks the opt-in for the fix check and the re-gate (nexus-c3y18.15.13)
+
 ## Deferred to the next client release
