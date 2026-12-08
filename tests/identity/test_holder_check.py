@@ -84,6 +84,20 @@ def test_an_unreadable_registry_file_is_unknown_whatever_the_process_says(procs:
     assert probe_registry_entry(501, procs.sessions_dir) == (None, REGISTRY_ABSENT)
 
 
+def test_a_present_file_without_an_integer_started_at_is_unknown_not_a_restart(procs: FakeProcesses) -> None:
+    """A schema drift or a torn write that leaves ``{}`` must not read as "now has startedAt None, restarted": the holder is
+    unknown while its pid runs, and a file with a different INTEGER startedAt is still the restart signal."""
+    path = procs.sessions_dir / "500.json"
+    procs.procs[500] = T0
+    for body in ("{}", '{"pid": 500, "sessionId": "x"}', '{"pid": 500, "startedAt": "500000"}', '{"pid": 500, "startedAt": null}'):
+        path.write_text(body, encoding="utf-8")
+        assert check_holder(_holder(), procs=procs).state == UNKNOWN, body
+        assert probe_registry_entry(500, procs.sessions_dir) == (None, REGISTRY_UNREADABLE), body
+    path.write_text('{"pid": 500, "startedAt": 777000}', encoding="utf-8")
+    verdict = check_holder(_holder(started_at=500_000), procs=procs)
+    assert verdict.state == GONE and "restarted" in verdict.reason
+
+
 def test_a_crashed_holder_leaves_its_file_and_is_still_gone(procs: FakeProcesses) -> None:
     """A crashed process leaves its registry file behind; the pid probe, not file presence, decides."""
     procs.start(500, T0, started_at=500_000)
