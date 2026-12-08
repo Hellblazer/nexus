@@ -354,6 +354,31 @@ public final class IdentityRepository {
             Map.of("state", rec.getState(), "generation", rec.getGeneration()));
     }
 
+    /** The extra conditions of a {@code gone} verdict from the data credential; see {@link #gone(String, String, Integer, IdentityEvidence.Process, String)}. */
+    private static void requireDataGone(IdentityRecordsRecord rec, String callerHost, IdentityEvidence.Process verdict,
+                                        java.time.OffsetDateTime now) {
+        if (!callerHost.equals(verdict.host()) || !callerHost.equals(rec.getHolderHost())) {
+            throw new IdentityException(403, "other_host",
+                "a data credential records a holder gone only from the host the holder ran on; the caller's identity is held"
+                    + " on " + callerHost + ", the holder on " + rec.getHolderHost(),
+                Map.of("caller_host", callerHost, "holder_host", String.valueOf(rec.getHolderHost())));
+        }
+        if (!"lapsed".equals(rec.getState())) {
+            throw new IdentityException(409, "not_lapsed",
+                "the identity is " + rec.getState() + ": a data credential records gone only for a lapsed holder",
+                Map.of("state", rec.getState(), "generation", rec.getGeneration()));
+        }
+        java.time.OffsetDateTime reserved = IdentityRows.reservedUntil(rec);
+        if (reserved == null || now.isBefore(reserved)) {
+            Map<String, Object> d = new LinkedHashMap<>();
+            d.put("state", rec.getState());
+            d.put("generation", rec.getGeneration());
+            d.put("reserved_until", IdentityRows.str(reserved));
+            throw new IdentityException(409, "still_reserved",
+                "the holder's reservation has not passed; it may still renew", d);
+        }
+    }
+
     private static IdentityException mismatch(IdentityRecordsRecord rec) {
         Map<String, Object> d = new LinkedHashMap<>();
         d.put("state", rec.getState());
@@ -614,6 +639,19 @@ public final class IdentityRepository {
      */
     public Map<String, Object> gone(String tenant, String id, Integer expectedGeneration,
                                     IdentityEvidence.Process verdict) {
+        return gone(tenant, id, expectedGeneration, verdict, null);
+    }
+
+    /**
+     * As {@link #gone(String, String, Integer, IdentityEvidence.Process)}, for a verdict that comes from the data
+     * credential (RDR-253 amendment, Sam 2026-12-08, ask i256-gone-scope option 1). {@code dataCallerHost} is the host
+     * the calling session's own identity holds on (null for the tenant credential, which adds nothing). The same
+     * compare-and-set runs, and then the verdict must come from that host ({@code 403 other_host}), the target must
+     * be {@code lapsed} ({@code 409 not_lapsed}) and its 10-minute reservation must have passed
+     * ({@code 409 still_reserved}): a holder that may still wake and renew is not recorded gone from a data credential.
+     */
+    public Map<String, Object> gone(String tenant, String id, Integer expectedGeneration,
+                                    IdentityEvidence.Process verdict, String dataCallerHost) {
         requireId(id);
         if (expectedGeneration == null) {
             throw new IdentityException(400, "missing_generation", "expected_generation is required");
@@ -633,6 +671,9 @@ public final class IdentityRepository {
             }
             if (!verdict.sameAs(IdentityRows.holder(rec))) {
                 throw mismatch(rec);
+            }
+            if (dataCallerHost != null) {
+                requireDataGone(rec, dataCallerHost, verdict, now);
             }
             boolean recorded = rec.getGoneAt() == null;
             if (recorded) {

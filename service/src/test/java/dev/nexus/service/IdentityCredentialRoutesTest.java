@@ -32,8 +32,9 @@ import static org.assertj.core.api.Assertions.assertThat;
  * through the real {@link NexusService} (the auth filter and the real token scopes). The hook, {@code nx identity}
  * and the dispatcher hold the tenant credential; the MCP server holds the data credential and may renew, refresh,
  * end, send the fork row, make the pending bind and keep memberships, and (RDR-253 amendment, Sam 2026-11-19) create
- * a seat, promote or delegate for the identity its own token names (IdentityDataSelfServiceTest). Purge, rename and the
- * {@code gone} verdict are tenant-only, a data credential may not send take-over, release or clear, and a mint or
+ * a seat, promote or delegate for the identity its own token names (IdentityDataSelfServiceTest), and (Sam 2026-12-08,
+ * ask i256-gone-scope option 1) record the {@code gone} verdict of a lapsed holder on its own host (IdentityGoneRouteTest).
+ * Purge and rename are tenant-only, a data credential may not send take-over, release or clear, and a mint or
  * board-ci credential reaches none of it.
  */
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
@@ -133,8 +134,10 @@ class IdentityCredentialRoutesTest {
         p.add(new Probe("delegated", "POST", "/delegated", Map.of("parent", "i999999", "bind", bind), true));
         p.add(new Probe("rename", "POST", "/rename", Map.of("old", "nobody", "new", "somebody"), false));
         p.add(new Probe("promote", "POST", "/i999999/promote", Map.of("name", "x"), true));
+        // RDR-253 amendment (Sam 2026-12-08, ask i256-gone-scope option 1): the data credential reaches gone only, and
+        // the handler fences it with a live identity token (with none: 403 identity_token_required, admitted).
         p.add(new Probe("gone", "POST", "/i999999/gone", Map.of("expected_generation", 1,
-            "holder_gone", Map.of("host", "h1", "pid", 1, "started_at", 1)), false));
+            "holder_gone", Map.of("host", "h1", "pid", 1, "started_at", 1)), true));
         p.add(new Probe("purge", "POST", "/i999999/purge", Map.of("operator", true), false));
         for (String event : new String[] {"takeover", "release", "clear"}) {
             Map<String, Object> b = new LinkedHashMap<>(bind);
