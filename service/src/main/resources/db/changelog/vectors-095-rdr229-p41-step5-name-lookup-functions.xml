@@ -9,7 +9,7 @@
     taxonomy_coverage_counts_{384,768,1024}, taxonomy_unassigned_chashes_{384,768,1024}, gc_quarantine_orphans, gc_quarantine_orphans_bounded, gc_quarantine_orphans_floored,
     gc_restore_rereferenced, gc_restore_rereferenced_bounded, quarantine_restore_chunks, reaper_quarantine_chunks, catalog_reconcile_commit, catalog_collection_doc_owner and the trigger function catalog_collections_owner_from_docs (which gains a NEW.superseded_by_id IS NULL guard:
     a tombstone's UPDATE of owner_id or content_type would otherwise take the live row's owner).
-    NOT HERE: reaper_expire_quarantine, reaper_expire_client_quarantine, gc_expire_quarantine and gc_expire_quarantine_bounded (A5 D2 rewrites those; until it does they are still unqualified label lookups, and this changeset does not make a label safe to reuse for them). The 44 functions step 5 drops need no rewrite.
+    NOT HERE: reaper_expire_quarantine, reaper_expire_client_quarantine, gc_expire_quarantine and gc_expire_quarantine_bounded (A5 D2 rewrote those, 149f413c71, in the drop move's on_complete, so they are not part of this set). The 44 functions step 5 drops need no rewrite.
     The already-safe functions (a live-first ORDER BY or a by-id read: quarantine_reattach_plan, manifest_admits_chunk, chunk_is_reapable, the *_by_id searches, text_gate*) and the six views are
     recorded in service/src/test/resources/rdr229/p41-step5-name-lookup-census.tsv.
 

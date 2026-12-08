@@ -146,7 +146,7 @@ class Rdr229P41Step5NameLookupChangesetIntegrationTest {
         assertThat(changed).as("the functions whose body this boot changed").isEqualTo(expected);
         assertThat(expected).as("non-vacuity").hasSize(22);
         for (String a5 : List.of("reaper_expire_quarantine", "reaper_expire_client_quarantine", "gc_expire_quarantine", "gc_expire_quarantine_bounded")) {
-            assertThat(changed).as("A5 D2 owns %s", a5).doesNotContain(a5);
+            assertThat(changed).as("A5 D2 rewrote %s, not this changeset", a5).doesNotContain(a5);
         }
         assertThat(after.keySet()).as("the changeset created no function").isSubsetOf(before.keySet());
     }

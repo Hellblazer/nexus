@@ -2,8 +2,8 @@
 # Source: a booted post-step-5 schema (the real drop on_complete, the POST2 shape, one boot of the real changelog tree) on chas, Phase F tree, 2026-12-06: 77 functions and 6 views.
 # Owner: marlowe (Phase F). Incident: bob's F review, 2026-12-06: step 5 lets a tombstone and a live row share a label, and 22 live functions looked the registry up by label with no live predicate
 # (a plpgsql SELECT INTO takes the first heap row; a scalar subselect raises SQLSTATE 21000). Pinned in REPORT MODE by Rdr229P41Step5NameLookupChangesetIntegrationTest: a drift prints, never fails;
-# the 22 rewritten bodies and the four A5 ones are asserted hard elsewhere. A new function that names the registry fails nothing: it is a line to add here with its verdict.
-# Verdicts: REWRITTEN (vectors-095-rdr229-p41-step5-name-lookup-functions, live-first; doc_owner reads the live row only; the owner-from-docs trigger function skips a retired row); A5-OWNED (A5 D2 rewrites the reaper and gc expiry functions, not this changeset);
+# the 22 rewritten bodies and the four A5 D2 ones are asserted hard elsewhere. A new function that names the registry fails nothing: it is a line to add here with its verdict.
+# Verdicts: REWRITTEN (vectors-095-rdr229-p41-step5-name-lookup-functions, live-first; doc_owner reads the live row only; the owner-from-docs trigger function skips a retired row); A5-REWRITTEN (A5 D2, 149f413c71, rewrote the reaper and gc expiry functions in the drop move's on_complete, so they read the live row first; not this changeset);
 # SAFE-LIVE-FIRST (every label lookup already orders the live row first); SAFE-NO-LABEL-LOOKUP (reads the registry by id, or counts it, and never resolves a label to a row);
 # SAFE-BY-ID (a view that joins the registry by collection_id); GROUP-KEY-LABEL-A5 (a view that joins the registry by id but GROUPS BY cc.name, so a tombstone and a live row of one label merge into one group:
 # NOT cleared, it is one of the group-key label merges A5 lists as condition 6 and A5 owns). Columns: kind TAB identity TAB verdict; a function identity is name(identity arguments) as pg_get_function_identity_arguments prints it.
@@ -26,8 +26,8 @@ fn	cross_preview_1024(p_collection text, p_chashes text[], p_embedding_model tex
 fn	cross_preview_384(p_collection text, p_chashes text[], p_embedding_model text, p_tenant text)	REWRITTEN
 fn	cross_preview_768(p_collection text, p_chashes text[], p_embedding_model text, p_tenant text)	REWRITTEN
 fn	data_move_on_complete_validates(p_sql text, p_schema text, p_table text)	SAFE-NO-LABEL-LOOKUP
-fn	gc_expire_quarantine(dim integer, p_tenant_id text, p_quarantine_collection text, p_origin_collection text, p_cutoff text, p_floor_fraction double precision, p_floor_min_chunks integer, p_force boolean)	A5-OWNED
-fn	gc_expire_quarantine_bounded(dim integer, p_tenant_id text, p_quarantine_collection text, p_origin_collection text, p_cutoff text, p_floor_fraction double precision, p_floor_min_chunks integer, p_force boolean, p_row_limit integer, p_count_refused boolean)	A5-OWNED
+fn	gc_expire_quarantine(dim integer, p_tenant_id text, p_quarantine_collection text, p_origin_collection text, p_cutoff text, p_floor_fraction double precision, p_floor_min_chunks integer, p_force boolean)	A5-REWRITTEN
+fn	gc_expire_quarantine_bounded(dim integer, p_tenant_id text, p_quarantine_collection text, p_origin_collection text, p_cutoff text, p_floor_fraction double precision, p_floor_min_chunks integer, p_force boolean, p_row_limit integer, p_count_refused boolean)	A5-REWRITTEN
 fn	gc_quarantine_orphans(dim integer, p_tenant_id text, p_collection text, p_quarantine_collection text, p_quarantined_at text, p_sample_limit integer)	REWRITTEN
 fn	gc_quarantine_orphans_bounded(dim integer, p_tenant_id text, p_collection text, p_quarantine_collection text, p_quarantined_at text, p_sample_limit integer, p_row_limit integer)	REWRITTEN
 fn	gc_quarantine_orphans_floored(dim integer, p_tenant_id text, p_collection text, p_quarantine_collection text, p_quarantined_at text, p_sample_limit integer, p_row_limit integer, p_floor_fraction double precision, p_floor_min_chunks integer, p_force boolean, p_quarantine_expires_at text)	REWRITTEN
@@ -44,8 +44,8 @@ fn	plain_search_768_by_id(p_query nexus.vector, p_collection_ids bigint[], p_whe
 fn	quarantine_reattach_plan(p_tenant_id text, p_origin_collection text, p_quarantine_collection text, p_chashes text[], p_from_quarantine boolean)	SAFE-LIVE-FIRST
 fn	quarantine_restore_chunks(p_tenant_id text, p_origin_collection text, p_quarantine_collection text, p_chashes text[], p_actor text, p_source_audit_id bigint, p_dry_run boolean, p_reattach boolean)	REWRITTEN
 fn	rdr229_restamp(p_table text)	SAFE-NO-LABEL-LOOKUP
-fn	reaper_expire_client_quarantine(p_tenant_id text, p_quarantine_collection text, p_origin_collection text, p_cutoff text, p_row_limit integer)	A5-OWNED
-fn	reaper_expire_quarantine(p_tenant_id text, p_quarantine_collection text, p_origin_collection text, p_cutoff text, p_row_limit integer)	A5-OWNED
+fn	reaper_expire_client_quarantine(p_tenant_id text, p_quarantine_collection text, p_origin_collection text, p_cutoff text, p_row_limit integer)	A5-REWRITTEN
+fn	reaper_expire_quarantine(p_tenant_id text, p_quarantine_collection text, p_origin_collection text, p_cutoff text, p_row_limit integer)	A5-REWRITTEN
 fn	reaper_quarantine_chunks(p_tenant_id text, p_collection text, p_quarantine_collection text, p_quarantined_at text, p_row_limit integer, p_grace interval, p_floor_fraction double precision, p_floor_min_chunks integer, p_dry_run boolean)	REWRITTEN
 fn	search_aspect_scoped_1024_by_id(p_query nexus.vector, p_collection_ids bigint[], p_field text, p_pattern text, p_min_confidence double precision, p_where jsonb, p_manifest_where jsonb, p_manifest_path text, p_n integer, p_embedding_model text, p_tenant text, p_exclude_sensitive boolean)	SAFE-NO-LABEL-LOOKUP
 fn	search_aspect_scoped_384_by_id(p_query nexus.vector, p_collection_ids bigint[], p_field text, p_pattern text, p_min_confidence double precision, p_where jsonb, p_manifest_where jsonb, p_manifest_path text, p_n integer, p_embedding_model text, p_tenant text, p_exclude_sensitive boolean)	SAFE-NO-LABEL-LOOKUP
