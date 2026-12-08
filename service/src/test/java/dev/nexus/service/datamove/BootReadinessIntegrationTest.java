@@ -179,4 +179,18 @@ class BootReadinessIntegrationTest {
         }
         assertThat(read(LATCHED).ready()).as("released, it reads again").isTrue();
     }
+
+    /** The boot read must not write (it adds no WAL and takes no lock a migration holds): the session is read-only at the server and bounded. */
+    @Test
+    void theBootReadSessionIsReadOnlyAndBounded_aWriteOnItIsRefused() {
+        registerDropMove(false);
+        try (var s = BootReadiness.openSession(admin)) {
+            org.assertj.core.api.Assertions.assertThatThrownBy(() -> s.ctx().update(MOVES)
+                    .set(DSL.field(DSL.name("completed_at"), SQLDataType.TIMESTAMPWITHTIMEZONE), OffsetDateTime.now()).execute())
+                .as("a write on the boot read's session").hasMessageContaining("read-only");
+            assertThat(s.ctx().select(DSL.function("current_setting", String.class, DSL.val("lock_timeout"))).fetchOne(0, String.class)).isEqualTo("2s");
+            assertThat(s.ctx().select(DSL.function("current_setting", String.class, DSL.val("statement_timeout"))).fetchOne(0, String.class)).isEqualTo("2s");
+        }
+        assertThat(ctx.fetchCount(MOVES, DSL.field(DSL.name("completed_at")).isNotNull())).as("and nothing was written").isZero();
+    }
 }
