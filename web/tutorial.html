@@ -314,17 +314,17 @@ next: 2</pre></details>
 <!-- ============ 5 ============ -->
 <section class="lesson" id="l5">
 <div class="lhead"><span class="lnum">5</span><h2>Work through the nexus lessons</h2></div>
-<p class="why">Each nexus lesson leaves you with one skill that you used on your own machine. Every lesson ends by offering its Undo, so you can remove what it made before you go on. Each step that starts an agent asks for its own yes first, and a yes to one run does not cover another.</p>
+<p class="why">Each nexus lesson leaves you with one skill that you used on your own machine. Every lesson ends by offering its Undo, so you can remove what it made before you go on. Each agent run asks for its own yes first, and a yes to one run does not cover another.</p>
 
 <div class="tbl"><table>
 <tr><th>#</th><th>Lesson</th><th>What you do</th><th>Costs</th></tr>
 <tr><td>1</td><td>Setup check and the three tiers</td><td>Read your settings and your collections, and learn what T1, T2 and T3 are for.</td><td>None.</td></tr>
-<tr><td>2</td><td>Memory in practice</td><td>Write one short note to all three tiers, and find it again in each.</td><td>None in the default mode. With a Voyage key, the write and the search in T3 reach Voyage, an outside service, and Claude asks a yes first. A no skips them, and the lesson passes.</td></tr>
-<tr><td>3</td><td>Agents and a shared brief</td><td>Write a brief to T1, start one agent that reads it, and read the one finding that it writes back.</td><td>One agent run, behind its own yes. A no writes nothing, and Claude offers the lesson again when you continue.</td></tr>
+<tr><td>2</td><td>Memory in practice</td><td>Write one short note to all three tiers, and find it again in each.</td><td>None in the default mode. With a Voyage key and a Voyage collection, the write and the search in T3 reach Voyage, an outside service, and Claude asks a yes first. A no skips them, and the lesson passes.</td></tr>
+<tr><td>3</td><td>Agents and a shared brief</td><td>Write a brief to T1, start one agent that reads it, and read the one finding that it writes back.</td><td>One agent run, behind its own yes. A no writes nothing, and Claude offers the lesson again the next time you start the tutorial.</td></tr>
 <tr><td>4</td><td>A second session and mail</td><td>Send a message to your own mailbox, claim it, and acknowledge it.</td><td>None.</td></tr>
 <tr><td>5</td><td>The board and asks</td><td>Write a practice question for the user on the threads board, and answer it with <code>nx ask answer</code>.</td><td>None.</td></tr>
 <tr><td>6</td><td>Guardrails</td><td>Make a throwaway git repository, and see a project setting tighten the git rules that agents follow.</td><td>None.</td></tr>
-<tr><td>7</td><td>Review discipline</td><td>State what you expect, then ask two reviewer agents to review a small change that has one planted defect.</td><td>Two agent runs. One question asks a yes for each. A no writes nothing, and Claude offers the lesson again.</td></tr>
+<tr><td>7</td><td>Review discipline</td><td>State what you expect, then ask two reviewer agents to review a small change that has one planted defect.</td><td>Two agent runs. One question asks a yes for each. A no writes nothing, and Claude offers the lesson again the next time you start the tutorial.</td></tr>
 <tr><td>8</td><td>Team lessons</td><td>Write two lessons for your team in a throwaway repository, and list them. One is skipped because it has no Check.</td><td>None. Each command of a team lesson asks a yes.</td></tr>
 </table></div>
 <p>The Costs column describes the default mode. The appendix explains what else leaves your machine in the other storage modes.</p>
@@ -392,7 +392,7 @@ The tutorial will pick lesson 1b.</pre></details>
 <tr><td>2</td><td>Research with a record</td><td>Run a small spike on a helper program, and record two findings, one verified and one only assumed.</td><td>None.</td></tr>
 <tr><td>3</td><td>The gate, round 1</td><td>Read the free gate layers, choose a paid critic or a recorded one, and read a verdict that blocks.</td><td>One critic run, behind its own yes. A no reads a recorded critique, and the lesson passes.</td></tr>
 <tr><td>4</td><td>Fix before editing</td><td>Record the evidence first, make the one-line fix to the flaw, and commit it.</td><td>None.</td></tr>
-<tr><td>5</td><td>Fix check and re-gate</td><td>Learn the three-run fix check, see accept refuse a re-gated record that has none, and read a recorded second round.</td><td>You can opt in to the fix check, which is three critic runs, and then to a real re-gate, which is one more. Each run asks again. Two nos take the free path, and the lesson passes.</td></tr>
+<tr><td>5</td><td>Fix check and re-gate</td><td>Learn the three-run fix check, see accept refuse a re-gated record that has none, and read a recorded second round.</td><td>You can opt in to the fix check, which is three critic runs, and then to a real re-gate, which is one more. The re-gate question comes only after a yes to the fix check. A no to the fix check takes the free path, and the lesson passes.</td></tr>
 <tr><td>6</td><td>Accept, on the fixture copy</td><td>On a shipped copy of the RDR, compute the gate verdict, accept it, and see where planning would start.</td><td>None.</td></tr>
 <tr><td>7</td><td>Close as abandoned, then clean up</td><td>Close the copy, compare T3 with your baseline, and remove everything the track made.</td><td>None.</td></tr>
 </table></div>
@@ -458,7 +458,7 @@ No collections found.
 <div class="cmd"><pre>/conexus:tutorial cleanup</pre><button class="copy" type="button">Copy</button></div>
 <div class="cmd"><pre>/conexus:tutorial reset</pre><button class="copy" type="button">Copy</button></div>
 <div class="see">What happens</div>
-<p>Cleanup removes each thing that the note lists, newest first, and keeps the <code>lesson_done:</code> lines so that your progress stays. Reset runs cleanup and then deletes the note, so the next start begins at lesson 1. If a line is still left after cleanup, reset keeps the note and says what remains. Add <code>rdr</code> to act on the RDR track, as in <code>/conexus:tutorial rdr cleanup</code>.</p>
+<p>Cleanup removes each thing that the note lists, newest first, and keeps the <code>lesson_done:</code> lines so that your progress stays. Reset runs cleanup and then deletes the note, so the next start begins at lesson 1. If cleanup could not remove a line other than a mail line, reset keeps the note and says what remains. Add <code>rdr</code> to act on the RDR track, as in <code>/conexus:tutorial rdr cleanup</code>.</p>
 <details class="gloss out"><summary>Cleanup after lesson 1, which made nothing to remove</summary><pre class="out">Cleanup removed nothing, because nothing needed removing.
 
 The progress note has no `created:` lines. Lesson 1 only wrote the note itself, and I didn't run Lesson 2, so there's no sandbox to clear. I made no deletions.
@@ -536,7 +536,7 @@ Error: entry not found — use: nx memory list to see available entries</pre></d
 <tr><td>Local with a Voyage key</td><td>One yes for the writes and searches that reach Voyage, an outside service. Claude also asks again before each such step. If you decline, it skips those steps and asks again at the next start.</td></tr>
 <tr><td>Managed cloud</td><td>One yes up front that covers everything the service stores or searches. If you decline, Claude stops and writes nothing.</td></tr>
 </table></div>
-<p>Every agent run asks its own yes in every mode. Claude also asks again before any other step that reaches Voyage.</p>
+<p>Every agent run asks its own yes in every mode. In local mode with a Voyage key, Claude also asks again before any other step that reaches Voyage. In managed cloud, the yes you gave at the start covers it.</p>
 </div></details>
 
 <details class="gloss" id="progress"><summary>The progress note</summary><div class="pad">
