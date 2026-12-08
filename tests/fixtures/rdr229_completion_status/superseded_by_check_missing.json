@@ -83,7 +83,7 @@
     "p41" : {
       "drop_move_complete" : false,
       "restart_can_help" : true,
-      "missing" : [ "rdr229-p41-step4-canary_query_ring", "rdr229-p41-step4-catalog_documents", "rdr229-p41-step4-chash_remap", "rdr229-p41-step4-document_aspects", "rdr229-p41-step4-document_highlights", "rdr229-p41-step4-pdf_pipeline", "rdr229-p41-step4-reembed_jobs", "rdr229-p41-step4-taxonomy_centroids", "rdr229-p41-step4-taxonomy_meta", "rdr229-p41-step4-topics", "rdr229-p41-step5-catalog_collections" ]
+      "missing" : [ "rdr229-p41-step4-canary_query_ring", "rdr229-p41-step4-catalog_documents", "rdr229-p41-step4-chash_remap", "rdr229-p41-step4-document_aspects", "rdr229-p41-step4-document_highlights", "rdr229-p41-step4-pdf_pipeline", "rdr229-p41-step4-reembed_jobs", "rdr229-p41-step4-taxonomy_centroids", "rdr229-p41-step4-taxonomy_meta", "rdr229-p41-step4-topics", "rdr229-p41-step5-catalog_collections", "rdr229-p41-step5-name-lookup-functions" ]
     }
   }
 }
