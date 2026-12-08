@@ -315,6 +315,9 @@ final class TenantKeyedStateTables {
             + "its response; nothing keeps it between requests");
         notKeyed.put("ImportLabelRefusals.byName", "the labels one import call refused, by label, built inside that "
             + "call and dropped with it; nothing keeps it between requests");
+        notKeyed.put("ImportLabelRefusals.byState", "the (label, state) rows one import call refused as duplicates, built "
+            + "inside that call (an instance field of one attempt's ImportLabelRefusals, like byName) and dropped with it; "
+            + "nothing keeps it between requests (RDR-229 P4.1 restore-ids)");
         notKeyed.put("ChunkConstraintAdmin.TenantProbe.tenant", "a component of one table-wide probe row (the "
             + "tenant name beside its counts), built for that request and dropped with its response");
         for (String f : List.of("ChunkKeyPlan.allowed", "ChunkKeyPlan.rowKeys", "ChunkKeyPlan.bypassPrefixes",
