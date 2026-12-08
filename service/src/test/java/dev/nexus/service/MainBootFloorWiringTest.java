@@ -40,6 +40,24 @@ class MainBootFloorWiringTest {
         assertThat(main).as("completionRef is set where the check is built, after the listener").contains("completionRef.set(completionCheck);");
     }
 
+    /**
+     * nexus-p2m1x.34: the readiness read the floor's first answer rests on happens before the listener binds, beside the gate 3 latch read, and its result
+     * reaches the one place the completion check is built. Dropping either end compiles and stays green (the floor is then closed until the first sample,
+     * 36 s on a restored catalog), so it is pinned on the text.
+     */
+    @Test
+    void theBootReadinessIsReadBeforeTheListener_andReachesTheCheckThroughAtBoot() throws Exception {
+        String main = code("Main.java");
+        int latch = main.indexOf("Gate3Latch.readAtBoot(adminConnection)");
+        int read = main.indexOf("BootReadiness.readAtBoot(adminConnection, gate3Latch)");
+        int start = main.indexOf("service.start();");
+        assertThat(read).as("Main reads the readiness at boot, over the latch it just read").isPositive();
+        assertThat(read).as("after the latch read (it reads only a latched install) and before service.start()").isGreaterThan(latch).isLessThan(start);
+        assertThat(main).as("handed to the one factory the check is built through")
+            .contains("startCompletionBootWork(bootWork, adminConnection, pciReconciler.gate3Source(), gate3Latch, bootReadiness)")
+            .contains("CompletionCheck.Gate3LatchWriter.IMMEDIATE, gate3Latch, bootReadiness);");
+    }
+
     @Test
     void theFloorFilterFollowsTheAuthFilterOnEveryAuthenticatedContext() throws Exception {
         String service = code("NexusService.java");

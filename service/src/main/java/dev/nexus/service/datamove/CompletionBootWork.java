@@ -165,7 +165,31 @@ public final class CompletionBootWork implements AutoCloseable {
     public static CompletionBootWork atBoot(BootWorkRegistry registry, AdminConnection admin, CompletionCheck.Gate3Source gate3,
                                             java.util.List<java.util.function.Predicate<DSLContext>> gate3Extras,
                                             CompletionCheck.Gate3LatchWriter latchWriter, Gate3Latch bootLatch) {
-        return new CompletionBootWork(registry, admin, CompletionCheck.ReadSet.boot(), gate3, gate3Extras, latchWriter, bootLatch);
+        return atBoot(registry, admin, gate3, gate3Extras, latchWriter, bootLatch, BootReadiness.UNKNOWN);
+    }
+
+    /**
+     * As above, with the readiness {@code Main} read before the listener bound ({@link BootReadiness#readAtBoot}): on a latched install whose boot read
+     * says nothing is awaited, the readiness is NONE from the first request and the floor does not wait for the first sample ({@link #seedFromBootRead}).
+     */
+    public static CompletionBootWork atBoot(BootWorkRegistry registry, AdminConnection admin, CompletionCheck.Gate3Source gate3,
+                                            java.util.List<java.util.function.Predicate<DSLContext>> gate3Extras,
+                                            CompletionCheck.Gate3LatchWriter latchWriter, Gate3Latch bootLatch, BootReadiness bootReadiness) {
+        var work = new CompletionBootWork(registry, admin, CompletionCheck.ReadSet.boot(), gate3, gate3Extras, latchWriter, bootLatch);
+        work.seedFromBootRead(bootLatch, bootReadiness);
+        return work;
+    }
+
+    /**
+     * RDR-229 P4.0 (nexus-p2m1x.34): seeds {@link #readyOnce} from the boot read, which is what a first sample's {@code NONE} would have set: only when
+     * gate 3 has latched, the boot read says nothing is awaited and the id readers are present. Anything else seeds nothing, and the floor waits for the
+     * first sample as before. The facts behind NONE are monotone, so a later sample that reads something missing is believed, as after any NONE sample.
+     */
+    void seedFromBootRead(Gate3Latch bootLatch, BootReadiness bootReadiness) {
+        if (bootLatch.latched() && bootReadiness.ready() && idReadersPresent.getAsBoolean()) {
+            readyOnce = true;
+            logFloorLifted("boot_read");
+        }
     }
 
     /** {@link #atBoot} with no gate 3 source (it cannot hold), no further conditions and the immediate latch writer: what a test of the boot wiring needs. */
@@ -181,6 +205,13 @@ public final class CompletionBootWork implements AutoCloseable {
 
     CompletionBootWork(BootWorkRegistry registry, Reader reader) {
         this(registry, reader, Clock.systemUTC(), null);
+    }
+
+    /** As {@link #CompletionBootWork(BootWorkRegistry, Reader, Clock, Executor)} on an install whose latch {@code bootLatch} says was read at boot: a test of the boot seed. */
+    CompletionBootWork(BootWorkRegistry registry, Reader reader, Clock clock, Executor eventExecutor, Gate3Latch bootLatch) {
+        this(registry, reader, clock, eventExecutor);
+        this.gate3Latched = bootLatch.latched();
+        this.gate3LatchPciOff = bootLatch.pciOff();
     }
 
     /** As above with the clock the safety poll reads and the executor an event's read runs on injected (tests: a fixed clock, a direct executor). */
@@ -314,6 +345,18 @@ public final class CompletionBootWork implements AutoCloseable {
     }
 
     private final AtomicBoolean signalWaitLogged = new AtomicBoolean();
+
+    private final AtomicBoolean floorLiftedLogged = new AtomicBoolean();
+
+    private final AtomicBoolean firstSampleLogged = new AtomicBoolean();
+
+    /** Once per process, the first time the floor holds: how long after the JVM started, and what lifted it ({@code boot_read} or {@code sample}). Never throws. */
+    private void logFloorLifted(String source) {
+        if (floorLiftedLogged.compareAndSet(false, true)) {
+            log.info("event=boot_floor_lifted elapsed_since_start_ms={} source={}",
+                Math.max(0L, Duration.between(CompletionCheck.ENGINE_START, clock.instant()).toMillis()), source);
+        }
+    }
 
     /** Test seam: while set, publish leaves the service's gate 3 signal as it is, so a test can stand in the window the belt closes. */
     private volatile boolean signalHeldForTests;
@@ -497,6 +540,7 @@ public final class CompletionBootWork implements AutoCloseable {
             }
             lastSampleAt = clock.instant();
             CompletionCheck.Result result;
+            long readStarted = System.nanoTime();
             try {
                 result = reader.read();
                 lastError = null;
@@ -518,6 +562,13 @@ public final class CompletionBootWork implements AutoCloseable {
             latest = result;
             if (result.readinessMissing(idReadersPresent.getAsBoolean()) == RenameReadiness.Missing.NONE) {
                 readyOnce = true;   // see the readiness: NONE is monotone
+            }
+            if (firstSampleLogged.compareAndSet(false, true)) {
+                log.info("event=rdr229_completion_first_sample elapsed_ms={} elapsed_since_start_ms={}", (System.nanoTime() - readStarted) / 1_000_000L,
+                    Math.max(0L, Duration.between(CompletionCheck.ENGINE_START, clock.instant()).toMillis()));
+            }
+            if (!floorLiftedLogged.get() && gate3Latched() && readinessOrUnreadable() == RenameReadiness.Missing.NONE) {   // the floor's own two conditions, without its worker-cause read
+                logFloorLifted("sample");
             }
             publishRestartEntry(result);
             long holding = (result.gate1() ? 1 : 0) + (result.gate2() ? 1 : 0) + (result.gate3() ? 1 : 0);
