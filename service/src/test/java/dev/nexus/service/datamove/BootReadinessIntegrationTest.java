@@ -193,4 +193,32 @@ class BootReadinessIntegrationTest {
         }
         assertThat(ctx.fetchCount(MOVES, DSL.field(DSL.name("completed_at")).isNotNull())).as("and nothing was written").isZero();
     }
+
+    /**
+     * The boot read and the first sample are one rule on one database: readReadiness answers what evaluate(...).readinessMissing answers, in every state a
+     * fixture can reach (drop move absent, open, complete; changesets applied, not applied; the id readers present or not).
+     */
+    @Test
+    void theBootReadAgreesWithTheCompletionChecksReadiness_onTheSameDatabase() {
+        var seen = new java.util.TreeSet<RenameReadiness.Missing>();
+        for (boolean dropMove : new boolean[] {false, true}) {
+            ctx.deleteFrom(MOVES).execute();
+            if (dropMove) {
+                registerDropMove(true);
+            }
+            for (var list : java.util.List.<java.util.function.Supplier<Set<String>>>of(this::applied, () -> Set.of("not-an-applied-changeset"), Set::of)) {
+                for (boolean readers : new boolean[] {true, false}) {
+                    var fromSample = CompletionCheck.evaluate(ctx, new CompletionCheck.ReadSet(java.util.List.of(), java.util.List.of()),
+                        CompletionCheck.Gate3Source.NOT_INSTALLED, CompletionCheck.DIRECT, java.util.List.of(), CompletionCheck.LatchWriter.NONE, list, Set::of)
+                        .readinessMissing(readers);
+                    var fromBootRead = CompletionCheck.readReadiness(ctx, list, Set::of, readers);
+                    assertThat(fromBootRead).as("dropMove=%s readers=%s", dropMove, readers).isEqualTo(fromSample);
+                    seen.add(fromBootRead);
+                }
+            }
+        }
+        assertThat(seen).as("non-vacuity: the states reached cover every answer but unreadable and the empty list")
+            .contains(RenameReadiness.Missing.NONE, RenameReadiness.Missing.NAME_KEY_DROP_MOVE, RenameReadiness.Missing.P35B_RESTART,
+                RenameReadiness.Missing.P35B_LIST_MISSING, RenameReadiness.Missing.P35C_READERS_ABSENT);
+    }
 }
