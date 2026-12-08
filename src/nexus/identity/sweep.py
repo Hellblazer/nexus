@@ -54,8 +54,8 @@ class SweepReport:
     #: lapsed holders a data credential's ``gone`` refused because the 10-minute reservation had not passed (or the lease
     #: had not lapsed): a later sweep records them
     skipped_reserved: int = 0
-    #: holders a data credential's ``gone`` refused as not lapsed (``409 not_lapsed``): their lease is still running, or they
-    #: are ``unleased`` and never lapse, so only the tenant credential records them gone
+    #: leased holders a data credential's ``gone`` refused as not lapsed (``409 not_lapsed``): their lease is still running
+    #: (an ``unleased`` holder never lapses and is recorded on the sweep's own judgement that its process is absent)
     skipped_not_lapsed: int = 0
     #: the sweep ended because the calling session's own identity token is stale (409 ``generation_superseded`` or
     #: ``identity_not_held``, or a 401 for an expired token); ``forbidden`` is set with it
@@ -137,7 +137,7 @@ def sweep_host(client: Any, procs: Processes | Any, *, host: str, own: tuple[int
             if refusal == GONE_WAIT:  # a lapsed holder inside its reservation: a later sweep records it
                 report.skipped_reserved += 1
                 continue
-            if refusal == GONE_NOT_LAPSED:  # its lease is running, or it is unleased: not this credential's to record
+            if refusal == GONE_NOT_LAPSED:  # a leased holder whose lease is running: not this credential's to record
                 report.skipped_not_lapsed += 1
                 continue
             if refusal == GONE_ROW:  # rebound, or already recorded, since the read, or another host's: not ours to mark

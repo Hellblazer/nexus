@@ -80,7 +80,7 @@ GONE_OTHER_HOST_CODE: str = "other_host"
 GONE_STOP = "stop"          # the credential may not record gone (a 403, no token, an older engine): end the sweep quietly
 GONE_STALE = "stale"        # the session's own token no longer holds its seat, or has expired: end the sweep quietly
 GONE_WAIT = "wait"          # a lapsed holder inside its 10-minute reservation: a later sweep records it
-GONE_NOT_LAPSED = "not_lapsed"   # the holder has not lapsed (its lease is running, or it is unleased and never lapses)
+GONE_NOT_LAPSED = "not_lapsed"   # a leased holder has not lapsed: its lease is running
 GONE_ROW = "row"            # this row only: rebound or recorded since the read, or another host's holder
 
 
@@ -415,8 +415,9 @@ class IdentityClient:
 
         The tenant credential records it as it always did. A data credential may too (engine after 0.1.208, Sam
         2026-12-08, ask i256-gone-scope option 1) with *token*, the live identity token of a session on the holder's own
-        host: the holder must be lapsed with its 10-minute reservation passed (``409 not_lapsed``, ``409 still_reserved``),
-        the session's identity must hold its seat (``409 identity_not_held``, ``409 generation_superseded``) and the
+        host: a leased holder must be lapsed with its 10-minute reservation passed (``409 not_lapsed``, ``409 still_reserved``);
+        an ``unleased`` holder never lapses, so the caller's own judgement that its process is absent stands (Sam 2026-12-08,
+        ask unleased-dead-gone option 1) and only the session's own identity is refused (``409 self_target``); the session's identity must hold its seat (``409 identity_not_held``, ``409 generation_superseded``) and the
         verdict must come from that session's host (``403 other_host``). With no token the engine answers ``403
         identity_token_required``; an older engine answers ``403 forbidden`` to a data credential whatever it sends. The
         tenant credential never sends an identity token: it is dropped here, as in :meth:`bind`."""
