@@ -161,11 +161,11 @@ details.gloss>.pad{padding:0 14px 12px}
 <main>
 <div class="topnav"><span class="eyebrow" style="margin:0">Nexus · RDR</span><a href="getting-started.html">← Getting started</a></div>
 <h1>Working with RDRs</h1>
-<p class="lede">An RDR is a decision that you and Claude shape together: the problem, what research found, the options, and the choice. This page follows one RDR from the conversation where it starts to the day you close it.</p>
-<p>Without a record, the reasoning behind the code disappears into chat history. An RDR is that record. You and Claude both read it, change it, and steer by it. When the build proves one wrong, you abandon it and write the next. The chain of RDRs becomes the record of how the work went. <a href="https://github.com/Hellblazer/nexus/blob/main/docs/rdr.md">RDR</a> has the full reasoning.</p>
-<p class="note">Words in <span class="ph">&lt;ORANGE CAPITALS IN ANGLE BRACKETS&gt;</span> are placeholders for your own subject, and the prompts are examples, so your own words work the same. The page uses two ideas from <a href="getting-started.html">Getting started</a>: continuations (<a href="getting-started.html#handoff">lesson 6</a>) and renderings (<a href="getting-started.html#rendering">the appendix</a>).</p>
-<div class="callout rule"><p><strong>How it works.</strong> Both of you steer. You bring the first ideas, direct the research, and edit the RDR yourself. Claude searches and drafts, and it objects when the evidence shows that an idea will not work, whether the idea is yours or its own. Each exchange leaves a finding, a cut, or a changed option in the RDR, and the next exchange starts from there. At acceptance you say "this is what we build against", and at close you say "this is what happened".</p>
-<p><strong>Spend most of your time on research and design.</strong> The plan follows from the design, and the code follows from the plan, so a flaw in the design shows up in the code. Where the design leaves a question open, the planner answers it with its own choice, and you find that choice later in the code. Keep iterating until the design is the one you want built.</p></div>
+<p class="lede">An RDR is a decision you and Claude shape together. It holds the problem, what research found, the options, and the choice. This page follows one RDR from the first conversation to the day you close it.</p>
+<p>Without a record, the reasoning behind the code ends up buried in chat history. An RDR is that record. You and Claude both read it, change it, and steer by it. If the build proves one wrong, you abandon it and write the next. Over time the chain of RDRs shows how the work went. <a href="https://github.com/Hellblazer/nexus/blob/main/docs/rdr.md">RDR</a> has the full reasoning.</p>
+<p class="note">Words in <span class="ph">&lt;ORANGE CAPITALS IN ANGLE BRACKETS&gt;</span> are placeholders for your own subject. The prompts are examples, so use your own words. The page uses two ideas from <a href="getting-started.html">Getting started</a>: continuations (<a href="getting-started.html#handoff">lesson 6</a>) and renderings (<a href="getting-started.html#rendering">the appendix</a>).</p>
+<div class="callout rule"><p><strong>How it works.</strong> Both of you steer. You bring the first ideas, direct the research, and edit the RDR yourself. Claude searches and drafts. It objects when the evidence says an idea will not work, whether the idea is yours or its own. Each exchange leaves a finding or a changed option in the RDR, and the next one starts from there. At acceptance you say "this is what we build against", and at close you say "this is what happened".</p>
+<p>Spend most of your time on research and design. The plan follows from the design, and the code follows from the plan, so a flaw in the design shows up in the code. Where the design leaves a question open, the planner answers it with its own choice, and you find that choice later in the code. Keep iterating until the design is the one you want built.</p></div>
 
 <figure class="fig"><svg viewBox="0 0 680 275" role="img" aria-label="The RDR cycle. A conversation becomes a draft. Research grows it in cycles. You read and react, sometimes with a critic. A gate checks it within a budget. You accept and the plan follows. Sessions build it, each with a continuation, each phase with a review. You close it, and the post-mortem goes into the knowledge store. RDRs are indexed from the first repository index, where the next RDR finds them."><defs><marker id="a4" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="currentColor" stroke="none"/></marker><marker id="a4-y" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="var(--brass)" stroke="none"/></marker></defs>
 <rect class="box" x="10" y="20" width="120" height="46" rx="6"/><text x="70" y="40" text-anchor="middle" font-weight="600">conversation</text><text x="70" y="56" text-anchor="middle" class="lbl">problem, options</text>
@@ -194,21 +194,21 @@ details.gloss>.pad{padding:0 14px 12px}
 <p class="why">An RDR begins in conversation, when you and Claude see that a problem is bigger than a quick fix. From then on the conversation is the first draft.</p>
 
 <h3>When it starts</h3>
-<p>You describe a problem, Claude proposes something, and you disagree with part of it. When there are several ways to do it, the cause is unknown, or other things depend on it, say:</p>
+<p>You describe a problem, Claude proposes a fix, and you disagree with part of it. When there are several ways to do it, when the cause is unknown, or when other things depend on it, say:</p>
 <div class="see">You might say</div>
 <div class="cmd"><pre>This is bigger than a patch. Let's make it an RDR. Start from what we just discussed.</pre><button class="copy" type="button">Copy</button></div>
 <div class="see">What Claude does</div>
-<p>Claude creates the file with <a href="https://github.com/Hellblazer/nexus/blob/main/conexus/skills/rdr-create/SKILL.md"><code>/conexus:rdr-create</code></a>. The file gets the next number, the header fields, the section headings, and the status <code>draft</code>. The sections stay empty, and the skill ends by telling you to fill in the Problem Statement and Context next. It also writes a memory entry (<a href="getting-started.html#memory">Getting started, memory</a>) that names the RDR, so later sessions know it exists.</p>
-<p class="note">Claude may also propose the RDR: "This has three possible designs. Do you want an RDR?" The plugin tells Claude to ask before it builds anything with no written design.</p>
+<p>Claude creates the file with <a href="https://github.com/Hellblazer/nexus/blob/main/conexus/skills/rdr-create/SKILL.md"><code>/conexus:rdr-create</code></a>. The file gets the next number, the header fields, the section headings, and the status <code>draft</code>. The sections are empty. The skill ends by telling you to fill in the Problem Statement and Context. It also writes a memory entry (<a href="getting-started.html#memory">Getting started, memory</a>) naming the RDR, so later sessions know it exists.</p>
+<p class="note">Claude may also suggest an RDR itself: "This has three possible designs. Do you want an RDR?" The plugin tells Claude to ask before it builds anything without a written design.</p>
 
 <h3>Choose the size now</h3>
-<p>Tell Claude how big the decision is. The gate checks every RDR for the same sections, so size changes how much you write in each, not which sections exist. A bug with one clear cause keeps each section to a few lines. A design with real alternatives fills them in fully.</p>
+<p>Tell Claude how big the decision is. The gate checks every RDR for the same sections, so size changes how much goes in each one, not which sections exist. A bug with one clear cause needs a few lines per section. A design with real alternatives fills them in.</p>
 <div class="cmd"><pre>This is a bug with one cause. Keep every section short.</pre><button class="copy" type="button">Copy</button></div>
 <div class="cmd"><pre>This is an architecture change. Use the full template, and we will need real alternatives.</pre><button class="copy" type="button">Copy</button></div>
-<p>The usual problem is too much text, not too little. When Claude adds a section, ask which decision it serves, and remove it if the answer is none.</p>
+<p>The usual problem is too much text, not too little. When Claude adds a section, ask which decision it serves. If the answer is none, remove it.</p>
 
 <h3>Before you stop</h3>
-<p>An RDR of any size takes more than one session. When you stop for the day, change subject, or see the long-conversation warning, run <a href="https://github.com/Hellblazer/nexus/blob/main/conexus/commands/continuation.md"><code>/conexus:continuation</code></a> first (<a href="getting-started.html#handoff">Getting started, lesson 6</a> lists the three cases). The handoff names the RDR file, the open questions, and the first research to do, and the next session continues from there.</p>
+<p>An RDR of any size takes more than one session. When you stop for the day, change subject, or see the long-conversation warning, run <a href="https://github.com/Hellblazer/nexus/blob/main/conexus/commands/continuation.md"><code>/conexus:continuation</code></a> first (<a href="getting-started.html#handoff">Getting started, lesson 6</a> lists the three cases). The handoff names the RDR file, the open questions, and the first research to do. The next session picks up from there.</p>
 
 <div class="further"><h4>Investigate further</h4><ul>
 <li>Ask Claude to show the new file: <em>"Show me RDR <span class="ph">&lt;NUMBER&gt;</span> as it is now."</em> At this stage it is short, and that is correct.</li>
@@ -219,13 +219,13 @@ details.gloss>.pad{padding:0 14px 12px}
 <!-- ============ 2 ============ -->
 <section class="lesson" id="l2">
 <div class="lhead"><span class="lnum">2</span><h2>Research, read, and react</h2></div>
-<p class="why">Research is a cycle: ask, read the answer, and ask the next question. Each cycle adds findings to the RDR. You direct it: what to look at, which finding to doubt, and when a question is answered.</p>
+<p class="why">Research runs in cycles. You ask, read the answer, and ask the next question. Each cycle adds findings to the RDR. You decide what to look at, which finding to doubt, and when a question is answered.</p>
 
 <h3>A research cycle</h3>
 <div class="see">You might say</div>
 <div class="cmd"><pre>Research how <span class="ph">&lt;THE THING THE DECISION DEPENDS ON&gt;</span> actually behaves. Check our code, our knowledge store, and the outside sources. Add what you find to RDR <span class="ph">&lt;NUMBER&gt;</span>.</pre><button class="copy" type="button">Copy</button></div>
 <div class="see">What Claude does</div>
-<p>Claude starts the research agent (<a href="https://github.com/Hellblazer/nexus/blob/main/conexus/commands/research.md"><code>/conexus:research</code></a>), which searches the knowledge store, your code, and the web. A search covers earlier RDRs only when it includes the <code>rdr</code> collections, so name an earlier RDR when you want it. Claude adds each finding to the RDR with <code>/conexus:rdr-research add</code>, and each finding has a tag:</p>
+<p>Claude starts the research agent (<a href="https://github.com/Hellblazer/nexus/blob/main/conexus/commands/research.md"><code>/conexus:research</code></a>), which searches the knowledge store, your code, and the web. A search covers earlier RDRs only when it includes the <code>rdr</code> collections, so name an earlier RDR when you want it. Claude adds each finding to the RDR with <code>/conexus:rdr-research add</code>, and each finding gets a tag:</p>
 <div class="tbl"><table>
 <tr><th>Tag</th><th>Meaning</th></tr>
 <tr><td>Verified</td><td>Confirmed by reading the code, or by a small program that was run.</td></tr>
@@ -233,7 +233,7 @@ details.gloss>.pad{padding:0 14px 12px}
 <tr><td>Assumed</td><td>Believed, but not checked. The design may depend on it.</td></tr>
 </table></div>
 <p>The gate (<a href="#l3">lesson 3</a>) counts findings by tag and flags the high-risk ones, which are Assumed findings with nothing but documentation behind them. The assumptions section is easy to leave empty, and then an unchecked belief can reach the design. Ask directly: <em>"List the assumptions this design depends on, and mark which are verified."</em></p>
-<p>Read the new findings rather than the whole RDR, because something in them raises the next question. Typical next questions:</p>
+<p>Read the new findings, not the whole RDR. Something in them raises the next question. Typical ones:</p>
 <ul class="plain">
 <li>"That finding is Assumed. Can you verify it? Write a small test or read the source."</li>
 <li>"You found that <span class="ph">&lt;X&gt;</span>. Does that exclude option <span class="ph">&lt;B&gt;</span>?"</li>
@@ -241,26 +241,26 @@ details.gloss>.pad{padding:0 14px 12px}
 <li>"Measure it. How long does <span class="ph">&lt;THE OPERATION&gt;</span> take now?"</li>
 </ul>
 <p>Keep going while each answer raises a question that matters to the design. When several Assumed findings each need a small program, verify them together on one branch with one test run.</p>
-<div class="callout rule"><p><strong>Alternatives appear here, not later.</strong> Have Claude write each option into Alternatives Considered as soon as it is clear, with the reasons for and against it.</p></div>
+<div class="callout rule"><p>Alternatives appear here, not later. Have Claude write each option into Alternatives Considered as soon as it is clear, with the reasons for and against it.</p></div>
 
 <h3>Read it and react</h3>
 <p>Between cycles, and especially when the Proposed Solution becomes clear, read the whole RDR as a new reader would. This is the rendering loop from <a href="getting-started.html#rendering">the Getting started appendix</a>, applied to one document.</p>
 <div class="see">You might say</div>
 <div class="cmd"><pre>Show me RDR <span class="ph">&lt;NUMBER&gt;</span> as it is now. The problem, what we know, the options, and which way the design is going.</pre><button class="copy" type="button">Copy</button></div>
-<p>Look for where you stop understanding, a claim with no finding behind it, and an option that gets one line while another gets a page. Then say what you see in your own words. Comments like these improve an RDR:</p>
+<p>Look for the place where you stop understanding, a claim with no finding behind it, and an option that gets one line while another gets a page. Then say what you see, in your own words. Comments like these help:</p>
 <ul class="plain">
 <li>"The problem statement is about performance, but the findings are all about correctness. Which is it?"</li>
 <li>"Option B is rejected in one sentence. Give it the same space as option A."</li>
 <li>"That number in the approach, where does it come from? I do not see a finding for it."</li>
 <li>"This section repeats the last one. Cut it."</li>
 </ul>
-<p>You can also edit the file directly and tell Claude, so that it changes the same fact in memory. A fact has one home, so the same fact written two different ways is a defect. Point it out, and Claude changes the fact everywhere it appears.</p>
+<p>You can also edit the file yourself and tell Claude, so it updates the same fact in memory. A fact has one home, so the same fact written two ways is a defect. Point it out, and Claude changes it everywhere it appears.</p>
 
 <h3>Ask a second reader</h3>
 <div class="see">You might say</div>
 <div class="cmd"><pre>Have the critic read RDR <span class="ph">&lt;NUMBER&gt;</span> before I do. Structural problems, unsupported claims, missing alternatives.</pre><button class="copy" type="button">Copy</button></div>
-<p>Claude starts the critic agent (<a href="https://github.com/Hellblazer/nexus/blob/main/conexus/skills/substantive-critique/SKILL.md"><code>/conexus:substantive-critique</code></a>), which reports what it finds, most important first. Claude fixes what is clearly wrong and shows you what needs your decision. A critic reading costs less than the gate, and you can ask for one as often as you want. Many RDRs get several before anyone thinks about a gate.</p>
-<p>While the status is draft, nothing is final. Change the problem statement, remove an option, or split the RDR in two when research shows two decisions inside one. Before you ask for the gate, check two things. You can explain the design in your own words, and the RDR answers every issue you raised. Most of the value of an RDR is made here.</p>
+<p>Claude starts the critic agent (<a href="https://github.com/Hellblazer/nexus/blob/main/conexus/skills/substantive-critique/SKILL.md"><code>/conexus:substantive-critique</code></a>), which reports what it finds, most important first. Claude fixes what is clearly wrong and shows you what needs your decision. A critic read costs less than the gate, and you can ask for one as often as you like. Many RDRs get several before anyone thinks about a gate.</p>
+<p>While the status is draft, nothing is final. Change the problem statement, drop an option, or split the RDR in two when research shows two decisions inside one. Before you ask for the gate, check two things: you can explain the design in your own words, and the RDR answers every issue you raised. Most of an RDR's value is made here.</p>
 
 <div class="further"><h4>Investigate further</h4><ul>
 <li>Ask Claude: <em>"Which findings in RDR <span class="ph">&lt;NUMBER&gt;</span> are still Assumed, and which of those does the design depend on?"</em></li>
@@ -273,13 +273,13 @@ details.gloss>.pad{padding:0 14px 12px}
 <!-- ============ 3 ============ -->
 <section class="lesson" id="l3">
 <div class="lhead"><span class="lnum">3</span><h2>Run the gate</h2></div>
-<p class="why">The gate is the formal check before acceptance, and an RDR cannot be accepted until its gate has passed. The reading in <a href="#l2">lesson 2</a> finds most problems first, which keeps the gate short.</p>
+<p class="why">The gate is the formal check before acceptance. An RDR cannot be accepted until its gate has passed. The reading in <a href="#l2">lesson 2</a> finds most problems first, which keeps the gate short.</p>
 
 <h3>You say when</h3>
 <div class="see">You might say</div>
 <div class="cmd"><pre>Run the gate on RDR <span class="ph">&lt;NUMBER&gt;</span>.</pre><button class="copy" type="button">Copy</button></div>
 <div class="see">What Claude does</div>
-<p>Claude runs <a href="https://github.com/Hellblazer/nexus/blob/main/conexus/skills/rdr-gate-checklist/SKILL.md"><code>/conexus:rdr-gate</code></a>, which makes three checks. The structure check asks whether the required sections are present and consistent. The assumptions check asks whether every high-risk finding is verified or clearly accepted. The third check is a critique by an independent agent. The result is PASSED, or BLOCKED with findings marked Critical, Significant, or Observation, and Claude shows you the findings before it fixes anything.</p>
+<p>Claude runs <a href="https://github.com/Hellblazer/nexus/blob/main/conexus/skills/rdr-gate-checklist/SKILL.md"><code>/conexus:rdr-gate</code></a>, which makes three checks. The structure check asks whether the required sections are present and consistent. The assumptions check asks whether every high-risk finding is verified or clearly accepted. The third check is a critique by an independent agent. The result is PASSED, or BLOCKED with findings marked Critical, Significant, or Observation. Claude shows you the findings before it fixes anything.</p>
 
 <h3>Fixing what it finds</h3>
 <p>Claude runs <a href="https://github.com/Hellblazer/nexus/blob/main/conexus/skills/rdr-fix-checklist/SKILL.md"><code>/conexus:rdr-fix</code></a>, which shows each finding with its place in the document and then fixes it under two rules:</p>
@@ -305,20 +305,20 @@ details.gloss>.pad{padding:0 14px 12px}
 <!-- ============ 4 ============ -->
 <section class="lesson" id="l4">
 <div class="lhead"><span class="lnum">4</span><h2>Accept, and the plan follows</h2></div>
-<p class="why">Accepting is your decision. After it, the RDR is the reference that the code is built against. Acceptance also starts the planning, so the build can run over many sessions and each session knows where the work is.</p>
+<p class="why">Accepting is your decision. After it, the RDR is the reference the code is built against. Acceptance also starts the planning, so the build can run across many sessions, and each one knows where the work stands.</p>
 <p>Before you accept, ask <em>"What will the plan have to decide that the RDR does not say?"</em> Settle those points while the RDR is still a draft.</p>
 
 <h3>What acceptance runs</h3>
 <div class="see">You might say</div>
 <div class="cmd"><pre>Accept RDR <span class="ph">&lt;NUMBER&gt;</span>.</pre><button class="copy" type="button">Copy</button></div>
 <div class="see">What Claude does</div>
-<p>Claude runs <a href="https://github.com/Hellblazer/nexus/blob/main/conexus/skills/rdr-accept-checklist/SKILL.md"><code>/conexus:rdr-accept</code></a>. If the gate recorded residuals, Claude first asks for a commit or a bead for each one, and accept refuses without them. Then the status becomes <code>accepted</code> and memory records it. When the Implementation Plan has two or more steps, planning is mandatory. With fewer, Claude asks whether to build the tasks now, and the default is yes. The planning happens in this order:</p>
+<p>Claude runs <a href="https://github.com/Hellblazer/nexus/blob/main/conexus/skills/rdr-accept-checklist/SKILL.md"><code>/conexus:rdr-accept</code></a>. If the gate recorded residuals, Claude first asks for a commit or a bead for each one, and accept refuses without them. Then the status becomes <code>accepted</code> and memory records it. When the Implementation Plan has two or more steps, planning is mandatory. With fewer, Claude asks whether to build the tasks now, and the default is yes. Planning runs in three steps:</p>
 <ol class="plain">
 <li>The planner agent turns each phase of the Implementation Plan into tasks in the <code>bd</code> task tracker. The tasks have dependencies between them, and all of them belong to one epic that names the RDR.</li>
 <li>The plan audit checks those tasks against the code as it is today: do the files exist, is the order possible, and does the plan assume anything that the code contradicts. It blocks planning in rounds 1 and 2 and can no longer block from round 3.</li>
 <li>Task enrichment adds to each task what a builder needs: the files to change, the tests to run, the rules from the RDR, and any audit finding that applies.</li>
 </ol>
-<p>Then Claude shows you the task tree. You do not start the planner, the audit, or the enrichment yourself, because they are the second half of accepting.</p>
+<p>Then Claude shows you the task tree. You don't start the planner, the audit, or the enrichment yourself. They are the second half of accepting.</p>
 <p class="note">With fewer than two steps you can say no, for example for a decision that only changes a rule, or to plan later. You can run the planning chain on its own later with <a href="https://github.com/Hellblazer/nexus/blob/main/conexus/commands/create-plan.md"><code>/conexus:create-plan</code></a>.</p>
 
 <h3>Read the tree, not the tasks</h3>
@@ -333,7 +333,7 @@ details.gloss>.pad{padding:0 14px 12px}
 <!-- ============ 5 ============ -->
 <section class="lesson" id="l5">
 <div class="lhead"><span class="lnum">5</span><h2>Build it across many sessions</h2></div>
-<p class="why">The build takes days or weeks over many sessions. Two things connect the sessions: the continuation at the end of every session, and the phase review at the end of every phase. The RDR stays the fixed reference for the whole build.</p>
+<p class="why">The build takes days or weeks across many sessions. Two things tie the sessions together: the continuation at the end of each session, and the phase review at the end of each phase. The RDR stays the fixed reference for the whole build.</p>
 
 <h3>A session in the build</h3>
 <ol class="plain">
@@ -343,7 +343,7 @@ details.gloss>.pad{padding:0 14px 12px}
 <li>Claude closes the task, so the task tracker knows what is done. Memory also records any decision made during the work.</li>
 <li>End the session with <code>/conexus:continuation</code>, as in <a href="#l1">lesson 1</a>.</li>
 </ol>
-<p>Your part in the build is steering. You question a choice and notice when the code no longer follows the design. You also say when something feels wrong, often before a review would find it. At the start of each session, before you paste the continuation, ask <em>"Where are we on RDR <span class="ph">&lt;NUMBER&gt;</span>?"</em> The answer and the continuation should agree.</p>
+<p>Your part in the build is steering. You question choices, and you notice when the code stops following the design. You also say when something feels wrong, often before a review would catch it. At the start of each session, before you paste the continuation, ask <em>"Where are we on RDR <span class="ph">&lt;NUMBER&gt;</span>?"</em> The answer and the continuation should agree.</p>
 
 <h3>The end of a phase</h3>
 <div class="see">You might say</div>
@@ -371,7 +371,7 @@ details.gloss>.pad{padding:0 14px 12px}
 <h3>Before you close</h3>
 <div class="see">You might say</div>
 <div class="cmd"><pre>RDR <span class="ph">&lt;NUMBER&gt;</span> is built. What is still open under it?</pre><button class="copy" type="button">Copy</button></div>
-<p>Claude lists every task under the RDR's epic that is open or in progress. For each one, you close it as done or move it to a named later piece of work. Otherwise you keep the RDR open, or confirm that you close it anyway. Claude must not close a blocking task only to pass the gate, and if it proposes that, refuse.</p>
+<p>Claude lists every task under the RDR's epic that is open or in progress. For each one, you close it as done or move it to a named later piece of work. Otherwise you keep the RDR open, or confirm that you close it anyway. Claude must not close a blocking task only to pass the gate. If it proposes that, refuse.</p>
 
 <h3>Close</h3>
 <div class="see">You might say</div>
@@ -381,7 +381,7 @@ details.gloss>.pad{padding:0 14px 12px}
 <p class="note">If you close an RDR as reverted or abandoned, Claude offers a post-mortem instead of writing one. Both reasons set the status <code>abandoned</code>, and the reason stays in memory and in the post-mortem.</p>
 
 <h3>What remains</h3>
-<p>The RDR file is in its <code>rdr</code> collection from the first <code>nx index repo</code> after you write it, drafts included. Closing adds the post-mortem to the knowledge store, and it re-indexes the RDR only if the close changed its text. A later research question finds both when its search includes the <code>rdr</code> collections. One RDR is a decision, and many RDRs are a memory of how the project thinks.</p>
+<p>The RDR file is in its <code>rdr</code> collection from the first <code>nx index repo</code> after you write it, drafts included. Closing adds the post-mortem to the knowledge store, and it re-indexes the RDR only if the close changed its text. A later research question finds both when its search includes the <code>rdr</code> collections. One RDR is a decision. Many of them together are the project's memory of how it thinks.</p>
 
 <div class="further"><h4>Investigate further</h4><ul>
 <li>After a close, ask Claude to research a subject near the RDR's subject, with the <code>rdr</code> collections included, and watch it find the RDR.</li>
@@ -397,7 +397,7 @@ details.gloss>.pad{padding:0 14px 12px}
 <div class="gloss-wrap"><details class="gloss"><summary>The six statuses and how they change</summary><div class="pad">
 <div class="tbl"><table>
 <tr><th>Status</th><th>Meaning</th><th>It can move to</th></tr>
-<tr><td>draft</td><td>Under discussion. Change it as much as you want, and do not treat it as a decision yet.</td><td>accepted when you accept it. deferred, superseded or abandoned. closed without acceptance, only with a reason, for a decision that shipped without the gate.</td></tr>
+<tr><td>draft</td><td>Under discussion. Change it as much as you like. It is not a decision yet.</td><td>accepted when you accept it. deferred, superseded or abandoned. closed without acceptance, only with a reason, for a decision that shipped without the gate.</td></tr>
 <tr><td>accepted</td><td>You accepted it. This is now the design, and code can start.</td><td>closed when you close it. deferred, abandoned, or superseded.</td></tr>
 <tr><td>deferred</td><td>Parked. It can return, but only to draft.</td><td>draft, superseded, or abandoned.</td></tr>
 <tr><td>closed</td><td>Built and shipped. The RDR is now a historical record.</td><td>superseded.</td></tr>

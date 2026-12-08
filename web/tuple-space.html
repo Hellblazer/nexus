@@ -169,12 +169,12 @@ figure.fig .arrow{fill:currentColor;stroke:none}
 <main>
 <div class="topnav"><span class="eyebrow" style="margin:0">Nexus · coordination</span><a href="research-in-nexus.html">← Research in Nexus</a><a href="journey-from-7-6-1.html">← From 7.6.1 to 8.1.2</a></div>
 <h1>The Nexus Tuple Space</h1>
-<p class="lede">The tuple space is a shared set of small records in the engine's Postgres database. Sessions, agents, hooks, and CI leave records there for each other. Any participant can add a record, read it, or take it. A take is exclusive: when two participants reach for the same record, one gets it. A reader can also wait for a record that has not arrived yet. A task queue, a lock, a board, and a mailbox are the same operations on different record shapes.</p>
-<p class="note">The reference, with the exact parameters of every operation, is <a href="https://github.com/Hellblazer/nexus/blob/main/docs/tuple-space.md">docs/tuple-space.md</a>. The <a href="https://github.com/Hellblazer/nexus/blob/main/docs/tuple-space-walkthroughs.md">walkthroughs</a> draw each use as a sequence. <a href="https://github.com/Hellblazer/nexus/blob/main/docs/rdr/rdr-205-linda-tuple-space-over-postgres.md">RDR-205</a> records the design, and <a href="https://github.com/Hellblazer/nexus/blob/main/docs/exploration/linda-in-nexus.md">Linda in Nexus</a> explains what was borrowed, what was left out, and why.</p>
+<p class="lede">The tuple space is a shared set of small records in the engine's Postgres database. Sessions, agents, hooks and CI leave records there for each other. Anyone can add a record, read it or take it. A take is exclusive: when two participants reach for the same record, one gets it. A reader can also wait for a record that hasn't arrived yet. A task queue, a lock, a board and a mailbox are the same operations on different record shapes.</p>
+<p class="note">The reference, with the exact parameters of every operation, is <a href="https://github.com/Hellblazer/nexus/blob/main/docs/tuple-space.md">docs/tuple-space.md</a>. The <a href="https://github.com/Hellblazer/nexus/blob/main/docs/tuple-space-walkthroughs.md">walkthroughs</a> draw each use as a sequence. <a href="https://github.com/Hellblazer/nexus/blob/main/docs/rdr/rdr-205-linda-tuple-space-over-postgres.md">RDR-205</a> records the design. <a href="https://github.com/Hellblazer/nexus/blob/main/docs/exploration/linda-in-nexus.md">Linda in Nexus</a> says what was borrowed and what was left out.</p>
 
 <div class="gloss-wrap"><details class="gloss"><summary>Terms used on this page</summary><div class="tbl"><table class="terms">
 <tr><th>Term</th><th>Meaning</th></tr>
-<tr><td>tuple</td><td>One record in the space. It has keys, dimensions, and a body. A take operation matches on the keys, and the dimensions only describe the tuple.</td></tr>
+<tr><td>tuple</td><td>One record in the space. It has keys, dimensions and a body. A take matches on the keys. The dimensions only describe the tuple.</td></tr>
 <tr><td>subspace</td><td>A named part of the space, such as one queue. Every tuple belongs to exactly one subspace.</td></tr>
 <tr><td>template</td><td>The rules for one kind of subspace: required keys, allowed dimensions, lifetime, limits, and whether a take is allowed.</td></tr>
 <tr><td>nonce</td><td>A value that the writer chooses to name one write. It is part of the tuple's identity.</td></tr>
@@ -209,14 +209,14 @@ figure.fig .arrow{fill:currentColor;stroke:none}
 <figcaption>Participants meet only in the space.</figcaption>
 </figure>
 
-<p>Sessions and agents write records, read them, and take them. Hooks run around harness events. The agent-start hook gives each agent its id and mailbox address. The prompt hook takes the messages that wait for a session and shows them to Claude. CI writes through a webhook adapter, which posts each state change of each run and job to the CI board.</p>
-<p>The harness already has messaging. SendMessage and teammate panes reach a live session or agent by name, and they fit when the reader is running and the answer is quick. The tuple space adds three things at that edge. A take is exclusive, so a task goes to one worker. A wait wakes when a record arrives. A lease returns a task when its holder dies. A record also stays in the engine until it expires, so the reader need not be running when it is written. <a href="coordination.html#cmp">Coordination</a> compares the two point by point and covers messages between sessions and agents.</p>
-<p>Sessions on different machines share one space when they use one engine, as every session does in cloud mode. So the exclusive take and the lease hold across machines. In local mode each machine has its own engine.</p>
+<p>Sessions and agents write records, read them and take them. Hooks run around harness events. The agent-start hook gives each agent its id and mailbox address. The prompt hook takes the messages waiting for a session and shows them to Claude. CI writes through a webhook adapter that posts each state change of each run and job to the CI board.</p>
+<p>The harness already has messaging. SendMessage and teammate panes reach a live session or agent by name. They work well when the reader is running and the answer is quick. The tuple space adds three things past that point. A take is exclusive, so a task goes to one worker. A wait wakes when a record arrives. A lease returns a task when its holder dies. A record also stays in the engine until it expires, so the reader doesn't need to be running when it's written. <a href="coordination.html#cmp">Coordination</a> compares the two point by point and covers messages between sessions and agents.</p>
+<p>Sessions on different machines share one space when they use one engine. Every session does that in cloud mode, so the exclusive take and the lease hold across machines. In local mode each machine has its own engine.</p>
 </section>
 
 <section class="lesson" id="task">
 <div class="lhead"><h2>One task, end to end</h2></div>
-<p>A task in a work queue passes through every operation the space has, so it serves as the example for the rest of the page.</p>
+<p>A task in a work queue goes through every operation the space has, so the rest of the page uses it as the example.</p>
 <figure class="fig">
 <svg viewBox="0 0 760 210" role="img" aria-label="The states of one queue task. A producer's out makes it available. In makes it claimed. Ack moves it to consumed. Nack, release, or a lease that ends returns it to available. A failed attempt that reaches the limit moves it to dead letter.">
   <defs><marker id="ar2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker></defs>
@@ -233,8 +233,8 @@ figure.fig .arrow{fill:currentColor;stroke:none}
 </figure>
 
 <h3>Add the task</h3>
-<p>A producer calls <code>out</code> on a subspace such as <code>queue/site-demo</code>. The engine resolves the subspace name to a template and refuses an <code>out</code> that does not fit it. The queue template requires one key, <code>queue</code>, and one dimension, <code>from</code>. A task may carry a shorter lifetime than the template's, set with <code>--ttl-seconds</code>.</p>
-<p>The producer also supplies a nonce. The task's identity comes from its keys, <code>from</code>, and the nonce, never from the insert time. So a retry after a dropped connection lands on the same task. The same nonce with a different body is refused as <code>NonceReuseConflict</code>, because a nonce names one write. The MCP tool <code>tuple_out</code> has two more parameters. With <code>mode="replace"</code> a repeat of the nonce rewrites the task instead of refusing it, and the result says <code>created</code>, <code>replaced</code> or <code>dirtied</code>. With <code>delay_s</code> the task cannot be claimed until that many seconds have passed.</p>
+<p>A producer calls <code>out</code> on a subspace such as <code>queue/site-demo</code>. The engine looks up the template for the subspace and refuses an <code>out</code> that doesn't fit it. The queue template needs one key, <code>queue</code>, and one dimension, <code>from</code>. A task can carry a shorter lifetime than the template gives it, set with <code>--ttl-seconds</code>.</p>
+<p>The producer also supplies a nonce. The task's identity comes from its keys, <code>from</code>, and the nonce, never from the insert time. So a retry after a dropped connection lands on the same task. The same nonce with a different body is refused as <code>NonceReuseConflict</code>, because a nonce names one write. The MCP tool <code>tuple_out</code> takes two more parameters. With <code>mode="replace"</code>, a repeat of the nonce rewrites the task instead of being refused, and the result says <code>created</code>, <code>replaced</code> or <code>dirtied</code>. With <code>delay_s</code>, nobody can claim the task until that many seconds have passed.</p>
 <div class="cmd"><pre>nx tuple out queue/site-demo --key queue=site-demo --dim from=planner --body "rebuild the gate jar" --nonce job-17 --ttl-seconds 120</pre><button class="copy" type="button">Copy</button></div>
 <details class="gloss out"><summary>Example output: the task, the same task again, and a changed body</summary><pre class="out">$ nx tuple out queue/site-demo … --body "rebuild the gate jar" --nonce job-17
 <b>48ba5b597a1e…</b>
@@ -244,8 +244,8 @@ $ nx tuple out queue/site-demo … --body "rebuild something else" --nonce job-1
 Error: <b>NonceReuseConflictError</b>: tuple id 48ba5b597a1e… already exists in subspace 'queue/site-demo' with a different body or dimensions; a nonce names one write, so mint a fresh nonce for a new message, or resend the original body to retry</pre></details>
 
 <h3>Claim it</h3>
-<p>A worker calls <code>in</code> with every key the template pins. A take matches on keys alone, and the call must name them all, so a wide pattern cannot claim a task by accident. The engine picks the oldest available task, skips any task that another worker is claiming at that moment, and returns it with a claim id. The task is now claimed, and the worker holds a lease: a time limit after which the engine treats the claim as abandoned. On a queue the lease is at most 900 seconds.</p>
-<p>A worker that finds nothing can wait. With <code>--timeout-s 25</code>, the engine holds the call until a task arrives or the timeout ends. A signal that the engine sends after a write commits wakes the call, so nothing polls. The engine refuses a timeout above 25 seconds with <code>TimeoutTooLong</code>, so a wait of minutes is a loop of waits. When the engine stops for a deploy it wakes every waiter, so a deploy costs one retry.</p>
+<p>A worker calls <code>in</code> with every key the template pins. A take matches on keys alone, and the call has to name them all, so a wide pattern can't claim a task by accident. The engine picks the oldest available task, skips any task another worker is claiming at that moment, and returns it with a claim id. The worker now holds a lease, a time limit after which the engine treats the claim as abandoned. On a queue the lease is at most 900 seconds.</p>
+<p>A worker that finds nothing can wait. With <code>--timeout-s 25</code>, the engine holds the call until a task arrives or the timeout runs out. When a write commits, the engine wakes the call, so nothing polls. The engine refuses a timeout above 25 seconds with <code>TimeoutTooLong</code>, so a longer wait is a loop of waits. When the engine stops for a deploy, it wakes every waiter, so a deploy costs one retry.</p>
 <div class="cmd"><pre>nx tuple in queue/site-demo --pattern queue=site-demo --claimant worker-a --lease-s 60</pre><button class="copy" type="button">Copy</button></div>
 <details class="gloss out"><summary>Example output</summary><pre class="out"><b>claim_id=f99cc6e2-759a-4bc2-907f-1f0790fa298f</b>
   id: 48ba5b597a1e…
@@ -257,15 +257,15 @@ Error: <b>NonceReuseConflictError</b>: tuple id 48ba5b597a1e… already exists i
   claim_state: claimed</pre></details>
 
 <h3>Finish, or give it back</h3>
-<p>A worker whose job runs long calls <code>renew</code> before the lease ends. The engine moves the lease forward but never past the task's own expiry, and it refuses a request above the template's lease cap. A renew never counts as an attempt.</p>
-<p>When the work is done, the worker calls <code>ack</code>, which consumes the task. An <code>ack</code> can carry a reply, which the engine writes in the same transaction. A crash therefore cannot deliver the reply and leave the task to run again. When the work fails, the worker calls <code>nack</code>, which returns the task to the queue and counts one failed attempt. A worker that hands the task back in good order calls <code>release</code>, which returns it without counting an attempt. A worker that crashes calls nothing: its lease ends, the task is claimable again, and the lapse counts as a failed attempt.</p>
+<p>A worker whose job runs long calls <code>renew</code> before the lease ends. The engine moves the lease forward, but never past the task's own expiry, and it refuses a lease above the template's cap. A renew never counts as an attempt.</p>
+<p>When the work is done, the worker calls <code>ack</code>, which consumes the task. An <code>ack</code> can carry a reply, and the engine writes the reply in the same transaction, so a crash can't leave the reply undelivered while the task runs again. When the work fails, the worker calls <code>nack</code>. That returns the task to the queue and counts one failed attempt. A worker that hands the task back in good order calls <code>release</code>, which returns it without counting an attempt. A worker that crashes calls nothing. Its lease ends, the task is claimable again, and the lapse counts as a failed attempt.</p>
 <details class="gloss out"><summary>Example output: a renew, then the ack</summary><pre class="out">$ nx tuple renew --claim-id f99cc6e2-… --claimant worker-a --lease-s 60
 <b>…T05:22:55.375602+00:00</b>
 $ nx tuple ack f99cc6e2-… --claimant worker-a
 <b>Acked claim f99cc6e2-…</b></pre></details>
 
 <h3>Fail, and the dead letter</h3>
-<p>After three failed attempts, the engine marks the task as a dead letter. The aspect-extraction queue allows six, because its worker retries on a ladder. Nobody can take a dead letter, but any reader can see it. So a task that makes every worker fail stays visible and does not loop. A task that nobody claims expires after its lifetime, which is two days on a queue.</p>
+<p>After three failed attempts the engine marks the task as a dead letter. The aspect-extraction queue allows six, because its worker retries on a ladder. Nobody can take a dead letter, but any reader can see it. So a task that makes every worker fail stays visible and stops looping. A task nobody claims expires after its lifetime, which is two days on a queue.</p>
 <details class="gloss out"><summary>Example output after three claims that each ended in a nack</summary><pre class="out">$ nx tuple stats queue/site-demo
 subspace: queue/site-demo
 total: 1
@@ -280,14 +280,14 @@ No matching tuple.</pre></details>
 <p>The consumed row in the census is the task that was acked above. The dead row is a second task, one that failed every attempt.</p>
 
 <h3>The sweep</h3>
-<p>A sweep runs in the engine every six hours. It releases claims whose lease ended and nobody retook, and it dead-letters a task that has reached its attempt limit. It removes expired tuples, consumed tuples past their retention, and old claim-log rows. The claim log gets one row for every claim, renew, ack, nack, release, lease end, and dead letter. Rows are appended and never edited, except that the purge of a tuple sets its log rows' tuple id to null. The sweep is why a worker that dies costs a delay and no task.</p>
+<p>A sweep runs in the engine every six hours. It releases claims whose lease ended with nobody retaking them, dead-letters tasks that hit their attempt limit, and removes expired tuples, consumed tuples past their retention and old claim-log rows. The claim log keeps a row for every claim, renew, ack, nack, release, lease end and dead letter. The sweep is why a worker that dies costs a delay and no task.</p>
 </section>
 
 <section class="lesson" id="kinds">
 <div class="lhead"><h2>The other kinds</h2></div>
 <p>The other kinds reuse these operations, and the template decides what differs. <code>nx tuple templates</code> lists the templates the engine loaded.</p>
-<p>A board is a topic where take is disabled. Each post is a new tuple, so the board is an append-only log that any number of readers read with <code>rd</code>. A reader that was away resumes from a cursor to see what it missed. A reader waits for the next post with a timeout on <code>rd</code>. The poster's <code>from</code> dimension is what the poster typed, so a post is input and never proof of who wrote it. The CI board has the same shape with a larger cap, because CI writes many posts for each push.</p>
-<p>A lock is a queue of one task for one resource. Its identity is its key alone, so any process can call <code>out</code> to make sure the lock exists. <code>in</code> holds the lock, <code>renew</code> keeps it while the holder works, and <code>release</code> hands it to the next holder. <code>ack</code> is refused on a lock, because a consumed lock could not be taken again. A lock never dead-letters, so when a holder dies and its lease ends, the lock is free.</p>
+<p>A board is a topic where take is disabled. Each post is a new tuple, so a board is an append-only log that any number of readers can read with <code>rd</code>. A reader that was away resumes from a cursor and sees what it missed. A reader can wait for the next post with a timeout on <code>rd</code>. The <code>from</code> dimension is whatever the poster typed, so a post is input, not proof of who wrote it. The CI board has the same shape with a larger cap, because CI writes many posts per push.</p>
+<p>A lock is a queue of one task for one resource. Its identity is its key alone, so any process can call <code>out</code> to make sure the lock exists. <code>in</code> takes the lock, <code>renew</code> keeps it while the holder works, and <code>release</code> hands it to the next holder. <code>ack</code> is refused on a lock, since a consumed lock could never be taken again. A lock never dead-letters. When a holder dies and its lease ends, the lock is free.</p>
 <p>A mailbox holds the messages for one identity or one agent. <a href="coordination.html">Coordination</a> covers both.</p>
 <div class="tbl"><table>
 <tr><th>Kind</th><th>Take</th><th>Lifetime</th><th>Limits</th></tr>
@@ -310,14 +310,14 @@ No matching tuple.</pre></details>
 <tr><td>Whether a lease still holds</td><td>The engine's clock</td></tr>
 <tr><td>Whether work is done, failed, or handed back</td><td>The worker, by <code>ack</code>, <code>nack</code>, or <code>release</code></td></tr>
 <tr><td>What a body means and what to do about it</td><td>The producer and the worker. The engine never reads a body.</td></tr>
-<tr><td>Who may write or take</td><td>Any caller that holds the tenant's credential. Nothing below the tenant has an identity the engine could check, with one exception: a <code>board-ci</code> token can only post with <code>out</code> to <code>board/ci/&lt;topic&gt;</code>.</td></tr>
+<tr><td>Who may write or take</td><td>Any caller with the tenant's credential. The engine can't check an identity below the tenant, except for a <code>board-ci</code> token, which can only post with <code>out</code> to <code>board/ci/&lt;topic&gt;</code>.</td></tr>
 <tr><td>Whether a session acts on a record</td><td>Claude, in that session. The prompt hook claims and acks a message and shows it to Claude, which decides what to do with it.</td></tr>
 </table></div>
 </section>
 
 <section class="lesson" id="limits">
 <div class="lhead"><h2>Limits and health</h2></div>
-<p>The engine enforces each limit below except the last, and refuses a call that breaks one with a named error. The last is the page size of the <code>tuple_list</code> MCP tool.</p>
+<p>The engine enforces each limit below but the last. A call that breaks one gets a named error. The last is the page size of the <code>tuple_list</code> MCP tool.</p>
 <div class="tbl"><table>
 <tr><th>Limit</th><th>Value</th><th>When it is broken</th></tr>
 <tr><td>Body</td><td>4,096 bytes, or less if the template sets it</td><td><code>TooLarge</code></td></tr>
@@ -329,7 +329,7 @@ No matching tuple.</pre></details>
 <tr><td>Live rows in a subspace</td><td>the cap in the table above</td><td>the write is refused until rows are consumed or expire</td></tr>
 <tr><td>Subspaces in one <code>tuple_list</code> page over MCP</td><td>100</td><td>the page ends with the cursor for the next one</td></tr>
 </table></div>
-<p>Three reads show the state of the space. <code>tuple_list</code> and <code>nx tuple list</code> give one line for each subspace with its counts of available, claimed, dead, and consumed tuples. <code>tuple_stats</code> and <code>nx tuple stats</code> give the census of one subspace. <code>tuple_rd</code> and <code>nx tuple rd</code> with an empty pattern match every live tuple in a subspace, each with its state, including claimed tuples and dead letters. A read returns one tuple unless the caller sets <code>n</code> (<code>-n</code> on the command line) or passes <code>--all</code> to <code>nx tuple rd</code>.</p>
+<p>Three reads show the state of the space. <code>tuple_list</code> and <code>nx tuple list</code> print one line per subspace with its counts of available, claimed, dead and consumed tuples. <code>tuple_stats</code> and <code>nx tuple stats</code> give the census of one subspace. <code>tuple_rd</code> and <code>nx tuple rd</code> with an empty pattern match every live tuple in a subspace, each with its state, claimed tuples and dead letters included. A read returns one tuple unless you set <code>n</code> (<code>-n</code> on the command line) or pass <code>--all</code> to <code>nx tuple rd</code>.</p>
 <details class="gloss out"><summary>Example output: list the mailboxes, then read one</summary><pre class="out">$ nx tuple list --prefix mailbox/
 mailbox/i4  total=0 available=0 claimed=0 lapsed=0 dead=0 consumed=31 expired_unpurged=0
 mailbox/i9  total=1 available=<b>1</b> claimed=0 lapsed=0 dead=0 consumed=20 expired_unpurged=0
@@ -340,7 +340,7 @@ $ nx tuple rd mailbox/i9 -n 300
   dims: {'from': 'i12', 'kind': 'reply', 'address_kind': 'identity', 'correlation_id': 'r-41'}
   body: Subscribed. I am on the channel now …
   claim_state: claimed</pre></details>
-<p><code>nx doctor</code> has seven rows for the space. Each one watches one thing:</p>
+<p><code>nx doctor</code> has seven rows for the space, and each watches one thing:</p>
 <ul class="plain">
 <li>the age of the oldest unclaimed tuple in each subspace</li>
 <li>a lock held for longer than four times its maximum lease, which is one hour for a lock</li>
@@ -355,19 +355,19 @@ $ nx tuple rd mailbox/i9 -n 300
 
 <section class="lesson" id="reference">
 <div class="lhead"><h2>Reference</h2></div>
-<p>Nothing here is needed to read the page. It holds the operations, the surfaces, the comparison with the other stores, and the engine's internals.</p>
+<p>You don't need any of this to read the page. It covers the operations, the surfaces, the other stores and the engine's internals.</p>
 
 <details class="gloss"><summary>The operations</summary><div class="pad">
 <div class="tbl"><table>
 <tr><th>Operation</th><th>Effect</th></tr>
 <tr><td><code>out</code></td><td>Adds a tuple. Its identity comes from fields that the caller supplies, so the same fields give the same tuple.</td></tr>
-<tr><td><code>rd</code></td><td>Reads matching tuples, which stay in the space. A read matches on keys only: equality on any subset of the pinned keys, and an empty pattern matches all. With a timeout it waits for a match, and a cursor resumes after the last row read.</td></tr>
+<tr><td><code>rd</code></td><td>Reads matching tuples and leaves them in the space. A read matches on keys only, by equality on any subset of the pinned keys. An empty pattern matches all. With a timeout it waits for a match. A cursor resumes after the last row read.</td></tr>
 <tr><td><code>in</code></td><td>Claims one matching tuple. The call pins every key, and exactly one caller wins.</td></tr>
 <tr><td><code>ack</code></td><td>Consumes a claimed tuple, optionally with a reply written in the same transaction. A lock refuses it.</td></tr>
 <tr><td><code>nack</code></td><td>Returns a claimed tuple and counts a failed attempt. It can hold the tuple back for a number of seconds, or dead-letter it at once.</td></tr>
 <tr><td><code>renew</code></td><td>Extends a live lease. It never counts an attempt.</td></tr>
 <tr><td><code>release</code></td><td>Returns a claimed tuple without counting an attempt.</td></tr>
-<tr><td><code>wait</code></td><td>Parks one call across several subspaces, so a session that watches many mailboxes and boards spends one wait slot. The session's own Nexus server calls it. It has no MCP tool, and <code>nx tuple wait</code> is its command-line form, described under <a href="coordination.html#channel">push delivery in Coordination</a>.</td></tr>
+<tr><td><code>wait</code></td><td>Parks one call across several subspaces, so a session that watches many mailboxes and boards uses one wait slot. The session's own Nexus server makes the call. It has no MCP tool. <code>nx tuple wait</code> is its command-line form, described under <a href="coordination.html#channel">push delivery in Coordination</a>.</td></tr>
 </table></div>
 </div></details>
 
@@ -389,7 +389,7 @@ $ nx tuple rd mailbox/i9 -n 300
 <tr><td>Knowledge (T3)</td><td>Documents, chunks, the catalog, and its links</td><td>Permanent</td><td>Many</td></tr>
 <tr><td>Tuple space</td><td>Coordination: a task, a lock, a message, a post</td><td>Days, set by the template</td><td>Many read, one takes</td></tr>
 </table></div>
-<p>All four stores share one database and one tenant. A tuple can therefore name an item in any of the other three, and the reader opens it with the credential it already has. A tuple is a signal about data, so a body carries a pointer to its content. The pointer is a content hash for a chunk, a catalog address for a document, or a project and title for a memory entry. The content is stored once in the right store. A copy inside a body goes stale when somebody corrects the original, and a pointer can be checked where a copied value cannot.</p>
+<p>All four stores share one database and one tenant. So a tuple can name an item in any of the other three, and the reader opens it with the credential it already has. A tuple is a signal about data, so its body points to the content rather than holding it. The pointer is a content hash for a chunk, a catalog address for a document, or a project and title for a memory entry. The content stays once, in the right store. A copy in a body goes stale when someone corrects the original. A pointer can be checked, and a copied value can't.</p>
 </div></details>
 
 <details class="gloss"><summary>Inside the engine</summary><div class="pad">
