@@ -328,17 +328,64 @@ class IdentityGoneRouteTest {
         assertThat(asTarget.body().get("recorded")).isEqualTo(true);
     }
 
+    /** A target seat held by an unleased process on {@code host}; its evidence is returned for the verdict. */
+    private Map<String, Object> unleasedTarget(String t, String id, String host, int pid) {
+        Map<String, Object> holder = with(IdentityTestEnv.evOn(host, "s" + pid, pid, 500L + pid), "lease", "unleased");
+        env.bind(t, id, "start", 0, holder);
+        return holder;
+    }
+
     @Test
-    void anUnleasedHolderNeverLapsesSoOnlyTheTenantCredentialRecordsItGone() {
+    void anUnleasedHolderNeverLapsesYetTheDataCredentialRecordsItGoneFromTheHoldersHost() {
+        // Sam 2026-12-08, ask unleased-dead-gone option 1: no lapse and no reservation, the caller's host judged it absent.
         String t = IdentityTestEnv.freshTenant();
         String caller = callerSeat(t, "unleased-caller", "h1", 51);
         String id = env.createSeat(t, "unleased-target");
-        Map<String, Object> holder = with(ev("s52", 52, 520), "lease", "unleased");
-        env.bind(t, id, "start", 0, holder);
-        env.clock.advance(Duration.ofDays(2));
+        Map<String, Object> holder = unleasedTarget(t, id, "h1", 52);
+        Resp r = dataGone(t, caller, 1, id, 1, verdictOf(holder));
+        assertThat(r.status()).as(r.body().toString()).isEqualTo(200);
+        assertThat(r.body().get("recorded")).isEqualTo(true);
+        assertThat(r.str("state")).isEqualTo("lapsed");
+        assertThat(env.events(t, id)).as("no lapse row: it never lapsed").containsExactly("start", "gone");
+        assertThat(dataGone(t, caller, 1, id, 1, verdictOf(holder)).body().get("recorded"))
+            .as("a repeat is a no-op").isEqualTo(false);
+    }
+
+    @Test
+    void anUnleasedHolderOnAnotherHostIsRefusedOtherHostAndANamedOtherProcessStaysAMismatch() {
+        String t = IdentityTestEnv.freshTenant();
+        String id = env.createSeat(t, "unleased-remote");
+        Map<String, Object> holder = unleasedTarget(t, id, "h1", 53);
+        String elsewhere = callerSeat(t, "h2-caller", "h2", 54);
+        Resp r = dataGone(t, elsewhere, 1, id, 1, verdictOf(holder));
+        assertThat(r.status()).isEqualTo(403);
+        assertThat(r.error()).isEqualTo("other_host");
+        assertThat(env.show(t, id).get("gone_at")).isNull();
+        String local = callerSeat(t, "h1-caller", "h1", 55);
+        assertThat(dataGone(t, local, 1, id, 1, with(verdictOf(holder), "pid", 4041)).error()).isEqualTo("holder_mismatch");
+        assertThat(env.show(t, id).get("gone_at")).isNull();
+    }
+
+    @Test
+    void aSessionMayNotRecordItselfGoneWhileItRunsOnAnUnleasedHolder() {
+        String t = IdentityTestEnv.freshTenant();
+        String id = env.createSeat(t, "unleased-self");
+        Map<String, Object> holder = unleasedTarget(t, id, "h1", 56);
+        Resp r = dataGone(t, id, 1, id, 1, verdictOf(holder));
+        assertThat(r.status()).isEqualTo(409);
+        assertThat(r.error()).isEqualTo("self_target");
+        assertThat(env.show(t, id).get("gone_at")).isNull();
+        assertThat(gone(t, id, 1, verdictOf(holder)).status()).as("the tenant credential is unchanged").isEqualTo(200);
+    }
+
+    @Test
+    void aLeasedHolderThatHasNotLapsedStaysRefusedNotLapsedForTheDataCredential() {
+        String t = IdentityTestEnv.freshTenant();
+        String caller = callerSeat(t, "leased-caller", "h1", 57);
+        String id = env.createSeat(t, "leased-live");
+        Map<String, Object> holder = target(t, id, 58);
         Resp r = dataGone(t, caller, 1, id, 1, verdictOf(holder));
         assertThat(r.status()).isEqualTo(409);
         assertThat(r.error()).isEqualTo("not_lapsed");
-        assertThat(gone(t, id, 1, verdictOf(holder)).status()).as("the tenant credential records it").isEqualTo(200);
     }
 }

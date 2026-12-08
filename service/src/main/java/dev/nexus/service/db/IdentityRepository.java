@@ -354,18 +354,33 @@ public final class IdentityRepository {
             Map.of("state", rec.getState(), "generation", rec.getGeneration()));
     }
 
-    /** The extra conditions of a {@code gone} verdict from the data credential; see {@link #gone(String, String, Integer, IdentityEvidence.Process, String)}. */
-    private static void requireDataGone(IdentityRecordsRecord rec, String callerHost, IdentityEvidence.Process verdict,
+    /** The identity a data credential's {@code gone} request is made as: the one its token names, and the host that identity is held on. */
+    public record DataCaller(String identity, String host) {}
+
+    /** The extra conditions of a {@code gone} verdict from the data credential; see {@link #gone(String, String, Integer, IdentityEvidence.Process, DataCaller)}. */
+    private static void requireDataGone(IdentityRecordsRecord rec, DataCaller caller, IdentityEvidence.Process verdict,
                                         java.time.OffsetDateTime now) {
+        String callerHost = caller.host();
         if (!callerHost.equals(verdict.host()) || !callerHost.equals(rec.getHolderHost())) {
             throw new IdentityException(403, "other_host",
                 "a data credential records a holder gone only from the host the holder ran on; the caller's identity is held"
                     + " on " + callerHost + ", the holder on " + rec.getHolderHost(),
                 Map.of("caller_host", callerHost, "holder_host", String.valueOf(rec.getHolderHost())));
         }
+        if (IdentityEvidence.UNLEASED.equals(rec.getLease())) {
+            // An unleased holder never lapses, so no reservation can pass (RDR-253, Sam 2026-12-08, ask
+            // unleased-dead-gone option 1): the caller on the holder's host judges its process absent. A session may
+            // not record itself gone while it runs.
+            if (caller.identity().equals(rec.getId())) {
+                throw new IdentityException(409, "self_target",
+                    "a session does not record its own identity gone while it runs",
+                    Map.of("identity", rec.getId()));
+            }
+            return;
+        }
         if (!"lapsed".equals(rec.getState())) {
             throw new IdentityException(409, "not_lapsed",
-                "the identity is " + rec.getState() + ": a data credential records gone only for a lapsed holder",
+                "the identity is " + rec.getState() + ": a data credential records a leased holder gone only once it has lapsed",
                 Map.of("state", rec.getState(), "generation", rec.getGeneration()));
         }
         java.time.OffsetDateTime reserved = IdentityRows.reservedUntil(rec);
@@ -646,12 +661,15 @@ public final class IdentityRepository {
      * As {@link #gone(String, String, Integer, IdentityEvidence.Process)}, for a verdict that comes from the data
      * credential (RDR-253 amendment, Sam 2026-12-08, ask i256-gone-scope option 1). {@code dataCallerHost} is the host
      * the calling session's own identity holds on (null for the tenant credential, which adds nothing). The same
-     * compare-and-set runs, and then the verdict must come from that host ({@code 403 other_host}), the target must
+     * compare-and-set runs, and then the verdict must come from that host ({@code 403 other_host}). A leased target must
      * be {@code lapsed} ({@code 409 not_lapsed}) and its 10-minute reservation must have passed
      * ({@code 409 still_reserved}): a holder that may still wake and renew is not recorded gone from a data credential.
+     * An unleased target never lapses, so those two do not apply: the caller on the holder's host has judged the
+     * process absent (Sam 2026-12-08, ask unleased-dead-gone option 1), and only the caller's own identity is refused
+     * ({@code 409 self_target}).
      */
     public Map<String, Object> gone(String tenant, String id, Integer expectedGeneration,
-                                    IdentityEvidence.Process verdict, String dataCallerHost) {
+                                    IdentityEvidence.Process verdict, DataCaller dataCaller) {
         requireId(id);
         if (expectedGeneration == null) {
             throw new IdentityException(400, "missing_generation", "expected_generation is required");
@@ -672,8 +690,8 @@ public final class IdentityRepository {
             if (!verdict.sameAs(IdentityRows.holder(rec))) {
                 throw mismatch(rec);
             }
-            if (dataCallerHost != null) {
-                requireDataGone(rec, dataCallerHost, verdict, now);
+            if (dataCaller != null) {
+                requireDataGone(rec, dataCaller, verdict, now);
             }
             boolean recorded = rec.getGoneAt() == null;
             if (recorded) {

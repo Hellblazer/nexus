@@ -130,8 +130,9 @@ public final class IdentityHandler implements HttpHandler {
         return switch (route) {
             case RENAME, PURGE -> tenantScope(scope);
             // RDR-253 amendment (Sam 2026-12-08, ask i256-gone-scope option 1): a data credential records a holder gone
-            // only with a live identity token of a session on the holder's own host, for a lapsed holder whose
-            // reservation has passed; the gone case enforces it (IdentityFence.requireCallerHost, IdentityRepository.gone).
+            // only with a live identity token of a session on the holder's own host, for a lapsed leased holder whose
+            // reservation has passed or (ask unleased-dead-gone option 1) an unleased holder the caller judged absent;
+            // the gone case enforces it (IdentityFence.requireCaller, IdentityRepository.gone).
             case GONE -> tenantScope(scope) || dataScope(scope);
             // RDR-253 amendment (Sam 2026-11-19, option 2): the data credential reaches these three only for the
             // identity its own identity token names; selfService() fences each call once the target is known.
@@ -399,10 +400,10 @@ public final class IdentityHandler implements HttpHandler {
             case "gone" -> {
                 if (!"POST".equals(method)) throw methodNotAllowed();
                 require(Route.GONE, scope);
-                String callerHost = tenantScope(scope) ? null : fence.requireCallerHost(ex, tenant);
+                IdentityRepository.DataCaller caller = tenantScope(scope) ? null : fence.requireCaller(ex, tenant);
                 Map<String, Object> body = readBody(ex);
                 IdentityEvidence.Process verdict = process(map(body, "holder_gone"));
-                return repo.gone(tenant, id, integer(body, "expected_generation"), verdict, callerHost);
+                return repo.gone(tenant, id, integer(body, "expected_generation"), verdict, caller);
             }
             case "renew" -> {
                 if (!"POST".equals(method)) throw methodNotAllowed();
