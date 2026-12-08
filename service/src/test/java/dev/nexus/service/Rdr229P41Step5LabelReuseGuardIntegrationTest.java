@@ -108,13 +108,22 @@ class Rdr229P41Step5LabelReuseGuardIntegrationTest {
         switch (kind) {
             case CHUNK -> env.chunk(TENANT, id, String.format("%064x", id));
             case MANIFEST -> {
-                // a manifest row under the retired id and nothing else: the document it names is held by no collection (its physical collection is NULL)
+                // A manifest row under the retired id and nothing else. Its foreign key (fk_catalog_chunks_chunk) means a committed manifest row always has a chunk
+                // beside it, so this state is built with the foreign key's triggers off (session_replication_role = replica, superuser): it pins that the guard
+                // counts the manifest rows themselves, not only the chunks they imply.
                 String doc = "1.2." + id;
                 env.document(TENANT, doc);
-                env.su(ctx -> ctx.insertInto(CATALOG_DOCUMENT_CHUNKS).set(CATALOG_DOCUMENT_CHUNKS.TENANT_ID, TENANT).set(CATALOG_DOCUMENT_CHUNKS.DOC_ID, doc)
-                    .set(CATALOG_DOCUMENT_CHUNKS.POSITION, 0).set(CATALOG_DOCUMENT_CHUNKS.CHUNK_INDEX, 0)
-                    .set(CATALOG_DOCUMENT_CHUNKS.CHASH, dev.nexus.service.db.Chash.fromHex(String.format("%064x", id)).toBytes())
-                    .set(CATALOG_DOCUMENT_CHUNKS.COLLECTION_ID, id).set(CATALOG_DOCUMENT_CHUNKS.EMBEDDING_MODEL, MODEL).execute());
+                env.su(ctx -> {
+                    ctx.connection(c -> {
+                        try (Statement s = c.createStatement()) {
+                            s.execute("SET session_replication_role = replica; "
+                                + "INSERT INTO nexus.catalog_document_chunks (tenant_id, doc_id, position, chunk_index, chash, collection_id, embedding_model) VALUES ('"
+                                + TENANT + "', '" + doc + "', 0, 0, decode(lpad(to_hex(" + id + "), 64, '0'), 'hex'), " + id + ", '" + MODEL + "'); "
+                                + "SET session_replication_role = DEFAULT");
+                        }
+                    });
+                    return null;
+                });
             }
             case DOCUMENT -> env.su(ctx -> ctx.insertInto(CATALOG_DOCUMENTS).set(CATALOG_DOCUMENTS.TENANT_ID, TENANT).set(CATALOG_DOCUMENTS.TUMBLER, "1.1." + id)
                 .set(CATALOG_DOCUMENTS.TITLE, "held by " + id).set(CATALOG_DOCUMENTS.PHYSICAL_COLLECTION_ID, id).execute());
@@ -388,5 +397,88 @@ class Rdr229P41Step5LabelReuseGuardIntegrationTest {
         assertThat(rowsOfLabel(target)).as("both retired rows are still there").isEqualTo(2);
         assertThat(rowsOfLabel(source)).isEqualTo(1);
         assertThat(contentRows(older)).isEqualTo(1);
+    }
+
+    // -- (d) a collection import (restore-ids) ------------------------------------------------------------------------------------
+
+    private static Map<String, Object> importRow(String label, String owner, String supersededBy) {
+        Map<String, Object> m = named(label, owner);
+        m.put("superseded_by", supersededBy);
+        return m;
+    }
+
+    /**
+     * The shared-label round trip of restore-ids: a file that carries a tombstone and a live row of one label is a consistent snapshot of the source, and imports
+     * whole. The guard judges only retired rows already in the TARGET store; a re-sent file is skipped by state, so content that has since landed under the imported
+     * tombstone does not make the file's live row a refusal.
+     */
+    @Test
+    void aFileWithATombstoneAndALiveRowOfOneLabelStillImports_andIsSkippedWhenSentAgainOverContent() {
+        String x = label("d1-x");
+        String y = label("d1-y");
+        var first = repo.importCollectionsBatchReport(TENANT, java.util.List.of(importRow(x, "d1-o", y), importRow(x, "d1-o", ""), importRow(y, "d1-p", "")));
+        assertThat(first.refused()).as("nothing is refused").isEmpty();
+        assertThat(rowsOfLabel(x)).as("a tombstone and a live row of the label").isEqualTo(2);
+        assertThat(liveRowsOfLabel(x)).isEqualTo(1);
+
+        long tombstoneId = env.su(ctx -> ctx.select(CATALOG_COLLECTIONS.COLLECTION_ID).from(CATALOG_COLLECTIONS).where(CATALOG_COLLECTIONS.TENANT_ID.eq(TENANT))
+            .and(CATALOG_COLLECTIONS.NAME.eq(x)).and(CATALOG_COLLECTIONS.SUPERSEDED_BY_ID.isNotNull()).fetchOne(CATALOG_COLLECTIONS.COLLECTION_ID));
+        content(tombstoneId, Content.CHUNK);
+
+        var again = repo.importCollectionsBatchReport(TENANT, java.util.List.of(importRow(x, "d1-o", y), importRow(x, "d1-o", "")));
+        assertThat(again.refused()).as("both states exist already: skipped, not refused").isEmpty();
+        assertThat(rowsOfLabel(x)).isEqualTo(2);
+        assertThat(contentRows(tombstoneId)).isEqualTo(1);
+    }
+
+    /** A target-resident retired holder with content refuses the LIVE row of its label, by name and state, and the rest of the batch imports. */
+    @Test
+    void aBatchImportOfALiveRowOntoALabelATargetResidentRetiredRowWithContentBears_isRefusedAsAReportRow() {
+        String x = label("d2-x");
+        String z = label("d2-z");
+        long retiredId = retired(x, "d2-old");
+        content(retiredId, Content.CHUNK);
+
+        var result = repo.importCollectionsBatchReport(TENANT, java.util.List.of(importRow(x, "d2-o", ""), importRow(z, "d2-p", "")));
+
+        assertThat(result.refused()).singleElement().satisfies(r -> {
+            assertThat(r.name()).isEqualTo(x);
+            assertThat(r.rule()).isEqualTo(LabelHeldByRetiredContentException.REASON);
+            assertThat(r.reason()).contains(x);
+        });
+        assertThat(result.imported()).as("the other row of the batch imports").isEqualTo(1);
+        assertThat(liveRowsOfLabel(x)).as("no live holder of the retired label").isZero();
+        assertThat(rowsOfLabel(z)).isEqualTo(1);
+        assertThat(contentRows(retiredId)).isEqualTo(1);
+    }
+
+    @Test
+    void theSingleImportOfALiveRowOntoALabelATargetResidentRetiredRowWithContentBears_isRefusedByName() {
+        String x = label("d3-x");
+        long retiredId = retired(x, "d3-old");
+        content(retiredId, Content.MANIFEST);
+
+        assertThatThrownBy(() -> repo.importCollection(TENANT, importRow(x, "d3-o", "")))
+            .isInstanceOf(LabelHeldByRetiredContentException.class).hasMessageContaining(x);
+
+        assertThat(liveRowsOfLabel(x)).isZero();
+        assertThat(rowsOfLabel(x)).isEqualTo(1);
+    }
+
+    @Test
+    void aTombstoneImportedOntoALabelATargetResidentRetiredRowWithContentBears_isNotJudged_andAnEmptiedHolderReleasesTheLabel() {
+        String x = label("d4-x");
+        String y = label("d4-y");
+        long retiredId = retired(x, "d4-old");
+        content(retiredId, Content.TOPIC);
+        live(y, "d4-y");
+
+        var tombstone = repo.importCollectionsBatchReport(TENANT, java.util.List.of(importRow(x, "d4-t", y)));
+        assertThat(tombstone.refused()).as("a tombstone does not make the label live").isEmpty();
+
+        String emptied = label("d4-emptied");
+        retired(emptied, "d4-e");
+        repo.importCollection(TENANT, importRow(emptied, "d4-o", ""));
+        assertThat(liveRowsOfLabel(emptied)).as("an emptied retired holder releases the label").isEqualTo(1);
     }
 }

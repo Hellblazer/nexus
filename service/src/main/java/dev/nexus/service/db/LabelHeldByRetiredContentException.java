@@ -13,6 +13,9 @@ import java.util.List;
  */
 public final class LabelHeldByRetiredContentException extends RuntimeException {
 
+    /** The rule a collection import names for a live row it refused for this reason (a row of the batch report), and the {@code reason} of the 409 an upsert, a mint or a single import answers. */
+    public static final String REASON = "label_held_by_retired_content";
+
     private final String label;
     private final List<Long> retiredCollectionIds;
     private final String contentTable;

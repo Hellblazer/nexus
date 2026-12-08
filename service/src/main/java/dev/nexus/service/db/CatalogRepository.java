@@ -13894,7 +13894,8 @@ public final class CatalogRepository {
             }
 
             // linda 2026-11-23, folio's review SB2: a label reserved until P4.1 is refused as a row of the report, the batch goes on
-            List<Map<String, Object>> fresh = refusals.keepUnreserved(shaped, c -> s(c, "name"), label -> LabelReserved.isReserved(ctx, tenant, label, null));
+            List<Map<String, Object>> fresh = LabelReuseGuard.keepImportable(ctx, tenant,   // ask p41-label-reuse-scope: not onto a label a target-resident retired row bears with content
+                refusals.keepUnreserved(shaped, c -> s(c, "name"), label -> LabelReserved.isReserved(ctx, tenant, label, null)), refusals);
             CollectionRegistration.requireStatesAgreeWithNames(fresh);
             freshRows.set(fresh);
             CollectionMint.refuseLiveTupleConflicts(ctx, tenant, fresh, gate3);
@@ -14106,6 +14107,7 @@ public final class CatalogRepository {
         // (item 10); the batch report names a refused row instead because it has others to carry on with.
         CollectionLabel.validateImport(s(coll, "name"));   // the shape and not_reserved (nexus-qkj8a), never the minted form
         LabelReserved.requireFree(ctx, tenant, s(coll, "name"));   // linda 2026-11-23, folio's review SB2: 409 label_reserved
+        LabelReuseGuard.requireImportable(ctx, tenant, coll);   // ask p41-label-reuse-scope: 409 label_held_by_retired_content
         CollectionMint.refuseLiveTupleConflicts(ctx, tenant, List.of(coll), gate3);
         final boolean idOnly = RegistryIdOnly.now(ctx);   // RDR-229 P4.1 A3a: id-only INSERT, as in the batch
         // Columns in the statement, in the order of importInsertValues (see the batch); CollectionLifecycleWritersPinTest sees LIFECYCLE_STATE here.
