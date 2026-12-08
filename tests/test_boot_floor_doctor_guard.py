@@ -33,6 +33,20 @@ def test_a_status_that_says_the_floor_is_up_marks_the_endpoint(endpoint) -> None
     assert gb.boot_floor_seen(_ENDPOINT)
 
 
+@pytest.mark.parametrize("missing", [["gate3_latch"], ["gate3_latch", "name_key_drop_move"], ["readiness_unreadable", "gate3_latch"]])
+def test_a_floor_that_waits_on_the_stamp_window_marks_the_endpoint(endpoint, missing) -> None:
+    assert gb.note_boot_floor_from_status({"boot_floor": {"held": False, "missing": missing}}) is True
+    assert gb.boot_floor_seen(_ENDPOINT)
+
+
+@pytest.mark.parametrize("missing", [["readiness_unreadable"], ["restart"], ["name_key_drop_move"], ["p35c_readers_absent"], ["p35b_list_missing"], ["restart", "name_key_drop_move"], []])
+def test_a_floor_that_is_short_or_waits_on_a_restart_marks_nothing(endpoint, missing) -> None:
+    """nexus-p2m1x.35 (critic S4): the mark is for the hours-long stamp window. A transient floor (the first readiness read, 36 s after a start)
+    or one only a restart lifts is not marked, so a doctor run right after a start still waits its normal window and passes."""
+    assert gb.note_boot_floor_from_status({"boot_floor": {"held": False, "missing": missing}}) is False
+    assert not gb.boot_floor_seen(_ENDPOINT)
+
+
 @pytest.mark.parametrize("status", [None, {}, {"boot_floor": {"held": True, "missing": []}}, {"boot_floor": {"held": False}}, {"boot_floor": "x"}, [1]])
 def test_a_status_that_does_not_say_the_floor_is_up_marks_nothing(endpoint, status) -> None:
     assert gb.note_boot_floor_from_status(status) is False
@@ -95,3 +109,11 @@ def test_without_the_guard_each_call_would_wait_its_window(monkeypatch, tmp_path
     with pytest.raises(Exception):  # noqa: B017 — the transport's own error type is not under test
         eng.t3()
     assert 55.0 <= sum(eng.sleeps) <= 65.0, "an unmarked first call waits its whole window"
+
+
+def test_doctor_under_a_transient_floor_still_waits_its_window(monkeypatch, tmp_path) -> None:
+    """The first-readiness floor lifts within a minute: the doctor does not mark it, so its collection checks wait and then pass as before."""
+    status = {"boot_floor": {"held": False, "missing": ["readiness_unreadable"]}}
+    eng, outcomes, _result = _run_doctor(monkeypatch, tmp_path, status)
+    assert eng.status_reads <= 1, "the first call, unmarked, reads nothing before it waits (the second reads once, after the first spent its window)"
+    assert sum(eng.sleeps) >= 55.0, f"the first call waited its window: {eng.sleeps}"
