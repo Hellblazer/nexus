@@ -13,8 +13,9 @@ stores, which attach the token (:mod:`nexus.identity.token_header`).
 Which routes each credential may call is the engine's decision (``IdentityHandler.admit``), not this module's: a
 refusal comes back as :class:`IdentityApiError` with the engine's status and error code. The calls the MCP
 server's pending bind and renewal make (alias, session, bindings by host and its history mode, ephemeral create,
-bind with start/resume/fork/refresh/end, renew) are all admitted to the data credential; ``clear``, ``release``,
-``takeover`` and ``gone`` are the tenant credential's.
+bind with start/resume/fork/refresh/end, renew) are all admitted to the data credential; ``clear``, ``release``
+and ``takeover`` are the tenant credential's; so are ``rename`` and ``purge``, and ``gone`` is too unless a data credential
+sends a live identity token (:meth:`IdentityClient.gone`).
 """
 from __future__ import annotations
 
@@ -69,6 +70,38 @@ class IdentityUnavailableError(Exception):
 def is_old_engine_seat_refusal(exc: IdentityApiError) -> bool:
     """Whether *exc* is an engine without RDR-253 option 2 refusing a data credential a seat route."""
     return exc.status == 403 and exc.message.startswith(OLD_ENGINE_SEAT_REFUSAL)
+
+
+#: ``409`` codes of a ``gone`` that name the caller's own token, not the row: the session no longer holds its seat.
+GONE_CALLER_STALE_CODES: frozenset[str] = frozenset({token_contract.SUPERSEDED_CODE, token_contract.NOT_HELD_CODE})
+#: ``409`` codes of a data credential's ``gone`` for a holder that may still wake and renew: a later sweep may record it.
+GONE_NOT_YET_CODES: frozenset[str] = frozenset({"not_lapsed", "still_reserved"})
+#: ``403`` code of a data credential's ``gone`` from a host the holder did not run on: that row is not this host's to mark.
+GONE_OTHER_HOST_CODE: str = "other_host"
+
+GONE_STOP = "stop"
+GONE_WAIT = "wait"
+GONE_ROW = "row"
+
+
+def gone_kwargs(token: Any) -> dict[str, Any]:
+    """The keyword arguments of ``client.gone`` for *token*: the token when there is one, nothing otherwise (a client
+    that does not take ``token=`` is then called as it always was)."""
+    return {} if token is None else {"token": token}
+
+
+def gone_refusal(exc: IdentityApiError) -> str:
+    """What a sweep does with the engine's refusal of one ``gone``: ``GONE_STOP`` ends it quietly (a 403 that is not
+    ``other_host``: the credential may not record gone, or sent no token, as an old engine says; or a 409 that says the
+    session's own token no longer holds its seat), ``GONE_WAIT`` skips a holder whose reservation has not passed, and
+    ``GONE_ROW`` skips that one row (rebound or recorded since the read, another host's holder)."""
+    if exc.status == 403:
+        return GONE_ROW if exc.code == GONE_OTHER_HOST_CODE else GONE_STOP
+    if exc.status == 409:
+        if exc.code in GONE_CALLER_STALE_CODES:
+            return GONE_STOP
+        return GONE_WAIT if exc.code in GONE_NOT_YET_CODES else GONE_ROW
+    return GONE_ROW
 
 
 #: What a seat call's caller says of its own token when the engine refuses it (:func:`seat_refusal_message`).
@@ -360,10 +393,22 @@ class IdentityClient:
             token = None
         return self._request("POST", f"/{identity}/bind", json=body, token=token)
 
-    def gone(self, identity: str, expected_generation: int, holder_gone: Mapping[str, Any]) -> dict[str, Any]:
-        """Record that the holder is gone (tenant credential only). ``recorded`` is false for a repeat."""
+    def gone(self, identity: str, expected_generation: int, holder_gone: Mapping[str, Any], *,
+             token: str | TokenFile | None = None) -> dict[str, Any]:
+        """Record that the holder is gone. ``recorded`` is false for a repeat.
+
+        The tenant credential records it as it always did. A data credential may too (engine after 0.1.208, Sam
+        2026-12-08, ask i256-gone-scope option 1) with *token*, the live identity token of a session on the holder's own
+        host: the holder must be lapsed with its 10-minute reservation passed (``409 not_lapsed``, ``409 still_reserved``),
+        the session's identity must hold its seat (``409 identity_not_held``, ``409 generation_superseded``) and the
+        verdict must come from that session's host (``403 other_host``). With no token the engine answers ``403
+        identity_token_required``; an older engine answers ``403 forbidden`` to a data credential whatever it sends. The
+        tenant credential never sends an identity token: it is dropped here, as in :meth:`bind`."""
+        if self._scope != SCOPE_DATA:
+            token = None
         return self._request("POST", f"/{identity}/gone",
-                             json={"expected_generation": expected_generation, "holder_gone": dict(holder_gone)})
+                             json={"expected_generation": expected_generation, "holder_gone": dict(holder_gone)},
+                             token=token)
 
     def renew(self, identity: str, generation: int, client_version: str | None = None) -> dict[str, Any]:
         body: dict[str, Any] = {"generation": generation}

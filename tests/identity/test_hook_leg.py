@@ -28,12 +28,13 @@ class _Time:
         self.now += seconds
 
 
-def _leg(world: World, pid: int, source: str, sid: str, *, env: dict | None = None, clock: _Time | None = None):
+def _leg(world: World, pid: int, source: str, sid: str, *, env: dict | None = None, clock: _Time | None = None,
+         client=None):
     """The hook's identity leg; *sid* and the seat and session names in *env* are given plain and sent as the row's own."""
     clock = clock or _Time()
     env = {k: (world.q(v) if k in ("NX_SEAT", "NX_SESSION_ID") else v) for k, v in (env or {}).items()}
-    return bind_at_session_start(world.q(sid), source, env=env, claude_pid=pid, procs=world.procs, client=world.client,
-                                 config_dir=world.config_dir, clock=clock, sleep=clock.sleep)
+    return bind_at_session_start(world.q(sid), source, env=env, claude_pid=pid, procs=world.procs,
+                                 client=client if client is not None else world.client, config_dir=world.config_dir, clock=clock, sleep=clock.sleep)
 
 
 def row_the_hook_leg_binds_sweeps_hands_the_marker_the_identity_and_skips_children(world: World) -> None:
@@ -66,6 +67,41 @@ def row_the_hook_leg_binds_sweeps_hands_the_marker_the_identity_and_skips_childr
         world.indexed("child-sid")
 
 
+class _GoneSpy:
+    """The engine client, recording the ``token=`` each ``gone`` was called with."""
+
+    def __init__(self, inner) -> None:
+        self._inner = inner
+        self.gone_tokens: list = []
+
+    def __getattr__(self, name: str):
+        return getattr(self._inner, name)
+
+    def gone(self, identity, generation, holder, **kwargs):
+        self.gone_tokens.append(kwargs.get("token"))
+        return self._inner.gone(identity, generation, holder, **kwargs)
+
+
+def row_the_sweep_carries_the_token_the_binds_own_file_holds(world: World) -> None:
+    """Sam 2026-12-08, ask i256-gone-scope option 1: a data credential records gone through the live token of the session
+    that is sweeping. The hook hands the sweep the token its own bind just wrote to its token file (a tenant client drops it,
+    which is the engine-side contract, so the spy sees what the hook handed over)."""
+    from nexus.identity.token_file import read_token_file, token_path
+
+    crashed = world.seat("crashed")
+    world.process(300, name="crashed", os_start=T1, session_id="c-sid")
+    _leg(world, 300, "startup", "c-sid")
+    world.procs.stop(300, keep_registry=True)
+    world.process(100, name="sweeper", session_id="sid-1")
+    spy = _GoneSpy(world.client)
+    started = _leg(world, 100, "startup", "sid-1", client=spy)
+    own = read_token_file(token_path(world.identity_dir, 100, 100_000))
+    assert own is not None and own.token, "the bind wrote a live token for the sweeping session"
+    assert started.sweep.recorded_gone == [crashed]
+    assert spy.gone_tokens == [own.token]
+
+
 ROWS = (
     row_the_hook_leg_binds_sweeps_hands_the_marker_the_identity_and_skips_children,
+    row_the_sweep_carries_the_token_the_binds_own_file_holds,
 )

@@ -77,15 +77,16 @@ def row_the_sweep_marks_a_crashed_holder_gone_and_leaves_its_own_process_delegat
 
 
 def row_a_data_credential_cannot_report_gone_so_the_sweep_belongs_to_the_hook(world: World) -> None:
-    """The MCP server's credential may not call ``gone`` (RDR: seat create, promote, rename, gone, delegated create
-    and purge take the tenant credential). The pending-bind path therefore never needs it."""
+    """The MCP server's credential reaches ``gone`` only with a live identity token (RDR-253 amendment, Sam 2026-12-08,
+    ask i256-gone-scope option 1; the success path, which needs a lapsed holder past its 10-minute reservation, is the
+    Java engine's test, IdentityGoneRouteTest). With no token the engine answers 403 ``identity_token_required``."""
     seat = world.seat("alpha")
     world.process(100, name="alpha")
     world.hook(100, "startup", "sid-100")
     holder = world.identity(seat)["holder"]
     with pytest.raises(IdentityApiError) as err:
         world.data_client.gone(seat, 1, {k: holder[k] for k in ("host", "pid", "started_at", "proc_start")})
-    assert err.value.status == 403
+    assert err.value.status == 403 and err.value.code == "identity_token_required"
     for event in ("clear", "release", "takeover"):
         with pytest.raises(IdentityApiError) as refused:
             world.data_client.bind(seat, event, 1, evidence_body(session_id=world.q("x"), host=world.host, pid=100, started_at=100_000))
