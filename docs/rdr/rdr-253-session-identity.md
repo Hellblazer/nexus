@@ -548,9 +548,10 @@ run under another config directory writes its file somewhere else, so a missing
 file there proves nothing. The token file (see Handover to the MCP server)
 records the registry directory its process used. The check therefore applies
 the registry step only to a holder whose token file names the registry
-directory being read. Such a holder is gone when there is no registry file for
-its pid, the file has another `startedAt`, the pid is not running, or its start
-time differs (it exited, crashed, was replaced by `/restart`, or the machine
+directory being read. Such a holder is gone when its registry file has another
+integer `startedAt`, the pid is not running, or its start time differs; a missing file counts only with
+that corroboration (the pid is not running or started at another time), and a file that exists but cannot be read, or
+has no integer `startedAt`, proves nothing and leaves the holder unknown (it exited, crashed, was replaced by `/restart`, or the machine
 rebooted; `nexus_rdr/253-research-9` (a), (b), `253-research-10` (1)). Any
 other holder, or one with no token file, is judged by the probe and the
 start-time compare alone: a dead or reused pid is gone, and otherwise the
