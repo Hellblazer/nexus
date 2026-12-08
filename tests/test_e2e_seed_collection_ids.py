@@ -316,7 +316,7 @@ def test_requirements_are_derived_from_the_changelog() -> None:
     assert len(reqs) >= 19, f"vectors-068 alone adds 19 name/id and NOT NULL constraints; found {len(reqs)}"
     for want in [
         ("chunks", "collection", "collection_id"), ("chunks", None, "collection_id"),
-        ("catalog_documents", "physical_collection", "physical_collection_id"),
+        ("catalog_documents", None, "physical_collection_id"),   # step 4 (P4.1 Phase E) dropped the name column: the id is unconditional
         ("catalog_document_chunks", "collection", "collection_id"),
         ("topic_assignments", "source_collection", "source_collection_id"),
         ("taxonomy_centroids", None, "collection_id"),
@@ -343,17 +343,19 @@ _GOOD = ("(SELECT collection_id FROM nexus.catalog_collections WHERE tenant_id =
     ("INSERT INTO nexus.catalog_documents (tenant_id, tumbler, physical_collection) VALUES ('t', '1.1', 'c')",
      "supplies no physical_collection_id"),
     # an UPDATE that moves a name and leaves the id
-    ("UPDATE nexus.topics SET collection = 'd' WHERE tenant_id = 't'", "sets collection without collection_id"),
+    # (topic_assignments keeps its name column after step 4; topics, document_aspects and catalog_documents no longer carry theirs)
+    ("UPDATE nexus.topic_assignments SET source_collection = 'd' WHERE tenant_id = 't'",
+     "sets source_collection without source_collection_id"),
     # a registry subselect for ANOTHER collection: it satisfies the CHECK and stamps the wrong id
-    (f"INSERT INTO nexus.document_aspects (tenant_id, collection, collection_id) VALUES ('t', 'other', {_GOOD})",
+    (f"INSERT INTO nexus.catalog_document_chunks (tenant_id, collection, collection_id) VALUES ('t', 'other', {_GOOD})",
      "stamps the id of name 'c', but the row's collection is 'other'"),
     # ... and for another tenant
     (f"INSERT INTO nexus.document_aspects (tenant_id, collection, collection_id) VALUES ('u', 'c', {_GOOD})",
      "stamps the id of tenant_id 't', but the row's tenant_id is 'u'"),
     # the same through INSERT ... SELECT (the scale scripts' form) and through the physical_ pair
-    (f"INSERT INTO nexus.topics (tenant_id, label, collection, collection_id) SELECT 't', 'l', 'other', {_GOOD} FROM generate_series(1, 3) g",
+    (f"INSERT INTO nexus.topic_assignments (tenant_id, doc_id, source_collection, source_collection_id) SELECT 't', 'd', 'other', {_GOOD} FROM generate_series(1, 3) g",
      "stamps the id of name 'c'"),
-    (f"INSERT INTO nexus.catalog_documents (tenant_id, tumbler, physical_collection, physical_collection_id) VALUES ('t', '1', 'other', {_GOOD})",
+    (f"INSERT INTO nexus.chash_remap (tenant_id, target_collection, target_collection_id) VALUES ('t', 'other', {_GOOD})",
      "stamps the id of name 'c'"),
     # chunks' NOT NULL guard is checked against the sibling pair's name too
     (f"INSERT INTO nexus.chunks (tenant_id, collection, chash, collection_id) VALUES ('t', 'other', 'x', {_GOOD})",
@@ -372,8 +374,8 @@ def test_the_checker_catches_a_missing_id(sql: str, needle: str) -> None:
     f"INSERT INTO nexus.document_aspects (tenant_id, collection, collection_id) VALUES ('t', 'c', {_GOOD})",
     f"INSERT INTO nexus.topics (tenant_id, label, collection, collection_id) SELECT 't', 'l' || g, 'c', {_GOOD} FROM generate_series(1, 3) g",
     f"INSERT INTO nexus.catalog_documents (tenant_id, tumbler, physical_collection, physical_collection_id) VALUES ('t', '1.1', 'c', {_GOOD}), ('t', '1.2', 'c', {_GOOD})",
-    # a name column left out needs no id: '' and NULL mean unset
-    "INSERT INTO nexus.catalog_documents (tenant_id, tumbler) VALUES ('t', '1.1')",
+    # a name column left out needs no id: '' and NULL mean unset (reembed_jobs' target pair survives step 4; its source id is always supplied)
+    f"INSERT INTO nexus.reembed_jobs (tenant_id, source_collection_id) VALUES ('t', {_GOOD})",
     # a comment holding a comma, a quote and a parenthesis must not move a column
     f"INSERT INTO nexus.document_aspects (tenant_id, collection, collection_id) -- it's (here), really\nVALUES ('t', 'c', {_GOOD})",
 ])
