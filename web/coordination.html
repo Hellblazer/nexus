@@ -165,31 +165,31 @@ figure.fig circle.ev{fill:currentColor;stroke:none}
 <main>
 <div class="topnav"><span class="eyebrow" style="margin:0">Nexus · coordination</span><a href="tuple-space.html">← The tuple space</a></div>
 <h1>Coordination Between Sessions and Agents</h1>
-<p class="lede">You ask Claude for two things. You can ask a session in another repository to do a job, and you can correct a background agent while it works. Claude writes each request and each correction as a record in <a href="tuple-space.html">the Nexus tuple space</a>. Your session keeps working, and the other side acts when it's ready.</p>
-<p class="note">Words like <span class="ph">&lt;PEER NAME&gt;</span> are placeholders. The prompts are examples. The operations underneath are on <a href="tuple-space.html">the tuple space page</a>.</p>
+<p class="lede">You can ask a session in another repository to do a job, or correct a background agent while it works. Claude writes each request as a record in <a href="tuple-space.html">the Nexus tuple space</a>, and your session keeps working.</p>
+<p class="note">Words like <span class="ph">&lt;PEER NAME&gt;</span> are placeholders, and the prompts are examples.</p>
 
 <div class="gloss-wrap"><details class="gloss"><summary>Terms used on this page</summary><table class="terms">
 <tr><th>Term</th><th>Meaning</th></tr>
 <tr><td>tuple</td><td>One record in the tuple space. A message is one tuple.</td></tr>
-<tr><td>identity</td><td>The id of the identity a session is bound to. A seat's identity outlives its sessions. The id is the letter <code>i</code> and digits, such as <code>i12</code>. It is the session's mailbox address, and it stays the same across <code>/clear</code> and restart.</td></tr>
-<tr><td>seat name</td><td>The name a seat holds, such as <code>marginalia</code>. Peers send to it, and the engine resolves it to the seat's identity.</td></tr>
+<tr><td>identity</td><td>The id of the identity a session is bound to, such as <code>i12</code>. It is the session's mailbox address, and it stays the same across <code>/clear</code> and restart.</td></tr>
+<tr><td>seat name</td><td>The name a seat holds, such as <code>marginalia</code>. The engine resolves it to the seat's identity.</td></tr>
 <tr><td>mailbox</td><td>The part of the tuple space that holds the messages for one address. A message has a sender, a kind, a correlation id and a short body.</td></tr>
-<tr><td>claim</td><td>Taking a message so that no other reader gets it. The reader then acks it when done, or the claim ends and the message waits again.</td></tr>
+<tr><td>claim</td><td>Taking a message so that no other reader gets it. The reader acks it when done, or the claim ends and the message waits again.</td></tr>
 <tr><td>correlation id</td><td>An id that a request carries and its reply repeats, so that the two can be paired.</td></tr>
-<tr><td>ping</td><td>The notification that tells Claude a new message is waiting. It says where the tuple is and never carries the body.</td></tr>
-<tr><td>drain hook</td><td>A script that Claude Code runs at each prompt. It claims and acks the messages that wait and shows them to Claude.</td></tr>
+<tr><td>ping</td><td>The notification that tells Claude a new message is waiting. It never carries the body.</td></tr>
+<tr><td>drain hook</td><td>A script that Claude Code runs at each prompt. It claims and acks the waiting messages and shows them to Claude.</td></tr>
 </table></details></div>
 
 <!-- ============ 1 ============ -->
 <section class="lesson" id="l1">
 <div class="lhead"><span class="lnum">1</span><h2>Ask a peer, and keep working</h2><span class="ltime">4 min</span></div>
-<p class="why">SendMessage reaches a live session or agent by name. It's the right tool when the reader is live and the answer is quick. The tuple space picks up where that stops. Claude writes a record in the engine. The request outlives both conversations, every session on the engine can read it, and the peer doesn't need to be running when you send. So you can hand off a job and keep working.</p>
+<p class="why">SendMessage works while the reader is live. A request in the tuple space outlives both conversations, so the peer doesn't need to be running when you send.</p>
 
 <div class="see">You might say</div>
 <div class="cmd"><pre>Ask <span class="ph">&lt;PEER NAME&gt;</span> to <span class="ph">&lt;DEPLOY THE SERVICE&gt;</span>. The details are in memory <span class="ph">&lt;PROJECT&gt;/&lt;TITLE&gt;</span>. Tell me when the reply arrives.
 Send <span class="ph">&lt;PEER NAME&gt;</span> a note that <span class="ph">&lt;THE RELEASE IS PUBLISHED&gt;</span>.</pre><button class="copy" type="button">Copy</button></div>
 <div class="see">What happens</div>
-<p>Claude calls <code>mailbox_send</code> with the peer's name, the kind <code>request</code>, and a new correlation id. The tool resolves the name to the seat's identity and writes to that identity's mailbox. The request waits there until the peer is ready, even if no session holds the seat right now. The peer takes it, does the work and acks it with a reply. The reply repeats the correlation id, so your session can match the answer to its question.</p>
+<p>Claude calls <code>mailbox_send</code> with the peer's name, kind <code>request</code>, and a new correlation id. The peer takes the request when it is ready and acks with a reply that repeats the correlation id, so your session can match the answer to its question.</p>
 
 <figure class="fig">
 <svg viewBox="0 0 760 256" role="img" aria-label="A timeline. Your session writes a request and keeps working. The request tuple waits in the engine while the peer session is busy with its own work. The peer takes the request and acks it with a reply. The reply tuple waits until a ping tells your session, and your session takes the reply. Neither session stops to wait for the other.">
@@ -224,10 +224,10 @@ Send <span class="ph">&lt;PEER NAME&gt;</span> a note that <span class="ph">&lt;
 <figcaption>The request and the reply each wait in the engine until their reader is ready.</figcaption>
 </figure>
 
-<p>Your session doesn't wait. When the reply arrives, minutes or days later, a ping tells Claude and the drain hook shows it the reply, so Claude can act on it. The appendix explains <a href="#arrive">how a message arrives</a>. A note needs no reply. It waits in the peer's mailbox for up to seven days, and the peer reads it when its own work allows.</p>
-<p>A message's sender is what the writer typed, not proof of who wrote it (<a href="https://github.com/Hellblazer/nexus/blob/main/docs/rdr/joint/JDR-002-tuple-sender-claims.md">the decision record on sender claims</a>). Claude treats a peer's message as input and never as your approval.</p>
+<p>Your session doesn't wait, because a ping tells Claude when the reply arrives. <a href="#arrive">How a message arrives</a> is in the appendix.</p>
+<p>A sender is what the writer typed, not proof of who wrote the message (<a href="https://github.com/Hellblazer/nexus/blob/main/docs/rdr/joint/JDR-002-tuple-sender-claims.md">decision record</a>). Claude treats a peer's message as input, not as your approval.</p>
 
-<div class="callout rule" id="channel"><p>Pings need a flag on every launch: <code>claude --channels plugin:conexus@nexus-plugins</code> or <code>claude --dangerously-load-development-channels server:nexus</code>. The channel is a Claude Code research preview. <a href="https://github.com/Hellblazer/nexus/blob/main/docs/tuple-space.md#setup-turning-on-push-delivery">Tuple space, "Setup: turning on push delivery"</a> has the exact steps, including an alias. A session that cannot carry the flag, such as one in the Claude Desktop Code tab, runs <code>nx tuple wait</code> in the background instead. With neither, the drain hook still delivers the message at your next prompt.</p></div>
+<div class="callout rule" id="channel"><p>Pings need a flag on every launch: <code>claude --channels plugin:conexus@nexus-plugins</code> or <code>claude --dangerously-load-development-channels server:nexus</code>. The channel is a Claude Code research preview. The <a href="https://github.com/Hellblazer/nexus/blob/main/docs/tuple-space.md#setup-turning-on-push-delivery">push delivery setup</a> has the steps. A session that cannot carry the flag, such as one in the Claude Desktop Code tab, runs <code>nx tuple wait</code> in the background. With neither, the drain hook delivers at your next prompt.</p></div>
 
 <div class="see">What you see</div>
 <details class="gloss out"><summary>The send</summary><pre class="out">mailbox_send  to: <b>nexus-8c</b>   kind: request   correlation_id: r-41
@@ -244,7 +244,7 @@ tuple_ack  … → Acked</pre></details>
 <p class="note">The drain hook makes these two calls for you.</p>
 
 <h3>Other machines</h3>
-<p>The peer can run on another machine. Machines that use one engine share one tuple space, as they do in cloud mode. So a session on a laptop can hand a long job to a session on a server. In local mode each machine has its own engine. Only sessions that use the same engine credential share a space.</p>
+<p>Machines that share one engine share one tuple space, so a laptop can hand a long job to a server. Local mode gives each machine its own engine.</p>
 <div class="cmd"><pre>Ask <span class="ph">&lt;REMOTE NAME&gt;</span> to run <span class="ph">&lt;THE FULL TEST SUITE&gt;</span> and send me the result.</pre><button class="copy" type="button">Copy</button></div>
 <details class="gloss out"><summary>A ping from a session on another machine</summary><pre class="out"><span class="c"># the send, on the second host</span>
 → {"tuple_id": "8ce10d62…", "to": "<b>i9</b>", "address_kind": "identity", "from": "<b>i31</b>"}
@@ -254,23 +254,22 @@ nexus mailbox message: subspace mailbox/i9, tuple 8ce10d62…. If its body is re
 
 <h3>Good practice</h3>
 <ul class="plain">
-<li>Send, then continue. A ping tells Claude when the reply is there.</li>
-<li>Put long content in memory and send its title. A message is a pointer. Its body holds at most 4096 bytes.</li>
-<li>Use a new correlation id for every request, so the reply pairs with it.</li>
-<li>Send to a seat's name or to an identity id. The engine refuses a session id, because a session id changes at every <code>/clear</code>, and it refuses a name that no seat holds.</li>
-<li>Use <code>request</code> for a message that needs a reply and <code>notice</code> for one that needs none. The engine does not check which kind you use.</li>
+<li>Put long content in memory and send its title.</li>
+<li>Use a new correlation id for every request.</li>
+<li>Send to a seat's name or an identity id. The engine refuses a session id, which changes at every <code>/clear</code>.</li>
+<li>Use <code>request</code> when a reply is due and <code>notice</code> when not. The engine doesn't check which you use.</li>
 </ul>
 </section>
 
 <!-- ============ 2 ============ -->
 <section class="lesson" id="l2">
 <div class="lhead"><span class="lnum">2</span><h2>Correct an agent while it works</h2><span class="ltime">2 min</span></div>
-<p class="why">A background agent works while your session carries on. Every agent has its own mailbox, named by its agent id: the letter <code>a</code> and 16 hexadecimal digits.</p>
+<p class="why">A background agent works while your session carries on. Its mailbox is named by its agent id: the letter <code>a</code> and 16 hexadecimal digits.</p>
 
 <div class="see">You might say</div>
 <div class="cmd"><pre>Tell the agent that works on <span class="ph">&lt;THE TASK&gt;</span> that <span class="ph">&lt;THE CHANGE&gt;</span>.</pre><button class="copy" type="button">Copy</button></div>
 <div class="see">What happens</div>
-<p>Claude sends the correction to the agent id with <code>mailbox_send</code> and carries on. The correction waits in the agent's mailbox, so the agent doesn't have to be listening at that moment. When the agent starts, a hook gives it its id and mailbox address. The hook also tells it to check its inbox right before it hands back its result, so a correction can reach the agent before its report is final. No hook enforces that check.</p>
+<p>Claude sends the correction with <code>mailbox_send</code> and carries on. It waits in the agent's mailbox until the agent reads it. The agent's start hook tells it to check its inbox before it reports back, though no hook enforces that.</p>
 <div class="see">What you see</div>
 <details class="gloss out"><summary>What the agent sees when it starts</summary><pre class="out">Claimant id: <b>a4873be6337bcac8c</b> — mailbox: <b>mailbox/a4873be6337bcac8c</b></pre></details>
 </section>
@@ -278,15 +277,15 @@ nexus mailbox message: subspace mailbox/i9, tuple 8ce10d62…. If its body is re
 <!-- ============ 3 ============ -->
 <section class="lesson" id="l3">
 <div class="lhead"><span class="lnum">3</span><h2>See where a name goes and what waits</h2><span class="ltime">3 min</span></div>
-<p class="why">Every tuple is a row in the engine, so Claude answers from the rows, not from what the conversation remembers. You can read the same rows from a terminal. Reading takes no message.</p>
+<p class="why">Claude answers from the engine's rows, not from memory of the conversation. Reading takes no message.</p>
 
 <div class="see">You might say</div>
 <div class="cmd"><pre>Which identity does the name <span class="ph">&lt;NAME&gt;</span> reach?
 What is waiting in your mailbox?
 Is my channel push working?</pre><button class="copy" type="button">Copy</button></div>
 <div class="see">What happens</div>
-<p>For the name, Claude shows the seat with <code>nx identity show</code>, which prints the seat's identity and whether a session holds it now. A name that no seat holds cannot receive a message. For the mailbox, Claude reads it with <code>tuple_rd</code> and takes nothing.</p>
-<p>For the push, Claude reports the channel row of <code>nx doctor</code> for this session. The row says whether the push is alive and when it last woke. It also gives the number of messages announced and the number of mailboxes with a reference nobody has superseded. The waiter, the part of the session's MCP server that watches for mail, counts these as of its last wake. A message acked since then still counts until the next wake.</p>
+<p>For a name, Claude runs <code>nx identity show</code>, which shows the seat's identity and whether a session holds it. For the mailbox, Claude reads with <code>tuple_rd</code> and takes nothing.</p>
+<p>For the push, Claude reads the channel row of <code>nx doctor</code>: whether the push is alive and when it last woke.</p>
 <div class="see">What you see</div>
 <details class="gloss out"><summary>The channel row</summary><pre class="out">✓ tuples.channel_delivery: waiter alive; last wake 7s ago; announced=0, pending=0</pre></details>
 
@@ -300,26 +299,17 @@ nx doctor  <span class="c"># includes the tuple rows</span></pre><button class="
 {"subspace": "mailbox/i9",   "available": 0, "claimed": 0, "lapsed": 0, "dead": 0, "consumed": <b>24</b>}
 {"subspace": "mailbox/i14",  "available": <b>2</b>, "claimed": 0, "lapsed": 0, "dead": 0, "consumed": 0, "oldest_created_at": "…"}
 {"subspace": "mailbox/…",    "available": 0, "claimed": 0, "lapsed": 0, "dead": <b>1</b>, "consumed": 4}</pre></details>
-<p class="note">The first mailbox delivered all 24 of its messages. The second holds two that nobody has taken. <code>oldest_created_at</code> says since when, which usually means nobody reads that mailbox. The third holds one dead letter.</p>
+<p class="note">The first mailbox delivered all 24 of its messages. The second holds two that nobody has taken. The third holds one dead letter.</p>
 <details class="gloss"><summary>What the counts mean</summary><table class="terms">
 <tr><th>Count</th><th>Meaning</th></tr>
 <tr><td>available</td><td>Waiting, and nobody has taken it.</td></tr>
 <tr><td>claimed</td><td>Taken but not yet acked. The lapsed messages are part of this count.</td></tr>
-<tr><td>lapsed</td><td>The part of claimed whose lease has ended on the engine's clock. The next take operation or the engine's next cleanup puts it back in the queue.</td></tr>
+<tr><td>lapsed</td><td>The part of claimed whose lease has ended on the engine's clock. The next take or cleanup puts it back in the queue.</td></tr>
 <tr><td>dead</td><td>A dead letter: a message that failed three times. Anybody can read it, and nobody can take it.</td></tr>
 <tr><td>consumed</td><td>Delivered and acked. The body is gone, and only the count remains.</td></tr>
 <tr><td>expired_unpurged</td><td>Past its time limit, so the next cleanup removes it.</td></tr>
 </table></details>
 <p><code>nx doctor</code> has a row for each thing that can go wrong in the space. A healthy space shows small numbers and no warnings.</p>
-<ul class="plain">
-<li>The age of the oldest message nobody has taken.</li>
-<li>A lock held too long.</li>
-<li>Cleanup of the tuple tables.</li>
-<li>The time since the engine's last cleanup.</li>
-<li>How full the engine's wait slots are.</li>
-<li>How deep a work queue has grown.</li>
-<li>Whether this session's channel push is alive.</li>
-</ul>
 </section>
 
 <!-- ============ 4 ============ -->
@@ -328,9 +318,8 @@ nx doctor  <span class="c"># includes the tuple rows</span></pre><button class="
 <p class="why">You need none of this to use the tuple space.</p>
 
 <details class="gloss" id="arrive"><summary>How a message arrives</summary><div style="padding:0 14px 12px">
-<p>A message arrives while Claude works on something else, and nothing stops. When the session was launched with the channel flag, its own nexus MCP server sends Claude a ping. The ping names the subspace and the tuple id, never the body, and the server never takes the message itself. So nothing a peer wrote reaches Claude unclaimed.</p>
-<p>The ping also wakes the drain hook for that prompt. With the plugin's hooks loaded, the drain hook usually claims the message, acks it, and shows Claude the body before Claude's turn. Claude acts on the body and claims nothing.</p>
-<p>The drain hook also delivers the owner's answer to an ask that a session wrote on its threads board. It shows the answer as an unverified claim, and the session checks its own entry before it acts on it.</p>
+<p>A message arrives while Claude works on something else. With the channel flag, the session's MCP server pings Claude with the subspace and tuple id, never the body, and never takes the message itself.</p>
+<p>The ping also wakes the drain hook, which claims, acks and shows Claude the body, so Claude claims nothing. The drain hook also delivers an owner's answer to an ask, as an unverified claim.</p>
 <figure class="fig">
 <svg viewBox="0 0 760 262" role="img" aria-label="The session's own nexus MCP server never takes the message. It announces a reference to it, naming only the subspace and the tuple id. That reference wakes the same prompt's drain hook, which usually claims, acks and renders the body before Claude's turn. Claude acts on the body and claims nothing. If nothing claims the row in time, the drain hook still claims, acks and shows it at the next prompt instead.">
   <rect class="bag" x="290" y="18" width="180" height="46" rx="4"/><text x="380" y="38" text-anchor="middle">mailbox</text><text x="380" y="55" text-anchor="middle" class="lbl">in the engine</text>
@@ -348,58 +337,48 @@ nx doctor  <span class="c"># includes the tuple rows</span></pre><button class="
 </svg>
 <figcaption>The channel announces a reference to the message: where it is, never the body.</figcaption>
 </figure>
-<p>A session without the plugin's hooks does the claim itself. It calls <code>tuple_in</code> on the reference, then <code>tuple_ack</code>, with a reply if one is due. The engine writes the reply and consumes the message in one transaction. <code>tuple_nack</code> returns the message for another try and counts as one failed attempt. <code>tuple_release</code> hands back a claim that was only deferred and counts nothing, so nacking it by mistake risks a dead letter after three attempts.</p>
-<p>Without the channel, the drain hook still works. At each prompt it takes up to ten waiting messages and shows their bodies. So a message reaches Claude either way, at the next prompt instead of at once. A message that a ping already named shows up there once, in full, and never as a second message.</p>
-<p>A session that cannot carry the channel flag can still be woken. Its session-start line asks Claude to run <code>nx tuple wait</code> in the background. The command exits as soon as a message arrives that the session did not write. That exit wakes the idle session with the same reference text a ping carries. Claude then runs it again. If your permission mode asks before each Bash command, allow <code>Bash(nx tuple wait:*)</code>, because an unanswered prompt ends the push until your next prompt.</p>
+<p>A session without the plugin's hooks calls <code>tuple_in</code>, then <code>tuple_ack</code>, with a reply if one is due. <code>tuple_nack</code> counts a failed attempt. <code>tuple_release</code> counts nothing, so nacking by mistake risks a dead letter.</p>
+<p>Without the channel, the drain hook takes up to ten waiting messages at each prompt, so a message reaches Claude at the next prompt instead.</p>
+<p>A session that cannot carry the channel flag runs <code>nx tuple wait</code> in the background, which exits when a message arrives. If your permission mode asks before each Bash command, allow <code>Bash(nx tuple wait:*)</code>, or an unanswered prompt ends the push.</p>
 </div></details>
 
 <details class="gloss" id="names"><summary>Names, identities, and /clear</summary><div style="padding:0 14px 12px">
-<p>Peers reach a session by its identity, or by its seat's name, which the engine resolves to the identity. Claude arms nothing.</p>
-<p>The session's own MCP server delivers <code>mailbox/&lt;identity&gt;</code> for the identity the session is bound to. A seat's name resolves through an alias, so a rename keeps working. The old name still resolves for seven days, and the send reports the new name. A session id is not an address, since it changes at every <code>/clear</code>. The engine refuses it and names the identity the session is bound to, when it knows it. It also refuses a <code>ListAgents</code> name that isn't a seat's name. An ephemeral identity is reached by its id only. Mail for a seat that no session holds waits in the identity's mailbox until a session binds to the seat.</p>
-<p>The session-start hook runs at start, resume, clear, compact and fork. It gives Claude the session id and one mailbox line. The line says mail goes to the identity's mailbox, that nothing needs a subscribe call, and how delivery works for this launch.</p>
+<p>Peers reach a session by its identity or its seat's name. The engine resolves the name to the identity.</p>
+<p>A rename keeps working for seven days. A session id is not an address, since it changes at every <code>/clear</code>, and the engine refuses it. Mail for a seat that no session holds waits in the identity's mailbox.</p>
 <details class="gloss out"><summary>What Claude sees at session start</summary><pre class="out">Nexus ready (session: <b>5b354c36-d317-4a00-aa15-f567e65a7209</b>).
 …
 <b>MAILBOX DELIVERY: mail to this session goes to its identity's mailbox, addressed by identity id ("i" and digits) or seat name, never by session id or ListAgents name; nothing to subscribe</b>; it is delivered over the channel regardless. …</pre></details>
-<p><code>/clear</code> starts a new session id and keeps the identity. The same mailbox keeps delivering, and mail sent before the <code>/clear</code> is still waiting there. The new session's MCP server starts with a fresh subscription set, so board topics need a new subscribe.</p>
-<p><code>/resume</code> keeps the id of the session you resume, and its board subscriptions come back. A resume into a different seat binds the session to that seat's identity.</p>
+<p><code>/clear</code> keeps the identity, so mail still waits, but the new session has no board subscriptions and needs a new subscribe.</p>
 </div></details>
 
 <details class="gloss" id="fork"><summary>Forking a session</summary><div style="padding:0 14px 12px">
-<p>A fork (<code>/branch</code> or <code>--fork-session</code>) gets a new session id and stays bound to the identity of the session it came from. The session-start hook runs for the fork, and the identity's mailbox serves it.</p>
+<p>A fork (<code>/branch</code> or <code>--fork-session</code>) gets a new session id and keeps the identity it came from.</p>
 </div></details>
 
 <details class="gloss"><summary>Limits and rules</summary><div style="padding:0 14px 12px">
 <ul class="plain">
-<li><strong>Lease.</strong> A take operation gives a message to one reader for at most fifteen minutes. A reader that needs more time calls <code>tuple_renew</code>.</li>
-<li><strong>Failed reader.</strong> A reader that stops before its ack does not lose the message: its lease ends, and the next reader gets it. A reply commits with its ack, so a crash cannot leave a request answered but still waiting.</li>
-<li><strong>Dead letter.</strong> A nack counts as one failed attempt, and so does a lease that ends without an ack. After three attempts, the message becomes a dead letter that stays visible to every session. The drain hook shows a dead letter once, as UNDELIVERABLE.</li>
-<li><strong>Schema.</strong> The engine refuses a tuple for a subspace that has no template, and a tuple with an undeclared, missing, or disallowed key or dimension. A template fixes the keys, the dimensions, the lifetime, and whether a reader can take the tuple.</li>
-<li><strong>Retention.</strong> A message lasts at most seven days.</li>
-<li><strong>Size.</strong> A message body is at most 4096 bytes. Each key or dimension value is at most 256 bytes.</li>
-<li><strong>Waiting.</strong> A take operation on an empty mailbox can wait up to 25 seconds. A session that receives pings seldom needs this.</li>
-<li><strong>Names.</strong> <code>mailbox_send</code> refuses a name that no seat holds, a session id, and an ephemeral identity's display name.</li>
-<li><strong>Pings.</strong> The channel announces at most one reference per mailbox each time it wakes. The engine offers a message that nobody holds a claim on again after 150 seconds, up to five announcements in all, and then leaves it for the drain hook. This bounds how often an idle session is woken, not how many messages are in flight.</li>
-<li><strong>Drain hook.</strong> It takes at most ten messages at one prompt and uses at most six seconds.</li>
-<li><strong>Cleanup.</strong> Every six hours, the engine returns claims whose lease ended and removes expired rows.</li>
+<li><strong>Lease.</strong> A take gives a message to one reader for at most fifteen minutes. Use <code>tuple_renew</code> for more.</li>
+<li><strong>Failed reader.</strong> A reader that stops before its ack loses nothing. Its lease ends, and the next reader gets the message.</li>
+<li><strong>Dead letter.</strong> Three failed attempts make a dead letter. Nobody can take it, but anyone can read it. The drain hook shows it once, as UNDELIVERABLE.</li>
+<li><strong>Size and retention.</strong> A message lasts at most seven days. A body is at most 4096 bytes, and each key or dimension value at most 256.</li>
+<li><strong>Pings.</strong> At most one reference per mailbox each time the channel wakes. An unclaimed message is offered again after 150 seconds, up to five announcements in all.</li>
+<li><strong>Drain hook.</strong> At most ten messages and six seconds per prompt.</li>
 </ul>
 </div></details>
 
 <details class="gloss" id="cmp"><summary>SendMessage and the tuple space, point by point</summary><div style="padding:0 14px 12px">
 <div class="tbl"><table>
 <tr><th>Aspect</th><th>SendMessage</th><th>Tuple space</th></tr>
-<tr><td>Shape</td><td>One sender to one receiver.</td><td>One shared space, with many writers and many readers. A reader matches tuples by their keys, not by their sender.</td></tr>
-<tr><td>One to many</td><td>One recipient per call. Reaching ten readers takes ten sends.</td><td>A mailbox message goes to one reader. A board post reaches every session that watches its topic, because readers leave it in place and each is notified once.</td></tr>
-<tr><td>Visibility</td><td>Each side's transcript holds its half, and nothing links or queries the two halves.</td><td>Every live tuple is a row that every session on the engine can read, with its sender, kind, correlation id, and claim state.</td></tr>
-<tr><td>Format</td><td>Plain text.</td><td>A registered template fixes the fields of each tuple. The engine refuses a tuple that does not match.</td></tr>
-<tr><td>The other side</td><td>Must be live, or an agent that can resume from its transcript.</td><td>Need not exist yet. A message to an identity id or agent id waits in the engine, and a reader can wait for a tuple that nobody has written.</td></tr>
-<tr><td>Who takes part</td><td>Agents and sessions that <code>ListAgents</code> shows, on this machine, on other machines, and in the cloud.</td><td>Sessions, agents, hooks, and scripts that use the engine.</td></tr>
-<tr><td>Confirmation</td><td>The send result reports arrival. A session can hold or refuse a message, and a remote session reports nothing back.</td><td>The reader acks. An unacked message returns, and a message that keeps failing becomes a dead letter.</td></tr>
+<tr><td>Shape</td><td>One sender to one receiver.</td><td>One shared space with many writers and readers. A reader matches tuples by their keys.</td></tr>
+<tr><td>One to many</td><td>One recipient per call.</td><td>A mailbox message goes to one reader. A board post reaches every session that watches its topic.</td></tr>
+<tr><td>The other side</td><td>Must be live, or an agent that can resume from its transcript.</td><td>Need not exist yet. A message to an identity or agent id waits in the engine.</td></tr>
+<tr><td>Confirmation</td><td>The send result reports arrival. A remote session reports nothing back.</td><td>The reader acks. An unacked message returns, and one that keeps failing becomes a dead letter.</td></tr>
 <tr><td>Reply</td><td>A new message to the sender. A cloud-managing session cannot reply yet.</td><td>The reply goes in the ack, with the same correlation id.</td></tr>
 </table></div>
 </div></details>
 </section>
 
-<p class="footer">Further reading: <a href="https://github.com/Hellblazer/nexus/blob/main/docs/exploration/linda-in-nexus.md">Linda in Nexus</a> says what Nexus took from Linda, and <a href="https://github.com/Hellblazer/nexus/blob/main/docs/rdr/rdr-205-linda-tuple-space-over-postgres.md">RDR-205</a> and <a href="https://github.com/Hellblazer/nexus/blob/main/docs/rdr/rdr-253-session-identity.md">RDR-253</a> record the design. Source: <a href="https://github.com/Hellblazer/nexus">Hellblazer/nexus</a>.</p>
+<p class="footer">Further reading: <a href="https://github.com/Hellblazer/nexus/blob/main/docs/exploration/linda-in-nexus.md">Linda in Nexus</a> says what Nexus took from Linda. <a href="https://github.com/Hellblazer/nexus/blob/main/docs/rdr/rdr-205-linda-tuple-space-over-postgres.md">RDR-205</a> and <a href="https://github.com/Hellblazer/nexus/blob/main/docs/rdr/rdr-253-session-identity.md">RDR-253</a> record the design. Source: <a href="https://github.com/Hellblazer/nexus">Hellblazer/nexus</a>.</p>
 </main>
 </div>
 

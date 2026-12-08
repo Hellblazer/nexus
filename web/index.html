@@ -119,7 +119,7 @@ td:first-child{font-weight:500;white-space:nowrap}
 <div class="topnav"><span class="eyebrow" style="margin:0">Nexus · install</span><span class="links"><a href="#update">Update</a><a href="#uninstall">Uninstall</a><a href="#problems">Problems</a><a href="getting-started.html">Getting started →</a><a href="rdr.html">RDRs →</a><a href="research.html">Research →</a><a href="research-in-nexus.html">Research in Nexus →</a><a href="journey-from-7-6-1.html">From 7.6.1 to 8.1.2 →</a><a href="journey-from-8-1-2.html">From 8.1.2 to 8.5.15 →</a><a href="tuple-space.html">Tuple space →</a><a href="coordination.html">Coordination →</a><a href="how-agents-ship.html">How agents ship →</a></span></div>
 <h1>Installing Nexus</h1>
 <img class="dome" src="assets/a-stately-pleasure-dome.png" alt="A brass-ribbed crystal dome on a hilltop at dusk" width="1024" height="571">
-<p class="lede">Nexus gives your AI coding agents a memory of the project that lasts between sessions. It indexes your code and documents so agents find things by meaning, not keywords. It also keeps the decisions they reach as records you can read and review. By default everything runs on your machine. You need no account and no API key, and there is no database to install.</p>
+<p class="lede">Nexus gives your AI coding agents a project memory that lasts between sessions. Agents search your code and documents by meaning, and the decisions they reach stay on record. It runs on your machine by default, with no account and no API key.</p>
 
 <p class="choose-label">How do you use Claude?</p>
 <div class="choose" role="group" aria-label="Surface">
@@ -127,9 +127,9 @@ td:first-child{font-weight:500;white-space:nowrap}
   <button data-surface="cli" aria-pressed="false">Just the nx CLI</button>
   <button data-surface="desktop" aria-pressed="false">Claude Desktop only</button>
 </div>
-<p class="who" data-for="code">You run <code>claude</code> in a terminal. You install the <code>nx</code> command and a plugin that adds tools, agents, and skills to Claude Code.</p>
-<p class="who hidden" data-for="cli">You index and search from the terminal only. You can add the Claude plugin later.</p>
-<p class="who hidden" data-for="desktop">You use the Claude Desktop app without Claude Code. You add Nexus to it as a plugin.</p>
+<p class="who" data-for="code">You run <code>claude</code> in a terminal. You get the <code>nx</code> command and a plugin that adds tools, agents, and skills to Claude Code.</p>
+<p class="who hidden" data-for="cli">You search from the terminal, and you can add the Claude plugin later.</p>
+<p class="who hidden" data-for="desktop">You use Claude Desktop without Claude Code, and add Nexus to it as a plugin.</p>
 
 <div class="oswrap" style="margin-top:14px">
   <span class="choose-label" style="margin:0">Operating system</span>
@@ -141,27 +141,21 @@ td:first-child{font-weight:500;white-space:nowrap}
 </div>
 
 <h2 id="before">Before you start</h2>
-<p>Nexus runs on Apple Silicon Macs with macOS 14 or later, on Linux with x86-64 or arm64, and on Windows 11 with x64. It bundles its own PostgreSQL, built only for those platforms. An Intel Mac or Windows on ARM stops when Nexus sets up the storage service. On macOS 13 or earlier the install fails while it resolves dependencies. You do not need a GPU, because search runs on the CPU.</p>
+<p>Nexus runs on Apple Silicon Macs with macOS 14 or later, on Linux with x86-64 or arm64, and on Windows 11 with x64. You need git, which Nexus uses to index a repository and Claude Code uses to fetch the plugin. The one command installs uv if it is missing.</p>
 
-<div class="callout hidden" data-os-block="windows">
-  <p><strong>Windows 10 is not supported.</strong> On Windows 11, Smart App Control blocks setup while it is on, because the engine and PostgreSQL binaries are not code-signed. A company that enforces the default AppLocker rules blocks installs from a standard account too. The <a href="https://github.com/Hellblazer/nexus/blob/main/docs/windows-install.md#what-is-not-supported-or-not-measured">Windows install guide</a> lists these limits and the rest of what is not supported or not measured. Run every command in a normal PowerShell window, not an elevated one. After you install uv, Git or <code>nx</code>, open a new window so the command is on your PATH.</p>
-</div>
-
-<h3>Tools to have</h3>
-<ul class="tools">
-<li>
-  <p><strong>uv</strong> runs the <code>nx</code> command. The one command in the next section installs uv if it is missing. If you add the plugin first, uv has to be installed, because the plugin starts its tools and hooks through uv. Check with <code>uv --version</code>. To install it yourself:</p>
-  <div class="cmd" data-os-block="mac"><pre>brew install uv</pre><button class="copy" type="button">Copy</button></div>
-  <div class="cmd hidden" data-os-block="linux"><pre>curl -LsSf https://astral.sh/uv/install.sh | sh</pre><button class="copy" type="button">Copy</button></div>
-  <div class="cmd hidden" data-os-block="windows"><pre>powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"</pre><button class="copy" type="button">Copy</button></div>
-  <p class="note hidden" data-os-block="windows"><code>winget install --id astral-sh.uv --scope user</code> also works, and the first time you use winget it asks you to accept its source agreements (answer <code>Y</code>).</p>
-  <div class="hidden" data-for="desktop"><p class="note" data-os-block="mac linux">When you install uv this way, Claude Desktop finds it, so you do not need to change your PATH.</p></div>
-</li>
-<li>
-  <p><strong>git</strong> is what Nexus reads when it indexes a repository. <code>nx doctor</code> checks for it. Check with <code>git --version</code>. To install it:</p>
-  <div class="cmd" data-os-block="mac"><pre>brew install git</pre><button class="copy" type="button">Copy</button></div>
-  <div class="cmd hidden" data-os-block="linux"><pre>sudo apt install git   <span class="c"># Debian and Ubuntu. Other distributions use their own package manager</span></pre><button class="copy" type="button">Copy</button></div>
-  <div class="cmd hidden" data-os-block="windows"><pre>$ProgressPreference = 'SilentlyContinue'
+<details><summary>Install uv or git yourself</summary>
+<p>Install uv before you add the plugin on its own, because the plugin starts its tools through uv. To install uv:</p>
+<div class="cmd" data-os-block="mac"><pre>brew install uv</pre><button class="copy" type="button">Copy</button></div>
+<div class="cmd hidden" data-os-block="linux"><pre>curl -LsSf https://astral.sh/uv/install.sh | sh</pre><button class="copy" type="button">Copy</button></div>
+<div class="cmd hidden" data-os-block="windows"><pre>powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"</pre><button class="copy" type="button">Copy</button></div>
+<p class="note hidden" data-os-block="windows"><code>winget install --id astral-sh.uv --scope user</code> also works. Answer <code>Y</code> when winget asks you to accept its source agreements.</p>
+<div class="hidden" data-for="desktop"><p class="note" data-os-block="mac linux">Installed this way, uv is on the path Claude Desktop checks, so you do not need to change your PATH.</p></div>
+<p>To install git:</p>
+<div class="cmd" data-os-block="mac"><pre>brew install git</pre><button class="copy" type="button">Copy</button></div>
+<div class="cmd hidden" data-os-block="linux"><pre>sudo apt install git   <span class="c"># Debian and Ubuntu. Other distributions use their own package manager</span></pre><button class="copy" type="button">Copy</button></div>
+<details class="hidden" data-os-block="windows"><summary>Windows: install Git without administrator rights</summary>
+<p>The Git for Windows installer needs administrator rights, so this block installs PortableGit, the same Git, without them.</p>
+<div class="cmd"><pre>$ProgressPreference = 'SilentlyContinue'
 $rel = Invoke-RestMethod https://api.github.com/repos/git-for-windows/git/releases/latest
 $asset = $rel.assets | Where-Object name -Match '^PortableGit-.*-64-bit\.7z\.exe$'
 Invoke-WebRequest $asset.browser_download_url -OutFile "$env:TEMP\PortableGit.exe" -UseBasicParsing
@@ -177,57 +171,70 @@ if ($entries -notcontains $git -and $entries -notcontains '%LOCALAPPDATA%\Progra
   [Environment]::SetEnvironmentVariable('NX_ENV_REFRESH', '1', 'User')
   [Environment]::SetEnvironmentVariable('NX_ENV_REFRESH', $null, 'User')
 }</pre><button class="copy" type="button">Copy</button></div>
-  <p class="note hidden" data-os-block="windows">The Git for Windows installer always asks for administrator rights. PortableGit is the same Git, with Git Bash, and needs none. This block downloads it, checks its SHA-256, unpacks it to <code>%LOCALAPPDATA%\Programs\Git</code>, and adds that folder to your user PATH, keeping any <code>%VARIABLE%</code> entries already there. Claude Code on Windows uses the same Git Bash for its Bash tool. With administrator rights, <code>winget install --id Git.Git -e --source winget</code> also works.</p>
-</li>
-<li>
-  <p><strong>Python</strong> needs no install, because the install command names Python 3.12 and uv downloads it.</p>
-</li>
-</ul>
+</details>
+</details>
+
+<details><summary>Platform limits</summary>
+<p>An Intel Mac or Windows on ARM stops when Nexus sets up the storage service. macOS 13 or earlier fails while it resolves dependencies, and no GPU is needed.</p>
+<details data-os-block="windows"><summary>Windows 10 and Smart App Control</summary>
+<p><strong>Windows 10 is not supported.</strong> On Windows 11, Smart App Control blocks setup while it is on, because the engine and PostgreSQL binaries are not code-signed. Run commands in a normal PowerShell window, not an elevated one. The <a href="https://github.com/Hellblazer/nexus/blob/main/docs/windows-install.md#what-is-not-supported-or-not-measured">Windows install guide</a> lists the rest.</p>
+</details>
+</details>
 
 <h2 id="install">Install with one command</h2>
-<p>The command installs uv if it is missing, then the <code>nx</code> command. It asks one question before it downloads anything.</p>
+<p>Paste this into a terminal. It installs uv if needed, then the <code>nx</code> command, and it asks one question first.</p>
 <p data-for="code cli">It also adds the plugin to Claude Code when <code>claude</code> is on your PATH.</p>
-<p class="hidden" data-for="desktop">It cannot add the plugin to Claude Desktop. That plugin store belongs to your Claude account, so <a href="#plugin">add the plugin</a> after it finishes.</p>
+<p class="hidden" data-for="desktop">It cannot add the plugin to Claude Desktop. You add it below.</p>
 <div class="cmd" data-os-block="mac linux"><pre>curl -LsSf https://hellblazer.github.io/nexus/install.sh | sh</pre><button class="copy" type="button">Copy</button></div>
 <div class="cmd hidden" data-os-block="windows"><pre>irm https://hellblazer.github.io/nexus/install.ps1 | iex</pre><button class="copy" type="button">Copy</button></div>
-<p class="note" data-os-block="mac linux">If the script ends with a note that <code>~/.local/bin</code> is not on your PATH, add it and open a new terminal before the next step.</p>
-<p class="note hidden" data-os-block="windows">The script itself does not need Git, but Claude Code fetches the plugin with Git. Install Git first if you want the script to add the plugin.</p>
-<p class="note hidden" data-os-block="linux">On Linux the script asks uv for the CPU build of torch. The GPU build adds large libraries that Nexus does not use. If the build stops with "unexpected argument '--torch-backend'", your uv is too old for that option: see <a href="#problems">Problems</a>.</p>
+<p class="note" data-os-block="mac linux">If the script says <code>~/.local/bin</code> is not on your PATH, add it and open a new terminal before the next step.</p>
+<p class="note hidden" data-os-block="windows">Install Git first if you want the script to add the plugin.</p>
 
 <h3 id="question">The question</h3>
-<p>The script offers three choices and no Not now. Typing the command is your permission to install. Through the plugin, Claude offers all four.</p>
+<p>Typing the command is your permission to install, and the script offers Local, Cloud and CLI only. Choose Local to run a Nexus service on this machine. It then asks whether the service should start at login, and the answer is No unless you type <code>y</code>.</p>
+
+<details><summary>What each choice installs, and how big it is</summary>
 <div class="tbl"><table>
 <tr><th>Choice</th><th>What happens</th><th>Download</th></tr>
-<tr><td>Local</td><td>Install the <code>nx</code> command and run a Nexus service on this machine</td><td>about 0.8 GB down (1.0 GB on Linux), 2.6 to 2.9 GB on disk</td></tr>
-<tr><td>Cloud</td><td>Install the <code>nx</code> command and connect it to a managed service you already have an address and token for</td><td>about 0.5 GB down (0.6 GB on Linux), 1.9 to 2.2 GB on disk</td></tr>
-<tr><td>CLI only</td><td>Install the <code>nx</code> command and decide about a service later</td><td>about 0.5 GB down (0.6 GB on Linux), 1.9 to 2.2 GB on disk</td></tr>
+<tr><td>Local</td><td>Install <code>nx</code> and run a Nexus service on this machine</td><td>about 0.8 GB down (1.0 GB on Linux), 2.6 to 2.9 GB on disk</td></tr>
+<tr><td>Cloud</td><td>Install <code>nx</code> and connect it to a managed service</td><td>about 0.5 GB down (0.6 GB on Linux), 1.9 to 2.2 GB on disk</td></tr>
+<tr><td>CLI only</td><td>Install <code>nx</code> and decide about a service later</td><td>about 0.5 GB down (0.6 GB on Linux), 1.9 to 2.2 GB on disk</td></tr>
 <tr><td>Not now</td><td>Nothing is installed</td><td>none</td></tr>
 </table></div>
-<p class="note">The sizes include PDF support. <code>--slim</code> leaves it out, and the first PDF you index then installs it. The sizes do not include MinerU's model weights, about 1.2 GB. The first PDF you index downloads those once. The disk sizes are the install itself. uv keeps a separate download cache, which <code>uv cache clean</code> empties. Windows sizes have not been measured. On Windows without the Visual C++ runtime files, PDF support is left out with a message. <code>nx init</code> or <code>nx upgrade</code> places them.</p>
-<p>Pressing Enter at the question, or running the script without a terminal, picks CLI only. CLI only has no service yet, so run <code>nx init</code> for a local service or <code>nx config init</code> for a managed one before you index. In Claude Code, <code>/conexus:setup</code> does the same. Local adds a second question, whether the service should start when you log in, and the answer is No unless you type <code>y</code>.</p>
-<p>Cloud needs the service address and token. If your token is a mint credential, bound to one tenant, the script asks for that tenant too. The script asks for these in the terminal. Through the plugin, a page opens in your browser instead, so Claude never sees the token.</p>
+<p class="note">The sizes include PDF support, which <code>--slim</code> leaves out. The first PDF you index then downloads about 1.2 GB of MinerU model weights, once. Windows sizes have not been measured.</p>
+</details>
+
+<details><summary>If you press Enter, or choose CLI only</summary>
+<p>Enter picks CLI only, and so does running the script without a terminal. Then run <code>nx init</code> for a local service or <code>nx config init</code> for a managed one before you index. In Claude Code, <code>/conexus:setup</code> does the same.</p>
+</details>
+
+<details><summary>If you use a managed service (Cloud)</summary>
+<p>Cloud needs the service address and token, and a tenant if your token is a mint credential. Through the plugin, a browser page takes the token, so Claude never sees it.</p>
+</details>
 
 <details id="flags"><summary>Skip the question with a flag</summary>
-<p data-os-block="mac linux">Add a flag after <code>sh -s --</code>: <code>--local</code>, <code>--cloud</code> or <code>--cli-only</code>. With <code>--local</code> you can add <code>--autostart</code> or <code>--no-autostart</code>. The <code>--slim</code> flag leaves out PDF support. This example installs the service and does not start it at login:</p>
+<p data-os-block="mac linux">Add a flag after <code>sh -s --</code>: <code>--local</code>, <code>--cloud</code> or <code>--cli-only</code>. With <code>--local</code>, also add <code>--autostart</code> or <code>--no-autostart</code>. For example:</p>
 <div class="cmd" data-os-block="mac linux"><pre>curl -LsSf https://hellblazer.github.io/nexus/install.sh | sh -s -- --local --no-autostart</pre><button class="copy" type="button">Copy</button></div>
-<p class="hidden" data-os-block="windows">The <code>iex</code> form cannot take flags, so run the script as a script block and add them after it. The flags are <code>--local</code>, <code>--cloud</code> or <code>--cli-only</code>, and with <code>--local</code> also <code>--autostart</code> or <code>--no-autostart</code>. The <code>--slim</code> flag leaves out PDF support. For example:</p>
+<p class="hidden" data-os-block="windows">The <code>iex</code> form cannot take flags, so run the script as a block:</p>
 <div class="cmd hidden" data-os-block="windows"><pre>&amp; ([scriptblock]::Create((irm https://hellblazer.github.io/nexus/install.ps1))) --local --no-autostart</pre><button class="copy" type="button">Copy</button></div>
 </details>
 
 <h2 id="plugin">Add the plugin</h2>
 <div data-for="code cli">
-<p>Claude Code needs the plugin for its tools, agents, and skills. The one command already added it if <code>claude</code> was on your PATH. If not, start <code>claude</code> and type these two commands inside it, not in the terminal:</p>
+<p>If the one command did not add the plugin, start <code>claude</code> and type these two commands inside it, not in the terminal:</p>
 <div class="cmd"><pre>/plugin marketplace add Hellblazer/nexus
 /plugin install conexus@nexus-plugins</pre><button class="copy" type="button">Copy</button></div>
-<p>If you add the plugin before the <code>nx</code> command exists, and uv is installed, run <code>/reload-plugins</code> or start a new session. Claude says Nexus is not installed and asks the question above. It installs only after you answer. If you choose Not now, each session shows one line that names <code>/conexus:setup</code>, so you can answer later.</p>
-<p>Setup runs in the background, and you can ask Claude for progress. When Claude says it is done, reconnect the Nexus server: type <code>/mcp</code>, choose <code>nexus</code>, and choose Reconnect. A new session works too.</p>
+<p>If you added the plugin before <code>nx</code> existed, run <code>/reload-plugins</code> or start a new session. Claude then asks the install question, and Not now shows one reminder line per session that names <code>/conexus:setup</code>.</p>
+<p>Setup runs in the background. When it is done, type <code>/mcp</code>, choose <code>nexus</code>, and choose Reconnect. A new session works too.</p>
 </div>
 <div class="hidden" data-for="desktop">
-<p>Chat and Cowork read the plugins on your Claude account, not the ones Claude Code installed. Add the plugin here even if you added it in Claude Code. In Claude Desktop, open Customize → Plugins, add the marketplace <code>Hellblazer/nexus</code>, and install <code>conexus</code>. If you added the marketplace before, remove it and add it again first, because an older copy has no setup tool.</p>
-<p>Then open a conversation and say this. Claude Desktop does not warn you when Nexus is missing, so you have to ask. Claude shows what is missing and asks before it installs anything. Desktop may ask you to allow the tool first.</p>
+<p>Chat and Cowork read the plugins on your Claude account, so add it here too. In Customize → Plugins, add the marketplace <code>Hellblazer/nexus</code> and install <code>conexus</code>. If you added that marketplace before, remove it and add it again, because an older copy has no setup tool.</p>
+<p>Open a conversation and say this, because Desktop does not warn you when Nexus is missing.</p>
 <div class="cmd"><pre>Set up Nexus.</pre><button class="copy" type="button">Copy</button></div>
-<p>Setup runs in the background, so ask <em>"Is Nexus set up yet?"</em> for progress. When Claude says it is done, quit Claude Desktop fully and open it again. A new conversation is not enough, because Desktop keeps the plugin's server running across conversations.</p>
-<p class="note">Desktop also has a <code>conexus.mcpb</code> extension. It does not update itself, and it is not a working route on Windows. Do not install it and the plugin both, or you get two copies of the tools. The <a href="https://github.com/Hellblazer/nexus/blob/main/docs/desktop-deployment.md#surface-3-claude-desktop-chat-desktop-extension">Desktop deployment guide</a> covers the extension.</p>
+<p>Claude shows what is missing and asks before it installs anything. When setup is done, quit Claude Desktop fully and reopen it. A new conversation keeps the old server.</p>
+<details><summary>The conexus.mcpb extension</summary>
+<p>The <code>conexus.mcpb</code> extension does not update itself. Use it or the plugin, not both, or you get two copies of the tools. The <a href="https://github.com/Hellblazer/nexus/blob/main/docs/desktop-deployment.md#surface-3-claude-desktop-chat-desktop-extension">Desktop deployment guide</a> covers it.</p>
+</details>
 </div>
 
 <h2 id="after">Check the install and index a repository</h2>
@@ -235,67 +242,67 @@ if ($entries -notcontains $git -and $entries -notcontains '%LOCALAPPDATA%\Progra
 <li><div class="step">
   <h3>Check the install</h3>
   <div class="cmd"><pre>nx doctor</pre><button class="copy" type="button">Copy</button></div>
-  <p class="note">No line may show <span style="font-weight:600">✗</span>, with one exception. With CLI only there is no service. So <code>nx doctor</code> shows <span style="font-weight:600">✗</span> on the line "Vector service (/v1/vectors)" and <span style="font-weight:600">⚠</span> on many service lines. That is expected until you set up a service. Read every other <span style="font-weight:600">⚠</span> line. The ⚠ line "Orphan uv install" means a copy of conexus installed with uv is still on disk beside the one Nexus manages. Right after <code>nx self install</code> that is normal. The next <code>nx self install</code>, <code>nx self gc</code>, or Claude Code session with the plugin removes the old copy.</p>
+  <p class="note">No line should show <span style="font-weight:600">✗</span>, except on CLI only. That choice has no service yet, so <code>nx doctor</code> shows <span style="font-weight:600">✗</span> on "Vector service (/v1/vectors)" and <span style="font-weight:600">⚠</span> on several service lines. Read every other <span style="font-weight:600">⚠</span> line.</p>
+  <details><summary>A ⚠ line says "Orphan uv install"</summary>
+  <p>That is normal right after <code>nx self install</code>. The next <code>nx self install</code> or <code>nx self gc</code> removes the old copy.</p>
+  </details>
 </div></li>
 <li><div class="step">
   <h3>Index a repository and search it</h3>
   <div class="cmd"><pre>cd your-project
 nx index repo .
 nx search "how does retry work"</pre><button class="copy" type="button">Copy</button></div>
-  <p class="note">If you index the same repository again, Nexus skips files that did not change. For a large repository, add <code>--monitor</code> to see the progress for each file.</p>
+  <p class="note">A second run skips unchanged files. Add <code>--monitor</code> for per-file progress on a large repository.
 </div></li>
 </ol>
 
 <div class="callout ok"><p>Next: <a href="getting-started.html"><strong>Getting started</strong></a>, the lessons for working inside Claude Code.</p></div>
 
 <h2 id="update">Update Nexus</h2>
-<p>Run both of these commands every time:</p>
+<p>Run both of these every time:</p>
 <div class="cmd"><pre>nx self install   <span class="c"># install the new version next to the current one</span>
 nx upgrade        <span class="c"># update the service, the data, and the plugins</span></pre><button class="copy" type="button">Copy</button></div>
-<div class="callout"><p><strong>Do not</strong> update with <code>uv tool install conexus</code>. A plain install builds a second copy that Nexus does not use. With <code>--force</code> it also takes over the <code>nx</code> shims, and your terminal runs that copy without telling you. <code>nx self install</code> puts the shims back.</p></div>
-<p class="note">If <code>nx self install</code> says there is no such command, or says your <code>nx</code> is not running from a generation, run <code>uv tool upgrade conexus</code> once, and then both commands. If Nexus refuses to start and names <code>chroma.sqlite3</code>, <code>t2.db</code>, <code>memory.db</code> or <code>.catalog.db</code>, follow the <a href="https://github.com/Hellblazer/nexus/blob/main/docs/migration-runbook.md">migration runbook</a>.</p>
-<p class="note">If <code>nx upgrade</code> stops and says to run <code>nx backup</code>, see <a href="#problems">Problems</a>.</p>
-<p class="note">If you update the plugin with <code>/plugin update</code> in Claude Code, the next session runs both commands for you. That run does not restart a running storage service. Run <code>nx upgrade</code> yourself once. It restarts the service onto the new version.</p>
-<p class="note hidden" data-for="desktop">In Claude Desktop, remove the <code>Hellblazer/nexus</code> marketplace in Customize → Plugins and add it again. A marketplace stays at the release it was added at.</p>
-<p class="note hidden" data-os-block="windows">On Windows, <code>nx self install</code> also points the <code>NexusStorageService</code> logon task at the new version, so the service starts on the new version at your next sign-in.</p>
+<div class="callout"><p><strong>Do not</strong> update with <code>uv tool install conexus</code>. It builds a second copy that Nexus does not use, and with <code>--force</code> it takes over the <code>nx</code> shims. <code>nx self install</code> puts them back.</p></div>
+<p class="note">After <code>/plugin update</code>, the next Claude Code session runs both commands for you. It does not restart a running service, so run <code>nx upgrade</code> yourself once.</p>
+<details><summary>If a command says something else</summary>
+<p>If <code>nx self install</code> says there is no such command, run <code>uv tool upgrade conexus</code> once, then both commands. If Nexus names <code>chroma.sqlite3</code>, <code>t2.db</code>, <code>memory.db</code> or <code>.catalog.db</code>, follow the <a href="https://github.com/Hellblazer/nexus/blob/main/docs/migration-runbook.md">migration runbook</a>. If <code>nx upgrade</code> says to run <code>nx backup</code>, see <a href="#problems">Problems</a>.</p>
+<p data-for="desktop">In Claude Desktop, remove the <code>Hellblazer/nexus</code> marketplace and add it again. A marketplace stays at the release it was added at.</p>
+</details>
 
 <h2 id="uninstall">Remove Nexus completely</h2>
-<p>Follow these four steps in order. None of them touches a managed cloud tenant. They remove only what is on this computer.</p>
+<p>These steps remove only what is on this computer, and none touches a managed cloud tenant.</p>
+<details><summary>Steps to remove Nexus</summary>
 <ol class="steps">
 <li><div class="step">
   <h3>Optional: keep a copy of your data</h3>
-  <p>On a local install, <code>nx backup</code> writes the whole database, memory included, to one file in <code>~/nexus-backups/</code>. On a managed service it writes your own tenant to a <code>.nxtenant</code> file in the same folder. That needs a tenant or data token and engine 0.1.191 or later. Move the file somewhere you keep it before you remove the data.</p>
+  <p><code>nx backup</code> writes your local database, memory included, to one file in <code>~/nexus-backups/</code>. A managed service gets a <code>.nxtenant</code> file, which needs a tenant or data token and engine 0.1.191 or later. Move the file somewhere safe first.</p>
   <div class="cmd"><pre>nx backup</pre><button class="copy" type="button">Copy</button></div>
-  <p>For a cloud file, <code>nx backup --check <span class="ph">&lt;FILE&gt;</span>.nxtenant</code> verifies it on your computer without contacting the service.</p>
-  <p>To keep only the knowledge store, export it. A new install can import the export one collection at a time:</p>
+  <p>To keep only the knowledge store, export it:</p>
   <div class="cmd"><pre>nx store export --all -o <span class="ph">&lt;A-DIRECTORY-TO-KEEP&gt;</span>   <span class="c"># one .nxexp file per collection</span></pre><button class="copy" type="button">Copy</button></div>
-  <p class="note">Later, <code>nx store import <span class="ph">&lt;FILE&gt;</span>.nxexp</code> restores a collection into a new install.</p>
 </div></li>
 <li><div class="step">
   <h3>Remove the Claude integration</h3>
   <p data-for="code cli">In Claude Code:</p>
   <div class="cmd" data-for="code cli"><pre>/plugin uninstall conexus@nexus-plugins</pre><button class="copy" type="button">Copy</button></div>
   <p class="hidden" data-for="desktop">In Claude Desktop, open Customize → Plugins and remove <code>conexus</code>. Remove the <code>Hellblazer/nexus</code> marketplace too if you want it gone.</p>
-  <p class="note">If you use both Claude Code and Claude Desktop, do both. If you installed the Desktop extension instead, the <a href="https://github.com/Hellblazer/nexus/blob/main/docs/desktop-deployment.md#uninstall">Desktop deployment guide</a> shows how to remove it.</p>
-  <p>Then end every Claude Code session and quit Claude Desktop. A running session keeps the Nexus servers open, and they hold files the next two steps remove. On Windows the removal fails with "in use" or "Access is denied".</p>
+  <p>End Claude Code sessions and quit Claude Desktop first. Running sessions hold the Nexus files open, and on Windows the removal fails with "in use" otherwise.</p>
 </div></li>
 <li><div class="step">
   <h3>Stop the service and delete the data</h3>
   <div class="cmd"><pre>nx uninstall                          <span class="c"># preview, changes nothing</span>
 nx uninstall --yes --remove-data      <span class="c"># stop the service and its workers, remove autostart, delete notes, plans, catalog, the database and the search models</span></pre><button class="copy" type="button">Copy</button></div>
-  <p class="note">Without <code>--remove-data</code>, the service stops and autostart is removed, but your data stays in <code>~/.config/nexus</code>. Use that form if you plan to install again later.</p>
+  <p class="note">Without <code>--remove-data</code>, your data stays in <code>~/.config/nexus</code>. Use that form if you plan to install again.</p>
 </div></li>
 <li><div class="step">
   <h3>Remove the program</h3>
-  <p><code>nx uninstall</code> does not remove <code>nx</code> itself or older versions kept side by side. Remove them by hand:</p>
+  <p><code>nx uninstall</code> leaves <code>nx</code> and older versions in place. Remove them by hand:</p>
   <div class="cmd" data-os-block="mac linux"><pre>uv tool uninstall conexus 2&gt;/dev/null      <span class="c"># the uv install, if one exists</span>
 rm -rf ~/.local/share/nexus                <span class="c"># program versions</span>
 rm -f ~/.local/bin/nx ~/.local/bin/nx-mcp ~/.local/bin/nx-mcp-catalog ~/.local/bin/nx-session-end-launcher ~/.local/bin/nx-hook ~/.local/bin/mineru ~/.local/bin/mineru-api</pre><button class="copy" type="button">Copy</button></div>
   <div class="cmd hidden" data-os-block="windows"><pre>uv tool uninstall conexus
 Remove-Item -Recurse -Force "$HOME\.local\share\nexus" -ErrorAction SilentlyContinue
 Remove-Item -Force "$HOME\.local\bin\nx.exe", "$HOME\.local\bin\nx-mcp.exe", "$HOME\.local\bin\nx-mcp-catalog.exe", "$HOME\.local\bin\nx-session-end-launcher.exe", "$HOME\.local\bin\nx-hook.exe" -ErrorAction SilentlyContinue</pre><button class="copy" type="button">Copy</button></div>
-  <p class="note hidden" data-os-block="windows"><code>nx uninstall</code> in step 3 already stopped the background workers. It removed <code>%LOCALAPPDATA%\nexus</code> if you used <code>--remove-data</code>, and took the folder that <code>nx self install</code> added off your user PATH. These lines remove the program itself, which <code>nx</code> cannot delete while it runs. They skip files already gone. If uv prints "<code>conexus</code> is not installed", a Claude Code session already removed that copy.</p>
-  <p class="note hidden" data-os-block="windows">uv, the Python 3.12 it downloaded, its download cache and PortableGit belong to you, not Nexus, so they stay. The <a href="https://github.com/Hellblazer/nexus/blob/main/docs/windows-install.md#removing-nexus">Windows install guide</a> lists the engine cache folders that can remain and how to remove them.</p>
+  <p class="note hidden" data-os-block="windows">uv, its Python, its cache and PortableGit stay, because they are not Nexus. The <a href="https://github.com/Hellblazer/nexus/blob/main/docs/windows-install.md#removing-nexus">Windows install guide</a> lists leftover engine folders.</p>
 </div></li>
 </ol>
 <h3>Check</h3>
@@ -307,73 +314,44 @@ ls ~/.cache/nexus               <span class="c"># must not exist (only with --re
 systemctl --user list-unit-files | grep -i nexus  <span class="c"># must print nothing</span>
 ls ~/.config/nexus                                <span class="c"># must not exist (only with --remove-data)</span>
 ls ~/.cache/nexus                                 <span class="c"># must not exist (only with --remove-data)</span></pre><button class="copy" type="button">Copy</button></div>
-<p data-os-block="mac linux">These two directories exist only if you left out <code>--remove-data</code>. After <code>nx uninstall --yes --remove-data</code> they are gone. <code>rm -rf ~/.cache/nexus</code> removes a leftover.</p>
 <div class="cmd hidden" data-os-block="windows"><pre>Get-Command nx -ErrorAction SilentlyContinue                          <span class="c"># must print nothing</span>
 Get-ScheduledTask NexusStorageService -ErrorAction SilentlyContinue   <span class="c"># must print nothing</span>
 Test-Path "$HOME\.config\nexus"                                       <span class="c"># must print False (only with --remove-data)</span>
 Test-Path "$HOME\.cache\nexus"                                        <span class="c"># must print False (only with --remove-data)</span>
 Test-Path "$env:LOCALAPPDATA\nexus"                                   <span class="c"># must print False (only with --remove-data)</span>
 Test-Path "$HOME\.local\share\nexus"                                  <span class="c"># must print False</span></pre><button class="copy" type="button">Copy</button></div>
+</details>
 
 <h2 id="problems">Problems</h2>
-<details><summary>You installed with <code>uv tool install conexus</code> by hand</summary><p>Run <code>nx self install</code>. It sets the install up the way Nexus manages it. The one command in <a href="#install">Install with one command</a> does this for you and names Python 3.12.</p></details>
 <details class="hidden" data-os-block="windows"><summary>Windows: uv tool install fails with "untrusted mount point (os error 448)"</summary><p>An old <code>python3.exe</code> in <code>%USERPROFILE%\.local\bin</code> hides the Python that uv manages. Add <code>--python-preference only-managed</code> to the install command and run it again.</p></details>
-<details data-os-block="mac linux"><summary>nx: command not found</summary><p>Add <code>~/.local/bin</code> to your PATH and open a new terminal. If PATH is already correct, the <code>nx</code> command is missing: run the one command from <a href="#install">Install with one command</a> again, or install by hand as <a href="#by-hand">Install by hand</a> shows.</p></details>
-<details class="hidden" data-os-block="windows"><summary>nx: command not found</summary><p>Open a new PowerShell window. If <code>nx</code> is still not found, check that <code>%USERPROFILE%\.local\share\nexus\tools\bin</code> is on your user PATH. If <code>nx</code> was never installed, run the one command from <a href="#install">Install with one command</a> again.</p></details>
-<details class="hidden" data-os-block="linux"><summary>Linux: uv says "unexpected argument '--torch-backend'"</summary><p>Your uv is too old for the option the install uses to get the CPU build of torch on Linux. Run <code>uv self update</code>, or update uv with the package manager that installed it, and then run the install again.</p></details>
-<details><summary>The service will not start and says to run <code>nx backup</code></summary><p>Your store holds old-format rows that the engine's first start would delete. So Nexus refuses to start the engine until a backup exists. Run <code>nx backup</code> now. A backup taken before the refusal does not count. Then run <code>nx daemon service start</code>. Do not run <code>nx upgrade</code> again. It can time out while it checks a large backup, and the start command has no time limit. This applies only to the bundled local Postgres. For a managed or self-hosted Postgres, the operator owns the backups.</p></details>
-<details><summary>nx search returns nothing</summary><p>Run <code>nx doctor</code>. If you chose CLI only, no service runs yet, so run <code>nx init</code> for a local service or <code>nx config init</code> for a managed one. If the index was interrupted, run <code>nx index repo .</code> again and it continues where it stopped.</p></details>
-<details data-for="code cli"><summary>Plugin installed but its tools never appear</summary><p>Usually the <code>nx</code> command is not installed, setup has not finished, or you chose Not now. Type <code>/conexus:setup</code>, which shows what is missing and asks before it installs anything. After setup is done, reconnect the <code>nexus</code> server with <code>/mcp</code>.</p></details>
-<details class="hidden" data-for="desktop"><summary>Plugin added but Claude shows no Nexus tools</summary><p>Usually the <code>nx</code> command is not installed or setup has not finished. Say <em>Set up Nexus</em> in a conversation, and Claude shows what is missing and asks before it installs anything. After setup is done, quit Claude Desktop fully and open it again, because a new conversation keeps the old server.</p></details>
-<details><summary>Nothing above helps</summary><p>Paste the <a href="https://gist.github.com/Hellblazer/08f0a615e3d73e47d8062bce4829b611">recovery runbook</a> as the first message of a Claude Code session. Claude checks the install step by step and asks you before it changes any data.</p></details>
+<details data-os-block="mac linux"><summary>nx: command not found</summary><p>Add <code>~/.local/bin</code> to your PATH and open a new terminal. If PATH is already right, run the one command from <a href="#install">Install with one command</a> again.</p></details>
+<details class="hidden" data-os-block="windows"><summary>nx: command not found</summary><p>Open a new PowerShell window. If <code>nx</code> is still missing, check that <code>%USERPROFILE%\.local\share\nexus\tools\bin</code> is on your user PATH.</p></details>
+<details class="hidden" data-os-block="linux"><summary>Linux: uv says "unexpected argument '--torch-backend'"</summary><p>Your uv is too old. Run <code>uv self update</code>, or update uv with the package manager that installed it, then run the install again.</p></details>
+<details><summary>The service will not start and says to run <code>nx backup</code></summary><p>Your store holds old-format rows that the first start would delete, so Nexus refuses to start until a backup exists. Run <code>nx backup</code> now. A backup from before the refusal does not count. Then run <code>nx daemon service start</code>, not <code>nx upgrade</code>, which can time out on a large backup. This applies to the bundled Postgres only.</p></details>
+<details><summary>nx search returns nothing</summary><p>Run <code>nx doctor</code>. If you chose CLI only, run <code>nx init</code> or <code>nx config init</code> first. An interrupted index resumes when you run <code>nx index repo .</code> again.</p></details>
+<details data-for="code cli"><summary>Plugin installed but its tools never appear</summary><p>Usually <code>nx</code> is not installed, setup has not finished, or you chose Not now. Type <code>/conexus:setup</code>, which shows what is missing and asks before it installs anything. Then reconnect the <code>nexus</code> server with <code>/mcp</code>.</p></details>
+<details class="hidden" data-for="desktop"><summary>Plugin added but Claude shows no Nexus tools</summary><p>Say <em>Set up Nexus</em> in a conversation, and Claude shows what is missing. Once setup is done, quit Claude Desktop fully and open it again.</p></details>
+<details><summary>Nothing above helps</summary><p>Paste the <a href="https://gist.github.com/Hellblazer/08f0a615e3d73e47d8062bce4829b611">recovery runbook</a> into a Claude Code session. Claude checks the install and asks before it changes any data.</p></details>
 
 <h2 id="appendix">Appendix</h2>
-<details id="by-hand"><summary>Install by hand, step by step</summary>
-<p>The one command and the setup tool run these commands for you. Run them in this order. Each is safe to run again.</p>
-<ol class="steps">
-<li><div class="step">
-  <h3>Install the <code>nx</code> command</h3>
-  <p data-os-block="mac linux">The first command installs <code>nx</code>, and the second moves it to the layout that Nexus manages.</p>
-  <p class="hidden" data-os-block="windows">The first command installs <code>nx</code> for your user. The second moves it to the layout Nexus manages, so an update never replaces a file a running program uses. It also adds <code>%USERPROFILE%\.local\share\nexus\tools\bin</code> to the front of your user PATH.</p>
-  <div class="cmd" data-os-block="mac linux"><pre>uv tool install conexus --python 3.12
-nx self install</pre><button class="copy" type="button">Copy</button></div>
-  <div class="cmd hidden" data-os-block="windows"><pre>uv tool install conexus --python 3.12
-nx self install</pre><button class="copy" type="button">Copy</button></div>
-  <p class="note">A fresh install needs no <code>nx upgrade</code>, even if <code>nx self install</code> suggests it.</p>
-  <p class="note" data-os-block="mac linux">If the terminal cannot find <code>nx</code> after this, add <code>~/.local/bin</code> to your PATH and open a new terminal.</p>
-  <p class="note hidden" data-os-block="windows">Open a new PowerShell window before the next step. If it cannot find <code>nx</code>, check that your user PATH holds <code>%USERPROFILE%\.local\share\nexus\tools\bin</code>.</p>
-</div></li>
-<li><div class="step">
-  <h3>Set up the storage service</h3>
-  <p>This command first asks whether the service should start at login. Then it downloads the service program, the database and the search model, and starts the service.</p>
-  <div class="cmd"><pre>nx init</pre><button class="copy" type="button">Copy</button></div>
-  <p class="note">Use <code>nx init --yes</code> to answer yes automatically, or <code>nx init --no-autostart</code> to skip starting at login.</p>
-</div></li>
-<li><div class="step">
-  <h3>Check the install</h3>
-  <div class="cmd"><pre>nx doctor</pre><button class="copy" type="button">Copy</button></div>
-  <p class="note">The one ⚠ line to expect is explained under <a href="#after">Check the install</a>.</p>
-</div></li>
-<li data-for="code"><div class="step">
-  <h3>Add the Claude Code plugin</h3>
-  <p>Start <code>claude</code> and type these two commands inside it, not in the terminal:</p>
-  <div class="cmd"><pre>/plugin marketplace add Hellblazer/nexus
-/plugin install conexus@nexus-plugins</pre><button class="copy" type="button">Copy</button></div>
-  <p class="note">Then run <code>/conexus:nx-preflight</code>, which checks that everything the plugin needs is present.</p>
-</div></li>
-<li class="hidden" data-for="desktop"><div class="step">
-  <h3>Add the plugin</h3>
-  <p>Add the plugin in Claude Desktop, as <a href="#plugin">Add the plugin</a> shows.</p>
-</div></li>
-</ol>
-<p>Then <a href="#after">index a repository</a>.</p>
+<details id="by-hand"><summary>Install by hand</summary>
+<p>The one command runs these for you, and each is safe to run again.</p>
+<div class="cmd" data-os-block="mac linux"><pre>uv tool install conexus --python 3.12
+nx self install
+nx init
+nx doctor</pre><button class="copy" type="button">Copy</button></div>
+<div class="cmd hidden" data-os-block="windows"><pre>uv tool install conexus --python 3.12
+nx self install
+nx init
+nx doctor</pre><button class="copy" type="button">Copy</button></div>
+<p class="note"><code>nx init</code> asks about starting at login first. Use <code>nx init --yes</code> or <code>nx init --no-autostart</code> to answer in advance. Then add the plugin, as <a href="#plugin">Add the plugin</a> shows.</p>
 </details>
-<details id="what"><summary>What you installed and what it sends</summary>
-<p>Nexus is one service on your computer. It holds a database (Postgres 17 with pgvector) and three stores: scratch for one session, memory for project facts, and knowledge for everything you index. The search model also runs on your computer, so your data does not leave it unless you add a Voyage AI key. That key sends your text to an outside embedding service.</p>
-<p>While Claude uses Nexus, it sends one short message a day, with no hostname, paths, or content. The <a href="https://github.com/Hellblazer/nexus/blob/main/docs/privacy-policy.md">privacy policy</a> lists the fields, <code>nx telemetry off</code> stops it, and <code>nx telemetry status</code> shows the setting.</p>
+<details id="what"><summary>What it installs and sends</summary>
+<p>Nexus is one service on your computer, with a Postgres 17 database and three stores: scratch, memory and knowledge. The search model runs locally, and only a Voyage AI key sends your text to an outside service.</p>
+<p>While Claude uses Nexus, it sends one short daily message with no paths or content. <code>nx telemetry off</code> stops it, and the <a href="https://github.com/Hellblazer/nexus/blob/main/docs/privacy-policy.md">privacy policy</a> lists the fields.</p>
 </details>
 
-<p>More: <a href="https://github.com/Hellblazer/nexus/blob/main/docs/cli-reference.md">CLI reference</a>. The code is <a href="https://github.com/Hellblazer/nexus/blob/main/LICENSE">AGPL-3.0-or-later</a>, and everything you make with Nexus is yours. <a href="https://github.com/Hellblazer/nexus/blob/main/LICENSING.md">LICENSING.md</a> covers commercial licenses.</p>
+<p>More: <a href="https://github.com/Hellblazer/nexus/blob/main/docs/cli-reference.md">CLI reference</a>. The code is <a href="https://github.com/Hellblazer/nexus/blob/main/LICENSE">AGPL-3.0-or-later</a>, and everything you make with Nexus is yours, under the <a href="https://github.com/Hellblazer/nexus/blob/main/LICENSING.md">licensing terms</a> for commercial use.</p>
 
 <p class="footer">Corrections are welcome in <a href="https://github.com/Hellblazer/nexus">Hellblazer/nexus</a>.</p>
 </div>
