@@ -56,7 +56,20 @@ def test_the_name_key_drop_move_alone_is_a_few_minutes_not_hours() -> None:
     assert "Waiting does not lift this" not in cli and "restart" not in cli.lower(), cli
 
 
-@pytest.mark.parametrize("missing", [("restart",), ("readiness_unreadable",), ("p35c_readers_absent",), ("p35b_list_missing",), ()])
+@pytest.mark.parametrize("missing", [("restart",), ("restart", "gate3_latch"), ("gate3_latch", "restart", "name_key_drop_move")])
+def test_a_floor_that_needs_a_restart_says_how_and_does_not_promise_waiting_lifts_it(missing) -> None:
+    """nexus-p2m1x.35 (critic S2): a wait does not apply a restart. The message names the one restart and the command for it."""
+    from nexus.corpus import _SERVICE_RESTART_COMMAND  # noqa: PLC0415 — the one spelling of the restart command nx doctor names elsewhere
+
+    for surface in ("cli", "mcp"):
+        text = _flat(str(EngineBootFloorError(missing, surface=surface)))
+        assert "one restart" in text and _SERVICE_RESTART_COMMAND in text, text
+        assert "Waiting does not lift" in text, text
+        assert "will not get through sooner" not in text and "minute or two" not in text, "no retry advice: a retry meets the same floor"
+        assert "Memory, plans and tuples keep working" in text, text
+
+
+@pytest.mark.parametrize("missing", [("readiness_unreadable",), ("p35c_readers_absent",), ("p35b_list_missing",), ()])
 def test_the_other_floors_keep_their_short_wait_wording(missing) -> None:
     cli = _flat(str(EngineBootFloorError(missing)))
     mcp = _flat(str(EngineBootFloorError(missing, surface="mcp")))
