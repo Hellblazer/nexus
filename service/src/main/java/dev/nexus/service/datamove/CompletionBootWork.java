@@ -99,7 +99,7 @@ public final class CompletionBootWork implements AutoCloseable {
 
     private volatile boolean gate3Latched;
     private volatile boolean gate3LatchPciOff;
-    /** True once any sample read the readiness as NONE: its facts are monotone, so a later unreadable sample keeps answering NONE. */
+    /** True once any sample, or the boot read that seeded it ({@link #seedFromBootRead}), read the readiness as NONE: its facts are monotone, so a later unreadable sample keeps answering NONE. */
     private volatile boolean readyOnce;
     /**
      * Whether this engine's readers select by id: {@code IdReaders.present()} (P3.5c flips it). The one-row rename waits for it
@@ -280,7 +280,7 @@ public final class CompletionBootWork implements AutoCloseable {
      * What a rename from gate 3 still waits for, read per call ({@link RenameReadiness}), from the latest sample:
      * {@link CompletionCheck.Result#readinessMissing(boolean)}, which does not depend on the latch (NONE implies the latch row exists, since the
      * drop move is registered only once it is latched). Total, cheap and fail closed (linda 2026-11-23): it answers from the last sample (no read
-     * of its own) and never throws. Monotone (linda's Q3 ruling on folio's r3 critique): BEFORE the first sample that read NONE, no sample, an
+     * of its own) and never throws. Monotone (linda's Q3 ruling on folio's r3 critique): BEFORE the first sample or boot read that read NONE, no sample, an
      * unreadable sample or a read error is {@code readiness_unreadable}, never NONE; AFTER it, an unreadable sample or a read error keeps NONE,
      * because the facts behind NONE are monotone (a drop move that completed stays complete, a changeset that applied stays applied), while a
      * sample that reads something missing is believed. Either way {@link dev.nexus.service.db.RenameGuard#runRename} reads the latch row in the
@@ -295,7 +295,7 @@ public final class CompletionBootWork implements AutoCloseable {
      * RDR-229 P4.0 stage A (nexus-p2m1x.34): where the boot floor stands, from the latest sample (no read of its own, never throws). The floor holds
      * when gate 3 has latched ({@link #gate3Latched()}, sticky) and the rename readiness is {@link RenameReadiness.Missing#NONE} (the name-key drop
      * move has {@code completed_at}, every P3.5b changeset has applied, the id readers are present), the one answer a one-row rename waits for.
-     * Before the first sample the readiness is unreadable, so the floor is closed. Monotone, as the readiness is: once it held, an unreadable
+     * Before the first sample, or a boot read that found nothing awaited on a latched install ({@link #seedFromBootRead}), the readiness is unreadable, so the floor is closed. Monotone, as the readiness is: once it held, an unreadable
      * sample does not close it. It follows {@link #onMoveCompleted} and {@link #onReconcilerPassEnded}, which re-read, so it lifts in the running
      * process.
      */
