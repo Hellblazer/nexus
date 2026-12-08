@@ -659,8 +659,8 @@ public final class IdentityRepository {
 
     /**
      * As {@link #gone(String, String, Integer, IdentityEvidence.Process)}, for a verdict that comes from the data
-     * credential (RDR-253 amendment, Sam 2026-12-08, ask i256-gone-scope option 1). {@code dataCallerHost} is the host
-     * the calling session's own identity holds on (null for the tenant credential, which adds nothing). The same
+     * credential (RDR-253 amendment, Sam 2026-12-08, ask i256-gone-scope option 1). {@code dataCaller} is the calling session's
+     * own identity and the host it holds on (null for the tenant credential, which adds nothing). The same
      * compare-and-set runs, and then the verdict must come from that host ({@code 403 other_host}). A leased target must
      * be {@code lapsed} ({@code 409 not_lapsed}) and its 10-minute reservation must have passed
      * ({@code 409 still_reserved}): a holder that may still wake and renew is not recorded gone from a data credential.

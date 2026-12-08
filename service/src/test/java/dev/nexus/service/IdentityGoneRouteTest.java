@@ -388,4 +388,58 @@ class IdentityGoneRouteTest {
         assertThat(r.status()).isEqualTo(409);
         assertThat(r.error()).isEqualTo("not_lapsed");
     }
+
+    @Test
+    void anUnleasedEphemeralAndAnUnleasedDelegatedAreRecordedGoneByTheDataCredentialFromTheirHost() {
+        String t = IdentityTestEnv.freshTenant();
+        String caller = callerSeat(t, "e-caller", "h1", 60);
+        Map<String, Object> ephHolder = with(ev("eph-s", 61, 610), "lease", "unleased");
+        Resp eph = env.post(t, "", Map.of("kind", "ephemeral", "display_name", "eph", "created_by", "session", "bind", ephHolder));
+        assertThat(eph.status()).as(eph.body().toString()).isEqualTo(200);
+        assertThat(eph.str("kind")).isEqualTo("ephemeral");
+        assertThat(eph.str("lease")).isEqualTo("unleased");
+        Resp ephGone = dataGone(t, caller, 1, eph.str("id"), eph.integer("generation"), verdictOf(ephHolder));
+        assertThat(ephGone.status()).as(ephGone.body().toString()).isEqualTo(200);
+        assertThat(ephGone.body().get("recorded")).isEqualTo(true);
+        assertThat(env.events(t, eph.str("id"))).containsExactly("start", "gone");
+
+        Map<String, Object> delHolder = with(ev("del-s", 62, 620), "lease", "unleased");
+        Resp del = env.post(t, "/delegated", Map.of("parent", caller, "bind", delHolder));
+        assertThat(del.status()).as(del.body().toString()).isEqualTo(200);
+        assertThat(del.str("kind")).isEqualTo("delegated");
+        assertThat(del.str("lease")).isEqualTo("unleased");
+        Resp delGone = dataGone(t, caller, 1, del.str("id"), del.integer("generation"), verdictOf(delHolder));
+        assertThat(delGone.status()).as(delGone.body().toString()).isEqualTo(200);
+        assertThat(delGone.body().get("recorded")).isEqualTo(true);
+        // the same refusals as for a seat: another host's caller is refused, and so is a caller that is the target itself
+        String elsewhere = callerSeat(t, "e-h2", "h2", 63);
+        Map<String, Object> remote = with(ev("eph2-s", 64, 640), "lease", "unleased");
+        Resp eph2 = env.post(t, "", Map.of("kind", "ephemeral", "display_name", "eph2", "created_by", "session", "bind", remote));
+        assertThat(dataGone(t, elsewhere, 1, eph2.str("id"), 1, verdictOf(remote)).error()).isEqualTo("other_host");
+    }
+
+    @Test
+    void aSessionWronglyRecordedGoneRevivesOnItsNextResumeOrRenew() {
+        // The client requires corroborated absence before it reports a verdict, but a wrong one changes no generation, so the
+        // engine must let the live process take its seat back quietly: its next resume (same process) or renew revives it.
+        String t = IdentityTestEnv.freshTenant();
+        String caller = callerSeat(t, "r-caller", "h1", 65);
+        String id = env.createSeat(t, "wrongly-gone");
+        Map<String, Object> holder = unleasedTarget(t, id, "h1", 66);
+        assertThat(dataGone(t, caller, 1, id, 1, verdictOf(holder)).status()).isEqualTo(200);
+        assertThat(env.show(t, id).get("gone_at")).isNotNull();
+        Resp resumed = env.bind(t, id, "resume", 1, holder);
+        assertThat(resumed.status()).as(resumed.body().toString()).isEqualTo(200);
+        assertThat(resumed.integer("generation")).as("no new generation").isEqualTo(1);
+        assertThat(resumed.str("state")).isEqualTo("live");
+        assertThat(resumed.body().get("gone_at")).isNull();
+
+        String id2 = env.createSeat(t, "wrongly-gone-2");
+        Map<String, Object> holder2 = unleasedTarget(t, id2, "h1", 67);
+        assertThat(dataGone(t, caller, 1, id2, 1, verdictOf(holder2)).status()).isEqualTo(200);
+        Resp renewed = env.post(t, "/" + id2 + "/renew", Map.of("generation", 1));
+        assertThat(renewed.str("state")).isEqualTo("live");
+        assertThat(renewed.body().get("gone_at")).isNull();
+        assertThat(env.events(t, id2)).containsExactly("start", "gone", "revive");
+    }
 }

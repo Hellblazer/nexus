@@ -59,7 +59,7 @@ import java.util.Set;
  * the tenant credential (the root token counts as one); the MCP server uses the data credential for the calls it
  * makes in a running session. Each route admits exactly the scopes that need it, in {@link #admit}; purge and rename
  * are tenant-only; the {@code gone} verdict is the tenant credential's, or the data credential's with a live identity token of
- * a session on the holder's host for a lapsed holder past its reservation (Sam 2026-12-08, ask i256-gone-scope); seat creation, promotion and delegated creation take the tenant
+ * a session on the holder's host, for a lapsed leased holder past its reservation (Sam 2026-12-08, ask i256-gone-scope) or an {@code unleased} holder that session found absent (ask unleased-dead-gone); seat creation, promotion and delegated creation take the tenant
  * credential, or the data credential for the identity its own identity token names only ({@link #selfService}; RDR-253
  * amendment, Sam 2026-11-19), and a data credential binds only the events {@link #DATA_EVENTS}, a {@code refresh} or
  * {@code fork} only with the identity's own live token ({@link #TOKEN_GUARDED_DATA_EVENTS}). Any other scope is a
