@@ -77,6 +77,24 @@ public final class IdentityFence {
         owner(ex, tenant, ownerId, new HashSet<>());
     }
 
+    /**
+     * The fence of a data-credential {@code gone} verdict (RDR-253 amendment, Sam 2026-12-08, ask i256-gone-scope
+     * option 1): the request must carry a live identity token (an unleased owner's tokenless write is NOT accepted
+     * here), it must name an identity held at its current generation (the codes of {@link #requireOwner}), and the
+     * result is the host that identity is held on, which the verdict must come from.
+     */
+    public String requireCallerHost(HttpExchange ex, String tenant) {
+        String caller = RequestContext.identity();
+        if (caller == null) {
+            throw new IdentityException(403, "identity_token_required",
+                "the data credential records a holder gone only with the live identity token of a session on the holder's"
+                    + " host; send that token (an expired token counts as none: the session rebinds on its next start)");
+        }
+        requireOwner(ex, tenant, caller);
+        return reads.state(tenant, caller).map(IdentityFenceReads.State::holderHost).orElseThrow(() ->
+            new IdentityException(409, "identity_not_held", caller + " has no holder host", Map.of("identity", caller)));
+    }
+
     private void owner(HttpExchange ex, String tenant, String ownerId, Set<String> checked) {
         if (!checked.add(ownerId)) {
             return;

@@ -150,4 +150,130 @@ class IdentityGoneRouteTest {
         assertThat(renewed.body().get("gone_at")).isNull();
         assertThat(env.events(t, revived)).containsExactly("start", "gone", "revive");
     }
+
+    // ── the data credential (RDR-253 amendment, Sam 2026-12-08, ask i256-gone-scope option 1) ──────────────────────
+
+    /** A gone call made with the data credential as the owner of {@code caller} at {@code callerGeneration}. */
+    private Resp dataGone(String t, String caller, int callerGeneration, String target, int generation,
+                          Map<String, Object> verdict) {
+        return env.callAs(IdentityTestEnv.DATA, t, caller, callerGeneration, "POST", "/" + target + "/gone",
+            Map.of("expected_generation", generation, "holder_gone", verdict));
+    }
+
+    /** A seat held by an unleased process on {@code host}: the caller's own session, whose token the call carries. */
+    private String callerSeat(String t, String name, String host, int pid) {
+        String id = env.createSeat(t, name);
+        env.bind(t, id, "start", 0, with(IdentityTestEnv.evOn(host, "c" + pid, pid, 900L + pid), "lease", "unleased"));
+        return id;
+    }
+
+    /** A target seat held (leased) on h1, whose lease the test lets run out. */
+    private Map<String, Object> target(String t, String id, int pid) {
+        Map<String, Object> holder = ev("s" + pid, pid, 500L + pid);
+        env.bind(t, id, "start", 0, holder);
+        return holder;
+    }
+
+    @Test
+    void theDataCredentialRecordsGoneForALapsedHolderOnItsOwnHostOnceTheReservationPassed() {
+        String t = IdentityTestEnv.freshTenant();
+        String caller = callerSeat(t, "caller", "h1", 31);
+        String id = env.createSeat(t, "lapsed-target");
+        Map<String, Object> holder = target(t, id, 32);
+        env.clock.advance(Duration.ofSeconds(1000));
+        Resp r = dataGone(t, caller, 1, id, 1, verdictOf(holder));
+        assertThat(r.status()).as(r.body().toString()).isEqualTo(200);
+        assertThat(r.body().get("recorded")).isEqualTo(true);
+        assertThat(r.str("state")).isEqualTo("lapsed");
+        assertThat(r.str("gone_at")).isEqualTo(env.clock.instant().toString());
+        assertThat(env.events(t, id)).containsExactly("start", "lapse", "gone");
+        assertThat(dataGone(t, caller, 1, id, 1, verdictOf(holder)).body().get("recorded"))
+            .as("a repeat is a no-op, as for the tenant credential").isEqualTo(false);
+    }
+
+    @Test
+    void aDataGoneWithNoIdentityTokenIsRefused() {
+        String t = IdentityTestEnv.freshTenant();
+        String id = env.createSeat(t, "tokenless-target");
+        Map<String, Object> holder = target(t, id, 33);
+        env.clock.advance(Duration.ofSeconds(1000));
+        Resp r = env.call(IdentityTestEnv.DATA, t, "POST", "/" + id + "/gone",
+            Map.of("expected_generation", 1, "holder_gone", verdictOf(holder)));
+        assertThat(r.status()).isEqualTo(403);
+        assertThat(r.error()).isEqualTo("identity_token_required");
+        assertThat(env.show(t, id).get("gone_at")).isNull();
+        // An unleased caller's tokenless writes elsewhere are accepted unattested; a gone verdict never is.
+        callerSeat(t, "unleased-caller", "h1", 34);
+        assertThat(env.call(IdentityTestEnv.DATA, t, "POST", "/" + id + "/gone",
+            Map.of("expected_generation", 1, "holder_gone", verdictOf(holder))).error()).isEqualTo("identity_token_required");
+    }
+
+    @Test
+    void aDataGoneWithATokenOfAnIdentityThatDoesNotHoldTheSeatAtThatGenerationIsRefused() {
+        String t = IdentityTestEnv.freshTenant();
+        String id = env.createSeat(t, "fence-target");
+        Map<String, Object> holder = target(t, id, 35);
+        String caller = callerSeat(t, "fence-caller", "h1", 36);
+        env.clock.advance(Duration.ofSeconds(1000));
+        Resp stale = dataGone(t, caller, 0, id, 1, verdictOf(holder));
+        assertThat(stale.status()).isEqualTo(409);
+        assertThat(stale.error()).as("a token minted for an earlier generation").isEqualTo("generation_superseded");
+        env.bind(t, caller, "end", 1, Map.of());
+        Resp ended = dataGone(t, caller, 1, id, 1, verdictOf(holder));
+        assertThat(ended.status()).isEqualTo(409);
+        assertThat(ended.error()).as("a token of a seat that was let go").isEqualTo("identity_not_held");
+        assertThat(dataGone(t, "i987654", 1, id, 1, verdictOf(holder)).status()).as("an unknown identity").isEqualTo(404);
+        assertThat(env.show(t, id).get("gone_at")).isNull();
+    }
+
+    @Test
+    void aDataGoneFromAnotherHostIsRefused() {
+        String t = IdentityTestEnv.freshTenant();
+        String id = env.createSeat(t, "remote-target");
+        Map<String, Object> holder = target(t, id, 37);
+        String elsewhere = callerSeat(t, "h2-caller", "h2", 38);
+        env.clock.advance(Duration.ofSeconds(1000));
+        Resp r = dataGone(t, elsewhere, 1, id, 1, verdictOf(holder));
+        assertThat(r.status()).isEqualTo(403);
+        assertThat(r.error()).isEqualTo("other_host");
+        assertThat(r.str("caller_host")).isEqualTo("h2");
+        assertThat(r.str("holder_host")).isEqualTo("h1");
+        assertThat(env.show(t, id).get("gone_at")).isNull();
+        // A verdict that names a process that is not the holder still meets the unchanged holder check.
+        String local = callerSeat(t, "h1-caller", "h1", 39);
+        assertThat(dataGone(t, local, 1, id, 1, with(verdictOf(holder), "pid", 4040)).error()).isEqualTo("holder_mismatch");
+    }
+
+    @Test
+    void aDataGoneIsRefusedWhileTheHolderIsLiveOrStillReserved() {
+        String t = IdentityTestEnv.freshTenant();
+        String caller = callerSeat(t, "wait-caller", "h1", 40);
+        String id = env.createSeat(t, "wait-target");
+        Map<String, Object> holder = target(t, id, 41);
+        env.clock.advance(Duration.ofSeconds(100));
+        Resp live = dataGone(t, caller, 1, id, 1, verdictOf(holder));
+        assertThat(live.status()).isEqualTo(409);
+        assertThat(live.error()).isEqualTo("not_lapsed");
+        env.clock.advance(Duration.ofSeconds(300));
+        Resp reserved = dataGone(t, caller, 1, id, 1, verdictOf(holder));
+        assertThat(reserved.status()).as("lapsed at 300 s, reserved until 900 s: " + reserved.body()).isEqualTo(409);
+        assertThat(reserved.error()).isEqualTo("still_reserved");
+        assertThat(reserved.str("reserved_until")).isNotNull();
+        assertThat(env.show(t, id).get("gone_at")).isNull();
+        assertThat(env.events(t, id)).as("a refused verdict leaves no gone row (the read above wrote the lapse)")
+            .doesNotContain("gone");
+        env.clock.advance(Duration.ofSeconds(500));
+        assertThat(dataGone(t, caller, 1, id, 1, verdictOf(holder)).status()).as("reservation passed").isEqualTo(200);
+    }
+
+    @Test
+    void theTenantCredentialsGoneIsUnchangedByTheDataRules() {
+        String t = IdentityTestEnv.freshTenant();
+        String id = env.createSeat(t, "tenant-path");
+        Map<String, Object> holder = target(t, id, 42);
+        env.clock.advance(Duration.ofSeconds(10));
+        Resp r = gone(t, id, 1, verdictOf(holder));
+        assertThat(r.status()).as("no token, no reservation, any host: the tenant credential records at once").isEqualTo(200);
+        assertThat(r.body().get("recorded")).isEqualTo(true);
+    }
 }
