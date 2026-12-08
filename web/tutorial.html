@@ -167,7 +167,7 @@ figure.fig #a1-y path{fill:var(--brass)}
 <div class="topnav"><span class="eyebrow" style="margin:0">Nexus · tutorial</span><a href="./">← Install guide</a></div>
 <h1>The Conexus Tutorial</h1>
 <p class="lede">The tutorial teaches Nexus by doing. Claude runs one lesson at a time in your own Claude Code session. It does the work of each lesson only after you say go, and it shows you the result of each check on screen. This page tells you what to expect before you begin.</p>
-<p class="note">Words in <span class="ph">&lt;ORANGE CAPITALS IN ANGLE BRACKETS&gt;</span> are placeholders. The text under "You might say" is an example, so your own words work the same. The output blocks were captured on a Linux machine and trimmed, so paths and system messages look a little different on a Mac.</p>
+<p class="note">Words in <span class="ph">&lt;ORANGE CAPITALS IN ANGLE BRACKETS&gt;</span> are placeholders. Under "What you type", a sentence is an example, so your own words work the same, and a command that starts with <code>/</code> is typed as shown. The output blocks were captured on a Linux machine and trimmed, so paths and system messages look a little different on a Mac.</p>
 <p class="note">Install Nexus and the conexus plugin with the <a href="./">install guide</a> first. The tutorial runs inside Claude Code and needs its Bash tool, because Claude runs the commands for you. <a href="getting-started.html">Getting started</a> covers the everyday commands that the tutorial practises.</p>
 <div class="callout rule"><p>The tutorial works in a sandbox that you can remove, and it shows every command before it runs. It never asks you for a token, a key or a password, and it never changes your settings file or the files of another project.</p></div>
 
@@ -196,7 +196,7 @@ figure.fig #a1-y path{fill:var(--brass)}
 
 <p>Take the nexus track first. Its first lesson checks that your install works, and it explains the T2 memory that the RDR track writes to. Take the RDR track when you want to practise the loop that <a href="rdr.html">Working with RDRs</a> describes, on a practice project instead of your own.</p>
 
-<div class="see">You might say</div>
+<div class="see">What you type</div>
 <div class="cmd"><pre>Teach me Nexus.</pre><button class="copy" type="button">Copy</button></div>
 <div class="cmd"><pre>Teach me the RDR loop.</pre><button class="copy" type="button">Copy</button></div>
 <div class="see">What happens</div>
@@ -208,7 +208,7 @@ figure.fig #a1-y path{fill:var(--brass)}
 <div class="lhead"><span class="lnum">2</span><h2>If Nexus is not installed yet</h2></div>
 <p class="why">You need this step only if you installed the conexus plugin and not Nexus itself. The <a href="./">install guide</a> has the full story. If <code>nx</code> is missing when you start the tutorial, Claude offers setup and stops.</p>
 
-<div class="see">You might say</div>
+<div class="see">What you type</div>
 <div class="cmd"><pre>/conexus:setup</pre><button class="copy" type="button">Copy</button></div>
 <div class="see">What you see</div>
 <p>Claude asks one question and installs nothing until you answer. It also shows how much it downloads and how much disk space it uses. It says that PDF support can be left out if you ask. Choose Local, or Cloud if you have a managed service. CLI only installs no service, so you would have to run setup again before the tutorial.</p>
@@ -238,7 +238,7 @@ Next: Reconnect the nexus server: in Claude Code, /mcp or a new session.</pre></
 <div class="lhead"><span class="lnum">3</span><h2>Start the nexus track</h2></div>
 <p class="why">Every lesson follows one loop, so the first lesson shows you how all of them work. Claude opens the lesson and teaches the reason for it before it runs anything for the lesson.</p>
 
-<div class="see">You might say</div>
+<div class="see">What you type</div>
 <div class="cmd"><pre>/conexus:tutorial</pre><button class="copy" type="button">Copy</button></div>
 <div class="see">What Claude does</div>
 <p>Before you say go, Claude checks the install and prepares your place. It runs <code>nx doctor</code> and stops if the exit code is 1 or 2, and it shows you the failing rows. If <code>nx</code> is missing it offers setup. If a Nexus tool call fails it tells you to reconnect the server with <code>/mcp</code>.</p>
@@ -260,7 +260,7 @@ nx collection list
 
 Say "go" and I'll run the two commands.</pre></details>
 
-<div class="see">You might say</div>
+<div class="see">What you type</div>
 <div class="cmd"><pre>go</pre><button class="copy" type="button">Copy</button></div>
 <div class="see">What you see</div>
 <p>Claude runs the Do, then the Check, and it shows the output that decided the result. In lesson 1 the Check passes when <code>nx doctor</code> exits 0 and the <code>subagent_git</code> line ends with its source. An empty list of collections is a normal result on a new install.</p>
@@ -298,7 +298,7 @@ doctor exit=0</pre></details>
 <div class="lhead"><span class="lnum">4</span><h2>Stop and continue later</h2></div>
 <p class="why">You can stop after any lesson. Claude keeps your place in the progress note, and a new session finds the note again.</p>
 
-<div class="see">You might say</div>
+<div class="see">What you type</div>
 <div class="cmd"><pre>/conexus:tutorial</pre><button class="copy" type="button">Copy</button></div>
 <div class="cmd"><pre>/conexus:tutorial rdr</pre><button class="copy" type="button">Copy</button></div>
 <div class="see">What happens</div>
@@ -329,7 +329,7 @@ next: 2</pre></details>
 </table></div>
 <p>The Costs column describes the default mode. The appendix explains what else leaves your machine in the other storage modes.</p>
 
-<div class="see">You might say</div>
+<div class="see">What you type</div>
 <div class="cmd"><pre>continue</pre><button class="copy" type="button">Copy</button></div>
 <div class="see">What you see</div>
 <p>Claude opens the next lesson in the same way as lesson 1 and waits for go. Claude Code may ask your permission for commands in the temporary directory, because it lies outside the directory where you work. Claude tells you this before the first such command.</p>
@@ -342,7 +342,7 @@ next: 2</pre></details>
 <div class="lhead"><span class="lnum">6</span><h2>Start the RDR track</h2></div>
 <p class="why">The RDR track runs the real RDR skills on a toy decision, in a practice repository that it builds for you. Your own project is never touched, because you restart Claude Code inside the practice repository before the skills run.</p>
 
-<div class="see">You might say</div>
+<div class="see">What you type</div>
 <div class="cmd"><pre>/conexus:tutorial rdr</pre><button class="copy" type="button">Copy</button></div>
 <div class="see">What Claude does</div>
 <p>Lesson 1a runs in your own session and writes no RDR record. Claude makes a directory named <code>rdr-tutorial-</code> and eight hex characters in your temporary folder and makes it a git repository. The repository has its own git name, email and signing setting, so your git settings stay as they are. Claude then saves the output of <code>nx collection list</code> as a baseline, copies the RDR templates, and copies two small programs into the repository.</p>
@@ -362,7 +362,7 @@ Hello, Ada! Welcome to the practice repo
 No entries found.
 baseline-saved</pre></details>
 
-<div class="see">You might say</div>
+<div class="see">What you type</div>
 <p>After the Check, Claude prints the restart instruction with the real path. Start Claude Code in the practice repository, because the RDR skills write into the repository where the session started. In your shell, type:</p>
 <div class="cmd"><pre>cd <span class="ph">&lt;SANDBOX&gt;</span>
 claude</pre><button class="copy" type="button">Copy</button></div>
@@ -397,7 +397,7 @@ The tutorial will pick lesson 1b.</pre></details>
 <tr><td>7</td><td>Close as abandoned, then clean up</td><td>Close the copy, compare T3 with your baseline, and remove everything the track made.</td><td>None.</td></tr>
 </table></div>
 
-<div class="see">You might say</div>
+<div class="see">What you type</div>
 <div class="cmd"><pre>no</pre><button class="copy" type="button">Copy</button></div>
 <div class="cmd"><pre>go</pre><button class="copy" type="button">Copy</button></div>
 <div class="see">What you see</div>
@@ -454,7 +454,7 @@ No collections found.
 <div class="lhead"><span class="lnum">8</span><h2>Clean up and reset</h2></div>
 <p class="why">Everything the tutorial's own steps make is written in the progress note, so cleanup can remove it by name. Cleanup never removes anything that is not in the note, and neither cleanup nor reset removes Nexus or the service.</p>
 
-<div class="see">You might say</div>
+<div class="see">What you type</div>
 <div class="cmd"><pre>/conexus:tutorial cleanup</pre><button class="copy" type="button">Copy</button></div>
 <div class="cmd"><pre>/conexus:tutorial reset</pre><button class="copy" type="button">Copy</button></div>
 <div class="see">What happens</div>
@@ -502,7 +502,7 @@ Error: entry not found — use: nx memory list to see available entries</pre></d
 <div class="lhead"><span class="lnum">9</span><h2>If something does not work</h2></div>
 <p class="why">The problems that a real run meets are few, and each has one action.</p>
 
-<div class="see">You might say</div>
+<div class="see">What you type</div>
 <div class="cmd"><pre>/mcp</pre><button class="copy" type="button">Copy</button></div>
 <div class="see">What happens</div>
 <p>Choose nexus in the list and choose Reconnect. This fixes the most common problem, which is a Nexus tool that your session does not have. Setup asks for this step because the session that was running during setup does not have the Nexus tools yet.</p>
