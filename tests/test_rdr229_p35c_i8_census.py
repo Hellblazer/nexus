@@ -37,7 +37,9 @@ def test_the_committed_census_is_a_fresh_run():
 
 def test_every_row_has_a_verdict_and_a_basis_and_none_violates():
     rows = _rows()
-    assert len(rows) >= 57, f"only {len(rows)} rows: the census stopped seeing the writers"
+    # 60 -> 40 (RDR-229 P4.1 step 5, Phase F, nexus-p2m1x.35): the 21 functions of vectors-095's name-lookup changeset are the live definers now, in the post-drop text that writes the id only, so
+    # their name-column writer rows left the writer census this one is derived from: 45 rows remain
+    assert len(rows) >= 40, f"only {len(rows)} rows: the census stopped seeing the writers"
     for r in rows:
         assert len(r) == 5, r
         assert r[3] in {"holds", "holds-until-P4.1", "n/a"}, f"{r[0]} {r[1]}: verdict {r[3]!r} (a violation is fixed, never listed)"
@@ -61,4 +63,7 @@ def test_the_writers_this_slice_fixed_or_pinned_hold():
         ("TaxonomyCentroidRepository.java", "taxonomy_centroids"),
     ]:
         assert (writer, table) not in listed, f"{writer} {table} writes a name column again: it needs a verdict row, and a reason it is not an id-only write"
-    assert any(w.startswith("nexus.assign_from_chashes_") and t == "topic_assignments" for w, t in held)
+    # nexus.assign_from_chashes_<dim> held it too, until vectors-095's name-lookup changeset made its post-drop text (id writes only) the live body: it writes no name column, so absence is the pin
+    for dim in (384, 768, 1024):
+        assert (f"nexus.assign_from_chashes_{dim}", "topic_assignments") not in listed, f"assign_from_chashes_{dim} writes a name column again"
+    assert held, "non-vacuity: some writer still holds the verdict"

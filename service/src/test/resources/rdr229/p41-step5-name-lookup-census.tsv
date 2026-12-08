@@ -1,0 +1,91 @@
+# RDR-229 P4.1 step 5, Phase F (nexus-p2m1x.35): the census of the schema objects of schema nexus whose text names nexus.catalog_collections, after step 5, each with the verdict on its label lookup.
+# Source: a booted post-step-5 schema (the real drop on_complete, the POST2 shape, one boot of the real changelog tree) on chas, Phase F tree, 2026-12-06: 77 functions and 6 views.
+# Owner: marlowe (Phase F). Incident: bob's F review, 2026-12-06: step 5 lets a tombstone and a live row share a label, and 21 live functions looked the registry up by label with no live predicate
+# (a plpgsql SELECT INTO takes the first heap row; a scalar subselect raises SQLSTATE 21000). Pinned in REPORT MODE by Rdr229P41Step5NameLookupChangesetIntegrationTest: a drift prints, never fails;
+# the 21 rewritten bodies and the four A5 ones are asserted hard elsewhere. A new function that names the registry fails nothing: it is a line to add here with its verdict.
+# Verdicts: REWRITTEN (vectors-095-rdr229-p41-step5-name-lookup-functions, live-first; doc_owner reads the live row only); A5-OWNED (A5 D2 rewrites the reaper and gc expiry functions, not this changeset);
+# SAFE-LIVE-FIRST (every label lookup already orders the live row first); SAFE-NO-LABEL-LOOKUP (reads the registry by id, or counts it, and never resolves a label to a row);
+# SAFE-BY-ID (a view that joins the registry by collection_id). Columns: kind TAB identity TAB verdict; a function identity is name(identity arguments) as pg_get_function_identity_arguments prints it.
+fn	assign_from_chashes_1024(p_collection text, p_chashes text[], p_cross_collection boolean, p_embedding_model text, p_tenant text)	REWRITTEN
+fn	assign_from_chashes_384(p_collection text, p_chashes text[], p_cross_collection boolean, p_embedding_model text, p_tenant text)	REWRITTEN
+fn	assign_from_chashes_768(p_collection text, p_chashes text[], p_cross_collection boolean, p_embedding_model text, p_tenant text)	REWRITTEN
+fn	canary_query_ring_upsert(p_tenant text, p_collections text[], p_models text[], p_vectors text[], p_digests bytea[])	SAFE-LIVE-FIRST
+fn	catalog_collection_doc_owner(p_tenant text, p_collection text)	REWRITTEN
+fn	catalog_collection_tuple_duplicates_unscoped()	SAFE-NO-LABEL-LOOKUP
+fn	catalog_collections_owner_from_docs()	SAFE-NO-LABEL-LOOKUP
+fn	catalog_documents_owner_to_collection()	SAFE-NO-LABEL-LOOKUP
+fn	catalog_reconcile_commit(p_owner text, p_run_id text)	REWRITTEN
+fn	chash_conformance_report(dim integer)	SAFE-NO-LABEL-LOOKUP
+fn	chunk_is_reapable(p_tenant text, p_collection text, p_chash bytea, p_last_written_at timestamp with time zone, p_grace interval)	SAFE-LIVE-FIRST
+fn	chunk_sensitive(p_tenant text, p_collection text, p_chash bytea)	SAFE-LIVE-FIRST
+fn	chunk_sensitive_many(p_tenant text, p_collection text, p_chashes bytea[])	SAFE-LIVE-FIRST
+fn	collection_id_seq_heal(p_floor bigint)	SAFE-NO-LABEL-LOOKUP
+fn	collection_id_taken(p_id bigint)	SAFE-NO-LABEL-LOOKUP
+fn	cross_preview_1024(p_collection text, p_chashes text[], p_embedding_model text, p_tenant text)	REWRITTEN
+fn	cross_preview_384(p_collection text, p_chashes text[], p_embedding_model text, p_tenant text)	REWRITTEN
+fn	cross_preview_768(p_collection text, p_chashes text[], p_embedding_model text, p_tenant text)	REWRITTEN
+fn	data_move_on_complete_validates(p_sql text, p_schema text, p_table text)	SAFE-NO-LABEL-LOOKUP
+fn	gc_expire_quarantine(dim integer, p_tenant_id text, p_quarantine_collection text, p_origin_collection text, p_cutoff text, p_floor_fraction double precision, p_floor_min_chunks integer, p_force boolean)	A5-OWNED
+fn	gc_expire_quarantine_bounded(dim integer, p_tenant_id text, p_quarantine_collection text, p_origin_collection text, p_cutoff text, p_floor_fraction double precision, p_floor_min_chunks integer, p_force boolean, p_row_limit integer, p_count_refused boolean)	A5-OWNED
+fn	gc_quarantine_orphans(dim integer, p_tenant_id text, p_collection text, p_quarantine_collection text, p_quarantined_at text, p_sample_limit integer)	REWRITTEN
+fn	gc_quarantine_orphans_bounded(dim integer, p_tenant_id text, p_collection text, p_quarantine_collection text, p_quarantined_at text, p_sample_limit integer, p_row_limit integer)	REWRITTEN
+fn	gc_quarantine_orphans_floored(dim integer, p_tenant_id text, p_collection text, p_quarantine_collection text, p_quarantined_at text, p_sample_limit integer, p_row_limit integer, p_floor_fraction double precision, p_floor_min_chunks integer, p_force boolean, p_quarantine_expires_at text)	REWRITTEN
+fn	gc_restore_rereferenced(dim integer, p_tenant_id text, p_quarantine_collection text, p_origin_collection text)	REWRITTEN
+fn	gc_restore_rereferenced_bounded(dim integer, p_tenant_id text, p_quarantine_collection text, p_origin_collection text, p_row_limit integer)	REWRITTEN
+fn	manifest_admits_chunk(p_tenant text, p_collection text, p_chash bytea, p_metadata jsonb, p_manifest_where jsonb, p_manifest_path text)	SAFE-LIVE-FIRST
+fn	manifest_qualifying_hits_by_id(p_collection_ids bigint[], p_where jsonb, p_where_path text, p_manifest_where jsonb, p_manifest_path text, p_cap integer, p_embedding_model text, p_tenant text, p_query_text text, p_exclude_sensitive boolean)	SAFE-NO-LABEL-LOOKUP
+fn	manifest_search_1024_by_id(p_query nexus.vector, p_query_text text, p_chashes bytea[], p_collection_ids bigint[], p_where jsonb, p_where_path text, p_manifest_where jsonb, p_manifest_path text, p_n integer, p_embedding_model text, p_tenant text, p_exclude_sensitive boolean)	SAFE-NO-LABEL-LOOKUP
+fn	manifest_search_384_by_id(p_query nexus.vector, p_query_text text, p_chashes bytea[], p_collection_ids bigint[], p_where jsonb, p_where_path text, p_manifest_where jsonb, p_manifest_path text, p_n integer, p_embedding_model text, p_tenant text, p_exclude_sensitive boolean)	SAFE-NO-LABEL-LOOKUP
+fn	manifest_search_768_by_id(p_query nexus.vector, p_query_text text, p_chashes bytea[], p_collection_ids bigint[], p_where jsonb, p_where_path text, p_manifest_where jsonb, p_manifest_path text, p_n integer, p_embedding_model text, p_tenant text, p_exclude_sensitive boolean)	SAFE-NO-LABEL-LOOKUP
+fn	plain_search_1024_by_id(p_query nexus.vector, p_collection_ids bigint[], p_where jsonb, p_where_path text, p_n integer, p_embedding_model text, p_tenant text, p_exclude_sensitive boolean)	SAFE-NO-LABEL-LOOKUP
+fn	plain_search_384_by_id(p_query nexus.vector, p_collection_ids bigint[], p_where jsonb, p_where_path text, p_n integer, p_embedding_model text, p_tenant text, p_exclude_sensitive boolean)	SAFE-NO-LABEL-LOOKUP
+fn	plain_search_768_by_id(p_query nexus.vector, p_collection_ids bigint[], p_where jsonb, p_where_path text, p_n integer, p_embedding_model text, p_tenant text, p_exclude_sensitive boolean)	SAFE-NO-LABEL-LOOKUP
+fn	quarantine_reattach_plan(p_tenant_id text, p_origin_collection text, p_quarantine_collection text, p_chashes text[], p_from_quarantine boolean)	SAFE-LIVE-FIRST
+fn	quarantine_restore_chunks(p_tenant_id text, p_origin_collection text, p_quarantine_collection text, p_chashes text[], p_actor text, p_source_audit_id bigint, p_dry_run boolean, p_reattach boolean)	REWRITTEN
+fn	rdr229_restamp(p_table text)	SAFE-NO-LABEL-LOOKUP
+fn	reaper_expire_client_quarantine(p_tenant_id text, p_quarantine_collection text, p_origin_collection text, p_cutoff text, p_row_limit integer)	A5-OWNED
+fn	reaper_expire_quarantine(p_tenant_id text, p_quarantine_collection text, p_origin_collection text, p_cutoff text, p_row_limit integer)	A5-OWNED
+fn	reaper_quarantine_chunks(p_tenant_id text, p_collection text, p_quarantine_collection text, p_quarantined_at text, p_row_limit integer, p_grace interval, p_floor_fraction double precision, p_floor_min_chunks integer, p_dry_run boolean)	REWRITTEN
+fn	search_aspect_scoped_1024_by_id(p_query nexus.vector, p_collection_ids bigint[], p_field text, p_pattern text, p_min_confidence double precision, p_where jsonb, p_manifest_where jsonb, p_manifest_path text, p_n integer, p_embedding_model text, p_tenant text, p_exclude_sensitive boolean)	SAFE-NO-LABEL-LOOKUP
+fn	search_aspect_scoped_384_by_id(p_query nexus.vector, p_collection_ids bigint[], p_field text, p_pattern text, p_min_confidence double precision, p_where jsonb, p_manifest_where jsonb, p_manifest_path text, p_n integer, p_embedding_model text, p_tenant text, p_exclude_sensitive boolean)	SAFE-NO-LABEL-LOOKUP
+fn	search_aspect_scoped_768_by_id(p_query nexus.vector, p_collection_ids bigint[], p_field text, p_pattern text, p_min_confidence double precision, p_where jsonb, p_manifest_where jsonb, p_manifest_path text, p_n integer, p_embedding_model text, p_tenant text, p_exclude_sensitive boolean)	SAFE-NO-LABEL-LOOKUP
+fn	search_graph_hop_1024_by_id(p_query nexus.vector, p_seeds text[], p_collection_ids bigint[], p_link_type text, p_depth integer, p_direction text, p_where jsonb, p_manifest_where jsonb, p_manifest_path text, p_n integer, p_embedding_model text, p_tenant text, p_exclude_sensitive boolean)	SAFE-NO-LABEL-LOOKUP
+fn	search_graph_hop_384_by_id(p_query nexus.vector, p_seeds text[], p_collection_ids bigint[], p_link_type text, p_depth integer, p_direction text, p_where jsonb, p_manifest_where jsonb, p_manifest_path text, p_n integer, p_embedding_model text, p_tenant text, p_exclude_sensitive boolean)	SAFE-NO-LABEL-LOOKUP
+fn	search_graph_hop_768_by_id(p_query nexus.vector, p_seeds text[], p_collection_ids bigint[], p_link_type text, p_depth integer, p_direction text, p_where jsonb, p_manifest_where jsonb, p_manifest_path text, p_n integer, p_embedding_model text, p_tenant text, p_exclude_sensitive boolean)	SAFE-NO-LABEL-LOOKUP
+fn	search_metadata_scoped_1024_by_id(p_query nexus.vector, p_collection_ids bigint[], p_content_type text, p_author text, p_year integer, p_corpus text, p_subtree text, p_where jsonb, p_manifest_where jsonb, p_manifest_path text, p_n integer, p_embedding_model text, p_tenant text, p_exclude_sensitive boolean)	SAFE-NO-LABEL-LOOKUP
+fn	search_metadata_scoped_384_by_id(p_query nexus.vector, p_collection_ids bigint[], p_content_type text, p_author text, p_year integer, p_corpus text, p_subtree text, p_where jsonb, p_manifest_where jsonb, p_manifest_path text, p_n integer, p_embedding_model text, p_tenant text, p_exclude_sensitive boolean)	SAFE-NO-LABEL-LOOKUP
+fn	search_metadata_scoped_768_by_id(p_query nexus.vector, p_collection_ids bigint[], p_content_type text, p_author text, p_year integer, p_corpus text, p_subtree text, p_where jsonb, p_manifest_where jsonb, p_manifest_path text, p_n integer, p_embedding_model text, p_tenant text, p_exclude_sensitive boolean)	SAFE-NO-LABEL-LOOKUP
+fn	search_topic_scoped_1024_by_id(p_query nexus.vector, p_topic_label text, p_collection_id bigint, p_n integer, p_embedding_model text, p_tenant text, p_exclude_sensitive boolean)	SAFE-NO-LABEL-LOOKUP
+fn	search_topic_scoped_384_by_id(p_query nexus.vector, p_topic_label text, p_collection_id bigint, p_n integer, p_embedding_model text, p_tenant text, p_exclude_sensitive boolean)	SAFE-NO-LABEL-LOOKUP
+fn	search_topic_scoped_768_by_id(p_query nexus.vector, p_topic_label text, p_collection_id bigint, p_n integer, p_embedding_model text, p_tenant text, p_exclude_sensitive boolean)	SAFE-NO-LABEL-LOOKUP
+fn	search_topic_set_1024_by_id(p_query nexus.vector, p_topic_ids bigint[], p_collection_id bigint, p_n integer, p_embedding_model text, p_tenant text, p_exclude_sensitive boolean)	SAFE-NO-LABEL-LOOKUP
+fn	search_topic_set_384_by_id(p_query nexus.vector, p_topic_ids bigint[], p_collection_id bigint, p_n integer, p_embedding_model text, p_tenant text, p_exclude_sensitive boolean)	SAFE-NO-LABEL-LOOKUP
+fn	search_topic_set_768_by_id(p_query nexus.vector, p_topic_ids bigint[], p_collection_id bigint, p_n integer, p_embedding_model text, p_tenant text, p_exclude_sensitive boolean)	SAFE-NO-LABEL-LOOKUP
+fn	taxonomy_ann_query_1024(p_embedding nexus.vector, p_collection text, p_cross_collection boolean, p_n integer, p_embedding_model text, p_tenant text, p_collection_id bigint)	SAFE-NO-LABEL-LOOKUP
+fn	taxonomy_ann_query_384(p_embedding nexus.vector, p_collection text, p_cross_collection boolean, p_n integer, p_embedding_model text, p_tenant text, p_collection_id bigint)	SAFE-NO-LABEL-LOOKUP
+fn	taxonomy_ann_query_768(p_embedding nexus.vector, p_collection text, p_cross_collection boolean, p_n integer, p_embedding_model text, p_tenant text, p_collection_id bigint)	SAFE-NO-LABEL-LOOKUP
+fn	taxonomy_coverage_counts_1024(p_collection text)	REWRITTEN
+fn	taxonomy_coverage_counts_384(p_collection text)	REWRITTEN
+fn	taxonomy_coverage_counts_768(p_collection text)	REWRITTEN
+fn	taxonomy_unassigned_chashes_1024(p_collection text, p_limit integer, p_after text)	REWRITTEN
+fn	taxonomy_unassigned_chashes_384(p_collection text, p_limit integer, p_after text)	REWRITTEN
+fn	taxonomy_unassigned_chashes_768(p_collection text, p_limit integer, p_after text)	REWRITTEN
+fn	text_gate_probe_by_collection_1024_by_id(p_text text, p_collection_ids bigint[], p_where jsonb, p_where_path text, p_cap integer, p_embedding_model text, p_tenant text)	SAFE-NO-LABEL-LOOKUP
+fn	text_gate_probe_by_collection_384_by_id(p_text text, p_collection_ids bigint[], p_where jsonb, p_where_path text, p_cap integer, p_embedding_model text, p_tenant text)	SAFE-NO-LABEL-LOOKUP
+fn	text_gate_probe_by_collection_768_by_id(p_text text, p_collection_ids bigint[], p_where jsonb, p_where_path text, p_cap integer, p_embedding_model text, p_tenant text)	SAFE-NO-LABEL-LOOKUP
+fn	text_gated_search_allowed_1024_by_id(p_query nexus.vector, p_query_text text, p_chashes bytea[], p_collection_ids bigint[], p_where jsonb, p_where_path text, p_n integer, p_embedding_model text, p_tenant text, p_exclude_sensitive boolean)	SAFE-NO-LABEL-LOOKUP
+fn	text_gated_search_allowed_384_by_id(p_query nexus.vector, p_query_text text, p_chashes bytea[], p_collection_ids bigint[], p_where jsonb, p_where_path text, p_n integer, p_embedding_model text, p_tenant text, p_exclude_sensitive boolean)	SAFE-NO-LABEL-LOOKUP
+fn	text_gated_search_allowed_768_by_id(p_query nexus.vector, p_query_text text, p_chashes bytea[], p_collection_ids bigint[], p_where jsonb, p_where_path text, p_n integer, p_embedding_model text, p_tenant text, p_exclude_sensitive boolean)	SAFE-NO-LABEL-LOOKUP
+fn	text_gated_search_by_chash_1024_by_id(p_query nexus.vector, p_chashes bytea[], p_collection_ids bigint[], p_where jsonb, p_where_path text, p_n integer, p_embedding_model text, p_tenant text, p_exclude_sensitive boolean)	SAFE-NO-LABEL-LOOKUP
+fn	text_gated_search_by_chash_384_by_id(p_query nexus.vector, p_chashes bytea[], p_collection_ids bigint[], p_where jsonb, p_where_path text, p_n integer, p_embedding_model text, p_tenant text, p_exclude_sensitive boolean)	SAFE-NO-LABEL-LOOKUP
+fn	text_gated_search_by_chash_768_by_id(p_query nexus.vector, p_chashes bytea[], p_collection_ids bigint[], p_where jsonb, p_where_path text, p_n integer, p_embedding_model text, p_tenant text, p_exclude_sensitive boolean)	SAFE-NO-LABEL-LOOKUP
+fn	text_gated_search_hnsw_first_1024_by_id(p_query nexus.vector, p_query_text text, p_collection_ids bigint[], p_where jsonb, p_where_path text, p_n integer, p_embedding_model text, p_tenant text, p_exclude_sensitive boolean)	SAFE-NO-LABEL-LOOKUP
+fn	text_gated_search_hnsw_first_384_by_id(p_query nexus.vector, p_query_text text, p_collection_ids bigint[], p_where jsonb, p_where_path text, p_n integer, p_embedding_model text, p_tenant text, p_exclude_sensitive boolean)	SAFE-NO-LABEL-LOOKUP
+fn	text_gated_search_hnsw_first_768_by_id(p_query nexus.vector, p_query_text text, p_collection_ids bigint[], p_where jsonb, p_where_path text, p_n integer, p_embedding_model text, p_tenant text, p_exclude_sensitive boolean)	SAFE-NO-LABEL-LOOKUP
+fn	topics_doc_count_drift(p_tenant_id text)	SAFE-NO-LABEL-LOOKUP
+view	catalog_stats	SAFE-BY-ID
+view	collection_doc_counts	SAFE-BY-ID
+view	collection_health_meta	SAFE-BY-ID
+view	collection_vector_stats	SAFE-BY-ID
+view	live_chunks	SAFE-BY-ID
+view	topics_with_counts	SAFE-BY-ID

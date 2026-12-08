@@ -62,7 +62,7 @@ migrations, then check again.
 
 ## Step 2c: check the client floor (the L4 ack of step 5)
 
-The drop move's completion lets the next engine boot apply step 5 (changeset `vectors-095`, `rdr229-p41-step5-catalog_collections`), after which a retired collection and a live
+The drop move's completion lets the next engine boot apply step 5 (changeset `vectors-095`, `rdr229-p41-step5-catalog_collections`, which requires `rdr229-p41-step5-name-lookup-functions` recorded first: that changeset rewrites the registry-by-label SQL functions to take the live row), after which a retired collection and a live
 one can share a label and a model, and the collection and stats listings carry both rows. A client that builds a name-to-row map from those listings and was not rekeyed by
 `collection_id` merges them into one. **The engine enforces no client floor**, so this is a check by hand, and it is the ack condition of the wire-contract entry for step 5
 (`docs/wire-contract-pending.md`): the client release carrying the `collection_id` rekey (client half `879dcd58b0`) is published and is the floor of every client that reaches the

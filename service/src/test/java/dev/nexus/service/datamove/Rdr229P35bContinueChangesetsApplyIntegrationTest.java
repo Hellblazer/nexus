@@ -51,7 +51,7 @@ class Rdr229P35bContinueChangesetsApplyIntegrationTest {
     /** vectors-094's CONTINUE changesets that wait for the P4.1 drop move (the queue's records at boot 2 where its table is absent), and vectors-095's registry changeset, which waits for them and it. */
     private static final List<String> STEP4_WAITING = java.util.stream.Stream.concat(List.of("taxonomy_centroids", "document_aspects", "topics", "taxonomy_meta",
         "document_highlights", "canary_query_ring", "catalog_documents", "chash_remap", "pdf_pipeline", "reembed_jobs").stream()
-        .map(t -> "rdr229-p41-step4-" + t), java.util.stream.Stream.of("rdr229-p41-step5-catalog_collections")).toList();
+        .map(t -> "rdr229-p41-step4-" + t), java.util.stream.Stream.of("rdr229-p41-step5-name-lookup-functions", "rdr229-p41-step5-catalog_collections")).toList();
     private static final Table<?> JOURNAL = DSL.table(DSL.name("public", "databasechangelog"));
     private static final Field<String> ID = DSL.field(DSL.name("id"), String.class);
 

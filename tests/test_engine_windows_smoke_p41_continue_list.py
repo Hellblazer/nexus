@@ -18,8 +18,8 @@ from tests.test_engine_windows_smoke import CHANGELOG
 _P41_STEP4_WAITS = [f"rdr229-p41-step4-{t}" for t in (
     "taxonomy_centroids", "document_aspects", "topics", "taxonomy_meta", "document_highlights", "canary_query_ring", "catalog_documents",
     "chash_remap", "pdf_pipeline", "reembed_jobs")]
-# then step 5's registry changeset (Phase F, vectors-095), which waits for the drop move and for step 4
-_P41_STEP5_WAITS = ["rdr229-p41-step5-catalog_collections"]
+# then step 5's two changesets (Phase F, vectors-095): the name-lookup functions rewrite, which waits for the drop move, and the registry changeset, which waits for it, the drop move and step 4
+_P41_STEP5_WAITS = ["rdr229-p41-step5-name-lookup-functions", "rdr229-p41-step5-catalog_collections"]
 _P41_VALIDATE_WAITS = [f"vectors-088-{n}" for n in (13, 14, 15, 16, 17, 18, 19, 21)] + _P41_STEP4_WAITS + _P41_STEP5_WAITS
 
 

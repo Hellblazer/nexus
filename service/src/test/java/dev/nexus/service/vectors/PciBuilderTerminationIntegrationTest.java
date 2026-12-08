@@ -729,7 +729,9 @@ class PciBuilderTerminationIntegrationTest {
                 ids.add("db/changelog/vectors-094-rdr229-p41-step4-continue.xml::" + id);
             }
             if (id.startsWith(STEP5_PREFIX)) {   // step 5 (Phase F, vectors-095): the registry changeset waits for the same drop move, and for step 4's
-                ids.add("db/changelog/vectors-095-rdr229-p41-step5-registry.xml::" + id);
+                ids.add((id.equals("rdr229-p41-step5-name-lookup-functions")
+                    ? "db/changelog/vectors-095-rdr229-p41-step5-name-lookup-functions.xml::"
+                    : "db/changelog/vectors-095-rdr229-p41-step5-registry.xml::") + id);
             }
         }
         return java.util.Set.copyOf(ids);

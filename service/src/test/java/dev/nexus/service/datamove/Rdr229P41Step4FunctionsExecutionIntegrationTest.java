@@ -216,7 +216,13 @@ class Rdr229P41Step4FunctionsExecutionIntegrationTest {
             FunctionDefinition left = r.functionsAfterRealDrop.get(identity);
             assertThat(left).as("non-vacuity: %s exists after the real on_complete", identity).isNotNull();
             assertThat(r.functionsAfterShape.get(identity).definition()).as("%s after the POST2 shape", identity).isEqualTo(left.definition());
-            assertThat(r.functionsAfterMigrate.get(identity).definition()).as("%s after the eleven step-4 changesets", identity).isEqualTo(left.definition());
+            if (identity.startsWith("assign_from_chashes_")) {
+                // the one migrate also applies step 5's name-lookup changeset (vectors-095), which rewrites the live-label lookups of these three
+                assertThat(r.functionsAfterMigrate.get(identity).definition()).as("%s after step 5's name-lookup rewrite", identity)
+                    .isNotEqualTo(left.definition()).contains("ORDER BY (");
+            } else {
+                assertThat(r.functionsAfterMigrate.get(identity).definition()).as("%s after the eleven step-4 changesets", identity).isEqualTo(left.definition());
+            }
             assertThat(c.functionsAfterShape.get(identity).definition()).as("%s on the control", identity).isEqualTo(left.definition());
         }
     }

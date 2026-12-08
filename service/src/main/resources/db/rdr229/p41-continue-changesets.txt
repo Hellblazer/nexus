@@ -2,7 +2,7 @@
 # Each has a precondition (onFail="CONTINUE") needing its rdr229-stamp-* label completed, which a fresh install has not done at its first boot, so a skip records nothing and
 # the changeset stays pending until a later boot. Readers: scripts/engine_windows_smoke.py (FRESH_BOOT_PENDING) and the Java test P35bContinueChangesets.P41_VALIDATE_WAITS.
 # Step 4 (Phase E, vectors-094): the ten per-table changesets wait for their stamp label and the drop move rdr229-p41-drop, so a fresh walk leaves them pending too.
-# Step 5 (Phase F, vectors-095): the registry changeset waits for rdr229-stamp-catalog_collections, the drop move and step 4, so it is pending on a fresh walk as well.
+# Step 5 (Phase F, vectors-095): the name-lookup functions changeset waits for the drop move; the registry changeset waits for rdr229-stamp-catalog_collections, the drop move and step 4, so it is pending on a fresh walk as well.
 # Not listed: vectors-088-10, vectors-088-20, vectors-090-15 and rdr229-p41-step4-aspect_extraction_queue, whose gate passes where the retired queue is absent, so a fresh install records them.
 # Kept equal to the changelogs by tests/test_rdr229_p41_continue_list.py.
 vectors-088-13
@@ -23,4 +23,5 @@ rdr229-p41-step4-catalog_documents
 rdr229-p41-step4-chash_remap
 rdr229-p41-step4-pdf_pipeline
 rdr229-p41-step4-reembed_jobs
+rdr229-p41-step5-name-lookup-functions
 rdr229-p41-step5-catalog_collections
