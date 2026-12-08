@@ -385,6 +385,9 @@ _BOOT_FLOOR_STAMP_WINDOW = "gate3_latch"
 #: The shipped pacing of the stamp moves (100 chunks, then a 20 s pause), as a rate a reader can multiply by their own store.
 _MOVE_PACE = "about 18,000 chunks an hour, at 100 chunks per 20 s"
 
+#: The conditions that name an engine build without what the migration needs: no wait lifts them, an upgrade does.
+_BOOT_FLOOR_ENGINE_BUILD: frozenset[str] = frozenset({"p35b_list_missing", "p35c_readers_absent"})
+
 #: The conditions the engine lifts by itself, with no operator action.
 _BOOT_FLOOR_SELF_LIFTING: frozenset[str] = frozenset({"gate3_latch", "name_key_drop_move", "readiness_unreadable"})
 
@@ -412,6 +415,12 @@ def boot_floor_outlook(missing: tuple[str, ...] | list[str], surface: str | None
         text = f"The engine needs one restart to finish: run {_SERVICE_RESTART_COMMAND}. Waiting does not lift this. Memory, plans and tuples keep working."
         if _BOOT_FLOOR_STAMP_WINDOW in missing:
             text += f" After the restart its collection-id moves run on their own and take hours on a large store ({_MOVE_PACE})."
+        return text
+    if _BOOT_FLOOR_ENGINE_BUILD.intersection(missing):
+        # The table says to upgrade the engine for these: no wait supplies a missing reader or a pending-change list.
+        text = "This engine build needs upgrading: run `nx upgrade`. Waiting does not lift this. Memory, plans and tuples keep working."
+        if _BOOT_FLOOR_STAMP_WINDOW in missing:
+            text += f" Once it is upgraded, its collection-id moves run on their own and take hours on a large store ({_MOVE_PACE})."
         return text
     if _BOOT_FLOOR_STAMP_WINDOW in missing:
         # The stamp moves run in the background at their shipped pacing (100 chunks, then a 20 s pause): about 12 hours for 215,000
