@@ -8,6 +8,7 @@ import dev.nexus.service.db.IdentityException;
 import dev.nexus.service.db.IdentityFenceReads;
 import dev.nexus.service.db.IdentityFenceReads.MemoryRow;
 import dev.nexus.service.db.IdentityLine;
+import dev.nexus.service.db.IdentityRepository;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -81,10 +82,10 @@ public final class IdentityFence {
      * The fence of a data-credential {@code gone} verdict (RDR-253 amendment, Sam 2026-12-08, ask i256-gone-scope
      * option 1): the request must carry an identity token (an unleased owner's tokenless write is NOT accepted
      * here), it must name an identity held at its current generation (the codes of {@link #requireOwner}), and the
-     * result is the host that identity is held on, which the verdict must come from. The caller's state is read once:
+     * result is that identity and the host it is held on, which the verdict must come from. The caller's state is read once:
      * the host is the one the checks passed on.
      */
-    public String requireCallerHost(HttpExchange ex, String tenant) {
+    public IdentityRepository.DataCaller requireCaller(HttpExchange ex, String tenant) {
         String caller = RequestContext.identity();
         if (caller == null) {
             // An expired token never gets here: AuthFilter answers 401 (body error "unauthorized"; its log reason is
@@ -98,7 +99,7 @@ public final class IdentityFence {
         if (state.holderHost() == null) {
             throw new IdentityException(409, "identity_not_held", caller + " has no holder host", Map.of("identity", caller));
         }
-        return state.holderHost();
+        return new IdentityRepository.DataCaller(caller, state.holderHost());
     }
 
     /** The check of {@link #requireOwner} for one owner; returns the state it read (null when this owner was checked already). */
