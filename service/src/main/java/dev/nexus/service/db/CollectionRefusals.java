@@ -47,7 +47,8 @@ public final class CollectionRefusals {
 
     /**
      * {@link #requireSourceById} for a re-embed job's own delete of its source (RDR-229 P4.1 A5): by then the source is superseded, which is the
-     * state the job put it in, so a retired row is the row asked for; unknown and mislabelled rows are refused as before.
+     * state the job put it in, so a retired row is the row asked for; unknown and mislabelled rows are refused as before, and so is a row that is
+     * NOT superseded (IllegalStateException): this verb takes a retired row and nothing else.
      */
     public static CollectionRow requireJobSourceById(DSLContext ctx, String tenant, long id, String expectedLabel) {
         return requireById(ctx, tenant, id, expectedLabel, true);
@@ -79,6 +80,10 @@ public final class CollectionRefusals {
         }
         if (!label.equals(expectedLabel)) {
             throw new CollectionIdMismatchException(id, expectedLabel, label);
+        }
+        if (acceptRetired && !row.isSuperseded()) {
+            // the by-id delete that takes a retired row is the cutover's, and the cutover supersedes the source first: a live row here is a caller's mistake, never a delete to run
+            throw new IllegalStateException("collection " + id + " (" + label + ") is not superseded: a delete that accepts a retired row is for one");
         }
         return row;
     }

@@ -78,10 +78,41 @@ class Rdr229P41Step5CutoverDeleteBySourceIdIntegrationTest {
         env.chunk(TENANT, base + 4, "b2".repeat(32));
     }
 
+
+    /** The cutover's delete of its retired source, by the id the job stores (A5's {@code deleteJobSourceById}, the one by-id delete the runner calls). */
+    private void cutoverDelete(String label, long sourceId) {
+        repo.deleteJobSourceById(TENANT, label, sourceId);
+    }
+
+    private void quarantineRegistration(long id, String name) {
+        env.su(ctx -> {
+            ctx.insertInto(CATALOG_COLLECTIONS)
+                .set(CATALOG_COLLECTIONS.TENANT_ID, TENANT).set(CATALOG_COLLECTIONS.COLLECTION_ID, id).set(CATALOG_COLLECTIONS.NAME, name)
+                .set(CATALOG_COLLECTIONS.CONTENT_TYPE, "knowledge").set(CATALOG_COLLECTIONS.OWNER_ID, name + "-owner")
+                .set(CATALOG_COLLECTIONS.EMBEDDING_MODEL, MODEL).set(CATALOG_COLLECTIONS.MODEL_VERSION, "v1")
+                .set(CATALOG_COLLECTIONS.LIFECYCLE_STATE, "quarantine").execute();
+            return null;
+        });
+    }
+
+    /** A quarantined chunk in collection {@code quarantineId}, tagged as the engine tags one: the origin's label and its registry id. */
+    private void quarantinedChunk(long quarantineId, String hex, String originLabel, long originId) {
+        env.su(ctx -> ctx.insertInto(CHUNKS)
+            .set(CHUNKS.TENANT_ID, TENANT).set(CHUNKS.CHASH, dev.nexus.service.db.Chash.fromHex(hex).toBytes()).set(CHUNKS.EMBEDDING_MODEL, MODEL)
+            .set(CHUNKS.COLLECTION_ID, quarantineId).set(CHUNKS.CHUNK_TEXT, "quarantined " + hex)
+            .set(CHUNKS.EMBEDDING_768, dev.nexus.service.jooq.binding.Vector.of(new float[768]))
+            .set(CHUNKS.METADATA, org.jooq.JSONB.jsonb("{\"origin_collection\":\"" + originLabel + "\",\"origin_collection_id\":" + originId + "}"))
+            .execute());
+    }
+
+    private int aspectTasksNaming(String label) {
+        return env.scope.withTenant(TENANT, ctx -> dev.nexus.service.db.AspectTaskRefs.countNaming(ctx, TENANT, label));
+    }
+
     @Test
     void theDeleteByTheSourcesIdRemovesTheSourceAndItsOwnPredecessorsOnly() {
         world(731_000L, "cu-id");
-        repo.deleteJobSourceById(TENANT, "cu-id", 731_002L);
+        cutoverDelete("cu-id", 731_002L);
         assertThat(exists(731_002L)).as("the source is gone").isFalse();
         assertThat(chunks(731_002L)).as("with its rows").isZero();
         assertThat(exists(731_003L)).as("its own retired predecessor goes with it").isFalse();
@@ -109,7 +140,7 @@ class Rdr229P41Step5CutoverDeleteBySourceIdIntegrationTest {
             row(ctx, 733_003L, "cu-n-ps", "cu-n-ps-owner", 733_002L);
             return null;
         });
-        repo.deleteJobSourceById(TENANT, "cu-n", 733_002L);
+        cutoverDelete("cu-n", 733_002L);
         assertThat(exists(733_002L)).isFalse();
         assertThat(exists(733_003L)).as("its predecessor goes with it").isFalse();
         assertThat(exists(733_001L)).as("the target stays").isTrue();
@@ -118,8 +149,8 @@ class Rdr229P41Step5CutoverDeleteBySourceIdIntegrationTest {
     @Test
     void anUnknownIdIsRefused_andALiveRowOfAnotherLabelIsRefused() {
         world(734_000L, "cu-rf");
-        assertThatThrownBy(() -> repo.deleteJobSourceById(TENANT, "cu-rf", 734_999L)).isInstanceOf(dev.nexus.service.db.UnknownCollectionIdException.class);
-        assertThatThrownBy(() -> repo.deleteJobSourceById(TENANT, "cu-rf", 734_001L)).as("the target's id under the source's label").isInstanceOf(dev.nexus.service.db.CollectionIdMismatchException.class);
+        assertThatThrownBy(() -> cutoverDelete("cu-rf", 734_999L)).isInstanceOf(dev.nexus.service.db.UnknownCollectionIdException.class);
+        assertThatThrownBy(() -> cutoverDelete("cu-rf", 734_001L)).as("the target's id under the source's label").isInstanceOf(dev.nexus.service.db.CollectionIdMismatchException.class);
         assertThat(exists(734_002L) && exists(734_004L)).as("nothing was deleted").isTrue();
     }
 
@@ -127,8 +158,45 @@ class Rdr229P41Step5CutoverDeleteBySourceIdIntegrationTest {
     void theRunnersSourceExistenceReadIsByTheId_notTheLabel() {
         world(735_000L, "cu-ex");
         assertThat((repo.getCollectionById(TENANT, 735_002L) != null)).as("the retired source is registered").isTrue();
-        repo.deleteJobSourceById(TENANT, "cu-ex", 735_002L);
+        cutoverDelete("cu-ex", 735_002L);
         assertThat((repo.getCollectionById(TENANT, 735_002L) != null)).as("the source is gone").isFalse();
         assertThat(repo.getCollection(TENANT, "cu-ex")).as("while a read by the label still finds the live row that reused it: the reason the runner reads by the id").isNotNull();
+    }
+
+    @Test
+    void aDeleteThatTakesARetiredRowRefusesALiveOne() {
+        world(736_000L, "cu-lv");
+        assertThatThrownBy(() -> cutoverDelete("cu-lv", 736_004L)).as("the live row that reused the label: this delete is for a retired row and nothing else")
+            .isInstanceOf(IllegalStateException.class).hasMessageContaining("not superseded");
+        assertThat(exists(736_004L) && exists(736_002L)).as("nothing was deleted").isTrue();
+        assertThat(chunks(736_004L)).isEqualTo(1);
+    }
+
+    /**
+     * A5's quarantine delete is by the origin's id and it leaves what only the label finds when another row holds it. The source and the live row that reused its label both have tagged quarantine rows in {@code quarantine-<label>} and a queued aspect task names the label: the cutover removes
+     * the source's tagged rows, and leaves the holder's rows and the task (which names the label and cannot be told apart, so it is the holder's).
+     */
+    @Test
+    void theCutoverDeleteTakesTheSourcesTaggedQuarantineRowsAndLeavesTheNewHoldersAndTheQueuedTaskOfTheSharedLabel() {
+        world(737_000L, "cu-qa");
+        quarantineRegistration(737_006L, "quarantine-cu-qa");
+        quarantinedChunk(737_006L, "c3".repeat(32), "cu-qa", 737_002L);   // the source's
+        quarantinedChunk(737_006L, "d4".repeat(32), "cu-qa", 737_004L);   // the holder's
+        var tuples = new dev.nexus.service.db.TupleRepository(env.scope,
+            dev.nexus.service.tuples.TemplateRegistry.loadAtBoot(null, null, dev.nexus.service.NexusService.SWEEP_INTERVAL_HOURS * 3600L));
+        tuples.out(TENANT, "aspects", java.util.Map.of("queue", "aspects"), java.util.Map.of(),
+            "{\"collection\":\"cu-qa\",\"source_path\":\"p/t.md\",\"doc_id\":\"t-qa\",\"content_hash\":\"h\"}", "t-qa", null);
+        assertThat(aspectTasksNaming("cu-qa")).as("setup: one task names the label").isEqualTo(1);
+        assertThat(chunks(737_006L)).as("setup: two tagged rows").isEqualTo(2);
+
+        cutoverDelete("cu-qa", 737_002L);
+
+        assertThat(exists(737_002L)).as("the source is gone").isFalse();
+        assertThat(chunks(737_006L)).as("one tagged row is left: the holder's").isEqualTo(1);
+        boolean holders = env.su(ctx -> ctx.fetchExists(CHUNKS, CHUNKS.TENANT_ID.eq(TENANT).and(CHUNKS.COLLECTION_ID.eq(737_006L)),
+            CHUNKS.CHASH.eq(dev.nexus.service.db.Chash.fromHex("d4".repeat(32)).toBytes())));
+        assertThat(holders).as("and it is the holder's").isTrue();
+        assertThat(exists(737_004L) && chunks(737_004L) == 1).as("the holder and its chunk are untouched").isTrue();
+        assertThat(aspectTasksNaming("cu-qa")).as("the queued task of the shared label is left for the holder").isEqualTo(1);
     }
 }
