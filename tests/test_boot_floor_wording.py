@@ -89,12 +89,21 @@ def test_an_engine_build_floor_says_the_engine_needs_upgrading_and_retrying_will
         assert missing_commands(text) == [], "the command named exists"
 
 
-@pytest.mark.parametrize("missing", [("readiness_unreadable",), ()])
+def test_readiness_unreadable_is_a_short_wait_that_does_not_promise_nothing_needs_doing() -> None:
+    """nexus-p2m1x.35: the cause includes a failed read of the engine's migration state, which a wait does not mend."""
+    cli = _flat(str(EngineBootFloorError(("readiness_unreadable",))))
+    mcp = _flat(str(EngineBootFloorError(("readiness_unreadable",), surface="mcp")))
+    for text in (cli, mcp):
+        assert "usually lifts within a minute" in text and "If it does not" in text and "engine log" in text and "`nx doctor`" in text, text
+        assert "nothing needs doing" not in text and "hours" not in text, text
+    assert "Run the command again" in cli and "Call this tool again" in mcp, "a retry is the right move once the minute is up"
+
+
+@pytest.mark.parametrize("missing", [(), ("mystery_condition",)])
 def test_the_other_floors_keep_their_short_wait_wording(missing) -> None:
     cli = _flat(str(EngineBootFloorError(missing)))
     mcp = _flat(str(EngineBootFloorError(missing, surface="mcp")))
-    # a floor that lifts by itself says nothing needs doing; one that names an engine-build problem does not
-    assert ("nothing needs doing" in cli) == (missing == ("readiness_unreadable",)), cli
+    assert "nothing needs doing" not in cli, "nothing is known of an unnamed cause"
     assert "Run the command again in a minute or two" in cli and "hours" not in cli, cli
     assert "Call this tool again in a minute or two" in mcp and "hours" not in mcp, mcp
 
@@ -125,7 +134,7 @@ def test_the_doctor_floor_row_says_how_long_by_cause() -> None:
     few = _floor_row("name_key_drop_move")
     assert "a few minutes" in few and "index build in progress" in few and "hours" not in few, few
     short = _floor_row("readiness_unreadable")
-    assert "a minute or two" in short and "hours" not in short and "Run the command" not in short, short
+    assert "usually lifts within a minute" in short and "hours" not in short and "Run the command" not in short, short
     build = _floor_row("p35b_list_missing")
     assert "needs upgrading" in build and "`nx upgrade`" in build and "minute or two" not in build, build
 

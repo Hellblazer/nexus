@@ -388,8 +388,6 @@ _MOVE_PACE = "about 18,000 chunks an hour, at 100 chunks per 20 s"
 #: The conditions that name an engine build without what the migration needs: no wait lifts them, an upgrade does.
 _BOOT_FLOOR_ENGINE_BUILD: frozenset[str] = frozenset({"p35b_list_missing", "p35c_readers_absent"})
 
-#: The conditions the engine lifts by itself, with no operator action.
-_BOOT_FLOOR_SELF_LIFTING: frozenset[str] = frozenset({"gate3_latch", "name_key_drop_move", "readiness_unreadable"})
 
 
 def boot_floor_waits(missing: tuple[str, ...] | list[str]) -> str:
@@ -434,10 +432,11 @@ def boot_floor_outlook(missing: tuple[str, ...] | list[str], surface: str | None
         # The drop move is a short move over catalog_collections that waits only for an index build in progress (unmeasured: minutes).
         lead = f"{again} in a few minutes" if again else "This takes a few minutes"
         return f"{lead}: the move waits for any index build in progress, and the engine does this on its own, so nothing needs doing."
-    text = f"{again} in a minute or two." if again else "This lifts within a minute or two."
-    if missing and set(missing) <= _BOOT_FLOOR_SELF_LIFTING:
-        text += " The engine does this on its own and nothing needs doing."
-    return text
+    if "readiness_unreadable" in missing:
+        # The cause includes a failed read of the migration state, which a wait does not mend: no promise that nothing needs doing.
+        retry = f" {again} then." if again else ""
+        return f"This usually lifts within a minute.{retry} If it does not, the engine log shows why."
+    return f"{again} in a minute or two." if again else "This lifts within a minute or two."
 
 
 class EngineBootFloorError(RuntimeError):
