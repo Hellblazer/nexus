@@ -348,6 +348,7 @@ def test_an_engine_that_restarted_after_the_move_completed_and_still_lacks_the_i
 
     assert r.ok is False and r.warn is True and r.fatal is False
     assert "restarted" in r.detail and "collections-001-2" in r.detail and "boot log" in r.detail
+    assert "in this tenant's registry" in r.detail, "the engine's own precondition counts every tenant, this check sees one"
     joined = " ".join(r.fix_suggestions)
     assert "boot log" in joined and "collections-001-2" in joined
     assert "first restart" not in r.detail  # the first-boot explanation is the other row's

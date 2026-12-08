@@ -203,7 +203,8 @@ def _restarted_without_index_row(engine_status: object) -> HealthResult:
         detail=(
             "the engine's live-tuple unique index is still not built although the engine restarted after the re-own move completed "
             f"(move completed {status.get('reown_move_completed_at')}, engine started {status.get('process_start_time')}) and no live "
-            "tuple is shared: read the engine's boot log for changeset collections-001-2"
+            "tuple is shared in this tenant's registry (the index's own precondition counts every tenant's): read the engine's boot log for "
+            "changeset collections-001-2"
         ),
         fix_suggestions=[
             "Read the engine's boot log for the Liquibase output of changeset collections-001-2 (a precondition that errored, for "
