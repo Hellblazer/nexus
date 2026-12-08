@@ -617,10 +617,33 @@ else:
 REEMBED_PLAN_REFUSAL = _REEMBED_REFUSAL.replace("@call@", "reembed_plan").replace("@verb@", "plan")
 REEMBED_JOBS_REFUSAL = _REEMBED_REFUSAL.replace("@call@", "reembed_start").replace("@verb@", "jobs")
 
+REEMBED_STATUS = r"""
+from nexus.db import make_t3
+from nexus.db.http_vector_client import VectorServiceError
+# 8.7.1 (nexus-p2m1x.35): GET /v1/vectors/reembed/status names a deleted source by the label its job recorded (`source_label`, a string, sent only for such a
+# source). Read-only. A managed engine (no NX_ENGINE_LOCAL) refuses every re-embed route with the 503 of its local-mode gate and a local engine with no embedder
+# with the one that follows: each is an exact body, and the route was still exercised; a local engine answers the tenant's job list.
+local_gate = ("re-embed jobs run only on a local engine: this engine was not started with NX_ENGINE_LOCAL=1 (local mode)",
+              "re-embed jobs need an embedder and this engine has none")
+try:
+    jobs = make_t3().reembed_status()
+except VectorServiceError as exc:
+    body = exc.engine_body
+    assert exc.code == 503 and isinstance(body, dict) and set(body) == {"error"} and body["error"] in local_gate, f"reembed status answered {exc.code} with {body!r}"
+    print("reembed status refused", exc.code)
+else:
+    for job in jobs:
+        label = job.get("source_label")
+        assert label is None or isinstance(label, str), f"source_label is not a string: {label!r}"
+    print("reembed status answered", len(jobs), "job(s)")
+"""
+
 #: RDR-229 R7 (nexus-p2m1x.25): the ledger line of the re-embed refusals; the jobs probe can only reach a refusal, since its source is registered nowhere.
 REEMBED_PROBES = {
     "POST /v1/vectors/reembed/plan": ("route-reembed-plan-unregistered", REEMBED_PLAN_REFUSAL, "reembed plan of an unregistered source refused"),
     "POST /v1/vectors/reembed/jobs": ("route-reembed-jobs-unregistered", REEMBED_JOBS_REFUSAL, "reembed jobs of an unregistered source refused"),
+    # 8.7.1 (nexus-p2m1x.35): the job rows' `source_label`.
+    "GET /v1/vectors/reembed/status": ("route-reembed-status", REEMBED_STATUS, "reembed status"),
 }
 
 ADMIN_STORAGE = r"""
