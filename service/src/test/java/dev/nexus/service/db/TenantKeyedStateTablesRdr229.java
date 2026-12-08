@@ -156,6 +156,11 @@ final class TenantKeyedStateTablesRdr229 {
             + "no tenant data, and emptied when the reporter closes");
         notKeyed.put("StatusHandler.dataMovesNeedOperator", "the supplier of /v1/status's data_moves_need_operator, bound once "
             + "at boot; it reads the registry list above and holds no tenant data itself");
+        notKeyed.put("BootWorkRegistry.reownMoveCompletedAt", "the supplier of /v1/status's reown_move_completed_at (nexus-p2m1x.35), "
+            + "bound once at boot: it reads the install's one re-own move row (a bounded admin read, kept for good once the move has "
+            + "completed) and returns one timestamp or null; the move is engine-wide, and the supplier holds no tenant data itself");
+        notKeyed.put("StatusHandler.reownMoveCompletedAt", "the same supplier, bound once at boot by the status route; a callback "
+            + "over the engine-wide move row, not keyed by tenant");
         notKeyed.put("MoveRetryPolicy.OnCompleteRuns.byLabel", "per move label, the length of the run of on_complete lock or "
             + "statement timeouts this process has seen and whether it latched the needs-an-operator state: a registry label, "
             + "two counts and a flag, no tenant data; dropped when the move completes or leaves the open set, and a restart "
