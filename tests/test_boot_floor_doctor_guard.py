@@ -77,7 +77,9 @@ def test_doctor_under_a_closed_floor_waits_for_nothing_and_names_the_floor(monke
     assert outcomes == ["HTTPError", "HTTPStatusError"], "both calls were refused, at once, with their own 503"
     assert eng.status_reads == 2, "each call read the status once before it would have waited"
     assert "migration-only" in result.output and "collection routes answer 503 boot_floor" in result.output, result.output
-    assert "until: gate3_latch, name_key_drop_move" in " ".join(result.output.split()), "the floor row says what the engine waits for"
+    flat = " ".join(result.output.split())
+    assert "has not finished moving collections to ids" in flat and "name-key drop move" in flat, "the floor row says in words what the engine waits for"
+    assert "gate3_latch" not in flat and "hours" in flat, flat
 
 
 def test_doctor_with_no_floor_changes_nothing(monkeypatch, tmp_path) -> None:

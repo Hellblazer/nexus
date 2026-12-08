@@ -389,6 +389,48 @@ _MOVE_PACE = "about 18,000 chunks an hour, at 100 chunks per 20 s"
 _BOOT_FLOOR_SELF_LIFTING: frozenset[str] = frozenset({"gate3_latch", "name_key_drop_move", "readiness_unreadable"})
 
 
+def boot_floor_waits(missing: tuple[str, ...] | list[str]) -> str:
+    """What the engine waits for, in words, for the engine's ``missing`` conditions (a condition the table lacks is named as sent).
+
+    The one table (:data:`_BOOT_FLOOR_WAITS`) behind the error text and ``nx doctor``'s floor row."""
+    return "; ".join(_BOOT_FLOOR_WAITS.get(m, m) for m in missing) or "its migration state"
+
+
+def boot_floor_outlook(missing: tuple[str, ...] | list[str], surface: str | None = "cli") -> str:
+    """How long a floor that waits on a lifting cause lasts, and whether anything is to be done, by cause (not the library causes).
+
+    The stamp window (``gate3_latch``) is hours on a large store; the name-key drop move alone is a few minutes; ``restart`` is lifted
+    by one restart and no wait; the rest lift within a minute or two. *surface* is ``"cli"`` or ``"mcp"`` for the error (its retry
+    advice names the verb of that surface) and ``None`` for ``nx doctor``'s floor row, which has nothing to repeat."""
+    missing = tuple(missing)
+    again = {"mcp": "Call this tool again", "cli": "Run the command again"}.get(surface or "")
+    gerund = {"mcp": "Calling this tool again", "cli": "Running the command again"}.get(surface or "")
+    if "restart" in missing:
+        # No wait applies a restart: the operator's command does. Retry advice would send the user into the same floor.
+        from nexus.corpus import _SERVICE_RESTART_COMMAND  # noqa: PLC0415 — deferred: this module stays import-free for the CLI boundary
+
+        text = f"The engine needs one restart to finish: run {_SERVICE_RESTART_COMMAND}. Waiting does not lift this. Memory, plans and tuples keep working."
+        if _BOOT_FLOOR_STAMP_WINDOW in missing:
+            text += f" After the restart its collection-id moves run on their own and take hours on a large store ({_MOVE_PACE})."
+        return text
+    if _BOOT_FLOOR_STAMP_WINDOW in missing:
+        # The stamp moves run in the background at their shipped pacing (100 chunks, then a 20 s pause): about 12 hours for 215,000
+        # chunks, so a retry in a minute gets the same answer. T2 routes name no collection and keep serving.
+        sooner = f"; {gerund} will not get through sooner" if gerund else ""
+        return (
+            f"On a large store this takes hours ({_MOVE_PACE}, so 215,000 chunks take about 12 hours). The engine does this on its own and "
+            f"nothing needs doing{sooner}. Memory, plans and tuples keep working."
+        )
+    if "name_key_drop_move" in missing:
+        # The drop move is a short move over catalog_collections that waits only for an index build in progress (unmeasured: minutes).
+        lead = f"{again} in a few minutes" if again else "This takes a few minutes"
+        return f"{lead}: the move waits for any index build in progress, and the engine does this on its own, so nothing needs doing."
+    text = f"{again} in a minute or two." if again else "This lifts within a minute or two."
+    if missing and set(missing) <= _BOOT_FLOOR_SELF_LIFTING:
+        text += " The engine does this on its own and nothing needs doing."
+    return text
+
+
 class EngineBootFloorError(RuntimeError):
     """The engine is serving migration-only and refused a collection-scoped route (503 ``boot_floor``, RDR-229 P4.0).
 
@@ -402,7 +444,7 @@ class EngineBootFloorError(RuntimeError):
     def __init__(self, missing: tuple[str, ...], surface: str = "cli") -> None:
         self.missing = tuple(missing)
         self.surface = surface
-        waits = "; ".join(_BOOT_FLOOR_WAITS.get(m, m) for m in self.missing) or "its migration state"
+        waits = boot_floor_waits(self.missing)
         self.needs_bundle = "pg_background" in self.missing
         if self.needs_bundle:
             # waiting does not help: the move that holds the floor cannot run until the bundle has the library
@@ -416,38 +458,14 @@ class EngineBootFloorError(RuntimeError):
                 "if the engine runs with one database role, give it a separate admin role (NX_DB_ADMIN_URL, NX_DB_ADMIN_USER and NX_DB_ADMIN_PASS, all three). "
                 "`nx doctor` shows why the libraries are not installed."
             )
-        elif "restart" in self.missing:
-            # No wait applies a restart: the operator's command does. Retry advice would send the user into the same floor.
-            from nexus.corpus import _SERVICE_RESTART_COMMAND  # noqa: PLC0415 — deferred: this module stays import-free for the CLI boundary
-
-            tail = (
-                f"The engine needs one restart to finish: run {_SERVICE_RESTART_COMMAND}. Waiting does not lift this. "
-                "Memory, plans and tuples keep working. `nx doctor` shows where the engine stands."
-            )
-            if _BOOT_FLOOR_STAMP_WINDOW in self.missing:
-                tail += f" After the restart its collection-id moves run on their own and take hours on a large store ({_MOVE_PACE})."
-        elif _BOOT_FLOOR_STAMP_WINDOW in self.missing:
-            # The stamp moves run in the background at their shipped pacing (100 chunks, then a 20 s pause): about 12 hours for 215,000
-            # chunks, so a retry in a minute gets the same answer. T2 routes name no collection and keep serving. `nx daemon service
-            # status` reads /health and /v1/status, never a collection route, so it answers while the floor is closed.
-            again = "Calling this tool again" if surface == "mcp" else "Running the command again"
-            tail = (
-                f"On a large store this takes hours ({_MOVE_PACE}, so 215,000 chunks take about 12 hours). The engine does this on its own and "
-                f"nothing needs doing; {again} will not get through sooner. Memory, plans and tuples keep working. "
-                "`nx daemon service status` and `nx doctor` show how far the engine's moves are."
-            )
-        elif "name_key_drop_move" in self.missing:
-            # The drop move is a short move over catalog_collections that waits only for an index build in progress (unmeasured: minutes).
-            again = "Call this tool again" if surface == "mcp" else "Run the command again"
-            tail = (
-                f"{again} in a few minutes: the move waits for any index build in progress, and the engine does this on its own, "
-                "so nothing needs doing. `nx doctor` shows where the engine stands."
-            )
         else:
-            again = "Call this tool again" if surface == "mcp" else "Run the command again"
-            tail = f"{again} in a minute or two; `nx doctor` shows where the engine stands."
-            if self.missing and set(self.missing) <= _BOOT_FLOOR_SELF_LIFTING:
-                tail += " The engine does this on its own and nothing needs doing."
+            # `nx daemon service status` reads /health, /version and /v1/status (and local probes), never a collection route, so it answers while the floor is closed.
+            where = (
+                "`nx daemon service status` and `nx doctor` show how far the engine's moves are."
+                if _BOOT_FLOOR_STAMP_WINDOW in self.missing
+                else "`nx doctor` shows where the engine stands."
+            )
+            tail = f"{boot_floor_outlook(self.missing, surface)} {where}"
         super().__init__(
             "The engine is serving migration-only: collection operations are refused until it finishes its collection migration "
             f"(RDR-229). Waiting for: {waits}. {tail}"

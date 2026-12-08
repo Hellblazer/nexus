@@ -47,6 +47,7 @@ import structlog
 
 from nexus.catalog.engine_reads import rdr229_completion_counts
 from nexus.catalog.engine_reads.route_unavailable import EngineRouteUnavailable
+from nexus.collection_errors import boot_floor_outlook, boot_floor_waits
 from nexus.health import _ENGINE_STATUS_UNSET, HealthResult
 
 _log = structlog.get_logger(__name__)
@@ -185,12 +186,6 @@ _VACUUM_NOTE = ("a store whose rows were all deleted holds the floor until the d
                 "if that is yours, run VACUUM on them and the floor lifts")
 
 
-#: What a boot-floor condition waits for, in words, where the engine's own name alone says too little (the rest are named as sent).
-_FLOOR_WAITS: dict[str, str] = {
-    "readiness_unreadable": "the engine has not finished its first readiness check yet (or its last check could not read the rename state)",
-}
-
-
 def _boot_floor_row(status: dict[str, Any]) -> HealthResult | None:
     """The engine's boot floor (RDR-229 P4.0, the top-level ``boot_floor`` of ``/v1/status``): nothing when it holds or the engine
     says nothing; a warning when it names a worker library no wait supplies (a store with rows and no pg_background); information
@@ -219,10 +214,12 @@ def _boot_floor_row(status: dict[str, Any]) -> HealthResult | None:
                              "on a one-role install, give the engine a separate admin role (NX_DB_ADMIN_URL, NX_DB_ADMIN_USER and NX_DB_ADMIN_PASS, all three or none)",
                              _VACUUM_NOTE],
         )
-    detail = "the engine is serving migration-only (collection routes answer 503 boot_floor) until: " + (", ".join(_FLOOR_WAITS.get(m, m) for m in missing) or "its migration state is read")
-    if "readiness_unreadable" in missing:
-        detail += "; it lifts when the engine next reads that nothing is pending"
-    return HealthResult(label=BOOT_FLOOR_LABEL, ok=True, detail=detail)
+    # The words and the wait by cause are the error's own (collection_errors), so the row and the message a command prints agree.
+    return HealthResult(
+        label=BOOT_FLOOR_LABEL, ok=True,
+        detail=(f"the engine is serving migration-only (collection routes answer 503 boot_floor) until: {boot_floor_waits(missing) if missing else 'its migration state is read'}. "
+                f"{boot_floor_outlook(missing, None)}"),
+    )
 
 
 def _check_row(constraint: str, what: str, counts: dict[str, Any] | None = None) -> HealthResult:
