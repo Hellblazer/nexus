@@ -141,12 +141,17 @@ def _fetch_engine_status() -> dict | None:
 
 
 def note_boot_floor_from_status(status: dict | None) -> bool:
-    """For a caller that has just read ``/v1/status`` and found the floor up (``boot_floor.held`` false with a ``missing`` list): mark
-    the engine's own endpoint as a floor seen, so that its first collection call reads ``/v1/status`` and fails at once, where it would
-    wait a whole window (``nx doctor`` makes dozens of collection calls). Returns whether it marked. Marks nothing for a held floor, a
-    status with no ``boot_floor`` (an engine with no floor), an unreadable status or an endpoint that cannot be resolved. Never raises."""
+    """For a caller that has just read ``/v1/status`` and found the floor up for the stamp window (``boot_floor.held`` false, ``missing``
+    naming ``gate3_latch``, which lasts hours on a large store): mark the engine's own endpoint as a floor seen, so that its first
+    collection call reads ``/v1/status`` and fails at once, where it would wait a whole window (``nx doctor`` makes dozens of
+    collection calls). Returns whether it marked. Marks nothing for a held floor, a status with no ``boot_floor`` (an engine with
+    no floor), a floor that waits on anything else (the first readiness read 36 s after a start, a restart, the short name-key
+    drop move: those lift within the window, or no wait lifts them, and the calls wait as they always did), an unreadable status
+    or an endpoint that cannot be resolved. Never raises."""
     floor = status.get("boot_floor") if isinstance(status, dict) else None
     if not (isinstance(floor, dict) and floor.get("held") is False and isinstance(floor.get("missing"), list)):
+        return False
+    if "gate3_latch" not in floor["missing"]:
         return False
     try:
         from nexus.db.service_endpoint import resolve_service_endpoint_with_evidence_gate  # noqa: PLC0415 — deferred: this leaf module imports nothing from nexus.db at load
