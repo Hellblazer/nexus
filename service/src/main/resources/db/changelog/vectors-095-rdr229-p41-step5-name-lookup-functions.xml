@@ -3637,8 +3637,8 @@ DECLARE
     v_owner  text;
     v_holder text;
 BEGIN
-    -- Phase F (nexus-p2m1x.35): a tombstone has no documents of its own to derive an owner from. catalog_collection_doc_owner reads the LIVE row of the label, so on an UPDATE of a
-    -- retired row (the trigger fires on owner_id and content_type) this would write the live row's owner onto the tombstone.
+    -- Phase F (nexus-p2m1x.35): the guard skips a retired row even when it holds documents of its own, consistent with catalog_collection_doc_owner being live-only: that function reads the
+    -- LIVE row of the label, so on an UPDATE of a retired row (the trigger fires on owner_id and content_type) the unguarded body would write the live row's owner onto the tombstone.
     IF NEW.content_type IN ('code', 'docs', 'rdr')
        AND NEW.superseded_by_id IS NULL
        AND nexus.catalog_collection_owner_replaceable(NEW.tenant_id, NEW.owner_id) THEN
