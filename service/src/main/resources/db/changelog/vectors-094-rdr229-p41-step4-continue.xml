@@ -33,7 +33,8 @@
     Where a kept table exists it waits like the others and the migrating role must own it. OBSERVATION: a kept queue's unique key aspect_queue_tenant_col_path_uq names the column and goes with it; no id twin
     of that key exists, so the dropped key is not replaced. The queue is retired and unwritten; the design is silent.
 
-    HELD FROM RELEASE. scripts/release-holds.txt holds each of the eleven ids (bead nexus-p2m1x.35) until P4.1 is armed and released: an engine that still reads a name column fails once it is gone.
+    RELEASED for engine 0.1.209 on Sam's ruling of 2026-12-08 (T2 nexus sam-ruling-p41-step4-holds-0209-2026-12-08): each id waits on rdr229-p41-drop, which cannot complete
+    while NamePathRetired.PRESENT is false (still held in scripts/release-holds.txt); aspect_extraction_queue records as a no-op where the retired queue is absent.
 
     LOCK DISCIPLINE. The CONTINUE lint (tests/test_changelog_continue_precondition_chunks_lint.py) refuses a chunk-family, leaf, partition_ or pci_ name in a CONTINUE body: none is named here. The 11
     entries of its allowlist carry the lock argument (the 5 s lock_timeout bounds a lock wait, never a build). RDR-246 rule 2: catalog_documents (a growing table) takes the column drop only, no constraint, no VALIDATE, no SET NOT NULL.
