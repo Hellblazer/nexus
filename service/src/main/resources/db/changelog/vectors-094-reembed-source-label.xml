@@ -10,8 +10,8 @@
 
     vectors-094-1 adds the column: nullable TEXT, DDL only, so an upgrade boot rewrites nothing. The engine fills it in the start's own transaction, from the
     source row it has locked (ReembedJobRepository.startMarking). A job that predates the column, and one whose start ran on an older engine, keeps NULL and
-    reads as the stand-in, as before: there is no backfill, because the only place an old job's label could come from is the name column that P4.1 drops and
-    stage B stopped reading, and a deleted source's name is nowhere else. No data move is registered.
+    reads as the stand-in "(deleted collection <id>)", as before. This release does not backfill it: the name column of reembed_jobs still holds the
+    old job's label until P4.1 drops it, but stage B stopped reading that column and nothing here copies it across. No data move is registered.
 
     The rollback begins with the P4.1 registration guard of vectors-091's (P41DropGuard.LABEL, 55000), as 091, 092 and 093 do: a rollback runs 094 before them,
     and without its own guard a half rollback dropped this column and was then refused by 093's. A rollback is not part of a changeset's checksum
