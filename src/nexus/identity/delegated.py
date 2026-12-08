@@ -26,7 +26,7 @@ from typing import Any
 
 import structlog
 
-from nexus.identity.bind_client import IdentityApiError, IdentityUnavailableError
+from nexus.identity.bind_client import GONE_STOP, IdentityApiError, IdentityUnavailableError, gone_kwargs, gone_refusal
 from nexus.identity.hostname import describe_host, is_key
 from nexus.identity.holder import (
     GONE, OTHER_HOST, RUNNING, UNKNOWN, Processes, Verdict, holder_process, normalise_instant,
@@ -91,9 +91,10 @@ def check_dispatcher(holder: Mapping[str, Any], *, procs: Processes | Any, host:
 
 
 def sweep_delegated(client: Any, procs: Processes | Any, views: list[Mapping[str, Any]], *, host: str,
-                    report: Any = None, identity_dir: Path | None = None) -> list[str]:
+                    report: Any = None, identity_dir: Path | None = None, token: Any = None) -> list[str]:
     """Report each delegated identity in *views* (live or lapsed bindings on *host*) whose dispatcher is gone to the
-    ``gone`` route. Returns the ids the engine recorded. A 403 (a credential that may not report ``gone``) ends it
+    ``gone`` route, with *token* (the calling session's live identity token) when a data credential sends one. Returns the
+    ids the engine recorded. A 403 (a credential that may not report ``gone``, or no token) ends it
     quietly and, with a *report* (the main sweep's), marks it ``forbidden`` so the caller deletes no token file; a 409 (rebound, or recorded already) is skipped, as in the main sweep; any other failure of one row is
     logged and the rest are still checked."""
     recorded: list[str] = []
@@ -104,13 +105,14 @@ def sweep_delegated(client: Any, procs: Processes | Any, views: list[Mapping[str
         if check_dispatcher(holder, procs=procs, host=host, identity_dir=identity_dir, identity=str(view.get("id"))).state != GONE:
             continue
         try:
-            answer = client.gone(view["id"], int(view["generation"]), holder_process(holder))
+            answer = client.gone(view["id"], int(view["generation"]), holder_process(holder), **gone_kwargs(token))
         except IdentityApiError as exc:
-            if exc.status == 403:
+            refusal = gone_refusal(exc) if exc.status in (403, 409) else None
+            if refusal == GONE_STOP:
                 if report is not None:
                     report.forbidden = True
                 return recorded
-            if exc.status == 409:
+            if refusal is not None:  # rebound, recorded, another host's, or still inside its reservation
                 continue
             _log.warning("delegated_sweep_row_failed", identity=view.get("id"), error=str(exc))
             continue

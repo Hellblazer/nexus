@@ -491,3 +491,63 @@ def test_a_tenant_credential_never_sends_an_identity_prefixed_created_by(engine:
     ops.create(env, "c", "sam")
     assert [json.loads(r.content)["created_by"] for r in engine.requests] == ["sam", "restart", "sam"]
     assert not any(json.loads(r.content)["created_by"].startswith("identity:") for r in engine.requests)
+
+
+# ── gone in cloud mode (Sam 2026-12-08, ask i256-gone-scope option 1) ───────────────────────────────────────────
+
+_HOLDER = {"host": HOST, "pid": 100, "started_at": 100_000, "proc_start": T1}
+
+
+def _view(identity: str = "i9") -> dict[str, Any]:
+    return {"id": identity, "kind": "ephemeral", "state": "lapsed", "generation": 1, "name": None,
+            "holder": {"host": HOST, "pid": 100, "started_at": 100_000, "proc_start": T1}}
+
+
+def test_a_data_credentials_gone_sends_the_token_and_a_tenant_credentials_never_does(engine: Engine) -> None:
+    engine.client().gone("i9", 1, _HOLDER, token="tok-own")
+    engine.client().gone("i9", 1, _HOLDER, token=_record(token="tok-from-file"))
+    engine.client().gone("i9", 1, _HOLDER)
+    engine.client(SCOPE_TENANT).gone("i9", 1, _HOLDER, token="tok-own")
+    assert engine.headers == ["tok-own", "tok-from-file", None, None]
+    assert json.loads(engine.requests[0].content) == {"expected_generation": 1, "holder_gone": _HOLDER}, "the body is unchanged"
+    assert engine.requests[0].url.path == "/v1/identity/i9/gone"
+
+
+def test_nx_identity_alive_in_cloud_mode_records_gone_with_the_sessions_own_token(engine: Engine, tmp_path: Path) -> None:
+    env = _env(tmp_path, engine.client(), own=_record())
+    env.procs.host = HOST
+    engine.answers[("GET", "/v1/identity/i9")] = (200, _view())
+    engine.answers[("POST", "/v1/identity/i9/gone")] = (200, {"recorded": True})
+    lines = ops.alive_lines(env, "i9")
+    assert "(recorded)" in lines[0], lines
+    gone = [r for r in engine.requests if r.url.path.endswith("/gone")]
+    assert [r.headers.get(HEADER) for r in gone] == ["tok-i7"]
+
+
+def test_nx_identity_alive_with_no_live_token_says_what_the_engine_said(engine: Engine, tmp_path: Path) -> None:
+    env = _env(tmp_path, engine.client(), own=None)
+    engine.answers[("GET", "/v1/identity/i9")] = (200, _view())
+    engine.answers[("POST", "/v1/identity/i9/gone")] = (403, {"error": "identity_token_required", "message": "m"})
+    lines = ops.alive_lines(env, "i9")
+    assert "not recorded: identity_token_required" in lines[0], lines
+    assert [r.headers.get(HEADER) for r in engine.requests if r.url.path.endswith("/gone")] == [None]
+
+
+def test_an_older_engine_refusing_the_data_credential_ends_the_sweep_with_the_cloud_wording(engine: Engine, tmp_path: Path) -> None:
+    env = _env(tmp_path, engine.client(), own=_record())
+    engine.answers[("GET", "/v1/identity/bindings")] = (200, {"bindings": [_view()]})
+    engine.answers[("POST", "/v1/identity/i9/gone")] = (403, {"error": "forbidden", "message": "a 'data' credential may not call GONE on /v1/identity"})
+    lines = ops.alive_lines(env, None)
+    assert len(lines) == 1 and "may not record gone verdicts" in lines[0] and "live identity token" in lines[0], lines
+
+
+def test_purge_of_a_lapsed_identity_with_no_gone_names_the_cloud_route_to_one(engine: Engine, tmp_path: Path) -> None:
+    env = _env(tmp_path, engine.client(), own=_record())
+    lapsed = {**_view(), "gone_at": None}
+    engine.answers[("GET", "/v1/identity/i9")] = (200, lapsed)
+    with pytest.raises(IdentityCommandError) as err:
+        ops.purge(env, "i9")
+    said = str(err.value)
+    assert "'nx identity alive', run on the holder's host" in said and "tenant credential" in said and "30 days" in said
+    assert not [r for r in engine.requests if r.url.path.endswith("/purge")], "refused before any purge call"
+

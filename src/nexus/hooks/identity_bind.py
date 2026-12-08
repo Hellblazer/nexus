@@ -160,7 +160,7 @@ def _bind_and_sweep(result: IdentityResult, engine: Any, facts: LaunchFacts, sou
                     session_id: str, clock: Callable[[], float], sleep: Callable[[float], None]) -> None:
     from nexus.identity.delegated import clean_delegated_files, clean_delegated_tmp, sweep_delegated  # noqa: PLC0415
     from nexus.identity.pending import Pending, write_pending  # noqa: PLC0415
-    from nexus.identity.sweep import clean_local_files, sweep_host  # noqa: PLC0415
+    from nexus.identity.sweep import clean_local_files, live_token, sweep_host  # noqa: PLC0415
 
     binder = SessionBinder(client=engine, procs=procs, identity_dir=directory, clock=clock, sleep=sleep)
 
@@ -188,14 +188,20 @@ def _bind_and_sweep(result: IdentityResult, engine: Any, facts: LaunchFacts, sou
     if outcome.action in ("unbound",):
         return
     try:
-        report = sweep_host(engine, procs, host=host, own=(claude_pid, facts.started_at), identity_dir=directory)
+        # A data credential records a gone verdict through the live token this very bind wrote (Sam 2026-12-08, ask
+        # i256-gone-scope option 1); a tenant credential drops it, and the sweep's own 403 handling covers an engine
+        # that does not admit the data credential.
+        token = live_token(outcome.token_file, now=clock())
+        report = sweep_host(engine, procs, host=host, own=(claude_pid, facts.started_at), identity_dir=directory,
+                            token=token)
         clean_local_files(directory, procs, host=host, own_token=outcome.token_file, report=report)
         result.sweep = report
         # Step 4 (nexus-hczdo.1.5): a delegated identity's holder is its dispatcher process; a dead one is recorded
         # gone here, and the token files it left in identity/delegated/ are removed.
         # A sweep that ended on a 403 (a credential that may not report gone) deletes no token file (RDR "Retention").
         if not report.forbidden:
-            sweep_delegated(engine, procs, report.delegated_views, host=host, report=report, identity_dir=directory)
+            sweep_delegated(engine, procs, report.delegated_views, host=host, report=report, identity_dir=directory,
+                            token=token)
         if not report.forbidden:
             clean_delegated_files(directory, procs, host=host)
             clean_delegated_tmp(directory)
