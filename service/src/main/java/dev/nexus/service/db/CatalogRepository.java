@@ -10909,9 +10909,10 @@ public final class CatalogRepository {
            .set(CATALOG_COLLECTIONS.SUPERSEDED_BY_ID, CatalogIdStamps.keepSupersededId(RegistryIdOnly.now(ctx)))
            .where(CATALOG_COLLECTIONS.TENANT_ID.eq(tenant))
            .and(CATALOG_COLLECTIONS.NAME.eq(name))
-           // the live row of the label alone: from step 5 a tombstone can bear it too, and a re-derivation of its owner is not asked for
-           // (nexus-p2m1x.35, linda's A5 census items 8 and 21). Both callers name a live row.
-           .and(CatalogIdOnly.live())
+           // the one row the label resolves to: the live row, else the newest tombstone (a target retired between the caller's live check and this write
+           // still takes the id keep, above). From step 5 a tombstone can bear the label of a live row, and it is not rewritten then
+           // (nexus-p2m1x.35, linda's A5 census items 8 and 21).
+           .and(CATALOG_COLLECTIONS.COLLECTION_ID.eq(CollectionIdReads.idOfLabel(tenant, name)))
            .execute();
     }
 
