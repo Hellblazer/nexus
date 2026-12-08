@@ -173,6 +173,21 @@ public final class StatusHandler implements HttpHandler {
         return this;
     }
 
+    private volatile Supplier<String> reownMoveCompletedAt;                // nullable — key omitted
+
+    /**
+     * 8.7.1, [additive]: {@code reown_move_completed_at} (ISO-8601 UTC string, whole seconds): when the re-own data move
+     * ({@code rdr229-reown-repo-stems-from-curator}) completed, beside {@code process_start_time}. The live-tuple unique index
+     * ({@code collection_tuple_index_present}) waits for that move and builds at the first start after it, so a process that started after this
+     * instant has restarted since the move completed, and an index still absent then did not build (a first boot starts before the move completes).
+     * Absent = an engine that predates the field, a move that is open, failed or unregistered, or a read that could not run; a client must not read an
+     * absent key as a time. One instant, no tenant, collection or move text.
+     */
+    public StatusHandler reownMoveCompletedAt(Supplier<String> reownMoveCompletedAt) {
+        this.reownMoveCompletedAt = reownMoveCompletedAt;
+        return this;
+    }
+
     private volatile Supplier<Boolean> liveLabelIndex;                    // nullable — key omitted
 
     /**
@@ -831,6 +846,15 @@ public final class StatusHandler implements HttpHandler {
             Boolean present = tupleIndex.get();
             if (present != null) {
                 body.append(",\"collection_tuple_index_present\":").append(present);
+            }
+        }
+
+        // 8.7.1, [additive]: when the re-own move completed (nx doctor compares it with process_start_time). Absent = cannot tell.
+        Supplier<String> reownCompleted = reownMoveCompletedAt;
+        if (reownCompleted != null) {
+            String at = reownCompleted.get();
+            if (at != null) {
+                body.append(",\"reown_move_completed_at\":").append(HttpUtil.jsonString(at));
             }
         }
 

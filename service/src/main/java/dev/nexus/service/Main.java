@@ -734,6 +734,8 @@ public final class Main {
         // nexus-f3yqd.2.17: each open or failed move is an entry of /v1/status boot_work, sampled on its own thread
         // because the worker's is in a CALL for hours; nx doctor turns a blocked: or failed: one into a red row.
         var moveBootWork = startMoveBootWork(bootWork, dataMoveWorker, adminConnection);
+        // 8.7.1: /v1/status says when the re-own move completed (read on the admin connection, which alone reads nexus.data_moves), so nx doctor can tell a first boot from a restart.
+        bootWork.reownMoveCompletedAt(dev.nexus.service.db.ReownMoveCompletion.statusSupplier(adminConnection));
         // nexus-p2m1x.17 (RDR-229 P3.1): the boot-time completion check, after the schema walk and on the admin connection.
         // It READS (the session is read-only at the server) and reports where the three gates stand in /v1/status
         // boot_work; no boot-time data migration, the stamp is a visible data move. Never takes the engine down.
