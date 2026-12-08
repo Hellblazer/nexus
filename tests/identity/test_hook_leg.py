@@ -108,6 +108,7 @@ def row_a_sweep_that_ends_on_a_refusal_logs_why_by_the_cause_the_engine_named(wo
     """The hook does not end silently: ``identity_sweep_stopped`` carries the status, the code and a reason worded by cause
     (a missing token, an engine that does not admit the credential, a stale token), and the token file of the crashed
     session stays."""
+    import structlog
     from structlog.testing import capture_logs
 
     from nexus.identity.bind_client import IdentityApiError
@@ -125,8 +126,13 @@ def row_a_sweep_that_ends_on_a_refusal_logs_why_by_the_cause_the_engine_named(wo
     for n, (exc, words, stale) in enumerate(cases):
         pid, sid = 400 + n, f"sid-{n}"
         world.process(pid, name=f"sweeper-{n}", session_id=sid)
-        with capture_logs() as logs:
-            started = _leg(world, pid, "startup", sid, client=_GoneSpy(world.client, refuse=exc))
+        saved = structlog.get_config()["wrapper_class"]
+        structlog.configure(wrapper_class=structlog.make_filtering_bound_logger(0))   # the run's own level may drop info
+        try:
+            with capture_logs() as logs:
+                started = _leg(world, pid, "startup", sid, client=_GoneSpy(world.client, refuse=exc))
+        finally:
+            structlog.configure(wrapper_class=saved)
         stopped = [e for e in logs if e["event"] == "identity_sweep_stopped"]
         assert len(stopped) == 1, logs
         assert stopped[0]["status"] == exc.status and stopped[0]["code"] == exc.code and words in stopped[0]["reason"], stopped
