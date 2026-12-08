@@ -349,6 +349,32 @@ class CompletionBootWorkReadinessTest {
         assertThat(work.bootFloor().missing()).containsExactly("name_key_drop_move");
     }
 
+    private static final dev.nexus.service.db.AdminConnection UNREACHABLE = new dev.nexus.service.db.AdminConnection("jdbc:postgresql://127.0.0.1:1/none", "u", "p");
+
+    private static CompletionBootWork builtAtBoot(Gate3Latch latch, BootReadiness read) {
+        // the production factory Main calls, built and not started: no connection is made (as MainLeafIndexPassGuardTest builds it)
+        return CompletionBootWork.atBoot(new BootWorkRegistry(Clock.systemUTC()), UNREACHABLE, CompletionCheck.Gate3Source.NOT_INSTALLED,
+            List.of(), CompletionCheck.Gate3LatchWriter.IMMEDIATE, latch, read);
+    }
+
+    /** The hop the seed tests above skip: Main hands the boot read to the factory, and the factory must hand it to the seed. */
+    @Test
+    void theProductionFactoryCarriesTheBootReadToTheSeed_aLatchedNoneHoldsTheFloor_anUnknownDoesNot() {
+        var seeded = builtAtBoot(LATCHED, BOOT_NONE);
+        var unknown = builtAtBoot(LATCHED, BootReadiness.UNKNOWN);
+        var unlatched = builtAtBoot(Gate3Latch.of(false, false), BOOT_NONE);
+        try {
+            assertThat(seeded.bootFloor().held()).as("latched and the boot read says nothing is awaited: held before any sample").isTrue();
+            assertThat(unknown.bootFloor().held()).as("an unknown boot read: closed until the first sample").isFalse();
+            assertThat(unknown.bootFloor().missing()).containsExactly("readiness_unreadable");
+            assertThat(unlatched.bootFloor().held()).as("no latch: closed").isFalse();
+        } finally {
+            seeded.close();
+            unknown.close();
+            unlatched.close();
+        }
+    }
+
     private static List<String> capturedFloorLines(Runnable body) {
         Logger log = (Logger) LoggerFactory.getLogger(CompletionBootWork.class);
         ListAppender<ILoggingEvent> logs = new ListAppender<>();
