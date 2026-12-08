@@ -13,6 +13,7 @@ import pytest
 import nexus.db.gateway_backoff as gb
 import nexus.db.http_vector_client as hvc
 import nexus.db.service_endpoint as se
+from nexus.db.service_endpoint import CredentialOriginMismatchError
 from nexus.db.t2._refreshable_client import RefreshableHttpStoreMixin
 
 _LEASE = ("http://127.0.0.1:6001", "lease-token")
@@ -52,3 +53,15 @@ def test_every_resolver_names_the_engine_by_one_key(monkeypatch, env, lease) -> 
     # and the mark the doctor sets under the gate's key is the one each client reads
     assert gb.note_boot_floor_from_status({"boot_floor": {"held": False, "missing": ["gate3_latch"]}}) is True
     assert gb.boot_floor_seen(vector) and gb.boot_floor_seen(t2)
+
+
+def test_a_host_only_env_with_a_lease_and_no_token_is_a_credential_origin_error_on_every_resolver(monkeypatch) -> None:
+    """nexus-p2m1x.35: ``NX_SERVICE_HOST`` names another origin than the lease's, so the lease token is not for it (nexus-ec37o). The T2 stores
+    and the gate always refused that; the vector client used to fall back to the lease URL and carry the lease token. It now resolves the same
+    URL and refuses the same way, on purpose: a user gets one error from search as from memory and catalog."""
+    monkeypatch.setenv("NX_SERVICE_HOST", "localhost")
+    monkeypatch.setattr(se, "discover_lease", lambda: _LEASE)
+    monkeypatch.setattr(hvc, "_lease_cache", None)
+    for resolve in (se.resolve_service_endpoint_with_evidence_gate, hvc._resolve_endpoint, _mixin_url):
+        with pytest.raises(CredentialOriginMismatchError):
+            resolve()
