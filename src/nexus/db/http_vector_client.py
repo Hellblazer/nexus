@@ -382,7 +382,7 @@ def _resolve_endpoint() -> tuple[str, str]:
         # with only host/port/token exported). Env wins over the lease, the
         # documented T2 trade-off; the 401/refused single retry corrects a
         # stale env against a restarted supervisor.
-        url = env_host_port_url()
+        url = env_host_port_url(lambda: _cached_lease()[0])
     if url is None:
         url = _cached_lease()[0]
     token: str | None = None
