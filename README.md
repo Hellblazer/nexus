@@ -95,6 +95,7 @@ Once a day the MCP server sends one message with six values: a random install id
 ## Learn
 
 - [Getting started](https://hellblazer.github.io/nexus/getting-started.html): your first search, memory, scratch, knowledge and an RDR, all done inside Claude Code.
+- [The Conexus Tutorial](https://hellblazer.github.io/nexus/tutorial.html): the two tutorial tracks, which one to take first, what each lesson asks of you, what it costs, what it leaves on your machine, and how to clean up.
 - [Working with RDRs](https://hellblazer.github.io/nexus/rdr.html): record a decision before you build.
 - [Research with Nexus](https://hellblazer.github.io/nexus/research.html): what you say to Claude at each step of research work, and what you see.
 - [Research in Nexus](https://hellblazer.github.io/nexus/research-in-nexus.html): the thinking behind the method, what was borrowed from experimental science and what was left out.

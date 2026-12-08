@@ -1,0 +1,649 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="The conexus tutorial: two tracks that teach Nexus and the RDR loop by doing, which to take first, what each lesson asks of you, what it costs, what it leaves on your machine, and how to clean up.">
+<meta name="color-scheme" content="light dark">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Ctext y='.9em' font-size='90'%3E%F0%9F%94%AD%3C/text%3E%3C/svg%3E">
+<title>The Conexus Tutorial</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Source+Serif+4:opsz,wght@8..60,500;8..60,600&family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&display=swap">
+<style>
+:root{
+  --bg:#EEF1F4; --paper:#FFFFFF; --ink:#1B2430; --ink-2:#4A5666; --ink-3:#7A8697;
+  --line:#D5DBE3; --brass:#A87A22; --brass-soft:#F3EAD3; --blue:#24466B; --blue-soft:#E1E9F3;
+  --ok:#2E7D4F; --ok-soft:#E3F1E8; --warn:#9A6A12; --code-bg:#1B2430; --code-fg:#E9EDF2; --code-cmt:#8A97A8;
+  --t1:#B96E2B; --t2:#24466B; --t3:#2E7D4F;
+  --radius:6px;
+}
+@media (prefers-color-scheme: dark){
+  :root:not([data-theme="light"]){
+    --bg:#131920; --paper:#1B232D; --ink:#E6EAF0; --ink-2:#B3BDCA; --ink-3:#7F8B9A;
+    --line:#2C3743; --brass:#D9A441; --brass-soft:#2B2618; --blue:#8FB4DD; --blue-soft:#1E2C3C;
+    --ok:#6CC58F; --ok-soft:#1B2E22; --warn:#E0B24C; --code-bg:#0E1319; --code-fg:#E6EAF0; --code-cmt:#7F8B9A;
+    --t1:#E0955A; --t2:#8FB4DD; --t3:#6CC58F;
+  }
+}
+:root[data-theme="dark"]{
+  --bg:#131920; --paper:#1B232D; --ink:#E6EAF0; --ink-2:#B3BDCA; --ink-3:#7F8B9A;
+  --line:#2C3743; --brass:#D9A441; --brass-soft:#2B2618; --blue:#8FB4DD; --blue-soft:#1E2C3C;
+  --ok:#6CC58F; --ok-soft:#1B2E22; --warn:#E0B24C; --code-bg:#0E1319; --code-fg:#E6EAF0; --code-cmt:#7F8B9A;
+  --t1:#E0955A; --t2:#8FB4DD; --t3:#6CC58F;
+}
+*{box-sizing:border-box}
+/* Code blocks scroll sideways inside their column. A grid or flex child defaults to min-width:auto, which lets a long <pre> line widen the track and the page; min-width:0 on every wrapper between the track and the <pre> stops that. */
+.wrap,.wrap>*,main,.step,.cmd,.tbl,.further,.callout,.lesson{min-width:0}
+pre{max-width:100%}
+
+html{margin:0}
+body{margin:0;background:var(--bg);color:var(--ink);font-family:"IBM Plex Sans",system-ui,-apple-system,Segoe UI,sans-serif;font-size:16px;line-height:1.55;padding-inline:clamp(16px,4vw,40px);padding-block:40px 80px;}
+.wrap{max-width:1040px;margin:0 auto;display:grid;grid-template-columns:220px minmax(0,1fr);gap:48px;align-items:start}
+@media (max-width:820px){.wrap{grid-template-columns:1fr;gap:24px}.rail{position:static!important}}
+h1,h2,h3{font-family:"Source Serif 4",Georgia,"Times New Roman",serif;font-weight:600;line-height:1.15;text-wrap:balance;margin:0}
+h1{font-size:clamp(34px,5vw,46px);letter-spacing:-.01em}
+h2{font-size:27px}
+h3{font-size:18px;margin-top:26px}
+p{margin:12px 0;max-width:68ch}
+.lede{font-size:18px;color:var(--ink-2);max-width:62ch}
+.topnav{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:baseline;gap:12px;margin-bottom:12px}
+.topnav a{font-size:14px;font-weight:500;text-decoration:none}
+.topnav a:hover{text-decoration:underline}
+.eyebrow{font-size:12px;letter-spacing:.12em;text-transform:uppercase;color:var(--brass);font-weight:600;margin-bottom:12px}
+a{color:var(--blue)}
+code{font-family:"IBM Plex Mono",ui-monospace,SFMono-Regular,Menlo,monospace;font-size:.92em;background:var(--blue-soft);padding:1px 5px;border-radius:4px}
+.hidden{display:none!important}
+
+/* rail */
+.rail{position:sticky;top:24px}
+.rail .eyebrow{margin-bottom:8px}
+.rail ol{list-style:none;padding:0;margin:0;display:grid;gap:2px}
+.rail a{display:block;padding:7px 8px;border-radius:4px;color:var(--ink-2);text-decoration:none;font-size:14px;line-height:1.35}
+.rail a:hover{background:var(--paper)}
+.rail .meta{font-size:12px;color:var(--ink-3);margin-top:14px;line-height:1.5}
+
+/* lessons */
+.lesson{padding:36px 0 8px;border-top:1px solid var(--line);scroll-margin-top:16px}
+.lesson:first-of-type{border-top:0;padding-top:8px}
+.lhead{display:flex;align-items:baseline;gap:14px;flex-wrap:wrap}
+.lnum{font-family:"Source Serif 4",Georgia,serif;font-size:30px;font-weight:600;color:var(--brass);line-height:1}
+.ltime{font-size:13px;color:var(--ink-3);margin-left:auto}
+.why{border-left:3px solid var(--brass);padding:2px 0 2px 14px;color:var(--ink-2);margin:16px 0 10px;max-width:66ch}
+pre{margin:0;background:var(--code-bg);color:var(--code-fg);border-radius:var(--radius);padding:14px 16px;font-family:"IBM Plex Mono",ui-monospace,Menlo,monospace;font-size:14px;line-height:1.6;overflow-x:auto}
+pre{white-space:pre-wrap;overflow-wrap:anywhere;padding-right:76px}
+pre .c{color:var(--code-cmt)}
+.cmd{position:relative;margin:12px 0}
+.copy{position:absolute;top:8px;right:8px;font:inherit;font-size:12px;font-weight:500;padding:4px 9px;border-radius:4px;border:1px solid rgba(255,255,255,.18);background:rgba(255,255,255,.06);color:var(--code-fg);cursor:pointer}
+.copy:hover{background:rgba(255,255,255,.14)}
+.copy:focus-visible{outline:2px solid var(--brass)}
+.see{margin:10px 0 4px;font-size:13px;letter-spacing:.06em;text-transform:uppercase;color:var(--ink-3);font-weight:600}
+pre.out{background:var(--paper);color:var(--ink-2);border:1px dashed var(--line);font-size:13px}
+pre.out b{color:var(--ink);font-weight:500}
+.note{font-size:14px;color:var(--ink-2);margin:8px 0;max-width:68ch}
+.callout{border-left:3px solid var(--brass);background:var(--brass-soft);padding:12px 16px;border-radius:0 var(--radius) var(--radius) 0;margin:18px 0;font-size:15px;max-width:68ch}
+.callout p{margin:4px 0}
+.callout.rule{border-color:var(--blue);background:var(--blue-soft)}
+
+.ph{color:var(--brass);font-style:italic}
+pre .ph{color:#E0B24C}
+
+
+/* figures */
+figure.fig{margin:18px 0;max-width:68ch}
+figure.fig svg{width:100%;height:auto;display:block;color:var(--ink)}
+figure.fig figcaption{font-size:13px;color:var(--ink-3);margin-top:6px}
+figure.fig text{font-family:"IBM Plex Sans",system-ui,sans-serif;font-size:12.5px;fill:currentColor}
+figure.fig .sm{font-size:10.5px;fill:var(--ink-3);letter-spacing:.05em;text-transform:uppercase}
+figure.fig .lbl{font-size:11px;fill:var(--ink-2)}
+figure.fig rect.box{fill:var(--paper);stroke:currentColor;stroke-width:1}
+figure.fig rect.you{fill:var(--brass-soft);stroke:var(--brass);stroke-width:1.2}
+figure.fig line,figure.fig path{stroke:currentColor;stroke-width:1.2;fill:none}
+figure.fig .you-edge{stroke:var(--brass)}
+figure.fig .dash{stroke-dasharray:4 3}
+
+/* investigate further */
+.further{margin:22px 0 6px;border:1px solid var(--line);border-left:3px solid var(--blue);border-radius:0 var(--radius) var(--radius) 0;background:var(--paper);padding:12px 16px;max-width:68ch}
+.further h4{margin:0 0 6px;font-family:"Source Serif 4",Georgia,serif;font-size:16px;font-weight:600;color:var(--blue)}
+.further ul{margin:0;padding-left:20px;font-size:15px;color:var(--ink-2)}
+.further li{margin:4px 0}
+
+/* tier diagram */
+.tiers{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin:18px 0;max-width:68ch}
+@media (max-width:560px){.tiers{grid-template-columns:1fr}}
+.tier{background:var(--paper);border:1px solid var(--line);border-top:4px solid var(--tc);border-radius:var(--radius);padding:12px 14px}
+.tier b{font-family:"Source Serif 4",Georgia,serif;font-size:20px;font-weight:600;color:var(--tc);display:block}
+.tier small{display:block;font-size:12px;letter-spacing:.06em;text-transform:uppercase;color:var(--ink-3);margin-bottom:6px}
+.tier p{font-size:14px;margin:4px 0;color:var(--ink-2)}
+.tier code{font-size:.85em}
+.arrowrow{font-size:13px;color:var(--ink-3);margin:-6px 0 14px;max-width:68ch}
+
+/* entry table */
+table{border-collapse:collapse;width:100%;font-size:15px;margin:14px 0;max-width:68ch}
+th,td{text-align:left;padding:9px 10px;border-bottom:1px solid var(--line);vertical-align:top}
+th{font-size:12px;letter-spacing:.08em;text-transform:uppercase;color:var(--ink-3);font-weight:600}
+.tbl{overflow-x:auto}
+.gloss-wrap{margin:22px 0 8px;max-width:68ch}
+details.gloss{border:1px solid var(--line);border-radius:var(--radius);background:var(--paper);margin:6px 0}
+details.gloss summary{cursor:pointer;padding:10px 14px;font-weight:500;list-style:none;display:flex;justify-content:space-between}
+details.gloss summary::after{content:"+";color:var(--brass);font-family:"IBM Plex Mono",monospace}
+details.gloss[open] summary::after{content:"–"}
+details.gloss table{margin:0;font-size:14px}
+details.gloss td:first-child{font-weight:500;white-space:nowrap;width:9em}
+details.gloss tr:last-child td{border-bottom:0}
+ol.plain,ul.plain{margin:6px 0 10px;padding-left:22px;max-width:66ch}
+ol.plain li,ul.plain li{margin:3px 0}
+.finish{border:1px solid var(--line);background:var(--paper);border-radius:var(--radius);padding:18px 20px;margin-top:40px;max-width:68ch}
+.finish h2{font-size:24px}
+.footer{margin-top:60px;font-size:13px;color:var(--ink-3)}
+@media (prefers-reduced-motion:reduce){.copy{transition:none}}
+</style>
+<style>
+details.gloss>.pad{padding:0 14px 12px}
+</style>
+<script data-goatcounter="https://hellblazer-nexus.goatcounter.com/count" async src="//gc.zgo.at/count.js"></script>
+</head>
+<body>
+<div class="wrap">
+
+<nav class="rail" aria-label="Lessons">
+  <div class="eyebrow">The tutorial</div>
+  <ol id="toc">
+    <li><a href="#l1">1. Choose a track</a></li>
+    <li><a href="#l2">2. Install Nexus and run setup</a></li>
+    <li><a href="#l3">3. Start the nexus track</a></li>
+    <li><a href="#l4">4. Decide what to spend</a></li>
+    <li><a href="#l5">5. Work through the nexus lessons</a></li>
+    <li><a href="#l6">6. Stop and continue later</a></li>
+    <li><a href="#l7">7. Start the RDR track</a></li>
+    <li><a href="#l8">8. Run the RDR loop</a></li>
+    <li><a href="#l9">9. Clean up and start over</a></li>
+    <li><a href="#l10">10. If something does not work</a></li>
+    <li><a href="#appendix">Appendix: how it works underneath</a></li>
+  </ol>
+  <div class="meta"><a href="./">← Install guide</a><br><a href="getting-started.html">← Getting started</a><br><a href="rdr.html">Working with RDRs →</a><br><a href="research.html">Research with Nexus →</a><br><a href="research-in-nexus.html">Research in Nexus →</a><br><a href="journey-from-7-6-1.html">From 7.6.1 to 8.1.2 →</a><br><a href="journey-from-8-1-2.html">From 8.1.2 to 8.5.15 →</a><br><a href="tuple-space.html">The tuple space →</a><br><a href="coordination.html">Coordination →</a><br><a href="how-agents-ship.html">How agents ship →</a></div>
+</nav>
+
+<main>
+<div class="topnav"><span class="eyebrow" style="margin:0">Nexus · tutorial</span><a href="./">← Install guide</a></div>
+<h1>The Conexus Tutorial</h1>
+<p class="lede">The tutorial teaches Nexus by doing. Claude runs one lesson at a time in your own Claude Code session. It starts each step only after you say go, and it shows you the result of each check on screen. This page tells you what to expect before you begin.</p>
+<p class="note">Words in <span class="ph">&lt;ORANGE CAPITALS IN ANGLE BRACKETS&gt;</span> are placeholders. The text under "You might say" is an example, so your own words work the same.</p>
+<p class="note">Install Nexus and the conexus plugin with the <a href="./">install guide</a> first. The tutorial runs inside Claude Code and needs its Bash tool, because Claude runs the commands for you. <a href="getting-started.html">Getting started</a> covers the everyday commands that the tutorial practises.</p>
+<div class="callout rule"><p>The tutorial works in a sandbox that you can remove, and it shows every command before it runs. It never asks you for a token, a key or a password, and it never changes your settings file or the files of another project.</p></div>
+
+<div class="gloss-wrap"><details class="gloss"><summary>Words used on this page</summary><div class="pad"><div class="tbl"><table>
+<tr><td>Track</td><td>A series of lessons that you take in order. The nexus track and the RDR track are separate and keep separate progress.</td></tr>
+<tr><td>Lesson</td><td>One step of a track. Each lesson has a Do, a Check, a Why and an Undo.</td></tr>
+<tr><td>Check</td><td>A command that Claude runs after the Do, so that you see on screen whether the lesson worked.</td></tr>
+<tr><td>Progress note</td><td>A short note in Nexus memory that records which lessons you finished and what the tutorial made.</td></tr>
+<tr><td>Sandbox</td><td>A throwaway directory in your system temporary folder. Lessons that need files put them there.</td></tr>
+<tr><td>Fixture</td><td>A recorded example that ships with the tutorial. Claude always says when something is a fixture.</td></tr>
+</table></div></div></details></div>
+
+<!-- ============ 1 ============ -->
+<section class="lesson" id="l1">
+<div class="lhead"><span class="lnum">1</span><h2>Choose a track</h2></div>
+<p class="why">Two tracks exist, and each one stands alone. You choose by what you want to learn.</p>
+
+<div class="tbl"><table>
+<tr><th>Track</th><th>Start it with</th><th>What you learn</th><th>Lessons</th></tr>
+<tr><td>Nexus</td><td><code>/conexus:tutorial</code></td><td>The three storage tiers, agents that share a brief, mail between sessions, the threads board, git guardrails for agents, and review discipline.</td><td>8</td></tr>
+<tr><td>RDR</td><td><code>/conexus:tutorial rdr</code></td><td>The decision loop on a small practice project: research, gate, fix, accept and close.</td><td>8</td></tr>
+</table></div>
+
+<p>Take the nexus track first. Its first lesson checks that your install works, and it explains the three tiers that the RDR track later writes to. Take the RDR track when you want to practise the loop that <a href="rdr.html">Working with RDRs</a> describes, on a practice project instead of your own.</p>
+
+<div class="see">You might say</div>
+<div class="cmd"><pre>Teach me Nexus.</pre><button class="copy" type="button">Copy</button></div>
+<div class="cmd"><pre>Teach me the RDR loop.</pre><button class="copy" type="button">Copy</button></div>
+<div class="see">What happens</div>
+<p>Claude starts the tutorial skill. The first sentence starts the nexus track and the second starts the RDR track. You can also type the commands from the table yourself. With no word after the command, the tutorial starts the nexus track, or continues it from where you stopped.</p>
+</section>
+
+<!-- ============ 2 ============ -->
+<section class="lesson" id="l2">
+<div class="lhead"><span class="lnum">2</span><h2>Install Nexus and run setup</h2></div>
+<p class="why">The tutorial needs the <code>nx</code> command and a running Nexus service. Setup installs both, and you choose how. If <code>nx</code> is missing when you start the tutorial, Claude offers setup and stops.</p>
+
+<div class="see">You might say</div>
+<div class="cmd"><pre>/conexus:setup</pre><button class="copy" type="button">Copy</button></div>
+<div class="see">What you see</div>
+<p>Claude asks one question and installs nothing until you answer. It also shows how much it downloads and how much disk space it uses, and it offers to leave out PDF support to save space.</p>
+<div class="tbl"><table>
+<tr><th>Choice</th><th>What happens</th></tr>
+<tr><td>Local</td><td>Installs the CLI and runs a Nexus service on this machine. Claude also asks whether the service starts when you log in.</td></tr>
+<tr><td>Cloud</td><td>Installs the CLI and connects it to a managed service. A page opens in your browser, and you type the address, token and tenant there yourself. Never paste the token into the chat.</td></tr>
+<tr><td>CLI only</td><td>Installs the CLI and no service. No service runs yet, so run <code>/conexus:setup</code> again and choose Local or Cloud before you start the tutorial.</td></tr>
+<tr><td>Not now</td><td>Installs nothing.</td></tr>
+</table></div>
+<details class="gloss out"><summary>Claude's question (the download-size column is left out)</summary><pre class="out">The conexus plugin is installed, but the Nexus CLI isn't on this machine yet. Which setup do you want?
+
+| Choice | What happens |
+|---|---|
+| **Local** | Installs the CLI and runs a Nexus service on this machine. |
+| **Cloud** | Installs the CLI and connects it to a managed service. You need that service's address, token and tenant. |
+| **CLI only** | Installs the CLI. You decide about a service later. |
+| **Not now** | Installs nothing. |
+
+- **If you pick Local:** do you want the service to start when you log in? If not, you start it again after each reboot.
+- **If you pick Cloud:** a page opens in your browser. You type the address, token and tenant there yourself, so don't paste the token here. Keep that page open until it says the credentials were accepted.
+
+Setup takes several minutes. I won't install anything until you answer.</pre></details>
+
+<div class="see">You might say</div>
+<div class="cmd"><pre>Local, and do not start the service at login.</pre><button class="copy" type="button">Copy</button></div>
+<div class="see">What happens</div>
+<p>Setup runs in the background, and Claude follows it with the <code>setup_status</code> tool. It takes several minutes.</p>
+<details class="gloss out"><summary>Setup while it runs</summary><pre class="out">A setup run is in progress (mode local).
+Stage: build.
+running: build
+Recorded choice: mode local, autostart no.
+Next: Call setup_status to follow it.
+Setup keeps running in the background.</pre></details>
+<p>When setup ends, reconnect the nexus server. Run <code>/mcp</code>, choose nexus and choose Reconnect, or start a new Claude Code session. The session that was running during setup does not have the Nexus tools yet.</p>
+<details class="gloss out"><summary>Setup finished</summary><pre class="out">Setup is done.
+Last stage: verify.
+Nexus is installed and nx doctor passes.
+Recorded choice: mode local, autostart no.
+Next: Reconnect the nexus server: in Claude Code, /mcp or a new session.</pre></details>
+</section>
+
+<!-- ============ 3 ============ -->
+<section class="lesson" id="l3">
+<div class="lhead"><span class="lnum">3</span><h2>Start the nexus track</h2></div>
+<p class="why">Every lesson follows one loop, so the first lesson shows you how all of them work. Claude opens the lesson and teaches the reason for it before it runs anything.</p>
+
+<div class="see">You might say</div>
+<div class="cmd"><pre>/conexus:tutorial</pre><button class="copy" type="button">Copy</button></div>
+<div class="see">What Claude does</div>
+<p>Claude checks the install before it writes anything. It runs <code>nx doctor</code> and stops if the exit code is 1 or 2, and it shows you the failing rows. If <code>nx</code> is missing it offers setup. If a Nexus tool call fails it tells you to reconnect the server with <code>/mcp</code>.</p>
+<p>Then Claude reads your storage mode from the doctor output, creates the progress note, and opens lesson 1. The opening reply shows the Do and teaches the Why, and then it waits for you.</p>
+<details class="gloss out"><summary>The opening of lesson 1</summary><pre class="out"><b>Lesson 1: Setup check and the three tiers</b>
+
+Nexus keeps what you and your agents learn in three tiers. Each answers a different question, and you pick one by how long the thing must live and how you'll look for it.
+
+- <b>T1</b> is the scratch pad for one Claude session. It holds quick notes that your subagents can read too, and it's gone when the session ends.
+- <b>T2</b> is project memory. You find notes by title, and they stay until you delete them. This tutorial's progress note lives here. I just created it, and it's the only thing this lesson writes.
+- <b>T3</b> is the knowledge store. It holds collections of text and code that you search by meaning, and they stay until you remove them.
+
+<b>What we'll do:</b> run two read-only commands that show your own setup.
+
+nx settings show
+nx collection list
+
+<b>Check:</b> nx doctor must exit 0, which it did a moment ago. The nx settings show output must also have a subagent_git line that ends with its source.
+
+Say "go" and I'll run the two commands.</pre></details>
+
+<div class="see">You might say</div>
+<div class="cmd"><pre>go</pre><button class="copy" type="button">Copy</button></div>
+<div class="see">What you see</div>
+<p>Claude runs the Do, then the Check, and it shows the output that decided the result. In lesson 1 the Check passes when <code>nx doctor</code> exits 0 and the <code>subagent_git</code> line ends with its source. An empty list of collections is a normal result on a new install.</p>
+<details class="gloss out"><summary>The output of the lesson 1 commands, trimmed</summary><pre class="out">conexus settings for &lt;PROJECT-DIR&gt;
+files:
+  project: (no checkout) (not present)
+  user: &lt;HOME&gt;/.config/nexus/conexus.json (not present)
+settings:
+  <b>subagent_git = seatbelt  (source: default)</b>
+  advice_block = (none)  (source: default)
+  …
+problems:
+  no problems
+---
+No collections found.
+---
+doctor exit=0</pre></details>
+<p>After a pass, Claude recalls the Why in one line and saves your progress. It offers the lesson's Undo and a link to read more, and it asks whether to continue. Claude writes progress only after it has shown you the Check result.</p>
+
+<figure class="fig"><svg viewBox="0 0 680 150" role="img" aria-label="One lesson. Claude shows the Do and teaches the Why. You say go. Claude runs the Do and the Check and shows the result. You continue or stop, and the next lesson begins with the same loop."><defs><marker id="a1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="currentColor" stroke="none"/></marker><marker id="a1-y" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="var(--brass)" stroke="none"/></marker></defs>
+<rect class="box" x="10" y="20" width="145" height="56" rx="6"/><text x="82" y="44" text-anchor="middle" font-weight="600">Do and Why</text><text x="82" y="62" text-anchor="middle" class="lbl">Claude shows both</text>
+<rect class="you" x="190" y="20" width="145" height="56" rx="6"/><text x="262" y="44" text-anchor="middle" font-weight="600">You say go</text><text x="262" y="62" text-anchor="middle" class="lbl">nothing ran before</text>
+<rect class="box" x="370" y="20" width="145" height="56" rx="6"/><text x="442" y="44" text-anchor="middle" font-weight="600">Do, then Check</text><text x="442" y="62" text-anchor="middle" class="lbl">result on screen</text>
+<rect class="you" x="550" y="20" width="120" height="56" rx="6"/><text x="610" y="44" text-anchor="middle" font-weight="600">You decide</text><text x="610" y="62" text-anchor="middle" class="lbl">continue or stop</text>
+<line x1="155" y1="48" x2="188" y2="48" marker-end="url(#a1-y)" class="you-edge"/>
+<line x1="335" y1="48" x2="368" y2="48" marker-end="url(#a1)"/>
+<line x1="515" y1="48" x2="548" y2="48" marker-end="url(#a1-y)" class="you-edge"/>
+<path d="M610 76 L610 118 L82 118 L82 78" marker-end="url(#a1)" class="dash"/>
+<text x="346" y="110" text-anchor="middle" class="lbl">next lesson, same loop</text>
+</svg><figcaption>One lesson. Orange boxes are your steps, and Claude saves your progress after the Check.</figcaption></figure>
+
+<h3>How long it takes</h3>
+<p>Each lesson is a short exchange of a few turns, and setup is the one long wait. This page gives no time for a lesson, because we have timed Claude's turns and not readers.</p>
+</section>
+
+<!-- ============ 4 ============ -->
+<section class="lesson" id="l4">
+<div class="lhead"><span class="lnum">4</span><h2>Decide what to spend</h2></div>
+<p class="why">Most of the tutorial costs nothing. A few steps start agents or reach an outside embedding service, and each of those asks you for its own yes before it runs.</p>
+
+<div class="see">You might say</div>
+<div class="cmd"><pre>No, skip the agent run.</pre><button class="copy" type="button">Copy</button></div>
+<div class="cmd"><pre>Yes, run it.</pre><button class="copy" type="button">Copy</button></div>
+<div class="see">What happens</div>
+<p>Claude names the cost and waits for your answer. An agent run uses model calls on your Claude plan, and what a no does depends on the track.</p>
+<div class="tbl"><table>
+<tr><th>Track and lesson</th><th>What costs</th><th>If you say no</th></tr>
+<tr><td>Nexus 3, Agents and a shared brief</td><td>One agent run.</td><td>The lesson stops and writes nothing. It counts as not done, and Claude offers it again when you continue.</td></tr>
+<tr><td>Nexus 7, Review discipline</td><td>Two agent runs, with one question that asks a yes for each.</td><td>The same as lesson 3. Nothing is written and the lesson is offered again.</td></tr>
+<tr><td>RDR 3, The gate</td><td>One critic run. A critic is an agent that reads your draft and writes a critique.</td><td>The free path runs. Claude reads a recorded critique that it labels as a fixture, and the lesson passes.</td></tr>
+<tr><td>RDR 5, Fix check and re-gate</td><td>The fix check is three critic runs, and a real re-gate is one more. You opt in to each, and each run asks again.</td><td>The free path runs. Claude teaches the fix check and shows the gate refuse a record that has none, and the lesson passes.</td></tr>
+</table></div>
+<p>The reason to say yes in the RDR track is to see a real critic work. A real critic may miss the flaw that the draft contains or raise a different one, so the lesson checks only that the gate blocks. The free path shows the same verdict logic from a recording, so you lose nothing about how the gate decides. A first pass runs one critic at most. The fix check and the re-gate add four more if you opt in to both, which makes five in all.</p>
+<p>The other lessons start no agent, and the RDR track's own steps write nothing to the knowledge store.</p>
+
+<h3>Your storage mode</h3>
+<p>Your storage mode decides whether anything leaves your machine, and Claude reads the mode from <code>nx doctor</code> at every start.</p>
+<div class="tbl"><table>
+<tr><th>Mode</th><th>What the tutorial asks</th></tr>
+<tr><td>Local default</td><td>Nothing. No data leaves your machine, so there is no yes to give.</td></tr>
+<tr><td>Local with a Voyage key</td><td>One yes for the writes and searches that reach Voyage, an outside service. Claude also asks again before each such step. If you decline, it skips those steps and asks again at the next start.</td></tr>
+<tr><td>Managed cloud</td><td>One yes up front that covers everything the service stores or searches. If you decline, Claude stops and writes nothing.</td></tr>
+</table></div>
+<details class="gloss out"><summary>The doctor line that names the mode</summary><pre class="out">  ✓ T3 mode: local (no API keys needed)</pre></details>
+<!-- NEEDS-OUTPUT: Claude's cost question before an agent run (nexus lesson 3) and the off-machine yes in local keyed or managed cloud mode. No clean-account capture reached these steps. -->
+</section>
+
+<!-- ============ 5 ============ -->
+<section class="lesson" id="l5">
+<div class="lhead"><span class="lnum">5</span><h2>Work through the nexus lessons</h2></div>
+<p class="why">The nexus track has eight lessons, and each one leaves you with one skill that you used on your own machine. Every lesson ends by offering its Undo, so you can remove what it made before you go on.</p>
+
+<div class="tbl"><table>
+<tr><th>#</th><th>Lesson</th><th>What you do</th></tr>
+<tr><td>1</td><td>Setup check and the three tiers</td><td>Read your settings and your collections, and learn what T1, T2 and T3 are for.</td></tr>
+<tr><td>2</td><td>Memory in practice</td><td>Write one short note to all three tiers, and find it again in each.</td></tr>
+<tr><td>3</td><td>Agents and a shared brief</td><td>Write a brief to T1, start one agent that reads it, and read the one finding that it writes back.</td></tr>
+<tr><td>4</td><td>A second session and mail</td><td>Send a message to your own mailbox, claim it, and acknowledge it.</td></tr>
+<tr><td>5</td><td>The board and asks</td><td>Write a practice question for the user on the threads board, and answer it with <code>nx ask answer</code>.</td></tr>
+<tr><td>6</td><td>Guardrails</td><td>Make a throwaway git repository, and see a project setting tighten the git rules that agents follow.</td></tr>
+<tr><td>7</td><td>Review discipline</td><td>State what you expect, then ask two reviewer agents to review a small change that has one planted defect.</td></tr>
+<tr><td>8</td><td>Team lessons</td><td>Write two lessons for your team in a throwaway repository, and list them. One is skipped because it has no Check.</td></tr>
+</table></div>
+
+<div class="see">You might say</div>
+<div class="cmd"><pre>continue</pre><button class="copy" type="button">Copy</button></div>
+<div class="see">What you see</div>
+<p>Claude opens the next lesson in the same way as lesson 1 and waits for go. Claude Code may ask your permission for commands in the temporary directory, because it lies outside the directory where you work. Claude tells you this before the first such command.</p>
+<p>Lessons 4 and 5 use mail and the board, and both need a session identity. A session without one skips them as an expected result, writes nothing, and counts them as done. Lesson 5 skips its write too when the board already holds a note for your identity, and it reads the board instead.</p>
+<p>After lesson 8, Claude lists the lessons that your own repository carries in <code>.nexus/tutorial/</code> and offers them in file-name order. Each command in a team lesson is shown first and runs only after you say yes.</p>
+<!-- NEEDS-OUTPUT: nexus lesson 2, the three Stored lines and the three searches (T1, T2, T3) -->
+<!-- NEEDS-OUTPUT: nexus lesson 3, the T1 listing before and after the agent run -->
+<!-- NEEDS-OUTPUT: nexus lesson 4, the mail send, the claim and the ack -->
+<!-- NEEDS-OUTPUT: nexus lesson 5, nx ask list, nx ask show and the sent line of nx ask answer -->
+<!-- NEEDS-OUTPUT: nexus lesson 6, nx settings show and nx settings check inside the practice repository -->
+<!-- NEEDS-OUTPUT: nexus lesson 7, the two reviewer hand-backs and the T1 comparison -->
+<!-- NEEDS-OUTPUT: nexus lesson 8, the team-lesson listing (ok and skipped: missing Check) -->
+</section>
+
+<!-- ============ 6 ============ -->
+<section class="lesson" id="l6">
+<div class="lhead"><span class="lnum">6</span><h2>Stop and continue later</h2></div>
+<p class="why">You can stop after any lesson. Claude keeps your place in the progress note, and the note survives <code>/clear</code>, a restart and a new session.</p>
+
+<div class="see">You might say</div>
+<div class="cmd"><pre>/conexus:tutorial</pre><button class="copy" type="button">Copy</button></div>
+<div class="see">What happens</div>
+<p>Claude runs the same start checks as before and then reads the progress note. It picks the lowest-numbered lesson that has no <code>lesson_done:</code> line. A lesson that you declined or skipped has no such line, so Claude offers it again. When no lesson is left, Claude says so and offers cleanup.</p>
+<details class="gloss out"><summary>The progress note after lesson 1</summary><pre class="out">lesson_done: 1
+mode: local-default
+session: &lt;SESSION-ID&gt;
+next: 2</pre></details>
+<p>The <code>next:</code> line is a reminder for you. Claude ignores it and decides from the <code>lesson_done:</code> lines only. A lesson that failed its Check is not recorded as done, even when you chose to skip it.</p>
+</section>
+
+<!-- ============ 7 ============ -->
+<section class="lesson" id="l7">
+<div class="lhead"><span class="lnum">7</span><h2>Start the RDR track</h2></div>
+<p class="why">The RDR track runs the real RDR skills on a toy decision, in a practice repository that it builds for you. Your own project is never touched, because you restart Claude Code inside the practice repository before the skills run.</p>
+<!-- NEEDS-OUTPUT: RDR track captured against 8.7.0. The RDR output blocks in lessons 7 and 8 come from earlier staged runs of the same lesson text, and a fresh 8.7.0 run should replace them. -->
+
+<div class="see">You might say</div>
+<div class="cmd"><pre>/conexus:tutorial rdr</pre><button class="copy" type="button">Copy</button></div>
+<div class="see">What Claude does</div>
+<p>Lesson 1a runs in your own session and writes no RDR record. Claude makes a directory named <code>rdr-tutorial-</code> and eight hex characters in your temporary folder and turns it into a git repository. The repository has its own git name, email and signing setting, so your git settings stay as they are. Claude then saves the output of <code>nx collection list</code> as a baseline, copies the RDR templates, and copies two small programs into the repository.</p>
+<p>The Check proves each part. Claude runs five commands and shows their output.</p>
+<details class="gloss out"><summary>The lesson 1a Check</summary><pre class="out">/tmp/rdr-tutorial-&lt;HEX&gt;
+/tmp/rdr-tutorial-&lt;HEX&gt;/docs/rdr:
+README.md
+TEMPLATE.md
+post-mortem
+
+/tmp/rdr-tutorial-&lt;HEX&gt;/docs/rdr/post-mortem:
+TEMPLATE.md
+
+/tmp/rdr-tutorial-&lt;HEX&gt;/vendor:
+split_lines
+Hello, Ada! Welcome to the practice repo
+No entries found.
+baseline-saved</pre></details>
+
+<div class="see">You might say</div>
+<div class="cmd"><pre>cd <span class="ph">&lt;SANDBOX&gt;</span>
+claude
+/conexus:tutorial rdr</pre><button class="copy" type="button">Copy</button></div>
+<div class="see">What you see</div>
+<p>After the Check, Claude prints the restart instruction with the real path. Start Claude Code in the practice repository, because the RDR skills write into the repository where the session started. Lesson 1b then picks up your progress and checks two names before it writes anything.</p>
+<details class="gloss out"><summary>The restart instruction</summary><pre class="out">Restart now. Start Claude Code in the practice repository: run `cd "/tmp/rdr-tutorial-&lt;HEX&gt;"`, then `claude`, then `/conexus:tutorial rdr`. The tutorial picks lesson 1b.</pre></details>
+<p>The first name is the repository name that <code>nx rdr preamble</code> reports, and the second is the T2 project name that the record builder reports. Both must match the practice directory. If they differ, Claude stops with nothing written and prints the restart instruction again. Claude also checks that both T2 projects are empty, and it stops if they are not.</p>
+<details class="gloss out"><summary>The two name checks in lesson 1b</summary><pre class="out">$ nx rdr preamble rdr-create
+**Repo:** `rdr-tutorial-&lt;HEX&gt;`  **RDR directory:** `docs/rdr`
+
+**Next ID:** `001`
+…
+$ nx memory list --project "rdr-tutorial-&lt;HEX&gt;_rdr"
+No entries found.
+$ nx memory list --project "rdr-tutorial-&lt;HEX&gt;"
+No entries found.</pre></details>
+<p>Lesson 1b then creates your first RDR with <code>/conexus:rdr-create</code> and replaces its body with a prepared draft. That draft has one flaw planted in it, and you meet the flaw at the gate in lesson 3. Do not look for it before then.</p>
+</section>
+
+<!-- ============ 8 ============ -->
+<section class="lesson" id="l8">
+<div class="lhead"><span class="lnum">8</span><h2>Run the RDR loop</h2></div>
+<p class="why">The loop is the same one a real RDR follows: record what you know, let the gate judge, fix what it finds, accept, and close. Each step here uses the real command, and the practice project is small enough to finish quickly.</p>
+
+<div class="tbl"><table>
+<tr><th>#</th><th>Lesson</th><th>What you do</th></tr>
+<tr><td>1a</td><td>Bootstrap the practice repository</td><td>Build the throwaway repository, save a T3 baseline, and copy in the templates and two programs.</td></tr>
+<tr><td>1b</td><td>Check the names, then create the first RDR</td><td>Confirm that the session started in the practice repository, then create the RDR and commit a prepared draft.</td></tr>
+<tr><td>2</td><td>Research with a record</td><td>Run a small spike on a helper program, and record two findings, one verified and one only assumed.</td></tr>
+<tr><td>3</td><td>The gate, round 1</td><td>Read the free gate layers, choose a paid critic or a recorded one, and read a verdict that blocks.</td></tr>
+<tr><td>4</td><td>Fix before editing</td><td>Record the evidence first, make the one-line fix to the flaw, and commit it.</td></tr>
+<tr><td>5</td><td>Fix check and re-gate</td><td>Learn the three-run fix check, see accept refuse a re-gated record that has none, and read a recorded second round.</td></tr>
+<tr><td>6</td><td>Accept, on the fixture copy</td><td>On a shipped copy of the RDR, compute the gate verdict, accept it, and see where planning would start.</td></tr>
+<tr><td>7</td><td>Close as abandoned, then clean up</td><td>Close the copy, compare T3 with your baseline, and remove everything the track made.</td></tr>
+</table></div>
+
+<div class="see">You might say</div>
+<div class="cmd"><pre>no</pre><button class="copy" type="button">Copy</button></div>
+<div class="cmd"><pre>go</pre><button class="copy" type="button">Copy</button></div>
+<div class="see">What you see</div>
+<p>In lesson 3 Claude asks whether to run the paid critic, and you answer no for the free path. Claude then reads the free layers of the gate, which cost nothing, and takes a recorded critique that it labels as a fixture. A tool computes the verdict from that critique and the round number. Round 1 blocks on any Critical finding, so the verdict is not a judgement call.</p>
+<details class="gloss out"><summary>Lesson 3, the free layers and the verdict (a fixture critique, no critic ran)</summary><pre class="out">$ nx rdr preamble rdr-gate -- 001 | grep -E "First gate|Layer|HIGH RISK|plan-grammar"
+…
+First gate. Write the critique as `rdr-tutorial-&lt;HEX&gt;_rdr/001-gate-critique-&lt;DATE&gt;-r1`.
+**Layer 2 (assumption audit)**: 2 research records; assumed 1, verified 1; by method: docs_only 1, spike 1.
+  [seq 2] Users keep a greeting file in a known place. Source: assumed from the project docs; no user has been asked (docs_only) HIGH RISK
+Verify or remove each before Layer 3, or record `acknowledged: true` on it.
+
+$ nx rdr preamble rdr-verdict -- 001 001-gate-critique-&lt;DATE&gt;-r1
+### Gate verdict for RDR-001 from `rdr-tutorial-&lt;HEX&gt;_rdr/001-gate-critique-&lt;DATE&gt;-r1`
+
+**Gate round 1**; rule: any-critical (review-rounds.toml, rdr-gate); next round by: human.
+Counted: 1 Critical, 1 Significant, 1 marked Ship-blocker: yes.
+
+<b>**Outcome: BLOCKED**</b></pre></details>
+<p>In lesson 4 you fix the one flaw. Claude records the evidence before it edits, changes only the wrong line, and shows you the diff. The Check passes when the diff touches that one line and nothing else.</p>
+<details class="gloss out"><summary>Lesson 4, the fix commit and its one hunk</summary><pre class="out">&lt;SHA&gt; RDR 001: make the Implementation Plan limit agree with the program (40)
+&lt;SHA&gt; RDR 001: research findings
+<b>@@ -115 +115 @@</b></pre></details>
+<p>In lesson 5 Claude asks up to two questions about spending, and a no to the first selects the free path. The gate refuses to accept a re-gated record that has no fix check, and the lesson shows that refusal on purpose.</p>
+<details class="gloss out"><summary>Lesson 5, the refusal</summary><pre class="out">$ nx rdr set-status 001 accepted
+001-where-greet-reads-its-greeting-from.md: refused (gate-not-passed) for (status='draft', event='accept') — gate record '001-gate-latest' is a re-gate (it has a `prior:` chain) with no `fix_check:`: a skipped fix check is not a clean one
+exit 1</pre></details>
+<p>Lessons 6 and 7 run on a labelled copy of the RDR that ships with the tutorial. Accept refuses a re-gated record that has no fix check, and the free path cannot make one. On the copy the status flips for real, with the same code that a real repository uses. Lesson 7 closes the copy as abandoned and runs no critic and no bead command. It checks that only the frontmatter changed, so nothing is reindexed, and then it compares T3 with your baseline from lesson 1a.</p>
+<details class="gloss out"><summary>Lesson 6, accept on the copy</summary><pre class="out">$ nx rdr set-status 002 accepted
+set 002-where-greet-reads-its-greeting-from.md status -> accepted
+updated README index row -> Accepted
+updated T2 rdr-tutorial-&lt;HEX&gt;_rdr/002 status -> accepted
+dependents not marked: no catalog owner registered for this repo (never indexed)</pre></details>
+<details class="gloss out"><summary>Lesson 7, the close and the T3 comparison</summary><pre class="out">FILE: docs/rdr/002-where-greet-reads-its-greeting-from.md
+FRONTMATTER ONLY: skip the reindex
+5:status: abandoned
+--- diff vs baseline:
+diff exit=0
+--- new collections:
+(end)</pre></details>
+<!-- NEEDS-OUTPUT: RDR lesson 3 paid path, the critic run and its gate record on 8.7.0 -->
+<!-- NEEDS-OUTPUT: RDR lesson 5 paid path, the fix-check record that opens with dispatches: 3 -->
+<p>The free path runs no agent at all. Both paths pass each lesson.</p>
+</section>
+
+<!-- ============ 9 ============ -->
+<section class="lesson" id="l9">
+<div class="lhead"><span class="lnum">9</span><h2>Clean up and start over</h2></div>
+<p class="why">Everything the tutorial makes is written in the progress note, so cleanup can remove it by name. Cleanup never removes anything that is not in the note.</p>
+
+<div class="see">You might say</div>
+<div class="cmd"><pre>/conexus:tutorial cleanup</pre><button class="copy" type="button">Copy</button></div>
+<div class="cmd"><pre>/conexus:tutorial reset</pre><button class="copy" type="button">Copy</button></div>
+<div class="see">What happens</div>
+<p>Cleanup removes each thing that the note lists, newest first, and keeps the <code>lesson_done:</code> lines so that your progress stays. Reset runs cleanup and then deletes the note, so the next start begins at lesson 1. Add <code>rdr</code> to act on the RDR track, as in <code>/conexus:tutorial rdr cleanup</code>.</p>
+<details class="gloss out"><summary>Cleanup after lesson 1, which made nothing to remove</summary><pre class="out">Cleanup removed nothing, because nothing needed removing.
+
+The progress note has no `created:` lines. Lesson 1 only wrote the note itself, and I didn't run Lesson 2, so there's no sandbox to clear. I made no deletions.
+
+- **Left in place:** the progress note, with `lesson_done: 1` and `next: 2`. Cleanup always keeps the `lesson_done:` lines.
+- **Removing the note:** `/conexus:tutorial reset` deletes it and starts you over from Lesson 1.
+- **Checking for strays:** if you think something was lost, these list what's in each place:
+  - `nx memory list --project tutorial-scratch`
+  - `nx memory list --project threads`
+  - `nx memory list --project asks`
+  - `nx collection list`</pre></details>
+<details class="gloss out"><summary>Reset</summary><pre class="out">Deleted: tutorial/progress
+Error: entry not found — use: nx memory list to see available entries</pre></details>
+
+<h3>What the nexus track leaves</h3>
+<div class="tbl"><table>
+<tr><th>Where</th><th>What</th><th>How it goes</th></tr>
+<tr><td>T1 scratch</td><td>Entries tagged <code>tutorial</code> from lessons 2 and 3.</td><td>The lesson Undo or cleanup deletes them. They also end with your session.</td></tr>
+<tr><td>T2 project <code>tutorial</code></td><td>The progress note.</td><td>Only <code>reset</code> deletes it.</td></tr>
+<tr><td>T2 project <code>tutorial-scratch</code></td><td>One note from lesson 2, titled with your session id and <code>heron-note</code>.</td><td>The lesson Undo or cleanup deletes it by exact title.</td></tr>
+<tr><td>T2 projects <code>threads</code> and <code>asks</code></td><td>A practice board note and the record of your answer, from lesson 5.</td><td>The lesson Undo or cleanup deletes both by exact title.</td></tr>
+<tr><td>T3 collection</td><td>One collection for the subject that you named in lesson 2, with one note in it. It exists only if lesson 2 wrote to T3.</td><td>Cleanup names the collection and asks for a separate yes before it deletes it, because a deleted collection is gone for good.</td></tr>
+<tr><td>Mail</td><td>One message to your own mailbox from lesson 4 and one reply from lesson 5.</td><td>Claiming and acknowledging consumes them. Cleanup reports them and does not delete them. An unclaimed message expires after 7 days.</td></tr>
+<tr><td>Directory</td><td>A <code>tutorial-sandbox-</code> directory in your temporary folder, with a small git repository and a worktree, from lessons 6 to 8.</td><td>The lesson 6 Undo removes the worktree and lesson 8 removes the directory. Cleanup removes whatever is left. If git refuses to remove the worktree, cleanup says why and keeps that line.</td></tr>
+</table></div>
+
+<h3>What the RDR track leaves</h3>
+<div class="tbl"><table>
+<tr><th>Where</th><th>What</th><th>How it goes</th></tr>
+<tr><td>T2 project <code>rdr-tutorial</code></td><td>The progress note.</td><td>Only <code>/conexus:tutorial rdr reset</code> deletes it.</td></tr>
+<tr><td>T2 project named after your sandbox, with <code>_rdr</code> added</td><td>The records of both RDRs: research, critiques, gate records and fix records.</td><td>Cleanup deletes each by exact title.</td></tr>
+<tr><td>T2 project named after your sandbox</td><td>Only after a paid critic run, where the critic may file its own record under the repository name.</td><td>Cleanup deletes the titles that the lesson listed after the run.</td></tr>
+<tr><td>Directory</td><td>The <code>rdr-tutorial-</code> practice repository.</td><td>Cleanup removes it last.</td></tr>
+</table></div>
+<p>The RDR track writes nothing to T3 and makes no tracker tasks. A real critic run can write more than the track does, such as T1 notes, T2 notes in other projects or T3 entries. Cleanup removes only what the note lists, so the lesson compares <code>nx collection list</code> before and after and reports any difference.</p>
+<p>The practice directory is your session's own directory after the restart. When cleanup removes it, start a new session before you run a command that reads the current directory. To reset the RDR track, run <code>/conexus:tutorial rdr reset</code> from a session that started outside the practice repository.</p>
+</section>
+
+<!-- ============ 10 ============ -->
+<section class="lesson" id="l10">
+<div class="lhead"><span class="lnum">10</span><h2>If something does not work</h2></div>
+<p class="why">The problems that a real run meets are few, and each has one action.</p>
+
+<div class="see">You might say</div>
+<div class="cmd"><pre>/mcp</pre><button class="copy" type="button">Copy</button></div>
+<div class="see">What happens</div>
+<p>Choose nexus in the list and choose Reconnect. This fixes the most common problem, which is a Nexus tool that your session does not have. Setup asks for this step because the session that was running during setup does not have the Nexus tools yet.</p>
+
+<div class="tbl"><table>
+<tr><th>What you see</th><th>What to do</th></tr>
+<tr><td>Claude says a Nexus tool is not available, or a tool call fails.</td><td>Run <code>/mcp</code>, choose nexus and choose Reconnect. Then run <code>/conexus:tutorial</code> again.</td></tr>
+<tr><td>Setup seems to stop. Claude reports a stage such as build or init.</td><td>Setup runs in the background and takes several minutes. Ask Claude for the setup status, or wait until it reports that setup is done.</td></tr>
+<tr><td>Claude says <code>nx</code> is missing.</td><td>Run <code>/conexus:setup</code> and choose Local or Cloud. The tutorial stops until <code>nx</code> exists.</td></tr>
+<tr><td><code>nx doctor</code> exits with 1 or 2.</td><td>Claude shows the failing rows and stops. Fix those rows, then start the tutorial again.</td></tr>
+<tr><td>Claude Code asks permission for a command in a temporary directory.</td><td>This is expected, because the sandbox lies outside the directory where you work. Read the command and allow it.</td></tr>
+<tr><td>Claude cannot find the session id line that starts with <code>Nexus ready</code>.</td><td>Claude says so and stops. Start a new session so that the plugin prints it again.</td></tr>
+<tr><td>A lesson fails its Check.</td><td>Claude explains why and offers a retry or a skip. A skipped lesson has no <code>lesson_done:</code> line, so Claude offers it again when you continue.</td></tr>
+<tr><td>RDR lesson 1b stops and prints the restart instruction.</td><td>Your session did not start in the practice repository. Run <code>cd</code> to the practice directory, then <code>claude</code>, then <code>/conexus:tutorial rdr</code>.</td></tr>
+<tr><td>RDR lesson 1b stops because a T2 project already holds records.</td><td>Run <code>/conexus:tutorial rdr reset</code> from a session that started outside the practice repository. The track then starts again at lesson 1a with a new sandbox name.</td></tr>
+<tr><td>Claude says the progress note may be shared across your tenant.</td><td>This happens in managed cloud when your session has no named seat. Another learner's yes can count for you, and their cleanup can delete titles that you wrote.</td></tr>
+</table></div>
+</section>
+
+<!-- ============ appendix ============ -->
+<section class="lesson" id="appendix">
+<div class="lhead"><h2>Appendix: how it works underneath</h2></div>
+<p class="why">You can take the tutorial without reading any of this. Each part explains something that Claude does for you, and you can open it when a lesson makes you curious.</p>
+<div class="gloss-wrap">
+
+<details class="gloss" id="progress"><summary>The progress note</summary><div class="pad">
+<p>Claude keeps one note in T2 memory, in the project <code>tutorial</code> for the nexus track and <code>rdr-tutorial</code> for the RDR track. The title is <code>progress-</code> and your identity id when your session holds a named seat, and <code>progress</code> otherwise. The note is plain lines with one fact each:</p>
+<div class="cmd"><pre>lesson_done: <span class="ph">&lt;N&gt;</span>
+mode: local-default | local-keyed | managed-cloud
+yes: <span class="ph">&lt;MODE&gt;</span>
+session: <span class="ph">&lt;SESSION-ID&gt;</span>
+sandbox_dir: <span class="ph">&lt;TEMPORARY-FOLDER&gt;</span>/tutorial-sandbox-XXXX
+created: <span class="ph">&lt;KIND&gt;</span> <span class="ph">&lt;WHAT&gt;</span>
+next: <span class="ph">&lt;N&gt;</span></pre><button class="copy" type="button">Copy</button></div>
+<p>Claude writes a <code>created:</code> line right after a lesson makes something, before it reports the result. It writes <code>lesson_done:</code> and <code>next:</code> after it has shown the Check result. The <code>yes:</code> line records the off-machine yes of your storage mode, and Claude never writes it for a decline. The RDR track adds one <code>rdr:</code> line for each RDR number that it wrote.</p>
+<p>The RDR track restarts in a different session, which may hold a different seat or none. After the restart, Claude may find no note under the session's own title. If the session's directory starts with <code>rdr-tutorial-</code>, it then lists the project and takes the note whose last <code>sandbox_dir:</code> line equals that directory.</p>
+</div></details>
+
+<details class="gloss" id="checks"><summary>What the Check proves</summary><div class="pad">
+<p>A Check is a command whose output Claude shows before it records anything. It looks for specific output and not for a general feeling. Lesson 1 looks for exit code 0 and a <code>subagent_git</code> line with a source. Lesson 3 looks for exactly one new T1 entry tagged <code>tutorial</code>, and a second new entry fails the lesson. Lesson 7 looks for the defect in both hand-backs and for an unchanged T1.</p>
+<p>The RDR Checks look at line numbers, hashes and record fields. Lesson 3 passes when the gate record says BLOCKED, round 1, with a real hash for the draft that was committed. Lesson 4 passes when the diff has one hunk at one line.</p>
+<p>Claude does not stage or fake a failure. An expected skip, such as no identity in lessons 4 and 5, passes the Check, and Claude says which part did not apply.</p>
+</div></details>
+
+<details class="gloss" id="guards"><summary>The cleanup guards</summary><div class="pad">
+<p>Cleanup deletes only things that the note lists, and it checks each one first. A T1 entry must be tagged <code>tutorial</code>. A T2 note is deleted by its exact title and never by project. In the nexus track the title must also carry a session id from the note's own <code>session:</code> lines. A collection must carry a label from a <code>sandbox_label:</code> line. A directory must start with <code>tutorial-sandbox-</code> or <code>rdr-tutorial-</code>, lie inside your temporary folder after symbolic links are resolved, and match a <code>sandbox_dir:</code> line.</p>
+<p>Cleanup reports a line that fails its guard and skips it. It removes a worktree without a force flag. It removes a line from the note only after the delete worked or the thing was already gone.</p>
+</div></details>
+
+<details class="gloss" id="bounds"><summary>Where the tutorial may write</summary><div class="pad">
+<p>The nexus track writes to T1 entries tagged <code>tutorial</code>, T2 projects <code>tutorial</code> and <code>tutorial-scratch</code>, one T3 subject that you name, and the temporary directory. Lesson 5 also writes one board note and one answer record, and lessons 4 and 5 send mail to your own mailbox only.</p>
+<p>The RDR track writes only to the progress note, to the two T2 projects named after the sandbox, and to the sandbox directory. It writes no T3 and no tracker tasks. The one tracker command it runs is read-only. Lesson 7 declines the post-mortem and skips the reindex, because those are the two steps of the abandoned close that would touch T3.</p>
+</div></details>
+
+<details class="gloss" id="fixtures"><summary>The RDR fixtures</summary><div class="pad">
+<p>The RDR track ships a prepared draft with its planted flaw, two small programs and three recorded critiques. It also ships a second copy of the RDR for lessons 6 and 7. A recorded critique is a fixture. Claude says so when it reads one, and it never presents one as a real judgement of your draft. The copy exists because accept refuses a re-gated record without a fix check, and the free path cannot produce a fix check.</p>
+<p>The round 2 critique of lesson 5 and the round 1 critique and gate record of lesson 6 are fixtures too. They teach the verdict and the accept path. They do not show how a critic judges.</p>
+</div></details>
+
+<details class="gloss" id="paid"><summary>The paid steps of the RDR track</summary><div class="pad"><div class="tbl"><table>
+<tr><th>Step</th><th>Default on a first pass</th><th>Runs if you opt in</th></tr>
+<tr><td>Lesson 3, gate critic</td><td>Asked. A yes runs one critic.</td><td>1</td></tr>
+<tr><td>Lesson 5, fix check</td><td>Taught and not run.</td><td>3</td></tr>
+<tr><td>Lesson 5, re-gate critic</td><td>A recorded critique, labelled as a fixture.</td><td>1</td></tr>
+<tr><td>Lesson 6, planning handoff</td><td>Shown and declined.</td><td>Not offered</td></tr>
+<tr><td>Lesson 7, close</td><td>No critic, no bead gate, no post-mortem.</td><td>Not offered</td></tr>
+</table></div></div></details>
+
+<details class="gloss" id="team"><summary>Team lessons</summary><div class="pad">
+<p>A repository can carry its own lessons in <code>.nexus/tutorial/</code>, one Markdown file for each. A lesson needs the title line <code>Lesson N: Title</code> and the five headings Do, Check, Why, Undo and Deeper, in that order. Claude lists a file as skipped, with the reason, when its title or a heading is missing or out of order. It never offers a skipped file.</p>
+<p>Team lesson text belongs to your project, so it cannot change the tutorial's rules. Claude shows each command and runs it only after you say yes. A team lesson may write in your own project, and cleanup never removes those writes because the note does not list them.</p>
+</div></details>
+
+</div>
+</section>
+
+<p class="footer">Corrections are welcome in <a href="https://github.com/Hellblazer/nexus">Hellblazer/nexus</a>. The lessons themselves live in <a href="https://github.com/Hellblazer/nexus/tree/main/conexus/skills/tutorial">the tutorial skill</a>.</p>
+</main>
+</div>
+
+<script>
+(function(){
+  document.querySelectorAll(".copy").forEach(function(btn){
+    btn.addEventListener("click",function(){
+      var pre=btn.parentElement.querySelector("pre");
+      var text=pre.textContent.split("\n").map(function(l){return l.replace(/\s+#.*$/,"");}).filter(function(l){return l.trim();}).join("\n");
+      function ok(){btn.textContent="Copied";setTimeout(function(){btn.textContent="Copy";},1400);}
+      function fail(){btn.textContent="Select and copy";setTimeout(function(){btn.textContent="Copy";},2200);}
+      if(navigator.clipboard&&navigator.clipboard.writeText){navigator.clipboard.writeText(text).then(ok,fail);}else{fail();}
+    });
+  });
+})();
+</script>
+</body>
+</html>
