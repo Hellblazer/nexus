@@ -447,10 +447,10 @@ new session id; a cross-seat `/resume` that must `release` the seat the process
 holds is refused with 403, so the process keeps that seat and the hook prints a
 notice (an ephemeral identity closes with `end`, which the data credential may
 send); and the SessionStart sweep, whose `gone` route is the tenant
-credential's, ends quietly on a 403 and deletes no token file. A hook that holds the
+credential's, or a data credential's with a live identity token (Sam 2026-12-08, ask i256-gone-scope option 1), ends quietly on a 403 and deletes no token file. A hook that holds the
 data credential sends its own just-bound identity token with each `gone`, so on an engine that admits it the sweep
 records a crashed session's identity gone once its reservation has passed (a holder still inside the reservation is
-left for the next sweep); the 403 of an engine that does not is the quiet end it always was (Sam 2026-12-08, ask
+left for the next sweep); the 403 of an engine that does not is the quiet end it always was, and so is a 401 (an expired token: the bind routes ignore it, every other route refuses it) or a 409 `generation_superseded` or `identity_not_held` for the session's own token (the sweep says the token is stale, not that the credential may not record). The data credential's `gone` reaches lapsed holders only: an `unleased` holder (a Desktop seat, whose MCP server cannot renew) never lapses, so it is refused 409 `not_lapsed` and only the tenant credential records it gone (Sam's ruling covers lapsed holders only; no wider path was added) (Sam 2026-12-08, ask
 i256-gone-scope option 1).
 
 A seat is named by `NX_SEAT`, or by a `-n` that exactly matches a live seat
