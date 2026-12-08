@@ -39,6 +39,8 @@ rdr: <RDR number>
 
 One `rdr:` line for each RDR number the track wrote: `001`, and `002` for the fixture copy.
 
+The note holds one `session:` line. The restart before lesson 1b is a new session with a new id: when a write finds a `session:` line that names another id, it replaces that line with this session's id and does not add a second one. Under `rdr` this replaces the skill's rule to add the line only if it is absent. Nothing in the track reads an older id: the skill's `session:` guard applies to the `tutorial-scratch` and `threads` titles, and the track writes neither.
+
 After the restart, the session in the practice repository may hold a different seat, or none, so its title rule can miss the note that lesson 1a wrote. The fallback runs only when no note is found under this session's title and the session's working directory is a directory whose name starts with `rdr-tutorial-`. Then list project `rdr-tutorial` and take only a progress note whose last `sandbox_dir:` line equals that directory's real path (`pwd -P`). If no note matches, it is a first start, as before. From then on, read and write that note by the title it was found under. This fallback is the rdr track's own: under the nexus track the skill's title rule alone stands.
 
 ## Cost-yes lessons and skips
@@ -55,6 +57,7 @@ The track's own steps may write only inside these bounds, and each delete checks
 
 - Files: one directory whose real path lies inside the OS temporary location (symbolic links resolved), whose final name starts with `rdr-tutorial-`, and which equals a `sandbox_dir:` line in the note. No other path is deleted. The directory is removed last, after every T2 delete, because the session's own directory is the sandbox from lesson 1b on.
 - T2: the track's own steps write only to projects `rdr-tutorial` (the progress note only), `<sandbox>_rdr` and `<sandbox>`, where `<sandbox>` is the final component of the sandbox directory. The track's own titles go in `<sandbox>_rdr`: `001`, `001-research-<seq>`, `001-gate-latest`, `001-gate-critique-<date>-r<N>` and `001-fix-check-<sha>`, and the three fixture titles `002`, `002-gate-latest` and `002-gate-critique-<date>-r1`. Each delete names its exact title from a `created:` line. No lesson or cleanup deletes a whole project.
+- Commits: the track's commit steps (lessons 1b, 3, 4 and 6) use the commit message exactly as given, with no trailer: no `Co-Authored-By` line and no other line added.
 - Session: the RDR skills write into the repository their session started in, so the learner starts Claude Code in the practice repository before lesson 1b. Lesson 1a prints the restart instruction, and the first action of 1b checks it.
 - T3: the track's own steps write none. Lesson 7 declines the post-mortem offer and skips the reindex, the two steps of the Abandoned close flow that touch T3. Lessons 3 and 5 skip the gate skill's optional T3 copy of a critique, a step the track skips and not a question it asks, and research entries skip the optional catalog link.
 - Beads: none is created and the track writes nothing with `bd`. The one `bd` call is read-only: the `nx rdr preamble rdr-create` of lesson 1b runs `bd list` and may print the in-progress beads it finds. The planning handoff is declined in lesson 6, and the track does not offer the yes.

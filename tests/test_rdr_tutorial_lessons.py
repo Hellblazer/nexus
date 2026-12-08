@@ -529,3 +529,68 @@ def test_lesson_3_shows_every_gate_question_to_the_learner_and_waits_for_the_ans
     assert "you wait for the learner's own answer" in text
     assert "you never answer one in the skill's arguments" in text and "acknowledged: true" in text
     assert "When it asks whether to proceed with the unverified assumption, say yes" not in text  # the model said it for them
+
+
+# nexus-c3y18.15.13: findings F4 to F9 of the clean-account and release runs.
+
+
+def test_f4_the_note_keeps_one_session_line_and_a_restart_replaces_it() -> None:
+    # the restart is a new session; the skill's "add session: only if absent" appended a second line each time.
+    track, one_b = _track(), _lesson("1b")
+    assert "holds one `session:` line" in track
+    assert "replaces that line with this session's id" in track and "does not add a second one" in track
+    assert "the track writes neither" in track  # why nothing reads an older id under rdr
+    assert "replacing the line lesson 1a wrote" in one_b and "no second one" in one_b
+
+
+def test_f5_created_line_comes_before_the_record_and_register_and_index_row_are_left_to_rdr_create() -> None:
+    one_b = _lesson("1b")
+    step = _step(one_b, 3)
+    assert "before the skill's step that writes the T2 record `001`" in step and "not after it" in step
+    assert "REGISTER.md" in step and "index row for 001" in step
+    assert "do not copy `REGISTER.md` or add the row yourself" in step
+    assert "committed in step 5" in step
+    assert "REGISTER.md" in _section(one_b, "Check")  # the listing the Check expects holds the copied register
+    # lesson 6 expects 001's row to carry no file link, which is what rdr-create writes
+    assert "001's row does not carry one" in _lesson("6")
+
+
+def test_f6_lesson_2_adds_the_findings_one_at_a_time() -> None:
+    text = _lesson("2")
+    assert "one at a time" in text
+    assert "the second after the first is stored" in text
+    assert "never both `research_add` calls in one message" in text
+    assert "same title" in text  # the reason: a second build made first proposes the first one's title
+
+
+def test_f7_lesson_7_says_which_cleanup_steps_ask_for_a_yes() -> None:
+    step = _step(_lesson("7"), 4)
+    assert "Cleanup needs no yes from the learner" in step
+    assert "T2 deletes and the directory removal" in step and "only a `collection` delete asks one" in step
+    assert "never makes" in step and "Do not ask before it runs" in step
+
+
+@pytest.mark.parametrize("lesson_id", _IDS)
+def test_f8_every_sandbox_commit_says_to_use_the_message_with_no_trailer(lesson_id: str) -> None:
+    text = _lesson(lesson_id)
+    if "commit -m" in text:
+        assert "exactly as given, with no trailer" in text and "Co-Authored-By" in text, lesson_id
+
+
+def test_f8_the_track_bounds_say_the_same() -> None:
+    track = _track()
+    assert "exactly as given, with no trailer" in track and "Co-Authored-By" in track
+
+
+def test_f8_the_commit_lessons_are_the_four_the_pin_expects() -> None:
+    # non-vacuity for the loop above: it must examine the lessons that commit
+    assert [i for i in _IDS if "commit -m" in _lesson(i)] == ["1b", "3", "4", "6"]
+
+
+def test_f9_lesson_1a_checks_the_storage_service_and_starts_it_before_the_first_write() -> None:
+    text = _lesson("1a")
+    step = _step(text, 1)
+    assert "nx daemon service status" in step and "nx daemon service start" in step
+    assert "no live lease" in step and "still down" in step
+    assert text.index("nx daemon service start") < text.index("sandbox_dir:")  # before the note's first lines
+    assert text.index("nx daemon service start") < text.index("secrets.token_hex")  # before anything is made

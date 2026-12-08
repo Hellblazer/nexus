@@ -23,7 +23,7 @@ Research is a finding with a class and a method, written to T2 and to the RDR. E
    Users keep a greeting file in a known place. Source: assumed from the project docs; no user has been asked
    ```
 
-   For each record, the skill builds it with the `research_add` procedure, reads the title back, and writes it with `memory_put`. After each write add `created: memory <sandbox>_rdr/<title>` (the titles are `001-research-1` and `001-research-2`).
+   For each record, the skill builds it with the `research_add` procedure, reads the title back, and writes it with `memory_put`. Add the two one at a time: the second after the first is stored, and never both `research_add` calls in one message. Each build proposes the next free title from what is stored, so a build made before the first is written proposes the same title. After each write add `created: memory <sandbox>_rdr/<title>` (the titles are `001-research-1` and `001-research-2`).
 4. Add the two findings to the RDR file, in its Key Discoveries section. Use exactly the four lines below, in this order, after the last line of that section, with no blank line added. Change nothing else in the file, and do not commit it yet: the gate's findings quote line numbers that hold only for this text.
 
 ```text

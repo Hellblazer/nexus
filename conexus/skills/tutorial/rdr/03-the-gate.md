@@ -4,7 +4,7 @@
 
 The gate has three layers. Layer 1 checks the structure and Layer 2 audits the research, and both are computed, so they cost nothing. Layer 3 is a critic's judgement, one real agent run on your plan, which costs money. You choose the path. In your opening reply, show the Do, teach the Why, and ask: a yes runs the paid path, one critic run; a no runs the free path, which reads a recorded critique. Say which path ran, in every reply that follows. `<sandbox>` is the last `sandbox_dir:` line of the note, and `<rdr dir>` is the directory you read this lesson from; the fixtures are in its `fixtures` folder. Where `<sandbox>` names a T2 project or a repository name (as in `<sandbox>_rdr`), it is the final component of that path.
 
-1. Commit the draft with the research in it, by path. Without the commit, the gate record cannot name the text it judged:
+1. Commit the draft with the research in it, by path. Use the commit message exactly as given, with no trailer: no `Co-Authored-By` line and no other line added. Without the commit, the gate record cannot name the text it judged:
 
    ```text
    git -C "<sandbox>" add docs/rdr/001-where-greet-reads-its-greeting-from.md
