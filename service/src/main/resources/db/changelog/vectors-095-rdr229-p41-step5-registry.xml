@@ -1,0 +1,113 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+    RDR-229 P4.1 step 5, Phase F (bead nexus-p2m1x.35; design [53192] section 6 step 5; linda's Q2 and D8 rulings, 2026-12-06): the registry changeset. It runs at the SAME boot as step 4's
+    eleven changesets (vectors-094, which Liquibase walks first), after the drop move rdr229-p41-drop has completed, and it is the last of P4.1's schema changes: from it a collection
+    label can be reused, because the registry no longer keys on it.
+
+    WHAT IT DOES, in one transaction (SET LOCAL lock_timeout = '5s'; a lock it cannot get fails the changeset, which failOnError="false" leaves UNRECORDED, so it is retried at every boot):
+      1. DROP INDEX IF EXISTS idx_catalog_collections_live_label and catalog_collections_live_tuple_uq (catalog-053-1 and collections-001-2: both are CONTINUE changesets, so either may be
+         absent on an install; Q1: absent is fine, the next statements make the right shape either way);
+      2. CREATE UNIQUE INDEX of each, under the SAME names, over superseded_by_id IS NULL (the tuple index also lifecycle_state <> 'quarantine'). They are created BEFORE the column drops, so the
+         registry is never without a live-label or live-tuple arbiter, and the engine's ON CONFLICT upserts and its LiveLabelIndexProbe and CollectionTupleIndexProbe read the same names throughout;
+         the validated CHECK catalog_collections_superseded_by_id_check makes (superseded_by = '') and (superseded_by_id IS NULL) the same set of rows, so neither index can fail on data;
+      3. ALTER TABLE ... DROP COLUMN superseded_by RESTRICT (it takes the CHECK with it);
+      4. DROP CONSTRAINT catalog_collections_tenant_name_model_uq (vectors-030-1: it is (tenant_id, name, embedding_model), so a tombstone and a new live row of one label and model could not coexist);
+      5. DROP FUNCTION ... RESTRICT of the 44 overloads of the frozen list service/src/test/resources/rdr229/p41-step5-drop-list.tsv: the 38 name-kept and 3 no-caller functions of
+         p35b-reader-dispositions.tsv (none is called once gate 3 has latched: every caller takes its _by_id twin, and the drop move's registration requires the latch) and, D8, the three
+         taxonomy_ann_query_<dim> TEXT overloads (six arguments) that vectors-084's by-id overloads (seven) replace; TaxonomyCentroidRepository's text call is the branch before gate 3 and a
+         latched gate 3 never returns to false (the by-id overload is NOT dropped). Each statement spells the schema and the full signature, and is RESTRICT: a refusal here is a finding, never CASCADE.
+         RESTRICT looks at recorded dependencies only (views, triggers, column defaults, indexes), not at a function body, so a body that calls a dropped function is Phase H's pg_proc body test;
+      6. LAST: DROP CONSTRAINT catalog_collections_pk and ADD CONSTRAINT catalog_collections_pk PRIMARY KEY (tenant_id, collection_id) in one ALTER (collection_id is an identity column, so it is
+         NOT NULL; the registry holds hundreds of rows, so the build is a blink). The two id UNIQUEs of vectors-068 stay.
+
+    WHEN IT RUNS. One sqlCheck with onFail="CONTINUE" onError="CONTINUE": the changeset is skipped WITHOUT a databasechangelog row, and re-evaluated at every boot, until ALL of: the registry's stamp move
+    rdr229-stamp-catalog_collections, the name-key drop move rdr229-name-key-drop and the drop move rdr229-p41-drop have completed_at (RDR-246 rule 3); no foreign key references the registry's name column;
+    the registry CHECK is validated; B2: all eleven step-4 ids are recorded in public.databasechangelog (EXECUTED, RERAN or MARK_RAN) AND no step-4 table still has one of its thirteen name columns
+    (pg_attribute; the chunk family's four are covered by rdr229-p41-drop, which drops them in its on_complete, and the CONTINUE lint forbids naming those tables here). Without B2, one step-4 changeset
+    that skipped would leave a name key such as taxonomy_meta_pk (tenant_id, collection) while the registry started to accept a reused label, and a tombstone's child rows would collide with the new live
+    row's. Last: nexus.catalog_collection_tuple_duplicates_unscoped() = 0, so the id-only tuple index cannot fail to build on a duplicate live tuple.
+    OBSERVATION: where collections-001-2 never applied (a duplicate or the re-own move) this changeset creates catalog_collections_live_tuple_uq itself, and collections-001-2, still unrecorded, then fails
+    on "already exists" at every boot (failOnError="false": logged and unrecorded, harmless). That cannot happen once the re-own move has completed and no duplicate is left, which is where step 5 stands.
+
+    HELD FROM RELEASE. scripts/release-holds.txt holds this id (bead nexus-p2m1x.35) with the step-4 ids: an engine that still reads superseded_by, the name key or a dropped function fails once it is gone.
+    ROLLBACK. Re-adds the column only (values lost). The name key, the name-model UNIQUE, the old indexes and the 44 functions come back from a point-in-time restore; once a label is reused the name key
+    cannot be re-added at all (design step 5, "Rollback").
+
+    LOCK DISCIPLINE. ACCESS EXCLUSIVE on the registry for a few statements of catalog-sized work (hundreds of rows), bounded by the 5 s lock_timeout; the function drops take the functions' own pg_proc rows.
+    The CONTINUE lint (tests/test_changelog_continue_precondition_chunks_lint.py) refuses a chunk-family, leaf, partition_ or pci_ name in a CONTINUE changeset: none is named here (the function names are not table names).
+    The chunk family leaves its relation to the registry's name only through the drop move; the chunk family's foreign keys point at the id UNIQUEs, which this changeset leaves alone.
+    Numbering: vectors-095 is the next free number after vectors-094 (Phase E).
+-->
+<databaseChangeLog
+    xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+    xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+        http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-4.4.xsd">
+
+    <changeSet id="rdr229-p41-step5-catalog_collections" author="nexus-p2m1x.35" failOnError="false">
+        <preConditions onFail="CONTINUE" onError="CONTINUE" onFailMessage="rdr229-p41-step5-catalog_collections skipped: a precondition does not hold yet (stamp, name-key and drop moves, name foreign keys, registry CHECK, the eleven step-4 changesets and their columns, duplicate live tuples); retried at every boot">
+            <sqlCheck expectedResult="1">SELECT CASE WHEN EXISTS (SELECT 1 FROM nexus.data_moves WHERE label = 'rdr229-stamp-catalog_collections' AND completed_at IS NOT NULL) AND EXISTS (SELECT 1 FROM nexus.data_moves WHERE label = 'rdr229-name-key-drop' AND completed_at IS NOT NULL) AND EXISTS (SELECT 1 FROM nexus.data_moves WHERE label = 'rdr229-p41-drop' AND completed_at IS NOT NULL) AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_constraint k JOIN pg_catalog.pg_attribute a ON a.attrelid = k.confrelid AND a.attnum = ANY (k.confkey) WHERE k.contype = 'f' AND k.confrelid = to_regclass('nexus.catalog_collections') AND a.attname = 'name') AND EXISTS (SELECT 1 FROM pg_catalog.pg_constraint WHERE conrelid = to_regclass('nexus.catalog_collections') AND conname = 'catalog_collections_superseded_by_id_check' AND convalidated) AND (SELECT count(DISTINCT id) FROM public.databasechangelog WHERE id IN ('rdr229-p41-step4-taxonomy_centroids', 'rdr229-p41-step4-document_aspects', 'rdr229-p41-step4-topics', 'rdr229-p41-step4-taxonomy_meta', 'rdr229-p41-step4-document_highlights', 'rdr229-p41-step4-canary_query_ring', 'rdr229-p41-step4-aspect_extraction_queue', 'rdr229-p41-step4-catalog_documents', 'rdr229-p41-step4-chash_remap', 'rdr229-p41-step4-pdf_pipeline', 'rdr229-p41-step4-reembed_jobs') AND exectype IN ('EXECUTED', 'RERAN', 'MARK_RAN')) = 11 AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_attribute a JOIN pg_catalog.pg_class c ON c.oid = a.attrelid JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'nexus' AND a.attnum &gt; 0 AND NOT a.attisdropped AND (c.relname, a.attname) IN (('taxonomy_centroids', 'collection'), ('document_aspects', 'collection'), ('topics', 'collection'), ('taxonomy_meta', 'collection'), ('document_highlights', 'collection'), ('canary_query_ring', 'collection'), ('aspect_extraction_queue', 'collection'), ('catalog_documents', 'physical_collection'), ('chash_remap', 'source_collection'), ('chash_remap', 'target_collection'), ('pdf_pipeline', 'collection'), ('reembed_jobs', 'source_collection'), ('reembed_jobs', 'target_collection'))) AND nexus.catalog_collection_tuple_duplicates_unscoped() = 0 THEN 1 ELSE 0 END</sqlCheck>
+        </preConditions>
+        <comment>nexus.catalog_collections: the id-only live-label and live-tuple indexes, superseded_by and the name-model UNIQUE dropped, the 44 name-path functions dropped, the primary key moved to (tenant_id, collection_id) (RDR-229 P4.1 step 5, Phase F, nexus-p2m1x.35). Guarded by a precondition with onFail="CONTINUE" onError="CONTINUE": the stamp, name-key drop and P4.1 drop moves have completed, no foreign key references the registry's name, the registry CHECK is validated, all eleven step-4 changesets are recorded and none of the thirteen name columns they drop remains, and no live tuple is duplicated. A skip records nothing and is retried at every boot. DATA EFFECT: none on a row; the registry accepts a tombstone and a live row of one label. Irreversible but by point-in-time restore. Held from release (scripts/release-holds.txt).</comment>
+        <sql splitStatements="true" stripComments="false">
+SET LOCAL lock_timeout = '5s';
+DROP INDEX IF EXISTS nexus.idx_catalog_collections_live_label;
+DROP INDEX IF EXISTS nexus.catalog_collections_live_tuple_uq;
+CREATE UNIQUE INDEX idx_catalog_collections_live_label ON nexus.catalog_collections (tenant_id, name) WHERE superseded_by_id IS NULL;
+CREATE UNIQUE INDEX catalog_collections_live_tuple_uq ON nexus.catalog_collections (tenant_id, content_type, owner_id, embedding_model, model_version) WHERE superseded_by_id IS NULL AND lifecycle_state &lt;&gt; 'quarantine';
+ALTER TABLE nexus.catalog_collections DROP COLUMN IF EXISTS superseded_by RESTRICT;
+ALTER TABLE nexus.catalog_collections DROP CONSTRAINT IF EXISTS catalog_collections_tenant_name_model_uq;
+DROP FUNCTION IF EXISTS nexus.chunk_live_owners(text, text, bytea) RESTRICT;
+DROP FUNCTION IF EXISTS nexus.hybrid_search_1024(nexus.vector, text, text[], jsonb, integer, boolean) RESTRICT;
+DROP FUNCTION IF EXISTS nexus.hybrid_search_384(nexus.vector, text, text[], jsonb, integer, boolean) RESTRICT;
+DROP FUNCTION IF EXISTS nexus.hybrid_search_768(nexus.vector, text, text[], jsonb, integer, boolean) RESTRICT;
+DROP FUNCTION IF EXISTS nexus.manifest_qualifying_hits(text[], jsonb, text, jsonb, text, integer, text, text, text, boolean) RESTRICT;
+DROP FUNCTION IF EXISTS nexus.manifest_search_1024(nexus.vector, text, bytea[], text[], jsonb, text, jsonb, text, integer, text, text, boolean) RESTRICT;
+DROP FUNCTION IF EXISTS nexus.manifest_search_384(nexus.vector, text, bytea[], text[], jsonb, text, jsonb, text, integer, text, text, boolean) RESTRICT;
+DROP FUNCTION IF EXISTS nexus.manifest_search_768(nexus.vector, text, bytea[], text[], jsonb, text, jsonb, text, integer, text, text, boolean) RESTRICT;
+DROP FUNCTION IF EXISTS nexus.plain_search_1024(nexus.vector, text[], jsonb, text, integer, text, text, boolean) RESTRICT;
+DROP FUNCTION IF EXISTS nexus.plain_search_384(nexus.vector, text[], jsonb, text, integer, text, text, boolean) RESTRICT;
+DROP FUNCTION IF EXISTS nexus.plain_search_768(nexus.vector, text[], jsonb, text, integer, text, text, boolean) RESTRICT;
+DROP FUNCTION IF EXISTS nexus.search_aspect_scoped_1024(nexus.vector, text[], text, text, double precision, jsonb, jsonb, text, integer, text, text, boolean) RESTRICT;
+DROP FUNCTION IF EXISTS nexus.search_aspect_scoped_384(nexus.vector, text[], text, text, double precision, jsonb, jsonb, text, integer, text, text, boolean) RESTRICT;
+DROP FUNCTION IF EXISTS nexus.search_aspect_scoped_768(nexus.vector, text[], text, text, double precision, jsonb, jsonb, text, integer, text, text, boolean) RESTRICT;
+DROP FUNCTION IF EXISTS nexus.search_graph_hop_1024(nexus.vector, text[], text[], text, integer, text, jsonb, jsonb, text, integer, text, text, boolean) RESTRICT;
+DROP FUNCTION IF EXISTS nexus.search_graph_hop_384(nexus.vector, text[], text[], text, integer, text, jsonb, jsonb, text, integer, text, text, boolean) RESTRICT;
+DROP FUNCTION IF EXISTS nexus.search_graph_hop_768(nexus.vector, text[], text[], text, integer, text, jsonb, jsonb, text, integer, text, text, boolean) RESTRICT;
+DROP FUNCTION IF EXISTS nexus.search_metadata_scoped_1024(nexus.vector, text[], text, text, integer, text, text, jsonb, jsonb, text, integer, text, text, boolean) RESTRICT;
+DROP FUNCTION IF EXISTS nexus.search_metadata_scoped_384(nexus.vector, text[], text, text, integer, text, text, jsonb, jsonb, text, integer, text, text, boolean) RESTRICT;
+DROP FUNCTION IF EXISTS nexus.search_metadata_scoped_768(nexus.vector, text[], text, text, integer, text, text, jsonb, jsonb, text, integer, text, text, boolean) RESTRICT;
+DROP FUNCTION IF EXISTS nexus.search_topic_scoped_1024(nexus.vector, text, text, integer, text, text, boolean) RESTRICT;
+DROP FUNCTION IF EXISTS nexus.search_topic_scoped_384(nexus.vector, text, text, integer, text, text, boolean) RESTRICT;
+DROP FUNCTION IF EXISTS nexus.search_topic_scoped_768(nexus.vector, text, text, integer, text, text, boolean) RESTRICT;
+DROP FUNCTION IF EXISTS nexus.search_topic_set_1024(nexus.vector, bigint[], text, integer, text, text, boolean) RESTRICT;
+DROP FUNCTION IF EXISTS nexus.search_topic_set_384(nexus.vector, bigint[], text, integer, text, text, boolean) RESTRICT;
+DROP FUNCTION IF EXISTS nexus.search_topic_set_768(nexus.vector, bigint[], text, integer, text, text, boolean) RESTRICT;
+DROP FUNCTION IF EXISTS nexus.taxonomy_ann_query_1024(nexus.vector, text, boolean, integer, text, text) RESTRICT;
+DROP FUNCTION IF EXISTS nexus.taxonomy_ann_query_384(nexus.vector, text, boolean, integer, text, text) RESTRICT;
+DROP FUNCTION IF EXISTS nexus.taxonomy_ann_query_768(nexus.vector, text, boolean, integer, text, text) RESTRICT;
+DROP FUNCTION IF EXISTS nexus.text_gate_probe_1024(text, text[], jsonb, text, integer, text, text) RESTRICT;
+DROP FUNCTION IF EXISTS nexus.text_gate_probe_384(text, text[], jsonb, text, integer, text, text) RESTRICT;
+DROP FUNCTION IF EXISTS nexus.text_gate_probe_768(text, text[], jsonb, text, integer, text, text) RESTRICT;
+DROP FUNCTION IF EXISTS nexus.text_gate_probe_by_collection_1024(text, text[], jsonb, text, integer, text, text) RESTRICT;
+DROP FUNCTION IF EXISTS nexus.text_gate_probe_by_collection_384(text, text[], jsonb, text, integer, text, text) RESTRICT;
+DROP FUNCTION IF EXISTS nexus.text_gate_probe_by_collection_768(text, text[], jsonb, text, integer, text, text) RESTRICT;
+DROP FUNCTION IF EXISTS nexus.text_gated_search_allowed_1024(nexus.vector, text, bytea[], text[], jsonb, text, integer, text, text, boolean) RESTRICT;
+DROP FUNCTION IF EXISTS nexus.text_gated_search_allowed_384(nexus.vector, text, bytea[], text[], jsonb, text, integer, text, text, boolean) RESTRICT;
+DROP FUNCTION IF EXISTS nexus.text_gated_search_allowed_768(nexus.vector, text, bytea[], text[], jsonb, text, integer, text, text, boolean) RESTRICT;
+DROP FUNCTION IF EXISTS nexus.text_gated_search_by_chash_1024(nexus.vector, bytea[], text[], jsonb, text, integer, text, text, boolean) RESTRICT;
+DROP FUNCTION IF EXISTS nexus.text_gated_search_by_chash_384(nexus.vector, bytea[], text[], jsonb, text, integer, text, text, boolean) RESTRICT;
+DROP FUNCTION IF EXISTS nexus.text_gated_search_by_chash_768(nexus.vector, bytea[], text[], jsonb, text, integer, text, text, boolean) RESTRICT;
+DROP FUNCTION IF EXISTS nexus.text_gated_search_hnsw_first_1024(nexus.vector, text, text[], jsonb, text, integer, text, text, boolean) RESTRICT;
+DROP FUNCTION IF EXISTS nexus.text_gated_search_hnsw_first_384(nexus.vector, text, text[], jsonb, text, integer, text, text, boolean) RESTRICT;
+DROP FUNCTION IF EXISTS nexus.text_gated_search_hnsw_first_768(nexus.vector, text, text[], jsonb, text, integer, text, text, boolean) RESTRICT;
+ALTER TABLE nexus.catalog_collections DROP CONSTRAINT catalog_collections_pk, ADD CONSTRAINT catalog_collections_pk PRIMARY KEY (tenant_id, collection_id);
+        </sql>
+        <rollback>
+            <sql splitStatements="true">
+ALTER TABLE nexus.catalog_collections ADD COLUMN IF NOT EXISTS superseded_by text NOT NULL DEFAULT '';
+            </sql>
+        </rollback>
+    </changeSet>
+
+</databaseChangeLog>

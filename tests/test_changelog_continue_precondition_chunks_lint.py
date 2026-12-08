@@ -237,6 +237,11 @@ _CONTINUE_ALLOWLIST: dict[tuple[str, str], str] = {
     ("vectors-094-rdr229-p41-step4-continue.xml", "rdr229-p41-step4-pdf_pipeline"): "pdf_pipeline name column drop (RDR-229 P4.1 step 4)",
     # RDR-229 P4.1 step 4 (Phase E, nexus-p2m1x.35): SET LOCAL lock_timeout = '5s', DROP TRIGGER and DROP FUNCTION of the table's own W-B pair, then DROP COLUMN RESTRICT; ACCESS EXCLUSIVE on that one table for the two column drops, the wait for that lock bounded by the 5 s lock_timeout (which bounds no build). The precondition reads data_moves (the stamp, the drop move and rdr229-reembed-source-model), pg_index and pg_constraint only. The body names no chunk table, leaf, partition helper or builder object, and no table with a foreign key into nexus.chunks.
     ("vectors-094-rdr229-p41-step4-continue.xml", "rdr229-p41-step4-reembed_jobs"): "reembed_jobs name column drops (RDR-229 P4.1 step 4)",
+    # RDR-229 P4.1 step 5 (Phase F, nexus-p2m1x.35): SET LOCAL lock_timeout = '5s', then on nexus.catalog_collections only: DROP INDEX and CREATE UNIQUE INDEX of the live-label and live-tuple indexes (SHARE for one build of a registry of hundreds of rows),
+    # DROP COLUMN superseded_by and two DROP/ADD CONSTRAINTs (ACCESS EXCLUSIVE, held for milliseconds, the wait bounded by the 5 s lock_timeout), and 44 DROP FUNCTION ... RESTRICT (the functions' own pg_proc rows, no table lock). catalog_collections holds no foreign key
+    # into nexus.chunks (the keys run the other way, onto the id UNIQUEs this changeset leaves alone), and a CREATE INDEX CONCURRENTLY on a chunk leaf holds no lock on the registry. The precondition reads nexus.data_moves, public.databasechangelog, pg_constraint, pg_attribute and
+    # the registry's duplicate counter (ACCESS SHARE) and names no chunk table, leaf, partition helper or builder object: the chunk family's four name columns are covered by rdr229-p41-drop, which drops them in its on_complete.
+    ("vectors-095-rdr229-p41-step5-registry.xml", "rdr229-p41-step5-catalog_collections"): "registry id-only indexes, column, key and name-path functions (RDR-229 P4.1 step 5)",
 }
 
 # The one statement shape exempt from the foreign-key-table rule (see the module docstring), matched on the NORMALISED text.

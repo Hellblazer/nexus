@@ -88,6 +88,8 @@ _STEP4_TABLES = ("taxonomy_centroids", "document_aspects", "topics", "taxonomy_m
                  "aspect_extraction_queue", "catalog_documents", "chash_remap", "pdf_pipeline", "reembed_jobs")
 _STEP4_IDS = tuple(f"rdr229-p41-step4-{t}" for t in _STEP4_TABLES)
 _STEP4_FILE = "vectors-094-rdr229-p41-step4-continue.xml"
+_STEP5_ID = "rdr229-p41-step5-catalog_collections"   # Phase F (nexus-p2m1x.35): the registry changeset, held with the step-4 ids
+_STEP5_FILE = "vectors-095-rdr229-p41-step5-registry.xml"
 
 
 def test_this_repos_holds_file_parses_and_holds_only_what_it_names() -> None:
@@ -100,33 +102,35 @@ def test_this_repos_holds_file_parses_and_holds_only_what_it_names() -> None:
     # The eleven step-4 changesets (RDR-229 P4.1 Phase E, nexus-p2m1x.35) are held until P4.1 is armed and released as one: each drops
     # a name column an engine older than the P4.1 readers still reads, so a tag cut before that must not carry them.
     held = crh.check(REPO)
-    assert sorted(h.changeset for h in held) == sorted(_STEP4_IDS), held
+    assert sorted(h.changeset for h in held) == sorted((*_STEP4_IDS, _STEP5_ID)), held
     assert {h.bead for h in held} == {"nexus-p2m1x.35"}
-    assert {Path(h.file).name for h in held} == {_STEP4_FILE}, held
+    assert {Path(h.file).name for h in held} == {_STEP4_FILE, _STEP5_FILE}, held
     assert all(h.reason.strip() for h in held)
+    assert {Path(h.file).name for h in held if h.changeset in _STEP4_IDS} == {_STEP4_FILE}
+    assert {Path(h.file).name for h in held if h.changeset == _STEP5_ID} == {_STEP5_FILE}
     assert any(h[0] == f"const:{_PRESENT_FILE}:PRESENT=true" for h in crh._read_holds(REPO)), "the PRESENT hold line must stay until Sam lifts it"
 
 
-@pytest.mark.parametrize("cid", _STEP4_IDS)
-def test_a_tree_carrying_a_step4_changeset_is_refused_by_its_own_line(tmp_path: Path, cid: str) -> None:
-    real = (REPO / "service" / "src" / "main" / "resources" / "db" / "changelog" / _STEP4_FILE).read_text()
-    assert f'id="{cid}"' in real, f"{cid} is defined in {_STEP4_FILE}"
+@pytest.mark.parametrize("cid,file", [*((c, _STEP4_FILE) for c in _STEP4_IDS), (_STEP5_ID, _STEP5_FILE)])
+def test_a_tree_carrying_a_step4_or_step5_changeset_is_refused_by_its_own_line(tmp_path: Path, cid: str, file: str) -> None:
+    real = (REPO / "service" / "src" / "main" / "resources" / "db" / "changelog" / file).read_text()
+    assert f'id="{cid}"' in real, f"{cid} is defined in {file}"
     line = next(ln for ln in (REPO / "scripts" / "release-holds.txt").read_text().splitlines() if ln.startswith(cid + " "))
     (tmp_path / "held").mkdir()
-    held = _tree(tmp_path / "held", line + "\n", {_STEP4_FILE: real})
+    held = _tree(tmp_path / "held", line + "\n", {file: real})
     r = subprocess.run([sys.executable, str(SCRIPT), "--root", str(held)], capture_output=True, text=True)
     assert r.returncode == 1, r.stdout + r.stderr
     assert f"RELEASE_HOLD {cid} " in r.stdout and "nexus-p2m1x.35" in r.stdout
     (tmp_path / "clear").mkdir()
-    clear = _tree(tmp_path / "clear", "# its line deleted\n", {_STEP4_FILE: real})
+    clear = _tree(tmp_path / "clear", "# its line deleted\n", {file: real})
     r = subprocess.run([sys.executable, str(SCRIPT), "--root", str(clear)], capture_output=True, text=True)
     assert r.returncode == 0, r.stdout + r.stderr
 
 
-def test_the_repo_itself_is_refused_naming_all_eleven() -> None:
+def test_the_repo_itself_is_refused_naming_all_eleven_and_the_registry_changeset() -> None:
     r = subprocess.run([sys.executable, str(SCRIPT), "--root", str(REPO)], capture_output=True, text=True)
     assert r.returncode == 1, r.stdout + r.stderr
-    assert sorted(ln.split()[1] for ln in r.stdout.splitlines() if ln.startswith("RELEASE_HOLD ")) == sorted(_STEP4_IDS)
+    assert sorted(ln.split()[1] for ln in r.stdout.splitlines() if ln.startswith("RELEASE_HOLD ")) == sorted((*_STEP4_IDS, _STEP5_ID))
 
 
 def test_a_changeset_mentioned_only_in_an_xml_comment_is_not_defined(tmp_path: Path) -> None:

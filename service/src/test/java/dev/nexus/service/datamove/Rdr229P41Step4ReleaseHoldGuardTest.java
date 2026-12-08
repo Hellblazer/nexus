@@ -55,6 +55,18 @@ class Rdr229P41Step4ReleaseHoldGuardTest {
     void theGuardReadsTheHoldsTheWayTheCheckerDoes() {
         assertThat(heldIds(List.of("# comment", "", "const:a/B.java:PRESENT=true bead why", "rdr229-p41-step4-topics nexus-p2m1x.35 why", "vectors-093-1 bead why")))
             .containsExactly("rdr229-p41-step4-topics", "vectors-093-1");
-        assertThat(Rdr229P41Step4FullWalkIntegrationTest.FUNCTION_ALLOWANCE).as("non-vacuity: the reader pin has rows").isNotEmpty();
+        // step 5 (Phase F) drops the six overloads the pin named, and their rows left the file with them: the frozen step-5 list carries them
+        assertThat(Rdr229P41Step4FullWalkIntegrationTest.FUNCTION_ALLOWANCE).as("step 5 dropped the six functions the pin named: no row is left in the pin file").isEmpty();
+        assertThat(P41Step5Support.dropList().stream().filter(o -> o.source().equals("step4")).toList()).as("non-vacuity: the six are on the step-5 drop list").hasSize(6);
+    }
+
+    /** Step 5 is held with step 4: the same hold-lift commit flips REPORT_MODE and deletes the step-5 line. */
+    @Test
+    void whileTheReaderPinIsInReportModeTheStep5ChangesetIsHeldToo() throws IOException {
+        List<String> held = heldIds(Files.readAllLines(HOLDS));
+        assertThat(held).as("non-vacuity: the holds file was read").isNotEmpty();
+        if (Rdr229P41Step4FullWalkIntegrationTest.REPORT_MODE) {
+            assertThat(held).as("step 5 (vectors-095) is held with step 4 until the hold-lift commit").contains(P41Step5Support.STEP5_ID);
+        }
     }
 }

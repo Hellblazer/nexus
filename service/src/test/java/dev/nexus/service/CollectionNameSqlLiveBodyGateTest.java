@@ -175,23 +175,16 @@ class CollectionNameSqlLiveBodyGateTest {
     // nexus.data_moves by label equality and parse no collection name.
     // 188 -> 177: nexus-p2m1x.35 (RDR-229 P4.1 step 4, Phase E), vectors-094 drops eleven of the <table>_name_from_id functions with their tables'
     // name columns (the four whose tables the other phases handle stay); they parsed no name, so the census is unchanged.
-    static final int LIVE_FUNCTIONS_PIN = 177;
+    // 177 -> 133: nexus-p2m1x.35 (RDR-229 P4.1 step 5, Phase F), vectors-095 drops the 44 name-path overloads (41 name-kept and no-caller functions, the three
+    // taxonomy_ann_query text overloads of D8); the by-id taxonomy_ann_query overloads, the _by_id twins and every other function stay. They parsed no name, so the
+    // census is unchanged.
+    static final int LIVE_FUNCTIONS_PIN = 133;
 
     /**
-     * The only live overloads: vectors-084's by-id taxonomy_ann_query_<dim> (a trailing {@code p_collection_id bigint}, the form A plan fix)
-     * beside vectors-078-9..11's text-signature ones, which stay unused until P4.1 drops them (nexus-p2m1x.35). Any other name with two
-     * live signatures still fails the gate: it means a DROP or a CREATE was not matched, or a real overload arrived (then add it here).
+     * The live overloads: none since vectors-095 (RDR-229 P4.1 step 5) dropped the text-signature taxonomy_ann_query_<dim> (D8) that stood beside vectors-084's
+     * by-id ones. Any name with two live signatures fails the gate: it means a DROP or a CREATE was not matched, or a real overload arrived (then add it here).
      */
-    static final Map<String, List<String>> ALLOWED_OVERLOADS = Map.of(
-        "nexus.taxonomy_ann_query_384", List.of(
-            "(vector,text,boolean,integer,text,text)@vectors-078-rdr229-p35b-readers-continue.xml",
-            "(vector,text,boolean,integer,text,text,bigint)@vectors-084-rdr229-ann-query-by-id.xml"),
-        "nexus.taxonomy_ann_query_768", List.of(
-            "(vector,text,boolean,integer,text,text)@vectors-078-rdr229-p35b-readers-continue.xml",
-            "(vector,text,boolean,integer,text,text,bigint)@vectors-084-rdr229-ann-query-by-id.xml"),
-        "nexus.taxonomy_ann_query_1024", List.of(
-            "(vector,text,boolean,integer,text,text)@vectors-078-rdr229-p35b-readers-continue.xml",
-            "(vector,text,boolean,integer,text,text,bigint)@vectors-084-rdr229-ann-query-by-id.xml"));
+    static final Map<String, List<String>> ALLOWED_OVERLOADS = Map.of();
 
     // ── model ───────────────────────────────────────────────────────────
 

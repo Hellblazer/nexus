@@ -7,7 +7,11 @@
 -- owner, an orphan past its grace, a quarantine sibling, a deliberately contradictory registry row) builds it in ONE place,
 -- which breaks in the commit that changes the schema, instead of in a hand-kept INSERT that stays green until a release.
 --
--- Follows the schema through changeset rdr229-p41-step4-reembed_jobs (the last changeset before the grants blocks of db.changelog-master.xml; it is the last of
+-- Follows the schema through changeset rdr229-p41-step5-catalog_collections (the last changeset before the grants blocks of db.changelog-master.xml; vectors-095's one
+-- step-5 changeset, RDR-229 P4.1 Phase F, nexus-p2m1x.35: it re-creates the registry's live-label and live-tuple indexes over superseded_by_id IS NULL, drops superseded_by, the
+-- name-model UNIQUE and 44 name-path functions and moves the primary key to (tenant_id, collection_id), behind a CONTINUE precondition that waits for the drop move and for
+-- the eleven step-4 changesets, so on the head schema this file is loaded against it is skipped and the registry is as it was: this file writes superseded_by beside superseded_by_id;
+-- before it, rdr229-p41-step4-reembed_jobs is the last of
 -- vectors-094's eleven step-4 changesets, RDR-229 P4.1 Phase E, nexus-p2m1x.35: each drops a table's collection name column(s) and its W-B trigger, behind a
 -- CONTINUE precondition that waits for the drop move rdr229-p41-drop, so on the head schema this file is loaded against they are skipped and every column
 -- below that they would drop is still there; the file keeps writing the names beside the ids, and a store those changesets have shaped needs the file's name

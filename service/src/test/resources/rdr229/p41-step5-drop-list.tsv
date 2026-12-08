@@ -1,0 +1,52 @@
+# RDR-229 P4.1 step 5 (nexus-p2m1x.35, Phase F): the frozen drop list of vectors-095-rdr229-p41-step5-registry.xml, one row per overload: 44 in all.
+# Machine readable: function identity (name, then the argument TYPES as pg_get_function_identity_arguments prints them without the parameter names), a TAB, the source.
+# Source: step4 (the six name-kept search_topic overloads Rdr229P41Step4FullWalkIntegrationTest's pin named, "dropped at step 5"), recompile (the other 35 of the 41
+# name-kept and no-caller rows of p35b-reader-dispositions.tsv that fail on the store the real drop leaves, P41-R's allowance), d8 (linda's D8 ruling 2026-12-06: the three
+# taxonomy_ann_query_<dim> TEXT overloads, whose six-argument signature the by-id seven-argument overloads of vectors-084 replace; TaxonomyCentroidRepository's text call is
+# reached only before gate 3 latches, and a latched gate 3 never returns to false).
+# Rdr229P41Step5FunctionDropPinTest compares vectors-095's DROP FUNCTION statements with this file both ways, and the file with the dispositions both ways.
+# When P41-R's p41-recompile-allowance.tsv (branch feature/nexus-p2m1x.35-p41-recompile) reaches this tree, the pin also reads it: every row that says "dropped by step 5" must be here.
+chunk_live_owners(text, text, bytea)	recompile
+hybrid_search_1024(nexus.vector, text, text[], jsonb, integer, boolean)	recompile
+hybrid_search_384(nexus.vector, text, text[], jsonb, integer, boolean)	recompile
+hybrid_search_768(nexus.vector, text, text[], jsonb, integer, boolean)	recompile
+manifest_qualifying_hits(text[], jsonb, text, jsonb, text, integer, text, text, text, boolean)	recompile
+manifest_search_1024(nexus.vector, text, bytea[], text[], jsonb, text, jsonb, text, integer, text, text, boolean)	recompile
+manifest_search_384(nexus.vector, text, bytea[], text[], jsonb, text, jsonb, text, integer, text, text, boolean)	recompile
+manifest_search_768(nexus.vector, text, bytea[], text[], jsonb, text, jsonb, text, integer, text, text, boolean)	recompile
+plain_search_1024(nexus.vector, text[], jsonb, text, integer, text, text, boolean)	recompile
+plain_search_384(nexus.vector, text[], jsonb, text, integer, text, text, boolean)	recompile
+plain_search_768(nexus.vector, text[], jsonb, text, integer, text, text, boolean)	recompile
+search_aspect_scoped_1024(nexus.vector, text[], text, text, double precision, jsonb, jsonb, text, integer, text, text, boolean)	recompile
+search_aspect_scoped_384(nexus.vector, text[], text, text, double precision, jsonb, jsonb, text, integer, text, text, boolean)	recompile
+search_aspect_scoped_768(nexus.vector, text[], text, text, double precision, jsonb, jsonb, text, integer, text, text, boolean)	recompile
+search_graph_hop_1024(nexus.vector, text[], text[], text, integer, text, jsonb, jsonb, text, integer, text, text, boolean)	recompile
+search_graph_hop_384(nexus.vector, text[], text[], text, integer, text, jsonb, jsonb, text, integer, text, text, boolean)	recompile
+search_graph_hop_768(nexus.vector, text[], text[], text, integer, text, jsonb, jsonb, text, integer, text, text, boolean)	recompile
+search_metadata_scoped_1024(nexus.vector, text[], text, text, integer, text, text, jsonb, jsonb, text, integer, text, text, boolean)	recompile
+search_metadata_scoped_384(nexus.vector, text[], text, text, integer, text, text, jsonb, jsonb, text, integer, text, text, boolean)	recompile
+search_metadata_scoped_768(nexus.vector, text[], text, text, integer, text, text, jsonb, jsonb, text, integer, text, text, boolean)	recompile
+search_topic_scoped_1024(nexus.vector, text, text, integer, text, text, boolean)	step4
+search_topic_scoped_384(nexus.vector, text, text, integer, text, text, boolean)	step4
+search_topic_scoped_768(nexus.vector, text, text, integer, text, text, boolean)	step4
+search_topic_set_1024(nexus.vector, bigint[], text, integer, text, text, boolean)	step4
+search_topic_set_384(nexus.vector, bigint[], text, integer, text, text, boolean)	step4
+search_topic_set_768(nexus.vector, bigint[], text, integer, text, text, boolean)	step4
+taxonomy_ann_query_1024(nexus.vector, text, boolean, integer, text, text)	d8
+taxonomy_ann_query_384(nexus.vector, text, boolean, integer, text, text)	d8
+taxonomy_ann_query_768(nexus.vector, text, boolean, integer, text, text)	d8
+text_gate_probe_1024(text, text[], jsonb, text, integer, text, text)	recompile
+text_gate_probe_384(text, text[], jsonb, text, integer, text, text)	recompile
+text_gate_probe_768(text, text[], jsonb, text, integer, text, text)	recompile
+text_gate_probe_by_collection_1024(text, text[], jsonb, text, integer, text, text)	recompile
+text_gate_probe_by_collection_384(text, text[], jsonb, text, integer, text, text)	recompile
+text_gate_probe_by_collection_768(text, text[], jsonb, text, integer, text, text)	recompile
+text_gated_search_allowed_1024(nexus.vector, text, bytea[], text[], jsonb, text, integer, text, text, boolean)	recompile
+text_gated_search_allowed_384(nexus.vector, text, bytea[], text[], jsonb, text, integer, text, text, boolean)	recompile
+text_gated_search_allowed_768(nexus.vector, text, bytea[], text[], jsonb, text, integer, text, text, boolean)	recompile
+text_gated_search_by_chash_1024(nexus.vector, bytea[], text[], jsonb, text, integer, text, text, boolean)	recompile
+text_gated_search_by_chash_384(nexus.vector, bytea[], text[], jsonb, text, integer, text, text, boolean)	recompile
+text_gated_search_by_chash_768(nexus.vector, bytea[], text[], jsonb, text, integer, text, text, boolean)	recompile
+text_gated_search_hnsw_first_1024(nexus.vector, text, text[], jsonb, text, integer, text, text, boolean)	recompile
+text_gated_search_hnsw_first_384(nexus.vector, text, text[], jsonb, text, integer, text, text, boolean)	recompile
+text_gated_search_hnsw_first_768(nexus.vector, text, text[], jsonb, text, integer, text, text, boolean)	recompile

@@ -748,12 +748,15 @@ class Rdr229P41Step4FullWalkIntegrationTest {
             CompletionCheck.LatchWriter.NONE, P35bChangesets.resource(), P41RestartChangesets.resource(), Instant.EPOCH);
     }
 
+    /** The drop move and the name-key drop move, both complete: step 4's preconditions need the first, step 5's (vectors-095, same boot) both. */
     private void plantTheCompletedDropMove() {
-        r.insertInto(DATA_MOVES).set(DATA_MOVES.LABEL, DROP).set(DATA_MOVES.TEMPLATE, "the template text of a move")
-            .set(DATA_MOVES.DRIVING_SCHEMA, "nexus").set(DATA_MOVES.DRIVING_TABLE, "chunks").set(DATA_MOVES.CHUNK_SIZE, 1000)
-            .set(DATA_MOVES.SLEEP_MS, 50).set(DATA_MOVES.STATEMENT_TIMEOUT_MS, 1400)
-            .set(DATA_MOVES.VERIFICATION, "the verification query of a move").set(DATA_MOVES.CHANGESET_ID, "engine:" + DROP + ":test")
-            .set(DATA_MOVES.COMPLETED_AT, OffsetDateTime.now()).execute();
+        for (String label : List.of(DROP, "rdr229-name-key-drop")) {
+            r.insertInto(DATA_MOVES).set(DATA_MOVES.LABEL, label).set(DATA_MOVES.TEMPLATE, "the template text of a move")
+                .set(DATA_MOVES.DRIVING_SCHEMA, "nexus").set(DATA_MOVES.DRIVING_TABLE, "chunks").set(DATA_MOVES.CHUNK_SIZE, 1000)
+                .set(DATA_MOVES.SLEEP_MS, 50).set(DATA_MOVES.STATEMENT_TIMEOUT_MS, 1400)
+                .set(DATA_MOVES.VERIFICATION, "the verification query of a move").set(DATA_MOVES.CHANGESET_ID, "engine:" + label + ":test")
+                .set(DATA_MOVES.COMPLETED_AT, OffsetDateTime.now()).execute();
+        }
     }
 
     private void migrate() throws Exception {
