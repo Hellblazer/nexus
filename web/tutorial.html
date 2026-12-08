@@ -339,7 +339,6 @@ doctor exit=0</pre></details>
 <tr><td>Managed cloud</td><td>One yes up front that covers everything the service stores or searches. If you decline, Claude stops and writes nothing.</td></tr>
 </table></div>
 <details class="gloss out"><summary>The doctor line that names the mode</summary><pre class="out">  ✓ T3 mode: local (no API keys needed)</pre></details>
-<!-- NEEDS-OUTPUT: Claude's cost question before an agent run (nexus lesson 3) and the off-machine yes in local keyed or managed cloud mode. No clean-account capture reached these steps. -->
 </section>
 
 <!-- ============ 5 ============ -->
@@ -365,13 +364,6 @@ doctor exit=0</pre></details>
 <p>Claude opens the next lesson in the same way as lesson 1 and waits for go. Claude Code may ask your permission for commands in the temporary directory, because it lies outside the directory where you work. Claude tells you this before the first such command.</p>
 <p>Lessons 4 and 5 use mail and the board, and both need a session identity. A session without one skips them as an expected result, writes nothing, and counts them as done. Lesson 5 skips its write too when the board already holds a note for your identity, and it reads the board instead.</p>
 <p>After lesson 8, Claude lists the lessons that your own repository carries in <code>.nexus/tutorial/</code> and offers them in file-name order. Each command in a team lesson is shown first and runs only after you say yes.</p>
-<!-- NEEDS-OUTPUT: nexus lesson 2, the three Stored lines and the three searches (T1, T2, T3) -->
-<!-- NEEDS-OUTPUT: nexus lesson 3, the T1 listing before and after the agent run -->
-<!-- NEEDS-OUTPUT: nexus lesson 4, the mail send, the claim and the ack -->
-<!-- NEEDS-OUTPUT: nexus lesson 5, nx ask list, nx ask show and the sent line of nx ask answer -->
-<!-- NEEDS-OUTPUT: nexus lesson 6, nx settings show and nx settings check inside the practice repository -->
-<!-- NEEDS-OUTPUT: nexus lesson 7, the two reviewer hand-backs and the T1 comparison -->
-<!-- NEEDS-OUTPUT: nexus lesson 8, the team-lesson listing (ok and skipped: missing Check) -->
 </section>
 
 <!-- ============ 6 ============ -->
@@ -394,7 +386,7 @@ next: 2</pre></details>
 <section class="lesson" id="l7">
 <div class="lhead"><span class="lnum">7</span><h2>Start the RDR track</h2></div>
 <p class="why">The RDR track runs the real RDR skills on a toy decision, in a practice repository that it builds for you. Your own project is never touched, because you restart Claude Code inside the practice repository before the skills run.</p>
-<!-- NEEDS-OUTPUT: RDR track captured against 8.7.0. The RDR output blocks in lessons 7 and 8 come from earlier staged runs of the same lesson text, and a fresh 8.7.0 run should replace them. -->
+<!-- NEEDS-OUTPUT: RDR track captured against 8.7.0. The RDR output blocks in lessons 7 and 8 come from earlier staged runs of the same lesson text, including the lesson 6 accept flow, and a fresh 8.7.0 run should replace them. -->
 
 <div class="see">You might say</div>
 <div class="cmd"><pre>/conexus:tutorial rdr</pre><button class="copy" type="button">Copy</button></div>
@@ -493,8 +485,6 @@ FRONTMATTER ONLY: skip the reindex
 diff exit=0
 --- new collections:
 (end)</pre></details>
-<!-- NEEDS-OUTPUT: RDR lesson 3 paid path, the critic run and its gate record on 8.7.0 -->
-<!-- NEEDS-OUTPUT: RDR lesson 5 paid path, the fix-check record that opens with dispatches: 3 -->
 <p>The free path runs no agent at all. Both paths pass each lesson.</p>
 </section>
 
