@@ -2,19 +2,18 @@
 
 T1, T2, and T3 implementations. The interesting policy lives in the Liquibase/upgrade-ladder split (T2's client-side migration registry is deleted — see § Migration policy below) and the vector-store routing.
 
-**ChromaDB is GONE (RDR-155 P4b, 2026-07-25).** The dependency is dropped, not
+**ChromaDB is GONE (RDR-155 P4b).** The dependency is dropped, not
 merely unused: it is absent from `uv.lock` and not importable. Serving is the
 pgvector nexus-service in every mode. `chroma://` URI literals survive
 only as residue (RDR-231 renamed the note identity to `nx-note://`) — a
-persisted data format (RDR-169 G3), not a dependency. (`ChromaSchemeHandler.java`, the engine's resolver for them, was
-removed with `POST /v1/vectors/resolve`, nexus-3t0jv.) Pinned by
+persisted data format (RDR-169 G3), not a dependency. Pinned by
 `tests/test_rdr155_p4b_deletion_gate.py`.
 
 ## Key modules
 
 | File | Purpose |
 |---|---|
-| `t1.py` | `T1Database` — session scratch. PG-backed `HttpScratchStore` by default (RDR-152); session-id lease discovery via its own `t1_session_lease.<session_id>` flat file (`publish_t1_session_lease` / `read_t1_session_lease` / `end_owned_t1_session_lease`), published by the MCP lifespan and refreshed periodically. `daemon/t1_lease.py` (the RDR-149 P4 `ServiceRegistry(tier="t1")` lease this replaced) is retired (nexus-8zfwv, 2026-08-07) — T1 no longer rides the daemon-lifecycle primitive at all. |
+| `t1.py` | `T1Database` — session scratch. PG-backed `HttpScratchStore` by default (RDR-152); session-id lease discovery via its own `t1_session_lease.<session_id>` flat file (`publish_t1_session_lease` / `read_t1_session_lease` / `end_owned_t1_session_lease`), published by the MCP lifespan and refreshed periodically. `daemon/t1_lease.py` (the RDR-149 P4 `ServiceRegistry(tier="t1")` lease this replaced) is retired (nexus-8zfwv) — T1 no longer rides the daemon-lifecycle primitive at all. |
 | `t2/` | Package: nine domain stores + `T2Database` facade. See **T2 domain stores** below. |
 | `t3.py` | `T3Database` — a facade retained for INJECTED clients (tests, `--dry-run`). Production `make_t3()` returns `HttpVectorClient` unconditionally and constructs no vector client of its own (RDR-155 P4a.2). |
 | `http_vector_client.py` | `HttpVectorClient` — the production T3: every vector op over `/v1/vectors`, pgvector storage, server-side embedding and rerank (RDR-188). |
@@ -50,8 +49,7 @@ hard-errors with the stranded-install redirect (P3, nexus-7bomn).
 resolver — was deleted in nexus-i711w Stage 4. There are NO client-side T2
 migrations in any mode: schema is engine-owned via Liquibase, and any local
 `.db` file left from the pre-PG era is a relic this version never reads or
-writes (RDR-176 Gap 2's downgrade rationale was retired 2026-08-29 — there is
-no path back to the Chroma/SQLite era). Do not add a migration here; a schema change is a Liquibase
+writes. There is no path back to the Chroma/SQLite era. Do not add a migration here; a schema change is a Liquibase
 changeset in the engine, and a new DATA-convergence axis is an upgrade-ladder
 rung (`src/nexus/upgrade_ladder/rungs/`, registered in `registry.py`).
 Installs still carrying pre-PG local data migrate via the pinned last
@@ -85,7 +83,7 @@ highlight row names it. The engine never creates that row as a side effect of a 
 
 **Rule (Java service surface)**: Never add a chunk write path in the Java service that bypasses
 `PgVectorRepository.upsertChunks`, and never add one that registers a collection implicitly. This
-governs every mode: RDR-155 P4b (2026-07-25) removed the Chroma dependency, so there is no local-mode
+governs every mode: RDR-155 P4b removed the Chroma dependency, so there is no local-mode
 client write path outside it.
 
 ## Capability-selection discipline (RDR-156 Decision 8)
@@ -103,7 +101,7 @@ that reaches for a heavier mechanism has to argue past them.
 | RDR-156 decision | Mechanism chosen | Why not heavier |
 |---|---|---|
 | chunk → collection referential integrity | **declarative FK** (`chunks_collection_fk` on `nexus.chunks`, and `topic_assignments_collection_fk`, → `catalog_collections`; both VALIDATEd; RDR-229 replaces these name keys with `collection_id` twins and drops them after gate 3) | A FK is declarative and authoritative-by-construction; no function/trigger needed. Cost is one index probe per upsert (negligible vs the embedding call). |
-| manifest → chunk integrity (orphan detection) | **declarative FK** `catalog_document_chunks (tenant_id, collection, chash) -> nexus.chunks`, `ON UPDATE CASCADE`, deferrable on delete (RDR-191 Phase 5, `catalog-029-manifest-chunk-fk.xml`, VALIDATEd) — **SUPERSEDES this row's original 2026 entry** | RDR-156's original "A FK is impossible" reasoning held only while the chunk store was split across three dim tables (`chunks_384/768/1024`); RDR-191 Phase 4 unified them into one `nexus.chunks` table first, which made the FK expressible. `nexus.manifest_orphans(dim)` and the P2.1 read backstop this row used to name are RETIRED (RDR-191 Phase 6, nexus-o8dil.33, catalog-030) — the FK rejects the dangling state at write time, making the detection function unreachable by construction. This row is the canonical "declarative FK beats a stored function" case the capability ladder above was written to produce; it took two more RDRs to actually reach it. |
+| manifest → chunk integrity (orphan detection) | **declarative FK** `catalog_document_chunks (tenant_id, collection, chash) -> nexus.chunks`, `ON UPDATE CASCADE`, deferrable on delete (RDR-191 Phase 5, `catalog-029-manifest-chunk-fk.xml`, VALIDATEd) — supersedes the original entry | The original "A FK is impossible" reasoning held only while the chunk store was split across three dim tables (`chunks_384/768/1024`); RDR-191 Phase 4 unified them into one `nexus.chunks` table, which made the FK expressible. `nexus.manifest_orphans(dim)` and the P2.1 read backstop are RETIRED (RDR-191 Phase 6, nexus-o8dil.33, catalog-030): the FK rejects the dangling state at write time. |
 | manifest backfill / document reconstruction | **stored function** `document_text(doc_id)` (`manifest_backfill()` RETIRED, RDR-191 Phase 6) | `document_text` replaces a generated-SQL-string artifact with a first-class DB object callable by doctor / migration validation; no triggers, no app round-trips. `manifest_backfill()`'s only reason to exist — pre-stamping `collection` before the (now-retired) orphan/verify functions' `collection IS NOT NULL` filter — died with those functions, and catalog-025's later `NOT NULL` promotion means no future row can need the stamp either. |
 | per-collection stats | **`security_invoker` view** `collection_vector_stats` | Read-only aggregate; a view under the caller's RLS is exactly right — replaces remote `count()` calls. No function needed. |
 | combined-query read shapes | **set-returning `LANGUAGE sql` functions** (`search_metadata_scoped` / `search_topic_scoped` / `search_graph_hop` / `search_aspect_scoped`) | Must take the query vector as a plan-time argument (a view can't), and stay inlinable so HNSW survives the join. Functions, not views, not triggers. |
@@ -112,21 +110,12 @@ that reaches for a heavier mechanism has to argue past them.
 
 ### The `chunks_registry` trigger — recorded NOT-worth-it (this RDR's entry)
 
-A trigger-maintained `chunks_registry` parent table was considered as a real FK anchor for
-`catalog_document_chunks.chash`, back when the chunk store was split across three dim
-tables and a direct FK was not expressible. **Rejected at the time**: it would have added a
-trigger on the hottest write path (chunk upsert) and coupled write-ordering (chunk row
-before manifest row) onto the hot indexing path, sitting outside the "app-unfixable only"
-bar — the orphan class it would guard was, at the time, adequately served by
-`manifest_orphans()` + the fail-loud read backstop. **RDR-191 (Phases 4-6) mooted this
-entirely**: unifying the dim-sharded tables into one `nexus.chunks` made a real declarative
-FK expressible (see the ladder table above), which now enforces the SAME invariant the
-rejected trigger targeted — with neither a trigger nor the stored function this row
-originally named (both retired). No trigger was ever needed; the FK was just blocked on an
-earlier decision, not on triggers being the only alternative. (Other rejected anchors: a
-single partitioned `chunks` table — impossible, `vector(n)` is fixed-dimension per column;
-`manifest.chash → chash_index` — wrong lifecycle, and `chash_index` itself is retired,
-RDR-187.)
+A trigger-maintained `chunks_registry` parent table was rejected as the FK anchor for
+`catalog_document_chunks.chash`: it would have put a trigger on the hottest write path and
+coupled write ordering (chunk row before manifest row), outside the "app-unfixable only" bar.
+RDR-191 made a declarative FK expressible, so no trigger is needed. Other rejected anchors: a
+single partitioned `chunks` table (`vector(n)` is fixed-dimension per column);
+`manifest.chash → chash_index` (wrong lifecycle; `chash_index` is retired, RDR-187).
 
 ### RDR-154 entries (the ladder's origin)
 

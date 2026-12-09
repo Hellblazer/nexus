@@ -43,7 +43,7 @@ All three:
 
 ### Enqueue identity & loud-failure contract (RDR-172)
 
-The `doc_id` forwarded to the enqueue is the **catalog document id (tumbler)**, not the chunk hash. `store_put` forwards `catalog_doc_id` — the tumbler returned by `catalog_store_hook` when it registers the note-backed document (RDR-172 P1.1, `mcp/core.py`). Forwarding the chunk hash was the bug `nexus-ov0sw`.
+The `doc_id` forwarded to the enqueue is the **catalog document id (tumbler)**, not the chunk hash. `store_put` forwards `catalog_doc_id` — the tumbler returned by `catalog_store_hook` when it registers the note-backed document (RDR-172 P1.1, `mcp/core.py`). Never forward the chunk hash (nexus-ov0sw).
 
 - **Blank `doc_id` → no task.** The task's identity is its `doc_id` (the replace nonce), so the hook resolves a blank one through the catalog and skips the enqueue, logging `aspect_enqueue_skipped_no_doc_id`, when it cannot. The retired table accepted a blank one as NULL; the tuple queue has no such sentinel and `HttpAspectQueue.enqueue` raises `ValueError` for it.
 - **No foreign key refuses an unregistered `doc_id`.** The tuple queue checks nothing at enqueue, so a task for a document whose catalog row has not landed yet can exist; the worker's first claim nacks it once (`aspect_task_doc_not_visible_yet`, nexus-1o3ft) and a document still missing on the second is acked as dropped.
