@@ -778,7 +778,16 @@ from __future__ import annotations
 #: address_kind (not additive; client floor 8.6.0). Paired: the cloud deploy
 #: waits on the non-additive entries, so conexus confirms a staged redeploy
 #: before the client tag.
-REQUIRED_ENGINE_VERSION: tuple[int, int, int] = (0, 1, 208)
+#: 0.1.209 (conexus 8.7.1): pairs with engine-service-v0.1.209. It carries
+#: RDR-229 P4.1 steps 4 and 5 with their holds lifted (the name-key drops and
+#: label reuse, vectors-095; not additive), the label-reuse guard, the p41
+#: status block and reown_move_completed_at on GET /v1/status, source_label on
+#: re-embed job responses, the RDR-253 gone-scope amendment (nexus-hczdo.2.1),
+#: RDR-264's board write notices (nexus-mm7xj) and the boot-floor first-sample
+#: fix behind nx doctor's gate3_latch mark. Paired: the cloud deploy waits on
+#: the non-additive step-5 entry, so conexus confirms a staged redeploy before
+#: the client tag.
+REQUIRED_ENGINE_VERSION: tuple[int, int, int] = (0, 1, 209)
 
 #: nexus-5uoxu: the first engine version whose telemetry trim honors the
 #: ``dry_run`` field (the 3-arg ``trimSearchTelemetry`` overload, re-landed
