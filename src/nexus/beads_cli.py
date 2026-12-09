@@ -13,8 +13,11 @@ BeadsProject/beads is an empty, unrelated repository.
 from __future__ import annotations
 
 import os
+import subprocess
 import sys
 from pathlib import Path
+
+from nexus.bounded_subprocess import run_bounded
 
 # The installers' own one-liners and the releases page. Rerunning the Nexus installer is not offered:
 # it asks the service question again and can rewrite the setup record.
@@ -35,16 +38,29 @@ def install_dirs() -> list[Path]:
     return dirs
 
 
+def is_beads(path: Path) -> bool:
+    """True when *path* answers ``--version`` the way beads does (``bd version ...``), as the scripts'
+    ``find_bd`` asks. Another program named ``bd`` (a directory-jump tool) does not count. The one probe
+    is bounded to 3 seconds and reads stdout only; any failure is False."""
+    try:
+        proc = run_bounded([str(path), "--version"], timeout=3.0, stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return proc.returncode == 0 and str(proc.stdout).lstrip().startswith("bd version ")
+
+
 def find_off_path() -> Path | None:
-    """A ``bd`` file in one of :func:`install_dirs`, or ``None``. Looks at files only; never runs it."""
+    """A beads ``bd`` in one of :func:`install_dirs`, or ``None``: an executable file that :func:`is_beads`."""
     for directory in install_dirs():
         for name in ("bd", "bd.exe", "bd.cmd"):
             candidate = directory / name
             try:
-                if candidate.is_file() and (sys.platform == "win32" or os.access(candidate, os.X_OK)):
-                    return candidate
+                if not candidate.is_file() or not (sys.platform == "win32" or os.access(candidate, os.X_OK)):
+                    continue
             except OSError:
                 continue
+            if is_beads(candidate):
+                return candidate
     return None
 
 

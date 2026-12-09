@@ -390,6 +390,20 @@ def test_a_bd_off_the_path_is_named_with_the_command_that_fixes_it(box) -> None:
         assert "not change your PATH" in note
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="install.sh is a POSIX shell script")
+def test_the_bd_note_still_prints_when_nx_bin_dir_is_on_the_path_and_bd_is_not(tmp_path: Path) -> None:
+    """The note's case once skipped any bd whose directory differed from NX_BIN_DIR when NX_BIN_DIR was
+    on the PATH; bd lands in ~/.local/bin, which is not."""
+    machine = sh.Box(tmp_path).with_uv().with_nx_on_path()
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    machine.extra_env.update({"NX_BIN_DIR": str(elsewhere), "PATH": f"{machine.bin}:{elsewhere}:/usr/bin:/bin"})
+    result = machine.run("--cli-only")
+    assert result.returncode == 0, (result.stdout, result.stderr)
+    local_bin = machine.home / ".local" / "bin"
+    assert f'export PATH="{local_bin}:$PATH"' in result.stdout, result.stdout
+
+
 def test_the_windows_path_command_is_one_text_in_the_script_and_the_doctor() -> None:
     marker = "@@dir@@"
     head, tail = beads_cli.path_command(Path(marker), windows=True).split(marker)
@@ -434,13 +448,14 @@ def test_doctor_bd_is_a_dependency_not_optional(monkeypatch, tmp_path: Path) -> 
     assert present.detail == "/usr/bin/bd"
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="the stand-in is a shell script; native Windows is covered by the scripts' tests")
 @pytest.mark.parametrize(("platform", "name"), [("linux", "bd"), ("win32", "bd.exe")])
 def test_doctor_finds_an_installed_bd_that_is_off_the_path(monkeypatch, tmp_path: Path, platform: str, name: str) -> None:
     """The installers do not edit the PATH, so 'installed but not found' is a normal state: the row says
     where bd is and gives the command that puts it on the PATH, and does not say 'not found'."""
     installed = tmp_path / "Programs" / "bd"
     installed.mkdir(parents=True)
-    (installed / name).write_text("#!/bin/sh\n")
+    (installed / name).write_text('#!/bin/sh\necho "bd version 9.9.9"\n')
     (installed / name).chmod(0o755)
     row = _bd_row(_no_bd, [tmp_path / "empty", installed], monkeypatch, platform=platform)
     assert row.ok is False and row.warn is True
@@ -460,3 +475,13 @@ def test_doctor_ignores_a_bd_file_that_is_not_executable(monkeypatch, tmp_path: 
     (tmp_path / "bd").chmod(0o644)
     row = _bd_row(_no_bd, [tmp_path], monkeypatch, platform="linux")
     assert row.detail.startswith("not found on PATH")
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the stand-in is a shell script")
+def test_doctor_does_not_count_a_program_named_bd_that_is_not_beads(monkeypatch, tmp_path: Path) -> None:
+    """The scripts' find_bd asks ``--version``; so does the doctor (the same identity check), because a
+    foreign ``bd`` in ~/.local/bin must not turn 'not found' into 'installed but not on PATH'."""
+    sh._executable(tmp_path / "bd", sh._FOREIGN_NX)
+    row = _bd_row(_no_bd, [tmp_path], monkeypatch, platform="linux")
+    assert row.detail.startswith("not found on PATH"), row.detail
+    assert "brew install beads" in "\n".join(row.fix_suggestions)

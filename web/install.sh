@@ -486,7 +486,7 @@ main() {
     if [ "$BEADS" = yes ] && find_bd; then
         bd_dir=$(dirname "$BD")
         case ":$ORIGINAL_PATH:" in
-            *":$bd_dir:"*|*":$BIN_DIR:"*) ;;
+            *":$bd_dir:"*) ;;
             *) say "Note: $bd_dir is not on the PATH of this shell, so bd will not be found. Add it, for example in your shell profile: export PATH=\"$bd_dir:\$PATH\"" ;;
         esac
     fi
