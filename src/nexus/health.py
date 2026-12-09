@@ -1494,11 +1494,15 @@ def _check_tools() -> list[HealthResult]:
     results.append(r)
 
     # bd (beads): a dependency of a Nexus install since 2026-12-08: the conexus skills and
-    # agents call it, and install.sh / install.ps1 install it when it is missing. Missing is
-    # a warning, never a failure: the exit code does not move, and nothing that serves
-    # search needs it. The installers do not edit the PATH, so a bd that is installed and
-    # not found is a normal state: say where it is and the command that puts it on the PATH
-    # (nexus.beads_cli), never "rerun the installer".
+    # agents call it, and install.sh / install.ps1 install it when it is missing. A bd that
+    # is missing is a NOTE (ok, with Suggest lines), not a warning (Sam 2026-12-09, 8.7.1):
+    # a fresh pip or uv tool install never installs bd, and nothing reliable tells doctor
+    # that the script ran (it writes no marker; the setup record exists only for a CLI-only
+    # run and for the plugin's setup), so no install may show a warn row for it. Nothing that
+    # serves search needs bd either. The installers do not edit the PATH, so a bd that is
+    # installed and not found IS a warning: bd was put there and the PATH is wrong. Say where
+    # it is and the command that puts it on the PATH (nexus.beads_cli), never "rerun the
+    # installer".
     from nexus import beads_cli  # noqa: PLC0415 -- deferred; the row is the only reader
 
     bd_path = shutil.which("bd")
@@ -1515,8 +1519,7 @@ def _check_tools() -> list[HealthResult]:
     else:
         results.append(HealthResult(
             label="bd (beads)",
-            ok=False,
-            warn=True,
+            ok=True,
             detail="not found on PATH — the conexus skills and agents use it for task tracking",
             fix_suggestions=list(beads_cli.MISSING_FIXES),
         ))

@@ -17,13 +17,13 @@ import re
 import stat
 import sys
 from pathlib import Path
-from unittest.mock import patch
 
 import pytest
 
 from nexus import beads_cli
 
 from tests import test_install_ps1 as ps1
+from tests._module_seam import patch_in, setattr_in
 from tests import test_install_sh as sh
 
 REPO = Path(__file__).resolve().parent.parent
@@ -419,8 +419,9 @@ def _bd_row(which, dirs, monkeypatch, *, platform: str | None = None):
 
     monkeypatch.setattr(beads_cli, "install_dirs", lambda: dirs)
     if platform:
-        monkeypatch.setattr(sys, "platform", platform)
-    with patch("nexus.health.shutil.which", side_effect=which):
+        # Only the two modules under test see the fake platform, never the process (tests/_module_seam.py).
+        setattr_in(monkeypatch, ["nexus.health", "nexus.beads_cli"], "sys.platform", platform)
+    with patch_in("nexus.health", "shutil.which", side_effect=which):
         return next(r for r in _check_tools() if r.label.startswith("bd (beads"))
 
 
@@ -429,12 +430,20 @@ def _no_bd(name: str):
 
 
 def test_doctor_bd_is_a_dependency_not_optional(monkeypatch, tmp_path: Path) -> None:
-    """A missing bd is a warning row (never a failure, so the exit code stays 0) that names beads' own
-    installers and the releases page, and not a rerun of the Nexus installer (which asks the service
-    question again and can rewrite the setup record)."""
+    """A missing bd is a NOTE, not a warning (Sam 2026-12-09, 8.7.1): ``ok=True`` with Suggest lines, the shape
+    of the row before bd became a dependency. Nothing reliable tells doctor whether the install script ran
+    (it writes no marker, and the setup record exists only for a CLI-only run and for the plugin's setup),
+    and a fresh pip or uv tool install, which never installs bd, must not show a warn row. The Suggest lines
+    name beads' own installers and the releases page, and not a rerun of the Nexus installer (which asks the
+    service question again and can rewrite the setup record)."""
+    from nexus.health import _SOFT_WARN, format_health_for_cli  # noqa: PLC0415 -- the health module is heavy
+
     missing = _bd_row(_no_bd, [tmp_path], monkeypatch)
     assert "optional" not in missing.label
-    assert missing.ok is False and missing.warn is True
+    assert missing.ok is True and missing.warn is False and missing.skipped is False
+    text, failed = format_health_for_cli([missing], local_mode=True)
+    assert _SOFT_WARN not in text and not failed
+    assert "Suggest: brew install beads" in text
     hints = "\n".join(missing.fix_suggestions)
     assert "brew install beads" in hints
     assert "gastownhall/beads/main/scripts/install.sh" in hints
