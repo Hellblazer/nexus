@@ -1598,7 +1598,7 @@ against a directed read, a get by title or id (`memory_get`, `scratch` get, `sto
 `nexus-*` copies since: substantive-critic 137 of 165 (83%) to 4 of 9, code-review-expert 73 of 129 (57%) to 4 of 12. A diagnosis by `nexus-deep-analyst` (bead nexus-y1ijm.4 comment, 2026-12-02 10:22) found the cause was not the
 copies. The body cut moved the mandatory pre-flight from the agent bodies, which sit in the system prompt, into the hook's Agent
 protocol block, a late attachment, and the start-of-work tier reads fell for the agents measured, the reviewers and the developer, in the projects measured. In other projects
-code-review-expert went from 64 of 123 dispatches with any read to 8 of 25 and developer from 41 of 144 to 1 of 26. The `nexus-*`
+code-review-expert went from 64 of 123 dispatches with any read to 8 of 25, and developer from 41 of 144 dispatches with a discovery read to 1 of 26 (these two developer figures count discovery reads only; the week's recount below gives 87 of 144 and 13 of 26 with any read). The `nexus-*`
 copies made no discovery read in 21 dispatches. `omitClaudeMd` removed no instruction to read the tiers, and the protocol block was
 present in all 21 copies with the same text as in the cut plugin agents. Whether the block's later position in the copies (after the
 7,865-character rules file) adds an effect of its own is weak and unproven. The eval could not have shown this: its
@@ -1611,6 +1611,19 @@ and skips the T1 search. The hook's three T1 lines, which said to read only what
 the copies were regenerated. Both nexus reviewers found one shared ship-blocker in the reviewer exception in round 1 and the
 confirmation round closed it. A live check after the fix dispatched three copies with neutral briefs: all three made discovery reads
 (first read at tool calls 2, 17 and 23), against none in 21 before. Three dispatches are a check that the line works, not a rate.
+
+The week after the fix (2026-12-02 12:00 PST to 2026-12-09; T2 `nexus/rdr261-discovery-reads-week-2026-12-09`) gives the rate.
+A `nexus-deep-analyst` counted every subagent transcript in the window, by agent type, with the definitions above, and recounted the
+earlier windows the same way so the comparison is like for like. Where the dispatch's system prompt carries the start-of-work line,
+reads came back above the pre-cut rates. In this repository `nexus-substantive-critic` made a tier read in 128 of 131 dispatches
+(98%) and a discovery read in 97 (74%), against 135 of 165 and 55 (33%) for the plugin name before the cut; `nexus-code-review-expert`
+108 of 108 and 93 (86%), against 71 of 129 and 17 (13%); the developer 132 of 140 and 111 (79%), against 113 of 175 and 39 (22%).
+Other projects on the fixed body show the same: code-review-expert 81 of 84 discovery reads, developer 101 of 109, substantive-critic
+95 of 115. The first discovery read comes at tool call 2 (median). Projects that run the Claude desktop app's own plugin copy, still
+8.5.12 with the cut bodies and no fix, stayed at post-cut rates in the same week (code-review-expert 84 of 191 any read, 36 discovery;
+developer 73 of 147, 28), so the rise is not a drift of the week. They are different projects, so this control does not isolate the
+fix on its own. Three reviewer dispatches here had briefs naming T1 ids, and all three skipped every search, not only the T1 search:
+the exception was read more broadly than it is written, at a sample of three.
 
 One leftover is a follow-up for the next release, not part of 8.5.15: the RECOVER path of the ten bodies, the hook's protocol
 sentence and `CONTEXT_PROTOCOL.md` still told an independent reviewer to search T1 when a brief field is missing. `ec1aa7889b` and
@@ -2350,3 +2363,5 @@ the agent reads a matching file, and Phase 0 Step 5 found it still does under
 - 2026-12-02: The tier-read fix, `18fc00eb8d` and `037eb0f503`, shipping as conexus 8.5.15 (Sam's go,
   `nexus/sam-go-emergency-8515-2026-12-02`); live check 3 of 3 copies made discovery reads, against 0 of 21 before. The RECOVER-path
   exception (`ec1aa7889b`, `482e0ae073`, on develop) is the follow-up for the release after 8.5.15.
+- 2026-12-09: The week's tier-read count after the fix (`nexus/rdr261-discovery-reads-week-2026-12-09`): reads at or above the pre-cut
+  rates wherever the fix is in the prompt; the developer before-figures in the close section relabelled as discovery-read counts.
