@@ -105,7 +105,7 @@ def _ledger() -> ConstraintLedger:
     enforce(_PIPELINE, "unique_index", PIPELINE_DOCUMENT_UQ,
             "a second row for one (content_hash, collection_id, pdf_path) is refused 23505; the index IdUniqueIndexPass builds "
             "(ArbiterTwins) replaces the name-keyed pdf_pipeline_document_uq that vectors-094 step 4 drops with the column; the changelog "
-            "head is modelled, and vectors-094 is held from release (scripts/release-holds.txt), so a deployed engine still reports "
+            "head is modelled, and vectors-094 is held from release, so a deployed engine still reports "
             "pdf_pipeline_document_uq (and pdf_pipeline_collection_id_check) by name: same accept/refuse, another constraint name",
             "(tenant_id, content_hash, collection_id, pdf_path)")
     enforce(_PIPELINE, "unique_index", "pdf_pipeline_legacy_uq", "a second legacy-keyed row for one content_hash is refused 23505",
