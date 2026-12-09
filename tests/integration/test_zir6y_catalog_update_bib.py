@@ -64,7 +64,7 @@ class _World:
             owner = cat.register_owner(f"{tag}-owner", "repo", repo_hash=f"{tag}-hash")
             self.g = str(cat.register(
                 owner, self.title_g, content_type="paper", physical_collection=self.collection, chunk_count=3,
-                meta={"content_hash": f"hash-{tag}-G", "keep": "me", **null_bib_meta},
+                meta={"content_hash": f"hash-{tag}-G", "keep": "me", "references": ["ss-carpenter-ref"], **null_bib_meta},
             ))
             self.h = str(cat.register(
                 owner, self.title_h, content_type="paper", physical_collection=self.collection, chunk_count=2,
@@ -122,6 +122,7 @@ def test_set_bib_corrects_the_columns_and_leaves_the_others_and_other_documents(
     assert (g.bib_year, g.bib_venue, g.bib_authors) == (2001, "Cerebral Cortex", "Grossberg; Williamson")
     assert g.bib_citation_count == 42 and g.bib_openalex_id == "W-carpenter", "a column that was not named is left as it was"
     assert g.bib_enriched_at and g.bib_enriched_at != _WRONG_BIB["bib_enriched_at"], "setting a value stamps bib_enriched_at"
+    assert (g.meta or {}).get("references") == ["ss-carpenter-ref"], "--bib-* alone leaves meta.references"
     h = w.entry(w.h)
     assert (h.bib_year, h.bib_venue, h.bib_semantic_scholar_id) == (1999, "H-venue", "ss-h"), "another document is untouched"
 
@@ -136,6 +137,9 @@ def test_clear_bib_empties_every_column_and_the_chunk_rows_the_document_alone_ho
     assert (g.bib_year, g.bib_authors, g.bib_venue, g.bib_citation_count) == (0, "", "", 0)
     assert (g.bib_semantic_scholar_id, g.bib_openalex_id, g.bib_doi, g.bib_enriched_at) == ("", "", "", "")
     assert "Removed bib_* keys from 2 chunk row(s)" in result.output, result.output
+    meta = g.meta or {}
+    assert "references" not in meta, "the wrong paper's reference list goes with its bib"
+    assert meta.get("keep") == "me", "other meta keys stay"
     for own in ("own1", "own2"):
         assert not any(k in w.chunk_meta(own) for k in _BIB_KEYS), f"{own}: {w.chunk_meta(own)}"
     # A chunk another document also holds is that document's too: left as it is.
@@ -181,13 +185,18 @@ def test_clear_bib_then_enrich_bib_looks_the_document_up_again() -> None:
 def test_clear_bib_with_values_clears_first_then_sets() -> None:
     w = _World("zir6y-both")
 
-    result = _update(w.g, "--clear-bib", "--bib-doi", _RIGHT_DOI, "--bib-year", "2001")
+    result = _update(
+        w.g, "--clear-bib", "--bib-doi", _RIGHT_DOI, "--bib-year", "2001", "--author", "Grossberg", "--year", "2001",
+        "--bib-openalex-id", "W-right",
+    )
 
     assert result.exit_code == 0, result.output
     g = w.entry(w.g)
+    assert (g.author, g.year) == ("Grossberg", 2001), "author and year are reset in the same write"
+    assert g.bib_openalex_id == "W-right" and (g.meta or {}).get("references") is None
     assert (g.bib_doi, g.bib_year) == (_RIGHT_DOI, 2001)
     assert (g.bib_venue, g.bib_authors, g.bib_citation_count) == ("", "", 0), "the wrong paper's other columns are gone"
-    assert (g.bib_openalex_id, g.bib_semantic_scholar_id) == ("", ""), "so are its backend ids"
+    assert g.bib_semantic_scholar_id == "", "so is its other backend id (the one given replaces the wrong paper's)"
 
 
 def test_meta_unset_and_a_null_in_meta_remove_keys_including_null_valued_ones() -> None:
@@ -215,3 +224,28 @@ def test_bib_flags_are_for_one_document() -> None:
 
     assert result.exit_code != 0
     assert "ONE document" in result.output, result.output
+
+
+def test_a_hand_set_correction_survives_enrich_bib_only_with_a_backend_id() -> None:
+    """The documented limit: the next ``nx enrich bib`` looks up every row with no id for the backend, by title or a DOI in
+    the chunk text, and overwrites it. A hand-set bib that carries the backend's id is skipped."""
+    w = _World("zir6y-pin")
+    answer = {"year": 1, "venue": "Wrong", "authors": "X", "citation_count": 1, "semantic_scholar_id": "ss-x"}
+
+    def _enrich_bib():
+        with patch("nexus.config.get_credential", side_effect=fake_credentials()), \
+                patch("nexus.bib_enricher.enrich", return_value=dict(answer)) as backend:
+            result = CliRunner().invoke(enrich, ["bib", w.collection, "--source", "s2", "--delay", "0"])
+        return result, backend
+
+    assert _update(w.g, "--clear-bib", "--bib-venue", "Cerebral Cortex", "--bib-doi", _RIGHT_DOI).exit_code == 0
+    result, backend = _enrich_bib()
+    assert result.exit_code == 0, result.output
+    assert [c.args for c in backend.call_args_list] == [(w.title_g,)], "no id on the row: it is looked up again"
+    assert w.entry(w.g).bib_venue == "Wrong", "and the hand-set venue is overwritten"
+
+    assert _update(w.g, "--clear-bib", "--bib-venue", "Cerebral Cortex", "--bib-semantic-scholar-id", "ss-hand").exit_code == 0
+    result, backend = _enrich_bib()
+    assert result.exit_code == 0, result.output
+    assert backend.call_args_list == [], "with the backend id on the row it is skipped"
+    assert w.entry(w.g).bib_venue == "Cerebral Cortex"

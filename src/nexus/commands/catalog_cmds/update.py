@@ -19,6 +19,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 import click
+import httpx
 import structlog
 
 from nexus.catalog.tumbler import Tumbler
@@ -37,6 +38,15 @@ BIB_CLEARED: dict[str, Any] = {
     "bib_enriched_at": "",
 }
 
+#: ``meta`` keys a wrong match also wrote (``nx enrich bib`` stores the matched paper's reference list in ``meta.references``);
+#: ``--clear-bib`` removes them with the columns.
+WRONG_MATCH_META_KEYS: tuple[str, ...] = ("references",)
+
+_OLD_ENGINE = (
+    "the engine does not support removing meta keys (--meta-unset, a null in --meta, --clear-bib's meta.references); "
+    "it must be upgraded to the release that carries the meta_delete_keys update field. Nothing was written."
+)
+
 #: ``--bib-*`` option name -> column.
 _BIB_OPTION_COLUMNS: dict[str, str] = {
     "bib_year": "bib_year",
@@ -53,7 +63,7 @@ _DOI_PREFIX = re.compile(r"^(?:https?://(?:dx\.)?doi\.org/|doi:\s*)", re.IGNOREC
 
 def normalize_doi(value: str) -> str:
     """A DOI as the catalog stores it: no ``https://doi.org/`` or ``doi:`` prefix, no edge whitespace, lower case
-    (DOIs are case-insensitive, and the enrichers store them lower case)."""
+    (DOIs are case-insensitive)."""
     return _DOI_PREFIX.sub("", value.strip()).strip().lower()
 
 
@@ -63,24 +73,28 @@ def bib_fields(
     """The catalog columns a ``--clear-bib`` and / or ``--bib-*`` request writes.
 
     ``clear`` starts from every bib column empty (``bib_enriched_at`` included, so the document reads as never enriched);
-    each value in *given* then overrides its column, and setting any value stamps ``bib_enriched_at`` with *now* (the
-    document was enriched by hand). A year or citation count below zero is refused."""
+    each value in *given* then overrides its column, and setting a value that says something (not ``""`` or ``0``) stamps
+    ``bib_enriched_at`` with *now* (the document was enriched by hand). A year or citation count below zero is refused."""
     fields: dict[str, Any] = dict(BIB_CLEARED) if clear else {}
+    says_something = False
     for name, value in given.items():
         if value is None:
             continue
         column = _BIB_OPTION_COLUMNS[name]
         if column in ("bib_year", "bib_citation_count") and int(value) < 0:
             raise click.ClickException(f"--{name.replace('_', '-')} must not be negative")
-        fields[column] = normalize_doi(value) if column == "bib_doi" else value
-    if any(v is not None for v in given.values()):
+        stored = normalize_doi(value) if column == "bib_doi" else value
+        fields[column] = stored
+        says_something = says_something or stored not in ("", 0)
+    if says_something:
         fields["bib_enriched_at"] = (now or datetime.now(UTC)).isoformat()
     return fields
 
 
 def split_meta(raw: str) -> tuple[dict[str, Any], list[str]]:
-    """``--meta`` JSON as ``(keys to set, keys to delete)``: a key whose value is JSON null is deleted (RFC 7386 merge-patch
-    reading), because the engine's merge would store the null under the key and leave it there."""
+    """``--meta`` JSON as ``(keys to set, keys to delete)``: a TOP-LEVEL key whose value is JSON null is deleted (the RFC 7386
+    merge-patch reading, one level deep), because the engine's merge would store the null under the key and leave it there;
+    a null nested inside a value is stored as it is. A blank key is dropped from the delete list (the engine refuses it)."""
     try:
         parsed = json.loads(raw)
     except json.JSONDecodeError as exc:
@@ -89,8 +103,20 @@ def split_meta(raw: str) -> tuple[dict[str, Any], list[str]]:
         raise click.ClickException("--meta must be a JSON object")
     return (
         {k: v for k, v in parsed.items() if v is not None},
-        [k for k, v in parsed.items() if v is None],
+        [k for k, v in parsed.items() if v is None and k.strip()],
     )
+
+
+def lacks_meta_delete(exc: BaseException) -> bool:
+    """True when *exc* is the 400 an engine without the ``meta_delete_keys`` update field answers (its column whitelist
+    refuses the unknown field, naming it)."""
+    if not isinstance(exc, httpx.HTTPStatusError) or exc.response.status_code != 400:
+        return False
+    try:
+        body = exc.response.text
+    except Exception:  # noqa: BLE001 — a streamed response has no text; the message still names the field
+        body = ""
+    return "meta_delete_keys" in f"{exc} {body}"
 
 
 def strip_chunk_bib(tumbler: Tumbler | str) -> int:
@@ -156,12 +182,14 @@ def strip_chunk_bib(tumbler: Tumbler | str) -> int:
 @click.option("--corpus", default="")
 @click.option(
     "--meta", default="",
-    help="JSON object merged into the entry's metadata. A key whose value is null is DELETED from it "
-         "(the same as --meta-unset).",
+    help="JSON object merged into the entry's metadata. A top-level key whose value is null is DELETED from it "
+         "(the same as --meta-unset; this reading is this command's alone). Naming a key both here with a value and "
+         "in --meta-unset is refused.",
 )
 @click.option(
     "--meta-unset", "meta_unset", multiple=True,
-    help="Remove this key from the entry's metadata (repeatable). The merging --meta cannot remove a key.",
+    help="Remove this key from the entry's metadata (repeatable). The merging --meta cannot remove a key. "
+         "Needs an engine that carries the meta_delete_keys update field.",
 )
 @click.option(
     "--source-uri",
@@ -197,7 +225,12 @@ def strip_chunk_bib(tumbler: Tumbler | str) -> int:
          "the pointer set by itself, e.g. scripting the three-step "
          "recipe merge automates.",
 )
-@click.option("--bib-doi", default=None, help="Set the bib_doi column (a doi.org URL or doi: prefix is stripped; stored lower case).")
+@click.option(
+    "--bib-doi", default=None,
+    help="Set the bib_doi column (a doi.org URL or doi: prefix is stripped; stored lower case). A hand-set bib survives "
+         "`nx enrich bib` only with a backend id (--bib-openalex-id or --bib-semantic-scholar-id); without one the next "
+         "run looks the entry up again by chunk-text DOI or title and overwrites it. bib_doi is never the lookup key.",
+)
 @click.option("--bib-year", default=None, type=int, help="Set the bib_year column (0 = unset).")
 @click.option("--bib-venue", default=None, help="Set the bib_venue column.")
 @click.option("--bib-authors", default=None, help="Set the bib_authors column.")
@@ -206,9 +239,12 @@ def strip_chunk_bib(tumbler: Tumbler | str) -> int:
 @click.option("--bib-semantic-scholar-id", default=None, help="Set the bib_semantic_scholar_id column.")
 @click.option(
     "--clear-bib", "clear_bib", is_flag=True, default=False,
-    help="Empty every bib_* column, the backend ids and bib_enriched_at included, so `nx enrich bib` looks the entry up "
-         "again. Combined with --bib-* flags it clears first and then sets those. Also removes the bib_* keys older "
-         "indexers left on the chunk rows this entry alone holds.",
+    help="Empty every bib_* column, the backend ids and bib_enriched_at included, remove meta.references (a wrong match "
+         "wrote that too), and remove the bib_* keys older indexers left on the chunk rows this entry alone holds. "
+         "`nx enrich bib COLLECTION` then looks the entry up again, per collection, by a DOI in its chunk text or by "
+         "title (never by bib_doi). A match also overwrites the catalog author and year: reset those with --author and "
+         "--year. Combined with --bib-* flags it clears first and then sets those; a hand-set correction survives "
+         "`nx enrich bib` only with a backend id (--bib-openalex-id or --bib-semantic-scholar-id).",
 )
 @click.option("--owner", default="", help="Batch: update all entries for this owner")
 @click.option("--search", "search_query", default="", help="Batch: update all entries matching this search")
@@ -261,7 +297,12 @@ def update_cmd(
                   The bib_* keys older indexers left on the chunk rows this
                   entry alone holds are removed too.
       --meta-unset KEY (repeatable), or a null value in --meta, removes a key
-                  from the entry's metadata.
+                  from the entry's metadata; --clear-bib also removes
+                  meta.references. A match also overwrote author and year:
+                  reset them with --author and --year.
+      A hand-set bib survives `nx enrich bib` only with a backend id
+      (--bib-openalex-id or --bib-semantic-scholar-id); that run is per
+      collection and looks up by chunk-text DOI or title, never by bib_doi.
     """
     from nexus.commands import catalog as _cat_cmd  # noqa: PLC0415 — module-routed helper access keeps import acyclic + monkeypatch-visible
 
@@ -287,12 +328,20 @@ def update_cmd(
         fields["year"] = year
     if corpus:
         fields["corpus"] = corpus
-    delete_keys: list[str] = [k for k in meta_unset if k]
+    delete_keys: list[str] = [k for k in dict.fromkeys(meta_unset) if k.strip()]
     if meta:
         to_set, to_delete = split_meta(meta)
+        both = sorted(k for k in to_set if k in delete_keys)
+        if both:
+            raise click.ClickException(
+                f"--meta sets {', '.join(both)} and --meta-unset removes it: name a key in one or the other."
+            )
         if to_set:
             fields["meta"] = to_set
         delete_keys.extend(k for k in to_delete if k not in delete_keys)
+    asked_to_delete = bool(delete_keys)   # the operator named keys to remove, as opposed to --clear-bib's own
+    if clear_bib:
+        delete_keys.extend(k for k in WRONG_MATCH_META_KEYS if k not in delete_keys)
     if delete_keys:
         fields["meta_delete_keys"] = delete_keys
     if source_uri:
@@ -354,10 +403,23 @@ def update_cmd(
         _update_many = getattr(writer, "update_many", None)
         try:
             if callable(_update_many):
-                _update_many([{"tumbler": str(e.tumbler), **fields} for e in entries])
+                counts = _update_many([{"tumbler": str(e.tumbler), **fields} for e in entries])
+                refused = sum(1 for c in (counts if isinstance(counts, list) else ()) if isinstance(c, int) and c < 0)
+                if refused:
+                    # The engine marks an update it refused -1 and still answers 200 (an engine without meta_delete_keys
+                    # refuses every one; a blank key refuses its slot). The accepted ones were written.
+                    raise click.ClickException(
+                        f"the engine refused {refused} of {len(entries)} updates (reported -1); the others were written. "
+                        + ("If you used --meta-unset or a null in --meta, the engine must be upgraded to the release "
+                           "that carries the meta_delete_keys update field." if asked_to_delete else "")
+                    )
             else:
                 for entry in entries:
                     writer.update(entry.tumbler, **fields)
+        except httpx.HTTPStatusError as exc:
+            if lacks_meta_delete(exc):
+                raise click.ClickException(_OLD_ENGINE) from exc
+            raise
         except ValueError as exc:
             # nexus-fb6x: source_uri / file_path validation can raise
             # ValueError (unknown scheme, malformed URI, owner-root
@@ -372,7 +434,22 @@ def update_cmd(
         raise click.ClickException("Provide a tumbler/title or use --owner/--search for batch")
     t = _cat_cmd._resolve_tumbler(cat, tumbler)
     try:
-        writer.update(t, **fields)
+        try:
+            writer.update(t, **fields)
+        except httpx.HTTPStatusError as exc:
+            if not lacks_meta_delete(exc):
+                raise
+            if asked_to_delete:
+                raise click.ClickException(_OLD_ENGINE) from exc
+            # Only --clear-bib's own meta.references removal needs the field: write the rest (an engine that refuses a
+            # field writes nothing, so this is the first write) and say what is left.
+            fields.pop("meta_delete_keys")
+            writer.update(t, **fields)
+            click.echo(
+                "Note: this engine cannot remove meta keys, so meta.references was NOT removed; run "
+                f"`nx catalog update {t} --meta-unset references` after the engine is upgraded.",
+                err=True,
+            )
         if source_uri:
             # nexus-0ne1m: --source-uri is the "refresh" path (recovering a
             # dead/replaced identity) — best-effort ETag capture, no-op for

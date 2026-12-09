@@ -1574,38 +1574,68 @@ recipe `merge` now automates. Rejected as a `ClickException` (no
 traceback) if the target is not a well-formed tumbler.
 
 `--meta JSON` merges the keys into the entry's metadata; it never removes
-one. A key whose value is JSON `null` is deleted (nexus-zir6y), and
-`--meta-unset KEY` (repeatable) deletes a key by name, a key that holds a
-null left by an earlier `--meta '{"k": null}'` included. A name in both
-`--meta-unset` and `--meta` is deleted. Needs an engine that carries the
-`meta_delete_keys` update field (a 400 "column not updatable" from an older one).
+one. In THIS command (not in `writer.update(meta=...)`, the MCP
+`catalog_update` tool or any other caller, which still merge and store a
+null) a top-level key whose value is JSON `null` is deleted (nexus-zir6y),
+and `--meta-unset KEY` (repeatable) deletes a key by name, a key that holds a
+null left by an earlier `--meta '{"k": null}'` included. A key given a value
+in `--meta` and also named in `--meta-unset` is refused. A nested null is
+stored as it is. Key removal needs an engine that carries the
+`meta_delete_keys` update field: against an older one the command exits with
+a message saying the engine must be upgraded (single document: nothing is
+written; `--owner`/`--search`: it reports how many updates the engine
+refused, and the rest were written).
 
 **Correcting a wrong bibliographic match (nexus-zir6y).** When enrichment
 matched the wrong paper, its `bib_*` columns describe another document and
-`nx enrich bib` skips the row (it holds a backend id). One document at a
-time (the flags are refused with `--owner`/`--search`):
+`nx enrich bib` skips the row (it holds a backend id). The match also wrote
+the matched paper's `author` and `year` onto the catalog row and its
+reference list into `meta.references`. One document at a time (the `bib`
+flags are refused with `--owner`/`--search`):
 
 - `--bib-doi`, `--bib-year`, `--bib-venue`, `--bib-authors`,
   `--bib-citation-count`, `--bib-openalex-id`, `--bib-semantic-scholar-id`
-  set that column and stamp `bib_enriched_at`; columns not named keep their
-  value. A DOI is stored without a `https://doi.org/` or `doi:` prefix, in
-  lower case. `--bib-year 0` unsets the year.
+  set that column and stamp `bib_enriched_at` (not when every value given is
+  empty or 0); columns not named keep their value. A DOI is stored without a
+  `https://doi.org/` or `doi:` prefix, in lower case. `--bib-year 0` unsets
+  the year.
 - `--clear-bib` empties all eight `bib_*` columns, the backend ids and
-  `bib_enriched_at` included, so `nx enrich bib COLLECTION` looks the entry
-  up again (use `--source openalex` for a lookup by the DOI in the text).
-  With `--bib-*` flags it clears first and then sets those, so the wrong
-  paper's other columns do not survive a partial correction.
+  `bib_enriched_at` included, and removes `meta.references`. With `--bib-*`
+  flags it clears first and then sets those, so the wrong paper's other
+  columns do not survive a partial correction. Reset the `author` and `year`
+  the match overwrote with the existing `--author` and `--year`.
 - Both also remove the `bib_*` keys that indexers before RDR-236 Phase 4
   Step 1 left on the T3 chunk rows the entry alone holds (a chunk another
   document also holds is left as it is). Those keys would send a cleared
   entry to `--backfill-catalog`, which copies the wrong id back. A T3 or
   catalog failure after the row is written exits non-zero and says to run the
   command again; it is idempotent.
+- `--bib-*` and `--clear-bib` work on today's engine; only the removal of
+  `meta.references` (and `--meta-unset`) needs `meta_delete_keys`. On an older
+  engine `--clear-bib` writes everything else and says `meta.references` was
+  left; run `--meta-unset references` after the engine is upgraded.
+
+**What survives a later `nx enrich bib`.** That verb runs per COLLECTION: it
+looks up every document of the collection whose row holds no id for the
+chosen backend (`--limit` and `--delay` apply), by a DOI found in the
+document's chunk text (OpenAlex or `--source dt`) or by title. It never uses
+`bib_doi`, and there is no per-document run. A hand-set correction therefore
+survives it only when the row carries a backend id: give `--bib-openalex-id`
+(for `--source openalex`) or `--bib-semantic-scholar-id` (for `--source s2`)
+beside the other values. Without one the row reads as un-enriched and the
+next run overwrites the values, `author` and `year` included. `--clear-bib`
+alone is the way to ask for a fresh lookup.
 
 ```
-nx catalog update 1.12.304 --clear-bib --bib-doi 10.1093/cercor/11.1.37 --bib-year 2001 \
-    --bib-venue "Cerebral Cortex" --bib-authors "Grossberg, S.; Williamson, J. R."
-nx catalog update 1.12.304 --meta-unset bib_doi --meta-unset bib_year   # drop leftover meta keys
+# 1.12.304 (Grossberg and Williamson 2001), no backend id known: the values
+# hold until the next `nx enrich bib art-papers` run, which looks the paper
+# up again; add --bib-openalex-id W... once its OpenAlex id is known.
+nx catalog update 1.12.304 --clear-bib --author "Grossberg, S.; Williamson, J. R." --year 2001 \
+    --bib-doi 10.1093/cercor/11.1.37 --bib-year 2001 --bib-venue "Cerebral Cortex" \
+    --bib-authors "Grossberg, S.; Williamson, J. R."
+# once the engine carries meta_delete_keys: the six null keys a failed --meta workaround left
+nx catalog update 1.12.304 --meta-unset bib_doi --meta-unset bib_year --meta-unset bib_venue \
+    --meta-unset bib_authors --meta-unset bib_openalex_id --meta-unset bib_citation_count
 ```
 
 ### nx catalog merge
