@@ -124,4 +124,4 @@ grace, it is a leak to chase. That result is appended below.
 
 ## Follow-up (dated)
 
-- 2026-12-03, bob: the reaper drain read on nexus-z0o2p.29 (bead resurfaces 2026-12-09 if not read). Result: _(appended when read)_.
+- 2026-12-03, bob: the reaper drain read on nexus-z0o2p.29 (bead resurfaces 2026-12-09 if not read). Result (read 2026-12-09 by bob, from the weekly live(c) censuses, all CLEAN with 0 unlisted; T2 `conexus/reads-2026-12-09-orphan-drain-livec-trend`): tenant nexus no-manifest was 1078 (11-16), 1254 (11-23), 1249 (11-30) and 1047 (12-07). It peaked, levelled, then fell below where it started; `code__1-1`, which held the growth, fell from 1228 to 971. Quarantine rows were 1037 on 12-07. That meets the exit Sam set on 2026-11-16, so nexus-z0o2p.29 closed and the epic is 44 of 44. The quarantine count does not separate reaper-moved rows from client-moved ones, and the 12-07 census predates engine 0.1.209. The weekly census keeps running; bob reports if 12-14 shows growth.
