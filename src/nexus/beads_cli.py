@@ -52,8 +52,8 @@ def is_beads(path: Path) -> bool:
 def find_off_path() -> Path | None:
     """A beads ``bd`` in one of :func:`install_dirs`, or ``None``: an executable file that :func:`is_beads`."""
     for directory in install_dirs():
-        for name in ("bd", "bd.exe", "bd.cmd"):
-            candidate = directory / name
+        # Absolute candidates (directory / name), never a bare name: CreateProcess would search the cwd.
+        for candidate in (directory / "bd", directory / "bd.exe", directory / "bd.cmd"):
             try:
                 if not candidate.is_file() or not (sys.platform == "win32" or os.access(candidate, os.X_OK)):
                     continue
