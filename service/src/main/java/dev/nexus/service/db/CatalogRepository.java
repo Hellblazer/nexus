@@ -2021,7 +2021,7 @@ public final class CatalogRepository {
     private static final Set<String> UPDATABLE_DOC_COLUMNS = Set.of(
         "title", "author", "year", "content_type", "file_path", "corpus",
         "physical_collection", "physical_collection_id", "chunk_count", "head_hash", "indexed_at",
-        "meta", "metadata", "source_mtime", "alias_of", "source_uri",
+        "meta", "metadata", "meta_delete_keys", "source_mtime", "alias_of", "source_uri",
         "bib_year", "bib_authors", "bib_venue", "bib_citation_count",
         "bib_semantic_scholar_id", "bib_openalex_id", "bib_doi", "bib_enriched_at");
 
@@ -2306,10 +2306,12 @@ public final class CatalogRepository {
                     + "' (allowed: " + UPDATABLE_DOC_COLUMNS + ")");
             }
         }
+        final List<String> metaDeleteKeys = CatalogMetaDeleteKeys.of(fields);
         var step = ctx.update(CATALOG_DOCUMENTS);
         UpdateSetMoreStep<?> more = null;
         for (var e : fields.entrySet()) {
             if (e.getValue() == null) continue;
+            if ("meta_delete_keys".equals(e.getKey())) continue;   // not a column: folded into the meta SET below (nexus-zir6y)
             // Strip deleted_at — must not be settable via updateDocument
             if ("deleted_at".equals(e.getKey()) || DocumentCollectionRef.ID.equals(e.getKey())) continue;   // the id is stamped below, from the resolved row
             // RDR-229 P4.1 step 4 drops catalog_documents.physical_collection: a move writes the id alone (the SET below, which replaces this placeholder), and the
@@ -2333,8 +2335,10 @@ public final class CatalogRepository {
             // contract; the bare SET silently dropped pre-existing keys
             // in service mode. jsonb_concat == the || operator.
             if ("meta".equals(e.getKey()) || "metadata".equals(e.getKey())) {
+                // nexus-zir6y: meta_delete_keys come out of the stored value first, then the incoming keys land, so a key named
+                // in both is set (the order the chunk-metadata merge and the manifest writes use).
                 Field<String> merged = DSL.function("jsonb_concat", String.class,
-                    DSL.coalesce(F_DOC_META, jsonbVal("{}")),
+                    CatalogMetaDeleteKeys.strip(DSL.coalesce(F_DOC_META, jsonbVal("{}")), metaDeleteKeys),
                     jsonbVal(jsonOrNull(e.getValue())));
                 more = (more == null)
                     ? step.set(F_DOC_META, merged)
@@ -2367,6 +2371,11 @@ public final class CatalogRepository {
             @SuppressWarnings("unchecked")
             Field<Object> f = (Field<Object>) DSL.field(DSL.name("catalog_documents", e.getKey()));
             more = (more == null) ? step.set(f, e.getValue()) : more.set(f, e.getValue());
+        }
+        if (!metaDeleteKeys.isEmpty() && fields.get("meta") == null && fields.get("metadata") == null) {
+            // nexus-zir6y: keys to remove and nothing to merge in.
+            Field<String> stripped = CatalogMetaDeleteKeys.strip(DSL.coalesce(F_DOC_META, jsonbVal("{}")), metaDeleteKeys);
+            more = (more == null) ? step.set(F_DOC_META, stripped) : more.set(F_DOC_META, stripped);
         }
         if (more == null) return null;
         // RDR-231 collection update: a moved note's URI names its new collection. The old collection
@@ -2433,7 +2442,7 @@ public final class CatalogRepository {
         boolean sawMeta = false;
         for (var e : fields.entrySet()) {
             if (e.getValue() == null || "deleted_at".equals(e.getKey())) continue;
-            if (!"meta".equals(e.getKey()) && !"metadata".equals(e.getKey())) return false;
+            if (!"meta".equals(e.getKey()) && !"metadata".equals(e.getKey()) && !"meta_delete_keys".equals(e.getKey())) return false;
             sawMeta = true;
         }
         return sawMeta;

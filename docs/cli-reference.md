@@ -1529,7 +1529,8 @@ unmeasured pass.
 ### nx catalog update
 
 ```
-nx catalog update [TUMBLER] [--title TEXT] [--author TEXT] [--year N] [--corpus TEXT] [--meta JSON] [--source-uri URI] [--file-path PATH] [--alias-of TUMBLER]
+nx catalog update [TUMBLER] [--title TEXT] [--author TEXT] [--year N] [--corpus TEXT] [--meta JSON] [--meta-unset KEY]... [--source-uri URI] [--file-path PATH] [--alias-of TUMBLER]
+nx catalog update TUMBLER [--clear-bib] [--bib-doi DOI] [--bib-year N] [--bib-venue TEXT] [--bib-authors TEXT] [--bib-citation-count N] [--bib-openalex-id ID] [--bib-semantic-scholar-id ID]
 nx catalog update --owner PREFIX --corpus TEXT    # batch update all entries under an owner
 nx catalog update --search QUERY --corpus TEXT    # batch update all entries matching search
 ```
@@ -1571,6 +1572,41 @@ for a duplicate registration. `--alias-of` is for the rarer case where
 the pointer alone is what's wanted, e.g. scripting the same three-step
 recipe `merge` now automates. Rejected as a `ClickException` (no
 traceback) if the target is not a well-formed tumbler.
+
+`--meta JSON` merges the keys into the entry's metadata; it never removes
+one. A key whose value is JSON `null` is deleted (nexus-zir6y), and
+`--meta-unset KEY` (repeatable) deletes a key by name, a key that holds a
+null left by an earlier `--meta '{"k": null}'` included. A name in both
+`--meta-unset` and `--meta` is deleted. Needs an engine that carries the
+`meta_delete_keys` update field (a 400 "column not updatable" from an older one).
+
+**Correcting a wrong bibliographic match (nexus-zir6y).** When enrichment
+matched the wrong paper, its `bib_*` columns describe another document and
+`nx enrich bib` skips the row (it holds a backend id). One document at a
+time (the flags are refused with `--owner`/`--search`):
+
+- `--bib-doi`, `--bib-year`, `--bib-venue`, `--bib-authors`,
+  `--bib-citation-count`, `--bib-openalex-id`, `--bib-semantic-scholar-id`
+  set that column and stamp `bib_enriched_at`; columns not named keep their
+  value. A DOI is stored without a `https://doi.org/` or `doi:` prefix, in
+  lower case. `--bib-year 0` unsets the year.
+- `--clear-bib` empties all eight `bib_*` columns, the backend ids and
+  `bib_enriched_at` included, so `nx enrich bib COLLECTION` looks the entry
+  up again (use `--source openalex` for a lookup by the DOI in the text).
+  With `--bib-*` flags it clears first and then sets those, so the wrong
+  paper's other columns do not survive a partial correction.
+- Both also remove the `bib_*` keys that indexers before RDR-236 Phase 4
+  Step 1 left on the T3 chunk rows the entry alone holds (a chunk another
+  document also holds is left as it is). Those keys would send a cleared
+  entry to `--backfill-catalog`, which copies the wrong id back. A T3 or
+  catalog failure after the row is written exits non-zero and says to run the
+  command again; it is idempotent.
+
+```
+nx catalog update 1.12.304 --clear-bib --bib-doi 10.1093/cercor/11.1.37 --bib-year 2001 \
+    --bib-venue "Cerebral Cortex" --bib-authors "Grossberg, S.; Williamson, J. R."
+nx catalog update 1.12.304 --meta-unset bib_doi --meta-unset bib_year   # drop leftover meta keys
+```
 
 ### nx catalog merge
 

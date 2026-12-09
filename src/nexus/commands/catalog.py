@@ -330,6 +330,7 @@ from nexus.commands.catalog_cmds import sensitivity as _sensitivity_cmds  # noqa
 from nexus.commands.catalog_cmds import span as _span_cmds  # noqa: E402 — must follow the `catalog` group definition above
 from nexus.commands.catalog_cmds import resolve as _resolve_cmds  # noqa: E402 — must follow the `catalog` group definition above
 from nexus.commands.catalog_cmds import collection_census as _collection_census_cmds  # noqa: E402 — must follow the `catalog` group definition above
+from nexus.commands.catalog_cmds import update as _update_cmds  # noqa: E402 — must follow the `catalog` group definition above
 
 _owners_cmds.register(catalog)
 _backfill_cmds.register(catalog)
@@ -355,6 +356,7 @@ _sensitivity_cmds.register(catalog)
 _span_cmds.register(catalog)
 _resolve_cmds.register(catalog)
 _collection_census_cmds.register(catalog)
+_update_cmds.register(catalog)
 
 
 @catalog.command("init", hidden=True)
@@ -835,186 +837,6 @@ def register_cmd(
     finally:
         writer.close()
     click.echo(f"Registered: {tumbler}")
-
-
-@catalog.command("update")
-@click.argument("tumbler", default="")
-@click.option("--title", default="")
-@click.option("--author", default="")
-@click.option("--year", default=0, type=int)
-@click.option("--corpus", default="")
-@click.option("--meta", default="", help="JSON string of additional metadata")
-@click.option(
-    "--source-uri",
-    "source_uri",
-    default="",
-    help="Catalog source identity URI (e.g. x-devonthink-item://<UUID>). "
-         "Recovery path for entries whose DT-URI stamp failed during "
-         "nx dt index, or for manual reassignment of catalog identity. "
-         "For an https:// URI, also makes ONE real outbound HEAD request "
-         "afterward to capture its ETag (same best-effort budget as "
-         "register; NX_REFERENCE_ETAG_CAPTURE=0 disables it).",
-)
-@click.option(
-    "--file-path",
-    "file_path",
-    default="",
-    help="Catalog file_path column. Recovery path for entries "
-         "whose recorded path no longer matches disk (e.g. a moved DEVONthink "
-         "export) — the engine's UPDATABLE_DOC_COLUMNS already accepted this "
-         "column; this flag exposes it on the CLI.",
-)
-@click.option(
-    "--alias-of",
-    "alias_of",
-    default="",
-    help="Canonical tumbler this entry is a duplicate of. "
-         "Sets ONLY the alias pointer — it does NOT move source_uri and "
-         "does NOT remap this entry's links onto the canonical, so a "
-         "second entry can still surface in search results and its links "
-         "still point at the alias. For the atomic path that does both "
-         "in one transaction, use `nx catalog merge <dup> <canonical>` "
-         "instead; reach for --alias-of only when you want "
-         "the pointer set by itself, e.g. scripting the three-step "
-         "recipe merge automates.",
-)
-@click.option("--owner", default="", help="Batch: update all entries for this owner")
-@click.option("--search", "search_query", default="", help="Batch: update all entries matching this search")
-def update_cmd(
-    tumbler: str, title: str, author: str, year: int, corpus: str, meta: str,
-    source_uri: str, file_path: str, alias_of: str, owner: str, search_query: str,
-) -> None:
-    """Update catalog entry metadata. TUMBLER can be a tumbler or title.
-
-    Batch mode: use --owner or --search to update multiple entries at once.
-    Example: nx catalog update --owner 1.9 --corpus schema-evolution
-
-    --source-uri sets or replaces the catalog identity URI. Use this to
-    recover an entry whose DT-URI stamp failed during 'nx dt index'
-    (the entry will carry source_uri=file://… instead of x-devonthink-
-    item://<UUID>). The URI is validated against the same scheme allowlist
-    as register-time. For an https:// URI, this also makes ONE real
-    outbound HEAD request afterward to capture the resource's ETag (same
-    best-effort, few-seconds-at-most budget as `register`; set
-    NX_REFERENCE_ETAG_CAPTURE=0 to disable it).
-
-    --file-path sets or replaces the catalog file_path column. Use this to
-    repoint an entry whose recorded path is dead (moved/renamed on disk)
-    without touching its source_uri identity.
-
-    --alias-of points this entry at its canonical duplicate: a show on
-    this tumbler afterward returns the canonical entry instead of the
-    duplicate. It sets ONLY the alias pointer, in this one call — it does
-    NOT move source_uri onto the canonical and does NOT remap this
-    entry's links, so used alone it can leave the duplicate's identity
-    URI orphaned and its links still pointing at the alias rather than
-    the canonical. For the atomic path that does all three in one
-    transaction (the recipe this flag existed to let an operator hand-
-    assemble), use `nx catalog merge <dup> <canonical>` instead
-    — that is the recovery path for a duplicate
-    registration; reach for --alias-of by itself only when you
-    deliberately want just the pointer set.
-    """
-    cat = _get_catalog()
-    writer = _get_catalog_writer()
-    fields: dict = {}
-    if title:
-        fields["title"] = title
-    if author:
-        fields["author"] = author
-    if year:
-        fields["year"] = year
-    if corpus:
-        fields["corpus"] = corpus
-    if meta:
-        fields["meta"] = json.loads(meta)
-    if source_uri:
-        fields["source_uri"] = source_uri
-    if file_path:
-        fields["file_path"] = file_path
-    if alias_of:
-        try:
-            fields["alias_of"] = str(Tumbler.parse(alias_of))
-        except ValueError as exc:
-            # nexus-bt8w8: same clean-error convention as source_uri
-            # (nexus-fb6x) — a malformed alias target is refused here
-            # rather than discovered later on a resolve.
-            raise click.ClickException(str(exc)) from exc
-    if not fields:
-        raise click.ClickException("No fields to update")
-
-    if source_uri and (owner or search_query):
-        # nexus-0ne1m critique (significant #3): refused outright, on two
-        # independent grounds. (1) source_uri is a PER-DOCUMENT identity
-        # (ux_catalog_documents_live_source_uri, catalog-016) -- setting
-        # the SAME literal URI across a batch would have every entry but
-        # the first lose the race to the engine's own unique index, a
-        # confusing partial-batch failure with no clean per-entry report.
-        # (2) even if source_uri varied per entry (it cannot, from one
-        # CLI flag), best-effort ETag capture firing once per matched
-        # document turns a metadata edit into an uncontrolled-fan-out
-        # network sweep -- exactly the "silent network call" shape this
-        # critique's Critical finding is about, multiplied by batch size.
-        # `nx catalog backfill-etags` is the bounded, purpose-built sweep
-        # for capturing ETags across many documents at once.
-        raise click.ClickException(
-            "--source-uri cannot be combined with --owner/--search: "
-            "source_uri is a per-document identity, and batching would "
-            "either collide on the engine's live-source_uri uniqueness "
-            "constraint or silently fan out one ETag-capture HEAD request "
-            "per matched document. Update one tumbler at a time, or run "
-            "`nx catalog backfill-etags` to capture ETags in bulk."
-        )
-
-    # Batch mode
-    if owner or search_query:
-        entries = []
-        if owner:
-            entries = cat.by_owner(Tumbler.parse(owner))
-        elif search_query:
-            # nexus-3bafq: every match, not the first 50 (a batch update
-            # silently skipped the rest).
-            entries = cat.find_all(search_query)
-        if not entries:
-            raise click.ClickException("No entries matched")
-        # nexus-xedhp: batch via update_many (service mode) instead of one
-        # writer.update() per entry — every entry here shares the SAME
-        # *fields* dict, the simplest case update_many was built for.
-        # SQLite/daemon-mode writers don't expose update_many (capability
-        # check falls back safely, unchanged behaviour there).
-        _update_many = getattr(writer, "update_many", None)
-        try:
-            if callable(_update_many):
-                _update_many([{"tumbler": str(e.tumbler), **fields} for e in entries])
-            else:
-                for entry in entries:
-                    writer.update(entry.tumbler, **fields)
-        except ValueError as exc:
-            # nexus-fb6x: source_uri / file_path validation can raise
-            # ValueError (unknown scheme, malformed URI, owner-root
-            # mismatch). Re-raise as ClickException so the operator
-            # sees a clean error line instead of a stack trace.
-            raise click.ClickException(str(exc)) from exc
-        click.echo(f"Updated {len(entries)} entries")
-        return
-
-    # Single entry mode
-    if not tumbler:
-        raise click.ClickException("Provide a tumbler/title or use --owner/--search for batch")
-    t = _resolve_tumbler(cat, tumbler)
-    try:
-        writer.update(t, **fields)
-        if source_uri:
-            # nexus-0ne1m: --source-uri is the "refresh" path (recovering a
-            # dead/replaced identity) — best-effort ETag capture, no-op for
-            # every non-https scheme, never raises.
-            from nexus.aspect_readers import record_https_etag  # noqa: PLC0415 — deferred local import — avoids import-time cost / circular deps
-
-            record_https_etag(writer, t, source_uri)
-    except ValueError as exc:
-        # nexus-fb6x: same UX-cleanup as the batch path.
-        raise click.ClickException(str(exc)) from exc
-    click.echo(f"Updated: {t}")
 
 
 @catalog.command("merge")
