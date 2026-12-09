@@ -40,7 +40,7 @@ ASK THE USER FIRST, once, and act only on the answer. Show only the choices that
 | CLI only | Install the CLI and decide about a service later | about 0.5 GB down (0.6 GB on Linux), 1.9 to 2.2 GB on disk |
 | Not now | Nothing is installed | none |
 
-These sizes include PDF support (MinerU and torch). They were measured on 7.89.0 on macOS and Linux (2026-10-29); Windows was not measured. They are not a promise. Slim (`setup` with `slim` true) leaves PDF support out: about 0.27 GB less to download on macOS, 0.37 GB on Linux, and 1.0 GB less on disk on macOS and 1.3 GB on Linux, and the first PDF indexed then installs it. Offer slim only if the user asks to leave PDF support out.
+These sizes include PDF support (MinerU and torch). They were measured on macOS and Linux; Windows was not measured. They are not a promise. Slim (`setup` with `slim` true) leaves PDF support out: about 0.27 GB less to download on macOS, 0.37 GB on Linux, and 1.0 GB less on disk on macOS and 1.3 GB on Linux, and the first PDF indexed then installs it. Offer slim only if the user asks to leave PDF support out.
 
 With Local, also ask whether the service should start when the user logs in: yes registers a login unit, and no means the user starts the service again after each reboot.
 

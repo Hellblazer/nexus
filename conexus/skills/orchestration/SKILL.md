@@ -72,7 +72,7 @@ Task notifications are at-least-once, unbounded-delay, and cross session boundar
 
 1. Key on task-id. Maintain a handled set; a repeat notification for a handled id is a no-op unless its content differs.
 2. Never act on a notification's claims directly. Re-derive ground truth first: `git status --porcelain`, file mtimes, and the agent's own T1 write-back (the write-back, not the notification, is the artifact of record). Where to look: T1 has three distinct scopes. MCP-tool `scratch` is scoped to the session id leased at MCP-server spawn and moves only when a `/clear` or `/resume` handoff marker is consumed (the old session's rows strand rather than migrate), so a background agent's write-back lands in the scope that was current when it wrote; a session is swept once it has been idle 24 h, and its flagged rows reach T2 at session end and when the session moves to a new id. `nx` CLI `scratch` is scoped to the current transcript session if a live lease exists, else a shared fallback. A process's session id comes from `NX_SESSION_ID`, `CLAUDE_CODE_SESSION_ID`, or its own identity token file; there is no machine-wide current-session file. Check the MCP scope before declaring a write-back lost.
-3. Before treating a write-back as missing, confirm the agent has actually terminated. Searching T1 while the agent is still running and treating absence as loss is the recurring false-loss pattern (cdypx, 2026-08-03).
+3. Before treating a write-back as missing, confirm the agent has actually terminated. Searching T1 while the agent is still running and treating absence as loss is the recurring false-loss pattern.
 4. A late notification arriving after recovery work is already complete is informational only. Reconcile it, and CORRECT any recovery note that recorded a now-falsified claim.
 5. Never background-dispatch near a session pause; a live agent at session end cannot be recovered except by hand.
 6. A long job or wait you start by hand (a CI wait loop, a remote suite) has no hook behind it, so register it as work your session owns: `nx identity work register --kind wait --ref <what>` when it starts and `nx identity work done --kind wait --ref <what>` when it ends (`nx identity work run --kind remote-run --ref <what> -- <command>` does both for one command). The restart's ready check lists it and asks you before it cuts it off. The label never blocks the job, and a row nothing has written for 12 hours or that predates your session reads stale.
@@ -91,7 +91,7 @@ To send a directive or other message to a dispatched agent while it works, `mail
 
 ## VERIFY Line Convention (MANDATORY)
 
-Every implementation or review hand-back ends with a machine-checkable VERIFY block, one line per claim, never prose (extended after a 2026-09-13 measurement: reports arrived on time but made false claims — a docs agent reported changing a CLI default it had not touched, and an implementation agent's gate record omitted the one test that would have caught its own NameError. Delivery was never the gap; verification was).
+Every implementation or review hand-back ends with a machine-checkable VERIFY block, one line per claim, never prose (hand-backs can arrive on time and still make false claims: a report can state a change that was never made, and a gate record can omit the one test that would have caught the defect. Delivery was never the gap; verification was).
 
 Three line shapes, any number of lines, in any order:
 
@@ -172,7 +172,7 @@ ship-blocking. Report it as a Critical and name the fix line that introduced it.
 - Run a real hook verb (`nx-hook`, a hook entry's `main`, `session_start`) only inside pytest or with `HOME` and `NEXUS_CONFIG_DIR` both pointed at a scratch directory; measure hook output through `render_session_start`.
 - Scan only the exact roots your run wrote to, depth-bounded on shared roots; when a bead or RDR says to scan a whole home or volume, narrow it and correct its text.
 
-**Debugger.** Defaults to opus; pass `model: "sonnet"` for a single failure with a clear stack trace. Conexus agents do not get the shared Serena (their frontmatter denies it: 4 of about 2,900 conexus-agent runs used it in the 30 days to 2026-10-30), so do symbol-level tracing with `/conexus:serena-code-nav` in the main session and put what it finds in the relay. Pass a failing test's error, hypotheses and what was tried in the relay.
+**Debugger.** Defaults to opus; pass `model: "sonnet"` for a single failure with a clear stack trace. Conexus agents do not get the shared Serena (their frontmatter denies it; a 30-day count found 4 uses in about 2,900 conexus-agent runs), so do symbol-level tracing with `/conexus:serena-code-nav` in the main session and put what it finds in the relay. Pass a failing test's error, hypotheses and what was tried in the relay.
 
 **Developer model.** A mechanical bead goes to the same agent (`developer`, or `worktree-developer` for a worktree dispatch) with `model: "haiku"`. Mechanical means all of: the brief names every file to edit by path, says what changes in each, adds no new file, and leaves no design choice (no `UNKNOWN` above). Typical cases are a rename, a string or doc edit, a version bump, a frontmatter flip, or a pin update the brief spells out; a test pin or ratchet fix whose fix still has to be found is not mechanical. Everything else keeps the agent's own model. Label the bead `dev-model:haiku` or `dev-model:sonnet` at dispatch so the two can be compared on completion and review rounds. A Haiku developer whose work fails a review round is re-dispatched on Sonnet, not retried on Haiku. Either Sonnet re-dispatch, after a failed round or after the debugger, also gives the bead `dev-model:redispatched`. An `ESCALATION: Debugger Required` from a Haiku developer follows the escalation rule below like any other; the developer re-dispatch after the debugger resolves runs on Sonnet.
 
@@ -199,7 +199,7 @@ extension pass verifying that defect's fix, recorded in the marker as
 beyond it is round 3 and needs the human.
 
 Counter-metric that travels with this bound (measured on the review
-ratchet's history test, 2026-08-17): findings per round must
+ratchet's history test): findings per round must
 RISE while rounds per bead FALL. If both fall, the bound is suppressing
 recall; about 20% of historical later-round Criticals were pre-existing
 defects a confirmation-scoped pass would not have found. Revert to
