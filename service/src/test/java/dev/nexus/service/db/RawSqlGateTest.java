@@ -3137,6 +3137,9 @@ class RawSqlGateTest {
         // nexus-u5m5g.3: the reconcile commit's transient-error test trigger, behind PgContainerHelper.installDeadlockOnTrash
         // (a plain file name only)
         "deadlock-trigger-install",
+        // nexus-p2m1x.35 (RDR-229 P4.1 step 5, the label reuse guard): the retired-holder shadow trigger, behind
+        // PgContainerHelper.installRetiredHolderShadow (a plain label, an integer id and two booleans only)
+        "p41-reuse-guard-shadow-install", "p41-reuse-guard-retire-install",
         // nexus-7fku2.1.1: TS2's template copy, behind PgContainerHelper.cloneDatabase (both names through requireTestIdentifier)
         "database-clone",
         // nexus-p2m1x.17 (RDR-229 P3.1): behind PgContainerHelper.dropPolicyIfExists and validateConstraintStandalone (requireTestIdentifier

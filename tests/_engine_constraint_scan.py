@@ -10,6 +10,15 @@ What it reads: ``CREATE TABLE`` (column NOT NULL, inline and named table constra
 (PRIMARY KEY, UNIQUE, FOREIGN KEY, CHECK), ``ADD COLUMN ... NOT NULL``, ``ALTER COLUMN ... SET/DROP NOT NULL``,
 ``DROP CONSTRAINT``, ``DROP COLUMN``, ``RENAME CONSTRAINT``, ``CREATE UNIQUE INDEX``, ``DROP INDEX``, ``DROP TABLE``.
 
+``ADD CONSTRAINT <c> PRIMARY KEY|UNIQUE USING INDEX <idx>`` (vectors-094) promotes an existing unique index: the constraint
+takes the index's own columns, resolved from that index's ``CREATE UNIQUE INDEX`` in the changelogs when one is there, else
+from the twin the engine builds at run time (``ArbiterTwins.java``, which ``IdUniqueIndexPass`` turns into ``CREATE UNIQUE
+INDEX``). The index stops being a separate ``unique_index`` entry: PostgreSQL makes it the constraint's index. An index the
+scan cannot resolve, or a partial or expression one (which PostgreSQL refuses for USING INDEX), lands in ``Scan.unparsed``.
+
+A tracked table's run-time twin indexes (``ArbiterTwins`` entries that name an index) are added as ``unique_index`` entries,
+since the engine holds them though no changelog creates them; one a promotion spent is not.
+
 What it cannot read, and says so: a statement that touches a tracked table in a shape it does not parse (a rename of
 the table, a partition attach) lands in ``Scan.unparsed``, and the parity test fails on it. DDL that a function builds at
 run time (``EXECUTE format(...)``) is invisible by construction; the engine's own Java tests pin those.
@@ -21,7 +30,10 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
-CHANGELOG_DIR = Path(__file__).resolve().parents[1] / "service" / "src" / "main" / "resources" / "db" / "changelog"
+_REPO = Path(__file__).resolve().parents[1]
+CHANGELOG_DIR = _REPO / "service" / "src" / "main" / "resources" / "db" / "changelog"
+#: where the unique indexes the engine builds at run time (``IdUniqueIndexPass``) are defined: one ``new ArbiterTwins(...)`` each
+TWIN_SOURCE = _REPO / "service" / "src" / "main" / "java" / "dev" / "nexus" / "service" / "datamove" / "ArbiterTwins.java"
 
 _XML_COMMENT = re.compile(r"<!--.*?-->", re.S)
 _ROLLBACK = re.compile(r"<rollback\b.*?</rollback>", re.S)
@@ -45,6 +57,8 @@ class Scan:
     #: how many changelog files and statements were read, for the parity test's non-vacuity floor
     files: int = 0
     statements: int = 0
+    #: unique indexes a ``USING INDEX`` promotion made into constraints: the run-time twin of that name is spent
+    promoted: set[str] = field(default_factory=set)
 
     def of(self, table: str) -> dict[str, str]:
         return {k: v for k, v in self.constraints.items() if k.split(":", 1)[0] == table}
@@ -135,6 +149,66 @@ def _constraint_of(item: str) -> tuple[str, str, str] | None:
     return kind, m.group("n") or "", body
 
 
+_TWIN_ENTRY = re.compile(
+    r'new\s+ArbiterTwins\(\s*"(?P<table>\w+)"\s*,\s*"[^"]*"\s*,\s*"(?P<cols>[^"]*)"\s*,\s*(?P<pred>null|[\w.]+|"[^"]*")\s*,\s*'
+    r'(?P<idx>null|"\w+")\s*\)')
+_USING_INDEX = re.compile(
+    r'ADD\s+(?:CONSTRAINT\s+"?(?P<n>\w+)"?\s+)?(?P<kind>PRIMARY\s+KEY|UNIQUE)\s+USING\s+INDEX\s+"?(?P<idx>\w+)"?', re.I)
+
+
+def _twin_source_text(source: Path) -> str:
+    return _SQL_BLOCK_COMMENT.sub(" ", source.read_text(encoding="utf-8"))
+
+
+def _twin_indexes(source: Path | None) -> tuple[dict[str, tuple[str, str, str | None]], list[str]]:
+    """``(twins, unread)``: index name to ``(table, columns, predicate)`` for the unique indexes the engine builds at run
+    time, and a note for each thing the scan could not read (a missing source file, an ``ArbiterTwins(`` entry whose shape
+    ``_TWIN_ENTRY`` does not match), so a twin it loses is never lost in silence. ``source=None`` opts out: no twins, no notes."""
+    if source is None:
+        return {}, []
+    if not source.is_file():
+        return {}, [f"twin source {source} is missing"]
+    text = _twin_source_text(source)
+    out: dict[str, tuple[str, str, str | None]] = {}
+    unread: list[str] = []
+    for start in (m.start() for m in re.finditer(r"new\s+ArbiterTwins\(", text)):
+        m = _TWIN_ENTRY.match(text, start)
+        if not m:
+            unread.append(" ".join(text[start:start + 160].split()))
+        elif m.group("idx") != "null":
+            out[m.group("idx").strip('"')] = (m.group("table"), m.group("cols"), None if m.group("pred") == "null" else m.group("pred"))
+    return out, unread
+
+
+def _index_columns(rest: str) -> list[str] | None:
+    """The plain column names of a ``CREATE UNIQUE INDEX`` tail ``(a, b) [WHERE ...]``; ``None`` for a partial index, an
+    expression or an ordering/opclass suffix, none of which ``USING INDEX`` accepts."""
+    m = re.match(r"\s*\(([^()]*)\)\s*(?:INCLUDE\b.*)?$", rest, re.I)
+    if not m:
+        return None
+    cols = [c.strip().strip('"') for c in m.group(1).split(",")]
+    return cols if all(re.fullmatch(r"\w+", c) for c in cols) else None
+
+
+def _promote_index(state: dict[str, str], table: str, m: re.Match[str], twins: dict[str, tuple[str, str, str | None]],
+                   promoted: set[str]) -> bool:
+    """Apply ``ADD [CONSTRAINT c] PRIMARY KEY|UNIQUE USING INDEX idx``; ``False`` when the index's columns cannot be resolved."""
+    idx = m.group("idx")
+    if (held := state.get(f"{table}:unique_index:{idx}")) is not None:
+        cols = _index_columns(held)
+    elif idx in twins and twins[idx][0] == table and twins[idx][2] is None:
+        cols = [c.strip() for c in twins[idx][1].split(",")]
+    else:
+        return False
+    if not cols:
+        return False
+    kind = "pk" if m.group("kind").upper().startswith("P") else "unique"
+    _put(state, table, kind, m.group("n") or idx, f"{'PRIMARY KEY' if kind == 'pk' else 'UNIQUE'} ({', '.join(cols)})")
+    state.pop(f"{table}:unique_index:{idx}", None)  # the index is the constraint's now, under the constraint's name
+    promoted.add(idx)
+    return True
+
+
 def _put(state: dict[str, str], table: str, kind: str, name: str, detail: str) -> None:
     state[f"{table}:{kind}:{name or 'unnamed' + _cols(detail)}"] = " ".join(detail.split())
 
@@ -177,7 +251,8 @@ def _column_def(state: dict[str, str], table: str, item: str) -> None:
         _put(state, table, "fk", "", f"FOREIGN KEY ({col}) {rest[rest.upper().index('REFERENCES'):]}")
 
 
-def _apply(stmt: str, state: dict[str, str], tracked: set[str], scan: Scan, file: str) -> None:
+def _apply(stmt: str, state: dict[str, str], tracked: set[str], scan: Scan, file: str,
+           twins: dict[str, tuple[str, str, str | None]] | None = None) -> None:
     bare = _STRING.sub("''", stmt)  # for reading the shape of a statement: its literals are not its words
 
     def tracked_mention() -> bool:
@@ -204,6 +279,10 @@ def _apply(stmt: str, state: dict[str, str], tracked: set[str], scan: Scan, file
         table, actions = m.group("t"), m.group("actions")
         for action in _top_level_split(actions):
             if re.match(r"(ENABLE|DISABLE|FORCE|NO\s+FORCE|OWNER|SET\s+(?!NOT)|RESET|REPLICA|CLUSTER|VALIDATE)\b", action, re.I) and not re.match(r"ALTER", action, re.I):
+                continue
+            if am := _USING_INDEX.match(action):
+                if not _promote_index(state, table, am, twins or {}, scan.promoted) and table in tracked:
+                    scan.unparsed.append((file, stmt))
                 continue
             if am := re.match(r"ADD\s+(?P<c>CONSTRAINT\b.*|(?:PRIMARY\s+KEY|UNIQUE|FOREIGN\s+KEY|CHECK)\b.*)$", action, re.I):
                 if parsed := _constraint_of(am.group("c")):
@@ -251,9 +330,11 @@ def _apply(stmt: str, state: dict[str, str], tracked: set[str], scan: Scan, file
         scan.unparsed.append((file, stmt))
 
 
-def scan(tracked: set[str] | frozenset[str], changelog_dir: Path = CHANGELOG_DIR) -> Scan:
+def scan(tracked: set[str] | frozenset[str], changelog_dir: Path = CHANGELOG_DIR, twin_source: Path | None = TWIN_SOURCE) -> Scan:
     """The net constraints of every table, with ``unparsed`` filled for statements that touch a *tracked* one."""
     result = Scan()
+    twins, unread = _twin_indexes(twin_source)
+    result.unparsed.extend((TWIN_SOURCE.name, note) for note in unread)
     master = _XML_COMMENT.sub("", (changelog_dir / "db.changelog-master.xml").read_text(encoding="utf-8"))
     for name in _INCLUDE.findall(master):
         path = changelog_dir / name
@@ -262,5 +343,11 @@ def scan(tracked: set[str] | frozenset[str], changelog_dir: Path = CHANGELOG_DIR
         result.files += 1
         for stmt in _sql_statements(path.read_text(encoding="utf-8")):
             result.statements += 1
-            _apply(stmt, result.constraints, set(tracked), result, name)
+            _apply(stmt, result.constraints, set(tracked), result, name, twins)
+    # The unique indexes the engine builds at run time (IdUniqueIndexPass, from ArbiterTwins) are constraints it holds on a
+    # tracked table too, though no changelog says so; one a USING INDEX promotion spent is the constraint's, not a twin.
+    for idx, (table, cols, predicate) in twins.items():
+        key = f"{table}:unique_index:{idx}"
+        if table in tracked and idx not in result.promoted and key not in result.constraints:
+            result.constraints[key] = f"({cols})" + (f" WHERE {predicate}" if predicate else "")
     return result

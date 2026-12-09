@@ -215,12 +215,57 @@ _CONTINUE_ALLOWLIST: dict[tuple[str, str], str] = {
     ("vectors-084-rdr229-ann-query-by-id.xml", "vectors-084-2"): "taxonomy_ann_query_768 by collection id",
     # CREATE OR REPLACE FUNCTION takes no lock on a table (the function's own pg_proc row only); the LANGUAGE sql body is parsed under ACCESS SHARE on nexus.taxonomy_centroids and nexus.catalog_collections; the body names no chunk table, leaf, partition helper or builder object, and no table with a foreign key into nexus.chunks (RDR-229 P3.5b, nexus-p2m1x.24/.25, the by-id overload).
     ("vectors-084-rdr229-ann-query-by-id.xml", "vectors-084-3"): "taxonomy_ann_query_1024 by collection id",
+    # RDR-229 P4.1 step 4 (Phase E, nexus-p2m1x.35): SET LOCAL lock_timeout = '5s', DROP TRIGGER and DROP FUNCTION of the table's own W-B pair, then DROP COLUMN RESTRICT; ACCESS EXCLUSIVE on that one table for the column drop and the primary key build (plain ADD PRIMARY KEY over the table's rows, the one install holding 1,339), the wait for that lock bounded by the 5 s lock_timeout (which bounds no build); it names the parent table only, no leaf, partition helper or builder object. The precondition reads data_moves, pg_index and pg_constraint only. The body names no chunk table, leaf, partition helper or builder object, and no table with a foreign key into nexus.chunks.
+    ("vectors-094-rdr229-p41-step4-continue.xml", "rdr229-p41-step4-taxonomy_centroids"): "centroids column drop + primary key (RDR-229 P4.1 step 4)",
+    # RDR-229 P4.1 step 4 (Phase E, nexus-p2m1x.35): SET LOCAL lock_timeout = '5s', DROP TRIGGER and DROP FUNCTION of the table's own W-B pair, then DROP COLUMN RESTRICT; ACCESS EXCLUSIVE on that one table for the column drop (a catalog change, no rewrite), the wait for that lock bounded by the 5 s lock_timeout (which bounds no build). The precondition reads data_moves, pg_index and pg_constraint only. The body names no chunk table, leaf, partition helper or builder object, and no table with a foreign key into nexus.chunks.
+    ("vectors-094-rdr229-p41-step4-continue.xml", "rdr229-p41-step4-document_aspects"): "document_aspects name column drop (RDR-229 P4.1 step 4)",
+    # RDR-229 P4.1 step 4 (Phase E, nexus-p2m1x.35): SET LOCAL lock_timeout = '5s', DROP TRIGGER and DROP FUNCTION of the table's own W-B pair, then DROP COLUMN RESTRICT; ACCESS EXCLUSIVE on that one table for the column drop, the wait for that lock bounded by the 5 s lock_timeout (which bounds no build). The precondition reads data_moves, pg_index and pg_constraint only. The body names no chunk table, leaf, partition helper or builder object, and no table with a foreign key into nexus.chunks.
+    ("vectors-094-rdr229-p41-step4-continue.xml", "rdr229-p41-step4-topics"): "topics name column drop (RDR-229 P4.1 step 4)",
+    # RDR-229 P4.1 step 4 (Phase E, nexus-p2m1x.35): SET LOCAL lock_timeout = '5s', DROP TRIGGER and DROP FUNCTION of the table's own W-B pair, then DROP COLUMN RESTRICT; ACCESS EXCLUSIVE on that one table for the column drop and PRIMARY KEY USING INDEX (no index build), the wait for that lock bounded by the 5 s lock_timeout (which bounds no build). The precondition reads data_moves, pg_index and pg_constraint only. The body names no chunk table, leaf, partition helper or builder object, and no table with a foreign key into nexus.chunks.
+    ("vectors-094-rdr229-p41-step4-continue.xml", "rdr229-p41-step4-taxonomy_meta"): "taxonomy_meta name column drop + primary key (RDR-229 P4.1 step 4)",
+    # RDR-229 P4.1 step 4 (Phase E, nexus-p2m1x.35): SET LOCAL lock_timeout = '5s', DROP TRIGGER and DROP FUNCTION of the table's own W-B pair, then DROP COLUMN RESTRICT; ACCESS EXCLUSIVE on that one table for the column drop, the wait for that lock bounded by the 5 s lock_timeout (which bounds no build). The precondition reads data_moves, pg_index and pg_constraint only. The body names no chunk table, leaf, partition helper or builder object, and no table with a foreign key into nexus.chunks.
+    ("vectors-094-rdr229-p41-step4-continue.xml", "rdr229-p41-step4-document_highlights"): "document_highlights name column drop (RDR-229 P4.1 step 4)",
+    # RDR-229 P4.1 step 4 (Phase E, nexus-p2m1x.35): SET LOCAL lock_timeout = '5s', DROP TRIGGER and DROP FUNCTION of the table's own W-B pair, then DROP COLUMN RESTRICT; ACCESS EXCLUSIVE on that one table for the column drop and PRIMARY KEY USING INDEX (no index build), the wait for that lock bounded by the 5 s lock_timeout (which bounds no build). The precondition reads data_moves, pg_index and pg_constraint only. The body names no chunk table, leaf, partition helper or builder object, and no table with a foreign key into nexus.chunks.
+    ("vectors-094-rdr229-p41-step4-continue.xml", "rdr229-p41-step4-canary_query_ring"): "canary_query_ring name column drop + primary key (RDR-229 P4.1 step 4)",
+    # RDR-229 P4.1 step 4 (Phase E, nexus-p2m1x.35): SET LOCAL lock_timeout = '5s', DROP TRIGGER and DROP FUNCTION of the table's own W-B pair, then DROP COLUMN RESTRICT; ACCESS EXCLUSIVE on the retired queue (a kept table) only, inside a DO block that does nothing when the table or its collection_id column is absent; the precondition reads pg_class, pg_attribute, pg_index, pg_constraint, data_moves and pg_has_role and takes no lock. The body names no chunk table, leaf, partition helper or builder object, and no table with a foreign key into nexus.chunks.
+    ("vectors-094-rdr229-p41-step4-continue.xml", "rdr229-p41-step4-aspect_extraction_queue"): "aspect queue name column drop (RDR-229 P4.1 step 4)",
+    # RDR-229 P4.1 step 4 (Phase E, nexus-p2m1x.35): SET LOCAL lock_timeout = '5s', DROP TRIGGER and DROP FUNCTION of the table's own W-B pair, then DROP COLUMN RESTRICT; ACCESS EXCLUSIVE on that one table for the column drop (a catalog change, no rewrite; the name indexes go with the column), the wait for that lock bounded by the 5 s lock_timeout (which bounds no build); the document table is not a chunk-family table. The precondition reads data_moves, pg_index, pg_constraint and public.databasechangelog (vectors-078-13) only. The body names no chunk table, leaf, partition helper or builder object, and no table with a foreign key into nexus.chunks.
+    ("vectors-094-rdr229-p41-step4-continue.xml", "rdr229-p41-step4-catalog_documents"): "catalog_documents name column drop (RDR-229 P4.1 step 4)",
+    # RDR-229 P4.1 step 4 (Phase E, nexus-p2m1x.35): SET LOCAL lock_timeout = '5s', DROP TRIGGER and DROP FUNCTION of the table's own W-B pair, then DROP COLUMN RESTRICT; ACCESS EXCLUSIVE on that one table for the two column drops and PRIMARY KEY USING INDEX (no index build), the wait for that lock bounded by the 5 s lock_timeout (which bounds no build). The precondition reads data_moves, pg_index and pg_constraint only. The body names no chunk table, leaf, partition helper or builder object, and no table with a foreign key into nexus.chunks.
+    ("vectors-094-rdr229-p41-step4-continue.xml", "rdr229-p41-step4-chash_remap"): "chash_remap name column drops + primary key (RDR-229 P4.1 step 4)",
+    # RDR-229 P4.1 step 4 (Phase E, nexus-p2m1x.35): SET LOCAL lock_timeout = '5s', DROP TRIGGER and DROP FUNCTION of the table's own W-B pair, then DROP COLUMN RESTRICT; ACCESS EXCLUSIVE on that one table for the column drop, the wait for that lock bounded by the 5 s lock_timeout (which bounds no build). The precondition reads data_moves, pg_index and pg_constraint only. The body names no chunk table, leaf, partition helper or builder object, and no table with a foreign key into nexus.chunks.
+    ("vectors-094-rdr229-p41-step4-continue.xml", "rdr229-p41-step4-pdf_pipeline"): "pdf_pipeline name column drop (RDR-229 P4.1 step 4)",
+    # RDR-229 P4.1 step 4 (Phase E, nexus-p2m1x.35): SET LOCAL lock_timeout = '5s', DROP TRIGGER and DROP FUNCTION of the table's own W-B pair, then DROP COLUMN RESTRICT; ACCESS EXCLUSIVE on that one table for the two column drops, the wait for that lock bounded by the 5 s lock_timeout (which bounds no build). The precondition reads data_moves (the stamp, the drop move and rdr229-reembed-source-model), pg_index and pg_constraint only. The body names no chunk table, leaf, partition helper or builder object, and no table with a foreign key into nexus.chunks.
+    ("vectors-094-rdr229-p41-step4-continue.xml", "rdr229-p41-step4-reembed_jobs"): "reembed_jobs name column drops (RDR-229 P4.1 step 4)",
+    # RDR-229 P4.1 step 5 (Phase F, nexus-p2m1x.35): SET LOCAL lock_timeout = '5s', then 21 CREATE OR REPLACE FUNCTION statements. Each takes a lock on that function's own pg_proc row and none on any table: the bodies name chunk-family tables (assign_from_chashes,
+    # gc_quarantine_orphans and the rest read them) but a body is stored text, not run, so the lint exempts the dollar-quoted body of a CREATE OR REPLACE FUNCTION (_EXEMPT_FUNCTION_BODY) and scans the header and everything outside it. The precondition reads nexus.data_moves only.
+    ("vectors-095-rdr229-p41-step5-name-lookup-functions.xml", "rdr229-p41-step5-name-lookup-functions"): "registry-by-label functions rewritten live-first (RDR-229 P4.1 step 5)",
+    # RDR-229 P4.1 step 5 (Phase F, nexus-p2m1x.35): SET LOCAL lock_timeout = '5s', then on nexus.catalog_collections only: DROP INDEX and CREATE UNIQUE INDEX of the live-label and live-tuple indexes (SHARE for one build of a registry of hundreds of rows),
+    # DROP COLUMN superseded_by and two DROP/ADD CONSTRAINTs (ACCESS EXCLUSIVE, held for milliseconds, the wait bounded by the 5 s lock_timeout), and 44 DROP FUNCTION ... RESTRICT (the functions' own pg_proc rows, no table lock). catalog_collections holds no foreign key
+    # into nexus.chunks (the keys run the other way, onto the id UNIQUEs this changeset leaves alone), and a CREATE INDEX CONCURRENTLY on a chunk leaf holds no lock on the registry. The precondition reads nexus.data_moves, public.databasechangelog, pg_constraint, pg_attribute and
+    # the registry's duplicate counter (ACCESS SHARE) and names no chunk table, leaf, partition helper or builder object: the chunk family's four name columns are covered by rdr229-p41-drop, which drops them in its on_complete.
+    ("vectors-095-rdr229-p41-step5-registry.xml", "rdr229-p41-step5-catalog_collections"): "registry id-only indexes, column, key and name-path functions (RDR-229 P4.1 step 5)",
 }
 
 # The one statement shape exempt from the foreign-key-table rule (see the module docstring), matched on the NORMALISED text.
 _EXEMPT_INDEX_BUILD = re.compile(
     r"create\s+index\s+concurrently\s+(?:if\s+not\s+exists\s+)?\w+\s+on\s+(?:nexus\.)?(?:" + "|".join(_FK_TABLES) + r")\s*\([\w\s,]*\)"
 )
+
+# The second exempt shape (RDR-229 P4.1 step 5, Phase F, nexus-p2m1x.35): the dollar-quoted BODY of a CREATE OR REPLACE FUNCTION statement, which is text
+# stored in pg_proc and not run at boot. CREATE OR REPLACE FUNCTION takes a lock on the function's own pg_proc row and no lock on any table the body names (a body is
+# parsed for LANGUAGE sql with ACCESS SHARE at most, and plpgsql is not analysed at all until a call), and ACCESS SHARE does not conflict with CREATE INDEX CONCURRENTLY, so a body
+# that names chunks, a leaf, a partition helper, the builder or a foreign-key table cannot make the migrator queue behind a build. The statement's header (name, arguments, RETURNS,
+# attributes) and everything outside the dollar quotes stay scanned, so a CREATE OR REPLACE FUNCTION followed by an ALTER TABLE nexus.chunks still fails.
+_EXEMPT_FUNCTION_BODY = re.compile(r"(create\s+or\s+replace\s+function\s+[\w.]+\s*\(.*?\bas\s+)\$(\w*)\$.*?\$\2\$", re.S)
+# The RETURNS TABLE(...) column list of that header names OUTPUT COLUMNS (taxonomy_coverage_counts returns a column called "chunks"), not tables; it is blanked too. Argument and return TYPES stay scanned.
+_RETURNS_TABLE_COLUMNS = re.compile(r"returns\s+table\s*\((?:[^()]|\([^()]*\))*\)")
+
+
+def _drop_function_bodies(text: str) -> str:
+    """Blank the dollar-quoted body and the RETURNS TABLE column names of every CREATE OR REPLACE FUNCTION statement; nothing else changes."""
+    return _EXEMPT_FUNCTION_BODY.sub(lambda m: _RETURNS_TABLE_COLUMNS.sub("returns table(<columns>)", m.group(1)) + "<exempt function body>", text)
+
 
 # Elements the lint cannot read into: what they run is not in the changelog text.
 _OPAQUE = ("sqlFile", "customChange", "executeCommand")
@@ -278,7 +323,7 @@ def _violations(cs: ET.Element) -> list[str]:
             }
         )
         out += [f"{cid}: onFail=CONTINUE changeset uses <{tag}>, which this lint cannot read into" for tag in opaque]
-        text = _normalise(_executable_text(cs))
+        text = _drop_function_bodies(_normalise(_executable_text(cs)))
         fk_label = "table with a foreign key into nexus.chunks"
         # The exempt statement is removed for the foreign-key-table rule ONLY; every other rule reads the whole text.
         text_without_exempt = _EXEMPT_INDEX_BUILD.sub("create index concurrently <exempt>", text)
@@ -540,3 +585,22 @@ def test_the_exemption_is_only_that_statement_shape_on_a_foreign_key_table() -> 
     # on nexus.chunks itself the exemption does not apply: that is the chunks rule
     assert any("nexus.chunks" in v for v in _violations(_continue_cs("CREATE INDEX CONCURRENTLY idx_x ON nexus.chunks (id)")))
     assert any("chunk leaf" in v for v in _violations(_continue_cs("CREATE INDEX CONCURRENTLY idx_x ON nexus.chunks_m1024_t1 (id)")))
+
+
+def test_a_function_body_may_name_chunks_but_nothing_else_outside_it_may() -> None:
+    """The step 5 exemption: the dollar-quoted body of CREATE OR REPLACE FUNCTION is not scanned; the header and every other statement are."""
+    body = "CREATE OR REPLACE FUNCTION nexus.f(p text) RETURNS int LANGUAGE sql AS $function$ SELECT count(*)::int FROM nexus.chunks c JOIN nexus.topic_assignments t ON true $function$"
+    assert _violations(_continue_cs(body)) == []
+    assert _violations(_continue_cs(body.replace("$function$", "$fn$") + "; " + body.replace("$function$", "$other$"))) == []
+    # the same text outside a function body, or after the body, still fails
+    assert any("nexus.chunks" in v for v in _violations(_continue_cs("SELECT count(*) FROM nexus.chunks")))
+    assert any("nexus.chunks" in v for v in _violations(_continue_cs(body + "; ALTER TABLE nexus.chunks SET (fillfactor=90)")))
+    assert any("chunk leaf" in v for v in _violations(_continue_cs("ALTER TABLE nexus.chunks_m1024_t1 SET (fillfactor=90); " + body)))
+    # a function header that names a chunk table is scanned
+    assert any("foreign key" in v for v in _violations(_continue_cs(body.replace("nexus.f(p text)", "nexus.f(p nexus.topic_assignments)"))))
+    # a CREATE OR REPLACE FUNCTION with no dollar-quoted body (a single-quoted body) is not exempt
+    assert any("nexus.chunks" in v for v in _violations(_continue_cs("CREATE OR REPLACE FUNCTION nexus.f() RETURNS int LANGUAGE sql AS 'SELECT count(*)::int FROM nexus.chunks'")))
+    # an unterminated dollar quote exempts nothing
+    assert any("nexus.chunks" in v for v in _violations(_continue_cs("CREATE OR REPLACE FUNCTION nexus.f() RETURNS int LANGUAGE sql AS $a$ SELECT 1 FROM nexus.chunks")))
+    # a RETURNS TABLE output column called chunks is a column, not the table; a table-typed ARGUMENT is still caught (above)
+    assert _violations(_continue_cs("CREATE OR REPLACE FUNCTION nexus.f(p text) RETURNS TABLE(has boolean, chunks bigint) LANGUAGE sql AS $b$ SELECT 1 $b$")) == []

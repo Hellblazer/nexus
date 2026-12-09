@@ -94,6 +94,31 @@ public final class ImportLabelRefusals {
         return out.toString();
     }
 
+    /** The rule of {@link #refuseDuplicate}. */
+    public static final String DUPLICATE_RULE = "duplicate_label_state";
+
+    /** The state keys ({@code label NUL t|l}) refused as duplicates, with their refusal: the other state of the same label is not touched. */
+    private final Map<String, Refusal> byState = new LinkedHashMap<>();
+
+    /**
+     * Refuses the rows of one label in ONE state ({@code tombstone}: a tombstone, else a live row) because two of them cannot be told apart on the label-only wire. After
+     * P4.1 step 5 a tombstone and a live row may share a label, and so may two tombstones (create, delete, create, delete), so only the duplicated (label, state) is refused and
+     * the label's other state still imports (RDR-229 P4.1, restore-ids, A5). The refusal names the label and the state; the rest of the batch goes on.
+     */
+    void refuseDuplicate(String label, boolean tombstone, String reason) {
+        refuseState(label, tombstone, DUPLICATE_RULE, reason);
+    }
+
+    void refuseState(String label, boolean tombstone, String rule, String reason) {
+        byState.put(label + "\u0000" + (tombstone ? "t" : "l"), new Refusal(printable(label == null ? "" : label), rule,
+            printable((tombstone ? "tombstones: " : "live rows: ") + reason)));
+    }
+
+    /** Whether the rows of the (label, state) {@code key} ({@code label NUL t|l}) were refused as duplicates. */
+    boolean refusesState(String key) {
+        return byState.containsKey(key);
+    }
+
     /** Whether a row sent under {@code label} was refused. */
     boolean refuses(String label) {
         return byName.containsKey(label);
@@ -105,6 +130,10 @@ public final class ImportLabelRefusals {
         for (String label : new java.util.LinkedHashSet<>(sentLabels)) {
             var refusal = byName.get(label);
             if (refusal != null) out.add(refusal);
+            for (String state : new String[] {"l", "t"}) {
+                var byThisState = byState.get(label + "\u0000" + state);
+                if (byThisState != null) out.add(byThisState);
+            }
         }
         return List.copyOf(out);
     }

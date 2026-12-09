@@ -145,6 +145,12 @@ final class TupleWaitRegistry {
     /** Cumulative {@code ParkCapExceededException("claimant")} refusal count
      *  (RDR-211 Phase 1 Step 1) -- see {@link #claimantRefusedCount}. */
     private final AtomicLong claimantRefused = new AtomicLong();
+    /** RDR-264 Step 5: parked calls per board-read bearer, keyed on the bearer's {@code credentialHash}. An entry exists
+     *  only while its count is above zero (removed in the same atomic step that decrements it, as {@link
+     *  #perClaimantParked}'s are), so the map is bounded by the calls parked now, not by the bearers ever seen. */
+    private final ConcurrentHashMap<String, AtomicInteger> perBearerParked = new ConcurrentHashMap<>();
+    /** Refusals by the per-bearer limit, counted after the rollback like the other two; see {@link #boardReadRefusedCount}. */
+    private final AtomicLong boardReadRefused = new AtomicLong();
     private volatile boolean shuttingDown = false;
 
     TupleWaitRegistry(int maxPerClaimant, int maxGlobal) {
@@ -738,6 +744,19 @@ final class TupleWaitRegistry {
      *                       the claimant whose own cap is also checked ({@code in}/{@code inp})
      */
     void tryAcquireParkSlot(String claimantOrNull) {
+        tryAcquireParkSlot(claimantOrNull, null);
+    }
+
+    /** The most parked calls one board-read bearer (RDR-264 Step 5) holds at once. */
+    static final int MAX_BOARD_READ_PARKED = 2;
+
+    /**
+     * {@link #tryAcquireParkSlot(String)} with the per-bearer limit of RDR-264 Step 5: a non-null {@code bearerKeyOrNull} (the
+     * board-read bearer's credential hash; null for every other caller, which is never counted) may hold at most {@link
+     * #MAX_BOARD_READ_PARKED} slots, and the next attempt throws {@link BoardReadParkCapException}. The bearer check runs last, and
+     * its refusal rolls back the global and claimant slots already taken before it is counted.
+     */
+    void tryAcquireParkSlot(String claimantOrNull, String bearerKeyOrNull) {
         int newGlobal = globalParked.incrementAndGet();
         if (newGlobal > maxGlobal) {
             globalParked.decrementAndGet();
@@ -769,6 +788,25 @@ final class TupleWaitRegistry {
                 throw new ParkCapExceededException("claimant");
             }
         }
+        if (bearerKeyOrNull != null) {
+            boolean[] exceeded = {false};
+            perBearerParked.compute(bearerKeyOrNull, (k, v) -> {
+                if (v != null && v.get() >= MAX_BOARD_READ_PARKED) {
+                    exceeded[0] = true;
+                    return v;
+                }
+                if (v == null) {
+                    return new AtomicInteger(1);
+                }
+                v.incrementAndGet();
+                return v;
+            });
+            if (exceeded[0]) {
+                releaseParkSlot(claimantOrNull, null);
+                boardReadRefused.incrementAndGet();
+                throw new BoardReadParkCapException(MAX_BOARD_READ_PARKED);
+            }
+        }
     }
 
     /** Releases a park slot acquired via {@link #tryAcquireParkSlot}. Always call in a
@@ -778,7 +816,16 @@ final class TupleWaitRegistry {
      *  #tryAcquireParkSlot}'s own {@code compute} call, so the map never accumulates
      *  an entry for a claimant with no currently-parked call. */
     void releaseParkSlot(String claimantOrNull) {
+        releaseParkSlot(claimantOrNull, null);
+    }
+
+    /** {@link #releaseParkSlot(String)} for a call that took its slot with a bearer key: drops that key's count, and its entry
+     *  at zero, in the same call. */
+    void releaseParkSlot(String claimantOrNull, String bearerKeyOrNull) {
         globalParked.decrementAndGet();
+        if (bearerKeyOrNull != null) {
+            perBearerParked.compute(bearerKeyOrNull, (k, v) -> v == null || v.decrementAndGet() <= 0 ? null : v);
+        }
         if (claimantOrNull != null) {
             perClaimantParked.compute(claimantOrNull, (k, v) -> {
                 if (v == null) {
@@ -852,6 +899,16 @@ final class TupleWaitRegistry {
             out.put(e.getKey(), e.getValue().get());
         }
         return out;
+    }
+
+    /** Cumulative count of {@link BoardReadParkCapException} refusals. See {@link #globalRefusedCount}. */
+    long boardReadRefusedCount() {
+        return boardReadRefused.get();
+    }
+
+    /** Bearers currently tracked with a non-zero parked count -- test-only visibility, as {@link #perClaimantTrackedCount}. */
+    int perBearerTrackedCount() {
+        return perBearerParked.size();
     }
 
     boolean isShuttingDown() {

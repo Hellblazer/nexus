@@ -491,10 +491,22 @@ final class DepartedWriterSpans {
                               Map<Integer, Gone> prior, Map<Integer, String> written, Gate3 gate3) {
         if (prior == null || prior.isEmpty()) return 0;
         List<Gone> displaced = new ArrayList<>();
+        // RDR-229 P4.1 A5: "the same collection" is the same id, never the same label text: a tombstone and the live holder can bear one label,
+        // and a chunk that moved from one to the other has been displaced from the first. The written collection is the label's live holder (the
+        // one the manifest rows are stamped with); a row with no id (the name path) still compares the label.
+        Long writtenId = null;
+        boolean idsKnown = false;
         for (Map.Entry<Integer, Gone> e : prior.entrySet()) {
             String now = written.get(e.getKey());
             Gone was = e.getValue();
-            if (now != null && !(collection.equals(was.collection()) && now.equals(was.hex()))) {
+            if (now == null) continue;
+            if (!idsKnown && was.collectionId() != null) {
+                writtenId = ctx.select(CollectionIds.idOf(tenant, collection)).fetchOne(0, Long.class);
+                idsKnown = true;
+            }
+            boolean sameCollection = was.collectionId() != null && writtenId != null
+                ? was.collectionId().equals(writtenId) : collection.equals(was.collection());
+            if (!(sameCollection && now.equals(was.hex()))) {
                 displaced.add(was);
             }
         }

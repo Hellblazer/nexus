@@ -404,6 +404,10 @@ print("collection_tuple_index_present:", "absent" if index is None else index)
 label_index = status.get("live_label_index_present")
 assert label_index is None or isinstance(label_index, bool), "live_label_index_present is not a boolean"
 print("live_label_index_present:", "absent" if label_index is None else label_index)
+# 8.7.1: /v1/status names reown_move_completed_at (an ISO instant; absent on an older engine, while the move is open, or when its read could not run).
+reown = status.get("reown_move_completed_at")
+assert reown is None or isinstance(reown, str), "reown_move_completed_at is not a string"
+print("reown_move_completed_at:", "absent" if reown is None else reown)
 """
 
 IMPORT_MARKER = r"""
@@ -613,10 +617,33 @@ else:
 REEMBED_PLAN_REFUSAL = _REEMBED_REFUSAL.replace("@call@", "reembed_plan").replace("@verb@", "plan")
 REEMBED_JOBS_REFUSAL = _REEMBED_REFUSAL.replace("@call@", "reembed_start").replace("@verb@", "jobs")
 
+REEMBED_STATUS = r"""
+from nexus.db import make_t3
+from nexus.db.http_vector_client import VectorServiceError
+# 8.7.1 (nexus-p2m1x.35): GET /v1/vectors/reembed/status names a deleted source by the label its job recorded (`source_label`, a string, sent only for such a
+# source). Read-only. A managed engine (no NX_ENGINE_LOCAL) refuses every re-embed route with the 503 of its local-mode gate and a local engine with no embedder
+# with the one that follows: each is an exact body, and the route was still exercised; a local engine answers the tenant's job list.
+local_gate = ("re-embed jobs run only on a local engine: this engine was not started with NX_ENGINE_LOCAL=1 (local mode)",
+              "re-embed jobs need an embedder and this engine has none")
+try:
+    jobs = make_t3().reembed_status()
+except VectorServiceError as exc:
+    body = exc.engine_body
+    assert exc.code == 503 and isinstance(body, dict) and set(body) == {"error"} and body["error"] in local_gate, f"reembed status answered {exc.code} with {body!r}"
+    print("reembed status refused", exc.code)
+else:
+    for job in jobs:
+        label = job.get("source_label")
+        assert label is None or isinstance(label, str), f"source_label is not a string: {label!r}"
+    print("reembed status answered", len(jobs), "job(s)")
+"""
+
 #: RDR-229 R7 (nexus-p2m1x.25): the ledger line of the re-embed refusals; the jobs probe can only reach a refusal, since its source is registered nowhere.
 REEMBED_PROBES = {
     "POST /v1/vectors/reembed/plan": ("route-reembed-plan-unregistered", REEMBED_PLAN_REFUSAL, "reembed plan of an unregistered source refused"),
     "POST /v1/vectors/reembed/jobs": ("route-reembed-jobs-unregistered", REEMBED_JOBS_REFUSAL, "reembed jobs of an unregistered source refused"),
+    # 8.7.1 (nexus-p2m1x.35): the job rows' `source_label`.
+    "GET /v1/vectors/reembed/status": ("route-reembed-status", REEMBED_STATUS, "reembed status"),
 }
 
 ADMIN_STORAGE = r"""
@@ -664,6 +691,23 @@ IDENTITY_END = r"""
 import json
 from nexus.identity.bind_client import IdentityClient
 print(json.dumps(IdentityClient.from_config().bind("@identity@", "end", int("@generation@"))))
+"""
+
+
+#: nexus-hczdo.2.1 (RDR-253, Sam 2026-12-08): the data credential's `gone`. The probe sends the bound session's own token with a verdict
+#: for an identity that does not exist, so it records nothing: an engine that admits the route answers 404 `unknown_identity`, and one that
+#: does not answers a data credential 403 `forbidden` (the tenant credential, which drops the token, answers 404 on either engine).
+IDENTITY_GONE_PROBE = r"""
+import json, os
+from pathlib import Path
+from nexus.identity.bind_client import IdentityApiError, IdentityClient
+from nexus.identity.token_file import read_token_file
+token = read_token_file(Path(os.environ["NX_IDENTITY_TOKEN"]))
+try:
+    IdentityClient.from_config().gone("i999999999999", 1, {"host": "cloud-leg-probe", "pid": 1, "started_at": 1}, token=token)
+    print(json.dumps({"status": 200}))
+except IdentityApiError as exc:
+    print(json.dumps({"status": exc.status, "code": exc.code}))
 """
 
 
@@ -741,4 +785,45 @@ def _r7_read_probe(verb: str, path: str, field: str, extra: dict[str, object]) -
 #: One probe per route, built by the one helper above, keyed as the ledger names the route (backticked `VERB /v1/...`).
 R7_READ_PROBES: dict[str, tuple[str, str, str]] = {
     f"{verb} {path}": _r7_read_probe(verb, path, field, extra) for verb, path, field, extra in _R7_READS
+}
+
+
+# RDR-264 (nexus-mm7xj): the board write notices. Each probe is an ordinary client read of the engine's notice subspace or of
+# the memory project list; none writes anything, and an empty subspace is a pass (the probe asserts the route answers, not
+# that a notice exists).
+NOTICE_RD = r"""
+from nexus.db.t2.http_tuple_store import HttpTupleStore
+rows = HttpTupleStore().rd("notice/memory/threads", {}, n=1, timeout_s=0)
+assert isinstance(rows, list), "POST /v1/tuples/rd did not answer a list"
+print("notice rd rows:", len(rows))
+"""
+
+NOTICE_WAIT = r"""
+from nexus.db.t2.http_tuple_store import HttpTupleStore
+from nexus.db.t2.records import WaitSpec
+results = HttpTupleStore().wait([WaitSpec(subspace="notice/memory/threads", keys_pattern={}, n=1)], timeout_s=0)
+assert isinstance(results, list), "POST /v1/tuples/wait did not answer a list"
+print("notice wait results:", len(results))
+"""
+
+PARK_STATS = r"""
+from nexus.db.t2.http_tuple_store import HttpTupleStore
+stats = HttpTupleStore().park_stats()
+assert stats.max_global >= 0, "park_stats answered no max_global"
+print("park stats max_global:", stats.max_global)
+"""
+
+MEMORY_LIST = r"""
+from nexus.db.t2.http_memory_store import HttpMemoryStore
+rows = HttpMemoryStore().list_entries("threads", limit=1)
+assert isinstance(rows, list), "GET /v1/memory/list did not answer a list"
+print("memory list threads rows:", len(rows))
+"""
+
+#: route -> (step name, snippet, stdout the probe prints), keyed as the ledger names the route.
+NOTICE_PROBES: dict[str, tuple[str, str, str]] = {
+    "POST /v1/tuples/rd": ("route-notice-rd", NOTICE_RD, "notice rd rows:"),
+    "POST /v1/tuples/wait": ("route-notice-wait", NOTICE_WAIT, "notice wait results:"),
+    "GET /v1/tuples/park_stats": ("route-park-stats", PARK_STATS, "park stats max_global:"),
+    "GET /v1/memory/list": ("route-memory-list", MEMORY_LIST, "memory list threads rows:"),
 }

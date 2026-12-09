@@ -17,8 +17,12 @@ authoritative server contract is pinned by the Java ``PipelineHandlerTest``;
 ``tests/db/test_pipeline_fake_engine_parity.py`` keeps this twin honest against the same scenarios.
 
 nexus-edjmu (pipeline-002-per-row-identity.xml): a row is one RUN of one
-document, identity ``pipeline_id``, unique on (content_hash, collection,
-pdf_path); pages and chunks are keyed on (pipeline_id, idx) and carry no
+document, identity ``pipeline_id``, unique on (content_hash, collection_id,
+pdf_path) (``idx_pdf_pipeline_id_uq``; RDR-229 P4.1 step 4 drops the ``collection``
+column and with it the name-keyed UNIQUE and CHECK, vectors-094). The twin models the changelog head, and vectors-094 is held
+from release (``scripts/release-holds.txt``): until it ships, a deployed engine still has the name column and reports
+``pdf_pipeline_document_uq`` and ``pdf_pipeline_collection_id_check`` on a refusal. Accept and refuse decisions are the same,
+because the registry maps names to ids one to one; only the constraint name in the error differs; pages and chunks are keyed on (pipeline_id, idx) and carry no
 content_hash. Every route after ``/create`` names a row by ``pipeline_id``
 or by ``content_hash`` narrowed by ``collection``/``pdf_path``; a hash-only
 caller lands on the hash's ``keyed_by='content_hash'`` row only, never a
@@ -69,13 +73,15 @@ _PROGRESS_FIELDS = {
 # ``tests/_engine_constraint_scan.py`` and held to :data:`CONSTRAINTS` by
 # ``tests/db/test_fake_engine_constraint_parity.py``.
 _PIPELINE_NOT_NULL = (
-    "content_hash", "pdf_path", "collection", "pages_extracted", "chunks_uploaded", "status", "error",
+    "content_hash", "pdf_path", "pages_extracted", "chunks_uploaded", "status", "error",
     "extraction_meta", "started_at", "updated_at", "keyed_by", "run_epoch",
 )
 _PAGE_NOT_NULL = ("pipeline_id", "page_index", "page_text", "metadata_json", "created_at")
 _CHUNK_NOT_NULL = ("pipeline_id", "chunk_index", "chunk_text", "chunk_id", "metadata_json", "uploaded", "created_at")
 
 _PIPELINE = "pdf_pipeline"
+#: the id-keyed document uniqueness: the unique index ``IdUniqueIndexPass`` builds for pdf_pipeline (``ArbiterTwins``)
+PIPELINE_DOCUMENT_UQ = "idx_pdf_pipeline_id_uq"
 _PAGES = "pdf_pages"
 _CHUNKS = "pdf_chunks"
 
@@ -96,17 +102,16 @@ def _ledger() -> ConstraintLedger:
     fk = "FOREIGN KEY (tenant_id, pipeline_id) REFERENCES nexus.pdf_pipeline (tenant_id, pipeline_id) ON DELETE CASCADE"
     enforce(_PIPELINE, "pk", "pdf_pipeline_pk", "pipeline_id is the row's key; an insert under a live id is refused 23505",
             "PRIMARY KEY (tenant_id, pipeline_id)")
-    enforce(_PIPELINE, "unique", "pdf_pipeline_document_uq",
-            "a second row for one (content_hash, collection, pdf_path) is refused 23505",
-            "UNIQUE (tenant_id, content_hash, collection, pdf_path)")
+    enforce(_PIPELINE, "unique_index", PIPELINE_DOCUMENT_UQ,
+            "a second row for one (content_hash, collection_id, pdf_path) is refused 23505; the index IdUniqueIndexPass builds "
+            "(ArbiterTwins) replaces the name-keyed pdf_pipeline_document_uq that vectors-094 step 4 drops with the column; the changelog "
+            "head is modelled, and vectors-094 is held from release, so a deployed engine still reports "
+            "pdf_pipeline_document_uq (and pdf_pipeline_collection_id_check) by name: same accept/refuse, another constraint name",
+            "(tenant_id, content_hash, collection_id, pdf_path)")
     enforce(_PIPELINE, "unique_index", "pdf_pipeline_legacy_uq", "a second legacy-keyed row for one content_hash is refused 23505",
             "(tenant_id, content_hash) WHERE keyed_by = 'content_hash'")
     enforce(_PIPELINE, "check", "pdf_pipeline_keyed_by_chk", "keyed_by outside ('content_hash', 'document') is refused 23514",
             "CHECK (keyed_by IN ('content_hash', 'document'))")
-    enforce(_PIPELINE, "check", "pdf_pipeline_collection_id_check",
-            "a row naming a collection without a collection_id (or the reverse) is refused 23514; the id comes from the registry "
-            "the twin was given (ANY_COLLECTION: from first sight, for the dry-run buffer that has no registry)",
-            "CHECK ((NULLIF(collection, '') IS NULL) = (collection_id IS NULL))")
     enforce(_PIPELINE, "check", "pdf_pipeline_collection_id_not_null",
             "a row with no collection_id is refused 23514, the ('', NULL) row included (RDR-229 P4.1 A1, vectors-088; NOT VALID "
             "binds every new row)",
@@ -323,22 +328,20 @@ class InMemoryPipelineEngine:
         return self._registry[collection]
 
     def _insert_pipeline(self, row: dict[str, Any], collection_id: int | None) -> None:
-        """INSERT one ``pdf_pipeline`` row: every NOT NULL, CHECK, PRIMARY KEY and UNIQUE of the table, in the order
+        """INSERT one ``pdf_pipeline`` row: every NOT NULL, CHECK, PRIMARY KEY and unique key of the table, in the order
         PostgreSQL evaluates them (NOT NULLs, then CHECKs, then the unique keys)."""
         require_not_null(_PIPELINE, row, _PIPELINE_NOT_NULL)
         if row["keyed_by"] not in ("content_hash", "document"):
             raise ConstraintViolation(CHECK, constraint="pdf_pipeline_keyed_by_chk", table=_PIPELINE)
-        if (not row["collection"]) != (collection_id is None):  # (NULLIF(collection, '') IS NULL) = (collection_id IS NULL)
-            raise ConstraintViolation(CHECK, constraint="pdf_pipeline_collection_id_check", table=_PIPELINE)
         if collection_id is None:  # vectors-088: CHECK (collection_id IS NOT NULL) NOT VALID, after _check by name order
             raise ConstraintViolation(CHECK, constraint="pdf_pipeline_collection_id_not_null", table=_PIPELINE)
         pid = row["pipeline_id"]
         if pid in self.pipelines:
             raise ConstraintViolation(UNIQUE, constraint="pdf_pipeline_pk", table=_PIPELINE)
-        for other in self.pipelines.values():
-            if (other["content_hash"], other["collection"], other["pdf_path"]) == (
-                    row["content_hash"], row["collection"], row["pdf_path"]):
-                raise ConstraintViolation(UNIQUE, constraint="pdf_pipeline_document_uq", table=_PIPELINE)
+        for other_id, other in self.pipelines.items():
+            if (other["content_hash"], self._row_collection_id.get(other_id), other["pdf_path"]) == (
+                    row["content_hash"], collection_id, row["pdf_path"]):
+                raise ConstraintViolation(UNIQUE, constraint=PIPELINE_DOCUMENT_UQ, table=_PIPELINE)
             if row["keyed_by"] == "content_hash" == other["keyed_by"] and other["content_hash"] == row["content_hash"]:
                 raise ConstraintViolation(UNIQUE, constraint="pdf_pipeline_legacy_uq", table=_PIPELINE)
         self.pipelines[pid] = row

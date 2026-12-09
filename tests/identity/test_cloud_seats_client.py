@@ -491,3 +491,106 @@ def test_a_tenant_credential_never_sends_an_identity_prefixed_created_by(engine:
     ops.create(env, "c", "sam")
     assert [json.loads(r.content)["created_by"] for r in engine.requests] == ["sam", "restart", "sam"]
     assert not any(json.loads(r.content)["created_by"].startswith("identity:") for r in engine.requests)
+
+
+# ── gone in cloud mode (Sam 2026-12-08, ask i256-gone-scope option 1) ───────────────────────────────────────────
+
+_HOLDER = {"host": HOST, "pid": 100, "started_at": 100_000, "proc_start": T1}
+
+
+def _view(identity: str = "i9") -> dict[str, Any]:
+    return {"id": identity, "kind": "ephemeral", "state": "lapsed", "generation": 1, "name": None,
+            "holder": {"host": HOST, "pid": 100, "started_at": 100_000, "proc_start": T1}}
+
+
+def test_a_data_credentials_gone_sends_the_token_and_a_tenant_credentials_never_does(engine: Engine) -> None:
+    engine.client().gone("i9", 1, _HOLDER, token="tok-own")
+    engine.client().gone("i9", 1, _HOLDER, token=_record(token="tok-from-file"))
+    engine.client().gone("i9", 1, _HOLDER)
+    engine.client(SCOPE_TENANT).gone("i9", 1, _HOLDER, token="tok-own")
+    assert engine.headers == ["tok-own", "tok-from-file", None, None]
+    assert json.loads(engine.requests[0].content) == {"expected_generation": 1, "holder_gone": _HOLDER}, "the body is unchanged"
+    assert engine.requests[0].url.path == "/v1/identity/i9/gone"
+
+
+def test_nx_identity_alive_in_cloud_mode_records_gone_with_the_sessions_own_token(engine: Engine, tmp_path: Path) -> None:
+    env = _env(tmp_path, engine.client(), own=_record())
+    env.procs.host = HOST
+    engine.answers[("GET", "/v1/identity/i9")] = (200, _view())
+    engine.answers[("POST", "/v1/identity/i9/gone")] = (200, {"recorded": True})
+    lines = ops.alive_lines(env, "i9")
+    assert "(recorded)" in lines[0], lines
+    gone = [r for r in engine.requests if r.url.path.endswith("/gone")]
+    assert [r.headers.get(HEADER) for r in gone] == ["tok-i7"]
+
+
+def test_nx_identity_alive_with_no_live_token_says_what_the_engine_said(engine: Engine, tmp_path: Path) -> None:
+    env = _env(tmp_path, engine.client(), own=None)
+    engine.answers[("GET", "/v1/identity/i9")] = (200, _view())
+    engine.answers[("POST", "/v1/identity/i9/gone")] = (403, {"error": "identity_token_required", "message": "m"})
+    lines = ops.alive_lines(env, "i9")
+    assert "not recorded: identity_token_required" in lines[0], lines
+    assert [r.headers.get(HEADER) for r in engine.requests if r.url.path.endswith("/gone")] == [None]
+
+
+def test_an_older_engine_refusing_the_data_credential_ends_the_sweep_with_the_cloud_wording(engine: Engine, tmp_path: Path) -> None:
+    env = _env(tmp_path, engine.client(), own=_record())
+    engine.answers[("GET", "/v1/identity/bindings")] = (200, {"bindings": [_view()]})
+    engine.answers[("POST", "/v1/identity/i9/gone")] = (403, {"error": "forbidden", "message": "a 'data' credential may not call GONE on /v1/identity"})
+    lines = ops.alive_lines(env, None)
+    assert len(lines) == 1 and "may not record gone verdicts" in lines[0] and "live identity token" in lines[0], lines
+
+
+def test_purge_of_a_lapsed_identity_with_no_gone_names_the_cloud_route_to_one(engine: Engine, tmp_path: Path) -> None:
+    env = _env(tmp_path, engine.client(), own=_record())
+    lapsed = {**_view(), "gone_at": None}
+    engine.answers[("GET", "/v1/identity/i9")] = (200, lapsed)
+    with pytest.raises(IdentityCommandError) as err:
+        ops.purge(env, "i9")
+    said = str(err.value)
+    assert "'nx identity alive', run on the holder's host" in said and "tenant credential" in said and "30 days" in said
+    assert not [r for r in engine.requests if r.url.path.endswith("/purge")], "refused before any purge call"
+
+
+def _sweep_env(engine: Engine, tmp_path: Path, answers: dict[str, tuple[int, dict[str, Any]]]) -> IdentityEnv:
+    """A data-credential env whose host has crashed holders (their registry files are gone), the engine answering each
+    ``gone`` as *answers* says by identity."""
+    from tests.identity.fakes import FakeProcesses as _Procs
+
+    env = _env(tmp_path, engine.client(), own=_record())
+    assert isinstance(env.procs, _Procs)
+    views = [{"id": i, "kind": "ephemeral", "state": "lapsed", "generation": 1, "name": None,
+              "holder": {"host": HOST, "pid": pid, "started_at": pid * 1000, "proc_start": T1}}
+             for i, pid in zip(answers, range(100, 100 + len(answers)))]
+    engine.answers[("GET", "/v1/identity/bindings")] = (200, {"bindings": views})
+    for i, ans in answers.items():
+        engine.answers[("POST", f"/v1/identity/{i}/gone")] = ans
+    return env
+
+
+def test_the_sweep_summary_says_which_refusal_ended_or_shaped_it(engine: Engine, tmp_path: Path) -> None:
+    stale = _sweep_env(engine, tmp_path, {"i1": (409, {"error": "generation_superseded", "message": "m"})})
+    line = ops.alive_lines(stale, None)[0]
+    assert "this session's own identity token is stale" in line and "may not record gone" not in line, line
+    expired = _sweep_env(engine, tmp_path, {"i1": (401, {"error": "unauthorized"})})
+    assert "own identity token is stale" in ops.alive_lines(expired, None)[0]
+    forbidden = _sweep_env(engine, tmp_path, {"i1": (403, {"error": "forbidden", "message": "m"})})
+    line = ops.alive_lines(forbidden, None)[0]
+    assert "may not record gone verdicts" in line and "stale" not in line, line
+
+
+def test_the_sweep_summary_names_reserved_and_not_lapsed_holders_apart(engine: Engine, tmp_path: Path) -> None:
+    env = _sweep_env(engine, tmp_path, {"i1": (409, {"error": "still_reserved", "message": "m"}),
+                                        "i2": (409, {"error": "not_lapsed", "message": "m"}),
+                                        "i3": (200, {"recorded": True})})
+    line = ops.alive_lines(env, None)[0]
+    assert "1 recorded gone (i3)" in line
+    assert "1 inside their 10-minute reservation (run it again after)" in line
+    assert "1 not lapsed" in line and "leased holder still renewing" in line and "unleased" not in line and "tenant" not in line
+    only_reserved = _sweep_env(engine, tmp_path, {"i1": (409, {"error": "still_reserved", "message": "m"})})
+    line = ops.alive_lines(only_reserved, None)[0]
+    assert "reservation" in line and "not lapsed" not in line, line
+    only_lapsed = _sweep_env(engine, tmp_path, {"i1": (409, {"error": "not_lapsed", "message": "m"})})
+    line = ops.alive_lines(only_lapsed, None)[0]
+    assert "not lapsed" in line and "reservation" not in line, line
+

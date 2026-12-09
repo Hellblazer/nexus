@@ -55,6 +55,9 @@ from nexus.db.gateway_backoff import (
     _GATEWAY_RETRY_SLEEPS,
     boot_floor_is_permanent,
     boot_floor_schedule,
+    boot_floor_still_held,
+    note_boot_floor_cleared,
+    note_boot_floor_exhausted,
     _is_embed_server_side_write_path,
     is_non_idempotent_sweep_path,
 )
@@ -379,7 +382,7 @@ def _resolve_endpoint() -> tuple[str, str]:
         # with only host/port/token exported). Env wins over the lease, the
         # documented T2 trade-off; the 401/refused single retry corrects a
         # stale env against a restarted supervisor.
-        url = env_host_port_url()
+        url = env_host_port_url(lambda: _cached_lease()[0])
     if url is None:
         url = _cached_lease()[0]
     token: str | None = None
@@ -1667,11 +1670,16 @@ def _request(
                 if reason == BOOT_FLOOR_REASON and boot_floor_is_permanent(floor_body):
                     raise   # RDR-229 P4.0: the engine names a cause no wait lifts (pg_background); the typed error carries it to the CLI
                 if reason == BOOT_FLOOR_REASON and not on_floor_schedule and not no_auto_retry:
+                    # nexus-p2m1x.35: a call before this one already waited out a floor; one status read says whether it is still up.
+                    if boot_floor_still_held(_attempt_url()):
+                        raise
                     # RDR-229 P4.0: the engine is serving migration-only for a bounded while; keep asking at its Retry-After.
                     schedule = boot_floor_schedule(parse_retry_after(exc.headers))
                     on_floor_schedule, i = True, 0
                     delay = schedule[0]
                     _log.warning("vector_boot_floor_wait", path=path, note="engine boot floor: waiting for it to lift")
+                if on_floor_schedule and delay is None:
+                    note_boot_floor_exhausted(_attempt_url())   # nexus-p2m1x.35: the window is spent; later calls read /v1/status before they wait
                 if exc.code not in _GATEWAY_RETRY_CODES or delay is None or no_auto_retry:
                     raise
                 sent_to = _attempt_url()
@@ -1703,6 +1711,7 @@ def _request(
                 time.sleep(sleep_s)
             else:
                 gateway_hold.record_success(url=_attempt_url())
+                note_boot_floor_cleared(_attempt_url(), path)   # nexus-p2m1x.35: the engine served a call, so a floor seen earlier is gone
                 return result
 
     try:

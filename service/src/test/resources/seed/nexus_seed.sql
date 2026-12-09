@@ -7,9 +7,20 @@
 -- owner, an orphan past its grace, a quarantine sibling, a deliberately contradictory registry row) builds it in ONE place,
 -- which breaks in the commit that changes the schema, instead of in a hand-kept INSERT that stays green until a release.
 --
--- Follows the schema through changeset vectors-093-1 (the last changeset before the grants blocks of db.changelog-master.xml; it creates
--- nexus.irreversible_move_arms, an empty table nothing here names, RDR-229 P4.1 phase B, nexus-p2m1x.35; before it, vectors-092-1 redefines
--- the function nexus.rdr229_restamp, which nothing here calls, RDR-229 P4.1 phase C; before it, vectors-091
+-- RDR-229 P4.1 step 5, Phase F (nexus-p2m1x.35): rdr229-p41-step5-name-lookup-functions (vectors-095, before the registry changeset below) rewrites 22 registry-by-label functions live-first, behind a CONTINUE precondition on the drop move, so on the head
+-- schema this file is loaded against it is skipped as well and the functions keep the bodies the drop move left; a label here is held by one row, which both bodies resolve to the same row.
+-- Follows the schema through changeset vectors-096-1 (the last changeset before the grants blocks of db.changelog-master.xml; it adds
+-- nexus.reembed_jobs.source_label, a nullable display column of a table this file names no column of, nexus-p2m1x.35; before it, changeset
+-- rdr229-p41-step5-catalog_collections, vectors-095's one
+-- step-5 changeset, RDR-229 P4.1 Phase F, nexus-p2m1x.35: it re-creates the registry's live-label and live-tuple indexes over superseded_by_id IS NULL, drops superseded_by, the
+-- name-model UNIQUE and 44 name-path functions and moves the primary key to (tenant_id, collection_id), behind a CONTINUE precondition that waits for the drop move and for
+-- the eleven step-4 changesets, so on the head schema this file is loaded against it is skipped and the registry is as it was: this file writes superseded_by beside superseded_by_id;
+-- before it, rdr229-p41-step4-reembed_jobs is the last of
+-- vectors-094's eleven step-4 changesets, RDR-229 P4.1 Phase E, nexus-p2m1x.35: each drops a table's collection name column(s) and its W-B trigger, behind a
+-- CONTINUE precondition that waits for the drop move rdr229-p41-drop, so on the head schema this file is loaded against they are skipped and every column
+-- below that they would drop is still there; the file keeps writing the names beside the ids, and a store those changesets have shaped needs the file's name
+-- columns dropped first, which is the drop's own follow-up, not this file's today). Before them,
+-- vectors-092-1 redefines the function nexus.rdr229_restamp, which nothing here calls, RDR-229 P4.1 phase C, nexus-p2m1x.35; before it, vectors-091
 -- adds reembed_jobs.source_embedding_model and its backfill move, a table nothing here names, RDR-229 P4.3; before it, service-tokens-008-1
 -- widens the service_tokens scope CHECK by one value, a table nothing here names, nexus-kp0xx; before it, RDR-229 P4.1 step 0, nexus-p2m1x.35:
 -- vectors-088's id NOT NULL CHECKs are met, every INSERT below supplies its collection_id; vectors-089 redefines the leaf

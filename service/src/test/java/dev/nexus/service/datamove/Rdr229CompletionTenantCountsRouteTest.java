@@ -75,7 +75,9 @@ class Rdr229CompletionTenantCountsRouteTest {
         // RDR-229 P3.4: three install-wide booleans (the latch row exists; an id-predicate index is INVALID; the latch recorded PCI off), no tenant count or name
         "gate3_latched", "id_index_invalid", "gate3_latch_pci_off",
         // RDR-229 P3.7: what a collection rename waits for, one word from a closed set (none, restart, ...): install-wide, no tenant count or name
-        "rename_missing");
+        "rename_missing",
+        // RDR-229 P4.1 (Phase F): the drop move's state and the ids of the P4.1 changesets not applied yet: install-wide, ids of changesets only
+        "p41");
     private static final Set<String> NUMERIC_STATUS_KEYS = Set.of("gates_holding", "gates_total", "labels_total");
     /** A number in front of what it counts: the shape of every tenant count the old text carried. */
     private static final Pattern TENANT_COUNT_TEXT = Pattern.compile("\\d+\\s+(orphan|unstamped|registry|collection|tombstone|live|row)", Pattern.CASE_INSENSITIVE);

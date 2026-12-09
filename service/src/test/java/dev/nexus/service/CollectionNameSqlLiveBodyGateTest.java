@@ -141,9 +141,11 @@ class CollectionNameSqlLiveBodyGateTest {
         // below is unchanged because no name-parsing expression moved). RDR-229 P3.7 (vectors-083, nexus-p2m1x.27) redefines
         // quarantine_restore_chunks once more, so its quarantine origin is matched by id from gate 3, and reaper_expire_client_quarantine (083-7). RDR-229 P3.7
         // (vectors-086, nexus-p2m1x.28) redefines reaper_expire_client_quarantine and reaper_expire_quarantine again (a row's own origin id guards
-        // it): vectors-086 is the last definer of the client expiry. reaper_expire_quarantine is not in this map.
+        // it): vectors-086 is the last definer of the client expiry. reaper_expire_quarantine is not in this map. RDR-229 P4.1 step 5, Phase F
+        // (nexus-p2m1x.35): vectors-095-rdr229-p41-step5-name-lookup-functions redefines quarantine_restore_chunks to take the label's live row, so
+        // it is its last definer (a change of the label lookups only; the census is unchanged).
         "nexus.chash_conformance_report", "vectors-077-rdr229-p35b-readers-both.xml",
-        "nexus.quarantine_restore_chunks", "vectors-083-restore-by-origin-id.xml",
+        "nexus.quarantine_restore_chunks", "vectors-095-rdr229-p41-step5-name-lookup-functions.xml",
         "nexus.reaper_expire_client_quarantine", "vectors-086-reaper-expiry-by-origin-id.xml");
 
     /** Floors on the real tree (234 includes and 120 live functions: 233 at the first run, 234 at develop 118701321; catalog-051-1a added nexus.collection_tuple_lock_key, 119 to 120; vectors-071-1 added nexus.rdr229_restamp, 120 to 121; RDR-229 P3.8's collections-001-1 and collections-002 added nexus.catalog_collection_tuple_duplicates_unscoped, nexus.collection_id_seq_heal and nexus.collection_id_taken, 121 to 124); a scan below them read too little. */
@@ -173,23 +175,18 @@ class CollectionNameSqlLiveBodyGateTest {
     // 184 -> 188: nexus-p2m1x.34 (RDR-229 P4.0 option C), vectors-087-1 adds nexus.data_move_reads_every_row, nexus.data_move_on_complete_validates,
     // nexus.data_move_complete_on_empty_enabled and nexus.data_move_complete_on_empty (complete-on-empty data moves); they read pg_catalog, a text, a setting and
     // nexus.data_moves by label equality and parse no collection name.
-    static final int LIVE_FUNCTIONS_PIN = 188;
+    // 188 -> 177: nexus-p2m1x.35 (RDR-229 P4.1 step 4, Phase E), vectors-094 drops eleven of the <table>_name_from_id functions with their tables'
+    // name columns (the four whose tables the other phases handle stay); they parsed no name, so the census is unchanged.
+    // 177 -> 133: nexus-p2m1x.35 (RDR-229 P4.1 step 5, Phase F), vectors-095 drops the 44 name-path overloads (41 name-kept and no-caller functions, the three
+    // taxonomy_ann_query text overloads of D8); the by-id taxonomy_ann_query overloads, the _by_id twins and every other function stay. They parsed no name, so the
+    // census is unchanged.
+    static final int LIVE_FUNCTIONS_PIN = 133;
 
     /**
-     * The only live overloads: vectors-084's by-id taxonomy_ann_query_<dim> (a trailing {@code p_collection_id bigint}, the form A plan fix)
-     * beside vectors-078-9..11's text-signature ones, which stay unused until P4.1 drops them (nexus-p2m1x.35). Any other name with two
-     * live signatures still fails the gate: it means a DROP or a CREATE was not matched, or a real overload arrived (then add it here).
+     * The live overloads: none since vectors-095 (RDR-229 P4.1 step 5) dropped the text-signature taxonomy_ann_query_<dim> (D8) that stood beside vectors-084's
+     * by-id ones. Any name with two live signatures fails the gate: it means a DROP or a CREATE was not matched, or a real overload arrived (then add it here).
      */
-    static final Map<String, List<String>> ALLOWED_OVERLOADS = Map.of(
-        "nexus.taxonomy_ann_query_384", List.of(
-            "(vector,text,boolean,integer,text,text)@vectors-078-rdr229-p35b-readers-continue.xml",
-            "(vector,text,boolean,integer,text,text,bigint)@vectors-084-rdr229-ann-query-by-id.xml"),
-        "nexus.taxonomy_ann_query_768", List.of(
-            "(vector,text,boolean,integer,text,text)@vectors-078-rdr229-p35b-readers-continue.xml",
-            "(vector,text,boolean,integer,text,text,bigint)@vectors-084-rdr229-ann-query-by-id.xml"),
-        "nexus.taxonomy_ann_query_1024", List.of(
-            "(vector,text,boolean,integer,text,text)@vectors-078-rdr229-p35b-readers-continue.xml",
-            "(vector,text,boolean,integer,text,text,bigint)@vectors-084-rdr229-ann-query-by-id.xml"));
+    static final Map<String, List<String>> ALLOWED_OVERLOADS = Map.of();
 
     // ── model ───────────────────────────────────────────────────────────
 

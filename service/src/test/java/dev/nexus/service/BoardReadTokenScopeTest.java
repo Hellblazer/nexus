@@ -210,8 +210,11 @@ class BoardReadTokenScopeTest {
     void tuplesAndAdminAndMint_areRefused() throws Exception {
         assertThat(sendAs(boardReadA, "POST", "/v1/tuples/out", Map.of(
             "subspace", "board/ci/x", "keys", Map.of("topic", "x"), "dims", Map.of("from", "x"))).statusCode()).isEqualTo(403);
-        assertThat(sendAs(boardReadA, "POST", "/v1/tuples/rd", Map.of(
-            "subspace", "board/ci/x", "keys_pattern", Map.of())).statusCode()).isEqualTo(403);
+        var rdOther = sendAs(boardReadA, "POST", "/v1/tuples/rd", Map.of(
+            "subspace", "board/ci/x", "keys_pattern", Map.of()));
+        assertThat(rdOther.statusCode()).isEqualTo(403);
+        assertThat(rdOther.body()).as("RDR-264 Step 5: the filter admits /rd, so the handler's own refusal names the scope")
+            .contains("'board-read'");
         for (String route : new String[] {"/v1/tenants/create", "/v1/service-tokens/issue", "/v1/service-tokens/rotate",
                                           "/v1/service-tokens/revoke", "/v1/service-tokens/list"}) {
             assertThat(sendAs(boardReadA, "POST", route, Map.of("tenant", TENANT_A)).statusCode())
@@ -458,6 +461,155 @@ class BoardReadTokenScopeTest {
         assertThat(viaBoardRead.get("access_count").asInt()).isEqualTo(stored.accessCount());
         JsonNode viaTenant = MAPPER.readTree(get(tenantAToken, "/v1/memory/get?project=asks&title=access-shape").body());
         assertThat(viaTenant.get("access_count").asInt()).isEqualTo(stored.accessCount() + 1);
+    }
+
+    // ── RDR-264 Step 5: rd and wait on the two notice subspaces ──────────────
+
+    private static final List<String> NOTICE_SUBSPACES = List.of("notice/memory/threads", "notice/memory/asks");
+
+    private HttpResponse<String> rdAs(String bearer, Object subspace, Object keysPattern, Object timeoutS) throws Exception {
+        Map<String, Object> body = new java.util.LinkedHashMap<>();
+        body.put("subspace", subspace);
+        if (keysPattern != null) {
+            body.put("keys_pattern", keysPattern);
+        }
+        if (timeoutS != null) {
+            body.put("timeout_s", timeoutS);
+        }
+        return sendAs(bearer, "POST", "/v1/tuples/rd", body);
+    }
+
+    private static List<String> titlesOf(JsonNode tuples) throws Exception {
+        List<String> titles = new ArrayList<>();
+        for (JsonNode t : tuples) {
+            JsonNode body = t.get("body");
+            titles.add(MAPPER.readTree(body.isTextual() ? body.asText() : body.toString()).get("title").asText());
+        }
+        return titles;
+    }
+
+    @Test
+    void rd_onEachNoticeSubspace_passes_andReturnsOnlyTheTokensTenantsNotices() throws Exception {
+        for (String project : new String[] {"threads", "asks"}) {
+            var resp = rdAs(boardReadA, "notice/memory/" + project, null, null);
+            assertThat(resp.statusCode()).as("rd %s: %s", project, resp.body()).isEqualTo(200);
+            JsonNode tuples = MAPPER.readTree(resp.body()).get("tuples");
+            assertThat(tuples).as("the setup writes left notices for %s", project).isNotEmpty();
+            assertThat(titlesOf(tuples)).doesNotContain("session-b", "answer-b");
+            var matching = rdAs(boardReadA, "notice/memory/" + project, Map.of("project", project), 0);
+            assertThat(matching.statusCode()).as("the matching keys_pattern: %s", matching.body()).isEqualTo(200);
+            assertThat(MAPPER.readTree(matching.body()).get("tuples")).isNotEmpty();
+        }
+        assertThat(titlesOf(MAPPER.readTree(rdAs(boardReadA, "notice/memory/threads", null, null).body()).get("tuples")))
+            .contains("session-a");
+        assertThat(titlesOf(MAPPER.readTree(rdAs(boardReadB, "notice/memory/threads", null, null).body()).get("tuples")))
+            .contains("session-b").doesNotContain("session-a");
+    }
+
+    @Test
+    void wait_overBothNoticeSubspaces_passes_andReturnsTheNoticesOfBoth() throws Exception {
+        var resp = sendAs(boardReadA, "POST", "/v1/tuples/wait", Map.of("subspaces", List.of(
+            Map.of("subspace", "notice/memory/threads", "keys_pattern", Map.of("project", "threads")),
+            Map.of("subspace", "notice/memory/asks")), "timeout_s", 0));
+        assertThat(resp.statusCode()).as(resp.body()).isEqualTo(200);
+        Map<String, Integer> bySubspace = new java.util.HashMap<>();
+        for (JsonNode r : MAPPER.readTree(resp.body()).get("results")) {
+            bySubspace.merge(r.get("subspace").asText(), r.get("tuples").size(), Integer::sum);
+        }
+        assertThat(bySubspace.keySet()).containsExactlyInAnyOrderElementsOf(NOTICE_SUBSPACES);
+        assertThat(bySubspace.values()).allSatisfy(n -> assertThat(n).isPositive());
+    }
+
+    @Test
+    void rd_withAnEmptyKeysPattern_isTheSameAsAnAbsentOne() throws Exception {
+        var absent = rdAs(boardReadA, "notice/memory/threads", null, 0);
+        var empty = rdAs(boardReadA, "notice/memory/threads", Map.of(), 0);
+        assertThat(absent.statusCode()).as(absent.body()).isEqualTo(200);
+        assertThat(empty.statusCode()).as(empty.body()).isEqualTo(200);
+        assertThat(titlesOf(MAPPER.readTree(empty.body()).get("tuples")))
+            .isEqualTo(titlesOf(MAPPER.readTree(absent.body()).get("tuples"))).isNotEmpty();
+    }
+
+    @Test
+    void rd_onAnotherSubspaceOrAnotherPattern_is403_naming_boardRead() throws Exception {
+        Object[][] cases = {
+            {"board/ci/x", null}, {"notice/memory/secret", null}, {"notice/memory/Threads", null},
+            {"notice/memory/threads/x", null}, {"notice/memory/", null}, {"mailbox/x", null}, {"aspects", null},
+            {"notice/memory/threads", Map.of("project", "asks")}, {"notice/memory/asks", Map.of("project", "threads")},
+            {"notice/memory/threads", Map.of("project", "threads", "title", "session-a")},
+            {"notice/memory/threads", Map.of("title", "session-a")}};
+        for (Object[] c : cases) {
+            var resp = rdAs(boardReadA, c[0], c[1], 0);
+            assertThat(resp.statusCode()).as("rd %s %s: %s", c[0], c[1], resp.body()).isEqualTo(403);
+            assertThat(resp.body()).as("rd %s %s", c[0], c[1]).contains("'board-read'");
+        }
+    }
+
+    @Test
+    void wait_withAnotherSubspace_orAnAnnounce_isA403_naming_boardRead() throws Exception {
+        Map<String, Object> threads = Map.of("subspace", "notice/memory/threads");
+        List<Object> bodies = List.of(
+            Map.of("subspaces", List.of(threads, Map.of("subspace", "notice/memory/secret")), "timeout_s", 0),
+            Map.of("subspaces", List.of(Map.of("subspace", "board/ci/x")), "timeout_s", 0),
+            Map.of("subspaces", List.of(Map.of("subspace", "notice/memory/threads",
+                "keys_pattern", Map.of("project", "asks"))), "timeout_s", 0),
+            Map.of("subspaces", List.of(Map.of("subspace", "notice/memory/threads",
+                "announce", Map.of("interval_s", 5, "max", 3, "subscriber", "x"))), "timeout_s", 0),
+            Map.of("subspaces", List.of(threads, Map.of("subspace", "notice/memory/asks",
+                "announce", Map.of("interval_s", 5, "max", 3))), "timeout_s", 0));
+        for (Object body : bodies) {
+            var resp = sendAs(boardReadA, "POST", "/v1/tuples/wait", body);
+            assertThat(resp.statusCode()).as("wait %s: %s", body, resp.body()).isEqualTo(403);
+            assertThat(resp.body()).as("wait %s", body).contains("'board-read'");
+        }
+    }
+
+    @Test
+    void everyOtherTuplesRoute_is403_andRdAndWaitOnlyWithPostAndNoQueryString() throws Exception {
+        Map<String, Object> rd = Map.of("subspace", "notice/memory/threads");
+        for (String op : new String[] {"rdp", "out", "in", "inp", "ack", "nack", "renew", "release", "registry",
+                                       "subspace_list", "subspace_stats", "park_stats", "x"}) {
+            for (String method : new String[] {"POST", "GET"}) {
+                var resp = "GET".equals(method) ? get(boardReadA, "/v1/tuples/" + op)
+                    : sendAs(boardReadA, method, "/v1/tuples/" + op, rd);
+                assertThat(resp.statusCode()).as("%s %s: %s", method, op, resp.body()).isEqualTo(403);
+                assertThat(resp.body()).as("%s %s", method, op).contains("'board-read'");
+            }
+        }
+        for (String route : new String[] {"/v1/tuples/rd", "/v1/tuples/wait"}) {
+            assertThat(get(boardReadA, route).statusCode()).as("GET " + route).isEqualTo(403);
+            assertThat(sendAs(boardReadA, "POST", route + "?x=1", rd).statusCode()).as("query on " + route).isEqualTo(403);
+            assertThat(sendAs(boardReadA, "PUT", route, rd).statusCode()).as("PUT " + route).isEqualTo(403);
+        }
+    }
+
+    @Test
+    void anOutAttempt_writesNothing() throws Exception {
+        var resp = sendAs(boardReadA, "POST", "/v1/tuples/out", Map.of("subspace", "board/ci/br-forged",
+            "keys", Map.of("topic", "br-forged"), "dims", Map.of("from", "x")));
+        assertThat(resp.statusCode()).isEqualTo(403);
+        var probe = sendAs(tenantAToken, "POST", "/v1/tuples/rdp", Map.of("subspace", "board/ci/br-forged"));
+        assertThat(MAPPER.readTree(probe.body()).get("tuples")).as("nothing was written").isEmpty();
+    }
+
+    @Test
+    void aTimeoutAboveTheEnginesCap_is400_TimeoutTooLong_notABoardReadCap() throws Exception {
+        var rd = rdAs(boardReadA, "notice/memory/threads", null, 100_000);
+        assertThat(rd.statusCode()).as(rd.body()).isEqualTo(400);
+        assertThat(MAPPER.readTree(rd.body()).get("error").asText()).isEqualTo("TimeoutTooLong");
+        var wait = sendAs(boardReadA, "POST", "/v1/tuples/wait", Map.of(
+            "subspaces", List.of(Map.of("subspace", "notice/memory/asks")), "timeout_s", 100_000));
+        assertThat(wait.statusCode()).as(wait.body()).isEqualTo(400);
+        assertThat(MAPPER.readTree(wait.body()).get("error").asText()).isEqualTo("TimeoutTooLong");
+    }
+
+    @Test
+    void aTenantToken_isUnchanged_byTheBoardReadAdmission() throws Exception {
+        assertThat(rdAs(tenantAToken, "notice/memory/threads", null, 0).statusCode()).isEqualTo(200);
+        assertThat(rdAs(tenantAToken, "board/ci/x", Map.of(), 0).statusCode()).as("a tenant may read any subspace").isEqualTo(200);
+        assertThat(sendAs(tenantAToken, "POST", "/v1/tuples/wait", Map.of("subspaces", List.of(
+            Map.of("subspace", "notice/memory/threads"), Map.of("subspace", "board/ci/x")), "timeout_s", 0)).statusCode())
+            .isEqualTo(200);
     }
 
     // ── every registered route, the encoded path ─────────────────────────────

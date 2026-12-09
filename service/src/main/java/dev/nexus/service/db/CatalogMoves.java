@@ -538,7 +538,7 @@ public final class CatalogMoves {
             // RDR-229 P3.1: the id follows the name; with no collection to move to the row keeps its own.
             var set = !hasCollection
                 ? q.set(DOCUMENT_HIGHLIGHTS.COLLECTION_ID, ownHighlightId())
-                : q.set(DOCUMENT_HIGHLIGHTS.COLLECTION, label).set(DOCUMENT_HIGHLIGHTS.COLLECTION_ID, collectionId);   // the row locked above, by its id
+                : q.set(DOCUMENT_HIGHLIGHTS.COLLECTION_ID, collectionId);   // the row locked above, by its id; the name is the W-B trigger's until step 4 drops it
             c.highlightRowsRewritten += set
                 .where(DOCUMENT_HIGHLIGHTS.TENANT_ID.eq(tenant).and(DOCUMENT_HIGHLIGHTS.DOC_ID.eq(t)))
                 .execute();

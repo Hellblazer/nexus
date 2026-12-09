@@ -2192,8 +2192,10 @@ def _job_line(job: dict) -> str:
         state += f" ({job['failure_reason']})"
     cap = job.get("token_cap")
     tokens = f"{job.get('tokens_billed', 0)} of {cap}" if cap else f"{job.get('tokens_billed', 0)}"
+    from nexus.reembed_job import source_shown  # noqa: PLC0415 — deferred to avoid import cycle / CLI startup cost
+
     line = (
-        f"{job.get('job_id')}  {state}  {job.get('source_collection')} -> {job.get('target_collection')}  "
+        f"{job.get('job_id')}  {state}  {source_shown(job)} -> {job.get('target_collection')}  "
         f"moved {job.get('documents_moved', 0)}, skipped {job.get('documents_skipped', 0)}, "
         f"embedded {job.get('chunks_embedded', 0)}, reused {job.get('chunks_reused', 0)}, tokens {tokens}"
     )

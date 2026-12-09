@@ -2,7 +2,7 @@
 # Copyright (c) 2026 Hal Hildebrand. All rights reserved.
 """User-level ``beads`` PRIME.md management (nexus-cnzei.8).
 
-``bd`` (https://github.com/BeadsProject/beads) resolves the workflow-priming
+``bd`` (https://github.com/gastownhall/beads) resolves the workflow-priming
 text ``bd prime`` prints, in order: a repo-level ``.beads/PRIME.md``, then
 ``<beads-dir>/PRIME.md``, then a machine-wide file at the OS user config
 directory (Go's ``os.UserConfigDir()``: macOS

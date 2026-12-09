@@ -81,7 +81,7 @@ class WriterCensusUnprovenPinTest {
         "CollectionMint.java|mint|catalog_collections",
         "CollectionMint.java|withDisplayName|catalog_collections",
         "CollectionTombstones.java|casSupersede|catalog_collections",
-        "CollectionTombstones.java|deleteRegistryRows|catalog_collections",
+        "CollectionTombstones.java|deleteRegistryRowsByIds|catalog_collections",
         "CollectionTombstones.java|repointTombstonesNaming|catalog_collections",
         "CollectionTombstones.java|stampTombstone|catalog_collections",
         "DepartedWriterSpans.java|update|chunks",

@@ -108,6 +108,10 @@ class ManifestWriteRetryGateTest {
             + " manifest rows); it executes reads only and writes no row"),
         Map.entry("CompletionCheck", "RDR-229 P4.0 stage B (nexus-p2m1x.34): names the table as a TwinAlias of the completion check's FK-twin census"
             + " (the manifest's collection twin and its chunk FK); the check only reads the catalog and writes no row"),
+        Map.entry("LabelReuseGuard", "RDR-229 P4.1 step 5 (nexus-p2m1x.35): the label reuse guard counts manifest rows under a retired holder's id"
+            + " (a SELECT EXISTS in the registering transaction); it writes no row"),
+        Map.entry("LabelHeldByRetiredContentException", "RDR-229 P4.1 step 5 (nexus-p2m1x.35): names the table in the refusal's prose and its"
+            + " contentTable value; it executes no statement"),
         Map.entry("SchemaMigrator", "names the table in the chash-length constraint map: DDL bookkeeping, no DML"),
         Map.entry("Rdr229SwapMove", "nexus-p2m1x.21: the text of the chunks swap's on_complete: ADD CONSTRAINT ... NOT VALID of the manifest's"
             + " id key (DDL) and the registering INSERTs of the move that validates it, whose template is the data-move worker's"

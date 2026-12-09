@@ -78,7 +78,7 @@ class TenantPoolingIsolationTest {
         // schema-qualified SQL regardless of session search_path.
         ds = new HikariDataSource(cfg);
 
-        repo = new MemoryRepository(new TenantScope(ds));
+        repo = new MemoryRepository(new TenantScope(ds), dev.nexus.service.db.MemoryNotices.none());
     }
 
     @AfterAll

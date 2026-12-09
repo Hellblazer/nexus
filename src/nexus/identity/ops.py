@@ -33,7 +33,7 @@ from typing import Any
 
 from nexus.identity import token_contract
 from nexus.identity.bind_client import (
-    FILE_TOKEN_401_ADVICE, NO_TOKEN_ADVICE, OWN_TOKEN, OWN_TOKEN_401_ADVICE, SCOPE_DATA, IdentityApiError, IdentityClient, IdentityUnavailableError, evidence_body,
+    FILE_TOKEN_401_ADVICE, NO_TOKEN_ADVICE, OWN_TOKEN, OWN_TOKEN_401_ADVICE, SCOPE_DATA, IdentityApiError, IdentityClient, IdentityUnavailableError, evidence_body, gone_kwargs,
     seat_refusal_message,
 )
 from nexus.identity.delegated import check_dispatcher, sweep_delegated
@@ -291,7 +291,9 @@ def purge(env: IdentityEnv, ref: str) -> list[str]:
     if state == "lapsed" and not view.get("gone_at"):
         raise IdentityCommandError(
             f"{view['id']} is lapsed with no recorded gone: a sleeping host may still wake and renew it. "
-            f"'nx identity alive' records a verdict for a holder on this host.")
+            f"'nx identity alive', run on the holder's host, records the verdict (in cloud mode from inside a live session "
+            f"there, once the holder's 10-minute reservation has passed). Purge itself needs the tenant credential; "
+            f"retention removes the identity 30 days after the gone.")
     answer = _call(env.client.purge, view["id"])
     return [f"purged {view['id']}: {answer}", *_leftover_notes(env, str(view["id"]), str(view.get("kind") or ""))]
 
@@ -566,32 +568,56 @@ def alive_lines(env: IdentityEnv, ref: str | None) -> list[str]:
         line = f"{label}: {verdict.state}: {verdict.reason}"
         if verdict.state == GONE:
             try:
-                answer = env.client.gone(view["id"], int(view["generation"]), holder_process(view["holder"]))
+                token = _seat_token(env)   # a data credential records gone through its own session's token; a tenant's is None
+                answer = env.client.gone(view["id"], int(view["generation"]), holder_process(view["holder"]),
+                                         **gone_kwargs(token))
                 line += " (recorded)" if answer.get("recorded") else " (already recorded)"
             except IdentityApiError as exc:
                 line += f" (not recorded: {exc.code or exc.status})"
             except IdentityUnavailableError as exc:
                 line += f" (not recorded: the engine is not answering: {exc})"
+            except IdentityCommandError as exc:
+                line += f" (not recorded: {exc})"
         lines.append(line)
     return lines
+
+
+#: Said when the sweep's ``gone`` is refused with a 403: the credential is the tenant's or the data credential with a
+#: live session's token, on an engine after 0.1.208; anything else cannot record a verdict.
+_NO_GONE = ("this credential may not record gone verdicts (a data credential needs the live identity token of a session "
+            "on the holder's host, and an engine that admits it)")
+
+
+#: Said when the sweep ends on the calling session's own token: it is stale (the seat has another holder or was let go) or expired.
+_STALE_TOKEN = ("this session's own identity token is stale, so no gone verdict was recorded; run it from a live session "
+                "that holds its identity")
+
+
+def _stopped_line(report: Any) -> str:
+    return f"checked {report.listed} bindings; {_STALE_TOKEN if report.stale_token else _NO_GONE}"
 
 
 def _sweep_lines(env: IdentityEnv) -> list[str]:
     facts = env.caller()
     entry = read_registry_entry(facts.claude_pid, env.procs.sessions_dir) if facts.claude_pid > 0 else None
     own = (facts.claude_pid, entry.started_at) if entry is not None else None
-    report = _call(sweep_host, env.client, env.procs, host=env.host, own=own, identity_dir=env.identity_dir)
+    token = _seat_token(env)   # a data credential records gone through its own session's token; a tenant's is None
+    report = _call(sweep_host, env.client, env.procs, host=env.host, own=own, identity_dir=env.identity_dir,
+                   token=token)
     if report.forbidden:
-        return [f"checked {report.listed} bindings; this credential may not record gone verdicts"]
+        return [_stopped_line(report)]
     delegated_gone = _call(sweep_delegated, env.client, env.procs, report.delegated_views, host=env.host, report=report,
-                           identity_dir=env.identity_dir)
+                           identity_dir=env.identity_dir, token=token)
     if report.forbidden:
-        return [f"checked {report.listed} bindings; this credential may not record gone verdicts"]
+        return [_stopped_line(report)]
     gone = [*report.recorded_gone, *delegated_gone]
     return [f"{report.listed} bindings on {describe_host(env.host)}: {len(gone)} recorded gone"
             + (f" ({', '.join(gone)})" if gone else "")
             + f", {report.running} running, {report.unknown} not judged, {report.other_host} on other hosts, "
-              f"{report.skipped_own} own, {report.skipped_delegated} delegated"]
+              f"{report.skipped_own} own, {report.skipped_delegated} delegated"
+            + (f", {report.skipped_reserved} inside their 10-minute reservation (run it again after)"
+               if report.skipped_reserved else "")
+            + (f", {report.skipped_not_lapsed} not lapsed (a leased holder still renewing; run it again after its lease lapses)" if report.skipped_not_lapsed else "")]
 
 
 # ── release ─────────────────────────────────────────────────────────────────

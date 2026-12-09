@@ -69,6 +69,13 @@ final class PciCanary implements PciCanarySchedule.Runner {
          */
         CollectionSelector selector(dev.nexus.service.datamove.Gate3 latched, dev.nexus.service.db.TenantScope scope) {
             if (collectionId == null) {
+                // A name target exists only before gate 3. Its statement goes through the id-only router probe, which resolves the name to ids, so
+                // until the stamps finish it selects no row and the canary records the target unmeasured (routed_exact or no_queries). No index
+                // action reads an unmeasured result.
+                // read at statement time: a target built before the latch and run after it must not reach the name plain_search (RDR-229 P4.1)
+                if (latched.holds()) {
+                    throw new IllegalStateException("a name-predicate index target is retired once gate 3 has latched (index " + index + ")");
+                }
                 return CollectionSelector.byName(List.of(collection));
             }
             CollectionSelector sel = CollectionSelector.of(latched, scope, tenant, collection);

@@ -4,15 +4,16 @@
 
 Everything here happens in a throwaway directory, not in your project. This part runs in your own session and writes no RDR record anywhere. Claude Code may ask your permission for commands there, because it lies outside the directory you work in. Where this lesson says `<rdr dir>`, it means the directory you read this lesson file from: the fixtures are in its `fixtures` folder, and the plugin root is three folders above it.
 
-1. Make the practice repository's directory. It prints a real path in your operating system's temporary location, `rdr-tutorial-` and eight hex characters (use `python` if `python3` is not found):
+1. Check the storage service, before anything that needs it. A fresh container or a restarted machine can have it down. Run `nx daemon service status`: it prints the endpoint and exits 0 when the service runs, and exits non-zero when it finds no live lease. On a non-zero exit run `nx daemon service start`, which starts the service in the background and returns, then run `nx daemon service status` again and show that it is up. If it is still down, stop and say so: the note and the checks below need the service.
+2. Make the practice repository's directory. It prints a real path in your operating system's temporary location, `rdr-tutorial-` and eight hex characters (use `python` if `python3` is not found):
 
    ```text
    python3 -c 'import os, secrets, tempfile; d = os.path.join(os.path.realpath(tempfile.gettempdir()), "rdr-tutorial-" + secrets.token_hex(4)); os.mkdir(d); print(d)'
    ```
 
    Call that path `<sandbox>` and put it in double quotes every time a command uses it. Its last part names the T2 projects `<sandbox>_rdr` and `<sandbox>`.
-2. Write the note's first lines now, before the next command: `sandbox_dir: <sandbox>` and `created: dir <sandbox>`. The note is this lesson's only T2 write.
-3. Make it a git repository, with a name, email and signing setting that belong to this repository only (your own git settings stay as they are):
+3. Write the note's first lines now, before the next command: `sandbox_dir: <sandbox>` and `created: dir <sandbox>`. The note is this lesson's only T2 write.
+4. Make it a git repository, with a name, email and signing setting that belong to this repository only (your own git settings stay as they are):
 
    ```text
    git init -b main "<sandbox>"
@@ -21,13 +22,13 @@ Everything here happens in a throwaway directory, not in your project. This part
    git -C "<sandbox>" config commit.gpgsign false
    ```
 
-4. Take the T3 baseline. This track writes nothing to T3, and lesson 7 compares against it. Run `nx collection list`, show the output, and save it where lesson 7 can read it and git does not see it:
+5. Take the T3 baseline. This track writes nothing to T3, and lesson 7 compares against it. Run `nx collection list`, show the output, and save it where lesson 7 can read it and git does not see it:
 
    ```text
    nx collection list > "<sandbox>/.git/t3-baseline.txt"
    ```
 
-5. Run the first-use setup of `/conexus:rdr-create` by hand, not through that skill: the skill writes into the repository your session started in, and that is your own project. Make the folders, then copy three files, where `<root>` is the plugin root: `<root>/resources/rdr/TEMPLATE.md` to `<sandbox>/docs/rdr/TEMPLATE.md`, `<root>/resources/rdr/post-mortem/TEMPLATE.md` to `<sandbox>/docs/rdr/post-mortem/TEMPLATE.md`, and `<root>/resources/rdr/README-TEMPLATE.md` to `<sandbox>/docs/rdr/README.md`:
+6. Run the first-use setup of `/conexus:rdr-create` by hand, not through that skill: the skill writes into the repository your session started in, and that is your own project. Make the folders, then copy three files, where `<root>` is the plugin root: `<root>/resources/rdr/TEMPLATE.md` to `<sandbox>/docs/rdr/TEMPLATE.md`, `<root>/resources/rdr/post-mortem/TEMPLATE.md` to `<sandbox>/docs/rdr/post-mortem/TEMPLATE.md`, and `<root>/resources/rdr/README-TEMPLATE.md` to `<sandbox>/docs/rdr/README.md`:
 
    ```text
    mkdir -p "<sandbox>/docs/rdr/post-mortem"
@@ -36,7 +37,7 @@ Everything here happens in a throwaway directory, not in your project. This part
    cp "<root>/resources/rdr/README-TEMPLATE.md" "<sandbox>/docs/rdr/README.md"
    ```
 
-6. With the Read and Write tools, copy two programs from `<rdr dir>/fixtures/` into the repository: `greet` to `<sandbox>/greet`, and `vendor/split_lines` to `<sandbox>/vendor/split_lines`. They lose their run permission in the copy, so always run them as `python3 <path>`. The `created: dir` line already covers them.
+7. With the Read and Write tools, copy two programs from `<rdr dir>/fixtures/` into the repository: `greet` to `<sandbox>/greet`, and `vendor/split_lines` to `<sandbox>/vendor/split_lines`. They lose their run permission in the copy, so always run them as `python3 <path>`. The `created: dir` line already covers them.
 
 ## Check
 

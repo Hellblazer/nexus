@@ -80,6 +80,7 @@ final class Rdr229RenameEngine implements AutoCloseable {
     private volatile boolean bootFloor;
     /** RDR-229 P4.0 stage B: serve {@code /v1/vectors} through a {@link dev.nexus.service.vectors.PgVectorRepository} (a fake 384-wide embedder over the latched gate 3); off by default, as before. */
     private volatile boolean vectorServing;
+    private volatile boolean tupleSpace;
     /**
      * RDR-229 P4.0: run the engine's passes and the worker on the schedules production gives them ({@code Main}), not the 100-200 ms ones the chain tests
      * use, so a test can bound how long a fresh install waits for its floor. Off by default.
@@ -191,6 +192,12 @@ final class Rdr229RenameEngine implements AutoCloseable {
         return this;
     }
 
+    /** Binds the tuple space (a boot-loaded template registry, as {@code Main} builds it) so the service has a {@code TupleRepository}; off (the default) leaves it null. */
+    Rdr229RenameEngine tupleSpace(boolean on) {
+        tupleSpace = on;
+        return this;
+    }
+
     /** Serves {@code /v1/vectors} through a vector repository (fake embedder, the latched gate 3) instead of answering 503. Call before {@link #boot}. */
     Rdr229RenameEngine vectorServing(boolean on) {
         vectorServing = on;
@@ -256,7 +263,8 @@ final class Rdr229RenameEngine implements AutoCloseable {
             ? new dev.nexus.service.vectors.PgVectorRepository(scope, new PgVectorRepositoryContractTest.FakeEmbedder(384),
                 new PgVectorRepositoryContractTest.FakeEmbedder(384), latched::gate3Latched)
             : null;
-        service = new NexusService(0, ROOT, ds, null, vectorRepo, null, null, null, null, System::getenv,
+        var tupleTemplates = tupleSpace ? dev.nexus.service.tuples.TemplateRegistry.loadAtBoot(null, null, NexusService.SWEEP_INTERVAL_HOURS * 3600L) : null;
+        service = new NexusService(0, ROOT, ds, null, vectorRepo, null, null, tupleTemplates, null, System::getenv,
             () -> dev.nexus.service.db.PgSession.startupPciSettings().enabled(), null, null, latched::gate3Latched, readiness);
         service.bootWork(bootWork);
         var checkRef = new java.util.concurrent.atomic.AtomicReference<CompletionBootWork>();

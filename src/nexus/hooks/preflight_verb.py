@@ -183,9 +183,9 @@ def _install_hint(name: str) -> str:
             "linux":  "`curl -LsSf https://astral.sh/uv/install.sh | sh`, then `uv tool install conexus --python 3.12`",
         },
         "bd": {
-            "win32":  "https://github.com/BeadsProject/beads/releases   (download for your OS)",
-            "darwin": "https://github.com/BeadsProject/beads/releases   (download for macOS)",
-            "linux":  "https://github.com/BeadsProject/beads/releases   (download for Linux)",
+            "win32":  "https://github.com/gastownhall/beads/releases   (download for your OS)",
+            "darwin": "https://github.com/gastownhall/beads/releases   (download for macOS)",
+            "linux":  "https://github.com/gastownhall/beads/releases   (download for Linux)",
         },
     }
     plat = "win32" if is_windows else "darwin" if is_macos else "linux"
@@ -225,7 +225,7 @@ def run(payload: dict | None) -> HookResult:
     # bd is checked, and named in the FAILED marker, only where the project has beads (nexus-sby49.4): a user with no
     # `.beads/` is not told about a tool they do not use.
     if _project_has_beads(payload):
-        checks.append(_probe("bd (beads, optional)", ["bd", "version"]))
+        checks.append(_probe("bd (beads)", ["bd", "version"]))
     # bd is optional; only nx-being-broken triggers the degraded
     # marker. A missing bd reduces task-tracking convenience but
     # doesn't make the routing guidance unsafe.

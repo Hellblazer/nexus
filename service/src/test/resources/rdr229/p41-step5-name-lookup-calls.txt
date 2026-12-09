@@ -1,0 +1,15 @@
+# RDR-229 P4.1 step 5, Phase F (nexus-p2m1x.35): the calls the name-lookup function tests make (Step5NameLookupEnv). One `key<TAB>statement` per line, ? binds.
+# A statement is a call of a live function of schema nexus, never DDL or a write of its own.
+setTenant	SELECT set_config('nexus.tenant', ?, false)
+coverage384	SELECT * FROM nexus.taxonomy_coverage_counts_384(?)
+unassigned384	SELECT * FROM nexus.taxonomy_unassigned_chashes_384(?, ?, ?)
+preview384	SELECT * FROM nexus.cross_preview_384(?, ?::text[], ?, ?)
+assign384	SELECT * FROM nexus.assign_from_chashes_384(?, ?::text[], ?, ?, ?)
+coverage768	SELECT * FROM nexus.taxonomy_coverage_counts_768(?)
+unassigned768	SELECT * FROM nexus.taxonomy_unassigned_chashes_768(?, ?, ?)
+preview768	SELECT * FROM nexus.cross_preview_768(?, ?::text[], ?, ?)
+assign768	SELECT * FROM nexus.assign_from_chashes_768(?, ?::text[], ?, ?, ?)
+coverage1024	SELECT * FROM nexus.taxonomy_coverage_counts_1024(?)
+unassigned1024	SELECT * FROM nexus.taxonomy_unassigned_chashes_1024(?, ?, ?)
+preview1024	SELECT * FROM nexus.cross_preview_1024(?, ?::text[], ?, ?)
+assign1024	SELECT * FROM nexus.assign_from_chashes_1024(?, ?::text[], ?, ?, ?)

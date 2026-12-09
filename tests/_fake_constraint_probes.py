@@ -23,6 +23,7 @@ from nexus.db.inmemory_pipeline import (
     _CHUNK_NOT_NULL,
     _PAGE_NOT_NULL,
     _PIPELINE_NOT_NULL,
+    PIPELINE_DOCUMENT_UQ,
     InMemoryPipelineEngine,
 )
 from tests.catalog._link_engine_fake import LINK_CONSTRAINTS, State as LinkState
@@ -101,8 +102,10 @@ def _pk_pipeline() -> None:
 
 def _document_uq() -> None:
     engine = _engine_with_run()
-    with refuses(UNIQUE, constraint="pdf_pipeline_document_uq"):
+    with refuses(UNIQUE, constraint=PIPELINE_DOCUMENT_UQ):
         engine._insert_pipeline(_pipeline_row(2, content_hash="h1", pdf_path="/1.pdf"), 1)
+    # the key is the collection's id, not its label: the same document under another id is another document
+    engine._insert_pipeline(_pipeline_row(3, content_hash="h1", pdf_path="/1.pdf"), 2)
 
 
 def _legacy_uq() -> None:
@@ -119,17 +122,10 @@ def _keyed_by_chk() -> None:
         _bare()._insert_pipeline(_pipeline_row(1, keyed_by="path"), 1)
 
 
-def _collection_id_check() -> None:
-    engine = _bare()
-    with refuses(CHECK, constraint="pdf_pipeline_collection_id_check"):
-        engine._insert_pipeline(_pipeline_row(1, collection="docs__c"), None)  # a name with no id
-    with refuses(CHECK, constraint="pdf_pipeline_collection_id_check"):
-        engine._insert_pipeline(_pipeline_row(2, collection=""), 7)  # an id with no name
-
-
 def _collection_id_not_null() -> None:
-    # vectors-088 (RDR-229 P4.1 A1): CHECK (collection_id IS NOT NULL) NOT VALID. The ('' , NULL) row the
-    # collection_id_check above still admits is refused; NOT VALID binds every new row.
+    # vectors-088 (RDR-229 P4.1 A1): CHECK (collection_id IS NOT NULL) NOT VALID. The ('' , NULL) row that the
+    # name-keyed pdf_pipeline_collection_id_check (dropped with the column, vectors-094) admitted is refused; NOT VALID
+    # binds every new row.
     with refuses(CHECK, constraint="pdf_pipeline_collection_id_not_null"):
         _bare()._insert_pipeline(_pipeline_row(1, collection=""), None)
 
@@ -185,10 +181,9 @@ def _chunks_fk() -> None:
 def _pipeline_probes() -> dict[str, Callable[[], None]]:
     probes: dict[str, Callable[[], None]] = {
         key("pdf_pipeline", "pk", "pdf_pipeline_pk"): _pk_pipeline,
-        key("pdf_pipeline", "unique", "pdf_pipeline_document_uq"): _document_uq,
+        key("pdf_pipeline", "unique_index", PIPELINE_DOCUMENT_UQ): _document_uq,
         key("pdf_pipeline", "unique_index", "pdf_pipeline_legacy_uq"): _legacy_uq,
         key("pdf_pipeline", "check", "pdf_pipeline_keyed_by_chk"): _keyed_by_chk,
-        key("pdf_pipeline", "check", "pdf_pipeline_collection_id_check"): _collection_id_check,
         key("pdf_pipeline", "check", "pdf_pipeline_collection_id_not_null"): _collection_id_not_null,
         key("pdf_pages", "pk", "pdf_pages_pk"): _pages_pk,
         key("pdf_chunks", "pk", "pdf_chunks_pk"): _chunks_pk,

@@ -66,6 +66,7 @@ class Rdr229AspOpsDualWriteTest {
         pg = PgContainerHelper.start();
         try (Connection su = pg.createConnection("")) {
             PgContainerHelper.applyProductSchema(su);
+            dev.nexus.service.AspectIdTwinIndexFixture.ensure(su);
         }
         try (Connection su = pg.createConnection("")) {
             PgContainerHelper.bootstrapServiceRole(su, SVC_ROLE, SVC_PASS);
@@ -206,6 +207,8 @@ class Rdr229AspOpsDualWriteTest {
 
     @Test
     void upsertHighlight_withNoCollection_isTheEmptyNameAndGivesANullId() throws Exception {
+        // RDR-229 P4.1 A3b: with no id for the W-B trigger to fill the name from, the writer names the unset collection '' itself while the
+        // NOT NULL name column exists; ('', NULL) satisfies the name/id CHECK ((NULLIF(collection, '') IS NULL) = (collection_id IS NULL)).
         Map<String, Object> m = highlight("1.1.5", COLL);
         m.remove("collection");
         new AspectRepository(scope).upsertHighlight(T, m);

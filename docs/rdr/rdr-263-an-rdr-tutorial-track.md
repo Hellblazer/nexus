@@ -131,7 +131,7 @@ they are not classified here (inferred, not read).
 | RDR-001, RDR-024 | Not classified (not read) | They may hold a rationale for the gate's rules. Read before the gate runs. |
 
 **Changes this RDR makes to the RDR-262 tutorial skill** (`conexus/skills/tutorial/SKILL.md`,
-18,257 bytes; the `lessons/` directory is not touched) [263-research-30]:
+18,257 bytes) [263-research-30]:
 
 1. Arguments (`SKILL.md:16-20`): `rdr` selects the track, and `reset` or `cleanup` after
    it act on the track's note.
@@ -375,16 +375,14 @@ The records were written by hand with the builder's field shape, on Sam's go of
   a fixture and always passes. **Method**: Source Search
   (`src/nexus/tables/review-rounds.toml:70-86`, `commands/rdr.py:4264-4289`). No paid run
   was made. [263-research-17]
-- [ ] A6: On the paid path, one real critic run on the shipped toy draft raises at least
+- [x] A6: On the paid path, one real critic run on the shipped toy draft raises at least
   one Critical, so lesson 3's paid-path Check (`critical_count` of at least 1) can pass.
-  **Status**: Assumed. The mechanism is verified: round 1 blocks on any Critical
-  (`src/nexus/tables/review-rounds.toml:70-74`). Whether the critic raises one for an
-  internal contradiction between two sections is a property of its output, unproven until
-  a live run. The gate's own round-1 critique of this RDR raised Criticals under
-  "Contradiction Check" [263-research-31], which is evidence and not proof. The Check does
-  not require the critic to name the planted contradiction. **Method**: Source Search
-  (`review-rounds.toml:70-74`). No paid run was made. The Minimum Viable Validation's paid
-  run checks it. [263-research-31]
+  **Status**: Verified, 2026-12-08. The mechanism is verified: round 1 blocks on any
+  Critical (`src/nexus/tables/review-rounds.toml:70-74`). The Minimum Viable Validation's
+  paid run raised two Criticals, one of them the planted contradiction (see Prerequisites).
+  The Check does not require the critic to name the planted contradiction. **Method**:
+  Source Search (`review-rounds.toml:70-74`) and one paid critic run on a clean account.
+  [263-research-31]
 
 **Method definitions**:
 
@@ -1016,7 +1014,8 @@ of its own (Decision 9).
   **Mitigation**: The loop's fail path applies: "On fail, explain and offer to retry or
   skip" (`conexus/skills/tutorial/SKILL.md:40`). On a retry the learner can decline the
   paid yes and take the free path, whose fixture critique carries a Critical. The paid run
-  of the Minimum Viable Validation measures how often this happens.
+  of the Minimum Viable Validation measures how often this happens: its one paid run raised
+  two Criticals.
 - **Risk**: A Bash heredoc in a lesson is refused by the auto-mode classifier
   (RDR-262 hand runs, rounds 3 and 5).
   **Mitigation**: Lesson commands use the file tools and short commands, not heredocs.
@@ -1043,9 +1042,18 @@ of its own (Decision 9).
   which lesson 1a runs. A cold verdict was not run.
 - [ ] A3 verified for the track's own checks. Documented only, on RDR-262's lessons
   (263-research-15).
-- [ ] A6 checked by the paid run of the Minimum Viable Validation: the critic raised at
-  least one Critical on the shipped toy draft (263-research-31). Ticked after the
-  clean-account run, with that run's result.
+- [x] A6 checked by the paid run of the Minimum Viable Validation: the critic raised at
+  least one Critical on the shipped toy draft (263-research-31). Result, 2026-12-08: the
+  paid critic run at lesson 3 returned BLOCKED with `critical_count` 2, `significant_count`
+  5 and `ship_blockers` 2, from one critic dispatch. Critical 2 quotes the 40 at Technical
+  Design line 72, the 80 at Implementation Plan line 115 and the program's `LIMIT = 40`, so
+  it named the planted contradiction. Critical 1 is a second finding (the plan takes the
+  greeting's name argument as the file path), which lesson 4 reports as open. The free path
+  passed lessons 1a to 7 on the clean account (run A), with lesson 6 passing only after the
+  README row was given its file link by hand; a rerun on the fixed tree stopped at lesson 6
+  for the same hand edit. Lesson 6 step 2 writes that row, with the link, before the flip,
+  and the run of the published conexus 8.7.0 from the marketplace followed it with no hand
+  edit and passed 1a to 7 and cleanup, 8 of 8 checks.
 - [x] Sam's design answers recorded (see Decisions).
 - [x] The T2 research records `263-research-1` to `263-research-35` written and read
   back (see Research Findings).
@@ -1309,14 +1317,15 @@ checks it.
 ### Assumption Verification
 
 A2 and A4 are verified and A1 is verified in part (see Critical Assumptions). A3 is
-documented only on RDR-262's lessons, and A5 and A6 are assumed until a live run. No step of
+documented only on RDR-262's lessons, A5 is assumed until a live run, and A6 is verified by the
+clean-account run's paid critic (see Prerequisites). No step of
 the Implementation Plan checks A5, and A3 is an unchecked Prerequisite. The Minimum Viable
 Validation's paid run is one critic run, at lesson 3, so it does not reach a real
 re-gate and does not test A5 [263-research-26]. A5 matters only on lesson 5's opt-in
 path, where the real re-gate is round 2 because the opt-in is asked first; a BLOCKED real
 round 2 is the accepted risk and not a failure of the lesson (Sam's ruling, T2
-`nexus/sam-ruling-rdr263-a5-no-second-fix-round-2026-12-06`). It does test A6: it records the critic's
-Critical count on the toy draft [263-research-31].
+`nexus/sam-ruling-rdr263-a5-no-second-fix-round-2026-12-06`). It does test A6: it recorded the critic's
+Critical count on the toy draft, 2 [263-research-31].
 
 #### API Verification
 
@@ -1452,3 +1461,4 @@ Recorded in T2 `nexus/sam-ruling-rdr263-design-r2-2026-12-05` (Sam, 2026-12-05 a
 - 2026-12-06: wording to the reviewed lessons (grant 3, bead nexus-c3y18.15.10): 1a copies the programs and takes the T3 baseline, 1b's fixed answers and two-name check, lesson 2's steps 1 and 2 and verbatim lines, lesson 3's retry and acknowledged-assumption yes, lesson 4's steps 1 to 4 and `commits:`, lesson 5's consent order and failure stop, lesson 6's staged flip, lesson 7's stop rule and T3 comparison. The A5 risk mitigation changed from a second fix round as an explicit step to no second fix round in lesson 5, on Sam's ruling (T2 `nexus/sam-ruling-rdr263-a5-no-second-fix-round-2026-12-06`).
 - 2026-12-06: wording to the reviewed implementation (grant 3, bead nexus-c3y18.15.11): RDR-262's RDR-authoring boundary cited at `:181`, `:581` and `:641`, and a Relationship row for the live course; lesson 1a's copy and 1b's commit of `greet` and `vendor/split_lines`; the fixture copy's `reviewed-by: self` and lesson 7's diff-filter output; the T2 bound, the T3 check and the one read-only `bd list`; A5, the Risk row and the cost text for lesson 5's opt-in first, with a real re-gate as round 2; the progress-note fallback and `<sandbox>`; the rdr-close body-change check (bead nexus-8qmom); the four drift-test files and the fixture checks; Test Plan scenarios for lesson 4, the paid-then-free retry, the fallback and the T3 and T2 comparisons; the link step, the RDR-262 eval re-run and the website link after the release. A6 stays unticked until the clean-account run.
 - 2026-12-07: wording to the reviewed lessons (grant 3, bead nexus-c3y18.15.4): the learner answers the assumption question and the T3 copy is a skipped skill step, lesson 4's planted-Critical rule (by content, a missed one still fixed, no other Critical fixed), lesson 5's open-Critical warning, and lesson 6's row check before the flip with the by-hand recovery.
+- 2026-12-08: wording to the reviewed code (grant 3, bead nexus-c3y18.15.11): the `lessons/` clause removed from the Relationship list; A6 ticked and marked Verified with the clean-account runs' result (the paid critic raised two Criticals, one the planted contradiction; the free path passed on the published 8.7.0 install, 8 of 8); Assumption Verification and the A6 Risk row to match.

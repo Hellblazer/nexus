@@ -378,6 +378,68 @@ _BOOT_FLOOR_WAITS: dict[str, str] = {
 }
 
 
+#: The floor condition that waits on the engine's stamp moves and id indexes: a wait of hours on a large store. The name-key drop move
+#: is not one: it runs over the small ``catalog_collections`` table and only waits for any index build in progress.
+_BOOT_FLOOR_STAMP_WINDOW = "gate3_latch"
+
+#: The shipped pacing of the stamp moves (100 chunks, then a 20 s pause), as a rate a reader can multiply by their own store.
+_MOVE_PACE = "about 18,000 chunks an hour, at 100 chunks per 20 s"
+
+#: The conditions that name an engine build without what the migration needs: no wait lifts them, an upgrade does.
+_BOOT_FLOOR_ENGINE_BUILD: frozenset[str] = frozenset({"p35b_list_missing", "p35c_readers_absent"})
+
+
+def boot_floor_waits(missing: tuple[str, ...] | list[str]) -> str:
+    """What the engine waits for, in words, for the engine's ``missing`` conditions (a condition the table lacks is named as sent).
+
+    The one table (:data:`_BOOT_FLOOR_WAITS`) behind the error text and ``nx doctor``'s floor row."""
+    return "; ".join(_BOOT_FLOOR_WAITS.get(m, m) for m in missing) or "its migration state"
+
+
+def boot_floor_outlook(missing: tuple[str, ...] | list[str], surface: str | None = "cli") -> str:
+    """How long a floor that waits on a lifting cause lasts, and whether anything is to be done, by cause (not the library causes).
+
+    The stamp window (``gate3_latch``) is hours on a large store; the name-key drop move alone is a few minutes; ``restart`` is lifted
+    by one restart and no wait; the rest lift within a minute or two. *surface* is ``"cli"`` or ``"mcp"`` for the error (its retry
+    advice names the verb of that surface) and ``None`` for ``nx doctor``'s floor row, which has nothing to repeat."""
+    missing = tuple(missing)
+    again = {"mcp": "Call this tool again", "cli": "Run the command again"}.get(surface or "")
+    gerund = {"mcp": "Calling this tool again", "cli": "Running the command again"}.get(surface or "")
+    if "restart" in missing:
+        # No wait applies a restart: the operator's command does. Retry advice would send the user into the same floor.
+        from nexus.corpus import _SERVICE_RESTART_COMMAND  # noqa: PLC0415 — deferred: this module stays import-free for the CLI boundary
+
+        text = f"The engine needs one restart to finish: run {_SERVICE_RESTART_COMMAND}. Waiting does not lift this. Memory, plans and tuples keep working."
+        if _BOOT_FLOOR_STAMP_WINDOW in missing:
+            text += f" After the restart its collection-id moves run on their own and take hours on a large store ({_MOVE_PACE})."
+        return text
+    if _BOOT_FLOOR_ENGINE_BUILD.intersection(missing):
+        # The table says to upgrade the engine for these: no wait supplies a missing reader or a pending-change list.
+        text = "This engine build needs upgrading: run `nx upgrade`. Waiting does not lift this. Memory, plans and tuples keep working."
+        if _BOOT_FLOOR_STAMP_WINDOW in missing:
+            text += f" Once it is upgraded, its collection-id moves run on their own and take hours on a large store ({_MOVE_PACE})."
+        return text
+    if _BOOT_FLOOR_STAMP_WINDOW in missing:
+        # The stamp moves run in the background at their shipped pacing (100 chunks, then a 20 s pause): about 12 hours for 215,000
+        # chunks, so a retry in a minute gets the same answer. T2 routes name no collection and keep serving.
+        sooner = f"; {gerund} will not get through sooner" if gerund else ""
+        return (
+            f"On a large store this takes hours ({_MOVE_PACE}, so 215,000 chunks take about 12 hours). The engine does this on its own and "
+            f"nothing needs doing{sooner}. Memory, plans and tuples keep working."
+        )
+    if "name_key_drop_move" in missing:
+        # The drop move is a short move over catalog_collections that waits only for an index build in progress (unmeasured: minutes).
+        after = f" Once it has finished, {gerund.lower()} works." if gerund else ""
+        return f"This usually finishes in a few minutes, longer while an index build is in progress. The engine does it on its own.{after}"
+    if "readiness_unreadable" in missing:
+        # The cause includes a failed read of the migration state, which a wait does not mend: no promise that nothing needs doing.
+        retry = f" {again} then." if again else ""
+        # nx doctor's row (no surface) also says what lifts it: the engine's next read finding nothing pending (nexus-p2m1x.34).
+        when = "" if again else ", when the engine next reads that nothing is pending"
+        return f"This usually lifts within a minute{when}.{retry} If it does not, the engine log shows why."
+    return f"{again} in a minute or two." if again else "This lifts within a minute or two."
+
+
 class EngineBootFloorError(RuntimeError):
     """The engine is serving migration-only and refused a collection-scoped route (503 ``boot_floor``, RDR-229 P4.0).
 
@@ -385,11 +447,13 @@ class EngineBootFloorError(RuntimeError):
     moves and refuses every route that reads or writes a collection table; the routes that name no collection keep serving.
     The 503 rides the clients' gateway retry, so a floor that lifts within seconds is never seen; this is what a floor that
     outlasts the retry becomes at the CLI boundary: one message that says what the engine waits for and where to look, never a
-    traceback. Exposes ``missing`` (the engine's condition names, in the order it sends them)."""
+    traceback. Exposes ``missing`` (the engine's condition names, in the order it sends them) and ``surface``: ``"cli"`` (the
+    default) tells a person to run the command again, ``"mcp"`` tells an agent to call the tool again; nothing else differs."""
 
-    def __init__(self, missing: tuple[str, ...]) -> None:
+    def __init__(self, missing: tuple[str, ...], surface: str = "cli") -> None:
         self.missing = tuple(missing)
-        waits = "; ".join(_BOOT_FLOOR_WAITS.get(m, m) for m in self.missing) or "its migration state"
+        self.surface = surface
+        waits = boot_floor_waits(self.missing)
         self.needs_bundle = "pg_background" in self.missing
         if self.needs_bundle:
             # waiting does not help: the move that holds the floor cannot run until the bundle has the library
@@ -404,14 +468,20 @@ class EngineBootFloorError(RuntimeError):
                 "`nx doctor` shows why the libraries are not installed."
             )
         else:
-            tail = "Run the command again in a minute or two; `nx doctor` shows where the engine stands."
+            # `nx daemon service status` reads /health, /version and /v1/status (and local probes), never a collection route, so it answers while the floor is closed.
+            where = (
+                "`nx daemon service status` and `nx doctor` show how far the engine's moves are."
+                if _BOOT_FLOOR_STAMP_WINDOW in self.missing
+                else "`nx doctor` shows where the engine stands."
+            )
+            tail = f"{boot_floor_outlook(self.missing, surface)} {where}"
         super().__init__(
             "The engine is serving migration-only: collection operations are refused until it finishes its collection migration "
             f"(RDR-229). Waiting for: {waits}. {tail}"
         )
 
 
-def boot_floor_error_from_body(status: int | None, body: Any) -> EngineBootFloorError | None:
+def boot_floor_error_from_body(status: int | None, body: Any, surface: str = "cli") -> EngineBootFloorError | None:
     """The typed error for the engine's 503 ``boot_floor`` body, else None.
 
     Keyed on the status and the body's ``reason`` (an edge's own 503 carries none, and another engine 503 another reason).
@@ -421,14 +491,34 @@ def boot_floor_error_from_body(status: int | None, body: Any) -> EngineBootFloor
     if status != 503 or not isinstance(body, dict) or error_reason(body) != BOOT_FLOOR_REASON:
         return None
     raw = body.get("missing")
-    return EngineBootFloorError(tuple(m for m in (raw if isinstance(raw, list) else ()) if isinstance(m, str) and m))
+    return EngineBootFloorError(tuple(m for m in (raw if isinstance(raw, list) else ()) if isinstance(m, str) and m), surface)
 
 
-def boot_floor_error_from_exception(exc: BaseException) -> EngineBootFloorError | None:
+def boot_floor_error_from_exception(exc: BaseException, surface: str = "cli") -> EngineBootFloorError | None:
     """The typed error behind *exc* when it is a client's rendering of the engine's 503 ``boot_floor``, else None.
 
-    Two shapes reach the CLI boundary after the gateway retry gave up: the vector client's ``VectorServiceError`` (``code``,
-    ``engine_body``) and the T2 and catalog clients' ``httpx.HTTPStatusError`` (``response``). Never raises."""
+    Two shapes reach a boundary after the gateway retry gave up: the vector client's ``VectorServiceError`` (``code``,
+    ``engine_body``) and the T2 and catalog clients' ``httpx.HTTPStatusError`` (``response``). A wrapper that chains one
+    (``raise X from exc``, or one raised while handling it unless ``from None`` hid it) is read through ``__cause__`` and ``__context__``, at most
+    :data:`_CHAIN_DEPTH` links deep, each exception once. *surface* is ``"cli"`` or ``"mcp"`` (:class:`EngineBootFloorError`). Never raises."""
+    seen: set[int] = set()
+    link: BaseException | None = exc
+    while link is not None and id(link) not in seen and len(seen) < _CHAIN_DEPTH:
+        seen.add(id(link))
+        if (floor := _boot_floor_error_of(link, surface)) is not None:
+            return floor
+        # ``raise X from None`` (and ``from e``) sets __suppress_context__: the context is then not part of the story. A cause is
+        # tested with ``is not None``, never truthiness: an exception object may define __bool__ or __len__.
+        link = link.__cause__ if link.__cause__ is not None else (None if link.__suppress_context__ else link.__context__)
+    return None
+
+
+#: How many links of a ``__cause__`` / ``__context__`` chain :func:`boot_floor_error_from_exception` reads.
+_CHAIN_DEPTH = 8
+
+
+def _boot_floor_error_of(exc: BaseException, surface: str) -> EngineBootFloorError | None:
+    """:func:`boot_floor_error_from_exception` for one exception, without its chain."""
     body = getattr(exc, "engine_body", None)
     status = getattr(exc, "code", None)
     response = getattr(exc, "response", None)
@@ -437,4 +527,4 @@ def boot_floor_error_from_exception(exc: BaseException) -> EngineBootFloorError 
             status, body = response.status_code, response.json()
         except Exception:  # noqa: BLE001 — an unreadable body is never the floor
             return None
-    return boot_floor_error_from_body(status, body)
+    return boot_floor_error_from_body(status, body, surface)

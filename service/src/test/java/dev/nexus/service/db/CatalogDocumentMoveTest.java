@@ -58,6 +58,7 @@ class CatalogDocumentMoveTest {
         pg = PgContainerHelper.start();
         try (Connection su = pg.createConnection("")) {
             PgContainerHelper.applyProductSchema(su);
+            dev.nexus.service.AspectIdTwinIndexFixture.ensure(su);
         }
         try (Connection su = pg.createConnection("")) {
             PgContainerHelper.bootstrapServiceRole(su, SVC_ROLE, SVC_PASS);

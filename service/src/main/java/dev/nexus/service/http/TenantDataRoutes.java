@@ -37,7 +37,7 @@ public final class TenantDataRoutes {
 
     /** Registers the twelve contexts, each behind {@code authFilter}. */
     public static void register(HttpServer server, List<Filter> authFilter,
-                                MemoryRepository memoryRepo, PlanRepository planRepo,
+                                MemoryRepository memoryRepo, dev.nexus.service.db.MemoryImports memoryImports, PlanRepository planRepo,
                                 TelemetryRepository telemetryRepo, ScratchRepository scratchRepo,
                                 TaxonomyRepository taxonomyRepo, TaxonomyCentroidRepository taxonomyCentroidRepo,
                                 TaxonomyCoverage taxonomyCoverage, AspectRepository aspectRepo,
@@ -46,7 +46,7 @@ public final class TenantDataRoutes {
                                 IdentityRepository identityRepo, IdentityTokenStore identityTokens,
                                 IdentityFence fence, TenantScope tenantScope) {
         // /v1/memory/* — memory endpoints
-        server.createContext("/v1/memory", new MemoryHandler(memoryRepo, fence)).getFilters().addAll(authFilter);
+        server.createContext("/v1/memory", new MemoryHandler(memoryRepo, memoryImports, fence)).getFilters().addAll(authFilter);
 
         // /v1/plans/* — plan library endpoints (bead nexus-gmiaf.11)
         server.createContext("/v1/plans", new PlanHandler(planRepo)).getFilters().addAll(authFilter);

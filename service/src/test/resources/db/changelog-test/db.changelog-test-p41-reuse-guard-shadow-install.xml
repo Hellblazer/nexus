@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+    nexus-p2m1x.35 (RDR-229 P4.1 step 5, the label reuse guard): an AFTER INSERT trigger on nexus.catalog_collections that, when a live row of
+    ${label} is inserted, writes a retired row of that label in the inserting transaction (and, when ${with_doc} is true, a catalog document under
+    it): the window between a mint's draw and its end, which a committed row cannot reach. ${owner_from_new} true gives the retired row the
+    inserted row's own owner. Sam's rule (nexus-zrcj7): no SQL strings in Java, tests included. Run through
+    PgContainerHelper#installRetiredHolderShadow, which admits only a plain label, an integer id and two booleans (all inlined in SQL);
+    removed by db.changelog-test-p41-reuse-guard-shadow-remove.xml. runAlways, bookkeeping in its own table.
+-->
+<databaseChangeLog
+    xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+    xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+        http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-4.4.xsd">
+
+    <changeSet id="p41-reuse-guard-shadow-install" author="nexus-p2m1x.35" runAlways="true">
+        <sql splitStatements="false">
+CREATE OR REPLACE FUNCTION nexus.p41_reuse_guard_shadow() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER AS $f$
+BEGIN
+    INSERT INTO nexus.catalog_collections (tenant_id, collection_id, name, content_type, owner_id, embedding_model, model_version, lifecycle_state, superseded_by_id)
+    VALUES (NEW.tenant_id, ${retired_id}, NEW.name, 'knowledge', CASE WHEN ${owner_from_new} THEN NEW.owner_id ELSE 'shadow-owner' END, NEW.embedding_model, 'v1', 'live', NEW.collection_id);
+    IF ${with_doc} THEN
+        INSERT INTO nexus.catalog_documents (tenant_id, tumbler, title, physical_collection_id) VALUES (NEW.tenant_id, '1.1.${retired_id}', 'shadow', ${retired_id});
+    END IF;
+    RETURN NULL;
+END
+$f$
+        </sql>
+        <sql>DROP TRIGGER IF EXISTS p41_reuse_guard_shadow ON nexus.catalog_collections</sql>
+        <sql>CREATE TRIGGER p41_reuse_guard_shadow AFTER INSERT ON nexus.catalog_collections FOR EACH ROW WHEN (NEW.name = '${label}' AND NEW.superseded_by_id IS NULL) EXECUTE FUNCTION nexus.p41_reuse_guard_shadow()</sql>
+    </changeSet>
+</databaseChangeLog>

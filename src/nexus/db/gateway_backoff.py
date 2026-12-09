@@ -21,6 +21,9 @@ underscore-prefixed names for the tests that reference them that way;
 """
 from __future__ import annotations
 
+import threading
+from typing import Any
+
 #: Backoff schedule for gateway-transient HTTP codes (502/503/504). Found by
 #: the nexus-duoak.4 scaling sweep: concurrent CCE upsert batches slow
 #: server-side embedding past the gateway timeout, and a single unretried 504
@@ -46,6 +49,14 @@ _BOOT_FLOOR_MAX_STEP_S = 30.0
 BOOT_FLOOR_PERMANENT_MISSING = frozenset({"pg_background", "data_move_libraries"})
 
 
+def _response_body(response: Any) -> bytes:
+    """A response's body, ``b""`` when it cannot be read (a streamed one that was never read)."""
+    try:
+        return response.content
+    except Exception:  # noqa: BLE001 — httpx.ResponseNotRead: no body to read
+        return b""
+
+
 def boot_floor_is_permanent(raw_body: bytes | str | None) -> bool:
     """Whether a ``boot_floor`` 503 body names a cause no wait lifts (:data:`BOOT_FLOOR_PERMANENT_MISSING`): the client raises at
     once instead of asking for a minute. An unreadable body is not permanent. Never raises."""
@@ -57,6 +68,121 @@ def boot_floor_is_permanent(raw_body: bytes | str | None) -> bool:
         return False
     missing = body.get("missing") if isinstance(body, dict) else None
     return isinstance(missing, list) and any(m in BOOT_FLOOR_PERMANENT_MISSING for m in missing if isinstance(m, str))
+
+
+#: nexus-p2m1x.35 (fix round 2): the endpoints at which a call has waited out a ``boot_floor`` 503 and given up. A member means one thing:
+#: "the next call to this endpoint that meets a floor 503 reads ``/v1/status`` once before it waits its own window". It refuses nothing by
+#: itself, is never read before a call has sent its request and got its own floor 503, and has no timer. It is set only by a call that
+#: exhausted a floor retry, and cleared by a ``held: true`` status or by any success on a route the floor refuses, so it never outlives the
+#: floor it saw. Held under a lock: the MCP server runs tool calls on threads.
+_boot_floor_seen_at: set[str] = set()
+_boot_floor_lock = threading.Lock()
+
+#: How long the ``/v1/status`` read before a floor retry may take: one GET on a route the floor does not refuse, made once, outside the
+#: gateway retry.
+_FLOOR_STATUS_TIMEOUT_S = 3.0
+
+#: The route families the engine's boot floor refuses (``BootFloorFilter.REFUSED_PREFIXES`` and ``SERVING``; a prefix matches the path or
+#: the path followed by ``/``). A client copy: a route outside it serves under the floor (T2 memory, plans, scratch, tuples, status), so a
+#: success there says nothing about the floor.
+_FLOOR_REFUSED_PREFIXES: tuple[str, ...] = (
+    "/v1/vectors", "/v1/catalog", "/v1/taxonomy", "/v1/aspects", "/v1/chash", "/v1/remap", "/v1/pipeline",
+    "/v1/telemetry/relevance", "/v1/telemetry/search", "/v1/telemetry/rename_collection", "/v1/telemetry/hook_failures",
+    "/v1/telemetry/import", "/v1/telemetry/import_batch", "/v1/admin/chunk-keys", "/v1/tenant",
+)
+_FLOOR_SERVING_PREFIXES: tuple[str, ...] = ("/v1/catalog/rdr229_completion_counts",)
+
+
+def _under(path: str, prefixes: tuple[str, ...]) -> bool:
+    return any(path == p or path.startswith(p + "/") for p in prefixes)
+
+
+def is_boot_floor_refused_path(path: str) -> bool:
+    """Whether the engine's boot floor refuses *path* (a query string is ignored)."""
+    path = path.split("?", 1)[0]
+    return _under(path, _FLOOR_REFUSED_PREFIXES) and not _under(path, _FLOOR_SERVING_PREFIXES)
+
+
+def _key(endpoint: str) -> str:
+    """The endpoint as a key: the vector client and the T2 clients each know it as a URL, and a trailing slash must not split them."""
+    return endpoint.rstrip("/")
+
+
+def boot_floor_seen(endpoint: str) -> bool:
+    """Whether a call to *endpoint* exhausted its retry on a ``boot_floor`` 503 and nothing has cleared it."""
+    with _boot_floor_lock:
+        return _key(endpoint) in _boot_floor_seen_at
+
+
+def note_boot_floor_exhausted(endpoint: str) -> None:
+    """A call to *endpoint* gave up after waiting out a ``boot_floor`` 503: later calls read ``/v1/status`` before they wait."""
+    with _boot_floor_lock:
+        _boot_floor_seen_at.add(_key(endpoint))
+
+
+def note_boot_floor_cleared(endpoint: str, path: str) -> None:
+    """The engine at *endpoint* served *path*: when the floor refuses that route the floor is gone, and the mark with it."""
+    if is_boot_floor_refused_path(path):
+        with _boot_floor_lock:
+            _boot_floor_seen_at.discard(_key(endpoint))
+
+
+def reset_boot_floor_seen() -> None:
+    """Test hook: forget every floor seen (process state, like the gateway hold)."""
+    with _boot_floor_lock:
+        _boot_floor_seen_at.clear()
+
+
+def _fetch_engine_status() -> dict | None:
+    """``GET /v1/status`` once, or ``None`` when it cannot be read. A seam: tests replace it."""
+    from nexus.db.http_engine_status import fetch_engine_status  # noqa: PLC0415 — deferred: this leaf module imports nothing from nexus.db at load
+
+    return fetch_engine_status(timeout=_FLOOR_STATUS_TIMEOUT_S)
+
+
+def note_boot_floor_from_status(status: dict | None) -> bool:
+    """For a caller that has just read ``/v1/status`` and found the floor up for the stamp window (``boot_floor.held`` false, ``missing``
+    naming ``gate3_latch``, which lasts hours on a large store): mark the engine's own endpoint as a floor seen, so that its first
+    collection call reads ``/v1/status`` and fails at once, where it would wait a whole window (``nx doctor`` makes dozens of
+    collection calls). Returns whether it marked. Marks nothing for a held floor, a status with no ``boot_floor`` (an engine with
+    no floor), a floor that waits on anything else (the first readiness read 36 s after a start, a restart, the short name-key
+    drop move: those lift within the window, or no wait lifts them, and the calls wait as they always did), an unreadable status
+    or an endpoint that cannot be resolved. Never raises."""
+    floor = status.get("boot_floor") if isinstance(status, dict) else None
+    if not (isinstance(floor, dict) and floor.get("held") is False and isinstance(floor.get("missing"), list)):
+        return False
+    if "gate3_latch" not in floor["missing"]:
+        return False
+    try:
+        from nexus.db.service_endpoint import resolve_service_endpoint_with_evidence_gate  # noqa: PLC0415 — deferred: this leaf module imports nothing from nexus.db at load
+
+        base_url, _token = resolve_service_endpoint_with_evidence_gate()
+    except Exception:  # noqa: BLE001 — no endpoint, no mark: the calls wait as they always did
+        return False
+    note_boot_floor_exhausted(base_url)
+    return True
+
+
+def boot_floor_still_held(endpoint: str) -> bool:
+    """For a call that has just got its own ``boot_floor`` 503 from *endpoint* and is about to wait: should it fail at once?
+
+    True only when a call to *endpoint* waited out a floor before AND one ``GET /v1/status`` says ``boot_floor.held`` is false with a
+    ``missing`` list (the floor is still up, and a window was already spent on it). A ``held: true`` status clears the mark. Anything
+    else, an unreadable status included, changes nothing and the call waits as it always did. The caller re-raises its own 503. Never
+    raises."""
+    if not boot_floor_seen(endpoint):
+        return False
+    try:
+        status = _fetch_engine_status()
+    except Exception:  # noqa: BLE001 — an unreadable status is "no evidence", never a refusal
+        return False
+    floor = status.get("boot_floor") if isinstance(status, dict) else None
+    held = floor.get("held") if isinstance(floor, dict) else None
+    if held is True:
+        with _boot_floor_lock:
+            _boot_floor_seen_at.discard(_key(endpoint))
+        return False
+    return held is False and isinstance(floor.get("missing"), list)
 
 
 def boot_floor_schedule(retry_after: float | None) -> tuple[float | None, ...]:

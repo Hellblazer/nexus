@@ -56,6 +56,13 @@ def _session(path: Path, sid: str, cwd: Path, start: str, calls: list[tuple[str,
     path.write_text("".join(json.dumps(x) + "\n" for x in lines), encoding="utf-8")
 
 
+def _days_ago(n: int) -> str:
+    """A transcript timestamp ``n`` days before the wall clock the command reads (``memory.py`` takes
+    ``datetime.now``): a session dated by a fixed day leaves the default 30-day window as the calendar moves on
+    (develop red e53fcac243, 2026-12-08)."""
+    return (datetime.now(UTC) - timedelta(days=n)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
 @pytest.fixture
 def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Path]:
     repo = _make_repo(tmp_path, "readrepo")
@@ -311,8 +318,8 @@ def test_without_the_runtime_the_rows_say_not_available(world: dict[str, Path], 
 def test_the_command_caps_days_prints_the_span_and_exits_0_without_the_runtime(
     world: dict[str, Path], monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    _session(world["project"] / "s1.jsonl", "s1", world["repo"], "2026-10-01T10:00:00Z", [("Bash", {"command": "ls"})])
-    _session(world["project"] / "s2.jsonl", "s2", world["repo"], "2026-11-08T10:00:00Z", [("Bash", {"command": "ls"})])
+    _session(world["project"] / "s1.jsonl", "s1", world["repo"], _days_ago(45), [("Bash", {"command": "ls"})])
+    _session(world["project"] / "s2.jsonl", "s2", world["repo"], _days_ago(2), [("Bash", {"command": "ls"})])
     monkeypatch.delattr(lua_runtime, "run_script")
 
     def no_store():
@@ -331,7 +338,7 @@ def test_an_unexpected_runtime_error_costs_only_the_read_count_rows(
 ) -> None:
     """Code review I1 (nexus-qo7ie.27): ``run_script`` can raise outside PROCEDURE_ERRORS (an OSError from a
     worker spawn). It used to collapse the whole --files block into one line, losing the rows that need no runtime."""
-    _session(world["project"] / "s1.jsonl", "s1", world["repo"], "2026-11-08T10:00:00Z", [("Bash", {"command": "ls"})])
+    _session(world["project"] / "s1.jsonl", "s1", world["repo"], _days_ago(2), [("Bash", {"command": "ls"})])
     (world["mem"] / "stray.md").write_text(_fm("Stray", "in no index"))
 
     def boom(*_a: object, **_k: object) -> None:

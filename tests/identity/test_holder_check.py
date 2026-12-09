@@ -14,7 +14,7 @@ import pytest
 from nexus.identity import holder as holder_mod
 from nexus.identity.holder import (
     GONE, OTHER_HOST, RUNNING, UNKNOWN, check_holder, holder_process, normalise_instant, os_start_time,
-    read_registry_entry,
+    read_registry_entry, probe_registry_entry, REGISTRY_ABSENT, REGISTRY_UNREADABLE,
 )
 from tests.identity.fakes import HOST, FakeProcesses, ps_style
 
@@ -35,10 +35,67 @@ def test_a_running_holder_with_a_matching_start_is_not_gone(procs: FakeProcesses
     assert check_holder(_holder(), procs=procs).state == RUNNING
 
 
-def test_no_registry_file_is_gone(procs: FakeProcesses) -> None:
-    """The process exited cleanly, or the machine rebooted (--revive: no registry files at all)."""
+def test_no_registry_file_and_no_process_is_gone(procs: FakeProcesses) -> None:
+    """The process exited cleanly, or the machine rebooted (--revive: no registry files at all, no processes)."""
     verdict = check_holder(_holder(), procs=procs)
-    assert verdict.state == GONE and "no registry file" in verdict.reason
+    assert verdict.state == GONE and "no registry file" in verdict.reason and "not running" in verdict.reason
+
+
+def test_a_running_process_with_no_registry_file_is_unknown_not_gone(procs: FakeProcesses) -> None:
+    """A registry file can be missing for a moment (a torn rewrite, a temp cleanup): the file alone never records a live
+    session gone, and an unleased holder has no engine backstop (nexus-hczdo.2.1)."""
+    procs.start(500, T0, started_at=500_000, registry=False)
+    assert check_holder(_holder(), procs=procs).state == UNKNOWN
+    assert check_holder(_holder(proc_start=None), procs=procs).state == UNKNOWN, "no recorded start time to compare"
+    procs.os_start_unreadable = {500}
+    assert check_holder(_holder(), procs=procs).state == UNKNOWN, "the start time cannot be read here"
+
+
+def test_a_reused_pid_with_no_registry_file_is_gone(procs: FakeProcesses) -> None:
+    procs.start(500, "2026-11-17T09:30:00Z", started_at=900_000, registry=False)
+    verdict = check_holder(_holder(proc_start=T0), procs=procs)
+    assert verdict.state == GONE and "reused" in verdict.reason
+
+
+def test_an_unreadable_registry_file_is_unknown_whatever_the_process_says(procs: FakeProcesses,
+                                                                         monkeypatch: pytest.MonkeyPatch) -> None:
+    """A torn (non-JSON) rewrite, a permission error and another pid's content all say nothing about the process: UNKNOWN,
+    for a running pid and for a pid that is not running alike."""
+    path = procs.sessions_dir / "500.json"
+    for body in ("{\"pid\": 500, \"startedAt\":", "[1, 2]", "{\"pid\": 501, \"startedAt\": 500000}", ""):
+        path.write_text(body, encoding="utf-8")
+        procs.procs[500] = T0
+        assert check_holder(_holder(), procs=procs).state == UNKNOWN, body
+        del procs.procs[500]
+        assert check_holder(_holder(), procs=procs).state == UNKNOWN, body
+    path.write_text("{}", encoding="utf-8")
+    real = Path.read_text
+
+    def deny(self: Path, *a: object, **k: object) -> str:
+        if self == path:
+            raise PermissionError(13, "Permission denied")
+        return real(self, *a, **k)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(Path, "read_text", deny)
+    procs.procs[500] = T0
+    verdict = check_holder(_holder(), procs=procs)
+    assert verdict.state == UNKNOWN and "cannot be read" in verdict.reason
+    assert probe_registry_entry(500, procs.sessions_dir) == (None, REGISTRY_UNREADABLE)
+    assert probe_registry_entry(501, procs.sessions_dir) == (None, REGISTRY_ABSENT)
+
+
+def test_a_present_file_without_an_integer_started_at_is_unknown_not_a_restart(procs: FakeProcesses) -> None:
+    """A schema drift or a torn write that leaves ``{}`` must not read as "now has startedAt None, restarted": the holder is
+    unknown while its pid runs, and a file with a different INTEGER startedAt is still the restart signal."""
+    path = procs.sessions_dir / "500.json"
+    procs.procs[500] = T0
+    for body in ("{}", '{"pid": 500, "sessionId": "x"}', '{"pid": 500, "startedAt": "500000"}', '{"pid": 500, "startedAt": null}'):
+        path.write_text(body, encoding="utf-8")
+        assert check_holder(_holder(), procs=procs).state == UNKNOWN, body
+        assert probe_registry_entry(500, procs.sessions_dir) == (None, REGISTRY_UNREADABLE), body
+    path.write_text('{"pid": 500, "startedAt": 777000}', encoding="utf-8")
+    verdict = check_holder(_holder(started_at=500_000), procs=procs)
+    assert verdict.state == GONE and "restarted" in verdict.reason
 
 
 def test_a_crashed_holder_leaves_its_file_and_is_still_gone(procs: FakeProcesses) -> None:

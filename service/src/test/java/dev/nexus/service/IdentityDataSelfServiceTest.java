@@ -388,14 +388,71 @@ class IdentityDataSelfServiceTest extends IdentityFenceHarness {
     // ── what stays as it was ─────────────────────────────────────────────────
 
     @Test
-    void renameGoneAndPurgeStayTenantOnlyEvenWithAToken() {
+    void renameAndPurgeStayTenantOnlyEvenWithAToken() {
         Seat s = bindSeat("tenant-only", 231);
         assertThat(data(s.token(), "/v1/identity/rename", Map.of("old", s.name(), "new", unique("renamed"))).error())
             .isEqualTo("forbidden");
         assertThat(data(s.token(), "/v1/identity/" + s.id() + "/purge", Map.of("operator", true)).error())
             .isEqualTo("forbidden");
-        assertThat(data(s.token(), "/v1/identity/" + s.id() + "/gone", Map.of("expected_generation", s.generation(),
-            "holder_gone", Map.of("host", "h1", "pid", 1, "started_at", 1))).error()).isEqualTo("forbidden");
+    }
+
+    // ── gone (Sam 2026-12-08, ask i256-gone-scope option 1) ─────────────────────────────────────────────────────
+
+    private Resp dataGone(String identityToken, Seat target) {
+        return data(identityToken, "/v1/identity/" + target.id() + "/gone", Map.of("expected_generation",
+            target.generation(), "holder_gone", Map.of("host", "h1", "pid", target.pid(),
+                "started_at", target.evidence().get("started_at"), "proc_start", target.evidence().get("proc_start"))));
+    }
+
+    private void lapseLongAgo(Seat s) {
+        scope.withTenant(TENANT, ctx -> ctx.update(IDENTITY_RECORDS)
+            .set(IDENTITY_RECORDS.LAST_RENEWAL, OffsetDateTime.now(ZoneOffset.UTC).minusSeconds(2000))
+            .where(IDENTITY_RECORDS.TENANT_ID.eq(TENANT)).and(IDENTITY_RECORDS.ID.eq(s.id())).execute());
+    }
+
+    @Test
+    void theDataCredentialRecordsGoneForALapsedHolderOnItsHostWithItsOwnToken() {
+        Seat caller = bindSeat("gone-caller", 251);
+        Seat target = bindSeat("gone-target", 252);
+        assertThat(dataGone(null, target).error()).as("no token").isEqualTo("identity_token_required");
+        Resp live = dataGone(caller.token(), target);
+        assertThat(live.status()).as(live.raw()).isEqualTo(409);
+        assertThat(live.error()).as("the holder is live").isEqualTo("not_lapsed");
+        lapseLongAgo(target);
+        Resp r = dataGone(caller.token(), target);
+        assertThat(r.status()).as(r.raw()).isEqualTo(200);
+        assertThat(r.json().path("recorded").asBoolean()).isTrue();
+        assertThat(r.text("state")).isEqualTo("lapsed");
+        assertThat(r.text("gone_at")).isNotNull();
+    }
+
+    @Test
+    void aDataGoneWithAnExpiredOrUnknownTokenIs401ItIsNotIgnored() {
+        // Unlike a bind, /gone does not treat an expired token as none: AuthFilter answers 401 (body error
+        // "unauthorized"; the reason "identity_token_expired" is only logged), on an engine before this change as well.
+        Seat caller = bindSeat("gone-expired-caller", 256);
+        Seat target = bindSeat("gone-expired-target", 257);
+        scope.withTenant(TENANT, ctx -> ctx.update(IDENTITY_TOKENS)
+            .set(IDENTITY_TOKENS.EXPIRES_AT, OffsetDateTime.now(ZoneOffset.UTC).minusMinutes(1))
+            .where(IDENTITY_TOKENS.IDENTITY_ID.eq(caller.id())).execute());
+        Resp expired = dataGone(caller.token(), target);
+        assertThat(expired.status()).as(expired.raw()).isEqualTo(401);
+        assertThat(expired.error()).isEqualTo("unauthorized");
+        Resp unknown = dataGone("not-a-token", target);
+        assertThat(unknown.status()).as(unknown.raw()).isEqualTo(401);
+        assertThat(unknown.error()).isEqualTo("unauthorized");
+    }
+
+    @Test
+    void aDataGoneWithASupersededIdentitysTokenIsRefused() {
+        Seat target = bindSeat("gone-target-2", 253);
+        Seat first = bindSeat("gone-superseded", 254);
+        resumeInNewProcess(first, 255, true);
+        lapseLongAgo(target);
+        Resp r = dataGone(first.token(), target);
+        assertThat(r.status()).as(r.raw()).isEqualTo(409);
+        assertThat(r.error()).isEqualTo("generation_superseded");
+        assertThat(get(null, "/v1/identity/" + target.id()).text("gone_at")).isNull();
     }
 
     @Test

@@ -59,7 +59,7 @@ class MemorySearchPageStatementsTest {
         cfg.setAutoCommit(true);
         svcDs = new HikariDataSource(cfg);
         scope = new TenantScope(svcDs);
-        repo = new MemoryRepository(scope);
+        repo = new MemoryRepository(scope, dev.nexus.service.db.MemoryNotices.none());
     }
 
     @AfterAll

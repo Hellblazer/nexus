@@ -301,6 +301,23 @@ public final class CompletionCheck {
         public boolean p35bApplied() {
             return listed > 0 && missing.isEmpty();
         }
+
+        /** What the one-row rename and the boot floor wait for on this state ({@link Result#readinessMissing(boolean)} reads this body). */
+        public RenameReadiness.Missing readinessMissing(boolean idReadersPresent) {
+            if (unreadable) {
+                return RenameReadiness.Missing.READINESS_UNREADABLE;
+            }
+            if (!dropMoveComplete) {
+                return RenameReadiness.Missing.NAME_KEY_DROP_MOVE;
+            }
+            if (listed == 0) {
+                return RenameReadiness.Missing.P35B_LIST_MISSING;
+            }
+            if (!p35bApplied()) {
+                return RenameReadiness.Missing.P35B_RESTART;
+            }
+            return idReadersPresent ? RenameReadiness.Missing.NONE : RenameReadiness.Missing.P35C_READERS_ABSENT;
+        }
     }
 
     /**
@@ -483,19 +500,7 @@ public final class CompletionCheck {
          * ({@link RenameReadiness.Missing#READINESS_UNREADABLE}). The status field ({@link #renameMissing()}) keeps saying none before the latch.
          */
         public RenameReadiness.Missing readinessMissing(boolean idReadersPresent) {
-            if (rename.unreadable()) {
-                return RenameReadiness.Missing.READINESS_UNREADABLE;
-            }
-            if (!rename.dropMoveComplete()) {
-                return RenameReadiness.Missing.NAME_KEY_DROP_MOVE;
-            }
-            if (rename.listed() == 0) {
-                return RenameReadiness.Missing.P35B_LIST_MISSING;
-            }
-            if (!rename.p35bApplied()) {
-                return RenameReadiness.Missing.P35B_RESTART;
-            }
-            return idReadersPresent ? RenameReadiness.Missing.NONE : RenameReadiness.Missing.P35C_READERS_ABSENT;
+            return rename.readinessMissing(idReadersPresent);
         }
 
         /**
@@ -688,6 +693,12 @@ public final class CompletionCheck {
      * When this engine's process started: the boot that ran Liquibase. A move that completed before it was seen complete by that run ({@link P41Restart#pending}).
      */
     static final Instant ENGINE_START = Instant.ofEpochMilli(java.lang.management.ManagementFactory.getRuntimeMXBean().getStartTime());
+
+    /** The readiness alone (nexus-p2m1x.34), for {@link BootReadiness}: the move rows and the rename state, without the rest of {@link #evaluate}. Throws on a read failure. */
+    static RenameReadiness.Missing readReadiness(DSLContext ctx, java.util.function.Supplier<Set<String>> p35b,
+                                                 java.util.function.Supplier<Set<String>> p41, boolean idReadersPresent) {
+        return readRenameState(ctx, readMoves(ctx), p35b, p41, ENGINE_START).readinessMissing(idReadersPresent);
+    }
 
     /**
      * As above, with the P4.1 changesets that wait for a boot after the drop move supplied by {@code p41} ({@link P41RestartChangesets#resource()} in

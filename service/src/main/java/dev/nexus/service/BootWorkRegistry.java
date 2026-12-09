@@ -63,6 +63,23 @@ public final class BootWorkRegistry {
         this.clock = Objects.requireNonNull(clock, "clock");
     }
 
+    private volatile java.util.function.Supplier<String> reownMoveCompletedAt;
+
+    /**
+     * 8.7.1, [additive]: the source of {@code /v1/status}'s {@code reown_move_completed_at}, an ISO-8601 instant or null. Held here beside
+     * {@code boot_work} because the status route already reads this registry and the engine binds it late, once the admin connection is known; it is
+     * NOT work and never an entry. Null unbinds.
+     */
+    public void reownMoveCompletedAt(java.util.function.Supplier<String> source) {
+        this.reownMoveCompletedAt = source;
+    }
+
+    /** When the re-own move completed, or null when no source is bound, the move has not completed or the read could not run. */
+    public String reownMoveCompletedAt() {
+        var source = reownMoveCompletedAt;
+        return source == null ? null : source.get();
+    }
+
     private volatile java.util.function.Supplier<String> rdr229Completion;
 
     /**

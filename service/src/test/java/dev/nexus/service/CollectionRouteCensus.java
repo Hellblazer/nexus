@@ -507,6 +507,8 @@ final class CollectionRouteCensus {
             "TaxonomyHandler.java", "handleImportMeta"),
         new Excluded("TelemetryHandler.java", "handleImport", "collection", etl("telemetry"),
             "TelemetryRepository.java", "CollectionIds.idOf(tenant, str(collection))"),
+        new Excluded("AspectRepository.java", "importAspect", "collection", etl("aspect"),
+            "AspectRepository.java", "importAspect"),
         new Excluded("AspectRepository.java", "importAspectsBatch", "collection", etl("aspect"),
             "AspectRepository.java", "importAspectsBatch"),
         new Excluded("AspectRepository.java", "doImportAspect", "collection", etl("aspect"),
@@ -549,7 +551,7 @@ final class CollectionRouteCensus {
     record Resolving(int sites, String serves) { }
 
     static final java.util.Map<String, Resolving> RESOLVING = java.util.Map.ofEntries(
-        java.util.Map.entry("db/AspectRepository.java", new Resolving(10, "the /v1/aspects rows and the aspect ETL; the aspect upsert's write stamps the registry row's current label (requireWritable); the batch imports read their collections in id order (CollectionRegistry.lockAllInIdOrder, not counted here)")),
+        java.util.Map.entry("db/AspectRepository.java", new Resolving(9, "the /v1/aspects rows and the aspect ETL; the aspect upsert's write stamps the registry row's current label (requireWritable); the batch imports read their collections in id order (CollectionRegistry.lockAllInIdOrder, not counted here)")),
         java.util.Map.entry("db/CatalogIdStamps.java", new Resolving(1, "the catalog writers' memoized label lookup")),
         java.util.Map.entry("db/CatalogMoves.java", new Resolving(1, "/v1/catalog/documents/move, the owners move; the registry rows of the documents collections are read before the document rows are locked (lockCollectionsOfDocuments)")),
         java.util.Map.entry("db/CatalogRepository.java", new Resolving(28, "the document routes (DocumentCollectionRef), the collection routes (set_aspects_enabled reads its row in its write) and the catalog writers, and registryFirst, the manifest writers' registry check after their advisory locks; the re-home reads both ends FOR KEY SHARE (requireAllForWrite, then each locked row) and scopes by those rows; the post-commit sweep reads the row by the id the request named (sweepLabel, requireIdForWrite)")),
@@ -557,8 +559,9 @@ final class CollectionRouteCensus {
         java.util.Map.entry("db/CollectionIds.java", new Resolving(1, "the write transaction's registry check: CollectionIds.require reads the row FOR KEY SHARE through CollectionRegistry.requireForWrite")),
         java.util.Map.entry("db/CollectionIdReads.java", new Resolving(1, "the id-keyed reads' label-to-id subselect: the id the request named, else the live row's")),
         java.util.Map.entry("db/CollectionKey.java", new Resolving(6, "the taxonomy, aspect, pipeline and remap rows' id-keyed predicates")),
-        java.util.Map.entry("db/CollectionTombstones.java", new Resolving(3, "the collection delete and supersede routes; repointTombstones reads the successor row by id (no production caller, no route)")),
+        java.util.Map.entry("db/CollectionTombstones.java", new Resolving(4, "the collection delete and supersede routes; repointTombstones reads the successor row by id (no production caller, no route); the supersede retry compares the successor by id (RDR-229 P4.1 A5: the label of a request without an id is read to an id once)")),
         java.util.Map.entry("db/CombinedWriteService.java", new Resolving(6, "the manifest write, append and write_many routes; the metadata refresh transaction's registry check (requireWritable) is the sixth")),
+        java.util.Map.entry("db/DepartedWriterSpans.java", new Resolving(1, "the chunk upsert's displaced-span clear: the written collection's id, read once, so a chunk that moved from a tombstone to the live holder of one label is displaced (RDR-229 P4.1 A5); no collection route of its own")),
         java.util.Map.entry("db/DocumentCollectionRef.java", new Resolving(6, "the document routes: the one resolver of physical_collection_id; a document request's id is read FOR KEY SHARE in the write's transaction (requireIdForWrite); a request by label takes the key share first too (requireForWriteIfPresent); a batch reads its labels in one statement in id order")),
         java.util.Map.entry("db/GraphScopeFilter.java", new Resolving(1, "the graph traversal's scope: each collection label of a graph request resolved to its registry id (CollectionRegistry.shared().resolveLabel; a read, no lock)")),
         java.util.Map.entry("db/GcCollectionReads.java", new Resolving(3, "the four /v1/vectors/gc writes: the origin and a by-id sibling, read in the write's transaction; the origin again when the restore function refused it")),
@@ -566,7 +569,7 @@ final class CollectionRouteCensus {
         java.util.Map.entry("db/LedgerLabels.java", new Resolving(1, "the ledger tables' (chash_remap, reembed_jobs) label-to-id predicate: a stand-in label matches by its id, any other label by CollectionIds.idOf")),
         java.util.Map.entry("db/LegacyChunkSurvey.java", new Resolving(2, "the chunk survey's per-collection predicates (the doctor's opt-in detail), label to id by CollectionIds.idOf; no collection route")),
         java.util.Map.entry("db/ManifestReplace.java", new Resolving(3, "the manifest write routes; an empty manifest reads the registry row too (requireForWriteIfPresent)")),
-        java.util.Map.entry("db/PipelineRepository.java", new Resolving(2, "the /v1/pipeline create and delete_collection rows")),
+        java.util.Map.entry("db/PipelineRepository.java", new Resolving(1, "the /v1/pipeline create and delete_collection rows")),
         java.util.Map.entry("db/QuarantineOrigin.java", new Resolving(5, "the /v1/vectors/gc quarantine routes")),
         java.util.Map.entry("db/ReembedJobHold.java", new Resolving(2, "the /v1/vectors/reembed job-hold guard: a job end is held by the id the label resolves to (CollectionIds.idOf), never by a stored name")),
         java.util.Map.entry("db/ReembedJobRepository.java", new Resolving(3, "the /v1/vectors/reembed rows; the job start reads both ends in id order")),
@@ -584,6 +587,7 @@ final class CollectionRouteCensus {
         java.util.Map.entry("vectors/CollectionSelector.java", new Resolving(2, "the vector routes' id-keyed predicates: the id the request named, else the live row's")),
         java.util.Map.entry("vectors/EmbedderRouter.java", new Resolving(1, "the embed route and the vector writes' model dispatch")),
         java.util.Map.entry("vectors/PgVectorRepository.java", new Resolving(18, "the /v1/vectors rows; resolveNeedEmbedIdx's metadata transaction reads the registry row (requireWritable) after the sweep gate")),
+        java.util.Map.entry("vectors/ReaperRepository.java", new Resolving(1, "the quarantine reaper's expiry listing: the origin by the id its label resolves to (CollectionIds.idOf), the live holder and not any row of the label (RDR-229 P4.1 A5); no collection route")),
         java.util.Map.entry("vectors/RestoreOriginMarker.java", new Resolving(1, "the /v1/vectors/gc restore routes' marker check (RDR-229 P3.7): the named quarantine siblings' chunks by CollectionSelector.collectionIn, a read that refuses (409 restore_origin_unregistered) and moves nothing")),
         java.util.Map.entry("vectors/TaxonomyCentroidRepository.java", new Resolving(2, "the /v1/taxonomy centroid rows; the centroid upsert stamps the row's own id and current label")));
 

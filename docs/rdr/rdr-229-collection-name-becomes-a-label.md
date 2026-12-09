@@ -1962,7 +1962,7 @@ while the engine serves:
     latch row). The typed
     error is 409 `rename_refused`, whose `missing` names the first condition
     not met, in this order: `readiness_unreadable` when the readiness could
-    not be read, until a sample has once read `none` (after that an
+    not be read, until a sample or the boot read has once read `none` (after that an
     unreadable sample keeps `none`, `CompletionBootWork.java:270-280`); `name_key_drop_move` while the move has no `completed_at`;
     `p35b_list_missing` when the engine's P3.5b list is empty or absent;
     `restart` while a listed changeset has not applied; and

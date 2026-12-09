@@ -93,6 +93,7 @@ final class TenantKeyedStateTables {
         keyed.put("TupleWaitRegistry.Group.multiListeners", TUPLE_WAITS);
         keyed.put("TupleWaitRegistry.Group.currentWaiter", TUPLE_WAITS);
         keyed.put("TupleWaitRegistry.perClaimantParked", TUPLE_WAITS);   // a count of live parks; aborting forces zero
+        keyed.put("TupleWaitRegistry.perBearerParked", TUPLE_WAITS);   // RDR-264: board-read parks per bearer; aborting wakes them, finally removes the entry
         keyed.put("TokenCache.map", TOKEN_CACHE);
         keyed.put("CollectionRegistry.KNOWN", COLLECTIONS);
         // RDR-229 P3.5a (nexus-p2m1x.23): the id index beside the label index, filled and dropped with it. The two instance
@@ -134,6 +135,12 @@ final class TenantKeyedStateTables {
             + "job that holds it is evicted under EngineJobs.jobs");
         notKeyed.put("NexusService.chunkKeysSweepForTests", TEST_HOOK);
         notKeyed.put("PciRedRemedyPolicy.override", TEST_HOOK);
+        notKeyed.put("ExecuteListenerSeam.factory", TEST_HOOK);   // RDR-264 notice tests count statements through it
+        notKeyed.put("TupleWaitRegistry.boardReadRefused", COUNTER);   // RDR-264: board-read park-cap refusals since boot
+        notKeyed.put("IdentityRetention.Removed.counts", RESULT);   // RDR-264: one removal's row counts
+        notKeyed.put("IdentityRetention.Removed.notices", RESULT);   // RDR-264: one removal's notices to post
+        notKeyed.put("IdentityBoard.Retitled.subspaces", RESULT);   // RDR-264: one retitle's notice subspaces
+        notKeyed.put("IdentityBoard.TitleChange.subspaces", RESULT);   // RDR-264: one title change's notice subspaces
         notKeyed.put("PciReindexPhase.rebuilder", TEST_HOOK);
         notKeyed.put("PciAnchorLedger.afterWrite", "a callback the reconciler installs once at construction (refresh the index sweep after an "
             + "anchor write, nexus-enew7); it holds no tenant's data");
@@ -152,7 +159,7 @@ final class TenantKeyedStateTables {
             "PgVectorRepository.tenantScope", "ReaperRepository.tenantScope", "WhoamiHandler.tenantScope",
             "RemapRepository.tenantScope", "CombinedWriteService.tenantScope", "TaxonomyRepository.tenantScope", "TaxonomyAnalytics.tenantScope",
             "TupleRepository.tenantScope", "TelemetryRepository.tenantScope", "LadderRepository.tenantScope",
-            "PlanRepository.tenantScope", "MemoryRepository.tenantScope", "PipelineRepository.tenantScope",
+            "PlanRepository.tenantScope", "MemoryRepository.tenantScope", "MemoryImports.tenantScope", "PipelineRepository.tenantScope",
             "CatalogRepository.tenantScope", "CatalogLinksRepository.tenantScope", "ChashRepository.tenantScope", "AspectRepository.tenantScope",
             "ScratchRepository.tenantScope", "ManifestLabelStage.tenantScope")) {
             notKeyed.put(f, HANDLE);
@@ -315,6 +322,9 @@ final class TenantKeyedStateTables {
             + "its response; nothing keeps it between requests");
         notKeyed.put("ImportLabelRefusals.byName", "the labels one import call refused, by label, built inside that "
             + "call and dropped with it; nothing keeps it between requests");
+        notKeyed.put("ImportLabelRefusals.byState", "the (label, state) rows one import call refused as duplicates, built "
+            + "inside that call (an instance field of one attempt's ImportLabelRefusals, like byName) and dropped with it; "
+            + "nothing keeps it between requests (RDR-229 P4.1 restore-ids)");
         notKeyed.put("ChunkConstraintAdmin.TenantProbe.tenant", "a component of one table-wide probe row (the "
             + "tenant name beside its counts), built for that request and dropped with its response");
         for (String f : List.of("ChunkKeyPlan.allowed", "ChunkKeyPlan.rowKeys", "ChunkKeyPlan.bypassPrefixes",
@@ -371,6 +381,8 @@ final class TenantKeyedStateTables {
             + "dies when that request ends");
         notKeyed.put("TenantCreationBusyException.tenant", "payload of an exception thrown to one caller");
         notKeyed.put("UnregisteredCollectionException.tenant", "payload of an exception thrown to one caller");
+        notKeyed.put("LabelHeldByRetiredContentException.retiredCollectionIds", "payload of an exception thrown to one caller (RDR-229 P4.1 step 5, "
+            + "the label reuse guard): the registry ids of the retired rows of the refused label, copied (List.copyOf) from that request's read");
         notKeyed.put("CollectionSupersededException.tenant", "payload of an exception thrown to one caller (nexus-mp8ys)");
         notKeyed.put("UnknownCollectionIdException.tenant", "payload of an exception thrown to one caller (RDR-229 P3.5a)");
         notKeyed.put("CollectionSelectorFilter.Resolver.tenant", "the tenant of one request: the resolver is built per request and dies with it (RDR-229 P3.5a)");
@@ -840,6 +852,8 @@ final class TenantKeyedStateTables {
         notKeyed.put("PciIdBuilds.gate3", "the completion check's gate 3 as a supplier, bound once at boot; a callback, no data");
         notKeyed.put("PciGate3Coverage.unindexed", PCI_OFF + "; the last near-latch scan's keys (model, tenant, collection id) of collections at the build threshold with no index, replaced whole by each scan and dropped after ten minutes");
         notKeyed.put("PciGate3Coverage.Found.keys", PCI_OFF);
+        notKeyed.put("PciGate3Coverage.Registry.byName", PCI_OFF + "; one (model, tenant) registry read, built and dropped inside one scan call (RDR-229 P4.1 A5), never kept");
+        notKeyed.put("PciGate3Coverage.Registry.byId", PCI_OFF + "; one (model, tenant) registry read, built and dropped inside one scan call (RDR-229 P4.1 A5), never kept");
         notKeyed.put("PciIdBuilds.gate2", "the completion check's gate 2 as a supplier, bound once at boot; a callback, no data");
         notKeyed.put("PciReconcilePlanner.Plan.actions", RESULT);
         notKeyed.put("PciCatalog.Snapshot.validIds", PCI_OFF);

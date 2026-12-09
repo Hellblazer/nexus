@@ -1306,6 +1306,14 @@ def _check_vector_service() -> HealthResult:
                 ],
                 fatal=True,
             )
+        # nexus-p2m1x.35: a 503 ``boot_floor`` is the engine serving migration-only while a background data move runs (hours on a large
+        # store after an upgrade). The service is up and says why it refuses: a warning in its own words (the error text and the one
+        # wording table behind it), never the fatal "HTTP 503" row. Any other 503 falls through to the fatal row below.
+        from nexus.collection_errors import boot_floor_error_from_exception  # noqa: PLC0415 — deferred: keeps health's import graph as it was
+
+        if (floor := boot_floor_error_from_exception(exc)) is not None:
+            _log.debug("vector_service_boot_floor", missing=list(floor.missing))
+            return HealthResult(label="Vector service (/v1/vectors)", ok=False, warn=True, detail=str(floor))
         if code is not None:
             # The service answered, just not successfully. Surface the status
             # instead of laundering it into a reachability claim.
@@ -1485,20 +1493,35 @@ def _check_tools() -> list[HealthResult]:
         ]
     results.append(r)
 
-    # bd (beads, optional)
+    # bd (beads): a dependency of a Nexus install since 2026-12-08: the conexus skills and
+    # agents call it, and install.sh / install.ps1 install it when it is missing. A bd that
+    # is missing is a NOTE (ok, with Suggest lines), not a warning (Sam 2026-12-09, 8.7.1):
+    # a fresh pip or uv tool install never installs bd, and nothing reliable tells doctor
+    # that the script ran (it writes no marker; the setup record exists only for a CLI-only
+    # run and for the plugin's setup), so no install may show a warn row for it. Nothing that
+    # serves search needs bd either. The installers do not edit the PATH, so a bd that is
+    # installed and not found IS a warning: bd was put there and the PATH is wrong. Say where
+    # it is and the command that puts it on the PATH (nexus.beads_cli), never "rerun the
+    # installer".
+    from nexus import beads_cli  # noqa: PLC0415 -- deferred; the row is the only reader
+
     bd_path = shutil.which("bd")
     if bd_path:
-        results.append(HealthResult(label="bd (beads, optional)", ok=True, detail=bd_path))
-    else:
-        # bd has no winget package (verified 2026-05-10); upstream releases
-        # ship as a GitHub release zip operators install manually.
+        results.append(HealthResult(label="bd (beads)", ok=True, detail=bd_path))
+    elif (off_path := beads_cli.find_off_path()) is not None:
         results.append(HealthResult(
-            label="bd (beads, optional)",
+            label="bd (beads)",
+            ok=False,
+            warn=True,
+            detail=f"installed at {off_path} but not on PATH",
+            fix_suggestions=[beads_cli.path_command(off_path.parent, windows=sys.platform == "win32")],
+        ))
+    else:
+        results.append(HealthResult(
+            label="bd (beads)",
             ok=True,
-            detail="not found — task tracking unavailable",
-            fix_suggestions=[
-                "https://github.com/BeadsProject/beads/releases   (download for your OS)",
-            ],
+            detail="not found on PATH — the conexus skills and agents use it for task tracking",
+            fix_suggestions=list(beads_cli.MISSING_FIXES),
         ))
 
     # No npx (Node.js) row: since nexus-f9bgu no plugin MCP server is started
@@ -9860,7 +9883,7 @@ def _check_beads_prime() -> list[HealthResult]:
         # ``which=shutil.which`` (this module's OWN import, not
         # nexus.beads_prime's) so a test that patches
         # ``nexus.health.shutil.which`` — the existing convention the "bd
-        # (beads, optional)" row above already relies on — reaches this
+        # (beads)" row above already relies on — reaches this
         # row's detection too, instead of silently falling through to the
         # real ambient PATH.
         detected, _reason = beads_detected(which=shutil.which)
@@ -9894,7 +9917,7 @@ def _check_beads_prime() -> list[HealthResult]:
     return [HealthResult(
         label=_BEADS_PRIME_LABEL, ok=False, warn=True,
         detail=f"not installed (would be {path})",
-        fix_suggestions=[f"run `nx init` or `nx upgrade` to install it. {UNDO_HINT}"],
+        fix_suggestions=[f"run `nx upgrade` to install it (`nx init` does it too, when you set up the local service). {UNDO_HINT}"],
     )]
 
 
@@ -10485,14 +10508,18 @@ _REEMBED_STATUS_COMMAND = "nx collection re-embed --status"
 
 
 def _reembed_job_summary(job: dict) -> str:
+    from nexus.reembed_job import source_shown  # noqa: PLC0415 — deferred to avoid import cycle / CLI startup cost
+
     return (
-        f"{job.get('job_id')} {job.get('source_collection')} -> {job.get('target_collection')} "
+        f"{job.get('job_id')} {source_shown(job)} -> {job.get('target_collection')} "
         f"(moved {job.get('documents_moved', 0)}, skipped {job.get('documents_skipped', 0)})"
     )
 
 
 def _reembed_failed_fixes(job: dict) -> list[str]:
-    job_id, source = job.get("job_id"), job.get("source_collection")
+    from nexus.reembed_job import source_shown  # noqa: PLC0415 — deferred to avoid import cycle / CLI startup cost
+
+    job_id, source = job.get("job_id"), source_shown(job)
     release = f"nx collection re-embed --abort {job_id}  (releases {source}; moved documents stay moved)"
     reason = job.get("failure_reason")
     if reason == "profile_changed":

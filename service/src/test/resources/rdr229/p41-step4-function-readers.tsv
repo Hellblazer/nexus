@@ -1,0 +1,6 @@
+# RDR-229 P4.1 step 4: the pg_proc readers of a dropped name column that survive the eleven step-4 changesets, as Rdr229P41Step4FullWalkIntegrationTest measures them.
+# Machine readable: one row per (overload, table, column); fields separated by a TAB; # lines are comments. Columns: identity, table, column, disposition (reader | benign), reason.
+# Owner bob, nexus-p2m1x.35. Report mode (house rule h) until Rdr229P41Step4FullWalkIntegrationTest.REPORT_MODE is false: the scan prints NEW and STALE rows against this file and fails on neither.
+# Measured 2026-12-06 on the store the real on_complete (P41RealDrop) leaves, POST2 shape, all ten step-4 changesets applied (the queue changeset is recorded, not applied, on that store).
+# Step 5 (Phase F, nexus-p2m1x.35, vectors-095) dropped the six rows' functions, the name-kept search_topic_scoped_<dim> and search_topic_set_<dim> overloads (DROP FUNCTION RESTRICT), and their rows left this file with them:
+# they are on the frozen step-5 drop list p41-step5-drop-list.tsv (source step4), which Rdr229P41Step5FunctionDropPinTest keeps equal to the changeset. A reader this scan finds after step 4 and step 5 is a new row here.

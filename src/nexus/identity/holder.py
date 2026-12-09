@@ -186,20 +186,36 @@ def _text(value: object) -> str | None:
     return value.strip() if isinstance(value, str) and value.strip() else None
 
 
-def read_registry_entry(pid: int, sessions_dir: Path | None = None) -> RegistryEntry | None:
-    """The registry entry of *pid*, or None when there is no readable file for it. Never raises."""
+#: :func:`probe_registry_entry` statuses: the file was read, it does not exist (``ENOENT``), or it exists and could not be
+#: read as the entry of this pid (a permission error, a torn or non-JSON write, another pid's content)
+REGISTRY_PRESENT, REGISTRY_ABSENT, REGISTRY_UNREADABLE = "present", "absent", "unreadable"
+
+
+def probe_registry_entry(pid: int, sessions_dir: Path | None = None) -> tuple[RegistryEntry | None, str]:
+    """``(entry, status)`` for the registry file of *pid*. The entry is set only for :data:`REGISTRY_PRESENT`. A file that is
+    not there is :data:`REGISTRY_ABSENT`; any other failure to read it, and a file with no integer ``startedAt`` (a torn
+    or drifted schema), is :data:`REGISTRY_UNREADABLE`, which proves nothing about the process (a torn rewrite, ``EACCES``
+    and a temp cleanup all look like this). Never raises."""
     base = sessions_dir if sessions_dir is not None else claude_sessions_dir()
     try:
         data = json.loads((base / f"{pid}.json").read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return None, REGISTRY_ABSENT
     except (OSError, ValueError, RecursionError):
-        return None
-    if not isinstance(data, dict) or _int(data.get("pid")) not in (None, pid):
-        return None
+        return None, REGISTRY_UNREADABLE
+    if not isinstance(data, dict) or _int(data.get("pid")) not in (None, pid) or _int(data.get("startedAt")) is None:
+        return None, REGISTRY_UNREADABLE
     return RegistryEntry(
         pid=pid, started_at=_int(data.get("startedAt")), session_id=_text(data.get("sessionId")),
         proc_start=normalise_instant(data.get("procStart")), name=_text(data.get("name")),
         entrypoint=_text(data.get("entrypoint")), kind=_text(data.get("kind")), tmux=_text(data.get("tmux")),
-    )
+    ), REGISTRY_PRESENT
+
+
+def read_registry_entry(pid: int, sessions_dir: Path | None = None) -> RegistryEntry | None:
+    """The registry entry of *pid*, or None when there is no readable file for it. Never raises. A caller that must tell
+    "not there" from "could not be read" uses :func:`probe_registry_entry`."""
+    return probe_registry_entry(pid, sessions_dir)[0]
 
 
 # ── the check ───────────────────────────────────────────────────────────────
@@ -224,6 +240,18 @@ def holder_process(holder: Mapping[str, Any]) -> dict[str, Any]:
             "proc_start": holder.get("proc_start")}
 
 
+def _without_registry(pid: int, holder: Mapping[str, Any], procs: Processes | Any, note: str) -> Verdict:
+    """The verdict when the registry cannot speak for *pid* (no file, or a file of another directory): gone only on the
+    process's own evidence, the pid not running or an OS start time that is not the recorded one."""
+    if not procs.alive(pid):
+        return Verdict(GONE, f"pid {pid} is not running ({note})")
+    recorded = normalise_instant(holder.get("proc_start"))
+    started = procs.os_start(pid) if recorded is not None else None
+    if started is not None and started != recorded:
+        return Verdict(GONE, f"pid {pid} started {started}, not {recorded} (the pid was reused; {note})")
+    return Verdict(UNKNOWN, f"pid {pid} is running or cannot be judged without its registry file: {note}")
+
+
 def check_holder(holder: Mapping[str, Any], *, procs: Processes | Any, host: str | None = None,
                  identity_dir: Path | None = None) -> Verdict:
     """Whether the process *holder* names still exists (module docstring). *holder* is a binding's
@@ -236,7 +264,13 @@ def check_holder(holder: Mapping[str, Any], *, procs: Processes | Any, host: str
     this reader's directory (or that has no token file) is judged by the two legs that do not depend on a directory,
     the pid probe and the OS start time against ``proc_start``. A dead or reused pid is gone; anything else is
     unknown. A holder that was restarted in place (same pid and start time, a new ``startedAt``) cannot be told
-    from a running one without its registry file, so it stays unknown."""
+    from a running one without its registry file, so it stays unknown.
+
+    A registry file that is not there is not proof either: it can be missing for a moment (a torn rewrite, a temp
+    cleanup), and a wrong verdict on an ``unleased`` holder has no backstop (it changes no generation, so nothing
+    revives it quietly). Absence counts only when the process corroborates it, by the pid not running or by an OS
+    start time that is not the recorded ``proc_start``; with the pid alive on the recorded start time, or a start
+    time that cannot be read, the holder is unknown. A file that exists and cannot be read is always unknown."""
     here = host if host is not None else procs.host
     if not holder_is_local(holder, host=here, identity_dir=identity_dir):
         return Verdict(OTHER_HOST, f"held on {describe_host(holder.get('host'))}, not on {describe_host(here)}")
@@ -251,16 +285,12 @@ def check_holder(holder: Mapping[str, Any], *, procs: Processes | Any, host: str
         if record is None or record.registry_dir != str(procs.sessions_dir):
             where = "no token file records" if record is None else f"its token file records {record.registry_dir}, not"
             note = f"{where} {procs.sessions_dir} as its registry directory"
-            if not procs.alive(pid):
-                return Verdict(GONE, f"pid {pid} is not running ({note})")
-            recorded = normalise_instant(holder.get("proc_start"))
-            started = procs.os_start(pid) if recorded is not None else None
-            if started is not None and started != recorded:
-                return Verdict(GONE, f"pid {pid} started {started}, not {recorded} (the pid was reused; {note})")
-            return Verdict(UNKNOWN, f"pid {pid} is running or cannot be judged without its registry file: {note}")
-    entry = read_registry_entry(pid, procs.sessions_dir)
+            return _without_registry(pid, holder, procs, note)
+    entry, status = probe_registry_entry(pid, procs.sessions_dir)
+    if status == REGISTRY_UNREADABLE:
+        return Verdict(UNKNOWN, f"the registry file of pid {pid} exists and cannot be read as its entry")
     if entry is None:
-        return Verdict(GONE, f"no registry file for pid {pid}")
+        return _without_registry(pid, holder, procs, f"no registry file for pid {pid}")
     if entry.started_at != holder.get("started_at"):
         return Verdict(GONE, f"pid {pid} now has startedAt {entry.started_at}, not {holder.get('started_at')} (restarted)")
     if not procs.alive(pid):

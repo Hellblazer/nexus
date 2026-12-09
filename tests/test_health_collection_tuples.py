@@ -322,3 +322,62 @@ def test_the_window_between_the_moves_finishing_and_the_first_restart_says_the_e
     assert _SERVICE_RESTART_COMMAND in r.fix_suggestions[0]
     assert "boot log" in r.fix_suggestions[1] and "collections-001-2" in r.fix_suggestions[1]
     assert "still absent after a restart" in r.fix_suggestions[1]
+
+
+# ── a restart that did not build the index (8.7.1) ────────────────────────────────────────────────────────────────────
+# 8.7.0 showed the informational row for a first boot and for a restart whose index build failed alike, because /v1/status said
+# nothing about when the re-own move completed. The engine now sends reown_move_completed_at (an [additive] ISO instant, the
+# move's completed_at) beside the process_start_time it already sent. A process that started after the move completed has
+# restarted since, so the next start has already happened and the index is still absent: that is the warning. A process that
+# started before the move completed is the first boot (the move finishes seconds after it) and keeps the informational row.
+
+_DONE = "2026-12-08T10:00:00Z"
+
+
+def _timed(started: object, completed: object = _DONE) -> dict:
+    body = _status(False, [])
+    if completed is not None:
+        body["reown_move_completed_at"] = completed
+    if started is not None:
+        body["process_start_time"] = started
+    return body
+
+
+def test_an_engine_that_restarted_after_the_move_completed_and_still_lacks_the_index_is_a_warning_with_the_boot_log_text() -> None:
+    (r,) = _wait_rows([_row("docs__a")], _timed("2026-12-08T11:30:00Z"))
+
+    assert r.ok is False and r.warn is True and r.fatal is False
+    assert "restarted" in r.detail and "collections-001-2" in r.detail and "boot log" in r.detail
+    assert "in this tenant's registry" in r.detail, "the engine's own precondition counts every tenant, this check sees one"
+    joined = " ".join(r.fix_suggestions)
+    assert "boot log" in joined and "collections-001-2" in joined
+    assert "first restart" not in r.detail  # the first-boot explanation is the other row's
+
+
+def test_an_engine_that_started_before_the_move_completed_is_the_first_boot_and_stays_informational() -> None:
+    for started in ("2026-12-08T09:59:50Z", "2026-12-08T09:00:00Z"):
+        (r,) = _wait_rows([_row("docs__a")], _timed(started))
+        assert r.ok is True and r.warn is False and "first restart" in r.detail
+
+
+def test_a_start_within_a_minute_of_the_completion_is_clock_skew_not_a_restart() -> None:
+    # the move's time is the database's clock and the start is the engine's; a start this close after is read as the first boot
+    (r,) = _wait_rows([_row("docs__a")], _timed("2026-12-08T10:00:45Z"))
+    assert r.ok is True and r.warn is False
+    (r,) = _wait_rows([_row("docs__a")], _timed("2026-12-08T10:01:30Z"))
+    assert r.ok is False and r.warn is True
+
+
+def test_a_status_missing_either_time_or_with_one_that_is_not_an_instant_keeps_the_informational_row() -> None:
+    for status in (_timed("2026-12-08T11:30:00Z", None), _timed(None), _timed("not a time"), _timed("2026-12-08T11:30:00Z", 12),
+                   _timed("2026-12-08T11:30:00Z", "yesterday"), _timed(5)):
+        (r,) = _wait_rows([_row("docs__a")], status)
+        assert r.ok is True and r.warn is False and "first restart" in r.detail
+
+
+def test_the_times_change_nothing_when_the_index_is_present_or_a_duplicate_or_a_known_move_explains_the_wait() -> None:
+    present = _timed("2026-12-08T11:30:00Z")
+    present["collection_tuple_index_present"] = True
+    assert _wait_rows([_row("docs__a")], present) == []
+    assert _wait_rows([_row("docs__a"), _row("docs__b")], _timed("2026-12-08T11:30:00Z")) == []
+    assert _wait_rows([_row("docs__a")], dict(_timed("2026-12-08T11:30:00Z"), boot_work=[{"id": _MOVE_ID}])) == []

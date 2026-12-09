@@ -31,7 +31,7 @@ On Windows, in a normal PowerShell window:
 irm https://hellblazer.github.io/nexus/install.ps1 | iex
 ```
 
-To skip the question, add a flag: `--local`, `--cloud` or `--cli-only`, and with `--local` also `--autostart` or `--no-autostart`. The script installs PDF support too; add `--slim` to leave it out. On macOS and Linux put the flags after `sh -s --`, for example `curl -LsSf https://hellblazer.github.io/nexus/install.sh | sh -s -- --local --no-autostart`. The `iex` form cannot take flags, so on Windows run the script as a script block: `& ([scriptblock]::Create((irm https://hellblazer.github.io/nexus/install.ps1))) --local --no-autostart`.
+To skip the question, add a flag: `--local`, `--cloud` or `--cli-only`, and with `--local` also `--autostart` or `--no-autostart`. The script installs PDF support too; add `--slim` to leave it out. It also installs beads (`bd`) when it is missing; add `--no-beads` to skip that. On macOS and Linux put the flags after `sh -s --`, for example `curl -LsSf https://hellblazer.github.io/nexus/install.sh | sh -s -- --local --no-autostart`. The `iex` form cannot take flags, so on Windows run the script as a script block: `& ([scriptblock]::Create((irm https://hellblazer.github.io/nexus/install.ps1))) --local --no-autostart`.
 
 When the script asks whether the service should start at login, the answer is No unless you type `y`. If you press Enter at the question, or the script has no terminal, it installs the `nx` command only. `/conexus:setup` in Claude Code, or `nx init` (Local) or `nx config init` (Cloud) in a terminal, sets up a service later.
 
@@ -95,6 +95,7 @@ Once a day the MCP server sends one message with six values: a random install id
 ## Learn
 
 - [Getting started](https://hellblazer.github.io/nexus/getting-started.html): your first search, memory, scratch, knowledge and an RDR, all done inside Claude Code.
+- [The Conexus Tutorial](https://hellblazer.github.io/nexus/tutorial.html): the two tutorial tracks, which one to take first, what each lesson asks of you, what it costs, what it leaves on your machine, and how to clean up.
 - [Working with RDRs](https://hellblazer.github.io/nexus/rdr.html): record a decision before you build.
 - [Research with Nexus](https://hellblazer.github.io/nexus/research.html): what you say to Claude at each step of research work, and what you see.
 - [Research in Nexus](https://hellblazer.github.io/nexus/research-in-nexus.html): the thinking behind the method, what was borrowed from experimental science and what was left out.

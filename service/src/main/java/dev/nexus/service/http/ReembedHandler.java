@@ -318,10 +318,12 @@ public final class ReembedHandler implements HttpHandler {
         if (!pending && !kept) {
             return null;
         }
-        if (catalog.getCollection(tenant, j.sourceCollection()) == null) {
+        // by the id the job stored (RDR-229 P4.1 A5): the source a job retired may share its label with a new live collection
+        if ((j.sourceCollectionId() != null ? catalog.getCollectionById(tenant, j.sourceCollectionId())
+                : catalog.getCollection(tenant, j.sourceCollection())) == null) {
             return null;
         }
-        ReembedSourceReader.DeleteCounts n = reader.deleteCounts(tenant, j.sourceCollection());
+        ReembedSourceReader.DeleteCounts n = reader.deleteCounts(tenant, j.sourceCollection(), j.sourceCollectionId());
         return orderedMap(
             "quarantine_rows", n.quarantineRows(),
             "foreign_topic_assignments", n.foreignTopicAssignments(),
@@ -553,10 +555,10 @@ public final class ReembedHandler implements HttpHandler {
             target = u.name();
             action = "existing";
         } else if (decision instanceof Revive v) {
-            // The collection is the source of no lock-state job (decide refused otherwise). The upsert is the one
-            // verb that clears a supersession; it changes nothing else of an existing row.
-            catalog.upsertCollection(tenant, orderedMap(
-                "name", v.name(), "content_type", contentType, "owner_id", owner));
+            // The collection is the source of no lock-state job (decide refused otherwise). Since RDR-229 P4.1 step 5 the upsert no longer clears a
+            // supersession: a label only a tombstone holds gets a new live row, so the request carries the retired row's model and version, and the
+            // label-reuse guard may refuse it (409) while the retired row still has content.
+            catalog.upsertCollection(tenant, TargetSelection.reviveRequest(catalog.getCollection(tenant, v.name()), contentType, owner));
             target = v.name();
             action = "revived";
         } else {
@@ -895,6 +897,10 @@ public final class ReembedHandler implements HttpHandler {
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("job_id", j.jobId().toString());
         m.put("source_collection", j.sourceCollection());
+        // 8.7.1, [additive]: the label a deleted source had when the job started, beside the stand-in source_collection keeps for it; absent otherwise
+        if (j.sourceLabel() != null) {
+            m.put("source_label", j.sourceLabel());
+        }
         m.put("target_collection", j.targetCollection());
         m.put("state", j.state());
         m.put("disposition", j.disposition());

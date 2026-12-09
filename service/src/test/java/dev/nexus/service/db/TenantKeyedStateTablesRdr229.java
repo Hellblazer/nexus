@@ -91,6 +91,8 @@ final class TenantKeyedStateTablesRdr229 {
             + "single thread, or a test's direct executor); holds no data");
         notKeyed.put("CompletionBootWork.readOwed", bookkeeping + " (a flag: an event asked for a read)");
         notKeyed.put("CompletionBootWork.signalWaitLogged", bookkeeping + " (a flag: the rename_waits_gate3_signal warning was logged once; RDR-229 P3.7)");
+        notKeyed.put("CompletionBootWork.floorLiftedLogged", bookkeeping + " (a flag: the boot_floor_lifted line was logged once; nexus-p2m1x.34)");
+        notKeyed.put("CompletionBootWork.firstSampleLogged", bookkeeping + " (a flag: the rdr229_completion_first_sample line was logged once; nexus-p2m1x.34)");
         notKeyed.put("CompletionBootWork.lastSampleAt", bookkeeping + " (when the last read began)");
         notKeyed.put("CompletionBootWork.safetyPoll", "the interval of the slow poll behind the two events; "
             + "configuration, not keyed by tenant");
@@ -154,6 +156,11 @@ final class TenantKeyedStateTablesRdr229 {
             + "no tenant data, and emptied when the reporter closes");
         notKeyed.put("StatusHandler.dataMovesNeedOperator", "the supplier of /v1/status's data_moves_need_operator, bound once "
             + "at boot; it reads the registry list above and holds no tenant data itself");
+        notKeyed.put("BootWorkRegistry.reownMoveCompletedAt", "the supplier of /v1/status's reown_move_completed_at (nexus-p2m1x.35), "
+            + "bound once at boot: it reads the install's one re-own move row (a bounded admin read, kept for good once the move has "
+            + "completed) and returns one timestamp or null; the move is engine-wide, and the supplier holds no tenant data itself");
+        notKeyed.put("StatusHandler.reownMoveCompletedAt", "the same supplier, bound once at boot by the status route; a callback "
+            + "over the engine-wide move row, not keyed by tenant");
         notKeyed.put("MoveRetryPolicy.OnCompleteRuns.byLabel", "per move label, the length of the run of on_complete lock or "
             + "statement timeouts this process has seen and whether it latched the needs-an-operator state: a registry label, "
             + "two counts and a flag, no tenant data; dropped when the move completes or leaves the open set, and a restart "
@@ -210,6 +217,8 @@ final class TenantKeyedStateTablesRdr229 {
 
     /** RDR-229 P4.0 (nexus-p2m1x.34): the boot floor, the worker's empty-store finish and the callbacks that wire them. */
     static void fillBootFloor(Map<String, String> notKeyed) {
+        notKeyed.put("BootFloor.BeforeCheck.announced", BOOT_FLOOR_ENGINE_WIDE + "a flag: the boot_floor_lifted line was logged once at boot (nexus-p2m1x.34)");
+        notKeyed.put("BootReadiness.openedForTests", BOOT_FLOOR_ENGINE_WIDE + "a test seam, null in production: a test sees the session the boot read opened (nexus-p2m1x.34)");
         notKeyed.put("BootFloor.State.missing", BOOT_FLOOR_ENGINE_WIDE + "the conditions a closed floor waits for (gate3_latch, "
             + "name_key_drop_move, pg_background, ...), a component of the state record, replaced whole by each read");
         notKeyed.put("NexusService.bootFloor", BOOT_FLOOR_ENGINE_WIDE + "the one floor object the engine binds at boot for the "

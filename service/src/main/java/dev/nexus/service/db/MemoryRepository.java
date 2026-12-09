@@ -39,7 +39,7 @@ import static org.jooq.impl.DSL.*;
  *
  * <p>Usage:
  * <pre>{@code
- *   MemoryRepository repo = new MemoryRepository(tenantScope);
+ *   MemoryRepository repo = new MemoryRepository(tenantScope, notices);
  *
  *   // insert
  *   long id = repo.upsert("my-tenant", "my-project", "my-title", "content", null, null, 30);
@@ -77,8 +77,12 @@ public final class MemoryRepository {
 
     private final TenantScope tenantScope;
 
-    public MemoryRepository(TenantScope tenantScope) {
+    /** RDR-264: the poster of the notices every {@code threads} and {@code asks} write leaves. */
+    private final MemoryNotices notices;
+
+    public MemoryRepository(TenantScope tenantScope, MemoryNotices notices) {
         this.tenantScope = tenantScope;
+        this.notices = notices;
     }
 
     /**
@@ -100,8 +104,8 @@ public final class MemoryRepository {
                        String session,
                        String agent,
                        Integer ttlDays) {
-        return tenantScope.withTenant(tenant, ctx -> doUpsert(
-                ctx, tenant, project, title, content, tags, session, agent, ttlDays));
+        return notices.inTransaction(tenantScope, tenant, (ctx, changes) -> doUpsert(
+                ctx, changes, tenant, project, title, content, tags, session, agent, ttlDays));
     }
 
     /**
@@ -644,21 +648,31 @@ public final class MemoryRepository {
      * Delete an entry by (project, title). Returns true if a row was deleted.
      */
     public boolean delete(String tenant, String project, String title) {
-        return tenantScope.withTenant(tenant,
-                ctx -> ctx.deleteFrom(MEMORY)
-                          .where(MEMORY.PROJECT.eq(project)
-                              .and(MEMORY.TITLE.eq(title)))
-                          .execute() > 0);
+        return notices.inTransaction(tenantScope, tenant, (ctx, changes) -> !noted(changes, MemoryNotices.Op.DELETE,
+                ctx.deleteFrom(MEMORY)
+                   .where(MEMORY.PROJECT.eq(project)
+                       .and(MEMORY.TITLE.eq(title)))
+                   .returning(MEMORY.PROJECT, MEMORY.TITLE, MEMORY.TIMESTAMP)
+                   .fetch()).isEmpty());
     }
 
     /**
      * Delete an entry by numeric id. Returns true if a row was deleted.
      */
     public boolean deleteById(String tenant, long id) {
-        return tenantScope.withTenant(tenant,
-                ctx -> ctx.deleteFrom(MEMORY)
-                          .where(MEMORY.ID.eq(id))
-                          .execute() > 0);
+        return notices.inTransaction(tenantScope, tenant, (ctx, changes) -> !noted(changes, MemoryNotices.Op.DELETE,
+                ctx.deleteFrom(MEMORY)
+                   .where(MEMORY.ID.eq(id))
+                   .returning(MEMORY.PROJECT, MEMORY.TITLE, MEMORY.TIMESTAMP)
+                   .fetch()).isEmpty());
+    }
+
+    /** Adds one notice change per row the statement returned ({@code project}, {@code title}, {@code timestamp}); answers the rows. */
+    private static <R extends org.jooq.Record> List<R> noted(List<MemoryNotices.Change> changes, MemoryNotices.Op op, List<R> rows) {
+        for (R r : rows) {
+            changes.add(new MemoryNotices.Change(r.get(MEMORY.PROJECT), r.get(MEMORY.TITLE), op, r.get(MEMORY.TIMESTAMP)));
+        }
+        return rows;
     }
 
     /**
@@ -683,7 +697,7 @@ public final class MemoryRepository {
      * population and reports it again in {@code quarantinedIds}.
      */
     public ExpireResult expire(String tenant) {
-        return tenantScope.withTenant(tenant, ctx -> {
+        return notices.inTransaction(tenantScope, tenant, (ctx, changes) -> {
             var candidates = ctx.select(MEMORY.ID, MEMORY.ACCESS_COUNT, MEMORY.TTL_DAYS, MEMORY.TIMESTAMP)
                                 .from(MEMORY)
                                 .where(MEMORY.TTL_DAYS.isNotNull()
@@ -709,11 +723,12 @@ public final class MemoryRepository {
             }
 
             if (!toQuarantine.isEmpty()) {
-                ctx.update(MEMORY)
+                noted(changes, MemoryNotices.Op.DELETE, ctx.update(MEMORY)
                    .set(MEMORY.QUARANTINED_AT, now)
                    .where(MEMORY.ID.in(toQuarantine)
                        .and(MEMORY.QUARANTINED_AT.isNull()))
-                   .execute();
+                   .returning(MEMORY.PROJECT, MEMORY.TITLE, MEMORY.TIMESTAMP)
+                   .fetch());
                 log.info("event=memory_quarantined tenant={} count={}", tenant, toQuarantine.size());
             }
             return new ExpireResult(List.of(), toQuarantine);
@@ -757,13 +772,15 @@ public final class MemoryRepository {
      *         not a restore target, exactly as a deleted one was not)
      */
     public boolean restore(String tenant, long id) {
-        return tenantScope.withTenant(tenant, ctx -> ctx.update(MEMORY)
-                .set(MEMORY.QUARANTINED_AT, (OffsetDateTime) null)
-                .set(MEMORY.ROLLED_UP_AT, (OffsetDateTime) null)
-                .set(MEMORY.TTL_DAYS, (Integer) null)
-                .where(MEMORY.ID.eq(id)
-                    .and(MEMORY.QUARANTINED_AT.isNotNull()))
-                .execute() > 0);
+        return notices.inTransaction(tenantScope, tenant, (ctx, changes) -> !noted(changes, MemoryNotices.Op.UPSERT,
+                ctx.update(MEMORY)
+                   .set(MEMORY.QUARANTINED_AT, (OffsetDateTime) null)
+                   .set(MEMORY.ROLLED_UP_AT, (OffsetDateTime) null)
+                   .set(MEMORY.TTL_DAYS, (Integer) null)
+                   .where(MEMORY.ID.eq(id)
+                       .and(MEMORY.QUARANTINED_AT.isNotNull()))
+                   .returning(MEMORY.PROJECT, MEMORY.TITLE, MEMORY.TIMESTAMP)
+                   .fetch()).isEmpty());
     }
 
     /**
@@ -954,7 +971,7 @@ public final class MemoryRepository {
             throw new IllegalArgumentException(
                 "keepId (" + keepId + ") must not be in deleteIds — would discard the entry meant to be kept");
         }
-        tenantScope.withTenant(tenant, ctx -> {
+        notices.inTransaction(tenantScope, tenant, (ctx, changes) -> {
             List<Long> involved = new ArrayList<>(deleteIds);
             involved.add(keepId);
             List<Long> quarantined = ctx.select(MEMORY.ID)
@@ -968,19 +985,21 @@ public final class MemoryRepository {
                     + "(nothing written)");
             }
             OffsetDateTime now = OffsetDateTime.now(ZoneOffset.UTC);
-            int updated = ctx.update(MEMORY)
+            var kept = noted(changes, MemoryNotices.Op.UPSERT, ctx.update(MEMORY)
                              .set(MEMORY.CONTENT,   mergedContent)
                              .set(MEMORY.TIMESTAMP, now).set(MEMORY.IDENTITY, (String) null) // handler re-stamps
                              .where(MEMORY.ID.eq(keepId))
-                             .execute();
-            if (updated == 0) {
+                             .returning(MEMORY.PROJECT, MEMORY.TITLE, MEMORY.TIMESTAMP)
+                             .fetch());
+            if (kept.isEmpty()) {
                 throw new IllegalStateException(
                     "keepId " + keepId + " not found — aborted merge to prevent data loss");
             }
             if (!deleteIds.isEmpty()) {
-                ctx.deleteFrom(MEMORY)
+                noted(changes, MemoryNotices.Op.DELETE, ctx.deleteFrom(MEMORY)
                    .where(MEMORY.ID.in(deleteIds))
-                   .execute();
+                   .returning(MEMORY.PROJECT, MEMORY.TITLE, MEMORY.TIMESTAMP)
+                   .fetch());
             }
             return null;
         });
@@ -1054,7 +1073,7 @@ public final class MemoryRepository {
                 "replaces refused: '" + replacesTitle + "' is the title being written; a row cannot replace "
                 + "itself (nothing written)");
         }
-        return tenantScope.withTenant(tenant, ctx -> {
+        return notices.inTransaction(tenantScope, tenant, (ctx, changes) -> {
             // No NOT_QUARANTINED predicate: a quarantined target must be refused by name, not read as missing.
             MemoryRecord target = ctx.selectFrom(MEMORY)
                                      .where(MEMORY.PROJECT.eq(project)
@@ -1111,7 +1130,7 @@ public final class MemoryRepository {
                     + " (nothing written)");
             }
             String replacedContent = target.getContent();
-            int quarantined = ctx.update(MEMORY)
+            int quarantined = noted(changes, MemoryNotices.Op.DELETE, ctx.update(MEMORY)
                                  .set(MEMORY.QUARANTINED_AT, OffsetDateTime.now(ZoneOffset.UTC))
                                  // ttl NULL is the mark of a replaced row: expire() stamps only rows
                                  // that HAVE a ttl, so "quarantined AND ttl NULL" can only be a replace.
@@ -1122,7 +1141,8 @@ public final class MemoryRepository {
                                  .set(MEMORY.ROLLED_UP_AT, (OffsetDateTime) null)
                                  .where(MEMORY.ID.eq(target.getId())
                                      .and(MEMORY.QUARANTINED_AT.isNull()))
-                                 .execute();
+                                 .returning(MEMORY.PROJECT, MEMORY.TITLE, MEMORY.TIMESTAMP)
+                                 .fetch()).size();
             if (quarantined != 1) {
                 // The row is locked FOR UPDATE, so 0 means an UPDATE policy or trigger hid it. Writing the
                 // new row now would echo a row as quarantined that was not: roll everything back.
@@ -1130,7 +1150,7 @@ public final class MemoryRepository {
                     "replaces refused: quarantining '" + replacesTitle + "' affected " + quarantined
                     + " rows, expected 1 (nothing written)");
             }
-            long id = doUpsert(ctx, tenant, project, title, content, tags, session, agent, ttlDays);
+            long id = doUpsert(ctx, changes, tenant, project, title, content, tags, session, agent, ttlDays);
             log.info("event=memory_replace tenant={} project={} replaced_title={} replaced_id={} id={} title={}",
                      tenant, project, replacesTitle, target.getId(), id, title);
             return new ReplaceResult(id, target.getId(), replacesTitle, replacedContent);
@@ -1169,7 +1189,7 @@ public final class MemoryRepository {
                              String agent,
                              Integer ttlDays,
                              double minSimilarity) {
-        return tenantScope.withTenant(tenant, ctx -> {
+        return notices.inTransaction(tenantScope, tenant, (ctx, changes) -> {
             Set<String> newWords = contentWords(content);
             if (!newWords.isEmpty()) {
                 // Scan all project entries except same-title (identity upsert path)
@@ -1205,17 +1225,18 @@ public final class MemoryRepository {
                         + "\n\n<!-- merged from " + escapeHtmlAttr(title) + " @ " + ts
                         + " (jaccard=" + String.format("%.2f", bestJaccard) + ") -->\n"
                         + content;
-                    ctx.update(MEMORY)
+                    noted(changes, MemoryNotices.Op.UPSERT, ctx.update(MEMORY)
                        .set(MEMORY.CONTENT,   merged)
                        .set(MEMORY.TIMESTAMP, now)
                        .set(MEMORY.IDENTITY,  (String) null) // RDR-253: the handler re-stamps for a token
                        .where(MEMORY.ID.eq(bestId))
-                       .execute();
+                       .returning(MEMORY.PROJECT, MEMORY.TITLE, MEMORY.TIMESTAMP)
+                       .fetch());
                     return new long[]{bestId, 1L}; // 1 = merged
                 }
             }
             // Normal upsert
-            long rowId = doUpsert(ctx, tenant, project, title, content, tags, session, agent, ttlDays);
+            long rowId = doUpsert(ctx, changes, tenant, project, title, content, tags, session, agent, ttlDays);
             return new long[]{rowId, 0L}; // 0 = inserted
         });
     }
@@ -1288,167 +1309,8 @@ public final class MemoryRepository {
         }
     }
 
-    /**
-     * Fidelity-preserving import for ETL use (bead nexus-gmiaf.8, RDR-152 P1.8).
-     *
-     * <p>Unlike {@link #upsert}, which stamps {@code timestamp=now()} and resets
-     * {@code access_count=0}, this method copies the source row's
-     * {@code timestamp}, {@code access_count}, and {@code last_accessed} verbatim.
-     *
-     * <p>ON CONFLICT (tenant_id, project, title) DO UPDATE propagates the source
-     * values for ALL fields including timestamp/access_count/last_accessed via
-     * {@code EXCLUDED.*} semantics — so re-running the ETL with the same source
-     * data is a no-op, and running it after a source content change applies the
-     * new content while preserving the source timestamp.
-     *
-     * <p>Still routes through {@link TenantScope#withTenant} so RLS and tenant
-     * stamping are enforced identically to normal upserts.
-     *
-     * @param tenant       tenant to stamp (DEFAULT_TENANT for single-tenant SQLite migration)
-     * @param project      source project namespace
-     * @param title        source entry title (upsert key with project)
-     * @param content      source entry content
-     * @param tags         source tags; null normalised to ""
-     * @param session      source session (may be null)
-     * @param agent        source agent (may be null)
-     * @param ttlDays      source TTL in days (may be null)
-     * @param timestamp    source creation timestamp (non-null; required for fidelity)
-     * @param accessCount  source access count (0 if never accessed)
-     * @param lastAccessed source last-accessed timestamp (null when source value was "")
-     * @return the id of the inserted/updated row
-     */
-    public long importRow(String tenant,
-                          String project,
-                          String title,
-                          String content,
-                          String tags,
-                          String session,
-                          String agent,
-                          Integer ttlDays,
-                          OffsetDateTime timestamp,
-                          int accessCount,
-                          OffsetDateTime lastAccessed) {
-        return tenantScope.withTenant(tenant, ctx -> doImport(
-                ctx, tenant, project, title, content, tags, session, agent,
-                ttlDays, timestamp, accessCount, lastAccessed));
-    }
-
-    /**
-     * One row of a fidelity-preserving batch import. Tags null → "" (matches
-     * {@link #doImport}); fidelity fields (timestamp/accessCount/lastAccessed)
-     * are written verbatim.
-     */
-    public record ImportRow(String project, String title, String content, String tags,
-                            String session, String agent, Integer ttlDays,
-                            OffsetDateTime timestamp, int accessCount,
-                            OffsetDateTime lastAccessed) {}
-
-    /**
-     * RDR-176 P3 (Gap 1, bead nexus-t9rmg.18): fidelity-preserving BULK import.
-     *
-     * <p>Collapses a batch of rows to ONE round-trip and ONE Postgres statement:
-     * a single multi-row {@code INSERT ... ON CONFLICT (tenant_id, project, title)
-     * DO UPDATE SET … = EXCLUDED.*} inside ONE {@link TenantScope#withTenant}
-     * transaction — so the RLS GUC ({@code nexus.tenant}) is set ONCE per batch,
-     * not once per row, and the whole batch commits or rolls back atomically
-     * (idempotent re-run on rollback). The ON CONFLICT clause matches the
-     * per-row {@link #doImport} exactly: content fields propagate from EXCLUDED,
-     * fidelity fields (timestamp/access_count/last_accessed) copy verbatim.
-     *
-     * <p>Mirrors {@code ChashRepository.upsertMany}. Empty batch is a no-op.
-     * Client-side batching keeps each call ≤ the per-write quota.
-     *
-     * @return the number of rows submitted (== rows.size()).
-     */
-    public int importBatch(String tenant, List<ImportRow> rows) {
-        if (rows == null || rows.isEmpty()) return 0;
-        return tenantScope.withTenant(tenant, ctx -> {
-            var insert = ctx.insertInto(MEMORY,
-                    MEMORY.TENANT_ID, MEMORY.PROJECT, MEMORY.TITLE, MEMORY.CONTENT,
-                    MEMORY.TAGS, MEMORY.SESSION, MEMORY.AGENT, MEMORY.TIMESTAMP,
-                    MEMORY.TTL_DAYS, MEMORY.ACCESS_COUNT, MEMORY.LAST_ACCESSED);
-            var step = insert.values(
-                    tenant, rows.get(0).project(), rows.get(0).title(), rows.get(0).content(),
-                    rows.get(0).tags() != null ? rows.get(0).tags() : "", rows.get(0).session(),
-                    rows.get(0).agent(), rows.get(0).timestamp(), rows.get(0).ttlDays(),
-                    rows.get(0).accessCount(), rows.get(0).lastAccessed());
-            for (int i = 1; i < rows.size(); i++) {
-                ImportRow r = rows.get(i);
-                step = step.values(
-                        tenant, r.project(), r.title(), r.content(),
-                        r.tags() != null ? r.tags() : "", r.session(), r.agent(),
-                        r.timestamp(), r.ttlDays(), r.accessCount(), r.lastAccessed());
-            }
-            step.onConflict(MEMORY.TENANT_ID, MEMORY.PROJECT, MEMORY.TITLE)
-                .doUpdate()
-                .set(MEMORY.CONTENT,       excluded(MEMORY.CONTENT))
-                .set(MEMORY.TAGS,          excluded(MEMORY.TAGS))
-                .set(MEMORY.SESSION,       excluded(MEMORY.SESSION))
-                .set(MEMORY.AGENT,         excluded(MEMORY.AGENT))
-                .set(MEMORY.TTL_DAYS,           excluded(MEMORY.TTL_DAYS))
-                .set(MEMORY.TIMESTAMP,     excluded(MEMORY.TIMESTAMP))
-                .set(MEMORY.ACCESS_COUNT,  excluded(MEMORY.ACCESS_COUNT))
-                .set(MEMORY.LAST_ACCESSED, excluded(MEMORY.LAST_ACCESSED))
-                // RDR-207 (bead .4): a write naming an existing title is a decision to keep it, so the
-                // conflict branch clears both quarantine stamps (and, RDR-253, the identity stamp).
-                .set(IdentityLine.overwriteClears())
-                .execute();
-            log.debug("event=memory_import_batch tenant={} rows={}", tenant, rows.size());
-            return rows.size();
-        });
-    }
-
-    private long doImport(DSLContext ctx,
-                          String tenant,
-                          String project,
-                          String title,
-                          String content,
-                          String tags,
-                          String session,
-                          String agent,
-                          Integer ttlDays,
-                          OffsetDateTime timestamp,
-                          int accessCount,
-                          OffsetDateTime lastAccessed) {
-        String normalizedTags = tags != null ? tags : "";
-
-        var result = ctx.insertInto(MEMORY)
-                        .set(MEMORY.TENANT_ID,    tenant)
-                        .set(MEMORY.PROJECT,      project)
-                        .set(MEMORY.TITLE,        title)
-                        .set(MEMORY.CONTENT,      content)
-                        .set(MEMORY.TAGS,         normalizedTags)
-                        .set(MEMORY.SESSION,      session)
-                        .set(MEMORY.AGENT,        agent)
-                        .set(MEMORY.TIMESTAMP,    timestamp)
-                        .set(MEMORY.TTL_DAYS,          ttlDays)
-                        .set(MEMORY.ACCESS_COUNT, accessCount)
-                        .set(MEMORY.LAST_ACCESSED, lastAccessed)
-                        .onConflict(MEMORY.TENANT_ID, MEMORY.PROJECT, MEMORY.TITLE)
-                        .doUpdate()
-                        // Content fields: propagate source values (idempotent on same data,
-                        // applies source mutations on re-run)
-                        .set(MEMORY.CONTENT,       excluded(MEMORY.CONTENT))
-                        .set(MEMORY.TAGS,          excluded(MEMORY.TAGS))
-                        .set(MEMORY.SESSION,       excluded(MEMORY.SESSION))
-                        .set(MEMORY.AGENT,         excluded(MEMORY.AGENT))
-                        .set(MEMORY.TTL_DAYS,           excluded(MEMORY.TTL_DAYS))
-                        // Fidelity fields: copy verbatim from source (not now(), not 0)
-                        .set(MEMORY.TIMESTAMP,     excluded(MEMORY.TIMESTAMP))
-                        .set(MEMORY.ACCESS_COUNT,  excluded(MEMORY.ACCESS_COUNT))
-                        .set(MEMORY.LAST_ACCESSED, excluded(MEMORY.LAST_ACCESSED))
-                        // RDR-207 (bead .4): a write naming an existing title is a decision to keep it, so the
-                        // conflict branch clears both quarantine stamps (and, RDR-253, the identity stamp).
-                        .set(IdentityLine.overwriteClears())
-                        .returning(MEMORY.ID)
-                        .fetchOne();
-
-        long id = result != null ? result.getId() : -1L;
-        log.debug("event=memory_import tenant={} project={} title={} id={}", tenant, project, title, id);
-        return id;
-    }
-
     private long doUpsert(DSLContext ctx,
+                           List<MemoryNotices.Change> changes,
                            String tenant,
                            String project,
                            String title,
@@ -1490,10 +1352,13 @@ public final class MemoryRepository {
                         // RDR-207 (bead .4): a write naming an existing title is a decision to keep it, so the
                         // conflict branch clears both quarantine stamps (and, RDR-253, the identity stamp).
                         .set(IdentityLine.overwriteClears())
-                        .returning(MEMORY.ID)
+                        .returning(MEMORY.ID, MEMORY.TIMESTAMP)
                         .fetchOne();
 
         long id = result != null ? result.getId() : -1L;
+        if (result != null) {
+            changes.add(new MemoryNotices.Change(project, title, MemoryNotices.Op.UPSERT, result.getTimestamp()));
+        }
         log.debug("event=memory_upsert tenant={} project={} title={} id={}", tenant, project, title, id);
         return id;
     }

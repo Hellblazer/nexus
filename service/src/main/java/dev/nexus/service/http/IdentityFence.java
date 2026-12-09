@@ -8,6 +8,7 @@ import dev.nexus.service.db.IdentityException;
 import dev.nexus.service.db.IdentityFenceReads;
 import dev.nexus.service.db.IdentityFenceReads.MemoryRow;
 import dev.nexus.service.db.IdentityLine;
+import dev.nexus.service.db.IdentityRepository;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -77,9 +78,34 @@ public final class IdentityFence {
         owner(ex, tenant, ownerId, new HashSet<>());
     }
 
-    private void owner(HttpExchange ex, String tenant, String ownerId, Set<String> checked) {
+    /**
+     * The fence of a data-credential {@code gone} verdict (RDR-253 amendment, Sam 2026-12-08, ask i256-gone-scope
+     * option 1): the request must carry an identity token (an unleased owner's tokenless write is NOT accepted
+     * here), it must name an identity held at its current generation (the codes of {@link #requireOwner}), and the
+     * result is that identity and the host it is held on, which the verdict must come from. The caller's state is read once:
+     * the host is the one the checks passed on.
+     */
+    public IdentityRepository.DataCaller requireCaller(HttpExchange ex, String tenant) {
+        String caller = RequestContext.identity();
+        if (caller == null) {
+            // An expired token never gets here: AuthFilter answers 401 (body error "unauthorized"; its log reason is
+            // identity_token_expired) on this route, as it does on every route but the bind ones.
+            throw new IdentityException(403, "identity_token_required",
+                "the data credential records a holder gone only with the identity token of a live session on the holder's"
+                    + " host; send that token (a token that has expired is a 401: the session"
+                    + " rebinds on its next start)");
+        }
+        IdentityFenceReads.State state = owner(ex, tenant, caller, new HashSet<>());
+        if (state.holderHost() == null) {
+            throw new IdentityException(409, "identity_not_held", caller + " has no holder host", Map.of("identity", caller));
+        }
+        return new IdentityRepository.DataCaller(caller, state.holderHost());
+    }
+
+    /** The check of {@link #requireOwner} for one owner; returns the state it read (null when this owner was checked already). */
+    private IdentityFenceReads.State owner(HttpExchange ex, String tenant, String ownerId, Set<String> checked) {
         if (!checked.add(ownerId)) {
-            return;
+            return null;
         }
         String tokenId = RequestContext.identity();
         Optional<IdentityFenceReads.State> state = reads.state(tenant, ownerId);
@@ -95,7 +121,7 @@ public final class IdentityFence {
                 }
                 log.info("event=identity_fence_unattested tenant={} owner={} path={}", tenant, ownerId,
                     ex.getRequestURI().getPath());
-                return;
+                return state.get();
             }
             throw new IdentityException(403, "identity_token_required",
                 "a write to the state of " + ownerId + " needs an identity token", Map.of("identity", ownerId));
@@ -122,6 +148,7 @@ public final class IdentityFence {
                     + ": no process holds it, so this token fences nothing",
                 refusalDetails(ownerId, tokenGeneration, st));
         }
+        return st;
     }
 
     private static Map<String, Object> refusalDetails(String ownerId, Integer tokenGeneration,

@@ -21,7 +21,7 @@ You fix one Critical of lesson 3, the planted contradiction, with `/conexus:rdr-
 
    Add `created: memory <sandbox>_rdr/001-research-3` after the write.
 4. Edit only the sites that are wrong. With the Edit tool, in the Implementation Plan (line 115) change `cuts every greeting at 80 characters` to `cuts every greeting at 40 characters`. Line 72 already agrees with the program, so it needs no edit.
-5. Show the diff before you commit, then commit by path:
+5. Show the diff before you commit, then commit by path. Use the commit message exactly as given, with no trailer: no `Co-Authored-By` line and no other line added.
 
    ```text
    git -C "<sandbox>" diff --stat

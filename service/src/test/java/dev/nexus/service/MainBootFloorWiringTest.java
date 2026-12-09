@@ -35,9 +35,58 @@ class MainBootFloorWiringTest {
         assertThat(bind).as("bound before service.start(): the listener never serves with the floor unbound").isLessThan(start);
         assertThat(ref).isPositive().isLessThan(bind);
         assertThat(main.substring(bind, main.indexOf(";", bind))).as("the floor reads the check through completionRef, closed while it is unset")
-            .contains("BootFloor.over(completionRef::get)");
+            .contains("BootFloor.over(completionRef::get, bootFloorBeforeCheck)");
         assertThat(main.substring(main.lastIndexOf(";", bind - 1) + 1, bind).strip()).as("bound unconditionally: no environment switch turns the floor off").isEmpty();
         assertThat(main).as("completionRef is set where the check is built, after the listener").contains("completionRef.set(completionCheck);");
+    }
+
+    /**
+     * nexus-p2m1x.34: the readiness read the floor's first answer rests on happens before the listener binds, beside the gate 3 latch read, and its result
+     * reaches the one place the completion check is built. Dropping either end compiles and stays green (the floor is then closed until the first sample,
+     * 36 s on a restored catalog), so it is pinned on the text.
+     */
+    @Test
+    void theBootReadinessIsReadBeforeTheListener_andReachesTheCheckThroughAtBoot() throws Exception {
+        String main = code("Main.java");
+        int latch = main.indexOf("Gate3Latch.readAtBoot(adminConnection)");
+        int read = main.indexOf("BootReadiness.readAtBoot(adminConnection, gate3Latch)");
+        int start = main.indexOf("service.start();");
+        assertThat(read).as("Main reads the readiness at boot, over the latch it just read").isPositive();
+        assertThat(read).as("after the latch read (it reads only a latched install) and before service.start()").isGreaterThan(latch).isLessThan(start);
+        assertThat(main).as("handed to the one factory the check is built through")
+            .contains("startCompletionBootWork(bootWork, adminConnection, pciReconciler.gate3Source(), gate3Latch, bootReadiness)")
+            .contains("CompletionCheck.Gate3LatchWriter.IMMEDIATE, gate3Latch, bootReadiness);");
+    }
+
+    /**
+     * nexus-p2m1x.34: between the listener and completionRef.set the floor answers from the boot read ({@code BootFloor.beforeCheck}, built from the same latch and
+     * readiness the check is seeded from), and the lift is announced the moment the listener starts serving, not when the check is built.
+     */
+    @Test
+    void theFloorAnswersFromTheBootReadUntilTheCheckExists_andTheLiftIsAnnouncedWhenTheListenerStarts() throws Exception {
+        String main = code("Main.java");
+        int readiness = main.indexOf("BootReadiness.readAtBoot(adminConnection, gate3Latch)");
+        int before = main.indexOf("bootFloorBeforeCheck = dev.nexus.service.datamove.BootFloor.beforeCheck(bootLatch, bootReadiness)");
+        int bind = main.indexOf("service.bootFloor(");
+        int start = main.indexOf("service.start();");
+        int announce = main.indexOf("bootFloorBeforeCheck.announce();");
+        int ready = main.indexOf("event=service_ready");
+        assertThat(before).as("built from the latch and the boot read").isPositive().isGreaterThan(readiness);
+        assertThat(bind).as("and handed to the floor before it is bound").isGreaterThan(before);
+        assertThat(announce).as("announced after the listener starts and before service_ready").isGreaterThan(start).isLessThan(ready);
+    }
+
+    /** nexus-p2m1x.34: a check that fails to start leaves completionRef unset, and the floor then stays on the boot read; the reference is set nowhere else. */
+    @Test
+    void aCheckThatFailsToStartLeavesTheFloorOnTheBootRead_completionRefIsSetOnlyWhereTheCheckExists() throws Exception {
+        String main = EgressGuardCensus.stripComments(Files.readString(Path.of("src/main/java/dev/nexus/service/Main.java")));
+        int guard = main.indexOf("if (completionCheck != null) {");
+        assertThat(guard).isPositive();
+        assertThat(main.substring(guard, main.indexOf("completionRef.set(completionCheck);") + 40)).as("set inside the null guard, as its first statement")
+            .startsWith("if (completionCheck != null) {\n            completionRef.set(completionCheck);");
+        assertThat(main.split("completionRef\\.set\\(", -1).length - 1).as("the one place it is set").isEqualTo(1);
+        assertThat(Files.readString(Path.of("src/main/java/dev/nexus/service/Main.java"))).as("the choice is written down at the site")
+            .contains("floor keeps answering from the boot read for the whole process");
     }
 
     @Test

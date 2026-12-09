@@ -73,11 +73,15 @@ public final class Rdr229ChunksFk {
     /** The parent key's one statement, the ADD that PostgreSQL turns into the adoption of the leaf keys. */
     public static final String ADD_PARENT = "ALTER TABLE nexus.chunks ADD CONSTRAINT " + PARENT_CONSTRAINT + " " + FK_DEFINITION;
 
-    /** The registry's stamp move text (vectors-070-1), word for word, as dollar-quoted text: the template and the verification. */
-    private static final String REGISTRY_TEMPLATE = "UPDATE <driving_table> SET superseded_by_id = COALESCE((SELECT s.collection_id FROM "
-        + "nexus.catalog_collections s WHERE s.tenant_id = t.tenant_id AND s.name = t.superseded_by), t.collection_id) WHERE "
-        + "t.superseded_by <> '' AND t.superseded_by_id IS NULL AND <chunking_clause>";
-    private static final String REGISTRY_VERIFICATION = "SELECT 1 FROM nexus.catalog_collections t WHERE t.superseded_by <> '' AND "
+    /**
+     * The registry's stamp move text (vectors-070-1) as dollar-quoted text: the template and the verification. The text column {@code superseded_by} is read through
+     * {@code to_jsonb(t)}, which is NULL where the column is gone, so the same text runs before vectors-095 (it stamps a tombstone as the stamp move does) and after it (nothing
+     * is left to stamp, and no 42703): a leaf or adoption move an operator re-arms after step 5 must not fail on a column that no longer exists.
+     */
+    public static final String REGISTRY_TEMPLATE = "UPDATE <driving_table> SET superseded_by_id = COALESCE((SELECT s.collection_id FROM "
+        + "nexus.catalog_collections s WHERE s.tenant_id = t.tenant_id AND s.name = pg_catalog.to_jsonb(t) ->> 'superseded_by'), t.collection_id) WHERE "
+        + "COALESCE(pg_catalog.to_jsonb(t) ->> 'superseded_by', '') <> '' AND t.superseded_by_id IS NULL AND <chunking_clause>";
+    public static final String REGISTRY_VERIFICATION = "SELECT 1 FROM nexus.catalog_collections t WHERE COALESCE(pg_catalog.to_jsonb(t) ->> 'superseded_by', '') <> '' AND "
         + "t.superseded_by_id IS NULL AND (t.tenant_id = $1 OR $1 IS NULL)";
 
     /**

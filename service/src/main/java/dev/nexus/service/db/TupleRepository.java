@@ -129,13 +129,13 @@ public final class TupleRepository {
     public static final int MAX_WAIT_SUBSPACES = 34;
 
     private static final String CLAIM_STATE_CLAIMED = "claimed";
-    private static final String CLAIM_STATE_DEAD = "dead";
+    static final String CLAIM_STATE_DEAD = "dead";
     private static final String TRANSITION_CLAIM = "claim";
     private static final String TRANSITION_ACK = "ack";
     private static final String TRANSITION_NACK = "nack";
     private static final String TRANSITION_RENEW = "renew";
     private static final String TRANSITION_EXPIRE = "expire";
-    private static final String TRANSITION_DEAD = "dead";
+    static final String TRANSITION_DEAD = "dead";
     /**
      * RDR-211 Phase 1 Step 1 (bead nexus-rplay.2): a hand-back that is NOT a
      * failure -- see {@link #release}.
@@ -394,7 +394,8 @@ public final class TupleRepository {
         return new ParkStats(
                 waitRegistry.maxGlobal(), waitRegistry.maxPerClaimant(),
                 waitRegistry.globalInUse(), waitRegistry.globalRefusedCount(),
-                waitRegistry.claimantRefusedCount(), waitRegistry.perClaimantSnapshot());
+                waitRegistry.claimantRefusedCount(), waitRegistry.boardReadRefusedCount(),
+                waitRegistry.perClaimantSnapshot());
     }
 
     /**
@@ -406,7 +407,7 @@ public final class TupleRepository {
      * counts toward {@code globalInUse} only.
      */
     public record ParkStats(int maxGlobal, int maxPerClaimant, int globalInUse,
-                             long refusedGlobal, long refusedClaimant,
+                             long refusedGlobal, long refusedClaimant, long refusedBoardRead,
                              Map<String, Integer> perClaimant) {
     }
 
@@ -536,14 +537,14 @@ public final class TupleRepository {
      * end-state assertion and differ the moment someone splits the transaction or moves
      * the signal, so the refusals happen out here where they cannot consume anything.
      */
-    private record PreparedOut(TemplateSchema template, String subspace,
+    record PreparedOut(TemplateSchema template, String subspace,
                                Map<String, String> keys, Map<String, String> dims,
                                JSONB keysJsonb, JSONB dimsJsonb,
                                DayToSecond ttlInterval, DayToSecond retentionInterval,
                                DayToSecond delayInterval) {
     }
 
-    private PreparedOut prepareOut(String subspace, Map<String, String> keys,
+    PreparedOut prepareOut(String subspace, Map<String, String> keys,
                                    Map<String, String> dims, String body, Long ttlSecondsOrNull,
                                    String nonce, boolean nonceDeferred, Long delaySecondsOrNull) {
         // Size checks first (bead nexus-r7xao, RDR-205 amendment): subspace, keys, dims,
@@ -657,6 +658,12 @@ public final class TupleRepository {
      */
     private byte[] writeOut(DSLContext ctx, String tenant, PreparedOut p, String body, byte[] id,
                             String senderSession) {
+        return writeOut(ctx, tenant, p, body, id, senderSession, DSL.currentOffsetDateTime(), false);
+    }
+
+    /** As above, with the {@code created_at} stamp the caller names and, when {@code capExempt}, no {@code max_live_rows} refusal (RDR-264). */
+    byte[] writeOut(DSLContext ctx, String tenant, PreparedOut p, String body, byte[] id, String senderSession,
+                    Field<OffsetDateTime> createdAt, boolean capExempt) {
         // nexus-5r2sc.2.1 (RDR-235 E1): available_at is, like senderSession, set in the INSERT
         // values only -- a refire of an existing row (keys refire, keys+nonce sameWrite) never moves
         // it, so a retry of the same write cannot extend or cancel the delay the first write set.
@@ -677,7 +684,7 @@ public final class TupleRepository {
             // sibling query regardless.
             boolean rowAlreadyExists = ctx.fetchExists(
                     ctx.selectOne().from(TUPLES).where(TUPLES.ID.eq(id).and(TUPLES.TENANT_ID.eq(tenant))));
-            if (!rowAlreadyExists) {
+            if (!rowAlreadyExists && !capExempt) {
                 enforceMaxLiveRows(ctx, tenant, p);
             }
         }
@@ -699,7 +706,7 @@ public final class TupleRepository {
                 .values(DSL.val(id), DSL.val(tenant), DSL.val(p.subspace()), DSL.val(p.template().name()),
                         DSL.val(p.keysJsonb()), dimsField, DSL.val(body),
                         DSL.val(0), DSL.currentOffsetDateTime().add(p.ttlInterval()),
-                        DSL.currentOffsetDateTime(), DSL.val(senderSession, TUPLES.SENDER_SESSION),
+                        createdAt, DSL.val(senderSession, TUPLES.SENDER_SESSION),
                         availableAt)
                 .onConflict(TUPLES.ID)
                 .doUpdate();
@@ -783,7 +790,8 @@ public final class TupleRepository {
         if (maxLiveRows == null) {
             return;
         }
-        Condition live = TUPLES.CONSUMED_AT.isNull().and(TUPLES.EXPIRES_AT.gt(DSL.currentOffsetDateTime()));
+        Condition live = TUPLES.CONSUMED_AT.isNull().and(TUPLES.EXPIRES_AT.gt(DSL.currentOffsetDateTime()))
+                .and(MemoryNotices.countsTowardCap(p.template().name()));   // RDR-264: the notice template's reconcile rows are not counted
         Integer liveCount = ctx.selectCount().from(TUPLES)
                 .where(TUPLES.TENANT_ID.eq(tenant).and(TUPLES.SUBSPACE.eq(p.subspace())).and(live))
                 .fetchOne(0, Integer.class);
@@ -917,8 +925,8 @@ public final class TupleRepository {
         return new OutResult(id, outcome);
     }
 
-    /** The {@code mode=replace} template rules, shared by {@link #outReplace} and {@link #drainReplaceWithin}. */
-    private static void requireReplaceable(PreparedOut prepared) {
+    /** The {@code mode=replace} template rules, shared by {@link #outReplace} and {@link TupleWritesWithin#drainReplaceWithin}. */
+    static void requireReplaceable(PreparedOut prepared) {
         if (prepared.template().idFrom() != TemplateSchema.IdFrom.KEYS_NONCE) {
             throw new SchemaViolationException("mode", "replace is allowed only on an id_from=keys+nonce "
                     + "template, because the caller's nonce names the row to replace; template '"
@@ -930,14 +938,6 @@ public final class TupleRepository {
             throw new SchemaViolationException("mode", "replace is refused on a lock template; template '"
                     + prepared.template().name() + "' is lock: true");
         }
-    }
-
-    /** What {@link #drainReplaceWithin} did. */
-    public enum DrainWrite {
-        /** A task was written (created, or replaced a consumed or expired one). */
-        WRITTEN,
-        /** A live task already holds the id (available, claimed or dead): left as it is, nothing written. */
-        ALREADY_QUEUED
     }
 
     /**
@@ -953,53 +953,7 @@ public final class TupleRepository {
         waitRegistry.signalAll(tenant, subspace);
     }
 
-    /**
-     * Bead nexus-hbnml: the engine-start drain of the retired {@code aspect_extraction_queue} table writes one
-     * task per row with this, INSIDE the caller's tenant-scoped transaction ({@code ctx} is the one
-     * {@link TenantScope#withTenant} handed out), so the task and the deletion of the table row commit together
-     * or not at all. {@code out mode=replace} semantics on an {@code id_from=keys+nonce} template, with one
-     * difference: a LIVE task already holding the id is left alone ({@link DrainWrite#ALREADY_QUEUED}). The table
-     * row is older than any task a current client wrote for the same document, and a replace would overwrite
-     * that body, spend its claim as dirty, or revive a dead task into available.
-     *
-     * <p>{@code dead} writes the task and then dead-letters it the way the template's own dead-letter path does
-     * ({@code claim_state='dead'}, attempts at the template's {@code max_attempts}, no availability, one
-     * {@code dead} claim-log row), so {@code nx aspects requeue-failed} finds and revives it.
-     * {@code delaySecondsOrNull} is the task's {@code delay_s}. Validation (size, shape, delay) is
-     * {@code out}'s and runs before any write; the exceptions it raises ({@link TooLargeException},
-     * {@link SchemaViolationException}, {@link MaxLiveRowsExceededException}, {@link UnknownSubspaceException})
-     * leave the transaction usable. Call {@link #signalAvailable} after the commit.
-     */
-    public DrainWrite drainReplaceWithin(DSLContext ctx, String tenant, String subspace, Map<String, String> keys,
-                                         String body, String nonce, Long delaySecondsOrNull, boolean dead) {
-        PreparedOut prepared = prepareOut(subspace, keys, null, body, null, nonce, false, delaySecondsOrNull);
-        requireReplaceable(prepared);
-        byte[] id = computeId(tenant, prepared.subspace(), prepared.template(),
-                prepared.keys(), prepared.dims(), nonce, body);
-        OffsetDateTime now = ctx.select(DSL.currentOffsetDateTime()).fetchOne(0, OffsetDateTime.class);
-        boolean live = ctx.fetchExists(TUPLES,
-                TUPLES.ID.eq(id).and(TUPLES.TENANT_ID.eq(tenant))
-                        .and(TUPLES.CONSUMED_AT.isNull()).and(TUPLES.EXPIRES_AT.gt(now)));
-        if (live) {
-            return DrainWrite.ALREADY_QUEUED;
-        }
-        writeReplace(ctx, tenant, prepared, body, id, null);
-        if (dead) {
-            Long cap = prepared.template().take().maxAttempts();
-            int attempts = cap == null ? 0 : (int) Math.min(cap, Integer.MAX_VALUE);
-            ctx.update(TUPLES)
-                    .set(TUPLES.CLAIM_STATE, CLAIM_STATE_DEAD)
-                    .set(TUPLES.AVAILABLE_AT, (OffsetDateTime) null)
-                    .set(TUPLES.ATTEMPTS, attempts)
-                    .where(TUPLES.ID.eq(id).and(TUPLES.TENANT_ID.eq(tenant)))
-                    .execute();
-            insertClaimLog(ctx, tenant, prepared.subspace(), prepared.template().name(), id, null, null,
-                    TRANSITION_DEAD, now);
-        }
-        return DrainWrite.WRITTEN;
-    }
-
-    private OutOutcome writeReplace(DSLContext ctx, String tenant, PreparedOut p, String body, byte[] id,
+    OutOutcome writeReplace(DSLContext ctx, String tenant, PreparedOut p, String body, byte[] id,
                                     String senderSession) {
         Field<OffsetDateTime> availableAt = p.delayInterval() == null
                 ? DSL.val((OffsetDateTime) null, TUPLES.AVAILABLE_AT)
@@ -1149,7 +1103,7 @@ public final class TupleRepository {
      * on the same id. Length-prefixing makes the encoding unambiguous regardless of
      * what bytes any field contains.
      */
-    private static byte[] computeId(String tenant, String subspace, TemplateSchema t,
+    static byte[] computeId(String tenant, String subspace, TemplateSchema t,
                                      Map<String, String> keys, Map<String, String> dims,
                                      String nonce, String body) {
         return computeId(tenant, subspace, t, keys, dims, NonceLabel.OUT, nonce, body);
@@ -1236,6 +1190,13 @@ public final class TupleRepository {
      *  (bead nexus-kp5q3); the order applies to every re-query a park makes. */
     public List<TupleRow> rd(String tenant, String subspace, Map<String, String> pattern, int n,
                               ReadCursor since, long timeoutSeconds, ReadOrder order) {
+        return rd(tenant, subspace, pattern, n, since, timeoutSeconds, order, null);
+    }
+
+    /** {@link #rd(String, String, Map, int, ReadCursor, long, ReadOrder)} for a board-read bearer (RDR-264 Step 5): {@code
+     *  bearerKey} is its credential hash, whose count of parked calls this call joins at the park slot; null for every other caller. */
+    public List<TupleRow> rd(String tenant, String subspace, Map<String, String> pattern, int n,
+                              ReadCursor since, long timeoutSeconds, ReadOrder order, String bearerKey) {
         validateTimeout(timeoutSeconds);
         if (timeoutSeconds <= 0) {
             return queryOnce(tenant, subspace, pattern, n, since, null, order);
@@ -1252,7 +1213,7 @@ public final class TupleRepository {
             if (!found.isEmpty()) {
                 return found;
             }
-            waitRegistry.tryAcquireParkSlot(null);
+            waitRegistry.tryAcquireParkSlot(null, bearerKey);
             try {
                 long deadlineNanos = System.nanoTime() + TimeUnit.SECONDS.toNanos(timeoutSeconds);
                 while (true) {
@@ -1282,7 +1243,7 @@ public final class TupleRepository {
                     }
                 }
             } finally {
-                waitRegistry.releaseParkSlot(null);
+                waitRegistry.releaseParkSlot(null, bearerKey);
             }
         } finally {
             waiter.release();
@@ -1843,6 +1804,12 @@ public final class TupleRepository {
      * included, not only the park-loop path.
      */
     public List<WaitResult> waitAny(String tenant, List<WaitSpec> specs, long timeoutSeconds) {
+        return waitAny(tenant, specs, timeoutSeconds, null);
+    }
+
+    /** {@link #waitAny(String, List, long)} for a board-read bearer (RDR-264 Step 5): {@code bearerKey} is its credential hash,
+     *  whose count of parked calls this call joins at the park slot; null for every other caller. */
+    public List<WaitResult> waitAny(String tenant, List<WaitSpec> specs, long timeoutSeconds, String bearerKey) {
         validateTimeout(timeoutSeconds);
         if (specs == null || specs.isEmpty()) {
             throw new SchemaViolationException("subspaces", "must name at least one subspace");
@@ -1905,7 +1872,7 @@ public final class TupleRepository {
             }
             // wait parks with NO claimant, exactly as rd does -- one global slot, nothing
             // against the per-claimant cap of four.
-            waitRegistry.tryAcquireParkSlot(null);
+            waitRegistry.tryAcquireParkSlot(null, bearerKey);
             try {
                 long deadlineNanos = System.nanoTime() + TimeUnit.SECONDS.toNanos(timeoutSeconds);
                 while (true) {
@@ -1935,7 +1902,7 @@ public final class TupleRepository {
                     }
                 }
             } finally {
-                waitRegistry.releaseParkSlot(null);
+                waitRegistry.releaseParkSlot(null, bearerKey);
             }
         } finally {
             waiter.release();
@@ -3184,7 +3151,7 @@ public final class TupleRepository {
      * carries the deadline the template in force at WRITE time computed for it, jOOQ
      * DSL throughout, no join and no per-template loop added to the purge arm.
      */
-    private void insertClaimLog(DSLContext ctx, String tenant, String subspace, String template,
+    void insertClaimLog(DSLContext ctx, String tenant, String subspace, String template,
                                  byte[] tupleId, String claimId, String claimant,
                                  String transition, OffsetDateTime at) {
         OffsetDateTime logExpiresAt = at.plusSeconds(registry.effectiveClaimLogTtlSeconds(template));

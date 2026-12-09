@@ -1763,6 +1763,52 @@ public final class PgContainerHelper {
             "databasechangelog_test_deadlock_trigger", Map.of("file_path", filePath));
     }
 
+    /** A plain collection label: the only {@code label} the retired-holder shadow's changelog accepts (it is inlined in SQL). */
+    private static final java.util.regex.Pattern PLAIN_LABEL = java.util.regex.Pattern.compile("[A-Za-z0-9_.-]{1,160}");
+
+    /**
+     * Installs an AFTER INSERT trigger on {@code nexus.catalog_collections} that, when a live row of {@code label} is inserted, writes a retired row of that
+     * label (id {@code retiredId}, owner {@code NEW.owner_id} when {@code ownerFromNew}, else {@code shadow-owner}) in the inserting transaction, and a catalog
+     * document under it when {@code withDocument} (nexus-p2m1x.35, the label reuse guard), through
+     * {@code db.changelog-test-p41-reuse-guard-shadow-install.xml}. {@code label} must be a plain label. Pair with {@link #removeRetiredHolderShadow}
+     * in a {@code finally}.
+     */
+    public static void installRetiredHolderShadow(Connection su, String label, long retiredId, boolean withDocument, boolean ownerFromNew) throws Exception {
+        if (label == null || !PLAIN_LABEL.matcher(label).matches()) {
+            throw new IllegalArgumentException("label must be a plain collection label: " + label);
+        }
+        runSuperuserTestChangelog(su, "db/changelog-test/db.changelog-test-p41-reuse-guard-shadow-install.xml",
+            "databasechangelog_test_p41_reuse_guard_shadow", Map.of("label", label, "retired_id", Long.toString(retiredId),
+                "with_doc", Boolean.toString(withDocument), "owner_from_new", Boolean.toString(ownerFromNew)));
+    }
+
+    /**
+     * Installs a BEFORE INSERT trigger on {@code nexus.catalog_collections} that, when a live row of {@code label} is inserted, retires the live row
+     * {@code liveId} in the inserting transaction and puts a catalog document under it when {@code withDocument} (nexus-p2m1x.35, the label reuse guard),
+     * through {@code db.changelog-test-p41-reuse-guard-retire-install.xml}. {@code label} must be a plain label. Pair with
+     * {@link #removeRetireBeforeInsert} in a {@code finally}.
+     */
+    public static void installRetireBeforeInsert(Connection su, String label, long liveId, boolean withDocument) throws Exception {
+        if (label == null || !PLAIN_LABEL.matcher(label).matches()) {
+            throw new IllegalArgumentException("label must be a plain collection label: " + label);
+        }
+        runSuperuserTestChangelog(su, "db/changelog-test/db.changelog-test-p41-reuse-guard-retire-install.xml",
+            "databasechangelog_test_p41_reuse_guard_retire", Map.of("label", label, "live_id", Long.toString(liveId),
+                "with_doc", Boolean.toString(withDocument)));
+    }
+
+    /** Removes what {@link #installRetireBeforeInsert} installed, through {@code db.changelog-test-p41-reuse-guard-retire-remove.xml}. */
+    public static void removeRetireBeforeInsert(Connection su) throws Exception {
+        runSuperuserTestChangelog(su, "db/changelog-test/db.changelog-test-p41-reuse-guard-retire-remove.xml",
+            "databasechangelog_test_p41_reuse_guard_retire_remove", Map.of());
+    }
+
+    /** Removes what {@link #installRetiredHolderShadow} installed, through {@code db.changelog-test-p41-reuse-guard-shadow-remove.xml}. */
+    public static void removeRetiredHolderShadow(Connection su) throws Exception {
+        runSuperuserTestChangelog(su, "db/changelog-test/db.changelog-test-p41-reuse-guard-shadow-remove.xml",
+            "databasechangelog_test_p41_reuse_guard_shadow_remove", Map.of());
+    }
+
     /** Removes what {@link #installDeadlockOnTrash} installed, through {@code db.changelog-test-deadlock-trigger-remove.xml}. */
     public static void removeDeadlockOnTrash(Connection su) throws Exception {
         runSuperuserTestChangelog(su, "db/changelog-test/db.changelog-test-deadlock-trigger-remove.xml",

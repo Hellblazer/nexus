@@ -589,4 +589,22 @@ class PciCanaryTest {
         assertThat(r.reason()).isEqualTo(PciCanary.NO_QUERIES);
         assertThat(schedule.pending(TARGET.index())).isEqualTo(PciCanarySchedule.AFTER_REINDEX);
     }
+
+    /**
+     * RDR-229 P4.1 (nexus-p2m1x.35, P41-R): a name-predicate target is read at STATEMENT time. Once gate 3 has latched the name family is retired (the drop
+     * removes the name columns), so a target built before the latch and run after it is refused and never reaches the name {@code plain_search}.
+     */
+    @Test
+    void aNameTargetIsRefusedOnceGate3Holds_andStillSelectsByNameBefore() {
+        dev.nexus.service.datamove.Gate3 latched = () -> true;
+        assertThat(TARGET.collectionId()).as("the fixture is a name-predicate target").isNull();
+
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> TARGET.selector(latched, null))
+            .isInstanceOf(IllegalStateException.class)
+            .hasMessageContaining("name-predicate index target is retired once gate 3 has latched");
+
+        CollectionSelector before = TARGET.selector(dev.nexus.service.datamove.Gate3.never(), null);
+        assertThat(before.byId()).as("gate 3 has not latched: the name selector, as before").isFalse();
+        assertThat(before.names()).containsExactly(TARGET.collection());
+    }
 }

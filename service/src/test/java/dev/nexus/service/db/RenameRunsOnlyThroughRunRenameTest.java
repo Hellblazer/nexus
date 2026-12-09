@@ -272,10 +272,21 @@ class RenameRunsOnlyThroughRunRenameTest {
         // 18 became 15 when the document move's three name writes (completeMove: catalog_documents.physical_collection, document_aspects.collection,
         // document_highlights.collection) went id-only, so the move runs on both sides of the P4.1 drop (nexus-p2m1x.34): the W-B triggers fill the
         // names while the columns exist. Three sites, and their three allowlist lines with them.
+        // 15 became 14 when rekeyHighlights stopped writing document_highlights.collection (P4.1 step 4, Phase E, nexus-p2m1x.35: the highlight name column is dropped by
+        // its step-4 changeset, the W-B trigger fills the name until then): its .set(DOCUMENT_HIGHLIGHTS.COLLECTION, label) is gone, and its allowlist line with it.
+        // 14 became 11 when the catalog_documents writers stopped naming physical_collection (P4.1 step 4, Phase E, nexus-p2m1x.35: the column is dropped by its step-4 changeset, the W-B
+        // trigger fills the name until then): the upsert's, the batch import's and the single import's conflict-arm .set(CATALOG_DOCUMENTS.PHYSICAL_COLLECTION, EX_DOC_PCOLL), 3 sites,
+        // and their allowlist line with them.
         assertThat(inside).as("the primitives' own name writes, inside runRename: exact").isEqualTo(0);
         assertThat(code(MAIN.resolve("dev/nexus/service/db/TelemetryRepository.java"))).as("the telemetry name body's helper is deleted with the body")
             .doesNotContain("retag(");
-        assertThat(outside.values().stream().mapToInt(Integer::intValue).sum()).as("sites outside runRename: exact").isEqualTo(15);
+        // 15 became 12 when the aspect and highlight writers went id-only (A3b, nexus-p2m1x.35): the highlight upserts and imports no longer write
+        // document_highlights.collection, 3 sites, and their allowlist line with them.
+        // A3b (15 to 12) and then rekeyHighlights (1 site, Phase E) together: 11, and then the catalog_documents writers (3 sites, below): 8
+        // 11 became 8 when the catalog_documents writers stopped naming physical_collection (P4.1 step 4, Phase E, nexus-p2m1x.35: the column is dropped by its step-4
+        // changeset, the W-B trigger fills the name until then): the upsert's, the batch import's and the single import's conflict-arm .set(CATALOG_DOCUMENTS.PHYSICAL_COLLECTION,
+        // EX_DOC_PCOLL), 3 sites, and their allowlist line with them.
+        assertThat(outside.values().stream().mapToInt(Integer::intValue).sum()).as("sites outside runRename: exact").isEqualTo(8);
         assertThat(unlisted(outside, allowed)).as("a name-column write outside runRename that is not on the allowlist").isEmpty();
     }
 
@@ -310,7 +321,9 @@ class RenameRunsOnlyThroughRunRenameTest {
         // 18 on the name path's side (the catalog's name body and CollectionRename were retired in P4.0 stage B: 20 became 18), plus one in P3.7's one-row body: CollectionOneRowRename.apply's tombstone repoint, .set(CATALOG_COLLECTIONS.SUPERSEDED_BY,
         // newName) (listed in retire-write-allowlist.txt with its reason). The body runs only inside runRename's one-row branch (see
         // theOneRowBodyIsReachedOnlyThroughRenameGuardOneRow), so the write is inside runRename's transaction though not inside its lexical call.
-        assertThat(total).as("retirement-column writes: exact").isEqualTo(19);
+        // And one more in restore-ids' CollectionTombstones.stampTombstoneById (the import stamps the tombstone it inserted, by id): a verb site that takes
+        // lockRows first, listed in retire-write-allowlist.txt with its reason (19 became 20).
+        assertThat(total).as("retirement-column writes: exact").isEqualTo(20);
         assertThat(found).as("the one-row body's one retirement write, by file and site: it is the only one in CollectionOneRowRename.java")
             .containsEntry("CollectionOneRowRename.java | .set(CATALOG_COLLECTIONS.SUPERSEDED_BY, newName)", 1);
         assertThat(found.keySet().stream().filter(k -> k.startsWith("CollectionOneRowRename.java | ")).count()).isEqualTo(1);

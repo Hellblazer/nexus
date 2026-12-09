@@ -143,34 +143,17 @@ public final class PipelineRepository {
 
     private final TenantScope tenantScope;
 
-    /** RDR-229 P3.1: the id of the row's own collection name, set by every UPDATE of a pdf_pipeline row (the NOT VALID
-     *  CHECK looks at each updated row, and a row not stamped yet has a name and no id). An id already stored is kept:
-     *  the name is not changing, and the registry row may be gone by then (a cutover deletes it), which would null
-     *  the id beside a non-empty name. */
-    private static Field<Long> ownIdByName() {
-        return DSL.coalesce(PDF_PIPELINE.COLLECTION_ID,
-            CollectionIds.idOf(PDF_PIPELINE.TENANT_ID, DSL.field(DSL.name("pdf_pipeline", "collection"), String.class)));   // untyped: P4.1 drops the column
-    }
-
-    /** RDR-229 P3.5c: whether gate 3 holds on the install, read on each statement built (never cached). */
-    private final Gate3 gate3;
-
     public PipelineRepository(TenantScope tenantScope) {
         this(tenantScope, Gate3.never());
     }
 
     /**
      * RDR-229 P3.5c's constructor. The reads and the per-collection delete name a collection by {@code collection_id} whatever gate 3
-     * says (P4.1: the name column is gone after the drop); the signal still picks the id an UPDATE re-asserts ({@link #ownId()}).
+     * says (P4.1: the name column is gone after the drop); a write names only the id (A3b): the W-B trigger fills the name while the column exists.
      */
     public PipelineRepository(TenantScope tenantScope, Gate3 gate3) {
         this.tenantScope = tenantScope;
-        this.gate3 = java.util.Objects.requireNonNull(gate3, "gate3");
-    }
-
-    /** The id every UPDATE of a row sets (see {@link #ownIdByName()}): after gate 3 every row is stamped, so the row's own id. */
-    private Field<Long> ownId() {
-        return CollectionKey.of(gate3).byId() ? PDF_PIPELINE.COLLECTION_ID : ownIdByName();
+        java.util.Objects.requireNonNull(gate3, "gate3");   // kept in the signature for the callers; no writer or reader reads it since A3b
     }
 
     // ── resolution ───────────────────────────────────────────────────────────
@@ -313,11 +296,11 @@ public final class PipelineRepository {
                 if (existing == null) {
                     var inserted = ctx.insertInto(PDF_PIPELINE,
                             PDF_PIPELINE.TENANT_ID, PDF_PIPELINE.CONTENT_HASH,
-                            PDF_PIPELINE.PDF_PATH, PDF_PIPELINE.COLLECTION,
+                            PDF_PIPELINE.PDF_PATH,
                             PDF_PIPELINE.KEYED_BY,
                             PDF_PIPELINE.STATUS, PDF_PIPELINE.STARTED_AT, PDF_PIPELINE.UPDATED_AT,
                             PDF_PIPELINE.COLLECTION_ID)
-                       .values(tenant, contentHash, pdfPath, current, keyedBy, "running", now, now,
+                       .values(tenant, contentHash, pdfPath, keyedBy, "running", now, now,
                                collectionId)
                        .onConflictDoNothing()
                        .returning(PDF_PIPELINE.PIPELINE_ID, PDF_PIPELINE.RUN_EPOCH)
@@ -363,7 +346,6 @@ public final class PipelineRepository {
                        .set(PDF_PIPELINE.KEYED_BY, keyedBy)
                        .set(PDF_PIPELINE.RUN_EPOCH, PDF_PIPELINE.RUN_EPOCH.plus(1))
                        .set(PDF_PIPELINE.UPDATED_AT, now)
-                       .set(PDF_PIPELINE.COLLECTION_ID, ownId())
                        .where(PDF_PIPELINE.TENANT_ID.eq(tenant)
                                .and(PDF_PIPELINE.PIPELINE_ID.eq(existing)))
                        .returning(PDF_PIPELINE.RUN_EPOCH)
@@ -409,7 +391,6 @@ public final class PipelineRepository {
            .set(PDF_PIPELINE.EXTRACTION_META, "")
            .set(PDF_PIPELINE.STARTED_AT, now)
            .set(PDF_PIPELINE.UPDATED_AT, now)
-           .set(PDF_PIPELINE.COLLECTION_ID, ownId())
            .where(PDF_PIPELINE.TENANT_ID.eq(tenant).and(PDF_PIPELINE.PIPELINE_ID.eq(pipelineId)))
            .returning(PDF_PIPELINE.RUN_EPOCH)
            .fetchOne(PDF_PIPELINE.RUN_EPOCH);
@@ -468,8 +449,7 @@ public final class PipelineRepository {
             LockedRun run = lockRun(ctx, tenant, ref);
             if (run == null) return null;
             long id = run.pipelineId();
-            var update = ctx.update(PDF_PIPELINE).set(PDF_PIPELINE.UPDATED_AT, now)
-                .set(PDF_PIPELINE.COLLECTION_ID, ownId());
+            var update = ctx.update(PDF_PIPELINE).set(PDF_PIPELINE.UPDATED_AT, now);
             for (var entry : fields.entrySet()) {
                 update = update.set(
                     DSL.field(DSL.name("nexus", "pdf_pipeline", entry.getKey()), Integer.class),
@@ -526,7 +506,6 @@ public final class PipelineRepository {
             long id = run.pipelineId();
             start.begin(ctx)
                  .set(PDF_PIPELINE.UPDATED_AT, now)
-                 .set(PDF_PIPELINE.COLLECTION_ID, ownId())
                  .where(PDF_PIPELINE.TENANT_ID.eq(tenant)
                          .and(PDF_PIPELINE.PIPELINE_ID.eq(id))
                          .and(only))
@@ -733,7 +712,6 @@ public final class PipelineRepository {
             ctx.update(PDF_PIPELINE)
                .set(PDF_PIPELINE.CHUNKS_UPLOADED, 0)
                .set(PDF_PIPELINE.UPDATED_AT, now)
-               .set(PDF_PIPELINE.COLLECTION_ID, ownId())
                .where(PDF_PIPELINE.TENANT_ID.eq(tenant).and(PDF_PIPELINE.PIPELINE_ID.eq(id)))
                .execute();
             return reset;
@@ -805,7 +783,6 @@ public final class PipelineRepository {
                .set(PDF_PIPELINE.CHUNKS_UPLOADED, 0)
                .set(PDF_PIPELINE.PAGES_EXTRACTED, 0)
                .set(PDF_PIPELINE.UPDATED_AT, now)
-               .set(PDF_PIPELINE.COLLECTION_ID, ownId())
                .where(PDF_PIPELINE.TENANT_ID.eq(tenant).and(PDF_PIPELINE.PIPELINE_ID.eq(id)))
                .execute();
             return null;

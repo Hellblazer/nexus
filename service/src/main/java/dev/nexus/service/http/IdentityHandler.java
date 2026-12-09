@@ -57,8 +57,9 @@ import java.util.Set;
  *
  * <p>Two credentials reach this surface (RDR-253): the hook, {@code nx identity} and the {@code nx} dispatcher use
  * the tenant credential (the root token counts as one); the MCP server uses the data credential for the calls it
- * makes in a running session. Each route admits exactly the scopes that need it, in {@link #admit}; purge, rename
- * and the {@code gone} verdict are tenant-only; seat creation, promotion and delegated creation take the tenant
+ * makes in a running session. Each route admits exactly the scopes that need it, in {@link #admit}; purge and rename
+ * are tenant-only; the {@code gone} verdict is the tenant credential's, or the data credential's with a live identity token of
+ * a session on the holder's host, for a lapsed leased holder past its reservation (Sam 2026-12-08, ask i256-gone-scope) or an {@code unleased} holder that session found absent (ask unleased-dead-gone); seat creation, promotion and delegated creation take the tenant
  * credential, or the data credential for the identity its own identity token names only ({@link #selfService}; RDR-253
  * amendment, Sam 2026-11-19), and a data credential binds only the events {@link #DATA_EVENTS}, a {@code refresh} or
  * {@code fork} only with the identity's own live token ({@link #TOKEN_GUARDED_DATA_EVENTS}). Any other scope is a
@@ -127,7 +128,12 @@ public final class IdentityHandler implements HttpHandler {
     /** Whether {@code scope} may call {@code route} (the bind event is checked by the caller). */
     static boolean admit(Route route, String scope) {
         return switch (route) {
-            case RENAME, GONE, PURGE -> tenantScope(scope);
+            case RENAME, PURGE -> tenantScope(scope);
+            // RDR-253 amendment (Sam 2026-12-08, ask i256-gone-scope option 1): a data credential records a holder gone
+            // only with a live identity token of a session on the holder's own host, for a lapsed leased holder whose
+            // reservation has passed or (ask unleased-dead-gone option 1) an unleased holder the caller judged absent;
+            // the gone case enforces it (IdentityFence.requireCaller, IdentityRepository.gone).
+            case GONE -> tenantScope(scope) || dataScope(scope);
             // RDR-253 amendment (Sam 2026-11-19, option 2): the data credential reaches these three only for the
             // identity its own identity token names; selfService() fences each call once the target is known.
             case CREATE, DELEGATED, PROMOTE,
@@ -181,7 +187,8 @@ public final class IdentityHandler implements HttpHandler {
         if (tokenIdentity == null) {
             throw new IdentityException(403, "identity_token_required",
                 "the data credential may do this only for the identity its own live identity token names; send that token"
-                    + " (an expired token counts as none: the session rebinds on its next start)");
+                    + " (a token that has expired is refused with 401 on every route but a bind, where it counts as none:"
+                    + " the session rebinds on its next start)");
         }
         fence.requireOwner(ex, tenant, owner == null ? tokenIdentity : owner);
         return tokenIdentity;
@@ -393,9 +400,10 @@ public final class IdentityHandler implements HttpHandler {
             case "gone" -> {
                 if (!"POST".equals(method)) throw methodNotAllowed();
                 require(Route.GONE, scope);
+                IdentityRepository.DataCaller caller = tenantScope(scope) ? null : fence.requireCaller(ex, tenant);
                 Map<String, Object> body = readBody(ex);
                 IdentityEvidence.Process verdict = process(map(body, "holder_gone"));
-                return repo.gone(tenant, id, integer(body, "expected_generation"), verdict);
+                return repo.gone(tenant, id, integer(body, "expected_generation"), verdict, caller);
             }
             case "renew" -> {
                 if (!"POST".equals(method)) throw methodNotAllowed();

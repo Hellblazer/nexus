@@ -21,7 +21,11 @@ do (nexus-p2m1x.48): the engine builds the index at its next start, and the row 
 command. That is the window on a fresh install between the moves finishing (the re-own move completes seconds after boot 1,
 after the Liquibase walk skipped the changeset; it is outside the scope of ``vectors-087-2``, the step that completes the
 stamp moves in the walk, Sam 2026-12-04) and the first restart, which no ``rdr229-restart`` notice covers because every
-P3.5b changeset applied in boot 1 (``vectors-087-2`` completed the stamp moves they wait for in that same walk). A second suggestion keeps the older diagnosis for an index still absent after a restart:
+P3.5b changeset applied in boot 1 (``vectors-087-2`` completed the stamp moves they wait for in that same walk). Since 8.7.1 the same status carries ``reown_move_completed_at`` (an ``[additive]`` ISO instant, the re-own move's ``completed_at``)
+beside ``process_start_time``: an engine whose process started more than a minute after the move completed has restarted since
+and still lacks the index, so the row is a warning that names the boot log; one that started before (or within that minute of) the completion is the
+first boot and keeps the informational row, as does a status that lacks either time (an older engine) or carries one that is not an instant.
+A second suggestion keeps the older diagnosis for an index still absent after a restart:
 read the boot log for ``collections-001-2``; a precondition error (for example its duplicate counter erroring under
 ``onError="CONTINUE"``) is indistinguishable from the client. An absent key is an engine that predates the field: no row. The
 status body carries one boolean and no tenant text. A pending ``rdr229-restart`` notice, or another RDR-229 move still open,
@@ -33,6 +37,7 @@ a row with no supersession and a lifecycle other than ``quarantine``; a dormant 
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import structlog
@@ -53,6 +58,9 @@ RESTART_ENTRY_ID = "rdr229-restart"
 #: The id prefix of RDR-229's other data moves (stamp, fkvalidate, quarantine, residue): while one is listed the install is
 #: still settling, and the restart notice is not due until every stamp move is complete.
 RDR229_MOVE_PREFIX = "data-move:rdr229-"
+#: How long after the re-own move's completion a process start still reads as the first boot. The move's time is the database's clock and the start
+#: is the engine's, so a start this close after is clock skew, not a restart; a real restart is operator-driven and later than this.
+_RESTART_MARGIN = timedelta(minutes=1)
 #: Tuples named in the row; the rest are counted.
 _NAMED = 5
 _UNSET: Any = object()
@@ -146,7 +154,7 @@ def check_collection_tuples(rows: object = _UNSET, engine_status: object = None)
     dups = duplicate_tuples(rows)
     if not dups:
         if _index_waits_unexplained(rows, dups, engine_status):
-            return [_index_wait_row()]
+            return [_restarted_without_index_row(engine_status) if _restarted_since_the_move(engine_status) else _index_wait_row()]
         return []
     shown = "; ".join(_describe(d) for d in dups[:_NAMED])
     more = f"; and {len(dups) - _NAMED} more" if len(dups) > _NAMED else ""
@@ -164,13 +172,57 @@ def check_collection_tuples(rows: object = _UNSET, engine_status: object = None)
     )]
 
 
+def _instant(value: object) -> datetime | None:
+    """An engine timestamp (``2026-12-08T10:00:00Z``) as an aware datetime, or None when it is not one."""
+    if not isinstance(value, str):
+        return None
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
+
+
+def _restarted_since_the_move(engine_status: object) -> bool:
+    """True when ``/v1/status`` says the engine process started after the re-own move completed, by more than :data:`_RESTART_MARGIN`.
+
+    Needs both ``reown_move_completed_at`` (8.7.1) and ``process_start_time``, each an instant; either missing or unreadable is False,
+    which keeps the informational row (an older engine, or a status this cannot read).
+    """
+    if not isinstance(engine_status, dict):
+        return False
+    completed = _instant(engine_status.get("reown_move_completed_at"))
+    started = _instant(engine_status.get("process_start_time"))
+    return completed is not None and started is not None and started - completed > _RESTART_MARGIN
+
+
+def _restarted_without_index_row(engine_status: object) -> HealthResult:
+    status = engine_status if isinstance(engine_status, dict) else {}
+    return HealthResult(
+        label=INDEX_WAIT_LABEL, ok=False, warn=True,
+        detail=(
+            "the engine's live-tuple unique index is still not built although the engine restarted after the re-own move completed "
+            f"(move completed {status.get('reown_move_completed_at')}, engine started {status.get('process_start_time')}) and no live "
+            "tuple is shared in this tenant's registry (the index's own precondition counts every tenant's): read the engine's boot log for "
+            "changeset collections-001-2"
+        ),
+        fix_suggestions=[
+            "Read the engine's boot log for the Liquibase output of changeset collections-001-2 (a precondition that errored, for "
+            "example its duplicate counter, is skipped and retried at every boot, never halted; the client cannot tell the two apart), "
+            "and for an index build that was refused. Fix what the log names and restart the engine; no other step applies the index. "
+            "Nothing is lost and nothing fails while it waits: the engine already refuses to register a second live collection on a tuple, "
+            "with or without the index",
+        ],
+    )
+
+
 def _index_wait_row() -> HealthResult:
     from nexus.corpus import _SERVICE_RESTART_COMMAND  # noqa: PLC0415 — deferred to avoid circular import
 
     # Informational, not a warning (nexus-f3yqd.6 F38, Sam 2026-12-07): since engine 0.1.208 a fresh install finishes
     # every data move on its first boot, so boot_work is empty and this is the normal state until the first restart.
-    # /v1/status carries no field that tells a first boot from a restart whose index build failed, so both read the
-    # same; the boot-log line is in the detail as well as the fix text for the second.
+    # A status without the 8.7.1 times (an older engine) cannot tell a first boot from a restart whose index build failed, so
+    # both read the same here; the boot-log line is in the detail as well as the fix text for the second.
     return HealthResult(
         label=INDEX_WAIT_LABEL, ok=True, warn=False,
         detail=(

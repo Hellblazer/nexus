@@ -72,6 +72,24 @@ public final class ReembedSourceReader {
         return id.eq(CollectionIds.idOf(tenant, label));
     }
 
+    /**
+     * The row is of the source collection: the job's own {@code sourceId} when it has one (RDR-229 P4.1 A5: a retired source keeps its id, and its label
+     * can name a new live row once step 5 lets a registration reuse it, so a label never stands for the source after the supersede), else the id the label
+     * resolves to now.
+     */
+    private static Condition idIs(String tenant, Field<Long> id, String label, Long sourceId) {
+        return sourceId != null ? id.eq(sourceId) : idIs(tenant, id, label);
+    }
+
+    private static Condition idIsNot(String tenant, Field<Long> id, String label, Long sourceId) {
+        return sourceId != null ? id.isNull().or(id.isDistinctFrom(sourceId)) : idIsNot(tenant, id, label);
+    }
+
+    /** True when the job's source row is not the label's live holder: another live row bears the label, so task bodies and untagged quarantine rows that name it are that row's. */
+    private static boolean labelHeldByAnotherRow(DSLContext ctx, String tenant, String label, Long sourceId) {
+        return sourceId != null && CatalogRepository.otherLiveHolder(ctx, tenant, label, sourceId) != null;
+    }
+
     /** The row is of another collection than {@code label} names, or of none (a NULL id is no collection; NULL-safe, unlike {@code idIs(..).not()}). */
     private static Condition idIsNot(String tenant, Field<Long> id, String label) {
         return id.isNull().or(id.isDistinctFrom(CollectionIds.idOf(tenant, label)));
@@ -104,34 +122,34 @@ public final class ReembedSourceReader {
     // different set than the cutover acts on. Each is a condition on CATALOG_DOCUMENTS (unaliased) rows.
 
     /** A manifest row of the document names {@code source}. */
-    private Condition namesSource(DSLContext ctx, String tenant, String source) {
+    private Condition namesSource(DSLContext ctx, String tenant, String source, Long sourceId) {
         var d = CATALOG_DOCUMENTS;
         var c = CATALOG_DOCUMENT_CHUNKS;
         return DSL.exists(ctx.selectOne().from(c)
-            .where(c.TENANT_ID.eq(tenant)).and(c.DOC_ID.eq(d.TUMBLER)).and(idIs(tenant, c.COLLECTION_ID, source)));
+            .where(c.TENANT_ID.eq(tenant)).and(c.DOC_ID.eq(d.TUMBLER)).and(idIs(tenant, c.COLLECTION_ID, source, sourceId)));
     }
 
     /** A candidate's shape: a manifest row names {@code source}, or there is no manifest and the document is homed there. */
-    private Condition candidateShape(DSLContext ctx, String tenant, String source) {
+    private Condition candidateShape(DSLContext ctx, String tenant, String source, Long sourceId) {
         var d = CATALOG_DOCUMENTS;
         var c = CATALOG_DOCUMENT_CHUNKS;
         Condition hasNoManifest = DSL.notExists(ctx.selectOne().from(c)
             .where(c.TENANT_ID.eq(tenant)).and(c.DOC_ID.eq(d.TUMBLER)));
-        return namesSource(ctx, tenant, source).or(hasNoManifest.and(idIs(tenant, d.PHYSICAL_COLLECTION_ID, source)));
+        return namesSource(ctx, tenant, source, sourceId).or(hasNoManifest.and(idIs(tenant, d.PHYSICAL_COLLECTION_ID, source, sourceId)));
     }
 
     /** A soft-deleted document whose manifest names {@code source} or that is homed there. */
-    private Condition tombstonedShape(DSLContext ctx, String tenant, String source) {
+    private Condition tombstonedShape(DSLContext ctx, String tenant, String source, Long sourceId) {
         var d = CATALOG_DOCUMENTS;
         return d.TENANT_ID.eq(tenant).and(d.DELETED_AT.isNotNull())
-            .and(namesSource(ctx, tenant, source).or(idIs(tenant, d.PHYSICAL_COLLECTION_ID, source)));
+            .and(namesSource(ctx, tenant, source, sourceId).or(idIs(tenant, d.PHYSICAL_COLLECTION_ID, source, sourceId)));
     }
 
     /** A live document homed at {@code source} that is not a candidate: its manifest names only other collections. */
-    private Condition liveHomedElsewhereShape(DSLContext ctx, String tenant, String source) {
+    private Condition liveHomedElsewhereShape(DSLContext ctx, String tenant, String source, Long sourceId) {
         var d = CATALOG_DOCUMENTS;
-        return d.TENANT_ID.eq(tenant).and(d.DELETED_AT.isNull()).and(idIs(tenant, d.PHYSICAL_COLLECTION_ID, source))
-            .and(DSL.not(candidateShape(ctx, tenant, source)));
+        return d.TENANT_ID.eq(tenant).and(d.DELETED_AT.isNull()).and(idIs(tenant, d.PHYSICAL_COLLECTION_ID, source, sourceId))
+            .and(DSL.not(candidateShape(ctx, tenant, source, sourceId)));
     }
 
     /**
@@ -140,6 +158,10 @@ public final class ReembedSourceReader {
      * the same one {@code ReembedJobRepository}'s monotone cursor uses.
      */
     public List<Candidate> candidates(String tenant, String source, String afterDocId, int limit) {
+        return candidates(tenant, source, null, afterDocId, limit);
+    }
+
+    public List<Candidate> candidates(String tenant, String source, Long sourceId, String afterDocId, int limit) {
         if (limit <= 0) {
             return List.of();
         }
@@ -152,7 +174,7 @@ public final class ReembedSourceReader {
                 .where(d.TENANT_ID.eq(tenant))
                 .and(d.DELETED_AT.isNull())
                 .and(d.TUMBLER.gt(afterDocId))
-                .and(candidateShape(ctx, tenant, source))
+                .and(candidateShape(ctx, tenant, source, sourceId))
                 .orderBy(d.TUMBLER)
                 .limit(limit)
                 .fetch(r -> new Candidate(r.value1(), r.value2()));
@@ -190,7 +212,11 @@ public final class ReembedSourceReader {
 
     /** Whether {@code source} has any live candidate at all. */
     public boolean anyCandidate(String tenant, String source) {
-        return !candidates(tenant, source, "", 1).isEmpty();
+        return anyCandidate(tenant, source, null);
+    }
+
+    public boolean anyCandidate(String tenant, String source, Long sourceId) {
+        return !candidates(tenant, source, sourceId, "", 1).isEmpty();
     }
 
     /**
@@ -217,17 +243,21 @@ public final class ReembedSourceReader {
     }
 
     public Residue residue(String tenant, String source) {
-        return scope.withTenant(tenant, ctx -> residue(ctx, tenant, source));
+        return residue(tenant, source, null);
     }
 
-    private Residue residue(DSLContext ctx, String tenant, String source) {
+    public Residue residue(String tenant, String source, Long sourceId) {
+        return scope.withTenant(tenant, ctx -> residue(ctx, tenant, source, sourceId));
+    }
+
+    private Residue residue(DSLContext ctx, String tenant, String source, Long sourceId) {
         return new Residue(
             ctx.fetchCount(DOCUMENT_ASPECTS,
-                DOCUMENT_ASPECTS.TENANT_ID.eq(tenant).and(idIs(tenant, DOCUMENT_ASPECTS.COLLECTION_ID, source))),
+                DOCUMENT_ASPECTS.TENANT_ID.eq(tenant).and(idIs(tenant, DOCUMENT_ASPECTS.COLLECTION_ID, source, sourceId))),
             ctx.fetchCount(DOCUMENT_HIGHLIGHTS,
-                DOCUMENT_HIGHLIGHTS.TENANT_ID.eq(tenant).and(idIs(tenant, DOCUMENT_HIGHLIGHTS.COLLECTION_ID, source))),
+                DOCUMENT_HIGHLIGHTS.TENANT_ID.eq(tenant).and(idIs(tenant, DOCUMENT_HIGHLIGHTS.COLLECTION_ID, source, sourceId))),
             // RDR-235 (nexus-5r2sc.2.6): the unconsumed aspects tasks naming the source; the source's purge deletes them.
-            AspectTaskRefs.countNaming(ctx, tenant, source));
+            labelHeldByAnotherRow(ctx, tenant, source, sourceId) ? 0 : AspectTaskRefs.countNaming(ctx, tenant, source));
     }
 
     /**
@@ -236,11 +266,15 @@ public final class ReembedSourceReader {
      * the cutover does not send the job round the pass loop again for it.
      */
     public boolean anyUntriedCandidate(String tenant, String source, UUID jobId) {
+        return anyUntriedCandidate(tenant, source, null, jobId);
+    }
+
+    public boolean anyUntriedCandidate(String tenant, String source, Long sourceId, UUID jobId) {
         return scope.withTenant(tenant, ctx -> {
             var d = CATALOG_DOCUMENTS;
             var m = REEMBED_JOB_MOVES;
             return ctx.fetchExists(ctx.selectOne().from(d)
-                .where(d.TENANT_ID.eq(tenant)).and(d.DELETED_AT.isNull()).and(candidateShape(ctx, tenant, source))
+                .where(d.TENANT_ID.eq(tenant)).and(d.DELETED_AT.isNull()).and(candidateShape(ctx, tenant, source, sourceId))
                 .and(DSL.notExists(ctx.selectOne().from(m)
                     .where(m.TENANT_ID.eq(tenant)).and(m.JOB_ID.eq(jobId)).and(m.DOC_ID.eq(d.TUMBLER))
                     .and(m.OUTCOME.eq(ReembedJobRepository.OUTCOME_SKIPPED)))));
@@ -249,7 +283,11 @@ public final class ReembedSourceReader {
 
     /** Documents soft-deleted whose manifest names {@code source} or that are homed there: what ends a job {@code kept_tombstoned}. */
     public long tombstonedDocuments(String tenant, String source) {
-        return scope.withTenant(tenant, ctx -> ctx.fetchCount(CATALOG_DOCUMENTS, tombstonedShape(ctx, tenant, source)));
+        return tombstonedDocuments(tenant, source, null);
+    }
+
+    public long tombstonedDocuments(String tenant, String source, Long sourceId) {
+        return scope.withTenant(tenant, ctx -> ctx.fetchCount(CATALOG_DOCUMENTS, tombstonedShape(ctx, tenant, source, sourceId)));
     }
 
     /** How many document ids a {@link Parity} names, so a message points at the rows without listing thousands. */
@@ -312,16 +350,20 @@ public final class ReembedSourceReader {
     }
 
     public Parity parity(String tenant, String source, String target, UUID jobId, long documentsMoved) {
+        return parity(tenant, source, null, target, jobId, documentsMoved);
+    }
+
+    public Parity parity(String tenant, String source, Long sourceId, String target, UUID jobId, long documentsMoved) {
         return scope.withTenant(tenant, ctx -> {
             var d = CATALOG_DOCUMENTS;
             var c = CATALOG_DOCUMENT_CHUNKS;
             var m = REEMBED_JOB_MOVES;
-            Condition namesSourceRow = c.TENANT_ID.eq(tenant).and(idIs(tenant, c.COLLECTION_ID, source));
+            Condition namesSourceRow = c.TENANT_ID.eq(tenant).and(idIs(tenant, c.COLLECTION_ID, source, sourceId));
             long manifestRows = ctx.fetchCount(c, namesSourceRow);
             List<String> manifestDocIds = ctx.selectDistinct(c.DOC_ID).from(c).where(namesSourceRow)
                 .orderBy(c.DOC_ID).limit(PARITY_SAMPLE).fetch(c.DOC_ID);
 
-            Condition homed = d.TENANT_ID.eq(tenant).and(d.DELETED_AT.isNull()).and(idIs(tenant, d.PHYSICAL_COLLECTION_ID, source));
+            Condition homed = d.TENANT_ID.eq(tenant).and(d.DELETED_AT.isNull()).and(idIs(tenant, d.PHYSICAL_COLLECTION_ID, source, sourceId));
             long liveHomed = ctx.fetchCount(d, homed);
             List<String> homedDocIds = ctx.select(d.TUMBLER).from(d).where(homed).orderBy(d.TUMBLER)
                 .limit(PARITY_SAMPLE).fetch(d.TUMBLER);
@@ -374,30 +416,34 @@ public final class ReembedSourceReader {
     }
 
     public PlanCounts planCounts(String tenant, String source) {
+        return planCounts(tenant, source, null);
+    }
+
+    public PlanCounts planCounts(String tenant, String source, Long sourceId) {
         return scope.withTenant(tenant, ctx -> {
             var d = CATALOG_DOCUMENTS;
             long documents = ctx.fetchCount(d, d.TENANT_ID.eq(tenant).and(d.DELETED_AT.isNull())
-                .and(candidateShape(ctx, tenant, source)));
-            long tombstoned = ctx.fetchCount(d, tombstonedShape(ctx, tenant, source));
-            long liveElsewhere = ctx.fetchCount(d, liveHomedElsewhereShape(ctx, tenant, source));
+                .and(candidateShape(ctx, tenant, source, sourceId)));
+            long tombstoned = ctx.fetchCount(d, tombstonedShape(ctx, tenant, source, sourceId));
+            long liveElsewhere = ctx.fetchCount(d, liveHomedElsewhereShape(ctx, tenant, source, sourceId));
 
             // Chunks a live document owns by a manifest row naming the source: what the job embeds.
             var oc = CATALOG_DOCUMENT_CHUNKS.as("plan_owner_chunks");
             var od = CATALOG_DOCUMENTS.as("plan_owner_docs");
             Select<Record1<byte[]>> owned = ctx.selectDistinct(oc.CHASH).from(oc).join(od)
                 .on(od.TENANT_ID.eq(oc.TENANT_ID).and(od.TUMBLER.eq(oc.DOC_ID)))
-                .where(oc.TENANT_ID.eq(tenant).and(idIs(tenant, oc.COLLECTION_ID, source)).and(od.DELETED_AT.isNull()));
+                .where(oc.TENANT_ID.eq(tenant).and(idIs(tenant, oc.COLLECTION_ID, source, sourceId)).and(od.DELETED_AT.isNull()));
             long chunks = ctx.fetchCount(owned);
-            long stored = ctx.fetchCount(CHUNKS, CHUNKS.TENANT_ID.eq(tenant).and(idIs(tenant, CHUNKS.COLLECTION_ID, source)));
+            long stored = ctx.fetchCount(CHUNKS, CHUNKS.TENANT_ID.eq(tenant).and(idIs(tenant, CHUNKS.COLLECTION_ID, source, sourceId)));
 
             Field<Integer> bytes = DSL.octetLength(CHUNKS.CHUNK_TEXT);
             Field<Integer> estimate = DSL.when(bytes.isNull().or(bytes.eq(0)), DSL.inline(0))
                 .otherwise(DSL.greatest(bytes.div(4), DSL.inline(1)));
             BigDecimal tokens = ctx.select(DSL.coalesce(DSL.sum(estimate), BigDecimal.ZERO)).from(CHUNKS)
-                .where(CHUNKS.TENANT_ID.eq(tenant).and(idIs(tenant, CHUNKS.COLLECTION_ID, source)).and(CHUNKS.CHASH.in(owned)))
+                .where(CHUNKS.TENANT_ID.eq(tenant).and(idIs(tenant, CHUNKS.COLLECTION_ID, source, sourceId)).and(CHUNKS.CHASH.in(owned)))
                 .fetchOne(0, BigDecimal.class);
 
-            DeleteCounts removal = deleteCounts(ctx, tenant, source);
+            DeleteCounts removal = deleteCounts(ctx, tenant, source, sourceId);
 
             return new PlanCounts(documents, tombstoned, chunks, Math.max(0, stored - chunks),
                 tokens == null ? 0 : tokens.longValue(), removal.quarantineRows(), removal.foreignTopicAssignments(),
@@ -421,17 +467,24 @@ public final class ReembedSourceReader {
     }
 
     public DeleteCounts deleteCounts(String tenant, String source) {
-        return scope.withTenant(tenant, ctx -> deleteCounts(ctx, tenant, source));
+        return deleteCounts(tenant, source, null);
     }
 
-    private DeleteCounts deleteCounts(DSLContext ctx, String tenant, String source) {
-        long quarantine = QuarantineOrigin.countRowsOf(ctx, tenant, source, gate3);
+    public DeleteCounts deleteCounts(String tenant, String source, Long sourceId) {
+        return scope.withTenant(tenant, ctx -> deleteCounts(ctx, tenant, source, sourceId));
+    }
+
+    private DeleteCounts deleteCounts(DSLContext ctx, String tenant, String source, Long sourceId) {
+        // by the job source's id where the rows carry it; the untagged rows of quarantine-<label> are found by the label alone, so they are left out when
+        // another live row holds the label (the delete leaves them, and a count of the new holder's rows must not block a cutover): RDR-229 P4.1 A5
+        long quarantine = sourceId == null ? QuarantineOrigin.countRowsOf(ctx, tenant, source, gate3)
+            : QuarantineOrigin.countRowsOf(ctx, tenant, source, gate3, sourceId, !labelHeldByAnotherRow(ctx, tenant, source, sourceId));
 
         Select<Record1<Long>> sourceTopics = ctx.select(TOPICS.ID).from(TOPICS)
-            .where(TOPICS.TENANT_ID.eq(tenant).and(idIs(tenant, TOPICS.COLLECTION_ID, source)));
+            .where(TOPICS.TENANT_ID.eq(tenant).and(idIs(tenant, TOPICS.COLLECTION_ID, source, sourceId)));
         long foreignAssignments = ctx.fetchCount(TOPIC_ASSIGNMENTS, TOPIC_ASSIGNMENTS.TENANT_ID.eq(tenant)
             .and(TOPIC_ASSIGNMENTS.TOPIC_ID.in(sourceTopics))
-            .and(idIsNot(tenant, TOPIC_ASSIGNMENTS.SOURCE_COLLECTION_ID, source)));
+            .and(idIsNot(tenant, TOPIC_ASSIGNMENTS.SOURCE_COLLECTION_ID, source, sourceId)));
         long links = ctx.fetchCount(TOPIC_LINKS, TOPIC_LINKS.TENANT_ID.eq(tenant)
             .and(TOPIC_LINKS.FROM_TOPIC_ID.in(sourceTopics).or(TOPIC_LINKS.TO_TOPIC_ID.in(sourceTopics))));
 
@@ -440,21 +493,22 @@ public final class ReembedSourceReader {
         var md = CATALOG_DOCUMENTS.as("plan_matched_docs");
         var mc = CATALOG_DOCUMENT_CHUNKS.as("plan_matched_chunks");
         Condition matchedShape = DSL.exists(ctx.selectOne().from(mc)
-                .where(mc.TENANT_ID.eq(tenant)).and(mc.DOC_ID.eq(md.TUMBLER)).and(idIs(tenant, mc.COLLECTION_ID, source)))
+                .where(mc.TENANT_ID.eq(tenant)).and(mc.DOC_ID.eq(md.TUMBLER)).and(idIs(tenant, mc.COLLECTION_ID, source, sourceId)))
             .or(DSL.notExists(ctx.selectOne().from(mc)
                 .where(mc.TENANT_ID.eq(tenant)).and(mc.DOC_ID.eq(md.TUMBLER)))
-                .and(idIs(tenant, md.PHYSICAL_COLLECTION_ID, source)));
+                .and(idIs(tenant, md.PHYSICAL_COLLECTION_ID, source, sourceId)));
         Function<Field<String>, Condition> moved = docId -> DSL.exists(ctx.selectOne().from(md)
             .where(md.TENANT_ID.eq(tenant)).and(md.TUMBLER.eq(docId)).and(md.DELETED_AT.isNull())
             .and(matchedShape));
         long unmatched =
             ctx.fetchCount(DOCUMENT_ASPECTS, DOCUMENT_ASPECTS.TENANT_ID.eq(tenant)
-                .and(idIs(tenant, DOCUMENT_ASPECTS.COLLECTION_ID, source)).and(DSL.not(moved.apply(DOCUMENT_ASPECTS.DOC_ID))))
+                .and(idIs(tenant, DOCUMENT_ASPECTS.COLLECTION_ID, source, sourceId)).and(DSL.not(moved.apply(DOCUMENT_ASPECTS.DOC_ID))))
             + ctx.fetchCount(DOCUMENT_HIGHLIGHTS, DOCUMENT_HIGHLIGHTS.TENANT_ID.eq(tenant)
-                .and(idIs(tenant, DOCUMENT_HIGHLIGHTS.COLLECTION_ID, source))
+                .and(idIs(tenant, DOCUMENT_HIGHLIGHTS.COLLECTION_ID, source, sourceId))
                 .and(DSL.not(moved.apply(DOCUMENT_HIGHLIGHTS.DOC_ID))))
             // RDR-235 (nexus-5r2sc.2.6): and the unconsumed aspects tasks naming the source whose document the job does not move.
-            + AspectTaskRefs.countNamingWhereDoc(ctx, tenant, source, docId -> DSL.not(moved.apply(docId)));
+            + (labelHeldByAnotherRow(ctx, tenant, source, sourceId) ? 0
+                : AspectTaskRefs.countNamingWhereDoc(ctx, tenant, source, docId -> DSL.not(moved.apply(docId))));
         return new DeleteCounts(quarantine, foreignAssignments, links, unmatched);
     }
 
@@ -465,6 +519,10 @@ public final class ReembedSourceReader {
      * an empty string. {@code metadata} is the stored JSON object.
      */
     public List<Map<String, Object>> chunks(String tenant, String source, Collection<String> chashHexes) {
+        return chunks(tenant, source, null, chashHexes);
+    }
+
+    public List<Map<String, Object>> chunks(String tenant, String source, Long sourceId, Collection<String> chashHexes) {
         if (chashHexes.isEmpty()) {
             return List.of();
         }
@@ -473,7 +531,7 @@ public final class ReembedSourceReader {
             List<Map<String, Object>> out = new ArrayList<>();
             for (var r : ctx.select(CHUNKS.CHASH, CHUNKS.CHUNK_TEXT, CHUNKS.METADATA).from(CHUNKS)
                 .where(CHUNKS.TENANT_ID.eq(tenant))
-                .and(idIs(tenant, CHUNKS.COLLECTION_ID, source))
+                .and(idIs(tenant, CHUNKS.COLLECTION_ID, source, sourceId))
                 .and(CHUNKS.CHASH.in(keys))
                 .fetch()) {
                 Map<String, Object> chunk = new LinkedHashMap<>();

@@ -105,7 +105,7 @@ from nexus.catalog.write_outcome import (
     client_side_refusals,
     judge,
 )
-from nexus.collection_errors import ChunkMetadataKeyRefusedError, find_chunk_key_refusal
+from nexus.collection_errors import ChunkMetadataKeyRefusedError, EngineBootFloorError, find_chunk_key_refusal
 from nexus.db.limits import QUOTAS
 from nexus.errors import BatchWriteFailedError, CombinedWriteEmbedTimeoutError, IndexRunVerifyRefused
 from nexus.ttl import refuse_ttl_over_cap
@@ -611,6 +611,9 @@ class PutNoteOutcome:
     #: (nexus-6pfgb.66): a retry is refused the same way, so the wording differs from every other engine refusal.
     key_refused: bool = False
     unstamped: bool = False
+    #: Set on a :data:`NO_CATALOG` outcome whose cause is the engine's 503 ``boot_floor`` (nexus-p2m1x.35): the typed error,
+    #: which :func:`failure_message` words for the caller's surface. ``None`` for every other cause.
+    boot_floor: EngineBootFloorError | None = None
     #: Set on a :data:`STORED` outcome whose completion stamp has not been sent yet: the producer
     #: fires its chains and then calls :func:`stamp_note` (nexus-z0o2p.34). ``content_hash`` is what
     #: the stamp claims.
@@ -621,6 +624,17 @@ class PutNoteOutcome:
     def doc_id(self) -> str:
         """The first chunk's id: the note's natural id, what ``store_put`` reports."""
         return self.chunk_ids[0] if self.chunk_ids else ""
+
+
+def note_cause(exc: BaseException) -> dict[str, Any]:
+    """The ``error_out`` entries one failed catalog registration leaves for :func:`put_note`: ``error`` (the exception, as text) and,
+    when the failure is the engine's 503 ``boot_floor``, ``boot_floor`` (the typed ``EngineBootFloorError``, nexus-p2m1x.35)."""
+    from nexus.collection_errors import boot_floor_error_from_exception  # noqa: PLC0415 — deferred: this module stays import-light at load
+
+    cause: dict[str, Any] = {"error": f"{type(exc).__name__}: {exc}"}
+    if (floor := boot_floor_error_from_exception(exc)) is not None:
+        cause["boot_floor"] = floor
+    return cause
 
 
 def _register_collection_first(collection: str) -> BaseException | None:
@@ -751,7 +765,7 @@ def put_note(
         chunk_ids=[m.get("chunk_text_hash", "") for m in manifest_metadatas])
 
     pre_call: dict[str, Any] = {}
-    cause: dict[str, str] = {}
+    cause: dict[str, Any] = {}
     # RDR-229 P3.1 (nexus-p2m1x.17): the engine refuses a document registered under a collection that has
     # no registry row (422 unregistered_collection). This function registers the document BEFORE the
     # combined write below, which is what used to register the collection, so a note put into a new
@@ -769,7 +783,7 @@ def put_note(
             error_out=cause, tags=tags, category=category, ttl_days=ttl_days, source_agent=source_agent,
             entity_key=resolved_key, **({"sensitive": True} if sensitive else {}))
     except Exception as exc:  # noqa: BLE001 — boundary catch; failure surfaced via log.warning and the NO_CATALOG outcome
-        cause["error"] = f"{type(exc).__name__}: {exc}"
+        cause.update(note_cause(exc))
         _log.warning(
             "catalog_store_hook_failed", doc_id=first_chash, collection=collection,
             **_stack_unless_anticipated(exc))
@@ -785,6 +799,7 @@ def put_note(
         # through error_out: a caller that only said "catalog registration failed" left the operator
         # to find it in a log.
         out.reason = f"catalog registration failed: {cause.get('error') or 'no cause was reported'}"
+        out.boot_floor = cause.get("boot_floor")
         return out
 
     from nexus.doc_indexer import _fence_begin, _fence_fail  # noqa: PLC0415 — deferred import; tests patch these names
@@ -1047,7 +1062,7 @@ def _sentence(text: str) -> str:
 _FAILED_STATE = " If the note was stored before, its index state may read 'failed' until a write succeeds."
 
 
-def failure_message(outcome: PutNoteOutcome, *, subject: str, check: str = "") -> str | None:
+def failure_message(outcome: PutNoteOutcome, *, subject: str, check: str = "", surface: str = "cli") -> str | None:
     """The one wording of a note write that did not store, or ``None`` when it stored.
 
     Every producer of a note (``nx store put``, ``nx memory promote``, the recovery import and MCP
@@ -1062,6 +1077,10 @@ def failure_message(outcome: PutNoteOutcome, *, subject: str, check: str = "") -
     outcome                               says
     ====================================  ============================================================
     NO_CATALOG                            could not catalog, nothing written, and the cause
+    NO_CATALOG, engine boot floor         could not catalog; the engine is serving migration-only,
+                                          what it waits for, and when to try again (the CLI says run the
+                                          command again, MCP says call the tool again: *surface*); nothing
+                                          written
     NOT_LANDED, refused by the client     the client's own reason FIRST (it carries the remedy), then
                                           that the note was not written and its chunks and manifest are
                                           unchanged, and to run it again once fixed, and that a note
@@ -1096,6 +1115,13 @@ def failure_message(outcome: PutNoteOutcome, *, subject: str, check: str = "") -
     if outcome.status == STORED:
         return None
     col, doc_id, reason = outcome.collection, outcome.doc_id, outcome.reason
+    if outcome.status == NO_CATALOG and outcome.boot_floor is not None:
+        # The engine is serving migration-only (nexus-p2m1x.35): its own wording for the caller's *surface* ("cli" or "mcp"), not
+        # the HTTP error it arrived as.
+        floor = EngineBootFloorError(outcome.boot_floor.missing, surface)
+        return (
+            f"could not catalog {subject} in {col}: {floor} Nothing was written: a note is written "
+            "together with its catalog entry, never without one.")
     if outcome.status == NO_CATALOG:
         return (
             f"could not catalog {subject} in {col}: {_clause(reason)}. Nothing was written: a note is written "

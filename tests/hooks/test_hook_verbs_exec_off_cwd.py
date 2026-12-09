@@ -188,7 +188,7 @@ def test_preflight_with_only_a_planted_bd_reports_it_missing_and_spawns_nothing(
     monkeypatch.setattr(preflight_verb, "_platform", lambda: "win32")
     preflight_verb.run(_beads_payload(tmp_path))
     assert BD not in _heads(spawned) and "bd" not in _heads(spawned)
-    status = preflight_verb._probe("bd (beads, optional)", ["bd", "version"])
+    status = preflight_verb._probe("bd (beads)", ["bd", "version"])
     assert (status.available, status.detail) == (False, "not on PATH")
 
 

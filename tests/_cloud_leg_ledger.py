@@ -19,7 +19,7 @@ def check_routes(cl: Any, entries: list[Any]) -> int:
     assert routes, "no routes to examine: the check would be vacuous"
     steps, _skipped, unmapped = cl.release_steps(entries)
     if ledger_mode.is_report():
-        findings = [f"{key} has no ROUTE_MAP entry: map it in tests/e2e/lib/cloud_leg.py ({why})" for key, why in unmapped]
+        findings = [f"{key} has no ROUTE_MAP entry: map it in tests/e2e/lib/cloud_leg_route_map.py ({why})" for key, why in unmapped]
         assert ledger_mode.settle("cloud-leg-routes", findings, len(routes))
     else:
         assert not unmapped, f"map these in ROUTE_MAP (or the release passes --accept-skip): {unmapped}"

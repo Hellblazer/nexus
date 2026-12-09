@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+    nexus-p2m1x.35: removes what db.changelog-test-p41-reuse-guard-shadow-install.xml installs. Run through
+    PgContainerHelper#removeRetiredHolderShadow. runAlways, bookkeeping in its own table.
+-->
+<databaseChangeLog
+    xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+    xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+        http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-4.4.xsd">
+
+    <changeSet id="p41-reuse-guard-shadow-remove" author="nexus-p2m1x.35" runAlways="true">
+        <sql>DROP TRIGGER IF EXISTS p41_reuse_guard_shadow ON nexus.catalog_collections</sql>
+    </changeSet>
+</databaseChangeLog>

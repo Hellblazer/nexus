@@ -470,12 +470,15 @@ def test_doctor_missing_git_hint_leads_windows_with_no_admin_portablegit(runner,
 def test_doctor_missing_bd_includes_release_zip_hint(runner, mock_reg):
     """nexus-njmg: bd has no winget package; the Fix-line must point
     at the GitHub releases page so Windows users can find the right
-    binary.
+    binary. The page is the real project's (gastownhall/beads); the
+    BeadsProject/beads repository the hint used to name is an empty,
+    unrelated 2015 repository.
     """
     def which_side(name):
         return None if name == "bd" else f"/usr/bin/{name}"
-    result = _invoke(runner, mock_reg, which=which_side)
-    assert "github.com/BeadsProject/beads/releases" in result.output
+    result = _invoke(runner, mock_reg, which=which_side, extra_patches=[patch("nexus.beads_cli.install_dirs", return_value=[])])
+    assert "github.com/gastownhall/beads/releases" in result.output
+    assert "BeadsProject" not in result.output
 
 
 @pytest.mark.t2_tenant
@@ -483,7 +486,7 @@ def test_doctor_missing_bd_includes_release_zip_hint(runner, mock_reg):
 def test_doctor_missing_optional_tool(runner, mock_reg, tool, exit_code):
     def which_side(name):
         return None if name == tool else f"/usr/bin/{name}"
-    result = _invoke(runner, mock_reg, which=which_side)
+    result = _invoke(runner, mock_reg, which=which_side, extra_patches=[patch("nexus.beads_cli.install_dirs", return_value=[])])
     assert result.exit_code == exit_code
 
 
@@ -491,10 +494,10 @@ def test_doctor_missing_optional_tool(runner, mock_reg, tool, exit_code):
 def test_doctor_missing_bd_output(runner, mock_reg):
     def which_side(name):
         return None if name == "bd" else f"/usr/bin/{name}"
-    result = _invoke(runner, mock_reg, which=which_side)
+    result = _invoke(runner, mock_reg, which=which_side, extra_patches=[patch("nexus.beads_cli.install_dirs", return_value=[])])
     assert "bd (beads" in result.output
     assert "not found" in result.output
-    assert "BeadsProject/beads" in result.output
+    assert "gastownhall/beads" in result.output
 
 
 @pytest.mark.t2_tenant

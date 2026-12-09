@@ -60,6 +60,15 @@ One row: go on. Zero rows: `nexus.irreversible_move_arms` was never created on t
 with 42P01, and the registering pass reports `ARMING_CHANGESET_UNRECORDED` (the same query, `armingChangesetRecorded`). Start an engine of this build so it runs its
 migrations, then check again.
 
+## Step 2c: check the client floor (the L4 ack of step 5)
+
+The drop move's completion lets the next engine boot apply step 5 (changeset `vectors-095`, `rdr229-p41-step5-catalog_collections`, which requires `rdr229-p41-step5-name-lookup-functions` recorded first: that changeset rewrites 22 registry-by-label SQL functions to take the live row; the four A5 D2 functions, `reaper_expire_quarantine`, `reaper_expire_client_quarantine`, `gc_expire_quarantine` and `gc_expire_quarantine_bounded`, are not in it: A5 D2 rewrote them (149f413c71, in the drop move's on_complete), so lift condition 7 is met), after which a retired collection and a live
+one can share a label and a model, and the collection and stats listings carry both rows. A client that builds a name-to-row map from those listings and was not rekeyed by
+`collection_id` merges them into one. **The engine enforces no client floor**, so this is a check by hand, and it is the ack condition of the wire-contract entry for step 5
+(`docs/wire-contract-pending.md`): the client release carrying the `collection_id` rekey (client half `879dcd58b0`) is published and is the floor of every client that reaches the
+engine. Do not write the arm row (step 3) until that release is out and its floor is in place on every client of this store. Step 5 is held by its own line in
+`scripts/release-holds.txt`, with eight conditions for lifting it (§ Step 5, below); this is the third of them.
+
 ## Step 3: write the arm row
 
 Arming states that every engine serving this store runs P4.0 stage B and the B3 requirements. Check that first (§ Every engine serving this store, below);
@@ -136,7 +145,9 @@ start against the store.** Such an engine still reads and writes the collection 
 
 Do not flip the engine tag back, and do not run the P3.1 down-step: every rollback guard (the P3.1 down-step and re-add, and the
 `<rollback>` blocks of vectors-068, vectors-088, vectors-090, vectors-091, vectors-092 and vectors-093) refuses with SQLSTATE 55000 as soon as a row labelled
-`rdr229-p41-drop` exists, in any state, completed or failed or open. That refusal is the point of the guards, not a fault. The guards stop a rollback or a down-step. Nothing stops an older engine from
+`rdr229-p41-drop` exists, in any state, completed or failed or open. The rollbacks of vectors-094 (step 4's eleven changesets) and vectors-095 (step 5) are not that guard: step 4 and
+step 5 run only after the drop move has completed, so a blanket refusal on the drop move's row would refuse every time. The rollback of vectors-095 refuses with 55000 once a label
+is shared by more than one registry row, and restores the old registry keys while it is not (§ Step 5). That refusal is the point of the guards, not a fault. The guards stop a rollback or a down-step. Nothing stops an older engine from
 starting against the store; that is held by what you deploy. (vectors-091, 092 and 093 matter because a
 rollback runs the newest changesets first: without their guards a rollback would delete the reembed move's row and the jobs' source models before vectors-090 refused.)
 
@@ -156,6 +167,36 @@ has ruled that they need not (ask `linda/p41-gate-admin-paths`, 2026-12-06, "acc
 
 Why they are accepted: each needs administrator rights over the engine's database, and an administrator with those rights can already drop the name columns directly. The gate is a
 guard against an engine of the wrong build, not against the database's owner.
+
+## Step 5: label reuse (`vectors-095`)
+
+Step 5 applies on a boot after the drop move and step 4's eleven changesets (`vectors-094`) have completed. It drops `catalog_collections.superseded_by`, the name-model UNIQUE, the name
+primary key and 44 name-path functions, and keys the registry by `(tenant_id, collection_id)`. From then a retired collection and a live one can share a label and a model. Its changeset
+waits (CONTINUE, retried each boot, nothing recorded) until a precondition holds; the wait is visible on `/v1/status` `rdr229_completion.p41` (`missing` lists the ids not yet applied) and in
+`nx doctor`'s RDR-229 P4.1 row.
+
+Its own line in `scripts/release-holds.txt` was lifted for engine 0.1.209 on Sam's ruling of 2026-12-08 (T2 nexus/sam-ruling-p41-step5-holds-0209-2026-12-08), ahead of the eight conditions below: the changeset waits (CONTINUE, unrecorded) on the drop move, which cannot complete while `NamePathRetired.PRESENT` is false. The eight were the lift conditions:
+
+1. **restore-ids is merged.** The registry export pages on `collection_id` once step 5 applies.
+2. **A5 is done.** linda's 19 label-keyed sites that still need an id are fixed, her 44 unsure sites are triaged, and phase F's census diffs clean against T2
+   `nexus/rdr229-p41-a5-label-census-2026-12-06`.
+3. **The L4 client floor is in place** (step 2c): the client release carrying the `collection_id` rekey is the floor of every client that reaches the engine. The engine does not enforce it.
+4. **The registry import is id-aware** (restore-ids, not Phase F). After step 5 the by-label registry import collapses a tombstone and a live row that share a label into one, and skips a
+   live import onto a label that only a tombstone holds.
+5. **A5 fix round 1 has landed:** the re-embed cutover reads and writes by `source_collection_id`.
+6. **The A5 census addendum is triaged:** its aliased reads, its label helpers and the views that group by `cc.name`.
+7. **The registry-by-label SQL functions are rewritten** (phase F rewrites 22; A5 D2 rewrote the other four, `reaper_expire_quarantine`, `reaper_expire_client_quarantine`, `gc_expire_quarantine` and `gc_expire_quarantine_bounded` (149f413c71, met); the list is T2 `nexus/rdr229-p41-step5-name-lookup-functions-2026-12-06`). Live functions that look the registry up by label with no live predicate pick an arbitrary row, or raise 21000, once a label is shared.
+8. **Label reuse is guarded** (ask `p41-label-reuse-scope`, option A). A label a retired collection bears is not given to a live collection while that retired collection still has content: a chunk (in any embedding model's partition), a manifest row (`catalog_document_chunks`), a catalog document or a topic under its id, a queued aspect task whose body names the label, or a quarantined row of the retired collection (a row of a quarantine collection tagged with its id, or untagged in `quarantine-<label>`). A retired holder that has been emptied releases the label. Twelve client sites send a retired row's label back (T2 `nexus/rdr229-p41-a8-label-roundtrip-2026-12-06`); this keeps them from reaching the new holder. Each path answers its own way, and nothing is written:
+   - **An upsert and a mint** are checked after the INSERT that would make the label live, on a new statement snapshot, so a retired holder that appeared after the upsert's read or the mint's draw is seen. The answer is a 409 `label_held_by_retired_content`. An upsert also asks before its INSERT when it is about to register a new row. An upsert that registers a tombstone (it names a successor) is not judged. A mint draws only labels that no row bears, so it refuses only when a retired row appears after the draw.
+   - **A collection import** (restore-ids) judges a live row against retired rows already in the target store. The batch refuses it as a report row with rule `label_held_by_retired_content`; the single import answers the 409. A file that carries a tombstone and a live row of one label imports whole, and a row already in the store is skipped, not refused.
+   - **A rename** keeps its own, wider refusal: a retired target with a row in any collection-scoped table (audit trails included) or a queued aspect task is refused with the rename's merge refusal (a 409 without a `reason`).
+   - **A re-embed back to a retired source** (A to B, then B to A) starts with the upsert of A, which carries A's recorded model and version. With `keep_source` (A retired and still holding its chunks) it answers 409 `label_held_by_retired_content`. With an emptied A the upsert registers a new live row of A beside the emptied tombstone (after step 5 a tombstone cannot be re-registered), and the earlier job is marked `revived` as before.
+
+**What the rollback restores.** The `<rollback>` of `vectors-095` is a 55000 refusal, not the drop-move guard of the older changesets, and it depends on label reuse. If any
+`(tenant_id, name)` is borne by more than one registry row it raises (`rollback refused`) and changes nothing; from then the point-in-time restore of step 2 is the only way back. Otherwise it
+re-adds `superseded_by` (a tombstone's successor name, filled from `superseded_by_id`; a row that names no successor keeps its own name; a live row `''`), restores the name primary key
+and the name-model UNIQUE, and puts the CHECK that ties the two columns together back. It does **not** restore the 44 functions or the index predicates that read the old key; those come
+back with the older engine's own changesets or the restore point.
 
 ## Every engine serving this store
 
@@ -180,6 +221,31 @@ backup) and whose name does not begin `nexus-service/` may be an engine from bef
 The engine singleton lock (`EngineSingletonLock`, nexus-5tykh) is on by default on every install, cloud included: it refuses a second engine on the same database unless the operator set
 `NX_ENGINE_SINGLETON_LOCK=off` or a pooler is configured (`NX_PGBOUNCER_ADMIN_URL`, where the lock is skipped with a WARN). Where it is on, the check is the two rows of the one engine; a
 third row of another release is a second engine that opted out.
+
+## While the step-4 changesets apply
+
+The step-4 changesets wait for `completed_at` on the `rdr229-p41-drop` row. Never set it by hand: only the drop move's own completion sets it, and a hand-set
+value lets the next boot drop the name columns with none of the drop move's checks run.
+
+The boot that applies vectors-094 drops the collection-name columns of the eleven step-4 tables one changeset at a time. Three statements probe `pg_attribute` for a name column
+and then name it, so a `DROP COLUMN` that lands between the probe and the statement gives that one statement a single 42703 (for example `column "collection" of relation
+"document_highlights" does not exist`):
+
+- the highlight insert that carries no collection (`HighlightNameFallback`, from the A3b branch; without it the highlight writers would fail every time on a dropped
+  column);
+- `ReembedJobHold`, which reads the name columns of the re-embed job table it holds;
+- `CollectionDeleteFence`, which probes the label columns of the re-embed job table before it reads them.
+
+Each is expected and harmless: the client's retry finds the column gone and uses the id alone, so it needs no action and no retry in the engine. Any other 42703 on a step-4 table
+during or after that boot is a writer that still names a dropped column: stop and report it.
+
+### Waiting residue moves
+
+The step-4 changesets of `catalog_documents`, `document_aspects` and `document_highlights` do not run while a `rdr229-p31-residue-*` data move is incomplete (catalog-052's templates name
+`physical_collection` and `collection`, which those changesets drop). The three tables keep their name columns, and the boot skips the changesets without recording them, until every
+residue move is complete (it has `completed_at`, or the move that supersedes it is complete) and the engine restarts: the next boot applies them. The head, `rdr229-p31-residue-catalog-documents`,
+registers the aspects and highlights moves when it completes, so an open head holds all three; a residue move that failed and that nothing supersedes holds them until an operator resumes or supersedes it.
+To see what holds them, as `nexus_admin`: `SELECT label, completed_at, failed_at FROM nexus.data_moves WHERE label LIKE 'rdr229-p31-residue-%' AND completed_at IS NULL;`
 
 ## The move is paged or failed
 

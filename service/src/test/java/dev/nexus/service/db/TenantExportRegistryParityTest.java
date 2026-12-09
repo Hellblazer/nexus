@@ -27,6 +27,9 @@ import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
 
+import static dev.nexus.service.db.TenantExportRegistryParityChecks.retiredButStillLive;
+import static dev.nexus.service.db.TenantExportRegistryParityChecks.seededKeyProblems;
+import static dev.nexus.service.db.TenantExportRegistryParityChecks.softReferencesWithoutARule;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
@@ -345,6 +348,18 @@ class TenantExportRegistryParityTest {
         return wrong;
     }
 
+    /**
+     * The one table whose serial key is NOT a reassignedId (RDR-229 P4.1 step 5, K3, Sam via the coordinator 2026-12-06): after the registry changeset
+     * {@code catalog_collections} keys on {@code (tenant_id, collection_id)} and {@code collection_id} is an identity column, so the rule below would ask
+     * for {@code reassignedId = collection_id}. A restore does not reassign it from the file (a file written before step 5 has no such column, and
+     * {@code reassignedId} would put it under {@code identityColumns} as a column the file must carry): the load draws the id from the sequence
+     * ({@link TenantExport.Entry#importComputed}) and every child row's id is mapped from the file's id to the drawn one through the registry stage's
+     * pair of ids ({@code CollectionIdMap}), never by label, because a tombstone shares its label with the live row. A second table does not join this list
+     * without a reason of its own, and {@code theReassignedIdExceptionIsTheRegistryAlone} fails when one does.
+     */
+    static final Map<String, String> SERIAL_KEY_NOT_REASSIGNED = Map.of("catalog_collections",
+        "a serial in the key, drawn by the target's sequence on import; a restore maps children through the registry stage's id pairs, so reassignedId would make old files need collection_id");
+
     static List<String> reassignedIdMismatches(Map<String, LiveTable> live, List<ExportTable> tables) {
         List<String> wrong = new ArrayList<>();
         byName(tables).forEach((name, e) -> {
@@ -371,7 +386,11 @@ class TenantExportRegistryParityTest {
             });
             if (serials.size() > 1) {
                 wrong.add(name + ": more than one serial key column " + serials);
-            } else if (!java.util.Objects.equals(serial, e.reassignedId())) {
+            } else if (!java.util.Objects.equals(serial, e.reassignedId())
+                    && !(SERIAL_KEY_NOT_REASSIGNED.containsKey(name) && "collection_id".equals(serial) && e.reassignedId() == null
+                        && e.triggerMaintained().contains(serial) && e.notReferences().contains(serial))) {
+                // the named exception above holds only where the entry also declares the serial computed on restore (importComputed), as the 2026-11-21
+                // exemption for a serial outside the key does; any other shape of the table (a different serial, a reassignedId that is set) goes through the rule
                 wrong.add(name + ": live serial key " + serial + ", entry reassignedId " + e.reassignedId());
             } else if (serial != null && !ID_SHAPED_TYPES.contains(t.columns().get(serial).type())) {
                 wrong.add(name + "." + serial + " is " + t.columns().get(serial).type()
@@ -441,8 +460,9 @@ class TenantExportRegistryParityTest {
         byName(tables).forEach((name, e) -> {
             LiveTable t = live.get(name);
             if (t == null) return;
-            if (!new TreeMap<>(t.triggers()).equals(new TreeMap<>(e.triggers()))) {
-                wrong.add(name + ": live " + new TreeMap<>(t.triggers()) + ", entry " + new TreeMap<>(e.triggers()));
+            Map<String, String> liveTriggers = TenantExportRegistryParityP41Test.withoutStep4NameFillTrigger(name, t.triggers());
+            if (!new TreeMap<>(liveTriggers).equals(new TreeMap<>(e.triggers()))) {
+                wrong.add(name + ": live " + new TreeMap<>(liveTriggers) + ", entry " + new TreeMap<>(e.triggers()));
             }
         });
         return wrong;
@@ -567,6 +587,37 @@ class TenantExportRegistryParityTest {
     @Test
     void everyPrimaryKeyIsInItsEntryWithItsTypes() {
         assertThat(primaryKeyMismatches(live, TenantExport.TABLES)).isEmpty();
+    }
+
+    @Test
+    void theReassignedIdExceptionIsTheRegistryAlone() {
+        assertThat(SERIAL_KEY_NOT_REASSIGNED.keySet()).as("a second table joining the exception list needs its own ruling and this pin moved").containsExactly("catalog_collections");
+        assertThat(SERIAL_KEY_NOT_REASSIGNED.get("catalog_collections")).as("the reason is recorded where the exception is").contains("serial in the key");
+    }
+
+    /** The registry as step 5 leaves it: the head store's table with {@code (tenant_id, collection_id)} as the primary key. */
+    private Map<String, LiveTable> afterStep5(java.util.function.UnaryOperator<LiveColumn> collectionId) {
+        LiveTable registry = live.get("catalog_collections");
+        Map<String, LiveColumn> columns = new java.util.LinkedHashMap<>(registry.columns());
+        columns.computeIfPresent("collection_id", (k, v) -> collectionId.apply(v));
+        Map<String, LiveTable> out = new TreeMap<>(live);
+        out.put("catalog_collections", new LiveTable("catalog_collections", columns, List.of("tenant_id", "collection_id"), registry.foreignKeys(), registry.triggers(),
+            registry.uniqueKeys()));
+        return out;
+    }
+
+    @Test
+    void theRegistrysSerialKeyIsExemptOnlyWhereItsEntryDeclaresTheIdComputedOnRestoreAndItsTypeIsStillChecked() {
+        Map<String, LiveTable> post5 = afterStep5(c -> c);
+        assertThat(post5.get("catalog_collections").columns().get("collection_id").serial()).as("non-vacuity: collection_id is the serial of the key").isTrue();
+        assertThat(reassignedIdMismatches(post5, TenantExport.TABLES)).as("the entry declares importComputed(collection_id)").isEmpty();
+        // without that declaration the exception does not apply
+        List<ExportTable> undeclared = replacing("catalog_collections", t -> copy(t, t.primaryKey(), t.reassignedId(), t.references(), t.triggers(),
+            t.triggerMaintained().stream().filter(c -> !c.equals("collection_id")).collect(java.util.stream.Collectors.toSet()), t.notReferences()));
+        assertThat(reassignedIdMismatches(post5, undeclared)).singleElement().asString().startsWith("catalog_collections: live serial key collection_id");
+        // the type check still runs for the registry
+        Map<String, LiveTable> wrongType = afterStep5(c -> new LiveColumn(c.name(), "text", c.defaultExpr(), c.identity(), c.generated()));
+        assertThat(reassignedIdMismatches(wrongType, TenantExport.TABLES)).singleElement().asString().contains("collection_id is text");
     }
 
     @Test
@@ -876,82 +927,7 @@ class TenantExportRegistryParityTest {
         assertThat(softReferenceProblems(live, planted)).containsExactly("taxonomy_centroids: topics.topic_pk");
     }
 
-    // ── the import's rows of the registry (RDR-248 Step 5, bead nexus-csayy.6) ───────────────────────
-
-    /** A soft reference with no S1 rule: the load would not know what a value with no map entry becomes. */
-    static List<String> softReferencesWithoutARule(List<ExportTable> tables) {
-        List<String> wrong = new ArrayList<>();
-        tables.forEach(e -> e.references().forEach(r -> {
-            if (!r.foreignKey() && r.softRule() == null) wrong.add(e.name() + "." + r.columns().get(0));
-        }));
-        return wrong;
-    }
-
-    /** A seeded key on a table that is not data, or with a value count that is not the key's columns after tenant_id, or on a non-text key. */
-    static List<String> seededKeyProblems(Map<String, LiveTable> live, List<ExportTable> tables) {
-        List<String> wrong = new ArrayList<>();
-        tables.forEach(e -> {
-            if (e.seededKeys().isEmpty()) return;
-            if (e.exportClass() != TenantExport.ExportClass.DATA) {
-                wrong.add(e.name() + ": seeded keys on a table that is not data");
-                return;
-            }
-            List<String> keyColumns = e.primaryKey().stream().map(TenantExport.Column::name).filter(n -> !n.equals("tenant_id")).toList();
-            LiveTable t = live.get(e.name());
-            e.seededKeys().forEach(k -> {
-                if (k.values().size() != keyColumns.size()) {
-                    wrong.add(e.name() + ": a seeded key has " + k.values().size() + " values, the key has " + keyColumns);
-                }
-            });
-            if (t != null) {
-                keyColumns.forEach(c -> {
-                    LiveColumn col = t.columns().get(c);
-                    if (col == null || !"text".equals(col.type())) wrong.add(e.name() + "." + c + ": a seeded key column that is not text");
-                });
-            }
-        });
-        return wrong;
-    }
-
-    /**
-     * A retired entry that names a table or column the live schema still has: it is not retired. The one exception is a column P4.1
-     * (RDR-229, nexus-p2m1x.35) drops: a data move or a changeset removes it at each install's own pace, so before it runs the column is
-     * live by design. That entry may name a live column only while the table already holds the column's id twin, the thing that makes the
-     * column droppable; once the column is gone the entry is retired as any other.
-     */
-    static List<String> retiredButStillLive(Map<String, LiveTable> live, List<TenantExport.Retired> retired) {
-        List<String> wrong = new ArrayList<>();
-        Map<String, String> twins = p41Twins();
-        retired.forEach(r -> {
-            LiveTable t = live.get(r.table());
-            if (t == null) return;
-            if (r.column() == null) {
-                wrong.add(r.table() + ": retired by " + r.changeset() + " and still a live RLS table");
-            } else if (t.columns().containsKey(r.column())) {
-                String twin = twins.get(r.table() + "." + r.column());
-                if (TenantExport.retiredByP41(r) && twin != null && t.columns().containsKey(twin)) return;
-                wrong.add(r.table() + "." + r.column() + ": retired by " + r.changeset() + " and still a live column");
-            }
-        });
-        return wrong;
-    }
-
-    /** What P4.1 drops, from the expand's own list: {@code table.column -> its id twin}, the 17 NAME_ID rows and the registry's {@code superseded_by}. */
-    static Map<String, String> p41Twins() {
-        Map<String, String> out = new TreeMap<>();
-        try (java.io.InputStream in = TenantExportRegistryParityTest.class.getResourceAsStream("/db/rdr229/p31-checks.tsv")) {
-            java.io.BufferedReader r = new java.io.BufferedReader(new java.io.InputStreamReader(in, java.nio.charset.StandardCharsets.UTF_8));
-            for (String line = r.readLine(); line != null; line = r.readLine()) {
-                if (line.isBlank() || line.startsWith("#") || line.startsWith("table\t")) continue;
-                String[] f = line.split("\t");
-                if (f[4].equals("NAME_ID")) out.put(f[0] + "." + f[1], f[2]);
-            }
-        } catch (java.io.IOException e) {
-            throw new IllegalStateException(e);
-        }
-        out.put("catalog_collections.superseded_by", "superseded_by_id");
-        return out;
-    }
+    // ── the import's rows of the registry (RDR-248 Step 5, bead nexus-csayy.6): the checks are in TenantExportRegistryParityChecks ──
 
     @Test
     void everySoftReferenceHasARuleForAValueWithNoMapEntry() {

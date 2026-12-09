@@ -42,6 +42,19 @@ public final class CollectionRefusals {
      *                                         {@code collection_id_mismatch}, naming the id and both labels)
      */
     public static CollectionRow requireSourceById(DSLContext ctx, String tenant, long id, String expectedLabel) {
+        return requireById(ctx, tenant, id, expectedLabel, false);
+    }
+
+    /**
+     * {@link #requireSourceById} for a re-embed job's own delete of its source (RDR-229 P4.1 A5): by then the source is superseded, which is the
+     * state the job put it in, so a retired row is the row asked for; unknown and mislabelled rows are refused as before, and so is a row that is
+     * NOT superseded (IllegalStateException): this verb takes a retired row and nothing else.
+     */
+    public static CollectionRow requireJobSourceById(DSLContext ctx, String tenant, long id, String expectedLabel) {
+        return requireById(ctx, tenant, id, expectedLabel, true);
+    }
+
+    private static CollectionRow requireById(DSLContext ctx, String tenant, long id, String expectedLabel, boolean acceptRetired) {
         WriteRegistryMemo.exempt(ctx, "a retiring verb that locks its source row FOR UPDATE by id");
         ExpectedCollectionIds.beforeTransactionRead();   // test seam, once per request, before the first by-id read; a no-op in production
         var modelDimension = EMBEDDING_MODELS.DIMENSION.as("model_dimension");
@@ -62,11 +75,15 @@ public final class CollectionRefusals {
         // the request's named id is read, in this transaction, whatever refusal follows (ExpectedCollectionIds, the census)
         ExpectedCollectionIds.consumed(ctx, expectedLabel);
         String label = row.label();
-        if (row.isSuperseded()) {
+        if (row.isSuperseded() && !acceptRetired) {
             throw new CollectionRetiredIdException(tenant, id, label, CollectionSuccessor.of(ctx, tenant, id));
         }
         if (!label.equals(expectedLabel)) {
             throw new CollectionIdMismatchException(id, expectedLabel, label);
+        }
+        if (acceptRetired && !row.isSuperseded()) {
+            // the by-id delete that takes a retired row is the cutover's, and the cutover supersedes the source first: a live row here is a caller's mistake, never a delete to run
+            throw new IllegalStateException("collection " + id + " (" + label + ") is not superseded: a delete that accepts a retired row is for one");
         }
         return row;
     }

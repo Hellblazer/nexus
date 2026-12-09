@@ -273,6 +273,15 @@ public final class ReembedRunner {
         return true;
     }
 
+    /**
+     * The registry row of the job's source: by the id the job row carries (RDR-229 P4.1 A5), so a source the job superseded is still the row asked for
+     * after a new live collection takes its label; by label only for a job that recorded no id (the runner skips those: {@link #stampedForRead}).
+     */
+    private Map<String, Object> sourceRow(String tenant, Job job) {
+        return job.sourceCollectionId() != null ? catalog.getCollectionById(tenant, job.sourceCollectionId())
+            : catalog.getCollection(tenant, job.sourceCollection());
+    }
+
     // ── profile ──────────────────────────────────────────────────────────────
 
     /**
@@ -282,7 +291,7 @@ public final class ReembedRunner {
      * @return true when the job may move documents
      */
     private boolean profileHolds(String tenant, Job job) {
-        Map<String, Object> src = catalog.getCollection(tenant, job.sourceCollection());
+        Map<String, Object> src = sourceRow(tenant, job);
         Map<String, Object> tgt = catalog.getCollection(tenant, job.targetCollection());
         if (src == null || tgt == null) {
             String missing = src == null ? job.sourceCollection() : job.targetCollection();
@@ -312,7 +321,7 @@ public final class ReembedRunner {
 
     private Step batchStep(String tenant, Job job) {
         String source = job.sourceCollection();
-        List<Candidate> candidates = reader.candidates(tenant, source, job.docCursor(), settings.maxBatchChunks());
+        List<Candidate> candidates = reader.candidates(tenant, source, job.sourceCollectionId(), job.docCursor(), settings.maxBatchChunks());
         if (candidates.isEmpty()) {
             return passEnd(tenant, job);
         }
@@ -339,7 +348,7 @@ public final class ReembedRunner {
             }
         }
         Map<String, Map<String, Object>> sourceChunks = new HashMap<>();
-        for (Map<String, Object> chunk : reader.chunks(tenant, source, wanted)) {
+        for (Map<String, Object> chunk : reader.chunks(tenant, source, job.sourceCollectionId(), wanted)) {
             sourceChunks.put((String) chunk.get("chash"), chunk);
         }
 
@@ -500,7 +509,7 @@ public final class ReembedRunner {
     /** No candidate lies after the cursor: finish the job's pass, start another, or move to cutover. */
     private Step passEnd(String tenant, Job job) {
         String source = job.sourceCollection();
-        if (!reader.anyCandidate(tenant, source)) {
+        if (!reader.anyCandidate(tenant, source, job.sourceCollectionId())) {
             return transition(tenant, job, Event.PASS_COMPLETE, Transition.NONE) ? Step.CONTINUE : Step.STOP;
         }
         if (job.passNumber() >= settings.maxPasses()) {
@@ -516,7 +525,7 @@ public final class ReembedRunner {
     private void recordLeftoversAsSkips(String tenant, Job job) {
         String after = "";
         while (true) {
-            List<Candidate> page = reader.candidates(tenant, job.sourceCollection(), after, LEFTOVER_PAGE);
+            List<Candidate> page = reader.candidates(tenant, job.sourceCollection(), job.sourceCollectionId(), after, LEFTOVER_PAGE);
             if (page.isEmpty()) {
                 return;
             }
@@ -568,13 +577,13 @@ public final class ReembedRunner {
         boolean deleteBegun = ReembedStateMachine.CUTOVER_STEP_DELETE_STARTED.equals(job.cutoverStep());
         String forceNote = null;
         if (!deleteBegun) {
-            Map<String, Object> row = catalog.getCollection(tenant, source);
-            if (reader.anyCandidate(tenant, source)) {
+            Map<String, Object> row = sourceRow(tenant, job);
+            if (reader.anyCandidate(tenant, source, job.sourceCollectionId())) {
                 boolean superseded = job.cutoverStep() != null
                     || dev.nexus.service.db.SupersededByTarget.is(row, job.targetCollection(), job.targetCollectionId(), l -> catalog.getCollection(tenant, l));
                 if (!superseded) {
                     transition(tenant, job, Event.CUTOVER_SKIPS, Transition.NONE);
-                } else if (reader.anyUntriedCandidate(tenant, source, job.jobId())) {
+                } else if (reader.anyUntriedCandidate(tenant, source, job.sourceCollectionId(), job.jobId())) {
                     rescan(tenant, job);
                 } else {
                     // Every live document left is one this job already tried and could not move. The source is
@@ -591,7 +600,20 @@ public final class ReembedRunner {
                 blocked(tenant, job, "the source is no longer registered; abort the job");
                 return;
             }
-            int superseded = catalog.supersedeCollection(tenant, source, job.targetCollection(), null);
+            // By the id the job stored (RDR-229 P4.1 A5): a resume past the supersede (cutover_step superseded) runs this step again, and by label a
+            // new live holder of the source's label would be the row retired onto the target. By id the row retired already to this target answers an
+            // idempotent retry (1), a source retired to another target is refused (the blocked message below), and the new holder is never touched. A
+            // job with no stored id (the runner skips those) keeps the label form.
+            int superseded;
+            if (job.sourceCollectionId() == null) {
+                superseded = catalog.supersedeCollection(tenant, source, job.targetCollection(), null);
+            } else {
+                try {
+                    superseded = catalog.supersedeCollection(tenant, source, job.sourceCollectionId(), job.targetCollection(), null, null);
+                } catch (dev.nexus.service.db.CollectionRetiredIdException retired) {
+                    superseded = 0;   // retired to another successor: the same refusal the label form's zero-row CAS gave
+                }
+            }
             if (superseded == 0) {
                 // the successor is found by id: the text of a tombstone whose successor was deleted is its own dead label (RDR-229 R7)
                 blocked(tenant, job, reader.liveSuccessorLabel(tenant, row)
@@ -604,7 +626,7 @@ public final class ReembedRunner {
                 return;
             }
             phase("after_supersede");
-            long tombstoned = reader.tombstonedDocuments(tenant, source);
+            long tombstoned = reader.tombstonedDocuments(tenant, source, job.sourceCollectionId());
             if (tombstoned > 0) {
                 finishCutover(tenant, job.jobId(), Event.CUTOVER_DONE, new Transition(null,
                     tombstoned + " tombstoned document(s) still hold the source, so it was kept (superseded, not "
@@ -621,7 +643,7 @@ public final class ReembedRunner {
             if (now == null) {
                 return;
             }
-            ReembedSourceReader.Parity parity = reader.parity(tenant, source, job.targetCollection(), job.jobId(),
+            ReembedSourceReader.Parity parity = reader.parity(tenant, source, job.sourceCollectionId(), job.targetCollection(), job.jobId(),
                 now.documentsMoved());
             if (!parity.holds()) {
                 String why = parity.describe(source);
@@ -633,7 +655,7 @@ public final class ReembedRunner {
                 finishCutover(tenant, job.jobId(), Event.PARITY_FAILED, Transition.failed(null, truncate(why)));
                 return;
             }
-            ReembedSourceReader.Residue residue = reader.residue(tenant, source);
+            ReembedSourceReader.Residue residue = reader.residue(tenant, source, job.sourceCollectionId());
             if (residue.satelliteRows() > 0) {
                 String what = residue.describeSatellites();
                 if (!job.forceDelete()) {
@@ -657,7 +679,14 @@ public final class ReembedRunner {
         }
         phase("before_delete");
         Map<String, Integer> removed = null;
-        if (catalog.getCollection(tenant, source) != null) {
+        // The source is the registry row the job stores, not whichever row bears its label now (from P4.1 step 5 a label can be reused after the source retires: the label would name
+        // the new holder, and a delete by it would take that collection and the retired predecessors that name it). Every job that reaches the cutover has stored its id (stampedForRead
+        // refuses a tick otherwise), so there is no delete by the label here: a null id is a state this code must not paper over.
+        Long sourceId = job.sourceCollectionId();
+        if (sourceId == null) {
+            throw new IllegalStateException("re-embed job " + job.jobId() + " reached the cutover delete with no stored source_collection_id; stampedForRead should have stopped it");
+        }
+        if (sourceRow(tenant, job) != null) {
             // Checked again right before the delete, whatever the marker says: the marker stops the checks above
             // from repeating on a restart, and a document registered at the source since (a registration the engine
             // does not refuse, unlike a manifest write) would die with it. A source already deleted needs none.
@@ -676,7 +705,7 @@ public final class ReembedRunner {
                     forceNote != null ? forceNote : forceNoteNow(tenant, job));
             }
             phase("delete");
-            removed = catalog.deleteCollection(tenant, source);
+            removed = catalog.deleteJobSourceById(tenant, source, sourceId);
             log.info("event=reembed_source_deleted tenant={} job={} source={} removed={}", tenant, job.jobId(), source,
                 removed);
         }
@@ -693,9 +722,9 @@ public final class ReembedRunner {
         if (now == null) {
             return "the job row is gone";
         }
-        ReembedSourceReader.Parity parity = reader.parity(tenant, job.sourceCollection(), job.targetCollection(),
+        ReembedSourceReader.Parity parity = reader.parity(tenant, job.sourceCollection(), job.sourceCollectionId(), job.targetCollection(),
             job.jobId(), now.documentsMoved());
-        long tombstoned = reader.tombstonedDocuments(tenant, job.sourceCollection());
+        long tombstoned = reader.tombstonedDocuments(tenant, job.sourceCollection(), job.sourceCollectionId());
         if (parity.holds() && tombstoned == 0) {
             return null;
         }
@@ -711,7 +740,7 @@ public final class ReembedRunner {
         if (!job.forceDelete()) {
             return null;
         }
-        ReembedSourceReader.Residue residue = reader.residue(tenant, job.sourceCollection());
+        ReembedSourceReader.Residue residue = reader.residue(tenant, job.sourceCollection(), job.sourceCollectionId());
         return residue.satelliteRows() == 0 ? null : forceNoteOf(residue.describeSatellites());
     }
 

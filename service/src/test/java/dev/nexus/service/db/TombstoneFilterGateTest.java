@@ -272,6 +272,16 @@ class TombstoneFilterGateTest {
      * particular gate mechanism did.
      */
     private static final List<ExemptEntry> TOMBSTONE_EXEMPT = List.of(
+        new ExemptEntry("CatalogRepository.java", "buildUpdateDocumentQuery",
+            "nexus-p2m1x.35 (RDR-229 P4.1 step 4): a collection-moving update names deleted_at as its own value (.set(DELETED_AT, DELETED_AT)) so the catalog-044-2 owner trigger "
+            + "(UPDATE OF physical_collection, deleted_at) fires on a store without vectors-078-4, as completeMove's statement does; it resurrects nothing: the same statement's WHERE "
+            + "requires DELETED_AT.isNull(), so the value is the null it already is"),
+        new ExemptEntry("CatalogRepository.java", "importDocumentsBatch",
+            "nexus-p2m1x.35 (RDR-229 P4.1 step 4): the conflict arm names deleted_at as its own value (.set(DELETED_AT, DELETED_AT)) so the owner trigger of a store without "
+            + "vectors-078-4 fires when the arm moves the document's collection by id alone; the arm leaves a tombstone a tombstone (the value is the row's own)"),
+        new ExemptEntry("CatalogRepository.java", "doImportDocument",
+            "nexus-p2m1x.35 (RDR-229 P4.1 step 4): the single import's conflict arm names deleted_at as its own value, for the same owner-trigger reason as importDocumentsBatch; "
+            + "it leaves a tombstone a tombstone"),
         new ExemptEntry("CatalogRepository.java", "tombstonedStaleNoteRows",
             "nexus-bivz3.24: counting the TOMBSTONED stale note rows is the contract. The stale-note repair's census "
             + "reports them beside the live classes and never rewrites them (catalog-016 constrains only live rows, so "

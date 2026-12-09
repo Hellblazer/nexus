@@ -211,7 +211,6 @@ public final class CatalogRepository {
     private static final Field<String>  EX_DOC_CTYPE  = DSL.field("EXCLUDED.content_type", String.class);
     private static final Field<String>  EX_DOC_FPATH  = DSL.field("EXCLUDED.file_path",    String.class);
     private static final Field<String>  EX_DOC_CORPUS = DSL.field("EXCLUDED.corpus",       String.class);
-    private static final Field<String>  EX_DOC_PCOLL  = DSL.field("EXCLUDED.physical_collection", String.class);
     private static final Field<Integer> EX_DOC_CHUNKS = DSL.field("EXCLUDED.chunk_count",  Integer.class);
     private static final Field<String>  EX_DOC_HEAD   = DSL.field("EXCLUDED.head_hash",    String.class);
     // nexus-cefa1.2: EX_DOC_IDXAT (a hand-built Field<String> EXCLUDED shim) retired —
@@ -843,13 +842,13 @@ public final class CatalogRepository {
             guardDocumentIdentity(ctx, tenant, s(d, "tumbler"), sourceUriOf(d));
             var written = ctx.insertInto(CATALOG_DOCUMENTS,
                     CATALOG_DOCUMENTS.TENANT_ID, CATALOG_DOCUMENTS.TUMBLER, CATALOG_DOCUMENTS.TITLE, CATALOG_DOCUMENTS.AUTHOR, CATALOG_DOCUMENTS.YEAR,
-                    CATALOG_DOCUMENTS.CONTENT_TYPE, CATALOG_DOCUMENTS.FILE_PATH, CATALOG_DOCUMENTS.CORPUS, CATALOG_DOCUMENTS.PHYSICAL_COLLECTION, CATALOG_DOCUMENTS.PHYSICAL_COLLECTION_ID, CATALOG_DOCUMENTS.CHUNK_COUNT,
+                    CATALOG_DOCUMENTS.CONTENT_TYPE, CATALOG_DOCUMENTS.FILE_PATH, CATALOG_DOCUMENTS.CORPUS, CATALOG_DOCUMENTS.PHYSICAL_COLLECTION_ID, CATALOG_DOCUMENTS.CHUNK_COUNT,
                     CATALOG_DOCUMENTS.HEAD_HASH, CATALOG_DOCUMENTS.INDEXED_AT, F_DOC_META, CATALOG_DOCUMENTS.SOURCE_MTIME, CATALOG_DOCUMENTS.ALIAS_OF, CATALOG_DOCUMENTS.SOURCE_URI,
                     CATALOG_DOCUMENTS.BIB_YEAR, CATALOG_DOCUMENTS.BIB_AUTHORS, CATALOG_DOCUMENTS.BIB_VENUE, CATALOG_DOCUMENTS.BIB_CITATION_COUNT,
                     CATALOG_DOCUMENTS.BIB_SEMANTIC_SCHOLAR_ID, CATALOG_DOCUMENTS.BIB_OPENALEX_ID, CATALOG_DOCUMENTS.BIB_DOI, CATALOG_DOCUMENTS.BIB_ENRICHED_AT, CATALOG_DOCUMENTS.SENSITIVE)
                .values(tenant, s(d,"tumbler"), s(d,"title"), s(d,"author"), i(d,"year"),
                        nne(s(d,"content_type")), nne(s(d,"file_path")), nne(s(d,"corpus")),
-                       nne(s(d,"physical_collection")), DocumentCollectionRef.idOf(ctx, tenant, d), ni(i(d,"chunk_count"), 0),
+                       DocumentCollectionRef.idOf(ctx, tenant, d), ni(i(d,"chunk_count"), 0),
                        nne(s(d,"head_hash")), tsOrNull(s(d,"indexed_at")),
                        jsonbVal(metaJson),
                        nd(dbl(d,"source_mtime")), nne(s(d,"alias_of")), sourceUriOf(d),
@@ -866,7 +865,6 @@ public final class CatalogRepository {
                .set(CATALOG_DOCUMENTS.CONTENT_TYPE,  EX_DOC_CTYPE)
                .set(CATALOG_DOCUMENTS.FILE_PATH,  EX_DOC_FPATH)
                .set(CATALOG_DOCUMENTS.CORPUS, EX_DOC_CORPUS)
-               .set(CATALOG_DOCUMENTS.PHYSICAL_COLLECTION,  EX_DOC_PCOLL)
                .set(CATALOG_DOCUMENTS.PHYSICAL_COLLECTION_ID, DSL.excluded(CATALOG_DOCUMENTS.PHYSICAL_COLLECTION_ID))
                .set(CATALOG_DOCUMENTS.CHUNK_COUNT, EX_DOC_CHUNKS)
                .set(CATALOG_DOCUMENTS.HEAD_HASH,   EX_DOC_HEAD)
@@ -1225,7 +1223,7 @@ public final class CatalogRepository {
             String metaJson = jsonOrNull(fields.get("meta"));
             int inserted = ctx.insertInto(CATALOG_DOCUMENTS,
                     CATALOG_DOCUMENTS.TENANT_ID, CATALOG_DOCUMENTS.TUMBLER, CATALOG_DOCUMENTS.TITLE, CATALOG_DOCUMENTS.AUTHOR, CATALOG_DOCUMENTS.YEAR,
-                    CATALOG_DOCUMENTS.CONTENT_TYPE, CATALOG_DOCUMENTS.FILE_PATH, CATALOG_DOCUMENTS.CORPUS, CATALOG_DOCUMENTS.PHYSICAL_COLLECTION, CATALOG_DOCUMENTS.PHYSICAL_COLLECTION_ID, CATALOG_DOCUMENTS.CHUNK_COUNT,
+                    CATALOG_DOCUMENTS.CONTENT_TYPE, CATALOG_DOCUMENTS.FILE_PATH, CATALOG_DOCUMENTS.CORPUS, CATALOG_DOCUMENTS.PHYSICAL_COLLECTION_ID, CATALOG_DOCUMENTS.CHUNK_COUNT,
                     CATALOG_DOCUMENTS.HEAD_HASH, CATALOG_DOCUMENTS.INDEXED_AT, F_DOC_META, CATALOG_DOCUMENTS.SOURCE_MTIME, CATALOG_DOCUMENTS.ALIAS_OF, CATALOG_DOCUMENTS.SOURCE_URI,
                     CATALOG_DOCUMENTS.BIB_YEAR, CATALOG_DOCUMENTS.BIB_AUTHORS, CATALOG_DOCUMENTS.BIB_VENUE, CATALOG_DOCUMENTS.BIB_CITATION_COUNT,
                     CATALOG_DOCUMENTS.BIB_SEMANTIC_SCHOLAR_ID, CATALOG_DOCUMENTS.BIB_OPENALEX_ID, CATALOG_DOCUMENTS.BIB_DOI, CATALOG_DOCUMENTS.BIB_ENRICHED_AT,
@@ -1237,7 +1235,7 @@ public final class CatalogRepository {
                        nne(s(fields,"content_type", "")),
                        nne(s(fields,"file_path", "")),
                        nne(s(fields,"corpus", "")),
-                       nne(s(fields,"physical_collection", "")), DocumentCollectionRef.idOf(ctx, tenant, fields),
+                       DocumentCollectionRef.idOf(ctx, tenant, fields),
                        ni(i(fields,"chunk_count"), 0),
                        nne(s(fields,"head_hash", "")),
                        tsOrNull(s(fields,"indexed_at", "")),
@@ -1503,7 +1501,7 @@ public final class CatalogRepository {
                 final Map<String, Long> collectionIds = new HashMap<>();
                 var insert = ctx.insertInto(CATALOG_DOCUMENTS,
                         CATALOG_DOCUMENTS.TENANT_ID, CATALOG_DOCUMENTS.TUMBLER, CATALOG_DOCUMENTS.TITLE, CATALOG_DOCUMENTS.AUTHOR, CATALOG_DOCUMENTS.YEAR,
-                        CATALOG_DOCUMENTS.CONTENT_TYPE, CATALOG_DOCUMENTS.FILE_PATH, CATALOG_DOCUMENTS.CORPUS, CATALOG_DOCUMENTS.PHYSICAL_COLLECTION, CATALOG_DOCUMENTS.PHYSICAL_COLLECTION_ID, CATALOG_DOCUMENTS.CHUNK_COUNT,
+                        CATALOG_DOCUMENTS.CONTENT_TYPE, CATALOG_DOCUMENTS.FILE_PATH, CATALOG_DOCUMENTS.CORPUS, CATALOG_DOCUMENTS.PHYSICAL_COLLECTION_ID, CATALOG_DOCUMENTS.CHUNK_COUNT,
                         CATALOG_DOCUMENTS.HEAD_HASH, CATALOG_DOCUMENTS.INDEXED_AT, F_DOC_META, CATALOG_DOCUMENTS.SOURCE_MTIME, CATALOG_DOCUMENTS.ALIAS_OF, CATALOG_DOCUMENTS.SOURCE_URI,
                         CATALOG_DOCUMENTS.BIB_YEAR, CATALOG_DOCUMENTS.BIB_AUTHORS, CATALOG_DOCUMENTS.BIB_VENUE, CATALOG_DOCUMENTS.BIB_CITATION_COUNT,
                         CATALOG_DOCUMENTS.BIB_SEMANTIC_SCHOLAR_ID, CATALOG_DOCUMENTS.BIB_OPENALEX_ID, CATALOG_DOCUMENTS.BIB_DOI, CATALOG_DOCUMENTS.BIB_ENRICHED_AT,
@@ -1530,7 +1528,7 @@ public final class CatalogRepository {
                             nne(s(fields, "content_type", "")),
                             nne(s(fields, "file_path", "")),
                             nne(s(fields, "corpus", "")),
-                            nne(s(fields, "physical_collection", "")), DocumentCollectionRef.idOf(ctx, tenant, fields, collectionIds),
+                            DocumentCollectionRef.idOf(ctx, tenant, fields, collectionIds),
                             ni(i(fields, "chunk_count"), 0),
                             nne(s(fields, "head_hash", "")),
                             tsOrNull(s(fields, "indexed_at", "")),
@@ -2314,6 +2312,16 @@ public final class CatalogRepository {
             if (e.getValue() == null) continue;
             // Strip deleted_at — must not be settable via updateDocument
             if ("deleted_at".equals(e.getKey()) || DocumentCollectionRef.ID.equals(e.getKey())) continue;   // the id is stamped below, from the resolved row
+            // RDR-229 P4.1 step 4 drops catalog_documents.physical_collection: a move writes the id alone (the SET below, which replaces this placeholder), and the
+            // W-B trigger fills the name from it while the column exists. The placeholder keeps a move that names nothing else a statement to run.
+            if ("physical_collection".equals(e.getKey())) {
+                more = (more == null) ? step.set(CATALOG_DOCUMENTS.PHYSICAL_COLLECTION_ID, CatalogIdStamps.keepDocumentId(gate3))
+                                      : more.set(CATALOG_DOCUMENTS.PHYSICAL_COLLECTION_ID, CatalogIdStamps.keepDocumentId(gate3));
+                // the owner trigger of a store whose vectors-078-4 is not recorded is UPDATE OF physical_collection, deleted_at: a statement that names the id alone does not fire it, so
+                // the move names deleted_at too (unchanged: the WHERE says it is null), as completeMove does
+                more = more.set(CATALOG_DOCUMENTS.DELETED_AT, CATALOG_DOCUMENTS.DELETED_AT);
+                continue;
+            }
             // metadata is a jsonb column: callers pass it as an object (or JSON
             // string) under "meta"/"metadata". A bare set() of a Map fails with
             // "LinkedHashMap is not supported in dialect POSTGRES"; JSON-encode and
@@ -2404,8 +2412,8 @@ public final class CatalogRepository {
             more = more.set(CATALOG_DOCUMENTS.INDEXED_AT,
                              stampedIndexedAtOnHeadHashChange(String.valueOf(fields.get("head_hash"))));
         }
-        // RDR-229 P3.1: the id follows the name. A caller that moves the collection names it (the generic SET above
-        // wrote the name); every other update keeps the row's id, stamping a row the move has not reached.
+        // RDR-229 P3.1, P4.1 step 4: a caller that moves the collection writes the id alone (the loop above skips physical_collection; the W-B trigger fills the name while the
+        // column exists); every other update keeps the row's id, stamping a row the move has not reached.
         Object movedColl = fields.get("physical_collection");
         if (movedColl != null && !CatalogIdStamps.liveDocumentExists(ctx, tenant, target)) return null;   // unknown tumbler: no-op
         more = more.set(CATALOG_DOCUMENTS.PHYSICAL_COLLECTION_ID, movedColl != null
@@ -4453,14 +4461,21 @@ public final class CatalogRepository {
      * transaction commits (nexus-afkjy), so it cannot see a change made inside this transaction or one still in flight,
      * and this answer decides what {@code apply} rewrites.
      */
-    private static Map<String, String> contentTypesOf(DSLContext ctx, String tenant, java.util.Collection<String> names) {
+    static Map<String, String> contentTypesOf(DSLContext ctx, String tenant, java.util.Collection<String> names) {
         Map<String, String> out = new HashMap<>();
         List<String> all = new ArrayList<>(names);
         for (int i = 0; i < all.size(); i += 500) {
+            // RDR-229 P4.1 A5: one row per label, the live holder's (else the newest tombstone's): a tombstone can share a label once step 5
+            // swaps the key, and a map put of every row would keep whichever came last
+            var order = new ArrayList<org.jooq.OrderField<?>>();
+            order.add(CATALOG_COLLECTIONS.NAME.asc());
+            order.addAll(CollectionIdReads.liveFirst());
             for (var r : ctx.select(CATALOG_COLLECTIONS.NAME, CATALOG_COLLECTIONS.CONTENT_TYPE)
+                    .distinctOn(CATALOG_COLLECTIONS.NAME)
                     .from(CATALOG_COLLECTIONS)
                     .where(CATALOG_COLLECTIONS.TENANT_ID.eq(tenant)
                            .and(CATALOG_COLLECTIONS.NAME.in(all.subList(i, Math.min(i + 500, all.size())))))
+                    .orderBy(order)
                     .fetch()) {
                 out.put(r.value1(), r.value2());
             }
@@ -10043,12 +10058,12 @@ public final class CatalogRepository {
     }
 
     /**
-     * The registry row an upsert of {@code name} finds: the live row of the label, else the newest tombstone, as (embedding model, owner id,
-     * model version, lifecycle state, superseded_by_id, content type); {@code null} for no row. A row is a tombstone when its
+     * The registry row an upsert of {@code name} finds: the live row of the label, else the newest tombstone while the name key still stands (the revive
+     * arm re-registers it), as (embedding model, owner id, model version, lifecycle state, superseded_by_id, content type); {@code null} for no row. A row is a tombstone when its
      * {@code superseded_by_id} is set (RDR-229 P4.0 stage B: the text column {@code superseded_by} is not read).
      */
     static org.jooq.Record6<String, String, String, String, Long, String> existingRegistration(DSLContext ctx, String tenant, String name) {
-        return ctx.select(CATALOG_COLLECTIONS.EMBEDDING_MODEL, CATALOG_COLLECTIONS.OWNER_ID,
+        var found = ctx.select(CATALOG_COLLECTIONS.EMBEDDING_MODEL, CATALOG_COLLECTIONS.OWNER_ID,
                         CATALOG_COLLECTIONS.MODEL_VERSION, CATALOG_COLLECTIONS.LIFECYCLE_STATE,
                         CATALOG_COLLECTIONS.SUPERSEDED_BY_ID, CATALOG_COLLECTIONS.CONTENT_TYPE)
                 .from(CATALOG_COLLECTIONS)
@@ -10056,6 +10071,13 @@ public final class CatalogRepository {
                 .and(CATALOG_COLLECTIONS.NAME.eq(name))
                 .orderBy(CollectionIdReads.liveFirst()).limit(1)   // the live row of the label, else the newest tombstone
                 .fetchOne();
+        // Once the name key is gone (RDR-229 P4.1 step 5) a label that only a tombstone holds is no row to re-register: the upsert writes a new live row of the
+        // model and dimension the request asks for (resolveNewRowModel), not an insert that keeps the tombstone's model and a NULL dimension. Whether a tombstone
+        // that still has content lets it is LabelReuseGuard's, asked by the caller (upsertCollectionTxn) with the request in hand.
+        if (found != null && found.value5() != null && !CollectionMint.nameKeyExists(ctx)) {
+            return null;
+        }
+        return found;
     }
 
     private void upsertCollectionTxn(String tenant, Map<String, Object> coll, boolean clientRoute, String[] tuple) {
@@ -10144,6 +10166,9 @@ public final class CatalogRepository {
                 // exactly like effectiveModel above.
                 lifecycleState = "live";
             } else {
+                if (nne(s(coll, "superseded_by")).isEmpty()) {
+                    LabelReuseGuard.requireReusable(ctx, tenant, name, gate3);   // ask p41-label-reuse-scope: refused before the new row's own checks; a tombstone registration is exempt
+                }
                 if (clientRoute) {
                     CollectionRegistration.requireClientNameNotQuarantine(name);
                     // RDR-229 P3.6: the label rule, on a NEW user-supplied label only (an existing row re-registers
@@ -10271,6 +10296,9 @@ public final class CatalogRepository {
             // the INSERT, in every branch (live, revived, new), on a new statement snapshot: a rename-away that landed between the read above and the
             // INSERT turns it into a fresh registration, and the row's own id is then visible to the check. The exception rolls the INSERT back.
             LabelReserved.requireFree(ctx, tenant, name);
+            if (fresh && requestedSupersededBy.isEmpty()) {
+                LabelReuseGuard.requireReusable(ctx, tenant, name, gate3);   // ask p41-label-reuse-scope: a live row retired with content since the read above is seen here
+            }
             if (!requestedSupersededBy.isEmpty() && fresh) {
                 CollectionTombstones.stampTombstone(ctx, tenant, name, requestedSupersededBy);
             }
@@ -10302,13 +10330,25 @@ public final class CatalogRepository {
      * row read: {@link #collRow}'s 9 keys plus {@code lifecycle_state} (10, RDR-229 P2.5).
      */
     public Map<String, Object> getCollection(String tenant, String name) {
+        return collectionRow(tenant, CATALOG_COLLECTIONS.NAME.eq(name));
+    }
+
+    /**
+     * {@link #getCollection} of the registry row {@code id}, retired or not (RDR-229 P4.1 A5): a caller that holds the id (a re-embed job's source) must
+     * not resolve its label, which a new live row can bear once step 5 lets a registration reuse it. Null when no row has the id.
+     */
+    public Map<String, Object> getCollectionById(String tenant, long id) {
+        return collectionRow(tenant, CATALOG_COLLECTIONS.COLLECTION_ID.eq(id));
+    }
+
+    private Map<String, Object> collectionRow(String tenant, Condition match) {
         return tenantScope.withTenant(tenant, ctx -> {
             var r = ctx.select(CATALOG_COLLECTIONS.NAME, CATALOG_COLLECTIONS.CONTENT_TYPE, CATALOG_COLLECTIONS.OWNER_ID, CATALOG_COLLECTIONS.EMBEDDING_MODEL, CATALOG_COLLECTIONS.MODEL_VERSION,
                                CATALOG_COLLECTIONS.DISPLAY_NAME,
                                CollectionIdReads.successor(gate3), F_COL_SUPAT, F_COL_CRTAT,
                                CATALOG_COLLECTIONS.ASPECTS_ENABLED, CATALOG_COLLECTIONS.COLLECTION_ID,
                                CATALOG_COLLECTIONS.SUPERSEDED_BY_ID)
-                       .from(CATALOG_COLLECTIONS).where(CATALOG_COLLECTIONS.NAME.eq(name))
+                       .from(CATALOG_COLLECTIONS).where(match)
                        .orderBy(CollectionIdReads.liveFirst()).limit(1).fetchOne();
             return r != null ? collRowWithAspects(r.value1(), r.value2(), r.value3(), r.value4(), r.value5(),
                                         r.value6(), r.value7(), r.value8(), r.value9(), r.value10(),
@@ -10531,6 +10571,15 @@ public final class CatalogRepository {
         return deleteCollection(tenant, name, keepQuarantine, collectionId, true);
     }
 
+    /**
+     * The re-embed runner's delete of its source, by the {@code source_collection_id} its job row carries (RDR-229 P4.1 A5). The source is superseded
+     * by then, and from step 5 its label can be a new live collection's: the delete takes the row of that id, retired or not, and nothing the label's
+     * holder owns. Not refused for the job it belongs to ({@code refuseWhenBusy} false), as {@link #deleteCollection(String, String)} was.
+     */
+    public Map<String, Integer> deleteJobSourceById(String tenant, String name, long sourceCollectionId) {
+        return deleteCollection(tenant, name, false, sourceCollectionId, false);
+    }
+
     /** What a delete of {@code label} (or of the id the route boundary resolved to it) would do: see {@link CollectionDeletes}. */
     public CollectionDeletes.Verdict deleteVerdict(String tenant, String label, Long resolvedId) {
         return CollectionDeletes.verdict(tenantScope, tenant, label, resolvedId);
@@ -10603,6 +10652,14 @@ public final class CatalogRepository {
     private record DeleteOutcome(Map<String, Integer> counts, List<String> unregisteredSiblings,
                                  List<String> retiredRemoved) {}
 
+    /** The id of the live row that bears {@code name} when it is not {@code id}, else null: the label is then another collection's. */
+    static Long otherLiveHolder(DSLContext ctx, String tenant, String name, Long id) {
+        return ctx.select(CATALOG_COLLECTIONS.COLLECTION_ID).from(CATALOG_COLLECTIONS)
+            .where(CATALOG_COLLECTIONS.TENANT_ID.eq(tenant)).and(CATALOG_COLLECTIONS.NAME.eq(name))
+            .and(RegistryLive.ofRegistry()).and(CATALOG_COLLECTIONS.COLLECTION_ID.ne(id))
+            .orderBy(CATALOG_COLLECTIONS.COLLECTION_ID.desc()).limit(1).fetchOne(CATALOG_COLLECTIONS.COLLECTION_ID);
+    }
+
     private DeleteOutcome deleteCollectionTxn(String tenant, String name, boolean keepQuarantine, Long onlyId, boolean refuseWhenBusy) {
         // nexus-wbfpw.66: DELETEs catalog_document_chunks rows (step 1b, and the fk-001 cascade of
         // step 6), which fires vectors-021-3's chunk-locking trigger; whole transaction retried on 40P01.
@@ -10626,7 +10683,16 @@ public final class CatalogRepository {
             // go with it, in this transaction. FIRST statement of the purge: the tuple row locks come before the
             // document_aspects delete at step 5 (the claim-fenced aspect write's own order). Deliberately not in
             // `counts`: the response's key set is a wire contract and the purge reports what it always did.
-            if (!scope.matchesNothing()) { AspectTaskRefs.deleteNaming(ctx, tenant, name); CollectionDeleteFence.lockForDelete(ctx, tenant, name, scope, keepQuarantine, onlyId, refuseWhenBusy, gate3); }
+            // RDR-229 P4.1 A5: a delete by id of a retired row whose label a new live row bears: the aspect tasks that name the label and the untagged rows of
+            // quarantine-<label> are found by the label alone, so they are the holder's, not this row's. They are left, and counted (the retired row's leftovers
+            // are orphaned and harmless).
+            Long otherHolder = scope.matchesNothing() || onlyId == null ? null : otherLiveHolder(ctx, tenant, name, scope.id());
+            if (otherHolder != null) {
+                log.info("event=reembed_source_delete_label_reused tenant={} label={} deleted_id={} live_holder_id={} aspect_tasks_skipped={} untagged_quarantine_rows_skipped={}",
+                    tenant, name, scope.id(), otherHolder, AspectTaskRefs.countNaming(ctx, tenant, name),
+                    QuarantineOrigin.untaggedByLabelRows(ctx, tenant, name, gate3, scope.id()));
+            }
+            if (!scope.matchesNothing()) { if (otherHolder == null) { AspectTaskRefs.deleteNaming(ctx, tenant, name); } CollectionDeleteFence.lockForDelete(ctx, tenant, name, scope, keepQuarantine, onlyId, refuseWhenBusy, gate3); }
 
             Map<String, Integer> counts = new LinkedHashMap<>();
             List<String> unregisteredSiblings = new ArrayList<>();
@@ -10671,7 +10737,7 @@ public final class CatalogRepository {
                 //     Without this the sibling was stranded: nothing expires rows whose origin is gone.
                 //     keepQuarantine: a caller that re-registers the same name at once (reindex) keeps them.
                 Map<String, Integer> fromSiblings = keepQuarantine || scope.matchesNothing()
-                    ? Map.of() : QuarantineOrigin.deleteRowsOf(ctx, tenant, name, gate3);
+                    ? Map.of() : QuarantineOrigin.deleteRowsOf(ctx, tenant, name, gate3, scope.id(), otherHolder == null);
                 counts.put("quarantine_chunks", fromSiblings.values().stream().mapToInt(Integer::intValue).sum());
                 for (String sibling : fromSiblings.keySet()) {
                     if (!collectionHoldsContent(ctx, tenant, sibling)) {
@@ -10755,15 +10821,16 @@ public final class CatalogRepository {
             //    Skipped under keepQuarantine: that flag means the caller re-registers the SAME name straight away
             //    (nx collection reindex), so the tombstones naming it still name a live successor and are the
             //    redirect that `nx collection info A` and the client's superseded-write refusal read.
-            List<String> retiredRemoved = keepQuarantine || scope.matchesNothing()
-                ? List.of() : retiredPredecessorsOf(ctx, tenant, name);
+            //    From P4.1 step 5 a tombstone and a live row can share a label, so the walk and the delete are by registry id, never by label
+            //    (nexus-p2m1x.35, bob's C1; linda's A5 census items 19 and 20): the successor's id is the row this delete takes.
+            Long rowId = scope.scopedById() ? scope.id() : lockedId;   // the one row to delete, when the delete knows it
+            Long rootId = scope.matchesNothing() ? null : rowId != null ? rowId
+                : ctx.select(CollectionIdReads.idOfLabel(tenant, name)).fetchOne(0, Long.class);
+            List<RetiredRow> retiredRemoved = keepQuarantine || scope.matchesNothing() || rootId == null
+                ? List.of() : retiredPredecessorsOf(ctx, tenant, rootId);
             // 7. registry row LAST (RESTRICT children are now gone), with the retired predecessors of step 8, in one
             //    delete. RDR-229 P3.1 (R7): a survivor that still names one of these rows (a predecessor that holds
             //    content, or one kept under keepQuarantine) is repaired first, in this transaction.
-            Long rowId = scope.scopedById() ? scope.id() : lockedId;   // the one row to delete, when the delete knows it
-            List<String> registryRows = new ArrayList<>(retiredRemoved.size() + 1);
-            registryRows.add(name);
-            registryRows.addAll(retiredRemoved);
             //    catalog-051-2 (RDR-229): an unsuperseded, non-quarantine code/docs/rdr row holds a tuple that may have kept a slug
             //    collection's owner off it; read the row before it goes and re-derive those slug rows after.
             var freed = ctx.select(CATALOG_COLLECTIONS.CONTENT_TYPE, CATALOG_COLLECTIONS.OWNER_ID,
@@ -10774,13 +10841,12 @@ public final class CatalogRepository {
                 .and(CATALOG_COLLECTIONS.LIFECYCLE_STATE.ne("quarantine"))
                 .and(CatalogIdOnly.live())
                 .fetchOne();
-            counts.put("catalog_collections", scope.matchesNothing() ? 0 : rowId != null
-                ? CollectionTombstones.deleteRegistryRowById(ctx, tenant, name, rowId, retiredRemoved, gate3)
-                : CollectionTombstones.deleteRegistryRows(ctx, tenant, registryRows, gate3) - retiredRemoved.size());
+            counts.put("catalog_collections", rootId == null ? 0
+                : CollectionTombstones.deleteRegistryRowById(ctx, tenant, name, rootId, retiredRemoved.stream().map(RetiredRow::id).toList(), gate3));
             if (freed != null) {
                 rederiveOwnersHeldBack(ctx, tenant, freed.value1(), freed.value2(), freed.value3(), freed.value4());
             }
-            return new DeleteOutcome(counts, unregisteredSiblings, retiredRemoved);
+            return new DeleteOutcome(counts, unregisteredSiblings, retiredRemoved.stream().map(RetiredRow::name).toList());
         });
     }
 
@@ -10792,31 +10858,43 @@ public final class CatalogRepository {
      * chunks) or whose rows sit in quarantine is the data's only home and stays, and so does everything that names
      * it. Each pass lists at least one new row or ends, so the loop terminates, a cycle included.
      */
-    private List<String> retiredPredecessorsOf(DSLContext ctx, String tenant, String successor) {
-        // RDR-229 P3.1: names only; the caller deletes them with the successor in one statement (a chain of
+    private List<RetiredRow> retiredPredecessorsOf(DSLContext ctx, String tenant, long successorId) {
+        // RDR-229 P3.1: the rows only; the caller deletes them with the successor in one statement (a chain of
         // tombstones needs no leaf-first order, and survivors are repaired first, CollectionTombstones).
-        List<String> all = new ArrayList<>();
-        List<String> frontier = List.of(successor);
+        // P4.1 step 5 (nexus-p2m1x.35): by id. A retired row names its successor by id, a tombstone's label can be a live row's too, and
+        // the content check reads that tombstone's own rows, not those of the live row that took its label.
+        List<RetiredRow> all = new ArrayList<>();
+        java.util.Set<Long> seen = new java.util.HashSet<>();
+        seen.add(successorId);
+        List<Long> frontier = List.of(successorId);
         while (!frontier.isEmpty()) {
-            List<String> removed = new ArrayList<>();
-            for (String retired : ctx.select(CATALOG_COLLECTIONS.NAME).from(CATALOG_COLLECTIONS)
+            List<Long> removed = new ArrayList<>();
+            for (var retired : ctx.select(CATALOG_COLLECTIONS.COLLECTION_ID, CATALOG_COLLECTIONS.NAME).from(CATALOG_COLLECTIONS)
                     .where(CATALOG_COLLECTIONS.TENANT_ID.eq(tenant))
-                    .and(CatalogIdOnly.idIn(tenant, CATALOG_COLLECTIONS.SUPERSEDED_BY_ID, frontier))
-                    .fetch(CATALOG_COLLECTIONS.NAME)) {
-                // not yet deleted, so a cycle (A names B names A) must be cut here: a name seen once is not walked again
-                if (retired.equals(successor) || all.contains(retired) || removed.contains(retired)) {
+                    .and(CATALOG_COLLECTIONS.SUPERSEDED_BY_ID.in(frontier))
+                    .fetch()) {
+                long id = retired.value1();
+                // not yet deleted, so a cycle (A names B names A) must be cut here: a row seen once is not walked again
+                if (!seen.add(id)) {
                     continue;
                 }
-                if (collectionHoldsContent(ctx, tenant, retired) || QuarantineOrigin.holdsRowsOf(ctx, tenant, retired, gate3)) {
+                String label = retired.value2();
+                boolean liveHoldsLabel = ctx.fetchExists(ctx.selectOne().from(CATALOG_COLLECTIONS)
+                    .where(CATALOG_COLLECTIONS.TENANT_ID.eq(tenant)).and(CATALOG_COLLECTIONS.NAME.eq(label)).and(CatalogIdOnly.live()));
+                if (collectionHoldsContentById(ctx, tenant, id, label, !liveHoldsLabel)
+                        || QuarantineOrigin.holdsRowsOf(ctx, tenant, label, gate3)) {
                     continue;
                 }
-                removed.add(retired);
+                removed.add(id);
+                all.add(new RetiredRow(id, label));
             }
-            all.addAll(removed);
             frontier = removed;
         }
         return all;
     }
+
+    /** A retired registry row the delete of its successor takes with it: its id and the label the cache is evicted under. */
+    private record RetiredRow(long id, String name) { }
 
     private static final String TUMBLER_SHAPED_OWNER = "^[0-9]+(-[0-9]+)*$";
 
@@ -10838,6 +10916,10 @@ public final class CatalogRepository {
            .set(CATALOG_COLLECTIONS.SUPERSEDED_BY_ID, CatalogIdStamps.keepSupersededId(RegistryIdOnly.now(ctx)))
            .where(CATALOG_COLLECTIONS.TENANT_ID.eq(tenant))
            .and(CATALOG_COLLECTIONS.NAME.eq(name))
+           // the one row the label resolves to: the live row, else the newest tombstone (a target retired between the caller's live check and this write
+           // still takes the id keep, above). From step 5 a tombstone can bear the label of a live row, and it is not rewritten then
+           // (nexus-p2m1x.35, linda's A5 census items 8 and 21).
+           .and(CATALOG_COLLECTIONS.COLLECTION_ID.eq(CollectionIdReads.idOfLabel(tenant, name)))
            .execute();
     }
 
@@ -11664,6 +11746,24 @@ public final class CatalogRepository {
         return AspectTaskRefs.countNaming(ctx, tenant, name) > 0;
     }
 
+    /**
+     * {@link #collectionHoldsContent} for the registry row {@code id}: the rows of THAT row, not of whichever row its label resolves to. From
+     * step 5 a tombstone and a live row share a label, and the label's content is the live row's. {@code labelResolvesHere} says whether
+     * {@code label} resolves to this row (it is the live row, or no live row bears the label); only then does an aspects task naming the label count
+     * as this row's content, for a task names a label.
+     */
+    private boolean collectionHoldsContentById(DSLContext ctx, String tenant, long id, String label, boolean labelResolvesHere) {
+        for (CollectionScopedTable t : COLLECTION_SCOPED_TABLES) {
+            if (AUDIT_ONLY_TABLES.contains(t.countKey())) {
+                continue;
+            }
+            if (ctx.fetchExists(ctx.selectOne().from(t.table()).where(t.collectionId().eq(id)))) {
+                return true;
+            }
+        }
+        return labelResolvesHere && AspectTaskRefs.countNaming(ctx, tenant, label) > 0;
+    }
+
     /** The source_uri column of a collection-scoped table that carries one, else null. */
     private static Field<String> noteUriColumn(CollectionScopedTable t) {
         if (t.table() == CATALOG_DOCUMENTS) return CATALOG_DOCUMENTS.SOURCE_URI;
@@ -12372,15 +12472,22 @@ public final class CatalogRepository {
                 .from(CATALOG_COLLECTIONS)
                 .fetch();
             java.util.Set<String> registered = new java.util.HashSet<>();
+            java.util.Set<String> liveLabels = new java.util.HashSet<>();   // labels a live row bears: a tombstone of one does not own the label
             for (var r : nameAndState) {
                 registered.add(r.value1());
+                if (r.value3() == null || r.value3().isEmpty()) {
+                    liveLabels.add(r.value1());
+                }
             }
             List<SweptRow> out = new ArrayList<>(nameAndState.size());
             for (var r : nameAndState) {
                 String name = r.value1();
                 String lifecycleState = r.value2();
                 String supersededBy = r.value3();
-                boolean holdsContent = collectionHoldsContent(ctx, tenant, name);
+                // by the row's own id (nexus-p2m1x.35, linda's A5 census items 16 to 18): from step 5 a tombstone and a live row share a label
+                long rowId = r.value4();
+                boolean holdsContent = collectionHoldsContentById(ctx, tenant, rowId, name,
+                    supersededBy == null || supersededBy.isEmpty() || !liveLabels.contains(name));
                 if (!holdsContent && QuarantineOrigin.holdsRowsOf(ctx, tenant, name, java.util.Optional.ofNullable(lifecycleState), gate3)) {
                     // nexus-wbfpw.71: an ORIGIN whose chunks all sit in quarantine holds no content of its own,
                     // so the ghost branch below would delete its registry row and leave those rows with no live
@@ -12407,7 +12514,7 @@ public final class CatalogRepository {
                     // name (gc_quarantine_orphans keys its row to the origin), so a sibling
                     // ever expired from would otherwise never read as empty again.
                     if (!dryRun) {
-                        CollectionTombstones.deleteRegistryRows(ctx, tenant, List.of(name), gate3);
+                        CollectionTombstones.deleteRegistryRowsByIds(ctx, tenant, List.of(rowId), gate3);
                     }
                     out.add(new SweptRow(name, SweepDisposition.DELETED));
                 } else if ("quarantine".equals(lifecycleState)) {
@@ -12436,7 +12543,7 @@ public final class CatalogRepository {
                             ctx.update(CATALOG_COLLECTIONS)
                                .set(CATALOG_COLLECTIONS.LIFECYCLE_STATE, "dormant")
                                .set(CATALOG_COLLECTIONS.SUPERSEDED_BY_ID, CatalogIdStamps.keepSupersededId(RegistryIdOnly.now(ctx)))
-                               .where(CATALOG_COLLECTIONS.NAME.eq(name))
+                               .where(CATALOG_COLLECTIONS.TENANT_ID.eq(tenant)).and(CATALOG_COLLECTIONS.COLLECTION_ID.eq(rowId))
                                .execute();
                         }
                         out.add(new SweptRow(name, SweepDisposition.MARKED_DORMANT));
@@ -12454,7 +12561,7 @@ public final class CatalogRepository {
                                 update.set(CATALOG_COLLECTIONS.DIMENSION,
                                     DSL.coalesce(CATALOG_COLLECTIONS.DIMENSION, storedDims.get(0)));
                             }
-                            update.where(CATALOG_COLLECTIONS.NAME.eq(name)).execute();
+                            update.where(CATALOG_COLLECTIONS.TENANT_ID.eq(tenant)).and(CATALOG_COLLECTIONS.COLLECTION_ID.eq(rowId)).execute();
                         }
                         out.add(new SweptRow(name, SweepDisposition.PROMOTED_LIVE));
                     } else {
@@ -13247,7 +13354,7 @@ public final class CatalogRepository {
                 deduped.add(d);
             }
 
-            final int cols = 26; // 25 columns plus the physical_collection_id bind (RDR-229 P3.1)
+            final int cols = 25; // 24 columns plus the physical_collection_id bind (RDR-229 P3.1; physical_collection is no longer written, P4.1 step 4)
             // RDR-229 P3.1: every row's collection is resolved, and an unregistered one refused (typed, 422), before the
             // first INSERT of the batch.
             final Map<String, Long> collectionIds = new HashMap<>();
@@ -13257,7 +13364,7 @@ public final class CatalogRepository {
                 var batch = deduped.subList(start, Math.min(start + chunkSize, deduped.size()));
                 var insert = ctx.insertInto(CATALOG_DOCUMENTS,
                         CATALOG_DOCUMENTS.TENANT_ID, CATALOG_DOCUMENTS.TUMBLER, CATALOG_DOCUMENTS.TITLE, CATALOG_DOCUMENTS.AUTHOR, CATALOG_DOCUMENTS.YEAR,
-                        CATALOG_DOCUMENTS.CONTENT_TYPE, CATALOG_DOCUMENTS.FILE_PATH, CATALOG_DOCUMENTS.CORPUS, CATALOG_DOCUMENTS.PHYSICAL_COLLECTION, CATALOG_DOCUMENTS.PHYSICAL_COLLECTION_ID, CATALOG_DOCUMENTS.CHUNK_COUNT,
+                        CATALOG_DOCUMENTS.CONTENT_TYPE, CATALOG_DOCUMENTS.FILE_PATH, CATALOG_DOCUMENTS.CORPUS, CATALOG_DOCUMENTS.PHYSICAL_COLLECTION_ID, CATALOG_DOCUMENTS.CHUNK_COUNT,
                         CATALOG_DOCUMENTS.HEAD_HASH, CATALOG_DOCUMENTS.INDEXED_AT, F_DOC_META, CATALOG_DOCUMENTS.SOURCE_MTIME, CATALOG_DOCUMENTS.ALIAS_OF, CATALOG_DOCUMENTS.SOURCE_URI,
                         CATALOG_DOCUMENTS.BIB_YEAR, CATALOG_DOCUMENTS.BIB_AUTHORS, CATALOG_DOCUMENTS.BIB_VENUE, CATALOG_DOCUMENTS.BIB_CITATION_COUNT,
                         CATALOG_DOCUMENTS.BIB_SEMANTIC_SCHOLAR_ID, CATALOG_DOCUMENTS.BIB_OPENALEX_ID, CATALOG_DOCUMENTS.BIB_DOI, CATALOG_DOCUMENTS.BIB_ENRICHED_AT, CATALOG_DOCUMENTS.SENSITIVE);
@@ -13267,7 +13374,7 @@ public final class CatalogRepository {
                     guardDocumentIdentity(ctx, tenant, s(d, "tumbler"), sourceUriOf(d));
                     insert = insert.values(tenant, s(d,"tumbler"), s(d,"title"), s(d,"author"), i(d,"year"),
                             nne(s(d,"content_type")), nne(s(d,"file_path")), nne(s(d,"corpus")),
-                            nne(s(d,"physical_collection")), DocumentCollectionRef.idOf(ctx, tenant, d, collectionIds), ni(i(d,"chunk_count"), 0),
+                            DocumentCollectionRef.idOf(ctx, tenant, d, collectionIds), ni(i(d,"chunk_count"), 0),
                             nne(s(d,"head_hash")), tsOrNull(s(d,"indexed_at")),
                             jsonbVal(metaJson),
                             nd(dbl(d,"source_mtime")), nne(s(d,"alias_of")), sourceUriOf(d),
@@ -13285,8 +13392,8 @@ public final class CatalogRepository {
                       .set(CATALOG_DOCUMENTS.CONTENT_TYPE,  EX_DOC_CTYPE)
                       .set(CATALOG_DOCUMENTS.FILE_PATH,  EX_DOC_FPATH)
                       .set(CATALOG_DOCUMENTS.CORPUS, EX_DOC_CORPUS)
-                      .set(CATALOG_DOCUMENTS.PHYSICAL_COLLECTION,  EX_DOC_PCOLL)
                .set(CATALOG_DOCUMENTS.PHYSICAL_COLLECTION_ID, DSL.excluded(CATALOG_DOCUMENTS.PHYSICAL_COLLECTION_ID))
+               .set(CATALOG_DOCUMENTS.DELETED_AT, CATALOG_DOCUMENTS.DELETED_AT)   // names deleted_at: the owner trigger of a store without vectors-078-4 is UPDATE OF physical_collection, deleted_at; unchanged value
                       .set(CATALOG_DOCUMENTS.CHUNK_COUNT, EX_DOC_CHUNKS)
                       .set(CATALOG_DOCUMENTS.HEAD_HASH,   EX_DOC_HEAD)
                       .set(CATALOG_DOCUMENTS.INDEXED_AT,  DSL.excluded(CATALOG_DOCUMENTS.INDEXED_AT))
@@ -13335,13 +13442,13 @@ public final class CatalogRepository {
             guardDocumentIdentity(ctx, tenant, s(d, "tumbler"), sourceUriOf(d));
             var written = ctx.insertInto(CATALOG_DOCUMENTS,
                     CATALOG_DOCUMENTS.TENANT_ID, CATALOG_DOCUMENTS.TUMBLER, CATALOG_DOCUMENTS.TITLE, CATALOG_DOCUMENTS.AUTHOR, CATALOG_DOCUMENTS.YEAR,
-                    CATALOG_DOCUMENTS.CONTENT_TYPE, CATALOG_DOCUMENTS.FILE_PATH, CATALOG_DOCUMENTS.CORPUS, CATALOG_DOCUMENTS.PHYSICAL_COLLECTION, CATALOG_DOCUMENTS.PHYSICAL_COLLECTION_ID, CATALOG_DOCUMENTS.CHUNK_COUNT,
+                    CATALOG_DOCUMENTS.CONTENT_TYPE, CATALOG_DOCUMENTS.FILE_PATH, CATALOG_DOCUMENTS.CORPUS, CATALOG_DOCUMENTS.PHYSICAL_COLLECTION_ID, CATALOG_DOCUMENTS.CHUNK_COUNT,
                     CATALOG_DOCUMENTS.HEAD_HASH, CATALOG_DOCUMENTS.INDEXED_AT, F_DOC_META, CATALOG_DOCUMENTS.SOURCE_MTIME, CATALOG_DOCUMENTS.ALIAS_OF, CATALOG_DOCUMENTS.SOURCE_URI,
                     CATALOG_DOCUMENTS.BIB_YEAR, CATALOG_DOCUMENTS.BIB_AUTHORS, CATALOG_DOCUMENTS.BIB_VENUE, CATALOG_DOCUMENTS.BIB_CITATION_COUNT,
                     CATALOG_DOCUMENTS.BIB_SEMANTIC_SCHOLAR_ID, CATALOG_DOCUMENTS.BIB_OPENALEX_ID, CATALOG_DOCUMENTS.BIB_DOI, CATALOG_DOCUMENTS.BIB_ENRICHED_AT, CATALOG_DOCUMENTS.SENSITIVE)
                .values(tenant, s(d,"tumbler"), s(d,"title"), s(d,"author"), i(d,"year"),
                        nne(s(d,"content_type")), nne(s(d,"file_path")), nne(s(d,"corpus")),
-                       nne(s(d,"physical_collection")), DocumentCollectionRef.idOf(ctx, tenant, d), ni(i(d,"chunk_count"), 0),
+                       DocumentCollectionRef.idOf(ctx, tenant, d), ni(i(d,"chunk_count"), 0),
                        nne(s(d,"head_hash")), tsOrNull(s(d,"indexed_at")),
                        jsonbVal(metaJson),
                        nd(dbl(d,"source_mtime")), nne(s(d,"alias_of")), sourceUriOf(d),
@@ -13358,8 +13465,8 @@ public final class CatalogRepository {
                .set(CATALOG_DOCUMENTS.CONTENT_TYPE,  EX_DOC_CTYPE)
                .set(CATALOG_DOCUMENTS.FILE_PATH,  EX_DOC_FPATH)
                .set(CATALOG_DOCUMENTS.CORPUS, EX_DOC_CORPUS)
-               .set(CATALOG_DOCUMENTS.PHYSICAL_COLLECTION,  EX_DOC_PCOLL)
                .set(CATALOG_DOCUMENTS.PHYSICAL_COLLECTION_ID, DSL.excluded(CATALOG_DOCUMENTS.PHYSICAL_COLLECTION_ID))
+               .set(CATALOG_DOCUMENTS.DELETED_AT, CATALOG_DOCUMENTS.DELETED_AT)   // names deleted_at: the owner trigger of a store without vectors-078-4 is UPDATE OF physical_collection, deleted_at; unchanged value
                .set(CATALOG_DOCUMENTS.CHUNK_COUNT, EX_DOC_CHUNKS)
                .set(CATALOG_DOCUMENTS.HEAD_HASH,   EX_DOC_HEAD)
                .set(CATALOG_DOCUMENTS.INDEXED_AT,  DSL.excluded(CATALOG_DOCUMENTS.INDEXED_AT))
@@ -13737,33 +13844,54 @@ public final class CatalogRepository {
         if (rows == null || rows.isEmpty()) return new ImportCollectionsResult(0, List.of(), List.of());
         var freshRows = new java.util.concurrent.atomic.AtomicReference<List<Map<String, Object>>>(List.of());
         return CollectionMint.refusingRace(tenantScope, tenant, () -> tenantScope.withTenant(tenant, ctx -> {
+            lockCollectionImport(ctx, tenant);
             var refusals = new ImportLabelRefusals();
             for (var coll : rows) CollectionMint.refuseSuppliedId(coll);
+            // RDR-229 P4.1 step 5 (restore-ids, A5): once the registry is id-only a tombstone and a live row may share a label, so the collapse is by (label, state) and a label
+            // sent twice in one state is refused by name (the wire carries no id to tell the two apart). Before step 5 a label is one row, and the last occurrence wins as before.
+            final boolean idOnly = RegistryIdOnly.now(ctx);
             var unique = new java.util.LinkedHashMap<String, Map<String, Object>>(rows.size());
-            for (var coll : rows) unique.put(s(coll, "name"), coll);
+            var stateCount = new java.util.HashMap<String, Integer>();
+            for (var coll : rows) {
+                String key = idOnly ? s(coll, "name") + "\u0000" + (isTombstoneRow(coll) ? "t" : "l") : s(coll, "name");
+                unique.put(key, coll);
+                stateCount.merge(key, 1, Integer::sum);
+            }
+            if (idOnly) {
+                for (var e : stateCount.entrySet()) {
+                    if (e.getValue() > 1) {
+                        String label = e.getKey().substring(0, e.getKey().indexOf('\u0000'));
+                        refusals.refuseDuplicate(label, e.getKey().endsWith("\u0000t"), "the file sends " + e.getValue()
+                            + " of this label and state; the import cannot tell them apart without an id");
+                    }
+                }
+            }
+            // a row is refused for its label (the rules below) or, after step 5, for its (label, state) alone: a duplicated state does not refuse the label's other state
+            final java.util.function.Predicate<Map<String, Object>> refusedRow = c -> refusals.refuses(s(c, "name")) || (idOnly && refusals.refusesState(existenceKey(true, c)));
             // RDR-229 P3.6 and item 10: a NUL or a lone surrogate cannot be bound into the lookups below (a database
             // error, not a 400); the row is refused, the batch goes on.
             List<Map<String, Object>> deduped = List.copyOf(
-                refusals.keepStorable(List.copyOf(unique.values()), c -> s(c, "name")));
+                refusals.keepStorable(unique.values().stream().filter(c -> !refusedRow.test(c)).toList(), c -> s(c, "name")));
 
             // RDR-229 P2.5 (review S-import): the model_version and lifecycle_state checks judge a row that will be
             // INSERTed. A name already registered is a no-op (ON CONFLICT DO NOTHING), so it is left out here and
             // never reaches them: re-importing an existing legacy row with a blank version is not a 400. One SELECT
             // of the existing names for the whole batch.
-            Set<String> existing = existingCollectionNames(ctx, tenant,
-                deduped.stream().map(c -> s(c, "name")).toList());
+            Set<String> existing = idOnly
+                ? existingRowsByState(ctx, tenant, deduped, refusals)
+                : existingCollectionNames(ctx, tenant, deduped.stream().map(c -> s(c, "name")).toList());
             // RDR-229 P3.6 and item 10: the label rule an import applies (the shape and not_reserved) to a NEW row, which
             // is refused alone, never the minted-form clause (an import carries another install's labels, engine-minted ones included) and never
             // an existing row (skipped here). A row refused for its label is judged by no later check.
             List<Map<String, Object>> shaped = refusals.keepImportable(
-                deduped.stream().filter(c -> !existing.contains(s(c, "name"))).toList(), c -> s(c, "name"));
+                deduped.stream().filter(c -> !refusedRow.test(c) && !existing.contains(existenceKey(idOnly, c))).toList(), c -> s(c, "name"));
             // nexus-3fsyx: validate the WHOLE deduped batch before any chunk's INSERT
             // executes, mirroring doImportCollection's single-row guard -- a row with no
             // content_type refuses the batch atomically (nothing lands) rather than
             // letting rows preceding it land in an earlier chunk before a later chunk's
             // CheckViolation aborts the call. A row refused for its label is not judged.
             for (var coll : deduped) {
-                if (refusals.refuses(s(coll, "name"))) continue;  // refused for its label: judged by no other check
+                if (refusedRow.test(coll)) continue;  // refused (for its label, or as a duplicated state): judged by no other check
                 String batchContentType = s(coll, "content_type");
                 if (batchContentType == null || batchContentType.isBlank()) {
                     throw new EmbeddingProfileConflictException(
@@ -13772,25 +13900,33 @@ public final class CatalogRepository {
             }
 
             // linda 2026-11-23, folio's review SB2: a label reserved until P4.1 is refused as a row of the report, the batch goes on
-            List<Map<String, Object>> fresh = refusals.keepUnreserved(shaped, c -> s(c, "name"), label -> LabelReserved.isReserved(ctx, tenant, label, null));
+            List<Map<String, Object>> fresh = LabelReuseGuard.keepImportable(ctx, tenant,   // ask p41-label-reuse-scope: not onto a label a target-resident retired row bears with content
+                refusals.keepUnreserved(shaped, c -> s(c, "name"), label -> LabelReserved.isReserved(ctx, tenant, label, null)), refusals, gate3);
             CollectionRegistration.requireStatesAgreeWithNames(fresh);
             freshRows.set(fresh);
             CollectionMint.refuseLiveTupleConflicts(ctx, tenant, fresh, gate3);
             List<String> corrected = fresh.stream().filter(CollectionRegistration::stateCorrectedOnImport)
                 .map(c -> s(c, "name")).toList();
 
-            final boolean idOnly = RegistryIdOnly.now(ctx);
             final int cols = 11;
             final int chunkSize = Math.max(1, MAX_BATCH_PARAMS / cols);
-            for (int start = 0; start < fresh.size(); start += chunkSize) {
-                var batch = fresh.subList(start, Math.min(start + chunkSize, fresh.size()));
+            // a live row whose label the same batch sends a tombstone of goes in AFTER that tombstone is stamped, so the two never meet in the live-label index (the tombstone
+            // is inserted live and stamped, as every tombstone is); RDR-229 P4.1 step 5, restore-ids, A5
+            var tombstonedLabels = new java.util.HashSet<String>();
+            if (idOnly) fresh.stream().filter(CatalogRepository::isTombstoneRow).forEach(c -> tombstonedLabels.add(s(c, "name")));
+            List<Map<String, Object>> liveAfterTombstone = fresh.stream().filter(c -> !isTombstoneRow(c) && tombstonedLabels.contains(s(c, "name"))).toList();
+            List<Map<String, Object>> firstPass = fresh.stream().filter(c -> !liveAfterTombstone.contains(c)).toList();
+            var stampedTombstones = new ArrayList<Object[]>();
+            for (List<Map<String, Object>> pass : List.of(firstPass, liveAfterTombstone))
+            for (int start = 0; start < pass.size(); start += chunkSize) {
+                var batch = pass.subList(start, Math.min(start + chunkSize, pass.size()));
                 // RDR-229 P4.1 A3a: once the registry is id-only (RegistryIdOnly) the INSERT does not name superseded_by (the stamp below writes the id).
                 // The column list is written in the statement, in the order of importInsertValues, so that CollectionLifecycleWritersPinTest sees LIFECYCLE_STATE.
                 var insert = ctx.insertInto(CATALOG_COLLECTIONS, idOnly
                         ? List.<Field<?>>of(CATALOG_COLLECTIONS.TENANT_ID, CATALOG_COLLECTIONS.NAME, CATALOG_COLLECTIONS.CONTENT_TYPE,
                             CATALOG_COLLECTIONS.OWNER_ID, CATALOG_COLLECTIONS.EMBEDDING_MODEL, CATALOG_COLLECTIONS.MODEL_VERSION,
                             CATALOG_COLLECTIONS.DISPLAY_NAME, CATALOG_COLLECTIONS.SUPERSEDED_AT, CATALOG_COLLECTIONS.CREATED_AT,
-                            CATALOG_COLLECTIONS.LIFECYCLE_STATE)
+                            CATALOG_COLLECTIONS.LIFECYCLE_STATE, CATALOG_COLLECTIONS.SUPERSEDED_BY_ID)
                         : List.<Field<?>>of(CATALOG_COLLECTIONS.TENANT_ID, CATALOG_COLLECTIONS.NAME, CATALOG_COLLECTIONS.CONTENT_TYPE,
                             CATALOG_COLLECTIONS.OWNER_ID, CATALOG_COLLECTIONS.EMBEDDING_MODEL, CATALOG_COLLECTIONS.MODEL_VERSION,
                             CATALOG_COLLECTIONS.DISPLAY_NAME, CATALOG_COLLECTIONS.SUPERSEDED_BY, CATALOG_COLLECTIONS.SUPERSEDED_AT,
@@ -13798,33 +13934,99 @@ public final class CatalogRepository {
                 for (Map<String, Object> coll : batch) {
                     insert = insert.values(importInsertValues(tenant, coll, idOnly));
                 }
-                var landed = insert.onConflict(CATALOG_COLLECTIONS.TENANT_ID, CATALOG_COLLECTIONS.NAME)
+                var landedRows = insert.onConflict(CATALOG_COLLECTIONS.TENANT_ID, CATALOG_COLLECTIONS.NAME)
                       .where(CollectionIdReads.liveLabelConflict())  // RDR-229 G15 (see upsertCollection)
                       .doNothing()
-                      .returning(CATALOG_COLLECTIONS.NAME)
-                      .fetch(CATALOG_COLLECTIONS.NAME);
+                      .returning(CATALOG_COLLECTIONS.NAME, CATALOG_COLLECTIONS.COLLECTION_ID)
+                      .fetch();
+                List<String> landed = landedRows.map(r -> r.get(CATALOG_COLLECTIONS.NAME));
                 // RDR-229 P3.1: rows inserted live above; the tombstones are stamped once the whole chunk is in, so a
                 // successor in the same chunk (after its predecessor) resolves, and a missing one gives the row's own id.
-                for (Map<String, Object> coll : batch) {
-                    if (landed.contains(s(coll, "name"))) {
-                        CollectionTombstones.stampTombstone(ctx, tenant, s(coll, "name"), nne(s(coll, "superseded_by")));
+                if (idOnly) {
+                    // a label can be shared now: the row just written is found by the id the INSERT returned (one row per label and state in a pass), and stamped again after the
+                    // last pass, so a successor inserted later in the batch (a live row of a label whose tombstone went in first) is the one it names
+                    var idByName = new java.util.HashMap<String, Long>();   // a label lands once per pass: a pass holds one row of it
+                    for (var r : landedRows) idByName.put(r.get(CATALOG_COLLECTIONS.NAME), r.get(CATALOG_COLLECTIONS.COLLECTION_ID));
+                    for (Map<String, Object> coll : batch) {
+                        Long id = isTombstoneRow(coll) ? idByName.get(s(coll, "name")) : null;
+                        if (id == null) continue;
+                        CollectionTombstones.stampTombstoneById(ctx, tenant, id, nne(s(coll, "superseded_by")));
+                        stampedTombstones.add(new Object[] {id, nne(s(coll, "superseded_by"))});
+                    }
+                } else {
+                    for (Map<String, Object> coll : batch) {
+                        if (landed.contains(s(coll, "name"))) {
+                            CollectionTombstones.stampTombstone(ctx, tenant, s(coll, "name"), nne(s(coll, "superseded_by")));
+                        }
                     }
                 }
                 // and the tombstones of the tenant that already name one of the rows that landed point at them now
                 CollectionTombstones.repointTombstonesNaming(ctx, tenant, landed);
             }
+            for (Object[] t : stampedTombstones) CollectionTombstones.stampTombstoneById(ctx, tenant, (Long) t[0], (String) t[1]);
             corrected.forEach(name -> logStateCorrected(tenant, name));
             var refused = refusals.inSentOrder(rows.stream().map(c -> s(c, "name")).toList());
             refused.forEach(r -> log.warn("event=collection_import_label_refused tenant={} rule={} label_chars={}",
                 tenant, r.rule(), r.name().length()));
             return new ImportCollectionsResult(
-                (int) rows.stream().filter(c -> !refusals.refuses(s(c, "name"))).count(), corrected, refused);
+                (int) rows.stream().filter(c -> !refusedRow.test(c)).count(), corrected, refused);
         }), ctx -> CollectionMint.refuseLiveTupleConflicts(ctx, tenant, freshRows.get(), gate3));
     }
 
     private static void logStateCorrected(String tenant, String name) {
         log.warn("event=collection_import_state_corrected tenant={} name={} from=live to=quarantine "
                  + "reason=prefix-evidence", tenant, name);
+    }
+
+    /**
+     * One collection import at a time per tenant (a transaction-scoped advisory lock keyed by a stable hash of the tenant): after step 5 no name key serialises two imports of one
+     * file, and the existence read is READ COMMITTED, so two of them could both find a tombstone absent and both insert it (restore-ids, A5 review I1).
+     */
+    private static void lockCollectionImport(DSLContext ctx, String tenant) {
+        ctx.select(DSL.function("pg_advisory_xact_lock", Object.class,
+                DSL.function("hashtextextended", Long.class, DSL.val("nexus.collection_import:" + tenant), DSL.inline(0L))))
+            .fetch();
+    }
+
+    /** True when a registry row sent on the label-only wire is a tombstone: it names a successor. */
+    private static boolean isTombstoneRow(Map<String, Object> coll) {
+        String successor = nne(s(coll, "superseded_by"));
+        return successor != null && !successor.isEmpty();
+    }
+
+    /** What an import row's existence is judged by: the label before step 5 (one row per label), the label and the state after it. */
+    private static String existenceKey(boolean idOnly, Map<String, Object> coll) {
+        return idOnly ? s(coll, "name") + "\u0000" + (isTombstoneRow(coll) ? "t" : "l") : s(coll, "name");
+    }
+
+    /**
+     * After step 5 (RDR-229 P4.1, restore-ids, A5): the (label, state) keys of {@code rows} that the tenant's registry already holds, so a live row skips a live row and a
+     * tombstone skips a tombstone, and a label held only as a tombstone does not skip a live import. A (label, state) the registry holds more than once, that a row also sends,
+     * is refused by name: the label-only wire cannot say which of them the row is.
+     */
+    private static Set<String> existingRowsByState(DSLContext ctx, String tenant, List<Map<String, Object>> rows, ImportLabelRefusals refusals) {
+        Set<String> incoming = new java.util.HashSet<>();
+        for (var r : rows) incoming.add(existenceKey(true, r));
+        Set<String> out = new java.util.HashSet<>();
+        List<String> names = rows.stream().map(c -> s(c, "name")).distinct().toList();
+        final int chunk = Math.max(1, MAX_BATCH_PARAMS - 1);
+        var tomb = CATALOG_COLLECTIONS.SUPERSEDED_BY_ID.isNotNull();
+        for (int start = 0; start < names.size(); start += chunk) {
+            var found = ctx.select(CATALOG_COLLECTIONS.NAME, tomb, DSL.count())
+                .from(CATALOG_COLLECTIONS)
+                .where(CATALOG_COLLECTIONS.TENANT_ID.eq(tenant)
+                    .and(CATALOG_COLLECTIONS.NAME.in(names.subList(start, Math.min(start + chunk, names.size())))))
+                .groupBy(CATALOG_COLLECTIONS.NAME, tomb).fetch();
+            for (var r : found) {
+                String key = r.value1() + "\u0000" + (Boolean.TRUE.equals(r.value2()) ? "t" : "l");
+                out.add(key);
+                if (r.value3() > 1 && incoming.contains(key)) {
+                    refusals.refuseDuplicate(r.value1(), Boolean.TRUE.equals(r.value2()), "the registry already holds " + r.value3()
+                        + " of this label and state; the import cannot tell which one the row is without an id");
+                }
+            }
+        }
+        return out;
     }
 
     /** The names among {@code names} that already have a {@code catalog_collections} row for {@code tenant}. */
@@ -13860,10 +14062,18 @@ public final class CatalogRepository {
         // RDR-204 nexus-ft04v.4/.5: lifecycle_state carries a NOT NULL + enum CHECK (hygiene-002) that a fresh INSERT here 23502'd on
         // before this fix -- same quarantine-prefix rule as upsertCollection's own new-row branch.
         vals.add(CollectionRegistration.lifecycleStateForImport(coll));
+        // RDR-229 P4.1 step 5 (restore-ids, A5): a tombstone is inserted ALREADY a tombstone (superseded_by_id preset), so it never sits live and never meets the live-label or
+        // live-tuple index beside a live row of its label; the import stamps it by the id the INSERT returned, in the same transaction. The registry has no CHECK or foreign key
+        // on the column once step 5 has dropped superseded_by (the chosen preset 0 is any non-null id: the stamp replaces it before the statement returns).
+        if (idOnly) vals.add(isTombstoneRow(coll) ? (Object) TOMBSTONE_PRESET_ID : null);
         return vals;
     }
 
+    /** The placeholder successor id of a tombstone row at INSERT; {@link CollectionTombstones#stampTombstoneById} replaces it. */
+    private static final long TOMBSTONE_PRESET_ID = 0L;
+
     private void doImportCollection(DSLContext ctx, String tenant, Map<String, Object> coll) {
+        lockCollectionImport(ctx, tenant);
         CollectionMint.refuseSuppliedId(coll);
         // ON CONFLICT DO NOTHING: an import never overwrites an existing row (see this
         // method's caller's javadoc for why the old conditional stub-upgrade DO UPDATE
@@ -13884,7 +14094,18 @@ public final class CatalogRepository {
         }
         CollectionLabel.requireStorable(s(coll, "name"));
         // An already registered name is a no-op: skip it before the version and state checks (see the batch).
-        if (!existingCollectionNames(ctx, tenant, List.of(s(coll, "name"))).isEmpty()) {
+        if (RegistryIdOnly.now(ctx)) {
+            // RDR-229 P4.1 step 5 (restore-ids, A5): a label held only as a tombstone does not skip a live row; the state decides, as in the batch
+            var duplicates = new ImportLabelRefusals();
+            Set<String> held = existingRowsByState(ctx, tenant, List.of(coll), duplicates);
+            if (duplicates.refusesState(existenceKey(true, coll))) {
+                var refusal = duplicates.inSentOrder(List.of(s(coll, "name"))).get(0);
+                throw new IllegalArgumentException("collection '" + s(coll, "name") + "' is refused (" + refusal.rule() + "): " + refusal.reason());
+            }
+            if (held.contains(existenceKey(true, coll))) {
+                return;
+            }
+        } else if (!existingCollectionNames(ctx, tenant, List.of(s(coll, "name"))).isEmpty()) {
             return;
         }
         CollectionRegistration.requireStatesAgreeWithNames(List.of(coll));
@@ -13892,6 +14113,7 @@ public final class CatalogRepository {
         // (item 10); the batch report names a refused row instead because it has others to carry on with.
         CollectionLabel.validateImport(s(coll, "name"));   // the shape and not_reserved (nexus-qkj8a), never the minted form
         LabelReserved.requireFree(ctx, tenant, s(coll, "name"));   // linda 2026-11-23, folio's review SB2: 409 label_reserved
+        LabelReuseGuard.requireReusable(ctx, tenant, s(coll, "name"), gate3);   // ask p41-label-reuse-scope: 409 label_held_by_retired_content (a fresh row, so no retired holder of a tombstone's state)
         CollectionMint.refuseLiveTupleConflicts(ctx, tenant, List.of(coll), gate3);
         final boolean idOnly = RegistryIdOnly.now(ctx);   // RDR-229 P4.1 A3a: id-only INSERT, as in the batch
         // Columns in the statement, in the order of importInsertValues (see the batch); CollectionLifecycleWritersPinTest sees LIFECYCLE_STATE here.
@@ -13899,19 +14121,26 @@ public final class CatalogRepository {
                 ? List.<Field<?>>of(CATALOG_COLLECTIONS.TENANT_ID, CATALOG_COLLECTIONS.NAME, CATALOG_COLLECTIONS.CONTENT_TYPE,
                     CATALOG_COLLECTIONS.OWNER_ID, CATALOG_COLLECTIONS.EMBEDDING_MODEL, CATALOG_COLLECTIONS.MODEL_VERSION,
                     CATALOG_COLLECTIONS.DISPLAY_NAME, CATALOG_COLLECTIONS.SUPERSEDED_AT, CATALOG_COLLECTIONS.CREATED_AT,
-                    CATALOG_COLLECTIONS.LIFECYCLE_STATE)
+                    CATALOG_COLLECTIONS.LIFECYCLE_STATE, CATALOG_COLLECTIONS.SUPERSEDED_BY_ID)
                 : List.<Field<?>>of(CATALOG_COLLECTIONS.TENANT_ID, CATALOG_COLLECTIONS.NAME, CATALOG_COLLECTIONS.CONTENT_TYPE,
                     CATALOG_COLLECTIONS.OWNER_ID, CATALOG_COLLECTIONS.EMBEDDING_MODEL, CATALOG_COLLECTIONS.MODEL_VERSION,
                     CATALOG_COLLECTIONS.DISPLAY_NAME, CATALOG_COLLECTIONS.SUPERSEDED_BY, CATALOG_COLLECTIONS.SUPERSEDED_AT,
                     CATALOG_COLLECTIONS.CREATED_AT, CATALOG_COLLECTIONS.LIFECYCLE_STATE))
            .values(importInsertValues(tenant, coll, idOnly));
-        var landed = insert.onConflict(CATALOG_COLLECTIONS.TENANT_ID, CATALOG_COLLECTIONS.NAME)
+        var landedRows = insert.onConflict(CATALOG_COLLECTIONS.TENANT_ID, CATALOG_COLLECTIONS.NAME)
               .where(CollectionIdReads.liveLabelConflict())  // RDR-229 G15 (see upsertCollection)
               .doNothing()
-              .returning(CATALOG_COLLECTIONS.NAME)
-              .fetch(CATALOG_COLLECTIONS.NAME);
+              .returning(CATALOG_COLLECTIONS.NAME, CATALOG_COLLECTIONS.COLLECTION_ID)
+              .fetch();
+        List<String> landed = landedRows.map(r -> r.get(CATALOG_COLLECTIONS.NAME));
         if (!landed.isEmpty()) {
-            CollectionTombstones.stampTombstone(ctx, tenant, s(coll, "name"), nne(s(coll, "superseded_by")));
+            if (idOnly) {   // the row written is found by its id: a label can be shared, and a live row of it may sit beside this tombstone
+                if (isTombstoneRow(coll)) {
+                    CollectionTombstones.stampTombstoneById(ctx, tenant, landedRows.get(0).get(CATALOG_COLLECTIONS.COLLECTION_ID), nne(s(coll, "superseded_by")));
+                }
+            } else {
+                CollectionTombstones.stampTombstone(ctx, tenant, s(coll, "name"), nne(s(coll, "superseded_by")));
+            }
             CollectionTombstones.repointTombstonesNaming(ctx, tenant, landed);
         }
         // Logged once the row is stored, as the batch path does: importModelVersion above can still refuse.

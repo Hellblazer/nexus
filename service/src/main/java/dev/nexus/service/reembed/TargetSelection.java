@@ -290,15 +290,20 @@ public final class TargetSelection {
         return null;
     }
 
-    /** The 409 reason when {@link #foreignOrigin} finds a job: names the source, the target and the other source. */
+    /**
+     * The 409 reason when {@link #foreignOrigin} finds a job: names the source, the target and the other source. The other source is shown by the label
+     * the job recorded when it started and marked deleted (8.7.1, {@link Job#sourceLabel}), else as the job's {@code sourceCollection}; the match that
+     * found the job already ran on {@code sourceCollection} and this text only displays it.
+     */
     public static String foreignOriginReason(String source, String target, Job origin) {
-        return "the job log shows another source collection, " + origin.sourceCollection() + ", was re-embedded into "
+        String other = origin.sourceLabel() == null ? origin.sourceCollection() : origin.sourceLabel() + " (deleted)";
+        return "the job log shows another source collection, " + other + ", was re-embedded into "
             + "target " + target + " (job " + origin.jobId() + ", " + origin.state() + ", "
             + origin.documentsMoved() + " document(s) moved) from a source with this source's embedding model, so "
-            + source + " would be moved into a target that " + origin.sourceCollection() + " already filled. "
+            + source + " would be moved into a target that " + other + " already filled. "
             + ownerExit(source + " is re-owned, which gives it a different target tuple (re-owning "
-                + origin.sourceCollection() + " does not take its documents out of the target, and "
-                + origin.sourceCollection() + " may be an earlier version of " + source + ")");
+                + other + " does not take its documents out of the target, and "
+                + other + " may be an earlier version of " + source + ")");
     }
 
     /** A job in a lock state whose source is the candidate target: its id and state, to name in a refusal. */
@@ -331,6 +336,23 @@ public final class TargetSelection {
         public static boolean markEarlierJob(String earlierJobState) {
             return MARKED_STATES.contains(earlierJobState);
         }
+    }
+
+    /**
+     * The upsert request that revives {@code targetRow}, a retired row that names this job's source. Before RDR-229 P4.1 step 5 the upsert re-registered the
+     * existing row; after it, a label only a tombstone holds gets a NEW live row, which needs a model and a model version. The request therefore carries the
+     * retired row's own recorded model and version (the target was chosen for the profile model, so the model is the profile's).
+     *
+     * @param targetRow the registry row of the target, as {@code CatalogRepository#getCollection} reads it
+     */
+    public static Map<String, Object> reviveRequest(Map<String, Object> targetRow, String contentType, String owner) {
+        Map<String, Object> request = new java.util.LinkedHashMap<>();
+        request.put("name", targetRow.get("name"));
+        request.put("content_type", contentType);
+        request.put("owner_id", owner);
+        request.put("embedding_model", targetRow.get("embedding_model"));
+        request.put("model_version", targetRow.get("model_version"));
+        return request;
     }
 
     /**

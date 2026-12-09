@@ -148,9 +148,16 @@ public class ReaperRepository {   // not final: ChunkReaperIntegrationTest raise
     public Map<String, String> lifecycleStates(String tenant) {
         return tenantScope.withTenant(tenant, ctx -> {
             Map<String, String> out = new LinkedHashMap<>();
+            // RDR-229 P4.1 A5: one state per label, the live holder's (else the newest tombstone's): a retired row keeps its lifecycle_state, and
+            // a tombstone can share the label once step 5 swaps the key, so a put of every row would keep whichever came last
+            var order = new java.util.ArrayList<org.jooq.OrderField<?>>();
+            order.add(CATALOG_COLLECTIONS.NAME.asc());
+            order.addAll(dev.nexus.service.db.CollectionRegistry.labelResolutionOrder());
             ctx.select(CATALOG_COLLECTIONS.NAME, CATALOG_COLLECTIONS.LIFECYCLE_STATE)
+               .distinctOn(CATALOG_COLLECTIONS.NAME)
                .from(CATALOG_COLLECTIONS)
                .where(CATALOG_COLLECTIONS.TENANT_ID.eq(tenant))
+               .orderBy(order)
                .forEach(r -> out.put(r.value1(), r.value2() == null ? "" : r.value2()));
             return out;
         });
@@ -243,6 +250,7 @@ public class ReaperRepository {   // not final: ChunkReaperIntegrationTest raise
                          int rowLimit, int statementTimeoutMs, int lockTimeoutMs) {
         var rec = tenantScope.withTenant(tenant, ctx -> {
             PgSession.setStatementAndLockBounds(ctx, statementTimeoutMs, lockTimeoutMs);
+            holdTheRows(ctx, tenant, quarantineCollection, originCollection);
             return ctx.selectFrom(REAPER_EXPIRE_QUARANTINE.call(
                     tenant, quarantineCollection, originCollection, cutoff, rowLimit))
                .fetchOne();
@@ -283,7 +291,10 @@ public class ReaperRepository {   // not final: ChunkReaperIntegrationTest raise
                     // no registry row when it was quarantined), registered or not: the function expires those past retention by tag and the null id
                     .and(DSL.exists(DSL.selectOne().from(CATALOG_COLLECTIONS)
                         .where(CATALOG_COLLECTIONS.TENANT_ID.eq(CHUNKS.TENANT_ID)
-                            .and(CATALOG_COLLECTIONS.NAME.eq(origin))
+                            // RDR-229 P4.1 A5: the row the label resolves to (the live holder, else the newest tombstone: a collection superseded and
+                            // not registered again still lists its quarantined rows, as before step 5), not any row of the label: a retired row keeps
+                            // lifecycle_state 'live' and can share the label with a holder that is not
+                            .and(CATALOG_COLLECTIONS.COLLECTION_ID.eq(dev.nexus.service.db.CollectionIds.idOf(CHUNKS.TENANT_ID, origin)))
                             .and(CATALOG_COLLECTIONS.CONTENT_TYPE.eq(contentType))
                             .and(CATALOG_COLLECTIONS.LIFECYCLE_STATE.eq("live"))))
                         .or(RestoreOriginMarker.isNullMarker())))
@@ -304,12 +315,26 @@ public class ReaperRepository {   // not final: ChunkReaperIntegrationTest raise
                                     String cutoff, int rowLimit, int statementTimeoutMs, int lockTimeoutMs) {
         var rec = tenantScope.withTenant(tenant, ctx -> {
             PgSession.setStatementAndLockBounds(ctx, statementTimeoutMs, lockTimeoutMs);
+            holdTheRows(ctx, tenant, quarantineCollection, originCollection);
             return ctx.selectFrom(REAPER_EXPIRE_CLIENT_QUARANTINE.call(
                     tenant, quarantineCollection, originCollection, cutoff, rowLimit))
                .fetchOne();
         });
         return new Expiry(rec.get(REAPER_EXPIRE_CLIENT_QUARANTINE.EXPIRED),
                           rec.get(REAPER_EXPIRE_CLIENT_QUARANTINE.PROTECTED_COUNT));
+    }
+
+    /**
+     * RDR-229 P4.1 A5, D2: the sweep gate of the two labels (shared, in label order, before any registry row), then every registry row of each label
+     * {@code FOR KEY SHARE} in {@code collection_id} order, retired ones too, in this transaction. The expiry's SQL function resolves the two labels
+     * itself, with no lock; a rename or a retire of either row that is mid-flight finishes first, and the row the function reads is the one held. A label
+     * has one row before step 5 (the registry key), so before it this holds the same single row the function reads.
+     */
+    private static void holdTheRows(org.jooq.DSLContext ctx, String tenant, String quarantineCollection, String originCollection) {
+        for (String label : java.util.stream.Stream.of(quarantineCollection, originCollection).sorted().distinct().toList()) {
+            dev.nexus.service.db.CatalogRepository.acquireSweepGateShared(ctx, tenant, label);
+        }
+        dev.nexus.service.db.CollectionRegistry.lockForCleanup(ctx, tenant, List.of(), List.of(quarantineCollection, originCollection));
     }
 
     private Pass call(String tenant, String collection, String quarantineCollection, String quarantinedAt,

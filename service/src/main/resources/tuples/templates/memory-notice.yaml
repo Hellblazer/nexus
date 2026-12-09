@@ -1,0 +1,67 @@
+# RDR-264: the engine's write notices for the T2 memory projects the board reads. Each committed
+# write to a threads or asks note appends one notice here, so a board-read panel waits on this
+# subspace (tuple_rd / nx tuple wait) instead of polling /v1/memory/list. A notice names the
+# project, the title and the op, and says nothing else: a reader re-reads the note with /get.
+#
+# Engine-only: no client may write or ack a notice (Step 3 refuses it with 403 reserved_template).
+# Three segments, so notice/memory/threads and notice/memory/asks resolve here and never to the
+# two-segment board/<topic> (TemplateRegistry.resolve matches on segment count). The key is pinned
+# to the two projects the board reads.
+#
+# id_from keys+nonce: the nonce is a random UUID per notice, so each write is its own row, an
+# append-only log. With id_from keys a second write to a title would only refire the first row
+# and a reader holding a cursor past it would never see it.
+#
+# retention_seconds: 600. A notice is useful only to a reader that is running; a restarted reader
+# reconciles (re-lists the project) and reads from the tail. Ten minutes covers a reader's network
+# drop or an engine restart. The claim-log boot check needs a claim-log TTL above retention plus the
+# sweep interval, and 600 s is far below the engine default, so no override is declared.
+#
+# max_live_rows: 5000 bounds a runaway writer. Past it the write still commits and the engine posts
+# one reconcile notice instead (the cap path).
+#
+# op: upsert (re-read this title), delete (this title is gone from reads), reconcile (re-list the
+# project; the engine posts it only on the cap path, with a null title).
+name: notice/memory/<project>
+
+keys:
+  project:
+    values: [threads, asks]
+
+dimensions:
+  op:
+    type: string
+    required: true
+    values: [upsert, delete, reconcile]
+
+id_from: keys+nonce
+
+take:
+  enabled: false
+
+retention_seconds: 600
+
+max_live_rows: 5000
+
+doc:
+  summary: One notice per committed write to a threads or asks memory note, posted by the engine, so a board-read panel waits for changes instead of polling the project's list.
+  writers:
+    - the engine alone, in the transaction of each write to a threads or asks note; a client write or ack is refused, 403 reserved_template
+  readers:
+    - a board-read panel pages notice/memory/threads and notice/memory/asks with a cursor and re-reads the named note
+    - nx tuple rd and nx tuple wait page the log
+  fields:
+    project: threads or asks; the same as the subspace's last segment
+    op:
+      upsert: the note was written; re-read the title
+      delete: the note is gone from reads
+      reconcile: the engine could not post every notice; re-list the project, title is null
+  body: a JSON object with project, title, op and ts (six fractional digits); title and ts are null on a reconcile; a title too long for the body limit is null with title_omitted true, so re-list the project; no content
+  example:
+    subspace: notice/memory/threads
+    nonce: 00000000-0000-0000-0000-000000000005
+    keys:
+      project: threads
+    dims:
+      op: upsert
+    body: {"project":"threads","title":"example-session","op":"upsert","ts":"2026-01-01T00:00:00.000000Z"}

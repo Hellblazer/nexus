@@ -78,8 +78,8 @@ import static dev.nexus.service.jooq.nexus.Tables.EMBEDDING_MODELS;
  *       session reads every tenant's chunks whatever {@code nexus.tenant} says.</li>
  *   <li>Read the registry ({@code catalog_collections}: name, lifecycle_state, superseded_by) for that tenant and
  *       the leaf's model, and the model's dimension. A failed read skips the leaf; it is never an empty registry.</li>
- *   <li>Count rows per collection, capped at B+1, with {@link PgVectorRepository#probeSelectedRowsQuery} (the router's
- *       probe: a count over a {@code LIMIT B+1} subquery on the leaf's (model, tenant, collection) key). Its explicit
+ *   <li>Count rows per collection, capped at B+1, with {@link PciLeafCounting#count} (the router probe's shape: a count
+ *       over a {@code LIMIT B+1} subquery on the leaf's (model, tenant, collection) key). Its explicit
  *       {@code tenant_id} predicate is what makes a count per-tenant (see the policy above), and the registry read's
  *       own {@code tenant_id} predicate is what keeps a same-named collection of another tenant out of a leaf's
  *       registry when the admin role bypasses row-level security: both are required for correctness, and each has a

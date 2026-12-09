@@ -13,7 +13,7 @@ Three genres exist. Never mix them in one document.
 
 | Genre | Lives at | Shape | Reader wants |
 |---|---|---|---|
-| How-to | `web/<name>.html` | Numbered lessons with action titles. Each lesson: `You might say` block, `What happens` / `What you see`, rendered output in a dropdown. Mechanism in a collapsed appendix at the end. | To use it now. |
+| How-to | `web/<name>.html` | Numbered lessons with action titles. Each lesson: `What you type` block, `What happens` / `What you see`, rendered output in a dropdown. Mechanism in a collapsed appendix at the end. | To use it now. |
 | Overview | `web/<name>.html` | Present tense, third person, no second-person instructions, no history, no versions. The system's shape first (a figure and its participants), then one end-to-end use case as the spine, introducing each mechanism at the step where it acts, then who decides what. Reference detail collapsed. Model: `web/how-agents-ship.html`. | To understand how a system runs today. |
 | Exploration essay | `docs/exploration/<idea>-in-nexus.md`, optionally also `web/<idea>-in-nexus.html` | Lineage named in sentence one, the practical problem, how the suite leverages it, what we borrowed, what we left out, what it changes for you, further reading. Model: `docs/exploration/xanadu-in-nexus.md`. | To understand the thinking and what it means for them. |
 
@@ -21,7 +21,7 @@ An essay may also be published as a `web/` page. The markdown file in `docs/expl
 
 History, earlier attempts, and design rationale belong in the essay, once. A how-to that narrates them was rejected by a reader ("a project development history lesson"); the same material in the essay genre was praised.
 
-**A how-to's numbered lessons are things the reader does.** Every lesson before the appendix has a `You might say` block and an action the reader takes. A lesson that would carry `reading only` is mechanism, and mechanism goes in the collapsed appendix. Count the lessons before review: one reading-only lesson ahead of an actionable one sends the page back. The first ci-board page (2026-09-26) opened with two reading-only lessons (the data path, then template capacity) and put the one command a reader runs fourth; Sam found the whole page hard to read.
+**A how-to's numbered lessons are things the reader does.** Every lesson before the appendix has a `What you type` block and an action the reader takes. A lesson that would carry `reading only` is mechanism, and mechanism goes in the collapsed appendix. Count the lessons before review: one reading-only lesson ahead of an actionable one sends the page back. The first ci-board page (2026-09-26) opened with two reading-only lessons (the data path, then template capacity) and put the one command a reader runs fourth; Sam found the whole page hard to read.
 
 **One reader per page.** A `web/` page serves the person using the feature. Operator material (hosting, signature checks, tokens, duplicate handling, wire formats a reader never types) stays in the RDR or an operator page, and the how-to links to it in one sentence.
 
@@ -34,6 +34,17 @@ History, earlier attempts, and design rationale belong in the essay, once. A how
 - A rewrite that adds meaning (what each fact means for the reader) tends to repeat "so" and to invent causes. Vary the connective, and keep "so" for a real consequence.
 
 ## 3. Register (both genres)
+
+**The voice (Sam, 2026-12-08, after reviewing the site).** Write it the way you would say it out loud to a colleague at the next desk who wants to get going. The model is `web/tutorial.html`: "Claude tells you what the first lesson does and waits. Type go to run it and continue for the next one. Quit whenever you like. Running the command again picks up where you stopped." His notes on the drafts he rejected, each a test to apply before review:
+
+- "quite pedantic", "a tedious tutorial of a tutorial": the page explained edge cases, internals and what the reader would see anyway. Cut them, or put an edge case in a collapsed "If ..." block. A how-to page is a launching point. It is fine for a rewrite to halve a page.
+- "dripping with AI speak": tidy triads used for rhythm, "not X but Y" contrasts, bolded verdict lead-ins, hedges, "note that", "this page tells you". Remove them.
+- "too Nathan Fielder": deadpan or arch phrasing ("Typing the command is your permission to install", a heading like "The question"). Say the plain thing ("The script asks where Nexus should run").
+- "this section seems like just a para": a section that is only prose around one idea merges into its neighbour.
+- "poorly worded": read every sentence aloud. If it is not how a person would say it, rewrite it.
+- Input blocks are labelled "What you type", never "You might say".
+
+Contractions are fine.
 
 - Plain technical English for non-native readers. Active voice, no idioms or phrasal verbs, one term per concept.
 - No semicolons on a `web/` how-to page. A `docs/exploration` essay may use them, and so may its `web/` page. The prose editor applies this rule to how-to pages only.

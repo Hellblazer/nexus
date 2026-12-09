@@ -47,6 +47,7 @@ import structlog
 
 from nexus.catalog.engine_reads import rdr229_completion_counts
 from nexus.catalog.engine_reads.route_unavailable import EngineRouteUnavailable
+from nexus.collection_errors import boot_floor_outlook, boot_floor_waits
 from nexus.health import _ENGINE_STATUS_UNSET, HealthResult
 
 _log = structlog.get_logger(__name__)
@@ -61,6 +62,7 @@ ID_INDEX_LABEL = "RDR-229 id-predicate index"
 LATCH_POSTURE_LABEL = "RDR-229 gate 3 latch posture"
 RENAME_LABEL = "RDR-229 collection rename"
 BOOT_FLOOR_LABEL = "RDR-229 boot floor"
+P41_LABEL = "RDR-229 P4.1"
 NOT_KNOWN = (
     "not known: the engine has not reported its RDR-229 completion state yet (it has not read it, or it predates the check)"
 )
@@ -162,7 +164,7 @@ RENAME_WAITS: dict[str, str] = {
     "name_key_drop_move": "the name-key drop move (rdr229-name-key-drop), which the engine registers once gate 3 has latched and runs as a data move",
     "p35b_list_missing": "the list of P3.5b changesets this build must carry, which is missing from the build",
     "restart": "an engine restart: a listed P3.5b changeset failed to apply on its own, and the restart applies it (the restart after an upgrade normally applies them; one skipped under lock contention, vectors-078-4, is this case)",
-    "readiness_unreadable": "a readable rename readiness: the engine could not read it on its last check",
+    "readiness_unreadable": "a readable rename readiness: the engine has not finished its first readiness check yet, or its last check could not read it",
     "p35c_readers_absent": "an engine whose readers select by id (P3.5c); this build's do not",
 }
 
@@ -174,6 +176,42 @@ def _rename_row(field: dict[str, Any]) -> HealthResult | None:
         return None
     what = RENAME_WAITS.get(missing, f"the condition the engine names {missing!r}")
     return HealthResult(label=RENAME_LABEL, ok=True, detail=f"a collection rename is refused (409 rename_refused, missing={missing}) until {what}.")
+
+
+#: The registry changeset of P4.1 step 5 (``vectors-095``): the key swap that lets a retired label be reused.
+STEP5_REGISTRY_CHANGESET = "rdr229-p41-step5-catalog_collections"
+
+
+def _p41_row(field: dict[str, Any]) -> HealthResult | None:
+    """Where P4.1's changesets that wait for the drop move stand (the engine's ``p41`` object), or ``None`` when the engine says nothing,
+    the drop move has not completed, or every listed changeset has applied.
+
+    Information while a restart can still apply them (the one restart the engine asks for in ``boot_work``); a warning when it cannot: the
+    changesets were skipped at a boot after the drop move because a precondition did not hold, and the engine retries them at every boot.
+    The registry changeset, step 5, is the one a retired label's reuse waits for, so the row names it apart from the table changesets."""
+    p41 = field.get("p41")
+    if not isinstance(p41, dict) or p41.get("drop_move_complete") is not True:
+        return None
+    missing = [m for m in (p41.get("missing") if isinstance(p41.get("missing"), list) else []) if isinstance(m, str) and m]
+    if not missing:
+        return None
+    registry = STEP5_REGISTRY_CHANGESET in missing
+    tables = [m for m in missing if m != STEP5_REGISTRY_CHANGESET]
+    parts = []
+    if tables:
+        parts.append(f"{len(tables)} table changeset(s) that drop a collection-name column ({', '.join(tables[:4])}{' and more' if len(tables) > 4 else ''})")
+    if registry:
+        parts.append("the registry changeset (the id key, and the reuse of a retired collection's label)")
+    detail = f"P4.1's drop move has completed and {len(missing)} changeset(s) that wait for it have not applied yet: {'; '.join(parts)}."
+    if p41.get("restart_can_help") is True:
+        return HealthResult(label=P41_LABEL, ok=True, detail=f"{detail} The engine's restart notice names the one restart that applies them.")
+    return HealthResult(
+        label=P41_LABEL, ok=False, warn=True,
+        detail=(f"{detail} They were skipped at a boot after the drop move, because a precondition does not hold (an earlier changeset, the name-key drop "
+                "move, a name foreign key or an invalid CHECK), and the engine retries them at every boot."),
+        fix_suggestions=["Read the engine log for the changeset's skip message (onFailMessage) to see which precondition held it back",
+                         "Restart the engine once the named condition clears"],
+    )
 
 
 #: ``boot_floor.missing`` values that no wait lifts (``BootFloor.PG_BACKGROUND``, ``BootFloor.DATA_MOVE_LIBRARIES``).
@@ -213,9 +251,11 @@ def _boot_floor_row(status: dict[str, Any]) -> HealthResult | None:
                              "on a one-role install, give the engine a separate admin role (NX_DB_ADMIN_URL, NX_DB_ADMIN_USER and NX_DB_ADMIN_PASS, all three or none)",
                              _VACUUM_NOTE],
         )
+    # The words and the wait by cause are the error's own (collection_errors), so the row and the message a command prints agree.
     return HealthResult(
         label=BOOT_FLOOR_LABEL, ok=True,
-        detail="the engine is serving migration-only (collection routes answer 503 boot_floor) until: " + (", ".join(missing) or "its migration state is read"),
+        detail=(f"the engine is serving migration-only (collection routes answer 503 boot_floor) until: {boot_floor_waits(missing) if missing else 'its migration state is read'}. "
+                f"{boot_floor_outlook(missing, None)}"),
     )
 
 
@@ -371,7 +411,10 @@ def check_rdr229_completion(
         return _not_known("not applicable: the engine's status endpoint could not be read")
     field = status.get(FIELD)
     if not isinstance(field, dict):
-        return _not_known()
+        # No sample yet (the engine's first completion check of this boot has not finished), but the floor is already answering:
+        # the not-known row stays, and the floor row, which reads no field of the sample, is beside it (nexus-p2m1x.34).
+        floor_row = _boot_floor_row(status)
+        return _not_known() + ([floor_row] if floor_row is not None else [])
     counts, why_unread = _read_counts(counts_reader)
     rows = [_summary_row(field)]
     id_row = _id_index_row(field)
@@ -383,6 +426,9 @@ def check_rdr229_completion(
     rename_row = _rename_row(field)
     if rename_row is not None:
         rows.append(rename_row)
+    p41_row = _p41_row(field)
+    if p41_row is not None:
+        rows.append(p41_row)
     floor_row = _boot_floor_row(status)
     if floor_row is not None:
         rows.append(floor_row)

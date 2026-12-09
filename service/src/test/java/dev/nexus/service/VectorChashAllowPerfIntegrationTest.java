@@ -25,6 +25,9 @@ import java.util.List;
 import java.util.Map;
 import java.util.Random;
 
+import static dev.nexus.service.jooq.nexus.Tables.CATALOG_DOCUMENTS;
+import static dev.nexus.service.jooq.nexus.Tables.CATALOG_DOCUMENT_CHUNKS;
+import static dev.nexus.service.jooq.nexus.Tables.CHUNKS;
 import static dev.nexus.service.jooq.nexus.Tables.TEXT_GATED_SEARCH_ALLOWED_384;
 import static dev.nexus.service.jooq.nexus.Tables.TEXT_GATED_SEARCH_BY_CHASH_384;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -109,6 +112,13 @@ class VectorChashAllowPerfIntegrationTest {
             su.setAutoCommit(true);
             for (String table : List.of("chunks", "catalog_document_chunks", "catalog_documents")) {
                 PgContainerHelper.vacuumTable(su, "nexus", table);
+            }
+            // Plain VACUUM sets reltuples but writes no column statistics: without them each equality on the leaf
+            // is costed at the 0.005 default, the planner expects one row and reads the four-column <leaf>_cid_uq
+            // index, not the (tenant_id, chash) one. Green runs had waited on autovacuum's ANALYZE of the leaf
+            // (develop 6332215800, Service CI run 48214803468, was the run where it had not happened yet).
+            for (Table<?> table : List.of(CHUNKS, CATALOG_DOCUMENT_CHUNKS, CATALOG_DOCUMENTS)) {
+                PgContainerHelper.analyzeTable(su, table);
             }
         }
     }

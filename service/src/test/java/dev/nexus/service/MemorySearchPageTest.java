@@ -4,6 +4,7 @@ package dev.nexus.service;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import dev.nexus.service.db.MemoryImports;
 import dev.nexus.service.db.MemoryRepository;
 import dev.nexus.service.db.TenantConstants;
 import dev.nexus.service.db.TenantScope;
@@ -65,6 +66,7 @@ class MemorySearchPageTest {
     com.zaxxer.hikari.HikariDataSource svcDs;
     TenantScope scope;
     MemoryRepository repo;
+    MemoryImports imports;
     final ObjectMapper mapper = new ObjectMapper();
 
     @BeforeAll
@@ -87,7 +89,8 @@ class MemorySearchPageTest {
         cfg.setAutoCommit(true);
         svcDs = new com.zaxxer.hikari.HikariDataSource(cfg);
         scope = new TenantScope(svcDs);
-        repo = new MemoryRepository(scope);
+        repo = new MemoryRepository(scope, dev.nexus.service.db.MemoryNotices.none());
+        imports = new MemoryImports(scope, dev.nexus.service.db.MemoryNotices.none());
         service = new NexusService(0, TOKEN, svcDs);
         service.start();
         http = TestHttp.client();
@@ -260,7 +263,7 @@ class MemorySearchPageTest {
         String proj = unique("sp-quar-");
         List<Long> live = seed(tenant, proj, "pangolinquar", 4);
         // ttl 1 and created 30 days ago: expire() quarantines it (the path MemoryRepositoryQuarantineReadPathTest uses).
-        long cold = repo.importRow(tenant, proj, "cold-row", "pangolinquar shared body", "t", null, null,
+        long cold = imports.importRow(tenant, proj, "cold-row", "pangolinquar shared body", "t", null, null,
             1, OffsetDateTime.now(ZoneOffset.UTC).minusDays(30), 0, null);
 
         var before = repo.searchPage(tenant, "pangolinquar", proj, false, 100, 0);

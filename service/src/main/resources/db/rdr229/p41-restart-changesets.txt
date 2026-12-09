@@ -11,3 +11,20 @@
 #
 # Owner: the author of a step-4 or step-5 changeset adds its id here in the same commit (Phase E and F, bob). The one id per line, "#" comments and blank
 # lines skipped, as p35b-continue-changesets.txt.
+
+# Phase E (nexus-p2m1x.35): the eleven step-4 changesets of vectors-094 (the queue's too: its kept-table arm waits for the drop move like the others)
+rdr229-p41-step4-taxonomy_centroids
+rdr229-p41-step4-document_aspects
+rdr229-p41-step4-topics
+rdr229-p41-step4-taxonomy_meta
+rdr229-p41-step4-document_highlights
+rdr229-p41-step4-canary_query_ring
+rdr229-p41-step4-aspect_extraction_queue
+rdr229-p41-step4-catalog_documents
+rdr229-p41-step4-chash_remap
+rdr229-p41-step4-pdf_pipeline
+rdr229-p41-step4-reembed_jobs
+
+# Phase F (nexus-p2m1x.35): step 5's registry changeset of vectors-095, which applies at the same boot as step 4's, after it
+rdr229-p41-step5-name-lookup-functions
+rdr229-p41-step5-catalog_collections

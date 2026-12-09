@@ -32,7 +32,7 @@ _OPS = {"where", "join_on", "join_using", "select", "group_by", "order_by", "hav
 _LABEL_KEYS = ("origin_collection",)   # the jsonb keys that carry a collection label (the script's LABEL_KEYS, with its writer proof)
 _HEADER = ["file", "line", "table", "name_column", "op", "via", "note"]
 # Floors a working scan clears by a wide margin (the run that wrote the file found 617 rows in 49 of 388 files, 22 tables).
-_MIN_ROWS, _MIN_FILES, _MIN_TABLES = 294, 30, 15   # 294: 295 measured on the stage B + P4.1 combined tree (297 on the stage B merge tree, 318 on 0dc6a1ea4e; Sam's 2026-12-06 rulings, ask stageb-shrink-floors)
+_MIN_ROWS, _MIN_FILES, _MIN_TABLES = 292, 30, 15   # 292: 293 measured with the A3b aspect writers (ask p41-shrink-floors-scope, Sam 2026-12-07); 295 on the stage B + P4.1 combined tree (297 on the stage B merge tree, 318 on 0dc6a1ea4e; Sam's 2026-12-06 rulings, ask stageb-shrink-floors)
 
 
 def _rows() -> list[list[str]]:

@@ -161,23 +161,23 @@ figure.fig .figscroll{overflow-x:auto}
     <li><a href="#flow">One change, end to end</a></li>
     <li><a href="#decisions">Who decides what</a></li>
   </ol>
-  <div class="meta"><a href="./">← Install guide</a><br><a href="getting-started.html">← Getting started</a><br><a href="rdr.html">← Working with RDRs</a><br><a href="research.html">← Research with Nexus</a><br><a href="research-in-nexus.html">← Research in Nexus</a><br><a href="journey-from-7-6-1.html">← From 7.6.1 to 8.1.2</a><br><a href="journey-from-8-1-2.html">← From 8.1.2 to 8.5.15</a><br><a href="tuple-space.html">← The tuple space</a><br><a href="coordination.html">← Coordination</a></div>
+  <div class="meta"><a href="./">← Install guide</a><br><a href="getting-started.html">← Getting started</a><br><a href="tutorial.html">← Tutorial</a><br><a href="rdr.html">← Working with RDRs</a><br><a href="research.html">← Research with Nexus</a><br><a href="research-in-nexus.html">← Research in Nexus</a><br><a href="journey-from-7-6-1.html">← From 7.6.1 to 8.1.2</a><br><a href="journey-from-8-1-2.html">← From 8.1.2 to 8.5.15</a><br><a href="tuple-space.html">← The tuple space</a><br><a href="coordination.html">← Coordination</a></div>
 </nav>
 
 <main>
 <div class="topnav"><span class="eyebrow" style="margin:0">Nexus · Agent-run development</span><a href="coordination.html">← Coordination</a></div>
 <h1>How Agents Build and Ship Nexus</h1>
-<p class="lede">Nexus is built with a handful of Claude Code sessions, all running on the same laptop. Each session works in one repository, although many of them cross into others, and one of them runs the managed cloud. They all share the same Nexus engine, so they can work together as one group. The owner (that's me) supervises the whole thing from tmux, with one window for each session, and the owner's decisions are the ones that matter: releases, cloud deploys, and where the project goes next. The sessions coordinate through Nexus and a shared issue tracker, and they stay out of each other's way by writing down what they are doing: a claimed work item, a queued push, a request to a peer.</p>
-<p>Two parts of this setup ship to users: the tuple space, which is part of the engine, and the agents, skills and hooks of the conexus plugin (conexus is also the package's name on PyPI). The lab pool, the managed cloud, the CI adapter and the release checks are this project's own.</p>
+<p class="lede">Nexus is built by a handful of Claude Code sessions on one laptop. Each works in one repository, though many reach into others, and one runs the managed cloud. They share the Nexus engine. The owner watches from tmux and makes the calls that count: releases, cloud deploys and direction. The sessions keep out of each other's way by writing down what they are doing.</p>
+<p>Two parts ship to users: the tuple space, which is part of the engine, and the agents, skills and hooks of the conexus plugin. The lab pool, the managed cloud, the CI adapter and the release checks are this project's own.</p>
 
 <div class="gloss-wrap"><details class="gloss"><summary>Terms used on this page</summary><div class="tbl"><table>
 <tr><th>Term</th><th>Meaning</th></tr>
-<tr><td>tuple space</td><td>The part of the Nexus engine where sessions and agents leave short records for each other. <a href="tuple-space.html">The Nexus Tuple Space</a> explains it.</td></tr>
-<tr><td>board</td><td>A topic in the tuple space. Every session that subscribes receives each post, and each post expires after a set time.</td></tr>
-<tr><td>mailbox</td><td>The place in the tuple space where the messages for one session or one agent wait.</td></tr>
-<tr><td>ping</td><td>The notice that a subscribed session gets for a new post or message. It names the record and does not contain it.</td></tr>
-<tr><td>worktree</td><td>A second working directory of the same git repository, with its own branch.</td></tr>
-<tr><td>bead</td><td>One work item in the project's shared issue tracker.</td></tr>
+<tr><td>tuple space</td><td>Where sessions and agents leave short records for each other. See <a href="tuple-space.html">The Nexus Tuple Space</a>.</td></tr>
+<tr><td>board</td><td>A topic in the tuple space. Subscribers get its posts.</td></tr>
+<tr><td>mailbox</td><td>Where the messages for one session or agent wait.</td></tr>
+<tr><td>ping</td><td>A notice of a new post or message. It names the record without containing it.</td></tr>
+<tr><td>worktree</td><td>A second working directory of the same repository, with its own branch.</td></tr>
+<tr><td>bead</td><td>One work item in the shared issue tracker.</td></tr>
 </table></div></details></div>
 
 <section class="lesson" id="glance">
@@ -288,125 +288,80 @@ figure.fig .figscroll{overflow-x:auto}
 </div>
 <figcaption>The participants and the links between them: the laptop, GitHub, the lab pool, the CI adapter, the managed engine, the cloud-managing session and the owner.</figcaption>
 </figure>
-<p>Each working session on the laptop has its own worktree and branch, and it hands most of the work to subagents: developers who implement, and two standing reviewers, a code reviewer and a critic. The cloud-managing session, the session that manages the cloud, is a peer like the others and runs on the laptop too. The figure draws it beside the managed engine because that is what it runs: it works in its own repository and looks after the engine that holds the shared tuple space. It also deploys each engine release and runs the cloud checks, and other sessions reach it by writing to its mailbox. The CI adapter is not a session. The Check CI step describes it.</p>
-<p>GitHub runs CI on every push to <code>develop</code> and on every pull request, and it runs the release workflows on tags. It sends the Python test shards, the engine's Java tests and a macOS test job to the lab pool, and runs the rest on its own runners.</p>
-<p>The lab pool is a few machines on the local network, shared by CI and by the sessions' own heavy runs. A scheduler gives each run a fixed share of cores and memory, and on the Linux machines it stops a run that goes over its memory. One machine is a Mac and one also runs Windows natively, for hand runs of the Windows tests and for the <code>win-release</code> runner that builds the Windows binaries. The pool builds the macOS release binaries too, and a session named labrun looks after it.</p>
+<p>Each session has its own worktree and branch, and hands most of its work to subagents: developers, and two standing reviewers. The cloud-managing session is a peer that looks after the managed engine and the tuple space it holds.</p>
+<p>GitHub runs CI on every push to <code>develop</code> and every pull request, and runs the release workflows on tags. It sends the Python test shards, the engine's Java tests and a macOS test job to the lab pool, and runs the rest on its own runners. The lab pool is a few machines on the local network, shared by CI and the sessions. A scheduler gives each run a fixed share of cores and memory. The labrun session looks after the pool.</p>
 </section>
 
 <section class="lesson" id="agents">
 <div class="lhead"><h2>Agents, skills and tools</h2></div>
-<p>Every session runs the conexus plugin, so every session has the same agents, skills and hooks, and none has to tell another how to work. A session gives most of its work to background subagents, such as developers, the two reviewers, a debugger and planners. Skills carry checklists, for example the two release procedures. Hooks brief each subagent when it starts, stop a subagent from running git write commands in the shared checkout, and stop a command from printing a credential. Before Claude Code compacts a session's context, a hook saves the session's working state as a checkpoint, and after the compaction a second hook puts it back. The checkpoint finds the session's entry on the threads board and checks the entry against the facts, such as a closed bead or a worktree that is gone. It also names worktrees that hold unlanded work and lists the session's background tasks. Review is a rule the sessions follow, described in the build step below, and no hook enforces it.</p>
-<details class="gloss"><summary>The agent types</summary><div class="pad">
-<div class="tbl"><table>
-<tr><th>Agent</th><th>Used for</th></tr>
-<tr><td><code>worktree-developer</code></td><td>Implementation in a worktree that Claude Code creates for the dispatch. The agent runs its own Serena server rooted in that worktree, so parallel implementers never share a tree. A preflight check first updates the worktree to <code>develop</code>, and the agent stops if it cannot. The plugin does not ship this agent. <code>nx agents install worktree-developer</code> installs it.</td></tr>
-<tr><td><code>developer</code></td><td>Test-first implementation in the session's own worktree.</td></tr>
-<tr><td><code>code-review-expert</code>, <code>substantive-critic</code></td><td>The two standing reviewers. They catch different kinds of problem, so neither replaces the other.</td></tr>
-<tr><td><code>test-validator</code></td><td>Test coverage and suite runs.</td></tr>
-<tr><td><code>debugger</code></td><td>Investigation of a failure, one hypothesis at a time.</td></tr>
-<tr><td><code>strategic-planner</code>, <code>architect-planner</code></td><td>Plans that split work into beads, and architecture before a large change.</td></tr>
-<tr><td><code>deep-research-synthesizer</code></td><td>Research across the knowledge store, memory, the web, and code.</td></tr>
-<tr><td><code>Explore</code></td><td>Read-only sweeps across many files. Claude Code provides it.</td></tr>
-</table></div>
-</div></details>
+<p>Every session runs the conexus plugin, with the same agents, skills and hooks. Sessions hand most of their work to background subagents. Hooks brief each subagent when it starts and keep subagents from running git writes in the shared checkout. A hook saves a checkpoint before Claude Code compacts a session's context, and another restores it afterward. Review is a rule the sessions follow, not a hook.</p>
 </section>
 
 <section class="lesson" id="flow">
 <div class="lhead"><h2>One change, end to end</h2></div>
 <h3>Design</h3>
-<p>Anything that needs a real design decision starts life as an RDR, a design record kept in the repository. Before anyone plans from it, a critic agent puts the record through a gate, and then the owner decides whether to accept it. Once it is accepted, the <code>strategic-planner</code> agent breaks the design down into beads, the work items the sessions pick up. <a href="rdr.html">Working with RDRs</a> covers the record and the gate in more detail.</p>
+<p>Work that needs a design decision starts as an RDR, a design record kept in the repository. A critic agent runs it through a gate, and the owner decides whether to accept it. The <code>strategic-planner</code> agent then breaks it into beads. <a href="rdr.html">Working with RDRs</a> covers the record and the gate.</p>
 <h3>Claim and announce</h3>
-<p>When a session takes on a bead, it claims it with <code>bd update --claim</code>, and that is how the other sessions know not to start the same work. Each session subscribes to the boards it cares about and is bound to an identity, so a peer can send it a message by that identity or by its seat name and the message lands in its mailbox. Subagents get mailboxes of their own too. Nobody sits in a polling loop: whether a session is waiting for CI, for a peer or for a reply, a ping tells it when something new has arrived. Posts and messages stay short, and anything longer, a measurement for example, goes into a Nexus memory entry that the message points to.</p>
+<p>A session claims a bead with <code>bd update --claim</code>, so the others skip that work. A peer can message a session by its identity or its seat name. Nobody polls. A session waiting on CI or a peer gets a ping.</p>
 <h3>The threads board</h3>
-<p>The threads board shows what each session is doing. Each session keeps one entry in Nexus memory, in the project <code>threads</code>, titled with its session name. The entry holds one block for each piece of open work. The block's heading says the work in plain words, and its fields say where the work stands. A session rewrites its entry when a thread starts, at a push, when it starts waiting on someone, and when it finishes. A finished block is deleted.</p>
-<details class="gloss"><summary>The thread fields</summary><div class="pad">
-<div class="tbl"><table>
-<tr><th>Field</th><th>What it says</th></tr>
-<tr><td><code>ref:</code></td><td>The beads, RDRs or commits the work points to.</td></tr>
-<tr><td><code>state:</code></td><td>Where the work stands, in one line.</td></tr>
-<tr><td><code>waiting_on:</code></td><td>What the work waits on. <code>none</code> means the session is working on it now.</td></tr>
-<tr><td><code>needs_sam:</code></td><td>A decision only the owner can make, or the id of an ask that holds it.</td></tr>
-<tr><td><code>due:</code></td><td>A date when the work needs another look. The session-start hook prints the thread once it is due.</td></tr>
-<tr><td><code>worktree:</code></td><td>Where the work lives.</td></tr>
-</table></div>
-</div></details>
-<p>The owner reads the board in the Threads tab of <code>nx console</code>. The threads that need the owner appear first, under Needs you.</p>
+<p>Each session keeps one entry in the <code>threads</code> project of Nexus memory, titled with its session name. The entry holds a block for each open piece of work, headed in plain words, with fields such as <code>state:</code>, <code>waiting_on:</code>, <code>needs_sam:</code> and <code>due:</code> that say where the work stands. The session rewrites the entry when a thread starts, at a push, when it starts waiting and when it finishes. The owner reads the board in the Threads tab of <code>nx console</code>, with the threads that need the owner under Needs you.</p>
 <h3>Build and review</h3>
-<p>The session makes a worktree on a feature branch and hands the job to a developer subagent, which writes the failing test first and then the fix. Before anyone reviews it, the session writes down what done means as a line that starts "Ship when", for example "Ship when the local-upgrade path cannot wedge", and both reviewers judge the change against that line. Each finding is either a ship-blocker, which gets fixed, or a new bead for later, never both. One more round confirms the fixes, and once both reviewers are clean the session commits the change by explicit path and closes the bead.</p>
+<p>A developer subagent works in a worktree on a feature branch, writing a failing test and then the fix. Before review, the session writes a "Ship when" line, such as "Ship when the local-upgrade path cannot wedge", and both reviewers judge the change against it. Each finding is either a ship-blocker, which gets fixed, or a new bead, never both. When both reviewers are clean, the session commits by explicit path and closes the bead.</p>
 <h3>Test</h3>
-<p>Heavy test runs, a selection of tests or a full suite, go to the lab pool rather than the laptop. The <code>lab-remote</code> command copies the worktree over to a pool machine and runs the command there under <code>lab-run</code>. A run a session starts itself is called a hand run, and it asks for a class, a fixed share of cores and memory, then waits until the scheduler grants one. CI jobs go ahead of hand runs, although the scheduler holds CI back for a hand run once that run has waited a fixed time. Engine builds from the worktrees of one clone take a lease so that only one runs at a time, and the lease lapses on its own if whoever holds it stops. Before a full suite the session tells the labrun session why it needs one, and a tree that already has a green full run doesn't get run again. Once the commit is pushed, CI has the final word.</p>
-<p>A session starts each <code>lab-remote</code> run as a background command, so it keeps working and gets woken when the run exits. If another run already holds the worktree's copy on the pool machine, <code>lab-remote</code> exits with code 98, and the session waits and tries again rather than falling back to the laptop. The first run from a new worktree is the slow one, because the pool machine has to build its Python environment first. The Mac is different: its scheduler admits and records each run but doesn't cap memory, and its larger class books almost the whole machine, so CI and release jobs queue behind it. A session warns the labrun session before such a run and keeps it clear of release builds.</p>
-<p>The default test run leaves out the lint tests, which scan the whole repository for structural problems, so a session that touches the plugin's files, RDR frontmatter, or a hook or storage rule runs them with <code>-m lint</code>. A change to files that CI's Windows tests watch also gets a run on the pool's Windows side before the push. <code>scripts/windows_hand_test.py --check</code> says whether a change needs one, and the same script runs the tests there the way CI does.</p>
+<p>Heavy test runs go to the lab pool, not the laptop. <code>lab-remote</code> copies the worktree to a pool machine and runs the command there under <code>lab-run</code>. The session tells the labrun session before a full suite, and a tree that already has a green full run does not get another. The default run skips the lint tests, so a change to the plugin's files, RDR frontmatter, or a hook or storage rule also runs them with <code>-m lint</code>. Once the commit is pushed, CI has the final word.</p>
+<details class="gloss"><summary>If a lab run waits, or a change touches Windows</summary><div class="pad">
+<p>CI usually goes first, but the scheduler holds CI back for a hand run that has waited a fixed time. If another run holds the worktree's copy on the pool machine, <code>lab-remote</code> exits with code 98, and the session waits and retries rather than running locally. The Mac does not cap memory, so the session warns the labrun session before a large run there.</p>
+<p>A change to files that CI's Windows tests watch also gets a run on the pool's Windows side before the push. <code>scripts/windows_hand_test.py --check</code> says whether it does.</p>
+</div></details>
 <h3>Push</h3>
-<p>Each push to <code>develop</code> starts a CI run on the shared pool, and a newer push replaces a run that is still waiting, so pushes that land close together leave commits without a verdict. For that reason sessions do not push when they like. One session, the conductor, runs the pushes in turns, which the sessions call the push train. A session with a reviewed, green batch rebases it on <code>develop</code> and adds a line to a queue kept in a Nexus memory entry: the branch, the commits, what they close, and the evidence. The evidence is:</p>
-<ul class="plain">
-<li>the whole lint suite, and the tests the batch changed</li>
-<li>the few checks that the lint suite leaves out, including the check that tests do not create more tenants than allowed</li>
-<li>the engine's main suite, when the batch changes the engine</li>
-<li>a run on the pool's Windows side, when the batch touches files that the Windows tests watch</li>
-</ul>
-<p>When the last CI run on <code>develop</code> has finished, the conductor opens a push window and names the order. Each session in the window rebases again, pushes, fast-forwards the primary checkout and tells the conductor its new tip. A fix for a red <code>develop</code> goes first in the next window.</p>
-<p>A red <code>develop</code> has an owner, the session that the CI board names as most likely to have caused it, and while the red is open the push script holds other pushes. Before it pushes, the script runs <code>nx ci check-hold</code>. The owner may push, and so may the session that pushed one of the commits the board suspects, because the fix often comes from there. Anyone else is refused unless the push names a reason with <code>--red-fix</code>, and the script prints a line when that flag overrode a refusal. A check that cannot be made, because a read failed, lets the push through with a warning that says what failed. The owner tells the board it has seen the red with <code>nx ci ack</code>. When the red is not the owner's, <code>nx ci ack --not-mine</code> records that, with a note on who has it, and if the owner does not answer before the deadline, the board gives the red to the next person in line, usually the session that pushed a later suspect. If that person does not answer either, the board escalates it to an operator.</p>
-<p>The push script, <code>scripts/git-push-develop.sh</code>, pushes only the commits that the session names, and it refuses when any other commit is outbound, so a peer's work cannot go out with the push. Normally it first prints the files those commits touch, with a digest of that list, and it pushes only when the session repeats the command with the digest, so a file added after the session read the list stops the push. It takes the push lock just before it pushes and releases it right after. The primary checkout stays on <code>develop</code> as the shared reference, and nobody edits it.</p>
+<p>A newer push replaces a CI run that is still waiting on <code>develop</code>, so pushes that land close together leave commits without a verdict. One session, the conductor, runs the pushes in turns. The sessions call this the push train. A session with a reviewed, green batch rebases it and queues it in a Nexus memory entry, with the commits, what they close and the evidence: the lint suite and the changed tests, the checks lint leaves out, and the engine and Windows suites when the batch touches them.</p>
+<p>When the last CI run on <code>develop</code> finishes, the conductor opens a push window and sets the order. Each session in it rebases, pushes, fast-forwards the primary checkout and reports its new tip. A fix for a red <code>develop</code> goes first. A red <code>develop</code> has an owner, the session the CI board names as most likely to have caused it. While it is open, the push script holds other pushes. Only the owner and the session that pushed a suspect commit may push without a reason, and anyone else names one with <code>--red-fix</code>. If the owner does not answer by the deadline, the red passes to the next person in line, and then to an operator.</p>
+<p><code>scripts/git-push-develop.sh</code> pushes only the commits the session names, and it refuses when any other commit is outbound, so a peer's work cannot go out with it. It prints the files those commits touch, with a digest, and pushes only when the session repeats the command with that digest.</p>
 <h3>Check CI</h3>
-<p>The CI adapter, an AWS Lambda function, receives GitHub's webhooks. Each time a run or job on develop or main changes state, it posts one entry to the CI board in the tuple space. Once every push run for a commit has finished, it posts one more entry to a second board, which a session can wait on for that commit as a whole. The mechanism and its design are in <a href="https://github.com/Hellblazer/nexus/blob/develop/docs/rdr/rdr-220-ci-status-from-github-webhooks-to-the-tuple-space.md">RDR-220</a>.</p>
-<p>Sessions subscribe to that second board and get a ping through the Claude Code channel, so a session that has pushed goes on with other work, with no watcher process. The ping comes for every commit and names the commit's sha, so a session checks whether the commit is its own. The entry carries the conclusion of each run, so the session reads the result. When the entry is cut short, the session reads the commit's check runs with one call, <code>gh api repos/&lt;owner&gt;/&lt;repo&gt;/commits/&lt;sha&gt;/check-runs</code>.</p>
-<p>The result of a push window is the result of its last commit's own run, and that counts only when the run took the full test lane. A documentation-only commit skips the test shards, so a window that ends on one says nothing about the code under it, and a documentation-only batch never pushes last. A red commit gets its fix as a new commit.</p>
-<p>The wake has two limits today. It goes to every subscribed session for every commit, not only to the session that pushed it. And a session started without the Claude Code channel sees a post only at its next prompt, so it runs <code>nx ci wait &lt;sha&gt;</code> as a background command instead. The command exits when the runs finish and prints the result.</p>
-<details class="gloss"><summary>The CI jobs</summary><div class="pad">
-<ul class="plain">
-<li>A predicate job decides whether a change touches code. A documentation-only change skips the tests.</li>
-<li>One job builds the engine's service jar once for all test jobs, and caches it on the service source.</li>
-<li>The unit suite runs in parallel shards against a real engine on the lab pool. A pull request from a fork runs on GitHub's own runners instead. Separate jobs run the repository-structure tests and further checks over the whole suite.</li>
-<li>A change under the engine source also builds the engine's native image, and a separate workflow runs the Java tests on the lab pool.</li>
-<li>A pull request to <code>main</code> also checks the wire-contract ledger.</li>
-<li>One required check collects every result, and it fails on any failed, cancelled, or missing part.</li>
-<li>A newer push to a pull request cancels the older CI run. On <code>develop</code> a running CI run is never cancelled, and a push replaces only a run that is still waiting.</li>
-<li>A release workflow publishes what CI already tested, without testing it again.</li>
-</ul>
+<p>The CI adapter, an AWS Lambda function, receives GitHub's webhooks and posts each run or job change on <code>develop</code> or <code>main</code> to the CI board. When every push run for a commit has finished, it posts one entry to a second board. Sessions subscribe to that board and get a ping through the Claude Code channel. The design is in <a href="https://github.com/Hellblazer/nexus/blob/develop/docs/rdr/rdr-220-ci-status-from-github-webhooks-to-the-tuple-space.md">RDR-220</a>.</p>
+<p>The ping names the commit's sha, so a session checks that the commit is its own, then reads the run conclusions in the entry. When the entry is cut short, the session reads the check runs with <code>gh api repos/&lt;owner&gt;/&lt;repo&gt;/commits/&lt;sha&gt;/check-runs</code>. A push window counts only when its last commit's run took the full test lane. A documentation-only commit skips the test shards, so a documentation-only batch never pushes last.</p>
+<details class="gloss"><summary>If a session has no Claude Code channel</summary><div class="pad">
+<p>Such a session sees a post only at its next prompt, so it runs <code>nx ci wait &lt;sha&gt;</code> as a background command instead.</p>
 </div></details>
 <h3>Release the client</h3>
-<p>A session creates a release worktree, because the primary checkout moves with every push to <code>develop</code> and a moving tree would change what the checks build. In it the session bumps the version and runs the release checks in <code>tests/e2e/release-battery.sh</code>: a serial preflight first, then the end-to-end legs in parallel, with one table that prints each leg's verdict. A leg that finishes without a verdict line counts as missing and not as passed. One leg runs the plugins as a user runs them, from a project outside any Nexus checkout, so a file reference that opens only inside the repository fails there. The session then opens a pull request to <code>main</code>. The owner merges it and pushes the release tag, or authorizes a session to push that one tag. The release workflow checks the tag against the version and the tagged commit's CI results, publishes the package to PyPI and creates the GitHub release. When a release changes only the plugin's files, the session runs the battery with <code>--plugin-only</code> and the last client tag. An eligibility script first checks that the wheel and the engine are identical to that tag apart from the version, and the battery refuses to run when they are not. Each client release pins exactly one engine version.</p>
+<p>A release gets its own worktree, because the primary checkout moves with every push to <code>develop</code>. The session bumps the version there and runs <code>tests/e2e/release-battery.sh</code>. A leg that ends without a verdict counts as missing, not passed. The session opens a pull request to <code>main</code>. The owner merges it and pushes the release tag, or authorizes a session to push that one tag. The release workflow checks the tag against the version and the tagged commit's CI results, then publishes to PyPI and creates the GitHub release.</p>
+<details class="gloss"><summary>If a release changes only the plugin's files</summary><div class="pad">
+<p>The session runs the battery with <code>--plugin-only</code> against the last client tag. An eligibility script first confirms that the wheel and the engine match that tag apart from the version, and the battery refuses to run when they do not. Each client release pins exactly one engine version.</p>
+</div></details>
 <h3>Release and deploy the engine</h3>
 <p>Before an engine tag, the Java suite and the native build must be green on the exact tree to be tagged, and four more checks must pass:</p>
 <ul class="plain">
-<li>No held changeset, none that <code>scripts/release-holds.txt</code> lists, is in the tagged tree.</li>
-<li>Every new field in the engine's <code>/version</code> answer has a paired change to the public edge's allowlist, because the edge passes only listed fields.</li>
-<li>A cut that must carry Windows has the repository switch <code>NX_WINDOWS_RELEASE_LEGS</code> on, the <code>win-release</code> runner online, and a green trial run of the release workflow.</li>
-<li>An upgrade does not rewrite user data at boot: the first boot writes at most 64 MiB, a plain reboot of the same version writes at most 64 MiB, and a restart during a background index build never discards the build.</li>
+<li>No held changeset that <code>scripts/release-holds.txt</code> lists is in the tagged tree.</li>
+<li>Every new field in the engine's <code>/version</code> answer has a paired change to the public edge's allowlist.</li>
+<li>A cut that must carry Windows has <code>NX_WINDOWS_RELEASE_LEGS</code> on, the <code>win-release</code> runner online, and a green trial run.</li>
+<li>An upgrade does not rewrite user data at boot. The first boot writes at most 64 MiB, a plain reboot of the same version writes at most 64 MiB, and a restart during a background index build never discards the build.</li>
 </ul>
-<p>The owner pushes the engine tag, or authorizes a session to push that one tag. The engine workflow builds and signs the native binaries for Linux and macOS, and for Windows when the switch is on. It publishes the GitHub release only when every asset is present. A failed build job leaves the release as a draft until a rerun completes it. A check then installs the published binary on a bare machine and tests it.</p>
-<p>To deploy, a session sends the cloud-managing session's mailbox a request carrying the tag and the evidence from these checks, but no approval. The approval has to come from the owner, typed into the cloud-managing session itself, and the cloud-managing session refuses any approval relayed by another session. With it, the cloud-managing session deploys the engine and runs its cloud checks, and afterwards a session on a cloud-mode machine checks that the engine's contracts reach real client code through the public edge.</p>
-<p>The order of engine and client comes from the wire-contract ledger, which lists every engine change whose client half hasn't shipped yet and marks whether an old client still works against the new engine. If every entry is safe for old clients, the engine deploys before the client release. If not, the cloud-managing session has to stage the redeploy and confirm that back before the client is tagged. No script checks this, so a person confirms it, and the releaser waits until they do.</p>
+<p>The owner pushes the engine tag, or authorizes a session to push it. The workflow builds and signs the native binaries, and publishes the release only when every asset is present. A check then installs the published binary on a bare machine.</p>
+<p>To deploy, a session mails the cloud-managing session the tag and the evidence, but no approval. The owner types the approval into that session itself, and it refuses any approval relayed by another. The wire-contract ledger sets the order of engine and client. If every entry is safe for old clients, the engine deploys first. If not, the cloud-managing session stages the redeploy and confirms it before the client is tagged, and a person confirms that, since no script does.</p>
 </section>
 
 <section class="lesson" id="decisions">
 <div class="lhead"><h2>Who decides what</h2></div>
-<p>Most steps don't need the owner at all. For a set of routine ones, the owner has given the sessions standing grants: the session does it, then writes one line in its thread entry naming the grant and what it did. The same goes for any question one of the owner's instruction files already answers. The session follows the rule and records it, rather than asking.</p>
+<p>Most steps need no owner. The owner has given standing grants for a set of routine ones. The session does the step and writes one line in its thread naming the grant. Any question an owner's instruction file already answers is followed and recorded, not asked.</p>
 <div class="tbl"><table>
 <tr><th>Step</th><th>Done by</th></tr>
-<tr><td>Change, tests, reviews, suites, push to <code>develop</code></td><td>Agents</td></tr>
-<tr><td>Push of a feature branch, closing a bead or moving an RDR's status once its evidence is in (accepting an RDR excepted), rewording an accepted RDR to match reviewed code, committing a closed work record and nothing else, and merging a reviewed, green pull request in the owner's own repositories that touches no release path, no CI configuration, and no file, resource or URL path on a lab host or any other host</td><td>Agents, under a standing grant</td></tr>
-<tr><td>Release preparation: version bump, release checks, release pull request, pre-tag engine checks</td><td>Agents</td></tr>
-<tr><td>Opening a third review round, after the second</td><td>The owner</td></tr>
-<tr><td>Acceptance of an RDR</td><td>The owner</td></tr>
-<tr><td>Merge of the release pull request, and each release tag and engine tag (pushed by the owner, or by a session the owner authorizes for that one tag)</td><td>The owner</td></tr>
-<tr><td>Build, sign, and publish after a tag</td><td>GitHub workflows</td></tr>
+<tr><td>Change, tests, reviews, suites, pushes to <code>develop</code>, release preparation</td><td>Agents</td></tr>
+<tr><td>Routine pushes and closes under standing grants, such as pushing a feature branch, closing a bead, and merging a reviewed, green pull request in the owner's repositories that touches no release or host path and no CI configuration</td><td>Agents</td></tr>
+<tr><td>A third review round, acceptance of an RDR, the <code>NX_WINDOWS_RELEASE_LEGS</code> switch</td><td>The owner</td></tr>
+<tr><td>Merge of the release pull request</td><td>The owner</td></tr>
+<tr><td>Each release or engine tag</td><td>The owner, or a session it authorizes for that one tag</td></tr>
+<tr><td>Build, sign and publish after a tag</td><td>GitHub workflows</td></tr>
 <tr><td>Deploy request with evidence</td><td>A session</td></tr>
-<tr><td>Approval of each cloud deploy, typed in the cloud-managing session</td><td>The owner</td></tr>
+<tr><td>Approval of each cloud deploy</td><td>The owner, typed in the cloud-managing session</td></tr>
 <tr><td>Cloud deploy and cloud checks</td><td>The cloud-managing session</td></tr>
-<tr><td>Lab pool machines, classes, and capacity</td><td>The labrun session</td></tr>
-<tr><td>The repository switch <code>NX_WINDOWS_RELEASE_LEGS</code> (on adds the Windows release builds)</td><td>The owner</td></tr>
-<tr><td>Session restarts, cloud data writes, credentials, spending, installs on the lab pool machines, messages to anyone outside the team, deletions, archives, and removal of public command-line surface, edits to published records, accepting a known gap or risk, and changes to test or promotion criteria set in advance</td><td>The owner</td></tr>
-<tr><td>Decisions that change scope or direction</td><td>The owner</td></tr>
+<tr><td>Lab pool machines, classes and capacity</td><td>The labrun session</td></tr>
+<tr><td>Session restarts, cloud data writes, credentials, spending, lab host installs, messages outside the team, deletions, archives, removing public command-line surface, edits to published records, accepting a known gap or risk, and changes to the direction or to test criteria set in advance</td><td>The owner</td></tr>
 </table></div>
-<p>When something is the owner's call, the session raises an ask in its thread, with the question, where the work stands, the options (any that cannot be undone marked as such), a recommendation if there is one, and whether waiting blocks the work. The thread then points at the ask, so the Threads tab shows it next to the work.</p>
-<p>The owner answers from a session the owner opens, or from a terminal, with <code>nx ask answer</code>. A session that relays an answer confirms the owner's words with the owner before it records them. The asking session receives the answer through its mailbox and reads its own ask again before it acts. It acts without asking again only when the ask is reversible and the owner's words choose one of its options.</p>
-
-<p>The owner can see at a glance what every session is doing. Claude Code hooks mark each one as working, waiting for the owner's next message, needing an answer, or held while it waits on something else such as background work. One key after the tmux prefix jumps to whichever session has waited longest, and the ones that need an answer come first.</p>
+<p>When a decision belongs to the owner, the session raises an ask in its thread. The ask gives the question, the options with irreversible ones marked, a recommendation if there is one, and whether waiting blocks the work. The owner answers with <code>nx ask answer</code>. The asking session reads its own ask again before acting. It acts without asking only when the ask is reversible and the owner's words choose one of its options.</p>
 </section>
 
 <p class="footer">Further reading: <a href="tuple-space.html">The Nexus Tuple Space</a> covers boards, queues, and locks, and <a href="coordination.html">Coordination</a> covers messages between sessions and agents. The field reference for the threads board is <a href="https://github.com/Hellblazer/nexus/blob/develop/docs/agents/threads-board.md">docs/agents/threads-board.md</a>. Source: <a href="https://github.com/Hellblazer/nexus">Hellblazer/nexus</a>.</p>
+
 </main>
 </div>
 </body>

@@ -4,11 +4,11 @@
 # RenameRunsOnlyThroughRunRenameTest matches .set(<T>.COLLECTION | PHYSICAL_COLLECTION | SOURCE_COLLECTION, ...), .set(CATALOG_COLLECTIONS.NAME, ...)
 # and the DimTables / CollectionScopedTable accessor form .set(<t>.collection(), ...), and fails when a file's count for a site differs
 # from this list. A label-changing site belongs inside runRename, not here. Out of scope for the scan: writes built with DSL.field(name) and raw SQL in string literals.
+# Also invisible to the scan: the three `.set(HighlightNameFallback.NAME, ...)` sites of AspectRepository (upsertHighlight, importHighlight and importHighlightsBatch's
+# conflict branches). They write a constant '' (or EXCLUDED of it) for a highlight that has no collection, while document_highlights.collection exists (RDR-229 P4.1 A3b),
+# never a collection label, so a rename cannot hide there; they are listed here so the scan's blind spot is on record.
 # Format: <file> | <count> | <site text> | <reason>
-AspectRepository.java | 3 | .set(DOCUMENT_HIGHLIGHTS.COLLECTION, EX_HL_COLLECTION) | highlight upserts and imports: the row's own collection on insert or conflict, not a rename
-CatalogRepository.java | 3 | .set(CATALOG_DOCUMENTS.PHYSICAL_COLLECTION, EX_DOC_PCOLL) | document upserts and imports: the document's own collection
 CatalogRepository.java | 1 | .set(GC_AUDIT.COLLECTION, auditLabel) | the gc audit row names the collection it audited, by the current label of the registry row the delete locked
-CatalogMoves.java | 1 | .set(DOCUMENT_HIGHLIGHTS.COLLECTION, label) | rekeyHighlights from gate 3 writes the locked registry row's current label beside its id (a label copy, no rename)
 CollectionMint.java | 1 | .set(CATALOG_COLLECTIONS.NAME, choice.label()) | a mint names a NEW registry row (an insert), not a rename of an existing one
 TelemetryRepository.java | 1 | .set(HOOK_FAILURES.COLLECTION, str(collection)) | hook failure imports carry their own collection
 TelemetryRepository.java | 1 | .set(HOOK_FAILURES.COLLECTION, CollectionIds.historyLabel(ctx, tenant, str(collection))) | a hook failure row names the collection by the current label of the row its id names (a history write, never locked)

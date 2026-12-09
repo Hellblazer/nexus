@@ -23,7 +23,11 @@ from typing import Any
 
 import structlog
 
-from nexus.identity.bind_client import IdentityApiError
+from nexus.identity import token_contract
+from nexus.identity.bind_client import (
+    GONE_NOT_LAPSED, GONE_ROW, GONE_STALE, GONE_STOP, GONE_WAIT, IdentityApiError, gone_kwargs, gone_refusal,
+    gone_token_sent,
+)
 from nexus.identity.hostname import bindings_here
 from nexus.identity.holder import GONE, Processes, check_holder, epoch_seconds, holder_process
 from nexus.identity.pending import remove_stale
@@ -47,6 +51,18 @@ class SweepReport:
     #: the delegated bindings the sweep listed and skipped, for :func:`nexus.identity.delegated.sweep_delegated`
     delegated_views: list[Any] = field(default_factory=list)
     skipped_rebound: int = 0
+    #: lapsed holders a data credential's ``gone`` refused because the 10-minute reservation had not passed (or the lease
+    #: had not lapsed): a later sweep records them
+    skipped_reserved: int = 0
+    #: leased holders a data credential's ``gone`` refused as not lapsed (``409 not_lapsed``): their lease is still running
+    #: (an ``unleased`` holder never lapses and is recorded on the sweep's own judgement that its process is absent)
+    skipped_not_lapsed: int = 0
+    #: the sweep ended because the calling session's own identity token is stale (409 ``generation_superseded`` or
+    #: ``identity_not_held``, or a 401 for an expired token); ``forbidden`` is set with it
+    stale_token: bool = False
+    #: the engine's answer that ended the sweep (``forbidden`` is set with it): its status and error code
+    stop_status: int | None = None
+    stop_code: str | None = None
     running: int = 0
     unknown: int = 0
     other_host: int = 0
@@ -62,13 +78,36 @@ class SweepReport:
     pending_files_removed: list[str] = field(default_factory=list)
 
 
+def live_token(path: Path | None, *, now: float | None = None) -> str | None:
+    """The live identity token in the token file at *path*, or None: no path, no file, or a token past its expiry.
+    The data credential's ``gone`` carries it (:meth:`~nexus.identity.bind_client.IdentityClient.gone`)."""
+    record = read_token_file(path) if path is not None else None
+    if record is None or not token_contract.usable(record.token, record.expires_at, now=now):
+        return None
+    return record.token
+
+
+def stop_reason(report: SweepReport) -> str:
+    """Why a sweep that ended on a refusal ended, by the cause the engine named."""
+    if report.stale_token:
+        return "the session's own identity token is stale"
+    if report.stop_code == "identity_token_required":
+        return "the data credential sent no identity token, which the engine requires for a gone verdict"
+    if report.stop_status == 403 and report.stop_code == "forbidden":
+        return "the engine does not admit gone verdicts from this credential (an older engine, or a credential that may not)"
+    return f"the engine refused a gone verdict with {report.stop_status} {report.stop_code}"
+
+
 def sweep_host(client: Any, procs: Processes | Any, *, host: str, own: tuple[int, int | None] | None,
-               identity_dir: Path) -> SweepReport:
+               identity_dir: Path, token: Any = None) -> SweepReport:
     """Report the gone holders on *host* to ``gone``. *own* is ``(pid, started_at)`` of the calling process, whose
     binding is skipped. The token file of every holder found gone is deleted too. A holder is judged only against the
     registry directory its own token file names (:func:`~nexus.identity.holder.check_holder`): one bound by a Claude
-    under another ``CLAUDE_CONFIG_DIR`` is left alone, not reported gone. ``gone`` is the tenant credential's: a 403
-    ends the sweep quietly (``forbidden``), it is not an error. Any other refusal of one row is logged and counted
+    under another ``CLAUDE_CONFIG_DIR`` is left alone, not reported gone. ``gone`` is the tenant credential's, or a data
+    credential's with *token*, the live identity token of the calling session (Sam 2026-12-08, ask i256-gone-scope option
+    1; ignored for a tenant credential): a 403 (no token, or an engine that does not admit the data credential) ends the
+    sweep quietly (``forbidden``), it is not an error, and a lapsed holder still inside its reservation is counted
+    (``skipped_reserved``) and left for a later sweep. Any other refusal of one row is logged and counted
     (``failed``) and the sweep goes on: one failing row does not stop the rest (RDR-253 Test Plan). An engine that
     cannot be reached at all still ends the sweep, by its own error."""
     report = SweepReport()
@@ -102,12 +141,21 @@ def sweep_host(client: Any, procs: Processes | Any, *, host: str, own: tuple[int
                 report.other_host += 1
             continue
         try:
-            answer = client.gone(view["id"], int(view["generation"]), holder_process(holder))
+            answer = client.gone(view["id"], int(view["generation"]), holder_process(holder), **gone_kwargs(token))
         except IdentityApiError as exc:
-            if exc.status == 403:  # this credential may not report gone (a data credential): nothing to sweep with
+            refusal = gone_refusal(exc, token_sent=gone_token_sent(client, token))
+            if refusal in (GONE_STOP, GONE_STALE):  # this credential may not report gone, or the session's token is stale
                 report.forbidden = True
+                report.stale_token = refusal == GONE_STALE
+                report.stop_status, report.stop_code = exc.status, exc.code
                 return report
-            if exc.status == 409:  # rebound, or already recorded, since the read: not ours to mark
+            if refusal == GONE_WAIT:  # a lapsed holder inside its reservation: a later sweep records it
+                report.skipped_reserved += 1
+                continue
+            if refusal == GONE_NOT_LAPSED:  # a leased holder whose lease is running: not this credential's to record
+                report.skipped_not_lapsed += 1
+                continue
+            if refusal == GONE_ROW:  # rebound, or already recorded, since the read, or another host's: not ours to mark
                 report.skipped_rebound += 1
                 continue
             report.failed.append(view["id"])

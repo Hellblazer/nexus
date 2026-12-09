@@ -1,5 +1,6 @@
 package dev.nexus.service;
 
+import dev.nexus.service.db.MemoryImports;
 import dev.nexus.service.db.MemoryRepository;
 import dev.nexus.service.db.TenantScope;
 import dev.nexus.service.jooq.nexus.tables.records.MemoryRecord;
@@ -41,6 +42,7 @@ class MemoryRepositoryQuarantineTest {
     PostgreSQLContainer<?> pg;
     TenantScope tenantScope;
     MemoryRepository repo;
+    MemoryImports imports;
     com.zaxxer.hikari.HikariDataSource svcDs;
 
     @BeforeAll
@@ -60,7 +62,8 @@ class MemoryRepositoryQuarantineTest {
         cfg.setAutoCommit(true);
         svcDs = new com.zaxxer.hikari.HikariDataSource(cfg);
         tenantScope = new TenantScope(svcDs);
-        repo = new MemoryRepository(tenantScope);
+        repo = new MemoryRepository(tenantScope, dev.nexus.service.db.MemoryNotices.none());
+        imports = new MemoryImports(tenantScope, dev.nexus.service.db.MemoryNotices.none());
     }
 
     @AfterAll
@@ -76,7 +79,7 @@ class MemoryRepositoryQuarantineTest {
 
     /** A row past its TTL: ttl 1 day, created three days ago, never accessed. */
     private long expiredRow(String tenant, String project, String title) {
-        return repo.importRow(tenant, project, title, "content of " + title, "t", null, null,
+        return imports.importRow(tenant, project, title, "content of " + title, "t", null, null,
             1, OffsetDateTime.now(ZoneOffset.UTC).minusDays(3), 0, null);
     }
 
@@ -273,7 +276,7 @@ class MemoryRepositoryQuarantineTest {
 
         // A put gives the row a new TTL (importRow is the put that can also backdate
         // it past that TTL; same title, so the conflict branch keeps the id).
-        long again = repo.importRow(t, p, "cycle", "rewritten", "t", null, null,
+        long again = imports.importRow(t, p, "cycle", "rewritten", "t", null, null,
             1, OffsetDateTime.now(ZoneOffset.UTC).minusDays(3), 0, null);
         assertThat(again).as("same id through the title key").isEqualTo(a);
 
@@ -299,7 +302,7 @@ class MemoryRepositoryQuarantineTest {
         String t = tenant(); String p = project();
         // Live at first (ttl 30 would keep it live; ttl 1 and 3 days old is past
         // the TTL but stays live until expire runs, which is the point).
-        long live = repo.importRow(t, p, "live", "first content", "t", null, null,
+        long live = imports.importRow(t, p, "live", "first content", "t", null, null,
             1, OffsetDateTime.now(ZoneOffset.UTC).minusDays(3), 0, null);
         assertThat(repo.findById(t, live)).as("live: not yet quarantined").isPresent();
 

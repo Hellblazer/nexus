@@ -53,6 +53,14 @@ public final class PostDropWriterEnv implements AutoCloseable {
         return new PostDropWriterEnv(ImportTestEnv.startStampedPreDrop());
     }
 
+    /**
+     * The store the REAL step 4 leaves ({@link ImportTestEnv#startAfterRealStep4}: the ten changesets applied by the migrator, not the fixture's stand-in), with the engine's
+     * gate 3 latch row. A writer that names a column step 4 dropped fails 42703 on it.
+     */
+    public static PostDropWriterEnv startAfterRealStep4() throws Exception {
+        return new PostDropWriterEnv(ImportTestEnv.startAfterRealStep4());   // the latch row is in before the engine is served
+    }
+
     /** A new superuser connection (autocommit on), the caller's to close. */
     public Connection superuserConnection() throws java.sql.SQLException {
         Connection c = env.pg.createConnection("");
@@ -118,7 +126,7 @@ public final class PostDropWriterEnv implements AutoCloseable {
     public void chunk(String tenant, long collectionId, String chashHex) {
         su(ctx -> {
             String model = ctx.select(CATALOG_COLLECTIONS.EMBEDDING_MODEL).from(CATALOG_COLLECTIONS)
-                .where(CATALOG_COLLECTIONS.COLLECTION_ID.eq(collectionId)).fetchOne(CATALOG_COLLECTIONS.EMBEDDING_MODEL);
+                .where(CATALOG_COLLECTIONS.TENANT_ID.eq(tenant)).and(CATALOG_COLLECTIONS.COLLECTION_ID.eq(collectionId)).fetchOne(CATALOG_COLLECTIONS.EMBEDDING_MODEL);
             return ctx.insertInto(CHUNKS)
                 .set(CHUNKS.TENANT_ID, tenant)
                 .set(CHUNKS.CHASH, Chash.fromHex(chashHex).toBytes())

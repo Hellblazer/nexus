@@ -421,7 +421,7 @@ def host_port_url(host: object, port: object) -> str:
     return f"http://{shown}:{port}"
 
 
-def env_host_port_url() -> str | None:
+def env_host_port_url(lease_url: Callable[[], str | None] | None = None) -> str | None:
     """``http://{host}:{port}`` from the NX_SERVICE_HOST/PORT env halves, or None.
 
     nexus-edwlp: the T3 vector client historically honored only
@@ -431,18 +431,36 @@ def env_host_port_url() -> str | None:
     leg) served T2 fine and failed loud on T3. This helper is the shared
     env-halves-to-base-url leg both resolvers agree on. Local-supervisor
     semantics: always ``http``, host defaults to ``127.0.0.1``.
-    """
+
+    *lease_url* (nexus-p2m1x.35) is a callable returning the supervisor lease's URL (or None). When only one env half is set it fills
+    the other from the lease, as :func:`resolve_service_config` does (``NX_SERVICE_HOST`` alone keeps the lease's port; a port alone keeps
+    the lease's host), so the vector client and the T2 stores name the engine by one URL (the boot-floor mark is keyed by it). It is read
+    only when a half is missing, and never when neither half is set (the caller then reads the lease itself). Without it, a lone host
+    is None and a lone port takes ``127.0.0.1``, as before."""
     port_str = os.environ.get("NX_SERVICE_PORT", "").strip()
-    if not port_str:
+    env_host = os.environ.get("NX_SERVICE_HOST", "").strip()
+    if not port_str and not (env_host and lease_url is not None):
         return None
-    try:
-        port = int(port_str)
-    except ValueError as exc:
-        raise RuntimeError(
-            f"NX_SERVICE_PORT must be an integer, got: {port_str!r}"
-        ) from exc
-    host = os.environ.get("NX_SERVICE_HOST", "").strip() or "127.0.0.1"
-    return host_port_url(host, port)
+    port: int | None = None
+    if port_str:
+        try:
+            port = int(port_str)
+        except ValueError as exc:
+            raise RuntimeError(
+                f"NX_SERVICE_PORT must be an integer, got: {port_str!r}"
+            ) from exc
+    host: str | None = env_host or None
+    if (port is None or host is None) and lease_url is not None:
+        leased = lease_url()
+        if leased:
+            from urllib.parse import urlsplit  # noqa: PLC0415 — deferred import — branch-local, avoids module-load cost
+
+            parsed = urlsplit(leased)
+            host = host or parsed.hostname
+            port = port if port is not None else parsed.port
+    if port is None:
+        return None
+    return host_port_url(host or "127.0.0.1", port)
 
 
 def _supervisor_registered_for_login() -> bool:

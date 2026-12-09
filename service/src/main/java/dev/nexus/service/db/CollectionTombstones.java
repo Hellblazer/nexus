@@ -256,16 +256,18 @@ public final class CollectionTombstones {
                                                Long requestedSuccessorId) {
         // the successor's current label is derived from superseded_by_id (CollectionIdReads#successor), so a retry by label compares the label
         // the id names now, never a stored text
-        Field<String> successorLabel = CollectionIdReads.successor().as("successor_label");
-        var r = ctx.select(CATALOG_COLLECTIONS.NAME, successorLabel, CATALOG_COLLECTIONS.SUPERSEDED_BY_ID)
+        var r = ctx.select(CATALOG_COLLECTIONS.NAME, CATALOG_COLLECTIONS.SUPERSEDED_BY_ID)
             .from(CATALOG_COLLECTIONS)
             .where(CATALOG_COLLECTIONS.TENANT_ID.eq(tenant)).and(CATALOG_COLLECTIONS.COLLECTION_ID.eq(sourceId))
             .fetchOne();
         if (r == null || !name.equals(r.get(CATALOG_COLLECTIONS.NAME))) {
             return false;
         }
-        return requestedSuccessorId != null ? requestedSuccessorId.equals(r.get(CATALOG_COLLECTIONS.SUPERSEDED_BY_ID))
-            : supersededBy.equals(r.get(successorLabel));
+        // RDR-229 P4.1 A5: the successor is an id on both sides. The label's text can name another row than the one the source was retired to (the
+        // successor retired and a new holder of its label), and a current-label compare read that as the same successor
+        Long wanted = requestedSuccessorId != null ? requestedSuccessorId
+            : ctx.select(CollectionIds.idOf(tenant, supersededBy)).fetchOne(0, Long.class);
+        return wanted != null && wanted.equals(r.get(CATALOG_COLLECTIONS.SUPERSEDED_BY_ID));
     }
 
     private static int casSupersede(DSLContext ctx, String tenant, String name, Long sourceId, String supersededBy,
@@ -275,6 +277,15 @@ public final class CollectionTombstones {
         Condition live = RegistryLive.ofRegistry();
         // "already this" by the successor's id, never by a label text that a later holder may bear
         Condition alreadyThis = CATALOG_COLLECTIONS.SUPERSEDED_BY_ID.eq(successorId);
+        if (sourceId == null) {
+            // RDR-229 P4.1 A5: a request by label means the label's live holder. A tombstone already at this target answers a retry only when no
+            // live row holds the label; with one, matching both would update two rows and the row count would stop meaning one.
+            // only the newest tombstone answers it, so the count stays one when several tombstones of the label are at the target
+            var other = CATALOG_COLLECTIONS.as("holder");
+            alreadyThis = alreadyThis.and(DSL.notExists(DSL.selectOne().from(other)
+                .where(other.TENANT_ID.eq(tenant)).and(other.NAME.eq(name))
+                .and(RegistryLive.of(other).or(other.COLLECTION_ID.gt(CATALOG_COLLECTIONS.COLLECTION_ID)))));
+        }
         // RDR-229 P4.1 A3b: once the column is gone (RegistryLive.writeIdOnly) the retire writes the successor's id and no label text
         boolean idOnly = RegistryLive.writeIdOnly(ctx);
         WriteRegistryMemo.forget(ctx);   // P3.5a: the transaction retires the row itself
@@ -291,7 +302,7 @@ public final class CollectionTombstones {
             .where(CATALOG_COLLECTIONS.TENANT_ID.eq(tenant)
                 .and(CATALOG_COLLECTIONS.NAME.eq(name))
                 // a request by id retires the row of that id and no other row that bears the label (row 16, code 5); a request by label
-                // relies on the registry's (tenant, name) primary key, which makes the label one row until P4.1 moves it
+                // takes the label's live holder (and answers a retry only where no live row holds it and as the newest tombstone: alreadyThis above), as a tombstone may share the label from step 5
                 .and(sourceId == null ? DSL.trueCondition() : CATALOG_COLLECTIONS.COLLECTION_ID.eq(sourceId))
                 // nexus-cecqy / nexus-0svvu / nexus-2sovp: LOAD-BEARING, do not weaken or remove this conjunct.
                 // It is the one source of the DIFFERENT-target refusal: the loser of a concurrent supersede to
@@ -326,6 +337,34 @@ public final class CollectionTombstones {
             .execute();
     }
 
+    /** How many calls of {@link #repointTombstonesNaming} returned at its id-only guard: a test seam, so a test can tell that a caller reached it (the guard issues no statement). */
+    private static final java.util.concurrent.atomic.LongAdder ID_ONLY_NO_OPS = new java.util.concurrent.atomic.LongAdder();
+
+    /** The count of {@link #repointTombstonesNaming} calls that found the registry id-only and wrote nothing. Test seam. */
+    static long idOnlyNoOps() {
+        return ID_ONLY_NO_OPS.sum();
+    }
+
+    /**
+     * {@link #stampTombstone} for the row of {@code id} (RDR-229 P4.1 step 5, restore-ids, A5): once a label can be shared the row just written cannot be found by its name, so the
+     * collection import stamps the tombstone by the id the INSERT returned. Id-only registry only. The successor is the live row of {@code supersededBy}, else its newest
+     * tombstone other than this row, else this row's own id ("retired, no successor"); the import calls it again after the whole batch is in, so a successor that was
+     * inserted later (a live row of a label whose tombstone went in first) is the one found.
+     */
+    static void stampTombstoneById(DSLContext ctx, String tenant, long id, String supersededBy) {
+        if (supersededBy == null || supersededBy.isEmpty()) return;
+        lockRows(ctx, tenant, List.of(id));   // the row's own FOR UPDATE first, in the ordered bounded statement every registry verb uses (the import holds it already from its INSERT)
+        WriteRegistryMemo.forget(ctx);
+        var s = CATALOG_COLLECTIONS.as("succ");
+        Field<Long> successor = DSL.field(DSL.select(s.COLLECTION_ID).from(s)
+            .where(s.TENANT_ID.eq(tenant)).and(s.NAME.eq(supersededBy)).and(s.COLLECTION_ID.ne(id))
+            .orderBy(CollectionIdReads.liveFirst(s)).limit(1));
+        ctx.update(CATALOG_COLLECTIONS)
+            .set(CATALOG_COLLECTIONS.SUPERSEDED_BY_ID, DSL.coalesce(successor, DSL.val(id)))
+            .where(CATALOG_COLLECTIONS.TENANT_ID.eq(tenant)).and(CATALOG_COLLECTIONS.COLLECTION_ID.eq(id))
+            .execute();
+    }
+
     /**
      * A registration of {@code names} in {@code tenant}: a tombstone whose {@code superseded_by} names one of them and whose id is NULL
      * (before the stamp, while the CHECK is NOT VALID) or dangling (its own id, "retired, no successor", included) takes that row's id. One whose id
@@ -341,7 +380,10 @@ public final class CollectionTombstones {
     static int repointTombstonesNaming(DSLContext ctx, String tenant, java.util.Collection<String> names) {
         if (names.isEmpty()) return 0;
         // once P4.1 has dropped superseded_by a tombstone names its successor by id alone and carries no label text to repoint
-        if (RegistryLive.writeIdOnly(ctx)) return 0;
+        if (RegistryLive.writeIdOnly(ctx)) {
+            ID_ONLY_NO_OPS.increment();
+            return 0;
+        }
         WriteRegistryMemo.forget(ctx);
         var s = CATALOG_COLLECTIONS.as("reg");
         Field<Long> registered = DSL.field(DSL.select(s.COLLECTION_ID).from(s)
@@ -415,41 +457,62 @@ public final class CollectionTombstones {
      * C) needs no leaf-first order. A tombstone that holds nothing is the caller's to list in {@code names}
      * (nexus-s80u9); one that holds content stays and is repaired here.
      *
-     * <p>Keyed on {@code (tenant, name)}: the registry's primary key makes a name one row today, so the delete and the repair act on the
-     * row the caller locked. When P4.1 moves the key a label can name two rows, and a verb that passed
-     * {@link CollectionRefusals#requireSourceById} must use {@link #deleteRegistryRowById} instead of this.
+     * <p>A name is resolved to the one row it names (the live row, else the newest tombstone) and the delete and the repair are keyed by
+     * that row's {@code collection_id} ({@link #deleteRegistryRowsByIds}): from P4.1 step 5 a label can name a tombstone and a live row, and a
+     * delete by the label would take both. A verb that passed {@link CollectionRefusals#requireSourceById} must use
+     * {@link #deleteRegistryRowById} instead of this.
      *
      * @return the number of registry rows deleted
      */
     static int deleteRegistryRows(DSLContext ctx, String tenant, List<String> names, Gate3 gate3) {
         if (names.isEmpty()) return 0;
+        // One row per label: the live one, else the newest tombstone (CatalogIdOnly.idIn). From P4.1 step 5 a label can name a tombstone and a
+        // live row together, and a delete by name alone would take both (nexus-p2m1x.35, bob's C1); before it a label is one row and this is the same set.
+        var c = CATALOG_COLLECTIONS.as("dl");
+        List<Long> ids = ctx.select(c.COLLECTION_ID).from(c).where(c.TENANT_ID.eq(tenant))
+            .and(CatalogIdOnly.idIn(tenant, c.COLLECTION_ID, names)).fetch(c.COLLECTION_ID);
+        return deleteRegistryRowsByIds(ctx, tenant, ids, gate3);
+    }
+
+    /**
+     * {@link #deleteRegistryRows} for rows named by their {@code collection_id}: exactly those rows go and no row that shares a label with
+     * one of them. A survivor that names a deleted row becomes "retired, no successor"; before gate 3 latches, and while the
+     * {@code superseded_by} column exists, one that names it by the text alone is repaired too.
+     *
+     * @return the number of registry rows deleted
+     */
+    static int deleteRegistryRowsByIds(DSLContext ctx, String tenant, List<Long> ids, Gate3 gate3) {
+        if (ids.isEmpty()) return 0;
         WriteRegistryMemo.forget(ctx);
-        var d = CATALOG_COLLECTIONS.as("gone");
-        Field<Long> goneId = d.COLLECTION_ID;
-        Condition byId = CATALOG_COLLECTIONS.SUPERSEDED_BY_ID.in(
-            DSL.select(goneId).from(d).where(d.TENANT_ID.eq(tenant)).and(d.NAME.in(names)));
+        Condition byId = CATALOG_COLLECTIONS.SUPERSEDED_BY_ID.in(ids);
+        Condition repaired = byId;
+        if (preStampByName(ctx, gate3)) {
+            var d = CATALOG_COLLECTIONS.as("gone");
+            repaired = CATALOG_COLLECTIONS.SUPERSEDED_BY.in(
+                DSL.select(d.NAME).from(d).where(d.TENANT_ID.eq(tenant)).and(d.COLLECTION_ID.in(ids))).or(byId);
+        }
         ctx.update(CATALOG_COLLECTIONS)
             .set(CATALOG_COLLECTIONS.SUPERSEDED_BY_ID, CATALOG_COLLECTIONS.COLLECTION_ID)
             .where(CATALOG_COLLECTIONS.TENANT_ID.eq(tenant))
-            .and(CATALOG_COLLECTIONS.NAME.notIn(names))
-            .and(preStampByName(ctx, gate3) ? CATALOG_COLLECTIONS.SUPERSEDED_BY.in(names).or(byId) : byId)
+            .and(CATALOG_COLLECTIONS.COLLECTION_ID.notIn(ids))
+            .and(repaired)
             .execute();
         return ctx.deleteFrom(CATALOG_COLLECTIONS)
-            .where(CATALOG_COLLECTIONS.TENANT_ID.eq(tenant)).and(CATALOG_COLLECTIONS.NAME.in(names))
+            .where(CATALOG_COLLECTIONS.TENANT_ID.eq(tenant)).and(CATALOG_COLLECTIONS.COLLECTION_ID.in(ids))
             .execute();
     }
 
     /**
      * {@link #deleteRegistryRows} for one row named by id (RDR-229 P3.5a, delete by {@code collection_id}): the row with
      * {@code id} goes and no other row that happens to share its label, then the retired predecessors in {@code predecessors}
-     * (empty tombstones of it, listed by name) go through {@link #deleteRegistryRows} first. A survivor that names the deleted
+     * (empty tombstones of it, listed by id) go through {@link #deleteRegistryRowsByIds} first. A survivor that names the deleted
      * row, by its id or by its label, becomes "retired, no successor", as there.
      *
      * @return the number of registry rows deleted for {@code id}: 0 or 1, the predecessors not counted
      */
-    static int deleteRegistryRowById(DSLContext ctx, String tenant, String name, long id, List<String> predecessors, Gate3 gate3) {
+    static int deleteRegistryRowById(DSLContext ctx, String tenant, String name, long id, List<Long> predecessors, Gate3 gate3) {
         WriteRegistryMemo.forget(ctx);
-        deleteRegistryRows(ctx, tenant, predecessors, gate3);
+        deleteRegistryRowsByIds(ctx, tenant, predecessors, gate3);
         ctx.update(CATALOG_COLLECTIONS)
             .set(CATALOG_COLLECTIONS.SUPERSEDED_BY_ID, CATALOG_COLLECTIONS.COLLECTION_ID)
             .where(CATALOG_COLLECTIONS.TENANT_ID.eq(tenant))

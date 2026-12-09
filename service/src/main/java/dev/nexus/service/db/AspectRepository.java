@@ -74,18 +74,9 @@ public final class AspectRepository {
     private static final Field<String>          EX_SOURCE_URI             = excluded(DOCUMENT_ASPECTS.SOURCE_URI);
     private static final Field<JSONB>           EX_SALIENT_SENTENCES      = excluded(DOCUMENT_ASPECTS.SALIENT_SENTENCES);
     private static final Field<String>          EX_DOC_ID                 = excluded(DOCUMENT_ASPECTS.DOC_ID);
-    // RDR-229 P3.1 stage 2b: the dual write. EXCLUDED's id is the incoming row's, so the conflict branch re-stamps it;
-    // OWN_ID is the id of the row's own name, for an UPDATE that does not name the collection (the NOT VALID CHECK
-    // looks at every updated row, and a row not stamped yet has a name and no id).
+    // RDR-229 P3.1 stage 2b: EXCLUDED's id is the incoming row's, so the conflict branch re-stamps it. (A3b: the name column is not written
+    // by any aspect writer, and an UPDATE that names no collection leaves the row's id as it is.)
     private static final Field<Long>            EX_COLLECTION_ID          = excluded(DOCUMENT_ASPECTS.COLLECTION_ID);
-    // RDR-229 P4.1: the name column is named untyped, so no generated constant refers to a column the drop removes. The expression is
-    // a SET value on the pre-latch arm only (ownId()); the latched arm names the id column alone.
-    private static final Field<String>          ASPECT_NAME_COLUMN        = DSL.field(DSL.name("document_aspects", "collection"), String.class);
-    /** Built per statement, never held in a static: the id of a label reads the registry's liveness in the form the latch picks ({@link RegistryLive}). */
-    private static Field<Long> aspectOwnNameId() {
-        return coalesce(DOCUMENT_ASPECTS.COLLECTION_ID, CollectionIds.idOf(DOCUMENT_ASPECTS.TENANT_ID, ASPECT_NAME_COLUMN));
-    }
-
     // COALESCE(EXCLUDED.x, table.x) fields for importAspect path
     private static final Field<String>          EX_SOURCE_URI_COALESCE =
         coalesce(excluded(DOCUMENT_ASPECTS.SOURCE_URI), DOCUMENT_ASPECTS.SOURCE_URI);
@@ -96,25 +87,17 @@ public final class AspectRepository {
 
     // document_highlights EXCLUDED fields
     private static final Field<String>          EX_HL_SOURCE_URI   = excluded(DOCUMENT_HIGHLIGHTS.SOURCE_URI);
-    private static final Field<String>          HIGHLIGHT_NAME_COLUMN = DSL.field(DSL.name("document_highlights", "collection"), String.class);
-    private static final Field<String>          EX_HL_COLLECTION   = excluded(HIGHLIGHT_NAME_COLUMN);
     private static final Field<Long>            EX_HL_COLLECTION_ID = excluded(DOCUMENT_HIGHLIGHTS.COLLECTION_ID);
     private static final Field<String>          EX_HL_HIGHLIGHTS   = excluded(DOCUMENT_HIGHLIGHTS.HIGHLIGHTS_MD);
     private static final Field<String>          EX_HL_MENTIONS     = excluded(DOCUMENT_HIGHLIGHTS.MENTIONS_MD);
     private static final Field<OffsetDateTime>  EX_HL_INGESTED_AT  = excluded(DOCUMENT_HIGHLIGHTS.INGESTED_AT);
 
-    // the conflict keys are ArbiterTwins' name and id columns for the table, not retyped here
-    // RDR-229 P4.1: the name arm's key is resolved on first use, because a store whose name column is gone has no such field in the
-    // generated table and a static initializer that resolved it would fail the class's load. Only the pre-latch write arm reads it.
-    private static final class NameKey {
-        static final Field<?>[] ASPECT =
-            CollectionKey.fields(DOCUMENT_ASPECTS, TwinKeyUpsert.pair("document_aspects").orElseThrow().nameKey());
-    }
+    // the conflict key is ArbiterTwins' id columns for the table, not retyped here; the name key is gone (RDR-229 P4.1 A3b: every writer
+    // names the collection by its id alone, and the name column is filled by the W-B trigger while it exists)
     private static final Field<?>[] ASPECT_ID_KEY =
         CollectionKey.fields(DOCUMENT_ASPECTS, TwinKeyUpsert.pair("document_aspects").orElseThrow().idKey());
 
     private final TenantScope tenantScope;
-    private final Gate3 gate3;
     /** RDR-229 P3.5a: the rename refusal this repository's rename consults first ({@link RenameGuard#open()} never refuses). */
     private final RenameGuard renameGuard;
 
@@ -135,21 +118,12 @@ public final class AspectRepository {
     /** The production constructor: the one gate-3 signal and the one rename guard ({@code NexusService} passes both). */
     public AspectRepository(TenantScope tenantScope, Gate3 gate3, RenameGuard renameGuard) {
         this.tenantScope = tenantScope;
-        this.gate3 = java.util.Objects.requireNonNull(gate3, "gate3");
+        java.util.Objects.requireNonNull(gate3, "gate3");   // kept in the signature for the callers; no writer or reader reads it since A3b
         this.renameGuard = java.util.Objects.requireNonNull(renameGuard, "renameGuard");
-    }
-
-    private CollectionKey ck() {
-        return CollectionKey.of(gate3);
     }
 
     private Condition aspectsIn(String tenant, String c) {
         return IdOnlyReads.eq(tenant, DOCUMENT_ASPECTS.COLLECTION_ID, c);
-    }
-
-    /** The id an UPDATE that names no collection leaves on the row: its own id from gate 3 (the name may be stale), else the name's. */
-    private Field<Long> ownId() {
-        return ck().byId() ? DOCUMENT_ASPECTS.COLLECTION_ID : aspectOwnNameId();
     }
 
     // ── Timestamp helpers ──────────────────────────────────────────────────────
@@ -212,10 +186,9 @@ public final class AspectRepository {
     /**
      * {@link #ensureCollectionRegistered} for the writers that legitimately file rows under a tombstone
      * (nexus-i15oc): the fidelity-preserving {@code import*} verbs (as the manifest {@code UPSERT_IMPORT}
-     * carries tombstoned collections as they were) and the renames' re-home onto their target. The target
-     * stays plain because a rename onto an EMPTY tombstone revives it: renaming B back onto A (the round
-     * trip that undoes a rename) lands on the tombstone the first rename left at A. The SOURCE needs no
-     * check, it is only read. Pinned by {@code AspectSupersededWriteTest}.
+     * carries tombstoned collections as they were). The renames file no rows: since stage B both are
+     * {@code requireRegistryRenamed} no-ops, the registry rename having moved the label and the rows by
+     * id, so no rename calls this. Pinned by {@code AspectSupersededWriteTest}.
      */
     private static void ensureCollectionRegisteredAllowingSuperseded(DSLContext ctx, String tenant,
                                                                      String collection) {
@@ -336,6 +309,7 @@ public final class AspectRepository {
                 || modelVersion == null || extractorName == null) {
             throw new IllegalArgumentException("aspect upsert: required fields missing");
         }
+        requireCollection(collection, "aspect upsert");
         // hygiene-001 (nexus-tk070.p6a follow-on, Sam decision): document_aspects
         // .doc_id is NOT NULL now (reverses fk-001-2's nullable conversion) — an
         // aspect row with no attributable document is not representable going
@@ -371,7 +345,6 @@ public final class AspectRepository {
         int droppedBefore = AspectDocIdReplace.dropSiblings(ctx, tenant, collection, collectionId, intendedDocId, sourcePath);
         var insert = ctx.insertInto(DOCUMENT_ASPECTS,
                 DOCUMENT_ASPECTS.TENANT_ID,
-                DOCUMENT_ASPECTS.COLLECTION,
                 DOCUMENT_ASPECTS.SOURCE_PATH,
                 DOCUMENT_ASPECTS.PROBLEM_FORMULATION,
                 DOCUMENT_ASPECTS.PROPOSED_METHOD,
@@ -389,7 +362,6 @@ public final class AspectRepository {
                 DOCUMENT_ASPECTS.COLLECTION_ID)
             .values(
                 tenant,
-                collection,
                 sourcePath,
                 (String) body.get("problem_formulation"),
                 (String) body.get("proposed_method"),
@@ -409,10 +381,9 @@ public final class AspectRepository {
                 jsonbOrNull((String) body.get("salient_sentences")),
                 docId,
                 collectionId);
-        final boolean byId1 = ck().byId();
-        var result = TwinKeyUpsert.run(ctx, "document_aspects", byId1 ? TwinKeyUpsert.Arbiter.ID_KEY : TwinKeyUpsert.Arbiter.NAME_KEY,
-            c -> { Field<?>[] key = byId1 ? ASPECT_ID_KEY : NameKey.ASPECT; return insert
-            .onConflict(key)
+        var result = TwinKeyUpsert.run(ctx, "document_aspects", TwinKeyUpsert.Arbiter.ID_KEY,
+            c -> { return insert
+            .onConflict(ASPECT_ID_KEY)
             .doUpdate()
             .set(DOCUMENT_ASPECTS.PROBLEM_FORMULATION,    EX_PROBLEM_FORMULATION)
             .set(DOCUMENT_ASPECTS.PROPOSED_METHOD,        EX_PROPOSED_METHOD)
@@ -668,7 +639,6 @@ public final class AspectRepository {
             if (held.isEmpty()) return 0;
             return ctx.update(DOCUMENT_ASPECTS)
                .set(DOCUMENT_ASPECTS.SALIENT_SENTENCES, jsonbOrNull(sentencesJson))
-               .set(DOCUMENT_ASPECTS.COLLECTION_ID, ownId())   // each row keeps its own id and label
                .where(DOCUMENT_ASPECTS.DOC_ID.eq(docId)
                    .and(held.owns(DOCUMENT_ASPECTS.COLLECTION_ID)))
                .execute();
@@ -683,7 +653,6 @@ public final class AspectRepository {
             var row = RequestedCollectionRead.require(ctx, tenant, collection);   // P3.5a: a request by id reads that id first
             return ctx.update(DOCUMENT_ASPECTS)
                .set(DOCUMENT_ASPECTS.SALIENT_SENTENCES, jsonbOrNull(sentencesJson))
-               .set(DOCUMENT_ASPECTS.COLLECTION_ID, ownId())
                .where(IdOnlyReads.owned(row, DOCUMENT_ASPECTS.COLLECTION_ID)
                    .and(DOCUMENT_ASPECTS.SOURCE_PATH.eq(sourcePath)))
                .execute();
@@ -715,7 +684,25 @@ public final class AspectRepository {
      * source_path); an incoming row that loses is not written and the call returns 0. Returns count imported.
      */
     public int importAspect(String tenant, Map<String, Object> body) {
+        if (confidenceOf(body) >= MIN_CONFIDENCE) requireCollection(body.get("collection"), "aspect import");
         return AspectDocIdReplace.retryOnRace("aspect.import", () -> tenantScope.withTenant(tenant, ctx -> doImportAspect(ctx, tenant, body)));
+    }
+
+    /** The row's confidence, {@code -1} when it carries none (below the gate, so the row is skipped as ever). */
+    private static double confidenceOf(Map<String, Object> body) {
+        return body.containsKey("confidence") && body.get("confidence") != null ? ((Number) body.get("confidence")).doubleValue() : -1.0;
+    }
+
+    /**
+     * RDR-229 P4.1 A3b: an aspect names its collection by id alone, and the id of {@code ''} (or none) is NULL, which leaves the W-B trigger
+     * nothing to fill the NOT NULL name column from while it exists (23502, a 500). A blank collection is refused here as a client error
+     * ({@code IllegalArgumentException}, 400 at {@code AspectHandler}), before any transaction. Highlights are not refused: a highlight with
+     * no collection is written with the name {@code ''} ({@link HighlightNameFallback}).
+     */
+    private static void requireCollection(Object collection, String what) {
+        if (!(collection instanceof String c) || c.isEmpty()) {
+            throw new IllegalArgumentException(what + ": collection required");
+        }
     }
 
     /** PG Int16 bind-count limit is 32767; keep a safety margin (nexus-1usso). */
@@ -739,13 +726,13 @@ public final class AspectRepository {
      */
     public int importAspectsBatch(String tenant, List<Map<String, Object>> rows) {
         if (rows == null || rows.isEmpty()) return 0;
+        for (var body : rows) {   // before the transaction: a refused row refuses the whole batch
+            if (confidenceOf(body) >= MIN_CONFIDENCE) requireCollection(body.get("collection"), "aspect import");
+        }
         return DeadlockRetry.run("aspects.importAspectsBatch", () -> AspectDocIdReplace.retryOnRace("aspects.importAspectsBatch", () -> tenantScope.withTenant(tenant, ctx -> {
             List<Map<String, Object>> kept = new ArrayList<>();
             for (var body : rows) {
-                double confidence = body.containsKey("confidence") && body.get("confidence") != null
-                    ? ((Number) body.get("confidence")).doubleValue()
-                    : -1.0;
-                if (confidence >= MIN_CONFIDENCE) kept.add(body);
+                if (confidenceOf(body) >= MIN_CONFIDENCE) kept.add(body);
             }
             if (kept.isEmpty()) return 0;
 
@@ -777,13 +764,12 @@ public final class AspectRepository {
             }
             final int notWritten = newest.dropped() + reconciled.losers().size();   // a row the keep rule dropped is not written, as importAspect says
 
-            final int cols = 17;
+            final int cols = 16;
             final int chunkSize = Math.max(1, MAX_BATCH_PARAMS / cols);
             for (int start = 0; start < deduped.size(); start += chunkSize) {
                 var batch = deduped.subList(start, Math.min(start + chunkSize, deduped.size()));
                 var insert = ctx.insertInto(DOCUMENT_ASPECTS,
                         DOCUMENT_ASPECTS.TENANT_ID,
-                        DOCUMENT_ASPECTS.COLLECTION,
                         DOCUMENT_ASPECTS.SOURCE_PATH,
                         DOCUMENT_ASPECTS.PROBLEM_FORMULATION,
                         DOCUMENT_ASPECTS.PROPOSED_METHOD,
@@ -804,7 +790,6 @@ public final class AspectRepository {
                     OffsetDateTime extractedAtTs = parseTs((String) body.get("extracted_at"));
                     insert = insert.values(
                             tenant,
-                            (String) body.get("collection"),
                             (String) body.get("source_path"),
                             (String) body.get("problem_formulation"),
                             (String) body.get("proposed_method"),
@@ -827,9 +812,8 @@ public final class AspectRepository {
                             collectionIds.get((String) body.get("collection")));
                 }
                 final var rowsInsert = insert;
-                final boolean byId2 = ck().byId();
-                TwinKeyUpsert.run(ctx, "document_aspects", byId2 ? TwinKeyUpsert.Arbiter.ID_KEY : TwinKeyUpsert.Arbiter.NAME_KEY,
-                    c -> { Field<?>[] key = byId2 ? ASPECT_ID_KEY : NameKey.ASPECT; return rowsInsert.onConflict(key)
+                TwinKeyUpsert.run(ctx, "document_aspects", TwinKeyUpsert.Arbiter.ID_KEY,
+                    c -> { return rowsInsert.onConflict(ASPECT_ID_KEY)
                       .doUpdate()
                       .set(DOCUMENT_ASPECTS.PROBLEM_FORMULATION,    EX_PROBLEM_FORMULATION)
                       .set(DOCUMENT_ASPECTS.PROPOSED_METHOD,        EX_PROPOSED_METHOD)
@@ -872,7 +856,6 @@ public final class AspectRepository {
             }
             var insert = ctx.insertInto(DOCUMENT_ASPECTS,
                     DOCUMENT_ASPECTS.TENANT_ID,
-                    DOCUMENT_ASPECTS.COLLECTION,
                     DOCUMENT_ASPECTS.SOURCE_PATH,
                     DOCUMENT_ASPECTS.PROBLEM_FORMULATION,
                     DOCUMENT_ASPECTS.PROPOSED_METHOD,
@@ -890,7 +873,6 @@ public final class AspectRepository {
                     DOCUMENT_ASPECTS.COLLECTION_ID)
                 .values(
                     tenant,
-                    (String) body.get("collection"),
                     (String) body.get("source_path"),
                     (String) body.get("problem_formulation"),
                     (String) body.get("proposed_method"),
@@ -908,10 +890,9 @@ public final class AspectRepository {
                     jsonbOrNull((String) body.get("salient_sentences")),
                     nullIfBlank((String) body.get("doc_id")),
                     importCollectionId);
-            final boolean byId3 = ck().byId();
-            return TwinKeyUpsert.run(ctx, "document_aspects", byId3 ? TwinKeyUpsert.Arbiter.ID_KEY : TwinKeyUpsert.Arbiter.NAME_KEY,
-                c -> { Field<?>[] key = byId3 ? ASPECT_ID_KEY : NameKey.ASPECT; return insert
-                .onConflict(key)
+            return TwinKeyUpsert.run(ctx, "document_aspects", TwinKeyUpsert.Arbiter.ID_KEY,
+                c -> { return insert
+                .onConflict(ASPECT_ID_KEY)
                 .doUpdate()
                 .set(DOCUMENT_ASPECTS.PROBLEM_FORMULATION,    EX_PROBLEM_FORMULATION)
                 .set(DOCUMENT_ASPECTS.PROPOSED_METHOD,        EX_PROPOSED_METHOD)
@@ -953,35 +934,33 @@ public final class AspectRepository {
             // hygiene-001: register the SAME nne()-defaulted collection value
             // the INSERT below binds, or a blank collection 404s the FK.
             final String coll = ensureCollectionRegistered(ctx, tenant, nne((String) body.get("collection")));
-            ctx.insertInto(DOCUMENT_HIGHLIGHTS,
-                    DOCUMENT_HIGHLIGHTS.TENANT_ID,
-                    DOCUMENT_HIGHLIGHTS.DOC_ID,
-                    DOCUMENT_HIGHLIGHTS.SOURCE_URI,
-                    DOCUMENT_HIGHLIGHTS.COLLECTION,
-                    DOCUMENT_HIGHLIGHTS.HIGHLIGHTS_MD,
-                    DOCUMENT_HIGHLIGHTS.MENTIONS_MD,
-                    DOCUMENT_HIGHLIGHTS.INGESTED_AT,
-                    DOCUMENT_HIGHLIGHTS.COLLECTION_ID)
-                .values(
-                    tenant,
-                    docId,
-                    // hygiene-001 (nexus-tk070.p6a follow-on): source_uri/collection
-                    // are NOT NULL now.
-                    NoteUri.canonical(nne((String) body.get("source_uri"))),
-                    coll,
-                    highlightsMd,
-                    mentionsMd,
-                    ingestedAtTs,
-                    CollectionIds.require(ctx, tenant, coll))   // RDR-229 P3.1; '' gives NULL
+            final Long collectionId = CollectionIds.require(ctx, tenant, coll);   // RDR-229 P3.1; '' gives NULL
+            // RDR-229 P4.1 A3b: the row is the id alone, except an unset collection while the NOT NULL name column exists (HighlightNameFallback)
+            final boolean blankName = collectionId == null && HighlightNameFallback.nameColumnExists(ctx);
+            var cols = new ArrayList<Field<?>>(List.of(
+                DOCUMENT_HIGHLIGHTS.TENANT_ID, DOCUMENT_HIGHLIGHTS.DOC_ID, DOCUMENT_HIGHLIGHTS.SOURCE_URI, DOCUMENT_HIGHLIGHTS.HIGHLIGHTS_MD,
+                DOCUMENT_HIGHLIGHTS.MENTIONS_MD, DOCUMENT_HIGHLIGHTS.INGESTED_AT, DOCUMENT_HIGHLIGHTS.COLLECTION_ID));
+            var vals = new ArrayList<Object>(java.util.Arrays.asList(
+                tenant,
+                docId,
+                // hygiene-001 (nexus-tk070.p6a follow-on): source_uri/collection
+                // are NOT NULL now.
+                NoteUri.canonical(nne((String) body.get("source_uri"))),
+                highlightsMd,
+                mentionsMd,
+                ingestedAtTs,
+                collectionId));
+            if (blankName) { cols.add(HighlightNameFallback.NAME); vals.add(""); }
+            var upsert = ctx.insertInto(DOCUMENT_HIGHLIGHTS).columns(cols).values(vals)
                 .onConflict(DOCUMENT_HIGHLIGHTS.TENANT_ID, DOCUMENT_HIGHLIGHTS.DOC_ID)
                 .doUpdate()
                 .set(DOCUMENT_HIGHLIGHTS.SOURCE_URI,    EX_HL_SOURCE_URI)
-                .set(DOCUMENT_HIGHLIGHTS.COLLECTION,    EX_HL_COLLECTION)
                 .set(DOCUMENT_HIGHLIGHTS.COLLECTION_ID, EX_HL_COLLECTION_ID)
                 .set(DOCUMENT_HIGHLIGHTS.HIGHLIGHTS_MD, EX_HL_HIGHLIGHTS)
                 .set(DOCUMENT_HIGHLIGHTS.MENTIONS_MD,   EX_HL_MENTIONS)
-                .set(DOCUMENT_HIGHLIGHTS.INGESTED_AT,   EX_HL_INGESTED_AT)
-                .execute();
+                .set(DOCUMENT_HIGHLIGHTS.INGESTED_AT,   EX_HL_INGESTED_AT);
+            if (blankName) upsert = upsert.set(HighlightNameFallback.NAME, excluded(HighlightNameFallback.NAME));   // a re-home into a blank collection
+            upsert.execute();
             return null;
         });
         return true;
@@ -1108,41 +1087,42 @@ public final class AspectRepository {
             for (var body : kept) unique.put((String) body.get("doc_id"), body);
             List<Map<String, Object>> deduped = List.copyOf(unique.values());
 
-            final int cols = 8;
+            // RDR-229 P4.1 A3b: the rows are the id alone, except an unset collection while the NOT NULL name column exists (HighlightNameFallback):
+            // then every row carries the name column, '' for a row with no id and NULL for one the W-B trigger fills from its id
+            final boolean blankName = collectionIds.containsValue(null) && HighlightNameFallback.nameColumnExists(ctx);
+            final int cols = blankName ? 8 : 7;
             final int chunkSize = Math.max(1, MAX_BATCH_PARAMS / cols);
+            var colList = new ArrayList<Field<?>>(List.of(
+                DOCUMENT_HIGHLIGHTS.TENANT_ID, DOCUMENT_HIGHLIGHTS.DOC_ID, DOCUMENT_HIGHLIGHTS.SOURCE_URI, DOCUMENT_HIGHLIGHTS.HIGHLIGHTS_MD,
+                DOCUMENT_HIGHLIGHTS.MENTIONS_MD, DOCUMENT_HIGHLIGHTS.INGESTED_AT, DOCUMENT_HIGHLIGHTS.COLLECTION_ID));
+            if (blankName) colList.add(HighlightNameFallback.NAME);
             for (int start = 0; start < deduped.size(); start += chunkSize) {
                 var batch = deduped.subList(start, Math.min(start + chunkSize, deduped.size()));
-                var insert = ctx.insertInto(DOCUMENT_HIGHLIGHTS,
-                        DOCUMENT_HIGHLIGHTS.TENANT_ID,
-                        DOCUMENT_HIGHLIGHTS.DOC_ID,
-                        DOCUMENT_HIGHLIGHTS.SOURCE_URI,
-                        DOCUMENT_HIGHLIGHTS.COLLECTION,
-                        DOCUMENT_HIGHLIGHTS.HIGHLIGHTS_MD,
-                        DOCUMENT_HIGHLIGHTS.MENTIONS_MD,
-                        DOCUMENT_HIGHLIGHTS.INGESTED_AT,
-                        DOCUMENT_HIGHLIGHTS.COLLECTION_ID);
+                var insert = ctx.insertInto(DOCUMENT_HIGHLIGHTS).columns(colList);
                 for (var body : batch) {
                     String ingestedAt = (String) body.get("ingested_at");
                     OffsetDateTime ingestedAtTs = parseTs(ingestedAt);
-                    insert = insert.values(
+                    Long rowId = collectionIds.get(nne((String) body.get("collection")));
+                    var row = new ArrayList<Object>(java.util.Arrays.asList(
                             tenant,
                             (String) body.get("doc_id"),
                             NoteUri.canonical(nne((String) body.get("source_uri"))),
-                            nne((String) body.get("collection")),
                             (String) body.getOrDefault("highlights_md", ""),
                             (String) body.getOrDefault("mentions_md", ""),
                             ingestedAtTs,
-                            collectionIds.get(nne((String) body.get("collection"))));
+                            rowId));
+                    if (blankName) row.add(rowId == null ? "" : null);
+                    insert = insert.values(row);
                 }
-                insert.onConflict(DOCUMENT_HIGHLIGHTS.TENANT_ID, DOCUMENT_HIGHLIGHTS.DOC_ID)
+                var upsert = insert.onConflict(DOCUMENT_HIGHLIGHTS.TENANT_ID, DOCUMENT_HIGHLIGHTS.DOC_ID)
                       .doUpdate()
                       .set(DOCUMENT_HIGHLIGHTS.SOURCE_URI,    EX_HL_SOURCE_URI)
-                      .set(DOCUMENT_HIGHLIGHTS.COLLECTION,    EX_HL_COLLECTION)
-                .set(DOCUMENT_HIGHLIGHTS.COLLECTION_ID, EX_HL_COLLECTION_ID)
+                      .set(DOCUMENT_HIGHLIGHTS.COLLECTION_ID, EX_HL_COLLECTION_ID)
                       .set(DOCUMENT_HIGHLIGHTS.HIGHLIGHTS_MD, EX_HL_HIGHLIGHTS)
                       .set(DOCUMENT_HIGHLIGHTS.MENTIONS_MD,   EX_HL_MENTIONS)
-                      .set(DOCUMENT_HIGHLIGHTS.INGESTED_AT,   EX_HL_INGESTED_AT)
-                      .execute();
+                      .set(DOCUMENT_HIGHLIGHTS.INGESTED_AT,   EX_HL_INGESTED_AT);
+                if (blankName) upsert = upsert.set(HighlightNameFallback.NAME, excluded(HighlightNameFallback.NAME));
+                upsert.execute();
             }
             return kept.size();
         }));
@@ -1158,41 +1138,37 @@ public final class AspectRepository {
             // hygiene-001: register the SAME nne()-defaulted collection value
             // the INSERT below binds, or a blank collection 404s the FK.
             ensureCollectionRegisteredAllowingSuperseded(ctx, tenant, nne((String) body.get("collection")));
-            return ctx.insertInto(DOCUMENT_HIGHLIGHTS,
-                    DOCUMENT_HIGHLIGHTS.TENANT_ID,
-                    DOCUMENT_HIGHLIGHTS.DOC_ID,
-                    DOCUMENT_HIGHLIGHTS.SOURCE_URI,
-                    DOCUMENT_HIGHLIGHTS.COLLECTION,
-                    DOCUMENT_HIGHLIGHTS.HIGHLIGHTS_MD,
-                    DOCUMENT_HIGHLIGHTS.MENTIONS_MD,
-                    DOCUMENT_HIGHLIGHTS.INGESTED_AT,
-                    DOCUMENT_HIGHLIGHTS.COLLECTION_ID)
-                .values(
-                    tenant,
-                    docId,
-                    NoteUri.canonical(nne((String) body.get("source_uri"))),
-                    nne((String) body.get("collection")),
-                    (String) body.getOrDefault("highlights_md", ""),
-                    (String) body.getOrDefault("mentions_md", ""),
-                    ingestedAtTs,
-                    CollectionIds.require(ctx, tenant, nne((String) body.get("collection"))))   // RDR-229 P3.1; '' gives NULL
+            final Long collectionId = CollectionIds.require(ctx, tenant, nne((String) body.get("collection")));   // RDR-229 P3.1; '' gives NULL
+            // RDR-229 P4.1 A3b: the row is the id alone, except an unset collection while the NOT NULL name column exists (HighlightNameFallback)
+            final boolean blankName = collectionId == null && HighlightNameFallback.nameColumnExists(ctx);
+            var cols = new ArrayList<Field<?>>(List.of(
+                DOCUMENT_HIGHLIGHTS.TENANT_ID, DOCUMENT_HIGHLIGHTS.DOC_ID, DOCUMENT_HIGHLIGHTS.SOURCE_URI, DOCUMENT_HIGHLIGHTS.HIGHLIGHTS_MD,
+                DOCUMENT_HIGHLIGHTS.MENTIONS_MD, DOCUMENT_HIGHLIGHTS.INGESTED_AT, DOCUMENT_HIGHLIGHTS.COLLECTION_ID));
+            var vals = new ArrayList<Object>(java.util.Arrays.asList(
+                tenant,
+                docId,
+                NoteUri.canonical(nne((String) body.get("source_uri"))),
+                (String) body.getOrDefault("highlights_md", ""),
+                (String) body.getOrDefault("mentions_md", ""),
+                ingestedAtTs,
+                collectionId));
+            if (blankName) { cols.add(HighlightNameFallback.NAME); vals.add(""); }
+            var upsert = ctx.insertInto(DOCUMENT_HIGHLIGHTS).columns(cols).values(vals)
                 .onConflict(DOCUMENT_HIGHLIGHTS.TENANT_ID, DOCUMENT_HIGHLIGHTS.DOC_ID)
                 .doUpdate()
                 .set(DOCUMENT_HIGHLIGHTS.SOURCE_URI,    EX_HL_SOURCE_URI)
-                .set(DOCUMENT_HIGHLIGHTS.COLLECTION,    EX_HL_COLLECTION)
                 .set(DOCUMENT_HIGHLIGHTS.COLLECTION_ID, EX_HL_COLLECTION_ID)
                 .set(DOCUMENT_HIGHLIGHTS.HIGHLIGHTS_MD, EX_HL_HIGHLIGHTS)
                 .set(DOCUMENT_HIGHLIGHTS.MENTIONS_MD,   EX_HL_MENTIONS)
-                .set(DOCUMENT_HIGHLIGHTS.INGESTED_AT,   EX_HL_INGESTED_AT)
-                .execute();
+                .set(DOCUMENT_HIGHLIGHTS.INGESTED_AT,   EX_HL_INGESTED_AT);
+            if (blankName) upsert = upsert.set(HighlightNameFallback.NAME, excluded(HighlightNameFallback.NAME));   // a re-home into a blank collection
+            return upsert.execute();
         }
     }
 
     /**
-     * Rename collection denorm in document_highlights (mirrors DocumentHighlights rename_collection).
-     *
-     * <p>PK is doc_id (tumbler), so the collection column has no uniqueness constraint
-     * and no collision-defense DELETE is needed — a plain UPDATE suffices.
+     * Rename collection denorm in document_highlights (mirrors DocumentHighlights rename_collection). The name path is retired
+     * (RDR-229 P4.0 stage B): the verb refuses before gate 3 has latched and, once it has, is a no-op, since the registry rename moved the label and the rows follow it by id.
      */
     public int renameHighlightsCollection(String tenant, String oldColl, String newColl) {
         boolean[] noop = new boolean[1];   // set by the committed attempt when the one-row regime made this a no-op
@@ -1306,7 +1282,7 @@ public final class AspectRepository {
             if (valid.isEmpty()) return 0;
 
             int written = 0;
-            final int cols = 8;
+            final int cols = 8;   // the eight columns named below
             final int chunkSize = Math.max(1, MAX_BATCH_PARAMS / cols);
             for (int start = 0; start < valid.size(); start += chunkSize) {
                 var batch = valid.subList(start, Math.min(start + chunkSize, valid.size()));

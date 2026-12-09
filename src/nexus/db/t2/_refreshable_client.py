@@ -85,7 +85,11 @@ from nexus.db.gateway_backoff import (
     _GATEWAY_RETRY_SLEEPS,
     _is_embed_server_side_write_path,
     boot_floor_is_permanent,
+    _response_body,
     boot_floor_schedule,
+    boot_floor_still_held,
+    note_boot_floor_cleared,
+    note_boot_floor_exhausted,
 )
 from nexus.rate_brake import DEADLINE_OUTCOME_HEADER, parse_retry_after
 from nexus.db.service_endpoint import (
@@ -512,14 +516,6 @@ def _hook_deadline_left() -> float | None:
     from nexus.db.data_token import deadline_left  # noqa: PLC0415 — deferred to avoid circular import
 
     return deadline_left()
-
-
-def _response_body(response: httpx.Response) -> bytes:
-    """A response's body, ``b""`` when it cannot be read (a streamed one that was never read)."""
-    try:
-        return response.content
-    except Exception:  # noqa: BLE001 — httpx.ResponseNotRead: no body to read
-        return b""
 
 
 def _numeric_timeout(value: Any) -> float | None:
@@ -1358,11 +1354,15 @@ class RefreshableHttpStoreMixin:
                 if reason == BOOT_FLOOR_REASON and boot_floor_is_permanent(_response_body(exc.response)):
                     raise   # RDR-229 P4.0: the engine names a cause no wait lifts (pg_background); the typed error carries it to the CLI
                 if reason == BOOT_FLOOR_REASON and not on_floor_schedule:
+                    if boot_floor_still_held(hold_url):
+                        raise
                     # RDR-229 P4.0: the engine is serving migration-only for a bounded while; keep asking at its Retry-After.
                     schedule = boot_floor_schedule(parse_retry_after(exc.response.headers))
                     on_floor_schedule, i = True, 0
                     delay = schedule[0]
                     _log.warning("refreshable_http_store.boot_floor_wait", store=type(self).__name__, path=path, note="engine boot floor: waiting for it to lift")
+                if on_floor_schedule and delay is None:
+                    note_boot_floor_exhausted(hold_url)   # nexus-p2m1x.35: the window is spent; later calls read /v1/status before they wait
                 if exc.response.status_code not in _GATEWAY_RETRY_CODES or delay is None:
                     raise
                 floored = exc.response.status_code == 504 and embed_write_path
@@ -1402,6 +1402,7 @@ class RefreshableHttpStoreMixin:
                 time.sleep(sleep_s)
             else:
                 gateway_hold.record_success(url=hold_url)
+                note_boot_floor_cleared(hold_url, path)   # nexus-p2m1x.35: the engine served a call, so a floor seen earlier is gone
                 return result
 
     def _request_once(self, method: str, path: str, **kwargs: Any) -> Any:

@@ -15,6 +15,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.regex.Pattern;
 
 import static dev.nexus.service.jooq.nexus.Tables.IDENTITY_ALIASES;
@@ -77,21 +78,24 @@ public final class IdentityRepository {
     private final TenantScope scope;
     private final Clock clock;
     private final IdentityRetention retention;
+    /** RDR-264: posts the notices of the board entries a retitle changes; its callers signal after commit. */
+    private final MemoryNotices notices;
     private final IdentityMemberships memberships;
     private final IdentityWork work;
 
-    public IdentityRepository(TenantScope scope, Clock clock) {
-        this(scope, clock, IdentityRetention.PRUNE_BATCH, IdentityRetention.PRUNE_MAX_BATCHES);
+    public IdentityRepository(TenantScope scope, Clock clock, MemoryNotices notices) {
+        this(scope, clock, IdentityRetention.PRUNE_BATCH, IdentityRetention.PRUNE_MAX_BATCHES, notices);
     }
 
     /**
      * As above, with the retention prune's batch size and the most batches a pass runs for each prune (production:
      * 5000 and 20), so a test can show a backlog larger than one batch progresses over passes.
      */
-    public IdentityRepository(TenantScope scope, Clock clock, int pruneBatch, int pruneMaxBatches) {
+    public IdentityRepository(TenantScope scope, Clock clock, int pruneBatch, int pruneMaxBatches, MemoryNotices notices) {
         this.scope = scope;
         this.clock = clock;
-        this.retention = new IdentityRetention(scope, clock, pruneBatch, pruneMaxBatches);
+        this.notices = notices;
+        this.retention = new IdentityRetention(scope, clock, pruneBatch, pruneMaxBatches, notices);
         this.memberships = new IdentityMemberships(scope, clock);
         this.work = new IdentityWork(scope, clock);
     }
@@ -285,7 +289,8 @@ public final class IdentityRepository {
     public Map<String, Object> promote(String tenant, String id, String name) {
         requireId(id);
         requireAliasName(name);
-        return scope.withTenant(tenant, ctx -> {
+        AtomicReference<Set<String>> wake = new AtomicReference<>(Set.of());
+        Map<String, Object> promoted = scope.withTenant(tenant, ctx -> {
             IdentityRecordsRecord rec = IdentityRows.lock(ctx, tenant, id);
             if (!"ephemeral".equals(rec.getKind())) {
                 throw new IdentityException(409, "not_ephemeral", id + " is a " + rec.getKind() + ", not an ephemeral identity");
@@ -294,7 +299,8 @@ public final class IdentityRepository {
             insertAlias(ctx, tenant, id, name, now);
             rec.setKind("seat");
             rec.update();
-            IdentityBoard.Retitled board = IdentityBoard.retitleKeepingTaken(ctx, tenant, id, name);
+            IdentityBoard.Retitled board = IdentityBoard.retitleKeepingTaken(ctx, tenant, id, name, notices);
+            wake.set(board.subspaces());
             Map<String, Object> out = new LinkedHashMap<>(IdentityRows.view(rec, name));
             out.put("board_entries_retitled", board.count());
             if (board.titleTaken()) {
@@ -302,6 +308,8 @@ public final class IdentityRepository {
             }
             return out;
         });
+        notices.signal(tenant, wake.get());
+        return promoted;
     }
 
     // ── bind ────────────────────────────────────────────────────────────────
@@ -352,6 +360,46 @@ public final class IdentityRepository {
     private static IdentityException notHeld(IdentityRecordsRecord rec) {
         return new IdentityException(409, "not_held", "the identity is " + rec.getState() + ", no process holds it",
             Map.of("state", rec.getState(), "generation", rec.getGeneration()));
+    }
+
+    /** The identity a data credential's {@code gone} request is made as: the one its token names, and the host that identity is held on. */
+    public record DataCaller(String identity, String host) {}
+
+    /** The extra conditions of a {@code gone} verdict from the data credential; see {@link #gone(String, String, Integer, IdentityEvidence.Process, DataCaller)}. */
+    private static void requireDataGone(IdentityRecordsRecord rec, DataCaller caller, IdentityEvidence.Process verdict,
+                                        java.time.OffsetDateTime now) {
+        String callerHost = caller.host();
+        if (!callerHost.equals(verdict.host()) || !callerHost.equals(rec.getHolderHost())) {
+            throw new IdentityException(403, "other_host",
+                "a data credential records a holder gone only from the host the holder ran on; the caller's identity is held"
+                    + " on " + callerHost + ", the holder on " + rec.getHolderHost(),
+                Map.of("caller_host", callerHost, "holder_host", String.valueOf(rec.getHolderHost())));
+        }
+        if (IdentityEvidence.UNLEASED.equals(rec.getLease())) {
+            // An unleased holder never lapses, so no reservation can pass (RDR-253, Sam 2026-12-08, ask
+            // unleased-dead-gone option 1): the caller on the holder's host judges its process absent. A session may
+            // not record itself gone while it runs.
+            if (caller.identity().equals(rec.getId())) {
+                throw new IdentityException(409, "self_target",
+                    "a session does not record its own identity gone while it runs",
+                    Map.of("identity", rec.getId()));
+            }
+            return;
+        }
+        if (!"lapsed".equals(rec.getState())) {
+            throw new IdentityException(409, "not_lapsed",
+                "the identity is " + rec.getState() + ": a data credential records a leased holder gone only once it has lapsed",
+                Map.of("state", rec.getState(), "generation", rec.getGeneration()));
+        }
+        java.time.OffsetDateTime reserved = IdentityRows.reservedUntil(rec);
+        if (reserved == null || now.isBefore(reserved)) {
+            Map<String, Object> d = new LinkedHashMap<>();
+            d.put("state", rec.getState());
+            d.put("generation", rec.getGeneration());
+            d.put("reserved_until", IdentityRows.str(reserved));
+            throw new IdentityException(409, "still_reserved",
+                "the holder's reservation has not passed; it may still renew", d);
+        }
     }
 
     private static IdentityException mismatch(IdentityRecordsRecord rec) {
@@ -614,6 +662,22 @@ public final class IdentityRepository {
      */
     public Map<String, Object> gone(String tenant, String id, Integer expectedGeneration,
                                     IdentityEvidence.Process verdict) {
+        return gone(tenant, id, expectedGeneration, verdict, null);
+    }
+
+    /**
+     * As {@link #gone(String, String, Integer, IdentityEvidence.Process)}, for a verdict that comes from the data
+     * credential (RDR-253 amendment, Sam 2026-12-08, ask i256-gone-scope option 1). {@code dataCaller} is the calling session's
+     * own identity and the host it holds on (null for the tenant credential, which adds nothing). The same
+     * compare-and-set runs, and then the verdict must come from that host ({@code 403 other_host}). A leased target must
+     * be {@code lapsed} ({@code 409 not_lapsed}) and its 10-minute reservation must have passed
+     * ({@code 409 still_reserved}): a holder that may still wake and renew is not recorded gone from a data credential.
+     * An unleased target never lapses, so those two do not apply: the caller on the holder's host has judged the
+     * process absent (Sam 2026-12-08, ask unleased-dead-gone option 1), and only the caller's own identity is refused
+     * ({@code 409 self_target}).
+     */
+    public Map<String, Object> gone(String tenant, String id, Integer expectedGeneration,
+                                    IdentityEvidence.Process verdict, DataCaller dataCaller) {
         requireId(id);
         if (expectedGeneration == null) {
             throw new IdentityException(400, "missing_generation", "expected_generation is required");
@@ -633,6 +697,9 @@ public final class IdentityRepository {
             }
             if (!verdict.sameAs(IdentityRows.holder(rec))) {
                 throw mismatch(rec);
+            }
+            if (dataCaller != null) {
+                requireDataGone(rec, dataCaller, verdict, now);
             }
             boolean recorded = rec.getGoneAt() == null;
             if (recorded) {
@@ -665,7 +732,8 @@ public final class IdentityRepository {
         if (from == null || from.isBlank()) {
             throw new IdentityException(400, "bad_name", "the old name is required");
         }
-        return scope.withTenant(tenant, ctx -> {
+        AtomicReference<Set<String>> wake = new AtomicReference<>(Set.of());
+        Map<String, Object> renamed = scope.withTenant(tenant, ctx -> {
             String id = ID.matcher(from).matches() ? from
                 : ctx.select(IDENTITY_ALIASES.IDENTITY_ID).from(IDENTITY_ALIASES)
                     .where(IDENTITY_ALIASES.TENANT_ID.eq(tenant)).and(IDENTITY_ALIASES.NAME.eq(from))
@@ -698,12 +766,15 @@ public final class IdentityRepository {
             IdentityRows.lapseIfDue(ctx, rec, now);
             IdentityRows.appendBinding(ctx, rec, "rename", now, withHolderOrNone(rec), oldName + " -> " + to);
             rec.update();
-            int retitled = IdentityBoard.retitle(ctx, tenant, id, to);
+            IdentityBoard.TitleChange retitled = IdentityBoard.retitle(ctx, tenant, id, to, notices);
+            wake.set(retitled.subspaces());
             Map<String, Object> out = new LinkedHashMap<>(IdentityRows.view(rec, to));
             out.put("renamed_from", oldName);
-            out.put("board_entries_retitled", retitled);
+            out.put("board_entries_retitled", retitled.count());
             return out;
         });
+        notices.signal(tenant, wake.get());
+        return renamed;
     }
 
     private static java.time.LocalDate utcDate(OffsetDateTime t) {

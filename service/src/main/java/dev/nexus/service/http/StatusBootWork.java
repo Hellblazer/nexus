@@ -8,9 +8,9 @@ import java.util.List;
 import java.util.function.Supplier;
 
 /**
- * The three {@code /v1/status} fields that read the boot-work registry, bound in one place: {@code boot_work} (the heavy work in
- * flight), {@code rdr229_completion} (the completion check's state) and {@code data_moves_need_operator} (the data moves that need
- * a person). The registry is bound late, after the route is built, so each supplier reads it per request and answers empty (or
+ * The {@code /v1/status} fields that read the boot-work registry, bound in one place: {@code boot_work} (the heavy work in
+ * flight), {@code rdr229_completion} (the completion check's state), {@code data_moves_need_operator} (the data moves that need
+ * a person) and {@code reown_move_completed_at} (8.7.1: when the re-own move completed). The registry is bound late, after the route is built, so each supplier reads it per request and answers empty (or
  * null, for the completion) while it is not there. Kept out of {@code NexusService}, which is at its size ceiling.
  */
 public final class StatusBootWork {
@@ -31,6 +31,7 @@ public final class StatusBootWork {
             .bootFloor(() -> { var f = floor.get(); return f == null ? null : f.state().statusJson(); })
             .bootWork(() -> { var w = bootWork.get(); return w == null ? List.of() : w.snapshot(); })
             .rdr229Completion(() -> { var w = bootWork.get(); return w == null ? null : w.rdr229Completion(); })
+            .reownMoveCompletedAt(() -> { var w = bootWork.get(); return w == null ? null : w.reownMoveCompletedAt(); })
             .dataMovesNeedOperator(() -> { var w = bootWork.get(); return w == null ? List.of() : w.dataMovesNeedOperator(); });
     }
 }

@@ -99,7 +99,7 @@ public final class CompletionBootWork implements AutoCloseable {
 
     private volatile boolean gate3Latched;
     private volatile boolean gate3LatchPciOff;
-    /** True once any sample read the readiness as NONE: its facts are monotone, so a later unreadable sample keeps answering NONE. */
+    /** True once any sample, or the boot read that seeded it ({@link #seedFromBootRead}), read the readiness as NONE: its facts are monotone, so a later unreadable sample keeps answering NONE. */
     private volatile boolean readyOnce;
     /**
      * Whether this engine's readers select by id: {@code IdReaders.present()} (P3.5c flips it). The one-row rename waits for it
@@ -165,7 +165,31 @@ public final class CompletionBootWork implements AutoCloseable {
     public static CompletionBootWork atBoot(BootWorkRegistry registry, AdminConnection admin, CompletionCheck.Gate3Source gate3,
                                             java.util.List<java.util.function.Predicate<DSLContext>> gate3Extras,
                                             CompletionCheck.Gate3LatchWriter latchWriter, Gate3Latch bootLatch) {
-        return new CompletionBootWork(registry, admin, CompletionCheck.ReadSet.boot(), gate3, gate3Extras, latchWriter, bootLatch);
+        return atBoot(registry, admin, gate3, gate3Extras, latchWriter, bootLatch, BootReadiness.UNKNOWN);
+    }
+
+    /**
+     * As above, with the readiness {@code Main} read before the listener bound ({@link BootReadiness#readAtBoot}): on a latched install whose boot read
+     * says nothing is awaited, the readiness is NONE from the first request and the floor does not wait for the first sample ({@link #seedFromBootRead}).
+     */
+    public static CompletionBootWork atBoot(BootWorkRegistry registry, AdminConnection admin, CompletionCheck.Gate3Source gate3,
+                                            java.util.List<java.util.function.Predicate<DSLContext>> gate3Extras,
+                                            CompletionCheck.Gate3LatchWriter latchWriter, Gate3Latch bootLatch, BootReadiness bootReadiness) {
+        var work = new CompletionBootWork(registry, admin, CompletionCheck.ReadSet.boot(), gate3, gate3Extras, latchWriter, bootLatch);
+        work.seedFromBootRead(bootLatch, bootReadiness);
+        return work;
+    }
+
+    /**
+     * RDR-229 P4.0 (nexus-p2m1x.34): seeds {@link #readyOnce} from the boot read, which is what a first sample's {@code NONE} would have set: only when
+     * gate 3 has latched, the boot read says nothing is awaited and the id readers are present. Anything else seeds nothing, and the floor waits for the
+     * first sample as before. The facts behind NONE are monotone, so a later sample that reads something missing is believed, as after any NONE sample.
+     */
+    void seedFromBootRead(Gate3Latch bootLatch, BootReadiness bootReadiness) {
+        if (bootLatch.latched() && bootReadiness.ready() && idReadersPresent.getAsBoolean()) {
+            readyOnce = true;
+            floorLiftedLogged.set(true);   // announced where clients can pass: BootFloor.BeforeCheck#announce, right after the listener starts
+        }
     }
 
     /** {@link #atBoot} with no gate 3 source (it cannot hold), no further conditions and the immediate latch writer: what a test of the boot wiring needs. */
@@ -181,6 +205,13 @@ public final class CompletionBootWork implements AutoCloseable {
 
     CompletionBootWork(BootWorkRegistry registry, Reader reader) {
         this(registry, reader, Clock.systemUTC(), null);
+    }
+
+    /** As {@link #CompletionBootWork(BootWorkRegistry, Reader, Clock, Executor)} on an install whose latch {@code bootLatch} says was read at boot: a test of the boot seed. */
+    CompletionBootWork(BootWorkRegistry registry, Reader reader, Clock clock, Executor eventExecutor, Gate3Latch bootLatch) {
+        this(registry, reader, clock, eventExecutor);
+        this.gate3Latched = bootLatch.latched();
+        this.gate3LatchPciOff = bootLatch.pciOff();
     }
 
     /** As above with the clock the safety poll reads and the executor an event's read runs on injected (tests: a fixed clock, a direct executor). */
@@ -249,7 +280,7 @@ public final class CompletionBootWork implements AutoCloseable {
      * What a rename from gate 3 still waits for, read per call ({@link RenameReadiness}), from the latest sample:
      * {@link CompletionCheck.Result#readinessMissing(boolean)}, which does not depend on the latch (NONE implies the latch row exists, since the
      * drop move is registered only once it is latched). Total, cheap and fail closed (linda 2026-11-23): it answers from the last sample (no read
-     * of its own) and never throws. Monotone (linda's Q3 ruling on folio's r3 critique): BEFORE the first sample that read NONE, no sample, an
+     * of its own) and never throws. Monotone (linda's Q3 ruling on folio's r3 critique): BEFORE the first sample or boot read that read NONE, no sample, an
      * unreadable sample or a read error is {@code readiness_unreadable}, never NONE; AFTER it, an unreadable sample or a read error keeps NONE,
      * because the facts behind NONE are monotone (a drop move that completed stays complete, a changeset that applied stays applied), while a
      * sample that reads something missing is believed. Either way {@link dev.nexus.service.db.RenameGuard#runRename} reads the latch row in the
@@ -264,7 +295,7 @@ public final class CompletionBootWork implements AutoCloseable {
      * RDR-229 P4.0 stage A (nexus-p2m1x.34): where the boot floor stands, from the latest sample (no read of its own, never throws). The floor holds
      * when gate 3 has latched ({@link #gate3Latched()}, sticky) and the rename readiness is {@link RenameReadiness.Missing#NONE} (the name-key drop
      * move has {@code completed_at}, every P3.5b changeset has applied, the id readers are present), the one answer a one-row rename waits for.
-     * Before the first sample the readiness is unreadable, so the floor is closed. Monotone, as the readiness is: once it held, an unreadable
+     * Before the first sample, or a boot read that found nothing awaited on a latched install ({@link #seedFromBootRead}), the readiness is unreadable, so the floor is closed. Monotone, as the readiness is: once it held, an unreadable
      * sample does not close it. It follows {@link #onMoveCompleted} and {@link #onReconcilerPassEnded}, which re-read, so it lifts in the running
      * process.
      */
@@ -314,6 +345,29 @@ public final class CompletionBootWork implements AutoCloseable {
     }
 
     private final AtomicBoolean signalWaitLogged = new AtomicBoolean();
+
+    private final AtomicBoolean floorLiftedLogged = new AtomicBoolean();
+
+    private final AtomicBoolean firstSampleLogged = new AtomicBoolean();
+
+    /** Once per process, the first time the floor holds: how long after the JVM started, and what lifted it ({@code boot_read} or {@code sample}). Never throws. */
+    private void logFloorLifted(String source) {
+        if (floorLiftedLogged.compareAndSet(false, true)) {
+            log.info("event=boot_floor_lifted elapsed_since_start_ms={} source={}",
+                Math.max(0L, Duration.between(CompletionCheck.ENGINE_START, clock.instant()).toMillis()), source);
+        }
+    }
+
+    /**
+     * The first sample's read time, once per process and for the first attempt only, whatever it answered ({@code outcome=ok} or {@code unreadable}): a first
+     * read that ran for most of a minute and then threw is the case worth attributing. A later attempt is not logged.
+     */
+    private void logFirstSample(String outcome, long readStartedNanos) {
+        if (firstSampleLogged.compareAndSet(false, true)) {
+            log.info("event=rdr229_completion_first_sample outcome={} elapsed_ms={} elapsed_since_start_ms={}", outcome,
+                (System.nanoTime() - readStartedNanos) / 1_000_000L, Math.max(0L, Duration.between(CompletionCheck.ENGINE_START, clock.instant()).toMillis()));
+        }
+    }
 
     /** Test seam: while set, publish leaves the service's gate 3 signal as it is, so a test can stand in the window the belt closes. */
     private volatile boolean signalHeldForTests;
@@ -497,10 +551,12 @@ public final class CompletionBootWork implements AutoCloseable {
             }
             lastSampleAt = clock.instant();
             CompletionCheck.Result result;
+            long readStarted = System.nanoTime();
             try {
                 result = reader.read();
                 lastError = null;
             } catch (RuntimeException e) {
+                logFirstSample("unreadable", readStarted);
                 String cause = FailureHandler.oneLine(e.toString());
                 if (!cause.equals(lastError)) {
                     log.warn("event=rdr229_completion_unreadable cause=\"{}\"", cause);
@@ -518,6 +574,10 @@ public final class CompletionBootWork implements AutoCloseable {
             latest = result;
             if (result.readinessMissing(idReadersPresent.getAsBoolean()) == RenameReadiness.Missing.NONE) {
                 readyOnce = true;   // see the readiness: NONE is monotone
+            }
+            logFirstSample("ok", readStarted);
+            if (!floorLiftedLogged.get() && gate3Latched() && readinessOrUnreadable() == RenameReadiness.Missing.NONE) {   // the floor's own two conditions, without its worker-cause read
+                logFloorLifted("sample");
             }
             publishRestartEntry(result);
             long holding = (result.gate1() ? 1 : 0) + (result.gate2() ? 1 : 0) + (result.gate3() ? 1 : 0);

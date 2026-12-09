@@ -1,0 +1,60 @@
+# RDR-229 P4.1 A4 (nexus-p2m1x.35): the named allowlist of P4.1 keeps (design draft [53192] section 6: "a tsv beside p31-checks.tsv: file, symbol, reason, the step that ends it").
+# Every reference in service/src/main/java to the registry's text column catalog_collections.superseded_by (the jOOQ field .SUPERSEDED_BY, or DSL.name("superseded_by"))
+# sits in a member listed here. Rdr229P41KeepsAllowlistTest reports a reference whose member is not listed: a reader that still names the column, outside a shape gate, would
+# fail 42703 once step 5 drops it, so a new one is either gated and listed with its reason, or written id-only. A listed row whose member no longer names the column is counted as stale.
+# REPORT MODE (rule (h)): an unlisted reference prints a ::warning:: line and does not fail the test. Owner: linda (the RDR-229 P4.1 combine lane). The incident it answers: references to the
+# registry's superseded_by text column surviving into step 5, the same class as the step-4 Java writer gap Rdr229P41Step4WritersTest found. It has no numeric value, so no alarm line.
+# (The 15 tables' name columns are not here: stage B retired their reads and Rdr229P41ChunkReadsRetiredScanTest, the P3.5c census and p31-writer-census.tsv hold them.)
+# symbol: the enclosing class member (method or field) of the reference, as the test's scan reads it (the nearest member declaration at 4 spaces of indent above it).
+# kind:
+#   WRITER       writes or locks by the text while the column exists; its text arm is gated by RegistryLive.writeIdOnly / RegistryIdOnly.now, so on POST5 it writes the id alone
+#   ARBITER      an ON CONFLICT inference predicate whose form follows the writer's signal (RegistryLive.writeIdOnly)
+#   GATED_READ   reads the text only in the two-column form (RegistryLive.readIdOnly false) or behind a column-exists probe; the id-only form is the other arm
+#   STAGE_COLUMN names the column of a tenant-import staging table, not the registry's
+#   MOVE_TEXT    the SQL text of a registered data move; a move runs once, before the drop (reviewed 2026-12-06, critique [54768] S2)
+#   WIRE_KEY     a key of a wire row or request body in a form the scan still sees (a selector pair, a map built by key), not a column
+#   NAME_ONLY    a string that names the column without reading or writing it: an existence probe, a constant, a retired-column declaration
+#   TEST_ONLY    no production caller; tests use it
+# What the scan matches (widened 2026-12-06, review [54767] F7): .SUPERSEDED_BY, any quoted "superseded_by" (plain or qualified DSL.name, constants), and x.superseded_by in SQL text;
+# a Map or JSON key (get/containsKey("superseded_by"), put/getOrDefault("superseded_by", x)) is skipped; a jOOQ record.get("superseded_by", Class) is not.
+# ends: the step that removes the reference. P4.G is the cleanup that deletes the two-column arms after step 5 has run everywhere.
+file	symbol	kind	reason	ends
+vectors/PciGate3Coverage.java	registry	GATED_READ	the two-column arm of the registry read for the coverage check; the id-only arm reads superseded_by_id	P4.G
+vectors/PciIdBuilds.java	registry	GATED_READ	the two-column arm of the registry read for the index builders; the id-only arm reads superseded_by_id	P4.G
+db/CatalogIdStamps.java	keepSupersededId	WRITER	the zero-argument stamp derives superseded_by_id from the text; reached only from keepSupersededId(boolean)'s !idOnly arm (Rdr229P41KeepSupersededIdPostDropTest)	P4.G
+db/CatalogRepository.java	upsertCollectionTxn	WRITER	the INSERT column list and the revive SET name the column only when RegistryIdOnly.now is false	P4.G
+db/CatalogRepository.java	importCollectionsBatchReport	WRITER	the INSERT column list names the column only when RegistryIdOnly.now is false	P4.G
+db/CatalogRepository.java	doImportCollection	WRITER	the INSERT column list names the column only when RegistryIdOnly.now is false	P4.G
+db/CollectionIdReads.java	successor	GATED_READ	the text arm of the successor expression, rendered only while the database is not id-only	P4.G
+db/CollectionIdReads.java	byDatabase	GATED_READ	picks the text field only while the database is not id-only	P4.G
+db/CollectionMint.java	mint	WRITER	the minted row sets superseded_by = '' only when RegistryIdOnly.now is false	P4.G
+db/CollectionOneRowRename.java	apply	WRITER	the tombstone repoint by text runs only when RegistryLive.writeIdOnly is false	P4.G
+db/CollectionSuccessor.java	of	GATED_READ	selects the text column only while the database is not id-only; an inline empty string otherwise	P4.G
+db/CollectionTombstones.java	lockRowsOfOneRowRename	WRITER	the text arm of the rename's lock set, absent when RegistryLive.writeIdOnly	P4.G
+db/CollectionTombstones.java	casSupersede	WRITER	sets the text beside the id only when RegistryIdOnly.now is false	P4.G
+db/CollectionTombstones.java	stampTombstone	WRITER	sets the text beside the id only when RegistryIdOnly.now is false	P4.G
+db/CollectionTombstones.java	repointTombstonesNaming	WRITER	name-keyed repoint; returns 0 at its top once RegistryLive.writeIdOnly (its four callers: Rdr229P41RepointCallersPostDropTest)	P4.G
+db/CollectionTombstones.java	repointTombstones	WRITER	sets the text beside the id only when RegistryIdOnly.now is false	P4.G
+db/CollectionTombstones.java	invariantViolations	TEST_ONLY	the parity check of the text and the id; no production caller	P4.G
+db/CollectionTombstones.java	deleteRegistryRows	GATED_READ	the text arm of the survivor repoint, rendered only while preStampByName holds (before the latch)	P4.G
+db/CollectionTombstones.java	deleteRegistryRowById	GATED_READ	the text arm of the survivor repoint, rendered only while preStampByName holds (before the latch)	P4.G
+db/RegistryLive.java	of	GATED_READ	the two-column liveness form, chosen only while readIdOnly is false	P4.G
+db/RegistryLive.java	liveArbiter	ARBITER	the inference predicate of the live-label and live-tuple indexes, superseded_by = '' AND superseded_by_id IS NULL until writeIdOnly (RegistryLiveArbiterIndexTest)	P4.G
+db/RegistryRowRead.java	select	GATED_READ	the text field of the registry row read, only while the database is not id-only	P4.G
+db/RestoreIdFill.java	drawRegistryIds	STAGE_COLUMN	the superseded_by column of the import staging table, not the registry's	P4.G
+datamove/CompletionCheck.java	supersededByWaiting	GATED_READ	probes the column's existence first and answers 0 once it is gone	P4.G
+datamove/CompletionCheck.java	liveCollections	GATED_READ	the text liveness arm, used only when the id-only form is not	P4.G
+vectors/Rdr229ChunksFk.java	REGISTRY_TEMPLATE	MOVE_TEXT	the registry stamp move's SQL names t.superseded_by; the move completed before the drop	P4.G
+vectors/Rdr229ChunksFk.java	REGISTRY_VERIFICATION	MOVE_TEXT	the registry stamp move's verification SQL names t.superseded_by; the move completed before the drop	P4.G
+http/CollectionSelectors.java	table	WIRE_KEY	the supersede route's selector pair names the wire key and its id twin	P4.G
+http/ReembedHandler.java	resolve	WIRE_KEY	builds a wire row with a superseded_by key	P4.G
+db/CollectionMint.java	refuseLiveTupleConflicts	WIRE_KEY	reads the import body's superseded_by key to tell a live row from a tombstone	P4.G
+db/RegistryLive.java	read	NAME_ONLY	the column-exists probe of pg_attribute	P4.G
+db/RestoreIdFill.java	registryHasSupersededBy	NAME_ONLY	the column-exists probe of pg_attribute	P4.G
+db/RestoreIdFill.java	relabelRegistry	STAGE_COLUMN	relabels the staged superseded_by of an import file, a stage table column	P4.G
+db/RestoreIdFill.java	repointTombstones	STAGE_COLUMN	names the staged table's superseded_by column of an import file	P4.G
+db/TenantImportLoad.java	stagedLive	STAGE_COLUMN	reads the staged superseded_by of an import file, with a default when the file has none	P4.G
+db/TenantExport.java	RETIRED	NAME_ONLY	declares the column retired by the P4.1 registry changeset, for the export's column list	P4.G
+datamove/CompletionCheck.java	SUPERSEDED_BY_COLUMN	NAME_ONLY	the constant the column probes use	P4.G
+datamove/CompletionCheck.java	danglingTombstones	GATED_READ	reads the text after an id-only early return; not reached once the column is gone	P4.G
+db/RegistryRowRead.java	supersededBy	NAME_ONLY	reads the wire row's superseded_by field by name from a jOOQ record, the label the select aliased (id-only form) or the column (two-column form)	P4.G

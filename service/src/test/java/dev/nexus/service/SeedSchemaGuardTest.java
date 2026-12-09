@@ -62,7 +62,7 @@ class SeedSchemaGuardTest {
     private static final Pattern NAME_ID = Pattern.compile(
         "NULLIF\\(\\(?(\\w+)\\)?(?:::\\w+)?,\\s*''(?:::\\w+)?\\)\\s+IS\\s+NULL\\)\\s*=\\s*\\(\\(?(\\w+)\\)?\\s+IS\\s+NULL\\)");
     private static final Pattern ID_NOT_NULL = Pattern.compile("^CHECK\\s*\\(+\\(?(\\w+)\\)?\\s+IS\\s+NOT\\s+NULL\\)+(?:\\s+NOT\\s+VALID)?$");
-    private static final Pattern PIN = Pattern.compile("Follows the schema through changeset ([a-z]+(?:-[a-z]+)*-[0-9]+-[0-9]+)");
+    private static final Pattern PIN = Pattern.compile("Follows the schema through changeset ((?:[a-z]+(?:-[a-z]+)*-[0-9]+-[0-9]+)|(?:rdr229-p41-step[45]-[a-z0-9_]+))");
 
     private static final Table<?> PG_ATTRIBUTE = DSL.table(DSL.name("pg_catalog", "pg_attribute")).as("a");
     private static final Table<?> PG_ATTRDEF = DSL.table(DSL.name("pg_catalog", "pg_attrdef")).as("d");

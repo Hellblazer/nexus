@@ -908,7 +908,7 @@ def catalog_store_hook(
 def catalog_store_hook_tracked(
     title: str, doc_id: str, collection_name: str, *,
     pre_call_doc_id_out: dict[str, Any] | None = None,
-    error_out: dict[str, str] | None = None,
+    error_out: dict[str, Any] | None = None,
     tags: str = "", category: str = "", ttl_days: int | None = None, source_agent: str = "",
     put_at: str | None = None, entity_key: str = "", sensitive: bool = False,
 ) -> tuple[str, bool]:
@@ -1216,11 +1216,15 @@ def catalog_store_hook_tracked(
         # audit row so nx doctor can say how many documents are affected.
         # An anticipated failure (the catalog service down, a refused registration) prints no
         # traceback; anything else keeps its stack (see note_write.is_anticipated_failure).
-        from nexus.catalog.note_write import _stack_unless_anticipated  # noqa: PLC0415 — deferred: note_write imports this module
+        from nexus.catalog.note_write import _stack_unless_anticipated, note_cause  # noqa: PLC0415 — deferred: note_write imports this module
 
         _log.warning("catalog_store_hook_failed", **_stack_unless_anticipated(exc))
+        cause = note_cause(exc)
         if error_out is not None:
-            error_out["error"] = f"{type(exc).__name__}: {exc}"
+            error_out.update(cause)
+        if "boot_floor" in cause:
+            # nexus-p2m1x.35: the engine is serving migration-only; that is its state, not a defect of this hook, and the record is itself a refused route.
+            return "", False
         from nexus.hook_registry import record_catalog_hook_failure  # noqa: PLC0415 — deferred, avoids an import cycle
 
         record_catalog_hook_failure(

@@ -38,6 +38,8 @@ from tests._installer_standins import (
     NX_STANDIN as _NX_STANDIN,
     SERVICE_QUESTION,
     UV_STANDIN as _UV_STANDIN,
+    BD_INSTALLER_SH as _BD_INSTALLER,
+    BD_STANDIN as _BD_STANDIN,
 )
 
 REPO = Path(__file__).resolve().parent.parent
@@ -89,6 +91,8 @@ class Box:
         _executable(root / "nx-standin", _NX_STANDIN.format(**fill))
         _executable(root / "claude-standin", _CLAUDE_STANDIN.format(**fill))
         _executable(root / "uv-installer.sh", _UV_INSTALLER.format(**fill))
+        _executable(root / "bd-standin", _BD_STANDIN)
+        _executable(root / "bd-installer.sh", _BD_INSTALLER.format(**fill))
 
     # ---- machine state -------------------------------------------------------------------
     def with_uv(self) -> "Box":
@@ -141,6 +145,7 @@ class Box:
             "TMPDIR": str(self.root / "tmp"),
             "TERM": "dumb",
             "NX_INSTALL_UV_URL": f"file://{self.root}/uv-installer.sh",
+            "NX_INSTALL_BD_URL": f"file://{self.root}/bd-installer.sh",
             **self.extra_env,
         }
 
@@ -312,7 +317,7 @@ def test_a_terminal_answer_of_local_asks_the_autostart_question_and_passes_yes(b
     assert status == 0, output
     assert output.count(SERVICE_QUESTION) == 1
     assert output.count(AUTOSTART_QUESTION) == 1
-    assert _nx_calls(box) == ["nx init --yes --no-beads-prime"], box.calls()
+    assert _nx_calls(box) == ["nx init --yes"], box.calls()
 
 
 def test_declining_the_autostart_question_passes_no_autostart(box: Box) -> None:
@@ -321,7 +326,7 @@ def test_declining_the_autostart_question_passes_no_autostart(box: Box) -> None:
         answers=[("Choose 1, 2 or 3", "1"), (AUTOSTART_QUESTION, "n")],
     )
     assert status == 0, output
-    assert _nx_calls(box) == ["nx init --no-autostart --no-beads-prime"], box.calls()
+    assert _nx_calls(box) == ["nx init --no-autostart"], box.calls()
 
 
 def test_an_empty_autostart_answer_is_a_no(box: Box) -> None:
@@ -331,7 +336,7 @@ def test_an_empty_autostart_answer_is_a_no(box: Box) -> None:
         answers=[("Choose 1, 2 or 3", "1"), (AUTOSTART_QUESTION, "")],
     )
     assert status == 0, output
-    assert _nx_calls(box) == ["nx init --no-autostart --no-beads-prime"], box.calls()
+    assert _nx_calls(box) == ["nx init --no-autostart"], box.calls()
 
 
 def test_local_with_an_autostart_flag_on_a_terminal_does_not_ask_that_question(box: Box) -> None:
@@ -340,7 +345,7 @@ def test_local_with_an_autostart_flag_on_a_terminal_does_not_ask_that_question(b
     assert status == 0, output
     assert AUTOSTART_QUESTION not in output
     assert SERVICE_QUESTION not in output
-    assert _nx_calls(box) == ["nx init --yes --no-beads-prime"], box.calls()
+    assert _nx_calls(box) == ["nx init --yes"], box.calls()
 
 
 def test_local_alone_on_a_terminal_asks_the_autostart_question_only(box: Box) -> None:
@@ -348,7 +353,7 @@ def test_local_alone_on_a_terminal_asks_the_autostart_question_only(box: Box) ->
     status, output = box.run_on_a_terminal("--local", answers=[(AUTOSTART_QUESTION, "y")])
     assert status == 0, output
     assert SERVICE_QUESTION not in output
-    assert _nx_calls(box) == ["nx init --yes --no-beads-prime"], box.calls()
+    assert _nx_calls(box) == ["nx init --yes"], box.calls()
 
 
 def test_cli_only_on_a_terminal_asks_nothing(box: Box) -> None:
@@ -396,20 +401,20 @@ def test_local_with_no_terminal_and_no_autostart_flag_passes_no_autostart(box: B
     box.with_uv()
     result = box.run("--local")
     assert result.returncode == 0, result.stderr
-    assert _nx_calls(box) == ["nx init --no-autostart --no-beads-prime"], box.calls()
+    assert _nx_calls(box) == ["nx init --no-autostart"], box.calls()
 
 
 def test_local_no_autostart_passes_the_matching_flag(box: Box) -> None:
     box.with_uv()
     assert box.run("--local", "--no-autostart").returncode == 0
-    assert _nx_calls(box) == ["nx init --no-autostart --no-beads-prime"]
+    assert _nx_calls(box) == ["nx init --no-autostart"]
 
 
 def test_local_autostart_passes_the_matching_flag(box: Box) -> None:
     """``nx init`` has no ``--autostart``; its ``--yes`` is the explicit yes."""
     box.with_uv()
     assert box.run("--local", "--autostart").returncode == 0
-    assert _nx_calls(box) == ["nx init --yes --no-beads-prime"]
+    assert _nx_calls(box) == ["nx init --yes"]
 
 
 def test_cloud_runs_the_config_wizard(box: Box) -> None:
@@ -581,7 +586,7 @@ def test_the_second_run_with_local_still_runs_init(box: Box) -> None:
     assert box.run("--local", "--no-autostart").returncode == 0
     assert box.run("--local", "--no-autostart").returncode == 0
     assert box.calls().count(BOOTSTRAP) == 1
-    assert _nx_calls(box) == ["nx init --no-autostart --no-beads-prime"] * 2
+    assert _nx_calls(box) == ["nx init --no-autostart"] * 2
 
 
 @pytest.mark.parametrize(
@@ -596,7 +601,7 @@ def test_a_cli_that_already_resolves_skips_the_build(box: Box, where: str) -> No
     assert result.returncode == 0, result.stderr
     assert BOOTSTRAP not in box.calls()
     assert "already installed" in result.stdout
-    assert _nx_calls(box) == ["nx init --no-autostart --no-beads-prime"], "init ran on the CLI that was found"
+    assert _nx_calls(box) == ["nx init --no-autostart"], "init ran on the CLI that was found"
 
 
 def test_an_nx_that_is_not_ours_does_not_count(box: Box) -> None:
@@ -648,7 +653,7 @@ def test_a_failing_claude_is_a_warning_not_a_failure(box: Box) -> None:
     result = box.run("--local", "--no-autostart")
     assert result.returncode == 0, result.stderr
     assert "/plugin install conexus@nexus-plugins" in result.stdout + result.stderr
-    assert _nx_calls(box) == ["nx init --no-autostart --no-beads-prime"], "the service step still ran"
+    assert _nx_calls(box) == ["nx init --no-autostart"], "the service step still ran"
 
 
 # ---- the script's own conduct ---------------------------------------------------------------
@@ -671,6 +676,7 @@ def test_the_script_never_writes_outside_the_home_it_was_given(box: Box) -> None
     ours = {
         "home", "bin", "tmp", "rec.log", "uv-standin", "nx-standin", "claude-standin", "uv-installer.sh",
         "uv-env.log", "nx-env.log", "uv-installer-path.log", "uv-installer-mode.log",
+        "bd-standin", "bd-installer.sh", "bd-installer.log",
     }
     top = {p.relative_to(box.root).parts[0] for p in box.root.iterdir()}
     assert top <= ours, top
@@ -872,19 +878,6 @@ def test_cloud_with_a_mint_credential_in_the_environment_goes_ahead(box: Box) ->
     assert _nx_calls(box) == ["nx config init"]
 
 
-# ---- nx init runs the way setup runs it --------------------------------------------------------
-
-
-def test_nx_init_is_told_not_to_install_a_beads_file(box: Box) -> None:
-    """The plugin's setup passes --no-beads-prime; the installer user agreed to the CLI and the
-    service, not to a user-level beads file."""
-    box.with_uv()
-    assert box.run("--local", "--autostart").returncode == 0
-    assert box.run("--local", "--no-autostart").returncode == 0
-    assert len(_nx_calls(box)) == 2
-    assert all(c.endswith("--no-beads-prime") for c in _nx_calls(box)), _nx_calls(box)
-
-
 # ---- uv's installer: its directory, its exit status, its temporary file ------------------------
 
 
@@ -933,9 +926,11 @@ def test_the_download_fails_on_an_http_error(box: Box) -> None:
         f'#!/bin/sh\nprintf \'%s\\n\' "$*" >> "{box.root}/curl.log"\nexec {curl} "$@"\n',
     )
     assert box.run("--cli-only").returncode == 0
-    (line,) = box.env_log("curl.log")
-    flags = [word for word in line.split() if word.startswith("-") and not word.startswith("--")]
-    assert any("f" in word for word in flags) or "--fail" in line, line
+    lines = box.env_log("curl.log")
+    assert len(lines) == 2, lines  # the uv installer, then the beads installer
+    for line in lines:
+        flags = [word for word in line.split() if word.startswith("-") and not word.startswith("--")]
+        assert any("f" in word for word in flags) or "--fail" in line, line
 
 
 def test_an_interrupted_uv_download_leaves_no_temporary_file(box: Box) -> None:

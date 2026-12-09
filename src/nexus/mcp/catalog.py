@@ -13,6 +13,7 @@ from pydantic import Field
 
 from nexus.mcp._server_version import server_version as _server_version
 from nexus.mcp._tool_failure import fail as _fail
+from nexus.mcp_not_ready import mcp_error_text as _error_text
 from nexus.sensitive_output import DocumentRows, hidden_endpoints, present_entries, withheld_edges
 from nexus.mcp_infra import (
     get_catalog_writer as _get_catalog_writer,
@@ -328,7 +329,7 @@ def catalog_search(
             result.append({"_pagination": {"next_offset": offset + limit, "limit": limit}})
         return result
     except Exception as e:  # noqa: BLE001 — MCP tool handler: catch-and-return-error-dict so the tool call never crashes the client
-        return _fail([{"error": str(e)}])
+        return _fail([{"error": _error_text(e)}])
 
 
 @mcp.tool(
@@ -407,7 +408,7 @@ def catalog_show(
         d.update(presented.keys())
         return d
     except Exception as e:  # noqa: BLE001 — MCP tool handler: catch-and-return-error-dict so the tool call never crashes the client
-        return _fail({"error": str(e)})
+        return _fail({"error": _error_text(e)})
 
 
 @mcp.tool(
@@ -465,7 +466,7 @@ def catalog_list(
             result.append({"_pagination": {"next_offset": offset + limit, "limit": limit}})
         return result
     except Exception as e:  # noqa: BLE001 — MCP tool handler: catch-and-return-error-dict so the tool call never crashes the client
-        return _fail([{"error": str(e)}])
+        return _fail([{"error": _error_text(e)}])
 
 
 # HISTORY (RDR-096 P3.1): source_uri is the persistent URI identity. Omit
@@ -609,7 +610,7 @@ def catalog_register(
         record_https_etag(writer, tumbler, source_uri)
         return {"tumbler": str(tumbler), "title": title}
     except Exception as e:  # noqa: BLE001 — MCP tool handler: catch-and-return-error-dict so the tool call never crashes the client
-        return _fail({"error": str(e)})
+        return _fail({"error": _error_text(e)})
     finally:
         writer.close()
 
@@ -671,7 +672,7 @@ def catalog_update(
         writer.update(_parse_user_tumbler(tumbler, "tumbler"), **fields)
         return {"tumbler": tumbler, "updated": list(fields.keys())}
     except Exception as e:  # noqa: BLE001 — MCP tool handler: catch-and-return-error-dict so the tool call never crashes the client
-        return _fail({"error": str(e)})
+        return _fail({"error": _error_text(e)})
     finally:
         writer.close()
 
@@ -743,7 +744,7 @@ def catalog_link(
             structlog.get_logger().debug("relevance_log_link_failed", exc_info=True)
         return {"from": str(ft), "to": str(tt), "type": link_type, "created": created}
     except Exception as e:  # noqa: BLE001 — MCP tool handler: catch-and-return-error-dict so the tool call never crashes the client
-        return _fail({"error": str(e)})
+        return _fail({"error": _error_text(e)})
     finally:
         writer.close()
 
@@ -800,7 +801,7 @@ def catalog_links(
             **presented.keys(),
         }
     except Exception as e:  # noqa: BLE001 — MCP tool handler: catch-and-return-error-dict so the tool call never crashes the client
-        return _fail({"error": str(e)})
+        return _fail({"error": _error_text(e)})
 
 
 @mcp.tool(
@@ -849,7 +850,7 @@ def catalog_link_query(
             result.append({"_pagination": {"next_offset": offset + limit, "limit": limit}})
         return result
     except Exception as e:  # noqa: BLE001 — MCP tool handler: catch-and-return-error-dict so the tool call never crashes the client
-        return _fail([{"error": str(e)}])
+        return _fail([{"error": _error_text(e)}])
 
 
 @mcp.tool(
@@ -891,7 +892,7 @@ def catalog_resolve(
 
         return resolve_collections(cat, tumbler=tumbler, owner=owner, corpus=corpus)
     except Exception as e:  # noqa: BLE001 — MCP tool handler: catch-and-return-error so the tool call never crashes the client
-        return _fail([f"Error: {e}"])
+        return _fail([f"Error: {_error_text(e)}"])
 
 
 @mcp.tool(
@@ -925,7 +926,7 @@ def catalog_stats() -> dict:
             "by_link_type": s.get("links_by_type",    s.get("by_link_type", {})),
         }
     except Exception as e:  # noqa: BLE001 — MCP tool handler: catch-and-return-error-dict so the tool call never crashes the client
-        return _fail({"error": str(e)})
+        return _fail({"error": _error_text(e)})
 
 
 # ── Demoted tools (plain functions, no @mcp.tool()) ──────────────────────────
@@ -955,7 +956,7 @@ def catalog_unlink(
         removed = writer.unlink(ft, tt, link_type)
         return {"removed": removed, "from": str(ft), "to": str(tt)}
     except Exception as e:  # noqa: BLE001 — demoted tool handler: catch-and-return-error-dict so the call never crashes the caller
-        return _fail({"error": str(e)})
+        return _fail({"error": _error_text(e)})
     finally:
         writer.close()
 
@@ -987,7 +988,7 @@ def catalog_link_audit() -> dict:
         # contract now documents the handle explicitly.
         return cat.link_audit(t3=t3)
     except Exception as e:  # noqa: BLE001 — demoted tool handler: catch-and-return-error-dict so the call never crashes the caller
-        return _fail({"error": str(e)})
+        return _fail({"error": _error_text(e)})
 
 
 def catalog_link_bulk(
@@ -1029,7 +1030,7 @@ def catalog_link_bulk(
         )
         return {"removed": count}
     except Exception as e:  # noqa: BLE001 — demoted tool handler: catch-and-return-error-dict so the call never crashes the caller
-        return _fail({"error": str(e)})
+        return _fail({"error": _error_text(e)})
     finally:
         writer.close()
 

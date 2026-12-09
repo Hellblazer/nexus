@@ -622,6 +622,10 @@ public final class Main {
             return;
         }
         log.info("event=rdr229_gate3_latch_read latched={} pci_off={}", gate3Latch.latched(), gate3Latch.pciOff());
+        // RDR-229 P4.0 (nexus-p2m1x.34): on a latched install the rename readiness, read here too, once, before the listener binds, so the boot floor holds from
+        // the first request and not after the completion check's first full sample (36 s measured, bounded only by that sample's coverage scan). One attempt,
+        // never a retry and never an exit: a read that fails answers unknown, and the floor then waits for the first sample as it always did.
+        final var bootReadiness = dev.nexus.service.datamove.BootReadiness.readAtBoot(adminConnection, gate3Latch);
         // RDR-229 P3.5a and P3.5c: the ONE gate 3 signal (linda 2026-11-23: the latched value, never the live gate 3). The route boundary, the rename guard,
         // the CollectionRegistry instances and the repositories all take this same instance; there is no second lambda. The boot latch is read above, before
         // anything that reads or writes a collection is built or scheduled, so the signal has no unset state: it answers that latch until the completion
@@ -660,8 +664,12 @@ public final class Main {
         // the gate 3 signal reads, and answers closed while that is unset, so in the window between the listener and the check's first sample no
         // collection-scoped route serves with the floor unknown. The engine never exits at boot for it: the worker and the reconciler below start after
         // service.start() and are what the floor waits for.
-        service.bootFloor(dev.nexus.service.datamove.BootFloor.over(completionRef::get));
+        // nexus-p2m1x.34: until completionRef is set (below) the floor answers from the boot read, so a latched install whose readiness was read here holds it
+        // from the first request; any other install stays closed in that window, as before.
+        final var bootFloorBeforeCheck = dev.nexus.service.datamove.BootFloor.beforeCheck(bootLatch, bootReadiness);
+        service.bootFloor(dev.nexus.service.datamove.BootFloor.over(completionRef::get, bootFloorBeforeCheck));
         service.start();
+        bootFloorBeforeCheck.announce();
         // The read half runs in every engine, whatever NX_SEARCH_PCI says: one read now, then one per
         // NX_SEARCH_PCI_SWEEP_SECONDS. Started after the service so the pool is serving; stopped in the
         // shutdown hook after the backend reaper and before ds.close(). Until the first read lands the set is empty and every single-collection
@@ -734,11 +742,15 @@ public final class Main {
         // nexus-f3yqd.2.17: each open or failed move is an entry of /v1/status boot_work, sampled on its own thread
         // because the worker's is in a CALL for hours; nx doctor turns a blocked: or failed: one into a red row.
         var moveBootWork = startMoveBootWork(bootWork, dataMoveWorker, adminConnection);
+        // 8.7.1: /v1/status says when the re-own move completed (read on the admin connection, which alone reads nexus.data_moves), so nx doctor can tell a first boot from a restart.
+        bootWork.reownMoveCompletedAt(dev.nexus.service.db.ReownMoveCompletion.statusSupplier(adminConnection));
         // nexus-p2m1x.17 (RDR-229 P3.1): the boot-time completion check, after the schema walk and on the admin connection.
         // It READS (the session is read-only at the server) and reports where the three gates stand in /v1/status
         // boot_work; no boot-time data migration, the stamp is a visible data move. Never takes the engine down.
-        var completionCheck = startCompletionBootWork(bootWork, adminConnection, pciReconciler.gate3Source(), gate3Latch);
+        var completionCheck = startCompletionBootWork(bootWork, adminConnection, pciReconciler.gate3Source(), gate3Latch, bootReadiness);
         // The check reads again when a worker's move completes and when a reconciler pass ends; its 60 s poll backs those up.
+        // When the check could not start (null) completionRef stays unset and the floor keeps answering from the boot read for the whole process (nexus-p2m1x.34):
+        // a latched install whose boot read found nothing awaited keeps serving (those facts are monotone), any other stays closed, as it always was.
         if (completionCheck != null) {
             completionRef.set(completionCheck);
             if (dataMoveWorker != null) {
@@ -938,13 +950,13 @@ public final class Main {
      */
     private static dev.nexus.service.datamove.CompletionBootWork startCompletionBootWork(BootWorkRegistry bootWork,
             dev.nexus.service.db.AdminConnection admin, dev.nexus.service.datamove.CompletionCheck.Gate3Source gate3,
-            dev.nexus.service.datamove.Gate3Latch gate3Latch) {
+            dev.nexus.service.datamove.Gate3Latch gate3Latch, dev.nexus.service.datamove.BootReadiness bootReadiness) {
         try {
             // RDR-229 P3.4 (linda, 2026-11-22): gate 3 also requires IdUniqueIndexPass's runtime-built indexes (the
             // arbiters the id-keyed upserts need, and the id twins' supporting indexes); read only after gate 2 and complete PCI coverage.
             var check = dev.nexus.service.datamove.CompletionBootWork.atBoot(bootWork, admin, gate3,
                 java.util.List.of(dev.nexus.service.datamove.IdUniqueIndexPass::allValid),
-                dev.nexus.service.datamove.CompletionCheck.Gate3LatchWriter.IMMEDIATE, gate3Latch);
+                dev.nexus.service.datamove.CompletionCheck.Gate3LatchWriter.IMMEDIATE, gate3Latch, bootReadiness);
             check.start();
             return check;
         } catch (VirtualMachineError e) {

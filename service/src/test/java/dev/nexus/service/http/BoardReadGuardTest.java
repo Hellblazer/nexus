@@ -5,6 +5,9 @@ package dev.nexus.service.http;
 import org.junit.jupiter.api.Test;
 
 import java.net.URI;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -108,6 +111,182 @@ class BoardReadGuardTest {
         assertThat(admits("GET", "/v1/memory/get?project=threads&title=t&limit=5")).isFalse();
         assertThat(admits("GET", "/v1/memory/all?project=threads&limit=5")).isFalse();
         assertThat(admits("GET", "/v1/memory/all?project=threads&agent=x")).isFalse();
+    }
+
+    // ── RDR-264 Step 5: the two tuple routes ─────────────────────────────────
+
+    private static boolean admitsRequest(String method, String uri) {
+        return BoardReadGuard.admitsRequest(method, URI.create(uri));
+    }
+
+    @Test
+    void aPostOnRdAndWait_withNoQueryString_isAdmitted() {
+        for (String path : new String[] {"/v1/tuples/rd", "/v1/tuples/wait"}) {
+            assertThat(admitsRequest("POST", path)).as(path).isTrue();
+            assertThat(BoardReadGuard.admitsTupleRoute("POST", URI.create(path))).as("tuple predicate " + path).isTrue();
+        }
+    }
+
+    @Test
+    void rdAndWaitWithAQueryString_areRefused() {
+        for (String path : new String[] {"/v1/tuples/rd", "/v1/tuples/wait"}) {
+            for (String q : new String[] {"?x=1", "?", "?subspace=notice/memory/threads", "?project=threads"}) {
+                assertThat(admitsRequest("POST", path + q)).as(path + q).isFalse();
+            }
+        }
+    }
+
+    @Test
+    void anyMethodButPostOnRdAndWait_isRefused() {
+        for (String path : new String[] {"/v1/tuples/rd", "/v1/tuples/wait"}) {
+            for (String method : new String[] {"GET", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS", "post", "Post"}) {
+                assertThat(admitsRequest(method, path)).as(method + " " + path).isFalse();
+            }
+        }
+    }
+
+    @Test
+    void everyOtherTupleRoute_isRefused() {
+        for (String path : new String[] {
+            "/v1/tuples/rdp", "/v1/tuples/out", "/v1/tuples/in", "/v1/tuples/inp", "/v1/tuples/ack", "/v1/tuples/nack",
+            "/v1/tuples/renew", "/v1/tuples/release", "/v1/tuples/registry", "/v1/tuples/subspace_list",
+            "/v1/tuples/subspace_stats", "/v1/tuples/park_stats", "/v1/tuples/x", "/v1/tuples", "/v1/tuples/",
+            "/v1/tuples/rd/", "/v1/tuples/wait/", "/v1/tuples/RD", "/v1/tuples/Wait", "/v1/tuples//rd",
+            "/v1/tuples/../tuples/out", "/v1/tuples/rdx", "/v1/tuples/rd/x"}) {
+            for (String method : new String[] {"POST", "GET"}) {
+                assertThat(admitsRequest(method, path)).as(method + " " + path).isFalse();
+            }
+        }
+    }
+
+    @Test
+    void theMemoryPredicate_staysMemoryOnly_soTheMemoryHandlerIsNotWidened() {
+        // MemoryHandler calls admits() as its layer-2 check; a tuple route must not pass it there.
+        assertThat(admits("POST", "/v1/tuples/rd")).isFalse();
+        assertThat(admits("POST", "/v1/tuples/wait")).isFalse();
+        assertThat(admitsRequest("GET", "/v1/memory/list?project=threads")).as("the memory routes stay admitted").isTrue();
+        assertThat(admitsRequest("GET", "/v1/memory/list?project=secret")).isFalse();
+    }
+
+    private static Map<String, Object> rd(String subspace, Object keysPattern, boolean withPattern) {
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("subspace", subspace);
+        if (withPattern) {
+            m.put("keys_pattern", keysPattern);
+        }
+        m.put("n", 10);
+        m.put("timeout_s", 5);
+        return m;
+    }
+
+    @SafeVarargs
+    private static Map<String, Object> waitBody(Map<String, Object>... specs) {
+        return Map.of("subspaces", List.of(specs), "timeout_s", 5);
+    }
+
+    @Test
+    void anRdBody_onTheTwoNoticeSubspaces_isAdmitted_withAbsentOrMatchingKeysPattern() {
+        for (String project : new String[] {"threads", "asks"}) {
+            String subspace = "notice/memory/" + project;
+            assertThat(BoardReadGuard.admitsTupleBody("/rd", rd(subspace, null, false))).as("absent " + project).isTrue();
+            assertThat(BoardReadGuard.admitsTupleBody("/rd", rd(subspace, null, true))).as("explicit null " + project).isTrue();
+            assertThat(BoardReadGuard.admitsTupleBody("/rd", rd(subspace, Map.of("project", project), true)))
+                .as("matching project " + project).isTrue();
+        }
+    }
+
+    @Test
+    void anEmptyKeysPattern_isTheSameAsAnAbsentOne_onRdAndOnWait() {
+        for (String project : new String[] {"threads", "asks"}) {
+            String subspace = "notice/memory/" + project;
+            assertThat(BoardReadGuard.admitsTupleBody("/rd", rd(subspace, Map.of(), true))).as("rd {} " + project).isTrue();
+            assertThat(BoardReadGuard.admitsTupleBody("/wait",
+                waitBody(Map.of("subspace", subspace, "keys_pattern", Map.of())))).as("wait {} " + project).isTrue();
+        }
+        assertThat(BoardReadGuard.admitsTupleBody("/rd", rd("notice/memory/secret", Map.of(), true)))
+            .as("an empty pattern does not admit another subspace").isFalse();
+    }
+
+    @Test
+    void anRdBody_onAnotherSubspace_isRefused_byExactStringEquality() {
+        for (String subspace : new String[] {
+            "notice/memory/secret", "notice/memory/", "notice/memory", "notice/memory/threads/x", "notice/memory/Threads",
+            "notice/memory/threads ", " notice/memory/threads", "notice/memory/threads2", "notice/memory/thread",
+            "notice//memory/threads", "Notice/memory/threads", "board/ci/x", "mailbox/x", "", "notice/memory/*",
+            "notice/memory/threads\u0000", "notice/memory/<project>", "notice/session/state"}) {
+            assertThat(BoardReadGuard.admitsTupleBody("/rd", rd(subspace, null, false))).as("[" + subspace + "]").isFalse();
+        }
+        assertThat(BoardReadGuard.admitsTupleBody("/rd", new LinkedHashMap<>())).as("no subspace").isFalse();
+        Map<String, Object> notAString = new LinkedHashMap<>();
+        notAString.put("subspace", List.of("notice/memory/threads"));
+        assertThat(BoardReadGuard.admitsTupleBody("/rd", notAString)).as("a subspace that is not a string").isFalse();
+    }
+
+    @Test
+    void anRdBody_withAnotherProjectsKeysPattern_isRefused() {
+        assertThat(BoardReadGuard.admitsTupleBody("/rd", rd("notice/memory/threads", Map.of("project", "asks"), true))).isFalse();
+        assertThat(BoardReadGuard.admitsTupleBody("/rd", rd("notice/memory/asks", Map.of("project", "threads"), true))).isFalse();
+        assertThat(BoardReadGuard.admitsTupleBody("/rd", rd("notice/memory/threads", Map.of("project", "secret"), true))).isFalse();
+        assertThat(BoardReadGuard.admitsTupleBody("/rd", rd("notice/memory/threads", Map.of("project", "threads", "x", "y"), true)))
+            .as("an extra key").isFalse();
+        assertThat(BoardReadGuard.admitsTupleBody("/rd", rd("notice/memory/threads", Map.of("title", "t"), true)))
+            .as("another key").isFalse();
+        assertThat(BoardReadGuard.admitsTupleBody("/rd", rd("notice/memory/threads", Map.of("project", List.of("threads")), true)))
+            .as("a project that is not a string").isFalse();
+        assertThat(BoardReadGuard.admitsTupleBody("/rd", rd("notice/memory/threads", "threads", true)))
+            .as("a keys_pattern that is not an object").isFalse();
+    }
+
+    @Test
+    void aWaitBody_isAdmitted_onlyWhenEverySpecNamesANoticeSubspaceUnderTheSameRule() {
+        Map<String, Object> threads = Map.of("subspace", "notice/memory/threads");
+        Map<String, Object> asks = Map.of("subspace", "notice/memory/asks", "keys_pattern", Map.of("project", "asks"));
+        assertThat(BoardReadGuard.admitsTupleBody("/wait", waitBody(threads))).isTrue();
+        assertThat(BoardReadGuard.admitsTupleBody("/wait", waitBody(threads, asks))).as("both subspaces").isTrue();
+
+        Map<String, Object> other = Map.of("subspace", "notice/memory/secret");
+        Map<String, Object> badPattern = Map.of("subspace", "notice/memory/threads", "keys_pattern", Map.of("project", "asks"));
+        assertThat(BoardReadGuard.admitsTupleBody("/wait", waitBody(threads, other))).as("a mixed wait").isFalse();
+        assertThat(BoardReadGuard.admitsTupleBody("/wait", waitBody(other, threads))).as("a mixed wait, other first").isFalse();
+        assertThat(BoardReadGuard.admitsTupleBody("/wait", waitBody(threads, badPattern))).isFalse();
+        assertThat(BoardReadGuard.admitsTupleBody("/wait", Map.of("timeout_s", 5))).as("no subspaces").isFalse();
+        assertThat(BoardReadGuard.admitsTupleBody("/wait", Map.of("subspaces", List.of()))).as("an empty list").isFalse();
+        assertThat(BoardReadGuard.admitsTupleBody("/wait", Map.of("subspaces", "notice/memory/threads"))).as("not a list").isFalse();
+        assertThat(BoardReadGuard.admitsTupleBody("/wait", Map.of("subspaces", List.of("notice/memory/threads"))))
+            .as("a spec that is not an object").isFalse();
+    }
+
+    @Test
+    void aWaitSpec_carryingAnnounce_isRefused_whateverItsValue() {
+        for (Object announce : new Object[] {Map.of("mode", "row"), Map.of(), "x", Boolean.TRUE, Boolean.FALSE}) {
+            Map<String, Object> spec = new LinkedHashMap<>();
+            spec.put("subspace", "notice/memory/threads");
+            spec.put("announce", announce);
+            assertThat(BoardReadGuard.admitsTupleBody("/wait", waitBody(spec))).as("announce " + announce).isFalse();
+        }
+        Map<String, Object> nullAnnounce = new LinkedHashMap<>();
+        nullAnnounce.put("subspace", "notice/memory/threads");
+        nullAnnounce.put("announce", null);
+        assertThat(BoardReadGuard.admitsTupleBody("/wait", waitBody(nullAnnounce)))
+            .as("the raw key, not the parsed value: announce: null is still an announce key").isFalse();
+    }
+
+    @Test
+    void theBodyPredicate_judgesOnlyRdAndWait() {
+        Map<String, Object> ok = rd("notice/memory/threads", null, false);
+        assertThat(BoardReadGuard.admitsTupleBody("/rdp", ok)).isFalse();
+        assertThat(BoardReadGuard.admitsTupleBody("/out", ok)).isFalse();
+        assertThat(BoardReadGuard.admitsTupleBody("/in", ok)).isFalse();
+        assertThat(BoardReadGuard.admitsTupleBody("/x", ok)).isFalse();
+        assertThat(BoardReadGuard.admitsTupleBody(null, ok)).isFalse();
+    }
+
+    @Test
+    void theRefusalBody_keepsItsFirstClauseAndNamesTheTupleRoutes() {
+        assertThat(BoardReadGuard.REFUSAL_BODY)
+            .startsWith("{\"error\":\"forbidden: a 'board-read' credential is read-only: it may only GET /v1/memory/list")
+            .contains("/v1/tuples/rd").contains("/v1/tuples/wait")
+            .contains("notice/memory/threads").contains("notice/memory/asks");
     }
 
     /** The table writes a raw query with characters {@link URI#create} refuses (a bare percent); those requests

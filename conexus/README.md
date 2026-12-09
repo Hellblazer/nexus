@@ -39,7 +39,7 @@ The `nx` CLI and plugin work independently, but the plugin's full agent and skil
 | Dependency | Required for | Install |
 |-----------|-------------|---------|
 | **`nx` CLI** | Hook scripts, indexing, and CLI-only operations (agents use MCP tools) | [Install guide](https://hellblazer.github.io/nexus/) |
-| **`bd` (Beads)** | Optional. Task tracking in the agents, used only where a project has a `.beads/` directory | [github.com/BeadsProject/beads](https://github.com/BeadsProject/beads) |
+| **`bd` (Beads)** | Installed by default by the one-command installers (`--no-beads` skips it). Task tracking in the agents, used where a project has a `.beads/` directory | [github.com/gastownhall/beads](https://github.com/gastownhall/beads) |
 
 Run `/conexus:nx-preflight` after installing to verify all dependencies are present.
 

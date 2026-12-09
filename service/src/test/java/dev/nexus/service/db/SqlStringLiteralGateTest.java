@@ -163,6 +163,8 @@ class SqlStringLiteralGateTest {
         Map.entry("dev/nexus/service/db/ReapableConsumersScanTest.java", 6),
         // pg_get_triggerdef texts, input to the trigger-firing parser under test
         Map.entry("dev/nexus/service/db/TenantExportRegistryParityTest.java", 3),
+        // expected statement text of the step-4 changesets (vectors-094), pinned against the changelog file; never sent to a database (nexus-p2m1x.35, Phase E)
+        Map.entry("dev/nexus/service/db/Rdr229P41Step4ChangelogPinsTest.java", 5),
         // a pattern matched against changelog text
         Map.entry("dev/nexus/service/db/TenantScopeVacuumMaintainGrantParityTest.java", 1),
         // expected substrings of the trigger function bodies
@@ -176,7 +178,7 @@ class SqlStringLiteralGateTest {
         // texts handed to the marker's catalog-only reader check under test: parsed, never sent to a database (nexus-p2m1x.21)
         Map.entry("dev/nexus/service/datamove/TableWideOnlyMarkerTest.java", 4));
 
-    private static final int TEXT_TOTAL = 114;
+    private static final int TEXT_TOTAL = 119;
 
     /** JDBC calls that take SQL text, per file, exact. Each entry says what the SQL is. */
     private static final Map<String, Integer> JDBC_ENTRY = Map.ofEntries(

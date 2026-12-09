@@ -204,8 +204,7 @@ public final class CollectionMint {
                         // AND lifecycle_state <> 'quarantine') and the id-only one P4.1 builds (superseded_by_id IS NULL AND ...): an
                         // ON CONFLICT predicate needs only to imply the index's own, so the one statement infers its arbiter on either
                         // index (linda 2026-11-23; pinned by Rdr229P35cSharedLabelAndHistoryTest on the id-only index).
-                        .where(RegistryLive.liveArbiter()
-                            .and(CATALOG_COLLECTIONS.LIFECYCLE_STATE.ne(DSL.inline("quarantine"))))
+                        .where(liveTupleArbiter())
                         .doNothing().execute());
                 } catch (DataAccessException e) {
                     if (!NO_MATCHING_INDEX.equals(sqlStateOf(e))) {
@@ -237,12 +236,20 @@ public final class CollectionMint {
             }
             inserted = done;
         } catch (DataAccessException e) {
-            // another row took the label between the draw and this insert: the transaction is gone, so refusingRace names
-            // the holder from a new one (the driver's key detail is withheld from a role under row-level security)
-            if (violates(e, "catalog_collections_pk")) {
-                throw new LabelLost(choice.label(), tupleText(contentType, owner, model.model(), version));
+            // another row took the label (the name key; the live-label index, which the key shadows until step 5 moves the key to the id)
+            // or the drawn id (the unique (tenant_id, collection_id) of vectors-068, which a writer that supplied an id can hold uncommitted)
+            // between the draw and this insert: the transaction is gone, so refusingRace names the holder from a new one (the driver's key
+            // detail is withheld from a role under row-level security). Postgres reports the first unique index the row violates, so
+            // which of the three it names depends on the shape of the store.
+            if (violates(e, "catalog_collections_pk") || violates(e, ID_UNIQUE_CONSTRAINT) || violates(e, LiveLabelIndexProbe.INDEX)) {
+                throw new LabelLost(choice.label(), choice.collectionId(), tupleText(contentType, owner, model.model(), version));
             }
             throw e;
+        }
+        if (inserted == 1) {
+            // a retired row with content that bears the drawn label (one that came to bear it after the draw) is refused, the insert rolled back
+            // (RDR-229 P4.1 step 5, ask p41-label-reuse-scope); the draw already skips every committed row's label
+            LabelReuseGuard.requireReusable(ctx, tenant, choice.label(), gate3);
         }
         Map<String, Object> row = minted(liveRow(ctx, tenant, contentType, owner, requestedModel, version, gate3), inserted,
             contentType, owner, requestedModel, version);
@@ -262,7 +269,9 @@ public final class CollectionMint {
         }
         CollectionRegistry.forgetWriteMemo(ctx);   // a write of the registry row: a row this transaction read is not the row now
         ctx.update(CATALOG_COLLECTIONS).set(CATALOG_COLLECTIONS.DISPLAY_NAME, display)
-            .where(CATALOG_COLLECTIONS.TENANT_ID.eq(tenant)).and(CATALOG_COLLECTIONS.NAME.eq((String) row.get("name"))).execute();
+            .where(CATALOG_COLLECTIONS.TENANT_ID.eq(tenant)).and(CATALOG_COLLECTIONS.NAME.eq((String) row.get("name")))
+            .and(RegistryLive.ofRegistry())   // the live row: a tombstone may share the label (D17) and keeps its display name
+            .execute();
         row.put("display_name", display);
         return row;
     }
@@ -347,6 +356,15 @@ public final class CollectionMint {
             label -> false, colliding -> healSequence(ctx, tenant, colliding)).collectionId();
     }
 
+    /**
+     * The inference predicate of the mint's {@code ON CONFLICT} on the live-tuple index: {@link RegistryLive#liveArbiter} (the live-label index's own
+     * predicate, which excludes no quarantine row) and the quarantine term only the tuple index carries. {@code RegistryLiveArbiterIndexTest} reads
+     * both indexes' predicates from {@code pg_indexes} and holds this and the label arbiter to the rows each constrains.
+     */
+    static org.jooq.Condition liveTupleArbiter() {
+        return RegistryLive.liveArbiter().and(CATALOG_COLLECTIONS.LIFECYCLE_STATE.ne(DSL.inline("quarantine")));
+    }
+
     /** The SQLSTATE of "there is no unique or exclusion constraint matching the ON CONFLICT specification". */
     static final String NO_MATCHING_INDEX = "42P10";
 
@@ -389,26 +407,50 @@ public final class CollectionMint {
     /** A mint's drawn label was taken by another row between the draw and the insert; {@link #refusingRace} names the holder. */
     private static final class LabelLost extends RuntimeException {
         final String label;
+        final long collectionId;
         final String own;
 
-        LabelLost(String label, String own) {
-            super("the label " + label + " was taken by another registration");
+        LabelLost(String label, long collectionId, String own) {
+            super("the label " + label + " (id " + collectionId + ") was taken by another registration");
             this.label = label;
+            this.collectionId = collectionId;
             this.own = own;
         }
 
-        /** Both sides: this request's tuple and the tuple of the row that holds the label, read in a new transaction. */
+        /**
+         * Both sides: this request's tuple and the tuple of the row that holds what it lost, read in a new transaction. The loss is the label (a live
+         * row of it; after step 5 a tombstone may share the label, so the live one is read first and only one row is taken) or the drawn id (the name
+         * key before step 5 and the id key after it also report a lost id, so the holder of the label is looked for first and, finding none, the holder
+         * of the id).
+         */
         MintedLabel.LabelsTakenException refusal(TenantScope scope, String tenant) {
-            String holder = scope.withTenant(tenant, ctx -> ctx.select(CATALOG_COLLECTIONS.CONTENT_TYPE, CATALOG_COLLECTIONS.OWNER_ID,
-                    CATALOG_COLLECTIONS.EMBEDDING_MODEL, CATALOG_COLLECTIONS.MODEL_VERSION)
-                .from(CATALOG_COLLECTIONS)
-                .where(CATALOG_COLLECTIONS.TENANT_ID.eq(tenant).and(CATALOG_COLLECTIONS.NAME.eq(label)))
-                .fetchOne(r -> tupleText(r.value1(), r.value2(), r.value3(), r.value4())));
-            return new MintedLabel.LabelsTakenException("registering a collection: the label '" + label + "' for " + own
-                + " was taken by another registration while this one ran, which holds it for "
-                + (holder == null ? "a tuple that is no longer visible" : holder) + "; try again");
+            return scope.withTenant(tenant, ctx -> {
+                String labelHolder = ctx.select(CATALOG_COLLECTIONS.CONTENT_TYPE, CATALOG_COLLECTIONS.OWNER_ID,
+                        CATALOG_COLLECTIONS.EMBEDDING_MODEL, CATALOG_COLLECTIONS.MODEL_VERSION)
+                    .from(CATALOG_COLLECTIONS)
+                    .where(CATALOG_COLLECTIONS.TENANT_ID.eq(tenant).and(CATALOG_COLLECTIONS.NAME.eq(label)))
+                    .orderBy(CollectionIdReads.liveFirst())
+                    .limit(1)
+                    .fetchOne(r -> tupleText(r.value1(), r.value2(), r.value3(), r.value4()));
+                if (labelHolder != null) {
+                    return new MintedLabel.LabelsTakenException("registering a collection: the label '" + label + "' for " + own
+                        + " was taken by another registration while this one ran, which holds it for " + labelHolder + "; try again");
+                }
+                String idHolder = ctx.select(CATALOG_COLLECTIONS.CONTENT_TYPE, CATALOG_COLLECTIONS.OWNER_ID,
+                        CATALOG_COLLECTIONS.EMBEDDING_MODEL, CATALOG_COLLECTIONS.MODEL_VERSION)
+                    .from(CATALOG_COLLECTIONS)
+                    .where(CATALOG_COLLECTIONS.TENANT_ID.eq(tenant).and(CATALOG_COLLECTIONS.COLLECTION_ID.eq(collectionId)))
+                    .limit(1)
+                    .fetchOne(r -> tupleText(r.value1(), r.value2(), r.value3(), r.value4()));
+                return new MintedLabel.LabelsTakenException("registering a collection: the id " + collectionId + " drawn for " + own
+                    + " (label '" + label + "') was taken by another registration while this one ran"
+                    + (idHolder == null ? ", and the row that took it is no longer visible" : ", which holds it for " + idHolder) + "; try again");
+            });
         }
     }
+
+    /** The unique constraint on {@code (tenant_id, collection_id)} that vectors-068 added. */
+    private static final String ID_UNIQUE_CONSTRAINT = "catalog_collections_tenant_collection_id_key";
 
     private static boolean violates(Throwable e, String constraint) {
         for (Throwable t = e; t != null; t = t.getCause()) {

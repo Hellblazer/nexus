@@ -44,7 +44,7 @@ FIXTURES = Path(__file__).resolve().parent / "fixtures" / "rdr229_completion_sta
 #: Every key the engine's field carries; the module reads each of them, and a key the engine adds that is not here fails the shape test.
 FIELD_KEYS = {
     "gate1", "gate2", "gate3", "gates_holding", "gates_total", "summary", "gate3_why", "gate3_latched", "id_index_invalid",
-    "gate3_latch_pci_off", "labels_total", "labels_incomplete", "checks_missing", "validate_waits", "rename_missing",
+    "gate3_latch_pci_off", "labels_total", "labels_incomplete", "checks_missing", "validate_waits", "rename_missing", "p41",
 }
 
 #: A number in front of what it counts: the shape of every tenant count the old status text carried.
@@ -371,7 +371,66 @@ def test_a_floor_that_names_data_move_libraries_says_a_lock_timeout_install_need
 def test_a_floor_that_waits_for_something_else_is_information_and_a_held_floor_has_no_row():
     waiting = _by_label(_check(_floor_status(False, "gate3_latch")))[BOOT_FLOOR_LABEL]
     assert waiting.ok and not waiting.warn
-    assert "gate3_latch" in waiting.detail and "nx upgrade" not in waiting.detail
+    assert "has not finished moving collections to ids" in waiting.detail and "gate3_latch" not in waiting.detail, "words, not the condition name"
+    assert "nx upgrade" not in waiting.detail
     assert BOOT_FLOOR_LABEL not in _by_label(_check(_floor_status(True)))
     assert BOOT_FLOOR_LABEL not in _by_label(_check(_fixture("all_stamps_done_gate3_waiting"))), "an engine with no boot_floor field says nothing"
     assert BOOT_FLOOR_LABEL not in _by_label(_check({**_fixture("all_stamps_done_gate3_waiting"), "boot_floor": "garbage"}))
+
+
+# ── nexus-p2m1x.34: the floor before the engine's first completion sample ─────────────────────────────────────────────
+
+def _before_the_first_sample(held: bool, *missing: str) -> dict:
+    """What the engine answers in its first seconds: ``boot_floor`` is there, ``rdr229_completion`` is not (no sample has been taken)."""
+    return {"boot_work": [], "boot_floor": {"held": held, "missing": list(missing)}}
+
+
+def test_a_closed_floor_shows_before_the_first_sample_beside_the_not_known_row():
+    """A floor that waits for the first sample (36 s measured on a restored catalog) was invisible: the absent field returned before the floor row."""
+    rows = _check(_before_the_first_sample(False, "readiness_unreadable"))
+
+    labels = [r.label for r in rows]
+    assert labels == [SUMMARY_LABEL, BOOT_FLOOR_LABEL], "the not-known row stays, and the floor row is beside it"
+    by = _by_label(rows)
+    assert by[SUMMARY_LABEL].detail == NOT_KNOWN
+    assert by[BOOT_FLOOR_LABEL].ok and not by[BOOT_FLOOR_LABEL].warn
+    assert "has not read its own migration state" in by[BOOT_FLOOR_LABEL].detail
+    assert "next reads that nothing is pending" in by[BOOT_FLOOR_LABEL].detail, "it says when the floor lifts, not that something failed"
+    _never_red(rows)
+
+
+def test_a_held_floor_or_a_floor_the_engine_does_not_report_adds_no_row_before_the_first_sample():
+    for status in (_before_the_first_sample(True), {"boot_work": []}, {"boot_floor": "garbage"}, {"boot_floor": {"held": None}}):
+        rows = _check(status)
+        assert [r.label for r in rows] == [SUMMARY_LABEL], status
+        assert rows[0].detail == NOT_KNOWN
+
+
+def test_a_library_cause_still_warns_before_the_first_sample():
+    rows = _by_label(_check(_before_the_first_sample(False, "readiness_unreadable", "pg_background")))
+    assert rows[BOOT_FLOOR_LABEL].warn and any("nx upgrade" in f for f in rows[BOOT_FLOOR_LABEL].fix_suggestions)
+
+
+# ── nexus-p2m1x.35: the floor shows before the engine's first completion sample ───────────────────────────────────────────
+
+def test_the_floor_row_shows_before_the_first_completion_sample_and_says_the_first_readiness_check_is_pending():
+    """Before its first sample the engine sends ``rdr229_completion`` null but already sends ``boot_floor`` (held false,
+    ``readiness_unreadable``); the doctor said only "not known" and no floor row, while every collection route answered 503."""
+    status = {"rdr229_completion": None, "boot_floor": {"held": False, "missing": ["readiness_unreadable"]}}
+    rows = _by_label(_check(status))
+    assert SUMMARY_LABEL in rows and "not known" in rows[SUMMARY_LABEL].detail, "the summary row is still the not-known one"
+    floor = rows[BOOT_FLOOR_LABEL]
+    assert floor.ok and not floor.warn
+    assert "has not read its own migration state yet" in floor.detail, floor.detail
+    assert "readiness_unreadable" not in floor.detail, "words, not the engine's condition name"
+    assert "could not read it on its last check" not in floor.detail
+
+
+def test_a_status_with_no_completion_field_and_a_held_floor_has_no_floor_row():
+    assert BOOT_FLOOR_LABEL not in _by_label(_check({"boot_floor": {"held": True, "missing": []}}))
+    assert BOOT_FLOOR_LABEL not in _by_label(_check({}))
+
+
+def test_the_rename_row_does_not_claim_the_last_check_failed_before_any_check_ran():
+    assert "first readiness check" in rdr229_completion_health.RENAME_WAITS["readiness_unreadable"]
+    assert "could not read it on its last check" not in rdr229_completion_health.RENAME_WAITS["readiness_unreadable"]

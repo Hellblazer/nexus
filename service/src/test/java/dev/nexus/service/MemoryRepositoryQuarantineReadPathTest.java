@@ -1,5 +1,6 @@
 package dev.nexus.service;
 
+import dev.nexus.service.db.MemoryImports;
 import dev.nexus.service.db.MemoryRepository;
 import dev.nexus.service.db.TenantScope;
 import dev.nexus.service.jooq.nexus.tables.records.MemoryRecord;
@@ -81,6 +82,7 @@ class MemoryRepositoryQuarantineReadPathTest {
 
     PostgreSQLContainer<?> pg;
     MemoryRepository repo;
+    MemoryImports imports;
     com.zaxxer.hikari.HikariDataSource svcDs;
     long qid;
 
@@ -100,12 +102,14 @@ class MemoryRepositoryQuarantineReadPathTest {
         cfg.setMaximumPoolSize(5);
         cfg.setAutoCommit(true);
         svcDs = new com.zaxxer.hikari.HikariDataSource(cfg);
-        repo = new MemoryRepository(new TenantScope(svcDs));
+        var scope = new TenantScope(svcDs);
+        repo = new MemoryRepository(scope, dev.nexus.service.db.MemoryNotices.none());
+        imports = new MemoryImports(scope, dev.nexus.service.db.MemoryNotices.none());
 
         // The probe row: ttl 1, created 30 days ago, so the access tracking the
         // first walk performs (effective ttl = 1 * (1 + ln(n + 1))) cannot lift it
         // back under its TTL before expire runs.
-        qid = repo.importRow(T, QP, QT, "quarantineprobe content body", TAG, null, null,
+        qid = imports.importRow(T, QP, QT, "quarantineprobe content body", TAG, null, null,
             1, OffsetDateTime.now(ZoneOffset.UTC).minusDays(30), 0, null);
     }
 
@@ -292,9 +296,9 @@ class MemoryRepositoryQuarantineReadPathTest {
         // list itself can return, so a quarantined row is not counted.
         String tenant = "readpath-count-tenant";
         String project = "readpath-count-proj";
-        repo.importRow(tenant, project, "live title", "live body", "t", null, null,
+        imports.importRow(tenant, project, "live title", "live body", "t", null, null,
             30, OffsetDateTime.now(ZoneOffset.UTC), 0, null);
-        long cold = repo.importRow(tenant, project, "cold title", "cold body", "t", null, null,
+        long cold = imports.importRow(tenant, project, "cold title", "cold body", "t", null, null,
             1, OffsetDateTime.now(ZoneOffset.UTC).minusDays(30), 0, null);
         assertThat(repo.countEntries(tenant, project, null)).isEqualTo(2);
 
@@ -310,9 +314,9 @@ class MemoryRepositoryQuarantineReadPathTest {
         // so it can only exercise the empty-set branch of getAll.
         String tenant = "readpath-kinds-tenant";
         String project = "readpath-kinds-proj";
-        repo.importRow(tenant, project, "RDR-1", "live status", "t", null, null,
+        imports.importRow(tenant, project, "RDR-1", "live status", "t", null, null,
             30, OffsetDateTime.now(ZoneOffset.UTC), 0, null);
-        long cold = repo.importRow(tenant, project, "RDR-2-gate-latest", "cold gate", "t", null, null,
+        long cold = imports.importRow(tenant, project, "RDR-2-gate-latest", "cold gate", "t", null, null,
             1, OffsetDateTime.now(ZoneOffset.UTC).minusDays(30), 0, null);
         var kinds = java.util.Set.of(MemoryRepository.TitleKind.RDR_STATUS,
             MemoryRepository.TitleKind.GATE_LATEST);
@@ -332,7 +336,7 @@ class MemoryRepositoryQuarantineReadPathTest {
         String tenant = "readpath-merge-tenant";
         String project = "readpath-merge-proj";
         String body = "identical merge probe body with several distinctive words here";
-        long hidden = repo.importRow(tenant, project, "hidden title", body, "t", null, null,
+        long hidden = imports.importRow(tenant, project, "hidden title", body, "t", null, null,
             1, OffsetDateTime.now(ZoneOffset.UTC).minusDays(30), 0, null);
         assertThat(repo.expire(tenant).quarantinedIds()).containsExactly(hidden);
 

@@ -20,11 +20,17 @@ import pytest
 pytestmark = pytest.mark.lint
 
 _ROOT = Path(__file__).resolve().parents[1] / "service/src/main/resources"
-_FILES = (_ROOT / "db/changelog/vectors-088-rdr229-p41-id-not-null.xml", _ROOT / "db/changelog/vectors-090-rdr229-p41-name-from-id-triggers.xml")
+_FILES = (
+    _ROOT / "db/changelog/vectors-088-rdr229-p41-id-not-null.xml",
+    _ROOT / "db/changelog/vectors-090-rdr229-p41-name-from-id-triggers.xml",
+    _ROOT / "db/changelog/vectors-094-rdr229-p41-step4-continue.xml",
+    _ROOT / "db/changelog/vectors-095-rdr229-p41-step5-name-lookup-functions.xml",
+    _ROOT / "db/changelog/vectors-095-rdr229-p41-step5-registry.xml",
+)
 _LIST = _ROOT / "db/rdr229/p41-continue-changesets.txt"
 _CONTINUE = re.compile(r'<preConditions onFail="CONTINUE" onError="CONTINUE"[^>]*>\s*<sqlCheck expectedResult="(\d)">(.*?)</sqlCheck>', re.S)
-# The three CONTINUE changesets that a fresh install records: the gate holds with the queue absent (no stamp wait, or an IS NULL arm).
-_RECORDED_ON_FRESH = {"vectors-088-10", "vectors-088-20", "vectors-090-15"}
+# The four CONTINUE changesets that a fresh install records: the gate holds with the queue absent (no stamp wait, or an IS NULL arm).
+_RECORDED_ON_FRESH = {"vectors-088-10", "vectors-088-20", "vectors-090-15", "rdr229-p41-step4-aspect_extraction_queue"}
 
 
 def _listed() -> list[str]:
@@ -44,8 +50,9 @@ def _continue_gates() -> dict[str, str]:
 
 
 def _waits_for_a_stamp(gate: str) -> bool:
-    """A gate that holds a fresh install's changeset back: it needs a completed rdr229-stamp-* move and has no arm that passes without one."""
-    return "rdr229-stamp-" in gate and "IS NULL THEN 1" not in gate
+    """A gate that holds a fresh install's changeset back: it needs a completed rdr229-stamp-* move or the drop move rdr229-p41-drop (a fresh install has
+    completed neither at its first boot) and has no arm that passes without one."""
+    return ("rdr229-stamp-" in gate or "'rdr229-p41-drop'" in gate) and "IS NULL THEN 1" not in gate
 
 
 def test_the_list_is_not_empty_and_has_no_duplicates() -> None:

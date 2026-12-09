@@ -11,6 +11,7 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
 import dev.nexus.service.datamove.BootedSchema;
+import dev.nexus.service.datamove.CompletionCheck;
 import dev.nexus.service.datamove.Rdr229PostDropSchemaFixture;
 import dev.nexus.service.db.TenantConstants;
 import dev.nexus.service.db.TenantExportSessions;
@@ -119,6 +120,20 @@ final class ImportTestEnv implements AutoCloseable {
         return serve(pg, null, false);
     }
 
+    /**
+     * The store the real step 4 leaves, served and latched ({@link Rdr229RealStep4Store}: the drop move's on_complete, POST2, the migrator applying the step-4 changesets). The registry
+     * is as step 4 leaves it, {@code superseded_by} and the name key in place. An engine that reached step 4 has gate 3 latched: the row goes in BEFORE the engine is served, so
+     * its boot latch (and every handler's Gate3) holds.
+     */
+    static ImportTestEnv startAfterRealStep4() throws Exception {
+        PostgreSQLContainer<?> pg = Rdr229RealStep4Store.start();
+        try (Connection su = pg.createConnection("")) {
+            su.setAutoCommit(true);
+            CompletionCheck.insertLatch(DSL.using(su, SQLDialect.POSTGRES), CompletionCheck.GATE3, "test-engine", false);
+        }
+        return serve(pg, null, false, true);
+    }
+
     /** The stamped pre-drop store ({@code bootPreDropStore}) served as it is, so a test can run the drop move's real {@code on_complete} itself, later. */
     static ImportTestEnv startStampedPreDrop() throws Exception {
         PostgreSQLContainer<?> pg = BootedSchema.startContainer();
@@ -128,7 +143,31 @@ final class ImportTestEnv implements AutoCloseable {
         return serve(pg, null, false);
     }
 
+    /**
+     * An engine with the tuple engine on (the shipped templates), as the product boots it, so a memory write in a
+     * {@code threads} or {@code asks} project posts its RDR-264 notice. A test that asserts a path posts NO notice runs here:
+     * on the plain engine nothing could post one, and the assertion would hold for any code.
+     */
+    static ImportTestEnv startWithTupleEngine() throws Exception {
+        PostgreSQLContainer<?> pg = PgContainerHelper.start();
+        try (Connection su = pg.createConnection("")) {
+            PgContainerHelper.applyProductSchema(su);
+        }
+        return serve(pg, null, false, false, true);
+    }
+
     private static ImportTestEnv serve(PostgreSQLContainer<?> pg, dev.nexus.service.vectors.EmbedderRouter router, boolean oneRow) throws Exception {
+        return serve(pg, router, oneRow, false);
+    }
+
+    /** {@code latched}: the service reads gate 3 as latched (an engine that reached step 4), as {@link LatchedRename#latchedService} does. */
+    private static ImportTestEnv serve(PostgreSQLContainer<?> pg, dev.nexus.service.vectors.EmbedderRouter router, boolean oneRow, boolean latched) throws Exception {
+        return serve(pg, router, oneRow, latched, false);
+    }
+
+    /** {@code tupleEngine}: the service boots with the shipped tuple templates, as the product does; it wins over {@code latched} and {@code oneRow}. */
+    private static ImportTestEnv serve(PostgreSQLContainer<?> pg, dev.nexus.service.vectors.EmbedderRouter router, boolean oneRow, boolean latched,
+                                       boolean tupleEngine) throws Exception {
         try (Connection su = pg.createConnection("")) {
             su.setAutoCommit(true);
             DSLContext dsl = DSL.using(su, SQLDialect.POSTGRES);
@@ -142,7 +181,9 @@ final class ImportTestEnv implements AutoCloseable {
         cfg.setMaximumPoolSize(14);
         cfg.setAutoCommit(true);
         HikariDataSource ds = new HikariDataSource(cfg);
-        NexusService service = oneRow ? oneRowService(ds)
+        NexusService service = tupleEngine ? new NexusService(0, ROOT, ds, null, null, null, null,
+                dev.nexus.service.tuples.TemplateRegistry.loadAtBoot(null, null, NexusService.SWEEP_INTERVAL_HOURS * 3600L))
+            : latched ? LatchedRename.latchedService(ROOT, ds) : oneRow ? oneRowService(ds)
             : router == null ? new NexusService(0, ROOT, ds) : new NexusService(0, ROOT, ds, router);
         service.importWiring().declareSingletonLockHeld(true);
         service.start();
