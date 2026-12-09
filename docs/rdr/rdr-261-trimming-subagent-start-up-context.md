@@ -2,7 +2,8 @@
 title: "Trimming subagent start-up context: nexus-only agent copies without CLAUDE.md, a project-named rules file, and agent bodies cut to their role"
 id: RDR-261
 type: Technical Debt
-status: accepted
+status: closed
+closed_date: 2026-12-09
 priority: medium
 author: Hal Hildebrand
 reviewed-by: self
@@ -1663,10 +1664,12 @@ Activation Step 3 grew with the 8.5.15 and 8.5.16 lines). A plugin user saves ab
 Step 5's fourth condition (`asks-echo-before-send`, 1 of 6 against a bar of 3 of 6) was met by Sam's hold ruling and the changes
 recorded below it, not by the bar.
 
-Known gaps at close:
-- The eval was not re-run on the shipped bodies. The ten bodies changed after the scored tree `0366dc2d6d` (the 8.5.15 start-of-work
-  line, the 8.5.16 RECOVER exception), so the mandatory-block graders (o15 to o19) last scored a tree two releases old. The week's
-  count measures reads, not output blocks.
+Checked at close, and what stays open:
+- The eval on the shipped text. The ten bodies in v8.7.1 are byte-identical to the tree the 2026-12-02 run scored (git tree
+  `1bf0ec86`; the 8.5.16 RECOVER exception was already in it), as are the `agent-*` cases, and the hook stand-ins still match the
+  hook. A re-run on v8.7.1 with claude 2.1.341 (Sam's choice, `nexus/sam-ruling-rdr261-close-gaps-2026-12-09`; T2
+  `nexus/rdr261-eval-v871-run-2026-12-09`) passed o15 to o20 in 18 of 18 runs, every grader passing. Architect-planner and debugger
+  passed every run that was graded (2 and 1); their other runs were not graded, because the run reached its cost ceiling. Not a gap.
 - Installs whose plugin comes from the Claude desktop app's own copy (seen at 8.5.12) still run the cut bodies without the fix,
   and keep the lower read rates until that copy updates.
 - The independent-reviewer exception was read more broadly than written (3 of 3 briefs naming T1 ids skipped every search).
@@ -2411,3 +2414,6 @@ the agent reads a matching file, and Phase 0 Step 5 found it still does under
   exception (`ec1aa7889b`, `482e0ae073`) shipped in conexus 8.5.16.
 - 2026-12-09: The week's tier-read count after the fix (`nexus/rdr261-discovery-reads-week-2026-12-09`): reads at or above the pre-cut
   rates wherever the fix is in the prompt; the developer before-figures in the close section relabelled as discovery-read counts.
+- 2026-12-09: Close critique r3 partial, 0 ship-blockers (`nexus/critique-b6e8a88fc6-none-2026-12-09-r3`); its five findings answered in the
+  close record. Eval re-run on v8.7.1 green on every graded run (`nexus/rdr261-eval-v871-run-2026-12-09`). Closed as implemented;
+  post-mortem `post-mortem/rdr-261-trimming-subagent-start-up-context.md`.
