@@ -1625,9 +1625,55 @@ developer 73 of 147, 28), so the rise is not a drift of the week. They are diffe
 fix on its own. Three reviewer dispatches here had briefs naming T1 ids, and all three skipped every search, not only the T1 search:
 the exception was read more broadly than it is written, at a sample of three.
 
+Close record (2026-12-09, close critique `nexus/critique-b6e8a88fc6-none-2026-12-09-r3`, partial, no ship-blockers).
+
+Every agent type with the start-of-work line in its prompt, the week after the fix (plugin name and `nexus-*` copy counted together;
+any read, then discovery read, out of dispatches):
+
+| Agent | nexus | other projects |
+| --- | --- | --- |
+| code-review-expert | 114/114, 97 | 86/88, 84 |
+| substantive-critic | 131/135, 100 | 117/119, 99 |
+| developer | 132/140, 111 | 106/109, 101 |
+| deep-analyst | 23/25, 23 | 9/9, 9 |
+| codebase-deep-analyzer | 14/15, 14 | none |
+| debugger | 23/23, 23 | 3/3, 3 |
+| test-validator | 5/5, 5 | 12/12, 12 |
+| strategic-planner | 3/3, 3 | 3/3, 3 |
+| deep-research-synthesizer | 1/1, 1 | 6/6, 6 |
+| architect-planner | none | 2/2, 2 |
+
+All ten cut bodies are covered; the last four rows are small samples.
+
+Which count is the record. The counts in the "What the close found" paragraph (137 of 165, 73 of 129, copies 4 of 9 and 4 of 12,
+0 discovery reads in 21) are the author's count at the first close. The week's recount with one method is the record: plugin names
+before the cut 135 of 165 and 71 of 129; copies before the fix 7 of 12 (critic) and 6 of 14 (code-review-expert), each with one
+discovery read.
+
+The cause. For code-review-expert and the developer the cause is the body cut: the desktop app's 8.5.12 copy (cut bodies, no fix)
+stayed low. For substantive-critic it is not established. The same 8.5.12 copy's critic made a tier read in 517 of 567 dispatches
+(91%) and a discovery read in 330 (58%), so a cut body alone did not lower the critic's reads there, and the low pre-fix rate of the
+`nexus-*` critic copy (7 of 12) may have a copy-specific cause (no CLAUDE.md, or the protocol block after the rules file). The fix
+raised the copy to 131 of 135, so the question is open but has no effect left to remove.
+
+Gap 2 outcome: partial. The shared-protocol move (one home for 9.3 to 18.6 KB per body) was reversed, as the superseded notes say.
+What remains is the body cut: the ten bodies are 159,411 bytes today against 224,541 before, 29% smaller (the as-built 151,736 in
+Activation Step 3 grew with the 8.5.15 and 8.5.16 lines). A plugin user saves about 1.3k to 1.8k tokens on a reviewer's first turn.
+
+Step 5's fourth condition (`asks-echo-before-send`, 1 of 6 against a bar of 3 of 6) was met by Sam's hold ruling and the changes
+recorded below it, not by the bar.
+
+Known gaps at close:
+- The eval was not re-run on the shipped bodies. The ten bodies changed after the scored tree `0366dc2d6d` (the 8.5.15 start-of-work
+  line, the 8.5.16 RECOVER exception), so the mandatory-block graders (o15 to o19) last scored a tree two releases old. The week's
+  count measures reads, not output blocks.
+- Installs whose plugin comes from the Claude desktop app's own copy (seen at 8.5.12) still run the cut bodies without the fix,
+  and keep the lower read rates until that copy updates.
+- The independent-reviewer exception was read more broadly than written (3 of 3 briefs naming T1 ids skipped every search).
+
 One leftover is a follow-up for the next release, not part of 8.5.15: the RECOVER path of the ten bodies, the hook's protocol
 sentence and `CONTEXT_PROTOCOL.md` still told an independent reviewer to search T1 when a brief field is missing. `ec1aa7889b` and
-`482e0ae073`, on develop for the release after 8.5.15, extend the exception to that path:
+`482e0ae073`, shipped in conexus 8.5.16, extend the exception to that path:
 the reviewer takes a missing artifact from the repository and hands back `blocked: brief incomplete` when it cannot identify the
 artifact under review, and the exception covers T1 only, so T2 gate records stay readable.
 
@@ -2362,6 +2408,6 @@ the agent reads a matching file, and Phase 0 Step 5 found it still does under
   instructed dispatches) are recorded in Performance Expectations, Activation Step 2, Appendix B and Activation Step 3.
 - 2026-12-02: The tier-read fix, `18fc00eb8d` and `037eb0f503`, shipping as conexus 8.5.15 (Sam's go,
   `nexus/sam-go-emergency-8515-2026-12-02`); live check 3 of 3 copies made discovery reads, against 0 of 21 before. The RECOVER-path
-  exception (`ec1aa7889b`, `482e0ae073`, on develop) is the follow-up for the release after 8.5.15.
+  exception (`ec1aa7889b`, `482e0ae073`) shipped in conexus 8.5.16.
 - 2026-12-09: The week's tier-read count after the fix (`nexus/rdr261-discovery-reads-week-2026-12-09`): reads at or above the pre-cut
   rates wherever the fix is in the prompt; the developer before-figures in the close section relabelled as discovery-read counts.
