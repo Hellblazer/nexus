@@ -55,6 +55,17 @@ DATA_LEASE = "Bearer LEASED"  # what _write_lease_file puts in a data-token leas
 EXPORTED = "Bearer exported-by-the-user"
 _ENGINE_VERSION = ".".join(str(part) for part in REQUIRED_ENGINE_VERSION)
 
+#: Every token this suite stores, exports or has the real server mint. A caller runs with its config
+#: and state directories in tmp_path and its NX_SERVICE_*/NX_MINT_* env scrubbed, so these are the only
+#: credentials it can hold. The servers record a request carrying any other bearer apart (``foreign``):
+#: a port-0 server can be handed a port another worker's client still dials (develop 8b1b2aae5c, shard
+#: 4: the combined-query tripwire's "cq-tripwire-gate-token" reached this suite's decoy on catalog
+#: routes no caller here uses), and that client's bearer is not a credential this suite planted.
+_SUITE_TOKENS: tuple[str, ...] = (
+    "SAVED-SERVICE-TOKEN", "SAVED-MINT-TOKEN", "local-supervisor-token", "LEASED",
+    "exported-by-the-user", "exported-mint", "PLANTED-TOKEN", "minted-data-token",
+)
+
 
 def _no_line_breaks(value: str) -> str:
     """A header value built from request text carries no CR or LF, so it cannot split the response."""
@@ -74,6 +85,9 @@ class _Server:
 
     def __init__(self, bind: str = "127.0.0.1") -> None:
         self.requests: list[tuple[str, str | None]] = []
+        #: ``(path, Authorization)`` of requests whose bearer is no credential of this suite (``_SUITE_TOKENS``):
+        #: another test's client that dialled a port this server now holds. Kept apart, never asserted on.
+        self.foreign: list[tuple[str, str]] = []
         #: set to a base URL and every request but the T3 client's unauthenticated ``/version`` compatibility
         #: probe is answered ``redirect_code`` to that URL plus the request path. The probe is answered normally:
         #: it carries no bearer, and a redirected probe fails the T3 caller before its prefetch thread has sent
@@ -88,7 +102,11 @@ class _Server:
                 length = int(self.headers.get("Content-Length", "0") or 0)
                 if length:
                     self.rfile.read(length)
-                outer.requests.append((self.path, self.headers.get("Authorization")))
+                authorization = self.headers.get("Authorization")
+                if authorization is not None and not any(t in authorization for t in _SUITE_TOKENS):
+                    outer.foreign.append((self.path, authorization))
+                else:
+                    outer.requests.append((self.path, authorization))
                 if outer.redirect_to is not None and self.path != "/version":
                     self.send_response(outer.redirect_code)
                     self.send_header("Location", outer.redirect_to + _no_line_breaks(self.path))
@@ -153,6 +171,18 @@ def decoy() -> Iterator[_Server]:
     server = _Server()
     yield server
     server.close()
+
+
+def test_a_bearer_no_caller_here_holds_is_kept_apart(decoy):
+    """Another test's client on this port is recorded in ``foreign``; a suite credential still counts."""
+    import urllib.request  # noqa: PLC0415 -- this test only
+
+    for token in ("cq-tripwire-gate-token", "SAVED-SERVICE-TOKEN"):
+        request = urllib.request.Request(decoy.url + "/v1/catalog/embedding_profile", headers={"Authorization": f"Bearer {token}"})
+        with urllib.request.urlopen(request, timeout=10) as resp:  # noqa: S310 -- our own server
+            resp.read()
+    assert decoy.foreign == [("/v1/catalog/embedding_profile", "Bearer cq-tripwire-gate-token")]
+    assert decoy.auth == [SAVED]
 
 
 # ── the stored credentials ───────────────────────────────────────────────────
