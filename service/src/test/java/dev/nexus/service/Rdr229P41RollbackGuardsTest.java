@@ -44,7 +44,7 @@ class Rdr229P41RollbackGuardsTest {
     static final String F091 = "db/changelog/vectors-091-reembed-source-model.xml";
     static final String F092 = "db/changelog/vectors-092-rdr229-p41-restamp-dropped-column.xml";
     static final String F093 = "db/changelog/vectors-093-rdr229-p41-arming.xml";
-    static final String F095 = "db/changelog/vectors-095-reembed-source-label.xml";
+    static final String F096 = "db/changelog/vectors-096-reembed-source-label.xml";
 
     /** The guard element: the first {@code <sql>} of a {@code <rollback>}, a DO block that takes the registration lock and looks for the drop move's row. */
     private static final Pattern GUARD = Pattern.compile(
@@ -58,7 +58,7 @@ class Rdr229P41RollbackGuardsTest {
     }
 
     @ParameterizedTest(name = "{0}")
-    @CsvSource({F088 + ", 23", F090 + ", 15", F091 + ", 2", F092 + ", 2", F093 + ", 1", F095 + ", 1"})
+    @CsvSource({F088 + ", 23", F090 + ", 15", F091 + ", 2", F092 + ", 2", F093 + ", 1", F096 + ", 1"})
     void everyRollbackBeginsWithTheRegistrationGuard(String file, int changesets) throws Exception {
         String text = read(file).replaceAll("(?s)<!--.*?-->", "");
         assertThat(Pattern.compile("<changeSet\\b").matcher(text).results().count()).as("non-vacuity: the file's changesets").isEqualTo(changesets);
@@ -79,7 +79,7 @@ class Rdr229P41RollbackGuardsTest {
 
     @Test
     void theGuardsChangeNoChangesetChecksum(@TempDir Path tmp) throws Exception {
-        for (String file : new String[] {F088, F090, F091, F092, F093, F095}) {
+        for (String file : new String[] {F088, F090, F091, F092, F093, F096}) {
             String shipped = read(file);
             String bare = GUARD.matcher(shipped).replaceAll("<rollback>");
             assertThat(bare).as("non-vacuity: the guards were removed from the copy").isNotEqualTo(shipped);

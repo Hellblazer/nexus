@@ -54,7 +54,7 @@ class ReembedJobsSchemaLiquibaseTest {
         Map.entry("target_collection_id", "int8 YES"),
         // RDR-229 P4.3 (vectors-091): the source's model as its registry row said at job start; NULL until the backfill move reaches an old row
         Map.entry("source_embedding_model", "text YES"),
-        // 8.7.1 (vectors-095): the source's label as its registry row said at job start, for the status of a job whose source the cutover deleted
+        // 8.7.1 (vectors-096): the source's label as its registry row said at job start, for the status of a job whose source the cutover deleted
         Map.entry("source_label", "text YES"),
         Map.entry("state", "text NO"),
         Map.entry("disposition", "text YES"),

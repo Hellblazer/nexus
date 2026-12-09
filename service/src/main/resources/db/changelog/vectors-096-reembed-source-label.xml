@@ -8,14 +8,14 @@
     stand-in "(deleted collection <id>)" for the one collection an operator asked about. This column is the smallest id-keyed record: a fact the job row
     recorded when the job started, beside source_embedding_model (vectors-091-1), read only where the registry has no row for the job's source id.
 
-    vectors-095-1 adds the column: nullable TEXT, DDL only, so an upgrade boot rewrites nothing. The engine fills it in the start's own transaction, from the
+    vectors-096-1 adds the column: nullable TEXT, DDL only, so an upgrade boot rewrites nothing. The engine fills it in the start's own transaction, from the
     source row it has locked (ReembedJobRepository.startMarking). A job that predates the column, and one whose start ran on an older engine, keeps NULL and
     reads as the stand-in "(deleted collection <id>)", as before. This release does not backfill it: the name column of reembed_jobs still holds the
     old job's label until P4.1 drops it, but stage B stopped reading that column and nothing here copies it across. No data move is registered.
 
-    The rollback begins with the P4.1 registration guard of vectors-091's (P41DropGuard.LABEL, 55000), as 091, 092 and 093 do: a rollback runs 095 before them,
+    The rollback begins with the P4.1 registration guard of vectors-091's (P41DropGuard.LABEL, 55000), as 091, 092 and 093 do: a rollback runs 096 before them,
     and without its own guard a half rollback dropped this column and was then refused by 093's. A rollback is not part of a changeset's checksum
-    (Rdr229P41RollbackGuardsTest computes it for 095 too).
+    (Rdr229P41RollbackGuardsTest computes it for 096 too).
 -->
 <databaseChangeLog
     xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
@@ -23,7 +23,7 @@
     xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
         http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-4.4.xsd">
 
-    <changeSet id="vectors-095-1" author="nexus-p2m1x.35">
+    <changeSet id="vectors-096-1" author="nexus-p2m1x.35">
         <comment>nexus.reembed_jobs.source_label (8.7.1): the label of the job's source as its registry row said when the job started; read back only when the source's registry row is gone. DATA EFFECT: none; a nullable ADD COLUMN touches no row. Filled by the engine at job start; NULL on a job that predates it.</comment>
         <sql splitStatements="true" stripComments="false">
 ALTER TABLE nexus.reembed_jobs ADD COLUMN IF NOT EXISTS source_label TEXT;

@@ -25,7 +25,7 @@ import java.util.TreeMap;
 
 /**
  * RDR-229 P4.1 (nexus-p2m1x.35, fix round 2, review 54322 F1): a rollback AFTER the drop move has completed. A rollback runs the changesets newest first, so
- * vectors-095 (8.7.1: the re-embed source label column), 093, 092 and 091 are undone before vectors-090's guard is reached. Without a guard of their own the four commit (the arming table dropped, the
+ * vectors-096 (8.7.1: the re-embed source label column), 093, 092 and 091 are undone before vectors-090's guard is reached. Without a guard of their own the four commit (the arming table dropped, the
  * restamp function put back to a body that names a column the drop removed, the reembed move's row and the jobs' source models deleted) and the 090 guard then
  * refuses: a half rollback that loses what Phase E's step 4 reads. The drop is completed by the production worker with stage B declared; each rollback, replayed
  * newest first as the walk runs them, is then refused with 55000 and the store is byte for byte what it was.
@@ -36,7 +36,7 @@ class P41RollbackAfterCompletedDropIntegrationTest {
     private static final String F091 = "db/changelog/vectors-091-reembed-source-model.xml";
     private static final String F092 = "db/changelog/vectors-092-rdr229-p41-restamp-dropped-column.xml";
     private static final String F093 = "db/changelog/vectors-093-rdr229-p41-arming.xml";
-    private static final String F095 = "db/changelog/vectors-095-reembed-source-label.xml";
+    private static final String F096 = "db/changelog/vectors-096-reembed-source-label.xml";
 
     @Test
     void theRollbacksOf093_092_091_areRefusedAfterTheDropHasCompleted_andNothingIsLost() throws Exception {
@@ -61,7 +61,7 @@ class P41RollbackAfterCompletedDropIntegrationTest {
             assertThat(before).as("non-vacuity: the source model column and the arming table are there").containsKey("col reembed_jobs.source_embedding_model")
                 .containsKey("col irreversible_move_arms.move_label").containsKey("col reembed_jobs.source_label");
             List<String[]> newestFirst = List.of(
-                new String[] {F095, "vectors-095-1"},
+                new String[] {F096, "vectors-096-1"},
                 new String[] {F093, "vectors-093-1"},
                 new String[] {F092, "vectors-092-2"},
                 new String[] {F092, "vectors-092-1"},

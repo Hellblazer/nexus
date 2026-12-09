@@ -83,7 +83,7 @@ class Rdr229P41RollbackGuardsIntegrationTest {
         out.add(new String[] {Rdr229P41RollbackGuardsTest.F092, "vectors-092-1"});
         out.add(new String[] {Rdr229P41RollbackGuardsTest.F092, "vectors-092-2"});
         out.add(new String[] {Rdr229P41RollbackGuardsTest.F093, "vectors-093-1"});
-        out.add(new String[] {Rdr229P41RollbackGuardsTest.F095, "vectors-095-1"});   // 8.7.1: the newest, so a rollback runs it first
+        out.add(new String[] {Rdr229P41RollbackGuardsTest.F096, "vectors-096-1"});   // 8.7.1: the newest, so a rollback runs it first
         return out;
     }
 
