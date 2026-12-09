@@ -1,3 +1,0 @@
-### Fixed
-
-- **A store whose collection ids are not yet stamped builds its per-collection (`pci_`) indexes again.** The engine's index reconciler counts each collection's rows before it decides to build. The 0.1.208 engine (conexus 8.7.0) counted by id before the id stamps were done, so a collection with unstamped chunks counted too few rows (none when none were stamped) and no per-collection index was built until the stamps finished. On a store without `pg_background` the stamps never run, so the index was never built. The count reads the chunks' own collection name until gate 3 holds, as 0.1.207 did.

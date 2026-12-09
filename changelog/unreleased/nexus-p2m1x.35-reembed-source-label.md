@@ -1,3 +1,0 @@
-### Fixed
-
-- **`nx collection re-embed --status` names the source of a completed re-embed by its label again (nexus-p2m1x.35).** A default cutover deletes the source's registry row, and since 8.7.0 the job keeps only the source's id, so the line read `(deleted collection 7)` for the one collection you had asked about. The job now records the source's label when it starts, and the status line, `nx doctor` and the refusal that names another source print `<label> (deleted)`. Needs the next engine release. A job started before it keeps the `(deleted collection <id>)` stand-in: this release does not fill in its label. The engine still matches jobs on the stand-in, so a collection that later takes the deleted source's label is not mistaken for it.

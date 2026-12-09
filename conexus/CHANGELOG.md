@@ -1,5 +1,18 @@
 # Changelog
 
+## [8.7.1] - 2026-12-08
+
+Plugin version aligned with conexus 8.7.1. These plugin changes become live at this pin; the list below is the ledger `conexus/PENDING_RELEASE.md` carried.
+
+- `conexus/skills/tutorial/rdr/01a-bootstrap.md` -- a new first step checks the storage service with `nx daemon service status` before anything needs it; the later steps are renumbered (nexus-c3y18.15.13)
+- `conexus/skills/tutorial/rdr/01b-the-practice-repository.md` -- the opening guard and the rdr-create step are reworded, the bootstrap commit uses its message exactly with no trailer, and the pass check allows the other docs/rdr files (nexus-c3y18.15.13)
+- `conexus/skills/tutorial/rdr/02-research.md` -- the two research records are added one at a time, never both `research_add` calls in one message (nexus-c3y18.15.13)
+- `conexus/skills/tutorial/rdr/03-the-gate.md` -- the draft commit before the gate uses its message exactly, with no trailer (nexus-c3y18.15.13)
+- `conexus/skills/tutorial/rdr/04-fix-the-findings.md` -- the fix commit uses its message exactly, with no trailer (nexus-c3y18.15.13)
+- `conexus/skills/tutorial/rdr/06-accept.md` -- the fixture commit uses its message exactly, with no trailer (nexus-c3y18.15.13)
+- `conexus/skills/tutorial/rdr/07-close-and-cleanup.md` -- cleanup runs without asking the learner for a yes, since every delete is guarded by the note's `created:` lines (nexus-c3y18.15.13)
+- `conexus/skills/tutorial/rdr/TRACK.md` -- the paid-steps sentence now says that lesson 3 asks the yes for the gate critic, that lesson 5 asks the opt-in for the fix check and then the re-gate, that a no takes the free path, and that no paid step runs without a yes (nexus-c3y18.15.13)
+
 ## [8.7.0] - 2026-12-06
 
 Plugin version aligned with conexus 8.7.0. These plugin changes become live at this pin; the list below is the ledger `conexus/PENDING_RELEASE.md` carried.
