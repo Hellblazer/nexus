@@ -1584,7 +1584,9 @@ stored as it is. Key removal needs an engine that carries the
 `meta_delete_keys` update field: against an older one the command exits with
 a message saying the engine must be upgraded (single document: nothing is
 written; `--owner`/`--search`: it reports how many updates the engine
-refused, and the rest were written).
+refused, or did not land, and the others were written). An engine that has
+the field and refuses the value (more than 64 keys, a non-string key) says so
+in its own words.
 
 **Correcting a wrong bibliographic match (nexus-zir6y).** When enrichment
 matched the wrong paper, its `bib_*` columns describe another document and
@@ -1600,7 +1602,9 @@ flags are refused with `--owner`/`--search`):
   `https://doi.org/` or `doi:` prefix, in lower case. `--bib-year 0` unsets
   the year.
 - `--clear-bib` empties all eight `bib_*` columns, the backend ids and
-  `bib_enriched_at` included, and removes `meta.references`. With `--bib-*`
+  `bib_enriched_at` included, and removes `meta.references` (references you
+  supply with `--meta '{"references": [...]}'` in the same command are set:
+  the removal runs first). With `--bib-*`
   flags it clears first and then sets those, so the wrong paper's other
   columns do not survive a partial correction. Reset the `author` and `year`
   the match overwrote with the existing `--author` and `--year`.

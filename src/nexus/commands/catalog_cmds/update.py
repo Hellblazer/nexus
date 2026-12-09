@@ -107,16 +107,33 @@ def split_meta(raw: str) -> tuple[dict[str, Any], list[str]]:
     )
 
 
-def lacks_meta_delete(exc: BaseException) -> bool:
-    """True when *exc* is the 400 an engine without the ``meta_delete_keys`` update field answers (its column whitelist
-    refuses the unknown field, naming it)."""
+def _meta_delete_400(exc: BaseException) -> str | None:
+    """The text of a 400 that names ``meta_delete_keys`` (the engine's refusal of that field), else ``None``."""
     if not isinstance(exc, httpx.HTTPStatusError) or exc.response.status_code != 400:
-        return False
+        return None
     try:
         body = exc.response.text
     except Exception:  # noqa: BLE001 — a streamed response has no text; the message still names the field
         body = ""
-    return "meta_delete_keys" in f"{exc} {body}"
+    text = f"{exc} {body}"
+    return text if "meta_delete_keys" in text else None
+
+
+def lacks_meta_delete(exc: BaseException) -> bool:
+    """True when *exc* is the 400 an engine WITHOUT the ``meta_delete_keys`` update field answers: its column whitelist
+    names the field as "column not updatable". The current engine's own validation errors on the field (more than 64 keys,
+    not an array of strings) name it too and are not this."""
+    text = _meta_delete_400(exc)
+    return text is not None and "column not updatable" in text
+
+
+def meta_delete_refusal(exc: BaseException) -> click.ClickException | None:
+    """The clean error for a 400 about ``meta_delete_keys``: the upgrade message for an engine that lacks the field, the
+    engine's own words for one that has it and refused the value; ``None`` for any other exception."""
+    if lacks_meta_delete(exc):
+        return click.ClickException(_OLD_ENGINE)
+    text = _meta_delete_400(exc)
+    return click.ClickException(f"the engine refused the meta keys to remove: {text}") if text is not None else None
 
 
 def strip_chunk_bib(tumbler: Tumbler | str) -> int:
@@ -404,21 +421,32 @@ def update_cmd(
         try:
             if callable(_update_many):
                 counts = _update_many([{"tumbler": str(e.tumbler), **fields} for e in entries])
-                refused = sum(1 for c in (counts if isinstance(counts, list) else ()) if isinstance(c, int) and c < 0)
-                if refused:
-                    # The engine marks an update it refused -1 and still answers 200 (an engine without meta_delete_keys
-                    # refuses every one; a blank key refuses its slot). The accepted ones were written.
+                counts = counts if isinstance(counts, list) else []
+                refused = sum(1 for c in counts if isinstance(c, int) and c < 0)
+                # The engine marks an update it refused -1 and still answers 200 (an engine without meta_delete_keys
+                # refuses every one; a blank key refuses its slot). The client reports a document whose per-document
+                # fallback failed as 0 (its other callers count any truthy count as written, so it cannot be -1), and the
+                # entries here are live, so 0 is a document that was not updated too.
+                missed = sum(1 for c in counts if isinstance(c, int) and c == 0)
+                if refused or missed:
+                    said = []
+                    if refused:
+                        said.append(f"the engine refused {refused} of {len(entries)} updates (reported -1)")
+                    if missed:
+                        said.append(f"did not update {missed} of {len(entries)} (reported 0)")
                     raise click.ClickException(
-                        f"the engine refused {refused} of {len(entries)} updates (reported -1); the others were written. "
-                        + ("If you used --meta-unset or a null in --meta, the engine must be upgraded to the release "
-                           "that carries the meta_delete_keys update field." if asked_to_delete else "")
+                        "; ".join(said)
+                        + ("." if refused + missed == len(entries) else "; the others were written.")
+                        + (" If you used --meta-unset or a null in --meta, the engine must be upgraded to the release "
+                           "that carries the meta_delete_keys update field." if refused and asked_to_delete else "")
                     )
             else:
                 for entry in entries:
                     writer.update(entry.tumbler, **fields)
         except httpx.HTTPStatusError as exc:
-            if lacks_meta_delete(exc):
-                raise click.ClickException(_OLD_ENGINE) from exc
+            refusal = meta_delete_refusal(exc)
+            if refusal is not None:
+                raise refusal from exc
             raise
         except ValueError as exc:
             # nexus-fb6x: source_uri / file_path validation can raise
@@ -438,6 +466,9 @@ def update_cmd(
             writer.update(t, **fields)
         except httpx.HTTPStatusError as exc:
             if not lacks_meta_delete(exc):
+                refusal = meta_delete_refusal(exc)
+                if refusal is not None:
+                    raise refusal from exc
                 raise
             if asked_to_delete:
                 raise click.ClickException(_OLD_ENGINE) from exc

@@ -6,7 +6,9 @@ rules and the exact fields the command hands the writer, with no engine and no t
 """
 from __future__ import annotations
 
+import re
 from datetime import UTC, datetime
+from pathlib import Path
 
 import click
 import httpx
@@ -15,7 +17,7 @@ from click.testing import CliRunner
 
 from nexus.catalog.tumbler import Tumbler
 from nexus.cli import main
-from nexus.commands.catalog_cmds.update import BIB_CLEARED, bib_fields, normalize_doi, split_meta
+from nexus.commands.catalog_cmds.update import BIB_CLEARED, bib_fields, lacks_meta_delete, normalize_doi, split_meta
 
 _NOW = datetime(2026, 12, 8, 12, 0, tzinfo=UTC)
 
@@ -128,8 +130,9 @@ _EIGHT = {
 }
 
 
-def test_the_cleared_columns_are_the_eight_the_engine_names() -> None:
-    assert set(BIB_CLEARED) == _EIGHT, "drift against the engine's bib_* columns (UPDATABLE_DOC_COLUMNS)"
+def test_the_cleared_columns_are_the_eight_bib_columns() -> None:
+    """A literal pin of the constant; drift against the engine is the whitelist-reading test at the end of this file."""
+    assert set(BIB_CLEARED) == _EIGHT
 
 
 def test_a_value_that_says_nothing_does_not_stamp_enriched_at() -> None:
@@ -270,3 +273,74 @@ def test_a_failed_chunk_cleanup_exits_non_zero_after_the_row_was_written(monkeyp
     assert result.exit_code != 0
     assert "Run the same command again" in result.output and "T3 unreachable" in result.output, result.output
     assert len(writer.calls) == 1, "the catalog row was written once, before the cleanup failed"
+
+
+# ── confirmation round nits (N-A, N-B, N-C) ──────────────────────────────────────────────────────────────────────────
+
+_CAP_400 = "updateDocument: 'meta_delete_keys' has 65 keys, more than the 64 allowed"
+_SHAPE_400 = "updateDocument: 'meta_delete_keys' must be an array of non-blank strings"
+_OLD_400 = "updateDocument: column not updatable: 'meta_delete_keys' (allowed: [title, author])"
+
+
+def test_only_the_unknown_column_400_reads_as_an_old_engine() -> None:
+    assert lacks_meta_delete(_status_error(400, _OLD_400))
+    assert not lacks_meta_delete(_status_error(400, _CAP_400)), "the current engine's own cap error is not 'old engine'"
+    assert not lacks_meta_delete(_status_error(400, _SHAPE_400))
+    assert not lacks_meta_delete(_status_error(500, _OLD_400))
+    assert not lacks_meta_delete(_status_error(400, "updateDocument: column not updatable: 'title'"))
+
+
+class _CapWriter(_Writer):
+    def update(self, tumbler, **fields) -> None:
+        raise _status_error(400, _CAP_400)
+
+
+def test_the_engines_own_cap_error_is_shown_as_the_engines_not_as_an_upgrade_request(monkeypatch) -> None:
+    _wired_with(monkeypatch, _CapWriter())
+
+    result = CliRunner().invoke(main, ["catalog", "update", "1.12.304", "--meta-unset", "k"])
+
+    assert result.exit_code != 0
+    assert "65 keys" in result.output and "must be upgraded" not in result.output, result.output
+    assert "Traceback" not in result.output
+
+
+def test_a_batch_where_the_engine_refused_every_update_does_not_claim_the_others_were_written(monkeypatch) -> None:
+    _batch(monkeypatch, [-1, -1])
+
+    result = CliRunner().invoke(main, ["catalog", "update", "--owner", "1.1", "--author", "A"])
+
+    assert result.exit_code != 0 and "refused 2 of 2 updates" in result.output
+    assert "others were written" not in result.output, result.output
+
+
+def test_a_batch_where_some_updates_did_not_land_is_not_reported_as_updated(monkeypatch) -> None:
+    """``HttpCatalogClient.update_many`` reports a document whose per-document fallback failed as 0 (the indexer's callers
+    count any truthy count as written, so it cannot be -1); a listed live entry the engine reports 0 for was not updated."""
+    _batch(monkeypatch, [1, 0])
+
+    result = CliRunner().invoke(main, ["catalog", "update", "--owner", "1.1", "--author", "A"])
+
+    assert result.exit_code != 0 and "did not update 1 of 2" in result.output, result.output
+    assert "Updated 2 entries" not in result.output
+
+
+def test_clear_bib_with_supplied_references_sends_them_beside_the_delete(monkeypatch) -> None:
+    """The engine removes first and merges after, so the references the operator supplied are the ones left."""
+    writer = _wired(monkeypatch)
+    monkeypatch.setattr("nexus.commands.catalog_cmds.update.strip_chunk_bib", lambda t: 0)
+
+    result = CliRunner().invoke(main, ["catalog", "update", "1.12.304", "--clear-bib", "--meta", '{"references": ["a"]}'])
+
+    assert result.exit_code == 0, result.output
+    (_, fields), = writer.calls
+    assert fields["meta"] == {"references": ["a"]} and fields["meta_delete_keys"] == ["references"]
+
+
+def test_the_cleared_columns_are_the_ones_the_engines_update_whitelist_names() -> None:
+    """Reads the engine source, so a bib column added there or dropped here goes red (the other test only compares a literal)."""
+    source = (Path(__file__).resolve().parents[1] / "service/src/main/java/dev/nexus/service/db/CatalogRepository.java").read_text()
+    block = source.split("UPDATABLE_DOC_COLUMNS = Set.of(", 1)[1].split(");", 1)[0]
+    engine_bib = set(re.findall(r'"(bib_[a-z_]+)"', block))
+    assert len(engine_bib) == 8, f"the scan found {sorted(engine_bib)}: the engine's whitelist moved, fix the scan"
+    assert engine_bib == set(BIB_CLEARED)

@@ -12,6 +12,7 @@ from __future__ import annotations
 import hashlib
 from unittest.mock import patch
 
+import httpx
 import pytest
 from click.testing import CliRunner
 
@@ -249,3 +250,29 @@ def test_a_hand_set_correction_survives_enrich_bib_only_with_a_backend_id() -> N
     assert result.exit_code == 0, result.output
     assert backend.call_args_list == [], "with the backend id on the row it is skipped"
     assert w.entry(w.g).bib_venue == "Cerebral Cortex"
+
+
+def test_update_many_reports_a_document_whose_fallback_update_failed_as_not_written(monkeypatch) -> None:
+    """The client's contract ``nx catalog update --owner`` relies on: a page the engine fails is retried per document, and a
+    document that still fails counts 0 (never a truthy count, which the other update_many callers read as written)."""
+    w = _World("zir6y-um")
+    with HttpCatalogClient() as cat:
+        real_post, real_update = cat._post, cat.update
+
+        def post(path, *args, **kwargs):
+            if path == "/update_many":
+                raise httpx.ConnectError("the page failed")
+            return real_post(path, *args, **kwargs)
+
+        def update(tumbler, **fields):
+            if str(tumbler) == w.h:
+                raise RuntimeError("this document's update failed")
+            return real_update(tumbler, **fields)
+
+        monkeypatch.setattr(cat, "_post", post)
+        monkeypatch.setattr(cat, "update", update)
+
+        counts = cat.update_many([{"tumbler": w.g, "author": "Fallback A"}, {"tumbler": w.h, "author": "Fallback B"}])
+
+    assert counts == [1, 0]
+    assert w.entry(w.g).author == "Fallback A" and w.entry(w.h).author != "Fallback B"
