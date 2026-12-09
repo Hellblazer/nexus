@@ -382,16 +382,20 @@ class ReembedSharedTupleRoutesTest {
                 var r = post(t, path, startBody(twin));
                 assertThat(r.statusCode()).as(path + " " + r.body()).isEqualTo(409);
                 Map<String, Object> body = json(r);
-                // a source whose registry row is gone has no label (the job keeps its id): the message names it by the stand-in for its id
-                String src = rowGone ? "(deleted collection " : t.src();
+                // a job records its source's label at start (vectors-096-1, 8.7.1), so a source whose registry row is gone is still named by that label, marked deleted
+                String src = t.src();
                 assertThat(body.get("error").toString()).contains(twin).contains(t.tgt()).contains(src)
                     .contains("the job log shows").contains(first.toString()).contains("3 document(s) moved")
                     .contains("engine data move").contains("rename that re-homes the collection")
                     .contains(twin + " is re-owned, which gives it a different target tuple")
                     .contains("re-owning " + src).contains(" does not take its documents out of the target")
                     .contains("earlier version of " + twin).doesNotContain("holds documents");
+                if (rowGone) {
+                    assertThat(body.get("error").toString()).contains(src + " (deleted)");
+                }
                 assertThat(body).containsEntry("collection", t.tgt());
-                assertThat(body.get("origin_source").toString()).startsWith(src);
+                // origin_source is read from the registry, not the job's recorded label: a source whose row is gone is still the stand-in for its id there
+                assertThat(body.get("origin_source").toString()).startsWith(rowGone ? "(deleted collection " : src);
             }
             assertThat(jobs.listAll(t.tenant())).as("rowGone=" + rowGone + ": no job from the refused start")
                 .hasSize(1);
