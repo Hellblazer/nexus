@@ -1,0 +1,19 @@
+{
+  "changeset_ids": [
+    "vectors-094-rdr229-p41-step4-continue.xml:rdr229-p41-step4-aspect_extraction_queue",
+    "vectors-094-rdr229-p41-step4-continue.xml:rdr229-p41-step4-canary_query_ring",
+    "vectors-094-rdr229-p41-step4-continue.xml:rdr229-p41-step4-catalog_documents",
+    "vectors-094-rdr229-p41-step4-continue.xml:rdr229-p41-step4-chash_remap",
+    "vectors-094-rdr229-p41-step4-continue.xml:rdr229-p41-step4-document_aspects",
+    "vectors-094-rdr229-p41-step4-continue.xml:rdr229-p41-step4-document_highlights",
+    "vectors-094-rdr229-p41-step4-continue.xml:rdr229-p41-step4-pdf_pipeline",
+    "vectors-094-rdr229-p41-step4-continue.xml:rdr229-p41-step4-reembed_jobs",
+    "vectors-094-rdr229-p41-step4-continue.xml:rdr229-p41-step4-taxonomy_centroids",
+    "vectors-094-rdr229-p41-step4-continue.xml:rdr229-p41-step4-taxonomy_meta",
+    "vectors-094-rdr229-p41-step4-continue.xml:rdr229-p41-step4-topics",
+    "vectors-095-rdr229-p41-step5-registry.xml:rdr229-p41-step5-catalog_collections"
+  ],
+  "engine_tag": "engine-service-v0.1.209",
+  "from_tag": "engine-service-v0.1.208",
+  "recorded_at": "2026-12-09T09:26:58Z"
+}
