@@ -304,7 +304,7 @@ class MemoryNoticesCapTest extends MemoryNoticeHarness {
     /** The caller's own {@code lock_timeout} (7 s), set before the post, and what is left of it after the post returns. */
     private String lockTimeoutAfterPostUnderACallersSevenSeconds(String t, Set<String> expectedPosted) {
         return scope.withTenant(t, ctx -> {
-            ctx.execute("SET LOCAL lock_timeout = '7s'");
+            ctx.select(DSL.function("set_config", String.class, DSL.inline("lock_timeout"), DSL.inline("7s"), DSL.inline(true))).fetch();   // SET LOCAL, typed
             assertThat(lockTimeout(ctx)).as("the caller's own setting, before the post").isEqualTo("7s");
             Set<String> posted = notices.post(ctx, t, List.of(
                 new Change("threads", title("own"), Op.UPSERT, OffsetDateTime.now(ZoneOffset.UTC))));

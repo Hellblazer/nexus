@@ -93,6 +93,7 @@ final class TenantKeyedStateTables {
         keyed.put("TupleWaitRegistry.Group.multiListeners", TUPLE_WAITS);
         keyed.put("TupleWaitRegistry.Group.currentWaiter", TUPLE_WAITS);
         keyed.put("TupleWaitRegistry.perClaimantParked", TUPLE_WAITS);   // a count of live parks; aborting forces zero
+        keyed.put("TupleWaitRegistry.perBearerParked", TUPLE_WAITS);   // RDR-264: board-read parks per bearer; aborting wakes them, finally removes the entry
         keyed.put("TokenCache.map", TOKEN_CACHE);
         keyed.put("CollectionRegistry.KNOWN", COLLECTIONS);
         // RDR-229 P3.5a (nexus-p2m1x.23): the id index beside the label index, filled and dropped with it. The two instance
@@ -134,6 +135,12 @@ final class TenantKeyedStateTables {
             + "job that holds it is evicted under EngineJobs.jobs");
         notKeyed.put("NexusService.chunkKeysSweepForTests", TEST_HOOK);
         notKeyed.put("PciRedRemedyPolicy.override", TEST_HOOK);
+        notKeyed.put("ExecuteListenerSeam.factory", TEST_HOOK);   // RDR-264 notice tests count statements through it
+        notKeyed.put("TupleWaitRegistry.boardReadRefused", COUNTER);   // RDR-264: board-read park-cap refusals since boot
+        notKeyed.put("IdentityRetention.Removed.counts", RESULT);   // RDR-264: one removal's row counts
+        notKeyed.put("IdentityRetention.Removed.notices", RESULT);   // RDR-264: one removal's notices to post
+        notKeyed.put("IdentityBoard.Retitled.subspaces", RESULT);   // RDR-264: one retitle's notice subspaces
+        notKeyed.put("IdentityBoard.TitleChange.subspaces", RESULT);   // RDR-264: one title change's notice subspaces
         notKeyed.put("PciReindexPhase.rebuilder", TEST_HOOK);
         notKeyed.put("PciAnchorLedger.afterWrite", "a callback the reconciler installs once at construction (refresh the index sweep after an "
             + "anchor write, nexus-enew7); it holds no tenant's data");
