@@ -14,11 +14,12 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * RDR-229 P4.1 step 4, Phase E (nexus-p2m1x.35): the eleven step-4 hold lines were lifted for engine 0.1.209 on Sam's ruling of 2026-12-08 (T2 nexus
- * sam-ruling-p41-step4-holds-0209-2026-12-08) while {@link Rdr229P41Step4FullWalkIntegrationTest#REPORT_MODE} is still true: every step-4 changeset waits on the drop
- * move rdr229-p41-drop, which cannot register while the {@code const:} hold on NamePathRetired.PRESENT=true stands in {@code scripts/release-holds.txt}, so the
- * function readers the full walk pins ({@link Rdr229P41Step4FullWalkIntegrationTest#FUNCTION_ALLOWANCE}) cannot meet a dropped column on a 0.1.209 store. This test
- * keeps that pairing: no step-4 id is held, and the PRESENT hold is.
+ * RDR-229 P4.1 steps 4 and 5 (nexus-p2m1x.35): the eleven step-4 hold lines were lifted for engine 0.1.209 on Sam's ruling of 2026-12-08 (T2 nexus
+ * sam-ruling-p41-step4-holds-0209-2026-12-08), and the two step-5 lines the same evening (T2 nexus sam-ruling-p41-step5-holds-0209-2026-12-08), while
+ * {@link Rdr229P41Step4FullWalkIntegrationTest#REPORT_MODE} is still true: every one of these changesets waits on the drop move rdr229-p41-drop, which cannot
+ * register while the {@code const:} hold on NamePathRetired.PRESENT=true stands in {@code scripts/release-holds.txt}, so the function readers the full walk pins
+ * ({@link Rdr229P41Step4FullWalkIntegrationTest#FUNCTION_ALLOWANCE}) cannot meet a dropped column on a 0.1.209 store. This test keeps that pairing: no step-4
+ * or step-5 id is held, and the PRESENT hold is.
  */
 class Rdr229P41Step4ReleaseHoldGuardTest {
 
@@ -41,12 +42,13 @@ class Rdr229P41Step4ReleaseHoldGuardTest {
     }
 
     @Test
-    void theStep4HoldsAreLiftedWhileThePresentHoldStands() throws IOException {
+    void theStep4AndStep5HoldsAreLiftedWhileThePresentHoldStands() throws IOException {
         List<String> lines = Files.readAllLines(HOLDS);
         assertThat(lines).as("non-vacuity, and the hold that keeps step 4 inert: NamePathRetired.PRESENT=true")
             .anyMatch(l -> l.startsWith("const:") && l.contains("NamePathRetired.java:PRESENT=true"));
         assertThat(stepFourIds()).as("non-vacuity: the eleven step-4 ids").hasSize(11);
         assertThat(heldIds(lines)).as("the step-4 holds were lifted (Sam, 2026-12-08)").doesNotContainAnyElementsOf(stepFourIds());
+        assertThat(heldIds(lines)).as("the step-5 holds were lifted (Sam, 2026-12-08)").doesNotContain(P41Step5Support.STEP5_ID, P41Step5Support.NAME_LOOKUP_ID);
     }
 
     @Test
@@ -56,15 +58,5 @@ class Rdr229P41Step4ReleaseHoldGuardTest {
         // step 5 (Phase F) drops the six overloads the pin named, and their rows left the file with them: the frozen step-5 list carries them
         assertThat(Rdr229P41Step4FullWalkIntegrationTest.FUNCTION_ALLOWANCE).as("step 5 dropped the six functions the pin named: no row is left in the pin file").isEmpty();
         assertThat(P41Step5Support.dropList().stream().filter(o -> o.source().equals("step4")).toList()).as("non-vacuity: the six are on the step-5 drop list").hasSize(6);
-    }
-
-    /** Step 5 is held with step 4: the same hold-lift commit flips REPORT_MODE and deletes the step-5 line. */
-    @Test
-    void whileTheReaderPinIsInReportModeTheStep5ChangesetIsHeldToo() throws IOException {
-        List<String> held = heldIds(Files.readAllLines(HOLDS));
-        assertThat(held).as("non-vacuity: the holds file was read").isNotEmpty();
-        if (Rdr229P41Step4FullWalkIntegrationTest.REPORT_MODE) {
-            assertThat(held).as("step 5 (vectors-095) is held with step 4 until the hold-lift commit").contains(P41Step5Support.STEP5_ID);
-        }
     }
 }

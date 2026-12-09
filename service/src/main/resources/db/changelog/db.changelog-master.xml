@@ -2659,7 +2659,7 @@
     <!--
         Bead nexus-p2m1x.35 (RDR-229 P4.1 step 5, Phase F): the 22 registry-by-label SQL functions rewritten live-first (rdr229-p41-step5-name-lookup-functions), so a label shared by a tombstone
         and a live row resolves to the live row; catalog_collection_doc_owner reads the live row only. CONTINUE-gated on the drop move having completed (its on_complete writes the old bodies), and
-        included BEFORE the registry changeset below, which requires this id recorded in public.databasechangelog. Held from release (scripts/release-holds.txt). DATA EFFECT: none on a row.
+        included BEFORE the registry changeset below, which requires this id recorded in public.databasechangelog. Released for engine 0.1.209 on Sam's ruling of 2026-12-08 (T2 nexus/sam-ruling-p41-step5-holds-0209-2026-12-08); it waits on rdr229-p41-drop, which cannot complete while NamePathRetired.PRESENT is false. DATA EFFECT: none on a row.
         See the included file's header.
     -->
     <include file="db/changelog/vectors-095-rdr229-p41-step5-name-lookup-functions.xml"/>
@@ -2668,8 +2668,8 @@
         Bead nexus-p2m1x.35 (RDR-229 P4.1 step 5, Phase F): the registry changeset rdr229-p41-step5-catalog_collections. At the same boot as step 4 and after it, it re-creates
         idx_catalog_collections_live_label and catalog_collections_live_tuple_uq over superseded_by_id IS NULL (same names), drops superseded_by, the name-model UNIQUE and the 44 name-path functions
         of p41-step5-drop-list.tsv, and moves the primary key to (tenant_id, collection_id), so a label can be reused. CONTINUE-gated: it waits, unrecorded and retried at every boot, for the stamp,
-        name-key and drop moves, the validated registry CHECK, all eleven step-4 changesets (recorded, and their thirteen name columns gone) and zero duplicate live tuples. Held from release
-        (scripts/release-holds.txt). DATA EFFECT: none on a row. After vectors-094, before the grants-nexus-svc.xml runAlways block. See the included file's header.
+        name-key and drop moves, the validated registry CHECK, all eleven step-4 changesets (recorded, and their thirteen name columns gone) and zero duplicate live tuples. Released for engine 0.1.209
+        on Sam's ruling of 2026-12-08 (T2 nexus/sam-ruling-p41-step5-holds-0209-2026-12-08); the drop move it waits on cannot complete while NamePathRetired.PRESENT is false. DATA EFFECT: none on a row. After vectors-094, before the grants-nexus-svc.xml runAlways block. See the included file's header.
     -->
     <include file="db/changelog/vectors-095-rdr229-p41-step5-registry.xml"/>
 

@@ -175,7 +175,7 @@ primary key and 44 name-path functions, and keys the registry by `(tenant_id, co
 waits (CONTINUE, retried each boot, nothing recorded) until a precondition holds; the wait is visible on `/v1/status` `rdr229_completion.p41` (`missing` lists the ids not yet applied) and in
 `nx doctor`'s RDR-229 P4.1 row.
 
-It is held out of every engine tag by its own line in `scripts/release-holds.txt`, which is lifted only when all eight hold:
+Its own line in `scripts/release-holds.txt` was lifted for engine 0.1.209 on Sam's ruling of 2026-12-08 (T2 nexus/sam-ruling-p41-step5-holds-0209-2026-12-08), ahead of the eight conditions below: the changeset waits (CONTINUE, unrecorded) on the drop move, which cannot complete while `NamePathRetired.PRESENT` is false. The eight were the lift conditions:
 
 1. **restore-ids is merged.** The registry export pages on `collection_id` once step 5 applies.
 2. **A5 is done.** linda's 19 label-keyed sites that still need an id are fixed, her 44 unsure sites are triaged, and phase F's census diffs clean against T2

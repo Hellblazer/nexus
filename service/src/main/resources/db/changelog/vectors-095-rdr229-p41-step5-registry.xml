@@ -29,7 +29,7 @@
     OBSERVATION: where collections-001-2 never applied (a duplicate or the re-own move) this changeset creates catalog_collections_live_tuple_uq itself, and collections-001-2, still unrecorded, then fails
     on "already exists" at every boot (failOnError="false": logged and unrecorded, harmless). That cannot happen once the re-own move has completed and no duplicate is left, which is where step 5 stands.
 
-    HELD FROM RELEASE. scripts/release-holds.txt holds this id (bead nexus-p2m1x.35) with the step-4 ids: an engine that still reads superseded_by, the name key or a dropped function fails once it is gone.
+    RELEASED for engine 0.1.209 (bead nexus-p2m1x.35; Sam, 2026-12-08, T2 nexus/sam-ruling-p41-step5-holds-0209-2026-12-08): its hold line in scripts/release-holds.txt was lifted. It cannot act while NamePathRetired.PRESENT is false (still held there), because the drop move it waits on cannot complete; an engine that still reads superseded_by, the name key or a dropped function fails once it is gone.
     ROLLBACK (bob S1, fix round). One DO block, 55000 guard: it refuses once any label is held by more than one row (a label was reused; the name key cannot be re-added, so from there the way back is the
     point-in-time restore taken before step 5). Otherwise it re-adds superseded_by FILLED (a tombstone's successor's label from superseded_by_id, its own name when it names itself, empty for a live row;
     an empty column would read every tombstone as live), puts the name primary key, the name-model UNIQUE and the superseded_by_id CHECK back. It does NOT restore the 44 functions or the old
