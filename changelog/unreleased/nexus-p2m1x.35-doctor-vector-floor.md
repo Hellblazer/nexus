@@ -1,0 +1,3 @@
+### Fixed
+
+- **`nx doctor` shows the vector-service row as a warning, not a failure, while the engine holds the boot floor (nexus-p2m1x.35).** After an upgrade the engine serves migration-only for as long as a background data move runs, and every `/v1/vectors` route answers 503 `boot_floor`. The vector-service probe printed that as a fatal `HTTP 503` and made `nx doctor` exit red, although the engine was up and working as designed. A 503 that is the boot floor now renders as a warning with the same words as the floor error (what the engine waits for, and whether that takes hours, a few minutes or one restart). Any other 503, and every other failure, stays fatal.

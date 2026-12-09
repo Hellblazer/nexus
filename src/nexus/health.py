@@ -1306,6 +1306,14 @@ def _check_vector_service() -> HealthResult:
                 ],
                 fatal=True,
             )
+        # nexus-p2m1x.35: a 503 ``boot_floor`` is the engine serving migration-only while a background data move runs (hours on a large
+        # store after an upgrade). The service is up and says why it refuses: a warning in its own words (the error text and the one
+        # wording table behind it), never the fatal "HTTP 503" row. Any other 503 falls through to the fatal row below.
+        from nexus.collection_errors import boot_floor_error_from_exception  # noqa: PLC0415 — deferred: keeps health's import graph as it was
+
+        if (floor := boot_floor_error_from_exception(exc)) is not None:
+            _log.debug("vector_service_boot_floor", missing=list(floor.missing))
+            return HealthResult(label="Vector service (/v1/vectors)", ok=False, warn=True, detail=str(floor))
         if code is not None:
             # The service answered, just not successfully. Surface the status
             # instead of laundering it into a reachability claim.
