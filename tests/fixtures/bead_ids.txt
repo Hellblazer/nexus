@@ -1353,6 +1353,7 @@ nexus-50l6y
 nexus-50u5
 nexus-50uw6
 nexus-5120
+nexus-518aj
 nexus-51djh
 nexus-51djh.1
 nexus-51j
@@ -3072,6 +3073,7 @@ nexus-c3y18.15.1
 nexus-c3y18.15.10
 nexus-c3y18.15.11
 nexus-c3y18.15.12
+nexus-c3y18.15.13
 nexus-c3y18.15.2
 nexus-c3y18.15.3
 nexus-c3y18.15.4
@@ -4787,6 +4789,7 @@ nexus-i7ivk
 nexus-i7mn2
 nexus-i7too
 nexus-i827c
+nexus-i8lv6
 nexus-i8oyp
 nexus-i8to5
 nexus-i92ym
@@ -5400,6 +5403,7 @@ nexus-kim0o.1
 nexus-kinam
 nexus-kix94
 nexus-kix94.1
+nexus-kjdwv
 nexus-kjecx
 nexus-kjjab
 nexus-kjjab.1
@@ -9609,6 +9613,7 @@ nexus-zi38z
 nexus-zihq1
 nexus-zihqk
 nexus-zihqk.1
+nexus-zir6y
 nexus-zir76
 nexus-zjaht
 nexus-zjaht.1

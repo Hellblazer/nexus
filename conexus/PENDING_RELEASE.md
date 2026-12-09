@@ -50,7 +50,6 @@ ONE PATH PER BULLET, on the bullet's FIRST line.
 - `conexus/agents/developer.md`: the caller owns close behind the stacked-review gate, and the agent commits only when its brief says to; the Monitor bullet loses its incident date (prompt audit 2026-12-09)
 - `conexus/agents/strategic-planner.md`: an incident date becomes "In one observed run" in the round-count passage; the rule is unchanged (prompt audit 2026-12-09)
 - `conexus/commands/continuation.md`: the example handoff path is a generic placeholder (prompt audit 2026-12-09)
-- `conexus/commands/setup.md`: the size-measurement sentence drops its version and date; the platforms and figures stay (prompt audit 2026-12-09)
 - `conexus/skills/catalog/SKILL.md`: `implements-heuristic` is described as a legacy type that no current code writes, and existing edges remain (prompt audit 2026-12-09)
 - `conexus/skills/orchestration/SKILL.md`: incident ids and dates removed from the false-loss, VERIFY, debugger and ratchet passages; the rules are unchanged (prompt audit 2026-12-09)
 

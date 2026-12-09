@@ -61,6 +61,7 @@ ALLOWED: dict[tuple[str, str], str] = {
     ("commands/catalog_cmds/doctor.py", "_run_name_vs_embed_dim._probe"): _DOCTOR,
     ("commands/catalog_cmds/doctor.py", "_run_visible_outside_manifest"): _DOCTOR,
     ("commands/catalog_cmds/integrity.py", "note_chunks_present"): _EXISTS,
+    ("commands/catalog_cmds/update.py", "strip_chunk_bib"): "clears bib_* keys on chunk rows: " + _META,
     ("commands/collection.py", "reindex_cmd"): _REEMBED,
     ("commands/collection.py", "_upsert_reembed_batch"): _REEMBED,
     ("commands/collection.py", "_reembed_collection"): _REEMBED,
