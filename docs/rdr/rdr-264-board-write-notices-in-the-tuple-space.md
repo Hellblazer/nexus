@@ -375,7 +375,7 @@ notice would never see the second. A random nonce makes each write its own
 row, an append-only log as `board/<topic>` is.
 
 Why 600 seconds: a notice is useful only to a reader that is running. A
-restarted reader reconciles and reads from the tail, so it never needs a notice
+restarted reader takes the tail cursor and reconciles, so it never needs a notice
 older than its own restart (264-research-1). Ten minutes covers a reader's
 network drop or an engine restart (tuples persist in Postgres across it).
 The panel's author first asked for about 10 minutes with 1 hour as margin,
@@ -723,9 +723,11 @@ writer's tenant, so a `board-read` token sees only its own tenant's notices.
 
 #### The reader's loop (consumer side, for the panel; not built here)
 
-1. On start: reconcile both projects; then for each subspace take the tail
-   cursor with `rd {order: "desc", n: 1, timeout_s: 0}` (no row means "from the
-   start", which is at most 10 minutes of notices).
+1. On start: for each subspace take the tail cursor with
+   `rd {order: "desc", n: 1, timeout_s: 0}` (no row means "from the start",
+   which is at most 10 minutes of notices); then reconcile both projects. The
+   cursor comes first so that a write landing between the two is read by the
+   first wait, not left to the look-back (gate round 3, observation 6).
 2. Wait: `wait {subspaces: [{subspace, since: <cursor>, n: 300}, ...],
    timeout_s: 25}`.
 3. Collect the batch: drop any notice whose tuple `id` was already seen,
