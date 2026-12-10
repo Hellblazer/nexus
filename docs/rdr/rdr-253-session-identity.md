@@ -102,7 +102,8 @@ list` and is enforced by code. The worktree check is not enforced by code: it is
 a step in the `finishing-branch` skill (`conexus/skills/finishing-branch/SKILL.md`,
 line 84) and in `docs/agents/worktrees.md` (line 22), which tell a session to run
 `may-stop` before it removes a worktree, and a session that skips the step is not
-stopped. No tmux cleanup path in the repository needs a liveness check: every
+stopped. Sam accepted that permanently at the close as residual 5 (Scope
+Verification). No tmux cleanup path in the repository needs a liveness check: every
 `kill-server` in the repository is a test's own server on a private socket
 (survey in the notes of nexus-hczdo.1.9), and `scripts/claude-tmux-state` creates
 and stops no server and has no identity registrar. Beads stay out (below).
@@ -120,8 +121,8 @@ all be unstamped (`nexus_rdr/252-fix-check-cee51c460fc1`).
 This gap is closed against a confused session only. A holder of the data
 credential can still take or evict a held identity, and can get around the seat
 cap; the engine holds no scratch cap and does not fence `identity/<id>` notes.
-Sam accepted these four residuals permanently at the close (see Scope
-Verification).
+Sam accepted these four residuals, and Gap 4's worktree check as a fifth,
+permanently at the close (see Scope Verification).
 
 ## Relationship to Prior RDRs
 
@@ -1043,7 +1044,8 @@ restart script's promote.
     line 84) and `docs/agents/worktrees.md` (line 22) tell a session to run it
     before it removes a worktree; the `git-worktrees` skill and
     `scripts/agent-worktree-preflight.sh` register the worktree. Nothing in code
-    removes a worktree or refuses a removal that skipped the check;
+    removes a worktree or refuses a removal that skipped the check. Sam
+    accepted this as permanent residual 5 on 2026-12-10 (Scope Verification);
   - tmux cleanup: no consumer, because none is needed. Every tmux server the
     repository stops is a test's own, on a private socket, and
     `scripts/claude-tmux-state` creates and stops no server and has no identity
@@ -1206,7 +1208,7 @@ session of a conversation that belongs to an unheld seat `gamma` switches the
 session to `gamma`. A `claude -p` child of `alpha` that runs `nx identity
 claim alpha --take-over` is refused.
 
-### Phase 1 (CLOSED, 2026-11-19; wording amended through 2026-11-21): Identity and the state it owns
+### Phase 1 (CLOSED, 2026-11-19; wording amended through 2026-12-10): Identity and the state it owns
 
 The Minimum Viable Validation above was not run as one live run. The gate bead
 (nexus-hczdo.1.11) closed on the evidence it records, which is what ran:
@@ -1358,7 +1360,8 @@ The identity T1 scope in the client; project `identity/<id>`; memberships throug
 the membership routes; work registration through the work routes; the three liveness consumers (worktree
 removal, sandbox and tmux cleanup, the restart readiness check) moved onto
 `nx identity alive`; as shipped, only the restart readiness check is enforced by
-code, worktree removal is a skill and doc step (`nx identity may-stop`), and tmux
+code, worktree removal is a skill and doc step (`nx identity may-stop`; accepted
+as residual 5, Scope Verification), and tmux
 cleanup needs no check (see "Who reads liveness (Gap 4)"). The identity scope's
 caps (2 KB an entry, 20 notes, a reserved slot for the resume pointer) are
 held by the client's identity-scope put only. There is no engine-side cap, and
@@ -1426,7 +1429,12 @@ What shipped, from the closing bead (nexus-hczdo.2.1; tags read with `git tag --
   that retirement.
 - `dd39fdec11` (2026-12-08), a commit of the `gone` data-scope work (the
   2026-12-08 amendment in Revision History), in engine-service-v0.1.209 and
-  conexus 8.7.1.
+  conexus 8.7.1. The work's implementing commits, all 2026-12-08: `171d3626ad`
+  (the engine records an unleased holder gone from its own host), `29a7383382`
+  (the client's `not_lapsed` handling and the dead-unleased and `self_target`
+  tests), `5214bc1ee7` (a missing or unreadable registry file alone never judges
+  a holder gone) and `01da70b65a` (a 401 on `gone`, and the sweep's logged stop
+  cause).
 - Five-check proof on 8.6.0, 2026-12-04, all passed: (1) the retirement lint,
   `tests/test_identity_phase2_retired_lint.py`, 24 passed; (2) mail delivered to
   `mailbox/<identity>` with no session address; (3) the compaction checkpoint
@@ -1466,9 +1474,9 @@ close, see Scope Verification):
 - The resume pointer's hit rate after `/clear`: the `resume_line` events with `outcome` hit against all
   `clear` starts, and `age_s` of the hits; the checkpoint hook's `resume pointer outcome=` lines (identity or none, with
   `ms=`) say how often the write fails and what it costs a compaction.
-- Owners (2026-12-10): no bead owns the per-upgrade `claudecode/agentId` check
-  or the resume-pointer hit-rate watch above. Their owner is halcyon (release
-  conductor), at each release's upgrade rehearsal.
+- Owners (2026-12-10): the per-upgrade `claudecode/agentId` check and the
+  resume-pointer hit-rate watch above have no owner bead and no enforced venue.
+  They are best effort under Sam's 2026-12-10 close ruling.
 
 ### New Dependencies
 
@@ -1617,7 +1625,8 @@ subagent delegation until Claude Code identifies their calls, and anything
 outside one tenant.
 
 Gap 5 is closed against a confused session only, not against a holder of the
-data credential. Four residuals remain, each accepted:
+data credential, and a session can skip the worktree check. Five residuals
+remain, each accepted:
 
 1. A data-credential `start`, `resume` or `end` can take or evict a held
    identity (Phase 2 open item 1; the 0.1.198 token rule closed only `refresh`
@@ -1629,13 +1638,18 @@ data credential. Four residuals remain, each accepted:
 4. The engine does not fence writes to `identity/<id>`: the client refuses a
    write from anyone but the owning seat, and raw HTTP or a process with no
    Claude ancestor is not stopped (nexus-hczdo, comment of 2026-11-20 10:28).
+5. The worktree liveness check (`nx identity may-stop` before `git worktree
+   remove`) is a skill and doc step, not code (Gap 4): a session that skips it
+   removes the worktree anyway, the shape of incident I-44. The tmux half needs
+   no consumer, since no repository tmux cleanup touches another session's
+   server.
 
 Items 1 and 2 were accepted "for now" by Sam on 2026-11-19 ("yes, accept both
 for now", T2 `nexus/sam-ruling-rdr253-accepted-gaps-0198-2026-11-19`). Sam
-made all four permanent on 2026-12-10 (T2
+made all five permanent on 2026-12-10 (T2
 `nexus/sam-ruling-rdr253-close-residuals-2026-12-10`).
 
-Permanently accepted by Sam on 2026-12-10 at this close, with no owner bead (T2 nexus/sam-ruling-rdr253-close-residuals-2026-12-10). Revisit if conexus gains more cloud users.
+Permanently accepted by Sam on 2026-12-10 at this close, with no owner bead (T2 nexus/sam-ruling-rdr253-close-residuals-2026-12-10). Revisit if conexus gains more users.
 
 ### Cross-Cutting Concerns
 
@@ -1713,4 +1727,4 @@ four state kinds). T2 `nexus_rdr/253-decisions-2026-11-16`.
 - 2026-11-21: wording amended to match the reviewed GH #1679 code (grant 3; branch `feature/gh1679-stable-host-identity`, tip `a4ac5cfa3d`; reviews T2 `nexus/review-4e48325fa-gh1679-2026-11-21-r2` and `nexus/critique-4e48325fa-gh1679-2026-11-21-r2`): a binding's host is a stable machine key (`nxh1-<32 hex>`, from the macOS hardware UUID, the Linux machine id in the initial pid namespace or the Windows MachineGuid) with a hostname fallback; a key that is not this machine's is never local; a non-key name is local only on this machine's own token-file or registry proof for the holder's `(pid, startedAt)`; a cloned image or a copied identity directory under a non-key name remains possible; a `lab-remote` work ref carries the short hostname while owner records carry the key.
 - 2026-11-24: Phase 1's heading says its wording was amended after the 2026-11-19 close (Step 6 parts 2 and 3 on 2026-11-20, GH #1679 on 2026-11-21); the two-week gate on Phase 2 still counts from 2026-11-19. No design change.
 - 2026-12-08: the data credential may record `gone` (Sam 2026-12-08, ask i256-gone-scope option 1; bead nexus-hczdo.2.1): with a live identity token naming an identity held on the holder's host, for a lapsed holder past its 10-minute reservation; rename and purge stay tenant-only, and the verdict checks are unchanged. The same day, for an `unleased` holder (which never lapses): the lapsed and reservation conditions do not apply, the caller's host judges the process absent, and the calling session's own identity is refused 409 `self_target` (Sam 2026-12-08, ask unleased-dead-gone option 1). The 2026-11-19 line "Rename, `gone` and purge stay tenant-only" and the sweep's quiet end on a 403 are amended to match. Design change, approved by Sam.
-- 2026-12-10: Phase 2 closed (nexus-hczdo.2.1: client `ee50994597` in 8.6.0; engine `7e9e5ce449..2084e387f7` in engine-service-v0.1.208 and v0.1.209; `dd39fdec11` in v8.7.1), and the wording matched to what shipped before the close (grant 3): Phase 2 and the text that described the retired resolver, `current_session`, directory lease, session mailbox, dual subscription and `session:` line are in the past tense, the identity mailbox that survives `/clear` is recorded as delivered; the MVV is described as it ran (local passes, simulated checks 8 and 10, check 5 on the cloud through `start_delegation`, check 6 on one real restart, checks 7 and 11 on journey rows by Sam's ruling, sandbox restart checks skipped by his option-3 ruling); Gap 4's consumers are stated as built (`nx identity may-stop` exists, the worktree check is a skill and doc step, no tmux cleanup needs it, the restart readiness check is code); Critical Assumption 1 is marked partly verified (`/clear` only, no in-process `/resume` observation found) and the Finalization Gate text follows; Gap 5 and Scope Verification say it is closed against a confused session only, with four residuals permanently accepted by Sam on 2026-12-10 with no owner bead (T2 `nexus/sam-ruling-rdr253-close-residuals-2026-12-10`: data-credential `start`, `resume` and `end` takeover, the seat cap bypass, no engine scratch cap, no engine fence on `identity/<id>`); Day 2 Operations names halcyon (release conductor) as owner of the per-upgrade `claudecode/agentId` check and the resume-pointer watch. No design change.
+- 2026-12-10: Phase 2 closed (nexus-hczdo.2.1: client `ee50994597` in 8.6.0; engine `7e9e5ce449..2084e387f7` in engine-service-v0.1.208 and v0.1.209; `dd39fdec11` in v8.7.1), and the wording matched to what shipped before the close (grant 3): Phase 2 and the text that described the retired resolver, `current_session`, directory lease, session mailbox, dual subscription and `session:` line are in the past tense, the identity mailbox that survives `/clear` is recorded as delivered; the MVV is described as it ran (local passes, simulated checks 8 and 10, check 5 on the cloud through `start_delegation`, check 6 on one real restart, checks 7 and 11 on journey rows by Sam's ruling, sandbox restart checks skipped by his option-3 ruling); Gap 4's consumers are stated as built (`nx identity may-stop` exists, the worktree check is a skill and doc step, no tmux cleanup needs it, the restart readiness check is code); Critical Assumption 1 is marked partly verified (`/clear` only, no in-process `/resume` observation found) and the Finalization Gate text follows; Gap 5 and Scope Verification say it is closed against a confused session only, with five residuals permanently accepted by Sam on 2026-12-10 with no owner bead (T2 `nexus/sam-ruling-rdr253-close-residuals-2026-12-10`: data-credential `start`, `resume` and `end` takeover, the seat cap bypass, no engine scratch cap, no engine fence on `identity/<id>`, and the worktree liveness check being a skill and doc step); Day 2 Operations says the per-upgrade `claudecode/agentId` check and the resume-pointer watch have no owner bead and no enforced venue, and are best effort under Sam's close ruling; the `gone` data-scope implementing commits are cited. No design change.
