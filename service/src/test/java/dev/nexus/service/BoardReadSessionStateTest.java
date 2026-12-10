@@ -159,7 +159,8 @@ class BoardReadSessionStateTest extends MemoryNoticeHttpHarness {
         Resp all = waitOn(f.boardRead(), 0, Map.of("subspace", THREADS, "keys_pattern", Map.of("project", "threads")),
             Map.of("subspace", STATE), Map.of("subspace", ASKS, "keys_pattern", Map.of("project", "asks")));
         assertThat(all.status()).as(all.raw()).isEqualTo(200);
-        assertThat(all.json().get("results")).hasSize(3);
+        assertThat(all.json().get("results")).as("only a subspace with rows answers: the one session row").hasSize(1);
+        assertThat(all.json().get("results").get(0).get("subspace").asText()).isEqualTo(STATE);
     }
 
     @Test
