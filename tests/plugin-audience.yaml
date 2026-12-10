@@ -604,6 +604,12 @@ constants:
   evidence: 'nexus-y1ijm.2: the bd recovery step is sent only where the payload project has a .beads/ directory (_agent_protocol); a user repository has no beads'
   target_state: as is
   phase: '-'
+- id: nexus.hooks.subagent_start:_PROTOCOL_RDR_FACTS
+  audience: EVERY-USER
+  gate: data
+  evidence: 'Sam 2026-12-10, RDR facts from T2: the RDR routing line after _AGENT_PROTOCOL, sent only where the payload project has an RDR directory (_agent_protocol); a project with no RDRs gets the protocol alone'
+  target_state: as is
+  phase: '-'
 - id: nexus.hooks.subagent_start:_PROTOCOL_TAIL
   audience: EVERY-USER
   gate: none
@@ -800,6 +806,12 @@ constants:
   audience: EVERY-USER
   gate: none
   evidence: 'product: the routing imperative every session reads'
+  target_state: as is
+  phase: '-'
+- id: nexus.session_start_guidance:RDR_FACTS_BULLET
+  audience: EVERY-USER
+  gate: data
+  evidence: 'Sam 2026-12-10, RDR facts from T2: one bullet of the routing imperative, sent only where the project has an RDR directory (_has_rdr_dir); a project with no RDRs gets GUIDANCE_IMPERATIVE alone'
   target_state: as is
   phase: '-'
 - id: nexus.hooks.board_due:HEADING

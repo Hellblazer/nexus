@@ -30,8 +30,10 @@ import json
 import pathlib
 import re
 
+from nexus.hooks import _guidance_imperative_block
 from nexus.session_start_guidance import (
     GUIDANCE_IMPERATIVE,
+    RDR_FACTS_BULLET,
     guidance_block,
     legacy_cat_channel_active,
 )
@@ -368,6 +370,60 @@ class TestGuidanceBlock:
         possibly be running, so fail-open means emit."""
         monkeypatch.delenv("CLAUDE_PLUGIN_ROOT", raising=False)
         assert guidance_block() == GUIDANCE_IMPERATIVE
+
+
+class TestRdrFactsBullet:
+    """Sam 2026-12-10, RDR facts from T2: a project with an RDR directory gets one more bullet, routing RDR facts to T2 and an RDR's
+    decisions to ``search``; a project with none gets ``GUIDANCE_IMPERATIVE`` alone."""
+
+    def _open_channel(self, monkeypatch) -> None:
+        monkeypatch.delenv("CLAUDE_PLUGIN_ROOT", raising=False)
+
+    def test_a_project_with_no_rdr_directory_gets_the_imperative_alone(self, monkeypatch):
+        self._open_channel(monkeypatch)
+        assert guidance_block(rdr_dir=False) == GUIDANCE_IMPERATIVE == guidance_block()
+        assert "RDR status" not in GUIDANCE_IMPERATIVE
+
+    def test_the_bullet_is_added_before_the_closing_line_and_nothing_else_changes(self, monkeypatch):
+        self._open_channel(monkeypatch)
+        text = guidance_block(rdr_dir=True)
+        assert text.count(RDR_FACTS_BULLET) == 1
+        assert text.replace(RDR_FACTS_BULLET, "") == GUIDANCE_IMPERATIVE
+        assert text.index(RDR_FACTS_BULLET) < text.index("Routing, review gate, rules:")
+        assert text.index("`phase-review-gate`") < text.index(RDR_FACTS_BULLET), "the bullet follows the others"
+
+    def test_the_bullet_routes_facts_to_t2_and_decisions_to_search(self):
+        for needle in ("status", "gate", "research", "epic", "T2 `<repo>_rdr/<id>`", "`memory_get`", "`search` corpus `rdr`", "grep"):
+            assert needle in RDR_FACTS_BULLET, needle
+        assert RDR_FACTS_BULLET.startswith("- ") and RDR_FACTS_BULLET.endswith("\n") and RDR_FACTS_BULLET.count("\n") == 1
+        assert "nexus" not in RDR_FACTS_BULLET.lower(), "plugin text carries no nexus-specific name (the repo is a placeholder)"
+
+    def test_the_imperative_with_the_bullet_is_inside_its_budget(self, monkeypatch):
+        self._open_channel(monkeypatch)
+        n = len(guidance_block(rdr_dir=True).encode("utf-8"))
+        assert n < _IMPERATIVE_BUDGET_BYTES, f"{n}B >= {_IMPERATIVE_BUDGET_BYTES}B"
+        assert n - len(GUIDANCE_IMPERATIVE.encode("utf-8")) == len(RDR_FACTS_BULLET.encode("utf-8")) <= 150
+
+    def test_the_legacy_channel_still_silences_the_whole_block(self, tmp_path):
+        root = _write_hooks_json(tmp_path, session_start_commands=["cat $CLAUDE_PLUGIN_ROOT/skills/using-nx-skills/SKILL.md"])
+        assert guidance_block(str(root), rdr_dir=True) == ""
+
+    def test_the_session_hook_adds_the_bullet_only_in_a_project_with_an_rdr_directory(self, monkeypatch, tmp_path):
+        self._open_channel(monkeypatch)
+        plain, with_rdr = tmp_path / "plain", tmp_path / "with-rdr"
+        plain.mkdir()
+        (with_rdr / "docs" / "rdr").mkdir(parents=True)
+        monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(plain))
+        assert RDR_FACTS_BULLET not in _guidance_imperative_block()
+        monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(with_rdr))
+        assert RDR_FACTS_BULLET in _guidance_imperative_block()
+
+    def test_a_configured_rdr_path_counts(self, monkeypatch, tmp_path):
+        self._open_channel(monkeypatch)
+        (tmp_path / "design" / "records").mkdir(parents=True)
+        (tmp_path / ".nexus.yml").write_text("indexing:\n  rdr_paths: [design/records]\n", encoding="utf-8")
+        monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(tmp_path))
+        assert RDR_FACTS_BULLET in _guidance_imperative_block()
 
 
 def test_guidance_imperative_does_not_tell_sessions_to_use_the_step_log_tool():

@@ -76,6 +76,18 @@ GUIDANCE_IMPERATIVE = (
 )
 
 
+#: Sam 2026-12-10, RDR facts from T2: one session touched RDR files or names 449 times and read T2's ``<repo>_rdr`` 17 times, for
+#: facts T2 already holds. The bullet goes before the closing line of GUIDANCE_IMPERATIVE, and only to a project that has an RDR
+#: directory (:func:`guidance_block`'s *rdr_dir*), so a project with no RDRs pays nothing for it. ``<repo>`` is the agent's to fill.
+RDR_FACTS_BULLET = (
+    "- RDR status, gate, research, epic: T2 `<repo>_rdr/<id>` (`memory_get`); "
+    "what an RDR decided: `search` corpus `rdr`; grep only for a known line\n"
+)
+
+#: Where the bullet goes: the blank line and the closing line, which GUIDANCE_IMPERATIVE ends with.
+_CLOSING_LINE_MARK = "\nRouting, review gate, rules:"
+
+
 #: Marker substring identifying the legacy Tier-C SessionStart entry in a
 #: plugin's ``hooks/hooks.json``. Kept as one constant so the hooks.json
 #: edit (this bead) and the detector below can never drift on what
@@ -131,14 +143,17 @@ def legacy_cat_channel_active(plugin_root: str | None = None) -> bool:
     return False
 
 
-def guidance_block(plugin_root: str | None = None) -> str:
+def guidance_block(plugin_root: str | None = None, *, rdr_dir: bool = False) -> str:
     """The SessionStart guidance imperative to emit, or ``""``.
 
     ``""`` when :func:`legacy_cat_channel_active` reports the legacy
     ``cat`` entry is still live for the installed plugin (avoid double
     emission during the Tier-C dormancy window); ``GUIDANCE_IMPERATIVE``
-    otherwise.
+    otherwise, with :data:`RDR_FACTS_BULLET` before its closing line when
+    *rdr_dir* says the project has an RDR directory.
     """
     if legacy_cat_channel_active(plugin_root):
         return ""
+    if rdr_dir:
+        return GUIDANCE_IMPERATIVE.replace(_CLOSING_LINE_MARK, f"{RDR_FACTS_BULLET}{_CLOSING_LINE_MARK}", 1)
     return GUIDANCE_IMPERATIVE

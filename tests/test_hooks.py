@@ -667,7 +667,10 @@ class TestGuidanceImperativeIntegration:
         from nexus.session_start_guidance import GUIDANCE_IMPERATIVE
 
         monkeypatch.delenv("CLAUDE_PLUGIN_ROOT", raising=False)
-        output = session_start(claude_session_id="s-h33x8-4-e2e")
+        # The imperative whole is the text of a project with no RDR directory; the RDR bullet is tested in
+        # tests/test_session_start_guidance.py (TestRdrFactsBullet), and this checkout has docs/rdr.
+        with _patch("nexus.hooks._project_has_rdr_dir", return_value=False):
+            output = session_start(claude_session_id="s-h33x8-4-e2e")
         assert "Nexus ready" in output
         assert GUIDANCE_IMPERATIVE in output
 
@@ -737,6 +740,8 @@ class TestGuidanceByteBudgetIntegration:
                 "nexus.upgrade_finish.detect_stale_processes",
                 return_value=_FakeSkewReport(stale=[]),
             ),
+            # Sam 2026-12-10, RDR facts from T2: the largest start has the RDR bullet; hold the gate on so it is measured.
+            patch("nexus.hooks._project_has_rdr_dir", return_value=True),
         ):
             output = render_session_start(
                 self._REAL_SESSION_ID,
@@ -790,6 +795,7 @@ class TestGuidanceByteBudgetIntegration:
             ),
             patch("nexus.session.find_immediate_claude_pid", return_value=9999),
             patch("nexus.session.find_mcp_sibling_pids", return_value=[111]),
+            patch("nexus.hooks._project_has_rdr_dir", return_value=True),
         ):
             output = render_session_start(
                 self._REAL_SESSION_ID,

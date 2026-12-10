@@ -79,6 +79,7 @@ import ntpath
 import os
 import subprocess
 import sys
+from collections.abc import Callable
 from dataclasses import dataclass
 
 from nexus._hook_runtime._io import HookResult
@@ -192,9 +193,9 @@ def _install_hint(name: str) -> str:
     return hints.get(name, {}).get(plat, "")
 
 
-def _project_has_beads(payload: dict | None) -> bool:
-    """True when the payload's project has a ``.beads/`` directory (nexus-sby49.4): the cwd or a parent up to the
-    repository root, the cwd being the payload's, then ``CLAUDE_PROJECT_DIR``. Never raises."""
+def _project_walk(payload: dict | None, found: Callable[[str], bool]) -> bool:
+    """True when *found* holds for the payload's project directory or a parent up to the repository root: the cwd being the payload's,
+    then ``CLAUDE_PROJECT_DIR``. A relative cwd names no project. Never raises."""
     try:
         cwd = payload.get("cwd") if isinstance(payload, dict) and isinstance(payload.get("cwd"), str) else ""
         cwd = cwd or os.environ.get("CLAUDE_PROJECT_DIR", "")
@@ -202,13 +203,19 @@ def _project_has_beads(payload: dict | None) -> bool:
             return False
         here = os.path.realpath(cwd)
         while True:
-            if os.path.isdir(os.path.join(here, ".beads")):
+            if found(here):
                 return True
             if os.path.lexists(os.path.join(here, ".git")) or os.path.dirname(here) == here:
                 return False
             here = os.path.dirname(here)
     except (OSError, ValueError):
         return False
+
+
+def _project_has_beads(payload: dict | None) -> bool:
+    """True when the payload's project has a ``.beads/`` directory (nexus-sby49.4): the cwd or a parent up to the
+    repository root, the cwd being the payload's, then ``CLAUDE_PROJECT_DIR``. Never raises."""
+    return _project_walk(payload, lambda here: os.path.isdir(os.path.join(here, ".beads")))
 
 
 def run(payload: dict | None) -> HookResult:

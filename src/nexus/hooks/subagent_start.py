@@ -76,7 +76,7 @@ from pathlib import Path
 
 from nexus._hook_runtime._io import HookResult, additional_context_utf8
 from nexus.hooks import subagent_work
-from nexus.hooks.preflight_verb import _project_has_beads
+from nexus.hooks.preflight_verb import _project_has_beads, _project_walk
 from nexus.hooks.subagent_rules import agent_is_listed as _agent_is_listed
 
 __all__ = ["run"]
@@ -244,16 +244,38 @@ _PROTOCOL_TAIL = (
 _AGENT_PROTOCOL = _PROTOCOL_HEAD + _PROTOCOL_TAIL
 _AGENT_PROTOCOL_BEADS = _PROTOCOL_HEAD + _PROTOCOL_BD_STEP + _PROTOCOL_TAIL
 
+#: Sam 2026-12-10, RDR facts from T2: agents grepped RDR markdown for status, gate and epic that T2 already holds (449 tool calls
+#: touching RDR files against 17 T2 reads in one measured session). The line goes only to a project that has an RDR directory.
+#: ``<repo>`` is left for the agent to fill, as the SessionStart line leaves it.
+_PROTOCOL_RDR_FACTS = (
+    "\nRDR facts: status, gate, research and epic come from T2 `<repo>_rdr/<id>` (`memory_get`); what an RDR decided comes from "
+    "`search` with corpus `rdr`; grep the file only for an exact line you already know.\n"
+)
+
+
+def _project_has_rdr_dir(payload: dict | None) -> bool:
+    """True when the payload's project has an RDR directory (``docs/rdr``, or the ``.nexus.yml`` path), found as
+    :func:`~nexus.hooks.preflight_verb._project_has_beads` finds ``.beads/``. A project whose directory cannot be read is not shown
+    to be an RDR project, so the line stays out. Never raises."""
+    try:
+        from nexus.hooks.rdr_verb import _rdr_dir  # noqa: PLC0415 — deferred: only this gate pays for the verb's imports
+
+        return _project_walk(payload, lambda here: _rdr_dir(Path(here)).is_dir())
+    except Exception:  # noqa: BLE001 — a hook never fails on a gate
+        return False
+
 
 def _agent_protocol(payload: dict) -> str:
-    """The protocol block for this dispatch: the ``bd`` recovery step only where the payload's project has a ``.beads/`` directory.
+    """The protocol block for this dispatch: the ``bd`` recovery step only where the payload's project has a ``.beads/`` directory,
+    and the RDR-facts line only where it has an RDR directory.
 
     The detection is the preflight verb's (``preflight_verb._project_has_beads``, nexus-sby49.4): the payload's cwd or a parent up to
     the repository root, then ``CLAUDE_PROJECT_DIR``. The SessionStart index line's gate also wants ``bd`` on PATH, which would
     drop the step for a beads project whose ``bd`` is not installed; the step is a recovery hint a missing ``bd`` merely fails
     to run, and the behaviour leg's ``plain-beads`` fixture creates the directory alone and hides ``bd`` from PATH.
     """
-    return _AGENT_PROTOCOL_BEADS if _project_has_beads(payload) else _AGENT_PROTOCOL
+    protocol = _AGENT_PROTOCOL_BEADS if _project_has_beads(payload) else _AGENT_PROTOCOL
+    return protocol + _PROTOCOL_RDR_FACTS if _project_has_rdr_dir(payload) else protocol
 
 
 #: One constant per row of the Orchestration table, each declared in ``tests/plugin-audience.yaml``. Every reader gets the

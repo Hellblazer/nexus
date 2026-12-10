@@ -540,6 +540,18 @@ def _mailbox_arm_block(session_id: str, *, bound: bool = True) -> str:
     return f"\n\n{text}" if text else ""
 
 
+def _project_has_rdr_dir() -> bool:
+    """Sam 2026-12-10, RDR facts from T2: whether the session's project has an RDR directory, by the gate the SessionStart ``nx
+    brief`` index line uses (:func:`nexus.hooks.session_context._has_rdr_dir`) on the project directory it uses. Never raises: a
+    probe that fails leaves the guidance bullet out."""
+    try:
+        from nexus.hooks.session_context import _has_rdr_dir  # noqa: PLC0415 — deferred import, only needed on this path
+
+        return _has_rdr_dir(Path(os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd()).resolve())
+    except Exception:  # noqa: BLE001 — session start must never break on this probe
+        return False
+
+
 def _guidance_imperative_block() -> str:
     """nexus-h33x8.4: emit the SessionStart guidance imperative from the
     wheel (Tier B) instead of the pinned plugin's ``cat .../SKILL.md``
@@ -556,7 +568,7 @@ def _guidance_imperative_block() -> str:
     """
     try:
         from nexus.session_start_guidance import guidance_block  # noqa: PLC0415 — deferred import, only needed on this path
-        text = guidance_block()
+        text = guidance_block(rdr_dir=_project_has_rdr_dir())
     except Exception as exc:  # noqa: BLE001 — session start must never break on this probe
         _logger().debug("guidance_imperative_block_failed", error=str(exc))
         return ""

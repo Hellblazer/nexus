@@ -18,7 +18,7 @@ from pathlib import Path
 
 import pytest
 
-from nexus.hooks.subagent_start import _AGENT_PROTOCOL, _AGENT_PROTOCOL_BEADS, _NX_TIERS, _RELAY
+from nexus.hooks.subagent_start import _AGENT_PROTOCOL, _AGENT_PROTOCOL_BEADS, _NX_TIERS, _PROTOCOL_RDR_FACTS, _RELAY
 from tests.hooks.budget_caps_harness import _assert_every_subagent_start_text_is_labelled, _project_at_caps, _user_at_caps
 from tests.hooks.start_cap_harness import capped_project, context, emit, with_rules_keys
 
@@ -209,6 +209,82 @@ def test_the_beads_case_is_under_9900_at_the_seeded_and_the_capped_worst_cases(t
         with capsys.disabled():
             print(f"\nCAP beads {name:<8} conexus:developer emitted JSON {len(emitted):>5}  (cap {CAP})")  # noqa: T201 -- the RDR asks the test to print each count
         assert len(emitted) < CAP and len(emitted.encode("utf-8")) < CAP, name
+
+
+# -- the RDR-facts line is sent only where the project has an RDR directory (Sam 2026-12-10, RDR facts from T2) ------------------
+
+def test_the_rdr_facts_line_routes_facts_to_t2_and_decisions_to_search() -> None:
+    line = _PROTOCOL_RDR_FACTS
+    for needle in ("status, gate, research and epic", "T2 `<repo>_rdr/<id>`", "`memory_get`", "`search` with corpus `rdr`", "grep the file only"):
+        assert needle in line, needle
+    assert "nexus" not in line.lower(), "plugin text names no nexus-specific project; <repo> is the agent's to fill"
+    assert len(line.encode("utf-8")) <= 210
+
+
+@pytest.mark.parametrize("agent_type", ["conexus:developer", "conexus:deep-research-synthesizer", "nexus-code-review-expert"])
+def test_a_dispatch_in_a_project_with_an_rdr_directory_gets_the_rdr_facts_line(tmp_path, agent_type) -> None:
+    repo = _repo(tmp_path, "r", with_rules_keys({"version": 1}))
+    (repo / "docs" / "rdr").mkdir(parents=True)
+    ctx = context(emit(home=tmp_path / "home", cwd=repo, agent_type=agent_type))
+    assert _AGENT_PROTOCOL + _PROTOCOL_RDR_FACTS in ctx, agent_type
+    assert ctx.count("RDR facts:") == 1
+
+
+@pytest.mark.parametrize("agent_type", ["conexus:developer", "conexus:deep-research-synthesizer"])
+def test_a_dispatch_in_a_project_without_an_rdr_directory_never_gets_it(tmp_path, agent_type) -> None:
+    repo = _repo(tmp_path, "r", with_rules_keys({"version": 1}))
+    ctx = context(emit(home=tmp_path / "home", cwd=repo, agent_type=agent_type))
+    assert _AGENT_PROTOCOL in ctx and "RDR facts" not in ctx and "_rdr/" not in ctx, agent_type
+
+
+def test_the_rdr_facts_line_follows_the_beads_protocol_in_a_project_with_both(tmp_path) -> None:
+    repo = _repo(tmp_path, "r", None)
+    (repo / ".beads").mkdir()
+    (repo / "docs" / "rdr").mkdir(parents=True)
+    ctx = context(emit(home=tmp_path / "home", cwd=repo, agent_type="conexus:developer"))
+    assert _AGENT_PROTOCOL_BEADS + _PROTOCOL_RDR_FACTS in ctx
+
+
+def test_a_cwd_below_the_project_root_and_a_configured_rdr_path_both_count(tmp_path) -> None:
+    repo = _repo(tmp_path, "r", None)
+    (repo / "design" / "records").mkdir(parents=True)
+    (repo / ".nexus.yml").write_text("indexing:\n  rdr_paths: [design/records]\n", encoding="utf-8")
+    deep = repo / "src" / "pkg"
+    deep.mkdir(parents=True)
+    ctx = context(emit(home=tmp_path / "home", cwd=deep, agent_type="conexus:developer"))
+    assert _PROTOCOL_RDR_FACTS in ctx
+
+
+def test_an_rdr_directory_above_the_repository_root_does_not_count(tmp_path) -> None:
+    outer = tmp_path / "outer"
+    (outer / "docs" / "rdr").mkdir(parents=True)
+    repo = _repo(outer, "inner", None)
+    ctx = context(emit(home=tmp_path / "home", cwd=repo, agent_type="conexus:developer"))
+    assert "RDR facts" not in ctx
+
+
+def test_a_type_without_the_protocol_gets_no_rdr_facts_line(tmp_path) -> None:
+    repo = _repo(tmp_path, "r", None)
+    (repo / "docs" / "rdr").mkdir(parents=True)
+    ctx = context(emit(home=tmp_path / "home", cwd=repo, agent_type="general-purpose"))
+    assert _RELAY in ctx and "RDR facts" not in ctx
+
+
+def test_the_rdr_and_beads_case_is_under_9900_at_the_seeded_and_the_capped_worst_cases(tmp_path, capsys) -> None:
+    """A project with beads AND an RDR directory, the largest protocol block. The cap is in characters (RDR-261: a 9,900-character
+    string arrived whole). The capped project's texts are padded with two-byte characters (see the at-caps test above), so its byte
+    count is over the cap with the RDR line (10,067 B at 9,755 characters); the seeded case, which has no padding, is held in both."""
+    for name, repo in (("seeded", _seeded_repo(tmp_path)), ("capped", _repo(tmp_path, "capped", capped_project()))):
+        (repo / ".beads").mkdir()
+        (repo / "docs" / "rdr").mkdir(parents=True)
+        emitted = emit(home=tmp_path / "home", cwd=repo, agent_type="conexus:developer", user_settings=_user_at_caps() if name == "capped" else None)
+        ctx = context(emitted)
+        assert _AGENT_PROTOCOL_BEADS + _PROTOCOL_RDR_FACTS in ctx, name
+        with capsys.disabled():
+            print(f"\nCAP beads+rdr {name:<8} conexus:developer emitted JSON {len(emitted):>5}  (cap {CAP})")  # noqa: T201 -- the RDR asks the test to print each count
+        assert len(emitted) < CAP, f"{name}: {len(emitted)} characters of emitted JSON >= {CAP}"
+        if name == "seeded":  # the capped fixture pads with two-byte characters, so its byte count is not the platform's unit
+            assert len(emitted.encode("utf-8")) < CAP, f"{name}: {len(emitted.encode())} bytes of emitted JSON >= {CAP}"
 
 
 # -- a user-scope agent composed from a conexus body (`nx agents install`) carries the body's cut, so it gets the protocol too -----
