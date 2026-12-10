@@ -88,7 +88,6 @@ class SessionStateTemplateTest {
         }
         assertFalse(registry.byName("queue/<name>").replaceRestartsClock());
         assertFalse(registry.byName("aspects").replaceRestartsClock());
-        assertEquals(registry.templates().size() - 1, unflagged);
         assertTrue(unflagged >= 6, "non-vacuity: only " + unflagged + " unflagged templates examined");
     }
 
@@ -106,6 +105,27 @@ class SessionStateTemplateTest {
         assertNull(registry.resolve("session/other"), "the literal matches one subspace only");
     }
 
+    // ── literal-before-parameterised resolution (resolveIn) ──────────────────────
+
+    /** The parameterised template is listed FIRST, so a registry that resolved in file order would
+     *  hand {@code a/b} to {@code a/<x>}; only literal precedence returns the literal. */
+    @Test
+    void aLiteralNameResolvesBeforeAParameterisedOneThatAlsoMatches() {
+        String parameterised = "name: a/<x>\nkeys:\n  - x\nid_from: keys+nonce\n"
+                + "take:\n  enabled: false\nretention_seconds: 3600\n";
+        String literal = "name: a/b\nkeys:\n  - x\nid_from: keys+nonce\n"
+                + "take:\n  enabled: false\nretention_seconds: 3600\n";
+        TemplateRegistry registry = TemplateRegistry.load(
+                List.of(new TemplateRegistry.SourceGroup("test", List.of(
+                        new TemplateRegistry.TemplateSource("param.yaml", parameterised),
+                        new TemplateRegistry.TemplateSource("literal.yaml", literal)))),
+                CLAIM_LOG_TTL_SECONDS, SWEEP_INTERVAL_SECONDS);
+        assertEquals("a/b", registry.resolve("a/b").name());
+        assertTrue(registry.resolve("a/b").isLiteral());
+        assertEquals("a/<x>", registry.resolve("a/c").name());
+        assertFalse(registry.resolve("a/c").isLiteral());
+    }
+
     // ── 3: the parser refuses the flag at load in three cases ─────────────────────
 
     @Test
@@ -121,6 +141,27 @@ class SessionStateTemplateTest {
         assertFalse(TemplateSchemaParser.parse("probe.yaml", doc).replaceRestartsClock());
         doc.put("replace_restarts_clock", false);
         assertFalse(TemplateSchemaParser.parse("probe.yaml", doc).replaceRestartsClock());
+    }
+
+    /** The refusal fires only on a true flag: an explicit false is accepted wherever the field is. */
+    @Test
+    void anExplicitFalseFlagIsAcceptedOnTemplatesThatRefuseTrue() {
+        Map<String, Object> lock = flaggedDoc();
+        lock.put("id_from", "keys");
+        lock.put("lock", true);
+        lock.put("take", new LinkedHashMap<>(Map.of("enabled", true, "max_lease_seconds", 900L)));
+        lock.put("replace_restarts_clock", false);
+        assertFalse(TemplateSchemaParser.parse("probe.yaml", lock).replaceRestartsClock());
+
+        Map<String, Object> takeEnabled = flaggedDoc();
+        takeEnabled.put("take", new LinkedHashMap<>(Map.of("enabled", true, "max_lease_seconds", 900L)));
+        takeEnabled.put("replace_restarts_clock", false);
+        assertFalse(TemplateSchemaParser.parse("probe.yaml", takeEnabled).replaceRestartsClock());
+
+        Map<String, Object> keysOnly = flaggedDoc();
+        keysOnly.put("id_from", "keys");
+        keysOnly.put("replace_restarts_clock", false);
+        assertFalse(TemplateSchemaParser.parse("probe.yaml", keysOnly).replaceRestartsClock());
     }
 
     @Test

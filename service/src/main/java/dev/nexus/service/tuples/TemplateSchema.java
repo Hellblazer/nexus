@@ -75,7 +75,7 @@ import java.util.Objects;
  *                           TemplateSchemaParser} refuses a zero, negative, or non-integer
  *                           value. "Live" is exactly the predicate the read path already
  *                           uses ({@code consumed_at IS NULL AND expires_at > now()} —
- *                           {@code TupleRepository#queryOnce}, {@code #computeCensus}):
+ *                           {@code TupleRepository#queryOnce}, {@code TupleCensus#computeCensus}):
  *                           an acked row (body cleared, but the row itself survives until
  *                           retention purges it) and an expired row are both excluded, so
  *                           neither counts against the cap. {@code TupleRepository#writeOut}

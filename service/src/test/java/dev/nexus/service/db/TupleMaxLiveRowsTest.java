@@ -161,7 +161,7 @@ class TupleMaxLiveRowsTest {
     /**
      * RDR-211 Scale and Limits item 2's "live" predicate excludes an expired
      * row (bug: {@code consumed_at IS NULL AND expires_at > now()} — the same
-     * one {@code TupleRepository#queryOnce}/{@code #computeCensus} already
+     * one {@code TupleRepository#queryOnce}/{@code TupleCensus#computeCensus} already
      * use). A short-ttl row that ages past its own {@code expires_at} must
      * stop counting against the cap even though nothing consumed it.
      */

@@ -1981,8 +1981,8 @@ class TupleRepositoryTest {
      * The "old vs new" proof the bead calls for: {@code subspaceList}'s new ONE-
      * query {@code GROUP BY} implementation must agree, field for field, with
      * {@code subspaceStats} (unchanged, still calling {@link
-     * dev.nexus.service.db.TupleRepository} package-private {@code computeCensus}
-     * per subspace) across FOUR distinct subspaces, one per census bucket
+     * dev.nexus.service.db.TupleCensus#computeCensus} per subspace, called through
+     * {@code TupleRepository}) across FOUR distinct subspaces, one per census bucket
      * (available, claimed, consumed, expired-and-unpurged) -- so a bug that
      * collapsed two subspaces' rows into one group, or that miscounted one
      * FILTER clause, would show up as a mismatch against the per-subspace
