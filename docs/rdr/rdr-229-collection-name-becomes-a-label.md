@@ -4281,8 +4281,8 @@ its acceptance is that test green plus the census pin it lowers.
   it is decided.
 - P4.1 After P3.11 and P4.0; its acceptance includes RDR-248's committed fixture
   and a stated effect on backups taken before P3.1 (item 10). It ships as changesets and Java that
-  drop nothing, a drop move for the chunk family, eleven per-table changesets, one registry
-  changeset and a guard on label reuse, in the order below.
+  drop nothing, a drop move for the chunk family, eleven per-table changesets, two step 5
+  changesets and a guard on label reuse, in the order below.
   Before any drop, every name-holding primary key and UNIQUE has an id-keyed twin that
   exists and is VALID, and P4.1 refuses to drop while one is missing (bead
   nexus-p2m1x.35, comment 2026-11-22 17:42; T2 `229-research-72`, `229-research-109`).
@@ -4317,7 +4317,7 @@ its acceptance is that test green plus the census pin it lowers.
   P4.0's stage B) and that its completion check and boot floor read column-aware. Each
   drop waits for this install's stamp, swap and validation moves and for P3.4 (gate 3 of
   the completion check, item 6, "Readers during the stamp"). Where the deploy sets
-  `NX_IRREVERSIBLE_MOVE_ARM_REQUIRED` (the managed cloud's does), the pass also needs a
+  `NX_IRREVERSIBLE_MOVE_ARM_REQUIRED` (production sets none today; the setting must be on in the cloud deploy, verified, before the hold below lifts), the pass also needs a
   row for the move in `nexus.irreversible_move_arms`, which an operator writes by SQL
   after taking the restore point (Sam, ask `rdr229-p41-arming`, option 2, 2026-12-05, T2
   `nexus/sam-ruling-rdr229-p40-p43-p41-asks-2026-12-05`: no new `nx` verb;
@@ -4328,7 +4328,7 @@ its acceptance is that test green plus the census pin it lowers.
   `p41-gate-admin-paths`, 2026-12-06). From registration the down-step and the
   `vectors-068` rollbacks refuse, and no engine older than stage B may start against the
   store, the amd64 rollback host included: the way back is the restore point.
-  Engine 0.1.209 carries every P4.1 changeset and none of them acts.
+  Engine 0.1.209 carries every P4.1 changeset. The preparatory ones apply at boot (the CHECKs, triggers, function bodies, the arming table and `source_label`), and no drop acts.
   `NamePathRetired.PRESENT` is false, so the pass registers nothing, and
   `scripts/release-holds.txt` keeps a tag from setting it true until Sam lifts the hold,
   after the cloud deploy's setting is shown on in the running engine. The eleven per-table changesets (step 4) and the two registry-side ones (step 5) carry no hold of their own (Sam, 2026-12-08, "lift
@@ -4445,7 +4445,7 @@ its acceptance is that test green plus the census pin it lowers.
   precondition holds: that table's stamp move `rdr229-stamp-<table>` (the label of a
   move that drives the table, as RDR-246 rule 3 requires) and `rdr229-p41-drop` have
   `completed_at` set, each replacement id index is VALID, and the table's id CHECK is
-  validated. The `catalog_documents`, `document_aspects` and `document_highlights`
+  validated. `document_highlights` and `catalog_documents` have no id CHECK, their names being nullable, and wait on the name-and-id check instead (the name is empty exactly where the id is NULL, validated); `chash_remap` and `reembed_jobs` wait on the same check for their target column. The `catalog_documents`, `document_aspects` and `document_highlights`
   changesets also wait for any incomplete `rdr229-p31-residue-` move,
   `catalog_documents` for `vectors-078-13` (it rewrites a view that reads the name), and
   `reembed_jobs` for `rdr229-reembed-source-model`. Each drops the table's name-from-id
@@ -4453,13 +4453,15 @@ its acceptance is that test green plus the census pin it lowers.
   `canary_query_ring` and `chash_remap` then promote their id twin to the primary key
   under the twin's own name, and `taxonomy_centroids` drops its UNIQUE
   `taxonomy_centroids_cid_uq` and adds the primary key `taxonomy_centroids_pk` on the
-  same columns in one ALTER, a plain `ADD PRIMARY KEY` over 1,339 rows on the larger
-  tenant. `catalog_documents`, a rule 2 table, takes the column drop only.
-  `aspect_extraction_queue` is retired on every install that ran `aspects-005-2`, so its
-  changeset passes at once where the table or its column is absent and does nothing,
-  which records all eleven ids on every install.
-  Step 5 is one registry changeset, `rdr229-p41-step5-catalog_collections` in
-  `vectors-095`, CONTINUE like the others, applied at the same boot after step 4. The
+  same columns in one ALTER, a plain `ADD PRIMARY KEY` over 1,339 rows on the
+  nexus tenant. `catalog_documents`, a rule 2 table, takes the column drop only.
+  `aspect_extraction_queue` was retired by `aspects-005`, and the table is kept only on a
+  store whose queue held rows, so its changeset passes at once where the table or its
+  column is absent and does nothing. It records its own id only; each of the eleven
+  records its own.
+  Step 5 is two changesets in `vectors-095`, applied at the same boot after step 4: the
+  name-lookup functions changeset (below) and the registry changeset,
+  `rdr229-p41-step5-catalog_collections`, CONTINUE like the others. The
   registry changeset waits for the `catalog_collections` stamp move,
   `rdr229-name-key-drop` and `rdr229-p41-drop` to have `completed_at` set, for no
   foreign key to reference the registry's name column (read from `pg_constraint`;
@@ -4521,8 +4523,7 @@ its acceptance is that test green plus the census pin it lowers.
   in the store, are not refused, and a rename keeps its own, wider refusal. The guard
   exists because twelve client sites send a retired row's label back and would reach the
   new live row; the collection ids and client fixes at those sites (option 2) are later
-  hardening that relaxes the guard. After step 5 `superseded_by` on a registry row of
-  the wire is derived from `superseded_by_id`: empty for a live row, the successor's
+  hardening that relaxes the guard. From gate 3, `superseded_by` on a registry row of the wire is derived from `superseded_by_id` (`CollectionIdReads.successor`; the wire-ledger entry `8777703c6c`): empty for a live row, the successor's
   current label for a tombstone, and the fixed marker `retired_no_successor` for a
   tombstone with no live successor (Sam, ask `rdr229-p41-no-successor-label`, option 2).
   Label reuse is not additive on the wire: the list and stats routes can return two rows
@@ -4533,7 +4534,7 @@ its acceptance is that test green plus the census pin it lowers.
   start's own transaction, nothing backfilled), because the cutover deletes the source's
   registry row and `reembed_jobs.source_collection` is a name column the per-table changesets drop; the
   status of a finished job reads it only where the registry has no row for the job's
-  source id. `GET /v1/status` carries a `p41` object, and `nx doctor` an `RDR-229 P4.1`
+  source id. `GET /v1/status` carries a `p41` object under `rdr229_completion`, and `nx doctor` an `RDR-229 P4.1`
   row that says how many changesets waiting on the drop move have not applied and
   whether one restart can apply them.
   Test, run after P4.1's last changeset: P4.1 creates one drop
@@ -5340,4 +5341,4 @@ large, and moved under a ratchet.
 - 2026-12-05: the allow-list round (fix round r1, nexus-p2m1x.34): the worker's finish is no longer "every move whose driving table is empty" but the closed allow-list `EMPTY_STORE_FINISHABLE` plus the leaf-validation prefix, pinned by `DataMoveWorkerNoLibrariesIntegrationTest`; the cause the floor names is observed (rows seen) and never guessed; the lock-timeout message says to restart.
 - 2026-12-05: one role, empty store (Sam's ruling, ask `rdr229-p40-one-role`, option 2, T2 `nexus/sam-ruling-rdr229-p43-orphans-p40-one-role-2026-12-05`; nexus-p2m1x.34): an empty one-role install lifts the floor in boot 1 and a populated one holds, naming `data_move_libraries`. The proof is `StorageProof` (`pg_relation_size(rel, 'main')` summed over the `pg_inherits` tree), not the ruling's "policy or SECURITY DEFINER function": FORCE row security binds the owner, so a definer function owned by `nexus_svc` is filtered like its caller, the engine has no superuser or BYPASSRLS on a BYO database, and a policy for `nexus_svc` would end tenant isolation; the proof reads a size, creates nothing, and meets the ruling's goal. `vectors-087` is edited in place (not on develop) so the walk's function takes the same branch where `nexus.data_move_reads_every_row` is false. The cause rule is "rows seen, or a narrowed read whose heap has blocks", so a store emptied by deletes holds until a vacuum truncates it.
 - 2026-12-05: fix round r2 (nexus-p2m1x.34): the engine's admin variables are `NX_DB_ADMIN_URL`, `NX_DB_ADMIN_USER` and `NX_DB_ADMIN_PASS` (the earlier text said `NX_DB_ADMIN_PASSWORD`); `/v1/telemetry/import` and `/v1/telemetry/import_batch` are refused while the floor is closed (the writers audit named them under "telemetry routes that write collection rows" without their being in `REFUSED_PREFIXES`); the per-member table; `StorageProof` answers UNKNOWN for a view and for a tree deeper than it reads; the worker's emptiness probe runs under `lock_timeout` 5 s and `statement_timeout` 60 s, as the walk's step does (a lock held on the driving table had made it wait with no bound; the r2 probe-error test found it), and puts the session's own bounds back before the finisher runs. No decision changed.
-- 2026-12-10: P4.1's wording matches the shipped changesets (grant 3, nexus-p2m1x.35; reviewed code on develop 4b40cf3c78, released as engine-service-v0.1.209; T2 `nexus/rdr229-p41-wording-amendment-2026-12-10`). The P4.1 step now says what `vectors-088` to `vectors-096` do: the id CHECKs and name-from-id triggers that prepare the drop, the registration conditions and the arm row, the drop move's order (survivors, views, child keys, triggers, the four chunk-family columns, the keys), `nexus.chunks` keeping its id UNIQUE with no primary key (Sam, ask `rdr229-p41-g7-method`, option 1), the eleven per-table changesets and where the centroids' primary key lands, the registry changeset's order and 44 function drops, the name-lookup functions changeset, the label reuse guard (Sam, ask `p41-label-reuse-scope`, option 3), the `retired_no_successor` wire marker, `reembed_jobs.source_label`, and the one hold left, `NamePathRetired.PRESENT`. Row 23's wait now covers P4.1's drop move, a fresh install applies P4.1's changesets in its second boot, and item 10 states the effect on a backup taken before P3.1. No test criterion changed: the `pg_proc` body test and the drop list stay as written, ahead of Phase H.
+- 2026-12-10: P4.1's wording matches the shipped changesets (grant 3, nexus-p2m1x.35; reviewed code on develop 4b40cf3c78, released as engine-service-v0.1.209; T2 `nexus/rdr229-p41-wording-amendment-2026-12-10`). The P4.1 step now says what `vectors-088` to `vectors-096` do: the id CHECKs and name-from-id triggers that prepare the drop, the registration conditions and the arm row, the drop move's order (survivors, views, child keys, triggers, the four chunk-family columns, the keys), `nexus.chunks` keeping its id UNIQUE with no primary key (Sam, ask `rdr229-p41-g7-method`, option 1), the eleven per-table changesets and where the centroids' primary key lands, the registry changeset's order and 44 function drops, the name-lookup functions changeset, the label reuse guard (Sam, ask `p41-label-reuse-scope`, option 3), the `retired_no_successor` wire marker, `reembed_jobs.source_label`, and the one hold left, `NamePathRetired.PRESENT`. Row 23's wait now covers P4.1's drop move, a fresh install applies P4.1's changesets in its second boot, and item 10 states the effect on a backup taken before P3.1. One test line changed: the label-reuse Test now names the shared-tuple clause and its test class, narrowed under Sam's ruling `p41-label-reuse-scope` (option 3). The `pg_proc` body test and the drop list stay as written, ahead of Phase H.
