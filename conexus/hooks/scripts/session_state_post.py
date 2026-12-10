@@ -238,7 +238,7 @@ def _read_counter(pane: str) -> "str | None":
     try:
         done = subprocess.run(
             [tmux, "show", "-p", "-t", pane, "-qv", "@cc_post"],
-            stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=_TMUX_TIMEOUT_S, check=False,
+            stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=_TMUX_TIMEOUT_S, check=False,
         )
     except (OSError, subprocess.SubprocessError):
         return None

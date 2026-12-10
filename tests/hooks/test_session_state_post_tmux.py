@@ -39,7 +39,7 @@ class Tmux:
 
     def run(self, *args: str) -> str:
         env = {k: v for k, v in os.environ.items() if k not in ("TMUX", "TMUX_PANE")}
-        out = subprocess.run(["tmux", "-L", self.socket, *args], env=env, capture_output=True, text=True, timeout=10)
+        out = subprocess.run(["tmux", "-L", self.socket, *args], env=env, capture_output=True, text=True, encoding="utf-8", timeout=10)
         return out.stdout.strip()
 
     def set_post(self, value: int, pane: str | None = None) -> None:
@@ -58,12 +58,12 @@ def tmux(rig: Rig, monkeypatch) -> Iterator[Tmux]:  # noqa: F811
     try:
         shown = subprocess.run(
             ["tmux", "-L", socket, "display", "-p", "#{pane_id}|#{socket_path},#{pid},0"],
-            env=clean, capture_output=True, text=True, check=True, timeout=10,
+            env=clean, capture_output=True, text=True, encoding="utf-8", check=True, timeout=10,
         ).stdout.strip()
         pane, tmux_env = shown.split("|", 1)
         pane2 = subprocess.run(
             ["tmux", "-L", socket, "split-window", "-d", "-P", "-F", "#{pane_id}", "sleep 3600"],
-            env=clean, capture_output=True, text=True, check=True, timeout=10,
+            env=clean, capture_output=True, text=True, encoding="utf-8", check=True, timeout=10,
         ).stdout.strip()
         monkeypatch.setenv("TMUX", tmux_env)
         rig.engine.script = [(503, {}, 0.0)]  # the first attempt fails, so a retry is in question

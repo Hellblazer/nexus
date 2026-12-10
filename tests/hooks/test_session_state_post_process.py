@@ -37,9 +37,9 @@ def reexec_if_needed():
 
 def _copy_scripts(dst: Path, *, enabled: bool, probe_interpreter: bool = False) -> Path:
     shutil.copytree(SCRIPTS, dst, ignore=shutil.ignore_patterns("__pycache__", "routing"))
-    (dst / "_audience.py").write_text(STUB_AUDIENCE.format(on=enabled))
+    (dst / "_audience.py").write_text(STUB_AUDIENCE.format(on=enabled), encoding="utf-8")
     if probe_interpreter:
-        (dst / "_interpreter.py").write_text(STUB_INTERPRETER)
+        (dst / "_interpreter.py").write_text(STUB_INTERPRETER, encoding="utf-8")
     return dst / "session_state_post.py"
 
 
@@ -56,9 +56,9 @@ def test_the_openssl_variables_are_dropped_before_the_first_import(tmp_path: Pat
     probe = tmp_path / "probe.json"
     env = _env(tmp_path, SSP_PROBE=str(probe), SSLKEYLOGFILE="/nonexistent/keys.log", OPENSSL_CONF="/nonexistent/openssl.cnf")
     done = subprocess.run([sys.executable, str(script), "working", "1700000000", "0", "%1", "1", "n"],
-                          env=env, capture_output=True, text=True, timeout=30)
+                          env=env, capture_output=True, text=True, encoding="utf-8", timeout=30)
     assert done.returncode == 0, done.stderr
-    assert json.loads(probe.read_text()) == {"SSLKEYLOGFILE": None, "OPENSSL_CONF": None}, (
+    assert json.loads(probe.read_text(encoding="utf-8")) == {"SSLKEYLOGFILE": None, "OPENSSL_CONF": None}, (
         "_interpreter is the helper's first sibling import; the variables must already be gone"
     )
     assert done.stdout == "" and done.stderr == ""

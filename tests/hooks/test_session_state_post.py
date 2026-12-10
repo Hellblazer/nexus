@@ -145,9 +145,9 @@ def test_the_opt_in_is_the_users_conexus_json_through_audience(rig: Rig, tmp_pat
     (home / ".config" / "nexus").mkdir(parents=True)
     monkeypatch.setattr(_audience, "_ACCOUNT_HOME_OVERRIDE", str(home))
     assert helper._enabled() is False, "no file, no key: off"
-    (home / ".config" / "nexus" / "conexus.json").write_text(json.dumps({"version": 1, "session_state_post": True}))
+    (home / ".config" / "nexus" / "conexus.json").write_text(json.dumps({"version": 1, "session_state_post": True}), encoding="utf-8")
     assert helper._enabled() is True
-    (home / ".config" / "nexus" / "conexus.json").write_text(json.dumps({"version": 1, "session_state_post": "yes"}))
+    (home / ".config" / "nexus" / "conexus.json").write_text(json.dumps({"version": 1, "session_state_post": "yes"}), encoding="utf-8")
     assert helper._enabled() is False
 
 
@@ -201,7 +201,7 @@ def test_an_unresolvable_endpoint_exits_0_with_no_request_and_no_stderr(rig: Rig
 def test_a_credential_issued_for_another_origin_is_refused_with_no_request(rig: Rig, monkeypatch, capfd) -> None:
     monkeypatch.delenv("NX_SERVICE_TOKEN")
     cfg = rig.config_dir / "config.yml"
-    cfg.write_text("credentials:\n  service_url: http://127.0.0.1:1\n  service_token: bound-elsewhere\n")
+    cfg.write_text("credentials:\n  service_url: http://127.0.0.1:1\n  service_token: bound-elsewhere\n", encoding="utf-8")
     os.chmod(cfg, 0o600)
     assert rig.run("working") == 0
     assert rig.engine.requests == [] and capfd.readouterr() == ("", "")
@@ -258,15 +258,15 @@ def test_the_log_directory_is_created_and_a_line_is_appended(rig: Rig, tmp_path,
     monkeypatch.setattr(rig.helper, "_log_path", lambda: str(deep))
     rig.engine.script = [(400, {}, 0.0)]
     assert rig.run("working") == 0
-    assert len(deep.read_text().splitlines()) == 1
+    assert len(deep.read_text(encoding="utf-8").splitlines()) == 1
     rig.engine.script = [(400, {}, 0.0)]
     assert rig.run("working") == 0
-    assert len(deep.read_text().splitlines()) == 2, "appended, not replaced"
+    assert len(deep.read_text(encoding="utf-8").splitlines()) == 2, "appended, not replaced"
 
 
 def test_a_log_that_cannot_be_written_does_not_fail_the_helper(rig: Rig, tmp_path, monkeypatch, capfd) -> None:
     blocker = tmp_path / "file"
-    blocker.write_text("x")
+    blocker.write_text("x", encoding="utf-8")
     monkeypatch.setattr(rig.helper, "_log_path", lambda: str(blocker / "sub" / "x.log"))
     rig.engine.script = [(400, {}, 0.0)]
     assert rig.run("working") == 0
