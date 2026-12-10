@@ -1,0 +1,3 @@
+### Fixed
+
+- **A restore file with a row that names no collection is refused with a named reason before any write (RDR-229 P4.1, nexus-p2m1x.35.3).** A row with no collection id and an empty or NULL collection name, in a table whose id the target requires (`chunks`, `taxonomy_centroids`, the chunk family, the promoted-key tables), was filled with a NULL id and failed mid-load as `23502` or `23514`. The load now ends `failed: restore_blank_collection_name: <table>.<column>: N rows have no collection name ... collection required` and nothing is written. Tables whose id may be NULL (for example `catalog_documents.physical_collection`) still restore a blank name.
