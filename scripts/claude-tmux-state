@@ -95,15 +95,19 @@ fi
 p="${TMUX_PANE:-}"
 get() { tmux show -p -t "$p" -qv "$1" 2>/dev/null; }
 
-# The installed hook is a symlink (~/.local/bin -> the checkout), so resolve our
-# own real path with plain readlink (macOS has no readlink -f) and find the post
-# helper beside it.
-self=$0
-while [ -L "$self" ]; do
-    t=$(readlink "$self")
-    case $t in /*) self=$t ;; *) self=$(dirname "$self")/$t ;; esac
-done
-helper=$(cd "$(dirname "$self")" 2>/dev/null && pwd -P)/../conexus/hooks/scripts/session_state_post.py
+# The post helper's path, found only when a helper is about to start. The
+# installed hook is a symlink (~/.local/bin -> the checkout), so resolve our own
+# real path with plain readlink (macOS has no readlink -f), at most 40 hops so a
+# link cycle cannot hang the hook, and find the helper beside it.
+helper_path() {
+    hp_self=$0 hp_hops=0
+    while [ -L "$hp_self" ] && [ "$hp_hops" -lt 40 ]; do
+        hp_t=$(readlink "$hp_self")
+        case $hp_t in /*) hp_self=$hp_t ;; *) hp_self=$(dirname "$hp_self")/$hp_t ;; esac
+        hp_hops=$((hp_hops + 1))
+    done
+    printf '%s/../conexus/hooks/scripts/session_state_post.py' "$(cd "$(dirname "$hp_self")" 2>/dev/null && pwd -P)"
+}
 
 # The session's name: the first ancestor of this hook with a registry file
 # <CLAUDE_CONFIG_DIR, else ~/.claude>/sessions/<pid>.json. Empty when there is none.
@@ -123,9 +127,11 @@ session_name() {
 
 # post_state <state> <since> <seen 0|1> [ttl]: start the post helper detached, in
 # its own session with stdio on /dev/null so it holds no pipe the harness reads
-# and survives a group kill (nohup does not; macOS has no setsid binary). Spawns
+# and survives a group kill (nohup does not; macOS has no setsid binary; perl
+# does it, else python3). Spawns
 # nothing without the helper file or a session name; @cc_post counts the spawns.
 post_state() {
+    helper=$(helper_path)
     [ -f "$helper" ] || return 0
     ps_name=${post_name:-$(session_name)}
     [ -n "$ps_name" ] || return 0
@@ -133,7 +139,12 @@ post_state() {
     case $ps_n in '' | *[!0-9]*) ps_n=0 ;; esac
     ps_n=$((ps_n + 1))
     tmux set -p -t "$p" @cc_post "$ps_n" 2>/dev/null
-    perl -MPOSIX -e 'POSIX::setsid(); exec @ARGV' python3 "$helper" "$1" "$2" "$3" "$p" "$ps_n" "$ps_name" ${4:+"$4"} </dev/null >/dev/null 2>&1 &
+    if command -v perl >/dev/null 2>&1; then
+        perl -MPOSIX -e 'POSIX::setsid(); exec @ARGV' python3 "$helper" "$1" "$2" "$3" "$p" "$ps_n" "$ps_name" ${4:+"$4"} </dev/null >/dev/null 2>&1 &
+    else
+        # No perl (a minimal image): the same detach from python3, os.setsid then exec.
+        python3 -c 'import os, sys; os.setsid(); os.execvp(sys.argv[1], sys.argv[1:])' python3 "$helper" "$1" "$2" "$3" "$p" "$ps_n" "$ps_name" ${4:+"$4"} </dev/null >/dev/null 2>&1 &
+    fi
 }
 # Keep the jobs still running: a Bash job until its output file ends with the
 # harness's exit or kill line (or the file is gone), an agent until
@@ -189,12 +200,12 @@ if [ "$1" = seen ]; then
     command -v tmux >/dev/null 2>&1 && [ -n "$p" ] || exit 0
     [ "$(get @cc_state)" = waiting ] && [ "$(get @cc_seen)" != 1 ] || exit 0
     tmux set -p -t "$p" @cc_seen 1 2>/dev/null
+    tmux refresh-client -S 2>/dev/null
     since=$(get @cc_since)
     case $since in '' | *[!0-9]*) exit 0 ;; esac
     post_name=$(pane_session_name "$(tmux display -p -t "$p" '#{pane_pid}' 2>/dev/null)")
     [ -n "$post_name" ] || exit 0
     post_state waiting "$since" 1
-    tmux refresh-client -S 2>/dev/null
     exit 0
 fi
 
