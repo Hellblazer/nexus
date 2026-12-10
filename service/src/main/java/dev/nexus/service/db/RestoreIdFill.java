@@ -81,7 +81,10 @@ import static dev.nexus.service.jooq.nexus.Tables.CATALOG_COLLECTIONS;
  * <p><b>Refusal.</b> {@link #refuseOrphans} runs before the first real-table insert, on the stages: a non-null twin that the
  * file's registry does not hold once is {@link #ORPHAN_ID_CODE}, a NULL-twin row with a non-empty name that no registry row
  * of the backup holds is {@link #ORPHAN_CODE}, and one whose name another row of the table carries with a different collection's
- * id is {@link #AMBIGUOUS_CODE}; each names the table and column, the count and an example, and nothing is written.
+ * id is {@link #AMBIGUOUS_CODE}; each names the table and column, the count and an example, and nothing is written. A row with no id
+ * and an empty or NULL name, in a table whose id the target requires (the NOT NULL id of a promoted key, or the CHECK of vectors-088), is
+ * {@link #BLANK_CODE}: the fill would give it a NULL id and the insert would fail mid-load. The rows arrive after the open, so this is
+ * a refusal of the load on the stages ({@code failed: ...}), not of the open's plan, which sees the header only.
  *
  * <p>The quarantine tag {@link QuarantineOrigin#ORIGIN_ID_KEY} of a chunk's metadata: an id the map holds is mapped to the id this
  * restore drew, and any other id is set to JSON null (marked, never removed, and never resolved by the tag's name, which may be
@@ -102,6 +105,13 @@ final class RestoreIdFill {
     /** The stable code at the head of the cross-check refusal: a NULL-twin name that another row of the table carries with another collection's id. */
     static final String AMBIGUOUS_CODE = "restore_ambiguous_collection_name";
 
+    /**
+     * The stable code at the head of the blank-name refusal (RDR-229 P4.1 A3b's rule, "collection required", applied to a restore): a row of a
+     * table whose id column the target requires, whose collection name is empty or NULL and that carries no collection id. The fill would give
+     * it a NULL id, which the NOT NULL column or the CHECK (id IS NOT NULL) refuses mid-load (23502, 23514).
+     */
+    static final String BLANK_CODE = "restore_blank_collection_name";
+
     /** The registry stage's columns that keep the file's own {@code collection_id} and {@code superseded_by_id}. */
     static final String SRC_ID = "src_collection_id";
     /** A session temp table of one restore: the file's registry labels to the ids the restore drew (see {@link #refillOriginTag}). */
@@ -117,6 +127,7 @@ final class RestoreIdFill {
     private static final String REGISTRY = "catalog_collections";
     private static final String CHUNKS = "chunks";
     private static final String LIST = "/db/rdr229/p31-checks.tsv";
+    private static final String IDNN_LIST = "/db/rdr229/p41-idnn-checks.tsv";
 
     /** The session's temp table of the relabel: the backup's minted-form label and the label of the row's new id. */
     private static final String RELABEL = "nx_imp_relabel";
@@ -136,7 +147,43 @@ final class RestoreIdFill {
      */
     private static final Map<String, List<Pair>> ALL_PAIRS = Map.copyOf(readPairs(false));
 
+    /**
+     * {@code table.id_column} of every id the expand's lists put a NOT NULL guard on: the {@code NOT_NULL} rows of {@link #LIST} (chunks,
+     * taxonomy_centroids) and of {@link #IDNN_LIST} (vectors-088's CHECKs). An id the target's own column forbids NULL for is added at the
+     * refusal ({@link #idRequired}), so a promoted key counts whether or not a list names it.
+     */
+    private static final Set<String> REQUIRED_IDS = readRequiredIds();
+
     private RestoreIdFill() {
+    }
+
+    private static Set<String> readRequiredIds() {
+        Set<String> out = new LinkedHashSet<>();
+        for (String list : List.of(LIST, IDNN_LIST)) {
+            try (InputStream in = RestoreIdFill.class.getResourceAsStream(list)) {
+                if (in == null) throw new IllegalStateException("the expand's list " + list + " is not on the classpath");
+                BufferedReader r = new BufferedReader(new InputStreamReader(in, StandardCharsets.UTF_8));
+                for (String line = r.readLine(); line != null; line = r.readLine()) {
+                    if (line.isBlank() || line.startsWith("#") || line.startsWith("table\t")) continue;
+                    String[] f = line.split("\t");
+                    if (f.length == 5 && "NOT_NULL".equals(f[4])) out.add(f[0] + "." + f[2]);
+                }
+            } catch (IOException e) {
+                throw new IllegalStateException("could not read " + list, e);
+            }
+        }
+        return Set.copyOf(out);
+    }
+
+    /** Whether the target refuses a NULL {@code idColumn} of {@code table}: a listed NOT NULL CHECK, or the column itself NOT NULL (a promoted key). */
+    private static boolean idRequired(DSLContext ctx, ExportTable table, String idColumn) {
+        if (REQUIRED_IDS.contains(table.name() + "." + idColumn)) return true;
+        Table<?> columns = DSL.table(DSL.name("information_schema", "columns"));
+        return ctx.fetchExists(DSL.selectOne().from(columns)
+            .where(DSL.field(DSL.name("table_schema"), SQLDataType.VARCHAR).eq(table.schema()))
+            .and(DSL.field(DSL.name("table_name"), SQLDataType.VARCHAR).eq(table.table()))
+            .and(DSL.field(DSL.name("column_name"), SQLDataType.VARCHAR).eq(idColumn))
+            .and(DSL.field(DSL.name("is_nullable"), SQLDataType.VARCHAR).eq("NO")));
     }
 
     private static Map<String, List<Pair>> readPairs(boolean exportableOnly) {
@@ -207,6 +254,7 @@ final class RestoreIdFill {
         List<String> byName = new ArrayList<>();
         List<String> byId = new ArrayList<>();
         List<String> ambiguous = new ArrayList<>();
+        List<String> blank = new ArrayList<>();
         for (ExportTable e : TenantExport.TABLES) {
             TablePlan tp = plan.get(e.name());
             Stage st = stages.get(e.name());
@@ -218,6 +266,17 @@ final class RestoreIdFill {
                 if (!hasName && !hasId) continue;
                 Table<?> rows = TenantImportStaging.stageTable(st).as("s");
                 Field<Long> twin = DSL.field(DSL.name("s", p.idColumn()), SQLDataType.BIGINT);
+                if (idRequired(ctx, e, p.idColumn())) {
+                    // a row with no collection id whose name is empty or NULL: the fill (by name) gives it a NULL id, which the target refuses
+                    Field<String> blankName = DSL.field(DSL.name("s", p.nameColumn()), SQLDataType.VARCHAR);
+                    Condition noName = hasName ? blankName.isNull().or(blankName.eq("")) : DSL.trueCondition();
+                    Condition unnamed = hasId ? noName.and(twin.isNull()) : noName;
+                    int n = ctx.fetchCount(rows, unnamed);
+                    if (n > 0) {
+                        blank.add(e.name() + "." + p.nameColumn() + ": " + n + (n == 1 ? " row has" : " rows have")
+                            + " no collection name (empty or NULL) and no collection id");
+                    }
+                }
                 if (hasId) {
                     Condition orphan = twin.isNotNull();
                     if (registryHasIds) {
@@ -280,6 +339,10 @@ final class RestoreIdFill {
         if (!ambiguous.isEmpty()) {
             parts.add(AMBIGUOUS_CODE + ": " + String.join("; ", ambiguous)
                 + "; the backup contradicts itself about which collection the name means");
+        }
+        if (!blank.isEmpty()) {
+            parts.add(BLANK_CODE + ": " + String.join("; ", blank)
+                + "; collection required: a restored row of these tables must name a collection, and the target refuses a row with no collection id");
         }
         if (!parts.isEmpty()) throw new LoadFailedException(String.join("; ", parts));
     }
