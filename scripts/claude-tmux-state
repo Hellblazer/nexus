@@ -20,6 +20,8 @@
 #   hold     by hand           the session waits on something other than Sam
 #   need     by hand           a blocking ask waits on Sam: Stop shows needs (red)
 #   clear    SessionEnd        forget the state
+#   seen     pane-focus-in     seen <pane id>: a waiting, unseen pane becomes seen
+#                              and the post helper runs again with seen true
 # Pane options: @cc_state, @cc_since (epoch seconds), @cc_bg (turn flag),
 # @cc_cmd (the pane's foreground command while Claude ran, for the dead-session
 # check in ~/.tmux.conf and claude-tmux-next), @cc_seen (1 once Sam has
@@ -64,7 +66,7 @@ osc_kind() {
     case "$1" in permission_prompt) echo permission ;; *) echo ;; esac
 }
 
-if [ -z "${TMUX_PANE:-}" ] || ! command -v tmux >/dev/null 2>&1; then
+if [ "${1:-}" != seen ] && { [ -z "${TMUX_PANE:-}" ] || ! command -v tmux >/dev/null 2>&1; }; then
     # No tmux: only the OSC 7501 report, from the hook alone.
     # hold and need are run by hand, not by a hook: never read their stdin,
     # which a caller (a Claude Bash call) can hold open forever (2026-11-12:
@@ -90,7 +92,7 @@ if [ -z "${TMUX_PANE:-}" ] || ! command -v tmux >/dev/null 2>&1; then
     exit 0
 fi
 
-p="$TMUX_PANE"
+p="${TMUX_PANE:-}"
 get() { tmux show -p -t "$p" -qv "$1" 2>/dev/null; }
 
 # The installed hook is a symlink (~/.local/bin -> the checkout), so resolve our
@@ -125,7 +127,7 @@ session_name() {
 # nothing without the helper file or a session name; @cc_post counts the spawns.
 post_state() {
     [ -f "$helper" ] || return 0
-    ps_name=$(session_name)
+    ps_name=${post_name:-$(session_name)}
     [ -n "$ps_name" ] || return 0
     ps_n=$(get @cc_post)
     case $ps_n in '' | *[!0-9]*) ps_n=0 ;; esac
@@ -154,6 +156,47 @@ prune() {
     done
     printf '%s' "$out"
 }
+
+# The session's name from the pane downward: the focus hook has no ancestor of
+# the session to walk up from, so walk the pane's process tree (the pane's own
+# process first, then its children, level by level, six levels at most) to the
+# first pid with a registry file.
+pane_session_name() {
+    pn_level=$1 pn_depth=0
+    while [ -n "$pn_level" ] && [ "$pn_depth" -lt 6 ]; do
+        pn_next=
+        for pn_pid in $pn_level; do
+            if [ -f "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/sessions/$pn_pid.json" ]; then
+                jq -r '.name // ""' "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/sessions/$pn_pid.json" 2>/dev/null
+                return 0
+            fi
+            pn_next="$pn_next $(pgrep -P "$pn_pid" 2>/dev/null | tr '\n' ' ')"
+        done
+        # shellcheck disable=SC2086  # word splitting trims the list
+        set -- $pn_next
+        pn_level="$*"
+        pn_depth=$((pn_depth + 1))
+    done
+}
+
+# seen <pane id>: run by the pane-focus-in hook in ~/.tmux.conf, which has no
+# TMUX_PANE and no payload (never read stdin). A waiting pane not yet seen is
+# marked seen and, when the pane's session has a name, posted again with seen
+# true, the pane's @cc_state and @cc_since. The mark is set whether or not a
+# name is found: the tmux dot depends on it.
+if [ "$1" = seen ]; then
+    p=${2:-}
+    command -v tmux >/dev/null 2>&1 && [ -n "$p" ] || exit 0
+    [ "$(get @cc_state)" = waiting ] && [ "$(get @cc_seen)" != 1 ] || exit 0
+    tmux set -p -t "$p" @cc_seen 1 2>/dev/null
+    since=$(get @cc_since)
+    case $since in '' | *[!0-9]*) exit 0 ;; esac
+    post_name=$(pane_session_name "$(tmux display -p -t "$p" '#{pane_pid}' 2>/dev/null)")
+    [ -n "$post_name" ] || exit 0
+    post_state waiting "$since" 1
+    tmux refresh-client -S 2>/dev/null
+    exit 0
+fi
 
 state="$1"
 case "$state" in

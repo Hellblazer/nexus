@@ -1,0 +1,3 @@
+### Added
+
+- **`claude-tmux-state seen <pane id>` posts a focused pane's state as seen (RDR-265).** The arm is for a tmux `pane-focus-in` hook. When the given pane is `waiting` and not yet seen, it sets `@cc_seen` to 1 and starts the session-state post helper again with `seen` true, the pane's `@cc_state` and `@cc_since`, and a `@cc_post` counter one higher. It finds the session's name by walking the pane's process tree down to the first pid with a registry file; with no name it still sets `@cc_seen` and starts nothing. A second focus, and a pane in any other state, change nothing. The arm never reads stdin and always exits 0. The `~/.tmux.conf` hook line is a separate change (nexus-9hs8z.8).
