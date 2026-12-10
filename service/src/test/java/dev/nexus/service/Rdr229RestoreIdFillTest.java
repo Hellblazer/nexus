@@ -293,6 +293,45 @@ class Rdr229RestoreIdFillTest {
         assertBlankRefusedNothingWritten(chunks, tenant, end);
     }
 
+    /** The file with a registry id on every registry row (distinct, the file's own), and a NULL collection_id column on chunks. */
+    private static ImportTestEnv.BackupFile withRegistryIdsAndNullChunkIds() throws IOException {
+        ImportTestEnv.BackupFile f = fixture().withColumn("catalog_collections", "collection_id", "bigint", null);
+        int idAt = f.columnIndex("catalog_collections", "collection_id");
+        long[] next = {1000};
+        return editRows(f, "catalog_collections", rows -> rows.stream().map(r -> withField(r, idAt, bigint(next[0]++))).toList())
+            .withColumn("chunks", "collection_id", "bigint", null).seal();
+    }
+
+    @Test
+    void aBlankNameWithAValidRegistryCollectionIdRestoresAndOneWithANullIdIsRefused() throws Exception {
+        ImportTestEnv.BackupFile file = withRegistryIdsAndNullChunkIds();
+        int nameAt = file.columnIndex("chunks", "collection");
+        int idAt = file.columnIndex("chunks", "collection_id");
+        BinaryCopyTestSupport.Row first = allRows(file, "chunks").get(0);
+        String name = fieldText(first, nameAt);
+        int registryNameAt = file.columnIndex("catalog_collections", "name");
+        int registryIdAt = file.columnIndex("catalog_collections", "collection_id");
+        byte[] registryId = allRows(file, "catalog_collections").stream()
+            .filter(r -> name.equals(fieldText(r, registryNameAt))).map(r -> r.fields().get(registryIdAt)).findFirst().orElseThrow();
+        Site chunks = new Site("chunks", "collection", "collection_id");
+
+        int[] edited = {0};
+        ImportTestEnv.BackupFile withId = editRows(file, "chunks", rows -> rows.stream()
+            .map(r -> edited[0]++ == 0 ? withField(withField(r, nameAt, utf8("")), idAt, registryId) : r).toList());
+        String restored = "t-p35-3-id-arm-ok";
+        JsonNode end = env.restore(env.newTenant(restored), withId);
+        assertThat(status(end)).as("a blank name with a collection id the registry holds is mapped by id: " + end).isEqualTo("committed");
+        assertThat(num(ctx -> examined(ctx, restored, chunks))).as("the blank-named row took its collection's name")
+            .isEqualTo(file.rows("chunks")).isPositive();
+        assertThat(num(ctx -> wrongIds(ctx, restored, chunks))).isZero();
+
+        int[] again = {0};
+        ImportTestEnv.BackupFile noId = editRows(file, "chunks", rows -> rows.stream()
+            .map(r -> again[0]++ == 0 ? withField(r, nameAt, utf8("")) : r).toList());
+        String refused = "t-p35-3-id-arm-null";
+        assertBlankRefusedNothingWritten(chunks, refused, env.restore(env.newTenant(refused), noId));
+    }
+
     @Test
     void aBlankNameOnATableWhoseIdMayBeNullStillRestores() throws Exception {
         // catalog_documents.physical_collection_id is nullable (anEmptyNameKeepsANullId): the refusal must not widen to it
