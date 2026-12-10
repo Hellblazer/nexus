@@ -204,6 +204,10 @@ class P41PostDropRecompileReportIntegrationTest {
         assertThat(r.executedCalls()).as("non-vacuity: the run-time arm called its functions under every trigram mode").isEqualTo(r.executedFunctions() * TRGM_MODES.size() * 2);
         assertThat(r.controlOk()).as("the _by_id twins ran under every mode: the run-time arm's arguments reach the EXECUTE").isEqualTo(r.controlCalls());
         assertThat(r.controlCalls()).as("non-vacuity: the control ran").isPositive();
+        // non-vacuity of the detection itself (review round 1): a drop that removed nothing, or a probe that reports nothing, would pass the ceiling below
+        // with zero failures; the real drop breaks name-kept functions in both arms, so each arm must report at least one
+        assertThat(r.failures()).as("non-vacuity: the recompile arm detected a function the real drop breaks").anyMatch(f -> f.arm().equals("recompiled"));
+        assertThat(r.failures()).as("non-vacuity: the run-time arm detected a function the real drop breaks").anyMatch(f -> f.arm().equals("executed"));
         // rule (h) report mode: unallowanced / undispositioned rows are printed above, not failed; the alarm line is the count of failing functions
         assertThat(r.failures().size()).as("failing functions above the alarm line of " + ALARM_LINE + " (RDR-258 rule (h); only Sam moves it)").isLessThanOrEqualTo(ALARM_LINE);
     }
