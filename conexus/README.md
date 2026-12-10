@@ -71,10 +71,11 @@ story.
 
 ### Pick your entry point
 
-New to Nexus? Follow [Getting started](https://hellblazer.github.io/nexus/getting-started.html) instead — it walks these in order, with what you'll see at each step. This table is a lookup once you already know your way around.
+New to Nexus? Follow [Getting started](https://hellblazer.github.io/nexus/getting-started.html) instead — it walks these in order, with what you'll see at each step. To learn by doing, paste [the prompt at the top of Getting started](https://hellblazer.github.io/nexus/getting-started.html#paste-prompt) into Claude Code. This table is a lookup once you already know your way around.
 
 | Goal | Start here |
 |------|-----------|
+| Learn Nexus one lesson at a time | `/conexus:tutorial` |
 | Explore an unfamiliar codebase | `/conexus:analyze-code` |
 | Plan a feature or component | `/conexus:brainstorming-gate` → `/conexus:create-plan` |
 | Debug a failure | `/conexus:debug` (after 2–3 failed attempts) |
