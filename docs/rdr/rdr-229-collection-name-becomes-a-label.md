@@ -4299,7 +4299,12 @@ its acceptance is that test green plus the census pin it lowers.
   the 15 tables with a name column a BEFORE INSERT OR UPDATE trigger that sets the name
   from the registry by id, so a Java writer writes the id alone and the name column,
   while it exists, still holds the label; each trigger goes with its column, so a writer
-  that never names the column meets no 42703 on either side of the drop. `vectors-089`
+  that never names the column meets no 42703 on either side of the drop. Each
+  `vectors-090` changeset waits at most 5 s (`lock_timeout`) for its table's lock; the boot
+  ends the engine's own index builds before it migrates, and a timeout exits the boot, which
+  the next boot resumes (measured, T2 nexus `rdr229-p41-vectors090-cic-lock-measurement-2026-12-10`).
+  Operator note: do not hand-run `CREATE INDEX CONCURRENTLY` on a table with a name column
+  during an engine upgrade (Sam, option 1 on ask `p2m1x-35-1-fork`, nexus-p2m1x.35.1). `vectors-089`
   lets `partition_ensure_leaf` find an id key that is a PRIMARY KEY as well as a UNIQUE
   (`contype IN ('u', 'p')`, as `LeafIndexCatalog` reads it), so a leaf made after the
   centroids' key is promoted gets no second unique index. `vectors-092` makes
@@ -4537,7 +4542,8 @@ its acceptance is that test green plus the census pin it lowers.
   source id. `GET /v1/status` carries a `p41` object under `rdr229_completion`, and `nx doctor` an `RDR-229 P4.1`
   row that says how many changesets waiting on the drop move have not applied and
   whether one restart can apply them.
-  Test, run after P4.1's last changeset: P4.1 creates one drop
+  Test, run after P4.1's last changeset (the target; what ships reports and
+  fails on nothing, see the end of this paragraph): P4.1 creates one drop
   list, a list of table-qualified columns that its changesets, its drop
   move's `on_complete` and this test read. The test reads the body (`prosrc`) of every function in
   schema `nexus` from `pg_proc` and fails when a body references a column
@@ -4549,7 +4555,13 @@ its acceptance is that test green plus the census pin it lowers.
   list only once the registry changeset has run. The test also fails
   unless every function of the dispositions tsv outside its `name-kept`
   and `no-caller` rows was examined (linda 2026-11-23 and 2026-11-24; T2
-  `229-research-322`, `229-research-323`, `229-research-325`). UNIQUE `(tenant_id,
+  `229-research-322`, `229-research-323`, `229-research-325`). The test ships in
+  report mode (Sam, 2026-12-10, ask `rdr229-pgproc-test-criterion`):
+  `Rdr229P41Step4FullWalkIntegrationTest` scans `pg_proc` with `REPORT_MODE`
+  true (house rule h), prints what it finds against the readers dispositioned in
+  `p41-step4-function-readers.tsv`, and fails on neither a new nor a stale row.
+  The failing body check described above is Phase H's work (c2adfeb96d).
+  UNIQUE `(tenant_id,
   collection_id, embedding_model)` stays: the RDR-225 composite depends on
   it, and PostgreSQL drops such a constraint only with CASCADE (item 6; T2
   `229-research-44`).
@@ -5342,3 +5354,5 @@ large, and moved under a ratchet.
 - 2026-12-05: one role, empty store (Sam's ruling, ask `rdr229-p40-one-role`, option 2, T2 `nexus/sam-ruling-rdr229-p43-orphans-p40-one-role-2026-12-05`; nexus-p2m1x.34): an empty one-role install lifts the floor in boot 1 and a populated one holds, naming `data_move_libraries`. The proof is `StorageProof` (`pg_relation_size(rel, 'main')` summed over the `pg_inherits` tree), not the ruling's "policy or SECURITY DEFINER function": FORCE row security binds the owner, so a definer function owned by `nexus_svc` is filtered like its caller, the engine has no superuser or BYPASSRLS on a BYO database, and a policy for `nexus_svc` would end tenant isolation; the proof reads a size, creates nothing, and meets the ruling's goal. `vectors-087` is edited in place (not on develop) so the walk's function takes the same branch where `nexus.data_move_reads_every_row` is false. The cause rule is "rows seen, or a narrowed read whose heap has blocks", so a store emptied by deletes holds until a vacuum truncates it.
 - 2026-12-05: fix round r2 (nexus-p2m1x.34): the engine's admin variables are `NX_DB_ADMIN_URL`, `NX_DB_ADMIN_USER` and `NX_DB_ADMIN_PASS` (the earlier text said `NX_DB_ADMIN_PASSWORD`); `/v1/telemetry/import` and `/v1/telemetry/import_batch` are refused while the floor is closed (the writers audit named them under "telemetry routes that write collection rows" without their being in `REFUSED_PREFIXES`); the per-member table; `StorageProof` answers UNKNOWN for a view and for a tree deeper than it reads; the worker's emptiness probe runs under `lock_timeout` 5 s and `statement_timeout` 60 s, as the walk's step does (a lock held on the driving table had made it wait with no bound; the r2 probe-error test found it), and puts the session's own bounds back before the finisher runs. No decision changed.
 - 2026-12-10: P4.1's wording matches the shipped changesets (grant 3, nexus-p2m1x.35; reviewed code on develop 4b40cf3c78, released as engine-service-v0.1.209; T2 `nexus/rdr229-p41-wording-amendment-2026-12-10`). The P4.1 step now says what `vectors-088` to `vectors-096` do: the id CHECKs and name-from-id triggers that prepare the drop, the registration conditions and the arm row, the drop move's order (survivors, views, child keys, triggers, the four chunk-family columns, the keys), `nexus.chunks` keeping its id UNIQUE with no primary key (Sam, ask `rdr229-p41-g7-method`, option 1), the eleven per-table changesets and where the centroids' primary key lands, the registry changeset's order and 44 function drops, the name-lookup functions changeset, the label reuse guard (Sam, ask `p41-label-reuse-scope`, option 3), the `retired_no_successor` wire marker, `reembed_jobs.source_label`, and the one hold left, `NamePathRetired.PRESENT`. Row 23's wait now covers P4.1's drop move, a fresh install applies P4.1's changesets in its second boot, and item 10 states the effect on a backup taken before P3.1. One test line changed: the label-reuse Test now names the shared-tuple clause and its test class, narrowed under Sam's ruling `p41-label-reuse-scope` (option 3). The `pg_proc` body test and the drop list stay as written, ahead of Phase H.
+- 2026-12-10: the P4.1 pg_proc body test is stated as shipped, in report mode, with the failing check left to Phase H (Sam, option 1 on ask `rdr229-pgproc-test-criterion`; nexus-p2m1x.35).
+- 2026-12-10: `vectors-090`'s lock bound and an operator note against a hand-run `CREATE INDEX CONCURRENTLY` during an upgrade (Sam, option 1 on ask `p2m1x-35-1-fork`; nexus-p2m1x.35.1).
