@@ -891,7 +891,9 @@ public final class TupleRepository {
      *   <li><b>available</b> (outcome {@link OutOutcome#REPLACED}): {@code claim_state} is NULL, so no
      *       holder is named. The body and dims are replaced and nothing else moves. Attempts and
      *       {@code available_at} are kept: a pending retry's backoff is worker state, and a bulk re-index
-     *       must not defeat it. {@code dirty} stays false.</li>
+     *       must not defeat it. {@code dirty} stays false. On a {@code replace_restarts_clock} template
+     *       (RDR-265, bead nexus-9hs8z.2) {@link ReplaceClockRestart} also restarts {@code created_at} and
+     *       {@code expires_at} from one {@code clock_timestamp()}; on any other template they stay.</li>
      *   <li><b>claimed</b>, live lease or lapsed (outcome {@link OutOutcome#DIRTIED}; nexus-7h2jj, extending
      *       nexus-7rwaj): {@code claim_state = 'claimed'} with the holder and {@code claim_id} still set,
      *       whatever {@code lease_until} says. A lease that has passed but was not yet released by the
@@ -1039,6 +1041,9 @@ public final class TupleRepository {
             update.set(TUPLES.DIRTY, true);
         }
         update.where(TUPLES.ID.eq(id).and(TUPLES.TENANT_ID.eq(tenant))).execute();
+        if (!claimed && p.template().replaceRestartsClock()) {
+            ReplaceClockRestart.apply(ctx, tenant, id, p.ttlInterval());   // RDR-265: retention runs from this replace
+        }
         maintainTenant(ctx, tenant);
         return claimed ? OutOutcome.DIRTIED : OutOutcome.REPLACED;
     }
