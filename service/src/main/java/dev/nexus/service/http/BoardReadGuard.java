@@ -30,9 +30,10 @@ import java.util.Set;
  * </ul>
  *
  * <p>RDR-264 Step 5 adds the two tuple routes {@code POST /v1/tuples/rd} and {@code /wait}, for the subspaces of
- * {@link #ADMITTED_SUBSPACES} only: the two notice subspaces and, since RDR-265 Step 3, {@code session/state}. The route is judged by {@link #admitsRequest} (what {@code AuthFilter} calls) and the
- * body by {@link #admitsTupleBody} ({@code TupleHandler}, which reads it); {@link #admits} stays the memory routes' predicate,
- * so {@code MemoryHandler}'s own re-check is not widened.
+ * {@link #ADMITTED_SUBSPACES} only: the two notice subspaces and, since RDR-265 Step 3, {@code session/state}. The
+ * route is judged by {@link #admitsRequest} (what {@code AuthFilter} calls) and the body by {@link #admitsTupleBody}
+ * ({@code TupleHandler}, which reads it); {@link #admits} stays the memory routes' predicate, so
+ * {@code MemoryHandler}'s own re-check is not widened.
  */
 final class BoardReadGuard {
 

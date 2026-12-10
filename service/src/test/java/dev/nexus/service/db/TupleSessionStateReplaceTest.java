@@ -218,6 +218,70 @@ class TupleSessionStateReplaceTest {
                 .isAfter(aged.expiresAt().plusHours(40));
     }
 
+    // ── 3b: the stamp is clock_timestamp(), not the transaction's start stamp ─
+
+    /**
+     * A second connection holds the row's lock, the replace starts and blocks on its row select, and the lock is
+     * released 300 ms after the replace is seen waiting. The replace's transaction began before that wait, so a
+     * stamp from {@code now()} (the transaction start) is earlier than the instant the wait was seen; a stamp from
+     * {@code clock_timestamp()} is taken after the release, at least 250 ms later. The instant is read from the
+     * database's own clock, so the JVM and the container cannot disagree about it.
+     */
+    @Test
+    void liveReplace_stampsFromTheStatementClock_notTheTransactionStart() throws Exception {
+        String tenant = freshTenant();
+        var first = post(tenant, "s3b", "working", null);
+
+        OffsetDateTime seenWaiting;
+        CompletableFuture<TupleRepository.OutResult> replace;
+        try (Connection holder = pg.createConnection("")) {
+            holder.setAutoCommit(false);
+            try (var lock = holder.prepareStatement(
+                    "select 1 from nexus.tuples where tenant_id = ? and id = ? for update")) {
+                lock.setString(1, tenant);
+                lock.setBytes(2, first.id());
+                try (var rs = lock.executeQuery()) {
+                    assertThat(rs.next()).as("the holder locked the row").isTrue();
+                }
+            }
+            replace = CompletableFuture.supplyAsync(() -> post(tenant, "s3b", "waiting", null));
+            seenWaiting = awaitBlockedOnTheRowLock();
+            Thread.sleep(300);
+            assertThat(replace.isDone()).as("the replace is still blocked behind the holder's lock").isFalse();
+            holder.commit();
+        }
+
+        assertThat(replace.get(15, TimeUnit.SECONDS).outcome()).isEqualTo(REPLACED);
+        Clock after = clock(tenant, first.id());
+        assertThat(Duration.between(seenWaiting, after.createdAt()))
+                .as("created_at was taken after the lock was released, not at the transaction's start")
+                .isGreaterThanOrEqualTo(Duration.ofMillis(250));
+        assertThat(Duration.between(after.createdAt(), after.expiresAt())).isEqualTo(Duration.ofSeconds(RETENTION_S));
+    }
+
+    /**
+     * Polls pg_stat_activity until a backend waits on a lock, then returns the database clock at that moment. It
+     * polls on its own autocommit connection: inside the holder's open transaction pg_stat_activity is a snapshot
+     * taken at the first read, and the wait would never show.
+     */
+    private OffsetDateTime awaitBlockedOnTheRowLock() throws Exception {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(15);
+        try (Connection poll = pg.createConnection("");
+             var q = poll.prepareStatement(
+                "select clock_timestamp() from pg_stat_activity where wait_event_type = 'Lock' "
+                        + "and state = 'active' and pid <> pg_backend_pid() and query ilike '%for update%'")) {
+            while (System.nanoTime() < deadline) {
+                try (var rs = q.executeQuery()) {
+                    if (rs.next()) {
+                        return rs.getObject(1, OffsetDateTime.class);
+                    }
+                }
+                Thread.sleep(20);
+            }
+        }
+        throw new AssertionError("no backend was seen waiting on the row lock within 15 seconds");
+    }
+
     // ── 4: the caller's ttl_seconds wins over the retention ─────────────────
 
     @Test
