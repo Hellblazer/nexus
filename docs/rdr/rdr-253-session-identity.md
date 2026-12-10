@@ -95,6 +95,18 @@ every bead is claimed as the git user, so nothing records which session owns
 it (I-42). A restart round leaves two holders of a name for 300 seconds
 (I-22).
 
+What shipped for this gap (checked against the repository on 2026-12-10):
+`nx identity alive` and `nx identity may-stop` exist, and the restart script's
+readiness check reads the seat's registered work rows through `nx identity work
+list` and is enforced by code. The worktree check is not enforced by code: it is
+a step in the `finishing-branch` skill (`conexus/skills/finishing-branch/SKILL.md`,
+line 84) and in `docs/agents/worktrees.md` (line 22), which tell a session to run
+`may-stop` before it removes a worktree, and a session that skips the step is not
+stopped. No tmux cleanup path in the repository needs a liveness check: every
+`kill-server` in the repository is a test's own server on a private socket
+(survey in the notes of nexus-hczdo.1.9), and `scripts/claude-tmux-state` creates
+and stops no server and has no identity registrar. Beads stay out (below).
+
 #### Gap 5: Writes carry no trustworthy attribution
 
 Only the MCP server holds a session token; hooks, every Bash child (every
@@ -104,6 +116,12 @@ session token for any session id (`SessionTokenHandler.java:97-118`), so the
 stamp means "presented a token for this id". Incidents: reply squatting and
 forged `from` verified on develop (nexus-b747g); RDR-252's push records would
 all be unstamped (`nexus_rdr/252-fix-check-cee51c460fc1`).
+
+This gap is closed against a confused session only. A holder of the data
+credential can still take or evict a held identity, and can get around the seat
+cap; the engine holds no scratch cap and does not fence `identity/<id>` notes.
+Sam accepted these four residuals permanently at the close (see Scope
+Verification).
 
 ## Relationship to Prior RDRs
 
@@ -134,7 +152,7 @@ all be unstamped (`nexus_rdr/252-fix-check-cee51c460fc1`).
 
 Sessions are long-lived and many. A seat such as `marginalia` carries work
 across days: a board entry, worktrees, beads, mail, asks, background runs.
-Today that continuity exists only as convention (keep the board's `session:`
+Before this RDR that continuity existed only as convention (keep the board's `session:`
 line current, name sessions with `-n`, choose your own name and check it is
 free) and breaks whenever a convention is missed. Sam reads the board and
 answers asks by seat name; peers address each other by seat name; the code
@@ -149,9 +167,11 @@ addresses by session id.
   `session_id` and a `source` (startup, resume, clear, compact) on stdin; the
   registry file `~/.claude/sessions/<pid>.json` records id, name, pane and a
   process start time, and is deleted on exit (research 2).
-- nexus: the MCP server mints a session token at start (`core.py:951`) and
-  keeps a 60-second `directory/<name>` heartbeat (`subscriptions.py`); a
-  four-tier resolver picks a session id (`session.py:121-203`); hooks write
+- nexus, as it stood when this RDR was written (Phase 2 retired the
+  `directory/<name>` heartbeat, the four-tier resolver and the `current_session`
+  file): the MCP server minted a session token at start (`core.py:951`) and
+  kept a 60-second `directory/<name>` heartbeat (`subscriptions.py`); a
+  four-tier resolver picked a session id (`session.py:121-203`); hooks wrote
   `current_session`, session markers and T1 handoff markers.
 - The engine: tokens map to a tenant and, for session tokens, a session id;
   `sender_session` is stamped only for a minted session token
@@ -202,10 +222,11 @@ code (research 3); lane D, outside systems (research 4).
 
 ### Critical Assumptions
 
-- [x] On `/clear`, the SessionStart hook can tie the new session id to the
+- [partly] On `/clear`, the SessionStart hook can tie the new session id to the
   prior binding by process continuity (the same Claude pid and process start
-  time as the current binding). **Status**: Verified by spike
-  (`nexus_rdr/253-research-5`): the `clear` hook ran under the same Claude
+  time as the current binding). **Status**: Verified for `/clear` only, by spike
+  (`nexus_rdr/253-research-5`); not confirmed for an in-process `/resume`: the
+  `clear` hook ran under the same Claude
   pid and start time, its payload carried the new id with `source: clear`,
   and the registry file already held the new id with pid, `procStart`, pane
   and name unchanged. A `/resume` in a new process kept the session id
@@ -219,7 +240,12 @@ code (research 3); lane D, outside systems (research 4).
   conversation. The hook waits up to 5 seconds for a registry entry whose
   `sessionId` is the payload's, so if the registry lags at a `/resume` the
   hook binds nothing at that `/resume` and writes a pending file (see
-  Binding).
+  Binding). A search of T2 and the bead notes on 2026-12-10 found no later
+  observation of an in-process `/resume`, so the assumption stays partly
+  verified at the close. The fallback is graceful: with no bind the session runs
+  unbound, the pending file records what the hook saw, and the MCP server binds
+  from it on a heartbeat once the registry file exists; no write is lost, and an
+  unbound session is told so.
 - [x] Every Bash child of a session carries the current session id in
   `CLAUDE_CODE_SESSION_ID`. **Status**: Verified by binary read and observed
   in a subagent's environment (research 2, row 2).
@@ -241,7 +267,9 @@ code (research 3); lane D, outside systems (research 4).
   bridge carries the session id to that server. Not yet observed: a Desktop
   session whose hook times out waiting for its registry file and is bound
   later from the pending file (see Binding). That path is written and tested
-  against stand-ins only.
+  against stand-ins only; the pending bind has never run on a real Desktop
+  session. If it fails, the Desktop seat simply stays unbound and its writes
+  stay unattested labels, as above.
 
 ## Proposed Solution
 
@@ -612,7 +640,7 @@ and deletes the file. The server has no way to show the user anything, so the
 notices of this bind (a held seat, a name mismatch) are written to its log
 only. The hook deletes any pending file whose process is not running or whose
 start time differs. Until the bind, the session runs unbound and the hook says
-so. Two parts of this are unverified: the pending bind has not been run on a
+so. Two parts of this were unverified when Phase 1 closed and still are at the RDR's close (2026-12-10): the pending bind has not been run on a
 Claude Desktop session, and it is not known whether the registry already holds
 the resumed session id when the hook runs at an in-process `/resume` (confirmed
 for `/clear` only; Critical Assumption 1). If it does not, the hook's wait ends
@@ -688,9 +716,9 @@ take-over) reaches it within a minute even if the marker write failed.
 
 The identity lease (the server's token read, heartbeat, renewal, refresh,
 `fork` row, pending bind and `end`) runs on a thread of its own, started with
-the server's T1 handoff watch. It does not run in the loop that renews
-`directory/<name>`: that loop runs only while a directory lease is armed, and a
-server with no name must still renew its identity. The thread wakes every
+the server's T1 handoff watch. It did not run in the loop that renewed
+`directory/<name>` (retired in Phase 2): that loop ran only while a directory
+lease was armed, and a server with no name must still renew its identity. The thread wakes every
 second and runs a heartbeat when one is due: every second while the server is
 unbound in its first 30 seconds, every 60 seconds after that. Setting
 `NX_IDENTITY_LEASE=0` turns the lease off. A server started by hand, with no
@@ -920,31 +948,36 @@ restart script's promote.
 
 **State owned by the identity (Phase 1).**
 
-- **Threads entry.** The entry carries `identity: <id>` and, through Phase 1,
-  the existing `session: <id>` line too, because `nx ask` answer routing, the
+- **Threads entry.** The entry carries `identity: <id>`. Through Phase 1 it
+  carried the old `session: <id>` line too, because `nx ask` answer routing, the
   console, the due-date hook and auras read it (`nexus_rdr/253-research-8`
-  (f)); Step 5 moves each of those readers to the identity line, and Phase 2
-  drops the `session:` line. It is titled by the seat's live alias (except
+  (f)); Step 5 moved each of those readers to the identity line, and Phase 2
+  dropped the `session:` line (the proof entry had none from 2026-12-04). It is titled by the seat's live alias (except
   after a promote onto a title another entry holds, when it keeps its old
   title) and
   written with `memory_put` under the fencing rule above. The compaction
   checkpoint and Desktop restore find it by identity.
 - **Mailbox and names.** Mail to an identity id goes to `mailbox/<id>`; a
-  name resolves through `alias/<name>`. Phase 1 runs a mixed fleet, since old
-  clients keep running for days, and a live binding does not show whether its
-  client reads `mailbox/<id>`. So a sender resolves `alias/<name>` first and
-  then sends to the session mailbox of the name's single live
-  `directory/<name>` holder; it sends to `mailbox/<id>` only when nobody holds
-  the name, and refuses a name with two holders. A retired alias keeps the
-  7-day notice and the refusal after it. A new client subscribes to both
+  name resolves through `alias/<name>`. Phase 1 ran a mixed fleet, since old
+  clients kept running for days, and a live binding does not show whether its
+  client reads `mailbox/<id>`. So a sender resolved `alias/<name>` first and
+  then sent to the session mailbox of the name's single live
+  `directory/<name>` holder; it sent to `mailbox/<id>` only when nobody held
+  the name, and refused a name with two holders. A retired alias keeps the
+  7-day notice and the refusal after it. A new client subscribed to both
   `mailbox/<id>` and its `mailbox/<session id>` until Phase 2. So in Phase 1
-  named mail goes to the holder's current session mailbox, not an
-  identity-owned mailbox, and does not survive `/clear`, which is no worse
-  than before Step 5; mail sent to the id, or to a name nobody holds, does.
-  The identity mailbox that survives `/clear` follows in a later step (Sam
-  2026-11-19, T2 `nexus/sam-ruling-named-mail-phase1-2026-11-19`: accepted
-  for 8.5). `mailbox_send`'s guard against a session-shaped `from` gets an
-  identity counterpart.
+  named mail went to the holder's current session mailbox, not an
+  identity-owned mailbox, and did not survive `/clear`, which was no worse
+  than before Step 5; mail sent to the id, or to a name nobody held, did.
+  Sam accepted that for 8.5 (2026-11-19, T2
+  `nexus/sam-ruling-named-mail-phase1-2026-11-19`). Phase 2 delivered the
+  identity mailbox that survives `/clear`: client 8.6.0 stopped writing the
+  directory lease and session-addressed mail, and the engine retired the
+  `directory/<name>` template and the `session` value of the mailbox's
+  `address_kind` (which is now `agent` or `identity`). A name resolves through
+  `alias/<name>` to the seat's identity and the mail goes to `mailbox/<id>`; a
+  session id is refused as an address. `mailbox_send`'s guard against a
+  session-shaped `from` has an identity counterpart.
 - **Identity scratch and per-identity T2.** The identity scope holds working
   state that must cross `/clear` and restart but is not worth a permanent
   record; it lives as long as the identity, and is the T1 scope whose
@@ -996,17 +1029,28 @@ restart script's promote.
   Watchers and waits are Bash children of the seat's process and write as the
   seat across `/clear`.
 - **Who reads liveness (Gap 4).** `nx identity alive <seat|pid>` answers from
-  the binding and the holder check. Three consumers move onto it in Phase 1,
-  each reading ownership through the work routes, where a session registers what it
-  owns (`kind=worktree` with the path, `kind=tmux` with the server name, and
-  its running watchers, waits and lab runs, and the agents it dispatches): worktree removal (a worktree is
-  removed only when its owning identity is not alive, not when `ps` misses
-  it); the sandbox and tmux cleanup helpers (a server is stopped only when its
-  owning identity's process is gone, never by name pattern); and the restart
-  round's readiness check in the restart script (a session reports its
-  work rows in state `running`; the rows of a kind that ends with the session, `wait`,
-  `watcher`, `labrun` and `agent`, block ready unless they read stale, and a stale row is
-  listed and never blocks). Bead ownership stays out:
+  the binding and the holder check. A session registers what it owns through the
+  work routes (`kind=worktree` with the path, `kind=tmux` with the server name, and
+  its running watchers, waits and lab runs, and the agents it dispatches). What
+  reads those rows, as shipped (grep of the repository, 2026-12-10):
+  - the restart round's readiness check in the restart script, in code: a
+    session reports its work rows in state `running`; the rows of a kind that
+    ends with the session, `wait`, `watcher`, `labrun` and `agent`, block ready
+    unless they read stale, and a stale row is listed and never blocks;
+  - worktree removal, by instruction and not by code: the verb `nx identity
+    may-stop --kind worktree --ref <path>` exists (`src/nexus/commands/identity_cmd.py`),
+    and the `finishing-branch` skill (`conexus/skills/finishing-branch/SKILL.md`,
+    line 84) and `docs/agents/worktrees.md` (line 22) tell a session to run it
+    before it removes a worktree; the `git-worktrees` skill and
+    `scripts/agent-worktree-preflight.sh` register the worktree. Nothing in code
+    removes a worktree or refuses a removal that skipped the check;
+  - tmux cleanup: no consumer, because none is needed. Every tmux server the
+    repository stops is a test's own, on a private socket, and
+    `scripts/claude-tmux-state` creates and stops no server and has no identity
+    registrar. The `tmux` kind exists in the work routes with no registrar in the
+    repository.
+
+  Bead ownership stays out:
   Sam ruled on 2026-10-03 that bead claims cannot name a session (project
   memory `project_bead_claims_cannot_name_a_session`; incident I-42 in
   `nexus_rdr/253-research-1`), so beads keep the git user and the board names
@@ -1017,12 +1061,12 @@ restart script's promote.
 | Piece | Exists? | Use |
 |---|---|---|
 | Session token, `sender_session` stamp | Yes (JDR-002) | Becomes an identity token carrying identity and generation |
-| MCP 60-second heartbeat thread | Yes (`subscriptions.py`) | Not used for identity: the identity lease runs on its own thread (`mcp/identity_lease.py`), because that loop runs only while a directory lease is armed |
+| MCP 60-second heartbeat thread | Yes (`subscriptions.py`) | Not used for identity: the identity lease runs on its own thread (`mcp/identity_lease.py`), because that loop ran only while a directory lease was armed (the directory lease is retired) |
 | SessionStart hook with `source` | Yes | Binds per the policy table (start, resume, clear, fork) |
 | Restart script with `-n` | Yes | The script makes or keeps the seat first (Approach item 1); a relaunch passes `-n` only for a user-set name and carries `NX_SEAT` for a held seat, and the new start finds the old holder gone; its readiness check reads the identity's work rows (Step 6) |
 | Catalog tumbler allocator | Yes (`catalog/tumbler.py`) | Pattern for the never-reused id counter |
 | T1 handoff marker | Yes (`hooks/__init__.py`, `mcp/core.py`) | Carries the binding to the MCP server; kept |
-| Directory lease, session markers, `current_session` | Yes | Fallbacks in Phase 1, retired in Phase 2 |
+| Directory lease, session markers, `current_session` | Yes | Fallbacks in Phase 1, retired in Phase 2 (the directory lease and `current_session`; the session markers remain in `session_marker.py`) |
 | Identity, alias, binding, session index, membership, background-work records; bind route; four fence checks | No | New, in the engine |
 | Resolver, token file, handover, delegation | No | New, in the client |
 
@@ -1083,7 +1127,7 @@ Self-certifying identifiers, signed binding events, witnesses.
 ### Consequences
 
 - Every surface resolves identity through one function; the four-tier
-  resolver and the `current_session` file go.
+  resolver and the `current_session` file are gone (Phase 2, client 8.6.0).
 - A seat's mail, board entry, scratch, memberships and background work
   survive `/clear`, resume, restart, rename and reboot.
 - A superseded process can no longer write a seat's identity-owned state.
@@ -1107,8 +1151,10 @@ Self-certifying identifiers, signed binding events, witnesses.
 - **Desktop MCP writes are unattested** (Critical Assumption 4): a Desktop
   seat binds through its hook as `unleased`, and its fenced families accept
   tokenless writes to its fenced families as unattested labels.
-- **A mixed fleet strands mail**: senders try the identity mailbox and fall
-  back to the session mailbox, and new receivers read both, until Phase 2.
+- **A mixed fleet strands mail** (a Phase 1 risk, retired with Phase 2): senders
+  tried the identity mailbox and fell back to the session mailbox, and new
+  receivers read both. Phase 2 removed the fallback after every live process
+  was on a client that reads `mailbox/<id>`.
 
 ### Failure Modes
 
@@ -1161,6 +1207,35 @@ session to `gamma`. A `claude -p` child of `alpha` that runs `nx identity
 claim alpha --take-over` is refused.
 
 ### Phase 1 (CLOSED, 2026-11-19; wording amended through 2026-11-21): Identity and the state it owns
+
+The Minimum Viable Validation above was not run as one live run. The gate bead
+(nexus-hczdo.1.11) closed on the evidence it records, which is what ran:
+
+- Checks 1 to 4, 9 and 12 passed in a local sandbox run. Checks 8 and 10 were
+  simulated locally (check 8: the lease process stopped with SIGSTOP past the
+  lapse window and then continued; check 10: the session killed and then
+  `--revive` run, which bound the same identity one generation higher, not
+  literally "generation 3", since check 6 had not moved the seat to 2 in that
+  run).
+- Check 5 passed on the cloud (release-test, client 8.5.1, engine 0.1.197) only
+  through the dispatcher's own primitive, `start_delegation`: the delegate
+  identity's write into its parent's identity scope was refused 403
+  `not_owner`, and its read worked. A raw `claude -p` started by hand from a
+  seat's Bash binds its own ephemeral by design and is not a pass.
+- Check 6 was observed on one real restart (the 8.5.1 restart on 2026-11-19:
+  marginalia's seat went from generation 1 to 2, rows `start` then `resume`,
+  same pid).
+- Checks 7 and 11 had no MVV run. Sam ruled on 2026-11-19 that real-engine
+  journey rows count as their evidence (T2
+  `nexus/sam-ruling-rdr253-phase1-gate-journey-evidence-2026-11-19`: "Close on
+  journey evidence"). Check 7's row is a late `end` at an old generation, refused
+  409, not the mailbox claim refused with `generation_superseded` that the MVV
+  names. Check 11's row is a hook `resume` moving the lease from `alpha` to
+  `gamma`, leaving `alpha` unheld. Both rows are in the 58-test identity journey
+  suite.
+- The sandbox restart checks (6, 7, 10 and 11 as sandbox runs) were skipped by
+  Sam's option-3 ruling (T2 `nexus/sam-ruling-rdr253-cloud-resume-option3-2026-11-19`):
+  the live restart proceeded on check 5 and the local passes.
 
 All engine work (Steps 1 and 2) ships in one engine release, which Sam cuts.
 The client work ships after it: Steps 3 and 4 together in one conexus
@@ -1246,9 +1321,10 @@ Built in the `nexus.identity` package, the SessionStart hook's identity leg
   stops the caller with the holder's name.
 - The notice when the display name and the seat's alias differ.
 
-Not verified against a live session: the Desktop pending bind, and whether the
-registry already holds the resumed session id when the hook runs at an
-in-process `/resume`.
+Not verified against a live session, and still not at the close (2026-12-10):
+the Desktop pending bind, and whether the registry already holds the resumed
+session id when the hook runs at an in-process `/resume` (Critical Assumption 1,
+partly verified).
 
 #### Step 4: Seats and delegation
 
@@ -1271,16 +1347,22 @@ dispatch that grants tools, and a `gone` row for a dead dispatcher.
 The `identity:` line beside `session:`, and the checkpoint, `nx ask`, console,
 due-date hook and aura readers moved to it; alias resolution with a named
 send going to the single live directory holder's session mailbox
-(`mailbox/<id>` only when nobody holds the name, two holders refused), the
-7-day notice, dual subscription; the identity-shaped `from` guard.
+(`mailbox/<id>` only when nobody held the name, two holders refused), the
+7-day notice, dual subscription; the identity-shaped `from` guard. The session
+mailbox send, the directory holder lookup and the dual subscription were the
+Phase 1 mixed-fleet fallback; Phase 2 removed them.
 
 #### Step 6: Identity scratch, per-identity T2, memberships and background work
 
 The identity T1 scope in the client; project `identity/<id>`; memberships through
 the membership routes; work registration through the work routes; the three liveness consumers (worktree
 removal, sandbox and tmux cleanup, the restart readiness check) moved onto
-`nx identity alive`. The identity scope's caps (2 KB an entry, 20 notes, a reserved slot for the resume pointer) are
-held by the client's identity-scope put; an engine-side cap can follow in a later engine release. The resume
+`nx identity alive`; as shipped, only the restart readiness check is enforced by
+code, worktree removal is a skill and doc step (`nx identity may-stop`), and tmux
+cleanup needs no check (see "Who reads liveness (Gap 4)"). The identity scope's
+caps (2 KB an entry, 20 notes, a reserved slot for the resume pointer) are
+held by the client's identity-scope put only. There is no engine-side cap, and
+Sam accepted that permanently at the close (Scope Verification). The resume
 pointer (above, Identity scratch and per-identity T2) is written by the checkpoint hook at PreCompact and at
 SessionEnd with reason `clear`, and printed by SessionStart on `clear`.
 
@@ -1310,32 +1392,57 @@ whether it was ready, its blockers, its work rows and the stale ones; a preview 
 after `--nx` write none). That is the record the measure reads; it does not count what a restart
 then cut off.
 
-### Phase 2: Retirement
+### Phase 2 (CLOSED, 2026-12-10): Retirement
 
-Remove the four-tier resolver, the `current_session` file, `directory/<name>`
-and `mailbox/<session id>` as addresses, the dual subscription, and the
-`session:` line, once Phase 1 has run for two weeks and no live session is a
-pre-Phase-1 client: every live Claude process on the laptop (registry files)
-has a binding whose `client_version` is the Step 5 release or later (the MCP
-server reports its own version on every renewal, so a stale server under a
-newer plugin is seen), checked by `nx
+Phase 2 removed the four-tier resolver, the `current_session` file,
+`directory/<name>` and `mailbox/<session id>` as addresses, the dual
+subscription and the `session:` line. It ran once Phase 1 had run for two
+weeks and no live session was a pre-Phase-1 client: every live Claude process on
+the laptop (registry files) had a binding whose `client_version` was the Step 5
+release or later (the MCP server reports its own version on every renewal, so a
+stale server under a newer plugin is seen), checked by `nx
 identity show --all`, which lists the bindings held on this host and the live
 processes without one (not `claude -p` children, whose binding is their
 dispatcher's). The engine has no route that lists every identity, so an identity
-that no process on this host holds does not appear. The gate is coded as
+that no process on this host holds does not appear. The gate was coded as
 `scripts/rdr253_phase2_gate.py` (`ops.phase2_gate`): it exits 0 only from 2026-12-03, two weeks after the Step 5 tag,
 when every live Claude process on the host is bound and every binding whose holder still runs reports 8.5.0 or later; it
 names each blocker otherwise. A delegated identity is not counted (its dispatcher is), and neither is a binding whose
-holder process is gone. Its output goes on the bead before the push.
+holder process is gone.
 
-Claude Desktop sessions count like any other (Sam, 2026-11-22: a Desktop exemption granted that morning was dropped
+What shipped, from the closing bead (nexus-hczdo.2.1; tags read with `git tag --contains` on 2026-12-10):
+
+- Gate run, 2026-12-03 08:32 PST: exit 0, `PHASE2_GATE_OPEN`, 13 live bindings, all on client 8.5.15.
+- Client retirement, `ee50994597` (the tip of the 25 commits that reached
+  develop on 2026-12-03), first released in conexus 8.6.0. It removed the
+  resolver, `current_session`, the directory lease, the session-mailbox send and
+  second drain, the dual subscription and the `session:` line's readers.
+- Engine template retirement, `7e9e5ce449..2084e387f7` (2026-12-04): the
+  `directory/<name>` template and the `session` value of the mailbox's
+  `address_kind` are gone, in engine-service-v0.1.208 and v0.1.209, deployed
+  paired with conexus 8.7.0 and 8.7.1. `service/src/main/resources/tuples/templates/`
+  no longer holds `directory.yaml`, and `mailbox.yaml` allows `address_kind`
+  `agent` and `identity`. The wire ledger records the client floor 8.6.0 for
+  that retirement.
+- `dd39fdec11` (2026-12-08), a commit of the `gone` data-scope work (the
+  2026-12-08 amendment in Revision History), in engine-service-v0.1.209 and
+  conexus 8.7.1.
+- Five-check proof on 8.6.0, 2026-12-04, all passed: (1) the retirement lint,
+  `tests/test_identity_phase2_retired_lint.py`, 24 passed; (2) mail delivered to
+  `mailbox/<identity>` with no session address; (3) the compaction checkpoint
+  written with its board entry found by identity and no `session:` line;
+  (4) `nx doctor` with no tier-4 or `current_session` row; (5) an `nx ask` answer
+  routed by identity, on Sam's first real answer under 8.6.
+
+Claude Desktop sessions counted like any other (Sam, 2026-11-22: a Desktop exemption granted that morning was dropped
 once kestrel bound; T2 `nexus/sam-ruling-rdr253-desktop-exempt-2026-11-22`). A Desktop process, the one whose Claude
 registry file records `entrypoint: "claude-desktop"`, binds at SessionStart with an unleased binding (`binder.py`), and
 a running one on a data-scoped credential can claim an unheld seat with `nx identity claim SEAT --take-over`, which
 sends `start` for a seat nobody holds (a data credential may not send `takeover`).
 
 Open items carried into Phase 2 (accepted gaps, Sam 2026-11-19: "yes, accept both for now", T2
-`nexus/sam-ruling-rdr253-accepted-gaps-0198-2026-11-19`):
+`nexus/sam-ruling-rdr253-accepted-gaps-0198-2026-11-19`; made permanent at the
+close, see Scope Verification):
 
 1. Takeover by the data credential is narrowed, not closed. Engine 0.1.198 requires the identity's own live token
    on a data-credential `refresh` or `fork`, which closed the covert path. A data-credential `start` or `resume` can
@@ -1359,6 +1466,9 @@ Open items carried into Phase 2 (accepted gaps, Sam 2026-11-19: "yes, accept bot
 - The resume pointer's hit rate after `/clear`: the `resume_line` events with `outcome` hit against all
   `clear` starts, and `age_s` of the hits; the checkpoint hook's `resume pointer outcome=` lines (identity or none, with
   `ms=`) say how often the write fails and what it costs a compaction.
+- Owners (2026-12-10): no bead owns the per-upgrade `claudecode/agentId` check
+  or the resume-pointer hit-rate watch above. Their owner is halcyon (release
+  conductor), at each release's upgrade rehearsal.
 
 ### New Dependencies
 
@@ -1424,8 +1534,9 @@ None.
   laptop naming a seat whose holder still runs gets an ephemeral identity
   however long the lapse; from another host, a launch inside the 10-minute
   reservation runs ephemeral and one after it binds.
-- Mixed fleet: an old-client receiver gets mail from a new-client sender
-  through the session-mailbox fallback, and the reverse.
+- Mixed fleet (a Phase 1 row, retired with Phase 2: the session-mailbox
+  fallback it exercised is gone): an old-client receiver got mail from a
+  new-client sender through the session-mailbox fallback, and the reverse.
 - Aliases: rename retitles the board entry, and refuses a taken title; promote
   retitles it on both routes and keeps the old title when the new one is
   taken; mail to a retired alias within 7
@@ -1463,7 +1574,9 @@ None.
 
 Engine tests for the tables, the bind policy and the four fences; client
 tests for the resolver, hooks, handover and delegation against a real engine;
-the MVV as one live run with a test seat.
+the MVV, which was planned as one live run with a test seat and ran as the
+mix recorded under Phase 1 (local sandbox passes, two simulated checks, one
+cloud check, one live restart, and journey rows for checks 7 and 11).
 
 ### Performance Expectations
 
@@ -1484,11 +1597,14 @@ rule applied to the binding itself.
 
 ### Assumption Verification
 
-All four Critical Assumptions are settled: two verified (Bash children carry
-the session id; the clear rebind, by spike), one refuted with its fallback
-adopted and accepted by Sam (subagent attribution), and one verified in part
-from records (Desktop binds through its hook; its MCP writes stay
-unattested).
+All four Critical Assumptions are settled, but only one is fully verified:
+Bash children carry the session id. The clear rebind is verified for `/clear`
+only, by spike; whether the registry already holds the resumed session id at an
+in-process `/resume` was never observed, and the fallback (no bind, a pending
+file, the MCP server binds on a heartbeat) is graceful. Subagent attribution was
+refuted, with its fallback adopted and accepted by Sam. Desktop is verified in
+part from records (it binds through its hook; its MCP writes stay unattested),
+and the Desktop pending bind has been tested against stand-ins only.
 
 ### Scope Verification
 
@@ -1500,13 +1616,34 @@ Out: cryptographic signatures, per-principal (human) identity, Agent-tool
 subagent delegation until Claude Code identifies their calls, and anything
 outside one tenant.
 
+Gap 5 is closed against a confused session only, not against a holder of the
+data credential. Four residuals remain, each accepted:
+
+1. A data-credential `start`, `resume` or `end` can take or evict a held
+   identity (Phase 2 open item 1; the 0.1.198 token rule closed only `refresh`
+   and `fork`).
+2. The seat cap is bypassed through promoted ephemerals and delegated children
+   (Phase 2 open item 2).
+3. The engine holds no scratch cap per identity: the 2 KB entry limit, the
+   20-note limit and the resume pointer's slot are enforced by the client only.
+4. The engine does not fence writes to `identity/<id>`: the client refuses a
+   write from anyone but the owning seat, and raw HTTP or a process with no
+   Claude ancestor is not stopped (nexus-hczdo, comment of 2026-11-20 10:28).
+
+Items 1 and 2 were accepted "for now" by Sam on 2026-11-19 ("yes, accept both
+for now", T2 `nexus/sam-ruling-rdr253-accepted-gaps-0198-2026-11-19`). Sam
+made all four permanent on 2026-12-10 (T2
+`nexus/sam-ruling-rdr253-close-residuals-2026-12-10`).
+
+Permanently accepted by Sam on 2026-12-10 at this close, with no owner bead (T2 nexus/sam-ruling-rdr253-close-residuals-2026-12-10). Revisit if conexus gains more cloud users.
+
 ### Cross-Cutting Concerns
 
 Trust: the bind and the fences guard against a confused session, not a
 hostile one (JDR-002); fencing is a first refusal against JDR-002's rule, on
 four families only. Release: one engine release, then client releases in the
-order of Phase 1. Migration: a mixed fleet keeps both mailboxes and both board
-lines until Phase 2. Data lifetime: seats permanent; ephemeral and delegated
+order of Phase 1. Migration: a mixed fleet kept both mailboxes and both board
+lines until Phase 2, which removed them. Data lifetime: seats permanent; ephemeral and delegated
 identities tombstoned 30 days after they end or stay lapsed with their holder
 gone; a seat's binding rows kept 180
 days, the last one always.
@@ -1576,3 +1713,4 @@ four state kinds). T2 `nexus_rdr/253-decisions-2026-11-16`.
 - 2026-11-21: wording amended to match the reviewed GH #1679 code (grant 3; branch `feature/gh1679-stable-host-identity`, tip `a4ac5cfa3d`; reviews T2 `nexus/review-4e48325fa-gh1679-2026-11-21-r2` and `nexus/critique-4e48325fa-gh1679-2026-11-21-r2`): a binding's host is a stable machine key (`nxh1-<32 hex>`, from the macOS hardware UUID, the Linux machine id in the initial pid namespace or the Windows MachineGuid) with a hostname fallback; a key that is not this machine's is never local; a non-key name is local only on this machine's own token-file or registry proof for the holder's `(pid, startedAt)`; a cloned image or a copied identity directory under a non-key name remains possible; a `lab-remote` work ref carries the short hostname while owner records carry the key.
 - 2026-11-24: Phase 1's heading says its wording was amended after the 2026-11-19 close (Step 6 parts 2 and 3 on 2026-11-20, GH #1679 on 2026-11-21); the two-week gate on Phase 2 still counts from 2026-11-19. No design change.
 - 2026-12-08: the data credential may record `gone` (Sam 2026-12-08, ask i256-gone-scope option 1; bead nexus-hczdo.2.1): with a live identity token naming an identity held on the holder's host, for a lapsed holder past its 10-minute reservation; rename and purge stay tenant-only, and the verdict checks are unchanged. The same day, for an `unleased` holder (which never lapses): the lapsed and reservation conditions do not apply, the caller's host judges the process absent, and the calling session's own identity is refused 409 `self_target` (Sam 2026-12-08, ask unleased-dead-gone option 1). The 2026-11-19 line "Rename, `gone` and purge stay tenant-only" and the sweep's quiet end on a 403 are amended to match. Design change, approved by Sam.
+- 2026-12-10: Phase 2 closed (nexus-hczdo.2.1: client `ee50994597` in 8.6.0; engine `7e9e5ce449..2084e387f7` in engine-service-v0.1.208 and v0.1.209; `dd39fdec11` in v8.7.1), and the wording matched to what shipped before the close (grant 3): Phase 2 and the text that described the retired resolver, `current_session`, directory lease, session mailbox, dual subscription and `session:` line are in the past tense, the identity mailbox that survives `/clear` is recorded as delivered; the MVV is described as it ran (local passes, simulated checks 8 and 10, check 5 on the cloud through `start_delegation`, check 6 on one real restart, checks 7 and 11 on journey rows by Sam's ruling, sandbox restart checks skipped by his option-3 ruling); Gap 4's consumers are stated as built (`nx identity may-stop` exists, the worktree check is a skill and doc step, no tmux cleanup needs it, the restart readiness check is code); Critical Assumption 1 is marked partly verified (`/clear` only, no in-process `/resume` observation found) and the Finalization Gate text follows; Gap 5 and Scope Verification say it is closed against a confused session only, with four residuals permanently accepted by Sam on 2026-12-10 with no owner bead (T2 `nexus/sam-ruling-rdr253-close-residuals-2026-12-10`: data-credential `start`, `resume` and `end` takeover, the seat cap bypass, no engine scratch cap, no engine fence on `identity/<id>`); Day 2 Operations names halcyon (release conductor) as owner of the per-upgrade `claudecode/agentId` check and the resume-pointer watch. No design change.
