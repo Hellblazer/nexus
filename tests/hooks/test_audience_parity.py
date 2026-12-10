@@ -38,6 +38,8 @@ import pytest
 REPO_ROOT = Path(__file__).resolve().parents[2]
 PLUGIN_COPY = REPO_ROOT / "conexus" / "hooks" / "scripts" / "_audience.py"
 SRC_COPY = REPO_ROOT / "src" / "nexus" / "hooks" / "_audience.py"
+PLUGIN_PROFILE = REPO_ROOT / "conexus" / "hooks" / "scripts" / "_audience_profile.py"
+SRC_PROFILE = REPO_ROOT / "src" / "nexus" / "hooks" / "_audience_profile.py"
 CORPUS = REPO_ROOT / "tests" / "fixtures" / "audience_corpus.json"
 MARKETPLACE = REPO_ROOT / ".claude-plugin" / "marketplace.json"
 
@@ -227,6 +229,14 @@ def _skip_reason(row: dict, previous: bool) -> str:
 def test_the_two_copies_are_byte_identical() -> None:
     assert PLUGIN_COPY.read_bytes() == SRC_COPY.read_bytes(), (
         "src/nexus/hooks/_audience.py must be a byte copy of conexus/hooks/scripts/_audience.py: "
+        "edit one, then `cp` it over the other"
+    )
+
+
+def test_the_two_profile_copies_are_byte_identical() -> None:
+    assert PLUGIN_PROFILE.is_file() and SRC_PROFILE.is_file(), "the Windows profile lookup lives in _audience_profile.py, in both trees"
+    assert PLUGIN_PROFILE.read_bytes() == SRC_PROFILE.read_bytes(), (
+        "src/nexus/hooks/_audience_profile.py must be a byte copy of conexus/hooks/scripts/_audience_profile.py: "
         "edit one, then `cp` it over the other"
     )
 

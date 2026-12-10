@@ -69,7 +69,8 @@ def test_a_plain_repo_on_a_plain_account_reads_every_default(home, tmp_path):
     repo = plain_repo(tmp_path / "r")
     assert _audience.project_settings(_p(repo)) == {}
     assert _audience.user_settings() == {
-        "subagent_git": "seatbelt", "telemetry": False, "t1_nudge": True, "advice_block": [], "brief_questions": [],
+        "subagent_git": "seatbelt", "telemetry": False, "session_state_post": False, "t1_nudge": True, "advice_block": [],
+        "brief_questions": [],
     }
     assert _audience.guard_mode(_p(repo)) == "seatbelt"
     assert _audience.telemetry_enabled() is False
@@ -142,7 +143,8 @@ def test_a_value_of_the_wrong_type_is_ignored_not_trusted(home, tmp_path):
     )
     write_user_settings(home, subagent_git="loose", telemetry="yes", t1_nudge=0, advice_block="all")
     assert _audience.user_settings() == {
-        "subagent_git": "strict", "telemetry": False, "t1_nudge": True, "advice_block": [], "brief_questions": [],
+        "subagent_git": "strict", "telemetry": False, "session_state_post": False, "t1_nudge": True, "advice_block": [],
+        "brief_questions": [],
     }
 
 
@@ -167,7 +169,8 @@ def test_a_user_file_that_cannot_be_read_reads_strict_and_leaves_the_other_defau
     (home / ".config" / "nexus").mkdir(parents=True)
     (home / ".config" / "nexus" / "conexus.json").write_text(body)
     assert _audience.user_settings() == {
-        "subagent_git": "strict", "telemetry": False, "t1_nudge": True, "advice_block": [], "brief_questions": [],
+        "subagent_git": "strict", "telemetry": False, "session_state_post": False, "t1_nudge": True, "advice_block": [],
+        "brief_questions": [],
     }
     assert _audience.guard_mode(_p(plain_repo(tmp_path / "r"))) == "strict"
     assert _audience.telemetry_enabled() is False

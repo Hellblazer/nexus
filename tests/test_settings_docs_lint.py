@@ -71,6 +71,7 @@ def test_a_tampered_limit_fails(page) -> None:
 
 @pytest.mark.parametrize("key,column,old,new", [
     ("telemetry", "Project", "| no | yes |", "| yes | yes |"),
+    ("session_state_post", "Project", "| no | yes |", "| yes | yes |"),
     ("preflight", "User", "| yes | no |", "| yes | yes |"),
     ("subagent_git", "Combination", "strictest wins", "last wins"),
     ("subagent_git", "On a bad value", '`"strict"` |', '`"seatbelt"` |'),

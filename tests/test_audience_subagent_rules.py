@@ -33,7 +33,8 @@ def _problem_for(problems, key):
 
 def test_the_two_rows_are_project_only_text_keys(audience_copy):
     s = audience_copy.SETTINGS
-    assert list(s)[-4:-2] == ["subagent_rules", "subagent_rules_agents"] and list(s)[-2:] == ["telemetry", "t1_nudge"]
+    assert list(s)[-5:-3] == ["subagent_rules", "subagent_rules_agents"]
+    assert list(s)[-3:] == ["telemetry", "session_state_post", "t1_nudge"]
     assert tuple(s["subagent_rules"]) == ("subagent_rules", "line", None, True, False, "project only", None, 200)
     assert tuple(s["subagent_rules_agents"]) == ("subagent_rules_agents", "lines", [], True, False, "project only", [], 80)
 

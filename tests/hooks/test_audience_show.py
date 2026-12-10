@@ -253,3 +253,16 @@ def test_outside_a_checkout_the_project_row_says_no_checkout(pinned, plain_postu
     project_row = next(line for line in text.splitlines() if line.strip().startswith("project:"))
     assert "(no checkout)" in project_row, project_row
     assert "no account home" not in project_row, project_row
+
+
+def test_a_user_file_that_sets_session_state_post_shows_it_as_the_users(pinned, plain_posture):
+    """nx settings show reports the key from the user's file (RDR-265), not the default."""
+    audience = pinned(plain_posture)
+    conexus = plain_posture.home / ".config" / "nexus" / "conexus.json"
+    conexus.parent.mkdir(parents=True, exist_ok=True)
+    conexus.write_text(json.dumps({"version": 1, "session_state_post": True}), encoding="utf-8")
+    report = audience.build_report(str(plain_posture.repo), versions=VERSIONS)
+    row = next(r for r in report["settings"] if r["key"] == "session_state_post")
+    assert row["value"] is True and row["source"] == "user"
+    other = next(r for r in report["settings"] if r["key"] == "telemetry")
+    assert other["value"] is False and other["source"] == "default"
