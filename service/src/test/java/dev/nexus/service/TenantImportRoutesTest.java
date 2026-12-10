@@ -225,8 +225,10 @@ class TenantImportRoutesTest {
         HttpResponse<String> opened = env.open(token, f);
 
         assertThat(opened.statusCode()).as(opened.body()).isEqualTo(200);
-        assertThat(json(opened).get("notes").toString()).contains("the file carries no table memory");
-        assertThat(json(opened).get("notes").toString()).as("a table the file does carry is not named").doesNotContain("no table chunks");
+        List<String> missing = new ArrayList<>();
+        json(opened).get("notes").forEach(n -> { if (n.asText().startsWith("the file carries no table ")) missing.add(n.asText()); });
+        assertThat(missing).as("one note, for the one table the file lacks; none for a table it carries")
+            .containsExactly("the file carries no table memory; the restore writes none of its rows");
         String id = json(opened).get("session_id").asText();
         env.upload(token, id, f, json(opened), 100);
         assertThat(commitAndAwait(token, id)).isEqualTo("committed");
