@@ -183,7 +183,7 @@ ORDER BY created_at;
 
 ## Templates change with an engine release, not with a data changeset
 
-The seven templates (`mailbox/<address>`,
+The eight templates (`mailbox/<address>`,
 since RDR-211 `board/<topic>`, `queue/<name>`,
 `lock/<resource>`, since RDR-220 `board/ci/<topic>`, since RDR-235 the
 literal `aspects`, since bead nexus-mm7xj the engine-only `notice/memory/<project>`, and since RDR-265 the literal `session/state`) ship as YAML in engine resources

@@ -743,7 +743,7 @@ class TestMailboxDrainDoesNotStarveBehindALargeDeadBacklog:
 class TestTupleDictionary:
     """``nx tuple dictionary [NAME] [--json]`` (RDR-239 Phase 3, bead
     nexus-mdbds.2.17): each template's ``doc`` block next to the live census of
-    the concrete subspaces under it. Real engine; the seven bundled templates
+    the concrete subspaces under it. Real engine; the eight bundled templates
     carry a doc block (nexus-mdbds.2.12)."""
 
     @staticmethod
