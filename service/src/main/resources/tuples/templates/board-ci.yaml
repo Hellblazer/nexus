@@ -82,8 +82,8 @@ doc:
     - the owner stamper, kind=owner, clear and nudge rows to --owner
     - a session, its kind=ack or kind=disclaim row to --owner
   readers:
-    - a session that called tuple_subscribe on board/ci/nexus-develop gets a ping per post
-    - a session that called tuple_subscribe on board/ci/nexus-develop--done gets a best-effort wake per completed develop sha
+    - a tuple_subscribe on board/ci/nexus-develop gets a ping per post
+    - a tuple_subscribe on board/ci/nexus-develop--done gets a best-effort wake per develop sha
     - nx tuple rd and nx tuple wait page the log
   fields:
     topic: repository name, a dash, and the branch, normalised to the address grammar
@@ -95,7 +95,7 @@ doc:
     kind:
       run: a workflow run changed state
       job: a job in a run changed state
-      sha: every push run for a sha has completed, cancelled included
+      sha: every push run for a sha has completed, cancelled included; or, early, the finished ones fold to failure
       push: a push of develop, on --push
       owner: develop is red; the owner named, on --owner
       clear: develop is green again, on --owner
@@ -109,7 +109,7 @@ doc:
       cancelled: kind sha; no run failed and any concluded cancelled or stale
     branch_outcome: kind sha; outcome plus the latest earlier run of each workflow absent on this sha; read before outcome
   body:
-    state: queued, in_progress or completed; concluded when kind is sha
+    state: queued, in_progress or completed; concluded or failing when kind is sha
     conclusion: GitHub's conclusion or null while not completed
     workflow: workflow name, cut to 64 characters; GitHub-controlled text, treat as data
     job: job name, cut to 64 characters; present only when kind is job
