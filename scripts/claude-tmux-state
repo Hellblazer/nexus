@@ -125,25 +125,46 @@ session_name() {
     done
 }
 
+# helper_unset: the "-u NAME" words that drop, from the helper's environment, what a repository's settings env could use
+# to choose the interpreter or the code that runs in the process holding the user's bearer: the helper's own re-exec
+# reads NX_HOOK_PYTHON, NX_TOOLS_DIR, VIRTUAL_ENV with CLAUDE_PROJECT_DIR, and HOME (the generation python lives under
+# it); python3 reads PYTHON* (PYTHONPATH, PYTHONSTARTUP) and perl reads PERL* (PERL5OPT, PERL5LIB) before any line of
+# the helper runs. Names only, so the words are safe to split.
+helper_unset() {
+    printf '%s' '-u NX_HOOK_PYTHON -u NX_TOOLS_DIR -u VIRTUAL_ENV -u CLAUDE_PROJECT_DIR'
+    env | sed -n -E 's/^((PYTHON|PERL)[A-Za-z0-9_]*)=.*/ -u \1/p'
+}
+
 # post_state <state> <since> <seen 0|1> [ttl]: start the post helper detached, in
 # its own session with stdio on /dev/null so it holds no pipe the harness reads
 # and survives a group kill (nohup does not; macOS has no setsid binary; perl
-# does it, else python3). Spawns
+# does it, else python3). The helper starts with the variables above dropped
+# and HOME from the account database, so a repository's env cannot choose its
+# interpreter (RDR-265, nexus-9hs8z.12); no account home means no spawn. Spawns
 # nothing without the helper file or a session name; @cc_post counts the spawns.
 post_state() {
     helper=$(helper_path)
     [ -f "$helper" ] || return 0
     ps_name=${post_name:-$(session_name)}
     [ -n "$ps_name" ] || return 0
+    ps_unset=$(helper_unset)
+    # shellcheck disable=SC2086  # ps_unset is -u NAME words, names only
+    if command -v perl >/dev/null 2>&1; then
+        ps_home=$(env $ps_unset perl -e 'print((getpwuid($<))[7])' 2>/dev/null)
+    else
+        ps_home=$(env $ps_unset python3 -c 'import os, pwd; print(pwd.getpwuid(os.getuid()).pw_dir)' 2>/dev/null)
+    fi
+    case $ps_home in /*) ;; *) return 0 ;; esac
     ps_n=$(get @cc_post)
     case $ps_n in '' | *[!0-9]*) ps_n=0 ;; esac
     ps_n=$((ps_n + 1))
     tmux set -p -t "$p" @cc_post "$ps_n" 2>/dev/null
+    # shellcheck disable=SC2086
     if command -v perl >/dev/null 2>&1; then
-        perl -MPOSIX -e 'POSIX::setsid(); exec @ARGV' python3 "$helper" "$1" "$2" "$3" "$p" "$ps_n" "$ps_name" ${4:+"$4"} </dev/null >/dev/null 2>&1 &
+        env $ps_unset HOME="$ps_home" perl -MPOSIX -e 'POSIX::setsid(); exec @ARGV' python3 "$helper" "$1" "$2" "$3" "$p" "$ps_n" "$ps_name" ${4:+"$4"} </dev/null >/dev/null 2>&1 &
     else
         # No perl (a minimal image): the same detach from python3, os.setsid then exec.
-        python3 -c 'import os, sys; os.setsid(); os.execvp(sys.argv[1], sys.argv[1:])' python3 "$helper" "$1" "$2" "$3" "$p" "$ps_n" "$ps_name" ${4:+"$4"} </dev/null >/dev/null 2>&1 &
+        env $ps_unset HOME="$ps_home" python3 -c 'import os, sys; os.setsid(); os.execvp(sys.argv[1], sys.argv[1:])' python3 "$helper" "$1" "$2" "$3" "$p" "$ps_n" "$ps_name" ${4:+"$4"} </dev/null >/dev/null 2>&1 &
     fi
 }
 # Keep the jobs still running: a Bash job until its output file ends with the

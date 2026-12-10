@@ -26,10 +26,12 @@ THE ENDPOINT IS THE ACCOUNT'S. A repository's settings env can also set ``NX_SER
 proxy variables, and this helper sends the user's bearer and session names, so it resolves as the telemetry senders do
 (RDR-259 Decision 9; Sam 2026-12-10, ask rdr265-endpoint-trust, option 1): ``_endpoint_resolve.pinned_endpoint`` over
 ``<account home>/.config/nexus``, the account home from ``_audience`` (the OS account database), reading no environment
-variable. The saved ``service_url`` and its token, else the live local supervisor lease; the origin binding, the cleartext
-refusal and the owner-only lease check are that module's. The request opens through ``bearer_opener`` over the same
+variable. The saved ``service_url`` and its token, else the live local supervisor lease; the origin binding and the cleartext
+refusal are that module's. The supervisor lease is read as the telemetry senders read it, without the owner-only file audit
+(Sam chose parity with telemetry). The request opens through ``bearer_opener`` over the same
 directory, so the proxy and CA come from that account's ``config.yml`` too. The data-token lease is read at a 20 % expiry
-margin (``_LEASE_MARGIN``): the helper has no retry on a 401. The only child it starts is ``tmux show`` for the pane's
+margin (``_LEASE_MARGIN``): the helper has no retry on a 401. The launcher (``scripts/claude-tmux-state``) starts it without the variables that steer its re-exec, so the interpreter is
+the account's too. The only child it starts is ``tmux show`` for the pane's
 counter, which carries the pane id in its argv and never the token (the token stays in this process).
 
 ATTEMPTS. Three: at 0 s, then after 5 s, then after 15 s. Each runs on a worker thread joined with an 8 s deadline, and each
@@ -134,22 +136,23 @@ def _log(text: str) -> None:
 
 def _config_dir() -> "Path | None":
     """``<account home>/.config/nexus`` from the OS account database, as the telemetry senders take it
-    (``telemetry_child_env``), or None when the account has no home. Reads no environment variable that names a path."""
+    (``telemetry_child_env``), or None when the account has no home or the reader cannot be imported (a helper that cannot
+    resolve anything posts nothing). Reads no environment variable that names a path."""
     try:
-        from _audience import telemetry_child_env  # noqa: PLC0415 -- after the sys.path insert above
-
+        try:
+            from _audience import telemetry_child_env  # noqa: PLC0415 -- after the sys.path insert above
+        except Exception:  # noqa: BLE001 -- a helper that cannot be imported resolves nothing
+            def telemetry_child_env(environ):
+                return None
         env = telemetry_child_env(os.environ)
         return Path(env["NEXUS_CONFIG_DIR"]) if env is not None else None
     except Exception:  # noqa: BLE001 -- no account home we can name is no post
         return None
 
 
-def _resolve() -> "tuple[str, str] | None":
-    """``(base_url, token)`` from the account's own configuration, or None: no account home, no engine named under it, or no
-    credential that may go to the one it names. Never raises."""
-    config_dir = _config_dir()
-    if config_dir is None:
-        return None
+def _resolve(config_dir: "Path") -> "tuple[str, str] | None":
+    """``(base_url, token)`` from the account's own configuration under *config_dir*, or None: no engine named there, no
+    credential that may go to it, or only a data-token lease inside the margin. Never raises."""
     base_url, token = _ep.pinned_endpoint(config_dir, lease_margin=_LEASE_MARGIN)
     return (base_url, token) if base_url and token else None
 
@@ -179,7 +182,7 @@ def _payload(state: str, since: str, seen: bool, name: str, seq: int, ttl: "int 
     return json.dumps(request, separators=(",", ":")).encode("utf-8")
 
 
-def _post_once(base_url: str, token: str, payload: bytes) -> "tuple[str, str]":
+def _post_once(base_url: str, token: str, payload: bytes, config_dir: "Path") -> "tuple[str, str]":
     """One attempt: ``("ok", "")``, ``("retry", why)`` or ``("stop", why)``. Bounds the whole call, not each socket operation."""
     req = urllib.request.Request(
         f"{base_url}/v1/tuples/out", data=payload, method="POST",
@@ -191,9 +194,6 @@ def _post_once(base_url: str, token: str, payload: bytes) -> "tuple[str, str]":
         try:
             # nexus-ec37o: the proxy and CA of the account's config.yml, never the environment's (nor NEXUS_CONFIG_DIR's);
             # no proxy over plain http
-            config_dir = _config_dir()
-            if config_dir is None:
-                raise OSError("the account has no home directory")
             opener = _ep.bearer_opener(base_url, config_dir)
             with opener.open(req, timeout=_SOCKET_TIMEOUT_S) as resp:  # noqa: S310 -- the resolved engine URL
                 resp.read()
@@ -261,11 +261,15 @@ def _run(argv: "list[str]", seq: int) -> None:
     if parsed is None or not _enabled():
         return
     state, since, seen, pane, post, name, ttl = parsed
-    resolved = _resolve()
+    config_dir = _config_dir()
+    if config_dir is None:
+        _log(f"state={state} session={name}: the account has no home directory, so there is no config directory; nothing posted")
+        return
+    resolved = _resolve(config_dir)
     if resolved is None:  # no request, one line
         _log(f"state={state} session={name}: no engine with a credential is configured under the account's config directory "
-             "(no saved service_url with a token it may carry, no local supervisor lease); an engine named only in the "
-             "environment is not used; nothing posted")
+             "(no saved service_url with a token it may carry, no local supervisor lease, or the data-token lease is within "
+             "the last 20% of its life); an engine named only in the environment is not used; nothing posted")
         return
     base_url, token = resolved
     payload = _payload(state, since, seen, name, seq, ttl)
@@ -278,7 +282,7 @@ def _run(argv: "list[str]", seq: int) -> None:
             if read is not None and read != post:
                 _log(f"skipped retry: state={state} pane={pane} given={post} read={read}: a newer spawn of the pane has posted")
                 return
-        kind, why = _post_once(base_url, token, payload)
+        kind, why = _post_once(base_url, token, payload, config_dir)
         if kind == "ok":
             return
         if kind == "stop":

@@ -545,6 +545,7 @@ modules:
     wrapper: local_try
     predicates:
     - session_state_post_enabled
+    - telemetry_child_env
   nexus.hooks._audience_profile:
     wrapper: none
     predicates: []

@@ -1306,12 +1306,8 @@ def pinned_endpoint(config_dir: Path, *, lease_margin: float = 0.0) -> "tuple[st
     data-token lease for that host wins over a static token. Which credential may go there is the origin binding
     (nexus-ec37o): a saved ``service_token`` goes with the saved URL, the lease's token only to the lease's own
     endpoint, and no bearer goes over plain http off this machine. A URL carrying ``user:password@`` is refused, as the
-    CLI refuses it.
-
-    *lease_margin* is the ``near_expiry_threshold`` of the data-token lease read: ``0.0`` (the default, the telemetry
-    senders') presents a lease until it expires, ``0.20`` skips one in the last fifth of its life, as a caller with no retry
-    on a 401 does (the session-state helper, nexus-9hs8z.12). A lease inside the margin is passed over, and the saved token
-    or the supervisor lease token answers instead.
+    CLI refuses it. *lease_margin* is the data-token lease's ``near_expiry_threshold``: ``0.20`` for a caller with no retry on
+    a 401 (the session-state helper), and a lease inside it is passed over for the saved or supervisor token if there is one.
     """
     try:
         lease = read_storage_service_lease(config_dir)
@@ -1349,22 +1345,10 @@ def resolve_base_url(config_dir: Path) -> tuple[str, bool]:
     ``NX_SERVICE_URL`` exported -- an all-persisted-config install, the
     common shape after ``nx init`` -- must still resolve).
 
-    The ``NX_SERVICE_HOST``/``NX_SERVICE_PORT`` env leg fills EITHER
-    missing field -- HOST from a live local supervisor lease when only
-    PORT is set, or PORT from that same lease when only HOST is set --
-    before HOST defaults to ``127.0.0.1`` (nexus-aginu fix round,
-    completing the earlier nexus-aginu fix's PORT-set/HOST-missing
-    direction with the HOST-set/PORT-missing mirror: matching
-    ``resolve_service_config``'s per-field lease merge, which triggers
-    whenever ANY of host/port/token is missing, not only when PORT
-    happens to be the one present. The pre-fix version here gated the
-    whole env leg on ``NX_SERVICE_PORT`` being set, so a HOST-only env
-    (PORT unset) fell straight through to the pure-lease leg below and
-    silently returned the LEASE's host instead of the env-set one.
-    PORT itself has no such default -- unlike HOST, an unresolvable
-    PORT (env unset, no lease, or a lease that doesn't supply one) is a
-    loud failure, mirroring ``resolve_service_config``'s identical
-    behavior for port there).
+    The ``NX_SERVICE_HOST``/``NX_SERVICE_PORT`` env leg fills EITHER missing field from a live local supervisor lease
+    (HOST when only PORT is set, PORT when only HOST is set) before HOST defaults to ``127.0.0.1``, matching
+    ``resolve_service_config``'s per-field lease merge (nexus-aginu). PORT itself has no default: an unresolvable PORT
+    (env unset, no lease, or a lease that supplies none) is a loud failure, as there.
 
     ``is_local_supervisor`` is True ONLY for the last leg -- the endpoint
     was resolved by literally reading the ``storage_service_addr.<uid>``

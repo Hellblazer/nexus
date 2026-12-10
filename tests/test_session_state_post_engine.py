@@ -9,6 +9,7 @@ session, and the clear post's ttl moves the row's expiry to ten minutes.
 from __future__ import annotations
 
 import json
+import os
 import sys
 import uuid
 from datetime import datetime
@@ -17,7 +18,7 @@ from pathlib import Path
 import pytest
 
 from nexus.db.t2.http_tuple_store import HttpTupleStore
-from tests.hooks._ssp_harness import load_helper
+from tests.hooks._ssp_harness import load_helper, write_config
 
 pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="the helper is POSIX only (perl, tmux)")
 
@@ -32,10 +33,15 @@ def test_a_post_lands_one_row_and_the_next_post_replaces_it(
 ) -> None:
     for name in ("TMUX", "TMUX_PANE"):
         monkeypatch.delenv(name, raising=False)
-    cfg = tmp_path / "cfg"
-    cfg.mkdir()
-    monkeypatch.setenv("NEXUS_CONFIG_DIR", str(cfg))  # the fixture's NX_SERVICE_URL and NX_SERVICE_TOKEN stay
+    # The helper resolves its engine from the account's config.yml only (nexus-9hs8z.12): a temporary account home names the
+    # substrate engine the fixture started, so the test never reads the real account. The store below keeps using the environment.
+    assert os.environ.get("NX_SERVICE_URL") and os.environ.get("NX_SERVICE_TOKEN"), "t2_service_env names the engine and its token"
+    account = tmp_path / "acct"
+    write_config(account / ".config" / "nexus", os.environ["NX_SERVICE_URL"], os.environ["NX_SERVICE_TOKEN"])
     helper = load_helper("_ssp_engine")
+    import _audience  # noqa: PLC0415 -- the module the helper imports, from its own directory
+
+    monkeypatch.setattr(_audience, "_ACCOUNT_HOME_OVERRIDE", str(account))
     monkeypatch.setattr(helper, "_enabled", lambda: True)
     monkeypatch.setattr(helper, "_RETRY_DELAYS_S", (0, 0))
     monkeypatch.setattr(helper, "_log_path", lambda: str(tmp_path / "ssp.log"))

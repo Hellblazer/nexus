@@ -193,7 +193,7 @@ def _no_post_may_start(rig: Rig, monkeypatch) -> list[tuple]:
 def test_an_unresolvable_endpoint_exits_0_with_no_request_and_no_stderr(rig: Rig, monkeypatch, capfd) -> None:
     (rig.config_dir / "config.yml").unlink()  # the account names no engine
     reached = _no_post_may_start(rig, monkeypatch)
-    assert rig.helper._resolve() is None
+    assert rig.helper._resolve(rig.config_dir) is None
     assert rig.run("working") == 0
     assert reached == [], "no request is built for any URL when the endpoint does not resolve"
     assert rig.engine.requests == [] and capfd.readouterr() == ("", "")
@@ -205,7 +205,7 @@ def test_a_credential_issued_for_another_origin_is_refused_with_no_request(rig: 
     write_config(rig.config_dir, "http://127.0.0.1:1")
     write_supervisor_lease(rig.config_dir, rig.engine.port)
     reached = _no_post_may_start(rig, monkeypatch)
-    assert rig.helper._resolve() is None
+    assert rig.helper._resolve(rig.config_dir) is None
     assert rig.run("working") == 0
     assert reached == [] and rig.engine.requests == [] and capfd.readouterr() == ("", "")
 
@@ -215,7 +215,7 @@ def test_a_lease_over_plain_http_off_this_machine_sends_nothing(rig: Rig, monkey
     write_config(rig.config_dir, url, "tok-env")
     write_lease(rig.config_dir, url, scheme="http")
     reached = _no_post_may_start(rig, monkeypatch)
-    assert rig.helper._resolve() is None  # the pinned resolver refuses a bearer over cleartext off this machine
+    assert rig.helper._resolve(rig.config_dir) is None  # the pinned resolver refuses a bearer over cleartext off this machine
     assert rig.run("working") == 0
     assert reached == [], "a bearer must not be offered to plain http off this machine"
     assert capfd.readouterr() == ("", "")
@@ -306,11 +306,11 @@ def test_an_account_with_no_home_posts_nothing(rig: Rig, monkeypatch) -> None:
 
     monkeypatch.setattr(_audience, "account_home", lambda: None)
     reached = _no_post_may_start(rig, monkeypatch)
-    assert rig.helper._resolve() is None
+    assert rig.helper._config_dir() is None
     assert rig.run("working") == 0
     assert reached == [] and rig.engine.requests == []
     (line,) = rig.log_lines()
-    assert "nothing posted" in line
+    assert "no home directory" in line and "nothing posted" in line
 
 
 # --- the log -----------------------------------------------------------------------------------
@@ -362,6 +362,7 @@ def test_an_unresolvable_endpoint_logs_one_line_when_opted_in(rig: Rig) -> None:
     assert rig.run("working") == 0
     (line,) = rig.log_lines()
     assert "no engine" in line and "working" in line and "wren s5" in line
+    assert "within the last 20% of its life" in line, "the lease-margin cause is named"
 
 
 def test_a_refused_credential_logs_one_line_when_opted_in(rig: Rig) -> None:
