@@ -200,6 +200,23 @@ class TenantImportPlanTest {
     }
 
     @Test
+    void aPromotedIdNotNullInTheTargetIsRefusedWithTheCollectionRequiredWordingToo() {
+        // nexus-p2m1x.35.3 review: after P4.1 step 2 and 4 the id twin is NOT NULL itself (the chunk family, the promoted keys), so the plan's
+        // NOT NULL branch fires first. It names the collection, as the CHECK-only branch does, because the docs promise "collection required".
+        List<Column> neither = List.of(new Column("tenant_id", "text"));
+        Map<String, List<TargetColumn>> t = Map.of("taxonomy_meta", List.of(new TargetColumn("tenant_id", "text", true, false),
+            new TargetColumn("collection_id", "bigint", true, false)));
+        Plan plan = TenantImportPlan.analyze(List.of(new FileTable("taxonomy_meta", neither)), t, List.of());
+        assertThat(plan.refusals()).singleElement().asString().contains("taxonomy_meta.collection_id").contains("collection required");
+
+        Map<String, List<TargetColumn>> other = Map.of("memory", List.of(new TargetColumn("tenant_id", "text", true, false),
+            new TargetColumn("note", "text", true, false)));
+        assertThat(TenantImportPlan.analyze(List.of(new FileTable("memory", neither)), other, List.of()).refusals())
+            .as("a column that is not a collection id keeps the generic NOT NULL wording").singleElement().asString()
+            .contains("memory.note").contains("NOT NULL").doesNotContain("collection required");
+    }
+
+    @Test
     void aKeyColumnTheFileLacksIsRefusedEvenWhenTheTargetWouldDefaultIt() {
         List<Column> noId = new ArrayList<>(MEMORY);
         noId.removeIf(c -> c.name().equals("id"));
