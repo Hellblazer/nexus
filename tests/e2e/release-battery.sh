@@ -270,7 +270,7 @@ define_leg dual       group  "DUAL-EMBEDDER GATE (PASSED|FAILED)"       tests/e2
 # never the default suite. Offline self-test: tests/e2e/constraints_resolve_gate_test.sh.
 define_leg resolve    group  "CONSTRAINTS RESOLVE GATE (PASSED|FAILED)" tests/e2e/constraints-resolve-gate.sh
 # nexus-z7ddd: the plugins as a user runs them, from a project that is not a nexus checkout. Static pass
-# plus the canary (5 short claude runs against a fixture plugin); where claude is absent (chas, CI pool)
+# plus the canary (6 short claude runs against a fixture plugin); where claude is absent (chas, CI pool)
 # the static pass runs alone and says so in the row AND in the closing line rather than skipping. The same
 # NX_GATE_CLAUDE knob the gate reads decides it, so the probe and the run cannot disagree.
 PLUGINS_GATE_ARGS=(--all)

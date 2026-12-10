@@ -205,6 +205,7 @@ class Session:
         self.result = ""
         self.reads: list[tuple[str, bool, str]] = []   # (path, ok, tool_result text), in order
         self.all_text: list[str] = []                  # every text block, for the delivered skill text
+        self.tools: list[str] = []                     # the name of every tool_use, in order
 
 
 def parse(path: str, name: str) -> Session:
@@ -235,8 +236,10 @@ def parse(path: str, name: str) -> Session:
                 t = b.get("type")
                 if t == "text":
                     s.all_text.append(b.get("text", ""))
-                elif t == "tool_use" and b.get("name") == "Read":
-                    pending[b["id"]] = (b.get("input") or {}).get("file_path", "")
+                elif t == "tool_use":
+                    s.tools.append(b.get("name", ""))
+                    if b.get("name") == "Read":
+                        pending[b["id"]] = (b.get("input") or {}).get("file_path", "")
                 elif t == "tool_result":
                     body = _text_of(b.get("content"))
                     if b.get("tool_use_id") in pending:
@@ -377,7 +380,14 @@ def judge_session(name: str, s: Session, root: str, nonces: dict, events_path: s
         read("nonces/cmd.txt", "command-body-substituted", braced=True)
         printed("cmd", "cmd.txt")
     elif name == "command-ub":
-        read("nonces/cmdub.txt", "command-unbraced-substituted")
+        # Its body names only the unbraced path. A session that called another tool (Skill on canary-cmd or
+        # canary-skill-var delivers a substituted body) could have learned the root there and built the path
+        # itself, so it measures nothing and is retried (nexus-clfse review).
+        other = sorted({t for t in s.tools if t != "Read"})
+        if other:
+            gaps.append(f"the session called {', '.join(other)}, so the plugin root may not have come from the command")
+        else:
+            read("nonces/cmdub.txt", "command-unbraced-substituted")
 
     if broken:
         out["state"], out["detail"] = "definite", "; ".join(broken)

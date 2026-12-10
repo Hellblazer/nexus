@@ -464,6 +464,29 @@ PYEOF
 out="$(judge "$WORKDIR/cev-cmdabs")"; rc=$?
 expect_eq "an absolute Read of cmdub.txt in the braced command session leaves the pin intact: exit 0" 0 "$rc"
 expect_has "the unbraced command is still measured as not substituted" "$out" "MEASURED command-unbraced-substituted=no"
+# nexus-clfse review: the command-ub session can still learn the root by calling another tool (Skill on
+# canary-cmd or canary-skill-var delivers a substituted body); a session that did is noise, never a measurement
+canary_events "$WORKDIR/cev-ubskill" ok
+"$E2E_PYTHON" -I - "$CW/plugin" "$WORKDIR/cev-ubskill/canary__command-ub.events.jsonl" <<'PYEOF'
+import json, sys
+plugin, path = sys.argv[1:3]
+with open(path, encoding="utf-8") as fh:
+    init = fh.readline()
+with open(path, "w", encoding="utf-8") as fh:
+    fh.write(init)
+    for e in (
+        {"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "xsk", "name": "Skill", "input": {"skill": "gate-canary:canary-skill-var"}}]}},
+        {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "xsk", "content": "BRACED: " + plugin + "/marker"}]}},
+        {"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "xab", "name": "Read", "input": {"file_path": plugin + "/nonces/cmdub.txt"}}]}},
+        {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "xab", "content": "1\tCANARY-x"}]}},
+        {"type": "result", "subtype": "success", "is_error": False, "result": "NONCE CANARY-x"},
+    ):
+        fh.write(json.dumps(e) + "\n")
+PYEOF
+out="$(judge "$WORKDIR/cev-ubskill")"; rc=$?
+expect_eq "a command-ub session that called another tool before its Read is no evidence: exit 2" 2 "$rc"
+expect_lacks "and never a measurement of the unbraced command" "$out" "command-unbraced-substituted=yes"
+expect_eq "it is retried" "command-ub" "$(judge "$WORKDIR/cev-ubskill" --retry-list)"
 canary_events "$WORKDIR/cev-els" ok STUB_REL_ELSEWHERE=1
 out="$(judge "$WORKDIR/cev-els")"; rc=$?
 expect_eq "a relative Read that goes somewhere else than the announced base directory is BROKEN, not a retry: exit 1" 1 "$rc"
