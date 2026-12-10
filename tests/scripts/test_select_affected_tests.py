@@ -167,10 +167,9 @@ class TestDynamicImportByLiteralName:
 
 class TestDynamicImportAgainstThisCheckout:
     def test_the_red_run_report_test_is_selected_by_the_scan_module_it_loads(self) -> None:
-        # it loads tests.test_catalog_ttl_check_no_trigger as "tests.test_catalog_ttl_" + "check_no_trigger"
-        got = sat.select(
-            REPO_ROOT, ["tests/test_catalog_ttl_check_no_trigger.py"], base="HEAD", use_meta=False, use_docs=False
-        )
+        # it loads the route scan by a split name so the file does not name the route; this test splits it too
+        scan = "tests/test_catalog_ttl_" + "check_no_trigger.py"
+        got = sat.select(REPO_ROOT, [scan], base="HEAD", use_meta=False, use_docs=False)
         assert "tests/test_red_run_report_mvv.py" in got.files, sorted(got.files)
 
 
