@@ -14,7 +14,10 @@ A test file is selected when ANY of these holds (over-selecting is fine, under-s
    tests/ helper) directly or through any chain of imports. The graph is built with ``ast`` over
    ``src/nexus``, ``tests``, ``scripts`` and ``conexus``: ``import``, ``from .. import``, relative imports,
    function-local imports, the parent packages an import executes, and dotted-module strings
-   (``patch("nexus.x.y")``, ``-m nexus.x``, ``pytest_plugins``). A test that spawns ``nx`` depends on the
+   (``patch("nexus.x.y")``, ``-m nexus.x``, ``pytest_plugins``), and ``importlib.import_module`` / ``__import__``
+   with a spelled-out name (a literal, a ``+`` of literals, an f-string with no field, a literal ``fromlist``).
+   Not followed: a name with a placeholder, one that comes from a variable or constant, a relative name,
+   ``importlib.util.find_spec`` and ``runpy``. A test that spawns ``nx`` depends on the
    console-script entry modules in pyproject.toml.
 2. **File reads.** It names a changed non-Python file (toml, ledger, doc, workflow yml, fixture, shell script)
    by path, by basename, by a pathlib chain (``ROOT / "docs" / "x.md"``), by a directory literal that holds it
@@ -155,6 +158,8 @@ _TOKEN_RE = re.compile(
 )
 _ROUTE_RE = re.compile(r'"(/v1/[^"\s]*)"')
 _DOTTED_RE = re.compile(r"^[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)+$")
+#: a module name as ``import_module`` takes it: one segment or more (``_DOTTED_RE`` wants a dot)
+_MODULE_NAME_RE = re.compile(r"^[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*$")
 #: A test file that asks for the engine substrate: the tenant marker or fixtures, or the substrate helpers.
 _SUBSTRATE_RE = re.compile(r"t2_tenant|t2_service_env|_engine_substrate|fresh_tenant|substrate_env|ensure_engine")
 _WORD_RE = re.compile(r"[A-Za-z][\w-]{1,40}")
@@ -474,8 +479,11 @@ def extract_facts(text: str, rel: str) -> dict:
                 # a module loaded by name is an import when the name is spelled out; a relative one needs ``package=``
                 arg = node.args[0] if node.args else next((k.value for k in node.keywords if k.arg == "name"), None)
                 dyn = _literal_text(arg) if arg is not None else None
-                if dyn and _DOTTED_RE.match(dyn):
+                if dyn and _MODULE_NAME_RE.match(dyn):
                     imports.add(dyn)
+                    fl = node.args[3] if len(node.args) > 3 else next((k.value for k in node.keywords if k.arg == "fromlist"), None)
+                    if isinstance(fl, (ast.List, ast.Tuple)):  # like ImportFrom: the names may be submodules
+                        imports.update(f"{dyn}.{e.value}" for e in fl.elts if isinstance(e, ast.Constant) and isinstance(e.value, str) and e.value.isidentifier())
             if name in _JOIN_FUNCS:
                 for run, ids in _runs([_const_str(a) for a in node.args]):
                     ct = _clean_token(run)

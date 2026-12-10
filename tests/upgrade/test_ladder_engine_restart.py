@@ -223,13 +223,21 @@ def test_the_wait_is_cut_to_the_auto_deadline() -> None:
     assert budgets == [10.0]
 
 
-@pytest.mark.parametrize("rung_module", ["manifest_span_fill", "manifest_section_labels", "note_tags_array"])
+@pytest.mark.parametrize(
+    "rung_module",
+    [
+        # spelled whole: the affected-test selector follows an import_module call only when the name is a literal
+        pytest.param("tests.upgrade.test_manifest_span_fill_rung", id="manifest_span_fill"),
+        pytest.param("tests.upgrade.test_manifest_section_labels_rung", id="manifest_section_labels"),
+        pytest.param("tests.upgrade.test_note_tags_array_rung", id="note_tags_array"),
+    ],
+)
 def test_a_rungs_verify_lets_an_engine_away_error_through(rung_module) -> None:
     """The verify catch-alls report an unreadable catalog as not reached; an engine that is away is let
     through, so the runner waits and confirms again instead of reporting a failed confirmation."""
     import importlib  # noqa: PLC0415 — stdlib
 
-    world_mod = importlib.import_module(f"tests.upgrade.test_{rung_module}_rung")
+    world_mod = importlib.import_module(rung_module)
     world = world_mod.World()
     refuse = lambda *a, **k: (_ for _ in ()).throw(ConnectionRefusedError(61, "refused"))  # noqa: E731
     world.all_documents = refuse  # type: ignore[method-assign]

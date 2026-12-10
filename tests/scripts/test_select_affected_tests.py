@@ -128,8 +128,41 @@ class TestDynamicImportByLiteralName:
         assert "tests/test_dyn.py" not in _sel(tree, ["src/nexus/d.py"]).files
 
     def test_a_relative_name_is_left_alone(self, tree: pathlib.Path) -> None:
-        body = "import importlib\nm = importlib.import_module('.d', package='nexus')\n"
-        assert not any(i.startswith("nexus") for i in sat.extract_facts(body, "tests/test_dyn.py")["imports"])
+        plain = "import importlib\n"
+        body = plain + "m = importlib.import_module('.d', package='nexus')\nn = importlib.import_module('..d')\n"
+        want = sat.extract_facts(plain, "tests/test_dyn.py")["imports"]
+        assert sat.extract_facts(body, "tests/test_dyn.py")["imports"] == want
+        _write(tree, "tests/test_dyn.py", body)
+        assert "tests/test_dyn.py" not in _sel(tree, ["src/nexus/d.py"]).files
+
+    @pytest.mark.parametrize(
+        "body",
+        ["import importlib\nm = importlib.import_module('helper_mod')\n", "m = __import__('helper_mod')\n"],
+        ids=["import_module", "dunder"],
+    )
+    def test_a_bare_one_segment_name_is_an_import(self, tree: pathlib.Path, body: str) -> None:
+        _write(tree, "tests/e2e/helper_mod.py", "H = 1\n")
+        _write(tree, "tests/test_dyn.py", body)
+        assert "helper_mod" in sat.extract_facts(body, "tests/test_dyn.py")["imports"]
+        assert "tests/test_dyn.py" in _sel(tree, ["tests/e2e/helper_mod.py"]).files
+
+    @pytest.mark.parametrize(
+        "call",
+        ["__import__('nexus.d', fromlist=['x'])", "__import__('nexus.d', None, None, ('x',))", "__import__('nexus.d', fromlist=['x', 'y'])"],
+        ids=["keyword-list", "positional-tuple", "two-names"],
+    )
+    def test_a_literal_fromlist_adds_the_submodules(self, tree: pathlib.Path, call: str) -> None:
+        _write(tree, "src/nexus/d/__init__.py")
+        _write(tree, "src/nexus/d/x.py", "X = 1\n")
+        body = f"m = {call}\n"
+        assert "nexus.d.x" in sat.extract_facts(body, "tests/test_dyn.py")["imports"]
+        _write(tree, "tests/test_dyn.py", body)
+        assert "tests/test_dyn.py" in _sel(tree, ["src/nexus/d/x.py"]).files
+
+    def test_a_computed_fromlist_adds_nothing_and_does_not_crash(self) -> None:
+        body = "def f(names):\n    __import__('nexus.d', fromlist=names)\n    __import__('nexus.d', fromlist=[names[0], 3])\n"
+        got = sat.extract_facts(body, "tests/test_dyn.py")["imports"]
+        assert got == ["nexus.d"]
 
 
 class TestDynamicImportAgainstThisCheckout:
