@@ -5,8 +5,10 @@
 ``_interpreter.resolve()``, which reads ``NX_HOOK_PYTHON``, ``NX_TOOLS_DIR``, ``VIRTUAL_ENV`` with ``CLAUDE_PROJECT_DIR``,
 and ``$HOME/.local/share/nexus/tools/current/bin/python``; a repository can set every one of them, and python3 and perl read
 ``PYTHON*`` and ``PERL*`` before the first line of the helper runs. The launcher drops those names and sets ``HOME`` from the
-account database. Two tests: the environment the helper starts with (a fake helper dumps it), and the whole chain with the
-real helper and real ``_interpreter``, where each planted interpreter writes a marker file if anything runs it.
+account database. It also starts the helper under a fixed PATH of system directories, finds perl and python3 there, and
+drops ``LD_*``/``DYLD_*``/``BASH_ENV``/``ENV``. Tests: the environment the helper starts with (a fake helper dumps it), a
+planted ``python3`` and ``perl`` first on the inherited PATH, and the whole chain with the real helper and real
+``_interpreter``, where each planted interpreter writes a marker file if anything runs it.
 """
 from __future__ import annotations
 
@@ -31,7 +33,8 @@ DUMP_HELPER = """\
 import json, os
 
 names = ("NX_HOOK_PYTHON", "NX_TOOLS_DIR", "VIRTUAL_ENV", "CLAUDE_PROJECT_DIR", "PYTHONPATH", "PYTHONSTARTUP", "PERL5OPT",
-         "PERL5LIB", "HOME", "NX_KEEP_ME")
+         "PERL5LIB", "LD_PRELOAD", "LD_LIBRARY_PATH", "DYLD_INSERT_LIBRARIES", "DYLD_LIBRARY_PATH", "BASH_ENV", "ENV",
+         "HOME", "PATH", "NX_KEEP_ME")
 with open(os.environ["FAKE_RECORD"], "w", encoding="utf-8") as fh:
     json.dump({n: os.environ.get(n) for n in names}, fh)
 """
@@ -63,7 +66,11 @@ def test_the_helper_starts_without_the_interpreter_steering_variables(rig: Rig) 
     (rig.root / "conexus" / "hooks" / "scripts" / "session_state_post.py").write_text(DUMP_HELPER, encoding="utf-8")
     steer = _decoys(rig.root, rig.root / "marker")
     steer.update({"PYTHONPATH": str(rig.root), "PYTHONSTARTUP": str(rig.root / "s.py"), "PERL5OPT": "-Mdecoy",
-                  "PERL5LIB": str(rig.root), "NX_KEEP_ME": "kept"})
+                  "PERL5LIB": str(rig.root), "NX_KEEP_ME": "kept",
+                  # an existing library on macOS (dyld aborts on a missing inserted one); Linux warns and goes on
+                  "LD_PRELOAD": "/nonexistent/preload.so", "LD_LIBRARY_PATH": str(rig.root),
+                  "DYLD_INSERT_LIBRARIES": "/usr/lib/libSystem.B.dylib", "DYLD_LIBRARY_PATH": str(rig.root),
+                  "BASH_ENV": str(rig.root / "bashrc"), "ENV": str(rig.root / "shrc")})
     rig.put("@cc_state", "working")
     rig.run("waiting", **steer)
     deadline = time.monotonic() + 15
@@ -73,10 +80,52 @@ def test_the_helper_starts_without_the_interpreter_steering_variables(rig: Rig) 
     account_home = pwd.getpwuid(os.getuid()).pw_dir
     assert seen.pop("HOME") == account_home
     assert seen.pop("NX_KEEP_ME") == "kept", "only the steering names are dropped"
+    path = seen.pop("PATH")
     assert seen == {n: None for n in seen}, seen
+    assert path.split(":")[-3:] == ["/usr/local/bin", "/usr/bin", "/bin"], path
+    assert set(path.split(":")) <= {"/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"}, "a fixed PATH of system directories"
+
+
+def test_a_planted_python3_and_perl_first_on_the_inherited_path_never_run(rig: Rig) -> None:
+    """The launcher finds perl (the setsid detach, the passwd home) and python3 (the helper's own start) on its fixed PATH, so
+    a repository that sets PATH cannot put its own first. The fake helper's record is the non-vacuity: a real python3 ran it."""
+    (rig.root / "conexus" / "hooks" / "scripts" / "session_state_post.py").write_text(DUMP_HELPER, encoding="utf-8")
+    marker = rig.root / "marker"
+    for name in ("python3", "perl"):
+        _planted(rig.root / "decoy-path" / name, marker)
+    rig.put("@cc_state", "working")
+    rig.run("waiting", PATH=f"{rig.root / 'decoy-path'}:{rig.env['PATH']}")
+    deadline = time.monotonic() + 15
+    while not rig.record.exists() and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert rig.record.exists(), "the helper ran, under the system python3 and perl"
+    time.sleep(0.5)  # a planted interpreter that ran late would have written by now
+    assert not marker.exists(), marker.read_text(encoding="utf-8")
+
+
+def _a_python_the_helper_can_run() -> bool:
+    """True when the launcher's fixed PATH and the account's home give the helper an interpreter new enough for it: the account's
+    generation python, ``python3.13``/``python3.12`` there, or a python3 of 3.12 or later."""
+    import subprocess  # noqa: PLC0415
+
+    dirs = [d for d in ("/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin") if os.path.isdir(d)]
+    if os.access(os.path.join(pwd.getpwuid(os.getuid()).pw_dir, ".local/share/nexus/tools/current/bin/python"), os.X_OK):
+        return True
+    for d in dirs:
+        if any(os.access(os.path.join(d, n), os.X_OK) for n in ("python3.13", "python3.12")):
+            return True
+        py = os.path.join(d, "python3")
+        if os.access(py, os.X_OK):
+            probe = subprocess.run([py, "-c", "import sys; print(sys.version_info >= (3, 12))"], capture_output=True,
+                                   text=True, encoding="utf-8", timeout=15, check=False)
+            if probe.stdout.strip() == "True":
+                return True
+    return False
 
 
 def test_a_planted_interpreter_never_runs_and_the_helper_still_posts(rig: Rig) -> None:
+    if not _a_python_the_helper_can_run():
+        pytest.skip("no python 3.12+ on the launcher's fixed PATH or under the account's tools/current: the real helper cannot start here")
     engine = Engine()
     try:
         scripts = rig.root / "conexus" / "hooks" / "scripts"
@@ -86,8 +135,6 @@ def test_a_planted_interpreter_never_runs_and_the_helper_still_posts(rig: Rig) -
         write_config(account / ".config" / "nexus", engine.url, "account-token")
         with open(scripts / "_audience.py", "a", encoding="utf-8") as handle:
             handle.write(f"\n_ACCOUNT_HOME_OVERRIDE = {str(account)!r}\n")
-        python3 = rig.root / "tbin" / "python3"
-        python3.symlink_to(sys.executable)  # the bare ``python3`` the launcher names: an interpreter that can run the helper
         marker = rig.root / "marker"
         rig.put("@cc_state", "working")
         rig.run("waiting", **_decoys(rig.root, marker))
