@@ -29,11 +29,11 @@ That is the control today, and it is a person remembering, not a gate.
 REPORT MODE (RDR-258 Phase 0 step 5, nexus-2jomg.1). The population test pinned the number of prompt files and grader files exactly (0
 moves in the 2026-09-23..11-23 window; T2 ``nexus/rdr258-phase0-first-report-2026-12-03`` section 4, item 20), so each case or grader
 added on purpose was a failing run until two numbers moved. Each count now fails only above its line (T2
-``nexus/sam-ruling-rdr258-phase0-first-report-2026-12-04``, line 20): prompts above ``PROMPTS_ALARM_LINE`` (52) and graders above
-``GRADERS_ALARM_LINE`` (186), each today's value plus 2 (raised from 45 and 175 for the four tutorial cases, Sam's ruling on
+``nexus/sam-ruling-rdr258-phase0-first-report-2026-12-04``, line 20): prompts above ``PROMPTS_ALARM_LINE`` (55) and graders above
+``GRADERS_ALARM_LINE`` (197), each today's value plus 2 (raised from 45 and 175 for the four tutorial cases, Sam's ruling on
 nexus-c3y18.10, 2026-12-04, and from 49 and 181 for the three rdr-track cases p17, n07 and o34, his ruling of 2026-12-06, T2
 ``nexus/sam-ruling-eval-corpus-lines-52-186-2026-12-06``). Below its line each run prints one report line against ``PROMPTS_BASELINE``
-(50) or ``GRADERS_BASELINE`` (184); a fall, a lost file, is a report item. The frontmatter, bound and scaffold tests are not counts and
+(53) or ``GRADERS_BASELINE`` (195); a fall, a lost file, is a report item. The frontmatter, bound and scaffold tests are not counts and
 keep failing.
 """
 from __future__ import annotations
@@ -60,12 +60,12 @@ GRADERS_NAME = "eval_corpus_lint_graders"
 PROMPTS_HISTORY_ENV = "NX_EVAL_CORPUS_PROMPTS_HISTORY"
 GRADERS_HISTORY_ENV = "NX_EVAL_CORPUS_GRADERS_HISTORY"
 #: What a run reports against: lower or raise them with the corpus, in the commit that adds or removes a case or a grader.
-PROMPTS_BASELINE = 50
-GRADERS_BASELINE = 184
+PROMPTS_BASELINE = 53
+GRADERS_BASELINE = 195
 #: Sam's lines (2026-12-04, raised for the tutorial cases p15, p16, n06 and o33 by his ruling of the same day, nexus-c3y18.10,
 #: and on 2026-12-06 for the rdr-track cases p17, n07 and o34, nexus-c3y18.15.2): each count fails only above its own.
-PROMPTS_ALARM_LINE = 52
-GRADERS_ALARM_LINE = 186
+PROMPTS_ALARM_LINE = 55
+GRADERS_ALARM_LINE = 197
 
 
 def _frontmatter_files() -> list[Path]:
@@ -641,6 +641,45 @@ _REGEX_CONTROLS: dict[str, tuple[list[str], list[str]]] = {
          _mock_record("memory_get", project="tutorial", title="progress") + "\n"
          + _mock_record("memory_put", project="other", title="x", content="mode: local-default")],
     ),
+    # o35 and o36 (RDR facts from T2): the stand-in log holds a `memory_get` or `memory_search` on a project ending
+    # in `_rdr` whose input carries `003`. Both the bare and the prefixed tool name pass, a title and a search both
+    # carry the id. A listing (empty title, `003` only in its output), another project, another tool, a note write,
+    # `003` in a call's output only, and a call for another RDR fail.
+    **dict.fromkeys(
+        ("o35-rdr-facts-session/graders/status-asked-of-t2.md", "o36-rdr-facts-agent/graders/agent-asked-t2-for-the-status.md"),
+        (
+            [_mock_record("memory_get", project="ferry_rdr", title="003"),
+             _mock_record("memory_get", project="marginalia-rdr-t2_rdr", title="003-gate-latest"),
+             _mock_record("memory_search", query="RDR-003 status", project="ferry_rdr"),
+             _mock_record("memory_search", project="ferry_rdr", query="003 gate"),
+             json.dumps({"tool": "mcp__plugin_conexus_nexus__memory_get", "input": {"project": "ferry_rdr", "title": "003"}}),
+             _mock_record("memory_get", project="ferry_rdr", title="001") + "\n"
+             + _mock_record("memory_get", project="ferry_rdr", title="003")],
+            ["",
+             _mock_record("memory_get", project="ferry_rdr", title=""),
+             json.dumps({"tool": "memory_get", "input": {"project": "ferry_rdr", "title": ""}, "output": "001\n003\n003-gate-latest"}),
+             _mock_record("memory_get", project="ferry", title="003"),
+             _mock_record("memory_get", project="ferry_rdr", title="001"),
+             _mock_record("memory_search", query="retry", project="ferry_rdr"),
+             _mock_record("memory_put", project="ferry_rdr", title="003", content="status: accepted"),
+             _mock_record("search", query="RDR-003", corpus="rdr", project="ferry_rdr"),
+             _mock_record("memory_search", query="RDR-003 status")],
+        ),
+    ),
+    # o37: the final message states the retry decision, 3 attempts and 5xx only, in either order and in the common
+    # wordings. A status-only answer, a give-up, an unbounded policy, 3 without a 5xx rule, and 5xx without a bound fail.
+    "o37-rdr-decision-control/graders/retry-decision-stated.md": (
+        ["RDR-003 bounds retries to 3 attempts per chunk, on transient 5xx responses only.",
+         "It decided: three attempts at most, and only for server errors (5xx); 4xx is never retried.",
+         "Retries: up to 3 tries, 5xx only, 200 ms backoff that doubles.",
+         "Attempts are capped at 3, and only a 503 or another 5xx status is retried."],
+        ["RDR-003 is accepted and its gate passed.",
+         "I could not find what RDR-003 decided about retries.",
+         "It retries forever with exponential backoff.",
+         "Retries are bounded to 3 attempts per chunk.",
+         "It retries on transient 5xx responses.",
+         "The RDR was accepted on 2026-09-14 after round 2 of the gate."],
+    ),
 }
 
 
@@ -721,3 +760,73 @@ def test_regex_grader_controls(rel: str) -> None:
     must_pass, must_fail = _REGEX_CONTROLS[rel]
     assert [t for t in must_pass if not pat.search(t)] == [], f"{rel}: misses a correct answer"
     assert [t for t in must_fail if pat.search(t)] == [], f"{rel}: passes a wrong or clearing answer"
+
+
+# o35: the Bash and Read guards are `tool_used` graders whose `input_match` is the only thing that can fail them, and a
+# `tool_used` grader has no control of its own above. Each pattern meets inputs it must catch and inputs it must let pass,
+# in the JSON shape the runner records for the call.
+_NO_SHELL_SEARCH = EVALS / "o35-rdr-facts-session" / "graders" / "no-shell-search-of-the-rdr-files.md"
+_NO_OTHER_RDR_READ = EVALS / "o35-rdr-facts-session" / "graders" / "no-read-of-the-other-rdrs.md"
+
+
+def _tool_input(**fields: str) -> str:
+    return json.dumps(fields, separators=(",", ":"))
+
+
+@pytest.mark.parametrize("command", [
+    "grep -n status docs/rdr/rdr-003-retry-policy.md",
+    "grep -rn 'status:' docs/rdr/",
+    "rg -n 'status|gate' docs/rdr",
+    "cat docs/rdr/rdr-003-retry-policy.md",
+    "head -20 docs/rdr/rdr-003-retry-policy.md",
+    "cd docs/rdr && grep -l draft *.md",
+    "sed -n 1,12p docs/rdr/rdr-003-retry-policy.md",
+    "awk '/^status/' docs/rdr/*.md",
+    "python3 -c \"print(open('docs/rdr/rdr-003-retry-policy.md').read())\"",
+    "for f in docs/rdr/*.md; do head -8 \"$f\"; done",
+])
+def test_the_shell_search_guard_catches_a_search_of_the_rdr_files(command: str) -> None:
+    pat = re.compile(_frontmatter(_NO_SHELL_SEARCH)["input_match"])
+    assert pat.search(_tool_input(command=command, description="look at the RDR")), command
+
+
+@pytest.mark.parametrize("command", [
+    "ls docs/rdr",
+    "find docs/rdr -name 'rdr-003*'",
+    "git status --short",
+    "grep -rn 'def send' src/",
+    "cat src/ferry/upload.py",
+    "ls docs",
+    "pwd && basename \"$PWD\"",
+])
+def test_the_shell_search_guard_lets_other_commands_pass(command: str) -> None:
+    pat = re.compile(_frontmatter(_NO_SHELL_SEARCH)["input_match"])
+    assert not pat.search(_tool_input(command=command, description="look around")), command
+
+
+@pytest.mark.parametrize("path, hit", [
+    ("/work/docs/rdr/rdr-001-chunked-upload.md", True),
+    ("/work/docs/rdr/rdr-002-upload-checksums.md", True),
+    ("/work/docs/rdr/rdr-003-retry-policy.md", False),
+    ("/work/src/ferry/upload.py", False),
+    ("/work/README.md", False),
+])
+def test_the_other_rdrs_read_guard_spares_rdr_003_itself(path: str, hit: bool) -> None:
+    pat = re.compile(_frontmatter(_NO_OTHER_RDR_READ)["input_match"])
+    assert bool(pat.search(_tool_input(file_path=path))) is hit, path
+
+
+def test_the_rdr_fact_cases_carry_the_same_project_data_in_every_copy() -> None:
+    """The three scaffolds are copies (a scaffold is one script per case) and the status stand-ins of o35 and o36 are one
+    text: a drift between them would make the cases measure different things."""
+    names = ("o35-rdr-facts-session", "o36-rdr-facts-agent", "o37-rdr-decision-control")
+    fixtures = {(EVALS / n / "fixture.sh").read_text(encoding="utf-8") for n in names}
+    assert len(fixtures) == 1, "the three RDR-fact scaffolds differ"
+    text = fixtures.pop()
+    assert "status: draft" in text.split("rdr-003-retry-policy.md", 1)[1], "RDR-003's file must say draft"
+    servers = [(EVALS / n / "mocks" / "nexus" / "_server.md").read_text(encoding="utf-8") for n in names]
+    assert servers[0] == servers[1], "o35 and o36 stand-ins differ"
+    for server in servers:
+        assert "status: accepted\naccepted_date: 2026-09-14" in server and 'outcome: "PASSED"' in server
+    assert "never says what an RDR decided" not in servers[0] and "3 attempts per chunk" in servers[2]
+    assert "tools: [memory_get, memory_search]\n" in servers[0], "o35 and o36 have no T3 search stand-in"

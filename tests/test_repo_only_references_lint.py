@@ -304,7 +304,7 @@ class Hit(NamedTuple):
 #: other branch; the user's own checkout path is the user's.
 _ALLOWED: dict[str, list[Site]] = {
     "conexus/evals/README.md": [
-        Site("scripts/record_subagent_start_standin.py", "write the fourteen mocks", "maintainer prose for the eval's authors, who run it in a nexus checkout; the next line of the README says a plugin install has no scripts directory"),
+        Site("scripts/record_subagent_start_standin.py", "write the fifteen mocks", "maintainer prose for the eval's authors, who run it in a nexus checkout; the next line of the README says a plugin install has no scripts directory"),
         Site("scripts/record_subagent_start_standin.py", "exit 1 when a mock is stale", "the same command with --check, in the same fenced block"),
     ],
     "prose-edit/README.md": [

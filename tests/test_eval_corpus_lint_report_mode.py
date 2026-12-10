@@ -2,9 +2,9 @@
 # owner: plugin
 # guards: nexus-2jomg.1, nexus-7zup9; conexus/evals
 # class: A
-"""RDR-258 Phase 0 step 5 (nexus-2jomg.1): the eval corpus lint's two population counts are report mode, lines 52 and 186 (raised from 49 and 181 for the three rdr-track cases p17, n07 and o34, nexus-c3y18.15.2; before that from 45 and 175 for the tutorial cases, nexus-c3y18.10).
+"""RDR-258 Phase 0 step 5 (nexus-2jomg.1): the eval corpus lint's two population counts are report mode, lines 55 and 197 (raised from 52 and 186 for the three RDR-fact cases o35, o36 and o37, Sam 2026-12-10, RDR facts from T2; before that, from 49 and 181 for the three rdr-track cases p17, n07 and o34, nexus-c3y18.15.2; before that from 45 and 175 for the tutorial cases, nexus-c3y18.10).
 
-The corpus holds 50 prompt files and 184 grader files (T2 ``nexus/sam-ruling-rdr258-phase0-first-report-2026-12-04``, line 20; the lines 52 and 186 are T2 ``nexus/sam-ruling-eval-corpus-lines-52-186-2026-12-06``). Each
+The corpus holds 53 prompt files and 195 grader files (T2 ``nexus/sam-ruling-rdr258-phase0-first-report-2026-12-04``, line 20; the lines 52 and 186 were T2 ``nexus/sam-ruling-eval-corpus-lines-52-186-2026-12-06``; 55 and 197 follow the same two-above-today rule for o35 to o37). Each
 lint test runs here against a fixture population: the line itself reports and passes, line+1 fails naming the check and the line, a
 fall reports. The frontmatter, bound and scaffold tests of the lint stay failing.
 """
@@ -37,11 +37,11 @@ def counted(request, monkeypatch):
             lint.GRADERS_ALARM_LINE, lambda n: monkeypatch.setattr(lint, "_population", lambda: (10, n)))
 
 
-def test_the_live_corpus_is_under_the_lines_of_52_and_186() -> None:
-    assert (lint.PROMPTS_BASELINE, lint.GRADERS_BASELINE) == (50, 184)
-    assert (lint.PROMPTS_ALARM_LINE, lint.GRADERS_ALARM_LINE) == (52, 186)
+def test_the_live_corpus_is_under_the_lines_of_55_and_197() -> None:
+    assert (lint.PROMPTS_BASELINE, lint.GRADERS_BASELINE) == (53, 195)
+    assert (lint.PROMPTS_ALARM_LINE, lint.GRADERS_ALARM_LINE) == (55, 197)
     prompts, graders = lint._population()
-    assert prompts <= 52 and graders <= 186 and lint._frontmatter_files()  # within the lines; the scan walked files
+    assert prompts <= 55 and graders <= 197 and lint._frontmatter_files()  # within the lines; the scan walked files
 
 
 def test_a_count_at_its_baseline_is_ok(counted) -> None:
@@ -86,8 +86,8 @@ def test_a_count_above_its_line_fails_naming_the_check_and_the_line(counted, ove
 
 
 def test_the_two_counts_are_judged_apart(monkeypatch) -> None:
-    monkeypatch.setattr(lint, "_population", lambda: (53, 100))
-    with pytest.raises(pytest.fail.Exception, match="53 eval prompt files is 1 above the alarm line 52"):
+    monkeypatch.setattr(lint, "_population", lambda: (56, 100))
+    with pytest.raises(pytest.fail.Exception, match="56 eval prompt files is 1 above the alarm line 55"):
         lint.test_eval_corpus_prompt_count_is_within_its_alarm_line()
     with pytest.warns(UserWarning):
         lint.test_eval_corpus_grader_count_is_within_its_alarm_line()
