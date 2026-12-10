@@ -92,13 +92,13 @@ class TemplateRegistryTest {
      * nexus-mdbds.2.11 (RDR-239 Phase 2): every shipped template carries a doc block, and its
      * example went through the same checks out() applies (a classpath template whose doc or
      * example fails refuses to boot, so loading at all is the proof of validation). The
-     * non-vacuity assert is the count: seven templates examined, none skipped.
+     * non-vacuity assert is the count: eight templates examined, none skipped.
      */
     @Test
     void everyShippedTemplateCarriesAValidatedDocBlock() {
         TemplateRegistry registry = TemplateRegistry.loadAtBoot(null, null, SWEEP_INTERVAL_SECONDS);
         List<TemplateSchema> templates = registry.templates();
-        assertEquals(7, templates.size());
+        assertEquals(8, templates.size());
         int examined = 0;
         for (TemplateSchema t : templates) {
             TemplateDoc doc = t.doc();
@@ -112,7 +112,7 @@ class TemplateRegistryTest {
                     t.name() + "'s example subspace resolves to another template");
             examined++;
         }
-        assertEquals(7, examined);
+        assertEquals(8, examined);
     }
 
     // ── registry() digest ───────────────────────────────────────────────
