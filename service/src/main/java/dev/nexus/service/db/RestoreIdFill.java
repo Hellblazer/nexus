@@ -183,6 +183,11 @@ final class RestoreIdFill {
         return REQUIRED_IDS.contains(table + "." + idColumn);
     }
 
+    /** Whether {@code idColumn} is the id twin of a collection name column of {@code table} that the expand's list pairs (a history label's is not). */
+    static boolean isCollectionId(String table, String idColumn) {
+        return PAIRS.getOrDefault(table, List.of()).stream().anyMatch(p -> !p.history() && p.idColumn().equals(idColumn));
+    }
+
     /** Whether the target refuses a NULL {@code idColumn} of {@code table}: a listed NOT NULL CHECK, or the column itself NOT NULL (a promoted key). */
     private static boolean idRequired(DSLContext ctx, ExportTable table, String idColumn) {
         if (requiresId(table.name(), idColumn)) return true;
