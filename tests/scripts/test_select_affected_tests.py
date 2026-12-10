@@ -92,6 +92,55 @@ class TestImportGraph:
         assert "tests/test_pkg.py" in _sel(tree, ["src/nexus/pkg/__init__.py"]).files
 
 
+class TestDynamicImportByLiteralName:
+    """A test that loads a module through importlib or ``__import__`` with a name the source spells out is an importer."""
+
+    @pytest.mark.parametrize(
+        "body",
+        [
+            "import importlib\nm = importlib.import_module('nexus.d')\n",
+            "from importlib import import_module\nm = import_module('nexus.d')\n",
+            "m = __import__('nexus.d')\n",
+            "import importlib\nm = importlib.import_module('nexus.' + 'd')\n",
+            "import importlib\nm = importlib.import_module('ne' + 'xus.' + 'd')\n",
+            "import importlib\nm = importlib.import_module(f'nexus.d')\n",
+            "import importlib\nm = importlib.import_module(name='nexus.d')\n",
+        ],
+        ids=["literal", "from-import", "dunder", "concat", "concat3", "fstring", "keyword"],
+    )
+    def test_a_literal_name_is_an_import(self, tree: pathlib.Path, body: str) -> None:
+        _write(tree, "tests/test_dyn.py", body)
+        assert "nexus.d" in sat.extract_facts(body, "tests/test_dyn.py")["imports"]
+        assert "tests/test_dyn.py" in _sel(tree, ["src/nexus/d.py"]).files
+
+    def test_a_computed_name_adds_no_import_and_does_not_crash(self, tree: pathlib.Path) -> None:
+        body = (
+            "import importlib\n"
+            "def f(name, n):\n"
+            "    importlib.import_module(name)\n"
+            "    importlib.import_module('nexus.' + name)\n"
+            "    importlib.import_module(f'nexus.{n}')\n"
+            "    importlib.import_module()\n"
+            "    __import__(*n)\n"
+        )
+        _write(tree, "tests/test_dyn.py", body)
+        assert not any(i.startswith("nexus") for i in sat.extract_facts(body, "tests/test_dyn.py")["imports"])
+        assert "tests/test_dyn.py" not in _sel(tree, ["src/nexus/d.py"]).files
+
+    def test_a_relative_name_is_left_alone(self, tree: pathlib.Path) -> None:
+        body = "import importlib\nm = importlib.import_module('.d', package='nexus')\n"
+        assert not any(i.startswith("nexus") for i in sat.extract_facts(body, "tests/test_dyn.py")["imports"])
+
+
+class TestDynamicImportAgainstThisCheckout:
+    def test_the_red_run_report_test_is_selected_by_the_scan_module_it_loads(self) -> None:
+        # it loads tests.test_catalog_ttl_check_no_trigger as "tests.test_catalog_ttl_" + "check_no_trigger"
+        got = sat.select(
+            REPO_ROOT, ["tests/test_catalog_ttl_check_no_trigger.py"], base="HEAD", use_meta=False, use_docs=False
+        )
+        assert "tests/test_red_run_report_mvv.py" in got.files, sorted(got.files)
+
+
 class TestTransitive:
     def test_two_hops_reach_the_test(self, tree: pathlib.Path) -> None:
         # test_direct -> a -> b -> c

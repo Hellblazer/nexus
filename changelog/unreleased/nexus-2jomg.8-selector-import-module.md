@@ -1,0 +1,1 @@
+The affected-test selector now counts `importlib.import_module` and `__import__` calls whose module name is a literal, a `+` of literals or an f-string with no fields as imports, so a test that loads a module that way is selected when the module changes. Index cache version bumped to 15 so a stale cache does not hide the new edges.

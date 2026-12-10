@@ -82,7 +82,7 @@ SCRIPTS_DIR = Path(__file__).resolve().parent
 SCAN_ROOTS = ("src/nexus", "tests", "scripts", "conexus")
 SKIP_DIRS = {"__pycache__", ".venv", "node_modules", ".git", "output", ".pytest_cache", "fixtures_big"}
 CACHE_REL = ".pytest_cache/select_affected_index.json"
-CACHE_VERSION = 14
+CACHE_VERSION = 15
 #: Paths whose change selects every test.
 RUN_EVERYTHING = ("tests/conftest.py", "pyproject.toml", "uv.lock", "pytest.ini", "tox.ini", "setup.cfg")
 #: A single-segment directory literal selects only for these (a bare ``"docs"`` or ``"src"`` is a collection
@@ -286,6 +286,18 @@ def _const_str(node: ast.AST) -> ast.Constant | None:
     return node if isinstance(node, ast.Constant) and isinstance(node.value, str) else None
 
 
+def _literal_text(node: ast.AST) -> str | None:
+    """The text of a string the source spells out whole: a literal, a ``+`` of literals, an f-string with no field."""
+    if isinstance(node, ast.Constant):
+        return node.value if isinstance(node.value, str) else None
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+        left, right = _literal_text(node.left), _literal_text(node.right)
+        return left + right if left is not None and right is not None else None
+    if isinstance(node, ast.JoinedStr) and all(isinstance(v, ast.Constant) for v in node.values):
+        return "".join(v.value for v in node.values)
+    return None
+
+
 def _div_parts(node: ast.AST, acc: list[ast.Constant | None], skip: set[int]) -> None:
     if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div):
         skip.add(id(node))
@@ -458,6 +470,12 @@ def extract_facts(text: str, rel: str) -> dict:
             if name == "add_command" and node.args and isinstance(node.args[0], ast.Name):
                 kw = next((k.value.value for k in node.keywords if k.arg == "name" and isinstance(k.value, ast.Constant)), None)
                 adds.append((node.args[0].id, kw if isinstance(kw, str) else None))
+            if name in ("import_module", "__import__"):
+                # a module loaded by name is an import when the name is spelled out; a relative one needs ``package=``
+                arg = node.args[0] if node.args else next((k.value for k in node.keywords if k.arg == "name"), None)
+                dyn = _literal_text(arg) if arg is not None else None
+                if dyn and _DOTTED_RE.match(dyn):
+                    imports.add(dyn)
             if name in _JOIN_FUNCS:
                 for run, ids in _runs([_const_str(a) for a in node.args]):
                     ct = _clean_token(run)
