@@ -233,7 +233,9 @@ class P41PostDropRecompileReportIntegrationTest {
      */
     private static void assertStep4Applied(Connection su) {
         DSLContext ctx = DSL.using(su, SQLDialect.POSTGRES);
-        Set<String> listed = P41RestartChangesets.fromResource();
+        // the restart list also names step 5's ids, which this store (step 4 applied, step 5 not) does not carry
+        Set<String> listed = new java.util.TreeSet<>(P41RestartChangesets.fromResource());
+        listed.removeIf(id -> !id.startsWith("rdr229-p41-step4-"));
         assertThat(listed).as("non-vacuity: the restart list holds the eleven step-4 ids").hasSize(11);
         Map<String, String> exectypes = new TreeMap<>();
         ctx.select(DSL.field(DSL.name("id"), String.class), DSL.field(DSL.name("exectype"), String.class)).from(DSL.table(DSL.name("public", "databasechangelog")))
