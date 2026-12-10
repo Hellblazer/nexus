@@ -437,6 +437,16 @@ public final class TenantImportSessions implements AutoCloseable {
                 if (tp.loads()) s.tables.put(tp.name(), new TableState(tp.name()));
             }
             s.notes.addAll(plan.notes());
+            // A table this engine exports that the file does not carry restores with no rows. Not refused: a file from an older engine
+            // lacks every table added since, and the file cannot say which tables its engine exported (the export set is code, so
+            // schema_changeset_count does not settle it). Named, so a cut or edited file is not silent (nexus-p2m1x.35, with linda).
+            Set<String> carried = new LinkedHashSet<>();
+            for (FileTable t : req.tables()) carried.add(t.name());
+            for (TenantExport.ExportTable e : TenantExport.TABLES) {
+                if (e.exported() && !carried.contains(e.name())) {
+                    s.notes.add("the file carries no table " + e.name() + "; the restore writes none of its rows");
+                }
+            }
             Long engineCount = engineChangesets.get();
             if (req.schemaChangesetCount() != null && engineCount != null && !req.schemaChangesetCount().equals(engineCount)) {
                 String note = "the file's schema_changeset_count is " + req.schemaChangesetCount() + " and this engine's is "
