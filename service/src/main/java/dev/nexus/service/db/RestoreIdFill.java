@@ -175,9 +175,17 @@ final class RestoreIdFill {
         return Set.copyOf(out);
     }
 
+    /**
+     * Whether the expand's lists put a NOT NULL guard on {@code idColumn} of {@code table}. No database: the import's plan, which sees the header
+     * and the target's column list but no CHECK, asks this (a column that is NOT NULL itself it reads from the column list).
+     */
+    static boolean requiresId(String table, String idColumn) {
+        return REQUIRED_IDS.contains(table + "." + idColumn);
+    }
+
     /** Whether the target refuses a NULL {@code idColumn} of {@code table}: a listed NOT NULL CHECK, or the column itself NOT NULL (a promoted key). */
     private static boolean idRequired(DSLContext ctx, ExportTable table, String idColumn) {
-        if (REQUIRED_IDS.contains(table.name() + "." + idColumn)) return true;
+        if (requiresId(table.name(), idColumn)) return true;
         Table<?> columns = DSL.table(DSL.name("information_schema", "columns"));
         return ctx.fetchExists(DSL.selectOne().from(columns)
             .where(DSL.field(DSL.name("table_schema"), SQLDataType.VARCHAR).eq(table.schema()))

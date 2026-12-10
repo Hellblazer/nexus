@@ -31,7 +31,8 @@ import java.util.regex.Pattern;
  * <li>a target column the file lacks takes its default; one that is NOT NULL with no default (and is not
  *     {@code tenant_id}, which the load always supplies, nor an id column {@link RestoreIdFill#fillsFrom} fills before the insert)
  *     is a MISMATCH, and so is a key or reference column the file
- *     lacks, because the load cannot rebuild a row's identity without it;</li>
+ *     lacks, because the load cannot rebuild a row's identity without it; so is an id column the target guards with a CHECK ({@link
+ *     RestoreIdFill#requiresId}) when the file carries neither that pair's name nor its id (nothing fills it);</li>
  * <li>a MISMATCH on a {@code data} table REFUSES the open, naming the table and column; on a {@code derived} table
  *     it SKIPS the table (rebuildable data never refuses a restore), together with every table that refers to it.</li>
  * </ul>
@@ -225,6 +226,11 @@ public final class TenantImportPlan {
                 } else if (!t.mayBeOmitted() && !RestoreIdFill.fillsFrom(e.name(), t.name(), fileNames)) {
                     problems.add("column " + e.name() + "." + t.name() + " is NOT NULL with no default in the target and"
                         + " the file lacks it");
+                } else if (RestoreIdFill.requiresId(e.name(), t.name()) && !RestoreIdFill.fillsFrom(e.name(), t.name(), fileNames)) {
+                    // a nullable id the target guards with CHECK (id IS NOT NULL) (the id twins of P4.1 step 0): the file has neither the pair's
+                    // name nor its id, so nothing fills it and the insert would fail half way with 23514 (RDR-229 P4.1, nexus-p2m1x.35.3)
+                    problems.add("column " + e.name() + "." + t.name() + " is required by the target (its CHECK refuses a NULL collection id) and"
+                        + " the file carries neither the collection name nor the id of this table: collection required");
                 } else {
                     defaulted.add(t.name());
                 }
