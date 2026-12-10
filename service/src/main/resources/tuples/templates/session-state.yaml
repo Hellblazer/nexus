@@ -28,10 +28,6 @@
 # log gets no row, and the engine's 180-day default clears the boot check
 # (this template's 172,800 s retention plus one 21,600 s sweep interval).
 #
-# The doc block has no see_also yet: TemplateDocLintTest checks that a cited RDR
-# has its file under docs/rdr, and RDR-265 is not on develop yet. Add it with
-# the RDR (nexus-9hs8z.7 comment).
-#
 # writers and readers are verified (not marked Unverified): the helper that posts
 # is conexus/hooks/scripts/session_state_post.py (nexus-9hs8z.7), and the
 # board-read admission of session/state is tested in BoardReadSessionStateTest
@@ -70,3 +66,6 @@ doc:
     keys:
       session: example-session
     body: {"session":"example-session","state":"waiting","seen":false,"since":"2026-01-01T00:00:00Z","seq":1767225600000}
+  see_also:
+    - RDR-265
+    - RDR-264
