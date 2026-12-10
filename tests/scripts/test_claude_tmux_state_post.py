@@ -46,10 +46,10 @@ line = json.dumps({
     "argv": sys.argv[1:], "pid": os.getpid(), "sid": os.getsid(0),
     "null": [on_null(0), on_null(1), on_null(2)],
 }) + "\\n"
-fd = os.open(os.environ["FAKE_RECORD"], os.O_WRONLY | os.O_APPEND | os.O_CREAT)
+fd = os.open(@RECORD@, os.O_WRONLY | os.O_APPEND | os.O_CREAT)
 os.write(fd, line.encode())
 os.close(fd)
-release = os.environ["FAKE_RELEASE"]
+release = @RELEASE@
 deadline = time.time() + 40
 while not os.path.exists(release) and time.time() < deadline:
     time.sleep(0.05)
@@ -175,7 +175,9 @@ def rig(tmp_path: Path):
     (root / "scripts" / "claude-tmux-state").chmod(0o755)
     helper_dir = root / "conexus" / "hooks" / "scripts"
     helper_dir.mkdir(parents=True)
-    (helper_dir / "session_state_post.py").write_text(FAKE_HELPER)
+    # The launcher starts the helper with its own environment (env -i), so the fake helper cannot read FAKE_*: the paths are baked in.
+    fake = FAKE_HELPER.replace("@RECORD@", repr(str(root / "record.jsonl"))).replace("@RELEASE@", repr(str(root / "release")))
+    (helper_dir / "session_state_post.py").write_text(fake, encoding="utf-8")
     (root / "claude" / "sessions").mkdir(parents=True)
     wrap = root / "tbin"
     wrap.mkdir()

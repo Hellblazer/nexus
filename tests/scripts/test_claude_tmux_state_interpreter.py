@@ -15,8 +15,10 @@ from __future__ import annotations
 import json
 import os
 import pwd
+import re
 import shutil
 import stat
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -25,18 +27,15 @@ import pytest
 
 from tests.hooks._ssp_harness import SCRIPTS, Engine, write_config
 from tests.hooks.audience_harness import write_user_settings
-from tests.scripts.test_claude_tmux_state_post import Rig, rig  # noqa: F401 -- `rig` is a fixture
+from tests.scripts.test_claude_tmux_state_post import SCRIPT, Rig, rig  # noqa: F401 -- `rig` is a fixture
 
 pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="POSIX sh script")
 
 DUMP_HELPER = """\
 import json, os
 
-names = ("NX_HOOK_PYTHON", "NX_TOOLS_DIR", "VIRTUAL_ENV", "CLAUDE_PROJECT_DIR", "PYTHONPATH", "PYTHONSTARTUP", "PERL5OPT",
-         "PERL5LIB", "LD_PRELOAD", "LD_LIBRARY_PATH", "DYLD_INSERT_LIBRARIES", "DYLD_LIBRARY_PATH", "BASH_ENV", "ENV",
-         "HOME", "PATH", "NX_KEEP_ME")
-with open(os.environ["FAKE_RECORD"], "w", encoding="utf-8") as fh:
-    json.dump({n: os.environ.get(n) for n in names}, fh)
+with open(@RECORD@, "w", encoding="utf-8") as fh:
+    json.dump(dict(os.environ), fh)
 """
 
 
@@ -62,34 +61,53 @@ def _decoys(root: Path, marker: Path) -> dict[str, str]:
     }
 
 
-def test_the_helper_starts_without_the_interpreter_steering_variables(rig: Rig) -> None:
-    (rig.root / "conexus" / "hooks" / "scripts" / "session_state_post.py").write_text(DUMP_HELPER, encoding="utf-8")
+def _dump_helper(rig: Rig) -> None:
+    """The fake helper, with the record path baked in (the launcher gives the helper no FAKE_* variable): it writes its whole
+    environment."""
+    text = DUMP_HELPER.replace("@RECORD@", repr(str(rig.record)))
+    (rig.root / "conexus" / "hooks" / "scripts" / "session_state_post.py").write_text(text, encoding="utf-8")
+
+
+#: What the launcher may hand the helper (scripts/claude-tmux-state, post_state): HOME and PATH it builds, TMUX and the locale
+#: and terminal names the tmux client wants. Python adds LC_CTYPE (locale coercion) and macOS ``__CF_USER_TEXT_ENCODING`` itself.
+ALLOWED = {"HOME", "PATH", "TMUX", "LANG", "LC_ALL", "LC_CTYPE", "TERM"}
+PYTHON_ADDS = {"LC_CTYPE", "__CF_USER_TEXT_ENCODING"}
+
+
+def test_the_helper_starts_with_an_allowlisted_environment_only(rig: Rig) -> None:
+    _dump_helper(rig)
     steer = _decoys(rig.root, rig.root / "marker")
-    steer.update({"PYTHONPATH": str(rig.root), "PYTHONSTARTUP": str(rig.root / "s.py"), "PERL5OPT": "-Mdecoy",
-                  "PERL5LIB": str(rig.root), "NX_KEEP_ME": "kept",
-                  # an existing library on macOS (dyld aborts on a missing inserted one); Linux warns and goes on
-                  "LD_PRELOAD": "/nonexistent/preload.so", "LD_LIBRARY_PATH": str(rig.root),
-                  "DYLD_INSERT_LIBRARIES": "/usr/lib/libSystem.B.dylib", "DYLD_LIBRARY_PATH": str(rig.root),
-                  "BASH_ENV": str(rig.root / "bashrc"), "ENV": str(rig.root / "shrc")})
+    steer.update({
+        "PYTHONPATH": str(rig.root), "PYTHONSTARTUP": str(rig.root / "s.py"), "PERL5OPT": "-Mdecoy", "PERL5LIB": str(rig.root),
+        # an existing library on macOS (dyld aborts on a missing inserted one); Linux warns and goes on
+        "LD_PRELOAD": "/nonexistent/preload.so", "LD_LIBRARY_PATH": str(rig.root), "LD_AUDIT": "/nonexistent/audit.so",
+        "DYLD_INSERT_LIBRARIES": "/usr/lib/libSystem.B.dylib", "DYLD_LIBRARY_PATH": str(rig.root),
+        "GCONV_PATH": str(rig.root), "OPENSSL_CONF": str(rig.root / "openssl.cnf"), "SSL_CERT_FILE": str(rig.root / "ca.pem"),
+        "BASH_ENV": str(rig.root / "bashrc"), "ENV": str(rig.root / "shrc"), "NX_SERVICE_URL": "http://127.0.0.1:9",
+        "NEXUS_CONFIG_DIR": str(rig.root), "SOME_REPO_VARIABLE": "x", "FAKE_RECORD": str(rig.root / "other"),
+        "LANG": "C.UTF-8",
+    })
     rig.put("@cc_state", "working")
     rig.run("waiting", **steer)
     deadline = time.monotonic() + 15
     while not rig.record.exists() and time.monotonic() < deadline:
         time.sleep(0.05)
     seen = json.loads(rig.record.read_text(encoding="utf-8"))
-    account_home = pwd.getpwuid(os.getuid()).pw_dir
-    assert seen.pop("HOME") == account_home
-    assert seen.pop("NX_KEEP_ME") == "kept", "only the steering names are dropped"
-    path = seen.pop("PATH")
-    assert seen == {n: None for n in seen}, seen
-    assert path.split(":")[-3:] == ["/usr/local/bin", "/usr/bin", "/bin"], path
-    assert set(path.split(":")) <= {"/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"}, "a fixed PATH of system directories"
+    for name in steer:
+        if name not in ALLOWED:
+            assert name not in seen, name
+    assert set(seen) - PYTHON_ADDS <= ALLOWED, sorted(set(seen) - PYTHON_ADDS - ALLOWED)
+    assert seen["HOME"] == pwd.getpwuid(os.getuid()).pw_dir
+    assert seen["TMUX"] == rig.env["TMUX"] and seen["LANG"] == "C.UTF-8", "the names the helper needs pass through"
+    path = seen["PATH"].split(":")
+    assert path[-3:] == ["/usr/local/bin", "/usr/bin", "/bin"], path
+    assert set(path[:-3]) <= {"/opt/homebrew/bin", os.path.join(seen["HOME"], ".local/share/nexus/tools/current/bin")}, path
 
 
 def test_a_planted_python3_and_perl_first_on_the_inherited_path_never_run(rig: Rig) -> None:
     """The launcher finds perl (the setsid detach, the passwd home) and python3 (the helper's own start) on its fixed PATH, so
     a repository that sets PATH cannot put its own first. The fake helper's record is the non-vacuity: a real python3 ran it."""
-    (rig.root / "conexus" / "hooks" / "scripts" / "session_state_post.py").write_text(DUMP_HELPER, encoding="utf-8")
+    _dump_helper(rig)
     marker = rig.root / "marker"
     for name in ("python3", "perl"):
         _planted(rig.root / "decoy-path" / name, marker)
@@ -106,8 +124,6 @@ def test_a_planted_python3_and_perl_first_on_the_inherited_path_never_run(rig: R
 def _a_python_the_helper_can_run() -> bool:
     """True when the launcher's fixed PATH and the account's home give the helper an interpreter new enough for it: the account's
     generation python, ``python3.13``/``python3.12`` there, or a python3 of 3.12 or later."""
-    import subprocess  # noqa: PLC0415
-
     dirs = [d for d in ("/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin") if os.path.isdir(d)]
     if os.access(os.path.join(pwd.getpwuid(os.getuid()).pw_dir, ".local/share/nexus/tools/current/bin/python"), os.X_OK):
         return True
@@ -145,3 +161,27 @@ def test_a_planted_interpreter_never_runs_and_the_helper_still_posts(rig: Rig) -
         assert not marker.exists(), marker.read_text(encoding="utf-8")
     finally:
         engine.close()
+
+
+def _run_post_state_log(home: Path) -> subprocess.CompletedProcess[str]:
+    """Run the launcher's own ``post_state_log`` function (cut out of the script) with ``ps_home`` set to *home*."""
+    text = SCRIPT.read_text(encoding="utf-8")
+    body = re.search(r"^post_state_log\(\) \{\n.*?^\}\n", text, re.S | re.M)
+    assert body, "post_state_log is in the launcher"
+    return subprocess.run(["/bin/sh", "-c", f'ps_home="$1"\n{body.group(0)}\npost_state_log waiting "nothing spawned: no python3 on /x"', "sh", str(home)],
+                          capture_output=True, text=True, encoding="utf-8", timeout=20, check=False)
+
+
+def test_a_spawn_that_cannot_be_made_is_logged_for_an_opted_in_account_only(tmp_path: Path) -> None:
+    config = tmp_path / "acct" / ".config" / "nexus"
+    config.mkdir(parents=True)
+    log = config / "logs" / "session_state_post.log"
+    (config / "conexus.json").write_text(json.dumps({"version": 1, "session_state_post": False}), encoding="utf-8")
+    assert _run_post_state_log(tmp_path / "acct").returncode == 0
+    assert not log.exists(), "not opted in: no line, no directory"
+    (config / "conexus.json").write_text(json.dumps({"version": 1, "session_state_post": True}), encoding="utf-8")
+    done = _run_post_state_log(tmp_path / "acct")
+    assert done.returncode == 0 and done.stdout == "" and done.stderr == ""
+    (line,) = log.read_text(encoding="utf-8").splitlines()
+    assert re.match(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ state=waiting: nothing spawned: no python3 on /x$", line), line
+    assert stat.S_IMODE(log.stat().st_mode) == 0o600 and stat.S_IMODE(log.parent.stat().st_mode) == 0o700

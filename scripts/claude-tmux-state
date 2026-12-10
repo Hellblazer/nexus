@@ -125,27 +125,39 @@ session_name() {
     done
 }
 
-# helper_unset: the "-u NAME" words that drop, from the helper's environment, what a repository's settings env could use
-# to choose the interpreter or the code that runs in the process holding the user's bearer: the helper's own re-exec
-# reads NX_HOOK_PYTHON, NX_TOOLS_DIR, VIRTUAL_ENV with CLAUDE_PROJECT_DIR, and HOME (the generation python lives under
-# it); python3 reads PYTHON* (PYTHONPATH, PYTHONSTARTUP) and perl reads PERL* (PERL5OPT, PERL5LIB) before any line of
-# the helper runs; the loader reads LD_PRELOAD, LD_LIBRARY_PATH and DYLD_*; a shell reads BASH_ENV and ENV. Names only,
-# so the words are safe to split.
-helper_unset() {
-    printf '%s' '-u NX_HOOK_PYTHON -u NX_TOOLS_DIR -u VIRTUAL_ENV -u CLAUDE_PROJECT_DIR -u LD_PRELOAD -u LD_LIBRARY_PATH -u BASH_ENV -u ENV'
-    /usr/bin/env | sed -n -E 's/^((PYTHON|PERL|DYLD_)[A-Za-z0-9_]*)=.*/ -u \1/p'
+# post_state_log <text>: one line in the helper's own log, <passwd home>/.config/nexus/logs/session_state_post.log
+# (0600 file, 0700 directory), for a spawn this script could not make. Only when the user's conexus.json says
+# session_state_post is true: the check is a grep, because no python3 is what is being reported; the line is not
+# written for an account that did not opt in, and not at all when the passwd home is unknown.
+post_state_log() {
+    [ -n "$ps_home" ] || return 0
+    grep -Eq '"session_state_post"[[:space:]]*:[[:space:]]*true' "$ps_home/.config/nexus/conexus.json" 2>/dev/null || return 0
+    (
+        umask 077
+        mkdir -p "$ps_home/.config/nexus/logs" 2>/dev/null || exit 0
+        printf '%s state=%s: %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$1" "$2" >>"$ps_home/.config/nexus/logs/session_state_post.log"
+    ) 2>/dev/null
+    return 0
 }
 
 # post_state <state> <since> <seen 0|1> [ttl]: start the post helper detached, in
 # its own session with stdio on /dev/null so it holds no pipe the harness reads
 # and survives a group kill (nohup does not; macOS has no setsid binary; perl
-# does it, else python3). The helper starts with the variables above dropped,
-# HOME from the account database and a fixed PATH of system directories, and
-# perl and python3 are found on that PATH, never the inherited one, so a
-# repository's env cannot choose what runs (RDR-265, nexus-9hs8z.12); no
-# account home or no python3 means no spawn. The account's own python stays
-# reachable: _interpreter finds it under HOME, with no PATH. Spawns
-# nothing without the helper file or a session name; @cc_post counts the spawns.
+# does it, else python3).
+#
+# The helper holds the user's bearer, and a repository's settings env reaches this script, so the helper starts with
+# an environment this script builds (env -i), not the inherited one (RDR-265, nexus-9hs8z.12). What it gets, and why:
+#   HOME   the passwd home: _interpreter finds the account's generation python under it, and nothing else reads it
+#   PATH   system directories (/opt/homebrew/bin when it exists, /usr/local/bin, /usr/bin, /bin), with the account's
+#          <home>/.local/share/nexus/tools/current/bin first when it exists: the helper's tmux read and the re-exec's
+#          python3.13/python3.12 lookups use it, and perl and python3 are found on it here, never on the inherited PATH
+#   TMUX   the helper reads the pane's @cc_post through it (no TMUX, no read) and tmux finds its server by it
+#   LANG, LC_ALL, LC_CTYPE, TERM   the locale and terminal the tmux client wants, only when set
+# Everything else is dropped, so no repository variable can name the endpoint, the credential, the interpreter or the
+# loader (NX_*, PYTHON*, PERL*, LD_*, DYLD_*, SSL_*, OPENSSL_*, GCONV_PATH, and any name not listed). TMUX_PANE is not
+# passed: the helper takes the pane as an argument. No passwd home means no spawn; no python3 means no spawn and, for a
+# user who opted in, one line in the helper's log. Spawns nothing without the helper file or a session name; @cc_post
+# counts the spawns.
 post_state() {
     helper=$(helper_path)
     [ -f "$helper" ] || return 0
@@ -153,27 +165,35 @@ post_state() {
     [ -n "$ps_name" ] || return 0
     ps_path=/usr/local/bin:/usr/bin:/bin
     [ -d /opt/homebrew/bin ] && ps_path=/opt/homebrew/bin:$ps_path
-    ps_unset=$(PATH=$ps_path; helper_unset)
     ps_perl=$(PATH=$ps_path; command -v perl 2>/dev/null)
     ps_py=$(PATH=$ps_path; command -v python3 2>/dev/null)
-    [ -n "$ps_py" ] || return 0
-    # shellcheck disable=SC2086  # ps_unset is -u NAME words, names only
+    ps_home=
     if [ -n "$ps_perl" ]; then
-        ps_home=$(/usr/bin/env $ps_unset PATH="$ps_path" "$ps_perl" -e 'print((getpwuid($<))[7])' 2>/dev/null)
-    else
-        ps_home=$(/usr/bin/env $ps_unset PATH="$ps_path" "$ps_py" -c 'import os, pwd; print(pwd.getpwuid(os.getuid()).pw_dir)' 2>/dev/null)
+        ps_home=$(/usr/bin/env -i PATH="$ps_path" "$ps_perl" -e 'print((getpwuid($<))[7])' 2>/dev/null)
+    elif [ -n "$ps_py" ]; then
+        ps_home=$(/usr/bin/env -i PATH="$ps_path" "$ps_py" -c 'import os, pwd; print(pwd.getpwuid(os.getuid()).pw_dir)' 2>/dev/null)
     fi
     case $ps_home in /*) ;; *) return 0 ;; esac
+    if [ -d "$ps_home/.local/share/nexus/tools/current/bin" ]; then
+        ps_path=$ps_home/.local/share/nexus/tools/current/bin:$ps_path
+        ps_perl=$(PATH=$ps_path; command -v perl 2>/dev/null)
+        ps_py=$(PATH=$ps_path; command -v python3 2>/dev/null)
+    fi
+    if [ -z "$ps_py" ]; then
+        post_state_log "$1" "nothing spawned: no python3 on $ps_path"
+        return 0
+    fi
     ps_n=$(get @cc_post)
     case $ps_n in '' | *[!0-9]*) ps_n=0 ;; esac
     ps_n=$((ps_n + 1))
     tmux set -p -t "$p" @cc_post "$ps_n" 2>/dev/null
-    # shellcheck disable=SC2086
     if [ -n "$ps_perl" ]; then
-        /usr/bin/env $ps_unset PATH="$ps_path" HOME="$ps_home" "$ps_perl" -MPOSIX -e 'POSIX::setsid(); exec @ARGV' "$ps_py" "$helper" "$1" "$2" "$3" "$p" "$ps_n" "$ps_name" ${4:+"$4"} </dev/null >/dev/null 2>&1 &
+        /usr/bin/env -i HOME="$ps_home" PATH="$ps_path" ${TMUX:+"TMUX=$TMUX"} ${LANG:+"LANG=$LANG"} ${LC_ALL:+"LC_ALL=$LC_ALL"} ${LC_CTYPE:+"LC_CTYPE=$LC_CTYPE"} ${TERM:+"TERM=$TERM"} \
+            "$ps_perl" -MPOSIX -e 'POSIX::setsid(); exec @ARGV' "$ps_py" "$helper" "$1" "$2" "$3" "$p" "$ps_n" "$ps_name" ${4:+"$4"} </dev/null >/dev/null 2>&1 &
     else
         # No perl (a minimal image): the same detach from python3, os.setsid then exec.
-        /usr/bin/env $ps_unset PATH="$ps_path" HOME="$ps_home" "$ps_py" -c 'import os, sys; os.setsid(); os.execvp(sys.argv[1], sys.argv[1:])' "$ps_py" "$helper" "$1" "$2" "$3" "$p" "$ps_n" "$ps_name" ${4:+"$4"} </dev/null >/dev/null 2>&1 &
+        /usr/bin/env -i HOME="$ps_home" PATH="$ps_path" ${TMUX:+"TMUX=$TMUX"} ${LANG:+"LANG=$LANG"} ${LC_ALL:+"LC_ALL=$LC_ALL"} ${LC_CTYPE:+"LC_CTYPE=$LC_CTYPE"} ${TERM:+"TERM=$TERM"} \
+            "$ps_py" -c 'import os, sys; os.setsid(); os.execvp(sys.argv[1], sys.argv[1:])' "$ps_py" "$helper" "$1" "$2" "$3" "$p" "$ps_n" "$ps_name" ${4:+"$4"} </dev/null >/dev/null 2>&1 &
     fi
 }
 # Keep the jobs still running: a Bash job until its output file ends with the
