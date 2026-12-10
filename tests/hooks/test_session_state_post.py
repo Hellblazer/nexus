@@ -14,6 +14,7 @@ from __future__ import annotations
 import json
 import os
 import pwd
+import stat
 import sys
 import time
 from pathlib import Path
@@ -169,9 +170,32 @@ def test_no_credential_logs_one_line_and_sends_nothing(rig: Rig, monkeypatch, ca
     assert capfd.readouterr() == ("", "")
 
 
+def _no_post_may_start(rig: Rig, monkeypatch) -> list[tuple]:
+    """Fail-proof the no-request cases: a request needs ``_post_once``, so a call to it (to any URL, not only the rig
+    engine) is recorded, and the opener a worker thread would use is recorded too. The helper's ``except Exception`` in the
+    worker would swallow an assertion raised there, so nothing here raises."""
+    reached: list[tuple] = []
+
+    def post_once(*args, **_kw):
+        reached.append(args)
+        return "ok", ""
+
+    def opener(*args, **_kw):
+        reached.append(("bearer_opener", *args))
+        raise OSError("recorded, not sent")
+
+    monkeypatch.setattr(rig.helper, "_post_once", post_once)
+    monkeypatch.setattr(rig.helper._ep, "bearer_opener", opener)
+    return reached
+
+
 def test_an_unresolvable_endpoint_exits_0_with_no_request_and_no_stderr(rig: Rig, monkeypatch, capfd) -> None:
     monkeypatch.delenv("NX_SERVICE_URL")
+    reached = _no_post_may_start(rig, monkeypatch)
+    with pytest.raises(rig.helper._ep.EndpointUnresolvable):
+        rig.helper._resolve()
     assert rig.run("working") == 0
+    assert reached == [], "no request is built for any URL when the endpoint does not resolve"
     assert rig.engine.requests == [] and capfd.readouterr() == ("", "")
 
 
@@ -188,12 +212,11 @@ def test_a_lease_over_plain_http_off_this_machine_sends_nothing(rig: Rig, monkey
     url = "http://203.0.113.7:8080"
     monkeypatch.setenv("NX_SERVICE_URL", url)
     write_lease(rig.config_dir, url, scheme="http")
-
-    def boom(*_a, **_k):
-        raise AssertionError("a request was built")
-
-    monkeypatch.setattr(rig.helper._ep, "bearer_opener", boom)
+    reached = _no_post_may_start(rig, monkeypatch)
+    with pytest.raises(rig.helper._ep.CredentialRefused):
+        rig.helper._resolve()  # require_secure_transport is the only guard on the lease path
     assert rig.run("working") == 0
+    assert reached == [], "a bearer must not be offered to plain http off this machine"
     assert capfd.readouterr() == ("", "")
 
 
@@ -247,3 +270,45 @@ def test_a_log_that_cannot_be_written_does_not_fail_the_helper(rig: Rig, tmp_pat
     rig.engine.script = [(400, {}, 0.0)]
     assert rig.run("working") == 0
     assert capfd.readouterr() == ("", "")
+
+
+# --- the log: private, one line for a refused endpoint or credential, one line per failure -------------------------------------
+
+
+def test_the_log_is_created_private(rig: Rig, monkeypatch) -> None:
+    monkeypatch.delenv("NX_SERVICE_TOKEN")
+    assert rig.run("working") == 0
+    assert stat.S_IMODE(rig.log.stat().st_mode) == 0o600
+    assert stat.S_IMODE(rig.log.parent.stat().st_mode) == 0o700
+
+
+def test_an_unresolvable_endpoint_logs_one_line_when_opted_in(rig: Rig, monkeypatch) -> None:
+    monkeypatch.delenv("NX_SERVICE_URL")
+    assert rig.run("working") == 0
+    (line,) = rig.log_lines()
+    assert "EndpointUnresolvable" in line and "working" in line and "wren s5" in line
+
+
+def test_a_refused_credential_logs_one_line_when_opted_in(rig: Rig, monkeypatch) -> None:
+    url = "http://203.0.113.7:8080"
+    monkeypatch.setenv("NX_SERVICE_URL", url)
+    write_lease(rig.config_dir, url, scheme="http")
+    assert rig.run("working") == 0
+    (line,) = rig.log_lines()
+    assert "CredentialRefused" in line and "wren s5" in line
+
+
+def test_a_log_line_carries_no_url_userinfo_and_no_token(rig: Rig, monkeypatch) -> None:
+    monkeypatch.setenv("NX_SERVICE_URL", "http://alice:hunter2@127.0.0.1:9")
+    assert rig.run("working") == 0
+    text = rig.log.read_text(encoding="utf-8")
+    assert text.strip(), "the refusal is logged"
+    for secret in ("hunter2", "alice", "tok-env"):
+        assert secret not in text
+
+
+def test_a_session_name_with_newlines_cannot_add_log_lines(rig: Rig, monkeypatch) -> None:
+    monkeypatch.delenv("NX_SERVICE_TOKEN")
+    assert rig.run("working", "1700000000", "0", "%1", "3", "evil\nforged line\r\x1b[31m") == 0
+    (line,) = rig.log_lines()
+    assert "forged line" in line and "\x1b" not in line and "\r" not in line
