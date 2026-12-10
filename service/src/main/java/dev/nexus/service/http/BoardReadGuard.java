@@ -8,6 +8,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 
 /**
@@ -28,8 +29,8 @@ import java.util.Set;
  *       set could only be a probe or a future route's parameter on an older reading of this guard.</li>
  * </ul>
  *
- * <p>RDR-264 Step 5 adds the two tuple routes {@code POST /v1/tuples/rd} and {@code /wait}, for the notice subspaces
- * of {@link #NOTICE_SUBSPACES} only. The route is judged by {@link #admitsRequest} (what {@code AuthFilter} calls) and the
+ * <p>RDR-264 Step 5 adds the two tuple routes {@code POST /v1/tuples/rd} and {@code /wait}, for the subspaces of
+ * {@link #ADMITTED_SUBSPACES} only: the two notice subspaces and, since RDR-265 Step 3, {@code session/state}. The route is judged by {@link #admitsRequest} (what {@code AuthFilter} calls) and the
  * body by {@link #admitsTupleBody} ({@code TupleHandler}, which reads it); {@link #admits} stays the memory routes' predicate,
  * so {@code MemoryHandler}'s own re-check is not widened.
  */
@@ -47,19 +48,26 @@ final class BoardReadGuard {
     static final String PATH_WAIT = "/v1/tuples/wait";
     private static final Set<String> TUPLE_ROUTES = Set.of(PATH_RD, PATH_WAIT);
 
+    /** The subspace of the session states (RDR-265 Step 3): one row per Claude session, read by the board panel. */
+    static final String SESSION_STATE_SUBSPACE = "session/state";
+
     /**
-     * RDR-264 Step 5: the notice subspaces a board-read bearer may read, each with the value of the {@code project} key its
-     * notices carry. A subspace is matched by string equality, never by template resolution, and a {@code keys_pattern} may
-     * only be absent, {@code null}, {@code {}} (all three mean no filter) or exactly {@code {"project": <that value>}}. A small explicit table, so a later reader of another
-     * notice subspace is one more row and not another comparison.
+     * RDR-264 Step 5, widened by RDR-265 Step 3: the subspaces a board-read bearer may {@code rd} and {@code wait} on, each with
+     * the key rule of its {@code keys_pattern}. A subspace is matched by string equality, never by template resolution. A
+     * notice subspace carries the value of the {@code project} key its notices carry, and its {@code keys_pattern} may only be
+     * absent, {@code null}, {@code {}} (all three mean no filter) or exactly {@code {"project": <that value>}}. An empty
+     * rule (the {@code session/state} row) means the {@code keys_pattern} is not judged: a tenant's own session rows are all
+     * the bearer can reach, whatever it filters on. This map is the one place the admitted set changes: one more row, not
+     * another comparison.
      */
-    static final Map<String, String> NOTICE_SUBSPACES = Map.of(
-        "notice/memory/threads", "threads",
-        "notice/memory/asks", "asks");
+    private static final Map<String, Optional<String>> ADMITTED_SUBSPACES = Map.of(
+        "notice/memory/threads", Optional.of("threads"),
+        "notice/memory/asks", Optional.of("asks"),
+        SESSION_STATE_SUBSPACE, Optional.empty());
 
     /** The subspaces a board-read bearer may {@code rd} and {@code wait} on. */
     static Set<String> admittedSubspaces() {
-        return NOTICE_SUBSPACES.keySet();
+        return ADMITTED_SUBSPACES.keySet();
     }
 
     private static final Map<String, Set<String>> PARAMS_BY_PATH = Map.of(
@@ -70,7 +78,7 @@ final class BoardReadGuard {
     /** The 403 body of a refused request: it names the scope, so a client can say why a write failed. */
     static final String REFUSAL_BODY = "{\"error\":\"forbidden: a 'board-read' credential is read-only: it may only GET "
         + "/v1/memory/list, /v1/memory/get and /v1/memory/all for the projects threads and asks, and POST "
-        + "/v1/tuples/rd and /v1/tuples/wait on the subspaces notice/memory/threads and notice/memory/asks\"}";
+        + "/v1/tuples/rd and /v1/tuples/wait on the subspaces notice/memory/threads, notice/memory/asks and session/state\"}";
 
     private BoardReadGuard() {
     }
@@ -136,10 +144,14 @@ final class BoardReadGuard {
         if (!(spec.get("subspace") instanceof String subspace)) {
             return false;
         }
-        String project = NOTICE_SUBSPACES.get(subspace);
-        if (project == null) {
+        Optional<String> projectRule = ADMITTED_SUBSPACES.get(subspace);
+        if (projectRule == null) {
             return false;
         }
+        if (projectRule.isEmpty()) {
+            return true;
+        }
+        String project = projectRule.get();
         Object pattern = spec.get("keys_pattern");
         // Absent, null and {} all mean "no filter" to the repository, so they are admitted alike; a pattern with keys must be
         // exactly {"project": <this subspace's project>}.
