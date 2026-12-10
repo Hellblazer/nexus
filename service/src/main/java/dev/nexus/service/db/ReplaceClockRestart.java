@@ -35,7 +35,7 @@ final class ReplaceClockRestart {
 
     /** Restarts the clock of the row {@code id} of {@code tenant}; {@code ttlInterval} is the write's own TTL. */
     static void apply(DSLContext ctx, String tenant, byte[] id, DayToSecond ttlInterval) {
-        Table<?> stamp = DSL.select(DSL.field("clock_timestamp()", SQLDataType.TIMESTAMPWITHTIMEZONE).as("ts"))
+        Table<?> stamp = DSL.select(DSL.function("clock_timestamp", SQLDataType.TIMESTAMPWITHTIMEZONE).as("ts"))
                 .asTable("stamp");
         Field<OffsetDateTime> ts = stamp.field("ts", OffsetDateTime.class);
         ctx.update(TUPLES)

@@ -8,6 +8,8 @@ import dev.nexus.service.tuples.TemplateRegistry;
 import org.jooq.DSLContext;
 import org.jooq.SQLDialect;
 import org.jooq.impl.DSL;
+import org.jooq.impl.SQLDataType;
+import org.jooq.types.DayToSecond;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
@@ -136,11 +138,14 @@ class TupleSessionStateReplaceTest {
         });
     }
 
-    /** Moves the row's clock back by a Postgres interval literal, by plain SQL, as time passing would. */
-    private void ageBy(String tenant, byte[] id, String interval) throws Exception {
-        int n = admin(ctx -> ctx.execute("update nexus.tuples set created_at = created_at - interval '" + interval
-                + "', expires_at = expires_at - interval '" + interval + "' where tenant_id = ? and id = ?",
-                tenant, id));
+    /** Moves the row's clock back by {@code by}, as time passing would. */
+    private void ageBy(String tenant, byte[] id, Duration by) throws Exception {
+        DayToSecond interval = DayToSecond.valueOf(by);
+        int n = admin(ctx -> ctx.update(TUPLES)
+                .set(TUPLES.CREATED_AT, TUPLES.CREATED_AT.minus(interval))
+                .set(TUPLES.EXPIRES_AT, TUPLES.EXPIRES_AT.minus(interval))
+                .where(TUPLES.TENANT_ID.eq(tenant).and(TUPLES.ID.eq(id)))
+                .execute());
         assertThat(n).isEqualTo(1);
     }
 
@@ -201,7 +206,7 @@ class TupleSessionStateReplaceTest {
         String tenant = freshTenant();
         var first = post(tenant, "s3", "working", null);
         Clock original = clock(tenant, first.id());
-        ageBy(tenant, first.id(), "40 hours");
+        ageBy(tenant, first.id(), Duration.ofHours(40));
         Clock aged = clock(tenant, first.id());
         assertThat(aged.createdAt()).isBefore(original.createdAt());
 
@@ -236,14 +241,10 @@ class TupleSessionStateReplaceTest {
         CompletableFuture<TupleRepository.OutResult> replace;
         try (Connection holder = pg.createConnection("")) {
             holder.setAutoCommit(false);
-            try (var lock = holder.prepareStatement(
-                    "select 1 from nexus.tuples where tenant_id = ? and id = ? for update")) {
-                lock.setString(1, tenant);
-                lock.setBytes(2, first.id());
-                try (var rs = lock.executeQuery()) {
-                    assertThat(rs.next()).as("the holder locked the row").isTrue();
-                }
-            }
+            int locked = DSL.using(holder, SQLDialect.POSTGRES).selectOne().from(TUPLES)
+                    .where(TUPLES.TENANT_ID.eq(tenant).and(TUPLES.ID.eq(first.id())))
+                    .forUpdate().fetch().size();
+            assertThat(locked).as("the holder locked the row").isEqualTo(1);
             replace = CompletableFuture.supplyAsync(() -> post(tenant, "s3b", "waiting", null));
             seenWaiting = awaitBlockedOnTheRowLock();
             Thread.sleep(300);
@@ -266,15 +267,22 @@ class TupleSessionStateReplaceTest {
      */
     private OffsetDateTime awaitBlockedOnTheRowLock() throws Exception {
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(15);
-        try (Connection poll = pg.createConnection("");
-             var q = poll.prepareStatement(
-                "select clock_timestamp() from pg_stat_activity where wait_event_type = 'Lock' "
-                        + "and state = 'active' and pid <> pg_backend_pid() and query ilike '%for update%'")) {
+        var activity = DSL.table(DSL.name("pg_catalog", "pg_stat_activity"));
+        var waitType = DSL.field(DSL.name("wait_event_type"), String.class);
+        var state = DSL.field(DSL.name("state"), String.class);
+        var pid = DSL.field(DSL.name("pid"), Integer.class);
+        var query = DSL.field(DSL.name("query"), String.class);
+        var now = DSL.function("clock_timestamp", SQLDataType.TIMESTAMPWITHTIMEZONE);
+        try (Connection poll = pg.createConnection("")) {
+            DSLContext ctx = DSL.using(poll, SQLDialect.POSTGRES);
             while (System.nanoTime() < deadline) {
-                try (var rs = q.executeQuery()) {
-                    if (rs.next()) {
-                        return rs.getObject(1, OffsetDateTime.class);
-                    }
+                OffsetDateTime at = ctx.select(now).from(activity)
+                        .where(waitType.eq("Lock")).and(state.eq("active"))
+                        .and(pid.ne(DSL.function("pg_backend_pid", Integer.class)))
+                        .and(query.likeIgnoreCase("%for update%"))
+                        .limit(1).fetchOne(now);
+                if (at != null) {
+                    return at;
                 }
                 Thread.sleep(20);
             }
@@ -288,7 +296,7 @@ class TupleSessionStateReplaceTest {
     void liveReplaceWithTtlSeconds_expiresAtIsCreatedAtPlusTheTtl() throws Exception {
         String tenant = freshTenant();
         var first = post(tenant, "s4", "working", null);
-        ageBy(tenant, first.id(), "40 hours");
+        ageBy(tenant, first.id(), Duration.ofHours(40));
 
         post(tenant, "s4", "clear", 600L);
 
@@ -305,7 +313,7 @@ class TupleSessionStateReplaceTest {
         String room = "probe-noclock/r-" + UUID.randomUUID().toString().substring(0, 8);
         Map<String, String> keys = Map.of("id", "k");
         var first = repo.outReplace(tenant, room, keys, Map.of(), "one", NONCE, null, null, null);
-        ageBy(tenant, first.id(), "10 minutes");
+        ageBy(tenant, first.id(), Duration.ofMinutes(10));
         Clock aged = clock(tenant, first.id());
 
         var second = repo.outReplace(tenant, room, keys, Map.of(), "two", NONCE, null, null, null);
