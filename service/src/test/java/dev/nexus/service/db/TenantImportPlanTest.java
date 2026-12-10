@@ -180,6 +180,26 @@ class TenantImportPlanTest {
     }
 
     @Test
+    void anIdTheTargetGuardsWithACheckOnlyIsRefusedWhenNeitherItsNameNorItsIdIsInTheFile() {
+        // nexus-p2m1x.35.3: the P4.1 step-0 id twins are nullable columns under CHECK (id IS NOT NULL) (vectors-088, p41-idnn-checks.tsv), so the
+        // target's column list shows no NOT NULL and the rule above does not fire. The expand's lists name them, and the plan reads those
+        // lists (RestoreIdFill.requiresId): no DB round trip. A pair whose id the target lets be NULL stays unrefused.
+        List<Column> neither = List.of(new Column("tenant_id", "text"));
+        Map<String, List<TargetColumn>> t = Map.of("taxonomy_meta", List.of(new TargetColumn("tenant_id", "text", true, false),
+            new TargetColumn("collection_id", "bigint", false, false)));
+        Plan plan = TenantImportPlan.analyze(List.of(new FileTable("taxonomy_meta", neither)), t, List.of());
+        assertThat(plan.refusals()).singleElement().asString().contains("taxonomy_meta.collection_id").contains("collection required");
+
+        List<Column> idOnly = List.of(new Column("tenant_id", "text"), new Column("collection_id", "bigint"));
+        assertThat(TenantImportPlan.analyze(List.of(new FileTable("taxonomy_meta", idOnly)), t, List.of()).refusals()).isEmpty();
+
+        Map<String, List<TargetColumn>> nullable = Map.of("catalog_documents", List.of(new TargetColumn("tenant_id", "text", true, false),
+            new TargetColumn("physical_collection_id", "bigint", false, false)));
+        assertThat(TenantImportPlan.analyze(List.of(new FileTable("catalog_documents", neither)), nullable, List.of()).refusals())
+            .as("an id the target lets be NULL is not required").isEmpty();
+    }
+
+    @Test
     void aKeyColumnTheFileLacksIsRefusedEvenWhenTheTargetWouldDefaultIt() {
         List<Column> noId = new ArrayList<>(MEMORY);
         noId.removeIf(c -> c.name().equals("id"));

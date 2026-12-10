@@ -344,6 +344,20 @@ class TenantImportRoutesTest {
     }
 
     @Test
+    void aFileWithNeitherTheNameNorTheIdOfACollectionPairTheTargetRequiresIsRefusedAtTheOpenNamingBoth() throws Exception {
+        // nexus-p2m1x.35.3: a file with neither chunks.collection nor chunks.collection_id. The load would fill a NULL id, which
+        // chunks_collection_id_not_null refuses half way; the open names the id column instead.
+        String tenant = "t-imp-neither";
+        String token = env.newTenant(tenant);
+        HttpResponse<String> r = env.open(token, file.withoutColumn("chunks", "collection").withoutColumn("chunks", "collection_id").seal());
+        assertThat(r.statusCode()).isEqualTo(422);
+        assertThat(json(r).get("reason").asText()).isEqualTo("file_not_loadable");
+        assertThat(json(r).get("problems").toString()).contains("chunks.collection_id").contains("collection required");
+        assertNothingWritten(tenant);
+        openOk(token, file);   // the refusal left no session behind
+    }
+
+    @Test
     void anOlderFileLoadsAndTheColumnsItLacksTakeTheirDefaults() throws Exception {
         String tenant = "t-imp-older";
         String token = env.newTenant(tenant);
