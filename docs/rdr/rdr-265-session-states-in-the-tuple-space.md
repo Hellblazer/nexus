@@ -281,7 +281,7 @@ entries 22 to 86 are items 22 to 86 below.
 48. TemplateDocLintTest requires doc.example on every template (265-research-48).
 49. TupleRepository.java is over its size cap at 3587 lines (265-research-49).
 50. A stamp taken after the interpreter re-exec is not ordered by spawn time (265-research-50; inferred from the measured costs, not measured for the helper).
-51. The installed state hook is a symlink into the primary checkout: `~/.local/bin/claude-tmux-state` points at `/Users/hal.hildebrand/git/nexus/scripts/claude-tmux-state` (verified, `ls -l` and `readlink`; 265-research-51). The six hook entries in `~/.claude/settings.json` all run that link.
+51. The installed state hook is a symlink into the primary checkout: `~/.local/bin/claude-tmux-state` points at `~/git/nexus/scripts/claude-tmux-state` (the primary checkout) (verified, `ls -l` and `readlink`; 265-research-51). The six hook entries in `~/.claude/settings.json` all run that link.
 52. A symlink loop needs only plain `readlink` (spike on this host; 265-research-52).
 53. The helper follows `mailbox_drain.py`'s endpoint and credential rule, not a copy of its legs. This corrects item 32's plan; item 32 stays as stored (265-research-53).
 54. `_endpoint_resolve.py` provides the resolution functions and `bearer_opener`, which carries the proxy and CA rule (265-research-54).
