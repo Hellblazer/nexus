@@ -35,10 +35,11 @@ final class BackupShapeChecks {
      */
     static List<String> shapeViolations(DSLContext ctx, Rdr229PostDropSchemaFixture.Shape shape) {
         List<String> out = new java.util.ArrayList<>();
+        // the fixture's own per-shape set, never a copy of it: a copy drifted once (it read POST4 as POST2; nexus-p2m1x.35)
+        Set<Rdr229PostDropSchemaFixture.DropColumn> dropped = Set.copyOf(Rdr229PostDropSchemaFixture.droppedBy(shape));
         for (var c : Rdr229PostDropSchemaFixture.dropList()) {
             if (!PgCatalogProbes.tableExists(ctx, "nexus", c.table())) continue;
-            boolean droppedByShape = shape == Rdr229PostDropSchemaFixture.Shape.POST5
-                || Set.of("chunks", "catalog_document_chunks", "chunk_orphaned_at", "topic_assignments").contains(c.table());
+            boolean droppedByShape = dropped.contains(c);
             boolean present = PgCatalogProbes.columnExists(ctx, "nexus", c.table(), c.column());
             if (present == droppedByShape) out.add(c.table() + "." + c.column());
         }

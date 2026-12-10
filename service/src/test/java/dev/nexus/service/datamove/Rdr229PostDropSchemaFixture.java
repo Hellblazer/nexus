@@ -280,6 +280,11 @@ public final class Rdr229PostDropSchemaFixture {
         }
     }
 
+    /** The drop-list columns {@code shape} drops: what a store of that shape lacks. */
+    public static List<DropColumn> droppedBy(Shape shape) {
+        return droppedBy(shape, dropList());
+    }
+
     /** The columns {@code shape} drops, as {@code table.column}. */
     private static List<DropColumn> droppedBy(Shape shape, List<DropColumn> list) {
         return list.stream().filter(c -> shape == Shape.POST5 || (shape == Shape.POST4 && !c.table().equals(REGISTRY)) || CHUNK_FAMILY.contains(c.table())).toList();
