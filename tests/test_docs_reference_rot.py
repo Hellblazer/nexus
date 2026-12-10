@@ -98,6 +98,7 @@ SHA_ALLOWLIST: dict[str, str] = {
     "a5f9ffe7": "rdr-244 pre-registration: Hugging Face revision of CoIR-Retrieval/codefeedback-st qrels, not a commit here",
     "ef78e2c8": "rdr-244 pre-registration: Hugging Face revision of CoIR-Retrieval/codefeedback-mt queries-corpus, not a commit here",
     "a81bd47c": "rdr-244 pre-registration: Hugging Face revision of CoIR-Retrieval/codefeedback-mt qrels, not a commit here",
+    "1bf0ec86": "rdr-261 close record: the git tree of the ten agent bodies the 2026-12-02 eval scored (`git cat-file -t` says tree), not a commit",
     "9a918a5c": "rdr-244 pre-registration: Hugging Face revision of CoIR-Retrieval/synthetic-text2sql queries-corpus, not a commit here",
     "14c01767": "rdr-244 pre-registration: Hugging Face revision of CoIR-Retrieval/synthetic-text2sql qrels, not a commit here",
     "abc123def456": "rdr-053: chash placeholder in a usage example",
