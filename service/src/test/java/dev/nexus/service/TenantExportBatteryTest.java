@@ -742,8 +742,9 @@ class TenantExportBatteryTest {
             run(failures, "catalog_owners", () -> insert(ctx, "catalog_owners", List.of("tenant_id", "tumbler_prefix", "name", "owner_type"),
                 new Object[] {t, "1.1", "owner-" + t, "curator"}, new Object[] {t, "1.2", "owner2-" + t, "repo"}));
             run(failures, "catalog_collections", () -> {
-                // The 1024-wide collection goes in first: the registry's declared key is (tenant_id, collection_id) (RDR-229 Q5), so it is the first row by
-                // primary key, as it was by name.
+                // The 1024-wide collection goes in first, so the seed's id order and name order agree (1024 < 384 < 768 by name). fillNulls takes the first row
+                // by the registry's declared key, (tenant_id, collection_id) since RDR-229 Q5, and the CHECK that ties superseded_by to superseded_by_id needs
+                // that first row to be the one retired below: a fill of a live row would set one of the pair and not the other.
                 PgContainerHelper.insertCollection(ctx, t, c1024, VOYAGE);
                 PgContainerHelper.insertCollection(ctx, t, c768, BGE);
                 PgContainerHelper.insertCollection(ctx, t, c384, MINILM);

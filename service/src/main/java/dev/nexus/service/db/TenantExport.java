@@ -310,8 +310,8 @@ public final class TenantExport {
      * True for the registry entry on a store step 5 has not run on. {@code superseded_by} is the mark: the changeset that drops it ({@link #P41_REGISTRY_CHANGESET})
      * ends with the primary key swap to {@code (tenant_id, collection_id)}, so a store that still has {@code superseded_by} is keyed on the name. The entry
      * declares the key step 5 leaves (RDR-229 Q5, nexus-p2m1x.35.6), so until then the table's own key is the name and the export reads that. The key is the
-     * export's only: the import reads no key from the file or the target ({@link TenantImportPlan} takes a file that lacks {@code collection_id}, because the load
-     * computes the id itself, {@link Entry#importComputed}).
+     * export's only: the import reads no key off the file or the target. It reads the declared key in one place, {@link TenantImportPlan}'s check of the columns a file must
+     * carry, which skips the columns the load computes ({@link RestoreIdFill#computedColumns}) so that a file lacking {@code collection_id} is taken ({@link Entry#importComputed}).
      */
     static boolean registryOnNameKey(ExportTable t, Collection<String> liveColumns) {
         return "catalog_collections".equals(t.name()) && liveColumns.contains("superseded_by")
