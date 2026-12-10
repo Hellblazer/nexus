@@ -129,7 +129,6 @@ def test_no_lesson_holds_a_heredoc_a_plugin_root_variable_or_a_bare_id() -> None
         assert "${CLAUDE_PLUGIN_ROOT}" not in text, lesson_id
         assert not re.search(r"\bRDR-\d", text), lesson_id  # written "RDR 001"
         assert "nx identity" not in text and "mailbox/" not in text, lesson_id  # no lesson depends on an identity
-        assert not re.search(r"\bbd (?:create|list|update|ready|show|close)\b", text), lesson_id
 
 
 def test_lesson_2_carries_the_two_key_discoveries_entries_verbatim() -> None:
@@ -247,6 +246,22 @@ _O34_GRADER = (
 )
 
 
+def _paragraph_with(text: str, marker: str) -> str:
+    """The blank-line-delimited paragraph of ``text`` that holds ``marker``."""
+    hits = [p for p in text.split("\n\n") if marker in p]
+    assert len(hits) == 1, f"{marker!r} is in {len(hits)} paragraphs, expected 1"
+    return hits[0]
+
+
+def _assert_clauses_in_order(where: str, paragraph: str, clauses: tuple[str, ...]) -> None:
+    """Each clause appears after the one before it; the message names the first clause that is missing or out of order."""
+    pos = 0
+    for clause in clauses:
+        at = paragraph.find(clause, pos)
+        assert at >= 0, f"{where}: the note-lookup fallback lost or reordered the clause {clause!r} (after offset {pos})"
+        pos = at + len(clause)
+
+
 def test_the_note_lookup_has_an_rdr_only_fallback_in_the_track_and_in_lesson_1b() -> None:
     # nexus-c3y18.15.3: after the restart the session may hold another seat, or none, so the title rule can miss the note.
     # The fallback is scoped to the practice repository and matched by path, so a stale note of another run is never taken.
@@ -260,6 +275,29 @@ def test_the_note_lookup_has_an_rdr_only_fallback_in_the_track_and_in_lesson_1b(
     assert "read and write that note by the title it was found under" in track
     assert "the rdr track's own" in track
     assert "title rule" in one_b and "`TRACK.md`" in one_b
+    # the clauses stand in order, each in the paragraph that holds the fallback: a dropped list step (track), a match that
+    # no longer compares the last `sandbox_dir:` with `pwd -P`, or a first start moved ahead of the match fails here
+    _assert_clauses_in_order(
+        "TRACK.md",
+        _paragraph_with(track, "The fallback runs only when"),
+        (
+            "runs only when no note is found under this session's title",
+            "the session's working directory is a directory whose name starts with `rdr-tutorial-`",
+            "list project `rdr-tutorial`",
+            "take only a progress note whose last `sandbox_dir:` line equals that directory's real path (`pwd -P`)",
+            "it is a first start",
+        ),
+    )
+    _assert_clauses_in_order(
+        "lesson 1b",
+        _paragraph_with(one_b, "use the fallback in `TRACK.md`"),
+        (
+            "if that finds nothing, use the fallback in `TRACK.md`",
+            "only when the working directory is a directory whose name starts with `rdr-tutorial-`",
+            "takes only a note in project `rdr-tutorial` whose last `sandbox_dir:` line equals that directory's real path (`pwd -P`)",
+            "it is a first start",
+        ),
+    )
     # the nexus track is untouched: the skill's title rule carries no such fallback
     assert "names a track lesson" not in _SKILL.read_text(encoding="utf-8")
     assert "pwd -P" not in _SKILL.read_text(encoding="utf-8")
@@ -296,6 +334,20 @@ def test_the_track_says_no_bd_write_and_names_the_one_read_only_bd_listing() -> 
     assert "no `bd` command runs" not in text  # `nx rdr preamble rdr-create` runs a read-only `bd list`
     assert "writes nothing with `bd`" in text
     assert "read-only" in text and "`bd list`" in text and "nx rdr preamble rdr-create" in text
+
+
+_BD_COMMAND = re.compile(r"\bbd\s+([\w-]+)")
+
+
+def test_no_track_file_or_lesson_runs_a_bd_command_but_the_one_read_only_listing() -> None:
+    """The track and all eight lessons: every ``bd <verb>`` is the track's one read-only ``bd list``, so a write verb
+    (create, update, close, dep, sync) added to any of the nine files fails here."""
+    files = {"TRACK.md": _track(), **{f"lesson {i}": _lesson(i) for i in _IDS}}
+    assert len(files) == 9
+    found = {where: _BD_COMMAND.findall(text) for where, text in files.items()}
+    assert found["TRACK.md"] == ["list"], found["TRACK.md"]  # non-vacuity: the scan sees the one allowed listing
+    drifted = {where: verbs for where, verbs in found.items() if verbs and where != "TRACK.md"}
+    assert not drifted, f"a lesson runs a bd command, and the track says it writes nothing with `bd`: {drifted}"
 
 
 def test_lesson_5_says_a_passed_real_regate_leaves_a_revision_history_line_uncommitted() -> None:
