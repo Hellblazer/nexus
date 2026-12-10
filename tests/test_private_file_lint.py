@@ -48,6 +48,8 @@ NON_CREDENTIAL: dict[tuple[str, str], int] = {
     ("src/nexus/hooks/mailbox_drain.py", "_pending_lock"): 1,
     # The once-per-session mark of the settings notice: an empty file named by the session, created O_EXCL, never read for content
     # (nexus-sby49.12). The byte copy under src/ is the same function.
+    # The session-state post helper's log: session names and pane ids, no credential (nexus-9hs8z.7). Private by habit.
+    ("conexus/hooks/scripts/session_state_post.py", "_log"): 1,
     ("conexus/hooks/scripts/_audience.py", "claim_session_once"): 1,
     ("src/nexus/hooks/_audience.py", "claim_session_once"): 1,
     ("src/nexus/config.py", "_config_write_lock"): 1,

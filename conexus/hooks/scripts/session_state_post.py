@@ -14,8 +14,8 @@ milliseconds, and every retry reuses it: the reader keeps the highest ``seq`` pe
 ``ttl_seconds``.
 
 OPT-IN. The helper posts only when the user's own ``conexus.json`` sets ``session_state_post: true`` (``_audience``); a
-project's file cannot. Off, it exits 0 before any request. With the opt-in on and no credential it writes one line to the log
-and exits 0.
+project's file cannot. Off, it exits 0 before any request. With the opt-in on and no credential, an endpoint that does not resolve or a credential
+the transport rules refuse, it writes one line to the log (no URL userinfo, no token) and exits 0.
 
 NEVER FAILS. Every exit is 0, nothing goes to stdout or stderr (the detach discards both), and a failure is one line in
 ``<account home>/.config/nexus/logs/session_state_post.log``. The account home comes from the passwd database: a repository's
@@ -45,6 +45,7 @@ for _openssl_name in ("SSLKEYLOGFILE", "OPENSSL_CONF"):
 del _openssl_name
 
 import json
+import re
 import subprocess
 import threading
 import time
@@ -106,14 +107,17 @@ def _log_path() -> str:
 
 
 def _log(text: str) -> None:
-    """Append one line to the log, creating its directory. A log that cannot be written does not fail the helper."""
+    """Append one line to the log, creating its directory (0700) and the file (0600): it names sessions and panes. Control
+    characters in *text* (a session name can carry a newline) become spaces, so one call is one line. A log that cannot be
+    written does not fail the helper."""
     try:
         path = _log_path()
-        os.makedirs(os.path.dirname(path), exist_ok=True)
+        os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
         stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-        fd = _append_atomic.open_append_atomic(path, create=True, exclusive=False, mode=0o644)
+        line = "".join(" " if (c < " " or c == "\x7f") else c for c in text)
+        fd = _append_atomic.open_append_atomic(path, create=True, exclusive=False, mode=0o600)
         try:
-            os.write(fd, f"{stamp} {text}\n".encode("utf-8"))
+            os.write(fd, f"{stamp} {line}\n".encode("utf-8"))
         finally:
             os.close(fd)
     except Exception:  # noqa: BLE001
@@ -138,6 +142,11 @@ def _resolve() -> "tuple[str, str]":
         authority = (base_url.split("://", 1)[1] if "://" in base_url else base_url).partition("/")[0]
         raise _NoCredential(authority.rpartition("@")[2] or "<unparseable-endpoint>")
     return base_url, picked[0]
+
+
+def _scrub(text: str) -> str:
+    """*text* with any URL userinfo (``//user:secret@``) dropped and its length bounded, for a log line."""
+    return re.sub(r"//[^/\s@]*@", "//", text)[:300]
 
 
 def _parse(argv: "list[str]") -> "tuple[str, str, bool, str, str, str, int | None] | None":
@@ -249,8 +258,9 @@ def _run(argv: "list[str]", seq: int) -> None:
         _log(f"state={state} session={name}: no credential for {exc}: no data-token lease, no NX_SERVICE_TOKEN, "
              "no persisted service_token, no local supervisor lease; nothing posted")
         return
-    except _ep.EndpointUnresolvable:
-        return  # includes CredentialRefused: no request, no line
+    except _ep.EndpointUnresolvable as exc:  # includes CredentialRefused: no request, one line
+        _log(f"state={state} session={name}: {type(exc).__name__}: {_scrub(str(exc))}; nothing posted")
+        return
     payload = _payload(state, since, seen, name, seq, ttl)
     delays = (0,) + tuple(_RETRY_DELAYS_S)
     why = ""
