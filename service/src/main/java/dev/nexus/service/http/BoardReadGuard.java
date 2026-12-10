@@ -57,6 +57,11 @@ final class BoardReadGuard {
         "notice/memory/threads", "threads",
         "notice/memory/asks", "asks");
 
+    /** The subspaces a board-read bearer may {@code rd} and {@code wait} on. */
+    static Set<String> admittedSubspaces() {
+        return NOTICE_SUBSPACES.keySet();
+    }
+
     private static final Map<String, Set<String>> PARAMS_BY_PATH = Map.of(
         PATH_LIST, Set.of("project", "agent", "limit"),
         PATH_GET, Set.of("project", "title"),

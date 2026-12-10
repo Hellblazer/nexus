@@ -286,7 +286,75 @@ class BoardReadGuardTest {
         assertThat(BoardReadGuard.REFUSAL_BODY)
             .startsWith("{\"error\":\"forbidden: a 'board-read' credential is read-only: it may only GET /v1/memory/list")
             .contains("/v1/tuples/rd").contains("/v1/tuples/wait")
-            .contains("notice/memory/threads").contains("notice/memory/asks");
+            .contains("notice/memory/threads").contains("notice/memory/asks").contains("session/state");
+    }
+
+    // ── RDR-265 Step 3: session/state is the third admitted subspace, with no keys_pattern rule ──
+
+    private static final String SESSION_STATE = "session/state";
+
+    @Test
+    void anRdBody_onSessionState_isAdmitted_withAnyKeysPatternOrNone() {
+        assertThat(BoardReadGuard.admitsTupleBody("/rd", rd(SESSION_STATE, null, false))).as("absent").isTrue();
+        assertThat(BoardReadGuard.admitsTupleBody("/rd", rd(SESSION_STATE, null, true))).as("explicit null").isTrue();
+        assertThat(BoardReadGuard.admitsTupleBody("/rd", rd(SESSION_STATE, Map.of(), true))).as("{}").isTrue();
+        assertThat(BoardReadGuard.admitsTupleBody("/rd", rd(SESSION_STATE, Map.of("session", "wren"), true)))
+            .as("one session's row").isTrue();
+        assertThat(BoardReadGuard.admitsTupleBody("/rd", rd(SESSION_STATE, Map.of("project", "threads"), true)))
+            .as("the notice rule does not apply here").isTrue();
+    }
+
+    @Test
+    void aWaitBody_onSessionState_isAdmitted_aloneAndBesideTheNoticeSubspaces() {
+        Map<String, Object> state = Map.of("subspace", SESSION_STATE);
+        Map<String, Object> threads = Map.of("subspace", "notice/memory/threads", "keys_pattern", Map.of("project", "threads"));
+        Map<String, Object> asks = Map.of("subspace", "notice/memory/asks");
+        assertThat(BoardReadGuard.admitsTupleBody("/wait", waitBody(state))).isTrue();
+        assertThat(BoardReadGuard.admitsTupleBody("/wait", waitBody(threads, state, asks))).as("all three").isTrue();
+        assertThat(BoardReadGuard.admitsTupleBody("/wait", waitBody(Map.of("subspace", SESSION_STATE, "keys_pattern",
+            Map.of("session", "wren"))))).isTrue();
+    }
+
+    @Test
+    void aWaitBody_mixingSessionStateWithAnotherSubspace_isRefused_inEveryOrder() {
+        Map<String, Object> state = Map.of("subspace", SESSION_STATE);
+        Map<String, Object> threads = Map.of("subspace", "notice/memory/threads");
+        Map<String, Object> other = Map.of("subspace", "board/x");
+        assertThat(BoardReadGuard.admitsTupleBody("/wait", waitBody(threads, state, other))).isFalse();
+        assertThat(BoardReadGuard.admitsTupleBody("/wait", waitBody(other, state))).isFalse();
+        assertThat(BoardReadGuard.admitsTupleBody("/wait", waitBody(state, other))).isFalse();
+    }
+
+    @Test
+    void sessionState_isMatchedByExactStringEquality_noNeighbourIsAdmitted() {
+        for (String subspace : new String[] {
+            "session/state/x", "session/state/", "session/State", "Session/state", "session/state ", " session/state",
+            "session//state", "session/", "session", "session/stat", "session/states", "session/*", "session/<name>",
+            "session/state\u0000", "notice/session/state", "ledger/session/state", "queue/session/state"}) {
+            assertThat(BoardReadGuard.admitsTupleBody("/rd", rd(subspace, null, false))).as("rd [" + subspace + "]").isFalse();
+            assertThat(BoardReadGuard.admitsTupleBody("/wait", waitBody(Map.of("subspace", subspace))))
+                .as("wait [" + subspace + "]").isFalse();
+        }
+    }
+
+    @Test
+    void aWaitSpec_onSessionState_carryingAnnounce_isRefused_andOnlyRdAndWaitAreJudged() {
+        Map<String, Object> announce = new LinkedHashMap<>();
+        announce.put("subspace", SESSION_STATE);
+        announce.put("announce", Map.of("interval_s", 5, "max", 3, "subscriber", "panel"));
+        assertThat(BoardReadGuard.admitsTupleBody("/wait", waitBody(announce))).isFalse();
+        announce.put("announce", null);
+        assertThat(BoardReadGuard.admitsTupleBody("/wait", waitBody(announce))).as("announce: null").isFalse();
+        Map<String, Object> ok = rd(SESSION_STATE, null, false);
+        for (String op : new String[] {"/rdp", "/out", "/in", "/inp", "/ack", "/x"}) {
+            assertThat(BoardReadGuard.admitsTupleBody(op, ok)).as(op).isFalse();
+        }
+    }
+
+    @Test
+    void theAdmittedSubspaces_areExactlySessionStateAndTheTwoNoticeSubspaces() {
+        assertThat(BoardReadGuard.admittedSubspaces())
+            .containsExactlyInAnyOrder("notice/memory/threads", "notice/memory/asks", SESSION_STATE);
     }
 
     /** The table writes a raw query with characters {@link URI#create} refuses (a bare percent); those requests
