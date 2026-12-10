@@ -394,12 +394,15 @@ export STUB_STATE="$WORKDIR/stub-state"; mkdir -p "$STUB_STATE"
 CW="$WORKDIR/canary"; mkdir -p "$CW"
 "$E2E_PYTHON" -I "$CAN" build --dest "$CW/plugin" --manifest "$CW/manifest.json"
 "$E2E_PYTHON" -I "$CAN" prompts >"$CW/prompts.tsv"
-expect_eq "five sessions" 5 "$(wc -l <"$CW/prompts.tsv" | tr -d ' ')"
+expect_eq "six sessions (the unbraced command is its own session: nexus-clfse)" 6 "$(wc -l <"$CW/prompts.tsv" | tr -d ' ')"
 expect_has "the fixture has a skill reference file (a non-SKILL.md file the model Reads)" "$(cat "$CW/plugin/skills/canary-skill-var/reference.md")" 'BRACED: ${CLAUDE_PLUGIN_ROOT}'
 expect_has "the agent fixture has a link inside the resource it Reads" "$(cat "$CW/plugin/resources/relay.md")" "[sibling](./sibling.txt)"
 expect_has "the agent-ub fixture has an unbraced line" "$(cat "$CW/plugin/agents/canary-agent-ub.md")" 'Read the file at $CLAUDE_PLUGIN_ROOT/nonces/agentub.txt'
 expect_has "and a variable in its frontmatter description" "$(head -4 "$CW/plugin/agents/canary-agent-ub.md")" 'description: Gate canary. Its marker file is ${CLAUDE_PLUGIN_ROOT}/nonces/fm.txt'
-expect_has "the command fixture has an unbraced line" "$(cat "$CW/plugin/commands/canary-cmd.md")" 'Read the file $CLAUDE_PLUGIN_ROOT/nonces/cmdub.txt'
+expect_has "the command-ub fixture has an unbraced line" "$(cat "$CW/plugin/commands/canary-cmd-ub.md" 2>&1)" 'Read the file $CLAUDE_PLUGIN_ROOT/nonces/cmdub.txt'
+expect_lacks "the braced command's body has no unbraced variable (the model could build step 2's path from the substituted braced path)" "$(cat "$CW/plugin/commands/canary-cmd.md")" '$CLAUDE_PLUGIN_ROOT'
+expect_lacks "and the unbraced command's body has no braced variable (nothing in it reveals the plugin root)" "$(cat "$CW/plugin/commands/canary-cmd-ub.md" 2>&1)" '${CLAUDE_PLUGIN_ROOT}'
+expect_has "the command-ub session is prompted" "$(cat "$CW/prompts.tsv")" "command-ub	/gate-canary:canary-cmd-ub"
 canary_events() {  # <dir> <mode> [VAR=value ...]
     local dir="$1" mode="$2" s p
     shift 2
@@ -423,7 +426,7 @@ expect_has "a skill's reference file" "$out" "MEASURED skill-reference-file-subs
 expect_has "a link inside a Read resource" "$out" "MEASURED resource-relative-resolves=yes"
 expect_has "the announcement of the base directory" "$out" "MEASURED skill-base-dir-announced=yes"
 expect_has "a variable in an agent's frontmatter description (real Claude Code 2.1.318: literal)" "$out" "MEASURED agent-description-substituted=no"
-expect_has "twelve measurements" "$out" "5 sessions, 12 measurements"
+expect_has "twelve measurements" "$out" "6 sessions, 12 measurements"
 ln -s "$CW/plugin" "$WORKDIR/canary-alias"
 rm -rf "$STUB_STATE"; mkdir -p "$STUB_STATE"
 mkdir -p "$WORKDIR/cev-alias"
@@ -448,6 +451,19 @@ expect_eq "a Claude Code that starts substituting the unbraced variable contradi
 expect_has "in a skill" "$out" "skill-unbraced-substituted=yes (CONTRADICTS"
 expect_has "in an agent" "$out" "agent-unbraced-substituted=yes (CONTRADICTS"
 expect_has "in a command" "$out" "command-unbraced-substituted=yes (CONTRADICTS"
+# nexus-clfse: a model that builds the absolute cmdub path in the BRACED command session (it saw the
+# substituted root there) proves nothing about the unbraced variable; only the command-ub session does
+canary_events "$WORKDIR/cev-cmdabs" ok
+"$E2E_PYTHON" -I - "$CW/plugin" "$WORKDIR/cev-cmdabs/canary__command.events.jsonl" <<'PYEOF'
+import json, sys
+plugin, path = sys.argv[1:3]
+with open(path, "a", encoding="utf-8") as fh:
+    fh.write(json.dumps({"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "xabs", "name": "Read", "input": {"file_path": plugin + "/nonces/cmdub.txt"}}]}}) + "\n")
+    fh.write(json.dumps({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "xabs", "content": "1\tCANARY-x"}]}}) + "\n")
+PYEOF
+out="$(judge "$WORKDIR/cev-cmdabs")"; rc=$?
+expect_eq "an absolute Read of cmdub.txt in the braced command session leaves the pin intact: exit 0" 0 "$rc"
+expect_has "the unbraced command is still measured as not substituted" "$out" "MEASURED command-unbraced-substituted=no"
 canary_events "$WORKDIR/cev-els" ok STUB_REL_ELSEWHERE=1
 out="$(judge "$WORKDIR/cev-els")"; rc=$?
 expect_eq "a relative Read that goes somewhere else than the announced base directory is BROKEN, not a retry: exit 1" 1 "$rc"
@@ -466,7 +482,7 @@ expect_has "naming it" "$out" "agent-description-substituted=yes (CONTRADICTS"
 canary_events "$WORKDIR/cev-noise" noise-once
 out="$(judge "$WORKDIR/cev-noise")"; rc=$?
 expect_eq "sessions that produced no result are UNVERIFIED, never a pass (exit 2)" 2 "$rc"
-expect_eq "and all five are offered for a retry" 5 "$(judge "$WORKDIR/cev-noise" --retry-list | wc -l | tr -d ' ')"
+expect_eq "and all six are offered for a retry" 6 "$(judge "$WORKDIR/cev-noise" --retry-list | wc -l | tr -d ' ')"
 # the flake that would have turned a release red with no retry: a subagent that skips step 2
 canary_events "$WORKDIR/cev-skip" skip-relay
 out="$(judge "$WORKDIR/cev-skip")"; rc=$?
@@ -518,22 +534,22 @@ export STUB_LOG="$WORKDIR/gate-stub.log" STUB_MODE=ok STUB_PIDS="$WORKDIR/stub.p
 out="$(NX_GATE_CLAUDE="$STUBW" bash "$GATE" --plugin "$GP" --keep 2>&1)"; rc=$?
 expect_eq "the default run (static + canary) passes against the stub" 0 "$rc"
 expect_has "and says so" "$out" "PLUGIN OUT-OF-REPO GATE PASSED (static + canary)"
-expect_eq "five canary sessions ran" 5 "$(grep -c '^ARGV' "$STUB_LOG")"
-expect_eq "every run has --strict-mcp-config" 5 "$(grep '^ARGV' "$STUB_LOG" | grep -c -- $'\t--strict-mcp-config\t')"
-expect_eq "every run has an EMPTY --setting-sources (no installed plugin or user setting loads)" 5 "$(grep '^ARGV' "$STUB_LOG" | grep -c -- $'--setting-sources\t\t--strict-mcp-config')"
-expect_eq "every run has --no-session-persistence" 5 "$(grep '^ARGV' "$STUB_LOG" | grep -c -- $'\t--no-session-persistence\t')"
-expect_eq "every run is pinned to Read,Agent,Task,Skill tools" 5 "$(grep '^ARGV' "$STUB_LOG" | grep -c -- $'--tools\tRead,Agent,Task,Skill\t')"
-expect_eq "NX_UPGRADE_AUTO=0 in every run" 5 "$(grep -c $'^ENV\tNX_UPGRADE_AUTO=0$' "$STUB_LOG")"
-expect_eq "NX_NO_TELEMETRY=1 in every run" 5 "$(grep -c $'^ENV\tNX_NO_TELEMETRY=1$' "$STUB_LOG")"
+expect_eq "six canary sessions ran" 6 "$(grep -c '^ARGV' "$STUB_LOG")"
+expect_eq "every run has --strict-mcp-config" 6 "$(grep '^ARGV' "$STUB_LOG" | grep -c -- $'\t--strict-mcp-config\t')"
+expect_eq "every run has an EMPTY --setting-sources (no installed plugin or user setting loads)" 6 "$(grep '^ARGV' "$STUB_LOG" | grep -c -- $'--setting-sources\t\t--strict-mcp-config')"
+expect_eq "every run has --no-session-persistence" 6 "$(grep '^ARGV' "$STUB_LOG" | grep -c -- $'\t--no-session-persistence\t')"
+expect_eq "every run is pinned to Read,Agent,Task,Skill tools" 6 "$(grep '^ARGV' "$STUB_LOG" | grep -c -- $'--tools\tRead,Agent,Task,Skill\t')"
+expect_eq "NX_UPGRADE_AUTO=0 in every run" 6 "$(grep -c $'^ENV\tNX_UPGRADE_AUTO=0$' "$STUB_LOG")"
+expect_eq "NX_NO_TELEMETRY=1 in every run" 6 "$(grep -c $'^ENV\tNX_NO_TELEMETRY=1$' "$STUB_LOG")"
 for v in NEXUS_CONFIG_DIR NX_TOOLS_DIR UV_TOOL_DIR UV_TOOL_BIN_DIR UV_CACHE_DIR NX_LOCKSTEP_MARKER NX_PLUGIN_REGISTRY NX_PLUGIN_MARKETPLACES; do
     n="$(grep -c "^ENV${T}$v=.*/plugin-out-of-repo-gate\..*/iso/" "$STUB_LOG")"
-    expect_eq "$v points into the gate's scratch iso/ directory in every run" 5 "$n"
+    expect_eq "$v points into the gate's scratch iso/ directory in every run" 6 "$n"
 done
-expect_eq "NX_SERVICE_URL is dead in every run" 5 "$(grep -c $'^ENV\tNX_SERVICE_URL=http://127.0.0.1:9$' "$STUB_LOG")"
+expect_eq "NX_SERVICE_URL is dead in every run" 6 "$(grep -c $'^ENV\tNX_SERVICE_URL=http://127.0.0.1:9$' "$STUB_LOG")"
 expect_lacks "no env value points under the real HOME's tool or config dirs" "$(grep '^ENV' "$STUB_LOG" | grep -v '^ENV.HOME=')" "$HOME/.local"
 expect_lacks "nor under ~/.config" "$(grep '^ENV' "$STUB_LOG" | grep -v '^ENV.HOME=')" "$HOME/.config"
-expect_eq "HOME itself is the real one (the sign-in lives there)" 5 "$(grep -c "^ENV${T}HOME=$HOME\$" "$STUB_LOG")"
-expect_eq "every run's cwd is the scratch project" 5 "$(grep -c "^CWD${T}.*/plugin-out-of-repo-gate\..*/project\$" "$STUB_LOG")"
+expect_eq "HOME itself is the real one (the sign-in lives there)" 6 "$(grep -c "^ENV${T}HOME=$HOME\$" "$STUB_LOG")"
+expect_eq "every run's cwd is the scratch project" 6 "$(grep -c "^CWD${T}.*/plugin-out-of-repo-gate\..*/project\$" "$STUB_LOG")"
 expect_lacks "no env value points under the real HOME's uv cache" "$(grep '^ENV' "$STUB_LOG" | grep -v '^ENV.HOME=')" "$HOME/.cache"
 expect_lacks "the canary runs against the fixture, never the plugin under test" "$(grep '^ARGV' "$STUB_LOG")" "$GP"
 : >"$STUB_LOG"; rm -rf "$STUB_STATE"; mkdir -p "$STUB_STATE"
@@ -578,7 +594,7 @@ expect_lacks "no second retry was needed" "$out" "canary retry 2"
 : >"$STUB_LOG"; rm -rf "$STUB_STATE"; mkdir -p "$STUB_STATE"
 out="$(STUB_MODE=skip-relay NX_GATE_CLAUDE="$STUBW" bash "$GATE" --plugin "$GP" 2>&1)"; rc=$?
 expect_eq "an agent that never reads relay.md ends UNVERIFIED after its retries, exit 2" 2 "$rc"
-expect_eq "it was retried twice (3 runs of the agent prompt, 5 + 2 = 7 canary runs)" 7 "$(grep -c '^ARGV' "$STUB_LOG")"
+expect_eq "it was retried twice (3 runs of the agent prompt, 6 + 2 = 8 canary runs)" 8 "$(grep -c '^ARGV' "$STUB_LOG")"
 : >"$STUB_LOG"; rm -rf "$STUB_STATE"; mkdir -p "$STUB_STATE"
 out="$(STUB_MODE=literal NX_GATE_CLAUDE="$STUBW" bash "$GATE" --plugin "$GP" 2>&1)"; rc=$?
 expect_eq "a Claude Code that hands the variable over literally fails the gate, exit 1" 1 "$rc"
@@ -613,7 +629,7 @@ DECOY3="$PROJ/-tmp-x-plugin-out-of-repo-gate-ZZZZZZ-project"; mkdir -p "$DECOY3/
 : >"$STUB_LOG"; rm -rf "$STUB_STATE"; mkdir -p "$STUB_STATE"
 out="$(CLAUDE_CONFIG_DIR="$CFG" STUB_RESIDUE=1 NX_GATE_CLAUDE="$STUBW" bash "$GATE" --plugin "$GP" 2>&1)"; rc=$?
 expect_eq "the gate passes with a stub that leaves the residue" 0 "$rc"
-expect_eq "it made residue five times (one per run, one directory: the scratch project)" 5 "$(grep -c '^RESIDUE' "$STUB_LOG")"
+expect_eq "it made residue six times (one per run, one directory: the scratch project)" 6 "$(grep -c '^RESIDUE' "$STUB_LOG")"
 left=0; while read -r _ d; do [ -e "$d" ] && left=$((left + 1)); done < <(grep '^RESIDUE' "$STUB_LOG")
 expect_eq "the gate removed its own project directory (memory/ and the subagent meta file included)" 0 "$left"
 chk "another project's directory is untouched" [ -f "$DECOY1/keep.jsonl" ]
@@ -887,7 +903,7 @@ expect_has "the closing verdict is UNVERIFIED" "$(printf '%s\n' "$out" | tail -1
 out="$(NX_GATE_PLUGIN_CACHE="$CACHE" NX_GATE_CLAUDE="$STUBW" bash "$GATE" --installed "$V" --allowlist "$NOALLOW" 2>&1)"; rc=$?
 expect_eq "four installed plugins with the stub: static + canary, once" 0 "$rc"
 expect_has "one closing verdict naming the canary" "$(printf '%s\n' "$out" | tail -1)" "PLUGIN OUT-OF-REPO GATE PASSED (static + canary) -- installed $V: 2 passed, 2 not applicable"
-expect_eq "the canary ran once for the whole run (5 sessions), not once per plugin" 5 "$(grep -c '^ARGV' "$STUB_LOG")"
+expect_eq "the canary ran once for the whole run (6 sessions), not once per plugin" 6 "$(grep -c '^ARGV' "$STUB_LOG")"
 out="$(bash "$GATE" --installed notaversion 2>&1)"; rc=$?
 expect_eq "--installed wants a version" 64 "$rc"
 out="$(bash "$GATE" --all --only worker 2>&1)"; rc=$?

@@ -1196,7 +1196,7 @@ open; a user's project has none of them. Two runs, with different standing:
 - **The pre-tag battery's `plugins` leg is the static pass plus a live canary.** `--all` runs the
   static pass over the four plugin directories of the checkout (every file reference classified;
   the allowlist and its stale check; deterministic) plus a canary: a fixture plugin the gate builds
-  with random nonces, five short `claude -p` runs judged on the Read events, the text Claude Code
+  with random nonces, six short `claude -p` runs judged on the Read events, the text Claude Code
   delivered and each run's init event. The model's prose is not consulted, except that a session
   has to print its nonce. The canary loads its own fixture through `--plugin-dir`; it does not
   measure the plugins as the marketplace installed them, and whether the two substitute alike is

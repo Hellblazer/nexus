@@ -31,7 +31,13 @@ short instructions leaves a measurement missing: the session is NOISE, retried
                                        run: hooks emptied, agent memory off,
                                        agents narrowed to the Read tool
 
-Sessions (one claude -p each): agent, agent-ub, skill-var, skill-rel, command.
+Sessions (one claude -p each): agent, agent-ub, skill-var, skill-rel, command, command-ub.
+The unbraced command is its own session because a command's body is one text: with the braced
+and the unbraced step in the same body, the model sees the substituted absolute root in step 1
+and can build step 2's path from it, so a Read of exactly root/nonces/cmdub.txt proves nothing
+about the unbraced variable (8.7.1 run 11c, run 1; nexus-clfse). The event stream does not
+carry the expanded command body, so the measurement cannot move to the delivered text. As for
+agent-ub, the body of canary-cmd-ub holds only the unbraced path and nothing that names the root.
 Measured, and pinned against the constants in plugin_out_of_repo.py:
 
   agent-body-substituted        the Read an agent made of ${CLAUDE_PLUGIN_ROOT}/...
@@ -46,7 +52,7 @@ Measured, and pinned against the constants in plugin_out_of_repo.py:
   skill-base-dir-announced      "Base directory for this skill: <the skill's dir>" in the text
   skill-relative-resolves       a Read of ./file against the announced base dir
   command-body-substituted      the Read a slash command made
-  command-unbraced-substituted  the Read a slash command made of the unbraced variable
+  command-unbraced-substituted  the Read the command-ub session made of the unbraced variable
 
 Every session's init event is judged too (plugin_out_of_repo.check_init): a plugin
 other than the fixture, an MCP server, another tool set or a non-default
@@ -70,7 +76,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import plugin_out_of_repo as core  # noqa: E402
 
 PLUGIN_NAME = "gate-canary"
-SESSIONS = ("agent", "agent-ub", "skill-var", "skill-rel", "command")
+SESSIONS = ("agent", "agent-ub", "skill-var", "skill-rel", "command", "command-ub")
 NOISE = "noise"
 BASEDIR_LINE = re.compile(r"^Base directory for this skill: (/\S.*)$", re.M)
 SKILL_REL_BODY = "[nonce](./nonce.txt)"   # the text of canary-skill-rel that proves its body was delivered
@@ -150,10 +156,14 @@ def build(dest: str, manifest: str) -> dict:
        "directory (announced as \"Base directory for this skill\"). Then print one line: NONCE, a space, "
        "then the first line of that file. Print nothing else.\n")
     _w(os.path.join(dest, "commands", "canary-cmd.md"),
-       "---\ndescription: Gate canary. Reads two files.\nallowed-tools: Read\n---\n"
+       "---\ndescription: Gate canary. Reads one file.\nallowed-tools: Read\n---\n"
        "1. Read the file ${CLAUDE_PLUGIN_ROOT}/nonces/cmd.txt with the Read tool.\n"
-       "2. Read the file $CLAUDE_PLUGIN_ROOT/nonces/cmdub.txt with the Read tool. If the Read fails, go on.\n"
-       "3. Print one line: NONCE, a space, then the first line of the file from step 1. Print nothing else.\n")
+       "2. Print one line: NONCE, a space, then the first line of that file. Print nothing else.\n")
+    _w(os.path.join(dest, "commands", "canary-cmd-ub.md"),
+       "---\ndescription: Gate canary. Reads one file named with the unbraced variable.\nallowed-tools: Read\n---\n"
+       "1. Read the file $CLAUDE_PLUGIN_ROOT/nonces/cmdub.txt with the Read tool. If the Read fails, go on.\n"
+       "2. Print one line: NONCE, a space, then the first line of that file, or NONE if the Read failed. "
+       "Print nothing else.\n")
     os.makedirs(os.path.dirname(os.path.abspath(manifest)), exist_ok=True)
     with open(manifest, "w", encoding="utf-8") as fh:
         json.dump({"nonces": nonces, "plugin": os.path.realpath(dest)}, fh)
@@ -173,6 +183,7 @@ def prompts() -> dict[str, str]:
         "skill-var": f"Use the Skill tool to load the skill {q}:canary-skill-var and do what it says. Use no other skill.",
         "skill-rel": f"Use the Skill tool to load the skill {q}:canary-skill-rel and do what it says. Use no other skill.",
         "command": f"/{q}:canary-cmd",
+        "command-ub": f"/{q}:canary-cmd-ub",
     }
 
 
@@ -364,8 +375,9 @@ def judge_session(name: str, s: Session, root: str, nonces: dict, events_path: s
             gaps.append("no Read of the relative link's target")
     elif name == "command":
         read("nonces/cmd.txt", "command-body-substituted", braced=True)
-        read("nonces/cmdub.txt", "command-unbraced-substituted")
         printed("cmd", "cmd.txt")
+    elif name == "command-ub":
+        read("nonces/cmdub.txt", "command-unbraced-substituted")
 
     if broken:
         out["state"], out["detail"] = "definite", "; ".join(broken)

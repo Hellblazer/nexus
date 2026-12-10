@@ -21,7 +21,7 @@
 #                                                                     the CANARY (a fixture plugin with random nonces
 #                                                                     that measures what Claude Code substitutes).
 #                                                                     The static pass is deterministic; the canary
-#                                                                     is five live model runs judged on events,
+#                                                                     is six live model runs judged on events,
 #                                                                     delivered text and the init event (it needs the
 #                                                                     model to print a nonce; UNVERIFIED is red: rerun,
 #                                                                     never waive). The model-driven per-target sweep

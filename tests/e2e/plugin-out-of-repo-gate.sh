@@ -37,7 +37,7 @@
 # inside the nexus checkout, where those paths, `conexus/registry.yaml` and
 # `scripts/...` all happen to open.
 #
-# What a default run is. The static pass is deterministic. The canary is five live
+# What a default run is. The static pass is deterministic. The canary is six live
 # model runs, judged on events and delivered text rather than on what the model says
 # (the one exception: each session also has to print its nonce); it can still go red
 # without a defect in the plugins, when an API error, a rate limit or an outage leaves
