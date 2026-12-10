@@ -1,0 +1,3 @@
+### Added
+
+- **A `board-read` token may `rd` and `wait` on `session/state` (RDR-265).** `POST /v1/tuples/rd` and `/wait` with a `board-read` credential now admit `session/state` beside `notice/memory/threads` and `notice/memory/asks`, with any `keys_pattern` or none, so a read-only board panel reads every live session row of its tenant with one `rd`. The notice subspaces keep their `project` key rule. Every other subspace, any spec carrying `announce`, and every other tuple route stay a 403 naming `board-read`; the limit of two parked calls per bearer (429 `BoardReadParkCap`) counts calls over `session/state` too (nexus-9hs8z.3).
