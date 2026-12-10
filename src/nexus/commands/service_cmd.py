@@ -98,7 +98,8 @@ def _print_issued(result: dict[str, object]) -> None:
                    "/v1/memory/list, /get and /all for the threads and asks projects "
                    "(what `nx ask list` reads), and POST /v1/tuples/rd and /wait on the "
                    "notice/memory/threads and notice/memory/asks subspaces (the write "
-                   "notices of those two projects; two parked calls at a time), "
+                   "notices of those two projects) and the session/state subspace "
+                   "(the session board; two parked calls at a time), "
                    "same issuing rule as board-ci. "
                    "'data' tokens are minted only by POST /v1/data-tokens/mint, never issued here.")
 def issue(tenant: str, label: str | None, ttl_seconds: int | None, scope: str | None) -> None:
