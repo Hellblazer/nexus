@@ -444,7 +444,7 @@ class TupleRenewTest {
      *
      * <p>Stated as an equality across the renew, not as "a renewed claim counts as
      * claimed". The first version asserted the latter and could not fail: {@code
-     * computeCensus} filters on {@code consumed_at}, {@code expires_at} and {@code
+     * TupleCensus#computeCensus} filters on {@code consumed_at}, {@code expires_at} and {@code
      * claim_state} and never reads {@code lease_until}, so deleting the renew left every
      * assertion identical — it proved that a claimed row counts as claimed. Both
      * reviewers of nexus-h61dl.5 caught it independently.
