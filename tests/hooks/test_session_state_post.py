@@ -139,7 +139,7 @@ def test_with_the_opt_in_off_nothing_is_sent_and_nothing_is_said(rig: Rig, monke
 
 def test_the_opt_in_is_the_users_conexus_json_through_audience(rig: Rig, tmp_path, monkeypatch) -> None:
     helper = load_helper("_ssp_optin")  # the real _enabled
-    import _audience  # the module the helper imports, from its own directory
+    import _audience  # noqa: PLC0415 -- the module the helper imports, from its own directory
 
     home = tmp_path / "acct"
     (home / ".config" / "nexus").mkdir(parents=True)
