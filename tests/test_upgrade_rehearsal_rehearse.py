@@ -361,7 +361,7 @@ def test_the_pre_pci_rung_is_read_from_nx_upgrades_summary_and_recorded(
 
 
 def test_a_rung_over_the_line_is_recorded_and_fails_nothing(world: World) -> None:
-    # 8 m 00 s in the rung: over the provisional 420 s. Report mode: the start still passes.
+    # 8 m 00 s in the rung: over Sam's 420 s. Report mode: the start still passes.
     world.upgrade_does(UPGRADE_BUILD.replace("1 m 40 s", "8 m 00 s"), N="8")
     world.restart_start_does("0")
     v = ur.rehearse("7.76.0", world.cfg())
@@ -370,7 +370,7 @@ def test_a_rung_over_the_line_is_recorded_and_fails_nothing(world: World) -> Non
     )
     assert v["findings"] == [], v["findings"]
     assert v["state"] == "PASSED"
-    assert "480 s, OVER the provisional 420 s ceiling" in ur.format_table(v)
+    assert "480 s, OVER the 420 s ceiling" in ur.format_table(v)
 
 
 def test_an_unreadable_rung_is_recorded_and_fails_nothing(world: World) -> None:

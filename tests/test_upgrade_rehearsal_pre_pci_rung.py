@@ -4,7 +4,7 @@
 Sam's 2026-12-07 ruling put every ``nx upgrade`` ceiling at 600 s for engine 0.1.208's boot-floor wait, which no
 longer sits below the 460-662 s the rung scan took before the nexus-mjmjl fix. The 7.76.0 start therefore reads
 the one step the regression lived in, ``nx upgrade``'s "Run the upgrade ladder's data steps", from the step
-durations ``nx upgrade`` prints itself, and records it against a provisional line. RDR-258 rule (h): a new
+durations ``nx upgrade`` prints itself, and records it against Sam's 420 s line. RDR-258 rule (h): a new
 accounting check lands in report mode, so the reading goes to the verdict and the table and fails nothing.
 The tests render those durations with the real ``StepReporter`` so a change to its wording breaks here, not
 silently in a release run.
@@ -82,8 +82,8 @@ def test_a_summary_with_no_rung_row_reads_as_none() -> None:
     assert ur.rung_seconds(failed) == 300.0
 
 
-def test_the_provisional_line_is_420_and_there_is_no_alarm_constant() -> None:
-    # Sam sets the number from measurement (nexus-518aj); until then 420 s is a report-only line, and no alarm
+def test_sams_line_is_420_and_there_is_no_alarm_constant() -> None:
+    # Sam set 420 s on 2026-12-10 (nexus-518aj); it stays a report-only line, and no alarm
     # value is invented for it. A change to either goes red here so the SKILL text and the verdict move with it.
     assert ur.PRE_PCI_RUNG_CEILING_S == 420.0
     assert not hasattr(ur, "PRE_PCI_RUNG_ALARM_S")
@@ -142,7 +142,7 @@ def test_the_report_goes_to_the_verdict_and_the_table_and_fails_nothing(
     if seconds is None:
         assert "not readable" in table
     else:
-        assert "470 s, OVER the provisional 420 s ceiling" in table
+        assert "470 s, OVER the 420 s ceiling" in table
 
 
 def test_a_verdict_without_a_rung_has_none_and_prints_no_line() -> None:

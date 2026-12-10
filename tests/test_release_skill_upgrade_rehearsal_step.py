@@ -105,18 +105,20 @@ def test_the_step_is_honest_about_the_limits_and_the_basis() -> None:
     assert "420 s, calibrated on chas lab-m" in step
 
 
-def test_the_step_states_the_pre_pci_rung_line_as_provisional_and_report_only() -> None:
+def test_the_step_states_the_pre_pci_rung_line_as_sams_and_report_only() -> None:
     """nexus-518aj: the rung line in the driver and the one the step names are the same number, and the step
-    says what it is: provisional, report only, Sam's to set."""
+    says what it is: Sam's line, set 2026-12-10, report only."""
     ur = _driver()
     step = _step()
     line = f"{ur.PRE_PCI_RUNG_CEILING_S:g} s"
-    assert f"against a provisional line of {line}" in step
-    assert f"The {line} is provisional" in step and "the number is Sam's to" in step
+    assert f"against the line of {line} that Sam set on 2026-12-10" in step
+    assert f"The {line} is twice the 209 to 211 s whole-upgrade measurement" in step
+    assert "provisional" not in step.lower()
     assert ur.PRE_PCI_RUNG_STEP in step
     assert "`within`, `over` or `unreadable`" in step
     assert "adds no finding and fails no start" in step
-    assert "report-only until Sam sets the number" in step
+    assert "stays report only: Sam's line is revisited after two releases of readings" in step
+    assert "before any move out of report mode" in step
     assert "An engine data-move wait inside the ladder step shows up on the rung" in step
     assert "pre-PCI rung (report only): N s" in step
     # the measurements it rests on, both on the same fixture

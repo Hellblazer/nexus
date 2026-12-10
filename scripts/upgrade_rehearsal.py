@@ -77,8 +77,8 @@ measured (about twice; doctor showed 5.7 s on an older build). doctor (60 s, 7.5
 only the package upgrade (120 s against 0.4 s) is a pure floor against a hang, not a margin. All of them bound
 THIS fixture; a much larger store needs its own measurement. The 7.76.0 start also reads its pre-PCI rung (``nx upgrade``'s "Run the upgrade ladder's data steps", from the
 summary ``nx upgrade`` prints) and records it in ``verdict.json`` and the table, REPORT ONLY: it adds no finding
-and fails nothing. Its 420 s line is provisional, twice the whole-upgrade 209-211 s, for Sam to set from
-measurement; the rung alone measured 103 s with the fix (conexus 8.7.1 / engine 0.1.209) and 513 s before
+and fails nothing. Its 420 s line was set by Sam on 2026-12-10 (twice the whole-upgrade 209-211 s) and stays report only,
+revisited after two releases of readings before any move out of report mode; the rung alone measured 103 s with the fix (conexus 8.7.1 / engine 0.1.209) and 513 s before
 it (conexus 8.1.0 / engine 0.1.186), chas lab-m, one run each, 2026-12-10 (nexus-518aj, owner halcyon;
 nexus-mjmjl is the incident). Sam accepted the seven limits (the 10 s silence
 limit, the three ``nx upgrade`` ceilings, doctor, search and the package upgrade) on 2026-11-10 (relayed by
@@ -194,11 +194,12 @@ UPGRADE_CEILINGS_S: dict[str, float | None] = {
 #: catching that regression; this reading is meant to show it.
 #: REPORT MODE (RDR-258 rule (h)): the reading goes to verdict.json (``pre_pci_rung``) and the table and never
 #: adds a finding or fails a start. Owner: halcyon (release conductor), bead nexus-518aj.
-#: PRE_PCI_RUNG_CEILING_S is PROVISIONAL, not a measured limit, and the number is Sam's to set from measurement.
+#: PRE_PCI_RUNG_CEILING_S is not a measured limit: Sam set the 420 s line on 2026-12-10 (board ask rung-ceiling),
+#: still report only, and it is revisited after two releases of readings before any move out of report mode.
 #: 420 s is twice the 209-211 s the whole upgrade took with the fix, a whole-upgrade figure. The rung itself,
 #: same fixture (140,042 rows in five collections), chas lab-m, one run each, 2026-12-10: 103 s with the fix
 #: (conexus 8.7.1, engine 0.1.209) and 513 s before it (conexus 8.1.0, engine 0.1.186; the whole upgrade 528 s).
-#: Alarm value: none beyond that pair; Sam sets the line between 103 s and 513 s. An engine data-move wait
+#: Alarm value: none beyond that pair; the line sits between 103 s and 513 s. An engine data-move wait
 #: inside the ladder step lands on the rung (engine 0.1.208's accepted 448 s upgrade put its rung near 428 s,
 #: by estimate), so a rung over the line is a reading to look at before it is called the regression.
 PRE_PCI_RUNG_STEP: str = "Run the upgrade ladder's data steps"
@@ -1188,7 +1189,7 @@ def rung_seconds(upgrade_text: str) -> float | None:
 
 def pre_pci_rung_report(from_version: str, upgrade_text: str, *, upgrade_ok: bool) -> dict | None:
     """The pre-PCI rung's reading for the verdict, in report mode: ``{step, seconds, ceiling_s, state}`` with
-    ``state`` ``within`` or ``over`` the provisional ceiling, or ``unreadable`` (``seconds`` is then ``None``).
+    ``state`` ``within`` or ``over`` the ceiling, or ``unreadable`` (``seconds`` is then ``None``).
     ``None`` for any other start and for a failed ``nx upgrade`` (a failure already). Never a finding."""
     if start_kind(from_version) != "pre-pci" or not upgrade_ok:
         return None
@@ -1212,7 +1213,7 @@ def format_pre_pci_rung(rung: dict) -> str:
     if rung["state"] == "unreadable":
         return "pre-PCI rung (report only): not readable from nx upgrade's summary, so its time is unproven"
     word = "OVER" if rung["state"] == "over" else "within"
-    return f"pre-PCI rung (report only): {rung['seconds']:g} s, {word} the provisional {c} ceiling"
+    return f"pre-PCI rung (report only): {rung['seconds']:g} s, {word} the {c} ceiling"
 
 
 def pci_check_enabled(flag: bool | None, version: str, *, standin: bool) -> bool:

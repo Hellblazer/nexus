@@ -598,16 +598,15 @@ gate's own, not his. The ceilings are per start, measured on 2026-11-10 on chas 
 - The pre-PCI rung of that start, report only (nexus-518aj): the 7.76.0 start also reads one step of its
   `nx upgrade`, "Run the upgrade ladder's data steps", from the step durations `nx upgrade` prints in its own
   summary, and records it in the table and in `verdict.json` (`pre_pci_rung`: `within`, `over` or `unreadable`)
-  against a provisional line of 420 s. It adds no finding and fails no start; the 600 s whole-upgrade ceiling
+  against the line of 420 s that Sam set on 2026-12-10. It adds no finding and fails no start; the 600 s whole-upgrade ceiling
   above stays the only gate on `nx upgrade`'s time. Why it exists: 600 s sits above the 460 to 662 s the whole
-  upgrade took before the nexus-mjmjl fix, so that regression would no longer fail 6e. The 420 s is provisional:
-  twice the 209 to 211 s whole-upgrade measurement, which is a whole-upgrade figure, and the number is Sam's to
-  set from measurement. Measured on the same fixture (140,042 rows) on chas lab-m on 2026-12-10, one run each:
+  upgrade took before the nexus-mjmjl fix, so that regression would no longer fail 6e. The 420 s is
+  twice the 209 to 211 s whole-upgrade measurement, which is a whole-upgrade figure. Measured on the same fixture (140,042 rows) on chas lab-m on 2026-12-10, one run each:
   the rung took 103 s inside a 128 s `nx upgrade` with the fix (conexus 8.7.1, engine 0.1.209) and 513 s inside
   a 528 s `nx upgrade` before it (conexus 8.1.0, engine 0.1.186). An engine data-move wait inside the ladder
-  step shows up on the rung (engine 0.1.208's accepted 448 s upgrade put its rung near 428 s, by estimate), and the rung is
-  report-only until Sam sets the number: read the line `pre-PCI rung (report only): N s ...` and judge it
-  yourself. Owner: halcyon (release conductor).
+  step shows up on the rung (engine 0.1.208's accepted 448 s upgrade put its rung near 428 s, by estimate), and the rung stays
+  report only: Sam's line is revisited after two releases of readings before any move out of report mode. Read the
+  line `pre-PCI rung (report only): N s ...` and judge it yourself. Owner: halcyon (release conductor).
 - `nx doctor` 60 s (7.5 s), `nx search` 30 s (2.8 s), package upgrade 120 s (0.4 s).
 
 The margins are not uniform. Doctor, search and the two newer-start `nx upgrade`
