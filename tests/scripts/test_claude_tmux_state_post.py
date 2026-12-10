@@ -63,7 +63,18 @@ if [ "$1" = list-clients ] && [ -n "${FAKE_FOCUSED:-}" ]; then
     echo attached,focused
     exit 0
 fi
+if [ "$1" = refresh-client ] && [ -n "${FAKE_REFRESH_LOG:-}" ]; then
+    echo refresh >>"$FAKE_REFRESH_LOG"
+fi
 exec @REAL@ "$@"
+"""
+
+# Logs each call when FAKE_READLINK_LOG is set: the hook resolves its own path through it, so a log with no call proves a
+# run did not resolve the helper path.
+READLINK_WRAPPER = """\
+#!/bin/sh
+[ -n "${FAKE_READLINK_LOG:-}" ] && echo "$@" >>"$FAKE_READLINK_LOG"
+exec /usr/bin/readlink "$@"
 """
 
 
@@ -170,6 +181,8 @@ def rig(tmp_path: Path):
     wrap.mkdir()
     (wrap / "tmux").write_text(TMUX_WRAPPER.replace("@REAL@", shutil.which("tmux") or "tmux"))
     (wrap / "tmux").chmod(0o755)
+    (wrap / "readlink").write_text(READLINK_WRAPPER)
+    (wrap / "readlink").chmod(0o755)
     (root / "home").mkdir()
 
     socket = f"nxs4{uuid.uuid4().hex[:10]}"
@@ -194,6 +207,8 @@ def rig(tmp_path: Path):
         "TMUX_PANE": pane,
         "FAKE_RECORD": str(root / "record.jsonl"),
         "FAKE_RELEASE": str(root / "release"),
+        "FAKE_REFRESH_LOG": str(root / "refresh.log"),
+        "FAKE_READLINK_LOG": str(root / "readlink.log"),
     }
     r = Rig(root, socket, pane, env)
     r.write_registry({"name": SESSION})
@@ -436,3 +451,66 @@ def test_return_time_with_real_pipes_is_recorded(rig: Rig, capsys: pytest.Captur
             f"\nclaude-tmux-state spawn path: median {statistics.median(rig.runs) * 1000:.0f} ms "
             f"over {len(rig.runs)} runs ({sys.platform}, {os.uname().nodename})"
         )
+
+
+# --- the helper path is resolved on the spawn path only, and without perl the post still detaches ----------------------------
+
+
+def _readlink_calls(rig: Rig) -> list[str]:
+    log = rig.root / "readlink.log"
+    return log.read_text().splitlines() if log.exists() else []
+
+
+def _installed_link(rig: Rig) -> Path:
+    (rig.root / "bin").mkdir(exist_ok=True)
+    link = rig.root / "bin" / "claude-tmux-state"
+    link.symlink_to(rig.hook)
+    return link
+
+
+def test_a_run_that_does_not_spawn_does_not_resolve_the_helper_path(rig: Rig) -> None:
+    link = _installed_link(rig)
+    rig.put("@cc_state", "waiting")
+    rig.run("waiting", exe=link)  # the final block with the state unchanged
+    rig.run("agentdone", '{"agent_id": "nobody"}', exe=link)
+    rig.settle()
+    assert rig.records() == []
+    assert _readlink_calls(rig) == [], "the symlink loop runs only when a helper is about to be started"
+
+
+def test_a_run_that_spawns_resolves_the_helper_path_once(rig: Rig) -> None:
+    link = _installed_link(rig)
+    rig.put("@cc_state", "waiting")
+    rig.run("bg", exe=link)
+    rig.wait_records(1)
+    assert len(_readlink_calls(rig)) == 1
+
+
+def _without_perl(rig: Rig) -> str:
+    """A PATH holding what the hook needs and no perl: a link farm of the commands the script runs."""
+    farm = rig.root / "noperl"
+    farm.mkdir()
+    for name in ("tmux", "jq", "ps", "readlink", "dirname", "date", "tr", "grep", "cat", "pgrep", "sed", "python3", "env"):
+        found = shutil.which(name, path=rig.env["PATH"])
+        assert found, name
+        (farm / name).symlink_to(found)
+    assert shutil.which("perl", path=str(farm)) is None
+    return str(farm)
+
+
+def test_without_perl_the_helper_still_starts_detached(rig: Rig) -> None:
+    rig.put("@cc_state", "waiting")
+    rig.run("bg", PATH=_without_perl(rig))
+    rec = rig.wait_records(1)[0]
+    assert rec["argv"][0] == "working" and rec["argv"][5] == SESSION
+    assert not rig.release_file.exists()
+    os.kill(rec["pid"], 0)
+    assert rec["sid"] == rec["pid"], "its own session leader, from os.setsid"
+    assert rec["sid"] != os.getsid(0)
+    assert rec["null"] == [True, True, True]
+
+
+def test_without_perl_the_clear_spawn_keeps_its_seventh_argument(rig: Rig) -> None:
+    rig.put("@cc_state", "waiting")
+    rig.run("clear", "", PATH=_without_perl(rig))
+    assert rig.wait_records(1)[0]["argv"][6:] == ["600"]

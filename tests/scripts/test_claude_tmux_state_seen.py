@@ -176,7 +176,50 @@ def test_the_arm_never_waits_on_stdin(rig: Rig, pane_tree) -> None:
 
 
 def test_an_unknown_pane_is_a_quiet_no_op(rig: Rig, pane_tree) -> None:
-    done = _focus(rig, "%99999")
+    """The real pane is waiting and unseen with a name: an arm that fell back to TMUX_PANE or the current pane would mark it."""
+    _name(rig, pane_tree["child"])
+    _waiting_unseen(rig)
+    done = _focus(rig, "%99999", TMUX_PANE=rig.pane)
     rig.settle()
-    assert rig.records() == [] and done.stdout == "" and done.stderr == ""
-    assert os.path.exists(rig.hook)
+    assert rig.records() == []
+    assert rig.get("@cc_seen") == "" and rig.get("@cc_post") == "", "no option of the real pane was set"
+    assert done.stdout == "" and done.stderr == ""
+    assert _refreshes(rig) == 0
+
+
+def _refreshes(rig: Rig) -> int:
+    log = rig.root / "refresh.log"
+    return len(log.read_text().splitlines()) if log.exists() else 0
+
+
+def test_a_focus_refreshes_the_status_line_once_right_after_the_mark_with_a_name(rig: Rig, pane_tree) -> None:
+    _name(rig, pane_tree["child"])
+    _waiting_unseen(rig)
+    _focus(rig)
+    rig.wait_records(1)
+    assert _refreshes(rig) == 1
+
+
+def test_a_focus_refreshes_the_status_line_when_no_post_is_spawned(rig: Rig, pane_tree) -> None:
+    """The tmux dot depends on the refresh as much as on @cc_seen: the line this arm replaces did both."""
+    _waiting_unseen(rig)  # no registry file: no name, no spawn
+    _focus(rig)
+    rig.settle()
+    assert rig.records() == [] and rig.get("@cc_seen") == "1"
+    assert _refreshes(rig) == 1
+
+
+def test_a_focus_with_a_bad_since_still_refreshes(rig: Rig, pane_tree) -> None:
+    _name(rig, pane_tree["child"])
+    rig.put("@cc_state", "waiting")
+    rig.put("@cc_since", "not-a-number")
+    rig.unset("@cc_seen")
+    _focus(rig)
+    rig.settle()
+    assert rig.records() == [] and rig.get("@cc_seen") == "1" and _refreshes(rig) == 1
+
+
+def test_a_pane_that_is_not_waiting_is_not_refreshed(rig: Rig, pane_tree) -> None:
+    rig.put("@cc_state", "working")
+    _focus(rig)
+    assert _refreshes(rig) == 0
