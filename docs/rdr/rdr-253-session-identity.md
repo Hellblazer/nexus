@@ -2,7 +2,8 @@
 title: "Session Identity: Named Seats That Outlive Sessions, a Binding Log, One Resolver, and Fenced Identity State"
 id: RDR-253
 type: Architecture
-status: accepted
+status: closed
+closed_date: 2026-12-10
 priority: high
 author: Hal Hildebrand
 reviewed-by: self
