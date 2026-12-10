@@ -13,7 +13,6 @@ from __future__ import annotations
 
 import json
 import os
-import pwd
 import stat
 import sys
 import time
@@ -244,6 +243,8 @@ def test_the_credential_comes_from_nexus_config_dir(rig: Rig, tmp_path, monkeypa
 
 
 def test_the_log_is_in_the_account_home_whatever_home_and_nexus_config_dir_say(tmp_path, monkeypatch) -> None:
+    import pwd  # noqa: PLC0415 -- POSIX only; a module-level import breaks collection on Windows
+
     helper = load_helper("_ssp_logpath")
     for name in ("HOME", "USERPROFILE", "NEXUS_CONFIG_DIR", "XDG_CONFIG_HOME", "NX_CONFIG_DIR"):
         monkeypatch.setenv(name, str(tmp_path / name.lower()))
