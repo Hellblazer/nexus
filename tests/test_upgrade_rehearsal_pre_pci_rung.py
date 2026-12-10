@@ -1,11 +1,13 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""The pre-PCI rung of release Step 6e is timed on its own, with its own ceiling (nexus-518aj).
+"""The pre-PCI rung of release Step 6e is read on its own, in report mode (nexus-518aj).
 
 Sam's 2026-12-07 ruling put every ``nx upgrade`` ceiling at 600 s for engine 0.1.208's boot-floor wait, which no
-longer sits below the 460-662 s the rung scan took before the nexus-mjmjl fix. The 7.76.0 start therefore has a
-second, tighter ceiling on the one step the regression lived in: ``nx upgrade``'s "Run the upgrade ladder's data
-steps", read from the step durations ``nx upgrade`` prints itself. The tests render those durations with the real
-``StepReporter`` so a change to its wording breaks here, not silently in a release run.
+longer sits below the 460-662 s the rung scan took before the nexus-mjmjl fix. The 7.76.0 start therefore reads
+the one step the regression lived in, ``nx upgrade``'s "Run the upgrade ladder's data steps", from the step
+durations ``nx upgrade`` prints itself, and records it against a provisional line. RDR-258 rule (h): a new
+accounting check lands in report mode, so the reading goes to the verdict and the table and fails nothing.
+The tests render those durations with the real ``StepReporter`` so a change to its wording breaks here, not
+silently in a release run.
 """
 
 from __future__ import annotations
@@ -76,83 +78,71 @@ def test_a_summary_with_no_rung_row_reads_as_none() -> None:
     assert ur.rung_seconds(_summary({"Update the plugins": 3.0})) is None
     assert ur.rung_seconds("") is None
     # a failed rung still reports its time
-    assert (
-        ur.rung_seconds(
-            f"Summary: 1 step(s) in 5 m 00 s, 1 failed\n   1. {ur.PRE_PCI_RUNG_STEP}  5 m 00 s  (failed)"
-        )
-        == 300.0
+    failed = f"Summary: 1 step(s) in 5 m 00 s, 1 failed\n   1. {ur.PRE_PCI_RUNG_STEP}  5 m 00 s  (failed)"
+    assert ur.rung_seconds(failed) == 300.0
+
+
+def test_the_provisional_line_is_420_and_there_is_no_alarm_constant() -> None:
+    # Sam sets the number from measurement (nexus-518aj); until then 420 s is a report-only line, and no alarm
+    # value is invented for it. A change to either goes red here so the SKILL text and the verdict move with it.
+    assert ur.PRE_PCI_RUNG_CEILING_S == 420.0
+    assert not hasattr(ur, "PRE_PCI_RUNG_ALARM_S")
+
+
+@pytest.mark.parametrize(
+    ("seconds", "state"),
+    [(103.0, "within"), (420.0, "within"), (470.0, "over"), (None, "unreadable")],
+)
+def test_the_report_names_within_over_or_unreadable(
+    seconds: float | None, state: str
+) -> None:
+    text = (
+        "no summary here"
+        if seconds is None
+        else _summary({ur.PRE_PCI_RUNG_STEP: seconds})
     )
-
-
-def test_the_ceiling_is_below_the_pre_fix_scan_and_below_the_whole_upgrade_ceiling() -> (
-    None
-):
-    # nexus-mjmjl: 460-662 s before the rung-scan fix. The rung ceiling must still fail the 460.
-    assert ur.PRE_PCI_RUNG_CEILING_S < 460.0
-    assert ur.PRE_PCI_RUNG_CEILING_S < ur.UPGRADE_CEILINGS_S["pre-pci"]
-
-
-def test_the_pre_fix_scan_fails_though_the_whole_upgrade_is_inside_600() -> None:
-    # a rung of 470 s plus 20 s of other steps is a 490 s upgrade: under Sam's 600 s, over the rung's ceiling
-    text = _summary(
-        {
-            "Check for client-side migrations": 5.0,
-            ur.PRE_PCI_RUNG_STEP: 470.0,
-            "Update the plugins": 15.0,
-        }
+    rung = ur.pre_pci_rung_report("7.76.0", text, upgrade_ok=True)
+    assert rung is not None
+    assert rung["state"] == state and rung["step"] == LADDER
+    assert rung["ceiling_s"] == ur.PRE_PCI_RUNG_CEILING_S
+    assert rung["seconds"] == (
+        None if seconds is None else pytest.approx(seconds, abs=0.6)
     )
-    findings = ur.pre_pci_rung_findings("7.76.0", text, upgrade_ok=True)
-    assert len(findings) == 1
-    assert (
-        "470" in findings[0]
-        and "nexus-mjmjl" in findings[0]
-        and f"{ur.PRE_PCI_RUNG_CEILING_S:g}" in findings[0]
-    )
-
-
-def test_a_rung_inside_the_ceiling_passes() -> None:
-    text = _summary({ur.PRE_PCI_RUNG_STEP: ur.PRE_PCI_RUNG_CEILING_S - 30.0})
-    assert ur.pre_pci_rung_findings("7.76.0", text, upgrade_ok=True) == []
 
 
 @pytest.mark.parametrize("version", ["8.0.0", "8.6.0", "7.99.0", "8.2.0+engine-first"])
-def test_only_the_pre_pci_start_is_judged(version: str) -> None:
+def test_only_the_pre_pci_start_is_reported(version: str) -> None:
     text = _summary({ur.PRE_PCI_RUNG_STEP: 500.0})
-    assert ur.pre_pci_rung_findings(version, text, upgrade_ok=True) == []
+    assert ur.pre_pci_rung_report(version, text, upgrade_ok=True) is None
 
 
-def test_an_unreadable_rung_is_a_finding_not_a_pass() -> None:
-    # a run that timed nothing proves nothing (the vacuous-gate doctrine)
-    findings = ur.pre_pci_rung_findings("7.76.0", "no summary here", upgrade_ok=True)
-    assert len(findings) == 1 and "could not be read" in findings[0]
+def test_a_failed_upgrade_has_no_rung_report() -> None:
+    assert ur.pre_pci_rung_report("7.76.0", "", upgrade_ok=False) is None
 
 
-def test_a_failed_upgrade_adds_no_rung_finding() -> None:
-    assert ur.pre_pci_rung_findings("7.76.0", "", upgrade_ok=False) == []
-
-
-def test_the_verdict_carries_the_rung_and_fails_on_its_finding() -> None:
-    text = _summary({ur.PRE_PCI_RUNG_STEP: 470.0})
-    findings = ur.pre_pci_rung_findings("7.76.0", text, upgrade_ok=True)
-    rung = ur.pre_pci_rung_record(text)
+@pytest.mark.parametrize("seconds", [470.0, None])
+def test_the_report_goes_to_the_verdict_and_the_table_and_fails_nothing(
+    seconds: float | None,
+) -> None:
+    text = "garbled" if seconds is None else _summary({ur.PRE_PCI_RUNG_STEP: seconds})
+    rung = ur.pre_pci_rung_report("7.76.0", text, upgrade_ok=True)
     v = ur.build_verdict(
         from_version="7.76.0",
         target="wheel w",
         steps=_steps(),
-        findings=findings,
+        findings=[],
         prepare=PREPARED,
         floor=50_000,
         pre_pci_rung=rung,
     )
-    assert v["state"] == "FAILED" and v["pre_pci_rung"] == {
-        "step": LADDER,
-        "seconds": 470.0,
-        "ceiling_s": ur.PRE_PCI_RUNG_CEILING_S,
-    }
-    assert (
-        f"pre-PCI rung: 470 s (ceiling {ur.PRE_PCI_RUNG_CEILING_S:g} s)"
-        in ur.format_table(v)
-    )
+    assert v["state"] == "PASSED" and v["passed"] and v["findings"] == []
+    assert v["pre_pci_rung"] == rung
+    table = ur.format_table(v)
+    assert "pre-PCI rung (report only)" in table and "finding:" not in table
+    if seconds is None:
+        assert "not readable" in table
+    else:
+        assert "470 s, OVER the provisional 420 s ceiling" in table
 
 
 def test_a_verdict_without_a_rung_has_none_and_prints_no_line() -> None:

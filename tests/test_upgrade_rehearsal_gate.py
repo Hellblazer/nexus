@@ -97,8 +97,7 @@ def test_the_pre_pci_ceiling_is_set_from_the_develop_measurement() -> None:
     # Sam 2026-12-07 (nexus/sam-ruling-870-step6e-2026-12-07): 600 s for engine 0.1.208's boot-floor wait.
     # It no longer sits below the pre-rung-scan-fix 460-662 s, so 6e stops catching that regression (nexus-mjmjl).
     assert ur.UPGRADE_CEILINGS_S["pre-pci"] == 600.0
-    # the catch it lost lives on the rung's own ceiling (nexus-518aj; tests/test_upgrade_rehearsal_pre_pci_rung.py)
-    assert ur.PRE_PCI_RUNG_CEILING_S < 460.0 < ur.UPGRADE_CEILINGS_S["pre-pci"]
+    # the pre-PCI rung is read on its own, report only (nexus-518aj; tests/test_upgrade_rehearsal_pre_pci_rung.py)
 
 
 # --- one start's verdict and the gate's last line ----------------------------------------------------

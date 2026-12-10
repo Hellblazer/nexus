@@ -244,10 +244,16 @@ def _calls_from(calls: list[str], prefix: str) -> list[int]:
 def test_a_pre_pci_start_whose_upgrade_fails_has_a_not_run_pci_step_that_is_a_finding(
     world: World,
 ) -> None:
-    world.upgrade_does('echo "upgrade broke"\nexit 1\n')
+    # the rung row is printed, then nx upgrade fails: a failed upgrade is reported by its own step, so the rung
+    # (report only) is not read from it
+    world.upgrade_does(
+        'echo "   3. Run the upgrade ladder\'s data steps  9 m 00 s"\necho "upgrade broke"\nexit 1\n'
+    )
     v = ur.rehearse("7.76.0", world.cfg())
     steps = _steps(v)
     assert steps["upgrade"]["status"] == "failed"
+    assert v["pre_pci_rung"] is None
+    assert not [f for f in v["findings"] if "pre-PCI rung" in f], v["findings"]
     # every step after the breach is not-run and says why, with the failed step's own reason
     for later in ("doctor", "search", ur.PCI_STEP):
         assert steps[later]["status"] == "not-run", later
@@ -335,13 +341,14 @@ def test_a_start_old_failure_is_reported_as_the_reason(world: World) -> None:
     assert any("start-old" in f for f in v["findings"])
 
 
-# --- the pre-PCI rung (nexus-518aj) ---------------------------------------------------------------------
+# --- the pre-PCI rung, report only (nexus-518aj) ----------------------------------------------------------
 
 
 def test_the_pre_pci_rung_is_read_from_nx_upgrades_summary_and_recorded(
     world: World,
 ) -> None:
-    world.upgrade_does(UPGRADE_BUILD, N="2")
+    # N=8 as the sibling restart tests: a shorter nx upgrade races the PCI restart check (a flake seen at N=2)
+    world.upgrade_does(UPGRADE_BUILD, N="8")
     world.restart_start_does("0")
     v = ur.rehearse("7.76.0", world.cfg())
     assert v["findings"] == [], v["findings"]
@@ -349,21 +356,35 @@ def test_the_pre_pci_rung_is_read_from_nx_upgrades_summary_and_recorded(
         "step": ur.PRE_PCI_RUNG_STEP,
         "seconds": 100.0,
         "ceiling_s": ur.PRE_PCI_RUNG_CEILING_S,
+        "state": "within",
     }
 
 
-def test_a_rung_over_its_ceiling_fails_the_start_though_the_whole_upgrade_is_inside_its_own(
-    world: World,
-) -> None:
-    # 8 m 00 s in the rung: over 420 s, and the stand-in's whole nx upgrade is a few seconds, far inside its ceiling
-    world.upgrade_does(UPGRADE_BUILD.replace("1 m 40 s", "8 m 00 s"), N="2")
+def test_a_rung_over_the_line_is_recorded_and_fails_nothing(world: World) -> None:
+    # 8 m 00 s in the rung: over the provisional 420 s. Report mode: the start still passes.
+    world.upgrade_does(UPGRADE_BUILD.replace("1 m 40 s", "8 m 00 s"), N="8")
     world.restart_start_does("0")
     v = ur.rehearse("7.76.0", world.cfg())
-    assert _steps(v)["upgrade"]["status"] == "ok"
-    assert v["state"] == "FAILED"
-    assert [f for f in v["findings"] if "pre-PCI rung" in f and "480 s" in f], v[
-        "findings"
-    ]
+    assert (
+        v["pre_pci_rung"]["state"] == "over" and v["pre_pci_rung"]["seconds"] == 480.0
+    )
+    assert v["findings"] == [], v["findings"]
+    assert v["state"] == "PASSED"
+    assert "480 s, OVER the provisional 420 s ceiling" in ur.format_table(v)
+
+
+def test_an_unreadable_rung_is_recorded_and_fails_nothing(world: World) -> None:
+    world.upgrade_does(
+        UPGRADE_BUILD.replace("data steps  1 m 40 s", "data steps  soon"), N="8"
+    )
+    world.restart_start_does("0")
+    v = ur.rehearse("7.76.0", world.cfg())
+    assert (
+        v["pre_pci_rung"]["state"] == "unreadable"
+        and v["pre_pci_rung"]["seconds"] is None
+    )
+    assert v["findings"] == [], v["findings"]
+    assert v["state"] == "PASSED"
 
 
 def test_a_start_that_is_not_pre_pci_records_no_rung(world: World) -> None:

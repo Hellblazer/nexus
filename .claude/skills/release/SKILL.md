@@ -595,16 +595,19 @@ gate's own, not his. The ceilings are per start, measured on 2026-11-10 on chas 
   (not a ceiling: it kills a hung step and never makes a pass), the start is reported
   PENDING and the gate line says NOT RUN (exit 2). A release does not go past 6e on
   that; Sam decides.
-- The pre-PCI rung of that start, 420 s (nexus-518aj): the 7.76.0 start also times one step of its
-  `nx upgrade`, "Run the upgrade ladder's data steps", read from the step durations `nx upgrade` prints in
-  its own summary, and fails when that step alone takes over 420 s or cannot be read. It is a second ceiling,
-  independent of the 600 s whole-upgrade wall time, because 600 s is above the 460 to 662 s the rung scan took
-  before the nexus-mjmjl fix and no longer catches it. The 420 s is twice the 209 to 211 s whole-upgrade
-  measurement and stays under the pre-fix 460 s (alarm value, `PRE_PCI_RUNG_ALARM_S`). Measured 103 s for
-  the rung inside a 128 s `nx upgrade` on chas lab-m on 2026-12-10 (conexus 8.7.1, engine 0.1.209, 140,042
-  rows); the same step took 531 s before the fix and 195 s after it (marlowe, nexus-mjmjl). The table prints
-  `pre-PCI rung: N s (ceiling 420 s)` and `verdict.json` carries `pre_pci_rung`. Owner: this gate; the
-  number is not one of Sam's seven limits and only Sam raises it, from a measurement.
+- The pre-PCI rung of that start, report only (nexus-518aj): the 7.76.0 start also reads one step of its
+  `nx upgrade`, "Run the upgrade ladder's data steps", from the step durations `nx upgrade` prints in its own
+  summary, and records it in the table and in `verdict.json` (`pre_pci_rung`: `within`, `over` or `unreadable`)
+  against a provisional line of 420 s. It adds no finding and fails no start; the 600 s whole-upgrade ceiling
+  above stays the only gate on `nx upgrade`'s time. Why it exists: 600 s sits above the 460 to 662 s the whole
+  upgrade took before the nexus-mjmjl fix, so that regression would no longer fail 6e. The 420 s is provisional:
+  twice the 209 to 211 s whole-upgrade measurement, which is a whole-upgrade figure, and the number is Sam's to
+  set from measurement. Measured on the same fixture (140,042 rows) on chas lab-m on 2026-12-10, one run each:
+  the rung took 103 s inside a 128 s `nx upgrade` with the fix (conexus 8.7.1, engine 0.1.209) and 513 s inside
+  a 528 s `nx upgrade` before it (conexus 8.1.0, engine 0.1.186). An engine data-move wait inside the ladder
+  step shows up on the rung (engine 0.1.208's accepted 448 s upgrade put its rung near 428 s, by estimate), and the rung is
+  report-only until Sam sets the number: read the line `pre-PCI rung (report only): N s ...` and judge it
+  yourself. Owner: halcyon (release conductor).
 - `nx doctor` 60 s (7.5 s), `nx search` 30 s (2.8 s), package upgrade 120 s (0.4 s).
 
 The margins are not uniform. Doctor, search and the two newer-start `nx upgrade`
