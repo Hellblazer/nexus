@@ -93,6 +93,25 @@ class Rdr229P41Step4SharedLabelRestoreTest {
     /** Absent on most installs and on the fixture (p31-checks.tsv's note), so no row of it to place. */
     private static final String ABSENT = "aspect_extraction_queue";
 
+    /**
+     * {@link BackupShapeChecks#shapeViolations} on POST4, which no other test calls it with (nexus-p2m1x.35 residual): post4 is clean on its own
+     * predicate, and the predicates of its neighbours name exactly the column that tells them apart, the registry's {@code superseded_by}. A
+     * predicate that kept its own copy of the shape's drop set could drift from the fixture's and pass POST2's set off as POST4's.
+     */
+    @Test
+    void theShapeCheckOfPost4AgreesWithTheFixtureAndTellsItFromPost5() {
+        String supersededBy = "catalog_collections.superseded_by";
+        assertThat(violations(post4, Shape.POST4)).as("post4 on the post4 predicate").isEmpty();
+        assertThat(violations(post4, Shape.POST5)).as("post4 keeps only superseded_by").containsExactly(supersededBy);
+        assertThat(violations(post5, Shape.POST4)).as("post5 drops superseded_by, which post4 keeps").containsExactly(supersededBy);
+        assertThat(violations(post4, Shape.POST2))
+            .as("post4 drops the name columns outside the chunk family, which post2 keeps").isNotEmpty().doesNotContain(supersededBy);
+    }
+
+    private static List<String> violations(ImportTestEnv env, Shape shape) {
+        return env.su(ctx -> BackupShapeChecks.shapeViolations(ctx, shape));
+    }
+
     @Test
     void theCheckCoversEveryNameIdTableTheRestoreCarries() throws Exception {
         List<String> nameIdTables = new ArrayList<>();
