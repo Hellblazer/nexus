@@ -91,7 +91,9 @@ class TenantExportRegistryKeyTest {
         after.add(new Column("superseded_by_id", "bigint"));
         Plan plan = TenantImportPlan.analyze(List.of(new FileTable("catalog_collections", after)), registryTarget(false), TenantExport.RETIRED);
         assertThat(plan.refusals()).isEmpty();
-        assertThat(plan.tables().get("catalog_collections").loadColumns()).contains("collection_id");
+        assertThat(plan.tables().get("catalog_collections").retiredColumns()).as("the file's id is staged for the map and never loaded: the target's sequence draws it")
+            .contains("collection_id");
+        assertThat(plan.tables().get("catalog_collections").loadColumns()).doesNotContain("collection_id");
     }
 
     @Test
