@@ -541,6 +541,10 @@ modules:
   hooks/scripts/_audience_profile.py:
     wrapper: none
     predicates: []
+  hooks/scripts/session_state_post.py:
+    wrapper: local_try
+    predicates:
+    - session_state_post_enabled
   nexus.hooks._audience_profile:
     wrapper: none
     predicates: []

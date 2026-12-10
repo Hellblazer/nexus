@@ -54,6 +54,9 @@ EXEMPT: dict[tuple[str, str], int] = {
     ("conexus/hooks/scripts/_audience.py", "_posix_uid"): 1,
     # The byte copy of that helper under src/ (nexus-sby49.3): the same lookup, for the wheel's own hooks.
     ("src/nexus/hooks/_audience.py", "_posix_uid"): 1,
+    # The session-state post helper's log path (nexus-9hs8z.7, RDR-265): the account home from the passwd database, never
+    # from HOME or NEXUS_CONFIG_DIR, which a repository's settings env can set; the same lookup as ``_audience.py``'s.
+    ("conexus/hooks/scripts/session_state_post.py", "_log_path"): 1,
     # The same lookup, to compare a config --file path with the account's own gitconfig (nexus-sby49).
     ("conexus/hooks/scripts/routing/_user_git_seatbelt.py", "_homes"): 1,
     # Same shape, for the mint-lock creation log (nexus-28bzt): does $HOME match the account's pwd home.

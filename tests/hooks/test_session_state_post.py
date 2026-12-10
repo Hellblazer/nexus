@@ -1,0 +1,249 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""The detached session-state post helper, over a local listener (RDR-265 Step 5, nexus-9hs8z.7).
+
+``conexus/hooks/scripts/session_state_post.py`` posts one ``session/state`` row per state change:
+``POST /v1/tuples/out`` with ``mode: replace`` and the nonce ``state``. It is stdlib only, runs
+detached with stderr discarded, and must never fail a session: every exit is 0. The retry rules,
+the credential rules and the log rules are driven here against a recording http.server on port 0,
+with the retry delays set to zero and the attempt deadline shortened, so no test waits on a clock.
+The pane-counter skip is in ``test_session_state_post_tmux.py`` and the process-level tests (the
+OpenSSL drop, the detached start) in ``test_session_state_post_process.py``.
+"""
+from __future__ import annotations
+
+import json
+import os
+import pwd
+import sys
+import time
+from pathlib import Path
+
+import pytest
+
+from tests.hooks._ssp_harness import DROP, Engine, Rig, load_helper, rig, write_lease  # noqa: F401 -- `rig` is a fixture
+
+pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="the helper is POSIX only (perl, tmux)")
+
+NAME = "wren s5"
+SINCE = "1700000000"  # 2023-11-14T22:13:20Z
+
+
+def _only(rig: Rig):
+    assert len(rig.engine.requests) == 1, rig.engine.requests
+    return rig.engine.requests[0]
+
+
+# --- the request -------------------------------------------------------------------------------
+
+
+def test_a_post_is_a_replace_of_the_sessions_one_row(rig: Rig, capfd) -> None:
+    before = time.time_ns() // 1_000_000
+    assert rig.run("waiting", SINCE, "1", "%7", "4", NAME) == 0
+    after = time.time_ns() // 1_000_000
+    req = _only(rig)
+    assert req.path == "/v1/tuples/out" and req.auth == "Bearer tok-env"
+    assert req.content_type.startswith("application/json")
+    body = req.payload.pop("body")
+    assert req.payload == {"subspace": "session/state", "keys": {"session": NAME}, "nonce": "state", "mode": "replace"}
+    assert isinstance(body, str), "the engine's body field is a string"
+    row = json.loads(body)
+    assert before <= row.pop("seq") <= after
+    assert row == {"session": NAME, "state": "waiting", "seen": True, "since": "2023-11-14T22:13:20Z"}
+    assert len(body.encode()) <= 1024
+    assert capfd.readouterr() == ("", "")
+
+
+@pytest.mark.parametrize("state", ["working", "waiting", "held", "needs"])
+def test_no_state_but_clear_carries_a_ttl(rig: Rig, state: str) -> None:
+    assert rig.run(state, SINCE, "0", "%1", "2", NAME) == 0
+    assert "ttl_seconds" not in _only(rig).payload
+
+
+def test_the_clear_post_carries_ttl_seconds_600_and_the_others_none(rig: Rig) -> None:
+    assert rig.run("clear", SINCE, "0", "%1", "2", NAME, "600") == 0
+    req = _only(rig)
+    assert req.payload["ttl_seconds"] == 600
+    assert json.loads(req.payload["body"])["state"] == "clear" and json.loads(req.payload["body"])["seen"] is False
+
+
+def test_a_bad_argument_list_exits_0_with_no_request(rig: Rig, capfd) -> None:
+    assert rig.helper.main(["working", SINCE]) == 0
+    assert rig.helper.main(["working", "not-a-number", "0", "%1", "2", NAME]) == 0
+    assert rig.engine.requests == [] and capfd.readouterr() == ("", "")
+
+
+# --- retries -----------------------------------------------------------------------------------
+
+CAP = {"error": "MaxLiveRowsExceeded"}
+
+
+@pytest.mark.parametrize(
+    ("script", "attempts", "logged"),
+    [
+        ([(503, {}, 0.0), (503, {}, 0.0)], 3, False),                      # two 5xx, then the default 200
+        ([(500, {}, 0.0)], 2, False),
+        ([(429, {"error": "TooManyRequests"}, 0.0)], 2, False),            # a 429 that is not the cap
+        ([DROP], 2, False),                                                # the connection closes with no answer
+        ([(200, {}, 1.0)], 2, False),                                      # no answer by the deadline (0.2 s here)
+        ([(503, {}, 0.0)] * 3, 3, True),                                   # the last attempt fails: one log line
+        ([(429, CAP, 0.0)], 1, True),                                      # the cap is not retried
+        ([(400, {"error": "SchemaViolation"}, 0.0)], 1, True),             # no other 4xx is
+        ([(401, {}, 0.0)], 1, True),
+        ([(403, {}, 0.0)], 1, True),
+        ([(404, {}, 0.0)], 1, True),
+    ],
+    ids=["5xx-5xx-ok", "500-ok", "429-other", "drop-ok", "deadline-ok", "three-5xx", "cap", "400", "401", "403", "404"],
+)
+def test_which_failures_are_retried(rig: Rig, monkeypatch, script, attempts, logged) -> None:
+    monkeypatch.setattr(rig.helper, "_ATTEMPT_DEADLINE_S", 0.2)
+    rig.engine.script = list(script)
+    assert rig.run("working") == 0
+    assert len(rig.engine.requests) == attempts
+    assert len(rig.engine.seqs()) == 1, "a retry reuses the seq stamped at the start"
+    assert len(rig.log_lines()) == (1 if logged else 0), rig.log_lines()
+
+
+def test_the_cap_refusal_is_logged_by_name(rig: Rig) -> None:
+    rig.engine.script = [(429, CAP, 0.0)]
+    assert rig.run("waiting", SINCE, "0", "%3", "9", NAME) == 0
+    (line,) = rig.log_lines()
+    assert "MaxLiveRowsExceeded" in line and NAME in line and "waiting" in line
+
+
+def test_a_refused_connection_is_retried_then_logged_once(rig: Rig, monkeypatch) -> None:
+    rig.engine.close()  # the port now refuses
+    assert rig.run("working") == 0
+    assert len(rig.log_lines()) == 1
+
+
+def test_the_attempt_budget_is_three_attempts_after_0_5_and_15_seconds() -> None:
+    helper = load_helper("_ssp_constants")
+    assert tuple(helper._RETRY_DELAYS_S) == (5, 15) and helper._ATTEMPT_DEADLINE_S == 8 and helper._SOCKET_TIMEOUT_S == 5
+
+
+def test_with_no_tmux_a_retry_goes_ahead(rig: Rig) -> None:
+    """No TMUX variable: the helper does not look for a server (it could be a stranger's), and it retries."""
+    rig.engine.script = [(503, {}, 0.0)]
+    assert rig.run("working") == 0
+    assert len(rig.engine.requests) == 2 and rig.log_lines() == []
+
+
+# --- opt-in ------------------------------------------------------------------------------------
+
+
+def test_with_the_opt_in_off_nothing_is_sent_and_nothing_is_said(rig: Rig, monkeypatch, capfd) -> None:
+    monkeypatch.setattr(rig.helper, "_enabled", lambda: False)
+    assert rig.run("working") == 0
+    assert rig.engine.requests == [] and rig.log_lines() == [] and capfd.readouterr() == ("", "")
+
+
+def test_the_opt_in_is_the_users_conexus_json_through_audience(rig: Rig, tmp_path, monkeypatch) -> None:
+    helper = load_helper("_ssp_optin")  # the real _enabled
+    import _audience  # the module the helper imports, from its own directory
+
+    home = tmp_path / "acct"
+    (home / ".config" / "nexus").mkdir(parents=True)
+    monkeypatch.setattr(_audience, "_ACCOUNT_HOME_OVERRIDE", str(home))
+    assert helper._enabled() is False, "no file, no key: off"
+    (home / ".config" / "nexus" / "conexus.json").write_text(json.dumps({"version": 1, "session_state_post": True}))
+    assert helper._enabled() is True
+    (home / ".config" / "nexus" / "conexus.json").write_text(json.dumps({"version": 1, "session_state_post": "yes"}))
+    assert helper._enabled() is False
+
+
+def test_a_reader_that_cannot_be_imported_reads_off(monkeypatch) -> None:
+    helper = load_helper("_ssp_optin_import")
+    monkeypatch.setitem(sys.modules, "_audience", None)  # an import of it raises ImportError
+    assert helper._enabled() is False
+
+
+# --- the endpoint and the credential -----------------------------------------------------------
+
+
+def test_no_credential_logs_one_line_and_sends_nothing(rig: Rig, monkeypatch, capfd) -> None:
+    monkeypatch.delenv("NX_SERVICE_TOKEN")
+    assert rig.run("working") == 0
+    assert rig.engine.requests == []
+    (line,) = rig.log_lines()
+    assert "credential" in line
+    assert capfd.readouterr() == ("", "")
+
+
+def test_an_unresolvable_endpoint_exits_0_with_no_request_and_no_stderr(rig: Rig, monkeypatch, capfd) -> None:
+    monkeypatch.delenv("NX_SERVICE_URL")
+    assert rig.run("working") == 0
+    assert rig.engine.requests == [] and capfd.readouterr() == ("", "")
+
+
+def test_a_credential_issued_for_another_origin_is_refused_with_no_request(rig: Rig, monkeypatch, capfd) -> None:
+    monkeypatch.delenv("NX_SERVICE_TOKEN")
+    cfg = rig.config_dir / "config.yml"
+    cfg.write_text("credentials:\n  service_url: http://127.0.0.1:1\n  service_token: bound-elsewhere\n")
+    os.chmod(cfg, 0o600)
+    assert rig.run("working") == 0
+    assert rig.engine.requests == [] and capfd.readouterr() == ("", "")
+
+
+def test_a_lease_over_plain_http_off_this_machine_sends_nothing(rig: Rig, monkeypatch, capfd) -> None:
+    url = "http://203.0.113.7:8080"
+    monkeypatch.setenv("NX_SERVICE_URL", url)
+    write_lease(rig.config_dir, url, scheme="http")
+
+    def boom(*_a, **_k):
+        raise AssertionError("a request was built")
+
+    monkeypatch.setattr(rig.helper._ep, "bearer_opener", boom)
+    assert rig.run("working") == 0
+    assert capfd.readouterr() == ("", "")
+
+
+def test_a_lease_near_expiry_is_not_presented_and_a_fresh_one_is(rig: Rig) -> None:
+    """The lease is read with a 20 % margin: the helper has no retry on a 401 and nothing to read it."""
+    write_lease(rig.config_dir, rig.engine.url, remaining=15.0, ttl=100.0)  # 15 s of 100 s left: under the margin
+    assert rig.run("working") == 0
+    assert _only(rig).auth == "Bearer tok-env"
+    rig.engine.requests.clear()
+    write_lease(rig.config_dir, rig.engine.url, remaining=80.0, ttl=100.0)  # 80 s of 100 s left
+    assert rig.run("working") == 0
+    assert _only(rig).auth == "Bearer LEASED"
+
+
+def test_the_credential_comes_from_nexus_config_dir(rig: Rig, tmp_path, monkeypatch) -> None:
+    other = tmp_path / "decoy-home"
+    other.mkdir()
+    monkeypatch.setenv("HOME", str(other))
+    write_lease(rig.config_dir, rig.engine.url)  # NEXUS_CONFIG_DIR is rig.config_dir
+    assert rig.run("working") == 0
+    assert _only(rig).auth == "Bearer LEASED"
+
+
+# --- the log -----------------------------------------------------------------------------------
+
+
+def test_the_log_is_in_the_account_home_whatever_home_and_nexus_config_dir_say(tmp_path, monkeypatch) -> None:
+    helper = load_helper("_ssp_logpath")
+    for name in ("HOME", "USERPROFILE", "NEXUS_CONFIG_DIR", "XDG_CONFIG_HOME", "NX_CONFIG_DIR"):
+        monkeypatch.setenv(name, str(tmp_path / name.lower()))
+    expected = os.path.join(pwd.getpwuid(os.getuid()).pw_dir, ".config", "nexus", "logs", "session_state_post.log")
+    assert helper._log_path() == expected
+    assert not helper._log_path().startswith(str(tmp_path))
+
+
+def test_the_log_directory_is_created_and_a_line_is_appended(rig: Rig, tmp_path, monkeypatch) -> None:
+    deep = tmp_path / "a" / "b" / "session_state_post.log"
+    monkeypatch.setattr(rig.helper, "_log_path", lambda: str(deep))
+    rig.engine.script = [(400, {}, 0.0)]
+    assert rig.run("working") == 0
+    assert len(deep.read_text().splitlines()) == 1
+    rig.engine.script = [(400, {}, 0.0)]
+    assert rig.run("working") == 0
+    assert len(deep.read_text().splitlines()) == 2, "appended, not replaced"
+
+
+def test_a_log_that_cannot_be_written_does_not_fail_the_helper(rig: Rig, tmp_path, monkeypatch, capfd) -> None:
+    blocker = tmp_path / "file"
+    blocker.write_text("x")
+    monkeypatch.setattr(rig.helper, "_log_path", lambda: str(blocker / "sub" / "x.log"))
+    rig.engine.script = [(400, {}, 0.0)]
+    assert rig.run("working") == 0
+    assert capfd.readouterr() == ("", "")

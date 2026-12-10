@@ -779,8 +779,8 @@ def test_one_engine_report_lists_the_cold_subspace_and_the_writerless_template_a
     assert fresh_sub not in _stores(lines, TUPLES) and queue_sub not in _stores(lines, TUPLES)
     # 3. a writerless template with no subspace is listed by name, with what it says; the queue template has a
     #    subspace (consumed rows only), which still counts, and mailbox, lock, aspects and the rest have a verified writer;
-    #    session/state (RDR-265) lists an Unverified writer and has no subspace yet, so it is listed as well
-    assert sorted(_writerless(lines)) == ["board/<topic>", "session/state"]
+    #    session/state (RDR-265) names its verified writer, the post helper, so it is not listed though it has no subspace yet
+    assert sorted(_writerless(lines)) == ["board/<topic>"]
     text = "\n".join(_tuple_section(lines))
     assert _doc_writers("board/<topic>")[0] in text and "no subspace in the census" in text
 
