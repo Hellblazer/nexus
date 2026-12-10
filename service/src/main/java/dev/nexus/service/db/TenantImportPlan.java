@@ -223,14 +223,18 @@ public final class TenantImportPlan {
                 if (fileNames.contains(t.name()) || "tenant_id".equals(t.name())) continue;
                 if (mustHave.contains(t.name())) {
                     problems.add("column " + e.name() + "." + t.name() + " is a key or reference column the file lacks");
-                } else if (!t.mayBeOmitted() && !RestoreIdFill.fillsFrom(e.name(), t.name(), fileNames)) {
-                    problems.add("column " + e.name() + "." + t.name() + " is NOT NULL with no default in the target and"
-                        + " the file lacks it");
-                } else if (RestoreIdFill.requiresId(e.name(), t.name()) && !RestoreIdFill.fillsFrom(e.name(), t.name(), fileNames)) {
-                    // a nullable id the target guards with CHECK (id IS NOT NULL) (the id twins of P4.1 step 0): the file has neither the pair's
-                    // name nor its id, so nothing fills it and the insert would fail half way with 23514 (RDR-229 P4.1, nexus-p2m1x.35.3)
-                    problems.add("column " + e.name() + "." + t.name() + " is required by the target (its CHECK refuses a NULL collection id) and"
-                        + " the file carries neither the collection name nor the id of this table: collection required");
+                } else if ((!t.mayBeOmitted() || RestoreIdFill.requiresId(e.name(), t.name()))
+                        && !RestoreIdFill.fillsFrom(e.name(), t.name(), fileNames)) {
+                    if (RestoreIdFill.isCollectionId(e.name(), t.name())) {
+                        // The id of a collection name the file also lacks: nothing fills it, and the target refuses a NULL (the column is NOT NULL
+                        // itself from P4.1 step 2 or 4, or a nullable one under CHECK (id IS NOT NULL), the id twins of step 0), so the insert
+                        // would fail half way with 23502 or 23514. One wording for both, the rule of A3b (nexus-p2m1x.35.3).
+                        problems.add("column " + e.name() + "." + t.name() + " is required by the target (a NULL collection id is refused) and"
+                            + " the file carries neither the collection name nor the id of this table: collection required");
+                    } else {
+                        problems.add("column " + e.name() + "." + t.name() + " is NOT NULL with no default in the target and"
+                            + " the file lacks it");
+                    }
                 } else {
                     defaulted.add(t.name());
                 }
