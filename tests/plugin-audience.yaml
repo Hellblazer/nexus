@@ -10,7 +10,7 @@
 #
 #   audience  EVERY-USER       the product; fires always (a data gate only on the user's own content)
 #             SETTING:<key>    fires when the project's .nexus/project.json (tighten-only) or the user's conexus.json sets <key>:
-#                              subagent_git, telemetry, t1_nudge, advice_block, preflight, ci_wait, commit_scope_audit,
+#                              subagent_git, telemetry, session_state_post, t1_nudge, advice_block, preflight, ci_wait, commit_scope_audit,
 #                              release_tag_check, credential_helper, brief_questions, integration_branch, subagent_rules,
 #                              subagent_rules_agents
 #             REMOVE           never
@@ -536,6 +536,12 @@ modules:
     wrapper: none
     predicates: []
   nexus.hooks._audience:
+    wrapper: none
+    predicates: []
+  hooks/scripts/_audience_profile.py:
+    wrapper: none
+    predicates: []
+  nexus.hooks._audience_profile:
     wrapper: none
     predicates: []
   nexus.hooks.subagent_start:
