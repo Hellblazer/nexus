@@ -48,7 +48,9 @@ def test_the_rehearsal_sits_after_the_version_bump_and_before_the_release_branch
         < at
         < text.index("### 7. Commit on a release branch")
     )
-    assert re.search(r"6d, 6e, 6f, 7,", text), "the Steps that remain enumeration names 6e (and 6f, the step after it)"
+    assert re.search(r"6d, 6e, 6f, 7,", text), (
+        "the Steps that remain enumeration names 6e (and 6f, the step after it)"
+    )
 
 
 def _step() -> str:
@@ -103,6 +105,22 @@ def test_the_step_is_honest_about_the_limits_and_the_basis() -> None:
     # the silence margin and the calibration host
     assert "silence limit leaves a margin of about 2" in step and "4.0 to 5.1 s" in step
     assert "420 s, calibrated on chas lab-m" in step
+
+
+def test_the_step_states_the_pre_pci_rung_ceiling_and_what_it_rests_on() -> None:
+    """nexus-518aj: the rung ceiling in the driver and the one the step names are the same number."""
+    ur = _driver()
+    step = _step()
+    assert f"The pre-PCI rung of that start, {ur.PRE_PCI_RUNG_CEILING_S:g} s" in step
+    assert ur.PRE_PCI_RUNG_STEP in step and "pre-PCI rung: N s (ceiling" in step
+    assert (
+        f"{ur.PRE_PCI_RUNG_ALARM_S:g} s (alarm value, `PRE_PCI_RUNG_ALARM_S`)" in step
+    )
+    assert (
+        "103 s" in step
+        and "nexus-mjmjl" in step
+        and "not one of Sam's seven limits" in step
+    )
 
 
 def test_the_step_scopes_sams_decision_to_the_seven_limits_he_accepted() -> None:
@@ -218,7 +236,10 @@ def test_the_step_states_the_hang_guard_and_holds_a_pending_not_run_for_sams_cal
 
 def test_the_step_documents_the_seed_cache_as_preparation_only() -> None:
     step = _step()
-    assert "Seed cache (preparation only; no criterion, ceiling, limit, judgment or exit code" in step
+    assert (
+        "Seed cache (preparation only; no criterion, ceiling, limit, judgment or exit code"
+        in step
+    )
     assert "`store restored from cache <key> (saved <date>)`" in step
     assert "describes a cache miss" in step, "the wall-time sentence is for a miss"
     assert "What a hit shows the judged steps, against a seed" in step
@@ -234,5 +255,7 @@ def test_the_step_documents_the_seed_cache_as_preparation_only() -> None:
     ap = ur._build_parser()
     base = ["--work", "w", "--target-release", "9.9.9"]
     assert ur.non_default_flags(ap, ap.parse_args(base)) == []
-    assert ur.non_default_flags(ap, ap.parse_args([*base, "--no-seed-cache"])) == ["--no-seed-cache"]
+    assert ur.non_default_flags(ap, ap.parse_args([*base, "--no-seed-cache"])) == [
+        "--no-seed-cache"
+    ]
     assert ur.seed_cache.CACHE_ENV == "NEXUS_UPGRADE_REHEARSAL_SEED_CACHE"

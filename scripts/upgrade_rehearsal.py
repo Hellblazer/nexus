@@ -75,7 +75,11 @@ took before the fix still fails. The silence limit is 10 s against a longest sil
 measured (about twice; doctor showed 5.7 s on an older build). doctor (60 s, 7.5 s measured), search (30 s,
 2.8 s) and both nx upgrade ceilings from the newer starts sit at about 8 to 11 times the slowest measured;
 only the package upgrade (120 s against 0.4 s) is a pure floor against a hang, not a margin. All of them bound
-THIS fixture; a much larger store needs its own measurement. Sam accepted the seven limits (the 10 s silence
+THIS fixture; a much larger store needs its own measurement. The 7.76.0 start also times its pre-PCI rung
+(``nx upgrade``'s "Run the upgrade ladder's data steps", read from the summary ``nx upgrade`` prints) against
+its own 420 s ceiling, independent of the whole-upgrade wall time (nexus-518aj; the 600 s whole-upgrade ceiling
+of 2026-12-07 no longer catches the 460-662 s rung scan of nexus-mjmjl); measured 103 s on chas lab-m,
+2026-12-10, conexus 8.7.1 / engine 0.1.209. Sam accepted the seven limits (the 10 s silence
 limit, the three ``nx upgrade`` ceilings, doctor, search and the package upgrade) on 2026-11-10 (relayed by
 halcyon). The 1800 s hang guard, the 900 s PCI end wait, the 50,000-row floor and the ten probe errors are
 the gate's own. The PCI keep check passes on an engine 0.1.187 or later and fails on 0.1.186 (aspects-005-2),
@@ -181,6 +185,18 @@ UPGRADE_CEILINGS_S: dict[str, float | None] = {
     "last-7x": 600.0,
     "pre-pci": 600.0,
 }
+#: The pre-PCI rung: how long the 7.76.0 start's ``nx upgrade`` spends in its own step "Run the upgrade
+#: ladder's data steps" (the title ``nx upgrade`` announces, ``commands/upgrade.py``; read back from the step
+#: durations ``nx upgrade`` prints in its summary). A second ceiling beside ``UPGRADE_CEILINGS_S["pre-pci"]``,
+#: because Sam's 600 s for the whole upgrade (2026-12-07, engine 0.1.208's boot-floor wait) no longer sits below
+#: the 460-662 s the rung scan took before its fix, so the whole-upgrade number stopped catching that regression.
+#: Owner: the release gate (Step 6e); a breach FAILS the start and is a release blocker. Answers nexus-mjmjl, the
+#: rung-scan fix in conexus 8.1.1 (140,000 rows in five collections: ladder step 531 s before, 195 s after).
+#: Alarm value: PRE_PCI_RUNG_ALARM_S, the pre-fix scan's lowest measurement; the ceiling stays below it, and a
+#: rung at or over it is the regression itself. Only Sam raises either number, from a measurement.
+PRE_PCI_RUNG_STEP: str = "Run the upgrade ladder's data steps"
+PRE_PCI_RUNG_ALARM_S: float = 460.0
+PRE_PCI_RUNG_CEILING_S: float = 420.0
 UPGRADE_CEILING_PENDING_NOTE: str = (
     "upgrade ceiling PENDING (the start's UPGRADE_CEILINGS_S entry is None: set it from a measurement "
     "on the candidate's engine before this start can pass)"
@@ -1142,6 +1158,58 @@ def upgrade_ceiling_for(
     return (UPGRADE_CEILINGS_S if table is None else table)[start_kind(version)]
 
 
+_SUMMARY_DURATION_RE = re.compile(r"^\s*(?:(\d+) h (\d+) m|(\d+) m (\d+) s|(\d+(?:\.\d+)?) s)\s*(?:\(failed\))?\s*$")
+
+
+def rung_seconds(upgrade_text: str, what: str = PRE_PCI_RUNG_STEP) -> float | None:
+    """The seconds ``nx upgrade`` spent in step *what*, read from its summary row (``  3. <what>  3 m 15 s``;
+    ``step_report.format_duration``: ``12.0 s``, ``1 m 05 s``, ``1 h 02 m``). ``None`` when no row names it."""
+    for line in strip_ansi(upgrade_text).splitlines():
+        m = re.match(r"^\s*\d+\.\s+" + re.escape(what) + r"(?=\s)(.*)$", line)
+        if m is None:
+            continue
+        d = _SUMMARY_DURATION_RE.match(m.group(1))
+        if d is None:
+            continue
+        hours, minutes, m2, s2, plain = d.groups()
+        if hours is not None:
+            return int(hours) * 3600.0 + int(minutes) * 60.0
+        if m2 is not None:
+            return int(m2) * 60.0 + int(s2)
+        return float(plain)
+    return None
+
+
+def pre_pci_rung_record(upgrade_text: str) -> dict | None:
+    """The rung's reading for the verdict: ``{step, seconds, ceiling_s}``; ``None`` when it cannot be read."""
+    seconds = rung_seconds(upgrade_text)
+    if seconds is None:
+        return None
+    return {"step": PRE_PCI_RUNG_STEP, "seconds": seconds, "ceiling_s": PRE_PCI_RUNG_CEILING_S}
+
+
+def pre_pci_rung_findings(
+    from_version: str, upgrade_text: str, *, upgrade_ok: bool, ceiling_s: float | None = None
+) -> list[str]:
+    """Judge the pre-PCI rung of the 7.76.0 start: over its own ceiling, or not readable at all (a run that
+    timed nothing proves nothing). Other starts and a failed ``nx upgrade`` (already a failure) are not judged."""
+    if start_kind(from_version) != "pre-pci" or not upgrade_ok:
+        return []
+    ceiling = PRE_PCI_RUNG_CEILING_S if ceiling_s is None else ceiling_s
+    seconds = rung_seconds(upgrade_text)
+    if seconds is None:
+        return [
+            f"the pre-PCI rung ({PRE_PCI_RUNG_STEP!r}) could not be read from nx upgrade's summary: "
+            "its time is unproven"
+        ]
+    if seconds > ceiling:
+        return [
+            f"the pre-PCI rung ({PRE_PCI_RUNG_STEP!r}) took {seconds:g} s, over its {ceiling:g} s ceiling "
+            f"(the rung scan before the nexus-mjmjl fix took {PRE_PCI_RUNG_ALARM_S:g} s or more)"
+        ]
+    return []
+
+
 def pci_check_enabled(flag: bool | None, version: str, *, standin: bool) -> bool:
     """On by default for a pre-PCI start (not with the stand-in prepare, whose store is too small to
     build any pci_ index); an explicit flag decides otherwise."""
@@ -1772,6 +1840,7 @@ def build_verdict(
     store_rows: dict | None = None,
     engine: str | None = None,
     setup: dict | None = None,
+    pre_pci_rung: dict | None = None,
 ) -> dict:
     """One start's verdict. ``state`` is FAILED (a breach, a failed step, any finding, or no steps),
     else PENDING (a step whose ceiling is not set yet: never a pass), else PASSED; ``passed`` is true
@@ -1802,6 +1871,7 @@ def build_verdict(
         "steps": [dataclasses.asdict(s) for s in steps],
         "write_rate": write_rate,
         "pci_check": pci_check,
+        "pre_pci_rung": pre_pci_rung,
     }
     if setup is not None:
         # How the store came to be (restored or seeded): never a judged step, never in ``steps``.
@@ -1901,6 +1971,9 @@ def format_table(verdict: dict) -> str:
         lines.append(f"PENDING: {UPGRADE_CEILING_PENDING_NOTE}")
     elif verdict.get("upgrade_ceiling_s") is not None:
         lines.append(f"upgrade ceiling: {verdict['upgrade_ceiling_s']:g} s")
+    rung = verdict.get("pre_pci_rung")
+    if rung:
+        lines.append(f"pre-PCI rung: {rung['seconds']:g} s (ceiling {rung['ceiling_s']:g} s)")
     sr = verdict.get("store_rows")
     if sr:
         lines.append(
@@ -2952,7 +3025,9 @@ def rehearse(from_version: str, cfg: Config) -> dict:
                 required_steps=JUDGED_STEPS + ((PCI_STEP,) if pci_on else ()),
             )
         )
-    if bundle_judged and any(s.name == "upgrade" and s.ok for s in steps):
+    upgrade_ok = any(s.name == "upgrade" and s.ok for s in steps)
+    findings.extend(pre_pci_rung_findings(from_version, texts.get("upgrade", ""), upgrade_ok=upgrade_ok))
+    if bundle_judged and upgrade_ok:
         findings.extend(
             bundle_refresh_findings(
                 before=bundle_before, after=bundle_after, extension=extension_present,
@@ -2981,6 +3056,7 @@ def rehearse(from_version: str, cfg: Config) -> dict:
         store_rows=store_rows,
         engine=serving_engine_from_doctor(texts.get("doctor", "")),
         setup={"prepare": setup_prepare} if setup_prepare is not None else None,
+        pre_pci_rung=pre_pci_rung_record(texts.get("upgrade", "")) if start_kind(from_version) == "pre-pci" else None,
     )
     write_verdict(verdict, run_dir / "verdict.json")
     say(format_table(verdict))

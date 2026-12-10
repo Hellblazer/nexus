@@ -595,6 +595,16 @@ gate's own, not his. The ceilings are per start, measured on 2026-11-10 on chas 
   (not a ceiling: it kills a hung step and never makes a pass), the start is reported
   PENDING and the gate line says NOT RUN (exit 2). A release does not go past 6e on
   that; Sam decides.
+- The pre-PCI rung of that start, 420 s (nexus-518aj): the 7.76.0 start also times one step of its
+  `nx upgrade`, "Run the upgrade ladder's data steps", read from the step durations `nx upgrade` prints in
+  its own summary, and fails when that step alone takes over 420 s or cannot be read. It is a second ceiling,
+  independent of the 600 s whole-upgrade wall time, because 600 s is above the 460 to 662 s the rung scan took
+  before the nexus-mjmjl fix and no longer catches it. The 420 s is twice the 209 to 211 s whole-upgrade
+  measurement and stays under the pre-fix 460 s (alarm value, `PRE_PCI_RUNG_ALARM_S`). Measured 103 s for
+  the rung inside a 128 s `nx upgrade` on chas lab-m on 2026-12-10 (conexus 8.7.1, engine 0.1.209, 140,042
+  rows); the same step took 531 s before the fix and 195 s after it (marlowe, nexus-mjmjl). The table prints
+  `pre-PCI rung: N s (ceiling 420 s)` and `verdict.json` carries `pre_pci_rung`. Owner: this gate; the
+  number is not one of Sam's seven limits and only Sam raises it, from a measurement.
 - `nx doctor` 60 s (7.5 s), `nx search` 30 s (2.8 s), package upgrade 120 s (0.4 s).
 
 The margins are not uniform. Doctor, search and the two newer-start `nx upgrade`
