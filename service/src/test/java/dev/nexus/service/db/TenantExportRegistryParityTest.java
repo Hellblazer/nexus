@@ -372,14 +372,16 @@ class TenantExportRegistryParityTest {
                 if (t.columns().get(c).serial()) serials.add(c);
             }
             String serial = serials.isEmpty() ? null : serials.get(0);
-            // The one exemption (Sam 2026-11-21, T2 nexus/sam-ruling-p31-parity-serial-rule-2026-11-21): a serial
-            // column outside the key whose entry declares it computed on restore (Entry.importComputed: maintained
-            // and not a reference) is the decision this rule asks for, recorded where the rule reads it. A restore
-            // never reads such a column; the target's sequence assigns it (RDR-229 P3.1 catalog_collections.collection_id).
+            // RDR-229 Q5 (nexus-p2m1x.35.6) removes Sam's 2026-11-21 exemption for a serial outside the key (T2 nexus/sam-ruling-p31-parity-serial-rule-2026-11-21):
+            // the registry now DECLARES the key P4.1 step 5 leaves, (tenant_id, collection_id), so the serial is in the entry's key and the exemption has nothing left to
+            // exempt. The booted store has not run step 5, so the live primary key is still (tenant_id, name) and the id is a UNIQUE beside it: a serial outside the live
+            // primary key passes only where the entry's declared key holds it, that key is a live UNIQUE, and the entry declares the id computed on restore
+            // (Entry.importComputed: maintained, not a reference), which keeps a restore from ever reading it. No other table qualifies, and one that does not fails.
+            List<String> declaredKey = e.primaryKey().stream().map(Column::name).toList();
             t.columns().values().forEach(c -> {
-                boolean computedOnRestore = e.triggerMaintained().contains(c.name())
-                    && e.notReferences().contains(c.name());
-                if (c.serial() && !t.primaryKey().contains(c.name()) && !computedOnRestore) {
+                boolean declaredOnAUniqueKey = declaredKey.contains(c.name()) && t.uniqueKeys().contains(declaredKey)
+                    && e.triggerMaintained().contains(c.name()) && e.notReferences().contains(c.name());
+                if (c.serial() && !t.primaryKey().contains(c.name()) && !declaredOnAUniqueKey) {
                     wrong.add(name + "." + c.name() + ": a serial column outside the primary key; decide whether "
                         + "a restore reassigns it before classing it");
                 }
@@ -389,8 +391,8 @@ class TenantExportRegistryParityTest {
             } else if (!java.util.Objects.equals(serial, e.reassignedId())
                     && !(SERIAL_KEY_NOT_REASSIGNED.containsKey(name) && "collection_id".equals(serial) && e.reassignedId() == null
                         && e.triggerMaintained().contains(serial) && e.notReferences().contains(serial))) {
-                // the named exception above holds only where the entry also declares the serial computed on restore (importComputed), as the 2026-11-21
-                // exemption for a serial outside the key does; any other shape of the table (a different serial, a reassignedId that is set) goes through the rule
+                // the named exception above holds only where the entry also declares the serial computed on restore (importComputed), as the check above
+                // does; any other shape of the table (a different serial, a reassignedId that is set) goes through the rule
                 wrong.add(name + ": live serial key " + serial + ", entry reassignedId " + e.reassignedId());
             } else if (serial != null && !ID_SHAPED_TYPES.contains(t.columns().get(serial).type())) {
                 wrong.add(name + "." + serial + " is " + t.columns().get(serial).type()
@@ -864,6 +866,17 @@ class TenantExportRegistryParityTest {
             t.references(), t.triggers(), t.triggerMaintained(), without(t.notReferences(), "collection_id")));
         assertThat(reassignedIdMismatches(live, planted)).singleElement().asString()
             .startsWith("catalog_collections.collection_id: a serial column outside the primary key");
+    }
+
+    @Test
+    void aSerialColumnOutsideTheKeyOfAnEntryThatDeclaresTheNameKeyFails() {
+        // Q5: the registry passes before step 5 because its declared key (tenant_id, collection_id) holds the serial and is a live UNIQUE; the old name key does not
+        List<ExportTable> planted = replacing("catalog_collections", t -> copy(t, List.of(new Column("tenant_id", "text"), new Column("name", "text")),
+            t.reassignedId(), t.references(), t.triggers(), t.triggerMaintained(), t.notReferences()));
+        assertThat(reassignedIdMismatches(live, planted)).singleElement().asString()
+            .startsWith("catalog_collections.collection_id: a serial column outside the primary key");
+        assertThat(live.get("catalog_collections").uniqueKeys()).as("non-vacuity: the declared id key is a live UNIQUE of the booted store")
+            .contains(List.of("tenant_id", "collection_id"));
     }
 
     private static Set<String> without(Set<String> s, String drop) {

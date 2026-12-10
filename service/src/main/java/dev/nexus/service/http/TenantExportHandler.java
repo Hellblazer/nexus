@@ -309,12 +309,11 @@ public final class TenantExportHandler implements HttpHandler {
             return;
         }
         ExportTable table = entry.get();
-        if (afterText != null && !decodesAs(afterText, table.primaryKey()) && !decodesAs(afterText, TenantExport.idTwinKey(table))) {
-            // before a read is opened: a cursor of neither shape is a plain 400, never a busy or a gone session. The read decodes it again against
-            // the key its own snapshot has, and that decode is the authoritative one (a cursor of the other shape is refused there). The registry (K3, restore-ids)
-            // is keyed on the id after step 5 and on the name before: the declared key (tenant, name text) takes any text, so no cursor of the id key is refused
-            // here, and a malformed one takes the page slot and is refused as the same 400 by the read. That costs the registry's cursors the ordering the other
-            // tables have against a busy or gone session, and nothing else; teaching this check the id key would reject nothing the declared key lets through.
+        if (afterText != null && TenantExport.cursorKeys(table).stream().noneMatch(key -> decodesAs(afterText, key))) {
+            // before a read is opened: a cursor of none of the table's shapes is a plain 400, never a busy or a gone session. The read decodes it again against
+            // the key its own snapshot has, and that decode is the authoritative one (a cursor of another shape is refused there). The registry (RDR-229 Q5) declares
+            // the id key and is read on the name key before step 5, so its cursor may be of either shape. The name key takes any text, so the check refuses a registry cursor only for its part count, and a malformed id cursor
+            // takes the page slot and is refused as the same 400 by the read: the registry's cursors lack the ordering the other tables have against a busy or gone session.
             error(exchange, 400, "malformed_after", "after is not a cursor of " + table.name());
             return;
         }

@@ -193,7 +193,7 @@ class Rdr229P41Step4RestoreIdsTest {
             HttpResponse<byte[]> page = registryPage(token, session, afterLive);
             assertThat(page.statusCode()).isEqualTo(200);
             assertThat(page.headers().firstValue("X-Nexus-Export-Rows")).as("the rows after the live row's key").contains("1");
-            assertThat(page.headers().firstValue("X-Nexus-Export-Last-Key").map(k -> TenantExportKeys.decode(k, dev.nexus.service.db.TenantExport.REGISTRY_ID_KEY)))
+            assertThat(page.headers().firstValue("X-Nexus-Export-Last-Key").map(k -> TenantExportKeys.decode(k, dev.nexus.service.db.TenantExport.entry("catalog_collections").orElseThrow().primaryKey())))
                 .as("the last key of that page is the tombstone's (tenant, id)").contains(List.of(src, String.valueOf(srcIds.get("tomb"))));
             // the boundary: after the last row's key there is nothing, and the page says it is the last
             HttpResponse<byte[]> end = registryPage(token, session, TenantExportKeys.encode(List.of(src, String.valueOf(srcIds.get("tomb")))));

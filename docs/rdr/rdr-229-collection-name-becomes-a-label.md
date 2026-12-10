@@ -2478,9 +2478,12 @@ file carries (`RestoreIdFill`), which is the only source of ids in a file
 older than P3.1. A tombstone is re-pointed from the file's own
 `superseded_by`, since the target has no such column to read. A backup taken
 after P4.1 carries ids only and restores by id, a tombstone that shares a
-live label included. The export keys the chunk family and the registry by
+live label included. The export keys the chunk family by
 what the target has (`TenantExport.keyedFor`): the id beside the tenant, or
-for `chunks` the id UNIQUE. `TenantImportFixtureTest` restores the committed
+for `chunks` the id UNIQUE. The registry entry declares the key step 5 leaves,
+`(tenant_id, collection_id)`, and the import still computes `collection_id`
+(`RestoreIdFill`), so a file with none restores; the export reads the registry
+on its name key while the store still has `superseded_by`. `TenantImportFixtureTest` restores the committed
 `rdr248-tenant-backup.nxtenant` (its SHA pinned, not regenerated) onto the
 schema P4.1 leaves, and `Rdr229P41BackupTest` covers the rest.
 

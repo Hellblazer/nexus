@@ -299,7 +299,11 @@ public final class TenantImportPlan {
     /** Columns whose absence from the file means the load cannot rebuild a row's identity or its references. */
     private static Set<String> identityColumns(ExportTable e) {
         Set<String> names = new LinkedHashSet<>();
-        for (Column c : e.primaryKey()) names.add(c.name());
+        // A key column the import computes (RDR-229 Q5: the registry's declared key is (tenant_id, collection_id), and RestoreIdFill draws the id) is not
+        // required of the file, which a backup from before P3.1 has none of. The label it is drawn for is: the fill reads it from the file's name column.
+        List<String> keyComputed = RestoreIdFill.computedColumns(e.name());
+        for (Column c : e.primaryKey()) if (!keyComputed.contains(c.name())) names.add(c.name());
+        if (REGISTRY_TABLE.equals(e.name())) names.add("name");
         if (e.reassignedId() != null) names.add(e.reassignedId());
         for (Reference r : e.references()) {
             // An id twin under its id foreign key (RDR-229 P3.3a, P3.3c) is a reference the import computes itself
