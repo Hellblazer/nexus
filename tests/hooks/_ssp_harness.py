@@ -5,6 +5,11 @@ A recording http.server on 127.0.0.1:0 stands in for the engine, answering from 
 ``(status, body, delay)`` steps; the helper is loaded as a module under a throwaway name and its
 retry delays, attempt deadline, log path and opt-in are set per test. Nothing here writes the
 real account home's log.
+
+The engine is named the way the account names it: a ``config.yml`` under ``<account home>/.config/nexus``
+(``Rig.config_dir``), the account home set through ``_audience._ACCOUNT_HOME_OVERRIDE``. The helper resolves its
+endpoint and credential from that directory alone (RDR-265, nexus-9hs8z.12), so the rig leaves every
+``NX_SERVICE_*`` variable and ``NEXUS_CONFIG_DIR`` unset; a test that sets one is setting a decoy.
 """
 from __future__ import annotations
 
@@ -111,6 +116,35 @@ class Engine:
         self.server.server_close()
 
 
+def write_config(config_dir: Path, url: str | None, token: str | None = None) -> Path:
+    """The account's ``config.yml``: ``credentials.service_url`` and ``credentials.service_token`` (each left out when None)."""
+    config_dir.mkdir(parents=True, exist_ok=True)
+    lines = ["credentials:"]
+    if url is not None:
+        lines.append(f"  service_url: {url}")
+    if token is not None:
+        lines.append(f"  service_token: {token}")
+    path = config_dir / "config.yml"
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    os.chmod(path, 0o600)
+    return path
+
+
+def write_supervisor_lease(config_dir: Path, port: int, token: str = "supervisor-token") -> Path:
+    """A live local supervisor lease naming ``127.0.0.1:<port>``, as ``read_storage_service_lease`` reads it."""
+    from nexus.daemon.service_registry import LeaseRecord, service_identity  # noqa: PLC0415 -- the lease's own writer
+
+    config_dir.mkdir(parents=True, exist_ok=True)
+    record = LeaseRecord(
+        scope_key="storage_service", generation=1, owner_token="owner", heartbeat_epoch=time.time(), ttl=600.0,
+        endpoint={"host": "127.0.0.1", "port": port, "token": token}, version="0.0.0-fixture",
+    )
+    path = config_dir / f"storage_service_addr.{service_identity()}"
+    path.write_text(record.to_json(), encoding="utf-8")
+    os.chmod(path, 0o600)
+    return path
+
+
 def write_lease(config_dir: Path, base_url: str, *, token: str = "LEASED", remaining: float = 600.0,
                 ttl: float = 600.0, scheme: str = "http") -> Path:
     """A data-token lease for *base_url*'s host, as ``read_data_token_lease`` reads it."""
@@ -144,17 +178,22 @@ class Rig:
 
 @pytest.fixture
 def rig(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Rig]:
-    """The helper pointed at a recording listener, opted in, with no wall-clock waits and a private log."""
-    for name in ("TMUX", "TMUX_PANE", "NX_SERVICE_HOST", "NX_SERVICE_PORT", "NX_MINT_TOKEN", "NX_MINT_TENANT",
+    """The helper pointed at a recording listener, opted in, with no wall-clock waits and a private log.
+
+    The listener is the account's engine: ``config.yml`` under the account's ``.config/nexus`` names it with the token
+    ``tok-env``. The environment names no engine, no token and no config directory."""
+    for name in ("TMUX", "TMUX_PANE", "NX_SERVICE_URL", "NX_SERVICE_HOST", "NX_SERVICE_PORT", "NX_SERVICE_TOKEN", "NX_MINT_TOKEN",
+                 "NX_MINT_TENANT", "NEXUS_CONFIG_DIR", "NX_CONFIG_DIR", "XDG_CONFIG_HOME",
                  "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"):
         monkeypatch.delenv(name, raising=False)
     engine = Engine()
-    cfg = tmp_path / "cfg"
-    cfg.mkdir()
-    monkeypatch.setenv("NEXUS_CONFIG_DIR", str(cfg))
-    monkeypatch.setenv("NX_SERVICE_URL", engine.url)
-    monkeypatch.setenv("NX_SERVICE_TOKEN", "tok-env")
+    home = tmp_path / "acct"
+    cfg = home / ".config" / "nexus"
+    write_config(cfg, engine.url, "tok-env")
     helper = load_helper()
+    import _audience  # noqa: PLC0415 -- the module the helper imports, from its own directory
+
+    monkeypatch.setattr(_audience, "_ACCOUNT_HOME_OVERRIDE", str(home))
     log = tmp_path / "logs" / "session_state_post.log"
     monkeypatch.setattr(helper, "_RETRY_DELAYS_S", (0, 0))
     monkeypatch.setattr(helper, "_ATTEMPT_DEADLINE_S", 2.0)

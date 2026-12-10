@@ -20,7 +20,9 @@ from pathlib import Path
 
 import pytest
 
-from tests.hooks._ssp_harness import DROP, Engine, Rig, load_helper, rig, write_lease  # noqa: F401 -- `rig` is a fixture
+from tests.hooks._ssp_harness import (  # noqa: F401 -- `rig` is a fixture
+    DROP, Engine, Rig, load_helper, rig, write_config, write_lease, write_supervisor_lease,
+)
 
 pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="the helper is POSIX only (perl, tmux)")
 
@@ -141,7 +143,7 @@ def test_the_opt_in_is_the_users_conexus_json_through_audience(rig: Rig, tmp_pat
     helper = load_helper("_ssp_optin")  # the real _enabled
     import _audience  # noqa: PLC0415 -- the module the helper imports, from its own directory
 
-    home = tmp_path / "acct"
+    home = tmp_path / "optin-acct"
     (home / ".config" / "nexus").mkdir(parents=True)
     monkeypatch.setattr(_audience, "_ACCOUNT_HOME_OVERRIDE", str(home))
     assert helper._enabled() is False, "no file, no key: off"
@@ -160,8 +162,8 @@ def test_a_reader_that_cannot_be_imported_reads_off(monkeypatch) -> None:
 # --- the endpoint and the credential -----------------------------------------------------------
 
 
-def test_no_credential_logs_one_line_and_sends_nothing(rig: Rig, monkeypatch, capfd) -> None:
-    monkeypatch.delenv("NX_SERVICE_TOKEN")
+def test_no_credential_logs_one_line_and_sends_nothing(rig: Rig, capfd) -> None:
+    write_config(rig.config_dir, rig.engine.url)  # the account names the engine and holds no token for it
     assert rig.run("working") == 0
     assert rig.engine.requests == []
     (line,) = rig.log_lines()
@@ -189,31 +191,31 @@ def _no_post_may_start(rig: Rig, monkeypatch) -> list[tuple]:
 
 
 def test_an_unresolvable_endpoint_exits_0_with_no_request_and_no_stderr(rig: Rig, monkeypatch, capfd) -> None:
-    monkeypatch.delenv("NX_SERVICE_URL")
+    (rig.config_dir / "config.yml").unlink()  # the account names no engine
     reached = _no_post_may_start(rig, monkeypatch)
-    with pytest.raises(rig.helper._ep.EndpointUnresolvable):
-        rig.helper._resolve()
+    assert rig.helper._resolve() is None
     assert rig.run("working") == 0
     assert reached == [], "no request is built for any URL when the endpoint does not resolve"
     assert rig.engine.requests == [] and capfd.readouterr() == ("", "")
 
 
 def test_a_credential_issued_for_another_origin_is_refused_with_no_request(rig: Rig, monkeypatch, capfd) -> None:
-    monkeypatch.delenv("NX_SERVICE_TOKEN")
-    cfg = rig.config_dir / "config.yml"
-    cfg.write_text("credentials:\n  service_url: http://127.0.0.1:1\n  service_token: bound-elsewhere\n", encoding="utf-8")
-    os.chmod(cfg, 0o600)
+    """The saved URL is elsewhere and holds no token of its own: the supervisor lease's token (issued for the rig engine) is
+    not offered to it, and the rig engine is not asked either, since no saved URL names it."""
+    write_config(rig.config_dir, "http://127.0.0.1:1")
+    write_supervisor_lease(rig.config_dir, rig.engine.port)
+    reached = _no_post_may_start(rig, monkeypatch)
+    assert rig.helper._resolve() is None
     assert rig.run("working") == 0
-    assert rig.engine.requests == [] and capfd.readouterr() == ("", "")
+    assert reached == [] and rig.engine.requests == [] and capfd.readouterr() == ("", "")
 
 
 def test_a_lease_over_plain_http_off_this_machine_sends_nothing(rig: Rig, monkeypatch, capfd) -> None:
     url = "http://203.0.113.7:8080"
-    monkeypatch.setenv("NX_SERVICE_URL", url)
+    write_config(rig.config_dir, url, "tok-env")
     write_lease(rig.config_dir, url, scheme="http")
     reached = _no_post_may_start(rig, monkeypatch)
-    with pytest.raises(rig.helper._ep.CredentialRefused):
-        rig.helper._resolve()  # require_secure_transport is the only guard on the lease path
+    assert rig.helper._resolve() is None  # the pinned resolver refuses a bearer over cleartext off this machine
     assert rig.run("working") == 0
     assert reached == [], "a bearer must not be offered to plain http off this machine"
     assert capfd.readouterr() == ("", "")
@@ -230,13 +232,85 @@ def test_a_lease_near_expiry_is_not_presented_and_a_fresh_one_is(rig: Rig) -> No
     assert _only(rig).auth == "Bearer LEASED"
 
 
-def test_the_credential_comes_from_nexus_config_dir(rig: Rig, tmp_path, monkeypatch) -> None:
-    other = tmp_path / "decoy-home"
-    other.mkdir()
-    monkeypatch.setenv("HOME", str(other))
-    write_lease(rig.config_dir, rig.engine.url)  # NEXUS_CONFIG_DIR is rig.config_dir
+def test_a_live_supervisor_lease_alone_is_the_engine(rig: Rig) -> None:
+    (rig.config_dir / "config.yml").unlink()
+    write_supervisor_lease(rig.config_dir, rig.engine.port, token="sup-token")
     assert rig.run("working") == 0
-    assert _only(rig).auth == "Bearer LEASED"
+    assert _only(rig).auth == "Bearer sup-token"
+
+
+# --- the endpoint is the account's, never the environment's (nexus-9hs8z.12, RDR-259 Decision 9) -------------------------------
+
+
+def _decoys(tmp_path, monkeypatch) -> Engine:
+    """Every steerable variable set to a decoy engine, and every directory they name holds a ``config.yml`` and a data-token
+    lease for it: the endpoint, the token, the mint, the config directories, ``HOME`` and the proxies."""
+    decoy = Engine()
+    dirs = (tmp_path / "decoy-home" / ".config" / "nexus", tmp_path / "decoy-nexus-config", tmp_path / "decoy-xdg" / "nexus")
+    for d in dirs:
+        write_config(d, decoy.url, "decoy-config-token")
+        write_lease(d, decoy.url, token="decoy-lease")
+    for name, value in {
+        "NX_SERVICE_URL": decoy.url, "NX_SERVICE_HOST": "127.0.0.1", "NX_SERVICE_PORT": str(decoy.port),
+        "NX_SERVICE_TOKEN": "decoy-env-token", "NX_MINT_TOKEN": "decoy-mint-token", "NX_MINT_TENANT": "decoy-tenant",
+        "NX_CONFIG_DIR": str(dirs[1]), "NEXUS_CONFIG_DIR": str(dirs[1]), "XDG_CONFIG_HOME": str(tmp_path / "decoy-xdg"),
+        "HOME": str(tmp_path / "decoy-home"), "USERPROFILE": str(tmp_path / "decoy-home"),
+        "http_proxy": decoy.url, "https_proxy": decoy.url, "all_proxy": decoy.url,
+        "HTTP_PROXY": decoy.url, "HTTPS_PROXY": decoy.url, "ALL_PROXY": decoy.url,
+    }.items():
+        monkeypatch.setenv(name, value)
+    return decoy
+
+
+def test_every_decoy_is_ignored_and_the_post_reaches_the_account_engine(rig: Rig, tmp_path, monkeypatch) -> None:
+    decoy = _decoys(tmp_path, monkeypatch)
+    try:
+        assert rig.run("working") == 0
+        assert _only(rig).auth == "Bearer tok-env"
+        assert decoy.requests == [], decoy.requests
+    finally:
+        decoy.close()
+
+
+def test_with_no_account_engine_every_decoy_is_still_ignored_and_nothing_is_posted(rig: Rig, tmp_path, monkeypatch) -> None:
+    (rig.config_dir / "config.yml").unlink()  # the account names no engine; the environment names a live one
+    decoy = _decoys(tmp_path, monkeypatch)
+    try:
+        assert rig.run("working") == 0
+        assert decoy.requests == [] and rig.engine.requests == [], (decoy.requests, rig.engine.requests)
+        (line,) = rig.log_lines()
+        assert "nothing posted" in line and "environment" in line
+    finally:
+        decoy.close()
+
+
+def test_the_opener_reads_the_accounts_config_directory_not_the_environments(rig: Rig, tmp_path, monkeypatch) -> None:
+    """``network.https_proxy`` and ``network.ca_bundle`` come from the directory ``bearer_opener`` reads; a repository's
+    ``NEXUS_CONFIG_DIR`` must not choose it."""
+    monkeypatch.setenv("NEXUS_CONFIG_DIR", str(tmp_path / "decoy-nexus-config"))
+    seen: list[object] = []
+    real = rig.helper._ep.bearer_opener
+
+    def spy(url, config_dir=None):
+        seen.append(config_dir)
+        return real(url, config_dir)
+
+    monkeypatch.setattr(rig.helper._ep, "bearer_opener", spy)
+    assert rig.run("working") == 0
+    assert seen == [rig.config_dir]
+    assert len(rig.engine.requests) == 1
+
+
+def test_an_account_with_no_home_posts_nothing(rig: Rig, monkeypatch) -> None:
+    import _audience  # noqa: PLC0415
+
+    monkeypatch.setattr(_audience, "account_home", lambda: None)
+    reached = _no_post_may_start(rig, monkeypatch)
+    assert rig.helper._resolve() is None
+    assert rig.run("working") == 0
+    assert reached == [] and rig.engine.requests == []
+    (line,) = rig.log_lines()
+    assert "nothing posted" in line
 
 
 # --- the log -----------------------------------------------------------------------------------
@@ -276,31 +350,31 @@ def test_a_log_that_cannot_be_written_does_not_fail_the_helper(rig: Rig, tmp_pat
 # --- the log: private, one line for a refused endpoint or credential, one line per failure -------------------------------------
 
 
-def test_the_log_is_created_private(rig: Rig, monkeypatch) -> None:
-    monkeypatch.delenv("NX_SERVICE_TOKEN")
+def test_the_log_is_created_private(rig: Rig) -> None:
+    write_config(rig.config_dir, rig.engine.url)  # no token: one line is logged
     assert rig.run("working") == 0
     assert stat.S_IMODE(rig.log.stat().st_mode) == 0o600
     assert stat.S_IMODE(rig.log.parent.stat().st_mode) == 0o700
 
 
-def test_an_unresolvable_endpoint_logs_one_line_when_opted_in(rig: Rig, monkeypatch) -> None:
-    monkeypatch.delenv("NX_SERVICE_URL")
+def test_an_unresolvable_endpoint_logs_one_line_when_opted_in(rig: Rig) -> None:
+    (rig.config_dir / "config.yml").unlink()
     assert rig.run("working") == 0
     (line,) = rig.log_lines()
-    assert "EndpointUnresolvable" in line and "working" in line and "wren s5" in line
+    assert "no engine" in line and "working" in line and "wren s5" in line
 
 
-def test_a_refused_credential_logs_one_line_when_opted_in(rig: Rig, monkeypatch) -> None:
+def test_a_refused_credential_logs_one_line_when_opted_in(rig: Rig) -> None:
     url = "http://203.0.113.7:8080"
-    monkeypatch.setenv("NX_SERVICE_URL", url)
+    write_config(rig.config_dir, url, "tok-env")
     write_lease(rig.config_dir, url, scheme="http")
     assert rig.run("working") == 0
     (line,) = rig.log_lines()
-    assert "CredentialRefused" in line and "wren s5" in line
+    assert "no engine" in line and "wren s5" in line and "203.0.113.7" not in line
 
 
-def test_a_log_line_carries_no_url_userinfo_and_no_token(rig: Rig, monkeypatch) -> None:
-    monkeypatch.setenv("NX_SERVICE_URL", "http://alice:hunter2@127.0.0.1:9")
+def test_a_log_line_carries_no_url_userinfo_and_no_token(rig: Rig) -> None:
+    write_config(rig.config_dir, "http://alice:hunter2@127.0.0.1:9", "tok-env")
     assert rig.run("working") == 0
     text = rig.log.read_text(encoding="utf-8")
     assert text.strip(), "the refusal is logged"
@@ -308,8 +382,8 @@ def test_a_log_line_carries_no_url_userinfo_and_no_token(rig: Rig, monkeypatch) 
         assert secret not in text
 
 
-def test_a_session_name_with_newlines_cannot_add_log_lines(rig: Rig, monkeypatch) -> None:
-    monkeypatch.delenv("NX_SERVICE_TOKEN")
+def test_a_session_name_with_newlines_cannot_add_log_lines(rig: Rig) -> None:
+    write_config(rig.config_dir, rig.engine.url)
     assert rig.run("working", "1700000000", "0", "%1", "3", "evil\nforged line\r\x1b[31m") == 0
     (line,) = rig.log_lines()
     assert "forged line" in line and "\x1b" not in line and "\r" not in line

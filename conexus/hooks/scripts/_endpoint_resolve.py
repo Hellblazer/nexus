@@ -1294,8 +1294,8 @@ def _may_carry_bearer(url: str) -> bool:
     return origin is not None and (origin[0] == "https" or is_loopback_host(origin[1]))
 
 
-def pinned_endpoint(config_dir: Path) -> "tuple[str, str] | tuple[None, None]":
-    """``(base_url, token)`` for the telemetry senders, or ``(None, None)``. Never raises.
+def pinned_endpoint(config_dir: Path, *, lease_margin: float = 0.0) -> "tuple[str, str] | tuple[None, None]":
+    """``(base_url, token)`` for the telemetry senders and the session-state helper, or ``(None, None)``. Never raises.
 
     *config_dir* is ``<account home>/.config/nexus``, the account home from the OS account database, which the caller
     passes in. This reads that directory and nothing else: no environment variable, and it never asks
@@ -1307,6 +1307,11 @@ def pinned_endpoint(config_dir: Path) -> "tuple[str, str] | tuple[None, None]":
     (nexus-ec37o): a saved ``service_token`` goes with the saved URL, the lease's token only to the lease's own
     endpoint, and no bearer goes over plain http off this machine. A URL carrying ``user:password@`` is refused, as the
     CLI refuses it.
+
+    *lease_margin* is the ``near_expiry_threshold`` of the data-token lease read: ``0.0`` (the default, the telemetry
+    senders') presents a lease until it expires, ``0.20`` skips one in the last fifth of its life, as a caller with no retry
+    on a 401 does (the session-state helper, nexus-9hs8z.12). A lease inside the margin is passed over, and the saved token
+    or the supervisor lease token answers instead.
     """
     try:
         lease = read_storage_service_lease(config_dir)
@@ -1317,7 +1322,7 @@ def pinned_endpoint(config_dir: Path) -> "tuple[str, str] | tuple[None, None]":
         if url:
             if has_userinfo(url) or not _may_carry_bearer(url):
                 return None, None
-            token = read_data_token_lease(config_dir, url) or saved.get("service_token", "").strip()
+            token = read_data_token_lease(config_dir, url, near_expiry_threshold=lease_margin) or saved.get("service_token", "").strip()
             if not token and lease is not None and origins_equal(url, lease_origin(lease)):
                 token = lease["token"]
             return (url, token) if token else (None, None)
@@ -1325,7 +1330,7 @@ def pinned_endpoint(config_dir: Path) -> "tuple[str, str] | tuple[None, None]":
             url = lease_origin(lease)
             if not _may_carry_bearer(url):
                 return None, None
-            return url, read_data_token_lease(config_dir, url) or lease["token"]
+            return url, read_data_token_lease(config_dir, url, near_expiry_threshold=lease_margin) or lease["token"]
     except Exception:  # noqa: BLE001 -- telemetry resolution is best effort; unresolvable is the answer
         pass
     return None, None

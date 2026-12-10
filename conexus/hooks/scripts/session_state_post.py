@@ -14,14 +14,23 @@ milliseconds, and every retry reuses it: the reader keeps the highest ``seq`` pe
 ``ttl_seconds``.
 
 OPT-IN. The helper posts only when the user's own ``conexus.json`` sets ``session_state_post: true`` (``_audience``); a
-project's file cannot. Off, it exits 0 before any request. With the opt-in on and no credential, an endpoint that does not resolve or a credential
-the transport rules refuse, it writes one line to the log (no URL userinfo, no token) and exits 0.
+project's file cannot. Off, it exits 0 before any request. With the opt-in on and no engine and credential the account names
+(none configured, a credential refused for its URL, a bearer that would go over plain http off this machine), it writes one
+line to the log (no URL, no token) and exits 0.
 
 NEVER FAILS. Every exit is 0, nothing goes to stdout or stderr (the detach discards both), and a failure is one line in
 ``<account home>/.config/nexus/logs/session_state_post.log``. The account home comes from the passwd database: a repository's
-settings env can set ``HOME`` and ``NEXUS_CONFIG_DIR``, so neither names where this file is written. The credential is read
-from ``NEXUS_CONFIG_DIR`` (or the default) as every hook reads it, through the shared ``_endpoint_resolve``, so the origin
-binding and the owner-only lease check are that module's.
+settings env can set ``HOME`` and ``NEXUS_CONFIG_DIR``, so neither names where this file is written.
+
+THE ENDPOINT IS THE ACCOUNT'S. A repository's settings env can also set ``NX_SERVICE_URL``, ``NX_SERVICE_TOKEN`` and the
+proxy variables, and this helper sends the user's bearer and session names, so it resolves as the telemetry senders do
+(RDR-259 Decision 9; Sam 2026-12-10, ask rdr265-endpoint-trust, option 1): ``_endpoint_resolve.pinned_endpoint`` over
+``<account home>/.config/nexus``, the account home from ``_audience`` (the OS account database), reading no environment
+variable. The saved ``service_url`` and its token, else the live local supervisor lease; the origin binding, the cleartext
+refusal and the owner-only lease check are that module's. The request opens through ``bearer_opener`` over the same
+directory, so the proxy and CA come from that account's ``config.yml`` too. The data-token lease is read at a 20 % expiry
+margin (``_LEASE_MARGIN``): the helper has no retry on a 401. The only child it starts is ``tmux show`` for the pane's
+counter, which carries the pane id in its argv and never the token (the token stays in this process).
 
 ATTEMPTS. Three: at 0 s, then after 5 s, then after 15 s. Each runs on a worker thread joined with an 8 s deadline, and each
 socket operation has a 5 s timeout. A connection error, a timeout, a 5xx and a 429 are retried, except a 429 whose body names
@@ -45,7 +54,6 @@ for _openssl_name in ("SSLKEYLOGFILE", "OPENSSL_CONF"):
 del _openssl_name
 
 import json
-import re
 import subprocess
 import threading
 import time
@@ -75,13 +83,13 @@ _SOCKET_TIMEOUT_S: float = 5
 #: The bound on the read of the pane's counter.
 _TMUX_TIMEOUT_S: float = 3
 
+#: The expiry margin of the data-token lease: a lease with less than this fraction of its life left is not presented, since a
+#: 401 is not retried and nothing reads it (``_endpoint_resolve.read_data_token_lease``).
+_LEASE_MARGIN: float = 0.20
+
 _SUBSPACE = "session/state"
 _CAP_ERROR = "MaxLiveRowsExceeded"
 _LOG_NAME = "session_state_post.log"
-
-
-class _NoCredential(Exception):
-    """The endpoint resolved and no credential for it exists."""
 
 
 def _enabled() -> bool:
@@ -124,29 +132,26 @@ def _log(text: str) -> None:
         pass
 
 
-def _resolve() -> "tuple[str, str]":
-    """``(base_url, token)`` as ``mailbox_drain._resolve_endpoint`` resolves them, with the lease read at a 20 % margin.
+def _config_dir() -> "Path | None":
+    """``<account home>/.config/nexus`` from the OS account database, as the telemetry senders take it
+    (``telemetry_child_env``), or None when the account has no home. Reads no environment variable that names a path."""
+    try:
+        from _audience import telemetry_child_env  # noqa: PLC0415 -- after the sys.path insert above
 
-    Raises ``_ep.EndpointUnresolvable`` (``CredentialRefused`` is its subclass) and ``_NoCredential``.
-    """
-    config_dir = _ep.default_config_dir()
-    base_url, _is_local = _ep.resolve_base_url(config_dir)
-    # No retry on a 401 and nothing to read it: a lease about to expire is not presented (_endpoint_resolve.py, the docstring
-    # of read_data_token_lease names this case).
-    lease = _ep.read_data_token_lease(config_dir, base_url, near_expiry_threshold=0.20)
-    if lease:
-        _ep.require_secure_transport(base_url)  # a lease is bound to its host, not to a transport
-        return base_url, lease
-    picked = _ep.select_service_token(config_dir, base_url)
-    if picked is None:
-        authority = (base_url.split("://", 1)[1] if "://" in base_url else base_url).partition("/")[0]
-        raise _NoCredential(authority.rpartition("@")[2] or "<unparseable-endpoint>")
-    return base_url, picked[0]
+        env = telemetry_child_env(os.environ)
+        return Path(env["NEXUS_CONFIG_DIR"]) if env is not None else None
+    except Exception:  # noqa: BLE001 -- no account home we can name is no post
+        return None
 
 
-def _scrub(text: str) -> str:
-    """*text* with any URL userinfo (``//user:secret@``) dropped and its length bounded, for a log line."""
-    return re.sub(r"//[^/\s@]*@", "//", text)[:300]
+def _resolve() -> "tuple[str, str] | None":
+    """``(base_url, token)`` from the account's own configuration, or None: no account home, no engine named under it, or no
+    credential that may go to the one it names. Never raises."""
+    config_dir = _config_dir()
+    if config_dir is None:
+        return None
+    base_url, token = _ep.pinned_endpoint(config_dir, lease_margin=_LEASE_MARGIN)
+    return (base_url, token) if base_url and token else None
 
 
 def _parse(argv: "list[str]") -> "tuple[str, str, bool, str, str, str, int | None] | None":
@@ -184,8 +189,12 @@ def _post_once(base_url: str, token: str, payload: bytes) -> "tuple[str, str]":
 
     def _do() -> None:
         try:
-            # nexus-ec37o: the proxy and CA of config.yml, never the environment's; no proxy over plain http
-            opener = _ep.bearer_opener(base_url, _ep.default_config_dir())
+            # nexus-ec37o: the proxy and CA of the account's config.yml, never the environment's (nor NEXUS_CONFIG_DIR's);
+            # no proxy over plain http
+            config_dir = _config_dir()
+            if config_dir is None:
+                raise OSError("the account has no home directory")
+            opener = _ep.bearer_opener(base_url, config_dir)
             with opener.open(req, timeout=_SOCKET_TIMEOUT_S) as resp:  # noqa: S310 -- the resolved engine URL
                 resp.read()
                 outcome["status"] = resp.status
@@ -252,15 +261,13 @@ def _run(argv: "list[str]", seq: int) -> None:
     if parsed is None or not _enabled():
         return
     state, since, seen, pane, post, name, ttl = parsed
-    try:
-        base_url, token = _resolve()
-    except _NoCredential as exc:
-        _log(f"state={state} session={name}: no credential for {exc}: no data-token lease, no NX_SERVICE_TOKEN, "
-             "no persisted service_token, no local supervisor lease; nothing posted")
+    resolved = _resolve()
+    if resolved is None:  # no request, one line
+        _log(f"state={state} session={name}: no engine with a credential is configured under the account's config directory "
+             "(no saved service_url with a token it may carry, no local supervisor lease); an engine named only in the "
+             "environment is not used; nothing posted")
         return
-    except _ep.EndpointUnresolvable as exc:  # includes CredentialRefused: no request, one line
-        _log(f"state={state} session={name}: {type(exc).__name__}: {_scrub(str(exc))}; nothing posted")
-        return
+    base_url, token = resolved
     payload = _payload(state, since, seen, name, seq, ttl)
     delays = (0,) + tuple(_RETRY_DELAYS_S)
     why = ""
