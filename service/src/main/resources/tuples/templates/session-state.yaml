@@ -15,8 +15,9 @@
 # expires_at to the replace's own clock, so retention is 48 hours from the
 # last change, not from the first post, and a reader's `since` cursor sees the
 # replaced row as new. Templates without the flag keep today's behaviour,
-# where a live replace leaves both alone. The engine half is nexus-9hs8z.2;
-# this file only declares it.
+# where a live replace leaves both alone. created_at takes clock_timestamp()
+# and expires_at that instant plus the write's ttl_seconds (else the
+# retention), from one reading (bead nexus-9hs8z.2).
 #
 # retention_seconds: 172800 (48 h): the row of a session that has stopped
 # posting leaves the board two days after its last change. max_body_bytes:

@@ -1,0 +1,3 @@
+### Changed
+
+- **A replace of a live row on a `replace_restarts_clock` template restarts the row's clock (RDR-265).** `out mode=replace` on `session/state` now sets `created_at` to `clock_timestamp()` and `expires_at` to that same instant plus the write's `ttl_seconds` (the 48-hour retention when the write gives none), so retention runs from the last change and a reader's `since` cursor sees the replaced row as new. A template without the flag, a replace of a claimed row, and the consumed, expired and dead arms behave as before; the aspect queue and the other queue templates keep their `created_at` ordering.

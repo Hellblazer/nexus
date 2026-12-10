@@ -348,7 +348,7 @@ The tuple space is the ninth T2 store (`db.tuples`, `HttpTupleStore`), for cross
 - **`board/ci/<topic>`** (RDR-220): CI status posts, 3-day retention; a topic ending `--owner` (owner, clear, ack and disclaim rows, RDR-252) keeps them 35 days.
 - **`aspects`** (RDR-235, a one-segment literal name): the one aspect-extraction queue per tenant, the collection in the task body, 90-day retention.
 - **`notice/memory/<project>`** (bead nexus-mm7xj): the engine's write notices for the threads and asks memory projects, 10-minute retention; the engine alone writes it, a client write is refused.
-- **`session/state`** (RDR-265, bead nexus-9hs8z.1, a two-segment literal name): one row per Claude session, replaced in place as the session's state changes, 2-day retention measured from the last change once RDR-265 Step 2 (bead nexus-9hs8z.2) lands; until then a replace keeps the row's original clock and the flag is only parsed, validated and shown in the registry.
+- **`session/state`** (RDR-265, bead nexus-9hs8z.1, a two-segment literal name): one row per Claude session, replaced in place as the session's state changes, 2-day retention measured from the last change (bead nexus-9hs8z.2: a replace of a live row restarts `created_at` and `expires_at`).
 
 See [Tuple space](tuple-space.md) for the full template table.
 
