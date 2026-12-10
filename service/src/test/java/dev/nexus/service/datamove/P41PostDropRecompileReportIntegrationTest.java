@@ -286,7 +286,7 @@ class P41PostDropRecompileReportIntegrationTest {
     private static Result measure(Connection su) throws Exception {
         su.setAutoCommit(true);
         PgContainerHelper.runSuperuserTestChangelog(su, "db/changelog-test/db.changelog-test-sql-recompile-probe.xml",
-            "databasechangelog_test_sql_recompile_probe", Map.of("probe", PROBE));
+            "databasechangelog_test_sql_recompile_probe", Map.of());   // the changelog names PROBE's schema itself: no parameter, so RawSqlGateTest has nothing to validate
         DSLContext ctx = DSL.using(su, SQLDialect.POSTGRES);
 
         // arm 1: recompiled
