@@ -3,7 +3,9 @@
 package dev.nexus.service;
 
 import static dev.nexus.service.jooq.nexus.Tables.CATALOG_COLLECTIONS;
+import static dev.nexus.service.jooq.nexus.Tables.CATALOG_DOCUMENT_CHUNKS;
 import static dev.nexus.service.jooq.nexus.Tables.CHUNKS;
+import static dev.nexus.service.jooq.nexus.Tables.REEMBED_JOBS;
 import static dev.nexus.service.jooq.nexus.Tables.TAXONOMY_CENTROIDS;
 import static dev.nexus.service.jooq.nexus.Tables.TOPICS;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -22,6 +24,7 @@ import java.sql.SQLException;
 import java.time.OffsetDateTime;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.UUID;
 
 /**
  * RDR-229 P4.1 (nexus-p2m1x.35.2): what a rollback of vectors-068 leaves behind when vectors-090's W-B name-from-id triggers are still applied.
@@ -37,6 +40,9 @@ import java.util.List;
  * </ul>
  * A Liquibase rollbackCount/rollbackToDate runs the newest changeset first, so 090's own rollback (which drops its triggers) runs before
  * 068's anyway; only a targeted replay of 068's rollback reaches the state, and this test is that replay.
+ *
+ * <p>The premise ends when the P4.1 drop move registers (068's rollbacks then refuse with 55000) or when step 4 drops the 090 functions, so this
+ * test retires with step 4's release.
  */
 class Rdr229P41RollbackWithNameFromIdTriggersIntegrationTest {
 
@@ -44,6 +50,7 @@ class Rdr229P41RollbackWithNameFromIdTriggersIntegrationTest {
     private static final String MODEL = "minilm-l6-v2-384";
     private static final String NAME_A = "docs__p41rb-a__minilm-l6-v2-384__v1";
     private static final String NAME_B = "docs__p41rb-b__minilm-l6-v2-384__v1";
+    private static final String DOC = "1.1.1";
 
     private PostgreSQLContainer<?> pg;
     private Connection su;
@@ -61,6 +68,7 @@ class Rdr229P41RollbackWithNameFromIdTriggersIntegrationTest {
         PgContainerHelper.ensureTenantPartitions(ctx, TENANT);
         PgContainerHelper.insertCollection(ctx, TENANT, NAME_A, MODEL);
         PgContainerHelper.insertCollection(ctx, TENANT, NAME_B, MODEL);
+        PgContainerHelper.insertCatalogDocument(ctx, TENANT, DOC);
     }
 
     @AfterEach
@@ -157,14 +165,17 @@ class Rdr229P41RollbackWithNameFromIdTriggersIntegrationTest {
         List<String> ids = new ArrayList<>();
         for (int i = 1; i <= 19; i++) if (i != 2 && i != 17) ids.add("vectors-068-" + i);
         java.util.Collections.reverse(ids);
-        int rolledBack = 0;
+        int ok = 0;
         for (String id : ids) {
             String outcome = sqlState(() -> PgContainerHelper.replayChangesetRollback(su, P31CheckReplay.CHANGELOG, id));
-            if (id.equals("vectors-068-1")) assertThat(outcome).as("068-1 fails on its dependants, and not with a refusal").doesNotStartWith("55000");
-            else assertThat(outcome).as("the rollback of %s", id).isEqualTo("ok");
-            rolledBack++;
+            if (id.equals("vectors-068-1")) assertThat(outcome).as("068-1 fails on the vectors-072 foreign keys that depend on the registry keys")
+                .startsWith("2BP01").contains("cannot drop constraint catalog_collections_tenant_collection_id");
+            else {
+                assertThat(outcome).as("the rollback of %s", id).isEqualTo("ok");
+                ok++;
+            }
         }
-        assertThat(rolledBack).as("non-vacuity: every replayable 068 rollback ran").isEqualTo(17);
+        assertThat(ok).as("non-vacuity: the 16 other replayable 068 rollbacks ran").isEqualTo(16);
 
         // the result: the triggers stay and are valid ...
         assertThat(PgCatalogProbes.routineExists(ctx, "nexus", "chunks_name_from_id")).as("090-1's function is still there").isTrue();
@@ -195,5 +206,53 @@ class Rdr229P41RollbackWithNameFromIdTriggersIntegrationTest {
         assertThat(sqlState(() -> topic("k", null, idA))).as("an id-only topic").isEqualTo("ok");
         assertThat(ctx.select(TOPICS.COLLECTION).from(TOPICS).where(TOPICS.TENANT_ID.eq(TENANT)).and(TOPICS.LABEL.eq("k")).fetchOne(TOPICS.COLLECTION))
             .as("the topic's name from its id").isEqualTo(NAME_A);
+        // the other 090 shapes, after the rollback. A chunk child (catalog_document_chunks): its function reads the chunk of (tenant, id, chash,
+        // model) FOR KEY SHARE and takes ITS name, so a chunk left under its old label (name A, id B, as a one-row rename leaves it, and now
+        // writable because the id-only CHECK is gone) wins over the registry's label for B
+        chunk(5, NAME_A, idB);
+        childRow(5, 10, idB, null);
+        assertThat(childName(10)).as("a chunk child written by id: the stored name of the chunk, not the registry's label for the id").isEqualTo(NAME_A);
+        childRow(4, 11, idB, null);
+        assertThat(childName(11)).as("a chunk child whose chunk is under the registry's label").isEqualTo(NAME_B);
+
+        // a two-pair table (reembed_jobs): both pairs are filled from the registry by their own ids
+        UUID job = UUID.nameUUIDFromBytes("p41rb-job".getBytes());
+        ctx.insertInto(REEMBED_JOBS).set(REEMBED_JOBS.TENANT_ID, TENANT).set(REEMBED_JOBS.JOB_ID, job).set(REEMBED_JOBS.STATE, "planned")
+            .set(REEMBED_JOBS.STARTED_AT, OffsetDateTime.now()).set(REEMBED_JOBS.UPDATED_AT, OffsetDateTime.now())
+            .set(REEMBED_JOBS.SOURCE_COLLECTION_ID, idA).set(REEMBED_JOBS.TARGET_COLLECTION_ID, idB).execute();
+        assertThat(reembedNames(job))
+            .as("an id-only reembed job: each pair from its own id").containsExactly(NAME_A, NAME_B);
+
+        // consequence (1) of the 090 header: a name BLANKED on a row that still has an id is restored from the registry (the trigger runs
+        // before any CHECK), here on a topic and on one pair of the reembed job
+        assertThat(sqlState(() -> ctx.update(TOPICS).set(TOPICS.COLLECTION, "").where(TOPICS.TENANT_ID.eq(TENANT)).and(TOPICS.LABEL.eq("k")).execute()))
+            .as("a blanking UPDATE of an id-bearing topic").isEqualTo("ok");
+        assertThat(ctx.select(TOPICS.COLLECTION).from(TOPICS).where(TOPICS.TENANT_ID.eq(TENANT)).and(TOPICS.LABEL.eq("k")).fetchOne(TOPICS.COLLECTION))
+            .as("the blanked name is restored from the registry").isEqualTo(NAME_A);
+        assertThat(sqlState(() -> ctx.update(REEMBED_JOBS).set(REEMBED_JOBS.SOURCE_COLLECTION, "").where(REEMBED_JOBS.TENANT_ID.eq(TENANT))
+            .and(REEMBED_JOBS.JOB_ID.eq(job)).execute())).as("a blanking UPDATE of one pair").isEqualTo("ok");
+        assertThat(reembedNames(job))
+            .as("the blanked pair is restored, the other is as it was").containsExactly(NAME_A, NAME_B);
+    }
+
+    /** A catalog_document_chunks row for the chunk with chash(k), at position, written under the id (and the name, when given). */
+    private void childRow(int k, int position, Long id, String name) {
+        var s = ctx.insertInto(CATALOG_DOCUMENT_CHUNKS).set(CATALOG_DOCUMENT_CHUNKS.TENANT_ID, TENANT).set(CATALOG_DOCUMENT_CHUNKS.DOC_ID, DOC)
+            .set(CATALOG_DOCUMENT_CHUNKS.POSITION, position).set(CATALOG_DOCUMENT_CHUNKS.CHASH, chash(k))
+            .set(CATALOG_DOCUMENT_CHUNKS.CHUNK_INDEX, position).set(CATALOG_DOCUMENT_CHUNKS.EMBEDDING_MODEL, MODEL)
+            .set(CATALOG_DOCUMENT_CHUNKS.COLLECTION_ID, id);
+        if (name != null) s = s.set(CATALOG_DOCUMENT_CHUNKS.COLLECTION, name);
+        s.execute();
+    }
+
+    private List<String> reembedNames(UUID job) {
+        var r = ctx.select(REEMBED_JOBS.SOURCE_COLLECTION, REEMBED_JOBS.TARGET_COLLECTION).from(REEMBED_JOBS)
+            .where(REEMBED_JOBS.TENANT_ID.eq(TENANT)).and(REEMBED_JOBS.JOB_ID.eq(job)).fetchOne();
+        return List.of(r.get(0, String.class), r.get(1, String.class));
+    }
+
+    private String childName(int position) {
+        return ctx.select(CATALOG_DOCUMENT_CHUNKS.COLLECTION).from(CATALOG_DOCUMENT_CHUNKS).where(CATALOG_DOCUMENT_CHUNKS.TENANT_ID.eq(TENANT))
+            .and(CATALOG_DOCUMENT_CHUNKS.DOC_ID.eq(DOC)).and(CATALOG_DOCUMENT_CHUNKS.POSITION.eq(position)).fetchOne(CATALOG_DOCUMENT_CHUNKS.COLLECTION);
     }
 }
