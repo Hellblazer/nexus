@@ -321,6 +321,7 @@ _allow(ALLOWED, _EP, "pinned_endpoint", "the telemetry senders' resolver (RDR-25
 _allow(ALLOWED, "src/nexus/hooks/telemetry_endpoint.py", "telemetry_endpoint_missing", "answers whether the plugin's pinned_endpoint would name an engine: presence only, nothing is sent", "reference to persisted_credentials", 'lease.get("token")')
 _allow(ALLOWED, "src/nexus/hooks/telemetry_endpoint.py", "_lease", "the live lease as a dict for telemetry_endpoint_missing's presence check; nothing is sent", 'lease.get("token")')
 _allow(ALLOWED, "conexus/hooks/scripts/mailbox_drain.py", "_resolve_endpoint", _DT_LEASE + "; the drain then holds it to the cleartext rule", "reference to read_data_token_lease")
+_allow(ALLOWED, "conexus/hooks/scripts/session_state_post.py", "_resolve", _DT_LEASE + " (read at a 20% expiry margin: the helper has no retry on a 401); the helper then holds it to the cleartext rule, and a stored token goes through select_service_token", "reference to read_data_token_lease")
 # -- the data-token manager's own lease file
 _DT = "src/nexus/db/data_token.py"
 _allow(ALLOWED, _DT, "DataTokenManager._resolve_credential", "presence only without a base_url (is_configured); with one it returns bound_mint_credential's answer", "get_credential('mint_token')")
