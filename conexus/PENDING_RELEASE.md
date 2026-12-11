@@ -56,5 +56,6 @@ ONE PATH PER BULLET, on the bullet's FIRST line.
 - `conexus/hooks/scripts/session_state_post.py`: new; the detached helper that posts a session's state to `session/state` with replace and bounded retries, its endpoint pinned to the account config; inert until the `session_state_post` setting is on (nexus-9hs8z.7, nexus-9hs8z.12)
 - `conexus/skills/catalog/SKILL.md`: `implements-heuristic` is described as a legacy type that no current code writes, and existing edges remain (prompt audit 2026-12-09)
 - `conexus/skills/orchestration/SKILL.md`: incident ids and dates removed from the false-loss, VERIFY, debugger and ratchet passages; the rules are unchanged (prompt audit 2026-12-09)
+- `conexus/hooks/scripts/routing/_lib.py`: the routing poster opens through its bearer opener and no longer calls `install_opener`, so an in-process post leaves urllib's process-wide opener following redirects (binary-download fallback 302 leak, 2026-12-10)
 
 ## Deferred to the next client release
