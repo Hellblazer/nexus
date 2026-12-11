@@ -15873,28 +15873,22 @@ async def nx_answer(
     _run_supplement = _run_supplement if isinstance(_run_supplement, _RepairSupplement) else None
     if _continuation_engaged and not (_run_coverage is not None and _run_coverage.skip_generation):
         _continuation_envelope: "dict | None" = None
-        # CR-Important-1 / critic-F1 (T2 [23951]/[23952], both reviewers
-        # reproduced live): on ANY of the four fallback triggers below
-        # (SQL-probe hit, oversized prompt, empty evidence, or this
-        # try's own assembly exception), the second `plan_run` call a
-        # few lines down re-executes the WHOLE prefix from scratch —
-        # including any already-dispatched, already-PAID LLM operator
-        # step an interleaved plan's prefix can genuinely contain (the
-        # RDR's own worked example: search->extract->search($step.ids)
-        # ->generate — `extract` is prefix, not suffix, and pays for a
-        # real claude -p subprocess). That step's real cost is paid a
-        # SECOND time on fallback. Computed once here, BEFORE the
-        # assembly attempt, so every one of the four fallback-decision
-        # structlog events below can report it — observability, not a
-        # fix: resume-from-prefix (never re-dispatching a step that
-        # already ran) is real architecture work, explicitly deferred to
-        # Phase 2 by the critic's ruling, not built here.
+        # nexus-z1d0l.4.2: the prefix above has already run, and an interleaved plan's prefix can hold a paid
+        # LLM step (search->extract->search($step.ids)->generate: `extract` is prefix and pays for a real
+        # claude -p subprocess). When no envelope comes out (assembly raises, assembly declines, or rendering
+        # raises) the plan is NOT run again: the old fallback re-ran the whole plan, paid that step a second
+        # time and lost the first run's spend from the budget account (CR-Important-1 / critic-F1, T2
+        # [23951]/[23952]). The call records the prefix once and returns a disclosure that names the failure.
+        # The paid-step counts below ride on the decision events so a failed hand-off's spend is visible.
         _prefix_billable_records = [
             r for r in _result_step_records
             if getattr(r, "source", None) in ("llm", "bundle")
         ]
         _prefix_may_redispatch = bool(_prefix_billable_records)
         _prefix_redispatch_step_count = len(_prefix_billable_records)
+        _continuation_rendered: str = ""
+        _continuation_stage = "assembled"
+        _continuation_reasons: list[str] = []
         try:
             from nexus.plans.continuation_envelope import (  # noqa: PLC0415 — rare/branch-local path
                 assemble_continuation_envelope,
@@ -15916,15 +15910,22 @@ async def nx_answer(
                     prefix_may_redispatch=_prefix_may_redispatch,
                     prefix_redispatch_step_count=_prefix_redispatch_step_count,
                     coverage=None if _run_coverage is None else _run_coverage.to_wire(redact=not trace),
+                    fallback_reason_sink=_continuation_reasons,
                 )
-        except Exception as exc:  # noqa: BLE001 — a broken reconstruction must never strand a call whose prefix already stopped short of the suffix — falls back exactly like an assembly-returns-None case
+            if _continuation_envelope is not None:
+                # Finalization: the caller's instruction text. Rendered BEFORE the handoff row is written, so a
+                # render failure is disclosed like an assembly failure and the call records exactly one row.
+                _continuation_stage = "rendered"
+                _continuation_rendered = render_continuation_text(_continuation_envelope)
+        except Exception as exc:  # noqa: BLE001 — a broken reconstruction must never strand a call whose prefix already stopped short of the suffix — disclosed to the caller exactly like an assembly-returns-None case, never a rerun
             _log.warning(
                 "nx_answer_continuation_envelope_assembly_failed",
-                plan_id=best.plan_id, error=str(exc),
+                plan_id=best.plan_id, error=str(exc), stage=_continuation_stage,
                 fallback_may_redispatch=_prefix_may_redispatch,
                 fallback_redispatch_step_count=_prefix_redispatch_step_count,
             )
             _continuation_envelope = None
+            _continuation_reasons = [f"{type(exc).__name__}: {exc}"]
 
         if _continuation_envelope is not None:
             # ── HANDOFF: the row is written BEFORE this function ever
@@ -15962,7 +15963,6 @@ async def nx_answer(
             except Exception:  # noqa: BLE001 — graceful degradation; fallback value used, must not crash caller
                 pass
             _nx_answer_record_outcome(best.plan_id, success=True)
-            _continuation_rendered = render_continuation_text(_continuation_envelope)
             return _result(
                 _continuation_rendered, plan_id=best.plan_id,
                 step_count=len(result.steps),
@@ -15970,83 +15970,43 @@ async def nx_answer(
                 continuation=_continuation_envelope,
             )
 
-        # ── FALLBACK: no handoff happened (SQL-fast-path would have hit,
-        # an oversized prompt, or a reconstruction failure). The
-        # prefix-only run above never dispatched the suffix, so it must
-        # run now — WITHOUT the cut — to give the caller the SAME normal
-        # answer headless always would ("the caller gets a normal
-        # answer", RDR-200 §Size discipline's own fallback framing).
-        #
-        # HONEST COST NOTE (CR-Important-1 / critic-F1, T2 [23951]/
-        # [23952] — this comment previously and INCORRECTLY claimed the
-        # re-executed prefix is "cheap, read-only retrieval": that is
-        # only true when the prefix is pure retrieval. An INTERLEAVED
-        # plan's prefix (search->extract->search($step.ids)->generate —
-        # the RDR's own worked example) can contain an already-
-        # dispatched, already-PAID LLM operator step, and this second
-        # `plan_run` call re-executes the WHOLE plan from scratch,
-        # re-dispatching that step and paying for it TWICE. Not a
-        # correctness bug in the returned answer (the caller still gets
-        # the right text) and Phase 1 leaves it unfixed — resume-from-
-        # prefix is real architecture work, deferred to Phase 2 by the
-        # critic's ruling — but every fallback trigger below shares this
-        # exact path, so `_prefix_may_redispatch`/
-        # `_prefix_redispatch_step_count` (computed above, before the
-        # assembly attempt) are threaded into the fallback-decision
-        # structlog events so a contaminated run is OBSERVABLE post-hoc,
-        # even though it is not prevented here. `budget_usd_remaining`
-        # below is the SAME value Step 4 computed for the primary call —
-        # it has no memory of what the discarded prefix-only run already
-        # spent, so a fallback call's total spend can exceed the
-        # caller's own dollar cap by up to one extra prefix-LLM-step's
-        # cost; a real budget-contract gap, also left to Phase 2.
-        _continuation_fallback_kwargs = dict(_plan_run_kwargs)
-        _continuation_fallback_kwargs.pop("continuation_cut_at_step", None)
+        # ── NO ENVELOPE (nexus-z1d0l.4.2): the SQL fast path would have served the terminal step, the
+        # evidence was empty, the prompt was oversized, or assembly/rendering raised. The prefix already
+        # ran and the suffix never did. The plan is not run again: the call records the prefix once, with
+        # its step records and cost, and tells the caller why it has no answer.
+        from nexus.mcp._nx_answer_continuation import continuation_unavailable_text, prefix_spend  # noqa: PLC0415 — rare/branch-local path
+
+        _unavailable_reason = "; ".join(_continuation_reasons) or "no reason was reported"
+        _unavailable_text = continuation_unavailable_text(
+            stage=_continuation_stage, reason=_unavailable_reason,
+            step_records=_result_step_records, step_count=len(result.steps),
+        )
+        _log.warning(
+            "nx_answer_continuation_unavailable",
+            plan_id=best.plan_id, stage=_continuation_stage, reason=_unavailable_reason, rerun=False,
+            prefix_step_count=len(result.steps),
+            prefix_paid_step_count=_prefix_redispatch_step_count,
+            prefix_cost_usd=prefix_spend(_result_step_records)[0],
+        )
         try:
-            result = await _plan_run_recorded(best, run_bindings, **_continuation_fallback_kwargs)
-        except Exception as exc:  # noqa: BLE001 — boundary catch; failure surfaced via log.warning, must not crash caller — mirrors the primary plan_run call's own except-arm above
-            elapsed_ms = int((time.monotonic() - start) * 1000)
-            _log.error("nx_answer_plan_run_error", plan_id=best.plan_id, error=str(exc))
-            _exc_step_records = getattr(exc, "step_records", None)
-            if not isinstance(_exc_step_records, list):
-                _exc_step_records = []
-            try:
-                with _t2_ctx() as db:
-                    _nx_answer_record_complete(
-                        db, question=question, plan_id=best.plan_id,
-                        matched_confidence=best.confidence,
-                        step_count=len(_exc_step_records),
-                        final_text=f"Error: {exc}", step_records=_exc_step_records,
-                        duration_ms=elapsed_ms, trace=trace, success=False,
-                        composite_supported_at_start=composite_supported_at_start,
-                        early_bump_fired=early_bump_fired,
-                        out_of_step_cost_usd=_out_of_step_cost_usd(_out_of_step_usage_sink),
-                        run_summary=_run_summary,
-                    )
-            except Exception:  # noqa: BLE001 — graceful degradation; fallback value used, must not crash caller
-                pass
-            return _error_result(
-                f"Error during plan execution: {exc}",
-                plan_id=best.plan_id,
-                step_count=len(_exc_step_records),
-                step_records=_exc_step_records,
-            )
-        _result_step_records = getattr(result, "step_records", None)
-        if not isinstance(_result_step_records, list):
-            _result_step_records = []
-        # nexus-4h0oh follow-up (code-review T2 [24199]): same closure-
-        # accumulator refresh as the primary plan_run call above — this
-        # fallback re-run REPLACES `result`, so `_dropped_reduce_steps`
-        # must be re-derived from it too, not left stale from the
-        # discarded prefix-only run.
-        _dropped_reduce_steps = getattr(result, "dropped_reduce_steps", None)
-        if not isinstance(_dropped_reduce_steps, list):
-            _dropped_reduce_steps = []
-        _set_scope_diagnostics(result)
-        _set_evidence_inputs(result, best.plan_json, best.plan_id)
-        _budget_response = _budget_exhausted_response(result)
-        if _budget_response is not None:
-            return _budget_response
+            with _t2_ctx() as db:
+                _nx_answer_record_complete(
+                    db, question=question, plan_id=best.plan_id,
+                    matched_confidence=best.confidence,
+                    step_count=len(result.steps),
+                    final_text=f"Error: {_unavailable_text}", step_records=_result_step_records,
+                    duration_ms=int((time.monotonic() - start) * 1000), trace=trace, success=False,
+                    composite_supported_at_start=composite_supported_at_start,
+                    early_bump_fired=early_bump_fired,
+                    out_of_step_cost_usd=_out_of_step_cost_usd(_out_of_step_usage_sink),
+                    run_summary=_run_summary,
+                )
+        except Exception:  # noqa: BLE001 — graceful degradation; fallback value used, must not crash caller
+            pass
+        return _error_result(
+            _unavailable_text, plan_id=best.plan_id,
+            step_count=len(result.steps), step_records=_result_step_records,
+        )
 
     # ── Step 5: extract final answer ─────────────────────────────────────
     elapsed_ms = int((time.monotonic() - start) * 1000)

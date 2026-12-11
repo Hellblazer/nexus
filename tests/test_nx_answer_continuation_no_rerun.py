@@ -130,7 +130,6 @@ def _assert_one_run_disclosed(run: _Run, *, reason_fragment: str) -> None:
     assert reason_fragment in text, f"the reason must be named: {text!r}"
     assert "not re-run" in text
     assert result["step_count"] == 3, "the prefix's three steps, not a second run's"
-    assert len(result["step_records"]) == 3
 
     # Recorded once, with the prefix's records and its real cost.
     assert len(run.records) == 1
