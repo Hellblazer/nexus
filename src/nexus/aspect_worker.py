@@ -531,13 +531,28 @@ class AspectExtractionWorker:
         record, so a repeated stop re-joins it and answers ``False`` until
         it has actually exited.
         """
+        alive = self._stop_and_join(timeout)
+        if alive:
+            _log.warning(
+                "aspect_worker_stop_timeout",
+                timeout=timeout,
+            )
+            return False
+        return True
+
+    def _stop_and_join(self, timeout: float) -> list[threading.Thread]:
+        """Signal the stop, join every thread a stop owes a join and return those still alive.
+
+        The one place a worker thread is waited for: :meth:`stop` and ``drain_worker`` both call
+        it, so a drain waits out a live park exactly as a stop does. A thread still alive stays on
+        record in ``_stopping``, so :meth:`start` refuses beside it."""
         with self._lock:
             if self._thread is not None:
                 self._stopping.append(self._thread)
                 self._thread = None
             threads = list(self._stopping)
         if not threads:
-            return True
+            return []
         self._stop_event.set()
         for thread in threads:
             thread.join(timeout=timeout)
@@ -552,13 +567,7 @@ class AspectExtractionWorker:
             alive = [t for t in threads if t.is_alive()]
         with self._lock:
             self._stopping = [t for t in self._stopping if t.is_alive()]
-        if alive:
-            _log.warning(
-                "aspect_worker_stop_timeout",
-                timeout=timeout,
-            )
-            return False
-        return True
+        return alive
 
     def is_running(self) -> bool:
         """True iff the worker thread exists and is alive."""
@@ -1066,6 +1075,10 @@ def reset_worker_for_tests(timeout: float = 5.0) -> bool:
     return stopped
 
 
+#: Seconds ``drain_worker`` joins the worker thread before it looks for a live park to wait out.
+_DRAIN_JOIN_S: float = 2.0
+
+
 def drain_worker(
     queue_path: Path | str,
     *,
@@ -1088,10 +1101,14 @@ def drain_worker(
          it claims no new tasks.  In-flight processing continues.
       2. Poll the census at ``poll_interval`` (default 100 ms) until no task is
          live, or ``timeout`` elapses.
-      3. On success: join the worker thread (it has already exited or will
-         exit imminently after the last iteration).  If the thread does not
-         exit within 2 seconds, log a warning (S-5) and continue — the
-         thread is a daemon and will die with the process.
+      3. On success: join the worker thread as ``stop()`` does (it has already
+         exited or will exit after the claim visit in flight).  If the thread
+         does not exit within 2 seconds and is not parked in a claim request, log a
+         warning (S-5) and continue — the thread is a daemon and will die with the
+         process.  A parked thread cannot be cancelled without losing a claim
+         (RDR-235), so the join waits the park out: up to ``park_timeout_s`` + 5 s
+         (30 s by default) more, on an idle worker.  That wait is not counted
+         against ``timeout``.
       4. On timeout: raise ``DrainTimeoutError`` so the operator is alerted
          to inspect claimed tasks.
 
@@ -1153,27 +1170,21 @@ def drain_worker(
         return _tuple_live() == 0
 
     def _join_worker_thread(w: AspectExtractionWorker) -> None:
-        """Join the worker thread; log a warning if it does not exit in 2s.
+        """Join the worker thread the way ``stop()`` does; log a warning if it still does not exit.
 
         S-5 (nexus-1091): the original join was silent on timeout.  A stuck
         thread after stop_claiming() is unexpected and warrants an operator-
-        visible warning so the hang is not silently ignored.
+        visible warning so the hang is not silently ignored. A thread parked in
+        its claim request is not stuck: the join waits the park out (``park_timeout_s``
+        plus 5 s at most), so an idle worker drains without the warning and a
+        ``start()`` right after is not refused. A thread that outlives the join stays
+        on the worker's record, so a later ``start()`` refuses beside it (nexus-22out).
         """
-        with _worker_lock:
-            thread = w._thread
-            w._thread = None
-        if thread is None:
-            return
-        thread.join(timeout=2.0)
-        if thread.is_alive():
-            # nexus-22out: kept on the worker's record, so a later start() refuses beside it, as after a
-            # stop() that timed out; dropped, start() would clear the shared stop event under it.
-            with w._lock:
-                w._stopping.append(thread)
+        for thread in w._stop_and_join(_DRAIN_JOIN_S):
             _log.warning(
                 "drain_worker_thread_join_timeout",
                 thread_id=thread.ident,
-                timeout=2.0,
+                timeout=_DRAIN_JOIN_S,
             )
 
     try:

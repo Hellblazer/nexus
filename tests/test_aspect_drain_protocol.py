@@ -585,10 +585,8 @@ class TestWorkerDrainIntegration:
 
         original_t2_ctx = infra_mod.t2_ctx
         infra_mod.t2_ctx = lambda: T2Database(queue_path)
-        # A 1 s park, installed as the singleton. The 25 s default park outlasts
-        # drain's 2 s join, and ``stop()`` in the teardown then waits out the rest
-        # of it (park_timeout_s + 5): consistent with the roughly 23 s teardown seen
-        # in CI, which was not measured here. A parked ``in`` cannot be cancelled.
+        # A 1 s park, installed as the singleton, keeps the run short: a parked ``in``
+        # cannot be cancelled, and the drain waits it out (park_timeout_s + 5 at most).
         worker = AspectExtractionWorker(poll_interval=0.05, tuple_options={"park_timeout_s": 1})
         monkeypatch.setattr(worker_mod, "_worker", worker)
 
@@ -632,10 +630,10 @@ class TestWorkerDrainIntegration:
         # Stub extraction: return None (unsupported-collection short-circuit)
         # so the worker acks each task without real Claude calls.
         extractor_mod.extract_aspects = lambda **_kw: None
-        # The singleton gets a 1 s park. At the 25 s default a parked thread
-        # outlives drain's 2 s join, drain records it, and the restart below is
-        # refused beside it. The park is set at construction; ensure_worker_started
-        # takes no tuple options, so the built worker is installed as the singleton.
+        # The singleton gets a 1 s park to keep the run short (the drain waits out a park
+        # of any length: tests/test_aspect_drain_park.py). The park is set at construction;
+        # ensure_worker_started takes no tuple options, so the built worker is installed
+        # as the singleton.
         import nexus.aspect_worker as worker_mod
         from nexus.aspect_worker import AspectExtractionWorker
 
@@ -646,10 +644,9 @@ class TestWorkerDrainIntegration:
             ensure_worker_started(poll_interval=0.05, _locks_dir=locks_dir)
             drain_worker(queue_path=queue_path, timeout=5.0, _locks_dir=locks_dir)
             assert not worker.is_running()
-            # drain joins for 2 s and records a thread still in its last claim
-            # visit; start() is refused beside a recorded thread. Wait for that
-            # thread's exit through the worker's own stop (already signalled).
-            assert worker.stop(timeout=_HANG_GUARD_S), "the drained thread must exit"
+            # drain waited out the worker's last claim visit: no thread is on record,
+            # so the start() below is not refused.
+            assert worker._stopping == [], "drain left the worker thread on record"
 
             # Restart -- must clear the stop signal
             worker.start()
@@ -725,62 +722,50 @@ class TestWorkerDrainIntegration:
 class TestThreadJoinTimeoutWarning:
     @pytest.mark.t2_tenant
     def test_join_timeout_emits_warning_log(
-        self, queue_path: Path, locks_dir: Path, capsys
+        self, queue_path: Path, locks_dir: Path, capsys, monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         """drain_worker logs a warning when the worker thread does not exit
-        within the 2-second join window.
+        within the join window and is not parked in a claim request.
 
         S-5 (nexus-1091): the join timeout was silent; the operator had no
-        signal that the thread was stuck after stop_claiming().
+        signal that the thread was stuck after stop_claiming(). The stuck thread
+        here sits in non-park work (an event wait) on a worker that never started, so
+        its tuple side is not parked and the drain has no park to wait out; a thread
+        parked in its claim request is the other case (tests/test_aspect_drain_park.py).
 
         structlog is configured with ConsoleRenderer (stdout), so we capture
         via capsys rather than caplog.
         """
-        import nexus.mcp_infra as infra_mod
-        from nexus.aspect_worker import drain_worker, ensure_worker_started
+        import nexus.aspect_worker as worker_mod
+        from nexus.aspect_worker import AspectExtractionWorker, drain_worker
 
-        original_t2_ctx = infra_mod.t2_ctx
-        infra_mod.t2_ctx = lambda: T2Database(queue_path)
+        monkeypatch.setattr(worker_mod, "_DRAIN_JOIN_S", 0.05)
+        worker = AspectExtractionWorker(poll_interval=0.05)
+        barrier = threading.Event()
+        slow_thread = threading.Thread(target=barrier.wait, args=(_HANG_GUARD_S,), daemon=True)
+        slow_thread.start()
+        worker._thread = slow_thread
+        monkeypatch.setattr(worker_mod, "_worker", worker)
 
+        # The aspects census is empty on this tenant, so drain_worker skips
+        # the polling loop and goes straight to the thread-join.
         try:
-            worker = ensure_worker_started(poll_interval=0.05, _locks_dir=locks_dir)
-
-            # Replace the worker thread with one that never exits until
-            # the barrier is released.
-            barrier = threading.Event()
-
-            def _hang():
-                barrier.wait(timeout=10.0)
-
-            slow_thread = threading.Thread(target=_hang, daemon=True)
-            slow_thread.start()
-
-            with worker._lock:
-                # Swap in the slow thread so drain_worker picks it up for
-                # the 2s join.
-                worker._thread = slow_thread
-
-            # The aspects census is empty on this tenant, so drain_worker skips
-            # the polling loop and goes straight to the thread-join.
-            try:
-                drain_worker(
-                    queue_path=queue_path,
-                    timeout=5.0,
-                    poll_interval=0.05,
-                    _locks_dir=locks_dir,
-                )
-            finally:
-                barrier.set()  # Let the hanging thread exit
-
+            drain_worker(
+                queue_path=queue_path,
+                timeout=5.0,
+                poll_interval=0.05,
+                _locks_dir=locks_dir,
+            )
         finally:
-            infra_mod.t2_ctx = original_t2_ctx
+            barrier.set()  # Let the hanging thread exit
+            slow_thread.join(_HANG_GUARD_S)
 
         # S-5: drain_worker must emit a warning event via structlog (routed
         # to stdout via ConsoleRenderer in the test environment).
         captured = capsys.readouterr()
         assert "drain_worker_thread_join_timeout" in captured.out, (
             "drain_worker must emit a 'drain_worker_thread_join_timeout' warning "
-            "when the worker thread does not exit within 2 seconds. "
+            "when the worker thread does not exit within the join window. "
             f"stdout was: {captured.out!r}"
         )
 
