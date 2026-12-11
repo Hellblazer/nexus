@@ -251,9 +251,9 @@ start` to bring the stack up and `nx daemon service status` to verify health
 > (cloud). RDR-155 P4b (shipped 2026-07-25) deleted that path outright: the
 > `chromadb` dependency is dropped (absent from `uv.lock`), and `nx daemon t3`
 > no longer exists as a command (`nx daemon --help` lists `service`,
-> `aspect-worker` and `restart-stale`). `db/t3.py` survives as a module, but repurposed — it now
-> backs the in-process `InMemoryVectorClient` test double used by the unit
-> suite, not a Chroma-backed serving path. A pre-PG install upgrading straight
+> `aspect-worker` and `restart-stale`). `db/t3.py` survives as `T3Database`, a facade over an
+> injected client that only tests use, not a Chroma-backed serving path; the in-process
+> `InMemoryVectorClient` test double is in `db/inmemory_vector_store.py`. A pre-PG install upgrading straight
 > to a current release is detected and refused with a two-hop redirect rather
 > than migrated automatically — see [Getting Started § Upgrading an existing
 > install](getting-started.md#upgrading-an-existing-install-skip-this-if-this-is-your-first-install).

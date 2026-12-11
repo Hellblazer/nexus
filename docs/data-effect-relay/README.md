@@ -58,7 +58,9 @@ stale while waiting.
 
 ## When there is nothing to attest
 
-A range with zero data-effecting changesets never gets a file here at all —
-`--verify-relay-attestation` reports `NOT-APPLICABLE` (exit 0) and moves on,
-per the vacuous-gate doctrine: a real gate with nothing to check passes
-loudly, never silently.
+A range with zero data-effecting changesets needs no file here:
+`--verify-relay-attestation` reports `NOT-APPLICABLE` (exit 0) before it reads
+one and moves on. Two such files exist, `engine-service-v0.1.180.json` and
+`engine-service-v0.1.205.json`, each with an empty `changeset_ids`; the verifier
+never opens them. This follows the vacuous-gate doctrine: a real gate with
+nothing to check passes loudly, never silently.
