@@ -337,9 +337,17 @@ class Rdr229P41Step5LabelReuseGuardIntegrationTest {
                 }
                 if (!waited) Thread.sleep(100);
             }
+            String activity;
+            try (Connection probe = env.superuserConnection()) {
+                var f = DSL.field(DSL.name("state"), String.class);
+                activity = DSL.using(probe, org.jooq.SQLDialect.POSTGRES)
+                    .select(DSL.field(DSL.name("wait_event_type"), String.class), DSL.field(DSL.name("wait_event"), String.class), f,
+                        DSL.field(DSL.name("query"), String.class))
+                    .from(DSL.table(DSL.name("pg_catalog", "pg_stat_activity"))).where(f.ne("idle")).fetch().formatCSV();
+            }
             String why = registration.isDone() ? "the registration finished without waiting: " + java.util.concurrent.CompletableFuture.supplyAsync(() -> {
                 try { registration.get(); return "ok"; } catch (Exception e) { return String.valueOf(e); }
-            }).get() : "it did not finish";
+            }).get() : "it did not finish; activity: " + activity;
             assertThat(waited).as("the registration's guard waits on the tombstone's row, FOR UPDATE against the reaper's FOR KEY SHARE (%s)", why).isTrue();
             assertThat(registration.isDone()).as("and has not committed").isFalse();
             assertThat(liveRowsOfLabel(label)).as("no live row of the label is visible while the hold stands").isZero();
