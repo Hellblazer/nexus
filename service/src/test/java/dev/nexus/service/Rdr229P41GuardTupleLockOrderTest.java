@@ -393,7 +393,7 @@ class Rdr229P41GuardTupleLockOrderTest {
         String batch = label("bi-sur");
         retired(batch, "bi-sur-old");
         assertTheStateThatMakesTheOrderMatter(batch);
-        var report = repo.importCollectionsBatchReport(TENANT, List.of(importRow(batch, LONE_SURROGATE_OWNER)));
+        var report = repo.importCollectionsBatchReport(TENANT, List.of(importRow(batch, "sur\ud800batch")));   // its own tuple: the single import's now holds LONE_SURROGATE_OWNER
         assertThat(report.refused()).isEmpty();
         assertThat(report.imported()).isEqualTo(1);
         assertThat(liveRowsOfLabel(batch)).as("the batch import registered it").isEqualTo(1);
