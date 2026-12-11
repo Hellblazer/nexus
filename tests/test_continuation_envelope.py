@@ -325,7 +325,7 @@ class TestShapeBSqlFastPathProbe:
         assert envelope is None, f"{verb}: SQL-would-hit must fall back to None"
         fallback_events = [
             e for e in cap
-            if e.get("event") == "continuation_sql_fast_path_fallback_to_headless"
+            if e.get("event") == "continuation_sql_fast_path_declined"
         ]
         assert len(fallback_events) == 1
         assert fallback_events[0]["verb"] == verb
@@ -413,7 +413,7 @@ class TestEmptyEvidenceGuard:
         assert envelope is None
         events = [
             e for e in cap
-            if e.get("event") == "continuation_empty_evidence_fallback_to_headless"
+            if e.get("event") == "continuation_empty_evidence_declined"
         ]
         assert len(events) == 1
         assert events[0]["cut_at_step"] == 1
@@ -646,7 +646,7 @@ class TestPayloadAwareEmptyEvidenceGuard:
         assert envelope is None
         events = [
             e for e in cap
-            if e.get("event") == "continuation_empty_evidence_fallback_to_headless"
+            if e.get("event") == "continuation_empty_evidence_declined"
         ]
         assert len(events) == 1
         assert events[0]["reason"] == "no_items"
@@ -677,7 +677,7 @@ class TestPayloadAwareEmptyEvidenceGuard:
         assert envelope is None
         events = [
             e for e in cap
-            if e.get("event") == "continuation_empty_evidence_fallback_to_headless"
+            if e.get("event") == "continuation_empty_evidence_declined"
         ]
         assert len(events) == 1
         assert events[0]["reason"] == "items_present_all_empty"
@@ -763,7 +763,7 @@ class TestSizeCapFallback:
         assert envelope is None
         warn_events = [
             e for e in cap
-            if e.get("event") == "continuation_oversized_fallback_to_headless"
+            if e.get("event") == "continuation_oversized_declined"
         ]
         assert len(warn_events) == 1
         assert warn_events[0]["prompt_chars"] > MAX_CONTINUATION_PROMPT_CHARS
@@ -784,133 +784,58 @@ class TestSizeCapFallback:
         assert envelope is not None
 
 
-# ── Fallback cost-flag observability (coordinator fold, 2026-09-01) ────────
+# ── Why a None came back (nexus-z1d0l.4.2) ──────────────────────────────────
 #
-# CR-Important-1 / critic-F1 (T2 [23951]/[23952]): the fallback used to
-# re-run the WHOLE prefix, paying twice for any real LLM operator step an
-# interleaved plan's prefix contains. nexus-z1d0l.4.2 removed the rerun
-# (nx_answer discloses the failure instead); every fallback-decision
-# structlog event still carries `fallback_may_redispatch` /
-# `fallback_redispatch_step_count`, now naming the paid prefix steps the
-# failed hand-off leaves on the books.
+# nx_answer does not rerun the plan when no envelope comes out; it tells the
+# caller which kind of decline it was, through `fallback_reason_sink`.
 
 
-class TestFallbackCostFlag:
+class TestDeclineReasonSink:
 
-    def test_sql_probe_event_carries_the_flag(self, monkeypatch):
-        steps = [{"tool": "filter", "args": {
-            "items": "[{\"id\": \"1\"}]", "criterion": "keep",
-        }}]
-        cut = classify_continuation_cut(steps)
-        monkeypatch.setattr(
-            "nexus.operators.aspect_sql.try_filter",
-            lambda *a, **kw: {"stub": "sql-result"},
+    def test_sql_fast_path_decline(self, monkeypatch):
+        steps = [{"tool": "filter", "args": {"items": "[{\"id\": \"1\"}]", "criterion": "keep"}}]
+        monkeypatch.setattr("nexus.operators.aspect_sql.try_filter", lambda *a, **kw: {"stub": "sql-result"})
+        sink: list = []
+        envelope = assemble_continuation_envelope(
+            cut=classify_continuation_cut(steps), steps=steps, bindings={}, step_outputs=[],
+            plan_id=1, run_id=None, fallback_reason_sink=sink,
         )
-
-        import logging
-
-        import structlog
-        from structlog.testing import capture_logs
-
-        structlog.configure(wrapper_class=structlog.make_filtering_bound_logger(logging.INFO))
-
-        with capture_logs() as cap:
-            envelope = assemble_continuation_envelope(
-                cut=cut, steps=steps, bindings={}, step_outputs=[],
-                plan_id=1, run_id=None,
-                prefix_may_redispatch=True, prefix_redispatch_step_count=2,
-            )
-
         assert envelope is None
-        events = [
-            e for e in cap
-            if e.get("event") == "continuation_sql_fast_path_fallback_to_headless"
-        ]
-        assert len(events) == 1
-        assert events[0]["fallback_may_redispatch"] is True
-        assert events[0]["fallback_redispatch_step_count"] == 2
+        assert [k for k, _ in sink] == ["sql_fast_path"]
 
-    def test_oversized_event_carries_the_flag(self):
-        big_content = "x" * (MAX_CONTINUATION_PROMPT_CHARS + 1000)
-        steps = [{"tool": "summarize", "args": {"content": big_content}}]
-        cut = classify_continuation_cut(steps)
-
-        import structlog
-        from structlog.testing import capture_logs
-
-        with capture_logs() as cap:
-            envelope = assemble_continuation_envelope(
-                cut=cut, steps=steps, bindings={}, step_outputs=[],
-                plan_id=1, run_id=None,
-                prefix_may_redispatch=True, prefix_redispatch_step_count=1,
-            )
-
+    def test_oversized_decline(self):
+        steps = [{"tool": "summarize", "args": {"content": "x" * (MAX_CONTINUATION_PROMPT_CHARS + 1000)}}]
+        sink: list = []
+        envelope = assemble_continuation_envelope(
+            cut=classify_continuation_cut(steps), steps=steps, bindings={}, step_outputs=[],
+            plan_id=1, run_id=None, fallback_reason_sink=sink,
+        )
         assert envelope is None
-        events = [
-            e for e in cap
-            if e.get("event") == "continuation_oversized_fallback_to_headless"
-        ]
-        assert len(events) == 1
-        assert events[0]["fallback_may_redispatch"] is True
-        assert events[0]["fallback_redispatch_step_count"] == 1
+        assert [k for k, _ in sink] == ["oversized"]
+        assert "too large" in sink[0][1]
 
-    def test_empty_evidence_event_carries_the_flag(self):
+    def test_empty_evidence_decline(self):
         steps = [
             {"tool": "search", "args": {"query": "x"}},
             {"tool": "summarize", "args": {"content": "analyze the results"}},
         ]
-        cut = classify_continuation_cut(steps)
-        step_outputs = [
-            {"ids": [], "tumblers": [], "distances": [], "collections": []},
-        ]
-
-        import logging
-
-        import structlog
-        from structlog.testing import capture_logs
-
-        structlog.configure(wrapper_class=structlog.make_filtering_bound_logger(logging.INFO))
-
-        with capture_logs() as cap:
-            envelope = assemble_continuation_envelope(
-                cut=cut, steps=steps, bindings={}, step_outputs=step_outputs,
-                plan_id=1, run_id=None,
-                prefix_may_redispatch=False, prefix_redispatch_step_count=0,
-            )
-
+        sink: list = []
+        envelope = assemble_continuation_envelope(
+            cut=classify_continuation_cut(steps), steps=steps, bindings={},
+            step_outputs=[{"ids": [], "tumblers": []}], plan_id=1, run_id=None, fallback_reason_sink=sink,
+        )
         assert envelope is None
-        events = [
-            e for e in cap
-            if e.get("event") == "continuation_empty_evidence_fallback_to_headless"
-        ]
-        assert len(events) == 1
-        assert events[0]["fallback_may_redispatch"] is False
-        assert events[0]["fallback_redispatch_step_count"] == 0
+        assert [k for k, _ in sink] == ["no_evidence"]
 
-    def test_default_flag_is_false_when_caller_omits_it(self):
-        """A caller that doesn't pass the new params (e.g. an older test
-        double, or a future direct caller) must see the SAME inert
-        default the parameter list documents -- no silent behavior
-        change for an existing caller."""
-        big_content = "x" * (MAX_CONTINUATION_PROMPT_CHARS + 1000)
-        steps = [{"tool": "summarize", "args": {"content": big_content}}]
-        cut = classify_continuation_cut(steps)
-
-        import structlog
-        from structlog.testing import capture_logs
-
-        with capture_logs() as cap:
-            assemble_continuation_envelope(
-                cut=cut, steps=steps, bindings={}, step_outputs=[],
-                plan_id=1, run_id=None,
-            )
-
-        events = [
-            e for e in cap
-            if e.get("event") == "continuation_oversized_fallback_to_headless"
-        ]
-        assert events[0]["fallback_may_redispatch"] is False
-        assert events[0]["fallback_redispatch_step_count"] == 0
+    def test_a_successful_assembly_leaves_the_sink_empty(self):
+        steps = [{"tool": "summarize", "args": {"content": "analyze the results"}}]
+        sink: list = []
+        envelope = assemble_continuation_envelope(
+            cut=classify_continuation_cut(steps), steps=steps, bindings={}, step_outputs=[],
+            plan_id=1, run_id=None, fallback_reason_sink=sink,
+        )
+        assert envelope is not None
+        assert sink == []
 
 
 # ── Versioning (loud refusal, never best-effort) ────────────────────────────

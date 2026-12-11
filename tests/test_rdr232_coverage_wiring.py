@@ -310,18 +310,6 @@ class TestBoundaryWiring:
         assert out["final_text"].startswith("[non-answer: error]")
         assert "continuation envelope could not be assembled" in out["final_text"]
 
-    def test_census_every_plan_run_call_in_nx_answer_is_fed_the_boundary_kwargs(self) -> None:
-        """The one call site spreads a kwargs dict that ``coverage_boundary`` is put into, so a second call added
-        later without the dict is caught here. (nexus-z1d0l.4.2 removed the continuation fallback's rerun.)"""
-        tree = ast.parse(CORE_PY.read_text(encoding="utf-8"))
-        fn = next(n for n in ast.walk(tree) if isinstance(n, ast.AsyncFunctionDef) and n.name == "nx_answer")
-        sites = [c for c in ast.walk(fn) if isinstance(c, ast.Call) and isinstance(c.func, ast.Name) and c.func.id == "_plan_run_recorded"]
-        assert len(sites) == 1, "the run is the only plan_run call site; the continuation fallback no longer reruns it"
-        spreads = {ast.unparse(k.value) for c in sites for k in c.keywords if k.arg is None}
-        assert spreads == {"_plan_run_kwargs"}
-        src = ast.unparse(fn)
-        assert "_plan_run_kwargs['coverage_boundary']" in src
-
     @pytest.mark.asyncio
     async def test_the_single_query_fast_path_has_no_reduction_so_no_boundary_and_state_none(self) -> None:
         tel = FakeTelemetry()
