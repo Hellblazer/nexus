@@ -404,12 +404,13 @@ claude plugin eval \
   parsing `report.json`'s pass/fail language, since the aggregate-result
   schema version could shift under a "v1" label change.
 
-CI does not run this suite. A path-filtered job for the surfaces that can
-silently move which skill a given prompt triggers
-([`conexus/skills/*/SKILL.md`](https://github.com/Hellblazer/nexus/tree/main/conexus/skills) and
-[`conexus/agents/*.md`](https://github.com/Hellblazer/nexus/tree/main/conexus/agents)) was proposed in
-nexus-dkotg and declined on 2026-08-23, so the suite is run by hand; see
-`tests/test_eval_corpus_lint.py`.
+In CI, this suite gates PRs that touch [`conexus/skills/*/SKILL.md`](https://github.com/Hellblazer/nexus/tree/main/conexus/skills),
+[`conexus/agents/*.md`](https://github.com/Hellblazer/nexus/tree/main/conexus/agents), or `.claude-plugin/plugin.json`'s
+`experimental.evals` — the surfaces that can silently move which skill a
+given prompt triggers. It does not need to run on every PR; skill
+descriptions change rarely relative to code.
+
+[Annotation 2026-12-10: CI does not run this suite; the path-filtered job was proposed in nexus-dkotg and declined 2026-08-23; see tests/test_eval_corpus_lint.py.]
 
 ## Maintenance rule (future lint hook)
 

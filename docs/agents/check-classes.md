@@ -83,6 +83,7 @@ Each check of `scripts/push_check_gate.py` takes the class of the CI check it ru
 | changelog | `scripts/changelog_fold.py` | A | release bookkeeping; a ledger (Phase 4) |
 | changelog-coverage | `scripts/changelog_coverage.py` | A | release bookkeeping: a commit that changes shipped code with no changelog fragment |
 | context-budget | `scripts/context_budgets.py` | A | hygiene ceiling |
+| ruff | (external: `uvx ruff`, pin in `.github/workflows/ci.yml`) | A | lint hygiene; a user never receives a style finding (the selected rules are `T20`, `BLE001` and `PLC0415`) |
 | wire-ledger | `scripts/check_wire_contract_pairing.py` | U | RDR-258 table; Phase 2 |
 | cloud-leg | `tests/scripts/test_cloud_leg.py` | A | the cloud-leg route ledger (Phase 4) |
 | pg-cluster | `tests/test_integration_pg_cluster.py` | A | pins the test clusters' conf; a user never sees it |

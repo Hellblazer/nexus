@@ -79,7 +79,7 @@ references:
     - "#382"
 ```
 
-Run `nx rdr lint` before committing to catch this hazard.
+There is no `nx rdr lint` command and nothing checks this before a commit. A frontmatter that does not parse fails when the file is indexed (`nx index repo`, `nx index rdr`): the indexer reads it with `parse_frontmatter(..., strict=True)` (`src/nexus/doc_indexer.py`), marks the RDR `failed` and skips it. Quote refs as above.
 
 ## Joint decision records (`docs/rdr/joint/`)
 
