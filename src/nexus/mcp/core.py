@@ -15982,6 +15982,7 @@ async def nx_answer(
             DECLINE_NO_EVIDENCE, continuation_unavailable_text, decline_outcome, prefix_spend, stage_for,
         )
 
+        _prefix_outputs = result.steps
         _decline_kind, _decline_reason = _continuation_declines[0] if _continuation_declines else ("unknown", "no reason was reported")
         _log.warning(
             "nx_answer_continuation_unavailable",
@@ -15992,7 +15993,7 @@ async def nx_answer(
         )
         if not (
             _decline_kind == DECLINE_NO_EVIDENCE
-            and _nx_answer_is_empty_retrieval(result.steps)
+            and _nx_answer_is_empty_retrieval(_prefix_outputs)
             and not _nx_answer_reserved_stream_is_evidence(_reserved_stream)
         ):
             _unavailable_text = continuation_unavailable_text(
