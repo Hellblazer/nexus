@@ -65,7 +65,7 @@ class StageTimers:
         default=None, kw_only=True, repr=False, compare=False,
     )
 
-    # Constructed by __post_init__ so the lock does not leak into the
+    # Built by default_factory so the lock does not leak into the
     # auto-generated __eq__ / __repr__. Pydantic-free: pure dataclass.
     _lock: threading.Lock = field(
         default_factory=threading.Lock, repr=False, compare=False,
