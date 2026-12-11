@@ -506,6 +506,25 @@ def test_the_skill_states_the_team_lesson_rule_the_helper_applies() -> None:
         assert phrase in section, f"SKILL.md Team Lessons does not say: {phrase!r}"
 
 
+def test_loop_step_b_starts_a_stopped_service_and_reruns_doctor_before_stopping() -> None:
+    """A local install whose service is merely stopped makes `nx doctor` exit 2; step (b) starts it once and re-checks
+    instead of dead-ending before lesson 1 (or the RDR track's 1a) can teach the start (nexus-c3y18, finding F9)."""
+    text = _SKILL.read_text(encoding="utf-8")
+    step_b = next(line for line in text.splitlines() if line.startswith("(b) "))
+    for phrase in (
+        "Vector service",
+        "Storage service health",
+        "`nx daemon service start`",
+        "once",
+        "`nx doctor` again",
+        "second result",
+        "show the failing rows and stop",
+        "warn and go on",
+    ):
+        assert phrase in step_b, f"SKILL.md loop step (b) does not say: {phrase!r}"
+    assert step_b.index("`nx daemon service start`") < step_b.index("show the failing rows and stop")
+
+
 def _lesson_eight_listing_code() -> str:
     """The python source of the one command lesson 8 tells the learner to run, taken from the lesson's fenced blocks."""
     text = (_LESSON_DIR / "08-team-lessons.md").read_text(encoding="utf-8")
