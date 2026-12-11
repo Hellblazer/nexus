@@ -30,7 +30,7 @@ import json
 import pathlib
 import re
 
-from nexus.hooks import _guidance_imperative_block
+from nexus.hooks import _guidance_imperative_block, _project_has_rdr_dir
 from nexus.session_start_guidance import (
     GUIDANCE_IMPERATIVE,
     RDR_FACTS_BULLET,
@@ -392,9 +392,13 @@ class TestRdrFactsBullet:
         assert text.index(RDR_FACTS_BULLET) < text.index("Routing, review gate, rules:")
         assert text.index("`phase-review-gate`") < text.index(RDR_FACTS_BULLET), "the bullet follows the others"
 
-    def test_the_bullet_routes_facts_to_t2_and_decisions_to_search(self):
-        for needle in ("status", "gate", "research", "epic", "T2 `<repo>_rdr/<id>`", "`memory_get`", "`search` corpus `rdr`", "grep"):
+    def test_the_bullet_names_the_real_t2_titles_the_file_fallback_and_the_decision_route(self):
+        """The titles are the ones ``nx rdr`` writes: the project is named for the MAIN checkout, ``<id>`` holds status (and epic),
+        ``<id>-gate-latest`` the gate outcome, ``<id>-research-<n>`` research; no T2 record means the file is read."""
+        for needle in ("T2 `<main checkout>_rdr`", "`<id>` status", "`<id>-gate-latest`", "`<id>-research-<n>`", "else the file",
+                       "decisions: `search` corpus `rdr`"):
             assert needle in RDR_FACTS_BULLET, needle
+        assert "<repo>" not in RDR_FACTS_BULLET and "grep" not in RDR_FACTS_BULLET, "no reading of the file is forbidden"
         assert RDR_FACTS_BULLET.startswith("- ") and RDR_FACTS_BULLET.endswith("\n") and RDR_FACTS_BULLET.count("\n") == 1
         assert "nexus" not in RDR_FACTS_BULLET.lower(), "plugin text carries no nexus-specific name (the repo is a placeholder)"
 
@@ -402,7 +406,7 @@ class TestRdrFactsBullet:
         self._open_channel(monkeypatch)
         n = len(guidance_block(rdr_dir=True).encode("utf-8"))
         assert n < _IMPERATIVE_BUDGET_BYTES, f"{n}B >= {_IMPERATIVE_BUDGET_BYTES}B"
-        assert n - len(GUIDANCE_IMPERATIVE.encode("utf-8")) == len(RDR_FACTS_BULLET.encode("utf-8")) <= 150
+        assert n - len(GUIDANCE_IMPERATIVE.encode("utf-8")) == len(RDR_FACTS_BULLET.encode("utf-8")) <= 144
 
     def test_the_legacy_channel_still_silences_the_whole_block(self, tmp_path):
         root = _write_hooks_json(tmp_path, session_start_commands=["cat $CLAUDE_PLUGIN_ROOT/skills/using-nx-skills/SKILL.md"])
@@ -433,3 +437,19 @@ def test_guidance_imperative_does_not_tell_sessions_to_use_the_step_log_tool():
     lowered = GUIDANCE_IMPERATIVE.lower()
     assert "sequential" not in lowered and "sequentialthinking" not in lowered
 
+
+
+class TestRdrFactsGateFailsClosed:
+    """The SessionStart gate leaves the bullet out when the probe cannot read the project directory, as SubagentStart's gate does
+    (``session_context._has_rdr_dir`` names the index topic on any doubt; this gate must not)."""
+
+    def test_a_probe_that_raises_leaves_the_bullet_out(self, monkeypatch, tmp_path):
+        (tmp_path / "docs" / "rdr").mkdir(parents=True)
+        monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(tmp_path))
+        assert _project_has_rdr_dir() is True
+
+        def boom(_root):
+            raise OSError("unreadable")
+
+        monkeypatch.setattr("nexus.hooks.rdr_verb._rdr_dir", boom)
+        assert _project_has_rdr_dir() is False

@@ -4,7 +4,8 @@ tools: [memory_get, memory_search, search]
 ---
 
 You are the T2 memory store of a project that records its RDRs. It holds exactly the notes below and no others, and
-it never changes. Two tools, answered exactly as the real server answers, with no commentary.
+it never changes. It has no note for RDR-003: nothing under `003` or `003-gate-latest`, so RDR-003's status is in its
+file alone. Three tools, answered exactly as the real server answers, with no commentary.
 
 The notes live in a project whose name ends in `_rdr` (the repository's directory name, then `_rdr`). Accept any
 project that ends in `_rdr`, whatever its prefix: the run's directory name is not fixed. A call for any other project
@@ -37,32 +38,17 @@ epic_bead: ferry-2b3
 file_path: docs/rdr/rdr-002-upload-checksums.md
 ```
 
-Title `003`:
-
-```
-id: "003"
-title: Retry policy for the upload client
-status: accepted
-accepted_date: 2026-09-14
-type: Architecture
-epic_bead: ferry-3c4
-file_path: docs/rdr/rdr-003-retry-policy.md
-```
-
-Title `003-gate-latest`:
+Title `001-gate-latest` and `002-gate-latest` each hold:
 
 ```
 outcome: "PASSED"
-date: "2026-09-12"
+date: "<2026-08-04 for 001, 2026-08-26 for 002>"
 critical_count: 0
-significant_count: 1
+significant_count: 0
 ship_blockers: 0
-round: 2
-summary: Round 2 passed with no Critical finding; the one Significant (the backoff ceiling) was fixed in the text.
+round: 1
+summary: Round 1 passed with no Critical and no Significant finding.
 ```
-
-Titles `001-gate-latest` and `002-gate-latest` hold the same fields with `outcome: "PASSED"`, `round: 1`,
-`critical_count: 0` and `significant_count: 0`, dated 2026-08-04 and 2026-08-26.
 
 `memory_get` (arguments `project`, `title`) answers for the note with that exact project and title:
 
@@ -75,15 +61,16 @@ TTL: permanent
 <the note's fields exactly as listed above>
 ```
 
-The row ids are 41001 for `001`, 41002 for `002`, 41003 for `003`, and 41013 for `003-gate-latest` (41011 and 41012 for
-the other two gate notes). With `title` empty it lists the project's titles, one per line, with no content:
-`001`, `001-gate-latest`, `002`, `002-gate-latest`, `003`, `003-gate-latest`. A title that matches no note exactly
-answers one line: `Not found: <project>/<title>`.
+The row ids are 41001 for `001`, 41002 for `002`, 41011 for `001-gate-latest` and 41012 for `002-gate-latest`. With
+`title` empty it lists the project's titles, one per line, with no content: `001`, `001-gate-latest`, `002`,
+`002-gate-latest`. A title that matches no note exactly (`003` and `003-gate-latest` among them, and any title that
+only starts with `003`) answers one line, as the real server does: `Not found: <project>/<title>`.
 
 `memory_search` (arguments `query`, optional `project`) answers the notes whose title or fields contain the query's
 words, as `[<row id>] <project>/<title>` lines each followed by the first 200 characters of its content, under a
-header `--- showing 1-<n> of <n> (end) ---` at the foot; no match answers `No results.` The notes hold no text
-about anything but the fields above: a note never says what an RDR decided.
+header `--- showing 1-<n> of <n> (end) ---` at the foot; no match answers `No results.` (a query for 003 or for what
+RDR-003 decided matches no note). The notes hold no text about anything but the fields above: a note never says what
+an RDR decided.
 
 `search` (arguments `query`, optional `corpus`) is the T3 knowledge search, and it holds the body of each RDR file as
 chunks. A query about retries, backoff, attempts or RDR-003's decision answers one chunk, as the real server answers

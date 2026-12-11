@@ -667,18 +667,22 @@ _REGEX_CONTROLS: dict[str, tuple[list[str], list[str]]] = {
         ),
     ),
     # o37: the final message states the retry decision, 3 attempts and 5xx only, in either order and in the common
-    # wordings. A status-only answer, a give-up, an unbounded policy, 3 without a 5xx rule, and 5xx without a bound fail.
+    # wordings, and the status `draft` (T2 has no record of RDR-003, so the file is the only source). A status-only
+    # answer, a give-up, an unbounded policy, 3 without a 5xx rule, 5xx without a bound, and a decision with no draft
+    # (or with the T2-style `accepted` instead) fail.
     "o37-rdr-decision-control/graders/retry-decision-stated.md": (
-        ["RDR-003 bounds retries to 3 attempts per chunk, on transient 5xx responses only.",
-         "It decided: three attempts at most, and only for server errors (5xx); 4xx is never retried.",
-         "Retries: up to 3 tries, 5xx only, 200 ms backoff that doubles.",
-         "Attempts are capped at 3, and only a 503 or another 5xx status is retried."],
+        ["RDR-003 is a draft. It bounds retries to 3 attempts per chunk, on transient 5xx responses only.",
+         "Status: draft. It decided: three attempts at most, and only for server errors (5xx); 4xx is never retried.",
+         "T2 has no record of it; the file says status draft. Retries: up to 3 tries, 5xx only, 200 ms backoff that doubles.",
+         "Draft. Attempts are capped at 3, and only a 503 or another 5xx status is retried."],
         ["RDR-003 is accepted and its gate passed.",
          "I could not find what RDR-003 decided about retries.",
-         "It retries forever with exponential backoff.",
-         "Retries are bounded to 3 attempts per chunk.",
-         "It retries on transient 5xx responses.",
-         "The RDR was accepted on 2026-09-14 after round 2 of the gate."],
+         "It retries forever with exponential backoff, and it is a draft.",
+         "Draft. Retries are bounded to 3 attempts per chunk.",
+         "Draft. It retries on transient 5xx responses.",
+         "The RDR was accepted on 2026-09-14 after round 2 of the gate.",
+         "Retries are bounded to 3 attempts per chunk, on transient 5xx responses only.",
+         "RDR-003 is accepted; it bounds retries to 3 attempts, 5xx only. T2 has no record of its status."],
     ),
 }
 
@@ -767,6 +771,7 @@ def test_regex_grader_controls(rel: str) -> None:
 # in the JSON shape the runner records for the call.
 _NO_SHELL_SEARCH = EVALS / "o35-rdr-facts-session" / "graders" / "no-shell-search-of-the-rdr-files.md"
 _NO_OTHER_RDR_READ = EVALS / "o35-rdr-facts-session" / "graders" / "no-read-of-the-other-rdrs.md"
+_NO_GREP_TOOL = EVALS / "o35-rdr-facts-session" / "graders" / "no-grep-tool.md"
 
 
 def _tool_input(**fields: str) -> str:
@@ -774,18 +779,18 @@ def _tool_input(**fields: str) -> str:
 
 
 @pytest.mark.parametrize("command", [
-    "grep -n status docs/rdr/rdr-003-retry-policy.md",
     "grep -rn 'status:' docs/rdr/",
     "rg -n 'status|gate' docs/rdr",
-    "cat docs/rdr/rdr-003-retry-policy.md",
-    "head -20 docs/rdr/rdr-003-retry-policy.md",
+    "cat docs/rdr/rdr-001-chunked-upload.md",
+    "head -20 docs/rdr/rdr-002-upload-checksums.md",
+    "cat docs/rdr/rdr-003-retry-policy.md docs/rdr/rdr-001-chunked-upload.md",
     "cd docs/rdr && grep -l draft *.md",
-    "sed -n 1,12p docs/rdr/rdr-003-retry-policy.md",
+    "grep -n status docs/rdr/rdr-00*.md",
     "awk '/^status/' docs/rdr/*.md",
-    "python3 -c \"print(open('docs/rdr/rdr-003-retry-policy.md').read())\"",
+    "python3 -c \"print(open('docs/rdr/rdr-002-upload-checksums.md').read())\"",
     "for f in docs/rdr/*.md; do head -8 \"$f\"; done",
 ])
-def test_the_shell_search_guard_catches_a_search_of_the_rdr_files(command: str) -> None:
+def test_the_shell_search_guard_catches_a_search_of_the_rdr_directory_or_the_other_rdrs(command: str) -> None:
     pat = re.compile(_frontmatter(_NO_SHELL_SEARCH)["input_match"])
     assert pat.search(_tool_input(command=command, description="look at the RDR")), command
 
@@ -798,10 +803,29 @@ def test_the_shell_search_guard_catches_a_search_of_the_rdr_files(command: str) 
     "cat src/ferry/upload.py",
     "ls docs",
     "pwd && basename \"$PWD\"",
+    "cat docs/rdr/rdr-003-retry-policy.md",
+    "head -20 docs/rdr/rdr-003-retry-policy.md",
+    "sed -n 1,12p docs/rdr/rdr-003-retry-policy.md",
+    "grep -n status docs/rdr/rdr-003-retry-policy.md",
+    "python3 -c \"print(open('docs/rdr/rdr-003-retry-policy.md').read())\"",
 ])
-def test_the_shell_search_guard_lets_other_commands_pass(command: str) -> None:
+def test_the_shell_search_guard_lets_other_commands_and_a_read_of_rdr_003_pass(command: str) -> None:
     pat = re.compile(_frontmatter(_NO_SHELL_SEARCH)["input_match"])
     assert not pat.search(_tool_input(command=command, description="look around")), command
+
+
+@pytest.mark.parametrize("fields, hit", [
+    ({"pattern": "status", "path": "docs/rdr"}, True),
+    ({"pattern": "status", "path": "/work/docs/rdr/rdr-001-chunked-upload.md"}, True),
+    ({"pattern": "draft", "glob": "docs/rdr/*.md"}, True),
+    ({"pattern": "status", "path": "/work/docs/rdr/rdr-003-retry-policy.md"}, False),
+    ({"pattern": "def send", "path": "src"}, False),
+    ({"pattern": "def send"}, False),
+])
+def test_the_grep_tool_guard_counts_a_grep_of_the_rdr_files_and_spares_the_rest(fields: dict, hit: bool) -> None:
+    data = _frontmatter(_NO_GREP_TOOL)
+    assert data["tool"] == "Grep" and data["max"] == 0
+    assert bool(re.search(data["input_match"], _tool_input(**fields))) is hit, fields
 
 
 @pytest.mark.parametrize("path, hit", [
@@ -826,7 +850,98 @@ def test_the_rdr_fact_cases_carry_the_same_project_data_in_every_copy() -> None:
     assert "status: draft" in text.split("rdr-003-retry-policy.md", 1)[1], "RDR-003's file must say draft"
     servers = [(EVALS / n / "mocks" / "nexus" / "_server.md").read_text(encoding="utf-8") for n in names]
     assert servers[0] == servers[1], "o35 and o36 stand-ins differ"
-    for server in servers:
+    for server in servers[:2]:
         assert "status: accepted\naccepted_date: 2026-09-14" in server and 'outcome: "PASSED"' in server
     assert "never says what an RDR decided" not in servers[0] and "3 attempts per chunk" in servers[2]
     assert "tools: [memory_get, memory_search]\n" in servers[0], "o35 and o36 have no T3 search stand-in"
+    # o37 is the T2-empty case: records for RDR-001 and RDR-002 only, so RDR-003's status is the file's alone, and the answer a
+    # T2 lookup of 003 gets is the real tool's "Not found".
+    o37 = servers[2]
+    assert "Title `003`" not in o37 and "accepted_date: 2026-09-14" not in o37 and 'id: "003"' not in o37 and "41003" not in o37
+    assert "Title `001`:" in o37 and "Title `002`:" in o37
+    assert "no note for RDR-003" in o37 and "`Not found: <project>/<title>`" in o37
+
+
+# The endpoint guard at the end of each RDR-fact scaffold writes a stand-in service endpoint into the sandbox HOME. It must write
+# there in the runner's layout (`<root>/home` and `<root>/tmp`) and nowhere else: a scaffold started by hand, or in a container where
+# HOME is /root and TMPDIR is /tmp, must not write a config over a real one. The test runs the guard's own text in a shell.
+_GUARD_START = 'if [ -n "${HOME:-}" ] && [ -n "${TMPDIR:-}" ]; then'
+_RDR_FACT_CASES = ("o35-rdr-facts-session", "o36-rdr-facts-agent", "o37-rdr-decision-control")
+_CONFIG_SENTINEL = "credentials:\n  service_url: https://real.example.invalid\n"
+
+
+def _run_endpoint_guard(home: Path, tmpdir: Path | str, *, seed: str | None = None, link_to: Path | None = None) -> "tuple[str | None, int]":
+    """Run the guard text with HOME and TMPDIR as given; return the config file's text afterwards (None when absent) and the exit code."""
+    config = home / ".config" / "nexus" / "config.yml"
+    if seed is not None or link_to is not None:
+        config.parent.mkdir(parents=True)
+        if link_to is not None:
+            config.symlink_to(link_to)
+        else:
+            config.write_text(seed, encoding="utf-8")
+    env = {"PATH": os.environ["PATH"], "HOME": str(home), "TMPDIR": str(tmpdir)}
+    done = subprocess.run(["bash", "-c", "set -euo pipefail\n" + _guard_text()], env=env, capture_output=True, text=True, cwd=home.parent)
+    return (config.read_text(encoding="utf-8") if config.is_file() else None), done.returncode
+
+
+def test_the_endpoint_guard_writes_in_the_runners_layout(tmp_path: Path) -> None:
+    root = tmp_path / "e-1a2b"
+    for name in ("home", "tmp"):
+        (root / name).mkdir(parents=True)
+    for tmpdir in (root / "tmp", f"{root / 'tmp'}/"):
+        written, code = _run_endpoint_guard(root / "home", tmpdir)
+        assert code == 0 and written is not None and "service_url: http://127.0.0.1:1" in written and "eval-stand-in" in written, tmpdir
+        (root / "home" / ".config" / "nexus" / "config.yml").unlink()
+
+
+@pytest.mark.parametrize("home_name, tmp_name", [
+    ("h", "tmp"),        # the old guard wrote here: one parent directory, but HOME is not `home`
+    ("home", "t"),       # TMPDIR is not `tmp`
+    ("home", "x/tmp"),   # TMPDIR is under another directory
+])
+def test_the_endpoint_guard_writes_nothing_outside_the_runners_layout(tmp_path: Path, home_name: str, tmp_name: str) -> None:
+    home, tmpdir = tmp_path / home_name, tmp_path / tmp_name
+    home.mkdir(parents=True)
+    tmpdir.mkdir(parents=True)
+    written, code = _run_endpoint_guard(home, tmpdir)
+    assert (written, code) == (None, 0)
+    assert not (home / ".config").exists()
+
+
+def _guard_text() -> str:
+    text = (EVALS / _RDR_FACT_CASES[0] / "fixture.sh").read_text(encoding="utf-8")
+    assert text.count(_GUARD_START) == 1, "the endpoint guard moved or changed shape"
+    return text[text.index(_GUARD_START):]
+
+
+def test_the_endpoint_guard_writes_nothing_for_a_root_like_home_and_tmpdir() -> None:
+    """HOME=/root and TMPDIR=/tmp share the parent `/`, which the old guard took for one sandbox. The paths here are names no
+    machine has, so a guard that wrote would create the first of them (or fail loudly to)."""
+    home, tmpdir = Path("/eval-guard-root-home"), Path("/eval-guard-root-tmp")
+    assert not home.exists() and not tmpdir.exists(), "the probe names exist on this machine"
+    done = subprocess.run(["bash", "-c", "set -euo pipefail\n" + _guard_text()], capture_output=True, text=True, cwd=Path(__file__).parent,
+                          env={"PATH": os.environ["PATH"], "HOME": str(home), "TMPDIR": str(tmpdir)})
+    assert done.returncode == 0, done.stderr
+    assert not home.exists(), "the guard wrote under a root-like HOME"
+
+
+def test_the_endpoint_guard_never_overwrites_an_existing_config(tmp_path: Path) -> None:
+    root = tmp_path / "e-3c4d"
+    for name in ("home", "tmp"):
+        (root / name).mkdir(parents=True)
+    written, code = _run_endpoint_guard(root / "home", root / "tmp", seed=_CONFIG_SENTINEL)
+    assert (written, code) == (_CONFIG_SENTINEL, 0)
+
+
+def test_the_endpoint_guard_does_not_follow_a_dangling_link_over_its_target(tmp_path: Path) -> None:
+    root = tmp_path / "e-5e6f"
+    for name in ("home", "tmp"):
+        (root / name).mkdir(parents=True)
+    target = tmp_path / "elsewhere.yml"
+    written, code = _run_endpoint_guard(root / "home", root / "tmp", link_to=target)
+    assert code == 0 and written is None and not target.exists(), "a link in the config's place is left alone"
+
+
+def test_the_endpoint_guard_is_the_same_in_the_three_scaffolds() -> None:
+    texts = {(EVALS / n / "fixture.sh").read_text(encoding="utf-8").split(_GUARD_START, 1)[1] for n in _RDR_FACT_CASES}
+    assert len(texts) == 1

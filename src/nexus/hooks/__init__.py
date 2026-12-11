@@ -541,13 +541,15 @@ def _mailbox_arm_block(session_id: str, *, bound: bool = True) -> str:
 
 
 def _project_has_rdr_dir() -> bool:
-    """Sam 2026-12-10, RDR facts from T2: whether the session's project has an RDR directory, by the gate the SessionStart ``nx
-    brief`` index line uses (:func:`nexus.hooks.session_context._has_rdr_dir`) on the project directory it uses. Never raises: a
-    probe that fails leaves the guidance bullet out."""
+    """Sam 2026-12-10, RDR facts from T2: whether the session's project has an RDR directory (``docs/rdr``, or the ``.nexus.yml``
+    path), on the project directory the SessionStart ``nx brief`` index line uses. The gate is the one
+    :func:`nexus.hooks.session_context._has_rdr_dir` reads, but it fails the other way: that one names the ``rdr`` topic on any doubt,
+    this one leaves the guidance bullet out (as SubagentStart's gate does), so a project whose directory cannot be read is not shown
+    to be an RDR project. Never raises."""
     try:
-        from nexus.hooks.session_context import _has_rdr_dir  # noqa: PLC0415 — deferred import, only needed on this path
+        from nexus.hooks.rdr_verb import _rdr_dir  # noqa: PLC0415 — deferred import, only needed on this path
 
-        return _has_rdr_dir(Path(os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd()).resolve())
+        return _rdr_dir(Path(os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd()).resolve()).is_dir()
     except Exception:  # noqa: BLE001 — session start must never break on this probe
         return False
 

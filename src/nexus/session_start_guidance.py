@@ -76,12 +76,15 @@ GUIDANCE_IMPERATIVE = (
 )
 
 
-#: Sam 2026-12-10, RDR facts from T2: one session touched RDR files or names 449 times and read T2's ``<repo>_rdr`` 17 times, for
-#: facts T2 already holds. The bullet goes before the closing line of GUIDANCE_IMPERATIVE, and only to a project that has an RDR
-#: directory (:func:`guidance_block`'s *rdr_dir*), so a project with no RDRs pays nothing for it. ``<repo>`` is the agent's to fill.
+#: Sam 2026-12-10, RDR facts from T2: one session touched RDR files or names 449 times and read T2's RDR project 17 times, for facts
+#: T2 already holds. The titles are the ones ``nx rdr`` writes (``src/nexus/commands/rdr.py``): the project is ``<repo>_rdr``,
+#: ``<repo>`` the MAIN checkout's directory name (a worktree's is another name), ``<id>`` holds status and epic, ``<id>-gate-latest``
+#: the gate outcome, ``<id>-research-<n>`` the research. With no T2 record the RDR file's frontmatter answers. The bullet goes before
+#: the closing line of GUIDANCE_IMPERATIVE, and only to a project that has an RDR directory (:func:`guidance_block`'s *rdr_dir*), so a
+#: project with no RDRs pays nothing for it. The SessionStart combined budget leaves it 144 bytes.
 RDR_FACTS_BULLET = (
-    "- RDR status, gate, research, epic: T2 `<repo>_rdr/<id>` (`memory_get`); "
-    "what an RDR decided: `search` corpus `rdr`; grep only for a known line\n"
+    "- RDR facts, T2 `<main checkout>_rdr`: `<id>` status, `<id>-gate-latest`, `<id>-research-<n>`, else the file; "
+    "decisions: `search` corpus `rdr`\n"
 )
 
 #: Where the bullet goes: the blank line and the closing line, which GUIDANCE_IMPERATIVE ends with.

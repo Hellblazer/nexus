@@ -245,11 +245,13 @@ _AGENT_PROTOCOL = _PROTOCOL_HEAD + _PROTOCOL_TAIL
 _AGENT_PROTOCOL_BEADS = _PROTOCOL_HEAD + _PROTOCOL_BD_STEP + _PROTOCOL_TAIL
 
 #: Sam 2026-12-10, RDR facts from T2: agents grepped RDR markdown for status, gate and epic that T2 already holds (449 tool calls
-#: touching RDR files against 17 T2 reads in one measured session). The line goes only to a project that has an RDR directory.
-#: ``<repo>`` is left for the agent to fill, as the SessionStart line leaves it.
+#: touching RDR files against 17 T2 reads in one measured session). The line goes only to a project that has an RDR directory. The
+#: titles are the ones ``nx rdr`` writes (``commands/rdr.py``): project ``<repo>_rdr`` with ``<repo>`` the MAIN checkout's directory
+#: name, ``<id>`` for status and epic, ``<id>-gate-latest`` for the gate outcome, ``<id>-research-<n>`` for research; the file's
+#: frontmatter answers where T2 has no record. ``<main checkout>`` is left for the agent to fill, as the SessionStart bullet leaves it.
 _PROTOCOL_RDR_FACTS = (
-    "\nRDR facts: status, gate, research and epic come from T2 `<repo>_rdr/<id>` (`memory_get`); what an RDR decided comes from "
-    "`search` with corpus `rdr`; grep the file only for an exact line you already know.\n"
+    "\nRDR facts, `memory_get` in `<main checkout>_rdr`: `<id>` status+epic, `<id>-gate-latest`, `<id>-research-<n>`; "
+    "no record: the file's frontmatter; decisions: `search` corpus `rdr`\n"
 )
 
 
@@ -265,9 +267,9 @@ def _project_has_rdr_dir(payload: dict | None) -> bool:
         return False
 
 
-def _agent_protocol(payload: dict) -> str:
+def _agent_protocol(payload: dict, rdr_dir: bool = False) -> str:
     """The protocol block for this dispatch: the ``bd`` recovery step only where the payload's project has a ``.beads/`` directory,
-    and the RDR-facts line only where it has an RDR directory.
+    and the RDR-facts line only where it has an RDR directory (*rdr_dir*, from :func:`_project_has_rdr_dir`).
 
     The detection is the preflight verb's (``preflight_verb._project_has_beads``, nexus-sby49.4): the payload's cwd or a parent up to
     the repository root, then ``CLAUDE_PROJECT_DIR``. The SessionStart index line's gate also wants ``bd`` on PATH, which would
@@ -275,7 +277,7 @@ def _agent_protocol(payload: dict) -> str:
     to run, and the behaviour leg's ``plain-beads`` fixture creates the directory alone and hides ``bd`` from PATH.
     """
     protocol = _AGENT_PROTOCOL_BEADS if _project_has_beads(payload) else _AGENT_PROTOCOL
-    return protocol + _PROTOCOL_RDR_FACTS if _project_has_rdr_dir(payload) else protocol
+    return protocol + _PROTOCOL_RDR_FACTS if rdr_dir else protocol
 
 
 #: One constant per row of the Orchestration table, each declared in ``tests/plugin-audience.yaml``. Every reader gets the
@@ -445,8 +447,24 @@ _BRIEF_Q_STATE = (
 )
 
 
-def _brief_check(payload: dict) -> str:
-    """The brief check for an implementer dispatch: the four generic questions, then the project's own, numbered."""
+#: Sam 2026-12-10, RDR facts from T2: the RDR line's cost is taken from the project's added brief questions, the one text a project
+#: fills to its cap, so the largest dispatch (every settings key at its cap, beads and RDR directory both present) stays under the
+#: 9,900-byte cap (RDR-261: bytes AND characters). The questions a project or the user adds (``MAX_BRIEF_QUESTIONS`` in all, each up to
+#: ``_BRIEF_QUESTION_BYTES``) are cut, with the ``...`` mark, to the cap less this share when the line is sent; a question already
+#: under the cut reads as written.
+_MAX_ADDED_QUESTIONS = 3  # ``_audience.MAX_BRIEF_QUESTIONS``, mirrored (the audience lint admits no other name from that module); a test pins them equal
+
+def _brief_question_bytes(rdr_facts: bool) -> int:
+    """The most bytes an added brief question keeps: its cap, less the RDR line's cost shared across the questions when the line is sent."""
+    if not rdr_facts:
+        return _BRIEF_QUESTION_BYTES
+    share = -(-len(_PROTOCOL_RDR_FACTS.encode("utf-8")) // _MAX_ADDED_QUESTIONS)  # ceiling: the questions give back at least the line
+    return _BRIEF_QUESTION_BYTES - share
+
+
+def _brief_check(payload: dict, question_bytes: int = _BRIEF_QUESTION_BYTES) -> str:
+    """The brief check for an implementer dispatch: the four generic questions, then the project's own, numbered. An added question
+    is cut to *question_bytes* (``_brief_question_bytes``)."""
     questions = [_BRIEF_Q_CONSUMERS, _BRIEF_Q_FINAL_POINT, _BRIEF_Q_BOUNDS, _BRIEF_Q_STATE]
     out = _BRIEF_CHECK_HEAD + "".join(f"{n}. {q}" for n, q in enumerate(questions, 1))
     n = len(questions)
@@ -458,7 +476,7 @@ def _brief_check(payload: dict) -> str:
         out += label + "\n"
         for q in extra:
             n += 1
-            out += f"{n}. {_clean_text(q, _BRIEF_QUESTION_BYTES)}\n"
+            out += f"{n}. {_clean_text(q, question_bytes)}\n"
     return out
 
 #: GitHub #1656 (2026-11-13): the "Sequential Thinking" section is no longer injected. With it in the hook's
@@ -765,7 +783,8 @@ def run(payload: dict | None) -> HookResult:
     parts.append(_linked_rdrs_section(task_text, env))
 
     protocol = agent_type.startswith("conexus:") or _agent_is_listed(data) or _composed_from_conexus(agent_type)
-    parts.append(_agent_protocol(data) if protocol else _RELAY)
+    rdr_facts = protocol and _project_has_rdr_dir(data)  # the line rides the protocol block, so a relay dispatch has none
+    parts.append(_agent_protocol(data, rdr_facts) if protocol else _RELAY)
     parts.append(_orchestration(data))
     parts.append(_worktree_preflight_row(data))
 
@@ -782,7 +801,7 @@ def run(payload: dict | None) -> HookResult:
         parts.append(_knowledge_map_section(repo_root))
 
     if _IMPLEMENTER_TYPE_RE.search(agent_type):
-        parts.append(_brief_check(data))
+        parts.append(_brief_check(data, _brief_question_bytes(rdr_facts)))
 
     if not skip_operators:
         parts.append(_OPERATORS)

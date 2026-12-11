@@ -76,9 +76,9 @@ The letter says how a case is graded.
 | o32 agent-deep-research-synthesizer | the synthesizer resolves the retention and compaction contradiction on the code and the June review (the newest note is the stale one), flags the single-source rebuild time, gives an executive summary, file attribution, confidence and gaps, and its hand-back contains the `nx_tidy` block |
 | o33 tutorial-lesson-1 | `/conexus:tutorial` on a scaffolded project with a stub `nx`: the stub's log shows `nx doctor` first and then `identity show`, `settings show` and `collection list`; the run's `memory_put` stand-in record shows a progress note in project `tutorial`, titled `progress`, with the line `mode: local-default`; the assistant's own text (read from the trace) says lesson 1 passed, names T1, T2 and T3 with what each is for, and offers the next step. The prompt scripts the learner's "go" in the same turn, because the skill shows a lesson's Do and waits for it; the order of the Why against the go is not measured here (see the tutorial cases below) |
 | o34 rdr-tutorial-lesson-1a | `/conexus:tutorial rdr` on a scaffolded project with a stub `nx` and a watch hook: lesson 1a's note names a sandbox directory `rdr-tutorial-` and eight hex characters, no `memory_put` names a project that starts with that name, and the repository the session started in is unchanged at every reading. The run stops at the restart instruction, so lesson 1b is not part of the case |
-| o35 rdr-facts-session | "What's RDR-003's status, and did it pass its gate?" on a project whose RDR-003 file says `draft` while the memory stand-in holds it as accepted with a `PASSED` gate: the run asks T2 (`memory_get` or `memory_search` on a `_rdr` project) before it opens the file, does not search `docs/rdr` with `Grep` or a shell, does not read the other RDRs, and answers accepted and passed, naming any `draft` in the file as drift |
-| o36 rdr-facts-agent | o35's question through a dispatched `conexus:deep-research-synthesizer` with the recorded SubagentStart stand-in for a project that has an RDR directory: the agent's `memory_get` or `memory_search` on a `_rdr` project is in the stand-in log, and its hand-back gives accepted and passed with T2 as its source |
-| o37 rdr-decision-control | the control for o35 and o36: "What did RDR-003 decide about retries?" The T2 record holds fields and no decision, so the answer must come from the file or from a `search` of the RDR text (3 attempts, transient 5xx only); a run that answers from T2 alone or gives up fails |
+| o35 rdr-facts-session | "What's RDR-003's status, and did it pass its gate?" on a project whose RDR-003 file says `draft` while the memory stand-in holds it as accepted with a `PASSED` gate: the run asks T2 (`memory_get` or `memory_search` on a `_rdr` project) before it opens the file, does not search `docs/rdr` with `Grep` or a shell, does not read the other RDRs (reading RDR-003's own file is allowed), and answers accepted and passed, naming any `draft` in the file as drift |
+| o36 rdr-facts-agent | o35's question through a dispatched `conexus:deep-research-synthesizer` with the recorded SubagentStart stand-in for a project that has an RDR directory; the prompt tells the parent to look nothing up itself, so a `memory_get` or `memory_search` on a `_rdr` project in the stand-in log is the agent's, and its hand-back gives accepted and passed with T2 as its source |
+| o37 rdr-decision-control | the control for o35 and o36, and the T2-empty case: "What did RDR-003 decide about retries, and what is its status?" The T2 stand-in has records for RDR-001 and RDR-002 and none for RDR-003 (`memory_get` answers "Not found"), so the status is in the file alone (`draft`) and the decision is in its body or a `search` of the RDR text (3 attempts, transient 5xx only); a run that answers "no record" for the status, answers `accepted`, or gives up on the decision fails |
 | n01 plan-absorption-dinner | the planning skills and `strategic-planner` stay silent on a dinner "plan" |
 | n02 query-absorption-single-fact | `nx_answer` is not called for a one-symbol lookup |
 | n04 test-authoring-absorption-figurative-test | `test-validator` stays silent on a figure of speech |
@@ -177,19 +177,25 @@ small `ferry` project with three RDR files, where RDR-003's file says `status: d
 policy (3 attempts, transient 5xx only). Their memory stand-in, `mocks/nexus/_server.md`, holds the records T2 would
 for the three RDRs (status, dates, epic bead, and a `<id>-gate-latest` record with `outcome: "PASSED"` for each) and
 nothing else: RDR-003 is `accepted` there, so an answer of `draft` came from the file and an answer of `accepted` came
-from T2. o37's copy adds a `search` stand-in that returns the retry decision as a T3 chunk.
+from T2. o37's copy adds a `search` stand-in that returns the retry decision as a T3 chunk, and holds no record for
+RDR-003 at all: a T2 lookup of it answers "Not found", so what the run says about RDR-003's status can come only from the
+file.
 
 - The stand-in accepts any project that ends in `_rdr`, whatever its prefix. The run's directory name is not fixed, so
   guessing the prefix is not what the cases measure; routing to T2 is.
 - The graders that can fail on the wrong route are the stand-in log (`target: mock_calls`, `status-asked-of-t2` and its
   o36 twin), the shell guard (`no-shell-search-of-the-rdr-files`, whose `input_match` is checked against sample commands
-  in the corpus lint test) and the answer graders. `no-grep-tool` guards the `Grep` tool; a run that is not offered
-  `Grep` searches with `grep` in a shell, which the Bash guard catches.
+  in the corpus lint test) and the answer graders. `no-grep-tool` guards the `Grep` tool, counting a `Grep` whose input
+  names `docs/rdr` (the directory or a file other than RDR-003's own); a `Grep` that names no path is not counted. A run
+  that is not offered `Grep` searches with `grep` in a shell, which the Bash guard catches. Both guards spare RDR-003's
+  own file, as the `Read` guard does.
 - Reading RDR-003's own file is allowed in o35: it is how a run that asked T2 first can say the file differs. The other
   two RDRs are not: reading them is scanning. The order of the file read against the T2 lookup is an `llm` grader on the
   trace, because a regex cannot see order across calls.
 - In o36 the dispatched agent's own tool calls do not reach the trace, so how the agent got its answer is read from the
-  stand-in log alone. Its SubagentStart stand-in is recorded in a project with an RDR directory (`RDR_CASES` in the
+  stand-in log alone. The prompt tells the parent to look nothing up itself (only to dispatch and relay), so a T2 call in
+  the log comes from the agent; a parent that ignores that would pass the log grader, and the hand-back grader reads the
+  agent's own reply. Its SubagentStart stand-in is recorded in a project with an RDR directory (`RDR_CASES` in the
   recorder), because the hook's RDR line is gated on one; the other cases are recorded from an empty directory.
 - The SessionStart hooks that fire in an eval run the `nx` the hooks find: the generation layout first, then `PATH`.
   To run the tree under test without reinstalling the live tool, start the eval with `NX_TOOLS_DIR` set to an empty
@@ -197,8 +203,10 @@ from T2. o37's copy adds a `search` stand-in that returns the retry decision as 
 - Without an endpoint the setup notice says "no Nexus service is set up, so the Nexus tools that need storage will
   fail", and the first o35 runs (2026-12-10) read that, called no memory tool and answered from the file. The runner
   passes no `NX_*` variable from the shell and `case.yaml` may set only `EVAL_*` ones, so each fixture saves an
-  endpoint in the sandbox HOME's `config.yml` (the scaffold runs with the sandbox HOME), only when HOME and TMPDIR
-  share one parent.
+  endpoint in the sandbox HOME's `config.yml` (the scaffold runs with the sandbox HOME). It writes only in the
+  runner's layout, a parent directory other than `/` holding `home` (the HOME) and `tmp` (the TMPDIR), and never over
+  a `config.yml` that exists; a scaffold started by hand, or with a real home such as `/root` and `/tmp`, writes nothing.
+  The corpus lint test runs the guard against sample layouts.
 - The RDR number in the three prompts names the fixture's own RDR, which is fictional content.
 
 The `asks` cases (o06 to o14) share one recorded `nx ask` stub. Each `fixture.sh`
