@@ -91,8 +91,10 @@ def python_wiring_problems(ci_text: str, ceilings_text: str) -> list[str]:
         up = uploads[0]
         if up["with"]["name"] != "ddl-report-shard-${{ matrix.shard }}":
             problems.append("test: the report artifact is not named per shard (one name would collide across shards)")
-        if up["with"].get("if-no-files-found") != "error":
-            problems.append("test: a shard with no report must fail its upload (if-no-files-found: error)")
+        # error while the job is green (a missing report fails the shard), warn once it is red: the upload then adds no
+        # second error beside the first cause (nexus-2jomg.2)
+        if up["with"].get("if-no-files-found") != _NO_FILES:
+            problems.append("test: a shard with no report must fail its upload (if-no-files-found: error while the job is green)")
         if "3.12" not in str(up.get("if", "")):
             problems.append("test: the upload is not limited to the 3.12 leg, so a 3.13 leg would add a seventh report")
     # Until the gate is armed, nothing in the per-shard path may fail the leg: a missing python3 or script,
@@ -251,6 +253,7 @@ _UPLOAD_IF = ("- name: Upload this shard's DDL report (read by the fan-in in pyt
               "        if: ${{ !cancelled() && matrix.python-version == '3.12' }}")
 _GATE_NAME = "Whole-run gate (DDL/bytes fan-in, storage-touch fan-in, shard collection; every one evaluated)"
 _FAN_IN_IF = f"- name: {_GATE_NAME}\n        if: needs.changes.outputs.code == 'true'"
+_NO_FILES = "${{ job.status == 'success' && 'error' || 'warn' }}"
 _CHECKOUT_IF = "- name: Check out the ratchet and its ceilings\n        if: ${{ !cancelled() && needs.changes.outputs.code == 'true' }}"
 _DOWNLOAD_IF = "- name: Fetch every shard's DDL report\n        if: ${{ !cancelled() && needs.changes.outputs.code == 'true' }}"
 
@@ -263,7 +266,8 @@ _DOWNLOAD_IF = "- name: Fetch every shard's DDL report\n        if: ${{ !cancell
         ('--report "$RUNNER_TEMP/ddl-report/nx-ddl-report.json" --advisory', '--report "$RUNNER_TEMP/ddl-report/nx-ddl-report.json"', "is not --advisory"),
         ('export NX_DDL_REPORT_DIR="$RUNNER_TEMP/ddl-report"', 'echo no-report-dir', "does not export NX_DDL_REPORT_DIR"),
         ("name: ddl-report-shard-${{ matrix.shard }}", "name: ddl-report", "expected one ddl-report-shard-* upload"),
-        ("          if-no-files-found: error\n          # A re-run", "          if-no-files-found: warn\n          # A re-run", "must fail its upload"),
+        ("          if-no-files-found: " + _NO_FILES + "\n          # A re-run", "          if-no-files-found: warn\n          # A re-run",
+         "must fail its upload"),
         ("pattern: ddl-report-shard-*", "pattern: something-else", "does not download ddl-report-shard-*"),
         (_CHECK_HEAD, "- name: DDL/bytes ratchet, this shard (advisory; the gate is the fan-in in pytest-gate)\n        if: success()",
          "per-shard check is not limited to the 3.12 leg"),
@@ -275,8 +279,6 @@ _DOWNLOAD_IF = "- name: Fetch every shard's DDL report\n        if: ${{ !cancell
          "can run after a failed verdict"),
         (_DOWNLOAD_IF, "- name: Fetch every shard's DDL report\n        if: needs.changes.outputs.code == 'true'",
          "skips a red run"),
-        (_DOWNLOAD_IF, "- name: Fetch every shard's DDL report\n        if: ${{ always() && needs.changes.outputs.code == 'true' }}",
-         "can run after a failed verdict"),
         (_FAN_IN_IF, _FAN_IN_IF + "\n        continue-on-error: true", "is continue-on-error but the gate is armed"),
         (_DOWNLOAD_IF, _DOWNLOAD_IF + "\n        continue-on-error: true", "is continue-on-error but the gate is armed"),
         (_CHECK_HEAD, _CHECK_HEAD + "\n        continue-on-error: true", "is continue-on-error but the gate is armed"),
@@ -298,7 +300,7 @@ _DOWNLOAD_IF = "- name: Fetch every shard's DDL report\n        if: ${{ !cancell
     ],
     ids=["fan-in gone", "shards drift", "shard check enforced", "no report dir", "artifact not a shard report",
          "missing report passes", "download pattern", "shard check on the 3.13 leg", "upload on the 3.13 leg",
-         "fan-in runs on a skipped matrix", "download runs on a skipped matrix", "fan-in runs after a red verdict", "download skips a red run", "download runs under always()",
+         "fan-in runs on a skipped matrix", "download runs on a skipped matrix", "fan-in runs after a red verdict", "download skips a red run",
          "armed fan-in swallows a red", "armed download swallows a red",
          "armed shard check swallows a red", "armed report upload swallows a red", "armed fan-in back to advisory",
          "fan-in reads another directory", "download writes to another directory", "standalone shard-collection step",

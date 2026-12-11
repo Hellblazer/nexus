@@ -206,7 +206,11 @@ deselects them, so no census has said which of them touch storage.
   prints the number to commit. pytest-gate runs the fan-in over the six shards' reports, and the
   `python_unit` ceiling is armed (measured on CI, `measured_on` in the ceiling file). The CI shards
   export `NX_STORAGE_TOUCH_SWEEP=1` (nexus-ey246), so each shard gates on the whole-run checks, late
-  touches included; the docs-readers leg does not export it. Marks only get added, so when the count rises, drop marks a test
+  touches included; the docs-readers leg does not export it. A red pytest-gate run never reaches the gate step, so a
+  separate step runs the fan-in with `--red-run` when the verdict step failed (nexus-2jomg.2): it sums the reports there are
+  (a red shard uploads its report too), prints `storage_touch_red value=` (every shard) or `storage_touch_partial value=`
+  (a lower bound), never writes history and exits 0. Neither name is `storage_touch value=`, which `scripts/check_review.py`
+  reads as the run's value. Marks only get added, so when the count rises, drop marks a test
   no longer needs, whether or not the run reported it.
   Before pushing, `uv run python scripts/tenant_delta.py` prints how many tests that mint a tenant your
   branch adds against its merge base with origin/develop, per changed module (nexus-g37hn; the marker,

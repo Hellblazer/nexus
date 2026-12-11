@@ -87,13 +87,13 @@ def with_run(history: list[dict], label: str, provisioned: int, tests: int) -> l
     return rm.with_run(history, label, provisioned=provisioned, tests=tests)
 
 
-def report_line(entry: dict, runs: list[dict]) -> str:
+def report_line(entry: dict, runs: list[dict], name: str = "storage_touch") -> str:
     """The one line every run prints: value, baseline, the change since the previous run, the trend over the recorded
     runs, the alarm line and the verdict (``ok``, ``report`` above the baseline and within the alarm line, ``fail``)."""
     alarm = entry.get("alarm_line")
     verdict = rm.FAIL if entry["status"] == "over" else (rm.REPORT if entry["status"] == "report" else rm.OK)
     return rm.report_line(
-        "storage_touch", "provisioned", entry["provisioned"], entry["ceiling"], alarm if alarm is not None else entry["limit"], verdict, runs
+        name, "provisioned", entry["provisioned"], entry["ceiling"], alarm if alarm is not None else entry["limit"], verdict, runs
     )
 
 
@@ -293,11 +293,11 @@ def main(argv: list[str] | None = None) -> int:
 def _red_run(args: argparse.Namespace, entry: dict, problems: list[str]) -> int:
     """``--red-run``: the value of a run whose verdict step already failed, so the gate never judged it (nexus-2jomg.2).
 
-    Every shard's report gives the ordinary ``storage_touch value=`` line. Fewer (a red shard uploads none, or its
-    upload failed) give ``storage_touch_partial value=`` naming the reports it summed: a lower bound, under another name
-    so a reader of ``storage_touch value=`` lines (``scripts/check_review.py``) never takes it for the run's value. No
-    history is written, since a red run's count is not the trunk's, and the exit code is 0: the job is red already and
-    this step only reports."""
+    Every shard's report gives ``storage_touch_red value=``; fewer (a red shard uploads none, or its upload failed) give
+    ``storage_touch_partial value=`` naming the reports it summed, a lower bound. Neither is ``storage_touch value=``:
+    ``scripts/check_review.py`` reads failed pytest-gate logs and keys each value line by that name, so a red run's
+    count, which a shard that died early can undercount, never becomes the run's value in its trend. No history is
+    written either, and the exit code is 0: the job is red already and this step only reports."""
     out = sys.stdout
     out.write(
         f"storage-touch fan-in [{entry['suite']}] (red run): shards={entry['shards']} reports={len(entry['reports'])} "
@@ -305,13 +305,14 @@ def _red_run(args: argparse.Namespace, entry: dict, problems: list[str]) -> int:
     )
     if entry["status"] in ("ok", "report", "over") and entry["limit"] is not None:
         runs = with_run([], args.label, entry["provisioned"], entry["tests"])
-        line = report_line(entry, runs)
+        line = report_line(entry, runs, name="storage_touch_red")
         if entry["partial"]:
             alarm = entry["alarm_line"] if entry["alarm_line"] is not None else entry["limit"]
+            verdict = (f"lower bound already above alarm {alarm}" if entry["status"] == "over"
+                       else "not judged (a lower bound: the shards that failed uploaded no report)")
             line = (
                 f"storage_touch_partial value={entry['provisioned']} reports={len(entry['reports'])}/{entry['shards']} "
-                f"baseline={entry['ceiling']} alarm_line={alarm} verdict: not judged (a lower bound: the shards that failed "
-                "uploaded no report)"
+                f"baseline={entry['ceiling']} alarm_line={alarm} verdict: {verdict}"
             )
         out.write(line + "\n")
         rm.record(None, args.summary, runs, f"### storage-touch fan-in [{entry['suite']}] (red run)\n\n`{line}`\n", out, tag="storage-touch")

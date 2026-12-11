@@ -1198,8 +1198,11 @@ jobs:
       # fan-in expects exactly one report per shard. A shard whose report is missing fails
       # the upload (if-no-files-found), never reads as a clean one.
       # The upload runs on a red shard too (`!cancelled()`, nexus-2jomg.2): a shard whose tests failed still wrote its
-      # report at session finish, and the red-run step in pytest-gate reads it to report the run's storage-touch value.
-      # The gate itself reads reports only after the verdict step passed, so a red shard's report never reaches it.
+      # report (the guard writes it in pytest_terminal_summary, whatever the outcome; the test
+      # tests/test_storage_touch_fan_in_red_run.py pins that), and the red-run step in pytest-gate reads it to report the
+      # run's storage-touch value. A red shard that died before it wrote one only warns, so the upload adds no second
+      # error beside the first cause; a green shard still fails on a missing report. The gate itself reads reports only
+      # after the verdict step passed, so a red shard's report never reaches it.
       # The gate is armed (`[python_unit] measured_on` is set in tests/ddl_ceiling.toml, 2026-10-20), so
       # neither step is `continue-on-error` (tests/scripts/test_ddl_ratchet_wiring.py): a missing
       # script or report fails here, and the fan-in fails on a missing report (exit 12).
@@ -1218,7 +1221,7 @@ jobs:
             ${{ runner.temp }}/ddl-report/nx-shard-collection-*.json
             ${{ runner.temp }}/ddl-report/nx-shard-durations.json
           retention-days: 7
-          if-no-files-found: error
+          if-no-files-found: ${{ job.status == 'success' && 'error' || 'warn' }}
           # A re-run of all jobs keeps the first attempt's artifacts under the same names.
           overwrite: true
 
@@ -2480,8 +2483,9 @@ jobs:
 
       # nexus-2jomg.2: a red run never reaches the gate step, so its storage-touch value was unreported (29 of 29 red
       # pytest-gate runs 2026-11-28 to 12-10). This step runs only when the verdict step failed, prints the value from
-      # whatever shard reports the red run left (`storage_touch value=` when every shard reported, `storage_touch_partial
-      # value=` as a lower bound when one did not), adds to no history, and cannot fail the job: it is continue-on-error
+      # whatever shard reports the red run left (`storage_touch_red value=` when every shard reported, `storage_touch_partial
+      # value=` as a lower bound when one did not; never `storage_touch value=`, which scripts/check_review.py reads from failed
+      # pytest-gate logs as the run's value), adds to no history, and cannot fail the job: it is continue-on-error
       # and the job is red already. It judges nothing; the ratchet still fails only past alarm line 5544, in the gate step.
       - name: Report the storage-touch value of a red run
         if: ${{ failure() && steps.verdict.outcome == 'failure' && needs.changes.outputs.code == 'true' }}

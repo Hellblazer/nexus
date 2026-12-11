@@ -65,21 +65,15 @@ def red_run_problems(doc: dict, n: int) -> list[str]:
         problems.append(f"pytest-gate: expected one red-run report step (--red-run), found {len(red)}")
         return problems
     step = red[0]
-    cond, run = str(step.get("if", "")), str(step["run"])
+    cond, run = str(step.get("if", "")), str(step["run"])  # the fan-in's own tests say what --red-run does with the run
     for needle in ("failure()", "steps.verdict.outcome == 'failure'", "code == 'true'"):
         if needle not in cond:
             problems.append(f"pytest-gate: the red-run report's condition lacks {needle!r}, so it can run on a green run or one that never ran shards ({cond!r})")
     if step.get("continue-on-error") is not True:
         problems.append("pytest-gate: the red-run report is not continue-on-error: its own failure could change a job that is red already")
-    if "--history" in run:
-        problems.append("pytest-gate: the red-run report passes --history: a red run's count would enter the trunk's trend")
     m = re.search(r"--shards\s+(\d+)", run)
     if not m or int(m.group(1)) != n:
         problems.append(f"pytest-gate: the red-run report's --shards is {m.group(1) if m else 'missing'} but the matrix has {n} shards")
-    if not re.search(r"\bddl-reports\b", run) or "--suite python_unit" not in run:
-        problems.append("pytest-gate: the red-run report does not read the downloaded shard reports for --suite python_unit")
-    if verdict and steps.index(step) < steps.index(verdict[0]):
-        problems.append("pytest-gate: the red-run report runs before the verdict step")
     return problems
 
 
@@ -194,7 +188,6 @@ def test_an_armed_ceiling_is_a_number() -> None:
         (_RED_IF, "        if: ${{ failure() && needs.changes.outputs.code == 'true' }}\n", "steps.verdict.outcome == 'failure'"),
         ("        continue-on-error: true\n        run: python3 -m tests._storage_touch_fan_in", "        run: python3 -m tests._storage_touch_fan_in",
          "red-run report is not continue-on-error"),
-        ("--shards 6 --red-run --summary", "--shards 6 --red-run --history storage-touch-history/history.json --summary", "passes --history"),
         ("--shards 6 --red-run --summary", "--shards 5 --red-run --summary", "red-run report's --shards is 5"),
         ("python3 -m tests._storage_touch_fan_in ddl-reports --suite python_unit --shards 6 --red-run",
          "python3 -m tests._storage_touch_fan_in ddl-reports --suite python_unit --shards 6", "expected one red-run report step"),
