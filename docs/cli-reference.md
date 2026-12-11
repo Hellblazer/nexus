@@ -7045,7 +7045,8 @@ is the run's coverage object, below (`coverage`, nexus-jypmj.3.6); the same obje
   the 60,000-character primary budget relies, in `engine_filter` mode, on the confined repair and search for the
   rest of its chunks and, in `steps_not_run` mode, on the repair alone, and its
   primary read of about 70,000 characters with headers is over the continuation prompt cap of 60,000, so such a
-  run takes the headless path, not the continuation handoff. One source that is not narrowed (a lookup) keeps 44
+  run does not hand off: the plan is not re-run, and the call returns `answer_shape` `error` with `continuation`
+  null and the reason (`continuation=False` gives the headless answer). One source that is not narrowed (a lookup) keeps 44
   and the 50-slot share. The price: a request that names one RDR in passing loses the cross-document context its
   other retrieval would have found, and the text says so. A document named only by its title counts as no named
   source and is not narrowed. A one-source synthesis or `unknown` request is also not offered the citation-traversal

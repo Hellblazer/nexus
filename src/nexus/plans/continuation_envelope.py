@@ -54,8 +54,9 @@ genuinely stops ``plan_run`` before the terminal suffix, assembles the
 envelope from the real prefix-only output, and — on a successful
 assembly — returns it to the caller with the structured envelope's
 ``continuation`` key populated (``null`` on every other call: continuation
-False/None, a non-handoff-eligible cut, or a fallback after a
-SQL-would-hit/oversized/failed assembly, per the file's
+False/None, a non-handoff-eligible cut, or an envelope that could not be
+produced after a SQL-would-hit/oversized/empty-evidence/failed assembly,
+where ``nx_answer`` does not re-run the plan, per the file's
 always-present-key convention, ``mcp/core.py``'s ``_result()``).
 """
 from __future__ import annotations
@@ -232,10 +233,8 @@ def _sql_fast_path_would_hit(verb: str, prepared: dict[str, Any]) -> bool:
     fast path applies (there is no dry-run mode on ``try_filter`` et al.
     to add one without touching that module too) — cheap by the RDR's own
     framing ("the SQL path... completes in milliseconds"), and idempotent
-    (a read-only SELECT), so a hit here followed by the real dispatch
-    re-running the identical query on headless fallback costs nothing
-    beyond one extra millisecond-scale query, never a second ``claude -p``
-    subprocess.
+    (a read-only SELECT), so the probe costs one millisecond-scale query
+    and never a ``claude -p`` subprocess.
 
     ``source``/``aspect_field`` default to the SAME values the real MCP
     tool signatures default to (``"auto"`` / ``""``) when the plan step's
@@ -246,7 +245,7 @@ def _sql_fast_path_would_hit(verb: str, prepared: dict[str, Any]) -> bool:
     ``claude -p`` subprocess) — handing the caller a synthesis task for a
     step that never actually paid for one would violate R1's byte-
     identity claim literally (go-live precondition 1, T2 [23947]). The
-    caller (:func:`_compose_shape_b`) falls back to headless for this
+    caller (:func:`_compose_shape_b`) hands off nothing for this
     call on a hit; this function only answers the yes/no question.
     """
     from nexus.operators.aspect_sql import (  # noqa: PLC0415 — rare/branch-local path; SQL fast-path import deferred to call time, matches core.py's own operator_filter/groupby/aggregate convention
@@ -295,7 +294,7 @@ def _compose_shape_b(
     fast path would actually have served this exact call
     (:func:`_sql_fast_path_would_hit`, go-live precondition 1) — the
     caller (:func:`assemble_continuation_envelope`) treats this exactly
-    like the oversized-prompt fallback: headless for this call, a
+    like the oversized-prompt decline: no envelope for this call, a
     structlog event naming the reason, never a partial/wrong envelope.
     """
     (bi,) = cut.plan_indices
@@ -658,9 +657,9 @@ def assemble_continuation_envelope(
         (:func:`_prefix_produced_zero_evidence`, nexus-1lfk8), or the
         composed prompt breaches
         :data:`~nexus.plans.bundle.MAX_CONTINUATION_PROMPT_CHARS` (each
-        case logged with its own structlog event naming the reason; the
-        caller's headless fallback is unaffected either way — no
-        evidence is ever truncated or lost).
+        case logged with its own structlog event naming the reason; no
+        evidence is ever truncated or lost, and ``nx_answer`` does not
+        re-run the plan on ``None``).
     """
     cut_step_payloads: list[tuple[str, dict[str, Any]]]
     if cut.shape is CutShape.SHAPE_A:
@@ -692,8 +691,8 @@ def assemble_continuation_envelope(
     )
     if empty_reason is not None:
         # Never hand off a reduction task with nothing real behind it —
-        # same fallback pattern as the oversize/SQL-would-hit cases
-        # (structlog reason, headless for this call). ``reason``
+        # same decline pattern as the oversize/SQL-would-hit cases
+        # (structlog reason, no envelope for this call). ``reason``
         # separates the arity-zero case ("no_items") from the
         # payload-empty case ("items_present_all_empty", nexus-1lfk8)
         # in telemetry.

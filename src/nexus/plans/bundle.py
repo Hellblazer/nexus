@@ -90,16 +90,16 @@ MAX_BUNDLE_PROMPT_CHARS: int = 200_000
 #: budget. 60,000 chars (~15k tokens) is an explicit STARTING VALUE with
 #: NO measurement behind it yet; RDR-200 Phase 1's measured fallback rate
 #: is what tunes it. On breach the continuation envelope is not built for
-#: that call and the caller falls back to the headless path for the whole
-#: answer — the same "no silent truncation of evidence" contract
+#: that call and ``nx_answer`` returns a disclosure naming the breach (answer_shape ``error``, ``continuation``
+#: null; the plan is not re-run, nexus-z1d0l.4.2) — the same "no silent truncation of evidence" contract
 #: ``bundle_oversized_fallback_to_per_step`` already established, applied
 #: at the coarser (whole-reduction, not per-step) granularity a
 #: continuation cut operates at.
 #:
 #: A run confined to one document (RDR-232, nexus-jypmj) reserves up to 82 primary chunks under a 60,000-character
 #: budget; with their attribution headers that is about 70,000 characters in the reducer's input, so a LONG narrowed
-#: read breaches this cap and takes the headless path (``continuation_oversized_declined``, nothing
-#: truncated); a short one (under about 55,000 characters of chunks) still hands off. A test pins both
+#: read breaches this cap and does not hand off (``continuation_oversized_declined``, nothing
+#: truncated; the caller gets the disclosure); a short one (under about 55,000 characters of chunks) still hands off. A test pins both
 #: (``tests/test_rdr232_continuation_cap.py``). A separate cap for narrowed runs is Sam's call.
 MAX_CONTINUATION_PROMPT_CHARS: int = 60_000
 
