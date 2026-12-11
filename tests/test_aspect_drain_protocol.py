@@ -328,35 +328,143 @@ class TestStopSignal:
         must not begin one: the remaining slots are not visited and the thread
         exits without parking. Ordered by the fake, not by a clock: the first
         slot's ``inp`` is the point where the stop arrives."""
-        from nexus.aspect_worker import AspectExtractionWorker
-
-        class _Store:
-            def __init__(self) -> None:
-                self.inp_calls = 0
-                self.in_calls = 0
-
-            def inp(self, *_a, **_k):
-                self.inp_calls += 1
-                worker.stop_claiming()
-                return None
-
-            def in_(self, *_a, **_k):
-                self.in_calls += 1  # a real one would park here
-                return None
-
-        store = _Store()
-        monkeypatch.setattr(
-            AspectExtractionWorker, "_tuples_call", staticmethod(lambda fn: fn(store)),
-        )
-        worker = AspectExtractionWorker(poll_interval=0.05)
+        worker, store = _worker_on_stop_cut_store(monkeypatch, stop_at_first_inp=True)
         worker.start()
         thread = worker._thread
         assert thread is not None
         thread.join(timeout=_HANG_GUARD_S)
 
         assert not thread.is_alive(), "the worker thread must exit once the stop is seen"
-        assert store.inp_calls == 1, f"no slot is visited after the stop: {store.inp_calls}"
-        assert store.in_calls == 0, "the park must not begin after the stop"
+        assert [c[0] for c in store.calls] == ["inp"], f"no slot is visited after the stop: {store.calls}"
+
+    def test_a_visit_cut_by_the_stop_releases_the_claim_it_holds(
+        self, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """The first ``inp`` returns a task and the stop arrives with it: no further
+        ``inp`` and no park run, and the claim is handed back, not left to lapse."""
+        worker, store = _worker_on_stop_cut_store(
+            monkeypatch, stop_at_first_inp=True, rows=[_task_row(0)],
+        )
+        worker.start()
+        thread = worker._thread
+        assert thread is not None
+        thread.join(timeout=_HANG_GUARD_S)
+
+        assert not thread.is_alive()
+        assert [c[0] for c in store.calls] == ["inp"], f"no further inp, no park: {store.calls}"
+        assert len(store.released) == 1 and store.released[0][0] == "claim-0", store.released
+        assert worker._tuple_side.held() == [], "nothing is left held"
+
+    @pytest.mark.parametrize("stop", [True, False])
+    def test_a_stop_ends_the_walk_past_other_hosts_tasks(
+        self, monkeypatch: pytest.MonkeyPatch, stop: bool,
+    ) -> None:
+        """With every claim of the visit a task for another host the visit walks on for local
+        work. After a stop it does not (the control, no stop, walks)."""
+        worker, store = _worker_on_stop_cut_store(
+            monkeypatch, stop_at_first_inp=stop, rows=[_task_row(0)], batch_size=1, elsewhere=True,
+        )
+        walked: list[int] = []
+        monkeypatch.setattr(
+            worker._tuple_side, "_walk_past_elsewhere", lambda claims: walked.append(len(claims)),
+        )
+
+        claims, failed = worker._tuple_side.claim_batch(park=False)
+
+        assert len(claims) == 1 and not failed
+        assert walked == ([] if stop else [1])
+        assert [c[0] for c in store.calls] == ["inp"]
+
+    def test_a_visit_a_stop_ended_before_its_first_request_made_none(
+        self, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        worker, store = _worker_on_stop_cut_store(monkeypatch)
+        side = worker._tuple_side
+        worker.stop_claiming()
+
+        assert side.claim_batch(park=True) == ([], False)
+        assert store.calls == [] and side.made_request is False
+
+        worker._stop_event.clear()
+        side.claim_batch(park=False)
+        assert side.made_request is True and store.calls
+
+    @pytest.mark.parametrize("answered", [True, False])
+    def test_the_host_hears_the_engine_answered_only_after_a_request(
+        self, monkeypatch: pytest.MonkeyPatch, answered: bool,
+    ) -> None:
+        """A visit the stop cut before any request is no evidence the engine is reachable:
+        it must not clear the host's engine-unreachable clock."""
+        worker, _store = _worker_on_stop_cut_store(monkeypatch)
+        side = worker._tuple_side
+        contacts: list[int] = []
+        worker.set_engine_contact_handler(lambda: contacts.append(1))
+
+        def _visit(*, park: bool):
+            worker.stop_claiming()
+            side.made_request = answered
+            return [], False
+
+        monkeypatch.setattr(side, "claim_batch", _visit)
+        worker._run_loop()
+
+        assert contacts == ([1] if answered else [])
+
+
+def _task_row(i: int):  # noqa: ANN202
+    """A claimed ``aspects`` row and its claim id, as ``HttpTupleStore.inp`` returns them."""
+    import json
+    from types import SimpleNamespace
+
+    body = {"collection": "knowledge__test", "source_path": f"/p{i}.md", "doc_id": f"1.1.{i}", "content_hash": "h"}
+    return SimpleNamespace(id=f"task{i}", body=json.dumps(body), attempts=0), f"claim-{i}"
+
+
+class _StopCutStore:
+    """The slice of ``HttpTupleStore`` a claim visit calls, with its real signatures
+    (``inp``, ``in_`` and ``release`` in ``nexus.db.t2.http_tuple_store``): a call shape that
+    drifts from them raises ``TypeError`` here."""
+
+    def __init__(self, rows, on_inp) -> None:  # noqa: ANN001
+        self.calls: list[tuple] = []
+        self.released: list[tuple[str, str]] = []
+        self._rows = list(rows)
+        self._on_inp = on_inp
+
+    def inp(self, subspace: str, keys_pattern: dict[str, str], *, claimant: str, lease_s: int):  # noqa: ANN201
+        self.calls.append(("inp", claimant))
+        row = self._rows.pop(0) if self._rows else None
+        if self._on_inp is not None:
+            self._on_inp()
+        return row
+
+    def in_(  # noqa: ANN201
+        self, subspace: str, keys_pattern: dict[str, str], *, claimant: str, lease_s: int, timeout_s: int = 0,
+    ):
+        self.calls.append(("in_", claimant, timeout_s))  # a real one parks here
+        return None
+
+    def release(self, claim_id: str, claimant: str) -> None:
+        self.released.append((claim_id, claimant))
+
+
+def _worker_on_stop_cut_store(
+    monkeypatch: pytest.MonkeyPatch, *, stop_at_first_inp: bool = False, rows=(),  # noqa: ANN001
+    batch_size: int = 5, elsewhere: bool = False,
+):
+    """An ``AspectExtractionWorker`` whose tuple calls go to a :class:`_StopCutStore`; with
+    *stop_at_first_inp* the stop arrives inside the first ``inp``."""
+    import nexus.aspect_worker_tuples as wt
+    from nexus.aspect_worker import AspectExtractionWorker
+
+    holder: list[AspectExtractionWorker] = []
+    store = _StopCutStore(rows, (lambda: holder[0].stop_claiming()) if stop_at_first_inp else None)
+    monkeypatch.setattr(AspectExtractionWorker, "_tuples_call", staticmethod(lambda fn: fn(store)))
+    monkeypatch.setattr(wt, "placed_on_another_host", lambda *_a: elsewhere)
+    worker = AspectExtractionWorker(poll_interval=0.05, batch_size=batch_size)
+    worker._tuple_side._collection_id_for = lambda _label: None  # no registry read
+    holder.append(worker)
+    return worker, store
 
 
 # -- drain() ------------------------------------------------------------------
@@ -477,10 +585,10 @@ class TestWorkerDrainIntegration:
 
         original_t2_ctx = infra_mod.t2_ctx
         infra_mod.t2_ctx = lambda: T2Database(queue_path)
-        # A 1 s park, installed as the singleton. At the 25 s default the idle
-        # worker sits in a parked ``in`` that cannot be cancelled, drain's 2 s
-        # join times out, and this test's teardown (``stop()``) then waits out
-        # the rest of the park: about 23 s of a test that asserts nothing about it.
+        # A 1 s park, installed as the singleton. The 25 s default park outlasts
+        # drain's 2 s join, and ``stop()`` in the teardown then waits out the rest
+        # of it (park_timeout_s + 5): consistent with the roughly 23 s teardown seen
+        # in CI, which was not measured here. A parked ``in`` cannot be cancelled.
         worker = AspectExtractionWorker(poll_interval=0.05, tuple_options={"park_timeout_s": 1})
         monkeypatch.setattr(worker_mod, "_worker", worker)
 

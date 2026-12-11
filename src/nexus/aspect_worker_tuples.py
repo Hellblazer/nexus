@@ -463,6 +463,10 @@ class TupleQueueSide:
         self._handback_failed: list[HeldClaim] = []
         self._handback_streak = 0
         self.parked = False
+        #: True when the last ``claim_batch`` sent at least one request. A visit a stop ended before its
+        #: first slot sent none, so it says nothing about the engine; the worker reads this before it
+        #: tells its host the engine answered.
+        self.made_request = False
 
     # ── claiming ──────────────────────────────────────────────────────────
 
@@ -510,6 +514,7 @@ class TupleQueueSide:
             UnknownSubspaceError,
         )
 
+        self.made_request = False
         claims: list[HeldClaim] = []
         self._batch_ids = {}  # one registry read per collection per batch: a batch is mostly one collection
         order = list(range(1, self._batch_size)) + [0]
@@ -517,6 +522,7 @@ class TupleQueueSide:
             for slot in order:
                 if self._should_stop():
                     return claims, False
+                self.made_request = True
                 parked = park and slot == 0 and not claims
                 claimant = self.claimant(slot)
                 if parked:
