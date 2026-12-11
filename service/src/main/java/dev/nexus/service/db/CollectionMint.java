@@ -578,10 +578,13 @@ public final class CollectionMint {
         return null;
     }
 
-    /** True when the database can store every one of {@code values} (no NUL, no lone surrogate): a value it cannot is a 22021 at the bind, not a 400. */
+    /**
+     * True when none of {@code values} holds a NUL: a NUL cannot be bound (22021, a database error and not a 400). A lone surrogate can: the driver
+     * (pgjdbc) encodes it as {@code '?'}, so it binds, is stored and keys a tuple lock like any other value, and the early lock is taken for it.
+     */
     private static boolean storable(String... values) {
         for (String v : values) {
-            if (CollectionLabel.storableBreach(v).isPresent()) {
+            if (v != null && v.indexOf('\0') >= 0) {
                 return false;
             }
         }
@@ -593,7 +596,7 @@ public final class CollectionMint {
      * {@link LabelReuseGuard} takes the retired rows of a label {@code FOR UPDATE}, so an import takes the locks of the rows it may write BEFORE it
      * asks the guard. {@code candidates} is a superset of the rows the guard lets through; the later {@code refuseLiveTupleConflicts} takes the locks of
      * the rows that remain, which this transaction already holds. Sorted as {@link CollectionTupleLock#lock} does. A row whose tuple cannot be read
-     * or bound (a lifecycle state or model_version the later check refuses, a NUL or lone surrogate) is left to that check, so the refusal order does
+     * or bound (a lifecycle state or model_version the later check refuses, a NUL) is left to that check, so the refusal order does
      * not change. Called only while the name key is gone (the guard is a no-op before), and a no-op once the partial UNIQUE index exists.
      */
     static void lockImportTuplesFirst(DSLContext ctx, String tenant, List<Map<String, Object>> candidates) {
@@ -670,8 +673,8 @@ public final class CollectionMint {
      * A NEW named registration's label check: {@link LabelReuseGuard#requireReusable} with the tuple lock of {@link #refuseHeldTuple} taken before it (the
      * guard locks the label's retired rows {@code FOR UPDATE}, and advisory locks come before registry rows). Answers the {@link NewRowModel} so the model
      * is read once. The tuple needs the effective model and the model_version, which the registration resolves AFTER the guard (ask p41-label-reuse-scope:
-     * the label is refused before the model); a request the model or version rule refuses, or whose tuple strings the database cannot store (a NUL, a
-     * lone surrogate), takes no early lock and meets those refusals where it always did. A tombstone registration is exempt from the guard and locks
+     * the label is refused before the model); a request the model or version rule refuses, or whose tuple strings the database cannot store (a NUL), takes
+     * no early lock and meets those refusals where it always did. A tombstone registration is exempt from the guard and locks
      * nothing here; so is a store that still has the name key (the guard is a no-op there), which reads the model where it always did. Takes the lock when
      * {@link #refuseHeldTuple} would: the row is live and the partial UNIQUE index is absent.
      */
