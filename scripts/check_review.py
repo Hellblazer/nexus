@@ -178,7 +178,7 @@ CONSUMER_FILES = ("scripts/push_check_gate.py", "scripts/select_docs_reader_test
 VALUE_RE = re.compile(r"\b(\w+) value=(-?\d+(?:\.\d+)?)\b.*?\balarm_line=(-?\d+(?:\.\d+)?)")
 _HEADER_LINE = re.compile(r"^(?:#|//)\s*(owner|guards|class)\s*:\s*(.*?)\s*$")
 _LINE_NO = re.compile(r":\d+(?=:|$)")
-#: The exclusion, allowlist, ceiling and exception sets a check module names (``_MODE_LINT_EXCLUDE_FILES``): what it reads from a conftest.
+#: The exclusion, allowlist, ceiling and exception sets a check module names (a conftest's ``_X_EXCLUDE_FILES``): what it reads from a conftest.
 _EXCLUSION_NAME = re.compile(r"\b_[A-Z0-9_]*(?:EXCLUDE|ALLOWLIST|CEILING|EXCEPT)[A-Z0-9_]*\b")
 
 

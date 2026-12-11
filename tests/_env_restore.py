@@ -137,8 +137,9 @@ def _no_leaked_engine_db_env() -> Generator[None]:
 def _restore_mode_state() -> Generator[None]:
     """Put the mode state back after every test, so a raw write to it does not reach the next test (nexus-2jomg.2).
 
-    The mode-declarations census exists because a test that names a cloud embedder and declares no mode would
-    pass only if an earlier test had left cloud mode behind. A test that sets the mode through ``monkeypatch``
+    The mode-declarations census (retired, RDR-258 Phase 1 review 1) existed because a test that names a cloud
+    embedder and declares no mode would pass only if an earlier test had left cloud mode behind; this fixture
+    removes that carry at its cause and is the census's replacement. A test that sets the mode through ``monkeypatch``
     (``cloud_mode``) is undone by pytest. What outlives it is a raw write: ``os.environ["NX_LOCAL"] = "0"`` in
     product code, or ``nexus.config.is_local_mode = ...`` assigned rather than patched. This fixture snapshots
     :data:`MODE_ENV_KEYS` and the ``nexus.config.is_local_mode`` binding before the test and puts both back after

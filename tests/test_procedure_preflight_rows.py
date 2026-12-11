@@ -206,18 +206,16 @@ def test_r11_the_catalog_gate_census_follows_src_nexus(
 def test_r13_the_cli_output_invariant_is_in_the_lint_bucket_not_the_changed_tests_run(
     repo: Path,
 ) -> None:
-    """The source names two default-loop guards. The mode guard is still one (it judges
-    ``request.session.items``, so it rides in the changed tests' invocation). The output
-    invariant became a lint test (dc2a2cca0), which default addopts deselect: naming it in that
-    invocation would run nothing, so the whole lint bucket carries it. This pin goes red the
+    """The changed-tests step runs the changed files and nothing else: no default-loop guard rides in
+    its invocation any more (the mode-declarations census, the last one, was retired by RDR-258 Phase 1
+    review 1). The output invariant is a lint test (dc2a2cca0), which default addopts deselect: naming
+    it in that invocation would run nothing, so the whole lint bucket carries it. This pin goes red the
     day it loses the marker, when it has to be appended again."""
     invariant = (REPO_ROOT / "tests/test_cli_runner_output_invariant.py").read_text("utf-8")
     assert re.search(r"^pytestmark = pytest\.mark\.lint$", invariant, re.M)
-    mode = (REPO_ROOT / "tests/test_mode_declarations_are_explicit.py").read_text("utf-8")
-    assert not re.search(r"^pytestmark\s*=.*lint", mode, re.M)
     _change(repo, {"tests/sub/test_x.py": "def test(): pass\n"})
     cmd = _inner(_command(_Run(repo)(), "the changed test files"))
-    assert "test_mode_declarations_are_explicit.py" in cmd
+    assert "test_mode_declarations_are_explicit" not in cmd and "NX_CLASS_A_MODE" not in cmd
     assert "test_cli_runner_output_invariant" not in cmd
 
 
