@@ -1,0 +1,3 @@
+### Fixed
+
+- The chunk reaper's quarantine move takes the origin collection's sweep gate exclusive, then holds both labels' registry rows, before it moves anything. Before, a one-row rename of the origin plus a new collection registered under the freed label, both inside the move's gate wait, could judge the old collection's chunks against the new collection's manifest and tag them with its id. The expiry's row hold is taken twice, so a live row a registration commits while the hold waits is held too. A deadlock in a reaper pass is now a skip with its own reason (`deadlock`) and counter, retried next pass, in place of a logged failure.
