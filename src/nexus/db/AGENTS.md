@@ -146,7 +146,7 @@ consumers query the wrapper, never the matview.
 
 - **No ORM, and NO new SQLite** (root `AGENTS.md` hot rule). New persistent state is a Liquibase changeset in `service/src/main/resources/db/changelog/`, never client-side DDL and never a `sqlite3.connect`; the SQLite substrate this module once carried is DELETED (RDR-158 P4, see above).
 - **Never edit a shipped Liquibase changeset.** Schema evolution is a NEW changeset (and, for data migrations, an upgrade-ladder rung in `src/nexus/upgrade_ladder/`). Editing a shipped changeset breaks checksum validation on every installed engine past that version.
-- **Pagination must respect `_PAGE = 300`, and writes `MAX_RECORDS_PER_WRITE`** (limits table: `.claude/rules/external-service-limits.md`).
+- **Pagination must respect `MAX_QUERY_RESULTS` (300), and writes `QUOTAS.MAX_RECORDS_PER_WRITE` (300)** (limits table: `.claude/rules/external-service-limits.md`).
 
 ## Other modules
 
