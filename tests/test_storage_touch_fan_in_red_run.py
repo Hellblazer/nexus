@@ -16,6 +16,7 @@ import pytest
 
 from tests import _storage_touch_fan_in as fan_in_module
 from tests._report_mode import parse_report_line
+from tests._storage_touch_guard import CHILD_LOG_ENV, GUARD_PID_ENV, RUN_ID_ENV
 from tests.test_storage_touch_guard import _CONFTEST, _TOUCH, REPO_ROOT
 
 CEILING = 5000
@@ -111,6 +112,10 @@ def test_a_shard_with_a_failing_test_still_writes_the_report_the_red_run_step_re
     monkeypatch.setenv("NX_STORAGE_TOUCH_GUARD_MODE", "report")
     monkeypatch.setenv("NX_STORAGE_TOUCH_REPORT_DIR", str(report_dir))
     monkeypatch.delenv("NX_STORAGE_TOUCH_SWEEP_FLOOR", raising=False)
+    # a session started inside a guarded one (this test, when the outer run has the guard on) counts as nested and ignores
+    # NX_STORAGE_TOUCH_REPORT_DIR; the shard this stands for is the outer session itself
+    for name in (CHILD_LOG_ENV, GUARD_PID_ENV, RUN_ID_ENV):
+        monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("PYTHONPATH", str(REPO_ROOT))  # the subprocess runs in pytester's tmp dir
     pytester.makeconftest(_CONFTEST)
     pytester.makepyfile(helpers=_TOUCH)
