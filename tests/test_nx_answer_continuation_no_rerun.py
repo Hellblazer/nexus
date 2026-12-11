@@ -22,15 +22,16 @@ from nexus.plans.match import Match
 _PAID_STEP_COST_USD = 0.03
 
 
-def _match(*, terminal: dict) -> Match:
-    plan = json.dumps({
-        "steps": [
-            {"tool": "search", "args": {"query": "$intent", "corpus": "knowledge"}},
-            {"tool": "extract", "args": {"inputs": "$step1.ids", "fields": "a"}},
-            {"tool": "search", "args": {"query": "y", "corpus": "knowledge"}},
-            terminal,
-        ],
-    })
+def _match(*, terminal: dict, corpus: str = "knowledge", retrieval_only: bool = False) -> Match:
+    steps = [
+        {"tool": "search", "args": {"query": "$intent", "corpus": corpus}},
+        {"tool": "extract", "args": {"inputs": "$step1.ids", "fields": "a"}},
+        {"tool": "search", "args": {"query": "y", "corpus": corpus}},
+        terminal,
+    ]
+    if retrieval_only:
+        steps = [steps[0], terminal]
+    plan = json.dumps({"steps": steps})
     return Match(
         plan_id=1, name="test", description="test", confidence=0.9,
         dimensions={}, tags="", plan_json=plan,
@@ -116,7 +117,7 @@ async def _run_nx_answer(
     return run
 
 
-def _assert_one_run_disclosed(run: _Run, *, reason_fragment: str) -> None:
+def _assert_one_run_disclosed(run: _Run, *, reason_fragment: str, outcome: bool | None) -> None:
     # One plan run: each prefix tool dispatched once, the suffix never.
     assert run.extract_calls == 1, "the paid prefix step must dispatch exactly once, never be re-run"
     assert run.search_calls == 2, "each of the two prefix searches dispatches exactly once"
@@ -138,7 +139,11 @@ def _assert_one_run_disclosed(run: _Run, *, reason_fragment: str) -> None:
     assert row["cost_usd"] == pytest.approx(_PAID_STEP_COST_USD), "the prefix spend stays on the books"
     assert row["final_text"].startswith("Error:")
     assert reason_fragment in row["final_text"]
-    run.db.plans.increment_run_outcome.assert_called_once_with(1, success=False)
+    if outcome is None:
+        # A decline that comes from the plan's shape is not the plan's failure: plan hygiene is not charged.
+        run.db.plans.increment_run_outcome.assert_not_called()
+    else:
+        run.db.plans.increment_run_outcome.assert_called_once_with(1, success=outcome)
 
 
 @pytest.mark.asyncio
@@ -150,13 +155,47 @@ async def test_assembly_exception_costs_one_plan_run():
         match=_match(terminal=_SUMMARIZE), search_payload=_WITH_EVIDENCE,
         extra_patches=(patch("nexus.plans.continuation_envelope.assemble_continuation_envelope", boom),),
     )
-    _assert_one_run_disclosed(run, reason_fragment="assembly blew up")
+    _assert_one_run_disclosed(run, reason_fragment="assembly blew up", outcome=False)
+    assert "continuation=False" in run.result["final_text"], "an error arm points at the headless path"
 
 
 @pytest.mark.asyncio
-async def test_empty_evidence_costs_one_plan_run():
+async def test_empty_evidence_costs_one_plan_run_and_answers_with_the_no_evidence_shape():
+    """The prefix found nothing: the caller gets the same no-match answer a headless run gives, from the one run."""
     run = await _run_nx_answer(match=_match(terminal=_SUMMARIZE), search_payload=_NO_EVIDENCE)
-    _assert_one_run_disclosed(run, reason_fragment="no evidence")
+
+    assert run.extract_calls == 1 and run.search_calls == 2 and run.terminal_calls == 0
+    result = run.result
+    assert result["answer_shape"] == "no_evidence"
+    assert result["continuation"] is None
+    text = result["final_text"]
+    assert text.startswith("[non-answer: no_evidence] No matching evidence found for 'q'"), text
+    assert "The plan's retrieval steps returned zero results" in text
+    assert "continuation=False" not in text and "could not be" not in text
+    assert result["step_count"] == 3
+
+    assert len(run.records) == 1
+    row = run.records[0]
+    assert row["step_count"] == 3
+    assert row["cost_usd"] == pytest.approx(_PAID_STEP_COST_USD)
+    assert row["final_text"].startswith("No matching evidence found")
+    run.db.plans.increment_run_outcome.assert_called_once_with(1, success=False)
+
+
+@pytest.mark.asyncio
+async def test_a_prefix_skipped_whole_for_a_scope_conflict_is_not_charged_to_the_plan():
+    """Every retrieval step conflicts with the caller's scope: the no-evidence answer names the conflict and
+    the plan's outcome counters are not touched (_nx_answer_empty_retrieval_outcome is None)."""
+    run = await _run_nx_answer(
+        match=_match(terminal=_SUMMARIZE, corpus="code"), search_payload=_NO_EVIDENCE, scope="rdr",
+    )
+    assert run.search_calls == 0, "both retrieval steps were skipped for the conflict"
+    assert run.terminal_calls == 0
+    result = run.result
+    assert result["answer_shape"] == "no_evidence"
+    assert "scope" in result["final_text"].lower()
+    assert len(run.records) == 1
+    run.db.plans.increment_run_outcome.assert_not_called()
 
 
 @pytest.mark.asyncio
@@ -165,7 +204,7 @@ async def test_oversized_prompt_costs_one_plan_run():
         match=_match(terminal=_SUMMARIZE), search_payload=_WITH_EVIDENCE,
         extra_patches=(patch("nexus.plans.continuation_envelope.MAX_CONTINUATION_PROMPT_CHARS", 1),),
     )
-    _assert_one_run_disclosed(run, reason_fragment="too large")
+    _assert_one_run_disclosed(run, reason_fragment="too large", outcome=None)
 
 
 @pytest.mark.asyncio
@@ -176,7 +215,7 @@ async def test_sql_fast_path_would_serve_costs_one_plan_run():
             patch("nexus.operators.aspect_sql.try_filter", lambda *a, **kw: {"items": [], "rationale": []}),
         ),
     )
-    _assert_one_run_disclosed(run, reason_fragment="SQL fast path")
+    _assert_one_run_disclosed(run, reason_fragment="SQL fast path", outcome=None)
 
 
 @pytest.mark.asyncio
@@ -190,7 +229,7 @@ async def test_finalization_failure_costs_one_plan_run():
         match=_match(terminal=_SUMMARIZE), search_payload=_WITH_EVIDENCE,
         extra_patches=(patch("nexus.plans.continuation_envelope.render_continuation_text", boom),),
     )
-    _assert_one_run_disclosed(run, reason_fragment="render blew up")
+    _assert_one_run_disclosed(run, reason_fragment="render blew up", outcome=False)
 
 
 @pytest.mark.asyncio
@@ -232,3 +271,70 @@ async def test_disclosure_in_text_mode_names_the_failure():
     assert "continuation envelope could not be" in text
     assert "assembly blew up" in text
     assert run.extract_calls == 1
+
+
+@pytest.mark.asyncio
+async def test_retrieval_only_prefix_says_it_ran_no_paid_step():
+    """A prefix of retrieval steps alone spent nothing on paid steps; the disclosure says so, not "cost unknown"."""
+
+    def boom(**_kw):
+        raise RuntimeError("assembly blew up")
+
+    run = await _run_nx_answer(
+        match=_match(terminal=_SUMMARIZE, retrieval_only=True), search_payload=_WITH_EVIDENCE,
+        extra_patches=(patch("nexus.plans.continuation_envelope.assemble_continuation_envelope", boom),),
+    )
+    text = run.result["final_text"]
+    assert run.extract_calls == 0 and run.search_calls == 1
+    assert "no paid step" in text, text
+    assert "unknown" not in text
+
+
+@pytest.mark.asyncio
+async def test_stored_final_text_is_capped_and_the_caller_reads_the_whole_text():
+    long_reason = "x" * 3000
+
+    def boom(**_kw):
+        raise RuntimeError(long_reason)
+
+    run = await _run_nx_answer(
+        match=_match(terminal=_SUMMARIZE), search_payload=_WITH_EVIDENCE,
+        extra_patches=(patch("nexus.plans.continuation_envelope.assemble_continuation_envelope", boom),),
+    )
+    assert len(run.records[0]["final_text"]) <= 2000
+    assert long_reason in run.result["final_text"]
+
+
+@pytest.mark.asyncio
+async def test_failed_run_spend_is_recorded_once_against_the_budget():
+    """With budget_usd set, the failed hand-off's prefix spend lands on the one record, once; the old rerun
+    paid the paid step again and the account forgot the first run."""
+
+    def boom(**_kw):
+        raise RuntimeError("assembly blew up")
+
+    run = await _run_nx_answer(
+        match=_match(terminal=_SUMMARIZE), search_payload=_WITH_EVIDENCE, budget_usd=1.0,
+        extra_patches=(patch("nexus.plans.continuation_envelope.assemble_continuation_envelope", boom),),
+    )
+    assert run.extract_calls == 1
+    assert len(run.records) == 1
+    assert run.records[0]["cost_usd"] == pytest.approx(_PAID_STEP_COST_USD), "one extract, paid once"
+    assert "$0.0300" in run.result["final_text"]
+
+
+def test_cost_sentence_adds_the_out_of_step_spend():
+    from types import SimpleNamespace
+
+    from nexus.mcp._nx_answer_continuation import continuation_unavailable_text
+
+    paid = SimpleNamespace(source="llm", cost_usd=0.03)
+    free = SimpleNamespace(source="sql", cost_usd=0.0)
+    text = continuation_unavailable_text(
+        kind="assembly_error", reason="boom", step_records=[free, paid], step_count=2, out_of_step_cost_usd=0.02,
+    )
+    assert "$0.0500" in text and "0.0300" in text and "0.0200" in text
+    free_only = continuation_unavailable_text(
+        kind="assembly_error", reason="boom", step_records=[free], step_count=1, out_of_step_cost_usd=None,
+    )
+    assert "no paid step" in free_only
