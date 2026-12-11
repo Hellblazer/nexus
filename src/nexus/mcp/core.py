@@ -15624,8 +15624,7 @@ async def nx_answer(
         _plan_run_kwargs["document_confinement"] = _document_confinement
     # RDR-232 Phase 3 (nexus-jypmj.3.3): the coverage boundary, built from the inputs this call already holds (the
     # ones `_evidence_diagnostics_now` hands build_evidence_diagnostics) and given to the runner, which assesses the
-    # terminal reduction's evidence before dispatching it. It rides `_plan_run_kwargs`, so the continuation
-    # fallback re-run below gets the same one. With NX_ANSWER_COVERAGE off (on by default since nexus-jypmj.17) none
+    # terminal reduction's evidence before dispatching it. It rides `_plan_run_kwargs`. With NX_ANSWER_COVERAGE off (on by default since nexus-jypmj.17) none
     # is passed: every run is then unassessed and this call is what it was before Phase 3. The single_query fast path
     # never gets here (no reduction).
     from nexus.plans.switches import (  # noqa: PLC0415 — deferred; matches this module's convention
@@ -15863,7 +15862,7 @@ async def nx_answer(
     # this block entirely and reaches Step 5 exactly as before.
     # RDR-232 Phase 3 (nexus-jypmj.3.2): a coverage boundary that skipped generation (nothing covered, even after
     # its one repair) leaves a COMPLETE run -- the cut did not fire -- so there is nothing to hand off and no
-    # fallback re-run. ``isinstance`` rather than ``getattr``: a MagicMock result has a truthy ``coverage``.
+    # continuation-unavailable disclosure. ``isinstance`` rather than ``getattr``: a MagicMock result has a truthy ``coverage``.
     from nexus.plans.coverage_ledger import CoverageResult as _CoverageResult  # noqa: PLC0415 — deferred; matches this module's convention
     from nexus.plans.repair_stream import RepairSupplement as _RepairSupplement, supplement_scope  # noqa: PLC0415 — as above
 
@@ -16145,7 +16144,7 @@ async def nx_answer(
     # decided the state before generation; what generation returned decides whether a usable answer exists, and
     # this verdict is the one place the result's answer_shape, the plan counter outcome, the no-grow flag and the
     # final coverage state come from. `unassessed` (no boundary, the switch off, an assessor outage) is today's
-    # behaviour unchanged. `result` is read here, after any continuation fallback re-run replaced it.
+    # behaviour unchanged. `result` is read here.
     _verdict_coverage = getattr(result, "coverage", None)
     _verdict_coverage = _verdict_coverage if isinstance(_verdict_coverage, _CoverageResult) else None
     _verdict = _decide_outcome(_verdict_coverage, _classify_answer_shape(final_text))

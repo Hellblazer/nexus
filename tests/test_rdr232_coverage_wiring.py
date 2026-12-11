@@ -273,17 +273,16 @@ class TestBoundaryWiring:
         assert len(warned) == 1 and warned[0]["read_as"] == "off"
 
     @pytest.mark.asyncio
-    async def test_the_continuation_fallback_run_gets_the_boundary_too(self) -> None:
-        """Both plan_run calls of a continuation call (the prefix-only run and the fallback re-run) are handed the
-        boundary; only the first is cut."""
+    async def test_the_continuation_prefix_run_gets_the_boundary_and_nothing_reruns(self) -> None:
+        """nexus-z1d0l.4.2: a continuation call makes ONE plan_run call (the prefix-only run, cut, handed the boundary).
+        When no envelope comes out the plan is not run again; the caller is told why."""
         multi = _make_match(plan_id=7, confidence=0.9, plan_json=json.dumps({"steps": [
             {"tool": "search", "args": {"query": "$intent", "corpus": "knowledge"}},
             {"tool": "extract", "args": {"inputs": "$step1.ids", "fields": "x"}},
         ]}))
         prefix = PlanResult(steps=[{"ids": ["a"], "tumblers": ["1.1"], "collections": ["knowledge"],
                                     "chunk_text_hash": ["h"], "chunk_collections": ["knowledge"], "distances": [0.1]}])
-        full = PlanResult(steps=[prefix.steps[0], {"text": "the final answer"}])
-        results = iter([prefix, full])
+        results = iter([prefix])
         calls: list[dict[str, Any]] = []
 
         async def fake_plan_run(m: Any, b: Any, **kw: Any) -> PlanResult:  # noqa: ARG001
@@ -305,24 +304,23 @@ class TestBoundaryWiring:
              patch("nexus.mcp_infra.get_t1_plan_cache", return_value=None):
             t2_ctx.return_value.__enter__.return_value = db
             out = await nx_answer(question=QUESTION, continuation=True, structured=True)
-        assert len(calls) == 2, "the prefix-only run, then the fallback re-run"
-        assert "continuation_cut_at_step" in calls[0] and "continuation_cut_at_step" not in calls[1]
+        assert len(calls) == 1, "the prefix-only run; nothing reruns the plan"
+        assert "continuation_cut_at_step" in calls[0]
         assert isinstance(calls[0]["coverage_boundary"], CoverageBoundary)
-        assert calls[1]["coverage_boundary"] is calls[0]["coverage_boundary"]
-        assert out["final_text"].endswith("the final answer")
+        assert out["final_text"].startswith("[non-answer: error]")
+        assert "continuation envelope could not be assembled" in out["final_text"]
 
     def test_census_every_plan_run_call_in_nx_answer_is_fed_the_boundary_kwargs(self) -> None:
-        """The two call sites (the run and the continuation fallback) both spread a kwargs dict that
-        ``coverage_boundary`` is put into, so a third call added later without the dict is caught here."""
+        """The one call site spreads a kwargs dict that ``coverage_boundary`` is put into, so a second call added
+        later without the dict is caught here. (nexus-z1d0l.4.2 removed the continuation fallback's rerun.)"""
         tree = ast.parse(CORE_PY.read_text(encoding="utf-8"))
         fn = next(n for n in ast.walk(tree) if isinstance(n, ast.AsyncFunctionDef) and n.name == "nx_answer")
         sites = [c for c in ast.walk(fn) if isinstance(c, ast.Call) and isinstance(c.func, ast.Name) and c.func.id == "_plan_run_recorded"]
-        assert len(sites) == 2, "the run and the continuation fallback are the only plan_run call sites"
+        assert len(sites) == 1, "the run is the only plan_run call site; the continuation fallback no longer reruns it"
         spreads = {ast.unparse(k.value) for c in sites for k in c.keywords if k.arg is None}
-        assert spreads == {"_plan_run_kwargs", "_continuation_fallback_kwargs"}
+        assert spreads == {"_plan_run_kwargs"}
         src = ast.unparse(fn)
         assert "_plan_run_kwargs['coverage_boundary']" in src
-        assert "_continuation_fallback_kwargs = dict(_plan_run_kwargs)" in src
 
     @pytest.mark.asyncio
     async def test_the_single_query_fast_path_has_no_reduction_so_no_boundary_and_state_none(self) -> None:

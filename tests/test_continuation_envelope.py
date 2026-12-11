@@ -786,13 +786,13 @@ class TestSizeCapFallback:
 
 # ── Fallback cost-flag observability (coordinator fold, 2026-09-01) ────────
 #
-# CR-Important-1 / critic-F1 (T2 [23951]/[23952]): a fallback re-run
-# re-executes the WHOLE prefix, including any already-dispatched, real
-# LLM operator step an interleaved plan's prefix can contain, paying
-# for it twice. Not fixed (resume-from-prefix is Phase 2), but every
-# fallback-decision structlog event must carry `fallback_may_redispatch`
-# / `fallback_redispatch_step_count` so a contaminated run is
-# observable post-hoc.
+# CR-Important-1 / critic-F1 (T2 [23951]/[23952]): the fallback used to
+# re-run the WHOLE prefix, paying twice for any real LLM operator step an
+# interleaved plan's prefix contains. nexus-z1d0l.4.2 removed the rerun
+# (nx_answer discloses the failure instead); every fallback-decision
+# structlog event still carries `fallback_may_redispatch` /
+# `fallback_redispatch_step_count`, now naming the paid prefix steps the
+# failed hand-off leaves on the books.
 
 
 class TestFallbackCostFlag:

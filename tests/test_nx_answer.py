@@ -5269,8 +5269,8 @@ class TestContinuationGoLive:
         # RDR-232 Phase 3 (nexus-jypmj.3.3): with the coverage check on (NX_ANSWER_COVERAGE=1; the suite pins it off)
         # nx_answer hands the runner a coverage boundary, which assesses the terminal step's input before the cut. The
         # summarize step's literal `content` is evidence it can read, so the prefix-only run made one assessment call
-        # (the unit-test guard refuses the live model, so it failed) and that call is a second billable record the
-        # fallback re-run pays for again. With the default (off) there is the extract step alone.
+        # (the unit-test guard refuses the live model, so it failed) and that call is a second billable record in the
+        # prefix. With the default (off) there is the extract step alone.
         assert events[0]["fallback_redispatch_step_count"] == redispatched_steps, (
             "the extract step" + (" plus the coverage assessment call" if coverage_on else "")
         )
@@ -5462,7 +5462,7 @@ class TestContinuationGoLiveMidPrefixFailure:
     async def test_prefix_step_raising_never_hands_off(self):
         """A genuine (non-OperatorError) exception from a prefix step
         must surface as the normal plan-execution error -- never a
-        handoff, never a fallback re-run (the exception propagates out
+        handoff, never a rerun (the exception propagates out
         of the ONE plan_run call nx_answer made; there is no result to
         assemble an envelope from)."""
         from nexus.mcp import core as mcp_core
