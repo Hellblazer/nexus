@@ -333,7 +333,7 @@ class Rdr229P41Step5LabelReuseGuardIntegrationTest {
                     waited = DSL.using(probe, org.jooq.SQLDialect.POSTGRES).fetchExists(DSL.selectOne().from(DSL.table(DSL.name("pg_catalog", "pg_stat_activity")))
                         .where(DSL.field(DSL.name("wait_event_type"), String.class).eq("Lock"))
                         .and(DSL.field(DSL.name("state"), String.class).eq("active"))
-                        .and(DSL.field(DSL.name("query"), String.class).likeIgnoreCase("%catalog_collections%for update%")));
+                        .and(DSL.field(DSL.name("query"), String.class).likeIgnoreCase("%catalog_collections%")   // the tail (FOR UPDATE) is past pg_stat_activity's 1024-byte query text));
                 }
                 if (!waited) Thread.sleep(100);
             }
