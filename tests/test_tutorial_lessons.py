@@ -506,23 +506,71 @@ def test_the_skill_states_the_team_lesson_rule_the_helper_applies() -> None:
         assert phrase in section, f"SKILL.md Team Lessons does not say: {phrase!r}"
 
 
+def _step_b(text: str) -> str:
+    return next(line for line in text.splitlines() if line.startswith("(b) "))
+
+
+#: The guards on the one start step (b) may make, in the order the text must give them, then the start itself and what follows it.
+_STEP_B_GUARDS: tuple[str, ...] = (
+    "`T3 mode: local`",  # the local discriminator doctor prints (health.py; cloud prints `T3 mode: cloud`)
+    "counts as managed cloud, as in (c), so no start",  # an unreadable mode means no start, as step (c) reads it
+    "every ✗ row is a service-down row",  # a ⚠ row, or any other failing row, is not enough
+    "only because of that",  # Schema migrations / RLS count only when the service is down
+    "⚠ rows do not count",
+)
+_STEP_B_AFTER: tuple[str, ...] = (
+    "keeps running",  # the learner is told the tutorial started their service
+    "`nx daemon service start` once",
+    "`cleanup` and `reset` start it too",
+    "`nx doctor` again",
+    "the second result is final",
+    "show its error output",
+    "`/conexus:setup` when the box was never set up",
+    "or if ✗ rows remain after the second run, show those rows and stop",
+    "`cleanup` and `reset`, warn and go on",
+)
+
+
+def _step_b_problems(step_b: str) -> list[str]:
+    """What the pinned wording of step (b) lacks; the guards must all come before the start command."""
+    problems = [f"missing {p!r}" for p in (*_STEP_B_GUARDS, *_STEP_B_AFTER) if p not in step_b]
+    start = step_b.find("`nx daemon service start`")
+    if start == -1:
+        return problems
+    problems += [f"{g!r} does not come before the start" for g in _STEP_B_GUARDS if g in step_b and step_b.index(g) > start]
+    return problems
+
+
 def test_loop_step_b_starts_a_stopped_service_and_reruns_doctor_before_stopping() -> None:
     """A local install whose service is merely stopped makes `nx doctor` exit 2; step (b) starts it once and re-checks
     instead of dead-ending before lesson 1 (or the RDR track's 1a) can teach the start (nexus-c3y18, finding F9)."""
-    text = _SKILL.read_text(encoding="utf-8")
-    step_b = next(line for line in text.splitlines() if line.startswith("(b) "))
-    for phrase in (
-        "Vector service",
-        "Storage service health",
-        "`nx daemon service start`",
-        "once",
-        "`nx doctor` again",
-        "second result",
-        "show the failing rows and stop",
-        "warn and go on",
-    ):
-        assert phrase in step_b, f"SKILL.md loop step (b) does not say: {phrase!r}"
-    assert step_b.index("`nx daemon service start`") < step_b.index("show the failing rows and stop")
+    step_b = _step_b(_SKILL.read_text(encoding="utf-8"))
+    assert _step_b_problems(step_b) == []
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        pytest.param("every ✗ row", "any ✗ row", id="any-row"),
+        pytest.param("`T3 mode: local`", "a local install", id="no-local-discriminator"),
+        pytest.param(", so no start", "", id="unreadable-mode-silent"),
+        pytest.param("counts as managed cloud", "is left to chance", id="unreadable-mode-rule-dropped"),
+        pytest.param("only because of that", "because of that", id="only-dropped"),
+        pytest.param(" (⚠ rows do not count)", "", id="warn-rows-counted"),
+        pytest.param("On exit 1 or 2, ", "On exit 1 or 2, run `nx daemon service start` once; ", id="start-before-condition"),
+        pytest.param("service start` once", "service start`", id="once-dropped"),
+        pytest.param("keeps running", "stays", id="no-notice"),
+        pytest.param("show its error output", "show doctor's rows", id="start-error-hidden"),
+        pytest.param("`/conexus:setup` when the box was never set up", "the docs", id="no-setup-offer"),
+        pytest.param("or if ✗ rows remain after the second run, ", "", id="second-run-stop-dropped"),
+        pytest.param("`cleanup` and `reset` start it too", "`cleanup` does not", id="cleanup-start-unsaid"),
+    ],
+)
+def test_loop_step_b_pins_fail_on_a_weakened_copy(old: str, new: str) -> None:
+    """Each guard in step (b) is pinned: a copy of the text with it weakened must fail the pin, not pass it."""
+    step_b = _step_b(_SKILL.read_text(encoding="utf-8"))
+    assert old in step_b, f"the weakening targets text step (b) no longer has: {old!r}"
+    assert _step_b_problems(step_b.replace(old, new, 1)) != []
 
 
 def _lesson_eight_listing_code() -> str:

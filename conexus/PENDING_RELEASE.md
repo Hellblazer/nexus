@@ -57,6 +57,6 @@ ONE PATH PER BULLET, on the bullet's FIRST line.
 - `conexus/skills/catalog/SKILL.md`: `implements-heuristic` is described as a legacy type that no current code writes, and existing edges remain (prompt audit 2026-12-09)
 - `conexus/skills/orchestration/SKILL.md`: incident ids and dates removed from the false-loss, VERIFY, debugger and ratchet passages; the rules are unchanged (prompt audit 2026-12-09)
 - `conexus/hooks/scripts/routing/_lib.py`: the routing poster opens through its bearer opener and no longer calls `install_opener`. No change for users (the poster runs in a one-shot child); an in-process post in tests no longer leaves urllib's process-wide opener refusing redirects (binary-download fallback 302 leak, 2026-12-10)
-- `conexus/skills/tutorial/SKILL.md`: loop step (b) starts a stopped local service with `nx daemon service start` once and re-runs `nx doctor`, instead of stopping on a service-down doctor failure before any lesson can teach the start (nexus-c3y18)
+- `conexus/skills/tutorial/SKILL.md`: loop step (b) starts a stopped local service with `nx daemon service start` once and re-runs `nx doctor` when doctor prints `T3 mode: local` and every ✗ row is a service-down row, instead of stopping before any lesson can teach the start; any other failure still stops (nexus-c3y18)
 
 ## Deferred to the next client release
