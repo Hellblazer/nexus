@@ -395,6 +395,7 @@ class AspectExtractionWorker:
             document_gone=self._document_gone,
             document_sensitive=self._document_sensitive,
             collection_id_for=registry_collection_id,
+            should_stop=self._stop_event.is_set,
             **(tuple_options or {}),
         )
 

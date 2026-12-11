@@ -40,6 +40,10 @@ from tests._settle import settle
 
 pytestmark = pytest.mark.usefixtures("named_collection_rows")  # RDR-229 P2.9: prefix-named fixtures get a catalog row
 
+#: Outer bound on waiting for a worker thread to exit. A hang guard, not a
+#: latency claim: the wait ends when the thread does.
+_HANG_GUARD_S: float = 60.0
+
 
 # hygiene-001-1 (nexus-tk070.p6a follow-on): aspect_extraction_queue.doc_id
 # now carries a REAL FK to catalog_documents(tenant_id, tumbler) via the
@@ -277,7 +281,13 @@ class TestStopSignal:
     def test_stop_claiming_on_running_worker_causes_exit(
         self, queue_path: Path, locks_dir: Path
     ) -> None:
-        """After stop_claiming() on a running worker, the thread exits promptly."""
+        """After stop_claiming() on a running worker, the thread exits.
+
+        The signal is the thread's own exit. How long that takes is not a
+        contract: a parked ``in`` is an HTTP request the worker cannot cancel,
+        so the exit waits for the claim visit in flight (up to ``park_timeout_s``
+        plus the engine's answer under load). The join bound is a hang guard.
+        """
         import nexus.mcp_infra as infra_mod
         from nexus.aspect_worker import AspectExtractionWorker
 
@@ -285,8 +295,8 @@ class TestStopSignal:
         infra_mod.t2_ctx = lambda: T2Database(queue_path)
 
         try:
-            # A 1 s park (not the 25 s default): the loop exits once its parked
-            # ``in`` returns, so the stop is seen inside the join window below.
+            # A 1 s park (not the 25 s default): the loop exits once the visit
+            # in flight returns, so the join below ends in about a second.
             worker = AspectExtractionWorker(
                 poll_interval=0.05, tuple_options={"park_timeout_s": 1},
             )
@@ -295,13 +305,12 @@ class TestStopSignal:
 
             worker.stop_claiming()
 
-            # The thread exits once its park returns (at most park_timeout_s).
             thread = worker._thread
-            if thread is not None:
-                thread.join(timeout=3.0)
-                assert not thread.is_alive(), (
-                    "worker thread should have exited after stop_claiming()"
-                )
+            assert thread is not None
+            thread.join(timeout=_HANG_GUARD_S)
+            assert not thread.is_alive(), (
+                "worker thread should have exited after stop_claiming()"
+            )
         finally:
             infra_mod.t2_ctx = original_t2_ctx
 
@@ -311,6 +320,43 @@ class TestStopSignal:
         worker = AspectExtractionWorker(poll_interval=0.05)
         worker.stop_claiming()
         worker.stop_claiming()  # second call must not raise
+
+    def test_a_stop_seen_mid_visit_ends_the_claim_visit_before_the_park(
+        self, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """A parked ``in`` cannot be cancelled, so a worker told to stop mid-visit
+        must not begin one: the remaining slots are not visited and the thread
+        exits without parking. Ordered by the fake, not by a clock: the first
+        slot's ``inp`` is the point where the stop arrives."""
+        from nexus.aspect_worker import AspectExtractionWorker
+
+        class _Store:
+            def __init__(self) -> None:
+                self.inp_calls = 0
+                self.in_calls = 0
+
+            def inp(self, *_a, **_k):
+                self.inp_calls += 1
+                worker.stop_claiming()
+                return None
+
+            def in_(self, *_a, **_k):
+                self.in_calls += 1  # a real one would park here
+                return None
+
+        store = _Store()
+        monkeypatch.setattr(
+            AspectExtractionWorker, "_tuples_call", staticmethod(lambda fn: fn(store)),
+        )
+        worker = AspectExtractionWorker(poll_interval=0.05)
+        worker.start()
+        thread = worker._thread
+        assert thread is not None
+        thread.join(timeout=_HANG_GUARD_S)
+
+        assert not thread.is_alive(), "the worker thread must exit once the stop is seen"
+        assert store.inp_calls == 1, f"no slot is visited after the stop: {store.inp_calls}"
+        assert store.in_calls == 0, "the park must not begin after the stop"
 
 
 # -- drain() ------------------------------------------------------------------
@@ -422,14 +468,21 @@ class TestDrain:
 @pytest.mark.t2_tenant
 class TestWorkerDrainIntegration:
     def test_drain_worker_stops_worker_and_waits(
-        self, queue_path: Path, locks_dir: Path
+        self, queue_path: Path, locks_dir: Path, monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         """drain_worker() stops the singleton worker and waits for queue empty."""
+        import nexus.aspect_worker as worker_mod
         import nexus.mcp_infra as infra_mod
-        from nexus.aspect_worker import drain_worker, ensure_worker_started
+        from nexus.aspect_worker import AspectExtractionWorker, drain_worker, ensure_worker_started
 
         original_t2_ctx = infra_mod.t2_ctx
         infra_mod.t2_ctx = lambda: T2Database(queue_path)
+        # A 1 s park, installed as the singleton. At the 25 s default the idle
+        # worker sits in a parked ``in`` that cannot be cancelled, drain's 2 s
+        # join times out, and this test's teardown (``stop()``) then waits out
+        # the rest of the park: about 23 s of a test that asserts nothing about it.
+        worker = AspectExtractionWorker(poll_interval=0.05, tuple_options={"park_timeout_s": 1})
+        monkeypatch.setattr(worker_mod, "_worker", worker)
 
         try:
             worker = ensure_worker_started(poll_interval=0.05, _locks_dir=locks_dir)
@@ -448,7 +501,7 @@ class TestWorkerDrainIntegration:
         """After drain, calling start() re-arms the worker to process new rows.
 
         The restarted worker must claim and process the enqueued ``aspects``
-        task within the 3 s window below.
+        task; the wait below ends when it has (its bound is a hang guard).
 
         SG-1 fix (nexus-1091): a real verification that the enqueued task was
         claimed and acked (no live task left) within a polling window.
@@ -485,6 +538,10 @@ class TestWorkerDrainIntegration:
             ensure_worker_started(poll_interval=0.05, _locks_dir=locks_dir)
             drain_worker(queue_path=queue_path, timeout=5.0, _locks_dir=locks_dir)
             assert not worker.is_running()
+            # drain joins for 2 s and records a thread still in its last claim
+            # visit; start() is refused beside a recorded thread. Wait for that
+            # thread's exit through the worker's own stop (already signalled).
+            assert worker.stop(timeout=_HANG_GUARD_S), "the drained thread must exit"
 
             # Restart -- must clear the stop signal
             worker.start()
@@ -500,7 +557,7 @@ class TestWorkerDrainIntegration:
             # The restarted worker claims and acks the new row: the aspects
             # census reaches no live task (available + claimed).
             settle(
-                _aspects_live, 3.0, interval=0.05,
+                _aspects_live, _HANG_GUARD_S, interval=0.05,
                 what="the restarted worker's claim of the new row (live aspects tasks):",
             )
         finally:
@@ -528,7 +585,7 @@ class TestWorkerDrainIntegration:
         infra_mod.t2_ctx = lambda: T2Database(queue_path)
 
         try:
-            # 1 s park, as in the stop test above: the thread exits within the join.
+            # 1 s park, as in the stop test above.
             worker = AspectExtractionWorker(
                 poll_interval=0.05, tuple_options={"park_timeout_s": 1},
             )
@@ -538,10 +595,11 @@ class TestWorkerDrainIntegration:
             worker.stop_claiming()
             assert worker.is_claiming_stopped()
 
-            # Wait for thread to exit (at most one park_timeout_s)
+            # Wait for the thread's exit: start() below is a no-op beside a live thread.
             thread = worker._thread
-            if thread is not None:
-                thread.join(timeout=3.0)
+            assert thread is not None
+            thread.join(timeout=_HANG_GUARD_S)
+            assert not thread.is_alive(), "the stopped thread must exit before the restart"
 
             # Restart: start() clears _stop_event and spawns a new thread
             worker.start()
