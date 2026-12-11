@@ -206,11 +206,11 @@ class TenantExportRegistryParityP41Test {
      * P41-C: on the store the drop move's REAL {@code on_complete} leaves, every entry keys on the key the live table has: the chunk family's
      * name key is gone with its column, and {@link TenantExport#keyedFor} reads the id key in its place ({@code chunks}: the id UNIQUE with every
      * column guaranteed, no primary key; {@code chunk_orphaned_at}: the primary key the move adds). The booted schema (before the drop) is judged
-     * by the name key, as it always was, except that the registry is read on its declared id key there too (RDR-229 Q5). The tables read on a live UNIQUE and not on the
-     * primary key are pinned: the chunk family's {@code chunks} only.
+     * by the name key, as it always was, except that the registry is read on its declared id key there too (RDR-229 Q5). This store has not run step 5, so the registry's primary
+     * key is still the name and the tables read on a live UNIQUE are pinned: the registry and {@code chunks}.
      */
     @Test
-    void onTheStoreTheRealDropMoveLeavesTheChunkFamilyKeysOnItsIdColumnsAndEveryEntryMatchesItsLiveKey() throws Exception {
+    void onTheStoreTheRealDropMoveLeavesTheChunkFamilyKeysOnItsIdColumnsAndEveryEntryIsKeyedOnItsLivePrimaryKeyOrIdUnique() throws Exception {
         PostgreSQLContainer<?> dropped = BootedSchema.startContainer();
         try (Connection su = dropped.createConnection("")) {
             Rdr229PostDropSchemaFixture.bootPreDropStore(su);
@@ -231,7 +231,7 @@ class TenantExportRegistryParityP41Test {
             assertThat(keyed.get("catalog_document_chunks")).as("the manifest's key never named the collection")
                 .containsExactly("tenant_id", "doc_id", "position");
             assertThat(primaryKeyMismatches(post, TenantExport.TABLES)).as("every entry's effective key is the live one").isEmpty();
-            assertThat(TenantExportRegistryParityTest.uniqueStandIns(post, TenantExport.TABLES)).as("the tables read on a live UNIQUE, not the primary key").containsOnlyKeys("chunks");
+            assertThat(TenantExportRegistryParityTest.uniqueStandIns(post, TenantExport.TABLES)).as("the tables read on a live UNIQUE, not the primary key").containsOnlyKeys("catalog_collections", "chunks");
             // the declared (name) key on its own names a column this shape does not have: the keyed read is what makes it right
             assertThat(TenantExport.exportable("chunks").orElseThrow().primaryKey()).extracting(Column::name)
                 .anySatisfy(n -> assertThat(post.get("chunks").columns()).as("declared key column %s", n).doesNotContainKey(n));

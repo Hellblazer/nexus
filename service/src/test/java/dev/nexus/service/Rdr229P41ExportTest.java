@@ -9,6 +9,7 @@ import dev.nexus.service.datamove.Rdr229PostDropSchemaFixture.Shape;
 import dev.nexus.service.db.CollectionIds;
 import dev.nexus.service.db.TenantExport;
 import dev.nexus.service.db.TenantExportKeys;
+import dev.nexus.service.db.TenantExportParityBridge;
 import dev.nexus.service.db.TenantExportReads;
 import dev.nexus.service.db.TenantExportSessions;
 import org.jooq.DSLContext;
@@ -171,14 +172,11 @@ class Rdr229P41ExportTest {
             });
             assertThat(ids.get(0)).isLessThan(ids.get(1));
             var declared = TenantExport.exportable("catalog_collections").orElseThrow();
-            boolean hasSupersededBy = env.<Boolean>su(ctx -> ctx.fetchExists(DSL.select().from(DSL.table(DSL.name("information_schema", "columns")))
-                .where(DSL.field(DSL.name("table_schema")).eq("nexus"), DSL.field(DSL.name("table_name")).eq("catalog_collections"),
-                    DSL.field(DSL.name("column_name")).eq("superseded_by"))));
+            boolean hasSupersededBy = env.<Boolean>su(ctx -> PgCatalogProbes.columnExists(ctx, "nexus", "catalog_collections", "superseded_by"));
             assertThat(hasSupersededBy).as("non-vacuity: this store still has superseded_by, so step 5 has not run").isTrue();
-            List<String> constraints = env.su(ctx -> ctx.fetch("select pg_get_constraintdef(oid) from pg_constraint where conrelid = 'nexus.catalog_collections'::regclass and contype in ('p', 'u')")
-                .getValues(0, String.class));
-            assertThat(constraints).as("non-vacuity: the primary key is still the name and the id a UNIQUE beside the tenant")
-                .contains("PRIMARY KEY (tenant_id, name)", "UNIQUE (tenant_id, collection_id)");
+            List<List<String>> keys = env.su(ctx -> TenantExportParityBridge.liveKeys(ctx, "catalog_collections"));
+            assertThat(keys.get(0)).as("non-vacuity: the primary key is still the name").containsExactly("tenant_id", "name");
+            assertThat(keys.subList(1, keys.size())).as("and the id a UNIQUE beside the tenant").contains(List.of("tenant_id", "collection_id"));
             var config = TenantExportSessions.Config.defaults().withLockTimeoutMs(300).withSweepInterval(Duration.ofHours(1));
             try (var sessions = new TenantExportSessions(env.ds, config, Clock.systemUTC())) {
                 var opened = sessions.open(t);
