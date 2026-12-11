@@ -499,7 +499,7 @@ class AspectExtractionWorker:
         record, so a repeated stop re-joins it and answers ``False`` until
         it has actually exited.
         """
-        alive = self._stop_and_join(timeout)
+        alive = self.stop_and_join(timeout)
         if alive:
             _log.warning(
                 "aspect_worker_stop_timeout",
@@ -508,7 +508,7 @@ class AspectExtractionWorker:
             return False
         return True
 
-    def _stop_and_join(self, timeout: float) -> list[threading.Thread]:
+    def stop_and_join(self, timeout: float) -> list[threading.Thread]:
         """Signal the stop, join every thread a stop owes a join and return those still alive.
 
         The one place a worker thread is waited for: :meth:`stop` and ``drain_worker`` both call

@@ -169,7 +169,7 @@ def drain_worker(
         ``start()`` right after is not refused. A thread that outlives the join stays
         on the worker's record, so a later ``start()`` refuses beside it (nexus-22out).
         """
-        for thread in w._stop_and_join(_DRAIN_JOIN_S):
+        for thread in w.stop_and_join(_DRAIN_JOIN_S):
             _log.warning(
                 "drain_worker_thread_join_timeout",
                 thread_id=thread.ident,
