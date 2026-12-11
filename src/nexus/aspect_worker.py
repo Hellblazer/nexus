@@ -687,7 +687,7 @@ class AspectExtractionWorker:
             claims, failed = side.claim_batch(park=True)
             if failed:
                 self._note_engine_failure()
-            elif side.made_request:
+            elif not side.stopped_before_request:
                 # A visit a stop ended before its first request is no evidence about the engine.
                 self._note_engine_contact()
             parked = side.supported() and not failed and not claims

@@ -230,7 +230,7 @@ def test_the_drain_loop_pauses_after_an_all_handback_batch_instead_of_re_claimin
 
     class Side:
         parked = False
-        made_request = True
+        stopped_before_request = False
 
         def supported(self) -> bool:
             return True

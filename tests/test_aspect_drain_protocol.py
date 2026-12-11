@@ -383,11 +383,11 @@ class TestStopSignal:
         worker.stop_claiming()
 
         assert side.claim_batch(park=True) == ([], False)
-        assert store.calls == [] and side.made_request is False
+        assert store.calls == [] and side.stopped_before_request is True
 
         worker._stop_event.clear()
         side.claim_batch(park=False)
-        assert side.made_request is True and store.calls
+        assert side.stopped_before_request is False and store.calls
 
     @pytest.mark.parametrize("answered", [True, False])
     def test_the_host_hears_the_engine_answered_only_after_a_request(
@@ -402,7 +402,7 @@ class TestStopSignal:
 
         def _visit(*, park: bool):
             worker.stop_claiming()
-            side.made_request = answered
+            side.stopped_before_request = not answered
             return [], False
 
         monkeypatch.setattr(side, "claim_batch", _visit)
