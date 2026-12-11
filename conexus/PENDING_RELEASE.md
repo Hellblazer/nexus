@@ -50,6 +50,10 @@ ONE PATH PER BULLET, on the bullet's FIRST line.
 - `conexus/agents/developer.md`: the caller owns close behind the stacked-review gate, and the agent commits only when its brief says to; the Monitor bullet loses its incident date (prompt audit 2026-12-09)
 - `conexus/agents/strategic-planner.md`: an incident date becomes "In one observed run" in the round-count passage; the rule is unchanged (prompt audit 2026-12-09)
 - `conexus/commands/continuation.md`: the example handoff path is a generic placeholder (prompt audit 2026-12-09)
+- `conexus/hooks/scripts/_audience.py`: reads the `session_state_post` user setting, default off; the Windows profile lookup moves to `_audience_profile.py` (nexus-9hs8z.6)
+- `conexus/hooks/scripts/_audience_profile.py`: new; the Windows profile-directory lookup moved out of `_audience.py` and imported lazily (nexus-9hs8z.6)
+- `conexus/hooks/scripts/_endpoint_resolve.py`: `pinned_endpoint` takes the account's config directory from its caller and a `lease_margin`, so the session-state helper resolves its endpoint and credential as the telemetry senders do (nexus-9hs8z.12)
+- `conexus/hooks/scripts/session_state_post.py`: new; the detached helper that posts a session's state to `session/state` with replace and bounded retries, its endpoint pinned to the account config; inert until the `session_state_post` setting is on (nexus-9hs8z.7, nexus-9hs8z.12)
 - `conexus/skills/catalog/SKILL.md`: `implements-heuristic` is described as a legacy type that no current code writes, and existing edges remain (prompt audit 2026-12-09)
 - `conexus/skills/orchestration/SKILL.md`: incident ids and dates removed from the false-loss, VERIFY, debugger and ratchet passages; the rules are unchanged (prompt audit 2026-12-09)
 
