@@ -226,7 +226,10 @@ def configure_logging(
         ``storage_service``: stderr + RotatingFileHandler
         at ``<config_dir>/logs/<mode>.log``, INFO default. Lifecycle
         events, tool dispatches, and structured warnings now land in the
-        log file.
+        log file. ``hook`` writes only WARNING and above to stderr (INFO
+        stays in the file) unless ``NEXUS_LOG_LEVEL`` is set: a runner that
+        merges a hook's streams would otherwise hand the INFO lines to the
+        model as context.
 
     *config_dir* overrides the log directory root (default:
     ``NEXUS_CONFIG_DIR`` env or ``~/.config/nexus``). A supervised daemon
@@ -243,6 +246,15 @@ def configure_logging(
     # handlers so re-invocation (e.g. server hot-restart) does not stack
     # duplicates.
     logging.basicConfig(level=level, format="%(message)s", stream=sys.stderr, force=True)
+
+    # A hook's stderr is not a private channel: a runner that reads both streams as one (an eval, a harness that
+    # merges them) hands the lines to the model as context. A hook's INFO events (a client's retry, a re-resolve)
+    # go to ``hook.log`` only; stderr keeps WARNING and above. ``NEXUS_LOG_LEVEL`` is the operator's explicit ask
+    # for the lines and is honoured. Found in the RDR-facts eval, 2026-12-10.
+    if mode == "hook" and not os.environ.get("NEXUS_LOG_LEVEL", "").strip():
+        for h in logging.getLogger().handlers:
+            if type(h) is logging.StreamHandler:
+                h.setLevel(max(level, logging.WARNING))
 
     # Suppress noisy HTTP / telemetry wire-trace loggers even in verbose
     # mode. These produce so much output at DEBUG that the signal in

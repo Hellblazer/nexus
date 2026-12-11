@@ -1,0 +1,3 @@
+### Fixed
+
+- **A hook no longer writes INFO log lines to stderr, so an unreachable engine stops putting `refreshable_http_store.retry` lines into the model's context.** `configure_logging(mode="hook")` sent every INFO event to stderr as well as to `hook.log`. With the service endpoint configured and nothing listening, the SessionStart `session-context` verb printed the client's retry and re-resolve lines beside its own `WARNING: T2 memory unreachable` line, and a model reading them took them as extra evidence that T2 was down (found in the RDR-facts eval, 2026-12-10). Hook mode now keeps INFO in `hook.log` and writes WARNING and above to stderr; `NEXUS_LOG_LEVEL` still opens stderr for a debugging run.
