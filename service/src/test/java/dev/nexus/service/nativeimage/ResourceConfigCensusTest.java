@@ -51,6 +51,7 @@ class ResourceConfigCensusTest {
             "db/vendor/dml_utils/PIN.manifest",
             // Documentation and empty-directory markers inside the vendored trees.
             "db/vendor/ddl_utils/changes/procedures/README.md",
+            "db/vendor/dml_utils/changes/procedures/README.md",
             "db/vendor/ddl_utils/changes/functions/README.md",
             "db/vendor/dml_utils/changes/functions/README.md",
             "db/vendor/ddl_utils/changes/procedures/ddl_utils/.gitkeep",

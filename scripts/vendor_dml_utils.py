@@ -6,6 +6,7 @@
     vendor_dml_utils.py --check --clone dml_utils=PATH  # also compare each manifest with the clone at its revision
     vendor_dml_utils.py --update                        # regenerate both libraries at the recorded pins
     vendor_dml_utils.py --update dml_utils=REV          # re-pin one library; REV may be abbreviated
+    vendor_dml_utils.py --update dml_utils=REV --baseline-break "<reason>"   # a re-pin that breaks the old baseline
 
 The engine carries both libraries' production changelogs under
 ``service/src/main/resources/db/vendor/<library>/`` (``db.changelog-master.xml``, ``changes/**``) with
@@ -28,6 +29,13 @@ that changeset is ``runOnChange`` (nexus-f3yqd.2.11): the engine applies both li
 validates each applied changeset's checksum, so an edited one fails that library's install on every install
 that applied the old pin, and nothing repairs it. A library change is a new changeset appended; the refusal
 names each edited or dropped changeset as ``<file>::<id>::<author>``.
+
+``--baseline-break <reason>`` is the named override for a re-pin that has to do that anyway (nexus-azcro: the
+library renumbered its baseline). It accepts the re-pin and appends one line to ``baseline-breaks.properties``
+beside ``pins.properties``: ``<library>.<old pin>=<new pin> <reason>``. The line is written only when the re-pin
+really edits or drops applied changesets, never for a clean one, and lines accumulate so an install at any
+earlier pin can be recognised. The engine's installer reads the file to tell an install of a broken-away
+baseline from one it can walk forward; ``--check`` holds the file to its format.
 """
 
 from __future__ import annotations
@@ -47,10 +55,12 @@ from pathlib import Path
 VENDOR_RELDIR = "service/src/main/resources/db/vendor"
 MANIFEST_NAME = "PIN.manifest"
 PINS_NAME = "pins.properties"
+BREAKS_NAME = "baseline-breaks.properties"
 LICENSE_NAME = "LICENSE"
 
 _SHA = re.compile(r"^[0-9a-f]{40}$")
 _MANIFEST_FILE_LINE = re.compile(r"^([0-9a-f]{40}) (.+)$")
+_BREAK_LINE = re.compile(r"^([a-z_]+)\.([0-9a-f]{40})=([0-9a-f]{40}) (\S.*)$")
 
 
 @dataclass(frozen=True)
@@ -76,6 +86,15 @@ LIBRARIES: dict[str, Library] = {
 
 class VendorError(Exception):
     """A pin that cannot be resolved or read; nothing was written."""
+
+
+@dataclass(frozen=True)
+class Break:
+    """A re-pin from ``old`` to ``new`` that edited or dropped changesets ``old`` carried."""
+
+    old: str
+    new: str
+    reason: str
 
 
 @dataclass(frozen=True)
@@ -201,6 +220,30 @@ def _write_pins(path: Path, pins: dict[str, str]) -> None:
     path.write_text(header + "".join(f"{name}={sha}\n" for name, sha in sorted(pins.items())), encoding="utf-8")
 
 
+_BREAKS_HEADER = (
+    "# Re-pins that edited or dropped changesets the old pin carried; written by scripts/vendor_dml_utils.py --baseline-break.\n"
+    "# <library>.<old pin>=<new pin> <reason>. One line per break; an install at <old pin> cannot walk forward to <new pin>.\n"
+)
+
+
+def read_breaks(path: Path) -> dict[str, list[Break]]:
+    """The recorded baseline breaks per library, in file order. Raises VendorError on a line that is not one."""
+    out: dict[str, list[Break]] = {}
+    for n, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+        if not line.strip() or line.startswith("#"):
+            continue
+        m = _BREAK_LINE.match(line)
+        if m is None or m.group(1) not in LIBRARIES:
+            raise VendorError(f"{path}:{n}: not a baseline-break line (<library>.<old pin>=<new pin> <reason>): {line!r}")
+        out.setdefault(m.group(1), []).append(Break(m.group(2), m.group(3), m.group(4).strip()))
+    return out
+
+
+def _write_breaks(path: Path, breaks: dict[str, list[Break]]) -> None:
+    lines = [f"{name}.{b.old}={b.new} {b.reason}\n" for name in sorted(breaks) for b in breaks[name]]
+    path.write_text(_BREAKS_HEADER + "".join(lines), encoding="utf-8")
+
+
 # --------------------------------------------------------------------------- #
 # --update
 # --------------------------------------------------------------------------- #
@@ -267,11 +310,20 @@ def _read_vendored(directory: Path) -> dict[str, bytes]:
     return out
 
 
-def update(repo_root: Path, revisions: dict[str, str], clones: dict[str, Path] | None = None) -> dict[str, Manifest]:
+def update(
+    repo_root: Path,
+    revisions: dict[str, str],
+    clones: dict[str, Path] | None = None,
+    baseline_break: str | None = None,
+) -> dict[str, Manifest]:
     """Regenerate the named libraries at the given revisions; the others are left as they are.
 
-    Everything is read from the clones first, so a bad revision writes nothing."""
+    Everything is read from the clones first, so a bad revision writes nothing. *baseline_break* is the reason
+    that lets a re-pin edit or drop changesets the old pin carries; each library it really breaks gets a line in
+    ``baseline-breaks.properties``."""
     clones = clones or {}
+    if baseline_break is not None and (not baseline_break.strip() or "\n" in baseline_break or "\r" in baseline_break):
+        raise VendorError("--baseline-break needs a reason: one non-empty line naming why the old baseline cannot be kept")
     unknown = sorted(set(revisions) - set(LIBRARIES))
     if unknown:
         raise VendorError(f"unknown library {unknown[0]}; known: {', '.join(sorted(LIBRARIES))}")
@@ -291,17 +343,28 @@ def update(repo_root: Path, revisions: dict[str, str], clones: dict[str, Path] |
 
     vendor = repo_root / VENDOR_RELDIR
     edited: list[str] = []
+    broken: set[str] = set()
     for name, (_, contents) in planned.items():
-        edited += [f"{name}: {item}" for item in edited_applied_changesets(_read_vendored(vendor / name), contents)]
-    if edited:
+        found = edited_applied_changesets(_read_vendored(vendor / name), contents)
+        if found:
+            broken.add(name)
+        edited += [f"{name}: {item}" for item in found]
+    if edited and baseline_break is None:
         raise VendorError(
             "the re-pin edits or drops changesets the current pin already carries, which are not runOnChange; an install "
             "that applied them would fail Liquibase's checksum validation on every boot, or run a moved one again. Append "
-            "a new changeset upstream instead. Offending: " + "; ".join(edited)
+            "a new changeset upstream instead, or, if the old baseline cannot be kept, re-run with --baseline-break "
+            "<reason> and let the installer deal with installs of the old pin. Offending: " + "; ".join(edited)
         )
-    vendor.mkdir(parents=True, exist_ok=True)
     pins_path = vendor / PINS_NAME
     pins = read_pins(pins_path) if pins_path.is_file() else {}
+    breaks_path = vendor / BREAKS_NAME
+    breaks = read_breaks(breaks_path) if breaks_path.is_file() else {}
+    for name in sorted(broken):
+        old = pins.get(name) or _manifest_revision(vendor / name)
+        entry = Break(old, planned[name][0].revision, (baseline_break or "").strip())
+        breaks[name] = [b for b in breaks.get(name, []) if b.old != entry.old] + [entry]
+    vendor.mkdir(parents=True, exist_ok=True)
     # Stage every library beside its target, then swap: a write that fails leaves the old library whole.
     staged: dict[str, Path] = {}
     try:
@@ -323,10 +386,19 @@ def update(repo_root: Path, revisions: dict[str, str], clones: dict[str, Path] |
         for stage in staged.values():
             if stage.exists():
                 shutil.rmtree(stage, ignore_errors=True)
+    if broken:
+        tmp_breaks = vendor / f".{BREAKS_NAME}.staging"
+        _write_breaks(tmp_breaks, breaks)
+        os.replace(tmp_breaks, breaks_path)
     tmp_pins = vendor / f".{PINS_NAME}.staging"
     _write_pins(tmp_pins, pins)
     os.replace(tmp_pins, pins_path)
     return {name: m for name, (m, _) in planned.items()}
+
+
+def _manifest_revision(lib_dir: Path) -> str:
+    manifest = lib_dir / MANIFEST_NAME
+    return read_manifest(manifest).revision if manifest.is_file() else ""
 
 
 def _write_file(target: Path, data: bytes) -> None:
@@ -373,6 +445,12 @@ def check(repo_root: Path, clones: dict[str, Path] | None = None) -> list[str]:
         problems.append(f"{VENDOR_RELDIR}/{PINS_NAME} is missing (no pin to hold the vendored files to)")
     for name in sorted(LIBRARIES):
         problems += _check_library(vendor, name, pins, (clones or {}).get(name))
+    breaks_path = vendor / BREAKS_NAME
+    if breaks_path.is_file():
+        try:
+            read_breaks(breaks_path)
+        except VendorError as exc:
+            problems.append(str(exc))
     return problems
 
 
@@ -449,11 +527,20 @@ def main(argv: list[str] | None = None) -> int:
         metavar="LIB[=REV]",
         help="regenerate from a local clone; no argument re-reads both libraries at their recorded pins",
     )
+    parser.add_argument(
+        "--baseline-break",
+        metavar="REASON",
+        default=None,
+        help="with --update: accept a re-pin that edits or drops changesets the old pin carries, and record it "
+        f"in {BREAKS_NAME}",
+    )
     parser.add_argument("--clone", action="append", default=[], metavar="LIB=PATH", help="clone to read (default ~/git/<LIB>)")
     parser.add_argument("--repo-root", type=Path, default=Path(__file__).resolve().parent.parent)
     args = parser.parse_args(argv)
     clones = {n: Path(p).expanduser() for n, p in _parse_assignments(args.clone, "--clone").items()}
     root: Path = args.repo_root
+    if args.baseline_break is not None and args.check:
+        parser.error("--baseline-break goes with --update")
 
     if args.check:
         problems = check(root, clones=clones or None)
@@ -465,6 +552,11 @@ def main(argv: list[str] | None = None) -> int:
         for name in sorted(LIBRARIES):
             m = read_manifest(vendor / name / MANIFEST_NAME)
             sys.stdout.write(f"ok {name} {m.revision} {len(m.files)} files\n")
+        breaks_path = vendor / BREAKS_NAME
+        if breaks_path.is_file():
+            for name, items in sorted(read_breaks(breaks_path).items()):
+                for b in items:
+                    sys.stdout.write(f"ok baseline break {name} {b.old} -> {b.new}: {b.reason}\n")
         return 0
 
     requested: dict[str, str] = {}
@@ -483,7 +575,7 @@ def main(argv: list[str] | None = None) -> int:
             raise SystemExit(f"{name}: no recorded pin; pass {name}=<revision>")
         revisions[name] = rev
     try:
-        done = update(root, revisions, clones)
+        done = update(root, revisions, clones, baseline_break=args.baseline_break)
     except VendorError as exc:
         sys.stderr.write(f"FAIL {exc}\n")
         return 1
