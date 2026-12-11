@@ -567,6 +567,67 @@ public final class CollectionMint {
 
     // ── a registering row on a live tuple another collection holds ──────────────────────────────
 
+    /** {@code {name, content_type, owner_id, embedding_model, model_version}} of the live tuple an import row would take, or null for a tombstone or a quarantine row. */
+    private static String[] liveImportTuple(Map<String, Object> coll) {
+        if ("".equals(nne(CatalogRepository.s(coll, "superseded_by")))
+                && !"quarantine".equals(CollectionRegistration.lifecycleStateForImport(coll))) {
+            return new String[] {CatalogRepository.s(coll, "name"), nne(CatalogRepository.s(coll, "content_type")),
+                nne(CatalogRepository.s(coll, "owner_id")), nne(CatalogRepository.s(coll, "embedding_model")),
+                CollectionRegistration.importModelVersion(coll)};
+        }
+        return null;
+    }
+
+    /**
+     * The tuple locks of {@link #refuseLiveTupleConflicts}, taken alone and early: the lock order is advisory locks first, then registry rows, and
+     * {@link LabelReuseGuard} takes the retired rows of a label {@code FOR UPDATE}, so an import takes the locks of the rows it may write BEFORE it
+     * asks the guard. {@code candidates} is a superset of the rows the guard lets through; the later {@code refuseLiveTupleConflicts} takes the locks of
+     * the rows that remain, which this transaction already holds. Sorted as {@link CollectionTupleLock#lock} does. A row whose tuple cannot be read
+     * (a lifecycle state or model_version the later check refuses) is left to that check, so the refusal order does not change. No-op once the
+     * partial UNIQUE index exists.
+     */
+    static void lockImportTuplesFirst(DSLContext ctx, String tenant, List<Map<String, Object>> candidates) {
+        if (candidates.isEmpty() || tupleIndexExists(ctx)) {
+            return;
+        }
+        List<CollectionTupleLock.Tuple> tuples = new ArrayList<>();
+        for (Map<String, Object> coll : candidates) {
+            try {
+                String[] t = liveImportTuple(coll);
+                if (t != null) {
+                    tuples.add(new CollectionTupleLock.Tuple(tenant, t[1], t[2], t[3], t[4]));
+                }
+            } catch (IllegalArgumentException refusedLater) {
+                // refuseLiveTupleConflicts reads the same row and raises it, after the guard's refusals
+            }
+        }
+        CollectionTupleLock.lock(ctx, tuples);
+    }
+
+    /**
+     * The tuple lock of {@link #refuseHeldTuple} for a NEW named registration, taken before {@link LabelReuseGuard} locks the label's retired rows (see
+     * {@link #lockImportTuplesFirst}). The tuple needs the effective model and the model_version, which the registration resolves AFTER the guard so that a
+     * label held by a retired row with content is refused before the model is (ask p41-label-reuse-scope). They are read here without raising: a request the
+     * model or version rule refuses takes no lock and meets that refusal where it always did, and a profile or model read touches no registry row. Takes the
+     * lock when {@link #refuseHeldTuple} would: the row is live and the partial UNIQUE index is absent.
+     */
+    static void lockTupleOfNewRowFirst(DSLContext ctx, String tenant, Map<String, Object> coll, String contentType, String requestedModel,
+                                       String requestedState) {
+        String version = CatalogRepository.s(coll, "model_version");
+        if (version == null || version.isBlank() || "quarantine".equals(requestedState)) {
+            return;
+        }
+        CollectionRegistration.ModelChoice model;
+        try {
+            model = CollectionRegistration.resolveNewRowModel(ctx, tenant, contentType, requestedModel, CatalogRepository.s(coll, "name"));
+        } catch (CatalogRepository.EmbeddingProfileConflictException refusedLater) {
+            return;
+        }
+        if (!tupleIndexExists(ctx)) {
+            lockTuple(ctx, tenant, contentType, nne(CatalogRepository.s(coll, "owner_id")), model.model(), version);
+        }
+    }
+
     /**
      * Refuse the NEW import rows ({@code fresh}: names not yet registered) that would take a live tuple already held by
      * another collection or by an earlier row of the batch, naming both collections. Nothing is written (a
@@ -576,11 +637,9 @@ public final class CollectionMint {
     static void refuseLiveTupleConflicts(DSLContext ctx, String tenant, List<Map<String, Object>> fresh, Gate3 gate3) {
         List<String[]> live = new ArrayList<>();   // {name, content_type, owner_id, embedding_model, model_version}
         for (Map<String, Object> coll : fresh) {
-            if ("".equals(nne(CatalogRepository.s(coll, "superseded_by")))
-                    && !"quarantine".equals(CollectionRegistration.lifecycleStateForImport(coll))) {
-                live.add(new String[] {CatalogRepository.s(coll, "name"), nne(CatalogRepository.s(coll, "content_type")),
-                    nne(CatalogRepository.s(coll, "owner_id")), nne(CatalogRepository.s(coll, "embedding_model")),
-                    CollectionRegistration.importModelVersion(coll)});
+            String[] t = liveImportTuple(coll);
+            if (t != null) {
+                live.add(t);
             }
         }
         if (live.isEmpty()) {

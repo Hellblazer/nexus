@@ -10176,6 +10176,8 @@ public final class CatalogRepository {
                 lifecycleState = "live";
             } else {
                 if (nne(s(coll, "superseded_by")).isEmpty()) {
+                    // advisory locks first, then registry rows: the tuple lock of refuseHeldTuple below comes before the guard's FOR UPDATE of the retired rows
+                    CollectionMint.lockTupleOfNewRowFirst(ctx, tenant, coll, contentType, requestedModel, requestedState);
                     LabelReuseGuard.requireReusable(ctx, tenant, name, gate3);   // ask p41-label-reuse-scope: refused before the new row's own checks; a tombstone registration is exempt
                 }
                 if (clientRoute) {
@@ -13909,8 +13911,9 @@ public final class CatalogRepository {
             }
 
             // linda 2026-11-23, folio's review SB2: a label reserved until P4.1 is refused as a row of the report, the batch goes on
-            List<Map<String, Object>> fresh = LabelReuseGuard.keepImportable(ctx, tenant,   // ask p41-label-reuse-scope: not onto a label a target-resident retired row bears with content
-                refusals.keepUnreserved(shaped, c -> s(c, "name"), label -> LabelReserved.isReserved(ctx, tenant, label, null)), refusals, gate3);
+            List<Map<String, Object>> unreserved = refusals.keepUnreserved(shaped, c -> s(c, "name"), label -> LabelReserved.isReserved(ctx, tenant, label, null));
+            CollectionMint.lockImportTuplesFirst(ctx, tenant, unreserved);   // advisory locks first, then the guard's registry rows
+            List<Map<String, Object>> fresh = LabelReuseGuard.keepImportable(ctx, tenant, unreserved, refusals, gate3);   // ask p41-label-reuse-scope: not onto a label a target-resident retired row bears with content
             CollectionRegistration.requireStatesAgreeWithNames(fresh);
             freshRows.set(fresh);
             CollectionMint.refuseLiveTupleConflicts(ctx, tenant, fresh, gate3);
@@ -14122,6 +14125,7 @@ public final class CatalogRepository {
         // (item 10); the batch report names a refused row instead because it has others to carry on with.
         CollectionLabel.validateImport(s(coll, "name"));   // the shape and not_reserved (nexus-qkj8a), never the minted form
         LabelReserved.requireFree(ctx, tenant, s(coll, "name"));   // linda 2026-11-23, folio's review SB2: 409 label_reserved
+        CollectionMint.lockImportTuplesFirst(ctx, tenant, List.of(coll));   // advisory locks first, then the guard's registry rows
         LabelReuseGuard.requireReusable(ctx, tenant, s(coll, "name"), gate3);   // ask p41-label-reuse-scope: 409 label_held_by_retired_content (a fresh row, so no retired holder of a tombstone's state)
         CollectionMint.refuseLiveTupleConflicts(ctx, tenant, List.of(coll), gate3);
         final boolean idOnly = RegistryIdOnly.now(ctx);   // RDR-229 P4.1 A3a: id-only INSERT, as in the batch
