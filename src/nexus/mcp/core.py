@@ -15886,8 +15886,8 @@ async def nx_answer(
         _prefix_may_redispatch = bool(_prefix_billable_records)
         _prefix_redispatch_step_count = len(_prefix_billable_records)
         _continuation_rendered: str = ""
-        _continuation_stage = "assembled"
-        _continuation_reasons: list[str] = []
+        _continuation_declines: list[tuple[str, str]] = []
+        _continuation_rendering = False
         try:
             from nexus.plans.continuation_envelope import (  # noqa: PLC0415 — rare/branch-local path
                 assemble_continuation_envelope,
@@ -15909,22 +15909,25 @@ async def nx_answer(
                     prefix_may_redispatch=_prefix_may_redispatch,
                     prefix_redispatch_step_count=_prefix_redispatch_step_count,
                     coverage=None if _run_coverage is None else _run_coverage.to_wire(redact=not trace),
-                    fallback_reason_sink=_continuation_reasons,
+                    fallback_reason_sink=_continuation_declines,
                 )
             if _continuation_envelope is not None:
                 # Finalization: the caller's instruction text. Rendered BEFORE the handoff row is written, so a
                 # render failure is disclosed like an assembly failure and the call records exactly one row.
-                _continuation_stage = "rendered"
+                _continuation_rendering = True
                 _continuation_rendered = render_continuation_text(_continuation_envelope)
         except Exception as exc:  # noqa: BLE001 — a broken reconstruction must never strand a call whose prefix already stopped short of the suffix — disclosed to the caller exactly like an assembly-returns-None case, never a rerun
             _log.warning(
                 "nx_answer_continuation_envelope_assembly_failed",
-                plan_id=best.plan_id, error=str(exc), stage=_continuation_stage,
+                plan_id=best.plan_id, error=str(exc),
+                stage="rendered" if _continuation_rendering else "assembled",
                 fallback_may_redispatch=_prefix_may_redispatch,
                 fallback_redispatch_step_count=_prefix_redispatch_step_count,
             )
+            _continuation_declines = [(
+                "render_error" if _continuation_rendering else "assembly_error", f"{type(exc).__name__}: {exc}",
+            )]
             _continuation_envelope = None
-            _continuation_reasons = [f"{type(exc).__name__}: {exc}"]
 
         if _continuation_envelope is not None:
             # ── HANDOFF: the row is written BEFORE this function ever
@@ -15971,41 +15974,53 @@ async def nx_answer(
 
         # ── NO ENVELOPE (nexus-z1d0l.4.2): the SQL fast path would have served the terminal step, the
         # evidence was empty, the prompt was oversized, or assembly/rendering raised. The prefix already
-        # ran and the suffix never did. The plan is not run again: the call records the prefix once, with
-        # its step records and cost, and tells the caller why it has no answer.
-        from nexus.mcp._nx_answer_continuation import continuation_unavailable_text, prefix_spend  # noqa: PLC0415 — rare/branch-local path
-
-        _unavailable_reason = "; ".join(_continuation_reasons) or "no reason was reported"
-        _unavailable_text = continuation_unavailable_text(
-            stage=_continuation_stage, reason=_unavailable_reason,
-            step_records=_result_step_records, step_count=len(result.steps),
+        # ran and the suffix never did, and the plan is not run again. An empty prefix takes Step 5's
+        # empty-retrieval guard below, so the caller gets the no-match answer a headless run gives. Every
+        # other case records the prefix once, with its step records and cost, and tells the caller why it
+        # has no answer; a decline the plan's shape causes is not counted as the plan's failure.
+        from nexus.mcp._nx_answer_continuation import (  # noqa: PLC0415 — rare/branch-local path
+            DECLINE_NO_EVIDENCE, continuation_unavailable_text, decline_outcome, prefix_spend, stage_for,
         )
+
+        _decline_kind, _decline_reason = _continuation_declines[0] if _continuation_declines else ("unknown", "no reason was reported")
         _log.warning(
             "nx_answer_continuation_unavailable",
-            plan_id=best.plan_id, stage=_continuation_stage, reason=_unavailable_reason, rerun=False,
+            plan_id=best.plan_id, kind=_decline_kind, stage=stage_for(_decline_kind), reason=_decline_reason, rerun=False,
             prefix_step_count=len(result.steps),
             prefix_paid_step_count=_prefix_redispatch_step_count,
-            prefix_cost_usd=prefix_spend(_result_step_records)[0],
+            prefix_paid_cost_usd=prefix_spend(_result_step_records)[0],
         )
-        try:
-            with _t2_ctx() as db:
-                _nx_answer_record_complete(
-                    db, question=question, plan_id=best.plan_id,
-                    matched_confidence=best.confidence,
-                    step_count=len(result.steps),
-                    final_text=f"Error: {_unavailable_text}", step_records=_result_step_records,
-                    duration_ms=int((time.monotonic() - start) * 1000), trace=trace, success=False,
-                    composite_supported_at_start=composite_supported_at_start,
-                    early_bump_fired=early_bump_fired,
-                    out_of_step_cost_usd=_out_of_step_cost_usd(_out_of_step_usage_sink),
-                    run_summary=_run_summary,
-                )
-        except Exception:  # noqa: BLE001 — graceful degradation; fallback value used, must not crash caller
-            pass
-        return _error_result(
-            _unavailable_text, plan_id=best.plan_id,
-            step_count=len(result.steps), step_records=_result_step_records,
-        )
+        if not (
+            _decline_kind == DECLINE_NO_EVIDENCE
+            and _nx_answer_is_empty_retrieval(result.steps)
+            and not _nx_answer_reserved_stream_is_evidence(_reserved_stream)
+        ):
+            _unavailable_text = continuation_unavailable_text(
+                kind=_decline_kind, reason=_decline_reason, step_records=_result_step_records,
+                step_count=len(result.steps),
+                out_of_step_cost_usd=_out_of_step_cost_usd(_out_of_step_usage_sink),
+            )
+            try:
+                with _t2_ctx() as db:
+                    _nx_answer_record_complete(
+                        db, question=question, plan_id=best.plan_id,
+                        matched_confidence=best.confidence,
+                        step_count=len(result.steps),
+                        final_text=f"Error: {_unavailable_text}"[:2000], answer_text=f"Error: {_unavailable_text}",
+                        step_records=_result_step_records,
+                        duration_ms=int((time.monotonic() - start) * 1000), trace=trace,
+                        success=decline_outcome(_decline_kind),
+                        composite_supported_at_start=composite_supported_at_start,
+                        early_bump_fired=early_bump_fired,
+                        out_of_step_cost_usd=_out_of_step_cost_usd(_out_of_step_usage_sink),
+                        run_summary=_run_summary,
+                    )
+            except Exception:  # noqa: BLE001 — graceful degradation; fallback value used, must not crash caller
+                pass
+            return _error_result(
+                _unavailable_text, plan_id=best.plan_id,
+                step_count=len(result.steps), step_records=_result_step_records,
+            )
 
     # ── Step 5: extract final answer ─────────────────────────────────────
     elapsed_ms = int((time.monotonic() - start) * 1000)
