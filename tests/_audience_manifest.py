@@ -9,7 +9,7 @@ way the manifest and the code disagree, and the lint test and the behaviour leg 
 
 The checks, each a way a rule can reach the wrong audience unnoticed:
 
-* every ``hooks.json`` registration has an entry, keyed on event plus argv (23 registrations, 23 distinct argv: auto-approve
+* every ``hooks.json`` registration has an entry, keyed on event plus argv (24 registrations, 24 distinct argv: auto-approve
   is registered on PreToolUse only), and an entry names a registration that exists;
 * every value is in its vocabulary, and an audience agrees with its gate (``SETTING:<key>`` <-> ``setting``, EVERY-USER <->
   none or a gate on the user's data);

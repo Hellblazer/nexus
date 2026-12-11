@@ -11,7 +11,8 @@ Exit contract (RDR §Phase 5 Failure Modes):
   * 0 — cite emitted (JSON threshold_met flag reflects --min-similarity)
   * 1 — top result above --min-similarity; warning on stderr, stdout empty
         (JSON still returns candidates with threshold_met=false)
-  * 2 — usage errors: empty chash_index (fresh install), empty collection
+  * 2 — the store holds no chunks, the collection has no indexed content,
+        or the resolver cannot open
 """
 from __future__ import annotations
 
