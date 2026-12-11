@@ -337,7 +337,9 @@ def test_a_command_that_ignores_int_and_term_is_killed_and_not_left_running(
     script: str, flavour: str, age: str, delivery: str, bash: str, tmp_path: Path
 ) -> None:
     """KILL goes to the child and every process under it. KILL to timeout alone would leave the command running:
-    timeout does not pass it on."""
+    timeout does not pass it on. Known limit, kept on purpose: the tree is read when KILL is due, so a
+    wrapper that dies at TERM and leaves a descendant behind is not in it. Reading the tree before TERM
+    would close that, at the cost of a KILL sent 2 s later to pids that may by then be reused."""
     _run_ctrl_c(_bounded_fn(script), _env(flavour, tmp_path), delivery, bash, tmp_path, deaf=True, old_call=age == "old")
 
 
