@@ -5146,8 +5146,8 @@ class TestContinuationGoLive:
         assert "SQL fast path" in result["final_text"]
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize(("coverage_on", "redispatched_steps"), [(False, 1), (True, 2)])
-    async def test_interleaved_prefix_llm_step_is_not_redispatched_on_empty_evidence(self, monkeypatch, coverage_on, redispatched_steps):
+    @pytest.mark.parametrize(("coverage_on", "paid_prefix_steps"), [(False, 1), (True, 2)])
+    async def test_interleaved_prefix_llm_step_is_not_redispatched_on_empty_evidence(self, monkeypatch, coverage_on, paid_prefix_steps):
         """CR-Important-1 / critic-F1 (T2 [23951]/[23952], both
         reproduced live): an INTERLEAVED prefix (search->extract->search
         ->summarize, the RDR's own worked example) whose `extract` step
@@ -5155,10 +5155,9 @@ class TestContinuationGoLive:
         no-envelope path (via zero-evidence retrieval) must NOT dispatch
         that extract step a second time -- measured directly by counting
         the tool's own dispatches -- and must not dispatch the terminal
-        step at all. The decision event still reports the paid prefix
-        steps (fallback_may_redispatch / fallback_redispatch_step_count
-        keep their names for log consumers; they now count the paid
-        steps the disclosed failure leaves on the books).
+        step at all. The caller gets the no-match answer a headless run
+        gives (no_evidence shape), and the unavailable event reports the
+        paid prefix steps the run leaves on the books.
         `extract`/`summarize` are stubbed directly (rather than at the
         subprocess seam) so their dispatch counts are never conflated."""
         if coverage_on:
@@ -5206,9 +5205,8 @@ class TestContinuationGoLive:
             # the runner scopes around this dispatch -- exactly what the
             # real claude_dispatch call this stub replaces would do, so
             # the resulting StepRecord carries a genuine non-None
-            # cost_usd/source="llm" (the signal
-            # _prefix_may_redispatch/_prefix_redispatch_step_count key
-            # on) rather than the "no usage captured" default an
+            # cost_usd/source="llm" (the record the paid-step count
+            # keys on) rather than the "no usage captured" default an
             # ordinary mock would leave.
             sink = _ambient_usage_sink.get()
             if sink is not None:
@@ -5254,24 +5252,22 @@ class TestContinuationGoLive:
             "the cut and nothing reruns the plan"
         )
         assert result["continuation"] is None, "no envelope"
-        assert result["final_text"].startswith("[non-answer: error]")
-        assert "continuation envelope could not be assembled" in result["final_text"]
+        assert result["answer_shape"] == "no_evidence"
+        assert result["final_text"].startswith("[non-answer: no_evidence] No matching evidence found")
 
         events = [
             e for e in cap
-            if e.get("event") == "continuation_empty_evidence_fallback_to_headless"
+            if e.get("event") == "nx_answer_continuation_unavailable"
         ]
         assert len(events) == 1
-        assert events[0]["fallback_may_redispatch"] is True, (
-            "the prefix's real extract StepRecord must be visible to "
-            "the fallback-decision event"
-        )
+        assert events[0]["rerun"] is False
+        assert events[0]["kind"] == "no_evidence"
         # RDR-232 Phase 3 (nexus-jypmj.3.3): with the coverage check on (NX_ANSWER_COVERAGE=1; the suite pins it off)
         # nx_answer hands the runner a coverage boundary, which assesses the terminal step's input before the cut. The
         # summarize step's literal `content` is evidence it can read, so the prefix-only run made one assessment call
         # (the unit-test guard refuses the live model, so it failed) and that call is a second billable record in the
         # prefix. With the default (off) there is the extract step alone.
-        assert events[0]["fallback_redispatch_step_count"] == redispatched_steps, (
+        assert events[0]["prefix_paid_step_count"] == paid_prefix_steps, (
             "the extract step" + (" plus the coverage assessment call" if coverage_on else "")
         )
 
