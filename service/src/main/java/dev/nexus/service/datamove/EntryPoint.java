@@ -47,8 +47,8 @@ enum EntryPoint {
         var p = DSL.table(DSL.name("pg_catalog", "pg_proc")).as("p");
         var n = DSL.table(DSL.name("pg_catalog", "pg_namespace")).as("n");
         var proname = DSL.field(DSL.name("p", "proname"), String.class);
-        var prokind = DSL.field(DSL.name("p", "prokind"), String.class);
-        List<String> kinds = ctx.select(proname, DSL.field("{0}::text", String.class, prokind)).from(p)
+        var prokind = DSL.field(DSL.name("p", "prokind")).cast(String.class);
+        List<String> kinds = ctx.select(proname, prokind).from(p)
             .join(n).on(DSL.field(DSL.name("n", "oid")).eq(DSL.field(DSL.name("p", "pronamespace"))))
             .where(DSL.field(DSL.name("n", "nspname"), String.class).eq(schema))
             .and(proname.in(RUN_MIGRATION_CHUNKS.routine, RUN_MIGRATION_CHUNKS_COMMITTING.routine))
