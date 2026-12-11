@@ -23,8 +23,12 @@ it.
 """
 from __future__ import annotations
 
+import faulthandler
+import io
 import re
+import sys
 import uuid
+from collections.abc import Iterator
 from datetime import datetime
 
 import httpx
@@ -49,11 +53,34 @@ from nexus.mcp.core import (
     tuple_subscriptions,
     tuple_unsubscribe,
 )
+from tests._rdr235_mvv_wire import PauseWatch
 from tests._settle import settle
 
 
 def _uniq(label: str) -> str:
     return f"{label}-{uuid.uuid4().hex[:10]}"
+
+
+@pytest.fixture
+def claim_window_pause_report(t2_service_env) -> Iterator[None]:
+    """Report only, never fails: evidence for a claim-window stall like CI run 48769514746's 30 s.
+    ``faulthandler`` writes every thread's stack to the test's stderr if the test is still running
+    after 10 s, and ``PauseWatch``'s heartbeat says afterwards whether the whole process paused (a gap)
+    or the main thread was blocked in a call (no gap). Both show in the output of a failed test."""
+    watch = PauseWatch()
+    watch.start()
+    out = sys.stderr
+    try:
+        out.fileno()
+    except (AttributeError, OSError, io.UnsupportedOperation):
+        out = sys.__stderr__
+    faulthandler.dump_traceback_later(10, exit=False, file=out)
+    try:
+        yield
+    finally:
+        faulthandler.cancel_dump_traceback_later()
+        watch.stop()
+        sys.stderr.write(watch.report() + "\n")
 
 
 class TestTupleOutRd:
@@ -355,7 +382,7 @@ class TestTupleInAckNack:
         assert reply_rows[0]["sender_session"] == session_id
         assert sender_label(reply_rows[0]["dims"]["from"], reply_rows[0]["sender_session"]) is None
 
-    def test_ack_reply_to_keys_only_subspace_leaves_request_claimed(self, t2_service_env) -> None:
+    def test_ack_reply_to_keys_only_subspace_leaves_request_claimed(self, t2_service_env, claim_window_pause_report) -> None:
         """RDR-206: a reply target that resolves to a ``keys``-only
         template (a lock) is a ``SchemaViolation`` raised BEFORE the
         ack's transaction opens, so the request is neither consumed nor
@@ -363,7 +390,7 @@ class TestTupleInAckNack:
         addr = _uniq("addr")
         tuple_out(f"mailbox/{addr}", {"to": addr}, {"from": "sender-e"}, "still-here", nonce=_uniq("nonce"))
         claimant = _uniq("claimant")
-        claim = tuple_in(f"mailbox/{addr}", {"to": addr}, claimant=claimant, lease_s=30)
+        claim = tuple_in(f"mailbox/{addr}", {"to": addr}, claimant=claimant, lease_s=600)
         assert claim is not None
 
         session_id = _uniq("session")
@@ -379,25 +406,27 @@ class TestTupleInAckNack:
         assert "Acked" in plain_msg
 
     def test_the_refused_acks_logged_error_draws_no_rich_traceback_while_the_claim_is_held(
-        self, t2_service_env, monkeypatch,
+        self, t2_service_env, monkeypatch, claim_window_pause_report,
     ) -> None:
         """CI run 48769514746 failed the test above on its plain ack: the engine
         answered the refused ack in 6 ms and saw the plain ack 30.15 s later, past
         the 30 s lease, with no other request on the tenant between them. The
-        client stalled while ``_mcp_tool_error`` logged the refusal, and the suite
-        then drew every logged exception as a rich traceback with frame locals.
+        process-local stall began at ``_mcp_tool_error``'s logging of the refusal,
+        which the suite then drew as a rich traceback with frame locals; what
+        stretched it to 30 s is not identified.
 
-        The stall is stood in for, not slept: if the rich formatter runs while the
-        claim is held, it nacks the claim, which is what a render that outlasts the
-        lease does to it, and the plain ack answers ClaimNotFound as it did on CI.
-        Rendered as plain text, as ``tests/_suite_structlog.py`` sets the suite up,
-        the refusal never reaches that formatter and the plain ack goes through."""
+        This pins the suite's rendering, not the trigger. If the rich formatter
+        runs while the claim is held, it nacks the claim, standing in for a stall
+        there that outlasts the lease, and the plain ack answers ClaimNotFound as
+        it did on CI. Rendered as plain text, as ``tests/_suite_structlog.py`` sets
+        the suite up, the refusal never reaches that formatter."""
+        # It tells the old config from the new only where rich is installed (it arrives transitively, via sigstore and twine).
         import structlog  # noqa: PLC0415 — test-local
 
         addr = _uniq("addr")
         tuple_out(f"mailbox/{addr}", {"to": addr}, {"from": "sender-e"}, "still-here", nonce=_uniq("nonce"))
         claimant = _uniq("claimant")
-        claim = tuple_in(f"mailbox/{addr}", {"to": addr}, claimant=claimant, lease_s=30)
+        claim = tuple_in(f"mailbox/{addr}", {"to": addr}, claimant=claimant, lease_s=600)
         assert claim is not None
 
         rich_renders: list[str] = []
@@ -432,7 +461,7 @@ class TestTupleInAckNack:
         ids=["nonce", "unknown-key", "no-subspace", "no-keys"],
     )
     def test_malformed_reply_is_refused_and_leaves_request_claimed(
-        self, t2_service_env, reply, refusal,
+        self, t2_service_env, reply, refusal, claim_window_pause_report,
     ) -> None:
         """RDR-206: a malformed ``reply`` object is refused, never dropped.
         A misspelt field or a missing target that were silently ignored
@@ -443,7 +472,7 @@ class TestTupleInAckNack:
         addr = _uniq("addr")
         tuple_out(f"mailbox/{addr}", {"to": addr}, {"from": "sender-m"}, "keep-me", nonce=_uniq("nonce"))
         claimant = _uniq("claimant")
-        claim = tuple_in(f"mailbox/{addr}", {"to": addr}, claimant=claimant, lease_s=30)
+        claim = tuple_in(f"mailbox/{addr}", {"to": addr}, claimant=claimant, lease_s=600)
         assert claim is not None
 
         msg = tuple_ack(claim["claim_id"], claimant, reply=reply)

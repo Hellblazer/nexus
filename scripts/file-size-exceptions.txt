@@ -216,7 +216,6 @@ tests/test_macos_guest_driver.py 1394
 tests/test_mcp_channel.py 3297
 tests/test_mcp_server.py 3572
 tests/test_mcp_tool_description_lint.py 1109
-tests/test_mcp_tuple_tools.py 1031
 tests/test_memory_curate.py 1270
 tests/test_mineru_child_dll_dirs.py 1246
 tests/test_mode_declarations_are_explicit.py 1621

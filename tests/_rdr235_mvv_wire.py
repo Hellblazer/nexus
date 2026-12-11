@@ -29,11 +29,12 @@ def plain_tracebacks() -> None:
     The suite renders plain text by default since CI run 48769514746 (``tests/_suite_structlog.py``);
     this call keeps the journey plain if that default changes. The rich traceback with each frame's
     locals was the heaviest allocation burst inside any of the journey's claim windows (measured for
-    nexus-bpikw, 2026-11-17: 30-50 ms idle, up to 0.5 s on a loaded chas lab-m grant; plain text, a few ms). CI run 44056253456
-    lapsed document 7's claim during such a render: for about 3 s neither the worker nor the renewer
-    logged or sent anything, a pause of the process inferred from the log, and the renew and then the nack answered ClaimNotFound. What paused the process (a
-    GC pass, a cgroup or host stall) is not identified; ``PauseWatch`` reports it next time. Production
-    renders exceptions as plain text too (``logging_setup.configure_logging``: ``format_exc_info``).
+    nexus-bpikw, 2026-11-17: 30-50 ms idle, up to 0.5 s on a loaded chas lab-m grant; plain text, a few ms). In CI run 44056253456
+    document 7's claim lapsed in a pause that began at such a render: for about 3 s neither the worker nor the renewer
+    logged or sent anything, a pause of the process inferred from the log, and the renew and then the nack answered ClaimNotFound.
+    The render sat at the start of the pause; it is not shown to be the cause. What paused the process (a
+    GC pass, a cgroup or host stall, something else) is not identified; ``PauseWatch`` reports it next time. Plain text is the
+    shape production writes (``logging_setup.configure_logging``: ``format_exc_info``).
     """
     import structlog  # noqa: PLC0415 — test-local
 
