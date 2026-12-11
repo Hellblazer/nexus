@@ -908,6 +908,42 @@ def test_the_endpoint_guard_writes_nothing_outside_the_runners_layout(tmp_path: 
     assert not (home / ".config").exists()
 
 
+def test_the_endpoint_guard_starts_a_stub_that_answers_and_stops_by_its_pid(tmp_path: Path) -> None:
+    """The stub path the other guard tests skip: in the runner's layout the guard saves the port of a live stub that answers
+    an empty JSON list, and leaves no fallback marker. The stub is stopped here by the pid it wrote."""
+    import signal
+    import time
+    import urllib.request
+
+    root = tmp_path / "e-5t0b"
+    for name in ("home", "tmp"):
+        (root / name).mkdir(parents=True)
+    env = {"PATH": os.environ["PATH"], "HOME": str(root / "home"), "TMPDIR": str(root / "tmp")}
+    done = subprocess.run(["bash", "-c", "set -euo pipefail\n" + _guard_text()], env=env, capture_output=True, text=True, cwd=root)
+    pids = [int(p.read_text()) for p in (root / "tmp").glob("nexus-eval-stub.*/pid")]
+    try:
+        assert done.returncode == 0, done.stderr
+        assert len(pids) == 1, "the guard started no stub, or more than one"
+        config = (root / "home" / ".config" / "nexus" / "config.yml").read_text(encoding="utf-8")
+        url = re.search(r"service_url: (http://127\.0\.0\.1:\d+)", config)
+        assert url and not url.group(1).endswith(":1"), config
+        assert not (root / "home" / ".config" / "nexus" / "eval-stub-fallback").exists()
+        with urllib.request.urlopen(url.group(1) + "/v1/memory/projects?prefix=x", timeout=5) as answer:
+            assert (answer.status, answer.read()) == (200, b"[]")
+    finally:
+        for pid in pids:
+            os.kill(pid, signal.SIGTERM)
+    for pid in pids:
+        for _ in range(50):
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                break
+            time.sleep(0.1)
+        else:
+            raise AssertionError(f"stub {pid} still running after SIGTERM")
+
+
 def _guard_text() -> str:
     text = (EVALS / _RDR_FACT_CASES[0] / "fixture.sh").read_text(encoding="utf-8")
     assert text.count(_GUARD_START) == 1, "the endpoint guard moved or changed shape"

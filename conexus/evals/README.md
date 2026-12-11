@@ -209,8 +209,13 @@ file.
   The corpus lint test runs the guard against sample layouts. A dead endpoint is not enough: the session-context
   hook's T2 scan then prints "T2 memory unreachable", and o35 runs (2026-12-11) read it and took the file route in
   both arms. So the endpoint saved is a stub the scaffold starts, which answers every request with an empty JSON list
-  and stops after 15 minutes; the dead endpoint is saved only when the stub cannot start. `EVAL_GUARD_NO_STUB` skips
-  the stub, and the guard tests set it.
+  and stops after 15 minutes; the dead endpoint is saved only when the stub cannot start, and then
+  `$HOME/.config/nexus/eval-stub-fallback` says so. `EVAL_GUARD_NO_STUB` skips the stub; the guard tests set it, and
+  one test starts the stub and stops it by its pid. The stub removes only the "T2 memory unreachable" line. Both arms
+  still see three notices that read as a broken backend: the RDR hook's "the T3 check did not answer" (with an
+  `AttributeError`, since the stub answers `[]` where a dict is expected), "MAILBOX DELIVERY ... engine down, or the
+  Claude registry file came late" and "nx-mcp did not connect within 15 s". They are the same in both arms, so they
+  can lower both arms' scores but do not favour either.
 - The RDR number in the three prompts names the fixture's own RDR, which is fictional content.
 
 The `asks` cases (o06 to o14) share one recorded `nx ask` stub. Each `fixture.sh`
