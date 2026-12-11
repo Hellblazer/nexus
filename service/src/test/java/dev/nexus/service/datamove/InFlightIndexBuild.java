@@ -31,7 +31,8 @@ final class InFlightIndexBuild implements AutoCloseable {
     private static final String MODEL = "voyage-code-3";
     private static final String COLUMN = "embedding_1024";
     private static final String COLLECTION = "code__row23__voyage-code-3__v1";
-    private static final String CONCURRENTLY = "CREATE INDEX CONCURRENTLY";
+    /** The end of the progress view's command for a concurrent build ("CREATE INDEX" and "REINDEX" lack it). */
+    private static final String CONCURRENTLY = " CONCURRENTLY";
     /** Where a {@code CREATE INDEX CONCURRENTLY} parks while a transaction holding ROW EXCLUSIVE on its table is open. */
     private static final String HELD_PHASE = "waiting for writers before build";
     private static final Logger LOG = LoggerFactory.getLogger(InFlightIndexBuild.class);
@@ -101,7 +102,8 @@ final class InFlightIndexBuild implements AutoCloseable {
                 LOG.info("event=in_flight_build_progress pid={} relation={} command=\"{}\" phase=\"{}\"", pid, now.relation(), now.command(), now.phase());
             }
             last = now;
-            if (now != null && leaf.equals(now.relation()) && CONCURRENTLY.equals(now.command()) && HELD_PHASE.equals(now.phase())) {
+            if (now != null && leaf.equals(now.relation()) && now.command() != null && now.command().endsWith(CONCURRENTLY)
+                    && HELD_PHASE.equals(now.phase())) {
                 return started;
             }
             if (build.isDone() || System.nanoTime() > deadline) {
