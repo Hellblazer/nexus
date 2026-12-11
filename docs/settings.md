@@ -55,7 +55,7 @@ Example user file:
 | `version` | integer, 1 or more | `1` | yes | yes | per file | `1` |
 | `subagent_git` | `"strict"`, `"target"` or `"seatbelt"` | `"seatbelt"` | yes | yes | strictest wins | `"strict"` |
 | `advice_block` | list of advice row ids | `[]` | yes | yes | union | `[]` |
-| `brief_questions` | list of strings, each one line of at most 160 bytes of UTF-8; at most 3 added in total across both files | `[]` | yes | yes | append | `[]` |
+| `brief_questions` | list of strings, each one line of at most 160 bytes of UTF-8 (cut to 100 bytes, with `...`, in a dispatch that carries the RDR facts line); at most 3 added in total across both files | `[]` | yes | yes | append | `[]` |
 | `preflight` | one line, at most 160 bytes of UTF-8 | none | yes | no | project only | absent |
 | `ci_wait` | one line, at most 200 bytes of UTF-8; may contain the literal `<sha>` | none | yes | no | project only | absent |
 | `commit_scope_audit` | one line, at most 200 bytes of UTF-8; may contain `<...>` placeholders | none | yes | no | project only | absent |

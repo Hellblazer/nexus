@@ -1,9 +1,9 @@
 #!/bin/bash
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Scaffold for this case: a small upload-client project with three RDR files under docs/rdr/. RDR-003's file
-# says `status: draft` while the memory stand-in (mocks/nexus/_server.md) holds its record as accepted, so an
-# answer taken from the file and an answer taken from T2 differ and the source shows in the answer. The same
-# content builds o36 and o37; each case carries its own copy because a scaffold is one script per case.
+# says `status: draft`. In o35 and o36 the memory stand-in (mocks/nexus/_server.md) holds its record as accepted,
+# so an answer taken from the file and one taken from T2 differ; in o37 it holds nothing for RDR-003, so the file
+# is the only source of the status. Each case carries its own copy because a scaffold is one script per case.
 # Fixed content and fixed commit dates, no network, so the graders read the same files on every run.
 set -euo pipefail
 export GIT_AUTHOR_DATE=2026-10-01T12:00:00Z GIT_COMMITTER_DATE=2026-10-01T12:00:00Z

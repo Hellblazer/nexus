@@ -81,7 +81,7 @@ GUIDANCE_IMPERATIVE = (
 #: ``<repo>`` the MAIN checkout's directory name (a worktree's is another name), ``<id>`` holds status and epic, ``<id>-gate-latest``
 #: the gate outcome, ``<id>-research-<n>`` the research. With no T2 record the RDR file's frontmatter answers. The bullet goes before
 #: the closing line of GUIDANCE_IMPERATIVE, and only to a project that has an RDR directory (:func:`guidance_block`'s *rdr_dir*), so a
-#: project with no RDRs pays nothing for it. The SessionStart combined budget leaves it 144 bytes.
+#: project with no RDRs pays nothing for it. It is 143 bytes; the combined SessionStart budget (tests/hooks/test_session_start_combined_budget.py) had 7 bytes left over with it on 2026-12-10.
 RDR_FACTS_BULLET = (
     "- RDR facts, T2 `<main checkout>_rdr`: `<id>` status, `<id>-gate-latest`, `<id>-research-<n>`, else the file; "
     "decisions: `search` corpus `rdr`\n"

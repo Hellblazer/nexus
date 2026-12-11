@@ -811,7 +811,7 @@ constants:
 - id: nexus.session_start_guidance:RDR_FACTS_BULLET
   audience: EVERY-USER
   gate: data
-  evidence: 'Sam 2026-12-10, RDR facts from T2: one bullet of the routing imperative, sent only where the project has an RDR directory (_has_rdr_dir); a project with no RDRs gets GUIDANCE_IMPERATIVE alone'
+  evidence: 'Sam 2026-12-10, RDR facts from T2: one bullet of the routing imperative, sent only where the project has an RDR directory (hooks._project_has_rdr_dir, which fails closed); a project with no RDRs gets GUIDANCE_IMPERATIVE alone'
   target_state: as is
   phase: '-'
 - id: nexus.hooks.board_due:HEADING
