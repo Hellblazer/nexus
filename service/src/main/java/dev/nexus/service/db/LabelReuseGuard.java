@@ -34,6 +34,10 @@ import static dev.nexus.service.jooq.nexus.Tables.CATALOG_COLLECTIONS;
  * </ul>
  * An upsert that registers a TOMBSTONE (it names a successor) makes no live row and is not judged.
  *
+ * <p><b>Lock order.</b> The guard takes registry rows {@code FOR UPDATE}, so a caller takes its tuple advisory locks BEFORE it calls the guard (advisory locks, then registry
+ * rows; {@link WriteRegistryMemo#assertNoneHeld}): {@link CollectionMint#requireReusableTupleFirst} for a named registration, {@link CollectionMint#requireReusableImport} for the
+ * single import, {@link #keepImportable} (which takes them itself) for the batch, and the mint, which holds its tuple lock before its INSERT.
+ *
  * <p><b>Content</b> is a row under a retired row's {@code collection_id}, of the tenant, in {@code chunks}, {@code catalog_document_chunks} (manifest rows),
  * {@code catalog_documents} (its physical collection) or {@code topics} (counted by the entries of {@link CatalogRepository#COLLECTION_SCOPED_TABLES}), or a queued
  * aspect task whose body names the label ({@link AspectTaskRefs#countNaming}, the check a rename makes: linda's ruling), or a row of a quarantine collection that is
@@ -73,7 +77,12 @@ final class LabelReuseGuard {
      * @throws LabelHeldByRetiredContentException a retired holder of the label has content; the caller's transaction rolls back and nothing is written
      */
     static void requireReusable(DSLContext ctx, String tenant, String label, Gate3 gate3) {
-        if (CollectionMint.nameKeyExists(ctx)) {
+        requireReusable(ctx, tenant, label, gate3, CollectionMint.nameKeyExists(ctx));
+    }
+
+    /** {@link #requireReusable} for a caller that has just read {@link CollectionMint#nameKeyExists} and passes it, so the store is probed once. */
+    static void requireReusable(DSLContext ctx, String tenant, String label, Gate3 gate3, boolean nameKeyStands) {
+        if (nameKeyStands) {
             return;
         }
         LabelHeldByRetiredContentException held = heldBy(ctx, tenant, label, gate3);
@@ -126,6 +135,7 @@ final class LabelReuseGuard {
         if (fresh.isEmpty() || CollectionMint.nameKeyExists(ctx)) {
             return fresh;
         }
+        CollectionMint.lockImportTuplesFirst(ctx, tenant, fresh);   // advisory locks first, then the registry rows below
         // one lock pass over the batch: every retired row of every label in it, in ascending collection_id order, as the delete fence takes its ids, so no two
         // batches (or a batch and a delete) meet crosswise. heldBy then re-takes the rows it needs, which the transaction already holds.
         List<String> labels = fresh.stream().map(c -> CatalogRepository.s(c, "name")).distinct().toList();

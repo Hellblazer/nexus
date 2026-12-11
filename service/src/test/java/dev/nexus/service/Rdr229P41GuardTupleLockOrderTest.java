@@ -4,6 +4,7 @@ package dev.nexus.service;
 
 import static dev.nexus.service.jooq.nexus.Tables.CATALOG_COLLECTIONS;
 import static dev.nexus.service.jooq.nexus.Tables.CATALOG_DOCUMENTS;
+import static dev.nexus.service.jooq.nexus.Tables.EMBEDDING_PROFILE;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
@@ -133,8 +134,12 @@ class Rdr229P41GuardTupleLockOrderTest {
     }
 
     private static Map<String, Object> importRow(String label, String owner) {
+        return importRow(label, owner, "");
+    }
+
+    private static Map<String, Object> importRow(String label, String owner, String supersededBy) {
         Map<String, Object> m = new HashMap<>(named(label, owner));
-        m.put("superseded_by", "");
+        m.put("superseded_by", supersededBy);
         return m;
     }
 
@@ -201,10 +206,30 @@ class Rdr229P41GuardTupleLockOrderTest {
         documentUnder(retired(label, "up-model-old"));
         Map<String, Object> noModel = named(label, "up-model-new");
         noModel.put("embedding_model", "");
+        assertThat(env.su(ctx -> ctx.fetchCount(EMBEDDING_PROFILE, EMBEDDING_PROFILE.TENANT_ID.eq(TENANT).and(EMBEDDING_PROFILE.CONTENT_TYPE.eq("knowledge")))))
+            .as("non-vacuity: no embedding profile fills the model in, so the request is the model rule's refusal for a label nothing holds").isZero();
         assertTheStateThatMakesTheOrderMatter(label);
 
         assertThatThrownBy(() -> repo.upsertCollection(TENANT, noModel, true)).isInstanceOf(LabelHeldByRetiredContentException.class);
         assertThat(liveRowsOfLabel(label)).isZero();
+    }
+
+    /**
+     * A NUL or a lone surrogate in a tuple string cannot be bound (22021, a database error, not a 400). The early tuple lock must not bind it ahead of the
+     * guard, or a label held by retired content would fail the call with that error instead of the label refusal.
+     */
+    @Test
+    void anUpsertOfALabelATombstoneWithContentHolds_withANulInATupleString_isStillRefusedByName() {
+        for (String field : List.of("owner_id", "content_type", "embedding_model", "model_version")) {
+            String label = label("up-nul-" + field.charAt(0));
+            documentUnder(retired(label, "up-nul-old"));
+            Map<String, Object> bad = named(label, "up-nul-new");
+            bad.put(field, "bad\u0000value");
+            assertThatThrownBy(() -> repo.upsertCollection(TENANT, bad, true))
+                .as("%s with a NUL: the label refusal comes first", field)
+                .isInstanceOf(LabelHeldByRetiredContentException.class);
+            assertThat(liveRowsOfLabel(label)).isZero();
+        }
     }
 
     // -- the imports -------------------------------------------------------------------------------------------------------
@@ -256,5 +281,81 @@ class Rdr229P41GuardTupleLockOrderTest {
         assertThatThrownBy(() -> repo.importCollection(TENANT, importRow(label, "si-content-shared")))
             .isInstanceOf(LabelHeldByRetiredContentException.class);
         assertThat(liveRowsOfLabel(label)).isZero();
+    }
+
+    /** An import row with no model_version whose name carries none either: refused by the later tuple check, after the guard's refusal of its label. */
+    private Map<String, Object> noVersionRow(String label, String owner) {
+        Map<String, Object> m = importRow(label, owner);
+        m.put("model_version", "");
+        return m;
+    }
+
+    @Test
+    void theSingleImportOfALabelATombstoneWithContentHolds_withNoModelVersion_isRefusedByName() {
+        String label = "legacy-si-" + (seq++);
+        documentUnder(retired(label, "si-nov-old"));
+        assertTheStateThatMakesTheOrderMatter(label);
+
+        assertThatThrownBy(() -> repo.importCollection(TENANT, noVersionRow(label, "si-nov-new"))).isInstanceOf(LabelHeldByRetiredContentException.class);
+        assertThat(liveRowsOfLabel(label)).isZero();
+    }
+
+    @Test
+    void aBatchImportOfALabelATombstoneWithContentHolds_withNoModelVersion_isRefusedAsAReportRow() {
+        String label = "legacy-bi-" + (seq++);
+        documentUnder(retired(label, "bi-nov-old"));
+        assertTheStateThatMakesTheOrderMatter(label);
+
+        var report = repo.importCollectionsBatchReport(TENANT, List.of(noVersionRow(label, "bi-nov-new")));
+
+        assertThat(report.refused()).singleElement().satisfies(r -> assertThat(r.rule()).isEqualTo(LabelHeldByRetiredContentException.REASON));
+        assertThat(liveRowsOfLabel(label)).isZero();
+    }
+
+    @Test
+    void theImportsOfALabelATombstoneWithContentHolds_withANulInAnOwner_areRefusedByName() {
+        String single = label("si-nul");
+        documentUnder(retired(single, "si-nul-old"));
+        assertThatThrownBy(() -> repo.importCollection(TENANT, importRow(single, "bad\u0000owner"))).isInstanceOf(LabelHeldByRetiredContentException.class);
+        assertThat(liveRowsOfLabel(single)).isZero();
+
+        String batch = label("bi-nul");
+        documentUnder(retired(batch, "bi-nul-old"));
+        String other = label("bi-nul-ok");
+        var report = repo.importCollectionsBatchReport(TENANT, List.of(importRow(batch, "bad\u0000owner"), importRow(other, "bi-nul-ok-owner")));
+        assertThat(report.refused()).singleElement().satisfies(r -> assertThat(r.rule()).isEqualTo(LabelHeldByRetiredContentException.REASON));
+        assertThat(liveRowsOfLabel(batch)).isZero();
+        assertThat(liveRowsOfLabel(other)).as("the rest of the batch imports").isEqualTo(1);
+    }
+
+    /**
+     * A batch whose candidates include a row over an empty tombstone, a tombstone row with its successor, a quarantine row and a row of a label held by
+     * retired content: the early lock takes the live rows' tuples only, and the batch lands as it did before.
+     */
+    @Test
+    void aBatchWithATombstoneAndAQuarantineRowAmongItsCandidates_importsTheRestUnderTheCensus() {
+        String overEmpty = label("mr-a");
+        retired(overEmpty, "mr-a-old");
+        String tombstoned = label("mr-b");
+        String successor = label("mr-c");
+        String quarantine = "quarantine-" + label("mr-q");
+        String held = label("mr-d");
+        documentUnder(retired(held, "mr-d-old"));
+        assertTheStateThatMakesTheOrderMatter(overEmpty);
+        Map<String, Object> q = importRow(quarantine, "mr-q-owner");
+        q.put("lifecycle_state", "quarantine");
+
+        var report = repo.importCollectionsBatchReport(TENANT, List.of(importRow(overEmpty, "mr-a-new"), importRow(tombstoned, "mr-b-o", successor),
+            importRow(successor, "mr-c-o", ""), q, importRow(held, "mr-d-new")));
+
+        assertThat(report.refused()).singleElement().satisfies(r -> {
+            assertThat(r.name()).isEqualTo(held);
+            assertThat(r.rule()).isEqualTo(LabelHeldByRetiredContentException.REASON);
+        });
+        assertThat(liveRowsOfLabel(overEmpty)).isEqualTo(1);
+        assertThat(rowsOfLabel(tombstoned)).as("the tombstone row").isEqualTo(1);
+        assertThat(liveRowsOfLabel(successor)).isEqualTo(1);
+        assertThat(rowsOfLabel(quarantine)).as("the quarantine row").isEqualTo(1);
+        assertThat(liveRowsOfLabel(held)).isZero();
     }
 }
