@@ -123,9 +123,10 @@ class A5ReaperMoveLocksTest extends AtomicWriteTestBase {
         assertThat(idOf(c)).as("setup: A kept its id under the label C").isEqualTo(idA);
         try (Connection su = pg.createConnection("")) {
             DSLContext d = DSL.using(su, SQLDialect.POSTGRES);
-            var engineMoved = DSL.condition("{0} ->> 'quarantined_by' = 'engine-reaper'", CHUNKS.METADATA);
-            List<Long> taggedOrigins = d.select(DSL.field("({0} ->> 'origin_collection_id')::bigint", Long.class, CHUNKS.METADATA)).from(CHUNKS)
-                .where(CHUNKS.TENANT_ID.eq(TENANT)).and(engineMoved).fetch(0, Long.class);
+            var engineMoved = DSL.jsonbGetAttributeAsText(CHUNKS.METADATA, "quarantined_by").eq("engine-reaper");
+            List<Long> taggedOrigins = d.select(DSL.jsonbGetAttributeAsText(CHUNKS.METADATA, "origin_collection_id")).from(CHUNKS)
+                .where(CHUNKS.TENANT_ID.eq(TENANT)).and(engineMoved).fetch(0, String.class).stream()
+                .map(t -> t == null ? null : Long.valueOf(t)).toList();
             assertThat(taggedOrigins)
                 .as("every chunk the reaper moved came from A, so its origin tag is A's id %s, never the new holder's %s", idA, idB)
                 .allMatch(t -> t == null || t == idA);
@@ -133,7 +134,7 @@ class A5ReaperMoveLocksTest extends AtomicWriteTestBase {
                 .where(DSL.field(DSL.name("tenant_id"), String.class).eq(TENANT)).and(DSL.field(DSL.name("operation"), String.class).eq("reaper_quarantine"))
                 .fetch(0, Long.class);
             assertThat(audited).as("no reaper_quarantine audit row names the new holder B (%s), whose label the move was given", idB).doesNotContain(idB);
-            long stillInA = d.fetchCount(CHUNKS, CHUNKS.TENANT_ID.eq(TENANT), CHUNKS.COLLECTION_ID.eq(idA), engineMoved.not());
+            long stillInA = d.fetchCount(CHUNKS, CHUNKS.TENANT_ID.eq(TENANT), CHUNKS.COLLECTION_ID.eq(idA), DSL.coalesce(DSL.jsonbGetAttributeAsText(CHUNKS.METADATA, "quarantined_by"), "").ne("engine-reaper"))   // a NULL tag is not moved;
             assertThat(stillInA).as("A's three chunks are not moved on a judgement made against B's manifest").isEqualTo(chunksOfA.size());
             assertThat(pass.moved()).as("the move, given the label X, acts on B (which holds no chunk), not on A").isZero();
         }

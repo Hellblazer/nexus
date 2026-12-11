@@ -328,14 +328,17 @@ class Rdr229P41Step5LabelReuseGuardIntegrationTest {
                 .where(CATALOG_COLLECTIONS.TENANT_ID.eq(TENANT)).and(CATALOG_COLLECTIONS.COLLECTION_ID.eq(retiredId)).forKeyShare().fetch();
             var registration = pool.submit(() -> repo.upsertCollection(TENANT, named(label, "b4h-new"), true));
             boolean waited = false;
-            for (int i = 0; i < 150 && !waited; i++) {
+            for (int i = 0; i < 150 && !waited && !registration.isDone(); i++) {
                 waited = env.su(ctx -> ctx.fetchExists(DSL.selectOne().from(DSL.table(DSL.name("pg_catalog", "pg_stat_activity")))
                     .where(DSL.field(DSL.name("wait_event_type"), String.class).eq("Lock"))
                     .and(DSL.field(DSL.name("state"), String.class).eq("active"))
                     .and(DSL.field(DSL.name("query"), String.class).likeIgnoreCase("%catalog_collections%for update%"))));
                 if (!waited) Thread.sleep(100);
             }
-            assertThat(waited).as("the registration's guard waits on the tombstone's row, FOR UPDATE against the reaper's FOR KEY SHARE").isTrue();
+            String why = registration.isDone() ? "the registration finished without waiting: " + java.util.concurrent.CompletableFuture.supplyAsync(() -> {
+                try { registration.get(); return "ok"; } catch (Exception e) { return String.valueOf(e); }
+            }).get() : "it did not finish";
+            assertThat(waited).as("the registration's guard waits on the tombstone's row, FOR UPDATE against the reaper's FOR KEY SHARE (%s)", why).isTrue();
             assertThat(registration.isDone()).as("and has not committed").isFalse();
             assertThat(liveRowsOfLabel(label)).as("no live row of the label is visible while the hold stands").isZero();
             hold.rollback();
