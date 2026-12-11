@@ -58,7 +58,7 @@ def _load_lib(*, detached: bool = False):
     """Load the routing library fresh.
 
     By default the poster runs INLINE: ``_spawn_poster`` is replaced by a function that hands the event to
-    ``_poster_main`` in this process, so the many tests that mock ``urlopen`` in-process or read the drop
+    ``_poster_main`` in this process, so the many tests that fake the poster's request (``_post_through``) or read the drop
     meter right after ``log_routing_event`` keep exercising endpoint discovery, cause classification and the
     metered drop. ``detached=True`` keeps the real seam (a detached child process; nexus-njn1a.1), for the
     tests of that contract.
@@ -76,7 +76,7 @@ def _load_lib(*, detached: bool = False):
     return module
 
 
-def _post_through(monkeypatch, lib, fake_urlopen) -> None:
+def _post_through(monkeypatch, lib, fake_urlopen) -> list[str]:
     """Send the poster's request to *fake_urlopen* through its bearer-opener seam, the one the poster opens with.
 
     Not a patch of ``urllib.request.urlopen``: the poster never calls the process-wide opener (a no-redirect
@@ -86,7 +86,7 @@ def _post_through(monkeypatch, lib, fake_urlopen) -> None:
         def open(self, req, timeout=None):
             return fake_urlopen(req, timeout=timeout)
 
-    swap_opener(monkeypatch, lib, _Opener)
+    return swap_opener(monkeypatch, lib, _Opener)  # the base URLs the poster asked an opener for
 
 
 # ---------------------------------------------------------------------------
@@ -567,10 +567,11 @@ def test_log_routing_event_http_success_no_drop(tmp_path, monkeypatch):
         })
         return _FakeResponse()
 
-    _post_through(monkeypatch, lib, _fake_urlopen)
+    asked = _post_through(monkeypatch, lib, _fake_urlopen)
 
     lib.log_routing_event(rule="rule_b", outcome="deny", tool_name="Bash", session_id="sess-1")
 
+    assert asked == ["http://127.0.0.1:9999"]
     assert len(sent) == 1
     assert sent[0]["url"] == "http://127.0.0.1:9999/v1/telemetry/routing_events/record"
     assert sent[0]["body"]["rule"] == "rule_b"
@@ -702,7 +703,6 @@ def test_log_routing_event_http_failure_drops_to_meter(tmp_path, monkeypatch):
     monkeypatch.setenv("NX_DROPPED_WRITES_LOG_PATH", str(drop_path))
     _configure_engine(cfg_dir, "http://127.0.0.1:9999", "test-token")
     lib = _load_lib()
-
 
     def _boom(req, timeout=None):  # noqa: ARG001
         raise TimeoutError("simulated: engine unreachable")

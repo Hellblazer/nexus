@@ -176,15 +176,16 @@ def test_the_routing_poster_leaves_the_process_wide_opener_alone(bound, decoy) -
     try:
         cause = lib._post_routing_event_once({"rule": "r"}, bound.url, "SECRET", 10.0)
         replaced = urllib.request._opener is not before
+        assert cause == "http_302"
+        assert decoy.requests == []
+        assert not replaced, "the poster replaced urllib's process-wide opener"
+        with urllib.request.urlopen(bound.url + "/after", timeout=10) as resp:  # noqa: S310 -- another caller, no bearer
+            assert resp.status == 200
+        assert [path for _method, path, _auth in decoy.requests] == ["/after"]
     finally:
-        if urllib.request._opener is not before:
-            urllib.request.install_opener(before)  # a red run must not hand its opener to the next test
-    assert cause == "http_302"
-    assert decoy.requests == []
-    assert not replaced, "the poster replaced urllib's process-wide opener"
-    with urllib.request.urlopen(bound.url + "/after", timeout=10) as resp:  # noqa: S310 -- another caller, no bearer
-        assert resp.status == 200
-    assert [path for _method, path, _auth in decoy.requests] == ["/after"]
+        # Put back exactly what was there, None included: the poster on a red run, or the urlopen above
+        # (which installs a default opener when none existed), must not hand an opener to the next test.
+        urllib.request.install_opener(before)
 
 
 @pytest.mark.parametrize("code", _CODES)
