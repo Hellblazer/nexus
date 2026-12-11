@@ -518,6 +518,7 @@ final class TenantKeyedStateTables {
             "ChunkKeyAllowlistActivity.CHECK_FAILED",
             "ChunkReaper.censusBackoffTotal",
             "ChunkReaper.censusTimedOutTotal",
+            "ChunkReaper.deadlockTotal",
             "ChunkReaper.failedPassesTotal",
             "ChunkReaper.gateBusyTotal",
             "ChunkReaper.lockTimeoutTotal",

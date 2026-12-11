@@ -360,6 +360,8 @@ final class ChunkReaper {
         GATE_BUSY(false),
         /** A lock wait other than the gate timed out: a chunk row a client is refreshing, or the sibling registration. */
         LOCK_TIMEOUT(false),
+        /** The server picked this pass's transaction as a deadlock victim (40P01): a lock order the reaper shares with another writer; nothing was moved, retried next pass. */
+        DEADLOCK(false),
         /** The collection's census timed out {@value ChunkReaper#CENSUS_BACKOFF_AFTER} passes running and is resting. */
         CENSUS_BACKOFF(false),
         /** A statement other than the census timed out {@value ChunkReaper#TIMEOUT_BACKOFF_AFTER} passes running and is resting. */
@@ -512,6 +514,8 @@ final class ChunkReaper {
     private final AtomicLong gateBusyTotal = new AtomicLong();
     /** Collections skipped since boot because a lock wait other than the sweep gate timed out. Not a refusal. */
     private final AtomicLong lockTimeoutTotal = new AtomicLong();
+    /** Collections skipped since boot because the server chose a reaper statement as a deadlock victim (40P01). Not a refusal. */
+    private final AtomicLong deadlockTotal = new AtomicLong();
     /** Census statements that hit their bound since boot (each also a refusal). */
     private final AtomicLong censusTimedOutTotal = new AtomicLong();
     /** Collections skipped since boot because their census is resting after repeated timeouts. Not a refusal. */
@@ -668,6 +672,10 @@ final class ChunkReaper {
     /** Collections skipped since boot because a lock wait other than the sweep gate timed out. */
     long lockTimeoutTotal() {
         return lockTimeoutTotal.get();
+    }
+
+    long deadlockTotal() {
+        return deadlockTotal.get();
     }
 
     /** Census statements that hit their bound since boot. */
@@ -1308,11 +1316,13 @@ final class ChunkReaper {
 
     /** A collision with a live writer: counted on its own, logged at INFO, never audited, retried next pass. */
     private CollectionResult skip(String tenant, String collection, Refusal reason) {
-        long n = (reason == Refusal.GATE_BUSY ? gateBusyTotal : lockTimeoutTotal).incrementAndGet();
+        long n = (reason == Refusal.GATE_BUSY ? gateBusyTotal : reason == Refusal.DEADLOCK ? deadlockTotal : lockTimeoutTotal).incrementAndGet();
         log.info("event=reaper_collection_skipped tenant={} collection={} reason={} {}_total={} detail={}",
-            tenant, collection, reason, reason == Refusal.GATE_BUSY ? "gate_busy" : "lock_timeout", n,
+            tenant, collection, reason, reason == Refusal.GATE_BUSY ? "gate_busy" : reason == Refusal.DEADLOCK ? "deadlock" : "lock_timeout", n,
             reason == Refusal.GATE_BUSY
                 ? "a manifest writer holds the sweep gate; retried next pass"
+                : reason == Refusal.DEADLOCK
+                ? "the server chose this pass's transaction as a deadlock victim and rolled it back; retried next pass"
                 : "a lock wait timed out (a chunk row a client is refreshing, or the sibling registration); retried next pass");
         return new CollectionResult(collection, 0, 0, 0, reason, null);
     }

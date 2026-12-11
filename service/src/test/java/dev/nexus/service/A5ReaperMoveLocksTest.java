@@ -5,7 +5,11 @@ package dev.nexus.service;
 import static dev.nexus.service.jooq.nexus.Tables.CATALOG_COLLECTIONS;
 import static dev.nexus.service.jooq.nexus.Tables.CHUNKS;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import dev.nexus.service.db.CatalogRepository;
+import dev.nexus.service.db.CollectionRegistry;
+import dev.nexus.service.db.ExpectedCollectionIds;
 import dev.nexus.service.vectors.ReaperRepository;
 import org.jooq.DSLContext;
 import org.jooq.SQLDialect;
@@ -181,6 +185,10 @@ class A5ReaperMoveLocksTest extends AtomicWriteTestBase {
         throw new AssertionError("the move was expected to time out on a lock");
     }
 
+    /**
+     * The gate take sets its own 2 s lock bound ({@code GC_GATE_LOCK_TIMEOUT_MS}); the move puts the caller's bound back before it holds the rows. The caller
+     * here asks for 4 s, so a row wait that ends after about 2 s means the bound was not put back (the gate's bound stayed), and the test fails on the elapsed time.
+     */
     @Timeout(120)
     @Test
     void aRowLockTimeoutIsALockTimeoutNotAGateTimeout() throws Exception {
@@ -190,9 +198,12 @@ class A5ReaperMoveLocksTest extends AtomicWriteTestBase {
             verb.setAutoCommit(false);
             DSL.using(verb, SQLDialect.POSTGRES).select(CATALOG_COLLECTIONS.COLLECTION_ID).from(CATALOG_COLLECTIONS)
                 .where(CATALOG_COLLECTIONS.TENANT_ID.eq(TENANT)).and(CATALOG_COLLECTIONS.NAME.eq(origin)).forUpdate().fetch();
-            Failure f = failureOf(origin, 500);
+            long started = System.nanoTime();
+            Failure f = failureOf(origin, 4_000);
+            long waitedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started);
             assertThat(f.sqlState()).as("ChunkReaper skips a 55P03").isEqualTo("55P03");
             assertThat(f.namesTheGate()).as("a row lock names no sweep gate, so ChunkReaper counts it as lock_timeout, not gate_busy").isFalse();
+            assertThat(waitedMs).as("the row wait ran under the caller's 4 s bound, not the gate's 2 s one (waited %d ms)", waitedMs).isGreaterThanOrEqualTo(3_000);
             verb.rollback();
         }
     }
@@ -209,6 +220,75 @@ class A5ReaperMoveLocksTest extends AtomicWriteTestBase {
             assertThat(f.sqlState()).as("ChunkReaper skips a 55P03").isEqualTo("55P03");
             assertThat(f.namesTheGate()).as("the gate's timeout carries the RDR-191 sweep gate marker (gate_busy)").isTrue();
             writer.rollback();
+        }
+    }
+
+    /**
+     * The order of the move's holds, pinned from both sides. (1) The reaper's hold comes first and a one-row rename starts after it: the rename takes the gate
+     * shared first, so it waits for the move's exclusive gate (seen through {@code pg_stat_activity}), takes its row after the move's transaction ends, and
+     * finishes with no deadlock. (2) With the census on, a gate taken after a registry row is refused ({@code WriteRegistryMemo.assertGateFirst}), so a swap of
+     * the two holds in {@code holdForTheMove} fails every engine suite that runs a move; the real move runs clean under it.
+     */
+    @Timeout(180)
+    @Test
+    void aRenameThatStartsAfterTheMovesHoldWaitsForTheGateAndFinishesWithoutADeadlock() throws Exception {
+        int n = seq.incrementAndGet();
+        String x = "knowledge__a5mo" + n + "__minilm-l6-v2-384__v1";
+        String c = "knowledge__a5mo" + n + "c__minilm-l6-v2-384__v1";
+        registerCollection(x);
+        long idA = idOf(x);
+        seedChunks(x, 3);
+        try (Connection su = pg.createConnection("")) {
+            RegistryRenameSupport.dropForeignKeysOntoTheRegistry(DSL.using(su, SQLDialect.POSTGRES));
+        }
+
+        Future<ReaperRepository.Pass> move;
+        Future<?> rename;
+        try (Connection chunkHolder = pg.createConnection("")) {
+            chunkHolder.setAutoCommit(false);
+            DSL.using(chunkHolder, SQLDialect.POSTGRES).select(CHUNKS.CHASH).from(CHUNKS)
+                .where(CHUNKS.TENANT_ID.eq(TENANT)).and(CHUNKS.COLLECTION_ID.eq(idA)).forUpdate().fetch();
+            move = pool.submit(() -> move(x, 60_000));
+            assertThat(PgActivityProbe.waitsOnALock(pg, "%reaper_quarantine_chunks%"))
+                .as("non-vacuity: the move holds the gate and the rows and is inside the function, blocked on a chunk a hand session holds").isTrue();
+            rename = pool.submit(() -> {
+                try (Connection r = pg.createConnection("")) {
+                    r.setAutoCommit(false);
+                    DSLContext d = DSL.using(r, SQLDialect.POSTGRES);
+                    gateShared(d, x);                                // the rename's order: the gate shared, then the row
+                    RegistryRenameSupport.rename(d, TENANT, x, c);
+                    r.commit();
+                }
+                return null;
+            });
+            assertThat(PgActivityProbe.waitsOnALock(pg, "%pg_advisory_xact_lock_shared%"))
+                .as("the rename waits for the move's exclusive gate, before it reads or locks a registry row").isTrue();
+            assertThat(rename.isDone()).as("and has not renamed").isFalse();
+            chunkHolder.rollback();
+        }
+        ReaperRepository.Pass pass = move.get(90, TimeUnit.SECONDS);   // an ExecutionException here would be a deadlock victim or a timeout
+        rename.get(90, TimeUnit.SECONDS);
+        assertThat(pass.moved()).as("the move finished its work once the chunk was free").isEqualTo(3);
+        assertThat(idOf(c)).as("and the rename then ran: A keeps its id under the new label").isEqualTo(idA);
+    }
+
+    @Timeout(180)
+    @Test
+    void theMovesHoldsRunInGateFirstOrderUnderTheCensus_andTheSwappedOrderIsRefused() throws Exception {
+        String origin = "knowledge__a5mc" + seq.incrementAndGet() + "__minilm-l6-v2-384__v1";
+        registerCollection(origin);
+        seedChunks(origin, 2);
+        boolean was = ExpectedCollectionIds.censusOn();
+        ExpectedCollectionIds.setCensus(true);
+        try {
+            assertThat(move(origin, 60_000).moved()).as("the real move, gate first, runs clean under the lock-order census").isEqualTo(2);
+            assertThatThrownBy(() -> tenantScope.withTenant(TENANT, ctx -> {
+                CollectionRegistry.lockForCleanup(ctx, TENANT, List.of(), List.of(origin));   // a registry row first ...
+                CatalogRepository.acquireSweepGateExclusiveHeldByGc(ctx, TENANT, origin);     // ... and the gate after it
+                return null;
+            })).as("the census refuses the swapped order").hasStackTraceContaining("lock order");
+        } finally {
+            ExpectedCollectionIds.setCensus(was);
         }
     }
 }
