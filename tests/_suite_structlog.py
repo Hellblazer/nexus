@@ -20,21 +20,28 @@ window; it is not shown to remove the stall's trigger.
 """
 from __future__ import annotations
 
+import copy
+
 import structlog
 
 
+def _plain(renderer: structlog.dev.ConsoleRenderer) -> structlog.dev.ConsoleRenderer:
+    """A copy of *renderer* that differs only in rendering exceptions as plain text.
+    A fresh ``ConsoleRenderer()`` would also turn colors on, and tests that strip
+    structlog's lines from captured stdout by their timestamp would then keep them."""
+    plain = copy.copy(renderer)
+    plain.exception_formatter = structlog.dev.plain_traceback
+    return plain
+
+
 def plain_traceback_processors(processors: list) -> list:
-    """*processors* with every ``ConsoleRenderer`` replaced by one that renders
+    """*processors* with every ``ConsoleRenderer`` replaced by a copy that renders
     exceptions as plain text. Refuses a chain that has no ``ConsoleRenderer``,
     since then nothing was made plain."""
     replaced = sum(isinstance(p, structlog.dev.ConsoleRenderer) for p in processors)
     if replaced < 1:
         raise RuntimeError(f"no ConsoleRenderer to make plain in the structlog processors: {processors}")
-    return [
-        structlog.dev.ConsoleRenderer(exception_formatter=structlog.dev.plain_traceback)
-        if isinstance(p, structlog.dev.ConsoleRenderer) else p
-        for p in processors
-    ]
+    return [_plain(p) if isinstance(p, structlog.dev.ConsoleRenderer) else p for p in processors]
 
 
 def configure_suite_structlog(level: int) -> None:
