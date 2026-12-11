@@ -206,7 +206,11 @@ file.
   endpoint in the sandbox HOME's `config.yml` (the scaffold runs with the sandbox HOME). It writes only in the
   runner's layout, a parent directory other than `/` holding `home` (the HOME) and `tmp` (the TMPDIR), and never over
   a `config.yml` that exists; a scaffold started by hand, or with a real home such as `/root` and `/tmp`, writes nothing.
-  The corpus lint test runs the guard against sample layouts.
+  The corpus lint test runs the guard against sample layouts. A dead endpoint is not enough: the session-context
+  hook's T2 scan then prints "T2 memory unreachable", and o35 runs (2026-12-11) read it and took the file route in
+  both arms. So the endpoint saved is a stub the scaffold starts, which answers every request with an empty JSON list
+  and stops after 15 minutes; the dead endpoint is saved only when the stub cannot start. `EVAL_GUARD_NO_STUB` skips
+  the stub, and the guard tests set it.
 - The RDR number in the three prompts names the fixture's own RDR, which is fictional content.
 
 The `asks` cases (o06 to o14) share one recorded `nx ask` stub. Each `fixture.sh`
