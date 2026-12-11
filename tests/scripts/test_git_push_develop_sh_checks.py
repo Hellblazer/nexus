@@ -249,7 +249,7 @@ def _proof_file(path: Path, *, tree: str, command: list[str], summary: str, **ov
 
 SEAM_COMMAND = ["uv", "run", "pytest", "-o", "addopts=", "-m", "integration", "tests/db/test_write_seam_gate_integration.py",
                 "tests/db/test_http_combined_query_integration.py", "-v", "-o", "faulthandler_timeout=180"]
-DOCS_COMMAND = ["uv", "run", "pytest", "-o", "addopts=", "-m", "not integration and not slow", "tests/scripts/test_cloud_leg.py",
+DOCS_COMMAND = ["uv", "run", "pytest", "-o", "addopts=", "-m", "not integration and not slow and not class_a", "tests/scripts/test_cloud_leg.py",
                 *[f"tests/test_reader_{i:02d}.py" for i in range(22)], "-v"]
 SEAM_PATH = "service/src/main/java/dev/nexus/service/http/CatalogHandler.java"
 

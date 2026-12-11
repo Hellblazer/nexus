@@ -5,13 +5,18 @@ Five repository-state checks are class-A checks in report mode: the release-arti
 sweep, the ownerless-route literal sweep, the workflow pipefail sweep and the closed-RDR post-mortem tripwire. Each carries
 ``lint`` plus ``class_a`` ON THE TEST, so it runs in the advisory ``test-class-a-report`` job and its nightly twin under its
 own ``--require`` floor. The other tests of those files (the sweeps' non-vacuity and self-tests, the behaviour tests) keep
-their own blocking marks. The post-mortem tripwire reads ``docs/rdr``, so the docs-readers selector drops it too.
+their own blocking marks. The post-mortem tripwire reads ``docs/rdr`` and its other four tests are blocking docs readers, so
+the docs-readers lanes keep the file and deselect the class-A test by marker.
 ``test_class_a_layout.py`` holds what every check shares; ``test_class_a_batch1.py`` is the first batch.
 """
 from __future__ import annotations
 
 import ast
 import importlib.util
+import os
+import re
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -95,11 +100,53 @@ def test_both_reporter_calls_carry_each_checks_own_floor() -> None:
             assert floor in requires, floor
 
 
-def test_the_docs_readers_selector_drops_the_post_mortem_tripwire_and_only_it_of_this_batch() -> None:
+def _selector():
     spec = importlib.util.spec_from_file_location("select_docs_reader_tests_batch2", REPO / "scripts" / "select_docs_reader_tests.py")
     selector = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(selector)
-    assert "tests/test_rdr_close_tripwire.py" in selector.EXCLUDED
-    assert "tests/test_rdr_close_tripwire.py" not in selector.select(REPO)
-    batch_files = {k[0] for k in CHECKS} - {"tests/test_rdr_close_tripwire.py"}
-    assert not batch_files & set(selector.EXCLUDED), "the other four read no docs/ tree, so they need no exclusion"
+    return selector
+
+
+TRIPWIRE = "tests/test_rdr_close_tripwire.py"
+#: The tripwire file's blocking docs readers (README and front-matter drift on a docs-only RDR close).
+TRIPWIRE_SIBLINGS = ("test_post_mortem_dir_exists", "test_readme_status_matches_frontmatter",
+                     "test_readme_status_words_match_table_domain_exactly", "test_grandfather_list_does_not_mask_existing_post_mortems")
+
+
+def _ci_docs_readers_marker() -> str:
+    jobs = yaml.safe_load(CI_YML.read_text(encoding="utf-8"))["jobs"]
+    (run,) = [s["run"] for s in jobs["test-docs-readers"]["steps"] if "select_docs_reader_tests.py" in s.get("run", "")]
+    (marker,) = re.findall(r'-m "([^"]+)"', run)
+    return marker
+
+
+def test_the_tripwire_file_stays_in_the_docs_readers_and_only_its_class_a_test_is_deselected() -> None:
+    """The file is selected (its four siblings are blocking docs readers); the marker drops the one class-A test. Real selector,
+    real ci.yml marker, real pytest collection."""
+    selector = _selector()
+    assert TRIPWIRE not in selector.EXCLUDED and TRIPWIRE in selector.select(REPO)
+    assert "tests/test_docs_reference_rot.py" in selector.EXCLUDED, "the citation check stays file-excluded"
+    marker = _ci_docs_readers_marker()
+    assert "not class_a" in marker
+    done = subprocess.run([sys.executable, "-m", "pytest", "--collect-only", "-q", "-p", "no:cacheprovider", "-o", "addopts=", "-m", marker, TRIPWIRE],
+                          cwd=REPO, capture_output=True, text=True, timeout=300, env={**os.environ, "NX_TEST_T2_SUBSTRATE": "none"}, check=False)
+    assert done.returncode == 0, done.stdout + done.stderr
+    collected = {line.partition("::")[2].partition("[")[0] for line in done.stdout.splitlines() if line.startswith(TRIPWIRE + "::")}
+    assert set(TRIPWIRE_SIBLINGS) <= collected, collected
+    assert "test_closed_rdrs_have_post_mortems" not in collected, "the class-A test runs in test-class-a-report, not the blocking lane"
+
+
+def test_ci_the_push_gate_and_the_preflight_run_the_docs_readers_under_one_marker() -> None:
+    from scripts import push_check_gate as gate
+
+    marker = _ci_docs_readers_marker()
+    assert gate.DOCS_READERS_MARKERS == marker
+    lua = (REPO / ".nexus" / "procedures" / "preflight.lua").read_text(encoding="utf-8")
+    assert f"local CHANGED_MARKS = \"-m '{marker}'\"" in lua
+    assert "CHANGED_MARKS" in lua[lua.index("select_docs_reader_tests.py"):][:600]
+
+
+def test_no_file_of_the_batch_is_excluded_whole_from_the_docs_readers() -> None:
+    selector = _selector()
+    batch_files = {k[0] for k in CHECKS}
+    assert not batch_files & set(selector.EXCLUDED), "a class-A test is deselected by marker, never by dropping its file"

@@ -168,6 +168,8 @@ WRITE_SEAM_TESTS = (
 
 PYTEST_BASE = ("-m", "pytest", "-p", "no:cacheprovider", "-q", "-rs", "-o", "addopts=")
 FAST_MARKERS = "not integration and not slow"
+#: The docs-readers marker CI runs: a selected file's class-A tests (RDR-258 report mode) run in test-class-a-report instead.
+DOCS_READERS_MARKERS = f"{FAST_MARKERS} and not class_a"
 DEFAULT_CHECK_TIMEOUT_S = 300
 #: pg-cluster (halcyon, after the develop red on 2776c549e3): tests/test_integration_pg_cluster.py pins the exact lines of the
 #: throwaway clusters' postgresql.conf and the census of every file that makes one. 96 of its 99 tests run in the default loop
@@ -1001,7 +1003,7 @@ def proof_problem(proof: dict, leg: str, tree_sha: str, expected_files: list[str
         return "its command does not clear addopts exactly (-o addopts=), so tests were deselected or options were smuggled in"
     if (config := _config_problem(args)) is not None:
         return config
-    expected = FAST_MARKERS if leg == "docs-readers" else "integration"
+    expected = DOCS_READERS_MARKERS if leg == "docs-readers" else "integration"
     markers = [a for a in args if a == "-m" or (a.startswith("-m") and not a.startswith("--"))]
     if len(markers) != 1 or markers[0] != "-m":
         return f"its command must carry exactly one -m {expected!r}, spaced (found {markers or 'none'})"
@@ -1036,7 +1038,7 @@ def proof_commands(leg: str, files: list[str], tip: str) -> str:
     through lab-remote against the same copy, which keeps the jar. Both legs need the jar: the write-seam boots it, the docs
     readers use the engine substrate."""
     if leg == "docs-readers":
-        status, env, pytest = "docs.json", "", f"-o addopts= -m \"{FAST_MARKERS}\" {' '.join(files)}"
+        status, env, pytest = "docs.json", "", f"-o addopts= -m \"{DOCS_READERS_MARKERS}\" {' '.join(files)}"
     else:
         status, env, pytest = "seam.json", "env NX_REQUIRE_SERVICE_JAR=1 ", f"-o addopts= -m integration {' '.join(WRITE_SEAM_TESTS)}"
     return (f"three steps on chas (AGENTS.md rule 13: only the engine build runs unwrapped; the pytest run goes through lab-remote). "

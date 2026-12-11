@@ -248,7 +248,7 @@ def test_a_docs_only_change_gets_the_docs_readers_and_no_code_checks(
         "f=$(uv run python scripts/select_docs_reader_tests.py --repo .)"
         # CI's docs lane: -o addopts= so lint-marked docs scans run too, integration and slow stay out.
         " && printf '%s\\n' \"$f\" | xargs uv run pytest -q -rf -p no:randomly --color=no"
-        " -o addopts= -m 'not integration and not slow'",
+        " -o addopts= -m 'not integration and not slow and not class_a'",
         BEAD_MANIFEST,
         FOLD_CHECK,  # CHANGELOG.md changed
     ]

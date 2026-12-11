@@ -131,7 +131,7 @@ def test_the_write_seam_pytest_files_are_the_ones_ci_runs() -> None:
 
 def test_the_docs_readers_command_is_the_one_ci_runs() -> None:
     ci = (REPO_ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
-    assert f'-o addopts="" -m "{gate.FAST_MARKERS}"' in ci, "ci.yml's docs-readers marker moved: update FAST_MARKERS"
+    assert f'-o addopts="" -m "{gate.DOCS_READERS_MARKERS}"' in ci, "ci.yml's docs-readers marker moved: update FAST_MARKERS"
 
 
 # ── summary counts ──────────────────────────────────────────────────────────
@@ -150,7 +150,7 @@ DOCS_FILES = ["tests/test_a.py", "tests/test_b.py"]
 
 def _proof(leg: str = "docs-readers", **over: object) -> dict:
     if leg == "docs-readers":
-        command = ["uv", "run", "pytest", "-o", "addopts=", "-m", gate.FAST_MARKERS, *DOCS_FILES, "-v", "-o", "faulthandler_timeout=180"]
+        command = ["uv", "run", "pytest", "-o", "addopts=", "-m", gate.DOCS_READERS_MARKERS, *DOCS_FILES, "-v", "-o", "faulthandler_timeout=180"]
         summary = "1600 passed in 100.0s"
     else:
         command = ["uv", "run", "pytest", "-o", "addopts=", "-m", "integration", *gate.WRITE_SEAM_TESTS, "-v"]
@@ -178,16 +178,16 @@ def test_a_proof_of_the_same_tree_passes(leg: str) -> None:
     ({"summary": None}, "no pytest summary"),
     ({"summary": "3 failed, 1600 passed in 1s"}, "failures"),
     ({"summary": "2 passed in 1s"}, "the floor"),
-    ({"command": ["uv", "run", "pytest", "-m", gate.FAST_MARKERS, *DOCS_FILES]}, "addopts"),
-    ({"command": ["uv", "run", "pytest", "-o", "addopts=", "-m", gate.FAST_MARKERS, DOCS_FILES[0]]}, "does not name 1 of the 2"),
-    ({"command": ["uv", "run", "pytest", "-o", "addopts=", "-m", gate.FAST_MARKERS, *DOCS_FILES, "-k", "docs"]}, "narrows"),
-    *[({"command": ["uv", "run", "pytest", "-o", "addopts=", "-m", gate.FAST_MARKERS, *DOCS_FILES, arg]}, "narrows")
+    ({"command": ["uv", "run", "pytest", "-m", gate.DOCS_READERS_MARKERS, *DOCS_FILES]}, "addopts"),
+    ({"command": ["uv", "run", "pytest", "-o", "addopts=", "-m", gate.DOCS_READERS_MARKERS, DOCS_FILES[0]]}, "does not name 1 of the 2"),
+    ({"command": ["uv", "run", "pytest", "-o", "addopts=", "-m", gate.DOCS_READERS_MARKERS, *DOCS_FILES, "-k", "docs"]}, "narrows"),
+    *[({"command": ["uv", "run", "pytest", "-o", "addopts=", "-m", gate.DOCS_READERS_MARKERS, *DOCS_FILES, arg]}, "narrows")
       for arg in ("-kdocs", "--keyword=docs", "--ignore=tests/test_a.py", "--ignore", "--ignore-glob=tests/*", "--deselect=tests/test_a.py::t",
                   "--lf", "--last-failed", "--sw", "--stepwise", "--maxfail=1", "--maxfail", "-x", "-xvs", "--exitfirst", "--co", "--collect-only")],
-    ({"command": ["uv", "run", "pytest", "-o", "addopts=", "-m", gate.FAST_MARKERS, *DOCS_FILES, "-m", "integration"]}, "exactly one -m"),
-    ({"command": ["uv", "run", "pytest", "-o", "addopts=", "-m", "integration", "-m", gate.FAST_MARKERS, *DOCS_FILES]}, "exactly one -m"),
-    ({"command": ["uv", "run", "pytest", "-o", "addopts=", f"-m{gate.FAST_MARKERS}", *DOCS_FILES]}, "exactly one -m"),
-    ({"command": ["uv", "run", "pytest", "-o", "addopts=", "-o", "addopts=-k nothing", "-m", gate.FAST_MARKERS, *DOCS_FILES]}, "addopts"),
+    ({"command": ["uv", "run", "pytest", "-o", "addopts=", "-m", gate.DOCS_READERS_MARKERS, *DOCS_FILES, "-m", "integration"]}, "exactly one -m"),
+    ({"command": ["uv", "run", "pytest", "-o", "addopts=", "-m", "integration", "-m", gate.DOCS_READERS_MARKERS, *DOCS_FILES]}, "exactly one -m"),
+    ({"command": ["uv", "run", "pytest", "-o", "addopts=", f"-m{gate.DOCS_READERS_MARKERS}", *DOCS_FILES]}, "exactly one -m"),
+    ({"command": ["uv", "run", "pytest", "-o", "addopts=", "-o", "addopts=-k nothing", "-m", gate.DOCS_READERS_MARKERS, *DOCS_FILES]}, "addopts"),
     ({"command": ["uv", "run", "pytest", "-o", "addopts=", "-m", "integration", *DOCS_FILES]}, "marker"),
     ({"command": ["uv", "run", "python", "scripts/x.py", *DOCS_FILES]}, "not a pytest run"),
 ])
@@ -213,7 +213,7 @@ def test_a_leading_python_dash_m_is_not_taken_for_the_marker_option() -> None:
 
 
 def test_options_that_merely_start_like_a_narrowing_one_are_not_narrowing() -> None:
-    cmd = ["uv", "run", "pytest", "-o", "addopts=", "-m", gate.FAST_MARKERS, *DOCS_FILES, "--color=yes", "-rf", "-v",
+    cmd = ["uv", "run", "pytest", "-o", "addopts=", "-m", gate.DOCS_READERS_MARKERS, *DOCS_FILES, "--color=yes", "-rf", "-v",
            "-o", "faulthandler_timeout=180"]
     assert gate.proof_problem(_proof("docs-readers", command=cmd), "docs-readers", TREE, DOCS_FILES) is None
 
@@ -225,7 +225,7 @@ def test_options_that_merely_start_like_a_narrowing_one_are_not_narrowing() -> N
     ["--rootdir", "/x"], ["--rootdir=/x"], ["-p", "no:cacheprovider"], ["-pxdist"], ["-p", "my_plugin"]])
 def test_options_that_swap_the_configuration_a_run_reads_are_refused(extra: list[str]) -> None:
     """-o other than addopts= (and watched_pytest's own faulthandler_timeout), -c, --rootdir and -p change what pytest loads."""
-    cmd = ["uv", "run", "pytest", "-o", "addopts=", "-m", gate.FAST_MARKERS, *DOCS_FILES, *extra]
+    cmd = ["uv", "run", "pytest", "-o", "addopts=", "-m", gate.DOCS_READERS_MARKERS, *DOCS_FILES, *extra]
     problem = gate.proof_problem(_proof("docs-readers", command=cmd), "docs-readers", TREE, DOCS_FILES)
     assert problem is not None and ("configuration" in problem or "addopts" in problem), problem
 
@@ -270,7 +270,7 @@ def test_the_write_seam_proof_runs_integration_tests_with_the_jar_required_and_t
     seam = gate.proof_commands("write-seam", list(gate.WRITE_SEAM_TESTS), "a" * 40)
     assert "env NX_REQUIRE_SERVICE_JAR=1 python3 scripts/watched_pytest.py" in seam and "-m integration" in seam
     docs = gate.proof_commands("docs-readers", DOCS_FILES, "a" * 40)
-    assert f'-m "{gate.FAST_MARKERS}"' in docs and " ".join(DOCS_FILES) in docs and "NX_REQUIRE_SERVICE_JAR" not in docs
+    assert f'-m "{gate.DOCS_READERS_MARKERS}"' in docs and " ".join(DOCS_FILES) in docs and "NX_REQUIRE_SERVICE_JAR" not in docs
 
 
 def test_the_floors_are_below_what_a_real_run_collects_and_well_above_a_mass_skip() -> None:

@@ -49,10 +49,11 @@ MIN_SELECTED: int = 20
 #: Test files that read docs/ and are NOT selected, because they are class-A checks in report mode (RDR-258 Phase 1 step 2,
 #: nexus-2jomg.2): ``test-docs-readers`` is a blocking job that pytest-gate needs, and the push gate's docs-readers proof runs
 #: this selection, so selecting the file would keep a dangling citation blocking. The advisory ``test-class-a-report`` job runs
-#: it instead, and lists the open citations. File name -> reason.
+#: it instead, and lists the open citations. File name -> reason. A file whose other tests are blocking docs readers is NOT
+#: excluded here: its class-A tests are deselected by marker (``not class_a``) in the docs-readers command of ci.yml, the
+#: preflight docs step and the push gate's proof (tests/test_rdr_close_tripwire.py, batch 2).
 EXCLUDED: dict[str, str] = {
     "tests/test_docs_reference_rot.py": "class A, report mode: dangling citations are listed by test-class-a-report, never a develop red",
-    "tests/test_rdr_close_tripwire.py": "class A, report mode (batch 2, Sam 2026-12-11): a closed RDR without a post-mortem is listed by test-class-a-report, never a develop red",
 }
 
 
