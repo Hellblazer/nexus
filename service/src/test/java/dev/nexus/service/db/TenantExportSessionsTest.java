@@ -355,7 +355,9 @@ class TenantExportSessionsTest {
             List<Column> expected = liveTable.columns().values().stream()
                 .filter(c -> c.generated() == null).map(c -> new Column(c.name(), c.type())).toList();
             assertThat(t.columns()).as(t.name()).isEqualTo(expected);
-            assertThat(t.primaryKey()).as(t.name() + " key").isEqualTo(liveTable.primaryKey());
+            // RDR-229 Q5: the registry's header key is its declared (tenant_id, collection_id) on every store; this one has not run step 5, so its primary key is still the name
+            List<String> liveKey = "catalog_collections".equals(t.name()) ? List.of("tenant_id", "collection_id") : liveTable.primaryKey();
+            assertThat(t.primaryKey()).as(t.name() + " key").isEqualTo(liveKey);
             generatedSkipped += liveTable.columns().size() - expected.size();
         }
         assertThat(generatedSkipped).as("generated columns left out of the rows (fts_vector)").isGreaterThanOrEqualTo(3);
