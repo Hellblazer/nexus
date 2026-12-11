@@ -356,7 +356,8 @@ class TenantExportSessionsTest {
                 .filter(c -> c.generated() == null).map(c -> new Column(c.name(), c.type())).toList();
             assertThat(t.columns()).as(t.name()).isEqualTo(expected);
             // RDR-229 Q5: the registry's header key is its declared (tenant_id, collection_id) on every store; this one has not run step 5, so its primary key is still the name
-            List<String> liveKey = "catalog_collections".equals(t.name()) ? List.of("tenant_id", "collection_id") : liveTable.primaryKey();
+            List<String> liveKey = "catalog_collections".equals(t.name())
+                ? TenantExport.entry("catalog_collections").orElseThrow().primaryKey().stream().map(Column::name).toList() : liveTable.primaryKey();
             assertThat(t.primaryKey()).as(t.name() + " key").isEqualTo(liveKey);
             generatedSkipped += liveTable.columns().size() - expected.size();
         }

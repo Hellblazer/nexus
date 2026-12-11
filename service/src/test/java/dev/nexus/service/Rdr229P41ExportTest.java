@@ -175,6 +175,10 @@ class Rdr229P41ExportTest {
                 .where(DSL.field(DSL.name("table_schema")).eq("nexus"), DSL.field(DSL.name("table_name")).eq("catalog_collections"),
                     DSL.field(DSL.name("column_name")).eq("superseded_by"))));
             assertThat(hasSupersededBy).as("non-vacuity: this store still has superseded_by, so step 5 has not run").isTrue();
+            List<String> constraints = env.su(ctx -> ctx.fetch("select pg_get_constraintdef(oid) from pg_constraint where conrelid = 'nexus.catalog_collections'::regclass and contype in ('p', 'u')")
+                .getValues(0, String.class));
+            assertThat(constraints).as("non-vacuity: the primary key is still the name and the id a UNIQUE beside the tenant")
+                .contains("PRIMARY KEY (tenant_id, name)", "UNIQUE (tenant_id, collection_id)");
             var config = TenantExportSessions.Config.defaults().withLockTimeoutMs(300).withSweepInterval(Duration.ofHours(1));
             try (var sessions = new TenantExportSessions(env.ds, config, Clock.systemUTC())) {
                 var opened = sessions.open(t);

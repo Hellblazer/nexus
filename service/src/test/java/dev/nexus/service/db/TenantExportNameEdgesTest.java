@@ -16,8 +16,8 @@ import java.util.TreeMap;
  * entry that still declares a foreign key to {@code catalog_collections (tenant_id, name...)}, and why each is safe to keep declared once labels can be shared (after step 5 a
  * tombstone carries its live row's label). No database. The set is pinned, so an edge added or removed fails here until its reason is written or dropped.
  *
- * <p>Why none of them is read, in one place. The EXPORT reads an entry's key through {@link TenantExport#keyedFor} (the id key where a name is gone, the registry's name key before
- * step 5 and its declared id key after) and its columns from the live table; it never reads a reference. The IMPORT reads references in six places, and none can act on a name edge to the registry:
+ * <p>Why none of them is read, in one place. The EXPORT reads an entry's key through {@link TenantExport#keyedFor} (the id key where a name is gone, and the registry's declared id key on every store, before
+ * step 5 on the UNIQUE beside its name key) and its columns from the live table; it never reads a reference. The IMPORT reads references in six places, and none can act on a name edge to the registry:
  * {@code TenantImportPlan} (the parent-missing check and the key/reference columns the file must carry) acts only on a parent with a reassigned id (the registry has none) and
  * on columns the TARGET has (a dropped name column is never demanded); its skip propagation and {@code TenantImportLoad}'s act on the parent table's name, the same for the id
  * edge; {@code TenantImportLoad}'s id remap needs {@code parent.reassignedId()} and so skips the registry; {@code TenantImportStaging}'s soft-parent scan reads soft rules only.

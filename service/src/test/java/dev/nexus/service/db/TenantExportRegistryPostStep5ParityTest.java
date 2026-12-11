@@ -26,9 +26,9 @@ import java.util.TreeMap;
 
 /**
  * RDR-229 Q5 (nexus-p2m1x.35.6): the export registry's key parity on the schema P4.1 step 5 leaves, split from {@link TenantExportRegistryParityTest} (its line
- * cap). The booted store has not run step 5, so that class judges the registry by the name key {@link TenantExport#keyedFor} reads there; here the store is
+ * cap). The booted store has not run step 5: its registry is keyed on the name, and the declared key is the UNIQUE beside it, which that class checks. Here the store is
  * the real drop move's on_complete plus the fixture's POST5 shape (every name column and {@code superseded_by} gone, the registry keyed on
- * {@code (tenant_id, collection_id)}), and the key the export reads for every exported table must be the key the live table has.
+ * {@code (tenant_id, collection_id)}), and the declared key is the live primary key, strictly, except for the chunk family's keyless {@code chunks}, read on its id UNIQUE.
  */
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class TenantExportRegistryPostStep5ParityTest {
@@ -64,8 +64,10 @@ class TenantExportRegistryPostStep5ParityTest {
     }
 
     @Test
-    void theKeyTheExportReadsForEveryTableIsTheKeyTheLiveTableHasOnTheStoreStep5Leaves() {
+    void onTheStoreStep5LeavesEveryEntryIsKeyedOnItsLivePrimaryKeyExceptChunksOnItsIdUnique() {
         assertThat(primaryKeyMismatches(post5, TenantExport.TABLES)).isEmpty();
+        assertThat(TenantExportRegistryParityTest.uniqueStandIns(post5, TenantExport.TABLES)).as("the tables read on a live UNIQUE, not the primary key: the registry is not among them")
+            .containsOnlyKeys("chunks");
         Map<String, List<String>> keyed = new TreeMap<>();
         for (ExportTable t : TenantExport.TABLES) {
             LiveTable live = post5.get(t.name());

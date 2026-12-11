@@ -2486,7 +2486,12 @@ store, one before step 5 included, where the primary key is still the name and
 `catalog_collections_tenant_collection_id_key` (vectors-068) backs the declared
 key. The import still computes `collection_id` (`RestoreIdFill`), so a file
 with none restores. The parity test's exemption for a serial column outside the
-key is gone: a serial column is in the entry's declared key. `TenantImportFixtureTest` restores the committed
+key is gone: a serial column outside the live primary key must be in the entry's
+declared key. The parity check accepts a declared key that is not the live
+primary key where a live NOT NULL UNIQUE has its columns and types, for any
+table; pins name the tables that read that way (the registry on a store before
+step 5, `chunks` after the drop move) so a third fails until it has its reason.
+`TenantImportFixtureTest` restores the committed
 `rdr248-tenant-backup.nxtenant` (its SHA pinned, not regenerated) onto the
 schema P4.1 leaves, and `Rdr229P41BackupTest` covers the rest.
 

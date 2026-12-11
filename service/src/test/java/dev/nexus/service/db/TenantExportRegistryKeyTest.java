@@ -43,7 +43,7 @@ class TenantExportRegistryKeyTest {
 
     @Test
     void theExportKeysTheRegistryOnTheDeclaredIdKeyOnAStoreBeforeStep5AndOnOneAfter() {
-        // Sam 2026-12-10 (ask rdr229-q5-pre-step-5-key): the key is the declared one on every store. Before step 5 the table's primary key is the name and the id a
+        // Sam 2026-12-10 (ask rdr229-q5-pre-step5-key): the key is the declared one on every store. Before step 5 the table's primary key is the name and the id a
         // UNIQUE beside the tenant (vectors-068); the export orders and pages by that UNIQUE.
         assertThat(TenantExport.keyedFor(REGISTRY, BEFORE_STEP_5)).as("before step 5: no re-key").isSameAs(REGISTRY);
         assertThat(TenantExport.keyedFor(REGISTRY, AFTER_STEP_5)).as("after step 5: the declared key is the table's key").isSameAs(REGISTRY);
