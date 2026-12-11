@@ -110,7 +110,7 @@ class P41PostDropRecompileReportIntegrationTest {
     record Allowed(String arm, String function, String caller, String needle, String reason) { }
 
     @Test
-    void everyFunctionTheRealDropBreaksIsAllowedAndNamesTheBranchThatNeverRunsIt() throws Exception {
+    void everyFailureTheRecompileAndTheListedProbesSeeIsAllowedAndNamesTheBranchThatNeverRunsIt() throws Exception {
         // store A: the real drop's on_complete on the stamped pre-drop store, as ImportTestEnv.startPostDrop builds it, before step 4's changesets
         Result afterDrop;
         PostgreSQLContainer<?> pgA = BootedSchema.startContainer();
@@ -237,7 +237,7 @@ class P41PostDropRecompileReportIntegrationTest {
      */
     private static void assertStep4Applied(Connection su) {
         DSLContext ctx = DSL.using(su, SQLDialect.POSTGRES);
-        // the restart list also names step 5's ids, which this store (step 4 applied, step 5 not) does not carry
+        // the restart list also names step 5's ids; only the eleven step-4 ones are asserted here
         Set<String> listed = new java.util.TreeSet<>(P41RestartChangesets.fromResource());
         listed.removeIf(id -> !id.startsWith("rdr229-p41-step4-"));
         assertThat(listed).as("non-vacuity: the restart list holds the eleven step-4 ids").hasSize(11);

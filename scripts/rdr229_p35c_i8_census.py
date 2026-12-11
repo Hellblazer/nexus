@@ -11,7 +11,7 @@ written). One row per (writer, table) of ``service/src/test/resources/rdr229/p31
 (file:line, from that census) and a verdict:
 
   holds   the writer files the locked row's current label (the basis names the line or the commit that makes it so)
-  holds-until-P4.1   a site linda ruled safe in Phase 3 that P4.1 (nexus-p2m1x.35) must revisit (the reaper's by-label SQL calls)
+  holds-until-P4.1   a site linda ruled safe in Phase 3 that stays open until step 5 can act, which waits on P4.0 (the reaper's move, a by-label SQL call that holds no registry row)
   n/a     the write is not an id-addressed write of a live collection's row (a registry verb, a fidelity import, a trigger, a SQL function whose
           label argument is its caller's, which is a row of this census)
 
@@ -61,8 +61,8 @@ SQL = ("n/a", "a SQL function or trigger: its label argument is its caller's, a 
 SQL_ASSIGN = ("holds", "P3.5c: TaxonomyRepository.assignFromChashesRetryingDeadlocks reads the row FOR KEY SHARE in each of its two transactions and calls the function with the row's CURRENT label (Rdr229P35cIdAddressedRenameRaceTest, own and cross pass)")
 
 
-REAPER = ("holds-until-P4.1", "nexus-p2m1x.35, R1 reservation: the reaper calls the function by LABEL (ReaperRepository, ChunkReaper); linda ruled the call safe in Phase 3, out of P3.5c's scope, and it is a P4.1 precondition")
-REAPER_EXPIRY = ("holds-until-P4.1", "nexus-p2m1x.35, R1 reservation: the reaper calls the function by LABEL (ReaperRepository, ChunkReaper) and the function selects rows by the label tag; from vectors-086 (nexus-p2m1x.28) it also guards each row by the row's own origin id, so a label that no longer names the row's origin cannot delete a chunk another collection holds, and the label call stays a P4.1 precondition")
+REAPER = ("holds-until-P4.1", "nexus-p2m1x.35: the move calls the function by LABEL (ReaperRepository.move, ChunkReaper) and its caller takes no registry-row lock. The function's lookups are live-first since vectors-095's name-lookup changeset, but it resolves the origin id before it takes the sweep gate and then re-resolves the audit row's id and the moved chunks' origin_collection_id tag by label, so a one-row rename plus a reuse of the label by a second row, both inside that wait, could tag the new holder's id. Reachable only once step 5 lets a label be reused, which waits on the drop move (P4.0, NamePathRetired.PRESENT)")
+REAPER_EXPIRY = ("holds", "nexus-p2m1x.35 A5 D2: ReaperRepository.expire and expireClientMoved take the sweep gate of both labels shared and every registry row of both labels FOR KEY SHARE (holdTheRows) before the call, so no rename or retire of either row is mid-flight; the function resolves each label live-first (149f413c71, the drop move's on_complete) and files the held quarantine row's label with its id (A5ReaperFunctionsPostDropIntegrationTest, a label shared by a tombstone and the live holder)")
 
 
 def verdict(file, table):

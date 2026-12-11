@@ -66,5 +66,12 @@ def test_the_writers_this_slice_fixed_or_pinned_hold():
     # nexus.assign_from_chashes_<dim> held it too, until vectors-095's name-lookup changeset made its post-drop text (id writes only) the live body: it writes no name column, so absence is the pin
     for dim in (384, 768, 1024):
         assert (f"nexus.assign_from_chashes_{dim}", "topic_assignments") not in listed, f"assign_from_chashes_{dim} writes a name column again"
-    # With vectors-095's name-lookup changeset the last three writers that held the verdict (assign_from_chashes_<dim>) write the id only, so no row of this census holds it any more:
-    # absence is the pin (the loops above); the non-vacuity of the census is the row-count floor in the test above.
+    # With vectors-095's name-lookup changeset the last three writers that held the verdict (assign_from_chashes_<dim>) write the id only: absence is the pin (the loops above).
+    # The two reaper expiry functions hold it since A5 D2 (nexus-p2m1x.35, 149f413c71 and the caller's FOR KEY SHARE hold): their rows are the only ones that do, and the reaper's move
+    # is the one row still holds-until-P4.1. The non-vacuity of the census is the row-count floor in the test above.
+    verdicts = {r[0]: r[3] for r in _rows() if r[0].startswith("nexus.reaper_")}
+    assert verdicts == {
+        "nexus.reaper_expire_client_quarantine": "holds",
+        "nexus.reaper_expire_quarantine": "holds",
+        "nexus.reaper_quarantine_chunks": "holds-until-P4.1",
+    }, verdicts

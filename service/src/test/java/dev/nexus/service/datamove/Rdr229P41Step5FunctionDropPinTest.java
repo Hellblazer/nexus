@@ -23,8 +23,8 @@ import java.util.stream.Collectors;
  *   <li>The DROP FUNCTION statements of {@code vectors-095} equal the frozen list {@code p41-step5-drop-list.tsv}, 44 overloads: the 41 name-kept and no-caller
  *       rows of {@code p35b-reader-dispositions.tsv} (the six search_topic ones the step-4 pin named included) and the three {@code taxonomy_ann_query} TEXT
  *       overloads of D8.</li>
- *   <li>(1) The drop list contains every allowance row that says "dropped by step 5": the step-4 pin's rows, and, once it reaches this tree, P41-R's recompile
- *       allowance.</li>
+ *   <li>(1) The drop list contains every allowance row that says "dropped by step 5": the step-4 pin's rows and P41-R's recompile allowance
+ *       ({@code p41-recompile-allowance.tsv}, on this tree).</li>
  *   <li>(2) Every function step 5 drops has a dispositions row, and the other way: every function the dispositions call name-kept or no-caller is dropped.</li>
  *   <li>D8: the by-id seven-argument overload survives (the list names the six-argument signature of each dimension and no other), the drop is RESTRICT, never
  *       CASCADE, and spells the schema and the full signature.</li>
@@ -77,14 +77,14 @@ class Rdr229P41Step5FunctionDropPinTest {
 
     /**
      * (1) Every function an allowance says is "dropped by step 5" is on the drop list. The sources are the step-4 pin's rows (the six search_topic ones, which this branch deleted),
-     * tamsin's recompile allowance (P41-R; not on this branch yet) and a frozen snapshot of that allowance's 41 rows. The test cannot pass on an empty source: the snapshot must hold 41
-     * identities, and when her file is present its rows must equal the snapshot, so a row added or removed there is read before it lands.
+     * P41-R's recompile allowance ({@code p41-recompile-allowance.tsv}, on this tree) and a frozen snapshot of that allowance's 41 rows. The test cannot pass on an empty source: the snapshot must hold 41
+     * identities, and the allowance's rows must equal the snapshot, so a row added or removed there is read before it lands.
      */
     @Test
     void everyAllowanceRowThatSaysDroppedByStep5IsOnTheDropList() {
         Set<String> list = identities(P41Step5Support.dropList());
         Set<String> frozen = new TreeSet<>(P41Step5Support.lines(FROZEN_ALLOWANCE).stream().map(String::trim).toList());
-        assertThat(frozen).as("non-vacuity: the frozen snapshot of P41-R's allowance (nexus-p2m1x.35, tamsin's branch feature/nexus-p2m1x.35-p41-recompile) holds its 41 rows").hasSize(41);
+        assertThat(frozen).as("non-vacuity: the frozen snapshot of P41-R's allowance (nexus-p2m1x.35, p41-recompile-allowance.tsv) holds its 41 rows").hasSize(41);
         assertThat(list).as("the drop list holds every function the allowance says is dropped by step 5 (frozen snapshot)").containsAll(frozen);
 
         Set<String> claimed = new TreeSet<>();
