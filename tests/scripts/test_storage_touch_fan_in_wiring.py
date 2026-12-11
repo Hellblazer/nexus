@@ -36,6 +36,7 @@ _FAN_IN = "scripts/ci_gate_fan_in.py"
 _GATE_STEP = ("      - name: Whole-run gate (DDL/bytes fan-in, storage-touch fan-in, shard collection; every one evaluated)\n"
               "        if: needs.changes.outputs.code == 'true'\n")
 _REPORT = "nx-storage-touch-report.json"
+_RED_IF = "        if: ${{ failure() && steps.verdict.outcome == 'failure' && needs.changes.outputs.code == 'true' }}\n"
 _CHECKOUT_PATHS = ("scripts/ci_gate_fan_in.py", "tests/__init__.py", "tests/_storage_touch_fan_in.py", "tests/storage_touch_ceiling.toml")
 
 
@@ -46,6 +47,40 @@ def _steps(doc: dict, job: str) -> list[dict]:
 def _armed(ceilings_text: str) -> bool:
     marker = tomllib.loads(ceilings_text).get("python_unit", {}).get("measured_on")
     return isinstance(marker, str) and bool(marker.strip())
+
+
+def red_run_problems(doc: dict, n: int) -> list[str]:
+    """nexus-2jomg.2: a red run's storage-touch value is reported by one step that runs only when the verdict step failed,
+    reads the reports the red shards uploaded, writes no history and cannot fail the job."""
+    problems: list[str] = []
+    upload = [s for s in _steps(doc, "test") if str(s.get("with", {}).get("name", "")).startswith("ddl-report-shard-")]
+    if len(upload) == 1 and "!cancelled()" not in str(upload[0].get("if", "")):
+        problems.append("test: the report upload skips a red shard (no !cancelled()), so a red run has no report to read")
+    steps = _steps(doc, "pytest-gate")
+    verdict = [s for s in steps if 'echo "pytest-gate: PASS"' in str(s.get("run", ""))]
+    if len(verdict) != 1 or verdict[0].get("id") != "verdict":
+        problems.append("pytest-gate: the verdict step has no `id: verdict`, so the red-run report cannot tell its failure")
+    red = [s for s in steps if "--red-run" in str(s.get("run", ""))]
+    if len(red) != 1:
+        problems.append(f"pytest-gate: expected one red-run report step (--red-run), found {len(red)}")
+        return problems
+    step = red[0]
+    cond, run = str(step.get("if", "")), str(step["run"])
+    for needle in ("failure()", "steps.verdict.outcome == 'failure'", "code == 'true'"):
+        if needle not in cond:
+            problems.append(f"pytest-gate: the red-run report's condition lacks {needle!r}, so it can run on a green run or one that never ran shards ({cond!r})")
+    if step.get("continue-on-error") is not True:
+        problems.append("pytest-gate: the red-run report is not continue-on-error: its own failure could change a job that is red already")
+    if "--history" in run:
+        problems.append("pytest-gate: the red-run report passes --history: a red run's count would enter the trunk's trend")
+    m = re.search(r"--shards\s+(\d+)", run)
+    if not m or int(m.group(1)) != n:
+        problems.append(f"pytest-gate: the red-run report's --shards is {m.group(1) if m else 'missing'} but the matrix has {n} shards")
+    if not re.search(r"\bddl-reports\b", run) or "--suite python_unit" not in run:
+        problems.append("pytest-gate: the red-run report does not read the downloaded shard reports for --suite python_unit")
+    if verdict and steps.index(step) < steps.index(verdict[0]):
+        problems.append("pytest-gate: the red-run report runs before the verdict step")
+    return problems
 
 
 def wiring_problems(ci_text: str, ceilings_text: str) -> list[str]:
@@ -68,6 +103,7 @@ def wiring_problems(ci_text: str, ceilings_text: str) -> list[str]:
     if len(uploads) != 1 or _REPORT not in str(uploads[0]["with"].get("path", "")):
         problems.append(f"test: the per-shard report artifact does not carry {_REPORT}")
 
+    problems += red_run_problems(doc, n)
     gate = [s for s in _steps(doc, "pytest-gate") if _FAN_IN in str(s.get("run", ""))]
     if len(gate) != 1:
         problems.append(f"pytest-gate: expected one storage-touch fan-in step, found {len(gate)}")
@@ -153,6 +189,17 @@ def test_an_armed_ceiling_is_a_number() -> None:
         ("--reports-dir ddl-reports --suite python_unit", "--reports-dir ddl-reports --suite docs_readers", "for --suite python_unit"),
         ("            tests/_storage_touch_fan_in.py\n", "", "does not bring tests/_storage_touch_fan_in.py"),
         ("            scripts/ci_gate_fan_in.py\n", "", "does not bring scripts/ci_gate_fan_in.py"),
+        ("        id: verdict\n", "", "no `id: verdict`"),
+        (_RED_IF, "        if: ${{ needs.changes.outputs.code == 'true' }}\n", "can run on a green run"),
+        (_RED_IF, "        if: ${{ failure() && needs.changes.outputs.code == 'true' }}\n", "steps.verdict.outcome == 'failure'"),
+        ("        continue-on-error: true\n        run: python3 -m tests._storage_touch_fan_in", "        run: python3 -m tests._storage_touch_fan_in",
+         "red-run report is not continue-on-error"),
+        ("--shards 6 --red-run --summary", "--shards 6 --red-run --history storage-touch-history/history.json --summary", "passes --history"),
+        ("--shards 6 --red-run --summary", "--shards 5 --red-run --summary", "red-run report's --shards is 5"),
+        ("python3 -m tests._storage_touch_fan_in ddl-reports --suite python_unit --shards 6 --red-run",
+         "python3 -m tests._storage_touch_fan_in ddl-reports --suite python_unit --shards 6", "expected one red-run report step"),
+        ("        if: ${{ !cancelled() && matrix.python-version == '3.12' }}\n", "        if: success() && matrix.python-version == '3.12'\n",
+         "skips a red shard"),
         (_GATE_STEP, _GATE_STEP.replace("if: needs.changes.outputs.code == 'true'", "if: always()"),
          "not limited to runs whose shards ran"),
         (_GATE_STEP, _GATE_STEP.replace("if: needs.changes.outputs.code == 'true'", "if: always() && needs.changes.outputs.code == 'true'"),

@@ -120,7 +120,7 @@ def _read_fan_in_report(path: Path) -> tuple[dict | None, str | None]:
     return {"file": str(path), "run_id": run_id, "tests": tests, "provisioned": provisioned}, None
 
 
-def fan_in(directory: Path, *, suite: str, shards: int, path: Path = DEFAULT_CEILING_FILE) -> tuple[dict, list[str]]:
+def fan_in(directory: Path, *, suite: str, shards: int, path: Path = DEFAULT_CEILING_FILE, partial: bool = False) -> tuple[dict, list[str]]:
     """Ratchet the NUMBER of tests that minted a tenant, summed over every session
     report under ``directory``, against the committed ceiling (nexus-zv8i7).
     Returns the entry (also the JSON the CLI prints) and the problem lines (empty
@@ -143,11 +143,16 @@ def fan_in(directory: Path, *, suite: str, shards: int, path: Path = DEFAULT_CEI
     (the nexus-moht0 doctrine); so does a directory with no report, a report that
     is not a whole-run (sweep) report, a repeated run id (the same artifact
     downloaded twice would double the total), and every unreadable file, section
-    or value. A ratchet that checked nothing must not read as a pass."""
+    or value. A ratchet that checked nothing must not read as a pass.
+
+    ``partial`` is for a run that is already red (``--red-run``): fewer reports than ``shards`` are summed anyway
+    and ``entry["partial"]`` says so (a red shard uploaded none), where the gate would fail the shortfall. More
+    reports than shards still fail, and so does every other problem; the caller does not gate on any of them."""
     entry: dict = {
         "suite": suite, "file": str(path), "directory": str(directory), "shards": shards, "reports": [],
         "tests": 0, "provisioned": 0, "provisioned_per_test": 0.0,
         "ceiling": None, "tolerance": None, "limit": None, "alarm_line": None, "lower_to": None, "status": "ok",
+        "partial": False,
     }
     head = f"provisioned ratchet [{suite}] in {path.name}"
     found = sorted(directory.rglob(REPORT_NAME)) if directory.is_dir() else []
@@ -157,7 +162,9 @@ def fan_in(directory: Path, *, suite: str, shards: int, path: Path = DEFAULT_CEI
     if isinstance(shards, bool) or not isinstance(shards, int) or shards < 1:
         entry["status"] = "bad_shards"
         return entry, [f"{head}: shards must be an integer >= 1, got {shards!r}"]
-    if len(found) != shards:
+    if partial and len(found) < shards:
+        entry["partial"] = True
+    elif len(found) != shards:
         entry["status"] = "shard_count"
         return entry, [
             f"{head}: expected {shards} report(s) under {directory}, found {len(found)}"
@@ -252,8 +259,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--history", type=Path, default=None, help=f"a JSON file of the last {TREND_RUNS} runs; read for the trend and rewritten with this run")
     parser.add_argument("--label", default=os.environ.get("GITHUB_SHA", ""), help="this run's name in the history (default: $GITHUB_SHA)")
     parser.add_argument("--summary", type=Path, default=None, help="append the report as markdown to this file ($GITHUB_STEP_SUMMARY)")
+    parser.add_argument("--red-run", action="store_true", help="the run is already red: print the value from the reports there are, "
+                        "never write history, always exit 0 (nexus-2jomg.2)")
     args = parser.parse_args(argv)
-    entry, problems = fan_in(args.directory, suite=args.suite, shards=args.shards, path=args.ceiling_file)
+    entry, problems = fan_in(args.directory, suite=args.suite, shards=args.shards, path=args.ceiling_file, partial=args.red_run)
+    if args.red_run:
+        return _red_run(args, entry, problems)
     out = sys.stdout
     out.write(
         f"storage-touch fan-in [{entry['suite']}]: shards={entry['shards']} reports={len(entry['reports'])} tests={entry['tests']} "
@@ -277,6 +288,36 @@ def main(argv: list[str] | None = None) -> int:
     for problem in problems:
         out.write(problem + "\n")
     return 1 if problems else 0
+
+
+def _red_run(args: argparse.Namespace, entry: dict, problems: list[str]) -> int:
+    """``--red-run``: the value of a run whose verdict step already failed, so the gate never judged it (nexus-2jomg.2).
+
+    Every shard's report gives the ordinary ``storage_touch value=`` line. Fewer (a red shard uploads none, or its
+    upload failed) give ``storage_touch_partial value=`` naming the reports it summed: a lower bound, under another name
+    so a reader of ``storage_touch value=`` lines (``scripts/check_review.py``) never takes it for the run's value. No
+    history is written, since a red run's count is not the trunk's, and the exit code is 0: the job is red already and
+    this step only reports."""
+    out = sys.stdout
+    out.write(
+        f"storage-touch fan-in [{entry['suite']}] (red run): shards={entry['shards']} reports={len(entry['reports'])} "
+        f"tests={entry['tests']} provisioned={entry['provisioned']} status={entry['status']}\n"
+    )
+    if entry["status"] in ("ok", "report", "over") and entry["limit"] is not None:
+        runs = with_run([], args.label, entry["provisioned"], entry["tests"])
+        line = report_line(entry, runs)
+        if entry["partial"]:
+            alarm = entry["alarm_line"] if entry["alarm_line"] is not None else entry["limit"]
+            line = (
+                f"storage_touch_partial value={entry['provisioned']} reports={len(entry['reports'])}/{entry['shards']} "
+                f"baseline={entry['ceiling']} alarm_line={alarm} verdict: not judged (a lower bound: the shards that failed "
+                "uploaded no report)"
+            )
+        out.write(line + "\n")
+        rm.record(None, args.summary, runs, f"### storage-touch fan-in [{entry['suite']}] (red run)\n\n`{line}`\n", out, tag="storage-touch")
+    else:
+        out.write("storage_touch has no value on this red run: " + ("; ".join(problems) or entry["status"]) + "\n")
+    return 0
 
 
 def _record(args: argparse.Namespace, entry: dict, runs: list[dict], out) -> None:
