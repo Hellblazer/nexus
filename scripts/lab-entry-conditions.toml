@@ -313,6 +313,14 @@ reason = "A per-shard passed-count floor over CI's own shard output; a hand run 
 # there is one, is how a lane already runs it.
 
 [[excluded]]
+script = "tests/_storage_touch_fan_in.py"
+ci_workflow = "ci.yml"
+ci_job = "pytest-gate"
+ci_step = "Report the storage-touch value of a red run"
+hand_path = "python3 -m tests._storage_touch_fan_in <dir holding the shard reports> --suite python_unit --shards 6 --red-run"
+reason = "Prints the storage-touch count of a red pytest-gate run from the reports the red shards left (nexus-2jomg.2); it judges nothing and always exits 0. The gate's own run of the same module is inside scripts/ci_gate_fan_in.py, which a lane runs through its whole-run check."
+
+[[excluded]]
 script = "scripts/quarantine_report.py"
 ci_workflow = "service-ci.yml"
 ci_job = "java-test-and-drift-guard"
