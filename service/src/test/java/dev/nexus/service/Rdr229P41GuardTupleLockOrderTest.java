@@ -219,8 +219,9 @@ class Rdr229P41GuardTupleLockOrderTest {
     }
 
     /**
-     * A NUL or a lone surrogate in a tuple string cannot be bound (22021, a database error, not a 400). The early tuple lock must not bind it ahead of the
-     * guard, or a label held by retired content would fail the call with that error instead of the label refusal.
+     * A NUL in a tuple string cannot be bound (22021, a database error, not a 400). The early tuple lock must not bind it ahead of the guard, or a label held
+     * by retired content would fail the call with that error instead of the label refusal. (A lone surrogate is another case: the driver encodes it as
+     * {@code '?'}, so the bind succeeds and the early lock is taken; see the surrogate tests.)
      */
     @Test
     void anUpsertOfALabelATombstoneWithContentHolds_withANulInATupleString_isStillRefusedByName() {
@@ -361,5 +362,55 @@ class Rdr229P41GuardTupleLockOrderTest {
         assertThat(liveRowsOfLabel(successor)).isEqualTo(1);
         assertThat(rowsOfLabel(quarantine)).as("the quarantine row").isEqualTo(1);
         assertThat(liveRowsOfLabel(held)).isZero();
+    }
+
+    /** pgjdbc encodes a lone surrogate as '?': the bind does not fail, so the tuple lock still comes before the guard. The row registers with the stored '?'. */
+    private static final String LONE_SURROGATE_OWNER = "sur\ud800owner";
+
+    @Test
+    void anUpsertOfALabelOnlyAnEmptyTombstoneHolds_withALoneSurrogateInATupleString_registersItsLiveRow_underTheCensus() {
+        for (String field : List.of("owner_id", "model_version")) {
+            String label = label("up-sur-" + field.charAt(0));
+            retired(label, "up-sur-old");
+            assertTheStateThatMakesTheOrderMatter(label);
+            Map<String, Object> row = named(label, "up-sur-new");
+            row.put(field, "sur\ud800" + field);
+
+            repo.upsertCollection(TENANT, row, true);
+
+            assertThat(liveRowsOfLabel(label)).as("%s with a lone surrogate: registered, no lock-order throw", field).isEqualTo(1);
+        }
+    }
+
+    @Test
+    void theImportsOfALabelOnlyAnEmptyTombstoneHolds_withALoneSurrogateInAnOwner_importThem_underTheCensus() {
+        String single = label("si-sur");
+        retired(single, "si-sur-old");
+        assertTheStateThatMakesTheOrderMatter(single);
+        repo.importCollection(TENANT, importRow(single, LONE_SURROGATE_OWNER));
+        assertThat(liveRowsOfLabel(single)).as("the single import registered it").isEqualTo(1);
+
+        String batch = label("bi-sur");
+        retired(batch, "bi-sur-old");
+        assertTheStateThatMakesTheOrderMatter(batch);
+        var report = repo.importCollectionsBatchReport(TENANT, List.of(importRow(batch, LONE_SURROGATE_OWNER)));
+        assertThat(report.refused()).isEmpty();
+        assertThat(report.imported()).isEqualTo(1);
+        assertThat(liveRowsOfLabel(batch)).as("the batch import registered it").isEqualTo(1);
+    }
+
+    @Test
+    void theRegistrationsOfALabelATombstoneWithContentHolds_withALoneSurrogateInAnOwner_areRefusedByName() {
+        String up = label("up-surc");
+        documentUnder(retired(up, "up-surc-old"));
+        assertThatThrownBy(() -> repo.upsertCollection(TENANT, named(up, LONE_SURROGATE_OWNER), true)).isInstanceOf(LabelHeldByRetiredContentException.class);
+        String single = label("si-surc");
+        documentUnder(retired(single, "si-surc-old"));
+        assertThatThrownBy(() -> repo.importCollection(TENANT, importRow(single, LONE_SURROGATE_OWNER))).isInstanceOf(LabelHeldByRetiredContentException.class);
+        String batch = label("bi-surc");
+        documentUnder(retired(batch, "bi-surc-old"));
+        var report = repo.importCollectionsBatchReport(TENANT, List.of(importRow(batch, LONE_SURROGATE_OWNER)));
+        assertThat(report.refused()).singleElement().satisfies(r -> assertThat(r.rule()).isEqualTo(LabelHeldByRetiredContentException.REASON));
+        assertThat(liveRowsOfLabel(up) + liveRowsOfLabel(single) + liveRowsOfLabel(batch)).isZero();
     }
 }
