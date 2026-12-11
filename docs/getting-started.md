@@ -115,14 +115,15 @@ nx taxonomy review           # curate topic labels interactively (optional)
 
 After indexing, Nexus automatically discovers topics across your codebase and groups search results by them. If the `claude` CLI is available, topics are also auto-labeled with human-readable names. Run `nx taxonomy status` to see what was discovered.
 
-Auto-labeling is on by default (`taxonomy.auto_label: true` in `.nexus.yml`). To turn it off, or to exclude specific collections (for example code collections when running locally):
+Auto-labeling is on by default (`taxonomy.auto_label: true` in `.nexus.yml`). To turn it off, or to exclude specific collections. Local mode already excludes code collections by default; a `local_exclude_collections` key replaces that default, so name the content type beside it if you still want code excluded:
 
 ```yaml
 # .nexus.yml
 taxonomy:
   auto_label: false                          # disable AI label generation
   local_exclude_collections:                 # skip these in local mode
-    - code__myrepo
+    - docs__myrepo
+  local_exclude_content_types: [code]        # keep the default code exclusion
 ```
 
 Common search flags: `--n 20` (result count; also `-m` and `--max-results`), `--json`, `--files` (paths only), `-c` (show matched text), `--corpus code` (which collection group to search: `code`, `docs`, `knowledge`, ...). `--hybrid` blends git frecency into the ranking for code corpora. `--lexical` adds exact-text hits to the results, which finds a rare identifier that a semantic search misses. They do different jobs despite the similar names.
