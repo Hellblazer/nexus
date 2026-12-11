@@ -1197,6 +1197,9 @@ jobs:
       # 3.12 only: the 3.13 legs (PRs to main) are a second copy of the same suite, and the
       # fan-in expects exactly one report per shard. A shard whose report is missing fails
       # the upload (if-no-files-found), never reads as a clean one.
+      # The upload runs on a red shard too (`!cancelled()`, nexus-2jomg.2): a shard whose tests failed still wrote its
+      # report at session finish, and the red-run step in pytest-gate reads it to report the run's storage-touch value.
+      # The gate itself reads reports only after the verdict step passed, so a red shard's report never reaches it.
       # The gate is armed (`[python_unit] measured_on` is set in tests/ddl_ceiling.toml, 2026-10-20), so
       # neither step is `continue-on-error` (tests/scripts/test_ddl_ratchet_wiring.py): a missing
       # script or report fails here, and the fan-in fails on a missing report (exit 12).
@@ -1205,7 +1208,7 @@ jobs:
         run: python3 scripts/ddl_ratchet.py check --suite python_unit --report "$RUNNER_TEMP/ddl-report/nx-ddl-report.json" --advisory
 
       - name: Upload this shard's DDL report (read by the fan-in in pytest-gate)
-        if: success() && matrix.python-version == '3.12'
+        if: ${{ !cancelled() && matrix.python-version == '3.12' }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
         with:
           name: ddl-report-shard-${{ matrix.shard }}
@@ -2186,6 +2189,7 @@ jobs:
     timeout-minutes: 5
     steps:
       - name: Verify the pytest suite or its legitimate skip
+        id: verdict
         run: |
           set -euo pipefail
           changes_result="${{ needs.changes.result }}"
@@ -2409,7 +2413,7 @@ jobs:
       # worker that died before reporting, or a measured 0 is exit 12, a failure, never a pass.
       # The per-test ceilings are reduce-only (lower one in the commit that lowers the number); the migration's two metrics are report mode: each fails only above its alarm line, which is Sam's to move.
       - name: Check out the ratchet and its ceilings
-        if: needs.changes.outputs.code == 'true'
+        if: ${{ !cancelled() && needs.changes.outputs.code == 'true' }}
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v5
         with:
           persist-credentials: false
@@ -2425,7 +2429,7 @@ jobs:
           sparse-checkout-cone-mode: false
 
       - name: Fetch every shard's DDL report
-        if: needs.changes.outputs.code == 'true'
+        if: ${{ !cancelled() && needs.changes.outputs.code == 'true' }}
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c  # v8.0.1
         with:
           pattern: ddl-report-shard-*
@@ -2453,8 +2457,9 @@ jobs:
       # fails once naming every check that failed. tests/scripts/test_ci_gate_fan_in.py pins what it runs and
       # that each verdict is the check's own; the two wiring tests keep this line honest.
       # Scope: the step still runs only after the verdict step above passed. A red sibling job (a 3.13 leg, lint)
-      # therefore skips it, and that skip is deliberate and pinned by the wiring tests: a red
-      # 3.12 shard uploads no report anyway. "Every ceiling" means every ceiling of a run whose verdict passed.
+      # therefore skips it, and that skip is deliberate and pinned by the wiring tests: it must not judge a matrix
+      # that did not pass. "Every ceiling" means every ceiling of a run whose verdict passed. The checkout and the
+      # download above run on a red run too (`!cancelled()`), for the red-run step below.
       #
       # 1. nexus-ekp7w: the DDL/bytes ratchet (scripts/ddl_ratchet.py fan-in), described above. `--advisory`
       #    and `--bytes-advisory` go to it alone.
@@ -2472,6 +2477,16 @@ jobs:
       - name: Whole-run gate (DDL/bytes fan-in, storage-touch fan-in, shard collection; every one evaluated)
         if: needs.changes.outputs.code == 'true'
         run: python3 scripts/ci_gate_fan_in.py --reports-dir ddl-reports --suite python_unit --shards 6 ${{ (vars.NX_CI_POOL == 'off' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository)) && '--bytes-advisory' || '' }} --storage-touch-history storage-touch-history/history.json --storage-touch-summary "$GITHUB_STEP_SUMMARY" --ddl-history storage-touch-history/ddl-history.json --ddl-summary "$GITHUB_STEP_SUMMARY"
+
+      # nexus-2jomg.2: a red run never reaches the gate step, so its storage-touch value was unreported (29 of 29 red
+      # pytest-gate runs 2026-11-28 to 12-10). This step runs only when the verdict step failed, prints the value from
+      # whatever shard reports the red run left (`storage_touch value=` when every shard reported, `storage_touch_partial
+      # value=` as a lower bound when one did not), adds to no history, and cannot fail the job: it is continue-on-error
+      # and the job is red already. It judges nothing; the ratchet still fails only past alarm line 5544, in the gate step.
+      - name: Report the storage-touch value of a red run
+        if: ${{ failure() && steps.verdict.outcome == 'failure' && needs.changes.outputs.code == 'true' }}
+        continue-on-error: true
+        run: python3 -m tests._storage_touch_fan_in ddl-reports --suite python_unit --shards 6 --red-run --summary "$GITHUB_STEP_SUMMARY"
 
       # Only a push to develop adds to the trend (a pull request's count is its branch's, not the trunk's), and the save runs
       # after a failed gate too, so the run that crossed the alarm line is in the trend the next report reads.
