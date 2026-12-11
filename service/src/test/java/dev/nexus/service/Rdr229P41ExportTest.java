@@ -171,8 +171,9 @@ class Rdr229P41ExportTest {
             });
             assertThat(ids.get(0)).isLessThan(ids.get(1));
             var declared = TenantExport.exportable("catalog_collections").orElseThrow();
-            assertThat(env.su(ctx -> ctx.fetchExists(DSL.table(DSL.name("nexus", "catalog_collections")).as("c"),
-                DSL.field(DSL.name("c", "tenant_id")).eq(t).and(DSL.field(DSL.name("c", "superseded_by")).isNull()))))
+            assertThat(env.su(ctx -> ctx.fetchExists(DSL.select().from(DSL.table(DSL.name("information_schema", "columns")))
+                .where(DSL.field(DSL.name("table_schema")).eq("nexus"), DSL.field(DSL.name("table_name")).eq("catalog_collections"),
+                    DSL.field(DSL.name("column_name")).eq("superseded_by")))))
                 .as("non-vacuity: this store still has superseded_by, so step 5 has not run").isTrue();
             var config = TenantExportSessions.Config.defaults().withLockTimeoutMs(300).withSweepInterval(Duration.ofHours(1));
             try (var sessions = new TenantExportSessions(env.ds, config, Clock.systemUTC())) {
