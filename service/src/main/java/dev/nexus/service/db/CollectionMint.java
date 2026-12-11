@@ -630,28 +630,20 @@ public final class CollectionMint {
      * resolved the model, so a label held by a retired row with content is still refused before the model is. A profile or model read touches no registry row.
      */
     static final class NewRowModel {
-        private final DSLContext ctx;
-        private final String tenant;
-        private final String contentType;
-        private final String requestedModel;
-        private final String name;
+        private final Supplier<CollectionRegistration.ModelChoice> source;
         private boolean read;
         private CollectionRegistration.ModelChoice choice;
         private CatalogRepository.EmbeddingProfileConflictException refusal;
 
-        NewRowModel(DSLContext ctx, String tenant, String contentType, String requestedModel, String name) {
-            this.ctx = ctx;
-            this.tenant = tenant;
-            this.contentType = contentType;
-            this.requestedModel = requestedModel;
-            this.name = name;
+        NewRowModel(Supplier<CollectionRegistration.ModelChoice> source) {
+            this.source = source;
         }
 
         private void readOnce() {
             if (!read) {
                 read = true;
                 try {
-                    choice = CollectionRegistration.resolveNewRowModel(ctx, tenant, contentType, requestedModel, name);
+                    choice = source.get();
                 } catch (CatalogRepository.EmbeddingProfileConflictException e) {
                     refusal = e;
                 }
@@ -686,7 +678,7 @@ public final class CollectionMint {
     static NewRowModel requireReusableTupleFirst(DSLContext ctx, String tenant, Map<String, Object> coll, String contentType, String requestedModel,
                                                  String requestedState, Gate3 gate3) {
         String name = CatalogRepository.s(coll, "name");
-        NewRowModel model = new NewRowModel(ctx, tenant, contentType, requestedModel, name);
+        NewRowModel model = new NewRowModel(() -> CollectionRegistration.resolveNewRowModel(ctx, tenant, contentType, requestedModel, name));
         if (!nne(CatalogRepository.s(coll, "superseded_by")).isEmpty()) {
             return model;
         }
