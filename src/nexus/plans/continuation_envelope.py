@@ -280,9 +280,6 @@ def _compose_shape_b(
     steps: list[dict[str, Any]],
     bindings: dict[str, Any],
     step_outputs: list[dict[str, Any]],
-    *,
-    prefix_may_redispatch: bool = False,
-    prefix_redispatch_step_count: int = 0,
 ) -> tuple[str, dict[str, Any], str, dict[str, Any]] | None:
     """Reconstruct Shape B's ``(prompt, schema)`` — byte-for-byte mirror
     of ``plan_run``'s own isolated-step construction
@@ -300,13 +297,6 @@ def _compose_shape_b(
     caller (:func:`assemble_continuation_envelope`) treats this exactly
     like the oversized-prompt fallback: headless for this call, a
     structlog event naming the reason, never a partial/wrong envelope.
-
-    ``prefix_may_redispatch``/``prefix_redispatch_step_count``
-    (CR-Important-1 / critic-F1, T2 [23951]/[23952]): pass-through,
-    observability-only — whether the caller's ALREADY-executed prefix
-    contains a real, already-paid LLM/bundle step that a fallback
-    re-run would pay for a second time. Attached to the SQL-fast-path
-    fallback log event below; this function makes no decision from it.
     """
     (bi,) = cut.plan_indices
     step = steps[bi]
@@ -330,11 +320,9 @@ def _compose_shape_b(
 
     if verb in _SQL_FAST_PATH_VERBS and _sql_fast_path_would_hit(verb, prepared):
         _log.info(
-            "continuation_sql_fast_path_fallback_to_headless",
+            "continuation_sql_fast_path_declined",
             verb=verb,
             plan_index=bi,
-            fallback_may_redispatch=prefix_may_redispatch,
-            fallback_redispatch_step_count=prefix_redispatch_step_count,
         )
         return None
 
@@ -624,8 +612,6 @@ def assemble_continuation_envelope(
     step_outputs: list[dict[str, Any]],
     plan_id: int,
     run_id: int | None,
-    prefix_may_redispatch: bool = False,
-    prefix_redispatch_step_count: int = 0,
     coverage: dict[str, Any] | None = None,
     fallback_reason_sink: "list[tuple[str, str]] | None" = None,
 ) -> dict[str, Any] | None:
@@ -651,25 +637,12 @@ def assemble_continuation_envelope(
         run_id: ``nx_answer_runs.id`` of the handoff row, once one
             exists (nexus-4e75w.5). ``None`` for the whole of Phase 1b —
             no handoff row is written yet.
-        prefix_may_redispatch: Observability-only (CR-Important-1 /
-            critic-F1, T2 [23951]/[23952]) — whether the caller's
-            ALREADY-executed prefix contains a real, already-paid LLM/
-            bundle ``StepRecord``. The caller (``nx_answer``) computes
-            this from ``PlanResult.step_records`` before calling here;
-            this function makes no decision from it, it only attaches
-            it to every fallback-decision structlog event below so a
-            fallback that will redispatch (and repay for) that step is
-            observable post-hoc. Defaults ``False`` — an omitting caller
-            sees the same inert default it always has.
-        prefix_redispatch_step_count: Companion count for the same
-            reason; defaults ``0``.
         coverage: RDR-232 Phase 3 (nexus-jypmj.3.2): the coverage boundary's wire form
             (``CoverageResult.to_wire``) from the prefix-only run, carried unchanged as the envelope's
             ``coverage`` key so the hand-off reports the same state a headless run would, never a revert
             to unassessed. ``None`` (no boundary ran) puts ``null`` there. The caller must re-enter the run's
             repair supplement (:func:`nexus.plans.repair_stream.supplement_scope`) around this call, so the
             prompt this function composes holds the evidence the boundary assessed.
-
         fallback_reason_sink: nexus-z1d0l.4.2: when given, a ``None`` return appends one ``(kind, reason)`` pair to it
             (a ``DECLINE_*`` constant and the reason in plain words), so the caller can tell its user why no envelope
             came back. The caller does NOT rerun the plan on ``None``: the prefix already ran, and a rerun
@@ -694,11 +667,7 @@ def assemble_continuation_envelope(
         prompt, schema, bundle_steps = _compose_shape_a(cut, steps, bindings, step_outputs)
         cut_step_payloads = [(_bare(s.tool), s.args) for s in bundle_steps]
     elif cut.shape is CutShape.SHAPE_B:
-        composed = _compose_shape_b(
-            cut, steps, bindings, step_outputs,
-            prefix_may_redispatch=prefix_may_redispatch,
-            prefix_redispatch_step_count=prefix_redispatch_step_count,
-        )
+        composed = _compose_shape_b(cut, steps, bindings, step_outputs)
         if composed is None:
             # SQL fast path would have served this call for $0 — go-live
             # precondition 1. Already logged inside _compose_shape_b.
@@ -729,13 +698,11 @@ def assemble_continuation_envelope(
         # payload-empty case ("items_present_all_empty", nexus-1lfk8)
         # in telemetry.
         _log.info(
-            "continuation_empty_evidence_fallback_to_headless",
+            "continuation_empty_evidence_declined",
             plan_id=plan_id,
             cut_at_step=cut.cut_at_step,
             shape=cut.shape.value,
             reason=empty_reason,
-            fallback_may_redispatch=prefix_may_redispatch,
-            fallback_redispatch_step_count=prefix_redispatch_step_count,
         )
         if empty_reason == "no_items":
             _note_fallback(
@@ -752,14 +719,12 @@ def assemble_continuation_envelope(
     prompt_chars = len(prompt)
     if prompt_chars > MAX_CONTINUATION_PROMPT_CHARS:
         _log.warning(
-            "continuation_oversized_fallback_to_headless",
+            "continuation_oversized_declined",
             prompt_chars=prompt_chars,
             max_chars=MAX_CONTINUATION_PROMPT_CHARS,
             plan_id=plan_id,
             cut_at_step=cut.cut_at_step,
             shape=cut.shape.value,
-            fallback_may_redispatch=prefix_may_redispatch,
-            fallback_redispatch_step_count=prefix_redispatch_step_count,
         )
         _note_fallback(
             fallback_reason_sink, DECLINE_OVERSIZED,

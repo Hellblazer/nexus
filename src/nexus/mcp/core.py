@@ -15883,8 +15883,7 @@ async def nx_answer(
             r for r in _result_step_records
             if getattr(r, "source", None) in ("llm", "bundle")
         ]
-        _prefix_may_redispatch = bool(_prefix_billable_records)
-        _prefix_redispatch_step_count = len(_prefix_billable_records)
+        _prefix_paid_step_count = len(_prefix_billable_records)
         _continuation_rendered: str = ""
         _continuation_declines: list[tuple[str, str]] = []
         _continuation_rendering = False
@@ -15906,8 +15905,6 @@ async def nx_answer(
                 _continuation_envelope = assemble_continuation_envelope(
                     cut=_cut, steps=_continuation_steps, bindings=_continuation_merged,
                     step_outputs=result.steps, plan_id=best.plan_id, run_id=None,
-                    prefix_may_redispatch=_prefix_may_redispatch,
-                    prefix_redispatch_step_count=_prefix_redispatch_step_count,
                     coverage=None if _run_coverage is None else _run_coverage.to_wire(redact=not trace),
                     fallback_reason_sink=_continuation_declines,
                 )
@@ -15921,8 +15918,6 @@ async def nx_answer(
                 "nx_answer_continuation_envelope_assembly_failed",
                 plan_id=best.plan_id, error=str(exc),
                 stage="rendered" if _continuation_rendering else "assembled",
-                fallback_may_redispatch=_prefix_may_redispatch,
-                fallback_redispatch_step_count=_prefix_redispatch_step_count,
             )
             _continuation_declines = [(
                 "render_error" if _continuation_rendering else "assembly_error", f"{type(exc).__name__}: {exc}",
@@ -15987,7 +15982,7 @@ async def nx_answer(
             "nx_answer_continuation_unavailable",
             plan_id=best.plan_id, kind=_decline_kind, stage=stage_for(_decline_kind), reason=_decline_reason, rerun=False,
             prefix_step_count=len(result.steps),
-            prefix_paid_step_count=_prefix_redispatch_step_count,
+            prefix_paid_step_count=_prefix_paid_step_count,
             prefix_paid_cost_usd=prefix_spend(_result_step_records)[0],
         )
         if not (
