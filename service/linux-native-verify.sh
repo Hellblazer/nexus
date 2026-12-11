@@ -25,19 +25,50 @@ BUILDER=lp2qo-lin-build
 # the signal), then re-raises on the script: uutils timeout (coreutils 0.8.0 on chas) exits 2 on SIGINT
 # where GNU re-raises it, and bash goes on unless its child died by the signal, so the script dies by
 # SIGINT and a bash caller stops too. It is set at top level because bash resets traps inside $(...).
+# Until perl has reset it (a few ms, more on a loaded host) the child ignores SIGINT, so for a call under
+# 2 s old, _bounded_stop repeats INT every 50 ms while the child lives (an older call gets the one INT, as a
+# terminal sends it), then after 2 s sends TERM, which the child never ignores, then waits. A SIGINT between
+# the fork and the pid being stored is held in _BOUNDED_INT and acted on once it is.
+# Still deferred, as before: a Ctrl-C while a call runs inside $(...) (no trap is set there) is held until
+# the substitution ends, and a command that ignores INT and TERM runs to timeout's deadline.
+_bounded_stop() {
+  local i=0 young=""
+  [ $((SECONDS - ${_BOUNDED_T0:-0})) -lt 2 ] && young=1
+  kill -INT "$1" 2>/dev/null
+  while [ "$i" -lt 40 ]; do
+    sleep 0.05
+    kill -0 "$1" 2>/dev/null || break
+    [ -z "$young" ] || kill -INT "$1" 2>/dev/null
+    i=$((i + 1))
+  done
+  kill -0 "$1" 2>/dev/null && kill -TERM "$1" 2>/dev/null
+  wait "$1" 2>/dev/null
+  return 0
+}
+_bounded_int() {
+  if [ -n "${_BOUNDED_LAUNCH:-}" ]; then _BOUNDED_INT=1; return 0; fi
+  trap - INT
+  [ -z "${_BOUNDED_PID:-}" ] || _bounded_stop "$_BOUNDED_PID"
+  kill -INT $$
+}
 _bounded() {
   local secs="$1"; shift
   if command -v timeout >/dev/null 2>&1; then set -- timeout --foreground "$secs" "$@"
   elif command -v gtimeout >/dev/null 2>&1; then set -- gtimeout --foreground "$secs" "$@"; fi
   command -v perl >/dev/null 2>&1 || { "$@"; return; }
+  _BOUNDED_INT=""
+  _BOUNDED_T0=$SECONDS
+  _BOUNDED_LAUNCH=1
   PERL_BADLANG=0 perl -e '$SIG{INT} = $SIG{QUIT} = "DEFAULT"; exec {$ARGV[0]} @ARGV; print STDERR "$ARGV[0]: $!\n"; exit 127' -- "$@" <&0 &
   _BOUNDED_PID=$!
+  _BOUNDED_LAUNCH=""
+  [ -z "$_BOUNDED_INT" ] || _bounded_int
   wait "$_BOUNDED_PID"
   local rc=$?
   _BOUNDED_PID=""
   return "$rc"
 }
-trap 'trap - INT; [ -n "${_BOUNDED_PID:-}" ] && { kill -INT "$_BOUNDED_PID" 2>/dev/null; wait "$_BOUNDED_PID" 2>/dev/null; }; kill -INT $$' INT
+trap '_bounded_int' INT
 command -v timeout >/dev/null 2>&1 || command -v gtimeout >/dev/null 2>&1 \
   || echo "WARN: neither timeout nor gtimeout (brew install coreutils); every Docker call runs unbounded" >&2
 

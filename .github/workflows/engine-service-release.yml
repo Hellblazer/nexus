@@ -887,11 +887,12 @@ jobs:
       # matrix leg) provisions its own tools. The list is kept here, next to the step;
       # tests/test_ci_host_probe.py keeps it non-empty. Why each name is listed:
       #   bash curl tar shasum: fetch, unpack and digest the built binary for native-smoke.sh
+      #   perl: native-smoke.sh's _bounded restores SIGINT with it; without it the Ctrl-C fix silently falls back to a foreground call
       - name: Host binaries present (labrun-owz)
         if: runner.environment == 'self-hosted'
         shell: bash
         env:
-          NX_CI_HOST_BINARIES: bash curl tar shasum
+          NX_CI_HOST_BINARIES: bash curl tar shasum perl
         run: |
           set -u
           [ -n "${NX_CI_HOST_BINARIES// /}" ] || { echo "host probe: empty binary list"; exit 1; }

@@ -1,20 +1,24 @@
 """Ctrl-C through ``_bounded`` and its INT trap, in the four native smoke scripts.
 
-Each script carries the same ``_bounded`` function and a top-level INT trap that stops it. These
-tests run the function text exactly as the script has it, under a bash caller as
-mac-signed-binary-gate.sh runs native-smoke.sh, with a 60 s bounded command and a ready line the
-test waits for. A run that ends inside ``proc.wait(timeout=20)`` was stopped by the signal.
+Each script carries the same ``_bounded`` functions and a top-level INT trap that stops the script. These
+tests run that text exactly as the script has it, under a bash caller as mac-signed-binary-gate.sh runs
+native-smoke.sh, with a 60 s bounded command. A run that ends inside ``proc.wait(timeout=20)`` was stopped
+by the signal.
 
-Two ways a SIGINT arrives:
+Where the signal lands, and which test covers it:
 
-* ``group``: to the whole process group, as a terminal's Ctrl-C sends it. The shell, the timeout
-  and the command all get it.
-* ``lone``: to the script's shell and its bash caller, not to the bounded command or its timeout.
-  That is the state of a Ctrl-C that lands after the INT trap is set and before the command has
-  forked: the command does not exist to receive it. It is also the state of a signal a supervisor
-  sends to the shell alone. Bash holds a trap until a foreground command
-  returns, so the old foreground ``_bounded`` ran its command to the end (measured on macOS: 2 of
-  40 runs with 0 to 3 ms of jitter after a ready line; a 60 s sleep ran its 60 s).
+* ``group`` once the command prints ``ready``: the whole process group, as a terminal's Ctrl-C sends it. The
+  shell, the timeout and the command all get it.
+* ``lone`` once the command prints ``ready``: the script's shell and its bash caller, not the command or its
+  timeout. Bash is then blocked on its child, the state in which the old foreground ``_bounded`` held the trap
+  until the command ended (measured on macOS: 2 of 40 runs with 0 to 3 ms of jitter after a ready line; a 60 s
+  sleep ran its 60 s). This is that deferral, reproduced from outside. It is not the fork gap itself, which no
+  outside signal can be timed into.
+* The gaps inside ``_bounded`` are driven from the inside. A ``perl`` first on PATH that prints ``starting``
+  and swallows SIGINT until it has seen as many as the test says stands for the child before perl has reset
+  its ignored SIGINT (``slowperl``); the signal goes out on that line, as ``group`` or ``lone``. A bash DEBUG
+  trap that signals the script just before ``_BOUNDED_PID=$!`` runs stands for the signal after the fork and
+  before the pid is stored.
 
 The timeout flavours: ``path`` is whatever the machine has (GNU timeout, or none on a vanilla Mac);
 ``uutils`` is a stand-in for uutils timeout (Ubuntu's default, chas), which forwards the signal and
@@ -30,6 +34,7 @@ import signal
 import subprocess
 import sys
 import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -37,7 +42,6 @@ import pytest
 from tests._child_process import (
     kill_group,
     kill_if_identity,
-    pid_alive,
     popen_in_group,
     signal_group,
     terminal_signals_default,
@@ -45,9 +49,11 @@ from tests._child_process import (
 
 SERVICE = Path(__file__).resolve().parent.parent / "service"
 SCRIPTS = ["native-smoke.sh", "native-boot-shapes-smoke.sh", "linux-native-verify.sh", "trace-native.sh"]
+ON_CI = bool(os.environ.get("CI") or os.environ.get("GITHUB_ACTIONS"))
 
+# Off CI a box without perl skips; on CI the tests run and fail, so a runner that lost perl is not a pass.
 pytestmark = pytest.mark.skipif(
-    sys.platform == "win32" or shutil.which("bash") is None or shutil.which("perl") is None,
+    sys.platform == "win32" or shutil.which("bash") is None or (shutil.which("perl") is None and not ON_CI),
     reason="the smoke scripts are bash and _bounded restores its signals with perl",
 )
 
@@ -56,12 +62,16 @@ _UUTILS_SHIM = """#!{python}
 import os, signal, subprocess, sys
 
 child = None
+early = False
 
 
 def on_int(*_):
-    if child is not None:
-        child.send_signal(signal.SIGINT)
-        os.waitpid(child.pid, 0)  # not child.wait(): the interrupted wait holds its lock
+    global early
+    if child is None:  # the command is being forked: stop it once it is known
+        early = True
+        return
+    child.send_signal(signal.SIGINT)
+    os.waitpid(child.pid, 0)  # not child.wait(): the interrupted wait holds its lock
     os._exit(2)
 
 
@@ -70,26 +80,52 @@ args = sys.argv[1:]
 if args[0] == "--foreground":
     args = args[1:]
 child = subprocess.Popen(args[1:])
+if early:
+    on_int()
 sys.exit(child.wait())
 """
 
+# A perl that is still in the stretch where the real one has SIGINT ignored: it says so, takes SIGINT
+# $SLOW_PERL_INTS times without acting on it, then becomes the real perl (which resets SIGINT and execs).
+_SLOW_PERL = """#!{python}
+import os, signal, sys
 
-# The shell on PATH, and on a Mac /bin/bash (3.2), which cannot reset a signal ignored on entry.
-BASHES = sorted({b for b in (shutil.which("bash"), "/bin/bash") if b and os.access(b, os.X_OK)})
+signal.signal(signal.SIGINT, lambda *_: None)  # a signal ignored at entry is discarded, never pending
+signal.pthread_sigmask(signal.SIG_BLOCK, {{signal.SIGINT}})
+sys.stdout.write("starting\\n")
+sys.stdout.flush()
+for _ in range(int(os.environ["SLOW_PERL_INTS"])):
+    signal.sigwait({{signal.SIGINT}})
+signal.pthread_sigmask(signal.SIG_UNBLOCK, {{signal.SIGINT}})
+os.execv(os.environ["REAL_PERL"], [os.environ["REAL_PERL"], *sys.argv[1:]])
+"""
 
 
 def _bounded_fn(script: str) -> str:
-    # The function and the top-level INT trap that follows it.
-    m = re.search(r"^_bounded\(\) \{\n.*?^\}\ntrap [^\n]* INT\n", (SERVICE / script).read_text(), re.MULTILINE | re.DOTALL)
+    # The functions and the top-level INT trap that follows them.
+    m = re.search(r"^(?:_bounded_stop|_bounded)\(\) \{\n.*?^trap [^\n]* INT\n", (SERVICE / script).read_text(), re.MULTILINE | re.DOTALL)
     assert m, f"{script} defines no _bounded followed by its INT trap"
     return m.group(0)
 
 
+def _distinct_shells() -> list[str]:
+    """The shell on PATH, and on a Mac /bin/bash (3.2), which cannot reset a signal ignored on entry.
+    One entry per real file: on a merged-/usr Linux the two names are one shell."""
+    seen: dict[str, str] = {}
+    for b in (shutil.which("bash"), "/bin/bash"):
+        if b and os.access(b, os.X_OK):
+            seen.setdefault(os.path.realpath(b), b)
+    return sorted(seen.values())
+
+
+BASHES = _distinct_shells()
+
+
 def _farm(tmp_path: Path, tools: list[str]) -> dict[str, str]:
-    """An env whose PATH holds links to exactly *tools*."""
+    """An env whose PATH holds links to exactly *tools* (and cat and true, which the return-status test runs)."""
     bin_dir = tmp_path / "farm"
     bin_dir.mkdir()
-    for tool in tools:
+    for tool in [*tools, "cat", "true"]:
         found = shutil.which(tool)
         assert found, f"{tool} is not installed"
         (bin_dir / tool).symlink_to(found)
@@ -114,56 +150,104 @@ def _env(flavour: str, tmp_path: Path) -> dict[str, str]:
     raise AssertionError(flavour)
 
 
-def _run_ctrl_c(fn: str, env: dict[str, str], delivery: str, bash: str, tmp_path: Path) -> None:
-    # SIGINT at its default in the child: a run started with & from a script inherits it ignored.
-    # The script runs under a bash caller: it must die by SIGINT, not exit 130, or the caller carries on.
-    # The bounded command prints ``ready <pid>`` once it runs (its pid is the sleep's, by exec), and the
-    # signal goes out on that line, not after a guessed delay.
-    # The sleep is reached through a link under tmp_path, so its command line names a path only this test has.
-    sleeper = tmp_path / "bounded-sleep"
-    sleeper.symlink_to(shutil.which("sleep") or "sleep")
-    inner = fn + f"trap 'echo cleaned' EXIT\necho script=$$\n_bounded 60 sh -c 'echo ready $$; exec {sleeper} 60'\necho after"
+def _with_slow_perl(env: dict[str, str], tmp_path: Path, ints: int) -> dict[str, str]:
+    real = shutil.which("perl", path=env["PATH"])
+    assert real, "no perl to hand over to"
+    slow = tmp_path / "slowperl"
+    slow.mkdir()
+    shim = slow / "perl"
+    shim.write_text(_SLOW_PERL.format(python=sys.executable))
+    shim.chmod(0o755)
+    return {**env, "PATH": f"{slow}{os.pathsep}{env['PATH']}", "REAL_PERL": real, "SLOW_PERL_INTS": str(ints)}
+
+
+def _holders(token: str) -> list[int]:
+    """Pids whose command line names *token* (a path only this test uses). A read of ps, not a kill."""
+    out = subprocess.run(["ps", "-axo", "pid=,command="], capture_output=True, text=True, check=True).stdout
+    return [int(line.split(None, 1)[0]) for line in out.splitlines() if token in line and int(line.split(None, 1)[0]) != os.getpid()]
+
+
+def _no_holders(token: str, within: float = 5.0) -> list[int]:
+    """The pids still naming *token*; the poll covers a process that is exiting, not one that was left running."""
+    deadline = time.monotonic() + within
+    found = _holders(token)
+    while found and time.monotonic() < deadline:
+        time.sleep(0.05)
+        found = _holders(token)
+    return found
+
+
+def _start(bash: str, inner: str, env: dict[str, str], marker: str) -> tuple[subprocess.Popen, list[str], threading.Event, threading.Thread]:
+    """Start *inner* under a bash caller in its own group; the event is set on the first output line that starts with *marker*."""
     with terminal_signals_default():
         proc = popen_in_group([bash, "-c", '"$0" -c "$1"\necho caller-continues', bash, inner], stdout=subprocess.PIPE, text=True, env=env)
     lines: list[str] = []
-    ready = threading.Event()
+    seen = threading.Event()
 
     def read_stdout() -> None:
         assert proc.stdout is not None
         for line in proc.stdout:
             lines.append(line)
-            if line.startswith("ready "):
-                ready.set()
-        ready.set()  # EOF: wake the waiter at once if the script died before printing ready
+            if line.startswith(marker):
+                seen.set()
+        seen.set()  # EOF: wake the waiter at once if the script died before printing it
 
     reader = threading.Thread(target=read_stdout, daemon=True)
     reader.start()
-    sleep_pid = 0
+    return proc, lines, seen, reader
+
+
+def _field(lines: list[str], prefix: str, sep: str) -> int:
+    return int(next(line for line in lines if line.startswith(prefix)).split(sep)[1])
+
+
+def _finish(proc: subprocess.Popen, lines: list[str], reader: threading.Thread, sleeper: Path) -> None:
+    # The bounded sleep is 60 s, so a run that ends inside this wait was stopped by the signal.
+    proc.wait(timeout=20)
+    reader.join(timeout=20)
+    stdout = "".join(lines)
+    assert "after" not in stdout, "Ctrl-C did not stop the bounded command"
+    assert "cleaned" in stdout, "the EXIT cleanup did not run"
+    assert "caller-continues" not in stdout and proc.returncode == -signal.SIGINT, (proc.returncode, stdout)
+    assert _no_holders(str(sleeper)) == [], "the bounded command outlived the script"
+
+
+def _cleanup(proc: subprocess.Popen, sleeper: Path) -> None:
+    if proc.poll() is None:
+        kill_group(proc)
+        proc.wait()
+    for pid in _holders(str(sleeper)):
+        kill_if_identity(pid, str(sleeper))
+    if proc.stdout is not None:
+        proc.stdout.close()
+
+
+def _sleeper(tmp_path: Path) -> Path:
+    # The sleep is reached through a link under tmp_path, so its command line names a path only this test has.
+    link = tmp_path / "bounded-sleep"
+    link.symlink_to(shutil.which("sleep") or "sleep")
+    return link
+
+
+def _run_ctrl_c(fn: str, env: dict[str, str], delivery: str, bash: str, tmp_path: Path, *, on: str = "ready") -> None:
+    # SIGINT at its default in the child: a run started with & from a script inherits it ignored.
+    # The script runs under a bash caller: it must die by SIGINT, not exit 130, or the caller carries on.
+    # The signal goes out on the line *on* (``ready <pid>`` from the bounded command, or ``starting`` from
+    # the slow perl), not after a guessed delay.
+    sleeper = _sleeper(tmp_path)
+    inner = fn + f"trap 'echo cleaned' EXIT\necho script=$$\n_bounded 60 sh -c 'echo ready $$; exec {sleeper} 60'\necho after"
+    proc, lines, seen, reader = _start(bash, inner, env, on)
     try:
-        assert ready.wait(timeout=30) and any(line.startswith("ready ") for line in lines), f"the script never printed ready: {lines!r}"
-        script_pid = int(next(line for line in lines if line.startswith("script=")).split("=")[1])
-        sleep_pid = int(next(line for line in lines if line.startswith("ready ")).split()[1])
+        assert seen.wait(timeout=30) and any(line.startswith(on) for line in lines), f"the script never printed {on}: {lines!r}"
+        script_pid = _field(lines, "script=", "=")
         if delivery == "group":
             signal_group(proc, signal.SIGINT)
-        else:  # the shells, as a terminal reaches them in the gap, and not the command or its timeout
+        else:  # the shells, and not the command or its timeout
             os.kill(proc.pid, signal.SIGINT)
             os.kill(script_pid, signal.SIGINT)
-        # The bounded sleep is 60 s, so a run that ends inside this wait was stopped by the signal.
-        proc.wait(timeout=20)
-        reader.join(timeout=20)
-        stdout = "".join(lines)
-        assert "after" not in stdout, "Ctrl-C did not stop the bounded command"
-        assert "cleaned" in stdout, "the EXIT cleanup did not run"
-        assert "caller-continues" not in stdout and proc.returncode == -signal.SIGINT, (proc.returncode, stdout)
-        assert not pid_alive(sleep_pid), f"the bounded command (pid {sleep_pid}) outlived the script"
+        _finish(proc, lines, reader, sleeper)
     finally:
-        if proc.poll() is None:
-            kill_group(proc)
-            proc.wait()
-        if sleep_pid:
-            kill_if_identity(sleep_pid, str(sleeper))
-        if proc.stdout is not None:
-            proc.stdout.close()
+        _cleanup(proc, sleeper)
 
 
 @pytest.mark.parametrize("bash", BASHES)
@@ -176,13 +260,53 @@ def test_a_terminal_ctrl_c_stops_the_script_and_its_bounded_command(script: str,
 @pytest.mark.parametrize("bash", BASHES)
 @pytest.mark.parametrize("flavour", ["path", "uutils", "bare"])
 @pytest.mark.parametrize("script", SCRIPTS)
-def test_a_sigint_that_reaches_only_the_shell_stops_the_script_and_its_bounded_command(script: str, flavour: str, bash: str, tmp_path: Path) -> None:
+def test_a_sigint_that_reaches_only_the_shells_stops_the_script_and_its_bounded_command(script: str, flavour: str, bash: str, tmp_path: Path) -> None:
     _run_ctrl_c(_bounded_fn(script), _env(flavour, tmp_path), "lone", bash, tmp_path)
+
+
+@pytest.mark.parametrize("delivery, ints", [("group", 2), ("lone", 1)])
+@pytest.mark.parametrize("bash", BASHES)
+@pytest.mark.parametrize("flavour", ["path", "uutils", "bare"])
+@pytest.mark.parametrize("script", SCRIPTS)
+def test_a_sigint_while_perl_still_ignores_it_stops_the_script_and_its_bounded_command(
+    script: str, flavour: str, bash: str, delivery: str, ints: int, tmp_path: Path
+) -> None:
+    """The child is perl, which has SIGINT ignored until it has reset it. The trap's first INT is lost there; the
+    stand-in perl takes it (a ``group`` signal is one INT, the trap's the next, so it waits for two) and only then
+    becomes the real one. A trap that sends one INT and waits never frees the script."""
+    env = _with_slow_perl(_env(flavour, tmp_path), tmp_path, ints)
+    _run_ctrl_c(_bounded_fn(script), env, delivery, bash, tmp_path, on="starting")
 
 
 @pytest.mark.parametrize("bash", BASHES)
 @pytest.mark.parametrize("script", SCRIPTS)
-def test_bounded_returns_what_its_command_returns(script: str, bash: str) -> None:
+def test_a_sigint_between_the_fork_and_the_stored_pid_stops_the_bounded_command(script: str, bash: str, tmp_path: Path) -> None:
+    """A DEBUG trap sends the script SIGINT just before ``_BOUNDED_PID=$!`` runs: the command is forked and the
+    trap has no pid for it. The script must still stop the command before it dies."""
+    sleeper = _sleeper(tmp_path)
+    debug = "trap 'case \"$BASH_COMMAND\" in _BOUNDED_PID=*) trap - DEBUG; kill -INT $$;; esac' DEBUG\n"
+    inner = _bounded_fn(script) + f"set -T\ntrap 'echo cleaned' EXIT\n{debug}_bounded 60 {sleeper} 60\necho after"
+    out_file = tmp_path / "stdout"  # a file, not a pipe: a command left running would hold a pipe open
+    with terminal_signals_default(), out_file.open("w") as sink:
+        proc = popen_in_group([bash, "-c", inner], stdout=sink, text=True)
+    try:
+        proc.wait(timeout=20)
+        stdout = out_file.read_text()
+        assert "after" not in stdout and "cleaned" in stdout and proc.returncode == -signal.SIGINT, (proc.returncode, stdout)
+        assert _no_holders(str(sleeper)) == [], "the bounded command outlived the script"
+    finally:
+        _cleanup(proc, sleeper)
+
+
+@pytest.mark.skipif(not ON_CI, reason="off CI a missing perl skips the file")
+def test_ci_has_perl() -> None:
+    assert shutil.which("perl"), "_bounded needs perl; a runner without it would run these tests against the foreground fallback"
+
+
+@pytest.mark.parametrize("bash", BASHES)
+@pytest.mark.parametrize("flavour", ["path", "bare", "noperl"])
+@pytest.mark.parametrize("script", SCRIPTS)
+def test_bounded_returns_what_its_command_returns(script: str, flavour: str, bash: str, tmp_path: Path) -> None:
     fn = _bounded_fn(script)
     body = (
         "_bounded 5 sh -c 'exit 7'; echo exit=$?\n"
@@ -191,8 +315,9 @@ def test_bounded_returns_what_its_command_returns(script: str, bash: str) -> Non
         "echo piped | _bounded 5 cat; echo stdin=$?\n"
         "echo captured=$(_bounded 5 sh -c 'echo inside; exit 3') rc=$?\n"
     )
-    out = subprocess.run([bash, "-c", fn + body], capture_output=True, text=True, timeout=30, stdin=subprocess.DEVNULL)
+    env = _env(flavour, tmp_path)
+    out = subprocess.run([bash, "-c", fn + body], capture_output=True, text=True, timeout=30, stdin=subprocess.DEVNULL, env=env)
     assert out.stdout.split() == ["exit=7", "ok=0", "missing=127", "piped", "stdin=0", "captured=inside", "rc=3"], out
-    if shutil.which("timeout") or shutil.which("gtimeout"):
-        out = subprocess.run([bash, "-c", fn + "_bounded 1 sleep 30; echo expired=$?"], capture_output=True, text=True, timeout=30)
+    if flavour != "bare" and (shutil.which("timeout", path=env["PATH"]) or shutil.which("gtimeout", path=env["PATH"])):
+        out = subprocess.run([bash, "-c", fn + "_bounded 1 sleep 30; echo expired=$?"], capture_output=True, text=True, timeout=30, env=env)
         assert out.stdout.strip() == "expired=124", out
