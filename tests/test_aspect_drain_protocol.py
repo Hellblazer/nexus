@@ -195,7 +195,7 @@ class TestServiceModeDrain:
         cleared the shared stop event under it and two loops claimed. It is kept, as after a timed-out stop()."""
         import threading
 
-        from nexus import aspect_worker
+        from nexus import aspect_drain_protocol, aspect_worker
         from nexus.aspect_worker import AspectExtractionWorker, drain_worker
 
         release = threading.Event()
@@ -210,7 +210,7 @@ class TestServiceModeDrain:
         try:
             drain_worker(tmp_path / "unused.db", _locks_dir=locks_dir, timeout=1.0)
             assert worker._stopping == [thread], "the unjoined thread is on record"
-            assert joins == [aspect_worker._DRAIN_JOIN_S], f"not parked: one bounded join, no park wait: {joins}"
+            assert joins == [aspect_drain_protocol._DRAIN_JOIN_S], f"not parked: one bounded join, no park wait: {joins}"
             worker.start()
             assert worker._thread is None and not ran.is_set(), "start() refuses beside it"
         finally:
@@ -752,9 +752,10 @@ class TestThreadJoinTimeoutWarning:
         via capsys rather than caplog.
         """
         import nexus.aspect_worker as worker_mod
+        import nexus.aspect_drain_protocol as drain_mod
         from nexus.aspect_worker import AspectExtractionWorker, drain_worker
 
-        monkeypatch.setattr(worker_mod, "_DRAIN_JOIN_S", 0.05)
+        monkeypatch.setattr(drain_mod, "_DRAIN_JOIN_S", 0.05)
         worker = AspectExtractionWorker(poll_interval=0.05)
         barrier = threading.Event()
         slow_thread = threading.Thread(target=barrier.wait, args=(_HANG_GUARD_S,), daemon=True)

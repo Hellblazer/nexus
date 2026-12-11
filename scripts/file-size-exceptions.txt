@@ -66,7 +66,7 @@ service/src/test/java/dev/nexus/service/vectors/Rdr192EngineLivenessMatrixIntegr
 service/src/test/java/dev/nexus/service/vectors/Rdr192LiveCExplainEvidenceIntegrationTest.java 1214
 src/nexus/aspect_extractor.py 2661
 src/nexus/aspect_readers.py 2370
-src/nexus/aspect_worker.py 1765
+src/nexus/aspect_worker.py 1611
 src/nexus/catalog/http_catalog_client.py 5371
 src/nexus/catalog/store_hook.py 2614
 src/nexus/commands/catalog.py 2242

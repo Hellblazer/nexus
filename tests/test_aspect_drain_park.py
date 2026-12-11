@@ -18,6 +18,7 @@ from pathlib import Path
 import pytest
 
 import nexus.aspect_worker as worker_mod
+import nexus.aspect_drain_protocol as drain_mod
 import nexus.aspect_worker_tuples as wt
 from nexus.aspect_worker import AspectExtractionWorker, drain_worker
 from tests.test_aspect_drain_protocol import _wire_sides
@@ -79,8 +80,8 @@ def test_an_idle_worker_drains_without_a_join_timeout_and_restarts(
     monkeypatch.setattr(AspectExtractionWorker, "_tuples_call", staticmethod(lambda fn: fn(store)))
     monkeypatch.setattr(wt, "placed_on_another_host", lambda *_a: False)
     log = _Log()
-    monkeypatch.setattr(worker_mod, "_log", log)
-    monkeypatch.setattr(worker_mod, "_DRAIN_JOIN_S", 0.05)  # the first, bounded join lapses at once
+    monkeypatch.setattr(drain_mod, "_log", log)
+    monkeypatch.setattr(drain_mod, "_DRAIN_JOIN_S", 0.05)  # the first, bounded join lapses at once
     worker = AspectExtractionWorker(poll_interval=0.05, batch_size=2, tuple_options={"park_timeout_s": 1})
     worker._tuple_side._collection_id_for = lambda _label: None  # no registry read
     monkeypatch.setattr(worker_mod, "_worker", worker)
