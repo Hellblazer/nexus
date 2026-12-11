@@ -879,7 +879,7 @@ def _run_endpoint_guard(home: Path, tmpdir: Path | str, *, seed: str | None = No
             config.symlink_to(link_to)
         else:
             config.write_text(seed, encoding="utf-8")
-    env = {"PATH": os.environ["PATH"], "HOME": str(home), "TMPDIR": str(tmpdir)}
+    env = {"PATH": os.environ["PATH"], "HOME": str(home), "TMPDIR": str(tmpdir), "EVAL_GUARD_NO_STUB": "1"}
     done = subprocess.run(["bash", "-c", "set -euo pipefail\n" + _guard_text()], env=env, capture_output=True, text=True, cwd=home.parent)
     return (config.read_text(encoding="utf-8") if config.is_file() else None), done.returncode
 
@@ -920,7 +920,7 @@ def test_the_endpoint_guard_writes_nothing_for_a_root_like_home_and_tmpdir() -> 
     home, tmpdir = Path("/eval-guard-root-home"), Path("/eval-guard-root-tmp")
     assert not home.exists() and not tmpdir.exists(), "the probe names exist on this machine"
     done = subprocess.run(["bash", "-c", "set -euo pipefail\n" + _guard_text()], capture_output=True, text=True, cwd=Path(__file__).parent,
-                          env={"PATH": os.environ["PATH"], "HOME": str(home), "TMPDIR": str(tmpdir)})
+                          env={"PATH": os.environ["PATH"], "HOME": str(home), "TMPDIR": str(tmpdir), "EVAL_GUARD_NO_STUB": "1"})
     assert done.returncode == 0, done.stderr
     assert not home.exists(), "the guard wrote under a root-like HOME"
 
