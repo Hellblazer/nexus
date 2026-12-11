@@ -57,7 +57,7 @@ If you need to find an RDR by topic, prefer the index in `docs/rdr/README.md` ov
 
 Use the lifecycle skills: `/conexus:rdr-create` → `/conexus:rdr-research` → `/conexus:rdr-gate` → `/conexus:rdr-accept` → `/conexus:rdr-close`. List existing with `/conexus:rdr-list`; show one with `/conexus:rdr-show NNN`.
 
-The numbering is monotonic; pick the next unused integer. The frontmatter shape is enforced by `/conexus:rdr-audit`.
+The numbering is monotonic; pick the next unused integer. `/conexus:rdr-audit` checks each file's frontmatter `status:` against the `rdr-lifecycle` table and reports a value outside it; nothing else checks the frontmatter shape.
 
 ## Frontmatter quoting — `#` is comment-start in YAML
 
