@@ -620,9 +620,11 @@ def _post_routing_event_once(
         )
         # nexus-ec37o: the proxy and CA of config.yml, never the environment's; no proxy over plain http; no
         # redirect followed (urllib would copy the bearer to its target).
-        # This is the detached one-shot poster, so the process-wide opener is ours to set.
-        urllib.request.install_opener(_ep.bearer_opener(base_url, _default_config_dir()))
-        with urllib.request.urlopen(req, timeout=timeout) as resp:  # noqa: S310 — fixed internal engine URL, not user input
+        # Opened through this opener only, never install_opener: the process-wide opener is every other
+        # urlopen caller's too, and a no-redirect one there broke redirect-following downloads in the same
+        # process (binary_install's REST asset fallback, red in an xdist worker after this ran in-process).
+        opener = _ep.bearer_opener(base_url, _default_config_dir())
+        with opener.open(req, timeout=timeout) as resp:  # noqa: S310 — fixed internal engine URL, not user input
             if 200 <= resp.status < 300:
                 return ""
             return f"http_{resp.status}"

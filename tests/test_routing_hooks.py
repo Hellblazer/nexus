@@ -26,6 +26,7 @@ import urllib.parse
 import pytest
 
 from nexus.daemon.service_registry import service_identity
+from tests.hooks._drain_opener import swap_opener
 from tests.hooks.audience_harness import plain_repo, write_user_settings
 
 PROJECT_ROOT = pathlib.Path(__file__).parent.parent
@@ -73,6 +74,19 @@ def _load_lib(*, detached: bool = False):
 
         module._spawn_poster = _inline
     return module
+
+
+def _post_through(monkeypatch, lib, fake_urlopen) -> None:
+    """Send the poster's request to *fake_urlopen* through its bearer-opener seam, the one the poster opens with.
+
+    Not a patch of ``urllib.request.urlopen``: the poster never calls the process-wide opener (a no-redirect
+    opener installed there broke the binary download fallback in the same worker)."""
+
+    class _Opener:
+        def open(self, req, timeout=None):
+            return fake_urlopen(req, timeout=timeout)
+
+    swap_opener(monkeypatch, lib, _Opener)
 
 
 # ---------------------------------------------------------------------------
@@ -553,11 +567,7 @@ def test_log_routing_event_http_success_no_drop(tmp_path, monkeypatch):
         })
         return _FakeResponse()
 
-    # _lib._post_routing_event_http imports urllib.request lazily, inside
-    # the function body -- it fetches the same process-wide sys.modules
-    # entry patched here.
-    import urllib.request as _ur
-    monkeypatch.setattr(_ur, "urlopen", _fake_urlopen)
+    _post_through(monkeypatch, lib, _fake_urlopen)
 
     lib.log_routing_event(rule="rule_b", outcome="deny", tool_name="Bash", session_id="sess-1")
 
@@ -614,8 +624,7 @@ def test_log_routing_event_resolves_from_lease_file_with_no_env_set(tmp_path, mo
         sent.append({"url": req.full_url, "headers": dict(req.header_items())})
         return _FakeResponse()
 
-    import urllib.request as _ur
-    monkeypatch.setattr(_ur, "urlopen", _fake_urlopen)
+    _post_through(monkeypatch, lib, _fake_urlopen)
 
     lib.log_routing_event(rule="rule_lease", outcome="allow")
 
@@ -678,8 +687,7 @@ def test_log_routing_event_resolves_from_config_yml_service_url(tmp_path, monkey
         sent.append({"url": req.full_url, "headers": dict(req.header_items())})
         return _FakeResponse()
 
-    import urllib.request as _ur
-    monkeypatch.setattr(_ur, "urlopen", _fake_urlopen)
+    _post_through(monkeypatch, lib, _fake_urlopen)
 
     lib.log_routing_event(rule="rule_cfg", outcome="allow")
 
@@ -695,12 +703,11 @@ def test_log_routing_event_http_failure_drops_to_meter(tmp_path, monkeypatch):
     _configure_engine(cfg_dir, "http://127.0.0.1:9999", "test-token")
     lib = _load_lib()
 
-    import urllib.request as _ur
 
     def _boom(req, timeout=None):  # noqa: ARG001
         raise TimeoutError("simulated: engine unreachable")
 
-    monkeypatch.setattr(_ur, "urlopen", _boom)
+    _post_through(monkeypatch, lib, _boom)
 
     lib.log_routing_event(rule="rule_c", outcome="allow")  # must not raise
 
@@ -818,8 +825,7 @@ def test_log_routing_event_prefers_data_token_lease_over_config_yml_static_token
         sent.append({"url": req.full_url, "headers": dict(req.header_items())})
         return _FakeResponse()
 
-    import urllib.request as _ur
-    monkeypatch.setattr(_ur, "urlopen", _fake_urlopen)
+    _post_through(monkeypatch, lib, _fake_urlopen)
 
     lib.log_routing_event(rule="rule_data_token", outcome="allow")
 
@@ -864,8 +870,7 @@ def test_log_routing_event_expired_data_token_lease_falls_back_to_static_token(t
         sent.append({"headers": dict(req.header_items())})
         return _FakeResponse()
 
-    import urllib.request as _ur
-    monkeypatch.setattr(_ur, "urlopen", _fake_urlopen)
+    _post_through(monkeypatch, lib, _fake_urlopen)
 
     lib.log_routing_event(rule="rule_expired_data_token", outcome="allow")
 
@@ -893,8 +898,7 @@ def test_log_routing_event_401_response_meters_with_cause_401(tmp_path, monkeypa
     def _fake_urlopen(req, timeout=None):  # noqa: ARG001
         raise urllib.error.HTTPError(req.full_url, 401, "Unauthorized", {}, None)
 
-    import urllib.request as _ur
-    monkeypatch.setattr(_ur, "urlopen", _fake_urlopen)
+    _post_through(monkeypatch, lib, _fake_urlopen)
 
     lib.log_routing_event(rule="rule_401", outcome="allow")
 
@@ -918,8 +922,7 @@ def test_log_routing_event_404_response_meters_with_cause_route_absent(tmp_path,
     def _fake_urlopen(req, timeout=None):  # noqa: ARG001
         raise urllib.error.HTTPError(req.full_url, 404, "Not Found", {}, None)
 
-    import urllib.request as _ur
-    monkeypatch.setattr(_ur, "urlopen", _fake_urlopen)
+    _post_through(monkeypatch, lib, _fake_urlopen)
 
     lib.log_routing_event(rule="rule_404", outcome="allow")
 
@@ -938,8 +941,7 @@ def test_log_routing_event_405_response_meters_with_cause_route_absent(tmp_path,
     def _fake_urlopen(req, timeout=None):  # noqa: ARG001
         raise urllib.error.HTTPError(req.full_url, 405, "Method Not Allowed", {}, None)
 
-    import urllib.request as _ur
-    monkeypatch.setattr(_ur, "urlopen", _fake_urlopen)
+    _post_through(monkeypatch, lib, _fake_urlopen)
 
     lib.log_routing_event(rule="rule_405", outcome="allow")
 
@@ -958,8 +960,7 @@ def test_log_routing_event_5xx_response_meters_with_cause_5xx(tmp_path, monkeypa
     def _fake_urlopen(req, timeout=None):  # noqa: ARG001
         raise urllib.error.HTTPError(req.full_url, 503, "Service Unavailable", {}, None)
 
-    import urllib.request as _ur
-    monkeypatch.setattr(_ur, "urlopen", _fake_urlopen)
+    _post_through(monkeypatch, lib, _fake_urlopen)
 
     lib.log_routing_event(rule="rule_5xx", outcome="allow")
 
@@ -978,8 +979,7 @@ def test_log_routing_event_connect_failure_meters_with_cause_connect(tmp_path, m
     def _fake_urlopen(req, timeout=None):  # noqa: ARG001
         raise urllib.error.URLError(ConnectionRefusedError("Connection refused"))
 
-    import urllib.request as _ur
-    monkeypatch.setattr(_ur, "urlopen", _fake_urlopen)
+    _post_through(monkeypatch, lib, _fake_urlopen)
 
     lib.log_routing_event(rule="rule_connect", outcome="allow")
 
@@ -998,8 +998,7 @@ def test_log_routing_event_timeout_meters_with_cause_timeout(tmp_path, monkeypat
     def _fake_urlopen(req, timeout=None):  # noqa: ARG001
         raise TimeoutError("timed out")
 
-    import urllib.request as _ur
-    monkeypatch.setattr(_ur, "urlopen", _fake_urlopen)
+    _post_through(monkeypatch, lib, _fake_urlopen)
 
     lib.log_routing_event(rule="rule_timeout", outcome="allow")
 

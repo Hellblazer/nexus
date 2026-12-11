@@ -165,6 +165,28 @@ def test_the_routing_poster_follows_no_redirect(bound, decoy, code) -> None:
     assert decoy.requests == []
 
 
+def test_the_routing_poster_leaves_the_process_wide_opener_alone(bound, decoy) -> None:
+    """The poster refuses the redirect with its own opener and never installs it as urllib's process-wide one.
+
+    It used to ``install_opener`` its no-redirect bearer opener. Run in-process (this module, the routing hook
+    tests), that left every later ``urllib.request.urlopen`` in the xdist worker unable to follow a redirect:
+    binary_install's REST asset fallback then failed on the asset endpoint's 302 ("HTTP Error 302: Found")."""
+    lib = _plugin_module("_plugin_routing_lib_opener", "routing/_lib.py")
+    before = urllib.request._opener
+    try:
+        cause = lib._post_routing_event_once({"rule": "r"}, bound.url, "SECRET", 10.0)
+        replaced = urllib.request._opener is not before
+    finally:
+        if urllib.request._opener is not before:
+            urllib.request.install_opener(before)  # a red run must not hand its opener to the next test
+    assert cause == "http_302"
+    assert decoy.requests == []
+    assert not replaced, "the poster replaced urllib's process-wide opener"
+    with urllib.request.urlopen(bound.url + "/after", timeout=10) as resp:  # noqa: S310 -- another caller, no bearer
+        assert resp.status == 200
+    assert [path for _method, path, _auth in decoy.requests] == ["/after"]
+
+
 @pytest.mark.parametrize("code", _CODES)
 def test_the_handler_both_copies_provide_refuses_every_redirect(bound, decoy, code) -> None:
     """The factory itself, CLI copy and plugin copy: a bare opener carrying only it refuses the hop."""
