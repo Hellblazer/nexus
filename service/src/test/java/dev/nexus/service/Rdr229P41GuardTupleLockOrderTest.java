@@ -148,6 +148,10 @@ class Rdr229P41GuardTupleLockOrderTest {
             .and(CATALOG_COLLECTIONS.SUPERSEDED_BY_ID.isNull())));
     }
 
+    private int profilesOfKnowledge() {
+        return env.su(ctx -> ctx.fetchCount(EMBEDDING_PROFILE, EMBEDDING_PROFILE.TENANT_ID.eq(TENANT).and(EMBEDDING_PROFILE.CONTENT_TYPE.eq("knowledge"))));
+    }
+
     private int rowsOfLabel(String label) {
         return env.su(ctx -> ctx.fetchCount(CATALOG_COLLECTIONS, CATALOG_COLLECTIONS.TENANT_ID.eq(TENANT).and(CATALOG_COLLECTIONS.NAME.eq(label))));
     }
@@ -206,7 +210,7 @@ class Rdr229P41GuardTupleLockOrderTest {
         documentUnder(retired(label, "up-model-old"));
         Map<String, Object> noModel = named(label, "up-model-new");
         noModel.put("embedding_model", "");
-        assertThat(env.su(ctx -> ctx.fetchCount(EMBEDDING_PROFILE, EMBEDDING_PROFILE.TENANT_ID.eq(TENANT).and(EMBEDDING_PROFILE.CONTENT_TYPE.eq("knowledge")))))
+        assertThat(profilesOfKnowledge())
             .as("non-vacuity: no embedding profile fills the model in, so the request is the model rule's refusal for a label nothing holds").isZero();
         assertTheStateThatMakesTheOrderMatter(label);
 
