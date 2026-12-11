@@ -18,7 +18,7 @@ import java.util.Map;
 /**
  * RDR-229 Q5 (nexus-p2m1x.35.6): the registry entry declares the key the table has once P4.1 step 5 has run, {@code (tenant_id,
  * collection_id)}, and {@code collection_id} stays a column the import computes ({@link RestoreIdFill}). Without a database: what the
- * declaration is, which key the export reads on a store before and after step 5, which cursors the route accepts, and that the import's plan
+ * declaration is, which key the export reads on a store before and after step 5 (the id key on both), which cursors the route accepts, and that the import's plan
  * still takes a file written before P3.1, which has no {@code collection_id}, and a file written after step 5.
  */
 class TenantExportRegistryKeyTest {
@@ -42,18 +42,19 @@ class TenantExportRegistryKeyTest {
     }
 
     @Test
-    void theExportKeysTheRegistryOnTheNameWhereTheStoreStillHasItsSupersededByAndOnTheDeclaredIdKeyAfterStep5() {
-        assertThat(names(TenantExport.keyedFor(REGISTRY, BEFORE_STEP_5).primaryKey()))
-            .as("before step 5 the table's primary key is the name, and the export reads that").containsExactly("tenant_id", "name");
-        assertThat(TenantExport.keyedFor(REGISTRY, AFTER_STEP_5)).as("after step 5 the declared key is the table's key").isSameAs(REGISTRY);
+    void theExportKeysTheRegistryOnTheDeclaredIdKeyOnAStoreBeforeStep5AndOnOneAfter() {
+        // Sam 2026-12-10 (ask rdr229-q5-pre-step-5-key): the key is the declared one on every store. Before step 5 the table's primary key is the name and the id a
+        // UNIQUE beside the tenant (vectors-068); the export orders and pages by that UNIQUE.
+        assertThat(TenantExport.keyedFor(REGISTRY, BEFORE_STEP_5)).as("before step 5: no re-key").isSameAs(REGISTRY);
+        assertThat(TenantExport.keyedFor(REGISTRY, AFTER_STEP_5)).as("after step 5: the declared key is the table's key").isSameAs(REGISTRY);
+        assertThat(names(TenantExport.keyedFor(REGISTRY, BEFORE_STEP_5).primaryKey())).containsExactly("tenant_id", "collection_id");
         assertThat(TenantExport.idTwinKey(REGISTRY)).as("a store that holds only id twins is keyed on the declared id key").isEqualTo(REGISTRY.primaryKey());
     }
 
     @Test
-    void theRoutesCursorCheckTakesTheNameCursorOfAStoreBeforeStep5AndTheIdCursorOfOneAfter() {
-        List<List<Column>> keys = TenantExport.cursorKeys(REGISTRY);
-        assertThat(keys.stream().map(TenantExportRegistryKeyTest::names).toList())
-            .contains(List.of("tenant_id", "name"), List.of("tenant_id", "collection_id"));
+    void theRoutesCursorCheckTakesTheRegistrysIdCursorOnly() {
+        assertThat(TenantExport.cursorKeys(REGISTRY).stream().map(TenantExportRegistryKeyTest::names).toList())
+            .containsOnly(List.of("tenant_id", "collection_id"));
         // a chunk-family table keeps its two shapes and gains none
         ExportTable chunks = TenantExport.entry("chunks").orElseThrow();
         assertThat(TenantExport.cursorKeys(chunks)).containsExactly(chunks.primaryKey(), TenantExport.idTwinKey(chunks));

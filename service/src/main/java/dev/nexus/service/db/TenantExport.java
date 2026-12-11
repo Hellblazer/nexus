@@ -303,34 +303,16 @@ public final class TenantExport {
         }
     }
 
-    /** The registry's key on a store P4.1 step 5 has not run on: the label beside the tenant, with {@code collection_id} a UNIQUE beside it (vectors-068). */
-    public static final List<Column> REGISTRY_NAME_KEY = List.of(new Column("tenant_id", "text"), new Column("name", "text"));
-
-    /**
-     * True for the registry entry on a store step 5 has not run on. {@code superseded_by} is the mark: the changeset that drops it ({@link #P41_REGISTRY_CHANGESET})
-     * ends with the primary key swap to {@code (tenant_id, collection_id)}, so a store that still has {@code superseded_by} is keyed on the name. The entry
-     * declares the key step 5 leaves (RDR-229 Q5, nexus-p2m1x.35.6), so until then the table's own key is the name and the export reads that. The key is the
-     * export's only: the import reads no key off the file or the target. It reads the declared key in one place, {@link TenantImportPlan}'s check of the columns a file must
-     * carry, which skips the columns the load computes ({@link RestoreIdFill#computedColumns}) so that a file lacking {@code collection_id} is taken ({@link Entry#importComputed}).
-     */
-    static boolean registryOnNameKey(ExportTable t, Collection<String> liveColumns) {
-        return "catalog_collections".equals(t.name()) && liveColumns.contains("superseded_by")
-            && t.primaryKey().stream().anyMatch(c -> "collection_id".equals(c.name()));
-    }
-
     /**
      * The entry as it keys on a store whose live columns are {@code liveColumns} (RDR-229 P4.1). The chunk family's declared key names the
      * collection by name; the drop move removes that column, and the key is then the collection id beside it ({@code chunks}:
      * {@code tenant_id, collection_id, chash, embedding_model}, the UNIQUE key the drop leaves; {@code chunk_orphaned_at}: its new primary
      * key). A key column whose name is not live and whose id twin is ({@link RestoreIdFill#idTwin}) is swapped for the twin, in place; any
-     * other key is returned as declared. The registry is the one entry declared on the key of the shape P4.1 leaves, and it is read on the name key while the
-     * store still has {@code superseded_by} ({@link #registryOnNameKey}). The export's header, pages and cursors read the key through this; the import does not (it stages by the file's columns and fills the id twins itself, {@link RestoreIdFill}).
+     * other key is returned as declared. The registry is declared on the key P4.1 step 5 leaves, {@code (tenant_id, collection_id)}, and is read on it on every store
+     * (RDR-229 Q5, nexus-p2m1x.35.6): before step 5 the table's primary key is still the name, and {@code collection_id} is a UNIQUE beside the tenant
+     * ({@code catalog_collections_tenant_collection_id_key}, vectors-068), which orders and pages the read as a primary key would. The export's header, pages and cursors read the key through this; the import does not (it stages by the file's columns and fills the id twins itself, {@link RestoreIdFill}).
      */
     public static ExportTable keyedFor(ExportTable t, Collection<String> liveColumns) {
-        if (registryOnNameKey(t, liveColumns)) {
-            return new ExportTable(t.schema(), t.table(), t.exportClass(), t.reason(), REGISTRY_NAME_KEY, t.reassignedId(), t.references(),
-                t.triggers(), t.loadsAfter(), t.triggerMaintained(), t.notReferences(), t.seededKeys());
-        }
         List<Column> key = new ArrayList<>();
         boolean swapped = false;
         for (Column c : t.primaryKey()) {
@@ -360,14 +342,11 @@ public final class TenantExport {
     }
 
     /**
-     * Every key a cursor of {@code t} may be written against, for the route's check before a read is opened: the declared key, the key of a store that holds only
-     * the id twins, and for the registry the name key of a store before step 5. The read decodes against the key of its own snapshot and that decode is the
-     * authoritative one.
+     * Every key a cursor of {@code t} may be written against, for the route's check before a read is opened: the declared key and the key of a store that holds only
+     * the id twins. The read decodes against the key of its own snapshot and that decode is the authoritative one.
      */
     public static List<List<Column>> cursorKeys(ExportTable t) {
-        List<List<Column>> keys = new ArrayList<>(List.of(t.primaryKey(), idTwinKey(t)));
-        if ("catalog_collections".equals(t.name())) keys.add(REGISTRY_NAME_KEY);
-        return List.copyOf(keys);
+        return List.of(t.primaryKey(), idTwinKey(t));
     }
 
     /** {@code memory}, or {@code t1.scratch} for a table outside the {@code nexus} schema. */
@@ -511,7 +490,7 @@ public final class TenantExport {
             .notRefs("next_seq")
             .build(),
         // RDR-229 Q5 (nexus-p2m1x.35.6): the key P4.1 step 5 leaves. collection_id is declared importComputed below, so it is the key and the import still
-        // draws it (RestoreIdFill); a file written before P3.1 has none. keyedFor reads the name key off a store that has not run step 5.
+        // draws it (RestoreIdFill); a file written before P3.1 has none. The export reads this key on every store: before step 5 it is the UNIQUE (vectors-068).
         data("catalog_collections").pk("tenant_id text", "collection_id bigint")
             .ref(new Reference(List.of("embedding_model"), "nexus", "embedding_models",
                 List.of("embedding_model"), true, false, null))

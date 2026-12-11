@@ -319,30 +319,28 @@ class TenantExportRegistryParityTest {
             ExportTable e = TenantExport.keyedFor(declared, t.columns().keySet());
             List<Column> expected = new ArrayList<>();
             t.primaryKey().forEach(c -> expected.add(new Column(c, t.columns().get(c).type())));
-            if (t.primaryKey().isEmpty()) {
-                // RDR-229 P4.1 (Q1, Sam 2026-12-05): chunks has no primary key after the drop, its id UNIQUE is the row key. A table with
-                // no primary key is keyed by a UNIQUE constraint, and the entry's declared key must be one of them, columns and types.
-                List<List<Column>> uniques = new ArrayList<>();
-                for (List<String> u : t.uniqueKeys()) {
-                    List<Column> cols = new ArrayList<>();
-                    u.forEach(c -> cols.add(new Column(c, t.columns().get(c).type())));
-                    uniques.add(cols);
+            if (expected.equals(e.primaryKey())) return;   // the declared key is the live primary key (two keyless included)
+            // Otherwise a live UNIQUE of the declared key's columns and types stands in for the primary key, as it does for chunks after P4.1 (Q1, Sam 2026-12-05:
+            // no primary key, the id UNIQUE is the row key) and for the registry before P4.1 step 5 (RDR-229 Q5: primary key (tenant_id, name), the declared
+            // (tenant_id, collection_id) a UNIQUE beside it, vectors-068). That is what the export's ordered read relies on; the registry's primary key proper is judged
+            // on the store step 5 leaves (TenantExportRegistryPostStep5ParityTest), where this branch is never taken.
+            List<List<Column>> uniques = new ArrayList<>();
+            for (List<String> u : t.uniqueKeys()) {
+                List<Column> cols = new ArrayList<>();
+                u.forEach(c -> cols.add(new Column(c, t.columns().get(c).type())));
+                uniques.add(cols);
+            }
+            if (!uniques.contains(e.primaryKey())) {
+                wrong.add(name + ": live " + (expected.isEmpty() ? "has no primary key and unique keys " + uniques : expected) + ", entry " + e.primaryKey());
+            } else {
+                // Q1's wording: a UNIQUE stands in for the primary key only where each of its columns is NOT NULL or covered by a
+                // validated IS NOT NULL CHECK (a UNIQUE admits NULLs as distinct, so a nullable column would let duplicates in)
+                List<String> nullable = e.primaryKey().stream().map(Column::name)
+                    .filter(c -> !t.columns().get(c).notNullGuaranteed()).toList();
+                if (!nullable.isEmpty()) {
+                    wrong.add(name + ": the unique key " + e.primaryKey() + " stands in for the primary key but " + nullable
+                        + " may be NULL (neither NOT NULL nor covered by a validated IS NOT NULL CHECK)");
                 }
-                if (e.primaryKey().isEmpty()) return;   // a keyless table declared keyless: as before the UNIQUE rule
-                if (!uniques.contains(e.primaryKey())) {
-                    wrong.add(name + ": live has no primary key and unique keys " + uniques + ", entry " + e.primaryKey());
-                } else {
-                    // Q1's wording: a UNIQUE stands in for the primary key only where each of its columns is NOT NULL or covered by a
-                    // validated IS NOT NULL CHECK (a UNIQUE admits NULLs as distinct, so a nullable column would let duplicates in)
-                    List<String> nullable = e.primaryKey().stream().map(Column::name)
-                        .filter(c -> !t.columns().get(c).notNullGuaranteed()).toList();
-                    if (!nullable.isEmpty()) {
-                        wrong.add(name + ": the unique key " + e.primaryKey() + " stands in for the primary key but " + nullable
-                            + " may be NULL (neither NOT NULL nor covered by a validated IS NOT NULL CHECK)");
-                    }
-                }
-            } else if (!expected.equals(e.primaryKey())) {
-                wrong.add(name + ": live " + expected + ", entry " + e.primaryKey());
             }
         });
         return wrong;
@@ -372,17 +370,13 @@ class TenantExportRegistryParityTest {
                 if (t.columns().get(c).serial()) serials.add(c);
             }
             String serial = serials.isEmpty() ? null : serials.get(0);
-            // RDR-229 Q5 (nexus-p2m1x.35.6) removes Sam's 2026-11-21 exemption for a serial outside the key (T2 nexus/sam-ruling-p31-parity-serial-rule-2026-11-21):
-            // the registry now DECLARES the key P4.1 step 5 leaves, (tenant_id, collection_id), so the serial is in the entry's key and the exemption has nothing left to
-            // exempt. The booted store has not run step 5, so the live primary key is still (tenant_id, name) and the id is a UNIQUE beside it: a serial outside the live
-            // primary key passes only where the entry's declared key holds it, that key is a live UNIQUE, and the entry declares the id computed on restore
-            // (Entry.importComputed: maintained, not a reference), which keeps a restore from ever reading it. No other table qualifies, and one that does not fails.
+            // A serial column must be in the entry's declared key, outside the live primary key as in it: no exemption (RDR-229 Q5, nexus-p2m1x.35.6, Sam
+            // 2026-12-10, deleting the 2026-11-21 ruling T2 nexus/sam-ruling-p31-parity-serial-rule-2026-11-21). The registry declares (tenant_id, collection_id), the
+            // key step 5 leaves, so its serial passes here on the booted store (primary key still (tenant_id, name)) and on the store step 5 leaves.
             List<String> declaredKey = e.primaryKey().stream().map(Column::name).toList();
             t.columns().values().forEach(c -> {
-                boolean declaredOnAUniqueKey = declaredKey.contains(c.name()) && t.uniqueKeys().contains(declaredKey)
-                    && e.triggerMaintained().contains(c.name()) && e.notReferences().contains(c.name());
-                if (c.serial() && !t.primaryKey().contains(c.name()) && !declaredOnAUniqueKey) {
-                    wrong.add(name + "." + c.name() + ": a serial column outside the primary key; decide whether "
+                if (c.serial() && !t.primaryKey().contains(c.name()) && !declaredKey.contains(c.name())) {
+                    wrong.add(name + "." + c.name() + ": a serial column outside the primary key and the entry's declared key; decide whether "
                         + "a restore reassigns it before classing it");
                 }
             });
@@ -391,8 +385,8 @@ class TenantExportRegistryParityTest {
             } else if (!java.util.Objects.equals(serial, e.reassignedId())
                     && !(SERIAL_KEY_NOT_REASSIGNED.containsKey(name) && "collection_id".equals(serial) && e.reassignedId() == null
                         && e.triggerMaintained().contains(serial) && e.notReferences().contains(serial))) {
-                // the named exception above holds only where the entry also declares the serial computed on restore (importComputed), as the check above
-                // does; any other shape of the table (a different serial, a reassignedId that is set) goes through the rule
+                // the named exception above holds only where the entry also declares the serial computed on restore (importComputed); any other
+                // shape of the table (a different serial, a reassignedId that is set) goes through the rule
                 wrong.add(name + ": live serial key " + serial + ", entry reassignedId " + e.reassignedId());
             } else if (serial != null && !ID_SHAPED_TYPES.contains(t.columns().get(serial).type())) {
                 wrong.add(name + "." + serial + " is " + t.columns().get(serial).type()
@@ -844,45 +838,39 @@ class TenantExportRegistryParityTest {
         LiveTable plans = live.get("plans");
         planted.put("plans", new LiveTable("plans", plans.columns(), List.of(), plans.foreignKeys(),
             plans.triggers()));
-        assertThat(reassignedIdMismatches(planted, TenantExport.TABLES))
-            .anySatisfy(s -> assertThat(s).startsWith("plans.id: a serial column outside the primary key"));
+        assertThat(reassignedIdMismatches(planted, TenantExport.TABLES)).anySatisfy(s -> assertThat(s).startsWith("plans: live serial key null"));
     }
 
     @Test
-    void aSerialColumnOutsideTheKeyNotDeclaredComputedOnRestoreFails() {
-        // The exemption above is earned only by the declaration: catalog_collections.collection_id with its
-        // importComputed declaration dropped is flagged again.
-        List<ExportTable> planted = replacing("catalog_collections", t -> copy(t, t.primaryKey(), t.reassignedId(),
-            t.references(), t.triggers(), without(t.triggerMaintained(), "collection_id"),
-            without(t.notReferences(), "collection_id")));
-        assertThat(reassignedIdMismatches(live, planted)).singleElement().asString()
-            .startsWith("catalog_collections.collection_id: a serial column outside the primary key");
-    }
-
-    @Test
-    void aSerialColumnOutsideTheKeyDeclaredOnlyMaintainedStillFails() {
-        // Half a declaration is not the declaration: maintained without not-a-reference is still flagged.
-        List<ExportTable> planted = replacing("catalog_collections", t -> copy(t, t.primaryKey(), t.reassignedId(),
-            t.references(), t.triggers(), t.triggerMaintained(), without(t.notReferences(), "collection_id")));
-        assertThat(reassignedIdMismatches(live, planted)).singleElement().asString()
-            .startsWith("catalog_collections.collection_id: a serial column outside the primary key");
-    }
-
-    @Test
-    void aSerialColumnOutsideTheKeyOfAnEntryThatDeclaresTheNameKeyFails() {
-        // Q5: the registry passes before step 5 because its declared key (tenant_id, collection_id) holds the serial and is a live UNIQUE; the old name key does not
+    void aSerialColumnOutsideTheLiveKeyMustBeInTheEntrysDeclaredKeyAndNothingExemptsIt() {
+        // Q5: the registry's serial passes on the booted store (primary key (tenant_id, name)) because its entry declares (tenant_id, collection_id): the rule is the
+        // declared key and has no exemption, so an entry declaring the name key is flagged, whatever else it declares of the id
         List<ExportTable> planted = replacing("catalog_collections", t -> copy(t, List.of(new Column("tenant_id", "text"), new Column("name", "text")),
             t.reassignedId(), t.references(), t.triggers(), t.triggerMaintained(), t.notReferences()));
         assertThat(reassignedIdMismatches(live, planted)).singleElement().asString()
-            .startsWith("catalog_collections.collection_id: a serial column outside the primary key");
-        assertThat(live.get("catalog_collections").uniqueKeys()).as("non-vacuity: the declared id key is a live UNIQUE of the booted store")
-            .contains(List.of("tenant_id", "collection_id"));
+            .startsWith("catalog_collections.collection_id: a serial column outside the primary key and the entry's declared key");
+        assertThat(live.get("catalog_collections").primaryKey()).as("non-vacuity: the booted registry is still keyed on the name").containsExactly("tenant_id", "name");
+        assertThat(reassignedIdMismatches(live, TenantExport.TABLES)).as("the declared key holds the serial").isEmpty();
     }
 
-    private static Set<String> without(Set<String> s, String drop) {
-        Set<String> out = new TreeSet<>(s);
-        out.remove(drop);
-        return out;
+    @Test
+    void theBootedRegistryIsReadOnAUniqueBesideItsNameKeyAndTheOneTableKeyedThatWay() {
+        Map<String, List<String>> standIn = new TreeMap<>();
+        for (ExportTable t : TenantExport.TABLES) {
+            LiveTable lt = live.get(t.name());
+            if (lt == null) continue;
+            List<String> key = TenantExport.keyedFor(t, lt.columns().keySet()).primaryKey().stream().map(Column::name).toList();
+            if (!key.equals(lt.primaryKey())) standIn.put(t.name(), key);
+        }
+        assertThat(standIn).as("the tables the export reads on a live UNIQUE and not on the primary key; a second one needs its own reason and this pin moved")
+            .containsOnlyKeys("catalog_collections");
+        assertThat(standIn.get("catalog_collections")).containsExactly("tenant_id", "collection_id");
+        // the UNIQUE is what the read relies on: without it the registry's declared key is not a key of the live table
+        LiveTable registry = live.get("catalog_collections");
+        Map<String, LiveTable> noUnique = new TreeMap<>(live);
+        noUnique.put("catalog_collections", new LiveTable("catalog_collections", registry.columns(), registry.primaryKey(), registry.foreignKeys(), registry.triggers(),
+            registry.uniqueKeys().stream().filter(u -> !u.equals(List.of("tenant_id", "collection_id"))).toList()));
+        assertThat(primaryKeyMismatches(noUnique, TenantExport.TABLES)).singleElement().asString().startsWith("catalog_collections: live ");
     }
 
     @Test

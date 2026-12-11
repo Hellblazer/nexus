@@ -2481,9 +2481,12 @@ after P4.1 carries ids only and restores by id, a tombstone that shares a
 live label included. The export keys the chunk family by
 what the target has (`TenantExport.keyedFor`): the id beside the tenant, or
 for `chunks` the id UNIQUE. The registry entry declares the key step 5 leaves,
-`(tenant_id, collection_id)`, and the import still computes `collection_id`
-(`RestoreIdFill`), so a file with none restores; the export reads the registry
-on its name key while the store still has `superseded_by`. `TenantImportFixtureTest` restores the committed
+`(tenant_id, collection_id)`, and the export keys the registry on it on every
+store, one before step 5 included, where the primary key is still the name and
+`catalog_collections_tenant_collection_id_key` (vectors-068) backs the declared
+key. The import still computes `collection_id` (`RestoreIdFill`), so a file
+with none restores. The parity test's exemption for a serial column outside the
+key is gone: a serial column is in the entry's declared key. `TenantImportFixtureTest` restores the committed
 `rdr248-tenant-backup.nxtenant` (its SHA pinned, not regenerated) onto the
 schema P4.1 leaves, and `Rdr229P41BackupTest` covers the rest.
 

@@ -1,3 +1,3 @@
 ### Changed
 
-- The tenant export registry now declares the collection registry's key as `(tenant_id, collection_id)`, the key RDR-229 P4.1 step 5 leaves, and the import still computes `collection_id`, so a backup taken before P3.1 restores as before. The export reads the registry on its name key until step 5 has run on the store, so nothing on the wire changes.
+- The tenant export keys the collection registry on `(tenant_id, collection_id)` on every store, the key RDR-229 P4.1 step 5 leaves. On a store before step 5, where the primary key is still `(tenant_id, name)`, the export's header `primary_key`, its cursors and the registry's row order are now by the id, which the `catalog_collections_tenant_collection_id_key` UNIQUE backs; a cursor of the name key is refused as malformed. The import still computes `collection_id`, so a backup taken before P3.1 restores as before. The parity test's exemption for a serial column outside the primary key is gone.

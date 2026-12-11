@@ -175,11 +175,12 @@ class TenantExportCollectionIdParityTest {
         assertThat(id.type()).as("the id is a bigint (RDR-229 item 6)").isEqualTo("bigint");
         assertThat(id.serial()).as("the id is an identity column of the registry (one installation-wide sequence)").isTrue();
         assertThat(t.primaryKey()).as("the name primary key stays until P4.1").doesNotContain(IDENTITY);
-        // RDR-229 Q5: the entry declares the key step 5 leaves, (tenant_id, collection_id); the key the export reads off this store, which has not run step 5, is the live name key
+        // RDR-229 Q5: the entry declares the key step 5 leaves, (tenant_id, collection_id), and the export reads that key on this store too, which has not run step 5:
+        // the primary key is the name, and the declared key is the UNIQUE beside it
         assertThat(e.primaryKey().stream().map(TenantExport.Column::name).toList()).as("the declared key is the id key")
             .isEqualTo(List.of("tenant_id", IDENTITY));
-        assertThat(TenantExport.keyedFor(e, t.columns().keySet()).primaryKey().stream().map(TenantExport.Column::name).toList())
-            .as("the entry's key as the export reads it tracks the live key").isEqualTo(t.primaryKey());
+        assertThat(TenantExport.keyedFor(e, t.columns().keySet())).as("the export reads the declared key here").isSameAs(e);
+        assertThat(t.uniqueKeys()).as("a live UNIQUE backs the declared key").contains(List.of("tenant_id", IDENTITY));
 
         assertThat(misdeclared(REGISTRY, IDENTITY)).as("catalog_collections.collection_id").isNull();
     }

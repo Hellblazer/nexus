@@ -153,6 +153,59 @@ class Rdr229P41ExportTest {
     }
 
     /**
+     * RDR-229 Q5 (nexus-p2m1x.35.6): the registry is keyed on {@code (tenant_id, collection_id)} on the stores that have not run step 5 (both of these still have
+     * {@code superseded_by} and the name as primary key, the id a UNIQUE beside it): the header's key, the order the rows come in and the cursor are the id's. Two
+     * collections inserted in the opposite order to their names, so a read in name order would come out the other way, paged one row at a time.
+     */
+    @Test
+    void theRegistryIsKeyedOnTheIdOnAStoreBeforeStep5() throws Exception {
+        for (var env : List.of(pre, post2)) {
+            String t = env == pre ? "t-p41-reg-pre" : "t-p41-reg-post2";
+            String token = env.newTenant(t);
+            String byNameFirst = TenantExportBatteryTest.Seed.collection(t, 768), byNameSecond = TenantExportBatteryTest.Seed.collection(t, 768, "b");
+            assertThat(byNameFirst).as("non-vacuity: the names sort in the order opposite to the inserts").isLessThan(byNameSecond);
+            List<Long> ids = env.su(ctx -> {
+                PgContainerHelper.insertCollection(ctx, t, byNameSecond, BGE);
+                PgContainerHelper.insertCollection(ctx, t, byNameFirst, BGE);
+                return List.of(CollectionIds.require(ctx, t, byNameSecond), CollectionIds.require(ctx, t, byNameFirst));
+            });
+            assertThat(ids.get(0)).isLessThan(ids.get(1));
+            var declared = TenantExport.exportable("catalog_collections").orElseThrow();
+            assertThat(env.su(ctx -> ctx.fetchExists(DSL.table(DSL.name("nexus", "catalog_collections")).as("c"),
+                DSL.field(DSL.name("c", "tenant_id")).eq(t).and(DSL.field(DSL.name("c", "superseded_by")).isNull()))))
+                .as("non-vacuity: this store still has superseded_by, so step 5 has not run").isTrue();
+            var config = TenantExportSessions.Config.defaults().withLockTimeoutMs(300).withSweepInterval(Duration.ofHours(1));
+            try (var sessions = new TenantExportSessions(env.ds, config, Clock.systemUTC())) {
+                var opened = sessions.open(t);
+                assertThat(opened.header().tables().stream().filter(h -> h.name().equals("catalog_collections")).findFirst().orElseThrow().primaryKey())
+                    .as("the header's key for the registry").containsExactly("tenant_id", "collection_id");
+                List<List<String>> lastKeys = new ArrayList<>();
+                String cursor = null;
+                for (int pages = 0; pages < 5; pages++) {
+                    var page = sessions.reads().pageAfterText(opened.session().snapshotId(), t, declared, cursor, 1 << 20, 1);
+                    if (page.rows() > 0) {
+                        lastKeys.add(TenantExportKeys.decode(page.lastKey(), declared.primaryKey()));
+                        cursor = page.lastKey();
+                    }
+                    if (page.done()) break;
+                }
+                assertThat(lastKeys).as("one row a page, in collection id order").containsExactly(
+                    List.of(t, Long.toString(ids.get(0))), List.of(t, Long.toString(ids.get(1))));
+            }
+            var open = env.call("POST", "/v1/tenant/export", token);
+            String id = ImportTestEnv.json(open).get("session_id").asText();
+            String idCursor = TenantExportKeys.encode(List.of(t, Long.toString(ids.get(0))));
+            var ok = env.call("GET", "/v1/tenant/export/" + id + "/rows?table=catalog_collections&after=" + ImportTestEnv.enc(idCursor), token);
+            assertThat(ok.statusCode()).as("an id cursor of the registry: %s", ok.body()).isEqualTo(200);
+            var byName = env.call("GET", "/v1/tenant/export/" + id + "/rows?table=catalog_collections&after="
+                + ImportTestEnv.enc(TenantExportKeys.encode(List.of(t, byNameFirst))), token);
+            assertThat(byName.statusCode()).as("a name cursor of the registry is no cursor of its key: %s", byName.body()).isEqualTo(400);
+            assertThat(byName.body()).contains("malformed_after");
+            assertThat(env.call("DELETE", "/v1/tenant/export/" + id, token).statusCode()).isEqualTo(200);
+        }
+    }
+
+    /**
      * An export session open across the drop move's {@code on_complete}: the snapshot still shows {@code chunks.collection}, the statement is
      * planned on the new shape and fails 42703. That is a 410 session_closed ("open a new session"), not a 500; a new session then exports.
      */
