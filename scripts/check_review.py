@@ -25,7 +25,9 @@ are holes. ``--prior`` chains earlier records' usable days (artifacts live 30 da
 A guard catch is rule (b): an item that failed in one usable snapshot and not in the next (the line number in a
 ``path:line`` id is ignored), across a range that touched a guarded path (matched on a path separator) and no ledger,
 ceiling or allowlist file (``red_run_report.is_ledger_file``, plus a conftest set the check reads); the failing count must
-also fall, or the failing path be among the files fixed. A mixed fix is no catch and is listed. A reviewer may mark a
+also fall, or the failing path be among the files fixed. For a citation check (``CITING_TEXT_CHECKS``, ``docs_reference_rot``)
+only the second holds: the range must have changed the citing file the resolved item was reported in, so a cited RDR landing
+is no catch (Sam, 2026-12-11). A mixed fix is no catch and is listed. A reviewer may mark a
 listed catch ``non_substantive`` with a reason in a record; a later run honours it.
 
 Due list: every check at 60 days or more with no catch and complete evidence. ``disposition: delete`` by default (Sam,
@@ -156,6 +158,10 @@ def value_keys(path: str) -> tuple[str, ...]:
     return (keys,) if isinstance(keys, str) else tuple(keys)
 
 
+#: Citation checks, by module stem: an item is a citation in the file its id names. Only a change to that citing file counts as a
+#: guard catch for such a check; a cited RDR landing (the doc a citation named now exists) resolves the item without touching the
+#: citing text and is no catch (Sam, 2026-12-11, T2 nexus/sam-ruling-rdr258-review-1-2026-12-11, ruling 3).
+CITING_TEXT_CHECKS = frozenset({"test_docs_reference_rot"})
 #: What steps 1 to 4 of Phase 1 demote, named as the red-run report names them.
 STEPS_1_4 = frozenset({"storage-touch ratchet", "docs_reference_rot", "mode-declarations census", "module_seam"})
 #: Checks another phase owns, by exact check name or module stem (a pattern would catch ``ddl`` in ``middleware``).
@@ -712,6 +718,9 @@ def evaluate(ctx: Ctx, mod: Module) -> tuple[Row, list[Row]]:
         row = {"check": name, "from_sha": a.sha, "to_sha": b.sha, "items_resolved": resolved, "guard_files": hit}
         if ledger:
             mixed.append({**row, "ledger_files": ledger})
+        elif name in CITING_TEXT_CHECKS:
+            if any(_item_path(r) in files for r in resolved):
+                catches.append(row)
         elif len(fb) < len(fa) or any(_item_path(r) in files for r in resolved):
             catches.append(row)
     prior = [c for c in _prior_checks(ctx, name) if c["demotion_sha"] == sha]   # a re-promoted stretch starts clean
