@@ -134,6 +134,7 @@ class A5ReaperMoveLocksTest extends AtomicWriteTestBase {
                 .where(DSL.field(DSL.name("tenant_id"), String.class).eq(TENANT)).and(DSL.field(DSL.name("operation"), String.class).eq("reaper_quarantine"))
                 .fetch(0, Long.class);
             assertThat(audited).as("no reaper_quarantine audit row names the new holder B (%s), whose label the move was given", idB).doesNotContain(idB);
+            // a chunk with no quarantine tag is not moved (the coalesce: a NULL tag must not drop the row from the count)
             long stillInA = d.fetchCount(CHUNKS, CHUNKS.TENANT_ID.eq(TENANT), CHUNKS.COLLECTION_ID.eq(idA), DSL.coalesce(DSL.jsonbGetAttributeAsText(CHUNKS.METADATA, "quarantined_by"), "").ne("engine-reaper"))   // a NULL tag is not moved;
             assertThat(stillInA).as("A's three chunks are not moved on a judgement made against B's manifest").isEqualTo(chunksOfA.size());
             assertThat(pass.moved()).as("the move, given the label X, acts on B (which holds no chunk), not on A").isZero();
