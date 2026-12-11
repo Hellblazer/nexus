@@ -13736,7 +13736,12 @@ async def nx_answer(
             "forces the full headless run. True requests continuation mode: "
             "live for an eligible plan cut, in which case this call stops "
             "before the terminal suffix and the caller must complete the "
-            "reduction and report it via nx_answer_report."
+            "reduction and report it via nx_answer_report. When no "
+            "envelope can be produced the plan is not re-run: an empty "
+            "prefix returns the no_evidence answer, and any other failure "
+            "returns answer_shape \"error\" with continuation null and "
+            "the reason in final_text. Use continuation=False for a "
+            "headless answer."
         ),
     )] = None,
 ) -> "str | dict":
@@ -13758,7 +13763,13 @@ async def nx_answer(
     - A corpus or collection `scope` narrows each retrieval step's plan-
       declared corpus; a step with nothing under it is skipped and named
       in `scope_diagnostics` (text mode: a `[scope conflict: ...]` line).
-    - `continuation=True` needs a matching `nx_answer_report` call.
+    - `continuation=True` needs a matching `nx_answer_report` call. If the
+      envelope cannot be built (assembly or rendering failed, the SQL fast
+      path would serve the terminal step, or the hand-off prompt is too
+      large) the prefix has run once and is not re-run: you get
+      `answer_shape` "error" with `continuation` null and the reason in
+      `final_text` (text mode opens with `[non-answer: error]`). An empty
+      prefix gets the ordinary no_evidence answer instead.
     - The coverage check is on by default: it adds model calls (latency,
       about 0.02 USD a run) and can withhold
       an answer as "uncovered". `NX_ANSWER_COVERAGE=0` turns it off.
@@ -14388,8 +14399,8 @@ async def nx_answer(
             # convention as budget_exhausted_at_step / truncated_chars
             # above. ``None`` on every call that is not a real
             # continuation handoff (including every call for the whole of
-            # Phase 1b, and every post-go-live call whose cut fell back
-            # to headless) — a real envelope dict ONLY on the handoff
+            # Phase 1b, and every post-go-live call whose envelope could not
+            # be produced: the plan is not re-run) — a real envelope dict ONLY on the handoff
             # path below, and ONLY after the handoff telemetry row has
             # already been written (RDR-200 R2).
             "continuation": continuation,
@@ -16357,9 +16368,8 @@ async def nx_answer(
     # RDR-200 (nexus-4e75w.5): a continuation handoff, when one applies,
     # already returned early from the block above — Step 6 below only
     # ever records a genuine headless run (continuation False/None, a
-    # non-handoff-eligible cut, go-live not armed, or the fallback path
-    # that completed the plan after a would-have-hit/oversized/failed
-    # assembly attempt).
+    # non-handoff-eligible cut, or go-live not armed). A call whose envelope
+    # could not be produced recorded its prefix run in the block above.
 
     # ── Step 6: record run + outcome ─────────────────────────────────────
     try:

@@ -228,7 +228,7 @@ class ReservedStream:
         self.secondary_cut = merged_count - kept
 
     def reset_run(self) -> None:
-        """A whole-plan re-run (the continuation fallback) starts from a clean state."""
+        """Each plan_run starts from a clean state."""
         self.merged, self.merged_step, self.current_step = False, None, None
         self.target_steps = frozenset()
         self.deduped_secondary, self.secondary_cut, self.capped = 0, 0, False
