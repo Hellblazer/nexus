@@ -329,10 +329,12 @@ class Rdr229P41Step5LabelReuseGuardIntegrationTest {
             var registration = pool.submit(() -> repo.upsertCollection(TENANT, named(label, "b4h-new"), true));
             boolean waited = false;
             for (int i = 0; i < 150 && !waited && !registration.isDone(); i++) {
-                waited = env.su(ctx -> ctx.fetchExists(DSL.selectOne().from(DSL.table(DSL.name("pg_catalog", "pg_stat_activity")))
-                    .where(DSL.field(DSL.name("wait_event_type"), String.class).eq("Lock"))
-                    .and(DSL.field(DSL.name("state"), String.class).eq("active"))
-                    .and(DSL.field(DSL.name("query"), String.class).likeIgnoreCase("%catalog_collections%for update%"))));
+                try (Connection probe = env.superuserConnection()) {
+                    waited = DSL.using(probe, org.jooq.SQLDialect.POSTGRES).fetchExists(DSL.selectOne().from(DSL.table(DSL.name("pg_catalog", "pg_stat_activity")))
+                        .where(DSL.field(DSL.name("wait_event_type"), String.class).eq("Lock"))
+                        .and(DSL.field(DSL.name("state"), String.class).eq("active"))
+                        .and(DSL.field(DSL.name("query"), String.class).likeIgnoreCase("%catalog_collections%for update%")));
+                }
                 if (!waited) Thread.sleep(100);
             }
             String why = registration.isDone() ? "the registration finished without waiting: " + java.util.concurrent.CompletableFuture.supplyAsync(() -> {
