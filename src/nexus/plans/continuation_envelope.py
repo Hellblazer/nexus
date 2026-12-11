@@ -603,6 +603,11 @@ def _prefix_produced_zero_evidence(
     return None
 
 
+def _note_fallback(sink: list[str] | None, reason: str) -> None:
+    if sink is not None:
+        sink.append(reason)
+
+
 def assemble_continuation_envelope(
     *,
     cut: "ContinuationCut",
@@ -614,6 +619,7 @@ def assemble_continuation_envelope(
     prefix_may_redispatch: bool = False,
     prefix_redispatch_step_count: int = 0,
     coverage: dict[str, Any] | None = None,
+    fallback_reason_sink: list[str] | None = None,
 ) -> dict[str, Any] | None:
     """Assemble the RDR-200 continuation envelope, or ``None`` when there
     is nothing to hand off.
@@ -656,6 +662,11 @@ def assemble_continuation_envelope(
             repair supplement (:func:`nexus.plans.repair_stream.supplement_scope`) around this call, so the
             prompt this function composes holds the evidence the boundary assessed.
 
+        fallback_reason_sink: nexus-z1d0l.4.2: when given, a ``None`` return appends one plain-words reason to it
+            (the same reason the structlog event names), so the caller can tell its user why no envelope
+            came back. The caller does NOT rerun the plan on ``None``: the prefix already ran, and a rerun
+            would pay for it twice.
+
     Returns:
         The envelope dict, or ``None`` when the cut has nothing to hand
         off (``NO_SUFFIX`` / ``MULTI_UNIT``), the SQL fast path would
@@ -683,6 +694,7 @@ def assemble_continuation_envelope(
         if composed is None:
             # SQL fast path would have served this call for $0 — go-live
             # precondition 1. Already logged inside _compose_shape_b.
+            _note_fallback(fallback_reason_sink, "the SQL fast path would have served the terminal step")
             return None
         prompt, schema, verb, prepared = composed
         cut_step_payloads = [(verb, prepared)]
@@ -691,6 +703,7 @@ def assemble_continuation_envelope(
         # (prompt, schema) pair — RDR-200 §The continuation cut's
         # single-bundle restriction. Not an error; there is simply
         # nothing to hand off for this plan shape.
+        _note_fallback(fallback_reason_sink, "the plan's terminal steps do not compose into one hand-off")
         return None
 
     empty_reason = _prefix_produced_zero_evidence(
@@ -712,6 +725,12 @@ def assemble_continuation_envelope(
             fallback_may_redispatch=prefix_may_redispatch,
             fallback_redispatch_step_count=prefix_redispatch_step_count,
         )
+        _note_fallback(
+            fallback_reason_sink,
+            "the retrieval prefix produced no evidence for the terminal step"
+            if empty_reason == "no_items"
+            else "the evidence the terminal step would read is empty",
+        )
         return None
 
     prompt_chars = len(prompt)
@@ -725,6 +744,10 @@ def assemble_continuation_envelope(
             shape=cut.shape.value,
             fallback_may_redispatch=prefix_may_redispatch,
             fallback_redispatch_step_count=prefix_redispatch_step_count,
+        )
+        _note_fallback(
+            fallback_reason_sink,
+            f"the hand-off prompt is too large ({prompt_chars} chars, limit {MAX_CONTINUATION_PROMPT_CHARS})",
         )
         return None
 

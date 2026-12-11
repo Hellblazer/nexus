@@ -5068,13 +5068,13 @@ class TestContinuationGoLive:
         assert result["step_count"] == 1
 
     @pytest.mark.asyncio
-    async def test_sql_would_hit_falls_back_to_a_normal_headless_answer(self):
+    async def test_sql_would_hit_discloses_the_failure_and_does_not_rerun(self):
         """When the terminal operator's real dispatch would have taken
-        the SQL fast path, envelope assembly returns None -- the caller
-        must get the SAME normal answer headless always would, via the
-        fallback re-run (search dispatches twice; the operator's own
-        real SQL path never pays for a claude -p subprocess either
-        time)."""
+        the SQL fast path, envelope assembly returns None. nexus-z1d0l.4.2:
+        the plan is NOT run again (search dispatches once, in the prefix
+        run); the caller gets the failure named instead of a rerun answer.
+        The full matrix of triggers lives in
+        test_nx_answer_continuation_no_rerun.py."""
         from nexus.mcp import core as mcp_core
         from nexus.mcp.core import nx_answer
         from nexus.plans.match import Match
@@ -5134,36 +5134,33 @@ class TestContinuationGoLive:
             result = await nx_answer(question="q", continuation=True, structured=True)
 
         assert search_calls, "the prefix retrieval step must have run"
-        assert len(search_calls) == 2, (
-            "search re-runs once for the prefix probe and once for the "
-            "fallback full run -- the accepted cost of a rare fallback"
+        assert len(search_calls) == 1, (
+            "search dispatches once, in the prefix run; nothing reruns the plan"
         )
         assert claude_dispatch_calls == [], (
-            "the SQL-would-hit path never dispatches an LLM subprocess, "
-            "in the prefix probe OR the fallback"
+            "the SQL-would-hit path never dispatches an LLM subprocess"
         )
-        assert result["continuation"] is None, (
-            "a fallback is a normal headless answer -- no envelope"
-        )
+        assert result["continuation"] is None, "no envelope"
+        assert result["final_text"].startswith("[non-answer: error]")
+        assert "continuation envelope could not be assembled" in result["final_text"]
+        assert "SQL fast path" in result["final_text"]
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(("coverage_on", "redispatched_steps"), [(False, 1), (True, 2)])
-    async def test_interleaved_prefix_llm_step_redispatches_on_fallback(self, monkeypatch, coverage_on, redispatched_steps):
+    async def test_interleaved_prefix_llm_step_is_not_redispatched_on_empty_evidence(self, monkeypatch, coverage_on, redispatched_steps):
         """CR-Important-1 / critic-F1 (T2 [23951]/[23952], both
         reproduced live): an INTERLEAVED prefix (search->extract->search
         ->summarize, the RDR's own worked example) whose `extract` step
-        is a REAL, already-paid LLM dispatch. Forcing the fallback path
-        (via zero-evidence retrieval) must re-dispatch that SAME extract
-        step a second time -- measured directly by counting the tool's
-        own dispatches, not assumed -- and the empty-evidence fallback
-        log event must report fallback_may_redispatch=True with the
-        correct step count, so the contamination is observable post-hoc
-        even though it is not prevented (resume-from-prefix is Phase
-        2). `extract`/`summarize` are stubbed directly (rather than at
-        the subprocess seam) so extract's own dispatch count is never
-        conflated with summarize's -- the terminal step only ever
-        dispatches on the fallback's full run, a THIRD, unrelated
-        dispatch this test must not miscount as a repeated `extract`."""
+        is a REAL, already-paid LLM dispatch. nexus-z1d0l.4.2: forcing the
+        no-envelope path (via zero-evidence retrieval) must NOT dispatch
+        that extract step a second time -- measured directly by counting
+        the tool's own dispatches -- and must not dispatch the terminal
+        step at all. The decision event still reports the paid prefix
+        steps (fallback_may_redispatch / fallback_redispatch_step_count
+        keep their names for log consumers; they now count the paid
+        steps the disclosed failure leaves on the books).
+        `extract`/`summarize` are stubbed directly (rather than at the
+        subprocess seam) so their dispatch counts are never conflated."""
         if coverage_on:
             monkeypatch.setenv("NX_ANSWER_COVERAGE", "1")
         import logging
@@ -5248,17 +5245,17 @@ class TestContinuationGoLive:
             with capture_logs() as cap:
                 result = await nx_answer(question="q", continuation=True, structured=True)
 
-        assert extract_dispatch_count["n"] == 2, (
+        assert extract_dispatch_count["n"] == 1, (
             "extract is a real, already-paid LLM step in the prefix -- "
-            "the fallback re-run pays for it a SECOND time; this IS the "
-            "double-cost the fold documents, not fixed here"
+            "it runs once and is never paid for a second time"
         )
-        assert summarize_dispatch_count["n"] == 1, (
-            "the terminal step only ever dispatches on the fallback's "
-            "full run -- never on the prefix-only attempt (stop-before-"
-            "cut) and never twice"
+        assert summarize_dispatch_count["n"] == 0, (
+            "the terminal step never dispatches: the prefix stopped before "
+            "the cut and nothing reruns the plan"
         )
-        assert result["continuation"] is None, "the fallback is a normal answer"
+        assert result["continuation"] is None, "no envelope"
+        assert result["final_text"].startswith("[non-answer: error]")
+        assert "continuation envelope could not be assembled" in result["final_text"]
 
         events = [
             e for e in cap
