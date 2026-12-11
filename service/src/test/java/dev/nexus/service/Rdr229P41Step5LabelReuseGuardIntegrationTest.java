@@ -311,6 +311,41 @@ class Rdr229P41Step5LabelReuseGuardIntegrationTest {
         upsertOfALabelARetiredRowWithContentBears_isRefused(Content.TOPIC, "b3");
     }
 
+    /**
+     * The reaper's expiry (and move) holds every registry row of its labels FOR KEY SHARE for the length of the call ({@code ReaperRepository#holdTheRows},
+     * {@code #holdForTheMove}), tombstones included, and the SQL function then resolves the label live-first. A first live registration of a label only a tombstone
+     * holds cannot slip between the hold and the function's read: its guard takes the retired rows FOR UPDATE ({@code LabelReuseGuard.heldBy}) before its
+     * transaction can commit, and that waits for the hold. A hand session stands in for the reaper's hold on the tombstone's row.
+     */
+    @Test
+    void aRegistrationOfATombstoneOnlyLabelCannotCommitWhileAReaperHoldsTheTombstonesRow() throws Exception {
+        String label = label("b4h");
+        long retiredId = retired(label, "b4h-old");
+        var pool = java.util.concurrent.Executors.newSingleThreadExecutor();
+        try (Connection hold = env.superuserConnection()) {
+            hold.setAutoCommit(false);
+            DSL.using(hold, org.jooq.SQLDialect.POSTGRES).select(CATALOG_COLLECTIONS.COLLECTION_ID).from(CATALOG_COLLECTIONS)
+                .where(CATALOG_COLLECTIONS.TENANT_ID.eq(TENANT)).and(CATALOG_COLLECTIONS.COLLECTION_ID.eq(retiredId)).forKeyShare().fetch();
+            var registration = pool.submit(() -> repo.upsertCollection(TENANT, named(label, "b4h-new"), true));
+            boolean waited = false;
+            for (int i = 0; i < 150 && !waited; i++) {
+                waited = env.su(ctx -> ctx.fetchExists(DSL.selectOne().from(DSL.table(DSL.name("pg_catalog", "pg_stat_activity")))
+                    .where(DSL.field(DSL.name("wait_event_type"), String.class).eq("Lock"))
+                    .and(DSL.field(DSL.name("state"), String.class).eq("active"))
+                    .and(DSL.field(DSL.name("query"), String.class).likeIgnoreCase("%catalog_collections%for update%"))));
+                if (!waited) Thread.sleep(100);
+            }
+            assertThat(waited).as("the registration's guard waits on the tombstone's row, FOR UPDATE against the reaper's FOR KEY SHARE").isTrue();
+            assertThat(registration.isDone()).as("and has not committed").isFalse();
+            assertThat(liveRowsOfLabel(label)).as("no live row of the label is visible while the hold stands").isZero();
+            hold.rollback();
+            registration.get(60, java.util.concurrent.TimeUnit.SECONDS);
+        } finally {
+            pool.shutdownNow();
+        }
+        assertThat(liveRowsOfLabel(label)).as("the hold ended, the emptied tombstone released the label").isEqualTo(1);
+    }
+
     @Test
     void anUpsertOfALabelARetiredRowEmptiedBears_isANewLiveRow_andTheTombstoneIsUntouched() {
         String label = label("b4");

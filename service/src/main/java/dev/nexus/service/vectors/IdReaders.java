@@ -11,8 +11,9 @@ package dev.nexus.service.vectors;
  * latch: dropping the name-predicate per-collection indexes would leave that reader without them. {@code Rdr229P35cIdReadersPinTest} holds
  * the value to what the census readers' dispositions say: it fails on a census reader with no disposition and on one whose disposition is
  * not an id read (only {@code id} and {@code both} count; {@code label-kept} is the registry's own label). It does not see the by-label SQL
- * calls of the reaper and the chunk reaper (the 5 {@code holds-until-P4.1} rows of {@code p35c-i8-stored-label-census.tsv}, nexus-p2m1x.35): those are P4.1's to retire before the
- * name columns go. {@link PciIdBuilds} reads it through {@link #present()}; a test controls the
+ * calls of the reaper and the chunk reaper (the three {@code reaper_*} rows of {@code p35c-i8-stored-label-census.tsv}, nexus-p2m1x.35): they were
+ * {@code holds-until-P4.1} and now hold, because the reaper takes the sweep gate and the registry rows of both labels before the call
+ * ({@code ReaperRepository#holdForTheMove}, {@code #holdTheRows}). {@link PciIdBuilds} reads it through {@link #present()}; a test controls the
  * reconciler through its injectable supplier.
  */
 public final class IdReaders {

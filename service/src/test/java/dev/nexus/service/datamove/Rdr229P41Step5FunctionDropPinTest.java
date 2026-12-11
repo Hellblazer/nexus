@@ -23,8 +23,8 @@ import java.util.stream.Collectors;
  *   <li>The DROP FUNCTION statements of {@code vectors-095} equal the frozen list {@code p41-step5-drop-list.tsv}, 44 overloads: the 41 name-kept and no-caller
  *       rows of {@code p35b-reader-dispositions.tsv} (the six search_topic ones the step-4 pin named included) and the three {@code taxonomy_ann_query} TEXT
  *       overloads of D8.</li>
- *   <li>(1) The drop list contains every allowance row that says "dropped by step 5": the step-4 pin's rows and P41-R's recompile allowance
- *       ({@code p41-recompile-allowance.tsv}, on this tree).</li>
+ *   <li>(1) The drop list contains every allowance row that says "dropped by step 5": the step-4 pin's rows and, where the file is present, P41-R's
+ *       recompile allowance ({@code p41-recompile-allowance.tsv}), with a frozen snapshot of its rows that always runs.</li>
  *   <li>(2) Every function step 5 drops has a dispositions row, and the other way: every function the dispositions call name-kept or no-caller is dropped.</li>
  *   <li>D8: the by-id seven-argument overload survives (the list names the six-argument signature of each dimension and no other), the drop is RESTRICT, never
  *       CASCADE, and spells the schema and the full signature.</li>
@@ -77,8 +77,9 @@ class Rdr229P41Step5FunctionDropPinTest {
 
     /**
      * (1) Every function an allowance says is "dropped by step 5" is on the drop list. The sources are the step-4 pin's rows (the six search_topic ones, which this branch deleted),
-     * P41-R's recompile allowance ({@code p41-recompile-allowance.tsv}, on this tree) and a frozen snapshot of that allowance's 41 rows. The test cannot pass on an empty source: the snapshot must hold 41
-     * identities, and the allowance's rows must equal the snapshot, so a row added or removed there is read before it lands.
+     * P41-R's recompile allowance ({@code p41-recompile-allowance.tsv}) and a frozen snapshot of that allowance's 41 rows. The test cannot pass on an empty source: the snapshot must hold 41
+     * identities. The allowance's own rows are read, and must equal the snapshot, only when the file is present (the {@code present(...)} guard below, which a missing file passes
+     * silently); the frozen snapshot is what always runs.
      */
     @Test
     void everyAllowanceRowThatSaysDroppedByStep5IsOnTheDropList() {
