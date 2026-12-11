@@ -1062,6 +1062,9 @@ final class ChunkReaper {
                 return skip(tenant, name, chainMessage(e).contains(GATE_MESSAGE_MARKER)
                     ? Refusal.GATE_BUSY : Refusal.LOCK_TIMEOUT);
             }
+            if ("40P01".equals(sqlState(e))) {
+                return skip(tenant, name, Refusal.DEADLOCK);
+            }
             if ("57014".equals(sqlState(e))) {
                 // The dry run or the move hit its 25 s bound: a counted refusal, audited once, resting after the
                 // third in a row, never a stack trace every hour.
@@ -1266,6 +1269,14 @@ final class ChunkReaper {
                     quarantine, Refusal.LOCK_TIMEOUT, n, expired, protectedCount,
                     "a lock wait timed out during expiry; retried next pass");
                 return new ExpiryResult(quarantine, expired, protectedCount, Refusal.LOCK_TIMEOUT, null);
+            }
+            if ("40P01".equals(sqlState(e))) {
+                long n = deadlockTotal.incrementAndGet();
+                log.info("event=reaper_{}expire_skipped tenant={} quarantine={} reason={} deadlock_total={} "
+                        + "expired_before_refusal={} expiry_protected_before_refusal={} detail={}", v, tenant,
+                    quarantine, Refusal.DEADLOCK, n, expired, protectedCount,
+                    "the server chose the expiry as a deadlock victim and rolled it back; retried next pass");
+                return new ExpiryResult(quarantine, expired, protectedCount, Refusal.DEADLOCK, null);
             }
             if ("57014".equals(sqlState(e))) {
                 // The expiry (or the listing of the sibling's origins) hit its bound: a counted refusal, audited

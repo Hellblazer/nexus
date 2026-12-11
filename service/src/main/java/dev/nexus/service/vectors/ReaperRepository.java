@@ -334,7 +334,19 @@ public class ReaperRepository {   // not final: ChunkReaperIntegrationTest raise
         for (String label : java.util.stream.Stream.of(quarantineCollection, originCollection).sorted().distinct().toList()) {
             dev.nexus.service.db.CatalogRepository.acquireSweepGateShared(ctx, tenant, label);
         }
-        dev.nexus.service.db.CollectionRegistry.lockForCleanup(ctx, tenant, List.of(), List.of(quarantineCollection, originCollection));
+        holdTheRegistryRows(ctx, tenant, List.of(quarantineCollection, originCollection));
+    }
+
+    /**
+     * {@code FOR KEY SHARE} on every registry row of {@code labels}, retired ones too, in two statements. A locking statement under READ COMMITTED that had to wait
+     * for a row resumes with the snapshot it started with: a live row a registration committed while it waited (the registration holds the tombstone of the label
+     * {@code FOR UPDATE} first, then commits the new live row) is not among the rows it locks. The second statement's snapshot post-dates that wait, so it holds
+     * that row too, and the function that resolves the label live-first reads a row this transaction holds. A third registration landing between the two
+     * statements is not held; it would have to win the tombstone's row lock again, which a reaper holding it does not allow.
+     */
+    private static void holdTheRegistryRows(org.jooq.DSLContext ctx, String tenant, List<String> labels) {
+        dev.nexus.service.db.CollectionRegistry.lockForCleanup(ctx, tenant, List.of(), labels);
+        dev.nexus.service.db.CollectionRegistry.lockForCleanup(ctx, tenant, List.of(), labels);
     }
 
     /**
@@ -351,7 +363,7 @@ public class ReaperRepository {   // not final: ChunkReaperIntegrationTest raise
                                        int statementTimeoutMs, int lockTimeoutMs) {
         dev.nexus.service.db.CatalogRepository.acquireSweepGateExclusiveHeldByGc(ctx, tenant, collection);   // sets its own 2 s lock bound
         PgSession.setStatementAndLockBounds(ctx, statementTimeoutMs, lockTimeoutMs);                       // the caller's bounds again, for the rows
-        dev.nexus.service.db.CollectionRegistry.lockForCleanup(ctx, tenant, List.of(), List.of(collection, quarantineCollection));
+        holdTheRegistryRows(ctx, tenant, List.of(collection, quarantineCollection));
     }
 
     private Pass call(String tenant, String collection, String quarantineCollection, String quarantinedAt,

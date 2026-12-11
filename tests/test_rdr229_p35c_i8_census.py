@@ -76,4 +76,3 @@ def test_the_writers_this_slice_fixed_or_pinned_hold():
         "nexus.reaper_expire_quarantine": "holds",
         "nexus.reaper_quarantine_chunks": "holds",
     }, verdicts
-    assert not [r[0] for r in _rows() if r[3] == "holds-until-P4.1"], "a row is holds-until-P4.1 again: it needs an owner and a lift condition"

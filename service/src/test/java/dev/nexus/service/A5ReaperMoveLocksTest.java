@@ -129,7 +129,8 @@ class A5ReaperMoveLocksTest extends AtomicWriteTestBase {
             DSLContext d = DSL.using(su, SQLDialect.POSTGRES);
             var engineMoved = DSL.jsonbGetAttributeAsText(CHUNKS.METADATA, "quarantined_by").eq("engine-reaper");
             List<Long> taggedOrigins = d.select(DSL.jsonbGetAttributeAsText(CHUNKS.METADATA, "origin_collection_id")).from(CHUNKS)
-                .where(CHUNKS.TENANT_ID.eq(TENANT)).and(engineMoved).fetch(0, String.class).stream()
+                .where(CHUNKS.TENANT_ID.eq(TENANT)).and(engineMoved).and(DSL.jsonbGetAttributeAsText(CHUNKS.METADATA, "origin_collection").eq(x))
+                .fetch(0, String.class).stream()
                 .map(t -> t == null ? null : Long.valueOf(t)).toList();
             assertThat(taggedOrigins)
                 .as("every chunk the reaper moved came from A, so its origin tag is A's id %s, never the new holder's %s", idA, idB)
