@@ -254,7 +254,7 @@ class TestSessionStartCmdGuidanceImperative:
     B) is the channel the guidance imperative actually flows through,
     not just that ``hooks.session_start()`` includes it in isolation."""
 
-    def test_guidance_imperative_present_with_no_plugin_root(self, monkeypatch):
+    def test_guidance_imperative_present_with_no_plugin_root(self, monkeypatch, tmp_path):
         from unittest.mock import patch as _patch
 
         from click.testing import CliRunner
@@ -263,6 +263,9 @@ class TestSessionStartCmdGuidanceImperative:
         from nexus.session_start_guidance import GUIDANCE_IMPERATIVE
 
         monkeypatch.delenv("CLAUDE_PLUGIN_ROOT", raising=False)
+        # A project with no RDR directory: in one that has one the RDR facts bullet is inserted inside the imperative.
+        monkeypatch.delenv("CLAUDE_PROJECT_DIR", raising=False)
+        monkeypatch.chdir(tmp_path)
         runner = CliRunner()
         result = runner.invoke(
             hook_group, ["session-start"],

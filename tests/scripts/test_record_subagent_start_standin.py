@@ -28,7 +28,7 @@ def _context(text: str) -> str:
 
 @pytest.fixture
 def evals(tmp_path: Path) -> Path:
-    for case in (*rec.CASE_AGENTS, rec.EMPTY_CASE):
+    for case in (*rec.CASE_AGENTS, *rec.RDR_CASES, rec.EMPTY_CASE):
         (tmp_path / case).mkdir()
     return tmp_path
 
@@ -62,8 +62,8 @@ def test_recording_leaves_the_process_cwd_and_environment_alone():
 
 def test_write_then_check_agrees_and_a_changed_mock_is_drift(evals: Path, capsys: pytest.CaptureFixture[str]):
     assert rec.main(["--evals-dir", str(evals)]) == 0
-    written = {c: (evals / c / rec.MOCK_RELPATH).read_text(encoding="utf-8") for c in (*rec.CASE_AGENTS, rec.EMPTY_CASE)}
-    assert len(written) == 14 and all(written.values())
+    written = {c: (evals / c / rec.MOCK_RELPATH).read_text(encoding="utf-8") for c in (*rec.CASE_AGENTS, *rec.RDR_CASES, rec.EMPTY_CASE)}
+    assert len(written) == 15 and all(written.values())
     assert _context(written[rec.EMPTY_CASE]) == ""  # the control says nothing
     assert all(_context(t) for c, t in written.items() if c != rec.EMPTY_CASE)
     capsys.readouterr()
@@ -79,7 +79,7 @@ def test_write_then_check_agrees_and_a_changed_mock_is_drift(evals: Path, capsys
 
 def test_check_writes_nothing(evals: Path):
     assert rec.main(["--evals-dir", str(evals), "--check"]) == 1  # no mock yet: every case drifts
-    assert not any((evals / c / "mocks").exists() for c in (*rec.CASE_AGENTS, rec.EMPTY_CASE))
+    assert not any((evals / c / "mocks").exists() for c in (*rec.CASE_AGENTS, *rec.RDR_CASES, rec.EMPTY_CASE))
 
 
 def test_a_missing_case_directory_is_exit_2(tmp_path: Path):
