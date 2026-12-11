@@ -1562,13 +1562,14 @@ jobs:
       - name: Run the docs-reading tests
         # The selector exits 1 below its own floor, which fails this step
         # under pipefail. -o addopts="" so lint-marked docs scans run too;
-        # integration and slow stay out, as in every other leg.
+        # integration and slow stay out, as in every other leg. class_a tests
+        # of a selected file run in test-class-a-report, not here.
         run: |
           set -euo pipefail
           files="$(python3 scripts/select_docs_reader_tests.py --repo .)"
           echo "selected: $files"
           # shellcheck disable=SC2086  # one path per word, by design
-          uv run pytest -q -o addopts="" -m "not integration and not slow" $files | tee docs-output.txt
+          uv run pytest -q -o addopts="" -m "not integration and not slow and not class_a" $files | tee docs-output.txt
 
       - name: Executed-count floor (a docs lane that skipped its corpus must not report green)
         # 1061 passed on 2026-10-05; 600 catches a mass-skip, not normal drift.

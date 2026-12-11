@@ -420,7 +420,7 @@ local CLASSES = {
           gated("f=$(uv run python scripts/select_docs_reader_tests.py --repo .)"
             -- CI's docs lane: -o addopts= so the lint-marked docs scans run too;
             -- integration and slow stay out.
-            .. " && printf '%s\\n' \"$f\" | xargs " .. PYTEST .. " -o addopts= " .. NOT_SLOW),
+            .. " && printf '%s\\n' \"$f\" | xargs " .. PYTEST .. " -o addopts= " .. CHANGED_MARKS),
           false),
       }
       -- A bead id
