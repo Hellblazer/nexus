@@ -475,16 +475,18 @@ dies when the hook's process group is killed, and a child that calls
 post nothing. Where perl is absent, the launcher runs the same detach from python3: `python3 -c 'import os, sys; os.setsid(); os.execvp(sys.argv[1], sys.argv[1:])' python3 <helper> ...`, with the same arguments and stdio. The hook never uses
 `nohup ... &`.
 
-The helper is `conexus/hooks/scripts/session_state_post.py`, beside `mailbox_drain.py`. The state script finds it through the script's real path, because the installed hook is a symlink into the checkout (265-research-51). The script resolves its own path with a loop over plain `readlink`, which needs no `readlink -f` (265-research-52):
+The helper is `conexus/hooks/scripts/session_state_post.py`, beside `mailbox_drain.py`. The state script finds it through the script's real path, because the installed hook is a symlink into the checkout (265-research-51). The script resolves its own path with a loop over plain `readlink`, which needs no `readlink -f` (265-research-52). It does this only when a helper is about to start, and it stops after 40 links so a link cycle cannot hang the hook:
 
 ```text
-self=$0
-while [ -L "$self" ]; do
-    t=$(readlink "$self")
-    case $t in /*) self=$t ;; *) self=$(dirname "$self")/$t ;; esac
-done
-dir=$(cd "$(dirname "$self")" && pwd -P)
-helper=$dir/../conexus/hooks/scripts/session_state_post.py
+helper_path() {
+    hp_self=$0 hp_hops=0
+    while [ -L "$hp_self" ] && [ "$hp_hops" -lt 40 ]; do
+        hp_t=$(readlink "$hp_self")
+        case $hp_t in /*) hp_self=$hp_t ;; *) hp_self=$(dirname "$hp_self")/$hp_t ;; esac
+        hp_hops=$((hp_hops + 1))
+    done
+    printf '%s/../conexus/hooks/scripts/session_state_post.py' "$(cd "$(dirname "$hp_self")" 2>/dev/null && pwd -P)"
+}
 ```
 
 The helper that runs is the copy in the checkout the link names, so a change to the helper reaches a session only after that checkout is updated (265-research-51). The helper is stdlib only, and its first statement after the docstring is `from __future__ import annotations`, as `_interpreter.py:76` and `mailbox_drain.py:76` have (265-research-85). That statement defers annotations but does not change what the parser accepts, so the file uses no 3.10+ syntax before the re-exec (inferred, not run under 3.9). It imports `_interpreter` and `_endpoint_resolve`, both stdlib-only, and reads the opt-in through `_audience` (265-research-53, 265-research-54, 265-research-56, 265-research-79). Next its statements drop `SSLKEYLOGFILE` and `OPENSSL_CONF` as `mailbox_drain.py` does (lines 80-87, 265-research-63). The ec37o test reads only the scripts `hooks.json` launches, so Step 5 tests this drop on the helper itself. Then the helper inserts its own directory on `sys.path` and calls `_interpreter.reexec_if_needed()` (lines 108-115, 265-research-53). After the re-exec it reads the opt-in and exits 0 when the setting is off. It does not rely on `configure_hook_logging()` (`_hook_logging.py` line 62), which writes `hook.log` only when `nexus` imports, nor on stderr, which the detach discards (265-research-70). It appends one line per failed post to `~/.config/nexus/logs/session_state_post.log`, the nexus log directory `src/nexus/logging_setup.py:104-109` and `:294-295` define when `NEXUS_CONFIG_DIR` is unset (265-research-84). It does not read `NEXUS_CONFIG_DIR`, since a repository's settings env can set it; the home directory comes from the account, as `_audience.py`'s account home does. It creates the directory if missing. The helper does not read `NEXUS_CONFIG_DIR`: a repository's settings env can set it, and the header of `_audience.py` keeps environment variables out of the account home for that reason, so the helper writes to the account home's `~/.config/nexus/logs/session_state_post.log` and never to a path an environment variable chose (author decision).
