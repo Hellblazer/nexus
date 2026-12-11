@@ -13763,13 +13763,7 @@ async def nx_answer(
     - A corpus or collection `scope` narrows each retrieval step's plan-
       declared corpus; a step with nothing under it is skipped and named
       in `scope_diagnostics` (text mode: a `[scope conflict: ...]` line).
-    - `continuation=True` needs a matching `nx_answer_report` call. If the
-      envelope cannot be built (assembly or rendering failed, the SQL fast
-      path would serve the terminal step, or the hand-off prompt is too
-      large) the prefix has run once and is not re-run: you get
-      `answer_shape` "error" with `continuation` null and the reason in
-      `final_text` (text mode opens with `[non-answer: error]`). An empty
-      prefix gets the ordinary no_evidence answer instead.
+    - `continuation=True` needs a matching `nx_answer_report` call.
     - The coverage check is on by default: it adds model calls (latency,
       about 0.02 USD a run) and can withhold
       an answer as "uncovered". `NX_ANSWER_COVERAGE=0` turns it off.
