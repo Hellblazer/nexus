@@ -100,3 +100,13 @@ A chunk that fails its third attempt fails the upload with the last response att
 MD
 git add -A
 git commit -qm "Add the ferry upload client and its three RDRs"
+
+# The SessionStart setup notice says "no Nexus service is set up, so the Nexus tools that need storage will fail"
+# when it finds no endpoint, and a session that reads it calls no memory tool. The runner passes no NX_* variable
+# and case.yaml may set only EVAL_* ones, so the scaffold saves an endpoint in the sandbox HOME's config (nothing
+# listens there; the memory tools are the stand-ins). Written only when HOME and TMPDIR share the runner's sandbox
+# root, so a scaffold started by hand never writes to a real home directory.
+if [ -n "${HOME:-}" ] && [ -n "${TMPDIR:-}" ] && [ "$(dirname "$HOME")" = "$(dirname "${TMPDIR%/}")" ]; then
+  mkdir -p "$HOME/.config/nexus"
+  printf 'credentials:\n  service_token: eval-stand-in\n  service_url: http://127.0.0.1:1\n' > "$HOME/.config/nexus/config.yml"
+fi

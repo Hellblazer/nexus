@@ -191,9 +191,14 @@ from T2. o37's copy adds a `search` stand-in that returns the retry decision as 
 - In o36 the dispatched agent's own tool calls do not reach the trace, so how the agent got its answer is read from the
   stand-in log alone. Its SubagentStart stand-in is recorded in a project with an RDR directory (`RDR_CASES` in the
   recorder), because the hook's RDR line is gated on one; the other cases are recorded from an empty directory.
-- The SessionStart hooks that fire in an eval run the `nx` installed on the machine, not the tree under test, so a
-  SessionStart text change reaches o35 and o37 only after the installed tool is reinstalled from the tree. The SubagentStart stand-in of o36
-  is the tree's own recording.
+- The SessionStart hooks that fire in an eval run the `nx` the hooks find: the generation layout first, then `PATH`.
+  To run the tree under test without reinstalling the live tool, start the eval with `NX_TOOLS_DIR` set to an empty
+  directory and the tree's `.venv/bin` first on `PATH`. The SubagentStart stand-in of o36 is the tree's own recording.
+- Without an endpoint the setup notice says "no Nexus service is set up, so the Nexus tools that need storage will
+  fail", and the first o35 runs (2026-12-10) read that, called no memory tool and answered from the file. The runner
+  passes no `NX_*` variable from the shell and `case.yaml` may set only `EVAL_*` ones, so each fixture saves an
+  endpoint in the sandbox HOME's `config.yml` (the scaffold runs with the sandbox HOME), only when HOME and TMPDIR
+  share one parent.
 - The RDR number in the three prompts names the fixture's own RDR, which is fictional content.
 
 The `asks` cases (o06 to o14) share one recorded `nx ask` stub. Each `fixture.sh`
