@@ -383,17 +383,20 @@ class Rdr229P41GuardTupleLockOrderTest {
     }
 
     @Test
-    void theImportsOfALabelOnlyAnEmptyTombstoneHolds_withALoneSurrogateInAnOwner_importThem_underTheCensus() {
+    void theSingleImportOfALabelOnlyAnEmptyTombstoneHolds_withALoneSurrogateInAnOwner_importsIt_underTheCensus() {
         String single = label("si-sur");
         retired(single, "si-sur-old");
         assertTheStateThatMakesTheOrderMatter(single);
         repo.importCollection(TENANT, importRow(single, LONE_SURROGATE_OWNER));
         assertThat(liveRowsOfLabel(single)).as("the single import registered it").isEqualTo(1);
+    }
 
+    @Test
+    void aBatchImportOfALabelOnlyAnEmptyTombstoneHolds_withALoneSurrogateInAnOwner_importsIt_underTheCensus() {
         String batch = label("bi-sur");
         retired(batch, "bi-sur-old");
         assertTheStateThatMakesTheOrderMatter(batch);
-        var report = repo.importCollectionsBatchReport(TENANT, List.of(importRow(batch, "sur\ud800batch")));   // its own tuple: the single import's now holds LONE_SURROGATE_OWNER
+        var report = repo.importCollectionsBatchReport(TENANT, List.of(importRow(batch, "sur\ud800batch")));   // its own tuple: the single import's live row holds LONE_SURROGATE_OWNER
         assertThat(report.refused()).isEmpty();
         assertThat(report.imported()).isEqualTo(1);
         assertThat(liveRowsOfLabel(batch)).as("the batch import registered it").isEqualTo(1);
