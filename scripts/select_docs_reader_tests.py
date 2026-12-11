@@ -52,6 +52,7 @@ MIN_SELECTED: int = 20
 #: it instead, and lists the open citations. File name -> reason.
 EXCLUDED: dict[str, str] = {
     "tests/test_docs_reference_rot.py": "class A, report mode: dangling citations are listed by test-class-a-report, never a develop red",
+    "tests/test_rdr_close_tripwire.py": "class A, report mode (batch 2, Sam 2026-12-11): a closed RDR without a post-mortem is listed by test-class-a-report, never a develop red",
 }
 
 

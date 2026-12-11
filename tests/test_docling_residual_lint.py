@@ -54,6 +54,9 @@ ALLOWED: dict[str, str] = {
     # The tests that pin the above.
     "tests/test_docling_residual_lint.py": "this file",
     "docs/agents/check-classes.md": "the check class table names tests/test_docling_residual_lint.py in its row for this file",
+    ".github/workflows/ci.yml": "the advisory class-A job's --require floor names this sweep by test id",
+    ".github/workflows/local-service-gate-nightly.yml": "the nightly twin of that class-A job carries the same floor",
+    "tests/scripts/test_class_a_batch2.py": "pins that floor and this sweep's report-mode marks",
     "tests/test_extractor_aliases.py": "the alias table and the title chain, which name the old values",
     "tests/test_docling_model_cache_doctor_row.py": "the leftover-cache doctor row",
     "tests/test_mineru_importable_doctor_row.py": "asserts the removed extractor is not a pipeline module",
@@ -83,6 +86,7 @@ def _is_allowed(path: str) -> bool:
     return any(path == entry or (entry.endswith("/") and path.startswith(entry)) for entry in ALLOWED)
 
 
+@pytest.mark.class_a
 def test_docling_is_named_only_where_the_allow_list_says() -> None:
     hits = _files_naming_docling()
     stray = [path for path in hits if not _is_allowed(path)]
