@@ -13,9 +13,6 @@ The meta-tests (``known``):
 
 * every test file under tests/ that carries ``pytest.mark.lint`` or
   ``pytest.mark.census`` (a census that stays in the default loop);
-* the session-items censuses conftest names in
-  ``_SESSION_ITEMS_CENSUS_TEST_NODEIDS``: they judge the tests collected in
-  their own invocation, so they run together with the changed test files;
 * the engine's Java tests that walk source trees (``Files.walk``, ``list``,
   ``find`` or ``newDirectoryStream``), except ``*IntegrationTest``.
 
@@ -61,8 +58,6 @@ from pathlib import Path
 #: library names, paths) do not read their own findings back out of it, and a tenth the size.
 MANIFEST = "tests/meta_surfaces.json.gz"
 MARKS = ("lint", "census")
-CONFTEST = "tests/conftest.py"
-SESSION_ITEMS_NAME = "_SESSION_ITEMS_CENSUS_TEST_NODEIDS"
 JAVA_TEST_ROOT = "service/src/test/java"
 JAVA_WALK = re.compile(r"Files\.(walk|list|find|newDirectoryStream)\(")
 JAVA_SURFACE = "service/src/"
@@ -71,28 +66,17 @@ JAVA_SURFACE = "service/src/"
 #: Phase 1) does not refuse here where it no longer fails develop; CI's advisory test-class-a-report job lists it, and
 #: ``uv run pytest -m class_a`` runs it by hand.
 META_RUN = "uv run pytest -q -rfEs -p no:randomly --color=no -o addopts= -m '(lint or census) and not class_a and not integration and not slow'"
-#: -rp lists each pass, so a guard counts only when its PASSED line appears (a skip inside
-#: tests/conftest.py is reported at the conftest, not at the guard file).
-#: The session-items guard judges what its own invocation collected, so the changed test files are
-#: collected with it unfiltered (a -m that deselects some reads as a partial view, and the guard skips).
-GUARD_RUN = "uv run pytest -q -rfEsp -p no:randomly --color=no -o addopts= -m 'not integration and not slow'"
 #: Meta-tests read files; none needs the engine, so no gate jar is built or checked for them, and
 #: no suite lease is taken (tests/conftest.py takes one only for a substrate that boots the engine).
 #: NX_WIRE_PAIRING_MODE=report (RDR-258 Phase 2, nexus-2jomg.3): this is the pre-push sweep of a develop push, so the wire-pairing
 #: lint reports a finding there as the push gate does, and does not fail. Every other caller of that lint (a hand run, the release
 #: PR into main) leaves it unset and blocks.
 ENV = {"NX_TEST_T2_SUBSTRATE": "none", "NX_WIRE_PAIRING_MODE": "report"}
-#: The guard run, as CI's census-only job runs it (.github/workflows/ci.yml): tests/conftest.py
-#: skip-marks every item outside the census module, so the changed test files are collected (the
-#: census judges them) but none executes, and any non-zero exit is a real red.
-#: NX_CLASS_A_MODE=report (RDR-258 Phase 1 step 3): the census is a class-A check in report mode, so an offender is a warning
-#: here, as in CI's advisory census job it is a listed item, and the guard's PASSED line still proves the census ran.
-GUARD_ENV = {"NX_CENSUS_ONLY_JOB": "1", "NX_SCENARIO_SKIP_BUDGET": "999", "NX_CLASS_A_MODE": "report"}
 #: What a green run of this script does not cover, printed at the end of every run.
 NOT_COVERED = (
-    "not covered here: the rest of the -m lint bucket and the full-corpus census job (develop CI runs them; push-train"
-    " rule 1 no longer asks for them by hand, Sam 2026-11-23), census-style tests that carry neither mark, and the"
-    " Java source walkers (printed above when selected)"
+    "not covered here: the rest of the -m lint bucket (develop CI runs it; push-train rule 1 no longer asks for it by"
+    " hand, Sam 2026-11-23), census-style tests that carry neither mark, and the Java source walkers (printed above"
+    " when selected)"
 )
 
 
@@ -166,31 +150,8 @@ def _marks_in(tree: ast.AST) -> set[str]:
     return found
 
 
-def session_items_files(repo: Path) -> set[str]:
-    return {i.split("::", 1)[0] for i in session_items_nodeids(repo)}
-
-
-def session_items_nodeids(repo: Path) -> set[str]:
-    """The census node ids the guard registry names: the tests that judge session.items, not
-    their siblings in the same file."""
-    tree = ast.parse((repo / CONFTEST).read_text())
-    for node in ast.walk(tree):
-        targets = []
-        if isinstance(node, ast.Assign):
-            targets = node.targets
-        elif isinstance(node, ast.AnnAssign):
-            targets = [node.target]
-        if any(isinstance(t, ast.Name) and t.id == SESSION_ITEMS_NAME for t in targets):
-            value = getattr(node, "value", None)
-            if value is None:
-                break
-            ids = [c.value for c in ast.walk(value) if isinstance(c, ast.Constant) and isinstance(c.value, str)]
-            return set(ids)
-    raise SystemExit(f"meta_tests: {CONFTEST} no longer defines {SESSION_ITEMS_NAME}; update this script")
-
-
 def python_meta_tests(repo: Path) -> dict[str, set[str]]:
-    """Test file -> its kinds ('lint', 'census', 'session-items')."""
+    """Test file -> its kinds ('lint', 'census')."""
     out: dict[str, set[str]] = {}
     for path in sorted((repo / "tests").rglob("*.py")):
         rel = path.relative_to(repo).as_posix()
@@ -210,8 +171,6 @@ def python_meta_tests(repo: Path) -> dict[str, set[str]]:
             continue
         if marks:
             out[rel] = marks
-    for rel in session_items_files(repo):
-        out.setdefault(rel, set()).add("session-items")
     return out
 
 
@@ -402,13 +361,8 @@ def select(repo: Path, changed: list[str], base: str, manifest: dict | None = No
     known = python_meta_tests(repo)
     sel = Selection(known=known, java_known=java_meta_tests(repo), changed=changed)
     existing = tree or (base_tree(repo, base) if changed else BaseTree(dirs={""}, files=set()))
-    changed_tests = [p for p in changed if p.startswith("tests/") and p.endswith(".py")]
 
-    for test, kinds in known.items():
-        if "session-items" in kinds:
-            if changed_tests:
-                sel.selected[test] = f"judges the tests collected with it; runs with the {len(changed_tests)} changed test file(s)"
-            continue
+    for test in known:
         entry = surfaces.get(test)
         path = repo / test
         if entry is None:
@@ -478,8 +432,8 @@ def report(sel: Selection, out=None) -> None:
     out = out or sys.stdout
     kinds = [k for v in sel.known.values() for k in v]
     print(
-        f"meta-tests known: {len(sel.known)} Python ({kinds.count('lint')} lint, {kinds.count('census')} census,"
-        f" {kinds.count('session-items')} session-items), {len(sel.java_known)} Java; changed paths: {len(sel.changed)}",
+        f"meta-tests known: {len(sel.known)} Python ({kinds.count('lint')} lint, {kinds.count('census')} census),"
+        f" {len(sel.java_known)} Java; changed paths: {len(sel.changed)}",
         file=out,
     )
     print(f"selected by the diff: {len(sel.selected)}", file=out)
@@ -538,46 +492,28 @@ def cmd_run(args: argparse.Namespace) -> int:
     t_select = time.monotonic() - t0
     report(sel)
     picked = sorted(set(sel.selected) | set(sel.always))
-    guards = [f for f in picked if "session-items" in sel.known.get(f, ())]
-    files = [f for f in picked if f not in guards and (repo / f).is_file()]
-    changed_tests = sorted(p for p in changed if p.startswith("tests/") and Path(p).name.startswith("test_")
-                           and p.endswith(".py") and (repo / p).is_file())
+    files = [f for f in picked if (repo / f).is_file()]
     print(f"selection took {t_select:.1f}s")
     rc = 0
     runs = []
     if files:
         runs.append(("meta-tests", [*shlex.split(META_RUN), *args.pytest_args, *files]))
-    if guards:
-        runs.append(("session-items guard with the changed test files",
-                     [*shlex.split(GUARD_RUN), *guards, *changed_tests]))
     if not runs:
         print("no Python meta-test selected")
     for label, argv in runs:
         print("$ " + shlex.join(argv), flush=True)
         t1 = time.monotonic()
-        is_guard = label.startswith("session-items")
-        code, passed = _run_streaming(argv, repo, GUARD_ENV if is_guard else {})
+        code, _passed = _run_streaming(argv, repo, {})
         print(f"{label} ran in {time.monotonic() - t1:.1f}s (exit {code})")
-        if not is_guard and code == 5:
+        if code == 5:
             # Every meta-test in the picked files is integration- or slow-marked: nothing to judge here.
             print("no meta-test collected from the picked files (all deselected by -m)")
             code = 0
-        census = {n for n in session_items_nodeids(repo) if n.split("::", 1)[0] in guards}
-        if is_guard:
-            # Only the census node's own PASSED line counts: a skip also exits 0, and its siblings
-            # in the guard file pass whether or not it judged anything.
-            if not census <= passed:
-                print("the session-items guard did not pass (it failed, or skipped because its invocation looked"
-                      " partial): run the full-corpus census job (push-train rule 1) for this push")
-                code = 1
         rc = rc or code
     cmd = java_command(sel)
     if cmd:
         print("Java meta-tests to run (heavy, not run here; the engine class's full suite also covers them):")
         print(cmd)
-    if any(p.startswith("tests/") and p.endswith(".py") and not Path(p).name.startswith("test_") for p in changed):
-        print("a tests/ helper or conftest changed: the session-items guard judges only a full collection, so run"
-              " the full-corpus census job (push-train rule 1)")
     print(NOT_COVERED)
     return rc
 
@@ -630,7 +566,7 @@ def cmd_build(args: argparse.Namespace) -> int:
 
     repo = Path(args.repo).resolve()
     known = python_meta_tests(repo)
-    files = sorted(f for f, k in known.items() if "session-items" not in k)
+    files = sorted(known)
     jobs = args.jobs or int(os.environ.get("LAB_CPUS") or os.cpu_count() or 2)
     print(f"tracing {len(files)} meta-test files, {jobs} at a time", flush=True)
     t0 = time.monotonic()

@@ -14,8 +14,7 @@ Two test families:
 
 * Structural pins on the parsed YAML -- the `changes` job no longer uses
   dorny at all, its outputs contract (`code`) is untouched, and every
-  downstream consumer (service-jar, test, test-lint, test-mode-census,
-  pytest-gate) still reads `needs.changes.outputs.code` the same way. The
+  downstream consumer (service-jar, test, test-lint, pytest-gate) still reads `needs.changes.outputs.code` the same way. The
   OTHER dorny usages (CA-3 x2, write-seam-gate) must still use dorny --
   that family is deliberately unchanged (engine-service-build left it at
   suite audit item 8 for the changes job's svc step).
@@ -144,7 +143,6 @@ def test_conservative_family_still_uses_dorny(job_name: str) -> None:
         ("test-docs-readers", "success() && needs.changes.outputs.code == 'false'"),
         ("test", "success() && needs.changes.outputs.code == 'true'"),
         ("test-lint", "success() && needs.changes.outputs.code == 'true'"),
-        ("test-mode-census", "success() && needs.changes.outputs.code == 'true'"),
     ],
 )
 def test_downstream_consumers_condition_unchanged(consumer_job: str, expected_condition: str) -> None:

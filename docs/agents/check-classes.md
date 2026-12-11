@@ -391,7 +391,6 @@ batches: in report mode the floor would let the U gate skip-pass.
 | `tests/test_mcp_wire_shapes.py` | U | client | wire shape of every MCP tool as a client receives it |
 | `tests/test_migration_rehearsal_package_upgrade_env_allowlist_lint.py` | A | release | rehearsal harness forwards a timeout variable |
 | `tests/test_mineru_child_probe_isolation_lint.py` | A | test-harness | tests do not spawn the real MinerU probe |
-| `tests/test_mode_declarations_are_explicit.py` | A | test-harness | tests that name cloud embedders opt into the cloud fixture (RDR-258 table: A, apparatus) |
 | `tests/test_mode_string_site_census.py` | A | client | census of client sites that branch on the engine's mode string: a code-shape rule; the count is report mode, fails only above 49 sites (Sam 2026-12-04) |
 | `tests/test_mode_string_site_census_report_mode.py` | A | client | tests of the mode-string census's report mode and its 49 alarm line |
 | `tests/test_module_seam.py` | A | test-harness | a test's fake stays inside the module under test (RDR-258 table: A, apparatus) |

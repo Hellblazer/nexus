@@ -1318,7 +1318,8 @@ jobs:
       # jar exists -- exactly this job's shape). Real CI run, PR #1459: the
       # entire ~830-test lint corpus skipped and the job reported SUCCESS
       # (`938 skipped, 13459 deselected`, 0 executed). Same shape, same fix
-      # as the `test-mode-census` job below (nexus-vdti6, 2026-08-06): lint
+      # as the mode-declarations census job's (nexus-vdti6, 2026-08-06; the job is
+      # retired, RDR-258 Phase 1 review 1, nexus-2jomg.2): lint
       # tests are pure-Python AST/regex/manifest scanners with no T2
       # dependency whatsoever, so `NX_TEST_T2_SUBSTRATE=none` is correct,
       # not a workaround -- see `_pin_t2_substrate`'s own `=none` branch in
@@ -1589,9 +1590,8 @@ jobs:
     # Technical Design, "Report mode for class A"). pytest-gate reads whole jobs (its `needs:` list), not single tests, so
     # such a test cannot stay in the blocking `test-lint` job: it carries the `class_a` marker (always together with `lint`),
     # `test-lint` selects `lint and not class_a`, and this job selects `class_a`. LAYOUT, chosen once for every pass/fail
-    # check of Phase 1: an advisory job is either a job that runs only class-A tests, like this one, or the check's own
-    # existing job when it needs a different shape (the mode-declarations census needs the whole unsharded corpus and
-    # its own env, so `test-mode-census` stays and runs through the same reporter). Neither is in pytest-gate's `needs:`.
+    # check of Phase 1: an advisory job is a job that runs only class-A tests, like this one, or the check's own existing
+    # job when it needs a different shape. Neither is in pytest-gate's `needs:`.
     # The reporter (scripts/class_a_report.py) lists every failing item, as a ::warning:: and in this job's summary, and
     # exits 0; it exits 1 only when it examined too little (pytest crashed, no junit, fewer tests than the floor), so a
     # report over nothing cannot read as green.
@@ -1650,7 +1650,6 @@ jobs:
             --name "class-A lint checks" \
             --require tests/test_module_seam=2 \
             --min-tests 1 \
-            --require "tests/test_mode_declarations_are_explicit::test_the_mode_census_runs_in_a_lint_run_over_the_full_collection=1" \
             --require "tests/scripts/test_select_affected_tests::TestCensusTests::test_every_census_script_names_only_paths_the_map_covers=1" \
             --require "tests/test_cli_runner_output_invariant::test_no_json_loads_on_result_output=1" \
             --require "tests/test_tmp_root::TestChildEnvWithTmpdir::test_every_tmpdir_override_in_the_tests_goes_through_the_helper_or_is_exempt_with_a_reason=1" \
@@ -1672,150 +1671,6 @@ jobs:
         with:
           name: class-a-items
           path: class-a-items.json
-          retention-days: 30
-          if-no-files-found: warn
-
-  test-mode-census:
-    # nexus-vdti6 (candidate 1, chosen over: candidate 2 — an out-of-band
-    # merge across the shard processes, more plumbing for no benefit over
-    # this precedent; candidate 3 — reverting to a filesystem/AST-only
-    # census, explicitly scoped OUT by this census's own design because it
-    # needs pytest's fixture-resolution machinery (item.fixturenames) to
-    # catch class/module-scoped `pytestmark = pytest.mark.usefixtures
-    # ("cloud_mode")`, which an AST re-implementation would have to
-    # reimplement with real edge-case risk — see
-    # test_mode_declarations_are_explicit.py's module docstring).
-    #
-    # WHY THIS JOB EXISTS: test_mode_declarations_are_explicit.py's census
-    # reads request.session.items — the collected-and-selected test list —
-    # to scan the WHOLE default-loop corpus for undeclared voyage-mode
-    # references. CI's real PR-gating `test` job above runs
-    # `pytest tests/ --splits 6 --group N` (pytest-split);
-    # pytest_split/plugin.py:168 does `items[:] = group.selected` inside
-    # its own pytest_collection_modifyitems — the IDENTICAL session.items-
-    # mutation mechanism `-m`/`-k` deselection uses (the same mechanism
-    # nexus-8x4le's `-m lint` blind spot exploited). Under that real
-    # invocation the census only ever saw its own shard (1/N of the corpus,
-    # about 17% at 6 shards): enforcement was shard-placement luck, not real
-    # coverage.
-    # tests/conftest.py's partial_session_view_reason guard now makes the
-    # census SKIP (never silently scan a partial view) whenever
-    # --splits/--group is active — which is unconditionally true in the
-    # sharded `test` matrix above. THIS job is where the census actually
-    # runs for real: no --splits/--group, so its own guard sees a
-    # trustworthy view.
-    #
-    # HOW IT STAYS CHEAP WITHOUT THE ENGINE SUBSTRATE: this job still needs
-    # request.session.items to be the REAL full corpus (about 27.7k
-    # default-selected items, summed from the shard outputs 2026-09-30; it was
-    # ~13.1k raw / ~11.7k default-loop on 2026-08-06), which means COLLECTING
-    # the whole tests/ tree — but collecting is not the same as EXECUTING.
-    # NX_CENSUS_ONLY_JOB=1 (tests/conftest.py's pytest_collection_
-    # modifyitems) SKIP-MARKS every item outside
-    # _CENSUS_ONLY_ALLOWED_MODULES instead of deselecting it — deselection
-    # would shrink session.items through the exact mechanism this whole
-    # guard exists to catch. A skip decision fires in `_pytest/skipping.py`'s
-    # `pytest_runtest_setup` (`@hookimpl(tryfirst=True)`), which raises
-    # BEFORE `_pytest/runner.py`'s own `pytest_runtest_setup` — the one that
-    # calls `item.setup()` and instantiates fixtures — ever runs, so the
-    # skip-marked tests (all but the census modules) never touch the engine
-    # substrate, PG, or the service jar. Measured locally 2026-08-06:
-    # collection alone was ~8s (11733/13101 items, a corpus less than half
-    # today's); this job pays that plus per-item skip overhead for the
-    # rest, not fixture/engine cost — no service-jar / PG-bundle
-    # provisioning steps below, unlike the `test` matrix.
-    name: pytest (mode-declarations census)
-    runs-on: ubuntu-latest
-    needs: [changes]
-    if: success() && needs.changes.outputs.code == 'true'
-    timeout-minutes: 10
-    env:
-      # NX_CENSUS_ONLY_JOB skip-marks (not deselects) every `scenario`-marked
-      # test along with everything else outside
-      # _CENSUS_ONLY_ALLOWED_MODULES, which trips tests/conftest.py's OWN
-      # scenario non-vacuity guard (`_check_scenario_non_vacuity`) — it reads
-      # a mass scenario-skip as a silently degraded engine substrate, which
-      # is exactly right for the `test` matrix but a false positive here:
-      # this job deliberately runs no scenario journeys by design (reproduced
-      # locally 2026-08-06 — the guard's own documented override exists for
-      # precisely this "deliberately substrate-less" shape).
-      NX_SCENARIO_SKIP_BUDGET: "999"
-      # NX_TEST_T2_SUBSTRATE=none (nexus-vdti6, caught in review 2026-08-06,
-      # BEFORE ever going red — this job has never actually run on CI yet):
-      # this job provisions NO service jar (unlike the `test` matrix, on
-      # purpose — the whole point is avoiding that cost) and sets no
-      # NX_T2_SUBSTRATE_EXPECTED. Without this var, the autouse
-      # `_pin_t2_substrate` fixture would still run for the ONE test that
-      # actually executes here (the census itself is NOT skip-marked —
-      # it's the allowed module) and hit `t2_service_env`'s own PRE-EXISTING
-      # graceful skip ("engine substrate: service JAR not provisioned on
-      # CI"), which fires whenever GITHUB_ACTIONS=='true' (always true on a
-      # runner) AND NX_T2_SUBSTRATE_EXPECTED is unset AND no jar exists —
-      # exactly this job's shape. That would make the census SILENTLY SKIP
-      # on every real CI run of this job, reporting green while never
-      # executing its scan at all: the identical vacuous-pass class
-      # nexus-vdti6 exists to eliminate, just relocated from "shard-blind"
-      # to "substrate-skipped". The census reads request.session.items and
-      # inspect.getsource() only — it needs no T2 store whatsoever, so
-      # `=none` is the correct fix, not a workaround (see
-      # `_pin_t2_substrate`'s own `NX_TEST_T2_SUBSTRATE=none` branch in
-      # tests/conftest.py, which returns before ever calling
-      # `t2_service_env`, bypassing the jar check entirely rather than
-      # requiring a jar to exist). Verified locally: NX_TEST_T2_SUBSTRATE=
-      # none makes the substrate-skip path unreachable regardless of
-      # GITHUB_ACTIONS or jar state (see
-      # test_mode_declarations_census_executes_for_real_under_ci_env_shape
-      # in tests/test_mode_declarations_are_explicit.py).
-      NX_TEST_T2_SUBSTRATE: "none"
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v5
-
-      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78  # v7
-        with:
-          python-version: "3.12"
-          # See the `test` matrix's identical comment: the bundled cache
-          # restores only ~1 MB of metadata, not the wheel cache itself.
-          enable-cache: false
-
-      - name: Cache uv wheel cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v5
-        with:
-          path: ${{ runner.temp }}/setup-uv-cache
-          key: uv-${{ runner.os }}-3.12-${{ hashFiles('uv.lock') }}
-          restore-keys: |
-            uv-${{ runner.os }}-3.12-
-
-      - name: Install project + dev deps
-        run: uv sync --group dev
-
-      - name: Run the mode-declarations census against the FULL unsharded corpus
-        # No --splits/--group, no -m/-k: partial_session_view_reason's
-        # Signal 1 (pytest-split active) does not fire here, and Signal 2's
-        # ratio stays at the normal ~90% default-loop reduction — so the
-        # census actually scans request.session.items instead of skipping.
-        #
-        # RDR-258 Phase 1 step 3 (nexus-2jomg.2, Sam 2026-11-27): REPORT MODE. This job is not in pytest-gate's `needs:`; the
-        # reporter lists every offending test (the census names them in its failure message) as a ::warning:: and in this
-        # job's summary, and exits 0. It exits 1 only when it examined too little: --min-tests 15 is under the 20 tests that
-        # passed here (the census and its siblings, with 63508 skipped by NX_CENSUS_ONLY_JOB) when this was set, and the
-        # census test itself has its own floor (--require: a siblings-only pass proves nothing about the census), so a corpus
-        # that went all-skipped is a failed report, not a quiet one. EVERY offender is a `CLASS_A_ITEM` line and a row of
-        # the items file (the census message lists them all, the human text stays capped), uploaded below for 30 days.
-        run: |
-          set -euo pipefail
-          NX_CENSUS_ONLY_JOB=1 uv run python scripts/class_a_report.py \
-            --name "mode-declarations census" \
-            --min-tests 15 \
-            --require "tests/test_mode_declarations_are_explicit::test_mode_declarations_are_explicit=1" \
-            --items-out class-a-items-census.json \
-            -- uv run pytest tests/ -q
-
-      - name: Upload the failing items (kept 30 days)
-        if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
-        with:
-          name: class-a-items-census
-          path: class-a-items-census.json
           retention-days: 30
           if-no-files-found: warn
 
@@ -2239,9 +2094,6 @@ jobs:
                 echo "::error::code changed but the lint-marker leg (test-lint) reported '$test_lint_result' instead of success"
                 exit 1
               fi
-              # The mode-declarations census (test-mode-census) is NOT read here: RDR-258 Phase 1 step 3 (nexus-2jomg.2, Sam
-              # 2026-11-27) made it a class-A check in report mode, an advisory job that lists the offending tests and never
-              # fails the gate. Its own job still runs, through scripts/class_a_report.py.
               # The shard matrix already covers every docs reader on a code push.
               case "$test_docs_readers_result" in
                 success|skipped) ;;

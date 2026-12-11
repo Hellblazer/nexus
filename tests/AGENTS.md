@@ -154,10 +154,7 @@ Design records in T2: `nexus/test-suite-compression-analysis-2026-08-05` and the
   whether standalone or folded into a scenario. Never silently generalize one.
 - **Count-reduction claims need assertion-level evidence.** Shape-similar tests usually encode distinct semantics; consolidation under a strict no-coverage-loss constraint yields ~1–2% collected-count reduction. An honest "left alone" verdict beats a forced merge.
 - **O(repo) meta-tests go in the lint bucket** (`pytestmark = pytest.mark.lint`), which is excluded from the hot loop but PR-gated by CI's `test-lint` job (unless it is a class-A check in report mode: add `pytest.mark.class_a` beside `lint` and the advisory `test-class-a-report` job reports it instead). Expensive shared computation inside one (e.g. an AST scan of `src/nexus`) gets a `functools.cache`d single scan.
-- **The lint bucket is only safe for FILESYSTEM-scanned censuses** (`rglob` over `src/`/`tests/`: `test_storage_boundary_lint.py`, `test_no_new_sqlite.py`, `test_private_handle_access_census.py`, etc.), never for a `request.session.items`-scanned one. `-m lint`/`-k` deselection mutates `session.items` in place, so a census reading it sees only the lint-bucket tests, permanently and silently blind to the rest. A session.items census that must run once per PR rather than once per shard is a CI-wiring problem, not a marker-reclassification one. The one lint-safe form reads `tests/conftest.py`'s `full_collection` fixture (every item stashed in `pytest_itemcollected`, before any deselection) instead of `session.items`, filtered to the corpus the census owns: `test_the_mode_census_runs_in_a_lint_run_over_the_full_collection`.
-- **`session.items` shrinks under `--splits`/`--group` too, not just `-m lint`** (nexus-vdti6): CI's `pytest tests/ --splits 6 --group N` does `items[:] = group.selected`, so a census left in the default loop only sees its own shard. Both parts are mandatory for any session.items-based census:
-  1. **Structural honesty**: call `tests.conftest.partial_session_view_reason(request)` at the top of the census and `pytest.skip(reason)` on a non-`None` return. It fires whenever `--splits`/`--group` is active, plus a generic floor (50% of the raw pre-deselection count) for any other shrink mechanism, and exempts a developer's own `-k` narrowing.
-  2. **CI coverage**: the `pytest (mode-declarations census)` job (`.github/workflows/ci.yml`, job id `test-mode-census`) runs the whole `tests/` corpus with `NX_CENSUS_ONLY_JOB=1` and no `--splits`/`--group`. That variable makes `tests/conftest.py` SKIP-MARK (not deselect) every test outside `_CENSUS_ONLY_ALLOWED_MODULES`, so `session.items` stays the full corpus while no engine substrate, PG or jar is needed. Add a new census's module name to `_CENSUS_ONLY_ALLOWED_MODULES` instead of standing up a second dedicated job. Since RDR-258 Phase 1 step 3 the census is a class-A check in report mode: the job runs through `scripts/class_a_report.py`, lists every offending test as a warning, a `CLASS_A_ITEM` line and a row of the uploaded items file, and `pytest-gate` neither needs it nor reads its result, so an offender no longer fails develop. Its lint twin (`test_the_mode_census_runs_in_a_lint_run_over_the_full_collection`) carries `class_a` too and is listed by the advisory `test-class-a-report` job instead of failing `test-lint`; a pin keeps any other lint test from running the scan unmarked. Locally, `NX_CLASS_A_MODE=report` (set by `scripts/meta_tests.py`'s guard run and preflight's changed-tests step) turns an offender into a warning; a plain run, the hand path `NX_CENSUS_ONLY_JOB=1 uv run pytest tests/ -q` included, still fails on one.
+- **The lint bucket is only safe for FILESYSTEM-scanned censuses** (`rglob` over `src/`/`tests/`: `test_storage_boundary_lint.py`, `test_no_new_sqlite.py`, `test_private_handle_access_census.py`, etc.), never for a `request.session.items`-scanned one. `-m lint`/`-k` deselection and CI's `--splits`/`--group` shard selection mutate `session.items` in place, so a census reading it sees only its own slice, permanently and silently blind to the rest. The machinery that once made one safe (the `partial_session_view_reason` guard, the census-only CI job and its `NX_CENSUS_ONLY_JOB` skip-marking) was removed with the mode-declarations census, its only user (RDR-258 Phase 1 review 1, nexus-2jomg.2), so a new census scans the filesystem.
 
 ## The tenant is opt-in (nexus-j23ni)
 
@@ -500,26 +497,16 @@ A fake that does get in does not fail a test: it blocks a teardown until the job
 ends the JOB cancelled inside a run GitHub marks failed. `scripts/red_run_report.py` counts that shape
 (`scripts/red_run_stuck.py`: a cancelled or timed_out job whose log says it exceeded the maximum execution time).
 
-## Lint guard
+## The mode declaration is a convention, not a check
 
-`tests/test_mode_declarations_are_explicit.py` enforces the convention. For every collected test whose source contains the regex `voyage-(context|code)-3`, it requires one of:
-
-- The test depends on `cloud_mode` (directly, via class `pytestmark`, or via module `pytestmark`).
-- The test's file is in `_MODE_LINT_EXCLUDE_FILES` (uniformly mode-independent).
-- The test's nodeid is in `_MODE_LINT_EXCLUDE_NODEIDS` (per-test exclusion for mixed files).
-
-Exclusion categories are documented in `tests/conftest.py` above each set.
-
-## When you add a new test that references voyage embedder names
-
-Decide:
-
-1. **Is the voyage token a schema-canonical name** (e.g. `corpus.canonical_embedding_model("code")`, a collection-name parse / render round-trip, RDR-103 four-segment shape)? → mode-independent. Add the test's file to `_MODE_LINT_EXCLUDE_FILES` (if the whole file is schema-only) or its nodeid to `_MODE_LINT_EXCLUDE_NODEIDS`.
-2. **Does the test actually exercise cloud-mode behavior** (real Voyage embedder, a path gated on a client credential, managed-service routing)? → add `cloud_mode` to the test's fixture list, or `pytestmark = pytest.mark.usefixtures("cloud_mode")` at module scope.
-
-If the lint fails on a CI run after your edit, the failure message lists the offending nodeids and the two options above.
-
-**Run the census before the push when a test names a voyage model.** The regex reads the test's source, comments included, so a `voyage-context-3` literal in a comment trips it. It judges only the tests its own invocation collected: the census file alone collects nothing to scan and passes vacuously. Preflight's changed-test step runs it together with the changed test files, which covers those files. The whole check is the full-corpus run, which needs no substrate: `NX_CENSUS_ONLY_JOB=1 NX_TEST_T2_SUBSTRATE=none uv run pytest tests/ -q`. The census is deliberately not lint-marked, so `-m lint` does not run it.
+No test enforces it. The mode-declarations census (`test_mode_declarations_are_explicit`, which failed a test that names a cloud
+embedder without `cloud_mode`) was retired by Sam on 2026-12-11 (RDR-258 Phase 1 review 1, nexus-2jomg.2). Its narrow job, keeping
+one test's cloud mode from reaching the next, is done at the cause: `tests/_env_restore.py` restores the six mode keys and the
+`is_local_mode` binding around every test, and `tests/test_mode_state_isolation.py` plants seven pairs that fail without it. The wider
+rule it also enforced, that a test naming a cloud embedder declares its mode, is dropped; a test that exercises cloud-mode behavior
+(real Voyage embedder, a path gated on a client credential, managed-service routing) still adds `cloud_mode` to its fixtures, or
+`pytestmark = pytest.mark.usefixtures("cloud_mode")` at module scope, because the default is local. A voyage token that is only a
+schema-canonical name (`corpus.canonical_embedding_model("code")`, a collection-name parse round-trip) needs no declaration.
 
 ## CI's pytest jar is UNSTAMPED — deliberately
 

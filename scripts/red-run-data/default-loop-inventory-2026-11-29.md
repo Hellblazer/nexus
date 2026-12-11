@@ -174,8 +174,8 @@ Columns: file (relative to tests/), source (c = census-marked, r = red), cases (
 | test_mcp_knowledge_scope.py | test_store_get_many_with_the_default_hydrates_across_collections | r | 1 | 2 | shard | P | keeps blocking | store get many with the default hydrates across collections |
 | test_mcp_server.py | test_query_corpus_routing_matches_search | r | 1 | 1 | shard | P | keeps blocking | ``query()`` must resolve a corpus argument identically to ``search()`` -- via the shared ``_resolve_corpus_target`` helper, not a  |
 | test_mcp_wire_snapshot.py | test_live_registries_match_committed_snapshot | r | 1 | 4 | shard | U | keeps blocking | the MCP wire schema of both servers equals the committed snapshot |
-| test_mode_declarations_are_explicit.py | test_mode_declarations_census_skips_loud_under_real_pytest_split_shard | r | 1 | 4 | shard | A | Phase 1 step 3, not step 7 | the mode census skips loudly under a real pytest-split shard |
-| test_mode_declarations_are_explicit.py | test_mode_lint_exclude_nodeids_all_resolve | r | 1 | 4 | shard | A | Phase 1 step 3, not step 7 | every excluded node id in the mode lint still names a test |
+| test_mode_declarations_are_explicit.py | test_mode_declarations_census_skips_loud_under_real_pytest_split_shard | r | 1 | 4 | shard | A | deleted | the mode census skips loudly under a real pytest-split shard |
+| test_mode_declarations_are_explicit.py | test_mode_lint_exclude_nodeids_all_resolve | r | 1 | 4 | shard | A | deleted | every excluded node id in the mode lint still names a test |
 | test_mode_string_site_census.py | test_every_mode_string_site_is_on_the_reviewed_list | r | 1 | 5 | shard | A | candidate | census of client sites that decide from the engine mode string equals the reviewed list |
 | test_nx_backup_pin.py | test_a_planted_caller_is_found | c | 28 |  |  | U | keeps blocking | a planted caller is found |
 | test_nx_backup_pin.py | test_nothing_but_the_cli_verb_reaches_the_backup_entry_point | cr | 1 | 1 | shard | U | keeps blocking | a source scan: nothing but the nx backup verb calls the backup entry point |

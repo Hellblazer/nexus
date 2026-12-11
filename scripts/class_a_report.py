@@ -5,8 +5,7 @@
     python3 scripts/class_a_report.py --name <check> --min-tests <n> [--require PREFIX=N ...] [--items-out FILE]
         [--summary FILE] -- <pytest command...>
 
-A class-A check with no value and no alarm line (the docs-reference-rot test, the mode-declarations census,
-module_seam) never fails develop. This wraps the pytest command that runs it: the command's output streams as
+A class-A check with no value and no alarm line (the docs-reference-rot test, module_seam) never fails develop. This wraps the pytest command that runs it: the command's output streams as
 usual, then every failing test is listed with its node id and its message (a census names its offenders in the
 message), once as an Actions ``::warning::`` annotation and once in the job summary, and the exit is 0.
 

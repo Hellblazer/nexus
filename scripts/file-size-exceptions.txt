@@ -121,7 +121,7 @@ tests/catalog/test_http_catalog_client.py 3276
 tests/catalog/test_manifest_write_many.py 1280
 tests/catalog/test_multi_batch_write.py 1193
 tests/catalog/test_recovery_bundle.py 1414
-tests/conftest.py 5733
+tests/conftest.py 5064
 tests/daemon/test_rdr149_lifecycle_conformance.py 3093
 tests/daemon/test_service_registry.py 1170
 tests/daemon/test_storage_service_daemon.py 5622
@@ -190,7 +190,7 @@ tests/test_continuation_envelope.py 1223
 tests/test_doc_indexer.py 3540
 tests/test_doc_skill_decay_lint.py 1175
 tests/test_doctor_cmd.py 2074
-tests/test_engine_substrate_pg_root.py 1507
+tests/test_engine_substrate_pg_root.py 1500
 tests/test_enrich_aspects.py 2965
 tests/test_enrich_command.py 1193
 tests/test_exporter.py 1546
@@ -218,7 +218,6 @@ tests/test_mcp_server.py 3572
 tests/test_mcp_tool_description_lint.py 1109
 tests/test_memory_curate.py 1270
 tests/test_mineru_child_dll_dirs.py 1246
-tests/test_mode_declarations_are_explicit.py 1621
 tests/test_nx_answer.py 5907
 tests/test_nx_answer_run_complete.py 1090
 tests/test_nx_bare_exec_lint.py 1180
