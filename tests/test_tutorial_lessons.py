@@ -514,7 +514,9 @@ def _step_b(text: str) -> str:
 _STEP_B_GUARDS: tuple[str, ...] = (
     "`T3 mode: local`",  # the local discriminator doctor prints (health.py; cloud prints `T3 mode: cloud`)
     "counts as managed cloud, as in (c), so no start",  # an unreadable mode means no start, as step (c) reads it
-    "every ✗ row is a service-down row",  # a ⚠ row, or any other failing row, is not enough
+    "so no start), there is at least one ✗ row, and every ✗ row is a service-down row",  # both conditions, joined by and; a ⚠ row, or any other failing row, is not enough
+    "Vector service not reachable",
+    "Storage service health unreachable",
     "only because of that",  # Schema migrations / RLS count only when the service is down
     "⚠ rows do not count",
 )
@@ -526,7 +528,7 @@ _STEP_B_AFTER: tuple[str, ...] = (
     "the second result is final",
     "show its error output",
     "`/conexus:setup` when the box was never set up",
-    "or if ✗ rows remain after the second run, show those rows and stop",
+    "On exit 1 or 2 in any other case, or if ✗ rows remain after the second run, show those rows and stop",
     "`cleanup` and `reset`, warn and go on",
 )
 
@@ -552,6 +554,11 @@ def test_loop_step_b_starts_a_stopped_service_and_reruns_doctor_before_stopping(
     ("old", "new"),
     [
         pytest.param("every ✗ row", "any ✗ row", id="any-row"),
+        pytest.param("and every ✗ row", "or every ✗ row", id="and-becomes-or"),
+        pytest.param("there is at least one ✗ row, ", "", id="vacuous-every"),
+        pytest.param("Vector service not reachable, ", "", id="vector-row-dropped"),
+        pytest.param("Storage service health unreachable, ", "", id="storage-row-dropped"),
+        pytest.param("On exit 1 or 2 in any other case", "In any other case", id="stop-unscoped"),
         pytest.param("`T3 mode: local`", "a local install", id="no-local-discriminator"),
         pytest.param(", so no start", "", id="unreadable-mode-silent"),
         pytest.param("counts as managed cloud", "is left to chance", id="unreadable-mode-rule-dropped"),
