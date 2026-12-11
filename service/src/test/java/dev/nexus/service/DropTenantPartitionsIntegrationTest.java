@@ -40,6 +40,8 @@ import static dev.nexus.service.PartitionScratch.MINILM_384;
 import static dev.nexus.service.jooq.nexus.Tables.CATALOG_DOCUMENT_CHUNKS;
 import static dev.nexus.service.jooq.nexus.Tables.CHUNKS;
 import static dev.nexus.service.jooq.nexus.Tables.CHUNK_ORPHANED_AT;
+import static dev.nexus.service.jooq.nexus.Tables.IDENTITY_RECORDS;
+import static dev.nexus.service.jooq.nexus.Tables.IDENTITY_TOKENS;
 import static dev.nexus.service.jooq.nexus.Tables.SERVICE_TOKENS;
 import static dev.nexus.service.jooq.nexus.Tables.SESSION_TOKENS;
 import static dev.nexus.service.jooq.nexus.Tables.TAXONOMY_CENTROIDS;
@@ -82,6 +84,7 @@ class DropTenantPartitionsIntegrationTest {
             su.setAutoCommit(true);
             DSLContext ctx = DSL.using(su, SQLDialect.POSTGRES);
             seed(ctx, TB, 2000L);
+            seedIdentityTokens(ctx, TB);
             // 'default' holds a token-less leaf set from the walk and one row of each kind
             PgContainerHelper.insertCollection(ctx, "default", coll1("dflt"));
             PgContainerHelper.insertChunk1024(ctx, "default", coll1("dflt"), hash(90), vec(1024));
@@ -157,6 +160,40 @@ class DropTenantPartitionsIntegrationTest {
                 TAXONOMY_CENTROIDS.COLLECTION_ID, TAXONOMY_CENTROIDS.TOPIC_ID, TAXONOMY_CENTROIDS.EMBEDDING_MODEL,
                 TAXONOMY_CENTROIDS.LABEL, TAXONOMY_CENTROIDS.EMBEDDING_384)
             .values(tenant, c2, CollectionIds.require(su, tenant, c2), topicId + 1, MINILM_384, "c2", vec(384)).execute();
+    }
+
+    /**
+     * Three identity tokens for a tenant, over two identity records (the foreign key needs the record). Two tokens
+     * on one identity, one on the other, so a delete by tenant is told from a delete by identity.
+     */
+    private static void seedIdentityTokens(DSLContext su, String tenant) {
+        for (String id : List.of("i1", "i2")) {
+            su.insertInto(IDENTITY_RECORDS)
+                .set(IDENTITY_RECORDS.TENANT_ID, tenant)
+                .set(IDENTITY_RECORDS.ID, id)
+                .set(IDENTITY_RECORDS.KIND, "seat")
+                .set(IDENTITY_RECORDS.STATE, "unheld")
+                .set(IDENTITY_RECORDS.CREATOR, "sam")
+                .set(IDENTITY_RECORDS.CREATED_AT, OffsetDateTime.now())
+                .execute();
+        }
+        int n = 0;
+        for (String[] t : new String[][] {{"i1", "1"}, {"i1", "2"}, {"i2", "1"}}) {
+            su.insertInto(IDENTITY_TOKENS)
+                .set(IDENTITY_TOKENS.TOKEN_HASH, "ident-hash-" + tenant + "-" + n++)
+                .set(IDENTITY_TOKENS.TENANT_ID, tenant)
+                .set(IDENTITY_TOKENS.IDENTITY_ID, t[0])
+                .set(IDENTITY_TOKENS.GENERATION, Integer.parseInt(t[1]))
+                .set(IDENTITY_TOKENS.CREATED_AT, OffsetDateTime.now())
+                .set(IDENTITY_TOKENS.EXPIRES_AT, OffsetDateTime.now().plusHours(1))
+                .execute();
+        }
+    }
+
+    private int identityTokenCount(String tenant) throws Exception {
+        try (Connection su = pg.createConnection("")) {
+            return dsl(su).fetchCount(IDENTITY_TOKENS, IDENTITY_TOKENS.TENANT_ID.eq(tenant));
+        }
     }
 
     private Connection admin() throws SQLException {
@@ -305,7 +342,7 @@ class DropTenantPartitionsIntegrationTest {
 
     /**
      * The runbook end to end (docs/runbooks/rdr-225-tenant-removal.md), as the schema owner: the function, then the
-     * tenant's session and service tokens. Nothing of the tenant remains and the bystander is untouched.
+     * tenant's session, service and identity tokens. Nothing of the tenant remains and the bystander is untouched.
      */
     @Test
     void theRunbook_removesTheTenantsLeavesReferencingRowsAndTokens_andLeavesAnotherTenantUntouched() throws Exception {
@@ -319,10 +356,13 @@ class DropTenantPartitionsIntegrationTest {
                 .set(SESSION_TOKENS.SESSION_ID, "sess-" + TA)
                 .set(SESSION_TOKENS.EXPIRES_AT, OffsetDateTime.now().plusHours(1))
                 .execute();
+            seedIdentityTokens(ctx, TA);
         }
         Map<String, Integer> bBefore = rowCounts(TB);
         int bTokens = tokenCount(TB);
         assertThat(tokenCount(TA)).isEqualTo(2);
+        assertThat(identityTokenCount(TA)).isEqualTo(3);
+        assertThat(identityTokenCount(TB)).as("the bystander's identity tokens, seeded once for the class").isEqualTo(3);
         try (Connection a = admin()) {
             a.setAutoCommit(false);
             DSLContext ctx = dsl(a);
@@ -330,14 +370,32 @@ class DropTenantPartitionsIntegrationTest {
             a.commit();
             ctx.deleteFrom(SESSION_TOKENS).where(SESSION_TOKENS.TENANT_ID.eq(TA)).execute();
             ctx.deleteFrom(SERVICE_TOKENS).where(SERVICE_TOKENS.TENANT_ID.eq(TA)).execute();
+            ctx.deleteFrom(IDENTITY_TOKENS).where(IDENTITY_TOKENS.TENANT_ID.eq(TA)).execute();
             a.commit();
             assertThat(leaves(ctx, TA)).isEmpty();
             assertThat(leaves(ctx, TB)).hasSize(modelPartitions(ctx));
         }
         assertThat(rowCounts(TA)).allSatisfy((t, n) -> assertThat(n).as("rows left in %s", t).isZero());
         assertThat(tokenCount(TA)).isZero();
+        assertThat(identityTokenCount(TA)).isZero();
+        assertThat(runbookVerifyTokenCount(TA)).as("the runbook's Verify token count").isZero();
         assertThat(rowCounts(TB)).isEqualTo(bBefore);
         assertThat(tokenCount(TB)).isEqualTo(bTokens);
+        assertThat(identityTokenCount(TB)).as("the bystander's identity tokens are all still there").isEqualTo(3);
+        assertThat(runbookVerifyTokenCount(TB)).as("the same Verify count for the bystander").isEqualTo(bTokens + 3);
+    }
+
+    /**
+     * The runbook's Verify token count (docs/runbooks/rdr-225-tenant-removal.md): the rows of one tenant in the three
+     * token tables, as typed jOOQ counts (the test tree takes no raw SQL: RawSqlGateTest, SqlStringLiteralGateTest).
+     */
+    private long runbookVerifyTokenCount(String tenant) throws Exception {
+        try (Connection su = pg.createConnection("")) {
+            DSLContext ctx = dsl(su);
+            return (long) ctx.fetchCount(SERVICE_TOKENS, SERVICE_TOKENS.TENANT_ID.eq(tenant))
+                + ctx.fetchCount(SESSION_TOKENS, SESSION_TOKENS.TENANT_ID.eq(tenant))
+                + ctx.fetchCount(IDENTITY_TOKENS, IDENTITY_TOKENS.TENANT_ID.eq(tenant));
+        }
     }
 
     /**
