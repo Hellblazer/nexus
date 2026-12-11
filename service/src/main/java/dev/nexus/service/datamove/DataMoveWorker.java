@@ -31,7 +31,8 @@ import java.util.function.Function;
  *
  * <p>Each pass over a move: grants and checks ({@link MovePreflight}), then, for each tenant on a dedicated autocommit
  * connection ({@link CallConnection}), a session-level {@code SET nexus.tenant}, a CALL of dml_utils'
- * {@code run_migration_chunks_committing} (threads 1, the move's chunk size and {@code sleep_ms}) and a {@code RESET}. A
+ * entry point ({@link EntryPoint}: {@code run_migration_chunks}, or the committing procedure of an older library;
+ * threads 1, the move's chunk size and {@code sleep_ms}) and a {@code RESET}. A
  * table with a tenant column and row-level security on has a run per tenant ({@code dml_utils_owner}'s boundary scan is
  * bound by the policy even where the admin session, the table's owner, is not). A table with no tenant column or with row
  * security off has one run, labelled by the move: a tenant setting would change nothing, and a run per tenant would
