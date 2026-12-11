@@ -91,21 +91,21 @@ def test_an_idle_worker_drains_without_a_join_timeout_and_restarts(
         thread = worker._thread
         assert thread is not None
         real_join = thread.join
-        parked_when_the_bounded_join_lapsed: list[bool] = []
+        joins: list[tuple[float | None, bool]] = []  # (timeout, side parked at the call)
 
         def join(timeout: float | None = None) -> None:
-            real_join(timeout)
-            # The park ends only after the drain's first join has lapsed on a live thread: the
-            # drain is then provably waiting on the park, not racing it.
-            if thread.is_alive() and not store.release.is_set():
-                parked_when_the_bounded_join_lapsed.append(worker._tuple_side.parked)
+            joins.append((timeout, worker._tuple_side.parked))
+            # Only the park-length join, which production starts after it has read ``parked``
+            # on a thread still alive, ends the park: the drain is provably waiting on it.
+            if len(joins) == 2:
                 store.release.set()
+            real_join(timeout)
 
         thread.join = join  # type: ignore[method-assign]
 
         drain_worker(tmp_path / "unused.db", timeout=5.0, poll_interval=0.02)
 
-        assert parked_when_the_bounded_join_lapsed == [True], "the first join must lapse on a parked thread"
+        assert joins == [(0.05, True), (1 + 5.0, True)], f"a bounded join, then the park-length join: {joins}"
         assert not thread.is_alive(), "the drain returns once the worker thread has exited"
         assert "drain_worker_thread_join_timeout" not in log.events, log.events
         assert worker._stopping == [], "nothing is left on record, so start() is not refused"

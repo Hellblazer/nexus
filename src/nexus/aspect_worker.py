@@ -545,7 +545,13 @@ class AspectExtractionWorker:
 
         The one place a worker thread is waited for: :meth:`stop` and ``drain_worker`` both call
         it, so a drain waits out a live park exactly as a stop does. A thread still alive stays on
-        record in ``_stopping``, so :meth:`start` refuses beside it."""
+        record in ``_stopping``, so :meth:`start` refuses beside it.
+
+        The stop event is set before the first join and ``claim_batch`` reads it before every slot,
+        so a thread mid-extraction exits after ``process()`` and cannot begin a park. The one thread
+        that can outlive the bounded join without being seen as parked is one that passed the
+        ``should_stop`` check just before the stop and stalled for longer than ``timeout`` before it
+        set ``parked``; the caller's timeout warning covers it."""
         with self._lock:
             if self._thread is not None:
                 self._stopping.append(self._thread)
@@ -1108,7 +1114,8 @@ def drain_worker(
          process.  A parked thread cannot be cancelled without losing a claim
          (RDR-235), so the join waits the park out: up to ``park_timeout_s`` + 5 s
          (30 s by default) more, on an idle worker.  That wait is not counted
-         against ``timeout``.
+         against ``timeout``.  A thread still alive after the park wait gets the
+         same warning and stays on the worker's record.
       4. On timeout: raise ``DrainTimeoutError`` so the operator is alerted
          to inspect claimed tasks.
 
@@ -1122,7 +1129,10 @@ def drain_worker(
             (approximately 4x median) provides adequate margin while
             still surfacing genuinely stuck workers within two minutes.
             Callers that know their workload is lighter may pass a smaller
-            value.
+            value.  It bounds the census poll only: the worker-thread join
+            that follows (2 s, plus the park wait of up to ``park_timeout_s`` + 5 s
+            for a parked thread) is outside it, and a thread that outlives the join
+            is warned about, not raised.
         poll_interval: Seconds between census checks (default 0.1).
         _locks_dir: Retained-and-ignored for signature stability.
 

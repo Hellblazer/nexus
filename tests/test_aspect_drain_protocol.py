@@ -107,6 +107,19 @@ def _aspects_live() -> int:
 # -- Shared fixtures ----------------------------------------------------------
 
 
+def _record_joins(thread: threading.Thread) -> list[float | None]:
+    """Wrap *thread*'s ``join``; the returned list gets the timeout of each call."""
+    real_join = thread.join
+    timeouts: list[float | None] = []
+
+    def join(timeout: float | None = None) -> None:
+        timeouts.append(timeout)
+        real_join(timeout)
+
+    thread.join = join  # type: ignore[method-assign]
+    return timeouts
+
+
 @pytest.fixture(autouse=True)
 def _reset_worker():
     """Tear down the worker singleton between tests."""
@@ -190,12 +203,14 @@ class TestServiceModeDrain:
         thread = threading.Thread(target=release.wait, args=(30,), daemon=True)
         thread.start()
         worker._thread = thread
+        joins = _record_joins(thread)
         monkeypatch.setattr(aspect_worker, "_worker", worker)
         ran = threading.Event()
         monkeypatch.setattr(worker, "_run_loop", ran.set)
         try:
             drain_worker(tmp_path / "unused.db", _locks_dir=locks_dir, timeout=1.0)
             assert worker._stopping == [thread], "the unjoined thread is on record"
+            assert joins == [aspect_worker._DRAIN_JOIN_S], f"not parked: one bounded join, no park wait: {joins}"
             worker.start()
             assert worker._thread is None and not ran.is_set(), "start() refuses beside it"
         finally:
@@ -745,6 +760,7 @@ class TestThreadJoinTimeoutWarning:
         slow_thread = threading.Thread(target=barrier.wait, args=(_HANG_GUARD_S,), daemon=True)
         slow_thread.start()
         worker._thread = slow_thread
+        joins = _record_joins(slow_thread)
         monkeypatch.setattr(worker_mod, "_worker", worker)
 
         # The aspects census is empty on this tenant, so drain_worker skips
@@ -756,9 +772,12 @@ class TestThreadJoinTimeoutWarning:
                 poll_interval=0.05,
                 _locks_dir=locks_dir,
             )
+            drain_joins = list(joins)  # before the cleanup's own join below
         finally:
             barrier.set()  # Let the hanging thread exit
             slow_thread.join(_HANG_GUARD_S)
+
+        assert drain_joins == [0.05], f"not parked: one bounded join, no park-length wait: {drain_joins}"
 
         # S-5: drain_worker must emit a warning event via structlog (routed
         # to stdout via ConsoleRenderer in the test environment).
