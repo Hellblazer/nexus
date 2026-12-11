@@ -53,10 +53,15 @@ export SMOKE_TMP
 # SIGINT and a bash caller stops too. It is set at top level because bash resets traps inside $(...).
 # Until perl has reset it (a few ms, more on a loaded host) the child ignores SIGINT, so for a call under
 # 2 s old, _bounded_stop repeats INT every 50 ms while the child lives (an older call gets the one INT, as a
-# terminal sends it), then after 2 s sends TERM, which the child never ignores, then waits. A SIGINT between
-# the fork and the pid being stored is held in _BOUNDED_INT and acted on once it is.
+# terminal sends it). Two seconds on it sends TERM, which the child never ignores, and two more KILL, to the
+# child and every process under it: timeout does not pass KILL on, so killing it alone would leave a command
+# that ignores INT and TERM running. Then it waits. A SIGINT between the fork and the pid being stored is
+# held in _BOUNDED_INT and acted on once it is.
 # Still deferred, as before: a Ctrl-C while a call runs inside $(...) (no trap is set there) is held until
-# the substitution ends, and a command that ignores INT and TERM runs to timeout's deadline.
+# the substitution ends.
+_bounded_tree() {
+  ps -A -o pid= -o ppid= | awk -v r="$1" '{ a[NR] = $1; p[$1] = $2 } END { s[r] = 1; do { c = 0; for (i = 1; i <= NR; i++) if (!(a[i] in s) && (p[a[i]] in s)) { s[a[i]] = 1; c = 1 } } while (c); for (k in s) print k }'
+}
 _bounded_stop() {
   local i=0 young=""
   [ $((SECONDS - ${_BOUNDED_T0:-0})) -lt 2 ] && young=1
@@ -67,7 +72,13 @@ _bounded_stop() {
     [ -z "$young" ] || kill -INT "$1" 2>/dev/null
     i=$((i + 1))
   done
-  kill -0 "$1" 2>/dev/null && kill -TERM "$1" 2>/dev/null
+  if kill -0 "$1" 2>/dev/null; then
+    kill -TERM "$1" 2>/dev/null
+    i=0
+    while [ "$i" -lt 40 ] && kill -0 "$1" 2>/dev/null; do sleep 0.05; i=$((i + 1)); done
+  fi
+  # shellcheck disable=SC2046
+  if kill -0 "$1" 2>/dev/null; then kill -KILL "$1" $(_bounded_tree "$1") 2>/dev/null; fi
   wait "$1" 2>/dev/null
   return 0
 }

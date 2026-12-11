@@ -57,31 +57,35 @@ pytestmark = pytest.mark.skipif(
     reason="the smoke scripts are bash and _bounded restores its signals with perl",
 )
 
-# uutils timeout: forward SIGINT to the command, wait for it, exit 2 (GNU re-raises the signal).
+# uutils timeout: forward the signal to the command, wait for it, exit 2 on SIGINT (GNU re-raises it) and
+# 143 on SIGTERM. Real uutils coreutils timeout 0.10.0 was checked on chas: a TERM sent to timeout is forwarded
+# and the command ends, rc 143 with the child gone, both without and with --foreground, the latter with an
+# INT-ignoring ``sh -c`` child. It does not pass KILL on, as no process can.
 _UUTILS_SHIM = """#!{python}
 import os, signal, subprocess, sys
 
 child = None
-early = False
+early = None
 
 
-def on_int(*_):
+def stop(signum, *_):
     global early
     if child is None:  # the command is being forked: stop it once it is known
-        early = True
+        early = signum
         return
-    child.send_signal(signal.SIGINT)
+    child.send_signal(signum)
     os.waitpid(child.pid, 0)  # not child.wait(): the interrupted wait holds its lock
-    os._exit(2)
+    os._exit(2 if signum == signal.SIGINT else 143)
 
 
-signal.signal(signal.SIGINT, on_int)
+signal.signal(signal.SIGINT, stop)
+signal.signal(signal.SIGTERM, stop)
 args = sys.argv[1:]
 if args[0] == "--foreground":
     args = args[1:]
 child = subprocess.Popen(args[1:])
 if early:
-    on_int()
+    stop(early)
 sys.exit(child.wait())
 """
 
@@ -103,7 +107,7 @@ os.execv(os.environ["REAL_PERL"], [os.environ["REAL_PERL"], *sys.argv[1:]])
 
 def _bounded_fn(script: str) -> str:
     # The functions and the top-level INT trap that follows them.
-    m = re.search(r"^(?:_bounded_stop|_bounded)\(\) \{\n.*?^trap [^\n]* INT\n", (SERVICE / script).read_text(), re.MULTILINE | re.DOTALL)
+    m = re.search(r"^(?:_bounded_tree|_bounded_stop|_bounded)\(\) \{\n.*?^trap [^\n]* INT\n", (SERVICE / script).read_text(), re.MULTILINE | re.DOTALL)
     assert m, f"{script} defines no _bounded followed by its INT trap"
     return m.group(0)
 
@@ -229,13 +233,20 @@ def _sleeper(tmp_path: Path) -> Path:
     return link
 
 
-def _run_ctrl_c(fn: str, env: dict[str, str], delivery: str, bash: str, tmp_path: Path, *, on: str = "ready") -> None:
+def _run_ctrl_c(
+    fn: str, env: dict[str, str], delivery: str, bash: str, tmp_path: Path, *, on: str = "ready", deaf: bool = False, old_call: bool = False
+) -> None:
     # SIGINT at its default in the child: a run started with & from a script inherits it ignored.
     # The script runs under a bash caller: it must die by SIGINT, not exit 130, or the caller carries on.
     # The signal goes out on the line *on* (``ready <pid>`` from the bounded command, or ``starting`` from
     # the slow perl), not after a guessed delay.
+    # deaf: the command ignores INT and TERM, so only KILL stops it. old_call: the call counts as 1000 s old
+    # (a DEBUG trap sets SECONDS once the pid is stored), so the trap sends one INT, as it does for a call
+    # that has been running for a while.
     sleeper = _sleeper(tmp_path)
-    inner = fn + f"trap 'echo cleaned' EXIT\necho script=$$\n_bounded 60 sh -c 'echo ready $$; exec {sleeper} 60'\necho after"
+    ignore = 'trap "" INT TERM; ' if deaf else ""
+    age = "set -T\ntrap 'case \"$BASH_COMMAND\" in _BOUNDED_PID=*) trap - DEBUG; SECONDS=1000;; esac' DEBUG\n" if old_call else ""
+    inner = fn + f"trap 'echo cleaned' EXIT\necho script=$$\n{age}_bounded 60 sh -c '{ignore}echo ready $$; exec {sleeper} 60'\necho after"
     proc, lines, seen, reader = _start(bash, inner, env, on)
     try:
         assert seen.wait(timeout=30) and any(line.startswith(on) for line in lines), f"the script never printed {on}: {lines!r}"
@@ -276,6 +287,30 @@ def test_a_sigint_while_perl_still_ignores_it_stops_the_script_and_its_bounded_c
     becomes the real one. A trap that sends one INT and waits never frees the script."""
     env = _with_slow_perl(_env(flavour, tmp_path), tmp_path, ints)
     _run_ctrl_c(_bounded_fn(script), env, delivery, bash, tmp_path, on="starting")
+
+
+def _deaf_cases() -> list:
+    """Every script once, young and with the PATH timeout; the full flavour, age and delivery cross on one script
+    (the four copies are one text). Each case takes about 4 s: 2 s of INT, 2 s of TERM, then KILL."""
+    cases = [(script, "path", "young", delivery) for script in SCRIPTS for delivery in ("group", "lone")]
+    cases += [
+        ("native-smoke.sh", flavour, age, delivery)
+        for flavour in ("path", "uutils", "bare")
+        for age in ("young", "old")
+        for delivery in ("group", "lone")
+        if (flavour, age) != ("path", "young")
+    ]
+    return [pytest.param(*c, id="-".join(c)) for c in cases]
+
+
+@pytest.mark.parametrize("bash", BASHES)
+@pytest.mark.parametrize("script, flavour, age, delivery", _deaf_cases())
+def test_a_command_that_ignores_int_and_term_is_killed_and_not_left_running(
+    script: str, flavour: str, age: str, delivery: str, bash: str, tmp_path: Path
+) -> None:
+    """KILL goes to the child and every process under it. KILL to timeout alone would leave the command running:
+    timeout does not pass it on."""
+    _run_ctrl_c(_bounded_fn(script), _env(flavour, tmp_path), delivery, bash, tmp_path, deaf=True, old_call=age == "old")
 
 
 @pytest.mark.parametrize("bash", BASHES)
