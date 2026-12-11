@@ -38,6 +38,8 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+import pytest
+
 from nexus.tables.load import load_packaged_table
 
 _REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -99,6 +101,8 @@ def test_post_mortem_dir_exists() -> None:
     assert _PM_DIR.is_dir(), f"missing post-mortem dir: {_PM_DIR}"
 
 
+@pytest.mark.lint
+@pytest.mark.class_a
 def test_closed_rdrs_have_post_mortems() -> None:
     """Every status:closed RDR has a post-mortem, modulo the grandfather list."""
     pm_ids = _post_mortem_ids()

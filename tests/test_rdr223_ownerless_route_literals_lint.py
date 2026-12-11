@@ -173,6 +173,7 @@ def _scan(repo: Path = REPO, me: Path = Path(__file__)) -> dict[str, int]:
     return found
 
 
+@pytest.mark.class_a
 def test_every_reference_to_an_ownerless_route_is_allowlisted_with_a_reason() -> None:
     found = _scan()
     offenders = sorted(set(found) - set(_ALLOWED))

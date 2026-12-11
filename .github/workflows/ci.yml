@@ -1649,6 +1649,11 @@ jobs:
             --require "tests/test_cli_runner_output_invariant::test_no_json_loads_on_result_output=1" \
             --require "tests/test_tmp_root::TestChildEnvWithTmpdir::test_every_tmpdir_override_in_the_tests_goes_through_the_helper_or_is_exempt_with_a_reason=1" \
             --require "tests/test_z0o2p24_client_version_header::test_every_http_call_site_is_a_sender_or_a_named_non_sender=1" \
+            --require "tests/test_release_artifact_verb_rot::test_no_release_artifact_names_a_dead_verb=1" \
+            --require "tests/test_docling_residual_lint::test_docling_is_named_only_where_the_allow_list_says=1" \
+            --require "tests/test_rdr223_ownerless_route_literals_lint::test_every_reference_to_an_ownerless_route_is_allowlisted_with_a_reason=1" \
+            --require "tests/test_workflow_run_pipefail_lint::test_every_piping_run_block_sets_pipefail=1" \
+            --require "tests/test_rdr_close_tripwire::test_closed_rdrs_have_post_mortems=1" \
             --require "tests/db/test_fake_engine_constraint_parity::test_the_engine_holds_no_constraint_a_fake_ledger_does_not_name=1" \
             --require "tests/db/test_fake_engine_constraint_parity::test_the_scan_read_the_changelogs_and_every_ledger_table_has_constraints=1" \
             --require "tests/db/test_fake_engine_constraint_parity::test_no_statement_on_a_ledger_table_is_in_a_shape_the_scan_cannot_read=1" \
