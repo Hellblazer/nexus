@@ -42,17 +42,28 @@ export SMOKE_TMP
 # nexus-ub4ge: bounded docker and psql calls. GNU timeout on Linux runners; gtimeout from
 # Homebrew coreutils on a Mac; neither on a vanilla Mac, where the call runs unbounded as before.
 # --foreground keeps the command in the shell's process group, so a terminal's Ctrl-C reaches it (nexus-rc4pz).
-# The INT trap below then stops the script: uutils timeout (coreutils 0.8.0 on chas) exits 2 on SIGINT
-# where GNU re-raises it, and bash goes on unless its child died by the signal. The trap re-raises, so
-# the script dies by SIGINT and a bash caller stops too; it is set at top level because bash resets
-# traps inside $(...).
+# The command runs in the background and the shell waits for it: bash holds a trap until a foreground
+# command returns, so a SIGINT that reached the shell alone (just before the command forked, or sent to
+# the shell only) waited out the command, up to 600 s. `wait` returns at once on a trapped signal.
+# A background command of a non-interactive bash starts with SIGINT and SIGQUIT ignored, and bash 3.2
+# (a Mac's /bin/bash) cannot undo that with trap, so perl restores them before the exec; without perl
+# the command runs in the foreground, as before. The INT trap stops the command (the timeout forwards
+# the signal), then re-raises on the script: uutils timeout (coreutils 0.8.0 on chas) exits 2 on SIGINT
+# where GNU re-raises it, and bash goes on unless its child died by the signal, so the script dies by
+# SIGINT and a bash caller stops too. It is set at top level because bash resets traps inside $(...).
 _bounded() {
   local secs="$1"; shift
-  if command -v timeout >/dev/null 2>&1; then timeout --foreground "$secs" "$@"
-  elif command -v gtimeout >/dev/null 2>&1; then gtimeout --foreground "$secs" "$@"
-  else "$@"; fi
+  if command -v timeout >/dev/null 2>&1; then set -- timeout --foreground "$secs" "$@"
+  elif command -v gtimeout >/dev/null 2>&1; then set -- gtimeout --foreground "$secs" "$@"; fi
+  command -v perl >/dev/null 2>&1 || { "$@"; return; }
+  PERL_BADLANG=0 perl -e '$SIG{INT} = $SIG{QUIT} = "DEFAULT"; exec {$ARGV[0]} @ARGV; print STDERR "$ARGV[0]: $!\n"; exit 127' -- "$@" <&0 &
+  _BOUNDED_PID=$!
+  wait "$_BOUNDED_PID"
+  local rc=$?
+  _BOUNDED_PID=""
+  return "$rc"
 }
-trap 'trap - INT; kill -INT $$' INT
+trap 'trap - INT; [ -n "${_BOUNDED_PID:-}" ] && { kill -INT "$_BOUNDED_PID" 2>/dev/null; wait "$_BOUNDED_PID" 2>/dev/null; }; kill -INT $$' INT
 
 # nexus-rc4pz: every port here comes from a probe that binds port 0 and closes the socket, so another
 # process can take the port before the engine or docker binds it. names_a_taken_port <file>: the file

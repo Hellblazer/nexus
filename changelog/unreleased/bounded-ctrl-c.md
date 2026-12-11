@@ -1,0 +1,3 @@
+### Fixed
+
+- **A Ctrl-C at the start of a native smoke run stops it at once.** `service/native-smoke.sh`, `native-boot-shapes-smoke.sh`, `linux-native-verify.sh` and `trace-native.sh` ran each bounded Docker or probe call in the foreground, and bash holds a trap until a foreground command returns. A SIGINT that reached the shell just before a call forked was held until the call ended, up to 600 s for `docker run`. The call now runs in the background and the shell waits for it, so the trap fires at once, stops the call, runs the cleanup and ends the script by SIGINT. Perl restores the call's SIGINT and SIGQUIT, which a background command of a non-interactive bash starts with ignored; without perl the call runs in the foreground as before.
