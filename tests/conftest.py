@@ -162,10 +162,9 @@ def pytest_configure(config):
         level_str = (config.getoption("log_level") or "WARNING").upper()
     except (ValueError, AttributeError):
         level_str = "WARNING"
-    level = getattr(logging, level_str, logging.WARNING)
-    structlog.configure(
-        wrapper_class=structlog.make_filtering_bound_logger(level),
-    )
+    from tests._suite_structlog import configure_suite_structlog  # noqa: PLC0415 — configure-time only
+
+    configure_suite_structlog(getattr(logging, level_str, logging.WARNING))
 
 
 # nexus-nifd: prefixes that the indexer's repo cache uses for

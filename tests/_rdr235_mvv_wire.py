@@ -26,9 +26,10 @@ def plain_tracebacks() -> None:
     """Render logged exceptions as plain text for the rest of this test (conftest's autouse
     ``_restore_structlog_after_test`` puts the suite's config back).
 
-    A mitigation, not a cure. The suite's default structlog renderer draws every ``exc_info`` as a rich
-    traceback with each frame's locals, the heaviest allocation burst inside any of the journey's claim
-    windows (measured for nexus-bpikw, 2026-11-17: 30-50 ms idle, up to 0.5 s on a loaded chas lab-m grant; plain text, a few ms). CI run 44056253456
+    The suite renders plain text by default since CI run 48769514746 (``tests/_suite_structlog.py``);
+    this call keeps the journey plain if that default changes. The rich traceback with each frame's
+    locals was the heaviest allocation burst inside any of the journey's claim windows (measured for
+    nexus-bpikw, 2026-11-17: 30-50 ms idle, up to 0.5 s on a loaded chas lab-m grant; plain text, a few ms). CI run 44056253456
     lapsed document 7's claim during such a render: for about 3 s neither the worker nor the renewer
     logged or sent anything, a pause of the process inferred from the log, and the renew and then the nack answered ClaimNotFound. What paused the process (a
     GC pass, a cgroup or host stall) is not identified; ``PauseWatch`` reports it next time. Production
@@ -36,15 +37,9 @@ def plain_tracebacks() -> None:
     """
     import structlog  # noqa: PLC0415 — test-local
 
-    procs = structlog.get_config()["processors"]
-    swapped = [
-        structlog.dev.ConsoleRenderer(exception_formatter=structlog.dev.plain_traceback)
-        if isinstance(p, structlog.dev.ConsoleRenderer) else p
-        for p in procs
-    ]
-    replaced = sum(isinstance(p, structlog.dev.ConsoleRenderer) for p in procs)
-    assert replaced >= 1, f"no ConsoleRenderer to make plain in the suite's structlog processors: {procs}"
-    structlog.configure(processors=swapped)
+    from tests._suite_structlog import plain_traceback_processors  # noqa: PLC0415 — test-local
+
+    structlog.configure(processors=plain_traceback_processors(structlog.get_config()["processors"]))
 
 
 class PauseWatch:

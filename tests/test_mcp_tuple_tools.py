@@ -378,6 +378,49 @@ class TestTupleInAckNack:
         plain_msg = tuple_ack(claim["claim_id"], claimant)
         assert "Acked" in plain_msg
 
+    def test_the_refused_acks_logged_error_draws_no_rich_traceback_while_the_claim_is_held(
+        self, t2_service_env, monkeypatch,
+    ) -> None:
+        """CI run 48769514746 failed the test above on its plain ack: the engine
+        answered the refused ack in 6 ms and saw the plain ack 30.15 s later, past
+        the 30 s lease, with no other request on the tenant between them. The
+        client stalled while ``_mcp_tool_error`` logged the refusal, and the suite
+        then drew every logged exception as a rich traceback with frame locals.
+
+        The stall is stood in for, not slept: if the rich formatter runs while the
+        claim is held, it nacks the claim, which is what a render that outlasts the
+        lease does to it, and the plain ack answers ClaimNotFound as it did on CI.
+        Rendered as plain text, as ``tests/_suite_structlog.py`` sets the suite up,
+        the refusal never reaches that formatter and the plain ack goes through."""
+        import structlog  # noqa: PLC0415 — test-local
+
+        addr = _uniq("addr")
+        tuple_out(f"mailbox/{addr}", {"to": addr}, {"from": "sender-e"}, "still-here", nonce=_uniq("nonce"))
+        claimant = _uniq("claimant")
+        claim = tuple_in(f"mailbox/{addr}", {"to": addr}, claimant=claimant, lease_s=30)
+        assert claim is not None
+
+        rich_renders: list[str] = []
+        rich_call = structlog.dev.RichTracebackFormatter.__call__
+
+        def _render_outlasting_the_lease(formatter, sio, exc_info) -> None:
+            rich_renders.append(type(exc_info[1]).__name__)
+            if len(rich_renders) == 1:
+                assert tuple_nack(claim["claim_id"], claimant).startswith("Nacked")
+            rich_call(formatter, sio, exc_info)
+
+        monkeypatch.setattr(structlog.dev.RichTracebackFormatter, "__call__", _render_outlasting_the_lease)
+
+        session_id = _uniq("session")
+        msg = tuple_ack(
+            claim["claim_id"], claimant,
+            reply={"subspace": f"lock/{session_id}", "keys": {"resource": session_id}},
+        )
+        assert "Error" in msg
+        plain_msg = tuple_ack(claim["claim_id"], claimant)
+        assert "Acked" in plain_msg, f"rich renders inside the claim: {rich_renders}; plain ack: {plain_msg}"
+        assert rich_renders == []
+
     @pytest.mark.parametrize(
         ("reply", "refusal"),
         [
