@@ -42,6 +42,7 @@ import pytest
 from tests._child_process import (
     kill_group,
     kill_if_identity,
+    pid_alive,
     popen_in_group,
     signal_group,
     terminal_signals_default,
@@ -226,11 +227,35 @@ def _cleanup(proc: subprocess.Popen, sleeper: Path) -> None:
         proc.stdout.close()
 
 
+# The bounded command. A script, not a link to sleep(1): a multicall coreutils (uutils on Ubuntu) refuses to run
+# under a name that is not one of its utilities, so a link made the "command" exit at once and the test pass
+# without testing anything. The script's command line names a path only this test has. It says it is running,
+# with its pid and whether INT and TERM reach it, then sleeps; it keeps whatever disposition it inherited.
+_SLEEPER = """#!{perl}
+$| = 1;
+sub state {{ return (($SIG{{$_[0]}} // "") eq "IGNORE") ? "ignored" : "default"; }}
+printf "ready %d int=%s term=%s\\n", $$, state("INT"), state("TERM");
+sleep $ARGV[0];
+"""
+
+
 def _sleeper(tmp_path: Path) -> Path:
-    # The sleep is reached through a link under tmp_path, so its command line names a path only this test has.
-    link = tmp_path / "bounded-sleep"
-    link.symlink_to(shutil.which("sleep") or "sleep")
-    return link
+    script = tmp_path / "bounded-sleep"
+    perl = shutil.which("perl")
+    assert perl, "no perl for the bounded command"
+    script.write_text(_SLEEPER.format(perl=perl))
+    script.chmod(0o755)
+    return script
+
+
+def _assert_running(lines: list[str], *, deaf: bool) -> None:
+    """The bounded command was alive, and as deaf as the test says, when the signal went out. Without this a
+    command that died at once would let every assertion after the signal pass."""
+    ready = next(line for line in lines if line.startswith("ready ")).split()
+    pid = int(ready[1])
+    assert pid_alive(pid), f"the bounded command (pid {pid}) was not running when the signal went out: {lines!r}"
+    expected = ["int=ignored", "term=ignored"] if deaf else ["int=default", "term=default"]
+    assert ready[2:] == expected, f"the bounded command sees its signals as {ready[2:]}, not {expected}"
 
 
 def _run_ctrl_c(
@@ -238,7 +263,7 @@ def _run_ctrl_c(
 ) -> None:
     # SIGINT at its default in the child: a run started with & from a script inherits it ignored.
     # The script runs under a bash caller: it must die by SIGINT, not exit 130, or the caller carries on.
-    # The signal goes out on the line *on* (``ready <pid>`` from the bounded command, or ``starting`` from
+    # The signal goes out on the line *on* (``ready <pid> ...`` from the bounded command, or ``starting`` from
     # the slow perl), not after a guessed delay.
     # deaf: the command ignores INT and TERM, so only KILL stops it. old_call: the call counts as 1000 s old
     # (a DEBUG trap sets SECONDS once the pid is stored), so the trap sends one INT, as it does for a call
@@ -246,11 +271,14 @@ def _run_ctrl_c(
     sleeper = _sleeper(tmp_path)
     ignore = 'trap "" INT TERM; ' if deaf else ""
     age = "set -T\ntrap 'case \"$BASH_COMMAND\" in _BOUNDED_PID=*) trap - DEBUG; SECONDS=1000;; esac' DEBUG\n" if old_call else ""
-    inner = fn + f"trap 'echo cleaned' EXIT\necho script=$$\n{age}_bounded 60 sh -c '{ignore}echo ready $$; exec {sleeper} 60'\necho after"
+    inner = fn + f"trap 'echo cleaned' EXIT\necho script=$$\n{age}_bounded 60 sh -c '{ignore}exec {sleeper} 60'\necho after"
     proc, lines, seen, reader = _start(bash, inner, env, on)
     try:
         assert seen.wait(timeout=30) and any(line.startswith(on) for line in lines), f"the script never printed {on}: {lines!r}"
         script_pid = _field(lines, "script=", "=")
+        if on == "ready":
+            _assert_running(lines, deaf=deaf)
+        assert proc.poll() is None, f"the script ended before the signal: {lines!r}"
         if delivery == "group":
             signal_group(proc, signal.SIGINT)
         else:  # the shells, and not the command or its timeout
