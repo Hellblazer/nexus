@@ -79,11 +79,14 @@ ALLOWED_LINES: dict[str, str] = {
 NEVER_ALLOWED = ("src/nexus/pdf_extractor.py",)
 
 
-def _files_naming_docling() -> list[str]:
-    """Tracked and untracked files that name docling, less the lines :data:`ALLOWED_LINES` lets through."""
+def _files_naming_docling(repo: Path = REPO) -> list[str]:
+    """Tracked and untracked, non-ignored files that name docling, less the lines :data:`ALLOWED_LINES` lets through.
+
+    ``--exclude-standard`` keeps gitignored files (build logs, status files) out; an untracked file that is not ignored
+    is still a finding."""
     result = subprocess.run(
-        ["git", "grep", "-inI", "--untracked", "docling"],
-        cwd=REPO, capture_output=True, text=True, timeout=120,
+        ["git", "grep", "-inI", "--untracked", "--exclude-standard", "docling"],
+        cwd=repo, capture_output=True, text=True, timeout=120,
     )
     assert result.returncode in (0, 1), result.stderr
     return _paths_naming_docling(result.stdout)
@@ -150,3 +153,16 @@ def test_a_workflow_is_allowed_only_on_the_line_that_names_this_sweep() -> None:
     assert _paths_naming_docling(f"{floor}\n{stray}") == [ci], "a second docling line in the workflow is a finding again"
     assert _paths_naming_docling(stray.replace(ci, "scripts/other.sh")) == ["scripts/other.sh"]
     assert ci not in ALLOWED and not _is_allowed(ci), "the workflow is not allowed whole"
+
+
+def test_an_ignored_file_naming_docling_is_no_finding_and_an_untracked_one_is(tmp_path: Path) -> None:
+    def run(*args: str) -> None:
+        subprocess.run(["git", *args], cwd=tmp_path, check=True, capture_output=True, timeout=60)
+
+    run("init", "-q")
+    (tmp_path / ".gitignore").write_text("build.log\n", encoding="utf-8")
+    (tmp_path / "build.log").write_text("installing docling\n", encoding="utf-8")
+    run("add", ".gitignore")
+    assert _files_naming_docling(tmp_path) == [], "a gitignored file is not read"
+    (tmp_path / "scratch.txt").write_text("docling\n", encoding="utf-8")
+    assert _files_naming_docling(tmp_path) == ["scratch.txt"], "an untracked, non-ignored file is still a finding"
