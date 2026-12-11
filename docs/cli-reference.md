@@ -3937,7 +3937,7 @@ nx doc cite "claim" --against knowledge__corpus --limit 10 --min-similarity 0.25
 Exit codes:
 - `0` — cite emitted; in JSON mode, `threshold_met=true`
 - `1` — top distance above `--min-similarity`; stderr warning, stdout empty (markdown); JSON still returns candidates
-- `2` — empty `chash_index` (run `nx upgrade` — the ladder heals the manifest), empty collection, or unknown collection
+- `2` — the store holds no chunks (index content first with `nx index`), the collection has no indexed content, or the resolver cannot open
 
 ---
 
@@ -4678,8 +4678,9 @@ nx answer-plan reseed [--force] [--insert-only]
 Re-runs the four-tier plan-library seed loader. **Reconciles by default**
 (nexus-f1mbo): each shipped template is compared against its stored row and
 the row is rewritten when they differ, and any missing template is inserted.
-A rewritten row is re-created, so its match/use counters reset — correct,
-since those counters described the superseded text. Rows tagged grown/ad-hoc
+A row whose description changed is re-created, so its match/use counters reset —
+correct, since those counters described the superseded text. A row whose
+description is unchanged is rewritten in place and keeps its counters. Rows tagged grown/ad-hoc
 are never rewritten, and library rows with no template on disk are left
 alone; both cases are reported rather than acted on.
 
