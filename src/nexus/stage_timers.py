@@ -28,7 +28,7 @@ from __future__ import annotations
 
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 
@@ -58,6 +58,13 @@ class StageTimers:
     hooks_s: float = 0.0
     retry_s: float = 0.0
 
+    # Time source for the stage measurement. ``None`` means ``time.monotonic``,
+    # looked up when a stage runs (so a patched ``time`` module is seen); a test
+    # passes a fake clock and advances it by hand instead of sleeping.
+    clock: Callable[[], float] | None = field(
+        default=None, kw_only=True, repr=False, compare=False,
+    )
+
     # Constructed by __post_init__ so the lock does not leak into the
     # auto-generated __eq__ / __repr__. Pydantic-free: pure dataclass.
     _lock: threading.Lock = field(
@@ -79,11 +86,12 @@ class StageTimers:
         from nexus.retry import get_retry_stats  # noqa: PLC0415 — deferred local import — avoids import-time cost / circular deps
 
         pre = get_retry_stats()["total_seconds"]
-        t0 = time.monotonic()
+        now = self.clock if self.clock is not None else time.monotonic
+        t0 = now()
         try:
             yield
         finally:
-            elapsed = time.monotonic() - t0
+            elapsed = now() - t0
             retry_delta = max(
                 0.0, get_retry_stats()["total_seconds"] - pre,
             )

@@ -18,6 +18,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -481,14 +482,33 @@ def _assert_ctrl_c_stops(fn: str, env: dict[str, str]) -> None:
     # SIGINT at its default in the child: a run started with & from a script inherits it ignored.
     # The script runs under a bash caller, as mac-signed-binary-gate.sh runs native-smoke.sh: the script
     # must die by SIGINT, not exit 130, or the caller carries on.
-    inner = fn + "trap 'echo cleaned' EXIT\n_bounded 60 sleep 60\necho after"
+    # The bounded command itself prints ``ready`` once it runs, and the signal goes out on that line, not
+    # after a guessed delay. It cannot be the script: a SIGINT that reaches the group before the command has
+    # started is taken by bash alone, which defers its INT trap until the command it then starts returns,
+    # so the command runs its full 60 s (measured: ``echo ready`` in the script, then SIGINT, hung to the
+    # timeout). By the time the command prints, the script's traps are set and timeout has installed its own.
+    inner = fn + "trap 'echo cleaned' EXIT\n_bounded 60 sh -c 'echo ready; exec sleep 60'\necho after"
     with terminal_signals_default():
         proc = popen_in_group(["bash", "-c", 'bash -c "$1"\necho caller-continues', "caller", inner], stdout=subprocess.PIPE, text=True, env=env)
+    lines: list[str] = []
+    ready = threading.Event()
+
+    def read_stdout() -> None:
+        assert proc.stdout is not None
+        for line in proc.stdout:
+            lines.append(line)
+            if line.strip() == "ready":
+                ready.set()
+
+    reader = threading.Thread(target=read_stdout, daemon=True)
+    reader.start()
     try:
-        time.sleep(0.5)
+        assert ready.wait(timeout=30), f"the script never printed ready: {lines!r}"
         t0 = time.monotonic()
         signal_group(proc, signal.SIGINT)
-        stdout, _ = proc.communicate(timeout=20)
+        proc.wait(timeout=20)
+        reader.join(timeout=20)
+        stdout = "".join(lines)
         assert time.monotonic() - t0 < 10 and "after" not in stdout, "Ctrl-C did not reach the bounded command"
         assert "cleaned" in stdout, "the EXIT cleanup did not run"
         assert "caller-continues" not in stdout and proc.returncode == -signal.SIGINT, (proc.returncode, stdout)
