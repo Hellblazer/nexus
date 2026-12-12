@@ -1,0 +1,3 @@
+### Fixed
+
+- **The 2-week check review (`scripts/check_review.py record`) now reads job logs through gh 2.102 and later.** gh 2.102 refuses a job-log response unless it is given `--allow-escape-sequences`, so every numeric row of the 2026-12-12 review record (storage-touch and the other value lines) came out empty. The log fetch passes the flag when `gh api --help` lists it, probed once per run, and an older gh that rejects the flag is called without it. A job log that cannot be read for any reason other than a 404 (an expired or skipped job) is now a finding in the record, with the count and the first error, as well as a count in the fetch summary. The gh call moved to `scripts/_check_review_gh.py` to keep `check_review.py` under its size cap.
