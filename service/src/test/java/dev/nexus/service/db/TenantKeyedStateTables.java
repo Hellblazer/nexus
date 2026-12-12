@@ -279,6 +279,8 @@ final class TenantKeyedStateTables {
         notKeyed.put("DmlUtilsInstaller.status", "the latest data-move library install outcome (nexus-f3yqd.2.11): one "
             + "last-result slot for the engine's one database, written by the boot migration and read by the move worker; "
             + "it holds no tenant's data");
+        notKeyed.put("DmlUtilsInstaller.Library.schemas", "the schema names one vendored library installs into (nexus-azcro), "
+            + "fixed in the LIBRARIES constant; no tenant's data and nothing cached");
         notKeyed.put("ChashConstraintValidator.knownTenants", "a supplier of the known tenant names (TokenStore#"
             + "listKnownTenants), read on the failure path of a VALIDATE; it caches nothing");
         notKeyed.put("ChashConstraintValidator.TENANT_COUNT_BUDGET_PROPERTY", CONSTANT);

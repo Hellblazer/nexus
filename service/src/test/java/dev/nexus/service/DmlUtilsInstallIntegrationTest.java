@@ -25,8 +25,11 @@ import org.testcontainers.containers.PostgreSQLContainer;
 
 import java.sql.Connection;
 import java.sql.DriverManager;
+import java.time.OffsetDateTime;
 import java.util.List;
+import java.util.Map;
 import java.util.Properties;
+import java.util.TreeMap;
 import java.util.concurrent.TimeUnit;
 
 /**
@@ -79,9 +82,12 @@ class DmlUtilsInstallIntegrationTest {
         if (pg != null) pg.stop();
     }
 
-    /** Extension and roles in place, library schemas and tracking tables gone, the {@code liquibase} schema re-made empty. */
+    /** Extension and roles in place, library schemas (retired ones too) and tracking tables gone, the {@code liquibase} schema re-made empty. */
     @BeforeEach
     void reset() throws Exception {
+        for (String retired : retiredSchemas()) {   // an earlier scenario's retirement (nexus-azcro); its tracking tables go with the liquibase schema
+            ctx().dropSchema(DSL.name(retired)).cascade().execute();
+        }
         DmlUtilsTestFixtures.uninstallDmlUtils(su);
         PgContainerHelper.createDataMoveExtensions(su);
         DmlUtilsTestFixtures.bootstrapDmlUtils(su);
@@ -201,6 +207,149 @@ class DmlUtilsInstallIntegrationTest {
 
     private boolean libraryObjectsPresent() {
         return schemaExists("dml_utils") || schemaExists("ddl_utils");
+    }
+
+    // ── nexus-azcro: an install of the 9196f4b baseline ──────────────────────────────────────────────────────
+
+    private static final String RETIRED = DmlUtilsOldBaseline.RETIRED_SUFFIX;
+    private static final List<String> DML_SCHEMAS = List.of("dml_utils", "dml_utils_lib", "dml_utils_data");
+    private static final List<String> DML_TRACKING = List.of("dml_utils_databasechangelog", "dml_utils_databasechangeloglock");
+
+    private void installOldBaseline() throws Exception {
+        DmlUtilsOldBaseline.install(pg.getJdbcUrl(), ADMIN, ADMIN_PASSWORD);
+    }
+
+    private List<String> tablesIn(String schema) {
+        return ctx().select(DSL.field(DSL.name("tablename"), String.class)).from(table("pg_catalog", "pg_tables"))
+            .where(DSL.field(DSL.name("schemaname"), String.class).eq(schema)).orderBy(DSL.field(DSL.name("tablename")))
+            .fetch(0, String.class);
+    }
+
+    /** Row counts of every table of the dml_utils schemas and of dml_utils' two tracking tables, under {@code suffix} on every name. */
+    private Map<String, Integer> counts(String suffix) {
+        Map<String, Integer> out = new TreeMap<>();
+        for (String schema : DML_SCHEMAS) {
+            for (String t : tablesIn(schema + suffix)) {
+                out.put(schema + "." + t, rows(schema + suffix, t));
+            }
+        }
+        for (String t : DML_TRACKING) {
+            if (tableExists("liquibase", t + suffix)) {
+                out.put("liquibase." + t, rows("liquibase", t + suffix));
+            }
+        }
+        return out;
+    }
+
+    private List<String> retiredSchemas() {
+        return ctx().select(DSL.field(DSL.name("nspname"), String.class)).from(table("pg_catalog", "pg_namespace"))
+            .where(DSL.field(DSL.name("nspname"), String.class).endsWith(RETIRED)).orderBy(DSL.field(DSL.name("nspname")))
+            .fetch(0, String.class);
+    }
+
+    private List<String> retiredTrackingTables() {
+        return ctx().select(DSL.field(DSL.name("tablename"), String.class)).from(table("pg_catalog", "pg_tables"))
+            .where(DSL.field(DSL.name("schemaname"), String.class).eq("liquibase"))
+            .and(DSL.field(DSL.name("tablename"), String.class).endsWith(RETIRED))
+            .orderBy(DSL.field(DSL.name("tablename"))).fetch(0, String.class);
+    }
+
+    /** A tracking table's rows, as {@link #trackingRows}, by the table's own name. */
+    private List<String> trackingRowsOf(String tableName) {
+        return ctx().select(CHANGESET_ID, FILENAME, ORDER_EXECUTED, DSL.field(DSL.name("exectype"), String.class))
+            .from(table("liquibase", tableName)).orderBy(ORDER_EXECUTED)
+            .fetch(r -> r.value1() + "|" + r.value2() + "|" + r.value3() + "|" + r.value4());
+    }
+
+    private List<String> constraintsOf(String liquibaseTable) {
+        var c = table("pg_catalog", "pg_constraint").as("c");
+        var t = table("pg_catalog", "pg_class").as("t");
+        var n = table("pg_catalog", "pg_namespace").as("n");
+        return ctx().select(DSL.field(DSL.name("c", "conname"), String.class)).from(c).join(t)
+            .on(DSL.field(DSL.name("t", "oid")).eq(DSL.field(DSL.name("c", "conrelid")))).join(n)
+            .on(DSL.field(DSL.name("n", "oid")).eq(DSL.field(DSL.name("t", "relnamespace"))))
+            .where(DSL.field(DSL.name("n", "nspname"), String.class).eq("liquibase"))
+            .and(DSL.field(DSL.name("t", "relname"), String.class).eq(liquibaseTable)).fetch(0, String.class);
+    }
+
+    /** Nexus's own tracking rows, as {@code id|md5sum}: what a library retirement must not touch. */
+    private List<String> nexusTracking() {
+        return ctx().select(CHANGESET_ID, DSL.field(DSL.name("md5sum"), String.class)).from(table("public", "databasechangelog"))
+            .orderBy(ORDER_EXECUTED, CHANGESET_ID).fetch(r -> r.value1() + "|" + r.value2());
+    }
+
+    /** {@code pg_proc.prokind} of the one routine {@code schema.name} ('p' procedure, 'f' function), or null when there is none. */
+    private String routineKind(String schema, String name) {
+        var p = table("pg_catalog", "pg_proc").as("p");
+        var n = table("pg_catalog", "pg_namespace").as("n");
+        return ctx().select(DSL.field(DSL.name("p", "prokind")).cast(String.class)).from(p).join(n)
+            .on(DSL.field(DSL.name("n", "oid")).eq(DSL.field(DSL.name("p", "pronamespace"))))
+            .where(DSL.field(DSL.name("n", "nspname"), String.class).eq(schema))
+            .and(DSL.field(DSL.name("p", "proname"), String.class).eq(name)).fetchOne(0, String.class);
+    }
+
+    private static final Table<?> RUN = table("dml_utils_data", "migration_run");
+    private static final Table<?> MOVES = table("nexus", "data_moves");
+    private static final Field<String> LABEL = DSL.field(DSL.name("label"), String.class);
+
+    private void insertRun(String label, boolean completed, boolean archived) {
+        DmlUtilsOldBaseline.insertRun(ctx(), label, completed, archived);
+    }
+
+    private void completeRun(String label) {
+        DmlUtilsOldBaseline.completeRun(ctx(), label);
+    }
+
+    private static String resource(String name) throws Exception {
+        try (var in = DmlUtilsInstallIntegrationTest.class.getResourceAsStream("/datamove/" + name)) {
+            return new String(in.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8).strip();
+        }
+    }
+
+    /** A registry row; open unless {@code state} says the move completed or failed. */
+    private void insertMove(String label, String state) throws Exception {
+        OffsetDateTime now = OffsetDateTime.now();
+        ctx().insertInto(MOVES)
+            .columns(LABEL, DSL.field(DSL.name("template"), String.class), DSL.field(DSL.name("driving_schema"), String.class),
+                DSL.field(DSL.name("driving_table"), String.class), DSL.field(DSL.name("chunk_size"), Integer.class),
+                DSL.field(DSL.name("sleep_ms"), Integer.class), DSL.field(DSL.name("statement_timeout_ms"), Integer.class),
+                DSL.field(DSL.name("verification"), String.class), DSL.field(DSL.name("changeset_id"), String.class),
+                DSL.field(DSL.name("completed_at"), OffsetDateTime.class), DSL.field(DSL.name("failed_at"), OffsetDateTime.class),
+                DSL.field(DSL.name("failure"), String.class))
+            .values(label, resource("stamp-template.sql"), "dm_test", "plain_rows", 100, 0, 1000, resource("verification.sql"),
+                "test-" + label, state.equals("completed") ? now : null, state.equals("failed") ? now : null,
+                state.equals("failed") ? "a permanent failure" : null)
+            .execute();
+    }
+
+    @org.junit.jupiter.api.AfterEach
+    void removeTestMoves() {
+        ctx().deleteFrom(MOVES).where(LABEL.startsWith("azcro-")).execute();
+    }
+
+    /** One boot over a database whose old install a live move holds: DEFERRED, serving, nothing renamed and no row added. */
+    private void assertDeferred(String reasonPart) {
+        List<String> trackingBefore = trackingRows("dml_utils");
+        DmlUtilsInstaller installer = boot(new DmlUtilsInstaller(true));
+        DmlUtilsInstaller.Status status = installer.status();
+        assertThat(status.state()).as("%s", status).isEqualTo(State.DEFERRED);
+        assertThat(status.reason()).contains(reasonPart);
+        assertThat(status.applied()).as("the old library serves moves").isTrue();
+        assertThat(status.blockedReason()).as("no move is blocked on a deferral").isEmpty();
+        assertThat(status.sessionRoleAfter()).isEqualTo(ADMIN);
+        assertThat(retiredSchemas()).as("nothing was renamed").isEmpty();
+        assertThat(retiredTrackingTables()).isEmpty();
+        assertThat(schemaExists("dml_utils")).isTrue();
+        assertThat(trackingRows("dml_utils")).as("the walk did not run").isEqualTo(trackingBefore);
+        assertThat(routineKind("dml_utils", "run_migration_chunks_committing")).as("the old entry point is still installed").isEqualTo("p");
+        assertThat(routineKind("dml_utils", "run_migration_chunks")).as("and it is not the new procedure").isNotEqualTo("p");
+    }
+
+    private void assertRetiredAndInstalled(DmlUtilsInstaller.Status status) {
+        assertThat(status).isEqualTo(new DmlUtilsInstaller.Status(State.APPLIED, null, ADMIN));
+        assertThat(retiredSchemas()).containsExactlyInAnyOrder("dml_utils_data" + RETIRED, "dml_utils_lib" + RETIRED, "dml_utils" + RETIRED);
+        assertThat(routineKind("dml_utils", "run_migration_chunks")).as("v1.26.0's entry point").isEqualTo("p");
+        assertThat(routineKind("dml_utils", "run_migration_chunks_committing")).isNull();
     }
 
     // ── the production order ────────────────────────────────────────────────────────────────────────────────
@@ -529,5 +678,271 @@ class DmlUtilsInstallIntegrationTest {
             .containsIgnoringCase("check sum").contains("001-create-schema"));
         assertThat(installer.status().sessionRoleAfter()).isEqualTo(ADMIN);
         assertThat(adminCurrentUser()).isEqualTo(ADMIN);
+    }
+
+    // ── nexus-azcro: an engine already on the 9196f4b baseline ──────────────────────────────────────────────────
+
+    /**
+     * The retirement. dml_utils v1.26.0 renumbers the baseline 9196f4b installed, so its changelog cannot walk forward
+     * from that install; the install is renamed aside instead (RDR-246 follow-up, Sam's ask dmlu-v126-path option 1):
+     * the three schemas and the two tracking tables get a {@code _retired_9196f4b} suffix in one transaction, no row is
+     * touched, and the normal walk then installs v1.26.0 fresh. Nexus's own tracking rows do not move.
+     */
+    @Test
+    void anOldBaselineInstall_withNoLiveRun_isRetiredByRename_everyRowIntact_thenTheNewLibraryInstalls() throws Exception {
+        installOldBaseline();
+        Map<String, Integer> before = counts("");
+        List<String> oldTracking = trackingRows("dml_utils");
+        List<String> nexusBefore = nexusTracking();
+        assertThat(oldTracking).as("non-vacuity: the 9196f4b baseline is installed").hasSizeGreaterThan(100)
+            .anyMatch(r -> r.startsWith("004-create-domains|"));
+        assertThat(before).as("non-vacuity: tables counted").hasSizeGreaterThan(5).containsKey("liquibase.dml_utils_databasechangelog");
+
+        DmlUtilsInstaller.Status status = boot(new DmlUtilsInstaller(true)).status();
+
+        assertRetiredAndInstalled(status);
+        assertThat(retiredTrackingTables()).containsExactlyInAnyOrder("dml_utils_databasechangelog" + RETIRED,
+            "dml_utils_databasechangeloglock" + RETIRED);
+        assertThat(counts(RETIRED)).as("every row of every retired table, under the old names").isEqualTo(before);
+        assertThat(trackingRowsOf("dml_utils_databasechangelog" + RETIRED)).as("the retired tracking rows are the old ones").isEqualTo(oldTracking);
+        assertThat(trackingRows("dml_utils")).as("v1.26.0's tracking rows").hasSizeGreaterThan(130)
+            .anyMatch(r -> r.startsWith("004-default-privileges|")).noneMatch(r -> r.startsWith("004-create-domains|"));
+        assertThat(nexusTracking()).as("nexus's own tracking rows").isEqualTo(nexusBefore);
+        for (String retired : retiredSchemas()) {
+            assertThat(schemaOwner(retired)).isEqualTo("dml_utils_owner");
+        }
+        assertThat(tableOwner("liquibase", "dml_utils_databasechangelog" + RETIRED)).isEqualTo("dml_utils_owner");
+        assertThat(schemaOwner("dml_utils")).as("the new install").isEqualTo("dml_utils_owner");
+        assertThat(tableOwner("liquibase", "dml_utils_databasechangelog")).isEqualTo("dml_utils_owner");
+        assertThat(constraintsOf("dml_utils_databasechangeloglock" + RETIRED)).as("the retired lock table's primary key carries the suffix too")
+            .isNotEmpty().allSatisfy(name -> assertThat(name).endsWith(RETIRED));
+        assertThat(constraintsOf("dml_utils_databasechangeloglock")).as("the new lock table's primary key has the library's own name")
+            .isNotEmpty().noneSatisfy(name -> assertThat(name).contains("retired"));
+    }
+
+    /** A second boot over the retired and re-installed database does nothing. */
+    @Test
+    void aBootAfterTheRetirement_isANoOp() throws Exception {
+        installOldBaseline();
+        assertRetiredAndInstalled(boot(new DmlUtilsInstaller(true)).status());
+        List<String> tracking = trackingRows("dml_utils");
+        Map<String, Integer> retiredCounts = counts(RETIRED);
+        List<String> nexus = nexusTracking();
+
+        assertRetiredAndInstalled(boot(new DmlUtilsInstaller(true)).status());
+
+        assertThat(trackingRows("dml_utils")).isEqualTo(tracking);
+        assertThat(counts(RETIRED)).isEqualTo(retiredCounts);
+        assertThat(nexusTracking()).isEqualTo(nexus);
+        assertThat(libraryLockRows()).containsExactly(false, false);
+    }
+
+    /** A fresh install has nothing to retire. */
+    @Test
+    void aFreshInstall_retiresNothing() {
+        assertThat(boot().state()).isEqualTo(State.APPLIED);
+        assertThat(retiredSchemas()).isEmpty();
+        assertThat(retiredTrackingTables()).isEmpty();
+        assertThat(boot().state()).isEqualTo(State.APPLIED);
+        assertThat(retiredSchemas()).isEmpty();
+    }
+
+    // ── a live run holds the upgrade: three arms of the predicate, each on its own ──
+
+    @Test
+    void anIncompleteRun_holdsTheUpgrade_theOldLibraryKeepsServing_andTheBootAfterItCompletesRetiresAndInstalls() throws Exception {
+        installOldBaseline();
+        insertRun("azcro-hold", false, false);
+
+        assertDeferred("azcro-hold");
+        assertDeferred("azcro-hold");   // and again: a deferred boot changes nothing, so the next one defers the same way
+
+        completeRun("azcro-hold");
+        assertRetiredAndInstalled(boot(new DmlUtilsInstaller(true)).status());
+        assertThat(rows("dml_utils_data" + RETIRED, "migration_run")).as("the run's row is kept, in the retired schema").isEqualTo(1);
+        assertThat(rows("dml_utils_data", "migration_run")).as("the new library starts with no run").isZero();
+    }
+
+    @Test
+    void anOpenMoveWithACompletedRun_holdsTheUpgrade_untilTheMoveIsDone() throws Exception {
+        installOldBaseline();
+        insertRun("azcro-open", true, false);
+        insertMove("azcro-open", "open");
+
+        assertDeferred("azcro-open");
+
+        ctx().update(MOVES).set(DSL.field(DSL.name("completed_at"), OffsetDateTime.class), OffsetDateTime.now())
+            .where(LABEL.eq("azcro-open")).execute();
+        assertRetiredAndInstalled(boot(new DmlUtilsInstaller(true)).status());
+    }
+
+    @Test
+    void anOpenMoveHoldsTheUpgradeThroughItsPerTenantRuns_whoseLabelsBeginWithTheMovesLabel() throws Exception {
+        installOldBaseline();
+        insertRun("azcro-tenant/acme", true, false);
+        insertMove("azcro-tenant", "open");
+
+        assertDeferred("azcro-tenant");
+    }
+
+    @Test
+    void aMoveBackendHoldsTheUpgrade_untilItDisconnects() throws Exception {
+        installOldBaseline();
+        Properties props = new Properties();
+        props.setProperty("user", ADMIN);
+        props.setProperty("password", ADMIN_PASSWORD);
+        props.setProperty("ApplicationName", "nexus-data-move-azcro-itest-call");
+        try (Connection backend = DriverManager.getConnection(pg.getJdbcUrl(), props)) {
+            DSL.using(backend, SQLDialect.POSTGRES).select(DSL.inline(1)).fetch();
+            assertDeferred("nexus-data-move-azcro-itest-call");
+        }
+        assertRetiredAndInstalled(boot(new DmlUtilsInstaller(true)).status());
+    }
+
+    /** What does not hold the upgrade: a completed run, an archived run, a move that is done, and a failed move whose run completed. */
+    @Test
+    void aCompletedRun_anArchivedRun_andAMoveThatIsDone_doNotHoldTheUpgrade() throws Exception {
+        installOldBaseline();
+        insertRun("azcro-done", true, false);
+        insertMove("azcro-done", "completed");
+        insertRun("azcro-archived", false, true);
+        insertRun("azcro-failed-complete", true, false);
+        insertMove("azcro-failed-complete", "failed");
+
+        assertRetiredAndInstalled(boot(new DmlUtilsInstaller(true)).status());
+        assertThat(rows("dml_utils_data" + RETIRED, "migration_run")).isEqualTo(3);
+    }
+
+    /**
+     * The predicate is the brief's, literally: an incomplete run holds the upgrade whatever its move's state, so a failed
+     * move whose run stopped part way holds it until the run is completed or archived (dml_utils.archive_migration_run).
+     * The log line and the status reason name the run.
+     */
+    @Test
+    void anIncompleteRunOfAFailedMove_holdsTheUpgrade() throws Exception {
+        installOldBaseline();
+        insertRun("azcro-stuck", false, false);
+        insertMove("azcro-stuck", "failed");
+
+        assertDeferred("azcro-stuck");
+    }
+
+    // ── nothing here fails a boot ──
+
+    /** An Error after the retirement committed: FAILED and serving, and the next boot finds the old install gone and installs. */
+    @Test
+    void anErrorAfterTheRetirement_isAFailedInstall_andTheNextBootInstalls() throws Exception {
+        installOldBaseline();
+        List<String> oldTracking = trackingRows("dml_utils");
+        var installer = DmlUtilsInstaller.withHookForTest(true, (conn, library) -> {
+            if (library.equals("dml_utils")) {
+                throw new NoClassDefFoundError("injected-after-retire");
+            }
+        });
+        assertThat(bootOutcome(installer)).as("the nexus walk completed").isNotNull();
+
+        assertThat(installer.status().state()).isEqualTo(State.FAILED);
+        assertThat(installer.status().reason()).contains("injected-after-retire");
+        assertThat(installer.status().sessionRoleAfter()).isEqualTo(ADMIN);
+        assertThat(retiredSchemas()).as("the retirement committed before the error").hasSize(3);
+        assertThat(schemaExists("dml_utils")).as("the walk was cut off").isFalse();
+
+        assertRetiredAndInstalled(boot(new DmlUtilsInstaller(true)).status());
+        assertThat(trackingRowsOf("dml_utils_databasechangelog" + RETIRED)).isEqualTo(oldTracking);
+    }
+
+    /** A retired name already taken (a second retirement of one pin): FAILED naming it, and nothing renamed. */
+    @Test
+    void aRetiredNameAlreadyTaken_isFailed_namingIt_andRenamesNothing() throws Exception {
+        installOldBaseline();
+        ctx().createSchema(DSL.name("dml_utils_lib" + RETIRED)).execute();
+        List<String> oldTracking = trackingRows("dml_utils");
+
+        DmlUtilsInstaller installer = boot(new DmlUtilsInstaller(true));
+
+        assertThat(installer.status().state()).isEqualTo(State.FAILED);
+        assertThat(installer.status().reason()).contains("dml_utils_lib" + RETIRED);
+        assertThat(installer.status().sessionRoleAfter()).isEqualTo(ADMIN);
+        assertThat(schemaExists("dml_utils")).isTrue();
+        assertThat(schemaExists("dml_utils_lib")).isTrue();
+        assertThat(schemaExists("dml_utils_data")).isTrue();
+        assertThat(retiredSchemas()).as("only the one the test made").containsExactly("dml_utils_lib" + RETIRED);
+        assertThat(trackingRows("dml_utils")).isEqualTo(oldTracking);
+
+        ctx().dropSchema(DSL.name("dml_utils_lib" + RETIRED)).execute();
+        assertRetiredAndInstalled(boot(new DmlUtilsInstaller(true)).status());
+    }
+
+    /** The renames are one transaction: a lock that stops the last of them leaves every schema under its old name. */
+    @Test
+    @Timeout(value = 3, unit = TimeUnit.MINUTES)
+    void aRenameBlockedBehindALock_endsInLockTimeout_andRenamesNothing() throws Exception {
+        installOldBaseline();
+        try (Connection holder = pg.createConnection("")) {
+            holder.setAutoCommit(false);
+            DSL.using(holder, SQLDialect.POSTGRES).alterTable(table("liquibase", "dml_utils_databasechangeloglock"))
+                .addColumn(DSL.field(DSL.name("held_by_the_test"), org.jooq.impl.SQLDataType.INTEGER)).execute();
+
+            DmlUtilsInstaller installer = boot(new DmlUtilsInstaller(true));
+
+            assertThat(installer.status().state()).isEqualTo(State.FAILED);
+            assertThat(installer.status().reason()).containsIgnoringCase("lock timeout");
+            assertThat(installer.status().sessionRoleAfter()).isEqualTo(ADMIN);
+            assertThat(retiredSchemas()).as("the schema renames were rolled back with it").isEmpty();
+            assertThat(retiredTrackingTables()).isEmpty();
+            assertThat(schemaExists("dml_utils_data")).isTrue();
+        }
+        assertRetiredAndInstalled(boot(new DmlUtilsInstaller(true)).status());
+    }
+
+    /**
+     * What the rename can break, checked on a real old install (nexus-azcro): no object outside the dml_utils schemas
+     * depends on one inside them (a view, a foreign key, a column default, a function of nexus), and dml_utils_owner owns
+     * nothing outside its own schemas and the tracking tables. A schema rename moves nothing in {@code pg_depend}, so what
+     * stays is what an object outside would see as a dangling name; there is none.
+     */
+    @Test
+    void nothingOutsideTheOldInstallDependsOnIt_andTheOwnerOwnsNothingOutsideIt() throws Exception {
+        installOldBaseline();
+        var d = table("pg_catalog", "pg_depend").as("d");
+        Field<String> dependent = DSL.function("pg_describe_object", String.class, DSL.field(DSL.name("d", "classid")),
+            DSL.field(DSL.name("d", "objid")), DSL.field(DSL.name("d", "objsubid")));
+        Field<String> referenced = DSL.function("pg_describe_object", String.class, DSL.field(DSL.name("d", "refclassid")),
+            DSL.field(DSL.name("d", "refobjid")), DSL.field(DSL.name("d", "refobjsubid")));
+        List<String> outside = new java.util.ArrayList<>();
+        List<String> partOfIt = new java.util.ArrayList<>();
+        int examined = 0;
+        for (var row : ctx().select(dependent, referenced).from(d).fetch()) {
+            examined++;
+            boolean refInside = DML_SCHEMAS.stream().anyMatch(sch -> row.value2() != null && row.value2().matches(".*\\b" + sch + "\\b.*"));
+            boolean depInside = DML_SCHEMAS.stream().anyMatch(sch -> row.value1() != null && row.value1().matches(".*\\b" + sch + "\\b.*"));
+            if (refInside && !depInside) {
+                // a domain's own CHECK constraints and a table's own toast table are named without their schema, and are part of it
+                boolean part = row.value1().startsWith("toast table pg_toast.")
+                    || row.value1().matches("constraint \\w+_check") && row.value2().startsWith("type dml_utils_data.");
+                (part ? partOfIt : outside).add(row.value1() + " -> " + row.value2());
+            }
+        }
+        assertThat(examined).as("non-vacuity: pg_depend rows examined").isGreaterThan(1000);
+        assertThat(partOfIt).as("non-vacuity: the filter saw the domains' constraints and the tables' toast tables")
+            .anyMatch(r -> r.startsWith("toast table")).anyMatch(r -> r.startsWith("constraint "));
+        assertThat(outside).as("objects that depend on the old dml_utils install without being part of it").isEmpty();
+
+        var c = table("pg_catalog", "pg_class").as("c");
+        var p = table("pg_catalog", "pg_proc").as("p");
+        var n = table("pg_catalog", "pg_namespace").as("n");
+        var np = table("pg_catalog", "pg_namespace").as("np");
+        Field<String> ownerOfRelation = DSL.function("pg_get_userbyid", String.class, DSL.field(DSL.name("c", "relowner")));
+        Field<String> ownerOfRoutine = DSL.function("pg_get_userbyid", String.class, DSL.field(DSL.name("p", "proowner")));
+        List<String> owned = new java.util.ArrayList<>();
+        owned.addAll(ctx().selectDistinct(DSL.field(DSL.name("n", "nspname"), String.class)).from(c).join(n)
+            .on(DSL.field(DSL.name("n", "oid")).eq(DSL.field(DSL.name("c", "relnamespace")))).where(ownerOfRelation.eq("dml_utils_owner"))
+            .fetch(0, String.class));
+        owned.addAll(ctx().selectDistinct(DSL.field(DSL.name("np", "nspname"), String.class)).from(p).join(np)
+            .on(DSL.field(DSL.name("np", "oid")).eq(DSL.field(DSL.name("p", "pronamespace")))).where(ownerOfRoutine.eq("dml_utils_owner"))
+            .fetch(0, String.class));
+        assertThat(owned).as("schemas holding relations or routines dml_utils_owner owns").isNotEmpty()
+            .allSatisfy(schema -> assertThat(List.of("dml_utils", "dml_utils_lib", "dml_utils_data", "ddl_utils", "ddl_utils_lib", "liquibase",
+                "pg_toast")).as("pg_toast holds the library tables' own toast tables").contains(schema));
     }
 }

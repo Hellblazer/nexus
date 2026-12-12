@@ -83,6 +83,39 @@ class DmlUtilsInstallerTest {
             .endsWith("...");
     }
 
+    // ── nexus-azcro: what the retirement of an old baseline retires, and what holds it ──────────────────────
+
+    @Test
+    void theLibrariesNameTheSchemasTheyOwn_thoseARetirementRenames() {
+        assertThat(DmlUtilsInstaller.LIBRARIES).extracting(DmlUtilsInstaller.Library::schemas)
+            .containsExactly(List.of("ddl_utils", "ddl_utils_lib"), List.of("dml_utils", "dml_utils_lib", "dml_utils_data"));
+    }
+
+    @Test
+    void theLiveRunPredicate_isTheFirstArmThatHolds_andNothingWhenNoneDoes() {
+        assertThat(LibraryRetirement.Live.none().reason()).isEmpty();
+        assertThat(new LibraryRetirement.Live("r1", null, null).reason()).hasValueSatisfying(r -> assertThat(r).contains("r1").contains("has not completed"));
+        assertThat(new LibraryRetirement.Live(null, "m1", null).reason()).hasValueSatisfying(r -> assertThat(r).contains("m1").contains("open move"));
+        assertThat(new LibraryRetirement.Live(null, null, "nexus-data-move-x").reason())
+            .hasValueSatisfying(r -> assertThat(r).contains("nexus-data-move-x").contains("backend"));
+        assertThat(new LibraryRetirement.Live("r1", "m1", "b1").reason()).as("the run, then the move, then the backend")
+            .hasValueSatisfying(r -> assertThat(r).contains("r1"));
+    }
+
+    /** The backends the predicate looks for are the ones the move worker names, which the orphan reaper ends. */
+    @Test
+    void theBackendPrefix_isTheWorkersApplicationNamePrefix() {
+        assertThat(LibraryRetirement.BACKEND_PREFIX).isEqualTo(dev.nexus.service.datamove.DataMoveOrphans.PREFIX);
+    }
+
+    @Test
+    void aDeferredStatus_isApplied_andBlocksNoMove() {
+        var deferred = new DmlUtilsInstaller.Status(DmlUtilsInstaller.State.DEFERRED, "waiting for a run", "nexus_admin");
+        assertThat(deferred.applied()).isTrue();
+        assertThat(deferred.blockedReason()).isEmpty();
+        assertThat(new DmlUtilsInstaller.Status(DmlUtilsInstaller.State.FAILED, "x", null).applied()).isFalse();
+    }
+
     private String read(String resource) throws IOException {
         try (InputStream in = getClass().getClassLoader().getResourceAsStream(resource)) {
             assertThat(in).as(resource).isNotNull();

@@ -1,0 +1,64 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (c) 2026 Hal Hildebrand. All rights reserved.
+package dev.nexus.service.db;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+import org.junit.jupiter.api.Test;
+
+import java.util.List;
+
+/**
+ * nexus-azcro: no database. {@code baseline-breaks.properties} (written by {@code scripts/vendor_dml_utils.py --baseline-break})
+ * is what tells the installer that an install it finds is of a baseline the vendored tree cannot walk forward from, and
+ * which pin that baseline was: the retired schemas carry its first seven characters.
+ */
+class BaselineBreaksTest {
+
+    private static final String OLD = "9196f4b1c28c326cf81626da182661cb9b364d55";
+    private static final String NEW = "f0798cc957efa8082b2fe2afb5b27db39c4b3e70";
+    private static final String OTHER = "5f088e27be178ada39c5f304cb7fe1235adcafc8";
+
+    @Test
+    void aLine_parsesAsTheVendorScriptWritesIt_commentsAndBlankLinesSkipped() {
+        var breaks = BaselineBreaks.parse("# a header\n\n# another\ndml_utils." + OLD + "=" + NEW + " renumbers the baseline: 004 is gone\n");
+        assertThat(breaks).containsExactly(new BaselineBreaks.Break("dml_utils", OLD, NEW, "renumbers the baseline: 004 is gone"));
+        assertThat(breaks.getFirst().oldShort()).isEqualTo("9196f4b");
+    }
+
+    @Test
+    void aLineThatIsNotABreak_isRefused_withItsNumber() {
+        for (String bad : List.of("dml_utils." + OLD + "=" + NEW, "dml_utils." + OLD + "=" + NEW + "  ", "dml_utils.abc=" + NEW + " r",
+            "dml_utils." + OLD + "=short r", "no equals sign")) {
+            assertThatThrownBy(() -> BaselineBreaks.parse("# h\n" + bad + "\n")).as(bad)
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("line 2");
+        }
+    }
+
+    @Test
+    void forAPin_returnsTheBreaksThatEndAtIt_forThatLibraryOnly() {
+        var all = BaselineBreaks.parse("dml_utils." + OLD + "=" + NEW + " r1\nddl_utils." + OTHER + "=" + NEW + " r2\n"
+            + "dml_utils." + OTHER + "=" + OLD + " r3\n");
+        assertThat(BaselineBreaks.endingAt(all, "dml_utils", NEW)).extracting(BaselineBreaks.Break::reason).containsExactly("r1");
+        assertThat(BaselineBreaks.endingAt(all, "ddl_utils", NEW)).extracting(BaselineBreaks.Break::reason).containsExactly("r2");
+        assertThat(BaselineBreaks.endingAt(all, "dml_utils", "0".repeat(40))).isEmpty();
+    }
+
+    /** The one break on record is the one this change makes: the pin dml_utils had before v1.26.0. */
+    @Test
+    void theBundledFile_recordsTheRetirementOf9196f4b_atTheCurrentDmlUtilsPin() {
+        var breaks = BaselineBreaks.endingAt(BaselineBreaks.bundled(), "dml_utils", BaselineBreaks.pin("dml_utils"));
+        assertThat(breaks).as("non-vacuity: a break ends at the pinned dml_utils").hasSize(1);
+        assertThat(breaks.getFirst().oldPin()).isEqualTo(OLD);
+        assertThat(BaselineBreaks.endingAt(BaselineBreaks.bundled(), "ddl_utils", BaselineBreaks.pin("ddl_utils"))).isEmpty();
+    }
+
+    @Test
+    void aRetiredName_isTheNameThenTheOldPinsFirstSevenCharacters() {
+        var brk = new BaselineBreaks.Break("dml_utils", OLD, NEW, "r");
+        assertThat(LibraryRetirement.retiredName("dml_utils_data", brk)).isEqualTo("dml_utils_data_retired_9196f4b");
+        assertThat(LibraryRetirement.retiredName("dml_utils_databasechangeloglock", brk))
+            .isEqualTo("dml_utils_databasechangeloglock_retired_9196f4b").hasSizeLessThan(64);
+    }
+}
