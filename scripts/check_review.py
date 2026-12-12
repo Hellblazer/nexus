@@ -83,8 +83,8 @@ from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # the sibling red_run_report, as that script finds its own
 import red_run_report as rr  # noqa: E402
-from _check_review_gh import (RUN_LIST_CAP, VALUE_RE, ReviewError, fetch_artifacts, lost_detail, lost_logs,  # noqa: E402
-                              strip_ansi)   # the gh fetch and its ledger live there (the file size cap)
+from _check_review_gh import (RUN_LIST_CAP, VALUE_RE, ReviewError, fetch_artifacts, fetch_findings, lost_detail,  # noqa: E402
+                              lost_logs, strip_ansi)   # the gh fetch and its ledger live there (the file size cap)
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))   # the repo root, for the quarantine registry module (stdlib only)
 from tests import _quarantine_registry as quarantine_registry  # noqa: E402
@@ -752,10 +752,7 @@ def build_record(repo: Path, rev: str, since: date, until: date, art: Path, prio
         findings.append({"module": "", "kind": "artifact", "detail": f"the run list hit the API cap of {RUN_LIST_CAP}: the window is incomplete"})
     if ctx.fetch.get("expired"):
         findings.append({"module": "", "kind": "artifact", "detail": f"{len(ctx.fetch['expired'])} class-a-items artifact(s) expired: coverage holes"})
-    if lost := lost_logs(ctx.fetch, since, until):
-        findings.append({"module": "", "kind": "artifact", "detail": lost_detail(lost)})
-    if not ctx.fetch:
-        findings.append({"module": "", "kind": "artifact", "detail": "no readable _fetch.json beside the artifacts: whether a job log, artifact or run was lost cannot be known"})
+    findings += fetch_findings(ctx.fetch, since, until)
     modules = discover(repo, rev, numeric)
     for mod in modules:
         entry, found = evaluate(ctx, mod)

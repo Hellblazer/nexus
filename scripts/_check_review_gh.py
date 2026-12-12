@@ -73,14 +73,15 @@ def run_gh(endpoint: str, binary: bool = False) -> Any:
     return done.stdout if binary else json.loads(done.stdout)
 
 
-def _jobs(gh: Callable[..., Any], slug: str, run_id: int) -> list[Row]:
+def _jobs(gh: Callable[..., Any], slug: str, run_id: int) -> tuple[list[Row], bool]:
+    """A run's jobs over up to ``JOB_PAGES`` pages, and whether the last page was still full (the list was cut off)."""
     jobs: list[Row] = []
     for page in range(1, JOB_PAGES + 1):
         got = gh(f"repos/{slug}/actions/runs/{run_id}/jobs?per_page=100" + (f"&page={page}" if page > 1 else "")).get("jobs", [])
         jobs += got
         if len(got) < 100:
-            break
-    return jobs
+            return jobs, False
+    return jobs, True
 
 
 def fetch_artifacts(slug: str, since: date, until: date, out: Path, gh: Callable[..., Any] = run_gh,
@@ -90,7 +91,7 @@ def fetch_artifacts(slug: str, since: date, until: date, out: Path, gh: Callable
     creation time of every run, for the clock) and ``_fetch.json`` (what could not be read: expired artifacts, runs with
     no artifact, a run list at the API's cap, the log ledger and every log that failed) and returns the second as a dict, also printed to stderr."""
     runs_seen: list[Row] = []
-    ledger: Row = {"expected": 0, "attempted": 0, "read": 0, "with_values": 0, "skipped": 0, "dropped": [], "no_gate_job": []}
+    ledger: Row = {"expected": 0, "attempted": 0, "read": 0, "with_values": 0, "skipped": 0, "dropped": [], "no_gate_job": [], "jobs_truncated": []}
     info: Row = {"runs": 0, "with_data": 0, "expired": [], "missing": [], "total_count": 0, "capped": False, "log_errors": [], "logs": ledger}
     page = 1
     while True:
@@ -118,8 +119,10 @@ def fetch_artifacts(slug: str, since: date, until: date, out: Path, gh: Callable
                             (dest / Path(member).name).write_bytes(z.read(member))
                             wrote = True
             if log_job:
-                jobs = _jobs(gh, slug, run["id"])
-                if ours and not any(j.get("name") == log_job for j in jobs):
+                jobs, cut = _jobs(gh, slug, run["id"])
+                if cut:
+                    ledger["jobs_truncated"].append(row)
+                elif ours and not any(j.get("name") == log_job for j in jobs):
                     ledger["no_gate_job"].append(row)
                 by_file: dict[str, list[str]] = {}
                 for job in jobs:
@@ -164,7 +167,8 @@ def fetch_artifacts(slug: str, since: date, until: date, out: Path, gh: Callable
                      f"{len(info['expired'])} expired artifact(s), {len(info['missing'])} run(s) with none, {len(info['log_errors'])} unreadable job log(s)"
                      f"{', RUN LIST CAPPED at ' + str(RUN_LIST_CAP) if info['capped'] else ''}; job logs: {ledger['read']} read of {ledger['attempted']} attempted "
                      f"({ledger['expected']} expected), {ledger['with_values']} with value lines, {ledger['skipped']} skipped, "
-                     f"{len(ledger['dropped'])} dropped, {len(ledger['no_gate_job'])} run(s) with artifacts and no {log_job}\n")
+                     f"{len(ledger['dropped'])} dropped, {len(ledger['no_gate_job'])} run(s) with artifacts and no {log_job}, "
+                     f"{len(ledger['jobs_truncated'])} job list(s) cut off at {JOB_PAGES} pages\n")
     return info
 
 
@@ -178,12 +182,13 @@ def _inside(row: Row, since: date, until: date) -> bool:
 def lost_logs(fetch: Row, since: date, until: date) -> list[Row]:
     """The job logs the record is missing, each with its run: a fetch error that is not a 404 (any run), a 404 for a run inside the
     window (an older run's expired log costs the window nothing), a cancelled or timed-out job of a run that still had artifacts,
-    and a run with artifacts but no gate job."""
+    a run with artifacts but no gate job, and a run whose job list ran past ``JOB_PAGES`` pages."""
     logs = fetch.get("logs", {})
     out = [{**e, "why": str(e.get("error", "")).split(": ", 1)[-1][:80]} for e in fetch.get("log_errors", [])
            if not is_not_found(str(e.get("error", ""))) or _inside(e, since, until)]
     out += [{**d, "why": f"job {d.get('conclusion')}"} for d in logs.get("dropped", []) if d.get("has_artifacts") and _inside(d, since, until)]
     out += [{**r, "name": LOG_JOB, "why": "no gate job in the run's job list"} for r in logs.get("no_gate_job", []) if _inside(r, since, until)]
+    out += [{**r, "name": LOG_JOB, "why": f"job list truncated at {JOB_PAGES} pages"} for r in logs.get("jobs_truncated", []) if _inside(r, since, until)]
     return out
 
 
@@ -192,3 +197,13 @@ def lost_detail(lost: list[Row]) -> str:
     runs = {x["head_sha"] for x in lost}
     first = ", ".join(f"{x['head_sha'][:10]} {x.get('name', '')} ({x['why']})" for x in lost[:3])
     return f"{len(lost)} job log(s) lost in {len(runs)} run(s): {first}{f' and {len(lost) - 3} more' if len(lost) > 3 else ''}; numeric rows may be empty"
+
+
+def fetch_findings(fetch: Row, since: date, until: date) -> list[Row]:
+    """The record's findings about the fetch itself: no summary at all, no run listed, and the job logs lost."""
+    found = [{"module": "", "kind": "artifact", "detail": d} for d in (
+        "" if fetch else "no readable _fetch.json beside the artifacts: whether a job log, artifact or run was lost cannot be known",
+        f"fetched 0 runs for {since.isoformat()} to {until.isoformat()}: every numeric row is empty" if fetch.get("runs") == 0 else "") if d]
+    if lost := lost_logs(fetch, since, until):
+        found.append({"module": "", "kind": "artifact", "detail": lost_detail(lost)})
+    return found
