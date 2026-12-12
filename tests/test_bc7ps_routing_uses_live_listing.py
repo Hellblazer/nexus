@@ -1,3 +1,6 @@
+# owner: client
+# guards: nexus-bc7ps; src/nexus/corpus.py,src/nexus/repos.py,src/nexus/mcp/core.py,src/nexus/commands/search_cmd.py,src/nexus/commands/taxonomy_cmd.py
+# class: A
 """nexus-bc7ps: routing consumers ask the engine for live collections only.
 
 A quarantine collection is registered as a first-class ``catalog_collections``

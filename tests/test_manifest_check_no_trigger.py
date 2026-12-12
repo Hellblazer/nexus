@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: engine
+# guards: nexus-6pfgb.42, RDR-236; service/src/main/java/dev/nexus/service/db/ManifestCheckAdmin.java,service/src/main/java/dev/nexus/service/http/ManifestCheckHandler.java
+# class: U
 """Nothing calls the manifest CHECK routes on its own (nexus-6pfgb.42, RDR-236).
 
 The census, add-NOT-VALID and VALIDATE of the two manifest CHECKs on ``nexus.catalog_document_chunks``

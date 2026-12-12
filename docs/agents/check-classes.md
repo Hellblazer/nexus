@@ -97,6 +97,11 @@ doctor checks, install interpreter, MCP docs, plugin structure, repo-only refere
 checks). The class-A tests inside it are demoted by removing them from the selection (Phase 1 step 2 does this for
 `docs_reference_rot`), never by demoting the job.
 
+A Windows-set test is never in a demotion batch: the Windows leg runs with the default addopts, which deselect `lint`, so
+re-marking a check to `class_a` silently stops it running there (RDR-258 Phase 1 step 7). `check_review.py batch`
+reads the set from the "Windows test set" step of `windows-pg-bundle-rehearsal.yml` (its paths, less its `--ignore`
+entries) and lists any class-A check with a module in it as excluded, "Windows set".
+
 The vacuity floor of the write-seam gate, `scripts/assert_write_seam_ran.py`, is class A like every other vacuity floor
 (RDR-258 table: apparatus). A vacuity floor whose floored gate is class U is kept out of the Phase 1 step 7 demotion
 batches: in report mode the floor would let the U gate skip-pass.
@@ -113,6 +118,13 @@ batches: in report mode the floor would let the U gate skip-pass.
   tests they floor are product tests and are not check modules.
 - **Mixed modules** (`z0o2p12_note_write`, `t2_prefix_scan`, `rdr237_extraction_method_vocabulary`) are A: the marked check
   is a scan of code shape, and the rest are product tests outside the class system.
+  The same holds for an unmarked test that asserts code shape, repository text or a size count: it makes its module a
+  check module through a header and an entry in `scripts/check-modules.txt` (inventory rule 2), and the module is classed
+  by that test. Six carry this today, found through the red-run baseline, which names the failing tests of each:
+  `test_http_catalog_client` (the factory seam audit), `test_rdr_dependency_edges` (the real-tree edge pin),
+  `test_bc7ps_routing_uses_live_listing`, `test_z0o2p_note_writer_landing`, `test_hooks` (the SessionStart byte
+  budgets) and `test_llm_backend` (the call-site scans). A module whose tests assert behaviour (`test_doctor_cmd`,
+  `test_mcp_server`) is a product test and takes no header; `scripts/check_review.py batch` lists such a check as "product test: no header by rule".
 - **Windows rules: U**, because the incident behind each was a crash or a wrong ACL on a Windows user's machine.
 - **Plugin text and docs a user reads: U** when the check keeps what they say true of the shipped product (a command exists,
   a tool is listed, a path opens). Counts in prose, citations, wording lexicons and repository-internal text are A. The RDR
@@ -164,7 +176,7 @@ batches: in report mode the floor would let the U gate skip-pass.
 
 ## The table
 
-373 modules: 124 class U, 249 class A.
+382 modules: 128 class U, 254 class A.
 
 | Module | Class | Owner | Why |
 | --- | --- | --- | --- |
@@ -220,7 +232,10 @@ batches: in report mode the floor would let the U gate skip-pass.
 | `tests/_storage_touch_guard.py` | A | ci | the storage-touch ratchet's guard: CI tenant cost (RDR-258 table: A, cost) |
 | `tests/_taxonomy_write_site_report.py` | A | client | the storage-boundary lint's direct taxonomy-write count verdict and report line (report mode, alarm line 4; Sam 2026-12-04) |
 | `tests/catalog/test_blank_filter_guard_census.py` | U | client | every scoped catalog route must refuse a blank value, because the engine reads blank as absent and would act on every row |
+| `tests/catalog/test_collection_scoped_tables_schema_parity.py` | U | engine | the constant that drives a collection rename's re-home and its emptiness check must equal the live schema; a table it misses is left behind by a rename and a retired name revives into a silent merge of two collections (nexus-v6za0) |
 | `tests/catalog/test_fake_catalog_handler_route_census.py` | A | test-harness | the test fake of the catalog handler matches the real routes: test fidelity |
+| `tests/catalog/test_http_catalog_client.py` | A | client | mixed module: the check is the seam audit that no source file builds `HttpCatalogClient` outside the factory (a code-shape rule); the other tests are product tests of the client, outside the class system |
+| `tests/catalog/test_rdr_dependency_edges.py` | A | client | mixed module: the check runs the edge generator over the real `docs/rdr` tree and pins the supersedes pairs and a relates floor, which is repository text; the other tests are product tests of the generator |
 | `tests/daemon/test_java_floor_matches_pom.py` | U | client | the JVM-fallback error tells a user which JDK to install; it must match the pom |
 | `tests/daemon/test_lifecycle_gate.py` | A | client | a lifecycle fix lands in the shared primitive, never one tier's copy: a code-shape rule |
 | `tests/daemon/test_rdr161_native_only_gate.py` | A | client | the expunged JVM dual-mode install path stays gone: deleted code stays deleted |
@@ -267,12 +282,14 @@ batches: in report mode the floor would let the U gate skip-pass.
 | `tests/test_audience_predicate_lint.py` | U | plugin | a hook that reads a setting must answer in the safe direction on error, or a user's session misbehaves |
 | `tests/test_backup_omitted_notice_lint.py` | U | client | what nx backup says it omits must match the engine, or a user loses data they thought saved |
 | `tests/test_bare_install_has_no_torch_backend_flag.py` | U | docs | a page tells a user a command that breaks the install |
+| `tests/test_bc7ps_routing_uses_live_listing.py` | A | client | mixed module: the check is the lint that no routing module calls the bare collection listing (a code-shape rule); the other tests are product tests of the live filter |
 | `tests/test_beads_prime_md_lint.py` | A | docs | a repo-local beads priming file that only contributors load; the byte budget keeps its 1024 as the alarm line and reports a move below it (Sam 2026-12-04) |
 | `tests/test_beads_prime_md_lint_report_mode.py` | A | docs | tests of the PRIME.md byte budget's report mode and its 1024 alarm line |
 | `tests/test_bivz3_15_note_writer_sweep.py` | U | client | every note writer takes the engine-floor check, so a user's write cannot hit a too-old engine |
 | `tests/test_bounded_subprocess_lint.py` | A | client | code-shape ratchet routing subprocess calls through one helper |
 | `tests/test_builtin_plan_operator_arg_census_lint.py` | U | plugin | a builtin plan with a wrong operator arg name fails for a user |
 | `tests/test_catalog_link_safety_single_source_lint.py` | U | client | one place composes a markdown link from catalog text: injection safety of shipped output |
+| `tests/test_catalog_ttl_check_no_trigger.py` | U | engine | the catalog TTL CHECK routes have no automatic trigger: a hook, rung, doctor row or daemon that reached them would refuse a pre-cut client's note write or validate on a user's database |
 | `tests/test_cc_validation_plugin_install.py` | A | test-harness | cc-validation harness rule; the scenario count is report mode, fails only above 36 (Sam 2026-12-04); each scenario's classification still fails |
 | `tests/test_cc_validation_plugin_install_report_mode.py` | A | test-harness | tests of the cc-validation scenario count's report mode and its 36 alarm line |
 | `tests/test_cc_validation_review_fixes.py` | A | test-harness | cc-validation harness verdict logic |
@@ -357,6 +374,7 @@ batches: in report mode the floor would let the U gate skip-pass.
 | `tests/test_hook_budgets_pinned_to_hooks_json.py` | U | plugin | a hook that outruns its timeout prints nothing to the user |
 | `tests/test_hook_drift_guard.py` | A | client | batch hooks are referenced only at their registration site: code-shape rule; the fire_document site count is report mode, fails only above 10 (Sam 2026-12-04) |
 | `tests/test_hook_drift_guard_report_mode.py` | A | client | tests of the hook drift guard's report mode and its 10 alarm line |
+| `tests/test_hooks.py` | A | plugin | mixed module: the check is the two byte budgets on what SessionStart injects (a size count, as `test_session_start_combined_budget`); the other tests are product tests of the hooks |
 | `tests/test_hooks_bare_exec_lint.py` | U | plugin | a bare-name spawn in a shipped hook runs a planted binary on Windows |
 | `tests/test_hooks_json_shape_lint.py` | U | plugin | every shipped hooks.json entry has a valid shape |
 | `tests/test_hooks_json_verb_release_floor.py` | U | plugin | hooks.json verbs must exist in the released wheel (the 7.58.0 release blocker) |
@@ -378,9 +396,11 @@ batches: in report mode the floor would let the U gate skip-pass.
 | `tests/test_kmo9h_catalog_gate_census.py` | A | client | per-file census of a local catalog gate class (it also pins behaviour); class confirmed by Sam 2026-12-04 |
 | `tests/test_label_quoted_in_hints_lint.py` | U | client | a remedy hint a user pastes must quote a collection label |
 | `tests/test_lint_line_anchor.py` | A | test-harness | controls for a lint helper |
+| `tests/test_llm_backend.py` | A | client | mixed module: the checks are the call-site scans (every `_claude_available` site stays routed through `llm_backend_available`; the doctor and index imports); the other tests are product tests of backend selection |
 | `tests/test_llm_surface_registry_lint.py` | U | client | every place text leaves the machine is registered: a privacy property |
 | `tests/test_local_agent_copies.py` | A | plugin | the repository's own read-only reviewer copies match what the generator writes: dev tooling, a user never runs them |
 | `tests/test_log_call_message_kwarg_lint.py` | U | client | a log call with message= raises KeyError once structlog is configured |
+| `tests/test_manifest_check_no_trigger.py` | U | engine | the manifest CHECK routes have no automatic trigger: a boot-time or scheduled VALIDATE crash-loops an install whose rows differ from the measured one |
 | `tests/test_marker_selection_coverage.py` | A | test-harness | every declared marker is wired to a run |
 | `tests/test_maven_cache_coverage_lint.py` | A | ci | Maven jobs restore their cache: CI cost |
 | `tests/test_mcp_servers_doc_coverage.py` | U | docs | every MCP tool appears in the docs a user reads |
@@ -389,6 +409,7 @@ batches: in report mode the floor would let the U gate skip-pass.
 | `tests/test_mcp_tool_description_lint.py` | U | client | MCP tool description shape the model receives |
 | `tests/test_mcp_tool_failure_is_error.py` | U | client | a failing tool must answer isError with its text unchanged |
 | `tests/test_mcp_wire_shapes.py` | U | client | wire shape of every MCP tool as a client receives it |
+| `tests/test_mcp_wire_snapshot.py` | U | client | the registered MCP tools' parameter schemas match a committed snapshot; a parameter renamed or retyped under an unchanged tool name breaks a user's MCP client |
 | `tests/test_migration_rehearsal_package_upgrade_env_allowlist_lint.py` | A | release | rehearsal harness forwards a timeout variable |
 | `tests/test_mineru_child_probe_isolation_lint.py` | A | test-harness | tests do not spawn the real MinerU probe |
 | `tests/test_mode_string_site_census.py` | A | client | census of client sites that branch on the engine's mode string: a code-shape rule; the count is report mode, fails only above 49 sites (Sam 2026-12-04) |
@@ -540,3 +561,4 @@ batches: in report mode the floor would let the U gate skip-pass.
 | `tests/test_workflow_run_pipefail_lint.py` | A | ci | workflow run blocks set pipefail |
 | `tests/test_z0o2p12_note_write.py` | A | client | the marked check scans for one copy of the metadata map (code shape); the other tests are product tests of the note writer, outside the class system |
 | `tests/test_z0o2p24_client_version_header.py` | A | client | clients name their version in a header: engine logging |
+| `tests/test_z0o2p_note_writer_landing.py` | A | client | mixed module: the check is the AST scan that no source function but the listed producers calls `put_note` (a code-shape rule); the other tests are product tests of the note writer |

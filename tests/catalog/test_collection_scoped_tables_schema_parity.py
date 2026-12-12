@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: engine
+# guards: nexus-20890, nexus-v6za0; service/src/main/java/dev/nexus/service/db/CatalogRepository.java
+# class: U
 """``COLLECTION_SCOPED_TABLES`` must equal the SCHEMA, not merely equal itself (nexus-20890).
 
 WHAT THIS GATES, AND WHY IT IS NOT WHERE YOU WOULD EXPECT IT

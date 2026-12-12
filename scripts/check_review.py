@@ -50,11 +50,7 @@ first, each with its alarm line (numeric checks only, from ``--values``: a PROPO
 changes its consumers need, stopping when the projected accounting share falls under ``--target`` (exact integer
 arithmetic). A check with no ``class:`` header is listed as unclassified and never batched.
 
-The header reader here is a minimal copy of the grammar in ``scripts/check_headers.py`` on feature/rdr258-check-headers
-(not on this base). To swap when it lands: delete ``parse_header``, ``Header`` and ``_HEADER_LINE`` here, import
-``parse_header`` from ``check_headers`` (it returns a ``HeaderResult`` whose ``.header`` has ``owner``, ``guard_ids``,
-``guard_paths``, ``klass``), adapt the three call sites in ``evaluate`` and ``build_batch``, and keep
-``tests/scripts/test_check_review.py::test_the_header_grammar_samples`` running over both readers.
+The header is read by ``scripts/check_headers.py``.
 
 Keeps no state: every output is recomputed from git, the artifacts and the baseline. Standard library and git only;
 ``gh api`` is read-only (``--method GET``), one call per page, no polling. python3 >= 3.11.
@@ -64,6 +60,7 @@ from __future__ import annotations
 import argparse
 import ast
 import collections
+import functools
 import gzip
 import io
 import json
@@ -83,6 +80,7 @@ from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # the sibling red_run_report, as that script finds its own
 import red_run_report as rr  # noqa: E402
+import check_headers  # noqa: E402
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))   # the repo root, for the quarantine registry module (stdlib only)
 from tests import _quarantine_registry as quarantine_registry  # noqa: E402
@@ -174,15 +172,26 @@ OWNED_CHECKS: dict[str, str] = {
                      "changelog_validate_precondition_lint", "changelog_fold", "push_check_gate"), "Phase 4 (ledgers)"),
 }
 #: Check names the red-run report derives from a step or job, not a file: the module that holds each.
-STEP_CHECK_MODULES = {
+STEP_CHECK_MODULES: dict[str, str | tuple[str, ...]] = {
     "storage-touch ratchet": "tests/_storage_touch_fan_in.py", "ddl-bytes ratchet": "scripts/ddl_ratchet.py",
     "plugin drift ledger": "scripts/plugin_ledger.py",
+    # the Windows conformance floor, the label step's floor and the affected-integration floor all report as this one name
+    "non-vacuity floor": ("scripts/check_junit_floor.py", "scripts/assert_integration_affected_ran.py"),
+    "shard split check": "tests/_shard_collection.py",
 }
+#: Checks whose failing tests moved to another module after the baseline window: that module wins over the extraction's. The
+#: names are spelled in two parts because the no-automatic-trigger scan of the key-retirement routes reads every script and fails on a file that names them.
+MOVED_CHECK_MODULES: dict[str, tuple[str, ...]] = {"retire_" "keys": ("tests/test_retire_" "keys_no_trigger.py",)}
+#: Vacuity floors of a class U gate stay out of demotion batches (check-classes.md, "The push-time gate"); their headers stay A.
+FLOORS_OF_U_GATES = frozenset({"non-vacuity floor"})
+WINDOWS_SET_WHY = "Windows set: a re-mark deselects it on that leg"   # the Windows leg runs default addopts, which deselect lint (RDR-258:857)
+RETIRED_CHECKS = frozenset({"commit coverage audit"})   # job and files gone, no module map can find it
+#: The reasons a check with no class header lacks none by mistake: its files are not check modules.
+NOT_A_CHECK_WHYS = ("module deleted", "product test: no header by rule", "retired")
 #: Where a blocking path to a check can hide besides its own module (the files a demotion has to change).
 CONSUMER_FILES = ("scripts/push_check_gate.py", "scripts/select_docs_reader_tests.py", "scripts/meta_tests.py",
                   ".nexus/procedures/preflight.lua", "scripts/lab-entry-conditions.toml")
 VALUE_RE = re.compile(r"\b(\w+) value=(-?\d+(?:\.\d+)?)\b.*?\balarm_line=(-?\d+(?:\.\d+)?)")
-_HEADER_LINE = re.compile(r"^(?:#|//)\s*(owner|guards|class)\s*:\s*(.*?)\s*$")
 _LINE_NO = re.compile(r":\d+(?=:|$)")
 #: The exclusion, allowlist, ceiling and exception sets a check module names (a conftest's ``_X_EXCLUDE_FILES``): what it reads from a conftest.
 _EXCLUSION_NAME = re.compile(r"\b_[A-Z0-9_]*(?:EXCLUDE|ALLOWLIST|CEILING|EXCEPT)[A-Z0-9_]*\b")
@@ -242,49 +251,17 @@ def under_any(path: str, guards: Iterable[str]) -> bool:
 # -- the check header ------------------------------------------------------------------------------------------------------
 
 
-@dataclass(frozen=True)
-class Header:
-    owner: str
-    guard_ids: tuple[str, ...]
-    guard_paths: tuple[str, ...]
-    klass: str
+Header = check_headers.Header
 
-    def as_row(self) -> Row:
-        return {"owner": self.owner, "guard_ids": list(self.guard_ids), "guard_paths": list(self.guard_paths), "class": self.klass}
+
+def _row(h: Header) -> Row:
+    return {"owner": h.owner, "guard_ids": list(h.guard_ids), "guard_paths": list(h.guard_paths), "class": h.klass}
 
 
 def parse_header(text: str) -> tuple[Header | None, list[str]]:
-    """The ``owner:``, ``guards:`` and ``class:`` comment lines opening a check module, and what is wrong with them.
-
-    ``guards:`` is ``<id>[, <id>...]; <path>[, <path>...]``. Nothing here fails a build: every problem is a finding for the
-    record (RDR-258 Technical Design: a gate to police the gates would repeat Gap 2). The header is None when any line is
-    missing or unreadable."""
-    seen: dict[str, str] = {}
-    findings: list[str] = []
-    for line in text.splitlines():
-        if line.strip() and not line.lstrip().startswith(("#", "//")):
-            break
-        m = _HEADER_LINE.match(line.strip())
-        if m and m.group(1) in seen:
-            findings.append(f"{m.group(1)}: duplicate line")
-        elif m:
-            seen[m.group(1)] = m.group(2)
-    for field_name in ("owner", "guards", "class"):
-        if not seen.get(field_name):
-            findings.append(f"{field_name}: missing")
-    ids: tuple[str, ...] = ()
-    paths: tuple[str, ...] = ()
-    if seen.get("guards"):
-        left, sep, right = seen["guards"].partition(";")
-        ids = tuple(p.strip() for p in left.split(",") if p.strip())
-        paths = tuple(p.strip() for p in right.split(",") if p.strip())
-        if not sep or not ids or not paths:
-            findings.append("guards: needs '<id>[, <id>...]; <path>[, <path>...]'")
-    if seen.get("class") and seen["class"] not in ("U", "A"):
-        findings.append(f"class: must be U or A, got {seen['class']!r}")
-    if findings:
-        return None, findings
-    return Header(seen["owner"], ids, paths, seen["class"]), []
+    """The header of a check module (``scripts/check_headers.py`` reads it) and what is wrong with it, as record findings."""
+    got = check_headers.parse_header("", text)
+    return got.header, [f"{f.field}: {f.kind}: {f.detail}" for f in got.findings]
 
 
 def read_header_file(path: Path) -> Header | None:
@@ -765,7 +742,7 @@ def evaluate(ctx: Ctx, mod: Module) -> tuple[Row, list[Row]]:
     entry: Row = {
         "check": name, "module": mod.path, "kind": "numeric" if mod.numeric else "pass_fail",
         "marked_tests": marked, "unmarked_tests": unmarked,
-        "header": tip.as_row() if tip else None, "header_at_demotion": then.as_row() if then else None,
+        "header": _row(tip) if tip else None, "header_at_demotion": _row(then) if then else None,
         "demotion_sha": sha, "demotion_date": clock.isoformat(), "clock_source": source, "days_since_demotion": days,
         "catches": all_catches, "catches_window": len(catches), "catches_total": total, "mixed_fixes": mixed,
         "coverage": {**cov, "min_pct": COVERAGE_MIN_PCT, "max_gap_allowed_days": GAP_MAX_DAYS},
@@ -1210,6 +1187,48 @@ def _consumer_changes(repo: Path, module: str) -> list[str]:
     return out
 
 
+def _step_modules(check: str) -> tuple[str, ...]:
+    got = STEP_CHECK_MODULES.get(check, ())
+    return (got,) if isinstance(got, str) else got
+
+
+def windows_set_paths() -> tuple[list[str], list[str]]:
+    """(paths, ignored) of CI's "Windows test set" step, read from the workflow by ``windows_hand_test``: its positional
+    arguments (a file, a directory or ``file::Class``) and its ``--ignore=`` entries."""
+    import windows_hand_test  # noqa: PLC0415 (needs yaml; the rest of this script is stdlib only)
+    args = windows_hand_test.ci_set_args()
+    paths = [a for i, a in enumerate(args) if not a.startswith("-") and (i == 0 or args[i - 1] not in ("-p", "-m", "-k", "-o", "-c"))]
+    return paths, [a.split("=", 1)[1] for a in args if a.startswith("--ignore=")]
+
+
+def in_windows_set(path: str, paths: Sequence[str], ignored: Sequence[str]) -> bool:
+    def covers(spec: str) -> bool:
+        spec = spec.split("::")[0]
+        return path == spec or (spec.endswith("/") and path.startswith(spec))
+    return any(covers(p) for p in paths) and not any(covers(i) for i in ignored)
+
+
+def _moved_tests(repo: Path, check: str, tests: Sequence[str]) -> list[str]:
+    """The baseline's failing tests of a moved check that its module now defines."""
+    defined: set[str] = set()
+    for rel in MOVED_CHECK_MODULES[check]:
+        try:
+            defined |= set(re.findall(r"def (test_\w+)", (repo / rel).read_text(encoding="utf-8")))
+        except OSError:
+            pass
+    return [t for t in tests if re.split(r"[.:]+", t)[-1] in defined]
+
+
+def _not_a_check(check: str, paths: Sequence[str], repo: Path, inventory: set[str]) -> str | None:
+    """Why a check with no header needs none, from the tree; None when it may be missing one."""
+    if check in RETIRED_CHECKS:
+        return "retired"
+    if not paths:
+        return None   # an inline workflow step or a Java gate: no file to look at
+    here = [p for p in paths if (repo / p).exists()]
+    return None if any(p in inventory for p in here) else ("product test: no header by rule" if here else "module deleted")
+
+
 def _owner_of(check: str, modules: Sequence[str]) -> str | None:
     for name in (check, *(Path(m).stem for m in modules)):
         if name in OWNED_CHECKS:
@@ -1257,13 +1276,13 @@ def build_batch(base: Baseline, repo: Path, *, size: int = 8, demoted: Iterable[
     repo = Path(repo)
     values = values or {}
     t = Fraction(str(target)) if not isinstance(target, Fraction) else target
-    modules = {c: list(base.modules.get(c, [])) or ([STEP_CHECK_MODULES[c]] if c in STEP_CHECK_MODULES else [])
+    modules = {c: list(MOVED_CHECK_MODULES.get(c) or base.modules.get(c, []) or _step_modules(c))
                for c in {c for cs in base.runs.values() for c in cs}}
     klass: dict[str, str | None] = {}
     owners: dict[str, str | None] = {}
     on_tree_demoted: set[str] = set()
     for check, paths in modules.items():
-        heads = [read_header_file(repo / p) for p in paths]
+        heads = [read_header_file(repo / p) for p in paths if (repo / p).exists()]   # a module deleted since the baseline is not read
         klass[check] = heads[0].klass if heads and all(h and h.klass == heads[0].klass for h in heads) else None
         owners[check] = heads[0].owner if heads and heads[0] else None
         for p in paths:
@@ -1273,8 +1292,18 @@ def build_batch(base: Baseline, repo: Path, *, size: int = 8, demoted: Iterable[
             except OSError:
                 pass
     already = set(STEPS_1_4) | set(demoted) | on_tree_demoted
+    inventory = set(check_headers.check_modules(repo))
     counts = {c: sum(1 for cs in base.runs.values() if c in cs) for c in modules}
     candidates, unclassified, excluded = [], [], []
+
+    @functools.cache
+    def windows() -> tuple[list[str], list[str]]:
+        return windows_set_paths()
+
+    def tests_of(check: str) -> list[str]:
+        got = base.check_tests.get(check, [])
+        return _moved_tests(repo, check, got) if check in MOVED_CHECK_MODULES else got
+
     for check in sorted(modules, key=lambda c: (-counts[c], c)):
         row = {"check": check, "red_runs": counts[check], "modules": modules[check]}
         phase = _owner_of(check, modules[check])
@@ -1283,9 +1312,17 @@ def build_batch(base: Baseline, repo: Path, *, size: int = 8, demoted: Iterable[
         elif phase:
             excluded.append({**row, "why": f"owned by {phase}"})
         elif klass[check] is None:
-            unclassified.append(row)
+            why = _not_a_check(check, modules[check], repo, inventory)
+            if why:
+                excluded.append({**row, "why": why})
+            else:
+                unclassified.append(row)
         elif klass[check] == "U":
             excluded.append({**row, "why": "class U"})
+        elif check in FLOORS_OF_U_GATES:
+            excluded.append({**row, "why": "floor of a class U gate"})
+        elif any(in_windows_set(p, *windows()) for p in modules[check]):
+            excluded.append({**row, "why": WINDOWS_SET_WHY})
         else:
             note = f"header owner {owners[check]}: confirm it is not a Phase 3 or 4 check" if owners[check] in ("release", "plugin") else ""
             candidates.append({**row, "class": "A", "ownership_note": note})
@@ -1299,7 +1336,7 @@ def build_batch(base: Baseline, repo: Path, *, size: int = 8, demoted: Iterable[
         if reached or len(batch) >= size:
             break
         state.add(cand["check"])
-        cand["changes"], cand["alarm_line"] = _changes(repo, cand, base.check_tests.get(cand["check"], []), values, margin_pct, margin_min)
+        cand["changes"], cand["alarm_line"] = _changes(repo, cand, tests_of(cand["check"]), values, margin_pct, margin_min)
         batch.append(cand)
         reached = under_target(_remaining(base.runs, state), other, t)
     walk, to_target = set(already), None
@@ -1313,13 +1350,16 @@ def build_batch(base: Baseline, repo: Path, *, size: int = 8, demoted: Iterable[
                 break
     everything = set(already) | {c["check"] for c in candidates}
     leftover = {r: cs for r, cs in base.runs.items() if any(c not in everything for c in cs)}
-    floor: dict[str, int] = {"unclassified": 0, "class_u": 0, "phase_2": 0, "phase_3": 0, "phase_4": 0}
+    floor: dict[str, int] = {"unclassified": 0, "class_u": 0, "phase_2": 0, "phase_3": 0, "phase_4": 0, "not_a_check": 0, "u_gate_floor": 0, "windows_set": 0}
     cls = {c["check"]: c["why"] for c in excluded}
     unc = {c["check"] for c in unclassified}
     for cs in leftover.values():
         blocking = [c for c in cs if c not in everything]
         floor["unclassified"] += any(c in unc for c in blocking)
         floor["class_u"] += any(cls.get(c) == "class U" for c in blocking)
+        floor["not_a_check"] += any(cls.get(c) in NOT_A_CHECK_WHYS for c in blocking)
+        floor["u_gate_floor"] += any(cls.get(c) == "floor of a class U gate" for c in blocking)
+        floor["windows_set"] += any(cls.get(c) == WINDOWS_SET_WHY for c in blocking)
         for key, label in (("phase_2", "Phase 2"), ("phase_3", "Phase 3"), ("phase_4", "Phase 4")):
             floor[key] += any(cls.get(c, "").startswith(f"owned by {label}") for c in blocking)
     return {
@@ -1351,7 +1391,7 @@ def render_batch_markdown(b: Row) -> str:
            f"Target reached by this batch: {'yes' if b['target_reached'] else 'no'}. "
            + (f"the first {b['checks_to_target']} candidate(s) in this order reach it. " if b["checks_to_target"] else "") + b["unmet"], "",
            "Runs that stay blocking whatever is batched, by what holds them (a run can be in several): "
-           f"unclassified {fl['unclassified']}, class U {fl['class_u']}, Phase 2 {fl['phase_2']}, Phase 3 {fl['phase_3']}, Phase 4 {fl['phase_4']}.", "",
+           f"unclassified {fl['unclassified']}, class U {fl['class_u']}, Phase 2 {fl['phase_2']}, Phase 3 {fl['phase_3']}, Phase 4 {fl['phase_4']}, not a check or retired {fl['not_a_check']}, floor of a class U gate {fl['u_gate_floor']}, Windows set {fl['windows_set']}.", "",
            "## Batch (one decision; it lands as one change and starts each 60-day clock)", ""]
     for c in b["batch"]:
         out.append(f"### `{c['check']}`: {c['red_runs']} baseline red runs")

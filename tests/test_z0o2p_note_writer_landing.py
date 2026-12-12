@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: client
+# guards: nexus-z0o2p.16, nexus-z0o2p.17, nexus-z0o2p.18, RDR-223; src/nexus/catalog/note_write.py
+# class: A
 """RDR-223 Phase 2 landing (nexus-z0o2p.16 / .17 / .18): what the two joint reviews found.
 
 The three note producers (``nx store put``, ``nx memory promote``, the recovery-bundle import) and MCP
@@ -528,7 +531,7 @@ class TestEveryProducerUsesTheSharedHelpers:
         assert "_fire_post_store_hooks" not in {n.name for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)}
 
     def test_no_other_source_function_calls_put_note(self):
-        """The four producers are the whole list: a fifth is a new writer and must be added above, with
+        """The five producers are the whole list: a sixth is a new writer and must be added above, with
         the vw594 fence gate and the drift guard told about it."""
         found: set[tuple[str, str]] = set()
         for path in _SRC.rglob("*.py"):
@@ -544,9 +547,9 @@ class TestEveryProducerUsesTheSharedHelpers:
     def test_every_function_that_puts_or_fires_a_note_also_stamps_it_after_the_chains(self):
         """nexus-z0o2p.34: ``put_note`` writes with no completion stamp, so a caller that never calls
         ``stamp_note`` leaves its notes ``indexing`` forever. A census over the whole source, not the
-        four known producers: any function that calls ``put_note`` or ``fire_note_chains`` (outside
+        five known producers: any function that calls ``put_note`` or ``fire_note_chains`` (outside
         note_write.py, which defines them) calls ``stamp_note`` and does so after the chains fired.
-        Non-vacuous: it finds the four producers."""
+        Non-vacuous: it finds the five producers."""
         offenders: list[str] = []
         seen: set[tuple[str, str]] = set()
         for path in _SRC.rglob("*.py"):

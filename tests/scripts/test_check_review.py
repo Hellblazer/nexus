@@ -580,8 +580,7 @@ def test_run_gh_only_ever_issues_a_get(monkeypatch):
 
 # -- the header reader ------------------------------------------------------------------------------------------------------
 
-#: (text, (owner, guard ids, guard paths, class) or None). This reader and scripts/check_headers.py (feature/rdr258-check-headers)
-#: read these the same way; once check_headers.py is on this tree the second test runs the table over it too.
+#: (text, (owner, guard ids, guard paths, class) or None), read through scripts/check_headers.py.
 GRAMMAR_SAMPLES = [
     ("# owner: ci\n# guards: nexus-9, nexus-10; src/a/, tests/b.py\n# class: A\nimport os\n", ("ci", ("nexus-9", "nexus-10"), ("src/a/", "tests/b.py"), "A")),
     ("#!/usr/bin/env python3\n# SPDX-License-Identifier: X\n# owner: engine\n# guards: nexus-3; service/src/main/\n# class: U\n\nx = 1\n",
@@ -599,17 +598,3 @@ def test_the_header_grammar_samples():
         header, findings = cr.parse_header(text)
         got = (header.owner, header.guard_ids, header.guard_paths, header.klass) if header else None
         assert got == want and bool(findings) == (want is None), (text, got, findings)
-
-
-def test_the_header_grammar_agrees_with_check_headers_once_that_module_is_on_this_tree():
-    path = Path(__file__).resolve().parents[2] / "scripts" / "check_headers.py"
-    if not path.is_file():   # feature/rdr258-check-headers has not landed on this base; the table above is the standing check
-        return
-    spec = importlib.util.spec_from_file_location("check_headers", path)
-    module = importlib.util.module_from_spec(spec)
-    sys.modules["check_headers"] = module
-    spec.loader.exec_module(module)
-    for text, want in GRAMMAR_SAMPLES:
-        result = module.parse_header("sample.py", text)
-        got = (result.header.owner, result.header.guard_ids, result.header.guard_paths, result.header.klass) if result.header else None
-        assert got == want, text

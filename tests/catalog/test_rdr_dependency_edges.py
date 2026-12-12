@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: client
+# guards: nexus-j9z30.21, RDR-201; src/nexus/catalog/link_generator.py
+# class: A
 """Tests for the RDR-to-RDR dependency-edge generator (RDR-201 Phase 3.2,
 bead nexus-j9z30.21).
 

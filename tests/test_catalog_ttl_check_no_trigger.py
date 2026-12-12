@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: engine
+# guards: nexus-6pfgb.44, RDR-236; service/src/main/java/dev/nexus/service/db/CatalogTtlCheckAdmin.java,service/src/main/java/dev/nexus/service/http/CatalogTtlCheckHandler.java
+# class: U
 """Nothing calls the catalog TTL CHECK routes on its own (nexus-6pfgb.44, RDR-236).
 
 The census, add-NOT-VALID and VALIDATE of the CHECK on ``nexus.catalog_documents`` go out only when an operator's

@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: client
+# guards: nexus-2k66t.3; src/nexus/commands/taxonomy_cmd.py,src/nexus/commands/index.py,src/nexus/commands/doctor.py,src/nexus/daemon/aspect_worker_daemon.py
+# class: A
 """LLM backend protocol, selection and availability (nexus-2k66t.3 Phases 1-2).
 
 These tests pin: the pure ``select_backend`` matrix over setting x ``claude`` on

@@ -1,3 +1,6 @@
+# owner: plugin
+# guards: nexus-cnzei.2, nexus-6konb.12; src/nexus/hooks
+# class: A
 """Session hook tests: session_start and session_end lifecycle."""
 import os
 import time
