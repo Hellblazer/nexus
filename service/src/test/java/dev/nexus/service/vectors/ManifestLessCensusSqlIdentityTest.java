@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (c) 2026 Hal Hildebrand. All rights reserved.
+// owner: engine
+// guards: nexus-wbfpw.4, RDR-192; service/src/main/java/dev/nexus/service/vectors/PgVectorRepository.java, scripts/sql/manifest_less_census.sql
+// class: A
 package dev.nexus.service.vectors;
 
 import org.junit.jupiter.api.Test;

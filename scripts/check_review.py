@@ -83,6 +83,7 @@ import red_run_report as rr  # noqa: E402
 import check_headers  # noqa: E402
 from _check_review_gh import (RUN_LIST_CAP, VALUE_RE, ReviewError, fetch_artifacts, fetch_findings, lost_detail,  # noqa: E402
                               lost_logs, strip_ansi)   # the gh fetch and its ledger live there (the file size cap)
+from _check_review_java_gates import JAVA_GATE_MODULES  # noqa: E402
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))   # the repo root, for the quarantine registry module (stdlib only)
 from tests import _quarantine_registry as quarantine_registry  # noqa: E402
@@ -171,6 +172,7 @@ STEP_CHECK_MODULES: dict[str, str | tuple[str, ...]] = {
     # the Windows conformance floor, the label step's floor and the affected-integration floor all report as this one name
     "non-vacuity floor": ("scripts/check_junit_floor.py", "scripts/assert_integration_affected_ran.py"),
     "shard split check": "tests/_shard_collection.py",
+    **JAVA_GATE_MODULES,   # a Java gate reports as its class name
 }
 #: A mixed module's check tests, where the baseline's failing tests of that check also include behaviour tests: only these are batched.
 CHECK_TESTS: dict[str, tuple[str, ...]] = {"llm_backend": ("test_all_five_call_sites_exist", "test_doctor_and_index_use_the_delegating_probes")}

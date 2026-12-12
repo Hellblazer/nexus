@@ -293,6 +293,20 @@ def test_every_mapped_step_and_moved_module_exists_and_carries_a_header():
         assert cr.read_header_file(ROOT / rel) is not None, f"{rel} is missing or has no complete owner/guards/class header"
 
 
+def test_every_java_gate_the_red_run_report_names_is_mapped_headed_and_in_the_check_inventory():
+    """A Java gate reports as its class name and no extraction module maps it: the file must be in the map, carry a header and be
+    listed in scripts/check-modules.txt (rule 2 of check_headers; the Java tree is outside the marker and ``class:`` walk)."""
+    assert len(cr.JAVA_GATE_MODULES) == 12
+    inventory = set(cr.check_headers.check_modules(ROOT))
+    for name, rel in cr.JAVA_GATE_MODULES.items():
+        assert cr.STEP_CHECK_MODULES[name] == rel
+        assert Path(rel).stem == name and rel.endswith(f"/{name}.java")
+        head = cr.read_header_file(ROOT / rel)
+        assert head is not None, f"{rel} has no complete owner/guards/class header"
+        assert head.klass in {"U", "A"} and head.guard_paths
+        assert rel in inventory, f"{rel} is not in scripts/check-modules.txt"
+
+
 def test_the_windows_set_is_read_from_the_workflow_not_listed_here():
     paths, ignored = cr.windows_set_paths()
     assert "tests/daemon/" in paths and "tests/hooks/" in paths

@@ -136,9 +136,11 @@ batches: in report mode the floor would let the U gate skip-pass.
 
 ## Not inventoried
 
-- The 65 Java tests that walk source trees (`scripts/meta_tests.py` lists them as `java_meta_tests`). A header comment in
-  `service/` moves the gate jar's mtime check and starts engine CI, so they wait for a change that already touches
-  `service/`.
+- Most of the 65 Java tests that walk source trees (`scripts/meta_tests.py` lists them as `java_meta_tests`). A header
+  comment in `service/` moves the gate jar's mtime check and starts engine CI, so a Java test is headed only by a change that
+  already touches `service/`. The twelve that the red-run baseline names are headed now (rows under `service/src/test/java`
+  in the table), listed in `scripts/check-modules.txt` and mapped by class name in `scripts/_check_review_java_gates.py`;
+  the rest wait.
 - The product-level e2e gates and the release battery (`tests/e2e/*-gate.sh`, `cloud-leg.sh`, `release-battery.sh`,
   `fresh-install-mvv.sh`): they drive the installed product, so they are product tests. `constraints-resolve-gate.sh` and
   `release-preflight.sh` are listed because the RDR names their legs.
@@ -176,7 +178,7 @@ batches: in report mode the floor would let the U gate skip-pass.
 
 ## The table
 
-382 modules: 128 class U, 254 class A.
+394 modules: 133 class U, 261 class A.
 
 | Module | Class | Owner | Why |
 | --- | --- | --- | --- |
@@ -224,6 +226,18 @@ batches: in report mode the floor would let the U gate skip-pass.
 | `scripts/select_docs_reader_tests.py` | U | ci | the push gate takes the class of the CI job it feeds, and the docs-readers job runs 8 class-U checks; the class-A tests inside it are demoted by removing them from this selection, not by demoting the job |
 | `scripts/skill_routing_census.py` | A | plugin | a measurement instrument for which skills the model loads; it gates nothing a user receives |
 | `scripts/sleep_ratchet.py` | A | test-harness | RDR-258 table: A, hygiene (sleep ratchet) |
+| `service/src/test/java/dev/nexus/service/DbStartClassificationGateTest.java` | A | test-harness | the suite's own cost: every test class that boots its own Postgres must say why; a user never sees it |
+| `service/src/test/java/dev/nexus/service/EgressGuardCensusTest.java` | U | engine | RDR-210: every outbound network construct in the engine is on the allowlist and the Voyage host is pinned; a stray egress reaches a local-mode user's data |
+| `service/src/test/java/dev/nexus/service/ExtensionBootstrapSiteConformanceTest.java` | U | engine | migration lint: CREATE EXTENSION outside the bootstrap changeset fails a migration role that is not a superuser |
+| `service/src/test/java/dev/nexus/service/ReferenceOnlyWriterAbsentScanTest.java` | A | engine | RDR-223: the removed reference-only writer stays absent from main; an absence pin on code shape |
+| `service/src/test/java/dev/nexus/service/TestRoleUniquenessScanTest.java` | A | test-harness | fixed test role names on the per-fork shared cluster; a user never sees it |
+| `service/src/test/java/dev/nexus/service/db/ChunksWriterLastWrittenAtScanTest.java` | U | engine | every writer of `nexus.chunks` refreshes `last_written_at` or is named exempt; an under-refresh lets the reaper delete a chunk a client just wrote |
+| `service/src/test/java/dev/nexus/service/db/NoteUriRouteGateTest.java` | U | engine | RDR-231: every route that takes a note `source_uri` stores and matches it in the `nx-note://` spelling; a miss loses or duplicates a user's note |
+| `service/src/test/java/dev/nexus/service/db/RawSqlGateTest.java` | A | engine | house rule: no raw string SQL in the engine's main tree (jOOQ DSL only), plus the test tree's reduce-only counts; code shape, no user failure |
+| `service/src/test/java/dev/nexus/service/db/SqlStringLiteralGateTest.java` | A | test-harness | SQL statements written as string literals in the test tree, counted per file; code shape |
+| `service/src/test/java/dev/nexus/service/db/TenantKeyedStateGateTest.java` | A | test-harness | every tenant-keyed cache has an evictor for the test-only tenant reset route; the route exists for tests |
+| `service/src/test/java/dev/nexus/service/nativeimage/JooqRecordReflectionFeatureTest.java` | U | engine | the native image registers every generated jOOQ record for reflection; a miss is an HTTP 500 in the shipped binary (no JVM test reproduces it) |
+| `service/src/test/java/dev/nexus/service/vectors/ManifestLessCensusSqlIdentityTest.java` | A | engine | the manifest-less census SQL in the route equals the operator's script `scripts/sql/manifest_less_census.sql`; a copy-drift pin, and the script does not ship (borderline) |
 | `tests/_cc_validation_scenario_count.py` | A | test-harness | the cc-validation plugin-install check's scenario count verdict and report line (report mode, alarm line 36; Sam 2026-12-04) |
 | `tests/_collection_name_census_report.py` | A | client | the parse census's verdict, report line and non-vacuity guard (report mode, alarm line 217; Sam 2026-12-04) |
 | `tests/_pipefail_or_true_report.py` | A | test-harness | the pipefail lint's or-true site count verdict and report line (report mode, alarm line 6; Sam 2026-12-04) |

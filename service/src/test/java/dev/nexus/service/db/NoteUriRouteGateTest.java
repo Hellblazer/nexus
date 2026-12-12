@@ -1,4 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
+// owner: engine
+// guards: nexus-bivz3.2, RDR-231; service/src/main/java/dev/nexus/service/db, service/src/main/java/dev/nexus/service/vectors
+// class: U
 package dev.nexus.service.db;
 
 import static org.assertj.core.api.Assertions.assertThat;

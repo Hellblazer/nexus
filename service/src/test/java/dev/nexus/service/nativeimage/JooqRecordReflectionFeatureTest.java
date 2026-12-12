@@ -1,3 +1,6 @@
+// owner: engine
+// guards: nexus-i9o37.3; service/src/main/java/dev/nexus/service/nativeimage
+// class: U
 package dev.nexus.service.nativeimage;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
