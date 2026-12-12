@@ -8,6 +8,10 @@ each post registers its pane's session in a server-global option, ``@cc_reg_<pan
 its own post: an entry whose pane is gone, whose pid is dead, or whose pid now has another start time (a recycled pid) is
 posted ``clear`` (ttl 600) under its recorded name and the pane id it was recorded for, then forgotten. The rig is Step 4's:
 a real tmux server on a private socket, a copy of the hook, and a fake helper that records its argv.
+
+The sweep runs detached (its own session, stdio on /dev/null) and at most once per 30 seconds per tmux server: the hook
+stamps ``@cc_sweep_at`` before it starts one, and the sweep sets ``@cc_sweep_end`` when it finishes. Tests move the stamp
+(``_due``) instead of waiting, and wait for ``@cc_sweep_end`` instead of sleeping.
 """
 from __future__ import annotations
 
@@ -81,6 +85,22 @@ def _panes(rig: Rig) -> set[str]:
     return set(rig.tmux("list-panes", "-a", "-F", "#{pane_id}").split())
 
 
+def _due(rig: Rig) -> None:
+    """Make the next state change sweep: forget the stamp and the last sweep's end."""
+    rig.tmux("set", "-gu", "@cc_sweep_at")
+    rig.tmux("set", "-gu", "@cc_sweep_end")
+
+
+def _wait_sweep(rig: Rig, timeout: float = 15.0) -> None:
+    """Wait for the detached sweep to finish (it sets @cc_sweep_end last)."""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if rig.tmux("show", "-gqv", "@cc_sweep_end"):
+            return
+        time.sleep(0.05)
+    raise AssertionError("the sweep did not finish")
+
+
 def _clears(rig: Rig, expect_total: int) -> list[list[str]]:
     """Wait for `expect_total` helper records and return the argv of the clears among them."""
     got = rig.wait_records(expect_total)
@@ -136,10 +156,12 @@ def test_session_end_that_posts_nothing_leaves_a_foreign_entry_for_the_sweep(rig
     rig.put("@cc_name", GHOST)
     rig.put("@cc_pid", "999999")
     rig.run("clear", "")
+    _wait_sweep(rig)
     rig.settle()
     assert rig.records() == []
     assert _entry(rig, rig.pane) != ""
     other = _window(rig)
+    _due(rig)
     rig.write_registry({"name": SESSION})
     rig.put("@cc_state", "waiting")
     rig.run("bg", TMUX_PANE=other)
@@ -237,6 +259,7 @@ def test_a_start_time_the_host_cannot_read_does_not_condemn_a_live_pid(rig: Rig,
     _reg(rig, live, child.pid, start="-")
     SITES["bg"](rig)
     rig.wait_records(1)
+    _wait_sweep(rig)
     rig.settle()
     assert len(rig.records()) == 1
     assert _entry(rig, live) != ""
@@ -248,6 +271,7 @@ def test_a_sweep_with_no_helper_keeps_the_entry_for_the_next_one(rig: Rig) -> No
     rig.tmux("kill-pane", "-t", gone)
     (rig.root / "conexus" / "hooks" / "scripts" / "session_state_post.py").unlink()
     SITES["bg"](rig)
+    _wait_sweep(rig)
     rig.settle()
     assert rig.records() == []
     assert _entry(rig, gone) != ""
@@ -260,6 +284,7 @@ def test_a_tmux_that_lists_no_panes_condemns_no_entry(rig: Rig, sleepers) -> Non
     rig.write_registry(None)
     rig.put("@cc_state", "working")
     rig.run("waiting", FAKE_NO_PANES="1")
+    _wait_sweep(rig)
     rig.settle()
     assert rig.records() == []
     assert _entry(rig, live) != ""
@@ -277,6 +302,7 @@ def test_the_sweep_skips_the_current_pane(rig: Rig) -> None:
     rig.run("waiting")
     argvs = _clears(rig, 1)
     assert len(argvs) == 1 and _ghost_clear(argvs[0], gone)
+    _wait_sweep(rig)
     assert _entry(rig, rig.pane) != ""
 
 
@@ -284,6 +310,7 @@ def test_with_no_entries_the_sweep_does_nothing(rig: Rig) -> None:
     rig.write_registry(None)
     rig.put("@cc_state", "working")
     rig.run("waiting")
+    _wait_sweep(rig)
     rig.settle()
     assert rig.records() == []
     assert "@cc_reg_" not in rig.tmux("show", "-g")
@@ -296,6 +323,7 @@ def test_a_malformed_entry_is_dropped_without_a_post(rig: Rig, value: str) -> No
     rig.write_registry(None)
     rig.put("@cc_state", "working")
     rig.run("waiting")
+    _wait_sweep(rig)
     rig.settle()
     assert rig.records() == []
     assert "@cc_reg_9001" not in rig.tmux("show", "-g")
@@ -306,10 +334,12 @@ def test_a_run_clears_at_most_four_entries_and_the_next_run_the_rest(rig: Rig) -
         _reg(rig, f"%{9001 + i}", _dead_pid(), name=f"ghost {i}")
     SITES["bg"](rig)
     rig.wait_records(1 + MAX_CLEARS)
+    _wait_sweep(rig)
     rig.settle()
     assert len(rig.records()) == 1 + MAX_CLEARS
     left = [i for i in range(6) if _entry(rig, f"%{9001 + i}")]
     assert len(left) == 2
+    _due(rig)
     SITES["bg"](rig)  # bg runs the transition only when the state is not working: SITES["bg"] resets it
     rig.wait_records(2 + MAX_CLEARS + 2)
     rig.settle()
@@ -342,8 +372,10 @@ def test_a_second_sweep_finds_the_key_already_gone(rig: Rig) -> None:
     _reg(rig, gone, _dead_pid())
     rig.tmux("kill-pane", "-t", gone)
     for _ in range(2):
+        _due(rig)
         rig.put("@cc_state", "waiting")
         SITES["bg"](rig)
+        _wait_sweep(rig)
     rig.wait_records(3)
     rig.settle()
     assert len([r for r in rig.records() if r["argv"][5] == GHOST]) == 1
@@ -377,28 +409,111 @@ def test_a_new_session_in_a_pane_clears_the_old_one_only_when_it_is_gone_and_oth
     assert _entry(rig, rig.pane) == f"{os.getpid()} {_start(os.getpid())} {SESSION}"
 
 
+# --- once per 30 seconds, and detached ---------------------------------------------------------------
+
+
+def _ghost_on_a_gone_pane(rig: Rig, name: str = GHOST) -> str:
+    gone = _window(rig)
+    _reg(rig, gone, _dead_pid(), name=name)
+    rig.tmux("kill-pane", "-t", gone)
+    return gone
+
+
+def test_a_second_state_change_inside_30_seconds_does_not_sweep_and_a_due_one_does(rig: Rig) -> None:
+    _ghost_on_a_gone_pane(rig, "ghost one")
+    SITES["bg"](rig)
+    _clears(rig, 2)
+    stamp = rig.tmux("show", "-gqv", "@cc_sweep_at")
+    assert stamp.isdigit() and abs(int(stamp) - time.time()) < 10
+    second = _ghost_on_a_gone_pane(rig, "ghost two")
+    SITES["bg"](rig)
+    rig.wait_records(3)  # the own post of the second change
+    _wait_sweep(rig)
+    rig.settle()
+    assert rig.tmux("show", "-gqv", "@cc_sweep_at") == stamp, "a skipped sweep leaves the stamp alone"
+    assert len(rig.records()) == 3 and _entry(rig, second) != "", "no sweep ran"
+    rig.tmux("set", "-g", "@cc_sweep_at", str(int(time.time()) - 31))
+    rig.tmux("set", "-gu", "@cc_sweep_end")
+    SITES["bg"](rig)
+    got = rig.wait_records(5)
+    assert sorted(r["argv"][5] for r in got if r["argv"][0] == "clear" and r["argv"][5].startswith("ghost")) == [
+        "ghost one", "ghost two"]
+    assert _ghost_clear([r["argv"] for r in got if r["argv"][5] == "ghost two"][0], second, "ghost two")
+
+
+@pytest.mark.parametrize("age,due", [(25, False), (31, True), (-3600, True)], ids=["25s-old", "31s-old", "in-the-future"])
+def test_the_stamp_decides_whether_a_state_change_sweeps(rig: Rig, age: int, due: bool) -> None:
+    gone = _ghost_on_a_gone_pane(rig)
+    rig.tmux("set", "-g", "@cc_sweep_at", str(int(time.time()) - age))
+    SITES["bg"](rig)
+    if due:
+        argvs = _clears(rig, 2)
+        assert len(argvs) == 1 and _ghost_clear(argvs[0], gone)
+    else:
+        rig.wait_records(1)
+        rig.settle()
+        assert len(rig.records()) == 1 and _entry(rig, gone) != ""
+
+
+@pytest.mark.parametrize("stamp", ["oops", "12abc", "-5", ""])
+def test_a_garbled_stamp_is_due(rig: Rig, stamp: str) -> None:
+    gone = _ghost_on_a_gone_pane(rig)
+    rig.tmux("set", "-g", "@cc_sweep_at", stamp)
+    SITES["bg"](rig)
+    argvs = _clears(rig, 2)
+    assert len(argvs) == 1 and _ghost_clear(argvs[0], gone)
+
+
+def test_the_sweep_runs_detached_and_the_hook_does_not_wait_for_it(rig: Rig, tmp_path) -> None:
+    """tmux's list-panes answers after 4 s; the hook returns long before, in another process group than the sweep's, and the
+    stamp is already set while the sweep is still running."""
+    gone = _ghost_on_a_gone_pane(rig)
+    log = tmp_path / "panes.log"
+    t = time.monotonic()
+    rig.put("@cc_state", "waiting")
+    rig.run("bg", FAKE_PANES_LOG=str(log), FAKE_PANES_DELAY="4")
+    elapsed = time.monotonic() - t
+    assert elapsed < 3.0, f"the hook waited for the sweep ({elapsed:.1f} s)"
+    assert rig.tmux("show", "-gqv", "@cc_sweep_at") != ""
+    assert rig.tmux("show", "-gqv", "@cc_sweep_end") == "", "the sweep was still running when the hook returned"
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline and not (log.exists() and log.read_text().split()):
+        time.sleep(0.05)
+    groups = log.read_text().split()
+    assert groups, "the sweep never listed the panes"
+    assert int(groups[0]) != os.getpgrp(), "the sweep shares the hook's process group"
+    _wait_sweep(rig)
+    argvs = _clears(rig, 2)
+    assert len(argvs) == 1 and _ghost_clear(argvs[0], gone)
+
+
 # --- return time -----------------------------------------------------------------------------------
 
 
-def test_return_time_with_and_without_entries_is_recorded(rig: Rig, sleepers, capsys: pytest.CaptureFixture[str]) -> None:
-    """Each run posts (the fake helper blocks) and sweeps; the medians go to the bead, not a bound."""
+def test_return_time_baseline_due_and_not_due_is_recorded(rig: Rig, sleepers, capsys: pytest.CaptureFixture[str]) -> None:
+    """Each run posts (the fake helper blocks); the medians go to the bead, not a bound. `due` starts a detached sweep over
+    3 live entries on every run, `not due` finds the stamp fresh."""
+    for _ in range(3):
+        _reg(rig, _window(rig), sleepers().pid, name="live session")
 
-    def runs(n: int) -> float:
+    def runs(n: int, *, due: bool) -> float:
         times = []
         for _ in range(n):
             rig.put("@cc_state", "working")
+            if due:
+                _due(rig)
+            else:
+                rig.tmux("set", "-g", "@cc_sweep_at", str(int(time.time())))
             t = time.monotonic()
             rig.run("waiting")
             times.append(time.monotonic() - t)
         return statistics.median(times) * 1000
 
-    without = runs(15)
-    for _ in range(3):
-        _reg(rig, _window(rig), sleepers().pid, name="live session")
-    with_entries = runs(15)
+    not_due = runs(15, due=False)
+    due = runs(15, due=True)
     rig.wait_records(30)
     with capsys.disabled():
         print(  # noqa: T201
-            f"\nclaude-tmux-state post and sweep path: median {without:.0f} ms with no entries, "
-            f"{with_entries:.0f} ms with 3 live entries ({sys.platform}, {os.uname().nodename})"
+            f"\nclaude-tmux-state post path with 3 live entries: median {not_due:.0f} ms sweep not due, "
+            f"{due:.0f} ms sweep due ({sys.platform}, {os.uname().nodename})"
         )

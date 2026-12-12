@@ -57,15 +57,18 @@ while not os.path.exists(release) and time.time() < deadline:
 
 # Everything but list-clients and list-panes goes to the real tmux. A private detached server has no
 # client, so the final block's focused-client test needs this one answer faked; list-panes with FAKE_NO_PANES
-# answers nothing, as a tmux that could not list its panes would.
+# answers nothing, as a tmux that could not list its panes would; FAKE_PANES_LOG records the process group of each caller of
+# list-panes and FAKE_PANES_DELAY sleeps before answering (the sweep is the only caller).
 TMUX_WRAPPER = """\
 #!/bin/sh
 if [ "$1" = list-clients ] && [ -n "${FAKE_FOCUSED:-}" ]; then
     echo attached,focused
     exit 0
 fi
-if [ "$1" = list-panes ] && [ -n "${FAKE_NO_PANES:-}" ]; then
-    exit 0
+if [ "$1" = list-panes ]; then
+    [ -n "${FAKE_PANES_LOG:-}" ] && echo "$(ps -o pgid= -p $$ | tr -d ' ')" >>"$FAKE_PANES_LOG"
+    [ -n "${FAKE_PANES_DELAY:-}" ] && sleep "$FAKE_PANES_DELAY"
+    [ -n "${FAKE_NO_PANES:-}" ] && exit 0
 fi
 if [ "$1" = refresh-client ] && [ -n "${FAKE_REFRESH_LOG:-}" ]; then
     echo refresh >>"$FAKE_REFRESH_LOG"
