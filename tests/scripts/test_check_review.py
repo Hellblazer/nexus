@@ -31,6 +31,7 @@ from tests._module_seam import setattr_in
 from tests import _quarantine_registry as reg
 
 cr = load()
+gh_module = sys.modules["_check_review_gh"]   # run_gh lives there (the line cap on check_review.py); load() put scripts/ on the path
 
 
 def _rec(repo, art, **kw):
@@ -571,10 +572,12 @@ def test_run_gh_only_ever_issues_a_get(monkeypatch):
 
     class Done:
         returncode, stdout, stderr = 0, b"{}", b""
-    setattr_in(monkeypatch, cr, "subprocess.run", lambda argv, **kw: seen.append(argv) or Done())  # check_review's view only
+    setattr_in(monkeypatch, gh_module, "subprocess.run", lambda argv, **kw: seen.append(argv) or Done())  # that module's view only
+    gh_module.supports_escape_flag.cache_clear()
     cr.run_gh("repos/o/r/actions/runs?per_page=100")
     cr.run_gh("repos/o/r/actions/artifacts/1/zip", binary=True)
-    assert seen and all(argv[:4] == ["gh", "api", "--method", "GET"] for argv in seen)
+    gh_module.supports_escape_flag.cache_clear()   # the fake gh above answered the probe
+    assert seen and all(argv[:4] == ["gh", "api", "--method", "GET"] or argv == ["gh", "api", "--help"] for argv in seen)
     assert not any(flag in argv for argv in seen for flag in ("-X", "--input", "-f", "-F", "--field", "--raw-field", "POST", "PATCH", "DELETE"))
 
 

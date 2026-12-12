@@ -70,9 +70,7 @@ def _install(tmp_path: Path, monkeypatch, generation: str) -> Path:
     gh.write_text(FAKE.format(python=sys.executable, calls=str(calls), generation=generation, sha=SHA, jobs=JOBS, value=VALUE))
     gh.chmod(gh.stat().st_mode | stat.S_IXUSR)
     monkeypatch.setenv("PATH", f"{bin_dir}:{os.environ['PATH']}")
-    probe = getattr(cr, "supports_escape_flag", None)
-    if probe:
-        probe.cache_clear()   # the probe's answer belongs to one gh on one PATH
+    cr.supports_escape_flag.cache_clear()   # the probe's answer belongs to one gh on one PATH
     return calls
 
 

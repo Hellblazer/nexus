@@ -81,6 +81,7 @@ from typing import Any
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # the sibling red_run_report, as that script finds its own
 import red_run_report as rr  # noqa: E402
 import check_headers  # noqa: E402
+from _check_review_gh import ReviewError, run_gh, supports_escape_flag  # noqa: E402,F401  (the gh call, split out for the line cap)
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))   # the repo root, for the quarantine registry module (stdlib only)
 from tests import _quarantine_registry as quarantine_registry  # noqa: E402
@@ -197,10 +198,6 @@ VALUE_RE = re.compile(r"\b(\w+) value=(-?\d+(?:\.\d+)?)\b.*?\balarm_line=(-?\d+(
 _LINE_NO = re.compile(r":\d+(?=:|$)")
 #: The exclusion, allowlist, ceiling and exception sets a check module names (a conftest's ``_X_EXCLUDE_FILES``): what it reads from a conftest.
 _EXCLUSION_NAME = re.compile(r"\b_[A-Z0-9_]*(?:EXCLUDE|ALLOWLIST|CEILING|EXCEPT)[A-Z0-9_]*\b")
-
-
-class ReviewError(Exception):
-    """A failure of the tool's input or the repository, not a refusal of a plan."""
 
 
 def _say(text: str = "") -> None:
@@ -474,14 +471,6 @@ def load_snapshots(repo: Path, art: Path, rev: str, until: date) -> tuple[list[S
         snaps.append(snap)
     snaps.sort(key=lambda s: order[s.sha])
     return snaps, notes
-
-
-def run_gh(endpoint: str, binary: bool = False) -> Any:
-    """``gh api --method GET <endpoint>``: JSON, or raw bytes. Read-only; the caller makes one call per page."""
-    done = subprocess.run(["gh", "api", "--method", "GET", endpoint], capture_output=True, check=False)
-    if done.returncode != 0:
-        raise ReviewError(f"gh api {endpoint}: {done.stderr.decode(errors='replace').strip()}")
-    return done.stdout if binary else json.loads(done.stdout)
 
 
 def fetch_artifacts(slug: str, since: date, until: date, out: Path, gh: Callable[..., Any] = run_gh,
@@ -811,6 +800,8 @@ def build_record(repo: Path, rev: str, since: date, until: date, art: Path, prio
         findings.append({"module": "", "kind": "artifact", "detail": f"the run list hit the API cap of {RUN_LIST_CAP}: the window is incomplete"})
     if ctx.fetch.get("expired"):
         findings.append({"module": "", "kind": "artifact", "detail": f"{len(ctx.fetch['expired'])} class-a-items artifact(s) expired: coverage holes"})
+    if lost := [e for e in ctx.fetch.get("log_errors", []) if "HTTP 404" not in e.get("error", "")]:   # a 404 is an expired or skipped job's log
+        findings.append({"module": "", "kind": "artifact", "detail": f"{len(lost)} job log(s) could not be read ({lost[0]['error'][:160]}): numeric rows may be empty"})
     modules = discover(repo, rev, numeric)
     for mod in modules:
         entry, found = evaluate(ctx, mod)
