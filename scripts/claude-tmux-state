@@ -22,8 +22,6 @@
 #   clear    SessionEnd        forget the state
 #   seen     pane-focus-in     seen <pane id>: a waiting, unseen pane becomes seen
 #                              and the post helper runs again with seen true
-#   pane-died  pane-died hook  pane-died <pane id>: a pane whose Claude ended with
-#                              no SessionEnd posts clear (see below)
 # Pane options: @cc_state, @cc_since (epoch seconds), @cc_bg (turn flag),
 # @cc_cmd (the pane's foreground command while Claude ran, for the dead-session
 # check in ~/.tmux.conf and claude-tmux-next), @cc_seen (1 once Sam has
@@ -44,13 +42,6 @@
 # @cc_name and @cc_pid hold the session name the last post used and the Claude
 # pid it was found under, because SessionEnd usually runs after the session's
 # registry file is gone and the clear post needs the name.
-# pane-died <pane id> (tmux: set-hook -g pane-died 'run-shell -b "claude-tmux-state
-# pane-died #{hook_pane}"', with remain-on-exit on) covers a Claude that died, or a pane
-# that was killed, without SessionEnd: the last row (needs, an unseen waiting) would stay
-# lit for its 48 h retention. It posts clear under @cc_name only when @cc_name and
-# @cc_pid are both set and that pid is no longer a live process, then forgets the pane's
-# state options. It runs in the tmux server, not under Claude, so it has no TMUX_PANE,
-# no stdin and no ancestor to test: the dead pid is the guard.
 # Always exits 0 quickly: a hook that fails or stalls must never get in a
 # session's way.
 
@@ -78,7 +69,7 @@ osc_kind() {
     case "$1" in permission_prompt) echo permission ;; *) echo ;; esac
 }
 
-if [ "${1:-}" != seen ] && [ "${1:-}" != pane-died ] && { [ -z "${TMUX_PANE:-}" ] || ! command -v tmux >/dev/null 2>&1; }; then
+if [ "${1:-}" != seen ] && { [ -z "${TMUX_PANE:-}" ] || ! command -v tmux >/dev/null 2>&1; }; then
     # No tmux: only the OSC 7501 report, from the hook alone.
     # hold and need are run by hand, not by a hook: never read their stdin,
     # which a caller (a Claude Bash call) can hold open forever (2026-11-12:
@@ -289,30 +280,6 @@ if [ "$1" = seen ]; then
     post_pid=${post_found%% *} post_name=${post_found#* }
     [ -n "$post_name" ] || exit 0
     post_state waiting "$since" 1
-    exit 0
-fi
-
-# pane-died <pane id>: run by tmux's pane-died hook, in the server's process tree: no TMUX_PANE, no stdin (never read it),
-# no ancestor to test. Posts clear for a session that ended without SessionEnd, under the name the pane remembered, and
-# only when the Claude pid that made the last post (@cc_pid) is gone: a live pid means the session may still be running.
-# kill -0 is the test; a pid number reused by another process reads as alive, and the row then waits out its retention.
-#
-# Why pane-died and not pane-exited (measured on tmux 3.6a, pinned by tests/scripts/test_claude_tmux_state_pane_died.py):
-# pane-died fires while the pane still exists (the window or the server has remain-on-exit on), so the pane's options
-# read; pane-exited fires after the pane is destroyed and `show -p -t <pane>` returns nothing. kill-pane fires neither.
-# A pane with remain-on-exit off, or one closed by kill-pane, is not covered.
-if [ "$1" = pane-died ]; then
-    p=${2:-}
-    command -v tmux >/dev/null 2>&1 && [ -n "$p" ] || exit 0
-    post_name=$(get @cc_name) post_pid=$(get @cc_pid)
-    [ -n "$post_name" ] || exit 0
-    case $post_pid in '' | *[!0-9]*) exit 0 ;; esac
-    ! kill -0 "$post_pid" 2>/dev/null || exit 0
-    post_state clear "$(date +%s)" 0 600
-    for opt in @cc_name @cc_pid @cc_state @cc_since @cc_bg @cc_jobs @cc_cmd @cc_seen; do
-        tmux set -p -t "$p" -u "$opt" 2>/dev/null
-    done
-    tmux refresh-client -S 2>/dev/null
     exit 0
 fi
 
