@@ -12,6 +12,7 @@ import dev.nexus.service.vectors.OrtInitGate;
 import dev.nexus.service.vectors.OrtNativeDir;
 import dev.nexus.service.vectors.OrtTempSweep;
 import dev.nexus.service.vectors.PgVectorRepository;
+import java.io.IOException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -20,7 +21,11 @@ import org.slf4j.LoggerFactory;
  *
  * <p>Configuration (v1 bootstrap — all from environment):
  * <ul>
- *   <li>{@code NX_SERVICE_PORT} — listen port (default 8080)</li>
+ *   <li>{@code NX_SERVICE_PORT} — listen port (default 8080). {@code 0} lets the OS pick one; read it from
+ *       {@code NX_SERVICE_PORT_FILE}</li>
+ *   <li>{@code NX_SERVICE_PORT_FILE} — optional path. Once the listener is bound, the engine writes the bound
+ *       port to it (decimal and a newline, owner-only, by temp file and atomic rename). Unset, nothing is
+ *       written. A write that fails stops the boot.</li>
  *   <li>{@code NX_SERVICE_TOKEN} — bearer token for authentication</li>
  *   <li>{@code NX_DB_URL} — JDBC URL (e.g. {@code jdbc:postgresql://localhost/nexus})</li>
  *   <li>{@code NX_DB_USER} — database user (application / DML role)</li>
@@ -669,6 +674,14 @@ public final class Main {
         final var bootFloorBeforeCheck = dev.nexus.service.datamove.BootFloor.beforeCheck(bootLatch, bootReadiness);
         service.bootFloor(dev.nexus.service.datamove.BootFloor.over(completionRef::get, bootFloorBeforeCheck));
         service.start();
+        // NX_SERVICE_PORT_FILE: the bound port, for a caller that asked for port 0. A caller that set the variable waits
+        // on the file, so a write that fails is a failed boot, never a silent skip.
+        try {
+            PortFile.writeIfConfigured(System.getenv(PortFile.ENV), service.getPort());
+        } catch (IOException e) {
+            log.error("event=port_file_write_failed path=\"{}\" error=\"{}\"", System.getenv(PortFile.ENV), e.getMessage());
+            System.exit(1);
+        }
         bootFloorBeforeCheck.announce();
         // The read half runs in every engine, whatever NX_SEARCH_PCI says: one read now, then one per
         // NX_SEARCH_PCI_SWEEP_SECONDS. Started after the service so the pool is serving; stopped in the
