@@ -83,7 +83,8 @@ from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # the sibling red_run_report, as that script finds its own
 import red_run_report as rr  # noqa: E402
-from _check_review_gh import ReviewError, run_gh, supports_escape_flag  # noqa: E402,F401  (the gh call, split out for the line cap)
+from _check_review_gh import (RUN_LIST_CAP, VALUE_RE, ReviewError, fetch_artifacts, lost_detail, lost_logs,  # noqa: E402
+                              strip_ansi)   # the gh fetch and its ledger live there (the file size cap)
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))   # the repo root, for the quarantine registry module (stdlib only)
 from tests import _quarantine_registry as quarantine_registry  # noqa: E402
@@ -94,18 +95,9 @@ RETIRE_AFTER_DAYS = 60
 STUCK_AFTER_DAYS = 75
 COVERAGE_MIN_PCT = 80
 GAP_MAX_DAYS = 3
-RUN_LIST_CAP = 1000
 QUARANTINE_MAX_DAYS = 14
 QUARANTINE_REGISTRY = "tests/quarantine.toml"
 DEFAULT_SLUG = "Hellblazer/nexus"
-ARTIFACT_PREFIX = "class-a-items"
-LOG_JOB = "pytest-gate"
-#: A numeric check that runs inside the blocking lint legs (the collection-name parse census, RDR-258 Phase 0 step 5) prints its
-#: value line in those jobs' logs, not the gate's: the two ``pytest (lint markers, group N/2)`` jobs.
-LINT_LOG_JOB_PREFIX = "pytest (lint markers"
-LINT_LOG_NAME = "test-lint"
-#: Only a job that ran has a log: a skipped one answers 404, and so does one whose logs expired.
-LOG_CONCLUSIONS = ("success", "failure")
 TARGET_SHARE = "0.30"
 RDR_FIGURE = {"accounting_runs_max": 122, "other_runs": 286, "accounting_runs": 501, "source": "RDR-258 Phase 1 step 7 (strand B baseline)"}
 DISPOSITIONS = ("delete", "retire-early", "keep")
@@ -182,7 +174,6 @@ STEP_CHECK_MODULES = {
 #: Where a blocking path to a check can hide besides its own module (the files a demotion has to change).
 CONSUMER_FILES = ("scripts/push_check_gate.py", "scripts/select_docs_reader_tests.py", "scripts/meta_tests.py",
                   ".nexus/procedures/preflight.lua", "scripts/lab-entry-conditions.toml")
-VALUE_RE = re.compile(r"\b(\w+) value=(-?\d+(?:\.\d+)?)\b.*?\balarm_line=(-?\d+(?:\.\d+)?)")
 _HEADER_LINE = re.compile(r"^(?:#|//)\s*(owner|guards|class)\s*:\s*(.*?)\s*$")
 _LINE_NO = re.compile(r":\d+(?=:|$)")
 #: The exclusion, allowlist, ceiling and exception sets a check module names (a conftest's ``_X_EXCLUDE_FILES``): what it reads from a conftest.
@@ -487,80 +478,11 @@ def load_snapshots(repo: Path, art: Path, rev: str, until: date) -> tuple[list[S
                     for req in payload.get("required", []):
                         snap.required[req["prefix"]] = snap.required.get(req["prefix"], 0) + int(req.get("examined", 0) or 0)
             elif f.suffix in (".log", ".txt", ".md"):
-                for m in VALUE_RE.finditer(f.read_text(encoding="utf-8", errors="replace")):
+                for m in VALUE_RE.finditer(strip_ansi(f.read_text(encoding="utf-8", errors="replace"))):
                     snap.values[m.group(1)] = (float(m.group(2)), float(m.group(3)))
         snaps.append(snap)
     snaps.sort(key=lambda s: order[s.sha])
     return snaps, notes
-
-
-def fetch_artifacts(slug: str, since: date, until: date, out: Path, gh: Callable[..., Any] = run_gh,
-                    log_job: str | None = LOG_JOB, workflow: str = "ci.yml") -> Row:
-    """Download the ``class-a-items*`` artifacts of develop's push runs in the window into ``out/<head sha>/``, and (when
-    ``log_job`` is set) that job's ``<name> value=...`` lines for the numeric checks, and those of the lint legs. Writes ``_runs.json`` (head sha and
-    creation time of every run, for the clock) and ``_fetch.json`` (what could not be read: expired artifacts, runs with
-    no artifact, a run list at the API's cap) and returns the second as a dict, also printed to stderr."""
-    runs_seen: list[Row] = []
-    info: Row = {"runs": 0, "with_data": 0, "expired": [], "missing": [], "total_count": 0, "capped": False, "log_errors": []}
-    page = 1
-    while True:
-        data = gh(f"repos/{slug}/actions/workflows/{workflow}/runs?branch=develop&event=push&status=completed"
-                  f"&created={since.isoformat()}..{until.isoformat()}&per_page=100&page={page}")
-        runs = data.get("workflow_runs", [])
-        info["total_count"] = int(data.get("total_count", len(runs)) or 0)
-        for run in runs:
-            dest = out / run["head_sha"]
-            row = {"id": run["id"], "head_sha": run["head_sha"], "created_at": run.get("created_at", "")}
-            runs_seen.append(row)
-            listing = gh(f"repos/{slug}/actions/runs/{run['id']}/artifacts?per_page=100")
-            wrote = False
-            ours = [a for a in listing.get("artifacts", []) if a["name"].startswith(ARTIFACT_PREFIX)]
-            if not ours:
-                info["missing"].append(row)
-            for art in ours:
-                if art.get("expired"):
-                    info["expired"].append({**row, "name": art["name"]})
-                    continue
-                with zipfile.ZipFile(io.BytesIO(gh(f"repos/{slug}/actions/artifacts/{art['id']}/zip", binary=True))) as z:
-                    for member in z.namelist():
-                        if member.endswith(".json"):
-                            dest.mkdir(parents=True, exist_ok=True)
-                            (dest / Path(member).name).write_bytes(z.read(member))
-                            wrote = True
-            if log_job:
-                jobs = gh(f"repos/{slug}/actions/runs/{run['id']}/jobs?per_page=100").get("jobs", [])
-                by_file: dict[str, list[str]] = {}
-                for job in jobs:
-                    name = job.get("name", "")
-                    stem = log_job if name == log_job else LINT_LOG_NAME if name.startswith(LINT_LOG_JOB_PREFIX) else ""
-                    if not stem or job.get("conclusion") not in LOG_CONCLUSIONS:
-                        continue   # a skipped job (its name still the unexpanded matrix expression) has no log
-                    try:
-                        log = gh(f"repos/{slug}/actions/jobs/{job['id']}/logs", binary=True).decode(errors="replace")
-                    except ReviewError as exc:   # an expired or missing log costs that job's lines, not the review
-                        info["log_errors"].append({**row, "job": job["id"], "name": name, "error": str(exc)})
-                        continue
-                    by_file.setdefault(stem, []).extend(ln for ln in log.splitlines() if VALUE_RE.search(ln))
-                for stem, lines in by_file.items():
-                    if lines:
-                        dest.mkdir(parents=True, exist_ok=True)
-                        (dest / f"{stem}.log").write_text("\n".join(lines) + "\n", encoding="utf-8")
-                        wrote = True
-            info["with_data"] += wrote
-        info["runs"] += len(runs)
-        if len(runs) < 100:
-            break
-        if page * 100 >= RUN_LIST_CAP:
-            info["capped"] = info["total_count"] > RUN_LIST_CAP
-            break
-        page += 1
-    out.mkdir(parents=True, exist_ok=True)
-    (out / "_runs.json").write_text(json.dumps(runs_seen), encoding="utf-8")
-    (out / "_fetch.json").write_text(json.dumps(info), encoding="utf-8")
-    sys.stderr.write(f"fetched {info['runs']} run(s) of {info['total_count']}: {info['with_data']} with data, "
-                     f"{len(info['expired'])} expired artifact(s), {len(info['missing'])} run(s) with none, {len(info['log_errors'])} unreadable job log(s)"
-                     f"{', RUN LIST CAPPED at ' + str(RUN_LIST_CAP) if info['capped'] else ''}\n")
-    return info
 
 
 # -- the record ------------------------------------------------------------------------------------------------------------
@@ -664,6 +586,10 @@ def evaluate(ctx: Ctx, mod: Module) -> tuple[Row, list[Row]]:
     name_key = (wanted if any(wanted in s.values for s in ctx.snaps) else next((k for s in ctx.snaps for k in s.values if k in name), "")) \
         if mod.numeric else ""
     extra_keys = [k for k in value_keys(mod.path)[1:] if k != name_key and any(k in s.values for s in ctx.snaps)] if mod.numeric else []
+    logs = ctx.fetch.get("logs", {})
+    if mod.numeric and not name_key and logs.get("read"):   # logs were read and none carried this check's line: an empty row with a cause
+        findings.append({"module": mod.path, "kind": "artifact", "detail": f"{name}: no snapshot carries a `{wanted or name}` value line: "
+                         f"{logs['read']} job log(s) read, {logs.get('with_values', 0)} with value lines"})
 
     def usable(s: Snap) -> bool:
         return name_key in s.values if mod.numeric else s.has_items and s.examined(mod.path) >= 1
@@ -746,6 +672,9 @@ def evaluate(ctx: Ctx, mod: Module) -> tuple[Row, list[Row]]:
                               f"largest gap {cov['max_gap_days']} days (allows {GAP_MAX_DAYS})")
     else:
         due, reason, evidence_gap = True, f"{days} days since the clock started, no guard catch, coverage {cov['pct']}%", False
+    lost = lost_logs(ctx.fetch, since, until) if mod.numeric else []   # every numeric row reads job logs: a lost one is a gap on each
+    if lost:
+        due, evidence_gap, reason = False, True, f"{reason}; evidence gap: {lost_detail(lost)}"
     counts = [s.values[name_key][0] for s in series] if mod.numeric else [len(failing(s)) for s in series]
     rose = len(counts) >= 2 and counts[-1] > counts[0]
     marked, unmarked = ([], []) if mod.numeric else class_a_tests(tip_text)
@@ -762,6 +691,8 @@ def evaluate(ctx: Ctx, mod: Module) -> tuple[Row, list[Row]]:
         "due": due, "due_reason": reason, "evidence_gap": evidence_gap, "rose": rose,
         "rose_from": _num(counts[0]) if rose else None, "rose_to": _num(counts[-1]) if rose else None,
     }
+    if lost:
+        entry["lost_logs"] = {"count": len(lost), "runs": sorted({x["head_sha"][:10] for x in lost})[:20]}
     if mod.numeric:
         entry["values"] = [{"sha": s.sha, "date": s.date.isoformat(), "value": _num(s.values[name_key][0]),
                             "alarm_line": _num(s.values[name_key][1])} for s in window]
@@ -821,8 +752,10 @@ def build_record(repo: Path, rev: str, since: date, until: date, art: Path, prio
         findings.append({"module": "", "kind": "artifact", "detail": f"the run list hit the API cap of {RUN_LIST_CAP}: the window is incomplete"})
     if ctx.fetch.get("expired"):
         findings.append({"module": "", "kind": "artifact", "detail": f"{len(ctx.fetch['expired'])} class-a-items artifact(s) expired: coverage holes"})
-    if lost := [e for e in ctx.fetch.get("log_errors", []) if "HTTP 404" not in e.get("error", "")]:   # a 404 is an expired or skipped job's log
-        findings.append({"module": "", "kind": "artifact", "detail": f"{len(lost)} job log(s) could not be read ({lost[0]['error'][:160]}): numeric rows may be empty"})
+    if lost := lost_logs(ctx.fetch, since, until):
+        findings.append({"module": "", "kind": "artifact", "detail": lost_detail(lost)})
+    if not ctx.fetch:
+        findings.append({"module": "", "kind": "artifact", "detail": "no readable _fetch.json beside the artifacts: whether a job log, artifact or run was lost cannot be known"})
     modules = discover(repo, rev, numeric)
     for mod in modules:
         entry, found = evaluate(ctx, mod)
@@ -1373,13 +1306,17 @@ def _date(text: str) -> date:
 
 def _cmd_record(args: argparse.Namespace) -> int:
     priors = [load_record_text(Path(p).read_text(encoding="utf-8")) for p in args.prior]
+    logs: Row = {}
     with tempfile.TemporaryDirectory(prefix="check-review.") as tmp:
         art = args.artifacts
         if art is None:
             art = Path(tmp)
-            fetch_artifacts(args.slug, args.since - timedelta(days=7), args.until, art)
+            logs = fetch_artifacts(args.slug, args.since - timedelta(days=7), args.until, art)["logs"]
         rec = build_record(args.repo, args.rev, args.since, args.until, art, priors, [*NUMERIC_MODULES, *args.numeric])
     _say(json.dumps(rec, indent=1, sort_keys=True) if args.format == "json" else render_markdown(rec))
+    if logs.get("attempted") and not logs.get("read"):   # the record is written, and says so; the exit status says it too
+        sys.stderr.write(f"error: every job-log fetch failed ({logs['read']} of {logs['attempted']} attempted): the numeric rows are empty\n")
+        return 3
     return 0
 
 

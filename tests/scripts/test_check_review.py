@@ -582,10 +582,10 @@ def test_run_gh_only_ever_issues_a_get(monkeypatch):
         return Done(b"      --allow-escape-sequences   Allow printing terminal escape sequences\n" if argv[2:] == ["--help"] else b"{}")
     gh_module.supports_escape_flag.cache_clear()
     setattr_in(monkeypatch, gh_module, "subprocess.run", fake_run)  # that module's view only
-    cr.run_gh("repos/o/r/actions/runs?per_page=100")
-    cr.run_gh("repos/o/r/actions/artifacts/1/zip", binary=True)
-    cr.run_gh("repos/o/r/actions/jobs/9/logs", binary=True)
-    cr.run_gh("repos/o/r/actions/jobs/10/logs", binary=True)
+    gh_module.run_gh("repos/o/r/actions/runs?per_page=100")
+    gh_module.run_gh("repos/o/r/actions/artifacts/1/zip", binary=True)
+    gh_module.run_gh("repos/o/r/actions/jobs/9/logs", binary=True)
+    gh_module.run_gh("repos/o/r/actions/jobs/10/logs", binary=True)
     gh_module.supports_escape_flag.cache_clear()
     assert [a for a in seen if a[2:] == ["--help"]] == [["gh", "api", "--help"]], "the probe runs once, and only for a log"
     calls = [a for a in seen if a[2:] != ["--help"]]
