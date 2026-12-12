@@ -23,7 +23,7 @@ import org.slf4j.LoggerFactory;
  * <ul>
  *   <li>{@code NX_SERVICE_PORT} — listen port (default 8080). {@code 0} lets the OS pick one; read it from
  *       {@code NX_SERVICE_PORT_FILE}</li>
- *   <li>{@code NX_SERVICE_PORT_FILE} — optional path the engine writes its bound port to. The engine deletes any file already at that path when the boot starts, so a file that exists belongs to this boot. It writes the file after the listener is bound and serving, before the boot floor lifts: routes can still answer 503 boot_floor, so a caller still waits for readiness. The file holds the decimal port and a newline, written atomically. A write that fails exits 1.</li>
+ *   <li>{@code NX_SERVICE_PORT_FILE} — optional path the engine writes its bound port to. The engine deletes any file already at that path right after the engine singleton lock check and before the migration, so a file that exists belongs to this boot and an engine refused the lock leaves a live engine's file alone. It writes the file after the listener is bound and serving, before the boot floor lifts: routes can still answer 503 boot_floor, so a caller still waits for readiness. The file holds the decimal port and a newline, written atomically. A clear or a write that fails exits 1.</li>
  *   <li>{@code NX_SERVICE_TOKEN} — bearer token for authentication</li>
  *   <li>{@code NX_DB_URL} — JDBC URL (e.g. {@code jdbc:postgresql://localhost/nexus})</li>
  *   <li>{@code NX_DB_USER} — database user (application / DML role)</li>
@@ -117,13 +117,6 @@ public final class Main {
             System.exit(1);
         }
         int port   = intEnv("NX_SERVICE_PORT", 8080);
-        // NX_SERVICE_PORT_FILE: an earlier engine's file goes now, before the migration, so a file that exists later is this boot's.
-        try {
-            PortFile.clearIfConfigured(System.getenv(PortFile.ENV));
-        } catch (IOException | RuntimeException e) {
-            log.error("event=port_file_write_failed path=\"{}\" error=\"{}\"", System.getenv(PortFile.ENV), e.toString());
-            System.exit(1);
-        }
         // RDR-152 bead nexus-gmiaf.32.5: NX_SERVICE_TOKEN is the persistent random
         // root bearer token (minted + persisted by `nx init --service`). Auth resolves
         // bearer→tenant against the service_tokens registry; this token is seeded BOUND
@@ -273,6 +266,16 @@ public final class Main {
         // shutting down, then refuses: the ERROR names the holder's pid and client address. The pool above is already
         // open, so a refusal closes it first, as every other boot refusal here does.
         final EngineSingletonLock singletonLock = bootSingletonLock(ds, dbUrl, dbUser, dbPass, applicationName);
+        // NX_SERVICE_PORT_FILE: an earlier engine's file goes now, once the lock check has passed and before the migration, so a
+        // file that exists later is this boot's. An engine the lock refused exited above and never reaches this line, so it cannot
+        // delete the file of the engine that holds the lock.
+        try {
+            PortFile.clearIfConfigured(System.getenv(PortFile.ENV));
+        } catch (IOException | RuntimeException e) {
+            ds.close();
+            log.error("event=port_file_clear_failed path=\"{}\" error=\"{}\"", System.getenv(PortFile.ENV), e.toString());
+            System.exit(1);
+        }
 
         // ── Schema migration (RDR-152 bead nexus-net63) ───────────────────────
         // Run Liquibase BEFORE the HTTP server binds so the service never serves

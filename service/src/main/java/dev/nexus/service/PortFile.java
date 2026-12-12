@@ -15,7 +15,7 @@ import java.nio.file.attribute.PosixFilePermissions;
  * the number short of probing for a free port first and handing it over, which leaves a window for another process
  * to take it.
  *
- * <p>Contract: The engine deletes any file already at that path when the boot starts, so a file that exists belongs to this boot. It writes the file after the listener is bound and serving, before the boot floor lifts: routes can still answer 503 boot_floor, so a caller still waits for readiness. The file holds the decimal port and a newline, written atomically. A write that fails exits 1.
+ * <p>Contract: The engine deletes any file already at that path right after the engine singleton lock check and before the migration, so a file that exists belongs to this boot and an engine refused the lock leaves a live engine's file alone. It writes the file after the listener is bound and serving, before the boot floor lifts: routes can still answer 503 boot_floor, so a caller still waits for readiness. The file holds the decimal port and a newline, written atomically. A clear or a write that fails exits 1.
  *
  * <p>The write is a temp file in the same directory, owner-only on a POSIX filesystem, then an atomic rename, so a
  * reader sees no file or the whole number. Unset or blank, nothing is deleted or written.
@@ -26,7 +26,7 @@ final class PortFile {
 
     private PortFile() {}
 
-    /** Boot start: remove a file left by an earlier engine, so one that exists later belongs to this boot. */
+    /** After the lock check, before the migration: remove a file left by an earlier engine, so one that exists later belongs to this boot. */
     static void clearIfConfigured(String path) throws IOException {
         if (path == null || path.isBlank()) return;
         Files.deleteIfExists(Path.of(path.trim()).toAbsolutePath());
