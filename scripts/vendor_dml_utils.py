@@ -32,10 +32,13 @@ names each edited or dropped changeset as ``<file>::<id>::<author>``.
 
 ``--baseline-break <reason>`` is the named override for a re-pin that has to do that anyway (nexus-azcro: the
 library renumbered its baseline). It accepts the re-pin and appends one line to ``baseline-breaks.properties``
-beside ``pins.properties``: ``<library>.<old pin>=<new pin> <reason>``. The line is written only when the re-pin
+beside ``pins.properties``: ``<library>.<old pin>=<new pin> changesets=<key>|<key>... <reason>``, where a key is
+``db/vendor/<library>/<file>::<id>::<author>``, a changeset the re-pin dropped or edited. The line is written only when the re-pin
 really edits or drops applied changesets, never for a clean one, and lines accumulate so an install at any
 earlier pin can be recognised. The engine's installer reads the file to tell an install of a broken-away
-baseline from one it can walk forward; ``--check`` holds the file to its format.
+baseline from one it can walk forward, and retires an install only when every changeset its tracking table
+holds that the new tree lacks is one of the keys on record (an install of a newer or unknown library is
+refused, nothing renamed); ``--check`` holds the file to its format.
 """
 
 from __future__ import annotations
@@ -60,7 +63,9 @@ LICENSE_NAME = "LICENSE"
 
 _SHA = re.compile(r"^[0-9a-f]{40}$")
 _MANIFEST_FILE_LINE = re.compile(r"^([0-9a-f]{40}) (.+)$")
-_BREAK_LINE = re.compile(r"^([a-z_]+)\.([0-9a-f]{40})=([0-9a-f]{40}) (\S.*)$")
+_BREAK_LINE = re.compile(r"^([a-z_]+)\.([0-9a-f]{40})=([0-9a-f]{40}) changesets=(\S+) (\S.*)$")
+#: Separates the changeset keys of a break line; a key holds none of it and no whitespace.
+_KEY_SEPARATOR = "|"
 
 
 @dataclass(frozen=True)
@@ -95,6 +100,9 @@ class Break:
     old: str
     new: str
     reason: str
+    #: The changesets the re-pin dropped or edited, as the engine's tracking table keys them: ``db/vendor/<library>/<file>::<id>::<author>``.
+    #: The engine retires an install only when every changeset its tracking table holds that the new tree lacks is one of these.
+    changesets: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -222,7 +230,9 @@ def _write_pins(path: Path, pins: dict[str, str]) -> None:
 
 _BREAKS_HEADER = (
     "# Re-pins that edited or dropped changesets the old pin carried; written by scripts/vendor_dml_utils.py --baseline-break.\n"
-    "# <library>.<old pin>=<new pin> <reason>. One line per break; an install at <old pin> cannot walk forward to <new pin>.\n"
+    "# <library>.<old pin>=<new pin> changesets=<key>|<key>... <reason>. One line per break; an install at <old pin> cannot walk forward to <new pin>.\n"
+    "# A key is db/vendor/<library>/<file>::<id>::<author>, a changeset the re-pin dropped or edited; the engine retires an install only when every\n"
+    "# changeset its tracking table holds that the new tree lacks is a key of some break (an install of a newer or unknown library is refused).\n"
 )
 
 
@@ -234,13 +244,15 @@ def read_breaks(path: Path) -> dict[str, list[Break]]:
             continue
         m = _BREAK_LINE.match(line)
         if m is None or m.group(1) not in LIBRARIES:
-            raise VendorError(f"{path}:{n}: not a baseline-break line (<library>.<old pin>=<new pin> <reason>): {line!r}")
-        out.setdefault(m.group(1), []).append(Break(m.group(2), m.group(3), m.group(4).strip()))
+            raise VendorError(
+                f"{path}:{n}: not a baseline-break line (<library>.<old pin>=<new pin> changesets=<key>|<key> <reason>): {line!r}")
+        out.setdefault(m.group(1), []).append(Break(m.group(2), m.group(3), m.group(5).strip(), tuple(m.group(4).split(_KEY_SEPARATOR))))
     return out
 
 
 def _write_breaks(path: Path, breaks: dict[str, list[Break]]) -> None:
-    lines = [f"{name}.{b.old}={b.new} {b.reason}\n" for name in sorted(breaks) for b in breaks[name]]
+    lines = [f"{name}.{b.old}={b.new} changesets={_KEY_SEPARATOR.join(b.changesets)} {b.reason}\n"
+             for name in sorted(breaks) for b in breaks[name]]
     path.write_text(_BREAKS_HEADER + "".join(lines), encoding="utf-8")
 
 
@@ -299,6 +311,24 @@ def edited_applied_changesets(old: dict[str, bytes], new: dict[str, bytes]) -> l
     return sorted(edited + missing)
 
 
+def broken_changeset_keys(library: str, old: dict[str, bytes], new: dict[str, bytes]) -> tuple[str, ...]:
+    """The changesets a re-pin from *old* to *new* dropped or edited, as the engine's tracking table keys them
+    (``db/vendor/<library>/<file>::<id>::<author>``), sorted: every key of *old* that *new* lacks (``runOnChange`` or not: an
+    install that applied it holds the row either way) and every key in both whose bytes differ and that is not ``runOnChange`` in *new* (a ``runOnChange`` one just runs again). This is what the engine's
+    retirement checks an install's unknown rows against (nexus-azcro): a row the new tree lacks that is not listed is not of
+    a baseline this break knows."""
+    before = _changesets(old)
+    after = _changesets(new)
+    keys = {key for key in before if key not in after} | {
+        key for key in before if key in after and not after[key][1] and before[key][0] != after[key][0]
+    }
+    out = sorted(f"db/vendor/{library}/{rel}::{cid}::{author}" for rel, cid, author in keys)
+    for key in out:
+        if _KEY_SEPARATOR in key or any(c.isspace() for c in key):
+            raise VendorError(f"{library}: changeset key {key!r} holds whitespace or {_KEY_SEPARATOR!r}, which a baseline-break line cannot carry")
+    return tuple(out)
+
+
 def _read_vendored(directory: Path) -> dict[str, bytes]:
     """The changelog files of a vendored library directory, keyed as the upstream subtree keys them."""
     out: dict[str, bytes] = {}
@@ -343,11 +373,12 @@ def update(
 
     vendor = repo_root / VENDOR_RELDIR
     edited: list[str] = []
-    broken: set[str] = set()
+    broken: dict[str, tuple[str, ...]] = {}
     for name, (_, contents) in planned.items():
-        found = edited_applied_changesets(_read_vendored(vendor / name), contents)
+        before = _read_vendored(vendor / name)
+        found = edited_applied_changesets(before, contents)
         if found:
-            broken.add(name)
+            broken[name] = broken_changeset_keys(name, before, contents)
         edited += [f"{name}: {item}" for item in found]
     if edited and baseline_break is None:
         raise VendorError(
@@ -362,7 +393,7 @@ def update(
     breaks = read_breaks(breaks_path) if breaks_path.is_file() else {}
     for name in sorted(broken):
         old = pins.get(name) or _manifest_revision(vendor / name)
-        entry = Break(old, planned[name][0].revision, (baseline_break or "").strip())
+        entry = Break(old, planned[name][0].revision, (baseline_break or "").strip(), broken[name])
         breaks[name] = [b for b in breaks.get(name, []) if b.old != entry.old] + [entry]
     vendor.mkdir(parents=True, exist_ok=True)
     # Stage every library beside its target, then swap: a write that fails leaves the old library whole.
@@ -556,7 +587,7 @@ def main(argv: list[str] | None = None) -> int:
         if breaks_path.is_file():
             for name, items in sorted(read_breaks(breaks_path).items()):
                 for b in items:
-                    sys.stdout.write(f"ok baseline break {name} {b.old} -> {b.new}: {b.reason}\n")
+                    sys.stdout.write(f"ok baseline break {name} {b.old} -> {b.new} ({len(b.changesets)} changesets): {b.reason}\n")
         return 0
 
     requested: dict[str, str] = {}

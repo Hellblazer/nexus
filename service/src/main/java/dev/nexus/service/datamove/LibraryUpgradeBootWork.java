@@ -16,6 +16,7 @@ import java.sql.DriverManager;
 import java.sql.SQLException;
 import java.util.List;
 import java.util.Properties;
+import java.util.concurrent.Executor;
 
 /**
  * nexus-azcro: what a retire-by-rename leaves for an operator to see, as two standing {@code /v1/status} {@code boot_work}
@@ -48,23 +49,44 @@ public final class LibraryUpgradeBootWork {
     private static final int CONNECT_SECONDS = 5;
 
     /**
-     * Registers what this boot left, from the installer's last status and a read of the database. Never throws: a read that
-     * cannot run is logged and the retired entry is left out.
+     * Registers what this boot left, from the installer's last status and a read of the database. The deferral entry comes
+     * from the status, in memory, and is registered on the calling thread; the retired entry needs a database read, so it
+     * runs on {@code executor} and the boot never waits for a connection. Never throws: a read that cannot run is logged
+     * and the retired entry is left out.
      */
-    public static void report(BootWorkRegistry registry, DmlUtilsInstaller.Status status, AdminConnection admin) {
+    public static void report(BootWorkRegistry registry, DmlUtilsInstaller.Status status, AdminConnection admin, Executor executor) {
         if (status.state() == DmlUtilsInstaller.State.DEFERRED) {
             registry.register(DEFERRED_ID, deferredWhat(status.holds()), null, null, null, true, ON_STOP);
         }
-        List<String> retired = retiredSchemas(admin);
-        if (!retired.isEmpty()) {
-            registry.register(RETIRED_ID, retiredWhat(retired), null, null, null, true, ON_STOP_RETIRED);
+        try {
+            executor.execute(() -> {
+                try {
+                    List<String> retired = retiredSchemas(admin);
+                    if (!retired.isEmpty()) {
+                        registry.register(RETIRED_ID, retiredWhat(retired), null, null, null, true, ON_STOP_RETIRED);
+                    }
+                } catch (RuntimeException e) {
+                    log.warn("event=data_move_library_retired_unreadable error={}", e.getMessage());
+                }
+            });
+        } catch (RuntimeException e) {   // a rejected task: the entry is left out, the boot goes on
+            log.warn("event=data_move_library_retired_unreadable error={}", e.getMessage());
         }
+    }
+
+    /** A daemon thread of its own for the one read, named for the log; the boot does not wait for it. */
+    public static Executor ownThread() {
+        return task -> {
+            Thread t = new Thread(task, "library-retired-report");
+            t.setDaemon(true);
+            t.start();
+        };
     }
 
     static String deferredWhat(List<String> holds) {
         return "deferred: the data-move library upgrade waits for "
             + (holds.isEmpty() ? "a live data move (the engine log has event=data_move_library_upgrade_deferred)"
-                : "move " + String.join(", ", holds))
+                : String.join(", ", holds.stream().map(DmlUtilsInstaller::holderName).toList()))
             + "; restart the engine after it ends";
     }
 

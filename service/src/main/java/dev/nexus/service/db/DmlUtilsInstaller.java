@@ -118,12 +118,27 @@ public final class DmlUtilsInstaller {
         default void betweenCheckAndRetirement(Connection conn, String library) { }
 
         /**
+         * Test seam (nexus-azcro): runs inside the retirement's transaction, after it took the run table's lock and before
+         * its second look at what is live, on the migration connection. A test starts a second session here and shows it
+         * waits behind the lock until the transaction ends.
+         */
+        default void afterRunTableLock(Connection conn, String library) { }
+
+        /**
          * Test seam (nexus-azcro): the text of a {@code baseline-breaks.properties} to use in place of the bundled one, or null
          * for the bundled. A test shows that a break recorded before a later clean re-pin still names an old install.
          */
         default String baselineBreaks() {
             return null;
         }
+    }
+
+    /** What a deferral's status says of an unfinished run that no move owns: a fixed phrase, never anything from the run's label. */
+    public static final String UNOWNED_RUN = "an unowned run";
+
+    /** A deferral's holder as a phrase: {@code move <label>}, or {@link #UNOWNED_RUN} as it stands. */
+    public static String holderName(String holder) {
+        return UNOWNED_RUN.equals(holder) ? holder : "move " + holder;
     }
 
     /**
@@ -239,7 +254,8 @@ public final class DmlUtilsInstaller {
                 List<BaselineBreaks.Break> breaks = breaksText == null ? BaselineBreaks.bundled() : BaselineBreaks.parse(breaksText);
                 for (Library library : LIBRARIES) {
                     LibraryRetirement.Result retirement = LibraryRetirement.retireIfBroken(conn, library,
-                        breaks, () -> hook.betweenCheckAndRetirement(conn, library.name()));
+                        breaks, () -> hook.betweenCheckAndRetirement(conn, library.name()),
+                        () -> hook.afterRunTableLock(conn, library.name()));
                     if (retirement.kind() == LibraryRetirement.Kind.DEFERRED) {
                         // a move is live on an old baseline the pinned tree cannot walk from: leave it, serve through it
                         log.warn("event=data_move_library_upgrade_deferred library={} reason=\"{}\"", library.name(), retirement.detail());

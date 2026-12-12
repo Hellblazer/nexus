@@ -572,7 +572,7 @@ class TestBaselineBreak:
         assert v.read_pins(vendor / v.PINS_NAME)["dml_utils"] == second
         assert "select 2" in (vendor / "dml_utils" / "changes" / "changes.xml").read_text()
         breaks = v.read_breaks(vendor / v.BREAKS_NAME)
-        assert breaks == {"dml_utils": [v.Break(first, second, "upstream renumbered the baseline")]}
+        assert breaks == {"dml_utils": [v.Break(first, second, "upstream renumbered the baseline", ("db/vendor/dml_utils/changes/changes.xml::001::a",))]}
 
     def test_plain_update_still_refuses_and_writes_no_marker(self, repo_root, clones):
         _, second = self._pinned_then_edited(repo_root, clones)
@@ -599,6 +599,25 @@ class TestBaselineBreak:
             '<changeSet id="001" author="a"><sql>select 1</sql></changeSet>')}, "drop one")
         v.update(repo_root, {"dml_utils": second}, _clone_paths(clones), baseline_break="dropped 002")
         assert v.read_breaks(_vendor(repo_root) / v.BREAKS_NAME)["dml_utils"][0].old == first
+
+    def test_the_marker_records_dropped_changesets_runonchange_or_not_and_edited_ones_that_are_not_runonchange(self, repo_root, clones):
+        """What the engine checks an install's unknown rows against: a dropped changeset is a row an install holds whether or not it is
+        runOnChange; an edited runOnChange one is not (it only runs again)."""
+        clone, _ = clones["dml_utils"]
+        first = _commit(clone, {f"{self.BASE}/changes/changes.xml": _changes(
+            '<changeSet id="001" author="a"><sql>select 1</sql></changeSet>',
+            '<changeSet id="002" author="a" runOnChange="true"><sql>select 2</sql></changeSet>',
+            '<changeSet id="003" author="a" runOnChange="true"><sql>select 3</sql></changeSet>',
+            '<changeSet id="004" author="a"><sql>select 4</sql></changeSet>')}, "four")
+        v.update(repo_root, _pins(clones) | {"dml_utils": first}, _clone_paths(clones))
+        second = _commit(clone, {f"{self.BASE}/changes/changes.xml": _changes(
+            '<changeSet id="001" author="a"><sql>select 11</sql></changeSet>',
+            '<changeSet id="003" author="a" runOnChange="true"><sql>select 33</sql></changeSet>',
+            '<changeSet id="004" author="a"><sql>select 4</sql></changeSet>')}, "edit 001 and 003, drop 002")
+        v.update(repo_root, {"dml_utils": second}, _clone_paths(clones), baseline_break="renumbered")
+        brk = v.read_breaks(_vendor(repo_root) / v.BREAKS_NAME)["dml_utils"][0]
+        base = "db/vendor/dml_utils/changes/changes.xml::"
+        assert brk.changesets == (base + "001::a", base + "002::a")
 
     def test_break_mode_without_an_actual_break_writes_no_marker(self, repo_root, clones):
         """A marker means the pin changed what an install already holds; a clean re-pin must not claim that."""
@@ -628,13 +647,14 @@ class TestBaselineBreak:
             '<changeSet id="001" author="a"><sql>select 3</sql></changeSet>')}, "edit again")
         v.update(repo_root, {"dml_utils": third}, _clone_paths(clones), baseline_break="second break")
         assert v.read_breaks(_vendor(repo_root) / v.BREAKS_NAME)["dml_utils"] == [
-            v.Break(first, second, "first break"), v.Break(second, third, "second break")]
+            v.Break(first, second, "first break", ("db/vendor/dml_utils/changes/changes.xml::001::a",)), v.Break(second, third, "second break", ("db/vendor/dml_utils/changes/changes.xml::001::a",))]
         assert v.check(repo_root) == []
 
     def test_check_fails_on_a_malformed_marker(self, repo_root, clones):
         v.update(repo_root, _pins(clones), _clone_paths(clones))
         marker = _vendor(repo_root) / v.BREAKS_NAME
-        for line in ("dml_utils.abc=def reason", f"nope.{'a' * 40}={'b' * 40} reason", f"dml_utils.{'a' * 40}={'b' * 40}", "garbage"):
+        for line in ("dml_utils.abc=def reason", f"nope.{'a' * 40}={'b' * 40} changesets=a::1::x reason",
+                     f"dml_utils.{'a' * 40}={'b' * 40}", f"dml_utils.{'a' * 40}={'b' * 40} a reason with no changesets", "garbage"):
             marker.write_text(line + "\n")
             assert v.check(repo_root), f"a malformed marker line passed --check: {line!r}"
 
@@ -643,5 +663,7 @@ class TestBaselineBreak:
         assert marker.is_file(), "nexus-azcro re-pin must leave its baseline-break marker"
         dml = v.read_breaks(marker)["dml_utils"]
         assert any(b.old == "9196f4b1c28c326cf81626da182661cb9b364d55" for b in dml)
+        keys = {k for b in dml for k in b.changesets}
+        assert "db/vendor/dml_utils/changes/changes.xml::004-create-domains::lee.horner" in keys
         pins = v.read_pins(REPO_ROOT / v.VENDOR_RELDIR / v.PINS_NAME)
         assert dml[-1].new == pins["dml_utils"]

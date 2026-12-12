@@ -754,8 +754,8 @@ class DmlUtilsInstallIntegrationTest {
         installOldBaseline();
         insertRun("azcro-hold", false, false);
 
-        assertDeferred("azcro-hold");
-        assertDeferred("azcro-hold");   // and again: a deferred boot changes nothing, so the next one defers the same way
+        assertDeferred(DmlUtilsInstaller.UNOWNED_RUN);   // no move owns it: a fixed phrase, never the label
+        assertDeferred(DmlUtilsInstaller.UNOWNED_RUN);   // and again: a deferred boot changes nothing, so the next one defers the same way
 
         completeRun("azcro-hold");
         assertRetiredAndInstalled(boot(new DmlUtilsInstaller(true)).status());

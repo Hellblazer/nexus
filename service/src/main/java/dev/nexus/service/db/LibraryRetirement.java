@@ -46,6 +46,10 @@ import java.util.Set;
  * current pin ({@link BaselineBreaks}) <em>and</em> its tracking table holds a changeset the pinned tree does not carry under that
  * id, author and file (an "orphan": {@code 004-create-domains} of the old baseline is one). The break names the old pin and
  * so the suffix; the orphan is what says that this install is of it. A tracking table with no orphan is walked as ever.
+ * Every orphan must also be a changeset a break on record <em>dropped or edited</em> ({@link BaselineBreaks.Break#changesets}):
+ * an orphan no break names means the tracking table is of a library the breaks do not know, most plausibly a newer one the
+ * engine was rolled back from (its appended changesets look like orphans to an older tree). That is a {@link Refused}, so
+ * the install is FAILED with nothing renamed, never a retirement of a library newer than the one the engine carries.
  *
  * <p><b>Not while a move is live.</b> The old install's run records are what an open move resumes from, and the move's
  * verification reads them; renaming them away would start the move over, and walking the new tree would fail the checksums
@@ -55,7 +59,8 @@ import java.util.Set;
  * ({@link Live}), and it is any of three things: a run that has neither completed, been cancelled nor been archived, unless
  * its move is superseded (a superseded move never resumes, so its run is dead; a run no move owns, and the run of a
  * <em>failed</em> move, still hold, because an operator re-arms a failed move by clearing {@code failed_at} and it then
- * resumes from that run); an open move (not completed, not failed, not superseded; paused still counts) with an unarchived
+ * resumes from that run; the status names a held run by its move's label, or by {@link #UNOWNED} when no move owns it, never by
+ * its own label, which carries a tenant, and the engine log has the full labels); an open move (not completed, not failed, not superseded; paused still counts) with an unarchived
  * run under its label; or a backend named {@code nexus-data-move-*}.
  *
  * <p><b>What is and is not race-free.</b> The first look at the three arms is an ordinary read and can go stale at once, so
@@ -124,14 +129,23 @@ final class LibraryRetirement {
         }
     }
 
+    /** What a status says of an unfinished run that no move owns: a fixed phrase, never anything from the run's label. */
+    static final String UNOWNED = DmlUtilsInstaller.UNOWNED_RUN;
+
     /** How many holders a status names; the rest are counted. */
     static final int HOLDERS_NAMED = 5;
 
     /**
-     * What is live on the old install: the runs that have not finished (first {@value #HOLDERS_NAMED}), the open moves
-     * that hold a run (same), and the first move-worker backend; each empty or null when there is none.
+     * What is live on the old install: the runs that have not finished (first {@value #HOLDERS_NAMED}) as the label of the move
+     * that owns each, or {@link #UNOWNED}, never the run's own label (it ends in a tenant, and this reaches the unauthenticated
+     * status); the open moves that hold a run (same); and the first move-worker backend; each empty or null when there is none.
+     * {@code runLabels} are the unfinished runs' own labels, for the engine log only.
      */
-    record Live(List<String> incompleteRuns, List<String> openMoves, String backend) {
+    record Live(List<String> incompleteRuns, List<String> openMoves, String backend, List<String> runLabels) {
+        Live(List<String> incompleteRuns, List<String> openMoves, String backend) {
+            this(incompleteRuns, openMoves, backend, List.of());
+        }
+
         static Live none() {
             return new Live(List.of(), List.of(), null);
         }
@@ -139,8 +153,8 @@ final class LibraryRetirement {
         /** Why the upgrade waits, naming the first arm that holds; empty when none does. */
         Optional<String> reason() {
             if (!incompleteRuns.isEmpty()) {
-                return Optional.of("run " + String.join(", ", incompleteRuns) + " has not completed"
-                    + " (archive a run no move will resume: select dml_utils.archive_migration_run('<run label>'))");
+                return Optional.of("a run has not completed (" + String.join(", ", incompleteRuns.stream().map(DmlUtilsInstaller::holderName).toList())
+                    + "; archive a run no move will resume: select dml_utils.archive_migration_run('<run label>'))");
             }
             if (!openMoves.isEmpty()) {
                 return Optional.of("open move " + String.join(", ", openMoves) + " has an unarchived run");
@@ -163,10 +177,11 @@ final class LibraryRetirement {
      *
      * @param breaks               the baseline breaks on record ({@link BaselineBreaks#bundled()} in production)
      * @param betweenCheckAndRename test seam: runs after the first look at what is live and before the rename's transaction
+     * @param afterLock            test seam: runs inside the rename's transaction, after the run table is locked and before the second look
      * @throws Refused when a retired name is already taken
      */
     static Result retireIfBroken(Connection conn, DmlUtilsInstaller.Library library, List<BaselineBreaks.Break> breaks,
-                                 Runnable betweenCheckAndRename) throws SQLException, LiquibaseException {
+                                 Runnable betweenCheckAndRename, Runnable afterLock) throws SQLException, LiquibaseException {
         List<BaselineBreaks.Break> known = BaselineBreaks.forLibrary(breaks, library.name());
         if (known.isEmpty()) {
             return Result.unbroken();
@@ -181,6 +196,19 @@ final class LibraryRetirement {
             return Result.unbroken();
         }
         BaselineBreaks.Break brk = known.getLast();
+        Set<String> recorded = new HashSet<>();
+        known.forEach(b -> recorded.addAll(b.changesets()));
+        List<String> unknown = orphans.stream().filter(o -> !recorded.contains(o)).toList();
+        if (!unknown.isEmpty()) {
+            // a row the pinned tree lacks that no break dropped or edited: not an install of any baseline on record. The likely
+            // one is a newer library the engine was rolled back from (its appended changesets look like orphans); retiring that
+            // would put away an install newer than the one this engine walks. FAILED, nothing renamed.
+            throw new Refused("cannot retire " + library.name() + ": its tracking table " + library.historyTable() + " holds "
+                + unknown.size() + " changeset(s) that no recorded baseline break dropped or edited (first: " + unknown.getFirst()
+                + "), so it looks like a newer or unknown install, not an old baseline; nothing was renamed. If this engine was "
+                + "rolled back from a newer release, run the newer release; otherwise the install is of a library this "
+                + "engine does not know and needs an operator");
+        }
         log.info("event=data_move_library_old_baseline library={} old_pin={} changesets_not_in_the_pinned_tree={} first=\"{}\"",
             library.name(), brk.oldShort(), orphans.size(), orphans.getFirst());
 
@@ -197,7 +225,7 @@ final class LibraryRetirement {
             return deferred(holding.get(), live);
         }
         betweenCheckAndRename.run();
-        Result renamed = renameUnlessLive(conn, ctx, library, brk);
+        Result renamed = renameUnlessLive(conn, ctx, library, brk, afterLock);
         if (renamed.kind() == Kind.RETIRED) {
             log.info("event=data_move_library_retired library={} old_pin={} schemas={} tracking_table={}", library.name(),
                 brk.oldShort(), library.schemas(), library.historyTable());
@@ -211,6 +239,9 @@ final class LibraryRetirement {
     }
 
     private static Result deferred(String reason, Live live) {
+        if (!live.runLabels().isEmpty()) {
+            log.warn("event=data_move_library_upgrade_held_by_runs run_labels={}", live.runLabels());   // the log, not the status, names tenants
+        }
         List<String> holds = new ArrayList<>(live.incompleteRuns());
         holds.addAll(live.openMoves());
         return new Result(Kind.DEFERRED, reason, holds.stream().distinct().limit(HOLDERS_NAMED).toList());
@@ -283,6 +314,7 @@ final class LibraryRetirement {
     /** The three arms, read-only. A table that is not there (no registry yet, no run table) has nothing live in it. */
     static Live live(DSLContext ctx) {
         List<String> runs = List.of();
+        List<String> runLabels = List.of();
         List<String> moves = List.of();
         if (tableExists(ctx, "dml_utils_data", "migration_run")) {
             Condition unfinished = stamp("r", "archived_at").isNull().and(stamp("r", "completed_at").isNull())
@@ -296,6 +328,7 @@ final class LibraryRetirement {
             }
             List<String> labels = ctx.select(text("r", "label")).from(RUN.as("r")).where(unfinished)
                 .orderBy(text("r", "label")).limit(HOLDERS_NAMED).fetch(0, String.class);
+            runLabels = labels;
             if (registry) {
                 List<String> owners = ctx.select(text("m", "label")).from(MOVES.as("m")).fetch(0, String.class);
                 runs = labels.stream().map(l -> ownerOf(l, owners)).distinct().toList();
@@ -306,7 +339,7 @@ final class LibraryRetirement {
                     .and(stamp("m", "failed_at").isNull()).and(DSL.not(superseded)).and(hasRun)
                     .orderBy(text("m", "label")).limit(HOLDERS_NAMED).fetch(0, String.class);
             } else {
-                runs = labels;
+                runs = labels.isEmpty() ? List.of() : List.of(UNOWNED);   // no registry: no run has an owner to name
             }
         }
         var activity = DSL.table(DSL.name("pg_catalog", "pg_stat_activity"));
@@ -316,7 +349,7 @@ final class LibraryRetirement {
             .and(DSL.condition(DSL.function("starts_with", SQLDataType.BOOLEAN, appName, DSL.val(BACKEND_PREFIX))))
             .and(DSL.field(DSL.name("pid"), Integer.class).ne(DSL.function("pg_backend_pid", SQLDataType.INTEGER)))
             .orderBy(DSL.field(DSL.name("pid"))).limit(1).fetchOne(0, String.class);
-        return new Live(runs, moves, backend);
+        return new Live(runs, moves, backend, runLabels);
     }
 
     /** Whether move {@code m} owns run {@code r}: the run is under the move's label, or under {@code label/<tenant>}. */
@@ -325,10 +358,10 @@ final class LibraryRetirement {
             SQLDataType.BOOLEAN, text(run, "label"), DSL.concat(text(move, "label"), DSL.inline("/")))));
     }
 
-    /** The label of the move that owns {@code run} (the longest that does), or the run's own when none does: never a tenant. */
+    /** The label of the move that owns {@code run} (the longest that does), or {@link #UNOWNED} when none does: never a tenant. */
     static String ownerOf(String run, List<String> moveLabels) {
         return moveLabels.stream().filter(l -> run.equals(l) || run.startsWith(l + "/"))
-            .max(java.util.Comparator.comparingInt(String::length)).orElse(run);
+            .max(java.util.Comparator.comparingInt(String::length)).orElse(UNOWNED);
     }
 
     // ── the rename ──────────────────────────────────────────────────────────────────────────────────────────
@@ -354,7 +387,7 @@ final class LibraryRetirement {
      * not there is skipped.
      */
     private static Result renameUnlessLive(Connection conn, DSLContext ctx, DmlUtilsInstaller.Library library,
-                                           BaselineBreaks.Break brk) throws SQLException {
+                                           BaselineBreaks.Break brk, Runnable afterLock) throws SQLException {
         List<String> schemas = library.schemas().stream().filter(s -> schemaExists(ctx, s)).toList();
         List<String> tables = List.of(library.historyTable(), library.lockTable()).stream()
             .filter(t -> tableExists(ctx, DmlUtilsInstaller.LIBRARY_SCHEMA, t)).toList();
@@ -391,6 +424,7 @@ final class LibraryRetirement {
                     throw e;
                 }
             }
+            afterLock.run();
             Live live;
             try {
                 live = liveInTransaction(ctx);

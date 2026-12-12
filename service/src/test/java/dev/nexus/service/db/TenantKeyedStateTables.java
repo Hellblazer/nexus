@@ -287,6 +287,11 @@ final class TenantKeyedStateTables {
                 + "found holding the library upgrade (nexus-azcro): an immutable value of one check's result, kept in the install "
                 + "status for the boot_work entry; it holds no tenant's data");
         }
+        notKeyed.put("LibraryRetirement.Live.runLabels", "the labels of the unfinished runs one retirement check found (nexus-azcro), "
+            + "an immutable value of that check's result, used for one engine log line and never put in the status; the "
+            + "status names the owning move or a fixed phrase");
+        notKeyed.put("BaselineBreaks.Break.changesets", "the changeset keys a vendored library re-pin dropped or edited "
+            + "(nexus-azcro), read from the bundled baseline-breaks file; a build-time constant, no tenant's data");
         notKeyed.put("ChashConstraintValidator.knownTenants", "a supplier of the known tenant names (TokenStore#"
             + "listKnownTenants), read on the failure path of a VALIDATE; it caches nothing");
         notKeyed.put("ChashConstraintValidator.TENANT_COUNT_BUDGET_PROPERTY", CONSTANT);

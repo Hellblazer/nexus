@@ -7,14 +7,16 @@ import java.io.InputStream;
 import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
  * nexus-azcro: the re-pins of a vendored library that cannot be walked forward from, as {@code scripts/vendor_dml_utils.py
  * --baseline-break} records them in {@code db/vendor/baseline-breaks.properties}, one line each:
- * {@code <library>.<old pin>=<new pin> <reason>}. An install made at the old pin has changesets the new tree no longer
+ * {@code <library>.<old pin>=<new pin> changesets=<key>|<key>... <reason>}. An install made at the old pin has changesets the new tree no longer
  * carries under their id, author and file, so Liquibase cannot reconcile the two; {@link LibraryRetirement} reads this to
  * know that such an install is of a known old baseline, and which one (its retired schemas carry the old pin's first seven
  * characters). The line format is the script's {@code _BREAK_LINE}. Lines accumulate; with several for one library the
@@ -27,10 +29,14 @@ final class BaselineBreaks {
 
     static final String BREAKS_RESOURCE = "db/vendor/baseline-breaks.properties";
 
-    private static final Pattern LINE = Pattern.compile("^([a-z_]+)\\.([0-9a-f]{40})=([0-9a-f]{40}) (\\S.*)$");
+    private static final Pattern LINE = Pattern.compile("^([a-z_]+)\\.([0-9a-f]{40})=([0-9a-f]{40}) changesets=(\\S+) (\\S.*)$");
 
-    /** One re-pin of {@code library} from {@code oldPin} to {@code newPin} that dropped or edited changesets the old pin applied. */
-    record Break(String library, String oldPin, String newPin, String reason) {
+    /**
+     * One re-pin of {@code library} from {@code oldPin} to {@code newPin} that dropped or edited changesets the old pin applied.
+     * {@code changesets} are those changesets as the tracking table keys them ({@code file::id::author}, file as Liquibase
+     * stores it): what an install of {@code oldPin} can hold that the new tree lacks.
+     */
+    record Break(String library, String oldPin, String newPin, String reason, Set<String> changesets) {
         /** The old pin's first seven characters: what a retired name carries. */
         String oldShort() {
             return oldPin.substring(0, 7);
@@ -53,9 +59,10 @@ final class BaselineBreaks {
             Matcher m = LINE.matcher(line);
             if (!m.matches()) {
                 throw new IllegalArgumentException(BREAKS_RESOURCE + " line " + n
-                    + " is not a baseline break (<library>.<old pin>=<new pin> <reason>): " + line);
+                    + " is not a baseline break (<library>.<old pin>=<new pin> changesets=<key>|<key> <reason>): " + line);
             }
-            out.add(new Break(m.group(1), m.group(2), m.group(3), m.group(4).strip()));
+            out.add(new Break(m.group(1), m.group(2), m.group(3), m.group(5).strip(),
+                Set.copyOf(new LinkedHashSet<>(List.of(m.group(4).split("\\|"))))));
         }
         return out;
     }

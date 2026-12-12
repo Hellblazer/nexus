@@ -96,8 +96,8 @@ class DmlUtilsInstallerTest {
         assertThat(LibraryRetirement.ownerOf("mv/acme", List.of("mv", "other"))).isEqualTo("mv");
         assertThat(LibraryRetirement.ownerOf("mv", List.of("mv"))).isEqualTo("mv");
         assertThat(LibraryRetirement.ownerOf("mv/a/b", List.of("mv", "mv/a"))).isEqualTo("mv/a");
-        assertThat(LibraryRetirement.ownerOf("mvx", List.of("mv"))).as("a prefix is not an owner without the slash").isEqualTo("mvx");
-        assertThat(LibraryRetirement.ownerOf("loose", List.of("mv"))).as("no move owns it: its own label").isEqualTo("loose");
+        assertThat(LibraryRetirement.ownerOf("mvx", List.of("mv"))).as("a prefix is not an owner without the slash").isEqualTo(DmlUtilsInstaller.UNOWNED_RUN);
+        assertThat(LibraryRetirement.ownerOf("loose", List.of("mv"))).as("no move owns it: a fixed phrase, never the run's own label").isEqualTo(DmlUtilsInstaller.UNOWNED_RUN);
     }
 
     @Test

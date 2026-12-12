@@ -225,7 +225,7 @@ def _library_rows(entries: list[dict[str, Any]]) -> list[HealthResult]:
                     "move and it then resumes from that run. A superseding move (a new move whose INSERT names the failed label in supersedes) closes the old move "
                     "and frees the hold. A run no move will resume is ended as nexus_admin with "
                     "`SELECT dml_utils.archive_migration_run('<run label>');` (it cancels an unfinished run, then archives it). "
-                    "The run labels are in the engine log (event=data_move_library_upgrade_deferred) and in "
+                    "The run labels, which carry a tenant and so are not in the status, are in the engine log (event=data_move_library_upgrade_held_by_runs) and in "
                     "`SELECT label FROM dml_utils_data.migration_run WHERE completed_at IS NULL AND cancelled_at IS NULL "
                     "AND archived_at IS NULL`",
                 ],

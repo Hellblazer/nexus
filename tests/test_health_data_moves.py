@@ -621,7 +621,7 @@ def test_a_deferred_library_upgrade_is_a_warning_naming_the_move_and_the_archive
     assert row.detail == "the data-move library upgrade waits for move m1, m2; restart the engine after it ends"
     hint = " ".join(row.fix_suggestions)
     assert "dml_utils.archive_migration_run('<run label>')" in hint and "supersedes" in hint
-    assert "event=data_move_library_upgrade_deferred" in hint
+    assert "event=data_move_library_upgrade_held_by_runs" in hint
     assert rows[SUMMARY_LABEL].ok is True and "no data move is open or failed" in rows[SUMMARY_LABEL].detail
     assert _red(list(rows.values())) == []
 

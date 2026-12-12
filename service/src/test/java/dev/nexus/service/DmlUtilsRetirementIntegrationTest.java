@@ -213,7 +213,7 @@ class DmlUtilsRetirementIntegrationTest {
             gap(c -> DmlUtilsOldBaseline.insertRun(ctx(), "azcro-gap-run", false, false))));
 
         assertThat(installer.status().state()).as("%s", installer.status()).isEqualTo(State.DEFERRED);
-        assertThat(installer.status().reason()).contains("azcro-gap-run");
+        assertThat(installer.status().reason()).contains("a run has not completed").doesNotContain("azcro-gap-run");
         assertThat(installer.status().sessionRoleAfter()).isEqualTo(ADMIN);
         assertNothingRenamed();
     }
@@ -381,6 +381,151 @@ class DmlUtilsRetirementIntegrationTest {
         assertThat(installer.status().reason()).contains("azcro-tenanted").doesNotContain("acme-corp");
     }
 
+    /**
+     * A run no move owns (its label ends in a tenant) holds the upgrade, and the status names it by a fixed phrase: the
+     * label, tenant included, reaches the unauthenticated /v1/status otherwise. The engine log keeps the label. Red when:
+     * {@code ownerOf} falls back to the run's own label.
+     */
+    @Test
+    void anUnownedRunIsNamedByAFixedPhrase_neverByItsLabel() throws Exception {
+        DmlUtilsOldBaseline.insertRun(ctx(), "azcro-nobody/acme-corp", false, false);
+
+        DmlUtilsInstaller installer = boot(new DmlUtilsInstaller(true));
+
+        assertUnownedHoldWithoutATenant(installer);
+    }
+
+    /**
+     * The same with no registry table at all (nothing can own a run). Red when: the no-registry branch of {@code live}
+     * names the raw run labels.
+     */
+    @Test
+    void withNoRegistry_anUnfinishedRunIsStillNamedByTheFixedPhrase() throws Exception {
+        DmlUtilsOldBaseline.insertRun(ctx(), "azcro-nobody/acme-corp", false, false);
+        ctx().alterTable(MOVES).renameTo(DSL.name("data_moves_azcro_aside")).execute();
+        DmlUtilsInstaller installer;
+        try {
+            installer = boot(new DmlUtilsInstaller(true));
+        } finally {
+            ctx().alterTable(table("nexus", "data_moves_azcro_aside")).renameTo(DSL.name("data_moves")).execute();
+        }
+
+        assertUnownedHoldWithoutATenant(installer);
+    }
+
+    private void assertUnownedHoldWithoutATenant(DmlUtilsInstaller installer) throws Exception {
+        assertThat(installer.status().state()).as("%s", installer.status()).isEqualTo(State.DEFERRED);
+        assertThat(installer.status().holds()).containsExactly(DmlUtilsInstaller.UNOWNED_RUN);
+        assertThat(installer.status().reason()).contains(DmlUtilsInstaller.UNOWNED_RUN).doesNotContain("acme-corp").doesNotContain("azcro-nobody");
+        var registry = new BootWorkRegistry(Clock.systemUTC());
+        LibraryUpgradeBootWork.report(registry, installer.status(), new AdminConnection(pg.getJdbcUrl(), ADMIN,
+            DmlUtilsTestFixtures.ADMIN_PASSWORD), Runnable::run);
+        assertThat(registry.snapshot().getFirst().what()).contains(DmlUtilsInstaller.UNOWNED_RUN).doesNotContain("acme-corp")
+            .doesNotContain("azcro-nobody");
+        assertNothingRenamed();
+    }
+
+    /**
+     * The read of the retired schemas opens a connection, so it runs on the executor it is given and the boot never waits for
+     * it; the deferral entry needs no read and is registered at once. Red when: the read runs on the calling thread.
+     */
+    @Test
+    void theRetiredSchemaReadRunsOnTheGivenExecutor_notOnTheCallingThread() {
+        var retired = boot(new DmlUtilsInstaller(true));
+        assertRetired();
+        var admin = new AdminConnection(pg.getJdbcUrl(), ADMIN, DmlUtilsTestFixtures.ADMIN_PASSWORD);
+        var registry = new BootWorkRegistry(Clock.systemUTC());
+        List<Runnable> queued = new ArrayList<>();
+
+        LibraryUpgradeBootWork.report(registry, retired.status(), admin, queued::add);
+
+        assertThat(queued).as("the read was handed to the executor").hasSize(1);
+        assertThat(registry.snapshot()).as("and had not run when report returned").isEmpty();
+        queued.getFirst().run();
+        assertThat(registry.snapshot()).extracting(BootWorkRegistry.Entry::id).containsExactly(LibraryUpgradeBootWork.RETIRED_ID);
+    }
+
+    // ── an install the breaks do not know ───────────────────────────────────────────────────────────────────
+
+    /**
+     * An engine rolled back from a newer library finds tracking rows its tree lacks that no break dropped or edited. It must
+     * not retire that install: FAILED, naming a newer or unknown install, nothing renamed. (A real 9196f4b install, whose
+     * orphans are all on record, still retires: every other test of this class.) Red when: the unrecorded-orphan check is
+     * removed (the install is then retired), or the bundled break line loses a key (the real install is then refused).
+     */
+    @Test
+    void anInstallWithAChangesetNoBreakKnows_isFailed_andNothingIsRenamed() {
+        insertTrackingRow("099-a-later-release-appended-this");
+
+        DmlUtilsInstaller installer = boot(new DmlUtilsInstaller(true));
+
+        assertThat(installer.status().state()).as("%s", installer.status()).isEqualTo(State.FAILED);
+        assertThat(installer.status().reason()).contains("newer or unknown install").contains("nothing was renamed")
+            .contains("099-a-later-release-appended-this");
+        assertNothingRenamed();
+    }
+
+    private void insertTrackingRow(String id) {
+        var t = table("liquibase", "dml_utils_databasechangelog");
+        ctx().insertInto(t).columns(DSL.field(DSL.name("id"), String.class), DSL.field(DSL.name("author"), String.class),
+                DSL.field(DSL.name("filename"), String.class), DSL.field(DSL.name("dateexecuted"), OffsetDateTime.class),
+                DSL.field(DSL.name("orderexecuted"), Integer.class), DSL.field(DSL.name("exectype"), String.class))
+            .values(id, "a-newer-release", "db/vendor/dml_utils/changes/changes.xml", OffsetDateTime.now(), 9999, "EXECUTED")
+            .execute();
+    }
+
+    // ── lock, then look ─────────────────────────────────────────────────────────────────────────────────────
+
+    /**
+     * The run table is locked before the second look, so a session that starts or claims a run waits for the transaction
+     * instead of slipping in after the look. A second session asks for a row lock on the run table from inside the
+     * transaction, after its lock and before its second look, and must still be waiting a second and a half later; it
+     * finishes once the transaction has ended. Mutation run: moving {@code lockRunTable} below the second look (the
+     * session then goes straight through, and this fails).
+     */
+    @Test
+    void theRunTableIsLockedBeforeTheSecondLook_soASessionStartingARunWaitsForTheTransaction() throws Exception {
+        var pool = java.util.concurrent.Executors.newSingleThreadExecutor();
+        Connection other = pg.createConnection("");
+        other.setAutoCommit(true);
+        toClose.add(other);
+        try {
+            boolean[] waited = {false};
+            java.util.concurrent.Future<?>[] asking = new java.util.concurrent.Future<?>[1];
+            DmlUtilsInstaller installer = boot(DmlUtilsInstaller.withHookForTest(true, new DmlUtilsInstaller.LibraryWalkHook() {
+                @Override
+                public void beforeWalk(Connection conn, String library) { }
+
+                @Override
+                public void afterRunTableLock(Connection conn, String library) {
+                    if (!library.equals("dml_utils")) {
+                        return;
+                    }
+                    asking[0] = pool.submit(() -> DSL.using(other, SQLDialect.POSTGRES).selectFrom(RUN).forUpdate().fetch());
+                    try {
+                        asking[0].get(1500, TimeUnit.MILLISECONDS);
+                    } catch (java.util.concurrent.TimeoutException expected) {
+                        waited[0] = true;
+                    } catch (Exception e) {
+                        throw new IllegalStateException(e);
+                    }
+                }
+            }));
+
+            assertThat(waited[0]).as("the second session waited behind the lock for the whole of a 1.5 s look").isTrue();
+            try {
+                asking[0].get(30, TimeUnit.SECONDS);
+            } catch (java.util.concurrent.ExecutionException afterTheRename) {
+                // it was let in only once the transaction ended, and by then the schema had its retired name
+                assertThat(afterTheRename.getCause().getMessage()).contains("does not exist");
+            }
+            assertThat(installer.status().state()).as("%s", installer.status()).isEqualTo(State.APPLIED);
+            assertRetired();
+        } finally {
+            pool.shutdownNow();
+        }
+    }
+
     // ── the pre-check and the break chain ───────────────────────────────────────────────────────────────────
 
     /**
@@ -392,7 +537,8 @@ class DmlUtilsRetirementIntegrationTest {
     void aBreakThatDoesNotEndAtTheCurrentPin_stillRecognisesTheOldInstall() {
         String mid = "1111111111111111111111111111111111111111";
         String other = "2222222222222222222222222222222222222222";
-        String text = "dml_utils." + OLD + "=" + mid + " the first break\ndml_utils." + mid + "=" + other + " the second break\n";
+        String keys = "changesets=" + String.join("|", bundledKeys());
+        String text = "dml_utils." + OLD + "=" + mid + " " + keys + " the first break\ndml_utils." + mid + "=" + other + " changesets=db/vendor/dml_utils/changes/changes.xml::x::y the second break\n";
         DmlUtilsInstaller installer = boot(DmlUtilsInstaller.withHookForTest(true, new DmlUtilsInstaller.LibraryWalkHook() {
             @Override
             public void beforeWalk(Connection conn, String library) { }
@@ -406,6 +552,17 @@ class DmlUtilsRetirementIntegrationTest {
         assertThat(installer.status()).isEqualTo(new DmlUtilsInstaller.Status(State.APPLIED, null, ADMIN));
         assertThat(retiredSchemas()).as("named by the newest break's old pin").containsExactlyInAnyOrder(
             "dml_utils_data_retired_1111111", "dml_utils_lib_retired_1111111", "dml_utils_retired_1111111");
+    }
+
+    /** The changeset keys of the bundled break: what a real 9196f4b install can hold that the pinned tree lacks. */
+    private static List<String> bundledKeys() {
+        try (var in = DmlUtilsRetirementIntegrationTest.class.getClassLoader().getResourceAsStream("db/vendor/baseline-breaks.properties")) {
+            String line = new String(in.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8).lines()
+                .filter(l -> !l.isBlank() && !l.startsWith("#")).findFirst().orElseThrow();
+            return List.of(line.split(" ")[1].substring("changesets=".length()).split("\\|"));
+        } catch (java.io.IOException e) {
+            throw new java.io.UncheckedIOException(e);
+        }
     }
 
     // ── what an operator is shown ───────────────────────────────────────────────────────────────────────────
@@ -422,7 +579,7 @@ class DmlUtilsRetirementIntegrationTest {
         var deferred = boot(new DmlUtilsInstaller(true));
         var registry = new BootWorkRegistry(Clock.systemUTC());
 
-        LibraryUpgradeBootWork.report(registry, deferred.status(), admin);
+        LibraryUpgradeBootWork.report(registry, deferred.status(), admin, Runnable::run);
 
         assertThat(registry.snapshot()).extracting(BootWorkRegistry.Entry::id).containsExactly(LibraryUpgradeBootWork.DEFERRED_ID);
         var entry = registry.snapshot().getFirst();
@@ -435,7 +592,7 @@ class DmlUtilsRetirementIntegrationTest {
         assertThat(retired.status().state()).isEqualTo(State.APPLIED);
         var after = new BootWorkRegistry(Clock.systemUTC());
 
-        LibraryUpgradeBootWork.report(after, retired.status(), admin);
+        LibraryUpgradeBootWork.report(after, retired.status(), admin, Runnable::run);
 
         assertThat(after.snapshot()).extracting(BootWorkRegistry.Entry::id).containsExactly(LibraryUpgradeBootWork.RETIRED_ID);
         assertThat(after.snapshot().getFirst().what()).contains("dml_utils_retired_9196f4b", "dml_utils_lib_retired_9196f4b",
@@ -446,7 +603,7 @@ class DmlUtilsRetirementIntegrationTest {
         for (String s : retiredSchemas()) {
             ctx().dropSchema(DSL.name(s)).cascade().execute();
         }
-        LibraryUpgradeBootWork.report(clean, retired.status(), admin);
+        LibraryUpgradeBootWork.report(clean, retired.status(), admin, Runnable::run);
         assertThat(clean.snapshot()).as("nothing left, nothing said").isEmpty();
     }
 }
