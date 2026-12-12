@@ -142,6 +142,36 @@ def test_a_dropped_job_of_a_run_with_artifacts_is_lost_and_of_a_run_without_them
     assert check(_rec(repo, art), "_storage_touch_fan_in")["lost_logs"]["count"] == 1
 
 
+def test_a_run_with_artifacts_and_no_gate_job_reaches_the_record_as_a_finding_when_inside_the_window(tmp_path) -> None:
+    repo, art, _ = history(tmp_path)
+    ledger = {"expected": 0, "attempted": 0, "read": 0, "with_values": 0, "skipped": 0, "dropped": []}
+    _write_fetch(art, logs={**ledger, "no_gate_job": [{"id": 11, "head_sha": "c" * 40, "created_at": OUTSIDE}]})
+    assert not any("job log" in f["detail"] for f in record(cr, repo, art)["findings"])
+    _write_fetch(art, logs={**ledger, "no_gate_job": [{"id": 11, "head_sha": "c" * 40, "created_at": INSIDE}]})
+    (found,) = [f for f in record(cr, repo, art)["findings"] if "job log" in f["detail"]]
+    assert "cccccccccc" in found["detail"] and "no gate job" in found["detail"]
+
+
+def test_a_fetch_that_listed_no_run_is_a_finding_in_the_record_not_only_on_stderr(tmp_path) -> None:
+    info = _fetch(tmp_path / "f", {}, {})
+    assert info["runs"] == 0
+    repo, art, _ = history(tmp_path)
+    (art / "_fetch.json").write_text((tmp_path / "f" / "out" / "_fetch.json").read_text())
+    (found,) = [f for f in record(cr, repo, art)["findings"] if "fetched 0 run" in f["detail"]]
+    assert UNTIL.isoformat() in found["detail"]
+
+
+def test_a_job_list_past_the_page_limit_is_recorded_in_the_ledger_and_surfaces_as_a_finding(tmp_path) -> None:
+    fillers = [{"id": 1000 + i, "name": f"other {i}", "conclusion": "success"} for i in range(1005)]
+    info = _fetch(tmp_path / "f", {1: fillers}, {})
+    assert [r["head_sha"] for r in info["logs"]["jobs_truncated"]] == ["1" * 40]
+    assert info["logs"]["no_gate_job"] == [], "a run whose job list was cut off is truncated, not also a run with no gate job"
+    repo, art, _ = history(tmp_path)
+    (art / "_fetch.json").write_text((tmp_path / "f" / "out" / "_fetch.json").read_text())
+    (found,) = [f for f in record(cr, repo, art)["findings"] if "job log" in f["detail"]]
+    assert "1111111111" in found["detail"] and "truncated" in found["detail"]
+
+
 def test_logs_read_but_no_snapshot_carrying_a_numeric_check_is_a_finding_naming_it(tmp_path) -> None:
     repo, art, _ = numeric_repo(tmp_path, "nothing in this log\n")
     _write_fetch(art, logs={"expected": 6, "attempted": 6, "read": 6, "with_values": 0, "skipped": 0, "dropped": [], "no_gate_job": []})
