@@ -88,6 +88,7 @@ def test_focusing_a_waiting_unseen_pane_sets_seen_and_spawns_once_with_seen_true
     assert argv[0] == "waiting" and argv[1] == SINCE and argv[2] == "1", argv
     assert argv[3] == rig.pane and argv[5] == SESSION
     assert rig.get("@cc_name") == SESSION
+    assert rig.get("@cc_pid") == pane_tree["child"]
 
 
 def test_the_name_is_found_on_the_pane_pid_itself_too(rig: Rig, pane_tree) -> None:
