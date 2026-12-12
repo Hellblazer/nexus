@@ -104,7 +104,8 @@ class OldBaselineWorkerIntegrationTest extends DataMoveIntegrationBase {
         assertThat(cycle(held)).isEqualTo(1);
         assertEveryRowMovedOnce("plain_rows", 100_000);   // the old library found the run complete and ran nothing
 
-        assertThat(installed().status().reason()).as("the stand-in run is not done").contains(HOLD);
+        assertThat(installed().status().reason()).as("the stand-in run is not done (no move owns it: a fixed phrase, not its label)")
+            .contains(DmlUtilsInstaller.UNOWNED_RUN).doesNotContain(HOLD);
         DmlUtilsOldBaseline.completeRun(ctx(), HOLD);
         assertThat(installed().status().reason()).as("the stand-in run is done; the open move still holds a run")
             .contains("azcro-w").contains("open move");
