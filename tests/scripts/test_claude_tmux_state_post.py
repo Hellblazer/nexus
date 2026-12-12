@@ -55,12 +55,16 @@ while not os.path.exists(release) and time.time() < deadline:
     time.sleep(0.05)
 """
 
-# Everything but list-clients goes to the real tmux. A private detached server has no
-# client, so the final block's focused-client test needs this one answer faked.
+# Everything but list-clients and list-panes goes to the real tmux. A private detached server has no
+# client, so the final block's focused-client test needs this one answer faked; list-panes with FAKE_NO_PANES
+# answers nothing, as a tmux that could not list its panes would.
 TMUX_WRAPPER = """\
 #!/bin/sh
 if [ "$1" = list-clients ] && [ -n "${FAKE_FOCUSED:-}" ]; then
     echo attached,focused
+    exit 0
+fi
+if [ "$1" = list-panes ] && [ -n "${FAKE_NO_PANES:-}" ]; then
     exit 0
 fi
 if [ "$1" = refresh-client ] && [ -n "${FAKE_REFRESH_LOG:-}" ]; then
