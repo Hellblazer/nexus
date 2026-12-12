@@ -46,7 +46,7 @@ def _fake_gh(jobs: dict[int, list[dict]], logs: dict[int, object], *, stamps: di
         if endpoint.endswith("/zip"):
             return _zip()
         if "/jobs?per_page=100" in endpoint:
-            run, page = int(endpoint.split("/runs/")[1].split("/")[0]), int(endpoint.split("page=")[1]) if "page=" in endpoint else 1
+            run, page = int(endpoint.split("/runs/")[1].split("/")[0]), int(endpoint.split("&page=")[1]) if "&page=" in endpoint else 1
             return {"jobs": jobs[run][(page - 1) * 100:page * 100]}
         text = logs[int(endpoint.split("/jobs/")[1].split("/")[0])]
         if text is None:
