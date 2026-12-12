@@ -78,9 +78,9 @@ from fractions import Fraction
 from pathlib import Path
 from typing import Any
 
-import check_headers  # noqa: E402
-import check_headers  # noqa: E402
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # the sibling red_run_report, as that script finds its own
 import red_run_report as rr  # noqa: E402
+import check_headers  # noqa: E402
 from _check_review_gh import (RUN_LIST_CAP, VALUE_RE, ReviewError, fetch_artifacts, fetch_findings, lost_detail,  # noqa: E402
                               lost_logs, strip_ansi)   # the gh fetch and its ledger live there (the file size cap)
 
