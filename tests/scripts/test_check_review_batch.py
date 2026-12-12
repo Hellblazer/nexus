@@ -184,7 +184,7 @@ def test_the_floor_names_what_stays_blocking_class_u_and_phase_2_included(tmp_pa
     base = cr.baseline_from_json({"other_runs": 5, "accounting_runs": {"1": ["wire pairing"], "2": ["uonly"], "3": ["cloud_leg"], "4": ["mystery"], "5": ["plain"]},
                                   "check_modules": {"uonly": ["tests/test_uonly.py"], "plain": ["tests/test_plain.py"], "wire pairing": [], "cloud_leg": [], "mystery": []}})
     out = cr.build_batch(base, _tree(tmp_path, {"uonly": "U", "plain": "A"}), size=3)
-    assert out["floor_runs_still_blocking_after_all_candidates"] == {"unclassified": 1, "class_u": 1, "phase_2": 1, "phase_3": 0, "phase_4": 1, "not_a_check": 0, "u_gate_floor": 0, "windows_set": 0}
+    assert out["floor_runs_still_blocking_after_all_candidates"] == {"unclassified": 1, "class_u": 1, "phase_2": 1, "phase_3": 0, "phase_4": 1, "not_a_check": 0, "u_gate_floor": 0, "windows_set": 0, "java_gate": 0}
     text = cr.render_batch_markdown(out)
     assert "class U 1" in text and "Phase 2 1" in text and "Phase 4 1" in text
 
@@ -305,6 +305,20 @@ def test_every_java_gate_the_red_run_report_names_is_mapped_headed_and_in_the_ch
         assert head is not None, f"{rel} has no complete owner/guards/class header"
         assert head.klass in {"U", "A"} and head.guard_paths
         assert rel in inventory, f"{rel} is not in scripts/check-modules.txt"
+
+
+def test_a_headed_class_a_java_gate_is_excluded_not_batched_and_its_runs_are_tallied(tmp_path):
+    """The class_a mark cannot demote a JUnit test, so a Java gate is listed under Excluded with its runs and never proposed."""
+    gate = cr.JAVA_GATE_MODULES["RawSqlGateTest"]
+    base = cr.baseline_from_json({"other_runs": 1, "accounting_runs": {"1": ["RawSqlGateTest"], "2": ["RawSqlGateTest"], "3": ["plain"]},
+                                  "check_modules": {"plain": ["tests/test_plain.py"]}})
+    _plant(tmp_path, gate, "A")
+    _plant(tmp_path, "tests/test_plain.py", "A")
+    out = cr.build_batch(base, tmp_path, size=5)
+    assert [c["check"] for c in out["batch"]] == ["plain"], "the Java gate is not proposed"
+    assert [(c["check"], c["red_runs"], c["why"]) for c in out["excluded"]] == [("RawSqlGateTest", 2, "Java gate: no report mode yet")]
+    assert out["floor_runs_still_blocking_after_all_candidates"]["java_gate"] == 2
+    assert "`RawSqlGateTest` (2): Java gate: no report mode yet" in cr.render_batch_markdown(out)
 
 
 def test_the_windows_set_is_read_from_the_workflow_not_listed_here():

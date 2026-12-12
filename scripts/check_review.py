@@ -83,7 +83,7 @@ import red_run_report as rr  # noqa: E402
 import check_headers  # noqa: E402
 from _check_review_gh import (RUN_LIST_CAP, VALUE_RE, ReviewError, fetch_artifacts, fetch_findings, lost_detail,  # noqa: E402
                               lost_logs, strip_ansi)   # the gh fetch and its ledger live there (the file size cap)
-from _check_review_java_gates import JAVA_GATE_MODULES  # noqa: E402
+from _check_review_java_gates import JAVA_GATE_MODULES, JAVA_GATE_WHY  # noqa: E402
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))   # the repo root, for the quarantine registry module (stdlib only)
 from tests import _quarantine_registry as quarantine_registry  # noqa: E402
@@ -1247,6 +1247,8 @@ def build_batch(base: Baseline, repo: Path, *, size: int = 8, demoted: Iterable[
             excluded.append({**row, "why": "class U"})
         elif check in FLOORS_OF_U_GATES:
             excluded.append({**row, "why": "floor of a class U gate"})
+        elif any(p.endswith(".java") for p in modules[check]):
+            excluded.append({**row, "why": JAVA_GATE_WHY})   # a class A Java gate: the class_a mark cannot demote it, so no report mode is proposed
         elif any(in_windows_set(p, *windows()) for p in modules[check]):
             excluded.append({**row, "why": WINDOWS_SET_WHY})
         else:
@@ -1276,7 +1278,7 @@ def build_batch(base: Baseline, repo: Path, *, size: int = 8, demoted: Iterable[
                 break
     everything = set(already) | {c["check"] for c in candidates}
     leftover = {r: cs for r, cs in base.runs.items() if any(c not in everything for c in cs)}
-    floor: dict[str, int] = {"unclassified": 0, "class_u": 0, "phase_2": 0, "phase_3": 0, "phase_4": 0, "not_a_check": 0, "u_gate_floor": 0, "windows_set": 0}
+    floor: dict[str, int] = {"unclassified": 0, "class_u": 0, "phase_2": 0, "phase_3": 0, "phase_4": 0, "not_a_check": 0, "u_gate_floor": 0, "windows_set": 0, "java_gate": 0}
     cls = {c["check"]: c["why"] for c in excluded}
     unc = {c["check"] for c in unclassified}
     for cs in leftover.values():
@@ -1286,6 +1288,7 @@ def build_batch(base: Baseline, repo: Path, *, size: int = 8, demoted: Iterable[
         floor["not_a_check"] += any(cls.get(c) in NOT_A_CHECK_WHYS for c in blocking)
         floor["u_gate_floor"] += any(cls.get(c) == "floor of a class U gate" for c in blocking)
         floor["windows_set"] += any(cls.get(c) == WINDOWS_SET_WHY for c in blocking)
+        floor["java_gate"] += any(cls.get(c) == JAVA_GATE_WHY for c in blocking)
         for key, label in (("phase_2", "Phase 2"), ("phase_3", "Phase 3"), ("phase_4", "Phase 4")):
             floor[key] += any(cls.get(c, "").startswith(f"owned by {label}") for c in blocking)
     return {
@@ -1317,7 +1320,7 @@ def render_batch_markdown(b: Row) -> str:
            f"Target reached by this batch: {'yes' if b['target_reached'] else 'no'}. "
            + (f"the first {b['checks_to_target']} candidate(s) in this order reach it. " if b["checks_to_target"] else "") + b["unmet"], "",
            "Runs that stay blocking whatever is batched, by what holds them (a run can be in several): "
-           f"unclassified {fl['unclassified']}, class U {fl['class_u']}, Phase 2 {fl['phase_2']}, Phase 3 {fl['phase_3']}, Phase 4 {fl['phase_4']}, not a check or retired {fl['not_a_check']}, floor of a class U gate {fl['u_gate_floor']}, Windows set {fl['windows_set']}.", "",
+           f"unclassified {fl['unclassified']}, class U {fl['class_u']}, Phase 2 {fl['phase_2']}, Phase 3 {fl['phase_3']}, Phase 4 {fl['phase_4']}, not a check or retired {fl['not_a_check']}, floor of a class U gate {fl['u_gate_floor']}, Windows set {fl['windows_set']}, Java gate {fl['java_gate']}.", "",
            "## Batch (one decision; it lands as one change and starts each 60-day clock)", ""]
     for c in b["batch"]:
         out.append(f"### `{c['check']}`: {c['red_runs']} baseline red runs")
