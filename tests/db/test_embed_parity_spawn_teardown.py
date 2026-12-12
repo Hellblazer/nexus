@@ -18,6 +18,7 @@ from pathlib import Path
 import pytest
 
 from tests._child_process import kill_group, pid_alive
+import tests.db._service_port as sp
 import tests.db.test_embed_parity as parity
 
 
@@ -44,10 +45,19 @@ def _gone_within(pid: int, seconds: float) -> bool:
 def test_a_port_wait_timeout_stops_the_spawned_group(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     pidfile = tmp_path / "grandchild.pid"
     monkeypatch.setattr(parity, "jar_argv", lambda _java, _jar: [sys.executable, "-c", _child_script(pidfile)])
+    # The wait's clock stands still until the child has started its grandchild, so the timeout cannot fire before
+    # the group has a second member, however slowly the child starts. (30 s of real time ends the wait anyway, and
+    # the pidfile read below then fails.)
+    started = time.monotonic()
+    real_wait = sp.wait_for_port_file
+
+    def _clock() -> float:
+        return time.monotonic() if pidfile.exists() or time.monotonic() - started > 30 else 0.0
+
+    monkeypatch.setattr(sp, "wait_for_port_file", lambda path, **kw: real_wait(path, **{**kw, "clock": _clock}))
     spawned = []
     try:
-        # The child never writes a port file, so the wait for it times out; the budget is long enough for the child to
-        # start its grandchild first.
+        # The child never writes a port file, so the wait for it times out once the clock moves.
         with pytest.raises(TimeoutError, match="wrote no port") as caught:
             parity._start_service({"port": 1, "dbname": "x", "user": "u"}, "tok", timeout=3.0)
         proc = caught.value.proc

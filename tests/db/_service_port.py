@@ -7,11 +7,12 @@ Another process on the box can take the port in that window; under pytest-xdist 
 often a sibling worker's test server that also bound port 0 (the ec37o decoy suite did, and a tripwire
 client dialled the decoy instead of the engine). The engine binds the port itself instead: ``NX_SERVICE_PORT=0``
 makes the OS choose, and ``NX_SERVICE_PORT_FILE`` is where the engine writes the number
-(``Main.java``, ``PortFile.java``). The engine deletes any file already at that path when the boot starts, so
-a file that exists belongs to this boot. It writes the file after the listener is bound and serving, before
-the boot floor lifts: routes can still answer 503 boot_floor, so a caller still waits for readiness. The file
-holds the decimal port and a newline, written atomically. A write that fails exits 1. This module never binds
-a socket of its own.
+(``Main.java``, ``PortFile.java``). The engine deletes any file already at that path right after the engine
+singleton lock check and before the migration, so a file that exists belongs to this boot and an engine
+refused the lock leaves a live engine's file alone. It writes the file after the listener is bound and
+serving, before the boot floor lifts: routes can still answer 503 boot_floor, so a caller still waits for
+readiness. The file holds the decimal port and a newline, written atomically. A clear or a write that fails
+exits 1. This module never binds a socket of its own.
 
 Use :func:`spawn_service_on_own_port` where a fixture used ``_free_port()`` plus
 :func:`tests.db._service_fixture.spawn_service`; the wait for readiness stays
@@ -115,9 +116,11 @@ def free_port_below_ephemeral() -> int:
 
     Postgres has no port-file equivalent, so its fixture still has to name a port. The substrate's picker draws it from
     this worker's slice of 20000-29000, which is below the default ephemeral ranges (Linux 32768+, macOS 49152+) that a
-    test server binding port 0 draws from, so the decoy suite cannot take it between the probe and the postmaster's bind.
-    A collision with something else on that range still fails loudly at ``pg_ctl start -w``, never as a client dialling
-    the wrong listener, because the fixture's client reaches Postgres only after that start has succeeded.
+    test server binding port 0 draws from, so the decoy suite normally cannot take it between the probe and the
+    postmaster's bind. "Normally": the picker tries 200 random ports in the slice and, if every one is taken, warns and
+    falls back to an OS-ephemeral port, which has the race this module exists to avoid. A collision with something else
+    on the range fails loudly at ``pg_ctl start -w``, never as a client dialling the wrong listener, because the fixture's
+    client reaches Postgres only after that start has succeeded.
     """
     from tests._engine_substrate import _free_port  # noqa: PLC0415 -- deferred: the substrate module is heavy and most callers never need it
 
@@ -129,18 +132,27 @@ def docker_published_port(container: str, container_port: int = 5432, *, timeout
 
     Docker picks the host port itself when none is named, so there is no probed-then-closed number. ``docker port``
     prints one ``host:port`` line per binding (an IPv6 binding adds a ``[::]:port`` line); the first is taken.
+
+    The container is useless to the caller without its port, and the caller's fixture has not yielded yet, so its
+    teardown will not run: on any failure to learn the port (nothing printed in *timeout* seconds, an interrupt) the
+    container is removed with ``docker rm -f`` before the exception propagates.
     """
-    deadline = time.monotonic() + timeout
-    while True:
-        out = subprocess.run(
-            ["docker", "port", container, f"{container_port}/tcp"], capture_output=True, text=True, encoding="utf-8",
-        )
-        line = out.stdout.strip().splitlines()[0] if out.returncode == 0 and out.stdout.strip() else ""
-        if line:
-            return int(line.rsplit(":", 1)[1])
-        if time.monotonic() >= deadline:
-            raise RuntimeError(f"docker port {container} {container_port}/tcp printed nothing in {timeout}s: {out.stderr.strip()}")
-        time.sleep(0.2)
+    try:
+        deadline = time.monotonic() + timeout
+        while True:
+            out = subprocess.run(
+                ["docker", "port", container, f"{container_port}/tcp"], capture_output=True, text=True, encoding="utf-8",
+            )
+            line = out.stdout.strip().splitlines()[0] if out.returncode == 0 and out.stdout.strip() else ""
+            if line:
+                return int(line.rsplit(":", 1)[1])
+            if time.monotonic() >= deadline:
+                raise RuntimeError(
+                    f"docker port {container} {container_port}/tcp printed nothing in {timeout}s: {out.stderr.strip()}")
+            time.sleep(0.2)
+    except BaseException:
+        subprocess.run(["docker", "rm", "-f", container], capture_output=True)
+        raise
 
 
 def _log_tail(log_path: Path) -> str:

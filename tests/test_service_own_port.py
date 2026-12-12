@@ -142,12 +142,26 @@ def test_a_port_for_postgres_is_below_the_ephemeral_ranges() -> None:
     assert all(20000 <= p < 29000 for p in ports), ports
 
 
-def test_the_docker_published_port_is_read_back_from_docker(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """``docker run -p 127.0.0.1::5432`` lets docker pick the host port; ``docker port`` names it (an IPv6 line may follow)."""
+def _fake_docker(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, port_script: str) -> Path:
+    """A ``docker`` on PATH that runs *port_script* for ``docker port`` and appends every other call to a log."""
+    log = tmp_path / "docker-calls.log"
     fake = tmp_path / "docker"
-    fake.write_text('#!/bin/sh\n[ "$1 $2 $3" = "port ctr 5432/tcp" ] || exit 1\nprintf "127.0.0.1:49153\\n[::]:49153\\n"\n')
+    fake.write_text(f'#!/bin/sh\nif [ "$1" = port ]; then\n{port_script}\nfi\necho "$@" >> {log}\n')
     fake.chmod(0o755)
     monkeypatch.setenv("PATH", f"{tmp_path}{os.pathsep}{os.environ['PATH']}")
+    return log
+
+
+def test_the_docker_published_port_is_read_back_from_docker(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """``docker run -p 127.0.0.1::5432`` lets docker pick the host port; ``docker port`` names it (an IPv6 line may follow)."""
+    log = _fake_docker(tmp_path, monkeypatch, 'printf "127.0.0.1:49153\\n[::]:49153\\n"; exit 0')
     assert sp.docker_published_port("ctr") == 49153
+    assert not log.exists(), "a container whose port was read is left running"
+
+
+def test_a_container_whose_port_cannot_be_read_is_removed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The fixtures call this before they yield, so their teardown will not run: the helper removes the container."""
+    log = _fake_docker(tmp_path, monkeypatch, "exit 0")  # docker port prints nothing
     with pytest.raises(RuntimeError, match="printed nothing"):
-        sp.docker_published_port("other", timeout=0.5)
+        sp.docker_published_port("leaky", timeout=0.5)
+    assert log.read_text().splitlines() == ["rm -f leaky"]
