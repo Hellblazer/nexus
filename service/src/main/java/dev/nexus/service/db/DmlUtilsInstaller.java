@@ -110,6 +110,20 @@ public final class DmlUtilsInstaller {
     @FunctionalInterface
     public interface LibraryWalkHook {
         void beforeWalk(Connection conn, String library);
+
+        /**
+         * Test seam (nexus-azcro): runs after the first look at what is live and before the retirement's transaction, on the
+         * migration connection, for a library that is about to be retired. A test starts a move here.
+         */
+        default void betweenCheckAndRetirement(Connection conn, String library) { }
+
+        /**
+         * Test seam (nexus-azcro): the text of a {@code baseline-breaks.properties} to use in place of the bundled one, or null
+         * for the bundled. A test shows that a break recorded before a later clean re-pin still names an old install.
+         */
+        default String baselineBreaks() {
+            return null;
+        }
     }
 
     /**
@@ -122,9 +136,14 @@ public final class DmlUtilsInstaller {
     /**
      * What the last install pass did, for the move worker. {@code reason} is null when {@link State#APPLIED}, and
      * one line otherwise. {@code sessionRoleAfter} is {@code current_user} read right after the role reset, null
-     * when the pass never set the role.
+     * when the pass never set the role. {@code holds} is, for {@link State#DEFERRED}, the labels of the moves whose runs hold
+     * the upgrade (at most {@value LibraryRetirement#HOLDERS_NAMED}); empty otherwise.
      */
-    public record Status(State state, String reason, String sessionRoleAfter) {
+    public record Status(State state, String reason, String sessionRoleAfter, List<String> holds) {
+        public Status(State state, String reason, String sessionRoleAfter) {
+            this(state, reason, sessionRoleAfter, List.of());
+        }
+
         /** Whether a library is in place that moves can run through: freshly applied, or the old baseline kept while a move is live. */
         public boolean applied() {
             return state == State.APPLIED || state == State.DEFERRED;
@@ -209,18 +228,23 @@ public final class DmlUtilsInstaller {
         String roleAfter = null;
         String priorLockTimeout = null;
         List<String> deferred = new ArrayList<>();
+        List<String> holds = new ArrayList<>();
         try {
             try {
                 setRole(conn, OWNER_ROLE);
                 priorLockTimeout = setting(ctx, "lock_timeout");
                 setSetting(conn, "lock_timeout", LIBRARY_LOCK_TIMEOUT);
                 createLibrarySchema(ctx, conn);
+                String breaksText = hook.baselineBreaks();
+                List<BaselineBreaks.Break> breaks = breaksText == null ? BaselineBreaks.bundled() : BaselineBreaks.parse(breaksText);
                 for (Library library : LIBRARIES) {
-                    LibraryRetirement.Result retirement = LibraryRetirement.retireIfBroken(conn, library);
+                    LibraryRetirement.Result retirement = LibraryRetirement.retireIfBroken(conn, library,
+                        breaks, () -> hook.betweenCheckAndRetirement(conn, library.name()));
                     if (retirement.kind() == LibraryRetirement.Kind.DEFERRED) {
                         // a move is live on an old baseline the pinned tree cannot walk from: leave it, serve through it
                         log.warn("event=data_move_library_upgrade_deferred library={} reason=\"{}\"", library.name(), retirement.detail());
                         deferred.add(library.name() + " upgrade waits for a live move: " + retirement.detail());
+                        holds.addAll(retirement.holds());
                         continue;
                     }
                     hook.beforeWalk(conn, library.name());
@@ -245,7 +269,7 @@ public final class DmlUtilsInstaller {
         }
         status = failure != null ? new Status(State.FAILED, "a library changelog failed: " + failure, roleAfter)
             : deferred.isEmpty() ? new Status(State.APPLIED, null, roleAfter)
-            : new Status(State.DEFERRED, String.join("; ", deferred), roleAfter);
+            : new Status(State.DEFERRED, String.join("; ", deferred), roleAfter, List.copyOf(holds));
     }
 
     /** Logs a library failure, abandons the open transaction, and returns the one-line reason. */

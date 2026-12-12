@@ -597,3 +597,58 @@ def test_a_paged_move_that_is_also_waiting_for_a_build_is_the_red_needs_operator
     assert not any("so there is no retry count to reset" in s for s in row.fix_suggestions)
     assert any("transient_retries = 0" in s for s in row.fix_suggestions), "the reset the page offers"
     assert [r.label for r in _red(rows)] == [f"Data move {label}"]
+
+
+# ---- the data-move library notes (nexus-azcro, LibraryUpgradeBootWork) ----------------------------------------------------
+
+def _note(note_id: str, what: str) -> dict:
+    return {"id": note_id, "what": what, "started_at": "2026-12-12T01:00:00Z", "done": None, "total": None, "unit": None,
+            "safe_to_stop": True, "on_stop": "nothing is lost", "step": None}
+
+
+_UPGRADE_WHAT = "deferred: the data-move library upgrade waits for move m1, m2; restart the engine after it ends"
+_RETIRED_WHAT = ("retired library schemas remain: dml_utils_data_retired_9196f4b, dml_utils_lib_retired_9196f4b, "
+                 "dml_utils_retired_9196f4b (the engine never drops them)")
+
+
+def test_a_deferred_library_upgrade_is_a_warning_naming_the_move_and_the_archive_statement():
+    status = {"boot_work": [_note(dmh.LIBRARY_UPGRADE_ID, _UPGRADE_WHAT)]}
+
+    rows = _by_label(check_data_moves(status))
+
+    row = rows[dmh.UPGRADE_LABEL]
+    assert row.ok is False and row.warn is True and row.fatal is False
+    assert row.detail == "the data-move library upgrade waits for move m1, m2; restart the engine after it ends"
+    hint = " ".join(row.fix_suggestions)
+    assert "dml_utils.archive_migration_run('<run label>')" in hint and "supersedes" in hint
+    assert "event=data_move_library_upgrade_deferred" in hint
+    assert rows[SUMMARY_LABEL].ok is True and "no data move is open or failed" in rows[SUMMARY_LABEL].detail
+    assert _red(list(rows.values())) == []
+
+
+def test_retired_library_schemas_are_a_note_with_the_drop_for_exactly_the_schemas_named():
+    status = {"boot_work": [_note(dmh.LIBRARY_RETIRED_ID, _RETIRED_WHAT)]}
+
+    row = _by_label(check_data_moves(status))[dmh.RETIRED_LABEL]
+
+    assert row.ok is True and row.warn is False
+    assert "never drops" in row.detail
+    hint = " ".join(row.fix_suggestions)
+    assert "DROP SCHEMA dml_utils_retired_9196f4b, dml_utils_data_retired_9196f4b, dml_utils_lib_retired_9196f4b CASCADE" in hint
+    assert ("DROP TABLE liquibase.dml_utils_databasechangelog_retired_9196f4b, "
+            "liquibase.dml_utils_databasechangeloglock_retired_9196f4b;") in hint
+    assert "SET ROLE dml_utils_owner" in hint
+
+
+def test_a_library_note_is_not_counted_as_a_move_and_leaves_the_move_rows_alone():
+    status = {"boot_work": [
+        _entry("m1", "blocked: m1: waiting for a background worker slot"),
+        _note(dmh.LIBRARY_UPGRADE_ID, _UPGRADE_WHAT), _note(dmh.LIBRARY_RETIRED_ID, _RETIRED_WHAT),
+    ]}
+
+    rows = check_data_moves(status)
+
+    labels = [r.label for r in rows]
+    assert labels.count(dmh.UPGRADE_LABEL) == 1 and labels.count(dmh.RETIRED_LABEL) == 1
+    assert [r.label for r in _red(rows)] == ["Data move m1"]
+    assert next(r for r in rows if r.label == SUMMARY_LABEL).detail == "1 open or failed: 1 blocked"

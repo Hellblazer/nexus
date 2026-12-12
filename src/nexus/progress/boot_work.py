@@ -83,6 +83,11 @@ RESTART_ID: str = "rdr229-restart"
 #: The engine's entry id for a standing condition (the engine's HELD_BOOT_WORK_ID, also
 #: ``pg_bundle_refresh.STANDING_CONDITION_ID``): ``what`` is the operator's reasons, joined with "; ", and nothing runs.
 HELD_ID: str = "id-unique-index-held"
+#: The engine's entry ids for a retire-by-rename of the data-move library (nexus-azcro; ``LibraryUpgradeBootWork``): a deferred
+#: upgrade (a live move holds it; a restart after the move installs it) and retired schemas left in the database. Nothing runs
+#: for either: ``what`` is a statement, and the engine's ``on_stop`` says what stopping costs.
+LIBRARY_UPGRADE_ID: str = "data-move-library-upgrade"
+LIBRARY_RETIRED_ID: str = "data-move-library-retired"
 _RESTART_LEAD = "restart the engine once"
 
 #: A data move's ``what`` opens with its class (the engine's MoveBootWork); the worker and reporter entries open with
@@ -116,6 +121,10 @@ def _head(entry: dict[str, Any], what: str, elapsed: float | None) -> tuple[str,
         lead, kind, verb = "The engine needs one restart" + (": " if what else ""), "standing", "waiting"
     elif eid == HELD_ID:
         lead, kind, verb = "The engine has a standing condition: ", "standing", "listed"
+    elif eid in (LIBRARY_UPGRADE_ID, LIBRARY_RETIRED_ID):
+        lead, kind, verb = "The engine notes: ", "standing", "listed"
+        if eid == LIBRARY_UPGRADE_ID and what.startswith("deferred: "):
+            what = what[len("deferred: "):]
     elif m := _CLASS_RE.match(what):
         (lead, kind), what = _CLASS_LEAD[m.group(1)], m.group(2)
         verb = "running" if kind == "running" else "listed"

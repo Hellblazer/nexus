@@ -566,6 +566,15 @@ def _is_restart_notice(entry: dict) -> bool:
     return isinstance(entry, dict) and str(entry.get("id") or "") == RESTART_NOTICE_ID
 
 
+#: The engine's boot_work ids of the data-move library notes (nexus-azcro, ``LibraryUpgradeBootWork``): a deferred upgrade (a restart
+#: installs it) and retired schemas left for an operator to drop. Visible and safe to stop; not work, and the harness boots once.
+LIBRARY_NOTE_IDS = ("data-move-library-upgrade", "data-move-library-retired")
+
+
+def _is_library_note(entry: dict) -> bool:
+    return isinstance(entry, dict) and str(entry.get("id") or "") in LIBRARY_NOTE_IDS
+
+
 def moves_working(status: dict | None) -> bool:
     """A data move that is neither parked nor failed shows in boot_work: the engine is still running a move."""
     return any(_move_state(e) not in (None, "failed") and not _is_parked(e)
@@ -627,10 +636,11 @@ def pre_move_wal_bytes(samples: list["Sample"], ready: "Sample", idle: "Sample")
 
 
 def boot_work_settled(status: dict | None) -> bool:
-    """Every boot_work entry is a parked move, a standing condition or the restart notice (or there is none): nothing in it is still working."""
+    """Every boot_work entry is a parked move, a standing condition, the restart notice or a data-move library note (or there is none): nothing in it is still working."""
     if boot_work_empty(status):
         return True
-    return all(_is_parked(e) or _is_standing_condition(e) or _is_restart_notice(e) for e in status["boot_work"])
+    return all(_is_parked(e) or _is_standing_condition(e) or _is_restart_notice(e) or _is_library_note(e)
+               for e in status["boot_work"])
 
 
 def status_says_idle(code: int, status: dict | None) -> bool:

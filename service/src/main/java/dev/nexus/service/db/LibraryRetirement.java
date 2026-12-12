@@ -52,8 +52,28 @@ import java.util.Set;
  * and block the very move that has to finish. So a live move defers the upgrade ({@link Kind#DEFERRED}): nothing is
  * renamed, the library is not walked, and the old install keeps serving (the worker CALLs the entry point that is
  * installed, {@code run_migration_chunks_committing}). The next boot after the move ends retires and installs. Live is read-only
- * ({@link Live}): an active run that has neither completed nor been cancelled; or an open move (not completed, not failed,
- * not superseded; paused still counts) with an active run under its label; or a backend named {@code nexus-data-move-*}.
+ * ({@link Live}), and it is any of three things: a run that has neither completed, been cancelled nor been archived, unless
+ * its move is superseded (a superseded move never resumes, so its run is dead; a run no move owns, and the run of a
+ * <em>failed</em> move, still hold, because an operator re-arms a failed move by clearing {@code failed_at} and it then
+ * resumes from that run); an open move (not completed, not failed, not superseded; paused still counts) with an unarchived
+ * run under its label; or a backend named {@code nexus-data-move-*}.
+ *
+ * <p><b>What is and is not race-free.</b> The first look at the three arms is an ordinary read and can go stale at once, so
+ * it only decides whether to try. The rename's own transaction then takes {@code ACCESS EXCLUSIVE} on
+ * {@code dml_utils_data.migration_run} (a bounded wait: the installer's {@code lock_timeout}, 5 s; a timeout is a
+ * {@link Kind#DEFERRED}, never a failure) and reads the three arms again, as the migrating login for
+ * {@code nexus.data_moves} (a transaction-local role switch), before it renames anything. What that closes: a worker that
+ * starts a run after the first look must insert or update a {@code migration_run} row and so waits behind the lock until
+ * the rename commits or rolls back, and a worker that is running when the lock is granted holds a backend named
+ * {@code nexus-data-move-*}, which the second look sees. Measured on this library (OldBaselineWorkerIntegrationTest): the
+ * schema rename does <em>not</em> wait for a CALL that is already running (it takes no lock a running routine holds), so
+ * the lock is what holds a starting worker, not the rename. What stays open: (1) a worker of another engine process that
+ * does not name its backends {@code nexus-data-move-*} is invisible to the second look, and one that connects after the
+ * commit and before this boot's walk finishes finds no {@code dml_utils} (the install is renamed away and not yet
+ * rebuilt), so a rolling restart in which an older engine runs moves while a newer one boots is not covered, only the
+ * single engine this process is; (2) {@code pg_stat_activity} shows another role's {@code application_name} only to a
+ * role that may see it (the same login the worker uses can); (3) a registration committed after the second look opens a
+ * move, not a run, so it holds nothing until a worker starts it, and a worker that starts it takes the lock above.
  *
  * <p><b>Roles.</b> The tracking tables and the run table belong to {@code dml_utils_owner}, which is also the only role that
  * may rename their schemas; {@code nexus.data_moves} is readable only by the migrating login. So the live check runs as the
@@ -77,8 +97,16 @@ final class LibraryRetirement {
         DEFERRED
     }
 
-    /** What one library's retirement pass decided; {@code detail} is the reason of a deferral, or what was retired. */
-    record Result(Kind kind, String detail) {
+    /**
+     * What one library's retirement pass decided. {@code detail} is the reason of a deferral, or what was retired;
+     * {@code holds} names, for a deferral, the move labels that hold it (never a tenant: a per-tenant run is named by its
+     * move), for the status.
+     */
+    record Result(Kind kind, String detail, List<String> holds) {
+        Result(Kind kind, String detail) {
+            this(kind, detail, List.of());
+        }
+
         static Result unbroken() {
             return new Result(Kind.UNBROKEN, null);
         }
@@ -96,22 +124,26 @@ final class LibraryRetirement {
         }
     }
 
+    /** How many holders a status names; the rest are counted. */
+    static final int HOLDERS_NAMED = 5;
+
     /**
-     * What is live on the old install: the first run that has not finished, the first open move that holds a run, and the
-     * first move-worker backend; each null when there is none.
+     * What is live on the old install: the runs that have not finished (first {@value #HOLDERS_NAMED}), the open moves
+     * that hold a run (same), and the first move-worker backend; each empty or null when there is none.
      */
-    record Live(String incompleteRun, String openMove, String backend) {
+    record Live(List<String> incompleteRuns, List<String> openMoves, String backend) {
         static Live none() {
-            return new Live(null, null, null);
+            return new Live(List.of(), List.of(), null);
         }
 
         /** Why the upgrade waits, naming the first arm that holds; empty when none does. */
         Optional<String> reason() {
-            if (incompleteRun != null) {
-                return Optional.of("run " + incompleteRun + " has not completed");
+            if (!incompleteRuns.isEmpty()) {
+                return Optional.of("run " + String.join(", ", incompleteRuns) + " has not completed"
+                    + " (archive a run no move will resume: select dml_utils.archive_migration_run('<run label>'))");
             }
-            if (openMove != null) {
-                return Optional.of("open move " + openMove + " has an active run");
+            if (!openMoves.isEmpty()) {
+                return Optional.of("open move " + String.join(", ", openMoves) + " has an unarchived run");
             }
             if (backend != null) {
                 return Optional.of("a move-worker backend is connected (application_name " + backend + ")");
@@ -129,12 +161,14 @@ final class LibraryRetirement {
      * One library's pass, on the migration connection with the role window open (the session role is {@code dml_utils_owner}).
      * Reads and renames only; returns with the role window as it found it.
      *
+     * @param breaks               the baseline breaks on record ({@link BaselineBreaks#bundled()} in production)
+     * @param betweenCheckAndRename test seam: runs after the first look at what is live and before the rename's transaction
      * @throws Refused when a retired name is already taken
      */
-    static Result retireIfBroken(Connection conn, DmlUtilsInstaller.Library library) throws SQLException, LiquibaseException {
-        List<BaselineBreaks.Break> breaks = BaselineBreaks.endingAt(BaselineBreaks.bundled(), library.name(),
-            BaselineBreaks.pin(library.name()));
-        if (breaks.isEmpty()) {
+    static Result retireIfBroken(Connection conn, DmlUtilsInstaller.Library library, List<BaselineBreaks.Break> breaks,
+                                 Runnable betweenCheckAndRename) throws SQLException, LiquibaseException {
+        List<BaselineBreaks.Break> known = BaselineBreaks.forLibrary(breaks, library.name());
+        if (known.isEmpty()) {
             return Result.unbroken();
         }
         DSLContext ctx = DSL.using(conn, org.jooq.SQLDialect.POSTGRES);
@@ -146,28 +180,40 @@ final class LibraryRetirement {
         if (orphans.isEmpty()) {
             return Result.unbroken();
         }
-        BaselineBreaks.Break brk = breaks.getLast();
+        BaselineBreaks.Break brk = known.getLast();
         log.info("event=data_move_library_old_baseline library={} old_pin={} changesets_not_in_the_pinned_tree={} first=\"{}\"",
             library.name(), brk.oldShort(), orphans.size(), orphans.getFirst());
 
+        // the first look: ordinary reads, stale the moment they return; it only decides whether to try
         Live live;
         try {
             live = liveOnTheOldInstall(conn);
         } catch (DataAccessException e) {
             DmlUtilsInstaller.rollbackQuietly(conn);
-            return new Result(Kind.DEFERRED, "the check for a live move could not read the registry or the run table: "
-                + DmlUtilsInstaller.bounded(e.toString()));
+            return unreadable(e);
         }
         Optional<String> holding = live.reason();
         if (holding.isPresent()) {
-            return new Result(Kind.DEFERRED, holding.get());
+            return deferred(holding.get(), live);
         }
-        rename(conn, ctx, library, brk);
-        String detail = library.name() + " at " + brk.oldShort() + " retired: " + String.join(", ", library.schemas())
-            + " and " + library.historyTable() + " renamed with the suffix _retired_" + brk.oldShort();
-        log.info("event=data_move_library_retired library={} old_pin={} schemas={} tracking_table={}", library.name(),
-            brk.oldShort(), library.schemas(), library.historyTable());
-        return new Result(Kind.RETIRED, detail);
+        betweenCheckAndRename.run();
+        Result renamed = renameUnlessLive(conn, ctx, library, brk);
+        if (renamed.kind() == Kind.RETIRED) {
+            log.info("event=data_move_library_retired library={} old_pin={} schemas={} tracking_table={}", library.name(),
+                brk.oldShort(), library.schemas(), library.historyTable());
+        }
+        return renamed;
+    }
+
+    private static Result unreadable(DataAccessException e) {
+        return new Result(Kind.DEFERRED, "the check for a live move could not read the registry or the run table: "
+            + DmlUtilsInstaller.bounded(e.toString()));
+    }
+
+    private static Result deferred(String reason, Live live) {
+        List<String> holds = new ArrayList<>(live.incompleteRuns());
+        holds.addAll(live.openMoves());
+        return new Result(Kind.DEFERRED, reason, holds.stream().distinct().limit(HOLDERS_NAMED).toList());
     }
 
     // ── detection ───────────────────────────────────────────────────────────────────────────────────────────
@@ -236,20 +282,31 @@ final class LibraryRetirement {
 
     /** The three arms, read-only. A table that is not there (no registry yet, no run table) has nothing live in it. */
     static Live live(DSLContext ctx) {
-        String run = null;
-        String move = null;
+        List<String> runs = List.of();
+        List<String> moves = List.of();
         if (tableExists(ctx, "dml_utils_data", "migration_run")) {
-            run = ctx.select(text("r", "label")).from(RUN.as("r")).where(stamp("r", "archived_at").isNull())
-                .and(stamp("r", "completed_at").isNull()).and(stamp("r", "cancelled_at").isNull())
-                .orderBy(text("r", "label")).limit(1).fetchOne(0, String.class);
-            if (tableExists(ctx, "nexus", "data_moves")) {
+            Condition unfinished = stamp("r", "archived_at").isNull().and(stamp("r", "completed_at").isNull())
+                .and(stamp("r", "cancelled_at").isNull());
+            boolean registry = tableExists(ctx, "nexus", "data_moves");
+            if (registry) {
+                // a superseded move never resumes, so its unfinished run is dead; a failed move's is not (it can be re-armed)
+                unfinished = unfinished.and(DSL.notExists(DSL.selectOne().from(MOVES.as("m"))
+                    .where(ownsRun("m", "r")).and(DSL.exists(DSL.selectOne().from(MOVES.as("s"))
+                        .where(text("s", "supersedes").eq(text("m", "label")))))));
+            }
+            List<String> labels = ctx.select(text("r", "label")).from(RUN.as("r")).where(unfinished)
+                .orderBy(text("r", "label")).limit(HOLDERS_NAMED).fetch(0, String.class);
+            if (registry) {
+                List<String> owners = ctx.select(text("m", "label")).from(MOVES.as("m")).fetch(0, String.class);
+                runs = labels.stream().map(l -> ownerOf(l, owners)).distinct().toList();
                 Condition hasRun = DSL.exists(DSL.selectOne().from(RUN.as("r")).where(stamp("r", "archived_at").isNull())
-                    .and(text("r", "label").eq(text("m", "label")).or(DSL.condition(DSL.function("starts_with",
-                        SQLDataType.BOOLEAN, text("r", "label"), DSL.concat(text("m", "label"), DSL.inline("/")))))));
+                    .and(ownsRun("m", "r")));
                 Condition superseded = DSL.exists(DSL.selectOne().from(MOVES.as("s")).where(text("s", "supersedes").eq(text("m", "label"))));
-                move = ctx.select(text("m", "label")).from(MOVES.as("m")).where(stamp("m", "completed_at").isNull())
+                moves = ctx.select(text("m", "label")).from(MOVES.as("m")).where(stamp("m", "completed_at").isNull())
                     .and(stamp("m", "failed_at").isNull()).and(DSL.not(superseded)).and(hasRun)
-                    .orderBy(text("m", "label")).limit(1).fetchOne(0, String.class);
+                    .orderBy(text("m", "label")).limit(HOLDERS_NAMED).fetch(0, String.class);
+            } else {
+                runs = labels;
             }
         }
         var activity = DSL.table(DSL.name("pg_catalog", "pg_stat_activity"));
@@ -259,7 +316,19 @@ final class LibraryRetirement {
             .and(DSL.condition(DSL.function("starts_with", SQLDataType.BOOLEAN, appName, DSL.val(BACKEND_PREFIX))))
             .and(DSL.field(DSL.name("pid"), Integer.class).ne(DSL.function("pg_backend_pid", SQLDataType.INTEGER)))
             .orderBy(DSL.field(DSL.name("pid"))).limit(1).fetchOne(0, String.class);
-        return new Live(run, move, backend);
+        return new Live(runs, moves, backend);
+    }
+
+    /** Whether move {@code m} owns run {@code r}: the run is under the move's label, or under {@code label/<tenant>}. */
+    private static Condition ownsRun(String move, String run) {
+        return text(run, "label").eq(text(move, "label")).or(DSL.condition(DSL.function("starts_with",
+            SQLDataType.BOOLEAN, text(run, "label"), DSL.concat(text(move, "label"), DSL.inline("/")))));
+    }
+
+    /** The label of the move that owns {@code run} (the longest that does), or the run's own when none does: never a tenant. */
+    static String ownerOf(String run, List<String> moveLabels) {
+        return moveLabels.stream().filter(l -> run.equals(l) || run.startsWith(l + "/"))
+            .max(java.util.Comparator.comparingInt(String::length)).orElse(run);
     }
 
     // ── the rename ──────────────────────────────────────────────────────────────────────────────────────────
@@ -276,14 +345,16 @@ final class LibraryRetirement {
     }
 
     /**
-     * The schemas and the two tracking tables get their retired names, in one transaction: every target is checked free
-     * first, the schemas are renamed, then the history table and the lock table, last, so a lock held on one of them ends
-     * the whole in a {@code lock_timeout} that rolls the schema renames back. A tracking table's constraints and indexes
-     * are renamed with it: an index name is unique in its schema, and the new walk creates a lock table whose primary key
-     * has the old one's name. A schema or table that is not there is skipped.
+     * The schemas and the two tracking tables get their retired names, in one transaction that first locks the run table
+     * and looks at what is live again (see "What is and is not race-free" above). Every target is checked free first, the
+     * schemas are renamed, then the history table and the lock table, last, so a lock held on one of them ends the whole in
+     * a {@code lock_timeout} that rolls the schema renames back (a FAILED install, not a deferral: a held tracking table
+     * is not a move). A tracking table's constraints and indexes are renamed with it: an index name is unique in its
+     * schema, and the new walk creates a lock table whose primary key has the old one's name. A schema or table that is
+     * not there is skipped.
      */
-    private static void rename(Connection conn, DSLContext ctx, DmlUtilsInstaller.Library library, BaselineBreaks.Break brk)
-        throws SQLException {
+    private static Result renameUnlessLive(Connection conn, DSLContext ctx, DmlUtilsInstaller.Library library,
+                                           BaselineBreaks.Break brk) throws SQLException {
         List<String> schemas = library.schemas().stream().filter(s -> schemaExists(ctx, s)).toList();
         List<String> tables = List.of(library.historyTable(), library.lockTable()).stream()
             .filter(t -> tableExists(ctx, DmlUtilsInstaller.LIBRARY_SCHEMA, t)).toList();
@@ -309,6 +380,26 @@ final class LibraryRetirement {
             if (autoCommit) {
                 conn.setAutoCommit(false);
             }
+            if (tableExists(ctx, "dml_utils_data", "migration_run")) {
+                try {
+                    lockRunTable(ctx);
+                } catch (DataAccessException e) {
+                    if (isLockTimeout(e)) {
+                        return new Result(Kind.DEFERRED, "the run table is locked by another session (lock_timeout "
+                            + DmlUtilsInstaller.LIBRARY_LOCK_TIMEOUT + "): a move is running");
+                    }
+                    throw e;
+                }
+            }
+            Live live;
+            try {
+                live = liveInTransaction(ctx);
+            } catch (DataAccessException e) {
+                return unreadable(e);
+            }
+            if (live.reason().isPresent()) {
+                return deferred(live.reason().get(), live);
+            }
             for (String s : schemas) {
                 ctx.alterSchema(DSL.name(s)).renameTo(DSL.name(retiredName(s, brk))).execute();
             }
@@ -317,6 +408,9 @@ final class LibraryRetirement {
             }
             conn.commit();
             committed = true;
+            return new Result(Kind.RETIRED, library.name() + " at " + brk.oldShort() + " retired: "
+                + String.join(", ", library.schemas()) + " and " + library.historyTable()
+                + " renamed with the suffix _retired_" + brk.oldShort());
         } finally {
             if (!committed) {
                 DmlUtilsInstaller.rollbackQuietly(conn);   // before setAutoCommit: that call commits an open transaction
@@ -325,6 +419,36 @@ final class LibraryRetirement {
                 conn.setAutoCommit(true);
             }
         }
+    }
+
+    /**
+     * {@code ACCESS EXCLUSIVE} on the run table, held to the end of the transaction. jOOQ has no {@code LOCK TABLE}, and the
+     * house rule is no raw SQL, so the lock is taken by the one typed statement that asks for it and changes nothing:
+     * dropping, if it exists, a constraint that cannot (ALTER TABLE queues for the strongest lock before it looks).
+     */
+    private static void lockRunTable(DSLContext ctx) {
+        ctx.alterTable(RUN).dropConstraintIfExists(DSL.constraint("azcro_retirement_lock_no_such_constraint")).execute();
+    }
+
+    private static boolean isLockTimeout(DataAccessException e) {
+        for (Throwable t = e; t != null; t = t.getCause()) {
+            if (t instanceof SQLException sql && "55P03".equals(sql.getSQLState())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * {@link #live} inside the rename's transaction, as the migrating login for the registry (a transaction-local role
+     * switch: it ends with the transaction, and the owner's session role is as it was).
+     */
+    private static Live liveInTransaction(DSLContext ctx) {
+        ctx.select(DSL.function("set_config", SQLDataType.VARCHAR, DSL.val("role"), DSL.val("none"), DSL.val(true))).fetchOne();
+        Live live = live(ctx);
+        ctx.select(DSL.function("set_config", SQLDataType.VARCHAR, DSL.val("role"), DSL.val(DmlUtilsInstaller.OWNER_ROLE),
+            DSL.val(true))).fetchOne();
+        return live;
     }
 
     private static void renameTable(DSLContext ctx, String table, BaselineBreaks.Break brk) {

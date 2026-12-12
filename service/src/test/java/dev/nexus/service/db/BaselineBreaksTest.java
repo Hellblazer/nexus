@@ -36,22 +36,26 @@ class BaselineBreaksTest {
         }
     }
 
+    /**
+     * Every break of the library, whatever pin it ends at: a later clean re-pin records nothing, so the current pin is not
+     * the one a break names and an install at the older baseline must still be recognised.
+     */
     @Test
-    void forAPin_returnsTheBreaksThatEndAtIt_forThatLibraryOnly() {
+    void forALibrary_returnsEveryBreakOfIt_inFileOrder_whateverPinItEndsAt() {
         var all = BaselineBreaks.parse("dml_utils." + OLD + "=" + NEW + " r1\nddl_utils." + OTHER + "=" + NEW + " r2\n"
             + "dml_utils." + OTHER + "=" + OLD + " r3\n");
-        assertThat(BaselineBreaks.endingAt(all, "dml_utils", NEW)).extracting(BaselineBreaks.Break::reason).containsExactly("r1");
-        assertThat(BaselineBreaks.endingAt(all, "ddl_utils", NEW)).extracting(BaselineBreaks.Break::reason).containsExactly("r2");
-        assertThat(BaselineBreaks.endingAt(all, "dml_utils", "0".repeat(40))).isEmpty();
+        assertThat(BaselineBreaks.forLibrary(all, "dml_utils")).extracting(BaselineBreaks.Break::reason).containsExactly("r1", "r3");
+        assertThat(BaselineBreaks.forLibrary(all, "ddl_utils")).extracting(BaselineBreaks.Break::reason).containsExactly("r2");
+        assertThat(BaselineBreaks.forLibrary(all, "other")).isEmpty();
     }
 
     /** The one break on record is the one this change makes: the pin dml_utils had before v1.26.0. */
     @Test
-    void theBundledFile_recordsTheRetirementOf9196f4b_atTheCurrentDmlUtilsPin() {
-        var breaks = BaselineBreaks.endingAt(BaselineBreaks.bundled(), "dml_utils", BaselineBreaks.pin("dml_utils"));
-        assertThat(breaks).as("non-vacuity: a break ends at the pinned dml_utils").hasSize(1);
+    void theBundledFile_recordsTheRetirementOf9196f4b() {
+        var breaks = BaselineBreaks.forLibrary(BaselineBreaks.bundled(), "dml_utils");
+        assertThat(breaks).as("non-vacuity: a break is on record for dml_utils").hasSize(1);
         assertThat(breaks.getFirst().oldPin()).isEqualTo(OLD);
-        assertThat(BaselineBreaks.endingAt(BaselineBreaks.bundled(), "ddl_utils", BaselineBreaks.pin("ddl_utils"))).isEmpty();
+        assertThat(BaselineBreaks.forLibrary(BaselineBreaks.bundled(), "ddl_utils")).isEmpty();
     }
 
     @Test

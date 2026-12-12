@@ -8,11 +8,17 @@ import dev.nexus.service.DmlUtilsOldBaseline;
 import dev.nexus.service.DmlUtilsTestFixtures;
 import dev.nexus.service.PgContainerHelper;
 import dev.nexus.service.db.DmlUtilsInstaller;
+import org.jooq.SQLDialect;
 import org.jooq.impl.DSL;
 import org.junit.jupiter.api.Test;
 
+import java.sql.Connection;
 import java.time.OffsetDateTime;
 import java.util.List;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 
 /**
  * nexus-azcro: the move worker on a REAL install of the dml_utils baseline the engine carried before v1.26.0 (9196f4b),
@@ -118,5 +124,80 @@ class OldBaselineWorkerIntegrationTest extends DataMoveIntegrationBase {
         var end = progress("azcro-w");
         assertThat(end.total()).isPositive();
         assertThat(end.done()).isEqualTo(end.total());
+    }
+
+    // ── the rename's lock against a worker that is running (nexus-azcro, fix round) ─────────────────────────
+
+    private ExecutorService runner;
+
+    @org.junit.jupiter.api.AfterEach
+    void stopRunner() {
+        if (runner != null) {
+            runner.shutdownNow();
+        }
+    }
+
+    /** A worker pass over a slow move (about 200 chunks of 100 ms), running on its own thread, with at least {@code chunks} done. */
+    private Future<Integer> runningMove(DmlUtilsInstaller installer, int chunks) throws Exception {
+        register("azcro-w", "plain_rows", 500, 100);
+        runner = Executors.newSingleThreadExecutor();
+        Future<Integer> pass = runner.submit(() -> cycle(installer));
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(60);
+        while (countWhere("plain_rows", N.eq(1)) < chunks * 500 && System.nanoTime() < deadline) {
+            Thread.sleep(50);
+        }
+        assertThat(countWhere("plain_rows", N.eq(1))).as("the move is under way").isGreaterThanOrEqualTo(chunks * 500);
+        assertThat(pass.isDone()).as("and has not ended").isFalse();
+        return pass;
+    }
+
+    /**
+     * Measured, not assumed: while a CALL is running, {@code ALTER SCHEMA ... RENAME} on the schema it uses returns at once
+     * (it takes no lock a running routine holds), so the rename itself cannot wait for a worker; what holds a worker is the
+     * lock on the run table, below. The rename is rolled back and the move finishes.
+     */
+    @Test
+    void aSchemaRenameDoesNotWaitForARunningCall() throws Exception {
+        DmlUtilsInstaller held = oldBaselineHeldByALiveRun();
+        Future<Integer> pass = runningMove(held, 3);
+
+        try (Connection c = pg.createConnection("")) {
+            c.setAutoCommit(false);
+            var other = DSL.using(c, SQLDialect.POSTGRES);
+            other.select(DSL.function("set_config", String.class, DSL.val("lock_timeout"), DSL.val("3s"), DSL.val(true))).fetch();
+            long start = System.nanoTime();
+            other.alterSchema(DSL.name("dml_utils_data")).renameTo(DSL.name("dml_utils_data_probe")).execute();
+            long ms = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start);
+            c.rollback();
+            assertThat(ms).as("the rename did not wait for the running CALL").isLessThan(3_000);
+        }
+        assertThat(pass.get(120, TimeUnit.SECONDS)).isEqualTo(1);
+        assertEveryRowMovedOnce("plain_rows", 100_000);
+    }
+
+    /**
+     * The retirement's statement on the run table (the typed ALTER that asks for ACCESS EXCLUSIVE) waits for the running
+     * worker's chunk to commit, and while it is held the worker moves no row: a worker that starts, or runs, during the
+     * rename's transaction is held behind the lock and the second look sees its backend. Released, the move finishes once.
+     */
+    @Test
+    void theLockOnTheRunTableHoldsARunningWorkerStill_untilItIsReleased() throws Exception {
+        DmlUtilsInstaller held = oldBaselineHeldByALiveRun();
+        Future<Integer> pass = runningMove(held, 3);
+
+        try (Connection c = pg.createConnection("")) {
+            c.setAutoCommit(false);
+            var other = DSL.using(c, SQLDialect.POSTGRES);
+            other.select(DSL.function("set_config", String.class, DSL.val("lock_timeout"), DSL.val("10s"), DSL.val(true))).fetch();
+            other.alterTable(table("dml_utils_data", "migration_run"))
+                .dropConstraintIfExists(DSL.constraint("azcro_retirement_lock_no_such_constraint")).execute();
+            int atLock = countWhere("plain_rows", N.eq(1));
+            Thread.sleep(1_500);
+            assertThat(countWhere("plain_rows", N.eq(1))).as("no row moved while the run table was locked").isEqualTo(atLock);
+            assertThat(pass.isDone()).isFalse();
+            c.rollback();
+        }
+        assertThat(pass.get(120, TimeUnit.SECONDS)).isEqualTo(1);
+        assertEveryRowMovedOnce("plain_rows", 100_000);
     }
 }

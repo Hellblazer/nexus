@@ -861,7 +861,9 @@ class DmlUtilsInstallIntegrationTest {
         DmlUtilsInstaller installer = boot(new DmlUtilsInstaller(true));
 
         assertThat(installer.status().state()).isEqualTo(State.FAILED);
-        assertThat(installer.status().reason()).contains("dml_utils_lib" + RETIRED);
+        assertThat(installer.status().reason()).as("the pre-check's own text, which PostgreSQL's 'already exists' error does not carry")
+            .contains("cannot retire dml_utils at 9196f4b").contains("dml_utils_lib" + RETIRED)
+            .contains("a retirement of this baseline ran before");
         assertThat(installer.status().sessionRoleAfter()).isEqualTo(ADMIN);
         assertThat(schemaExists("dml_utils")).isTrue();
         assertThat(schemaExists("dml_utils_lib")).isTrue();

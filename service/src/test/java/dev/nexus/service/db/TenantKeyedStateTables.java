@@ -281,6 +281,12 @@ final class TenantKeyedStateTables {
             + "it holds no tenant's data");
         notKeyed.put("DmlUtilsInstaller.Library.schemas", "the schema names one vendored library installs into (nexus-azcro), "
             + "fixed in the LIBRARIES constant; no tenant's data and nothing cached");
+        for (var held : new String[] {"LibraryRetirement.Result.holds", "LibraryRetirement.Live.incompleteRuns",
+            "LibraryRetirement.Live.openMoves", "DmlUtilsInstaller.Status.holds"}) {
+            notKeyed.put(held, "the move labels (never a tenant, a run label is reduced to its move's label) one retirement check "
+                + "found holding the library upgrade (nexus-azcro): an immutable value of one check's result, kept in the install "
+                + "status for the boot_work entry; it holds no tenant's data");
+        }
         notKeyed.put("ChashConstraintValidator.knownTenants", "a supplier of the known tenant names (TokenStore#"
             + "listKnownTenants), read on the failure path of a VALIDATE; it caches nothing");
         notKeyed.put("ChashConstraintValidator.TENANT_COUNT_BUDGET_PROPERTY", CONSTANT);

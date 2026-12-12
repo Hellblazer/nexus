@@ -92,13 +92,22 @@ class DmlUtilsInstallerTest {
     }
 
     @Test
+    void aRunIsNamedByTheMoveThatOwnsIt_theLongestOne_neverByATenantSuffix() {
+        assertThat(LibraryRetirement.ownerOf("mv/acme", List.of("mv", "other"))).isEqualTo("mv");
+        assertThat(LibraryRetirement.ownerOf("mv", List.of("mv"))).isEqualTo("mv");
+        assertThat(LibraryRetirement.ownerOf("mv/a/b", List.of("mv", "mv/a"))).isEqualTo("mv/a");
+        assertThat(LibraryRetirement.ownerOf("mvx", List.of("mv"))).as("a prefix is not an owner without the slash").isEqualTo("mvx");
+        assertThat(LibraryRetirement.ownerOf("loose", List.of("mv"))).as("no move owns it: its own label").isEqualTo("loose");
+    }
+
+    @Test
     void theLiveRunPredicate_isTheFirstArmThatHolds_andNothingWhenNoneDoes() {
         assertThat(LibraryRetirement.Live.none().reason()).isEmpty();
-        assertThat(new LibraryRetirement.Live("r1", null, null).reason()).hasValueSatisfying(r -> assertThat(r).contains("r1").contains("has not completed"));
-        assertThat(new LibraryRetirement.Live(null, "m1", null).reason()).hasValueSatisfying(r -> assertThat(r).contains("m1").contains("open move"));
-        assertThat(new LibraryRetirement.Live(null, null, "nexus-data-move-x").reason())
+        assertThat(new LibraryRetirement.Live(List.of("r1"), List.of(), null).reason()).hasValueSatisfying(r -> assertThat(r).contains("r1").contains("has not completed"));
+        assertThat(new LibraryRetirement.Live(List.of(), List.of("m1"), null).reason()).hasValueSatisfying(r -> assertThat(r).contains("m1").contains("open move"));
+        assertThat(new LibraryRetirement.Live(List.of(), List.of(), "nexus-data-move-x").reason())
             .hasValueSatisfying(r -> assertThat(r).contains("nexus-data-move-x").contains("backend"));
-        assertThat(new LibraryRetirement.Live("r1", "m1", "b1").reason()).as("the run, then the move, then the backend")
+        assertThat(new LibraryRetirement.Live(List.of("r1"), List.of("m1"), "b1").reason()).as("the run, then the move, then the backend")
             .hasValueSatisfying(r -> assertThat(r).contains("r1"));
     }
 

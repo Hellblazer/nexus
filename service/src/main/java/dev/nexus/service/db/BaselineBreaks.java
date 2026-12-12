@@ -8,7 +8,6 @@ import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Properties;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -18,14 +17,15 @@ import java.util.regex.Pattern;
  * {@code <library>.<old pin>=<new pin> <reason>}. An install made at the old pin has changesets the new tree no longer
  * carries under their id, author and file, so Liquibase cannot reconcile the two; {@link LibraryRetirement} reads this to
  * know that such an install is of a known old baseline, and which one (its retired schemas carry the old pin's first seven
- * characters). The line format is the script's {@code _BREAK_LINE}.
+ * characters). The line format is the script's {@code _BREAK_LINE}. Lines accumulate; with several for one library the
+ * newest names the retired schemas (an install's own pin is not recorded in it, so an install older than the newest break is
+ * named by that break's old pin, and the name says only that it is a retired install of this library).
  */
 final class BaselineBreaks {
 
     private BaselineBreaks() { /* static */ }
 
     static final String BREAKS_RESOURCE = "db/vendor/baseline-breaks.properties";
-    static final String PINS_RESOURCE = "db/vendor/pins.properties";
 
     private static final Pattern LINE = Pattern.compile("^([a-z_]+)\\.([0-9a-f]{40})=([0-9a-f]{40}) (\\S.*)$");
 
@@ -65,27 +65,13 @@ final class BaselineBreaks {
         return parse(read(BREAKS_RESOURCE));
     }
 
-    /** The breaks of {@code library} whose new pin is {@code pin}: the re-pins the pinned tree is the result of. */
-    static List<Break> endingAt(List<Break> breaks, String library, String pin) {
-        return breaks.stream().filter(b -> b.library().equals(library) && b.newPin().equals(pin)).toList();
-    }
-
-    /** The pinned revision of {@code library} ({@code db/vendor/pins.properties}). */
-    static String pin(String library) {
-        Properties pins = new Properties();
-        try (InputStream in = BaselineBreaks.class.getClassLoader().getResourceAsStream(PINS_RESOURCE)) {
-            if (in == null) {
-                throw new IllegalStateException("no resource " + PINS_RESOURCE);
-            }
-            pins.load(in);
-        } catch (IOException e) {
-            throw new UncheckedIOException(e);
-        }
-        String pin = pins.getProperty(library);
-        if (pin == null) {
-            throw new IllegalStateException(PINS_RESOURCE + " pins no revision of " + library);
-        }
-        return pin.strip();
+    /**
+     * Every break on record for {@code library}, oldest first (file order: a new break is appended). All of them, not only
+     * the one that ends at the current pin: a break is recorded when a re-pin edits changesets, and a later clean re-pin
+     * records nothing, so an install at a pin before the current one is still of a baseline the tree cannot walk from.
+     */
+    static List<Break> forLibrary(List<Break> breaks, String library) {
+        return breaks.stream().filter(b -> b.library().equals(library)).toList();
     }
 
     private static String read(String resource) {

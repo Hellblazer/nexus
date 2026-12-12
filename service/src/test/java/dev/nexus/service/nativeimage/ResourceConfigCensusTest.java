@@ -44,8 +44,9 @@ class ResourceConfigCensusTest {
      * that is gone, or that a pattern now covers anyway, fails the test, so the list cannot rot.
      */
     private static final List<String> NOT_READ_AT_RUN_TIME = List.of(
-            // Vendored-library pin manifests: read by the VendoredLibraryPinTest and scripts/vendor_dml_utils.py, never by
-            // the engine. (db/vendor/pins.properties is read at boot, by BaselineBreaks, and is in resource-config.json.)
+            // Vendored-library pin records: read by the VendoredLibraryPinTest, DmlUtilsInstallerTest and
+            // scripts/vendor_dml_utils.py, never by the engine.
+            "db/vendor/pins.properties",
             "db/vendor/ddl_utils/PIN.manifest",
             "db/vendor/dml_utils/PIN.manifest",
             // Documentation and empty-directory markers inside the vendored trees.
