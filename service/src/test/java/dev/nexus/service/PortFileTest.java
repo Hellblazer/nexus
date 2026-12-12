@@ -6,8 +6,6 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.io.IOException;
-import java.net.InetAddress;
-import java.net.ServerSocket;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermissions;
@@ -63,14 +61,38 @@ class PortFileTest {
             .isInstanceOf(IOException.class);
     }
 
-    /** The reason the variable exists: a listener bound to port 0 reports a port nothing else holds. */
     @Test
-    void aPortBoundToZeroIsReportedAsTheRealPort() throws IOException {
+    void bootStartRemovesAFileAnEarlierEngineLeft() throws IOException {
         Path f = dir.resolve("engine.port");
-        try (ServerSocket s = new ServerSocket(0, 10, InetAddress.getLoopbackAddress())) {
-            PortFile.writeIfConfigured(f.toString(), s.getLocalPort());
-            int reported = Integer.parseInt(Files.readString(f).trim());
-            assertThat(reported).isEqualTo(s.getLocalPort()).isPositive();
+        Files.writeString(f, "41234\n");
+        PortFile.clearIfConfigured(f.toString());
+        assertThat(f).doesNotExist();
+    }
+
+    @Test
+    void clearingAnAbsentFileOrAnUnsetPathIsNotAnError() throws IOException {
+        PortFile.clearIfConfigured(dir.resolve("never-written").toString());
+        PortFile.clearIfConfigured(null);
+        PortFile.clearIfConfigured(" ");
+    }
+
+    @Test
+    void clearLeavesAFileAtAnUnsetPathAlone() throws IOException {
+        Path f = dir.resolve("engine.port");
+        Files.writeString(f, "41234\n");
+        PortFile.clearIfConfigured(null);
+        assertThat(Files.readString(f)).isEqualTo("41234\n");
+    }
+
+    /** A path the platform refuses is a RuntimeException from Path.of; Main must see it, not lose it. */
+    @Test
+    void aMalformedPathSurfacesAsAnExceptionAndLeavesNothingBehind() throws IOException {
+        assertThatThrownBy(() -> PortFile.writeIfConfigured(dir.resolve("a") + "\0b", 7))
+            .isInstanceOf(RuntimeException.class);
+        assertThatThrownBy(() -> PortFile.clearIfConfigured(dir.resolve("a") + "\0b"))
+            .isInstanceOf(RuntimeException.class);
+        try (Stream<Path> s = Files.list(dir)) {
+            assertThat(s).isEmpty();
         }
     }
 }

@@ -23,9 +23,7 @@ import org.slf4j.LoggerFactory;
  * <ul>
  *   <li>{@code NX_SERVICE_PORT} — listen port (default 8080). {@code 0} lets the OS pick one; read it from
  *       {@code NX_SERVICE_PORT_FILE}</li>
- *   <li>{@code NX_SERVICE_PORT_FILE} — optional path. Once the listener is bound, the engine writes the bound
- *       port to it (decimal and a newline, owner-only, by temp file and atomic rename). Unset, nothing is
- *       written. A write that fails stops the boot.</li>
+ *   <li>{@code NX_SERVICE_PORT_FILE} — optional path the engine writes its bound port to. The engine deletes any file already at that path when the boot starts, so a file that exists belongs to this boot. It writes the file after the listener is bound and serving, before the boot floor lifts: routes can still answer 503 boot_floor, so a caller still waits for readiness. The file holds the decimal port and a newline, written atomically. A write that fails exits 1.</li>
  *   <li>{@code NX_SERVICE_TOKEN} — bearer token for authentication</li>
  *   <li>{@code NX_DB_URL} — JDBC URL (e.g. {@code jdbc:postgresql://localhost/nexus})</li>
  *   <li>{@code NX_DB_USER} — database user (application / DML role)</li>
@@ -119,6 +117,13 @@ public final class Main {
             System.exit(1);
         }
         int port   = intEnv("NX_SERVICE_PORT", 8080);
+        // NX_SERVICE_PORT_FILE: an earlier engine's file goes now, before the migration, so a file that exists later is this boot's.
+        try {
+            PortFile.clearIfConfigured(System.getenv(PortFile.ENV));
+        } catch (IOException | RuntimeException e) {
+            log.error("event=port_file_write_failed path=\"{}\" error=\"{}\"", System.getenv(PortFile.ENV), e.toString());
+            System.exit(1);
+        }
         // RDR-152 bead nexus-gmiaf.32.5: NX_SERVICE_TOKEN is the persistent random
         // root bearer token (minted + persisted by `nx init --service`). Auth resolves
         // bearer→tenant against the service_tokens registry; this token is seeded BOUND
@@ -678,8 +683,8 @@ public final class Main {
         // on the file, so a write that fails is a failed boot, never a silent skip.
         try {
             PortFile.writeIfConfigured(System.getenv(PortFile.ENV), service.getPort());
-        } catch (IOException e) {
-            log.error("event=port_file_write_failed path=\"{}\" error=\"{}\"", System.getenv(PortFile.ENV), e.getMessage());
+        } catch (IOException | RuntimeException e) {
+            log.error("event=port_file_write_failed path=\"{}\" error=\"{}\"", System.getenv(PortFile.ENV), e.toString());
             System.exit(1);
         }
         bootFloorBeforeCheck.announce();
