@@ -341,6 +341,23 @@ def test_a_moved_check_batches_only_the_failing_tests_its_new_module_defines(tmp
     assert any("names no failing test" in c for c in changes) and not any("test_stays_behind" in c for c in changes)
 
 
+def test_a_mixed_modules_change_line_names_only_its_check_tests_not_the_behaviour_tests_that_failed_beside_them():
+    base = cr.load_baseline(ROOT / "scripts/red-run-data/red-run-extraction-2026-09-23_2026-11-23.jsonl.gz")
+    assert len(base.check_tests["llm_backend"]) > 2, "the baseline names behaviour tests too"
+    out = cr.build_batch(base, ROOT, size=500)
+    line = next(c for c in out["batch"] if c["check"] == "llm_backend")["changes"][0]
+    named = set(cr.re.findall(r"test_\w+", line.split("ONLY these test(s) (")[1].split(")")[0]))
+    assert named == set(cr.CHECK_TESTS["llm_backend"]), line
+
+
+def test_every_listed_check_test_is_a_test_function_of_its_module():
+    base = cr.load_baseline(ROOT / "scripts/red-run-data/red-run-extraction-2026-09-23_2026-11-23.jsonl.gz")
+    for check, names in cr.CHECK_TESTS.items():
+        text = "".join((ROOT / m).read_text(encoding="utf-8") for m in base.modules[check])
+        for name in names:
+            assert f"def {name}(" in text, f"{check}: {name} is not a test function of {base.modules[check]}"
+
+
 def test_the_real_extraction_loads_and_batches_only_class_a_checks_on_a_tree_with_class_headers():
     extraction = ROOT / "scripts/red-run-data/red-run-extraction-2026-09-23_2026-11-23.jsonl.gz"
     base = cr.load_baseline(extraction)

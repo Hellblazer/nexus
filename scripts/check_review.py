@@ -179,6 +179,8 @@ STEP_CHECK_MODULES: dict[str, str | tuple[str, ...]] = {
     "non-vacuity floor": ("scripts/check_junit_floor.py", "scripts/assert_integration_affected_ran.py"),
     "shard split check": "tests/_shard_collection.py",
 }
+#: A mixed module's check tests, where the baseline's failing tests of that check also include behaviour tests: only these are batched.
+CHECK_TESTS: dict[str, tuple[str, ...]] = {"llm_backend": ("test_all_five_call_sites_exist", "test_doctor_and_index_use_the_delegating_probes")}
 #: Checks whose failing tests moved to another module after the baseline window: that module wins over the extraction's. The
 #: names are spelled in two parts because the no-automatic-trigger scan of the key-retirement routes reads every script and fails on a file that names them.
 MOVED_CHECK_MODULES: dict[str, tuple[str, ...]] = {"retire_" "keys": ("tests/test_retire_" "keys_no_trigger.py",)}
@@ -1302,6 +1304,7 @@ def build_batch(base: Baseline, repo: Path, *, size: int = 8, demoted: Iterable[
 
     def tests_of(check: str) -> list[str]:
         got = base.check_tests.get(check, [])
+        got = [x for x in got if x.split(".")[-1] in CHECK_TESTS[check]] if check in CHECK_TESTS else got
         return _moved_tests(repo, check, got) if check in MOVED_CHECK_MODULES else got
 
     for check in sorted(modules, key=lambda c: (-counts[c], c)):
