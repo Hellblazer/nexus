@@ -389,7 +389,11 @@
                          not systemPropertyVariables, because JUL reads the property when the
                          LogManager initialises, which can be before surefire's property
                          injection runs in the fork. -->
-                    <argLine>-Duser.timezone=UTC -Djava.util.logging.config.file=${project.basedir}/src/test/resources/logging-quiet-liquibase.properties</argLine>
+                    <!-- Fork heap bound: with none, each fork defaults to 25% of the cgroup limit (4 GB on lab-16c16g),
+                         so 4 forks plus Maven could pass the 16 GB cap. Green runs 2026-12-06..12 peaked at 14.1 GB p50
+                         and 16.0 GB max (chas lab-runs.log anon_peak_mb); OOM kills on 12-07 and 12-12 (run 49013038319).
+                         The Postgres containers run in dockerd, outside the cap. -->
+                    <argLine>-Xmx2g -Duser.timezone=UTC -Djava.util.logging.config.file=${project.basedir}/src/test/resources/logging-quiet-liquibase.properties</argLine>
                     <excludedGroups>${test.excluded.groups}</excludedGroups>
                     <!-- nexus-9meyc: the BACKSTOP for a wedged fork, and the only
                          layer needing no cooperation from test code. Three runs hung
