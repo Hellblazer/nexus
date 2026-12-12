@@ -39,8 +39,9 @@
 # starts conexus/hooks/scripts/session_state_post.py detached (RDR-265): it
 # posts the row to the board's session/state template. The hook always spawns;
 # the helper decides whether the user opted in. @cc_post counts the spawns;
-# @cc_name holds the session name the last post used, because SessionEnd runs
-# after the session's registry file is gone and the clear post needs the name.
+# @cc_name and @cc_pid hold the session name the last post used and the Claude
+# pid it was found under, because SessionEnd usually runs after the session's
+# registry file is gone and the clear post needs the name.
 # Always exits 0 quickly: a hook that fails or stalls must never get in a
 # session's way.
 
@@ -111,13 +112,13 @@ helper_path() {
     printf '%s/../conexus/hooks/scripts/session_state_post.py' "$(cd "$(dirname "$hp_self")" 2>/dev/null && pwd -P)"
 }
 
-# The session's name: the first ancestor of this hook with a registry file
-# <CLAUDE_CONFIG_DIR, else ~/.claude>/sessions/<pid>.json. Empty when there is none.
-session_name() {
+# The session: "<pid> <name>" for the first ancestor of this hook with a registry file
+# <CLAUDE_CONFIG_DIR, else ~/.claude>/sessions/<pid>.json (the name may be empty). Nothing when there is none.
+session_lookup() {
     sn_pid=$PPID sn_depth=0
     while [ "$sn_depth" -lt 16 ] && [ "${sn_pid:-0}" -gt 1 ]; do
         if [ -f "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/sessions/$sn_pid.json" ]; then
-            jq -r '.name // ""' "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/sessions/$sn_pid.json" 2>/dev/null
+            printf '%s %s\n' "$sn_pid" "$(jq -r '.name // ""' "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/sessions/$sn_pid.json" 2>/dev/null)"
             return 0
         fi
         # shellcheck disable=SC2046  # ps prints one number
@@ -125,6 +126,19 @@ session_name() {
         sn_pid=${1:-0}
         sn_depth=$((sn_depth + 1))
     done
+}
+
+# is_ancestor <pid>: true when <pid> is this hook's parent or one of its ancestors (16 levels at most).
+is_ancestor() {
+    ia_pid=$PPID ia_depth=0
+    while [ "$ia_depth" -lt 16 ] && [ "${ia_pid:-0}" -gt 1 ]; do
+        [ "$ia_pid" = "$1" ] && return 0
+        # shellcheck disable=SC2046  # ps prints one number
+        set -- "$1" $(ps -o ppid= -p "$ia_pid" 2>/dev/null)
+        ia_pid=${2:-0}
+        ia_depth=$((ia_depth + 1))
+    done
+    return 1
 }
 
 # post_state_log <text>: one line in the helper's own log, <passwd home>/.config/nexus/logs/session_state_post.log
@@ -159,13 +173,17 @@ post_state_log() {
 # loader (NX_*, PYTHON*, PERL*, LD_*, DYLD_*, SSL_*, OPENSSL_*, GCONV_PATH, and any name not listed). TMUX_PANE is not
 # passed: the helper takes the pane as an argument. No passwd home means no spawn; no python3 means no spawn and, for a
 # user who opted in, one line in the helper's log. Spawns nothing without the helper file or a session name; @cc_post
-# counts the spawns, and @cc_name keeps the name it resolved for the clear post.
+# counts the spawns, and @cc_name and @cc_pid keep the name it resolved and its Claude pid for the clear post.
 post_state() {
     helper=$(helper_path)
     [ -f "$helper" ] || return 0
-    ps_name=${post_name:-$(session_name)}
+    if [ -n "${post_name:-}" ]; then
+        ps_name=$post_name ps_pid=${post_pid:-}
+    else
+        ps_found=$(session_lookup)
+        ps_pid=${ps_found%% *} ps_name=${ps_found#* }
+    fi
     [ -n "$ps_name" ] || return 0
-    tmux set -p -t "$p" @cc_name "$ps_name" 2>/dev/null
     ps_path=/usr/local/bin:/usr/bin:/bin
     [ -d /opt/homebrew/bin ] && ps_path=/opt/homebrew/bin:$ps_path
     ps_perl=$(PATH=$ps_path; command -v perl 2>/dev/null)
@@ -186,6 +204,8 @@ post_state() {
         post_state_log "$1" "nothing spawned: no python3 on $ps_path"
         return 0
     fi
+    tmux set -p -t "$p" @cc_name "$ps_name" 2>/dev/null
+    tmux set -p -t "$p" @cc_pid "$ps_pid" 2>/dev/null
     ps_n=$(get @cc_post)
     case $ps_n in '' | *[!0-9]*) ps_n=0 ;; esac
     ps_n=$((ps_n + 1))
@@ -225,13 +245,13 @@ prune() {
 # the session to walk up from, so walk the pane's process tree (the pane's own
 # process first, then its children, level by level, six levels at most) to the
 # first pid with a registry file.
-pane_session_name() {
+pane_session_lookup() {
     pn_level=$1 pn_depth=0
     while [ -n "$pn_level" ] && [ "$pn_depth" -lt 6 ]; do
         pn_next=
         for pn_pid in $pn_level; do
             if [ -f "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/sessions/$pn_pid.json" ]; then
-                jq -r '.name // ""' "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/sessions/$pn_pid.json" 2>/dev/null
+                printf '%s %s\n' "$pn_pid" "$(jq -r '.name // ""' "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/sessions/$pn_pid.json" 2>/dev/null)"
                 return 0
             fi
             pn_next="$pn_next $(pgrep -P "$pn_pid" 2>/dev/null | tr '\n' ' ')"
@@ -256,7 +276,8 @@ if [ "$1" = seen ]; then
     tmux refresh-client -S 2>/dev/null
     since=$(get @cc_since)
     case $since in '' | *[!0-9]*) exit 0 ;; esac
-    post_name=$(pane_session_name "$(tmux display -p -t "$p" '#{pane_pid}' 2>/dev/null)")
+    post_found=$(pane_session_lookup "$(tmux display -p -t "$p" '#{pane_pid}' 2>/dev/null)")
+    post_pid=${post_found%% *} post_name=${post_found#* }
     [ -n "$post_name" ] || exit 0
     post_state waiting "$since" 1
     exit 0
@@ -396,11 +417,18 @@ case "$state" in
         tmux set -p -t "$p" -u @cc_cmd 2>/dev/null
         tmux set -p -t "$p" -u @cc_seen 2>/dev/null
         # @cc_post stays: the counter must keep rising across a clear. The registry file is
-        # usually gone by SessionEnd, so the clear posts under the name the last post used.
-        post_name=$(session_name)
-        [ -n "$post_name" ] || post_name=$(get @cc_name)
+        # usually gone by SessionEnd, so the clear posts under the name the last post used,
+        # but only when the Claude pid that post found (@cc_pid) is this hook's ancestor: a
+        # name left by a crashed session in this pane is not this session's.
+        post_found=$(session_lookup)
+        post_pid=${post_found%% *} post_name=${post_found#* }
+        if [ -z "$post_name" ]; then
+            post_pid=$(get @cc_pid)
+            if [ -n "$post_pid" ] && is_ancestor "$post_pid"; then post_name=$(get @cc_name); else post_name=; fi
+        fi
         post_state clear "$(date +%s)" 0 600
         tmux set -p -t "$p" -u @cc_name 2>/dev/null
+        tmux set -p -t "$p" -u @cc_pid 2>/dev/null
         osc clear
         ;;
 esac

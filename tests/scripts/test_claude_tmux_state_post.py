@@ -290,6 +290,20 @@ def test_a_post_remembers_the_name_on_the_pane(rig: Rig) -> None:
     _bg(rig)
     rig.wait_records(1)
     assert rig.get("@cc_name") == SESSION
+    assert rig.get("@cc_pid") == str(os.getpid())
+
+
+def test_a_name_left_by_another_claude_is_not_used_for_the_clear(rig: Rig) -> None:
+    """A crashed session leaves @cc_name behind; a later session in the pane that never posted must not clear
+    under it, because the pid that name was found under is not this hook's ancestor."""
+    rig.write_registry(None)
+    rig.put("@cc_name", "a-crashed-session")
+    rig.put("@cc_pid", "999999")
+    rig.put("@cc_state", "waiting")
+    rig.run("clear", "")
+    rig.settle()
+    assert rig.records() == []
+    assert rig.get("@cc_name") == "" and rig.get("@cc_pid") == ""
 
 
 def test_clear_after_the_registry_is_gone_posts_under_the_remembered_name(rig: Rig) -> None:
@@ -371,6 +385,7 @@ def test_no_session_name_means_no_spawn(rig: Rig, body: dict | None) -> None:
     rig.settle()
     assert rig.records() == []
     assert rig.get("@cc_post") == ""
+    assert rig.get("@cc_name") == ""
 
 
 def test_no_tmux_path_posts_nothing(rig: Rig) -> None:
