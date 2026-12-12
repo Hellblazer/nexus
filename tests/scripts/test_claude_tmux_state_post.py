@@ -286,6 +286,34 @@ def test_clear_carries_state_pane_name_and_600(rig: Rig) -> None:
     assert argv[2] == "0"
 
 
+def test_a_post_remembers_the_name_on_the_pane(rig: Rig) -> None:
+    _bg(rig)
+    rig.wait_records(1)
+    assert rig.get("@cc_name") == SESSION
+
+
+def test_clear_after_the_registry_is_gone_posts_under_the_remembered_name(rig: Rig) -> None:
+    """At SessionEnd the session's registry file is already removed (nexus-9hs8z.12 check (b)): the clear post
+    uses the name the pane remembered from the session's last post, then forgets it."""
+    _bg(rig)
+    rig.wait_records(1)
+    rig.write_registry(None)
+    rig.run("clear", "")
+    argv = rig.wait_records(2)[1]["argv"]
+    assert argv[0] == "clear"
+    assert argv[5] == SESSION
+    assert argv[6:] == ["600"]
+    assert rig.get("@cc_name") == ""
+
+
+def test_clear_prefers_the_registry_name_to_the_remembered_one(rig: Rig) -> None:
+    rig.put("@cc_name", "an-older-name")
+    rig.put("@cc_state", "waiting")
+    rig.run("clear", "")
+    assert rig.wait_records(1)[0]["argv"][5] == SESSION
+    assert rig.get("@cc_name") == ""
+
+
 @pytest.mark.parametrize("site", ["bg", "agentdone", "final"])
 def test_only_the_clear_spawn_passes_a_seventh_argument(rig: Rig, site: str) -> None:
     SITES[site](rig)

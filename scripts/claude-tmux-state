@@ -38,7 +38,9 @@
 # On each state change (bg, agentdone, the final block, clear) the hook also
 # starts conexus/hooks/scripts/session_state_post.py detached (RDR-265): it
 # posts the row to the board's session/state template. The hook always spawns;
-# the helper decides whether the user opted in. @cc_post counts the spawns.
+# the helper decides whether the user opted in. @cc_post counts the spawns;
+# @cc_name holds the session name the last post used, because SessionEnd runs
+# after the session's registry file is gone and the clear post needs the name.
 # Always exits 0 quickly: a hook that fails or stalls must never get in a
 # session's way.
 
@@ -157,12 +159,13 @@ post_state_log() {
 # loader (NX_*, PYTHON*, PERL*, LD_*, DYLD_*, SSL_*, OPENSSL_*, GCONV_PATH, and any name not listed). TMUX_PANE is not
 # passed: the helper takes the pane as an argument. No passwd home means no spawn; no python3 means no spawn and, for a
 # user who opted in, one line in the helper's log. Spawns nothing without the helper file or a session name; @cc_post
-# counts the spawns.
+# counts the spawns, and @cc_name keeps the name it resolved for the clear post.
 post_state() {
     helper=$(helper_path)
     [ -f "$helper" ] || return 0
     ps_name=${post_name:-$(session_name)}
     [ -n "$ps_name" ] || return 0
+    tmux set -p -t "$p" @cc_name "$ps_name" 2>/dev/null
     ps_path=/usr/local/bin:/usr/bin:/bin
     [ -d /opt/homebrew/bin ] && ps_path=/opt/homebrew/bin:$ps_path
     ps_perl=$(PATH=$ps_path; command -v perl 2>/dev/null)
@@ -392,8 +395,12 @@ case "$state" in
         tmux set -p -t "$p" -u @cc_jobs 2>/dev/null
         tmux set -p -t "$p" -u @cc_cmd 2>/dev/null
         tmux set -p -t "$p" -u @cc_seen 2>/dev/null
-        # @cc_post stays: the counter must keep rising across a clear.
+        # @cc_post stays: the counter must keep rising across a clear. The registry file is
+        # usually gone by SessionEnd, so the clear posts under the name the last post used.
+        post_name=$(session_name)
+        [ -n "$post_name" ] || post_name=$(get @cc_name)
         post_state clear "$(date +%s)" 0 600
+        tmux set -p -t "$p" -u @cc_name 2>/dev/null
         osc clear
         ;;
 esac
