@@ -537,7 +537,7 @@ def _log_gh(jobs: list[dict], logs: dict[int, str | None], calls: list[str]):
             return {"jobs": jobs}
         text = logs[int(endpoint.split("/jobs/")[1].split("/")[0])]
         if text is None:
-            raise cr.ReviewError(f"gh api {endpoint}: HTTP 404: BlobNotFound")
+            raise cr.ReviewError(f"gh api {endpoint}: gh: Not Found (HTTP 404)")
         return text.encode()
     return gh
 
@@ -568,16 +568,29 @@ def test_a_404_on_one_job_log_is_recorded_and_the_review_goes_on(tmp_path, capsy
 
 
 def test_run_gh_only_ever_issues_a_get(monkeypatch):
+    """Every call is ``gh api --method GET``; the one other call is the single ``gh api --help`` probe, and a job log gets the escape flag."""
     seen: list[list[str]] = []
 
     class Done:
-        returncode, stdout, stderr = 0, b"{}", b""
-    setattr_in(monkeypatch, gh_module, "subprocess.run", lambda argv, **kw: seen.append(argv) or Done())  # that module's view only
+        returncode, stderr = 0, b""
+
+        def __init__(self, stdout: bytes) -> None:
+            self.stdout = stdout
+
+    def fake_run(argv, **kw):
+        seen.append(argv)
+        return Done(b"      --allow-escape-sequences   Allow printing terminal escape sequences\n" if argv[2:] == ["--help"] else b"{}")
     gh_module.supports_escape_flag.cache_clear()
+    setattr_in(monkeypatch, gh_module, "subprocess.run", fake_run)  # that module's view only
     cr.run_gh("repos/o/r/actions/runs?per_page=100")
     cr.run_gh("repos/o/r/actions/artifacts/1/zip", binary=True)
-    gh_module.supports_escape_flag.cache_clear()   # the fake gh above answered the probe
-    assert seen and all(argv[:4] == ["gh", "api", "--method", "GET"] or argv == ["gh", "api", "--help"] for argv in seen)
+    cr.run_gh("repos/o/r/actions/jobs/9/logs", binary=True)
+    cr.run_gh("repos/o/r/actions/jobs/10/logs", binary=True)
+    gh_module.supports_escape_flag.cache_clear()
+    assert [a for a in seen if a[2:] == ["--help"]] == [["gh", "api", "--help"]], "the probe runs once, and only for a log"
+    calls = [a for a in seen if a[2:] != ["--help"]]
+    assert len(calls) == 4 and all(a[:4] == ["gh", "api", "--method", "GET"] for a in calls)
+    assert [("--allow-escape-sequences" in a) for a in calls] == [False, False, True, True]
     assert not any(flag in argv for argv in seen for flag in ("-X", "--input", "-f", "-F", "--field", "--raw-field", "POST", "PATCH", "DELETE"))
 
 

@@ -16,9 +16,10 @@ from datetime import date
 from pathlib import Path
 
 import pytest
-from _check_review_fixture import UNTIL, history, load, record
+from _check_review_fixture import UNTIL, check, history, load, numeric_repo, record
 
 cr = load()
+gh_module = sys.modules["_check_review_gh"]
 SHA = "1" * 40
 VALUE = "storage_touch value=5400 baseline=5394 alarm_line=5544 verdict: report"
 JOBS = [{"id": 9, "name": "pytest-gate", "conclusion": "success"},
@@ -54,23 +55,30 @@ elif endpoint.endswith("/logs"):
     sys.stdout.write("\\x1b[36;1m" + {value!r} + "\\x1b[0m\\n")
     sys.exit(0)
 else:
-    sys.stderr.write("gh: HTTP 404: Not Found\\n")
+    sys.stderr.write("gh: Not Found (HTTP 404)\\n")
     sys.exit(1)
 print(json.dumps(out))
 '''
 
 
-def _install(tmp_path: Path, monkeypatch, generation: str) -> Path:
+@pytest.fixture(autouse=True)
+def _probe_cache():
+    """The probe's answer belongs to one gh on one PATH: clear it around every test, so a fake gh never leaks into the next."""
+    gh_module.supports_escape_flag.cache_clear()
+    yield
+    gh_module.supports_escape_flag.cache_clear()
+
+
+def _install(tmp_path: Path, monkeypatch, generation: str, sha: str = SHA) -> Path:
     """A ``gh`` of the given generation (new: refuses a log without the flag; old: rejects the flag; broken: 500s the log) first on PATH."""
     calls = tmp_path / "gh-calls.txt"
     calls.write_text("")
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     gh = bin_dir / "gh"
-    gh.write_text(FAKE.format(python=sys.executable, calls=str(calls), generation=generation, sha=SHA, jobs=JOBS, value=VALUE))
+    gh.write_text(FAKE.format(python=sys.executable, calls=str(calls), generation=generation, sha=sha, jobs=JOBS, value=VALUE))
     gh.chmod(gh.stat().st_mode | stat.S_IXUSR)
     monkeypatch.setenv("PATH", f"{bin_dir}:{os.environ['PATH']}")
-    cr.supports_escape_flag.cache_clear()   # the probe's answer belongs to one gh on one PATH
     return calls
 
 
@@ -102,9 +110,16 @@ def test_a_log_fetch_that_fails_for_another_reason_is_counted_and_reaches_the_re
     assert any(f["kind"] == "artifact" and "2 job log(s)" in f["detail"] and "HTTP 500" in f["detail"] for f in rec["findings"])
 
 
-def test_a_404_job_log_is_not_a_finding(tmp_path) -> None:
-    repo, art, _ = history(tmp_path)
-    (art / "_fetch.json").write_text(json.dumps({"expired": [], "missing": [], "capped": False, "log_errors": [
-        {"job": 9, "name": "pytest-gate", "error": "gh api x: gh: HTTP 404: Not Found"}]}))
-    rec = record(cr, repo, art)
-    assert not any("job log" in f["detail"] for f in rec["findings"])
+def test_an_ansi_wrapped_value_line_from_gh_reaches_the_numeric_row_end_to_end(tmp_path, monkeypatch) -> None:
+    """The fake gh wraps the value line in colour codes, as a coloured pytest summary does; fetch, snapshot and record all read it as ``storage_touch``."""
+    repo, art, sha = numeric_repo(tmp_path / "r")
+    for sub in list(art.iterdir()):
+        for f in sub.iterdir():
+            f.unlink()
+    _install(tmp_path, monkeypatch, "new", sha=sha)
+    cr.fetch_artifacts("o/r", date(2026, 11, 1), UNTIL, art)
+    saved = (art / sha / "pytest-gate.log").read_text()
+    assert "\x1b" not in saved and saved.startswith("storage_touch value=5400")
+    rec = cr.build_record(repo, "HEAD", UNTIL.replace(month=9, day=19), UNTIL, art)
+    values = check(rec, "_storage_touch_fan_in")["values"]
+    assert values and values[-1]["value"] == 5400 and values[-1]["alarm_line"] == 5544
