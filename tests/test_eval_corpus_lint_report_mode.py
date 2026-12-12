@@ -4,7 +4,7 @@
 # class: A
 """RDR-258 Phase 0 step 5 (nexus-2jomg.1): the eval corpus lint's two population counts are report mode, lines 55 and 197 (raised from 52 and 186 for the three RDR-fact cases o35, o36 and o37, Sam 2026-12-10, RDR facts from T2; before that, from 49 and 181 for the three rdr-track cases p17, n07 and o34, nexus-c3y18.15.2; before that from 45 and 175 for the tutorial cases, nexus-c3y18.10).
 
-The corpus holds 53 prompt files and 195 grader files (T2 ``nexus/sam-ruling-rdr258-phase0-first-report-2026-12-04``, line 20; the lines 52 and 186 were T2 ``nexus/sam-ruling-eval-corpus-lines-52-186-2026-12-06``; 55 and 197 follow the same two-above-today rule for o35 to o37). Each
+The corpus holds 53 prompt files and 195 grader files (T2 ``nexus/sam-ruling-rdr258-phase0-first-report-2026-12-04``, line 20; the lines 52 and 186 were T2 ``nexus/sam-ruling-eval-corpus-lines-52-186-2026-12-06``; 55 and 197 follow the same two-above-today rule for o35 to o37, and Sam ratified them on 2026-12-12 with a standing rule: a commit that adds evals he approved may raise both lines to the new counts plus 2 in the same commit, citing T2 ``nexus/sam-ruling-eval-corpus-lines-standing-rule-2026-12-12``). Each
 lint test runs here against a fixture population: the line itself reports and passes, line+1 fails naming the check and the line, a
 fall reports. The frontmatter, bound and scaffold tests of the lint stay failing.
 """

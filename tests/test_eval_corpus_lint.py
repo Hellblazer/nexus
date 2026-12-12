@@ -32,7 +32,7 @@ added on purpose was a failing run until two numbers moved. Each count now fails
 ``nexus/sam-ruling-rdr258-phase0-first-report-2026-12-04``, line 20): prompts above ``PROMPTS_ALARM_LINE`` (55) and graders above
 ``GRADERS_ALARM_LINE`` (197), each today's value plus 2 (raised from 45 and 175 for the four tutorial cases, Sam's ruling on
 nexus-c3y18.10, 2026-12-04, and from 49 and 181 for the three rdr-track cases p17, n07 and o34, his ruling of 2026-12-06, T2
-``nexus/sam-ruling-eval-corpus-lines-52-186-2026-12-06``). Below its line each run prints one report line against ``PROMPTS_BASELINE``
+``nexus/sam-ruling-eval-corpus-lines-52-186-2026-12-06``; Sam ratified 55 and 197 on 2026-12-12 with a standing rule: a commit that adds evals he approved may raise both lines to the new counts plus 2 in the same commit, citing T2 ``nexus/sam-ruling-eval-corpus-lines-standing-rule-2026-12-12``). Below its line each run prints one report line against ``PROMPTS_BASELINE``
 (53) or ``GRADERS_BASELINE`` (195); a fall, a lost file, is a report item. The frontmatter, bound and scaffold tests are not counts and
 keep failing.
 """
@@ -64,6 +64,7 @@ PROMPTS_BASELINE = 53
 GRADERS_BASELINE = 195
 #: Sam's lines (2026-12-04, raised for the tutorial cases p15, p16, n06 and o33 by his ruling of the same day, nexus-c3y18.10,
 #: and on 2026-12-06 for the rdr-track cases p17, n07 and o34, nexus-c3y18.15.2): each count fails only above its own.
+#: Ratified 2026-12-12 with a standing rule, T2 nexus/sam-ruling-eval-corpus-lines-standing-rule-2026-12-12: a commit adding evals Sam approved may raise both lines to the new counts plus 2.
 PROMPTS_ALARM_LINE = 55
 GRADERS_ALARM_LINE = 197
 
