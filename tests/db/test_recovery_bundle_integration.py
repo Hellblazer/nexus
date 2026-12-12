@@ -36,9 +36,9 @@ from tests._child_process import integration_pg_conf, java_available, java_execu
 from tests.db._service_fixture import (
     SERVICE_ROLES_SQL,
     pg_bin_dir,
-    spawn_service,
     wait_for_service,
 )
+from tests.db._service_port import spawn_service_on_own_port
 from tests._pg_ctl import pg_ctl_start
 
 pytestmark = pytest.mark.integration
@@ -111,14 +111,12 @@ def pg_instance():
 
 @pytest.fixture(scope="module")
 def service(pg_instance):
-    svc_port = _free_port()
     token = "recovery-inttest-bearer-secret"
     pg_jdbc = (
         f"jdbc:postgresql://127.0.0.1:{pg_instance['port']}/{pg_instance['dbname']}"
     )
     env = {
         **os.environ,
-        "NX_SERVICE_PORT": str(svc_port),
         "NX_SERVICE_TOKEN": token,
         "NX_DB_URL": pg_jdbc,
         "NX_DB_USER": "nexus_svc",
@@ -130,7 +128,7 @@ def service(pg_instance):
     }
     env.pop("NX_STORAGE_BACKEND", None)
     env.pop("NX_STORAGE_BACKEND_CATALOG", None)
-    proc, svc_log = spawn_service([str(_JAVA), "-jar", str(_JAR)], env)
+    proc, svc_log, svc_port = spawn_service_on_own_port([str(_JAVA), "-jar", str(_JAR)], env, timeout=60.0)
     try:
         wait_for_service("127.0.0.1", svc_port, proc=proc, log_path=svc_log, timeout=60.0)
         yield f"http://127.0.0.1:{svc_port}", token

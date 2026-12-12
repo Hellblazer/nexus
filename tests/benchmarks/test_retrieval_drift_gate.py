@@ -63,7 +63,8 @@ from nexus._install.layout_core import exe_name
 from nexus.db.pg_provision import bootstrap_superuser
 
 from tests._child_process import integration_pg_conf, java_available, java_executable, pg_data_tempdir, stop_group
-from tests.db._service_fixture import spawn_service, wait_for_service
+from tests.db._service_fixture import wait_for_service
+from tests.db._service_port import spawn_service_on_own_port
 
 from tests.benchmarks.test_retrieval_ndcg import ndcg_at_k
 from tests.db._service_fixture import ENGINE_ADMIN_DB_ENV_KEYS, SERVICE_ROLES_SQL, pg_bin_dir
@@ -179,11 +180,9 @@ def pg_instance():
 @pytest.fixture(scope="module")
 def java_service(pg_instance):
     """The shaded jar in local-embed mode (server-side bge-768)."""
-    svc_port = _free_port()
     chroma_data = tempfile.mkdtemp(prefix="nexus-ndcg-gate-chroma-")
     env = {
         **os.environ,
-        "NX_SERVICE_PORT": str(svc_port),
         "NX_SERVICE_TOKEN": _TOKEN,
         "NX_DB_URL": (
             f"jdbc:postgresql://127.0.0.1:{pg_instance['port']}"
@@ -203,7 +202,7 @@ def java_service(pg_instance):
     # stdout=PIPE/stderr=PIPE form wedged the service once 64KB of Logback
     # output accumulated before the port bound (nexus-j0nec). This file sits
     # OUTSIDE tests/db/ and was missed by the first sweep's grep scope.
-    proc, _svc_log = spawn_service([str(_JAVA), "-jar", str(_JAR)], env)
+    proc, _svc_log, svc_port = spawn_service_on_own_port([str(_JAVA), "-jar", str(_JAR)], env, timeout=120.0)
     try:
         # 120s preserved: this jar also loads the bge-768 ONNX model before
         # listening, per the local _wait_tcp's own note.

@@ -48,9 +48,9 @@ from tests.db._service_fixture import (
     ENGINE_ADMIN_DB_ENV_KEYS,
     SERVICE_ROLES_SQL,
     pg_bin_dir,
-    spawn_service,
     wait_for_service,
 )
+from tests.db._service_port import spawn_service_on_own_port
 from tests._pg_ctl import pg_ctl_start
 
 # ── Prerequisite paths ─────────────────────────────────────────────────────────
@@ -179,7 +179,6 @@ def pg_instance():
 @pytest.fixture(scope="module")
 def java_service(pg_instance):
     """Launch the shaded JAR against the pre-provisioned schema."""
-    svc_port = _free_port()
     # Use a fresh temp dir for Chroma so the JAR does not open the dev Chroma
     # database at ~/.config/nexus/chroma (which may have incompatible SQLite state).
     chroma_data = tempfile.mkdtemp(prefix="nexus-qnp5s-chroma-")
@@ -194,7 +193,6 @@ def java_service(pg_instance):
     )
     env = {
         **os.environ,
-        "NX_SERVICE_PORT":  str(svc_port),
         "NX_SERVICE_TOKEN": _TOKEN,
         "NX_DB_URL":  pg_jdbc,
         "NX_DB_USER": pg_user,
@@ -214,7 +212,7 @@ def java_service(pg_instance):
     # nexus-lom9g: FILE-backed output via the shared primitive; the old
     # stdout=PIPE/stderr=PIPE form wedged the service once 64KB of Logback
     # output accumulated before the port bound (nexus-j0nec).
-    proc, _svc_log = spawn_service([str(_JAVA), "-jar", str(_JAR)], env)
+    proc, _svc_log, svc_port = spawn_service_on_own_port([str(_JAVA), "-jar", str(_JAR)], env, timeout=60.0)
     try:
         wait_for_service("127.0.0.1", svc_port, proc=proc, log_path=_svc_log, timeout=60.0)
         yield f"http://127.0.0.1:{svc_port}", _TOKEN, proc

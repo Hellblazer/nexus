@@ -38,7 +38,6 @@ from __future__ import annotations
 import ast
 import os
 import shutil
-import socket
 import subprocess
 import sys
 import time
@@ -111,19 +110,14 @@ def _psql(state: dict, sql: str, dbname: str) -> str:
     return proc.stdout.strip()
 
 
-def _free_port() -> int:
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return int(s.getsockname()[1])
-
-
 def _spawn_engine(state: dict, dbname: str, token: str, log_path: Path):
     """Start the real jar against *dbname*. Returns the Popen; caller must reap it."""
     java = shutil.which("java")
     assert java is not None, "no java on PATH"
     env = {
         **os.environ,
-        "NX_SERVICE_PORT": str(_free_port()),
+        # The engine binds its own port; nothing here connects to it, so no probed-then-closed number can be taken first.
+        "NX_SERVICE_PORT": "0",
         "NX_SERVICE_TOKEN": token,
         "NX_DB_URL": f"jdbc:postgresql://127.0.0.1:{state['pg_port']}/{dbname}",
         "NX_DB_USER": "nexus_svc",

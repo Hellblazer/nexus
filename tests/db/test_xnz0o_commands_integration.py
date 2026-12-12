@@ -58,9 +58,9 @@ from tests.db._service_fixture import (
     ENGINE_ADMIN_DB_ENV_KEYS,
     SERVICE_ROLES_SQL,
     pg_bin_dir,
-    spawn_service,
     wait_for_service,
 )
+from tests.db._service_port import spawn_service_on_own_port
 from tests._pg_ctl import pg_ctl_start
 
 # ── Prerequisite paths ────────────────────────────────────────────────────────
@@ -182,7 +182,6 @@ def pg_instance():
 @pytest.fixture(scope="module")
 def java_service(pg_instance):
     """Launch the shaded JAR against pg_instance."""
-    svc_port    = _free_port()
     chroma_data = tempfile.mkdtemp(prefix="nexus-xnz0o-chroma-")
 
     pg_user = pg_instance["user"]
@@ -192,7 +191,6 @@ def java_service(pg_instance):
     )
     env = {
         **os.environ,
-        "NX_SERVICE_PORT":  str(svc_port),
         "NX_SERVICE_TOKEN": _TOKEN,
         "NX_DB_URL":        pg_jdbc,
         "NX_DB_USER":       pg_user,
@@ -211,8 +209,8 @@ def java_service(pg_instance):
     # stdout=PIPE/stderr=PIPE form deadlocked the service once 64KB of Logback
     # output accumulated before the port bound (nexus-j0nec), and discarded the
     # log so the failure surfaced as a bare TimeoutError.
-    proc, svc_log = spawn_service(
-        [str(_JAVA), "-jar", str(_JAR)], env, log_dir=chroma_data,
+    proc, svc_log, svc_port = spawn_service_on_own_port(
+        [str(_JAVA), "-jar", str(_JAR)], env, log_dir=chroma_data, timeout=60.0,
     )
     try:
         wait_for_service("127.0.0.1", svc_port, proc=proc, log_path=svc_log)

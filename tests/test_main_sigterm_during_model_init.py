@@ -33,7 +33,6 @@ from __future__ import annotations
 import os
 import shutil
 import signal
-import socket
 import subprocess
 import sys
 import threading
@@ -103,18 +102,13 @@ def _require_model_or_skip() -> None:
     pytest.skip(f"SKIPPED (not passed): bge model not provisioned at {d}")
 
 
-def _free_port() -> int:
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return int(s.getsockname()[1])
-
-
 def _spawn(state: dict, dbname: str, log_path: Path, extra_env: dict[str, str]):
     java = shutil.which("java")
     assert java is not None, "no java on PATH"
     env = {
         **os.environ,
-        "NX_SERVICE_PORT": str(_free_port()),
+        # The engine binds its own port; nothing here connects to it, so no probed-then-closed number can be taken first.
+        "NX_SERVICE_PORT": "0",
         "NX_SERVICE_TOKEN": "sigterm-" + uuid.uuid4().hex,
         "NX_DB_URL": f"jdbc:postgresql://127.0.0.1:{state['pg_port']}/{dbname}",
         "NX_DB_USER": "nexus_svc",

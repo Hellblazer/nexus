@@ -44,7 +44,7 @@ _TESTS = _REPO_ROOT / "tests"
 _SELF = Path(__file__).resolve()
 _SKIP_PARTS = frozenset({".venv", "node_modules", "__pycache__", "target"})
 
-_PRIMITIVES = frozenset({"popen_in_group", "spawn_service"})
+_PRIMITIVES = frozenset({"popen_in_group", "spawn_service", "spawn_service_on_own_port"})
 _SPAWN_CALLS = frozenset(
     {"Popen", "run", "call", "check_call", "check_output", "create_subprocess_exec"}
 )
@@ -189,7 +189,8 @@ def test_no_engine_jvm_spawn_in_the_test_tree_bypasses_the_recording_primitive(l
 
 def test_the_scan_is_not_vacuous(live_sites) -> None:
     """A scan that examined nothing passes everything. The tree holds a known set of engine spawns."""
-    launchers = [s for s in live_sites if s.kind == "primitive" and s.call == "spawn_service"]
+    # spawn_service_on_own_port (tests/db/_service_port.py) is spawn_service plus the engine's own port choice.
+    launchers = [s for s in live_sites if s.kind == "primitive" and s.call in ("spawn_service", "spawn_service_on_own_port")]
     direct = [s for s in live_sites if s.kind == "primitive" and s.call == "popen_in_group"]
     assert len(launchers) >= 20, f"only {len(launchers)} spawn_service sites found; 25 at the time of writing"
     assert len(direct) >= 4, f"only {len(direct)} popen_in_group sites found; 5 at the time of writing"

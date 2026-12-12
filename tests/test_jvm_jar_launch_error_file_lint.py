@@ -59,7 +59,7 @@ _ROOTS = (
 _SKIP_PARTS = frozenset({".venv", "node_modules", "__pycache__", "target"})
 _FLAG = "-XX:ErrorFile="
 _HELPERS = frozenset({"jvm_error_file_arg"})
-_INJECTING_LAUNCHERS = frozenset({"spawn_service"})
+_INJECTING_LAUNCHERS = frozenset({"spawn_service", "spawn_service_on_own_port"})
 
 #: This file's own parametrized snippets spell out violating launches on purpose.
 _SELF = Path(__file__).resolve()

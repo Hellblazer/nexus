@@ -39,9 +39,9 @@ from tests.db._service_fixture import (
     SERVICE_ROLES_SQL,
     create_tenant_token,
     pg_bin_dir,
-    spawn_service,
     wait_for_service,
 )
+from tests.db._service_port import spawn_service_on_own_port
 
 import pytest
 
@@ -183,7 +183,6 @@ def service(pg_instance):
                     this role so FORCE ROW LEVEL SECURITY actually applies.
                     nexus_svc is granted DML rights by grants-nexus-svc.xml (runAlways).
     """
-    svc_port = _free_port()
     token    = "cat-inttest-bearer-secret-xyz"
     # Use a fresh temp dir for Chroma so the JAR does not open the dev Chroma
     # database at ~/.config/nexus/chroma (which may have incompatible SQLite state).
@@ -196,7 +195,6 @@ def service(pg_instance):
     )
     env = {
         **os.environ,
-        "NX_SERVICE_PORT":  str(svc_port),
         "NX_SERVICE_TOKEN": token,
         # App pool: nexus_svc (NOSUPERUSER NOBYPASSRLS) — FORCE RLS applies.
         "NX_DB_URL":  pg_jdbc,
@@ -216,7 +214,7 @@ def service(pg_instance):
     # nexus-lom9g: FILE-backed output via the shared primitive; the old
     # stdout=PIPE/stderr=PIPE form wedged the service once 64KB of Logback
     # output accumulated before the port bound (nexus-j0nec).
-    proc, _svc_log = spawn_service([str(_JAVA), "-jar", str(_JAR)], env)
+    proc, _svc_log, svc_port = spawn_service_on_own_port([str(_JAVA), "-jar", str(_JAR)], env, timeout=60.0)
     try:
         wait_for_service("127.0.0.1", svc_port, proc=proc, log_path=_svc_log, timeout=60.0)
         yield f"http://127.0.0.1:{svc_port}", token, proc
