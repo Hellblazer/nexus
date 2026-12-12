@@ -78,9 +78,9 @@ from tests.db._service_fixture import (  # noqa: E402
     jar_freshness_skip_reason,
     original_tempdir,
     pg_bin_dir,
-    spawn_service,
     wait_for_service,
 )
+from tests.db._service_port import free_port_below_ephemeral, spawn_service_on_own_port  # noqa: E402
 
 _JAR = _REPO / "service" / "target" / "nexus-service-1.0-SNAPSHOT.jar"
 _ROOT_TOKEN = "scale-run-root-token-0123456789"
@@ -128,14 +128,6 @@ class _StaticCredentials:
         return False
 
 
-def _free_port() -> int:
-    import socket  # noqa: PLC0415
-
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-        s.bind(("127.0.0.1", 0))
-        return int(s.getsockname()[1])
-
-
 class Cluster:
     """A throwaway PostgreSQL the run owns: made and started by the constructor, then stop, restart and psql."""
 
@@ -143,7 +135,7 @@ class Cluster:
         self.bin = pg_bin_dir()
         pgdata = pg_data_tempdir("nexus_scale_pg_")   # the substrate root: tmpfs on Linux when it has room (the OS cache is warm either way)
         self.pgdata = pgdata
-        self.port = _free_port()
+        self.port = free_port_below_ephemeral()
         self.user = bootstrap_superuser()
         self.log = Path(pgdata) / "pg.log"
         subprocess.run(
@@ -209,11 +201,12 @@ logging_collector = off
 
 class Engine:
     def __init__(self, cluster: Cluster, pool_size: int, workdir: Path) -> None:
-        self.port = _free_port()
-        self.url = f"http://127.0.0.1:{self.port}"
+        # The engine binds its own port at each start (NX_SERVICE_PORT=0) and start() records it: a restart can land on
+        # another port, and the tenant tokens live in the database, so only the url changes.
+        self.port = 0
+        self.url = ""
         self.env = {
             **os.environ,
-            "NX_SERVICE_PORT": str(self.port),
             "NX_SERVICE_TOKEN": _ROOT_TOKEN,
             "NX_DB_URL": f"jdbc:postgresql://127.0.0.1:{cluster.port}/{_DB}",
             "NX_DB_USER": "nexus_svc",
@@ -234,7 +227,9 @@ class Engine:
         self.log: Path | None = None
 
     def start(self) -> None:
-        self.proc, self.log = spawn_service([str(java_executable()), "-jar", str(_JAR)], self.env, log_dir=self.workdir / "engine-log")
+        self.proc, self.log, self.port = spawn_service_on_own_port(
+            [str(java_executable()), "-jar", str(_JAR)], self.env, log_dir=self.workdir / "engine-log", timeout=600.0)
+        self.url = f"http://127.0.0.1:{self.port}"
         wait_for_service("127.0.0.1", self.port, proc=self.proc, log_path=self.log, timeout=600.0)
 
     def stop(self) -> None:

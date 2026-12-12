@@ -10,6 +10,7 @@ converted engine fixture under ``tests/db/`` (the ``-m integration`` files).
 """
 from __future__ import annotations
 
+import os
 import socket
 import sys
 import textwrap
@@ -17,7 +18,7 @@ from pathlib import Path
 
 import pytest
 
-from tests._child_process import kill_group
+from tests._child_process import kill_group, pid_alive
 from tests.db import _service_port as sp
 
 # Stand-in engine: what Main.java does after its listener is bound. Records the env it was given, binds the port
@@ -32,6 +33,9 @@ _FAKE_ENGINE = textwrap.dedent(
         print("boom: cannot start", flush=True)
         sys.exit(3)
     if len(sys.argv) > 2 and sys.argv[2] == "silent":
+        time.sleep(600)
+    if len(sys.argv) > 2 and sys.argv[2] == "garbage":
+        open(os.environ["NX_SERVICE_PORT_FILE"], "w").write("not a port\\n")
         time.sleep(600)
     s = socket.socket()
     s.bind(("127.0.0.1", int(asked)))
@@ -94,9 +98,22 @@ def test_an_engine_that_exits_before_binding_fails_at_once_with_its_log(tmp_path
         sp.spawn_service_on_own_port(_fake_cmd(tmp_path, "die"), {}, log_dir=tmp_path / "log", timeout=30.0)
 
 
+def _assert_stopped(exc: BaseException) -> None:
+    proc = exc.proc  # type: ignore[attr-defined]  # the wait attaches the process it stopped
+    assert proc.wait(timeout=15) is not None, "the engine process is still running"
+    assert not pid_alive(proc.pid)
+
+
 def test_an_engine_that_never_binds_times_out_and_is_stopped(tmp_path: Path) -> None:
-    with pytest.raises(TimeoutError, match="wrote no port"):
+    with pytest.raises(TimeoutError, match="wrote no port") as caught:
         sp.spawn_service_on_own_port(_fake_cmd(tmp_path, "silent"), {}, log_dir=tmp_path / "log", timeout=1.0)
+    _assert_stopped(caught.value)
+
+
+def test_a_port_file_that_holds_no_port_stops_the_engine_too(tmp_path: Path) -> None:
+    with pytest.raises(RuntimeError, match="not a port number") as caught:
+        sp.spawn_service_on_own_port(_fake_cmd(tmp_path, "garbage"), {}, log_dir=tmp_path / "log", timeout=30.0)
+    _assert_stopped(caught.value)
 
 
 def test_a_port_file_left_in_a_reused_directory_is_not_taken_for_this_engines(tmp_path: Path) -> None:
@@ -116,3 +133,21 @@ def test_read_port_file(tmp_path: Path) -> None:
         f.write_text(bad)
         with pytest.raises(RuntimeError, match="not a port number"):
             sp.read_port_file(f)
+
+
+def test_a_port_for_postgres_is_below_the_ephemeral_ranges() -> None:
+    """Postgres cannot bind port 0 and report it, so its fixture draws from the substrate's low range, which a test
+    server binding port 0 never reaches (Linux ephemeral 32768+, macOS 49152+)."""
+    ports = {sp.free_port_below_ephemeral() for _ in range(20)}
+    assert all(20000 <= p < 29000 for p in ports), ports
+
+
+def test_the_docker_published_port_is_read_back_from_docker(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """``docker run -p 127.0.0.1::5432`` lets docker pick the host port; ``docker port`` names it (an IPv6 line may follow)."""
+    fake = tmp_path / "docker"
+    fake.write_text('#!/bin/sh\n[ "$1 $2 $3" = "port ctr 5432/tcp" ] || exit 1\nprintf "127.0.0.1:49153\\n[::]:49153\\n"\n')
+    fake.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tmp_path}{os.pathsep}{os.environ['PATH']}")
+    assert sp.docker_published_port("ctr") == 49153
+    with pytest.raises(RuntimeError, match="printed nothing"):
+        sp.docker_published_port("other", timeout=0.5)
