@@ -522,8 +522,11 @@ drop it in the morning (265-research-21, 265-research-22). Labrun's design said
 "12 h past since". This RDR does not implement that wording, because the hook
 posts only on a change and a row cannot be kept alive without a heartbeat.
 
-The reader shows a row whose `since` is older than 12 hours faded, with its
-age. A row past retention is gone.
+The reader shows the age of a row whose `since` is older than 12 hours, and
+fades it when its state is `working`, `held` or `waiting` seen; a `needs` or an
+unseen `waiting` row stays lit at any age, because an ask left overnight is
+what the panel most needs to show (labrun-916r.25, as lab-board has done since
+labrun PR #246). A row past retention is gone.
 
 #### Clear is a value, not a delete
 
@@ -536,8 +539,8 @@ not read). The `clear` row expires 600 s after its post, not with the rest, so t
 
 The hook cannot post a pane that has died, because the hook does not run. A
 session that dies without a `SessionEnd` keeps its last row until retention
-expires, up to 48 hours. The reader (Phase 3) shows that row faded past
-12 hours, with its age (labrun_79e). Phase 2, not required: a dead-pane clear.
+expires, up to 48 hours. The reader (Phase 3) shows that row's age past
+12 hours, and fades it unless it is `needs` or unseen `waiting` (labrun_79e). Phase 2, not required: a dead-pane clear.
 `scripts/claude-restart-sessions` (or a tmux `pane-died` hook, none exists
 today, 265-research-19) would post `clear` for a pane that no longer runs
 Claude.
@@ -663,7 +666,7 @@ labrun's panel needs a 60 s refresh, which a timer would meet (265-research-66);
 ### Consequences
 
 - The panel reads the engine, not the laptop. A laptop that sleeps posts
-  nothing. Its rows fade after 12 hours and drop after 48.
+  nothing. Its rows show their age after 12 hours (most also fade) and drop after 48.
 - One row per session name makes the cap count names with a live row, per
   tenant: a name counts while its last change is within 48 hours (265-research-40). 300 such names is far above a laptop's concurrent sessions. The reader reads every
   live row in one `rd`. One `rd` returns at most 300 rows
@@ -683,8 +686,9 @@ labrun's panel needs a 60 s refresh, which a timer would meet (265-research-66);
 - **Two RDRs overwrite one admission rule.** RDR-264 and this RDR both edit
   `BoardReadGuard` and the `AuthFilter` check. Mitigation: this RDR amends the
   RDR-264 Step 5 rule and lands after it (Read admission).
-- **A dead session lingers up to 48 hours.** Mitigation: the reader fades a
-  row past 12 hours and shows its age. A dead-pane clear is Phase 2.
+- **A dead session lingers up to 48 hours.** Mitigation: the reader shows the
+  age of a row past 12 hours and fades it unless it is `needs` or unseen
+  `waiting`, which stay lit. A dead-pane clear is Phase 2.
 - **A wait longer than 48 hours drops off with no marker.** A row that expires
   while its session still waits is gone, and the reader cannot tell it from an
   ended session. Mitigation: the panel shows `since` on every row, and the
@@ -774,7 +778,7 @@ Step 6: The seen post (Sam's go given, 265-research-23). Test first, against a r
 ### Phase 3: Reader (labrun)
 
 The panel reads `rd` once for the whole subspace (`n` at least 300, timeout 20, highest `seq` per session; labrun's 33b7976 reader asks for 500, which conforms, 265-research-71), then
-`wait` for changes, and does a full `rd` every 60 s as a floor: a row whose `created_at` commits after the cursor has passed it is never returned by a wait from that cursor (265-research-44). RDR-264 takes a different floor for notices, a re-read of the last 60 s after each wake and an hourly reconcile (264 lines 97-101). This RDR has no reconcile notice, so its full read every 60 s is its only recovery for a missed wake (265-research-60). It drops `clear` rows, fades rows older than 12 hours, and
+`wait` for changes, and does a full `rd` every 60 s as a floor: a row whose `created_at` commits after the cursor has passed it is never returned by a wait from that cursor (265-research-44). RDR-264 takes a different floor for notices, a re-read of the last 60 s after each wake and an hourly reconcile (264 lines 97-101). This RDR has no reconcile notice, so its full read every 60 s is its only recovery for a missed wake (265-research-60). It drops `clear` rows, shows the age of rows older than 12 hours and fades them, except `needs` and unseen `waiting` rows, which stay lit (labrun-916r.25), and
 drops rows past retention. Phase 3 keeps the row with the highest `seq` per session and drops a row whose `seq` is lower (Risks and Mitigations gives the residual). This phase is in labrun's repository, not nexus's. This paragraph is the contract labrun builds to (265-research-66).
 
 ### Phase 4: Activation
