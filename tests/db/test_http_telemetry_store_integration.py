@@ -36,7 +36,6 @@ from __future__ import annotations
 
 import os
 import shutil
-import socket
 import subprocess
 import tempfile
 import time
@@ -54,7 +53,7 @@ from tests.db._service_fixture import (
     create_tenant_token,
     pg_bin_dir,
 )
-from tests.db._service_port import spawn_service_on_own_port
+from tests.db._service_port import free_port_below_ephemeral, spawn_service_on_own_port
 from tests.db._service_registry_ops import register_collections, rename_in_registry
 from tests._pg_ctl import pg_ctl_start
 
@@ -118,18 +117,12 @@ def _psql_query(pgport: int, dbname: str, pg_user: str, sql: str) -> list[list[s
     return [line.split("\t") for line in proc.stdout.strip().splitlines() if line]
 
 
-def _find_free_port() -> int:
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
-
-
 # ── Fixtures ──────────────────────────────────────────────────────────────────
 
 @pytest.fixture(scope="module")
 def pg_service():
     """Spin up an ephemeral Postgres 16 instance, bootstrap telemetry schema, yield port."""
-    pgport  = _find_free_port()
+    pgport  = free_port_below_ephemeral()
     tmpdir  = pg_data_tempdir("nx_tel_inttest_")
     pgdata  = tmpdir  # the dir itself: the sweep finds postmaster.pid at its top level (nexus-942h9)
     pg_user = bootstrap_superuser()

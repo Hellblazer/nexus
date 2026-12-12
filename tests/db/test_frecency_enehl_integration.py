@@ -42,7 +42,7 @@ from tests.db._service_fixture import (
     pg_bin_dir,
     wait_for_service,
 )
-from tests.db._service_port import spawn_service_on_own_port
+from tests.db._service_port import free_port_below_ephemeral, spawn_service_on_own_port
 from tests._pg_ctl import pg_ctl_start
 
 # ── Prerequisite detection ──────────────────────────────────────────────────
@@ -96,13 +96,6 @@ GRANT USAGE ON SCHEMA public TO svc_frecency_enehl;
 # ── Service helpers ─────────────────────────────────────────────────────────
 
 
-def _free_port() -> int:
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-        s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
-
-
 def _wait_tcp(host: str, port: int, timeout: float = 60.0) -> None:
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
@@ -124,7 +117,7 @@ def _stop_service(proc: subprocess.Popen) -> None:
 @pytest.fixture(scope="module")
 def pg_instance():
     pgdata = pg_data_tempdir("nexus_frecency_pg_")
-    pg_port = _free_port()
+    pg_port = free_port_below_ephemeral()
     pglog = os.path.join(pgdata, "pg.log")
     pg_user = bootstrap_superuser()
 

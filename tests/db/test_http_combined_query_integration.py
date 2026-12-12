@@ -108,7 +108,7 @@ from tests.db._service_fixture import (
     SERVICE_ROLES_SQL,
     wait_for_service,
 )
-from tests.db._service_port import spawn_service_on_own_port
+from tests.db._service_port import docker_published_port, spawn_service_on_own_port
 
 # ── Prerequisite detection ────────────────────────────────────────────────────
 
@@ -142,13 +142,6 @@ pytestmark = [
 ]
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
-
-
-def _free_port() -> int:
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-        s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
 
 
 def _wait_tcp(host: str, port: int, timeout: float = 60.0) -> None:
@@ -192,7 +185,6 @@ def pg_instance():
     ``test_write_seam_gate_integration.py`` — see that module's docstring
     for why the role-creation step is a RETRY LOOP and not a fixed sleep.
     """
-    pg_port = _free_port()
     pg_user = "nexus_test"
     pg_pass = "nexus_test_pass"
     pg_db = "nexus_cq_tripwire"
@@ -208,7 +200,8 @@ def pg_instance():
             "-e", f"POSTGRES_DB={pg_db}",
             "-e", f"POSTGRES_USER={pg_user}",
             "-e", f"POSTGRES_PASSWORD={pg_pass}",
-            "-p", f"{pg_port}:5432",
+            # Docker picks the host port; it is read back below. A probed-then-closed port can be taken first.
+            "-p", "127.0.0.1::5432",
             # nexus-szyun: PGDATA on a capped tmpfs, as the Java suites do (PgContainerHelper.PGDATA), so a
             # throwaway cluster never writes WAL to the docker data-root of whatever host runs this.
             "--tmpfs", "/var/lib/postgresql/data:rw,size=2g",
@@ -216,6 +209,7 @@ def pg_instance():
         ],
         check=True, capture_output=True,
     )
+    pg_port = docker_published_port(_CONTAINER_NAME)
 
     # Wait for PG to accept connections
     deadline = time.monotonic() + 60.0
