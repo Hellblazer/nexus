@@ -88,8 +88,8 @@ class Rdr229P41PgProcBodyCheckIntegrationTest {
     private static final int RECOMPILED_FLOOR = 70;
     /** The floor of readers the same scan must find on the store before the drop (measured 102 of 189 functions, 30 of them callers of a dropped function). */
     private static final int CONTROL_READERS_FLOOR = 90;
-    /** The floor of statements the scan must read in all (measured 1647). */
-    private static final int STATEMENTS_FLOOR = 1500;
+    /** The floor of statements the scan must read in all (measured 2099 since the scope cut at LOOP, THEN and ELSE; 1647 before). */
+    private static final int STATEMENTS_FLOOR = 2000;
 
     /** What one scan of a set of functions found. */
     private record Scanned(Map<String, Rdr229BodyScan.Result> byFunction, Set<String> examinedNames, int examined, int statements) {
