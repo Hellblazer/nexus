@@ -97,6 +97,32 @@ exec /usr/bin/readlink "$@"
 """
 
 
+# The board read (nexus-9hs8z) runs nx under env -i, so the fake cannot read FAKE_* variables: the rig's root is baked in. It
+# logs each call's arguments to <root>/nx.log, waits while <root>/nx-hold exists, fails (as a nx that is down would) while
+# <root>/nx-fail exists or has no fixture, and otherwise answers from files a test writes: <root>/nx-ask.json for `ask list
+# --json` and <root>/nx-threads/<session name> for the threads entries. With no fixture it fails, so a test that never asked
+# for a board never sees one.
+NX_FAKE = """\
+#!/bin/sh
+echo "$*" >>@ROOT@/nx.log
+n=0
+while [ -e @ROOT@/nx-hold ] && [ "$n" -lt 400 ]; do sleep 0.05; n=$((n + 1)); done
+[ -e @ROOT@/nx-fail ] && exit 1
+case "$1 $2" in
+    "ask list") [ -f @ROOT@/nx-ask.json ] && [ "$3" = --json ] && exec cat @ROOT@/nx-ask.json ;;
+    "memory list")
+        [ -d @ROOT@/nx-threads ] || exit 1
+        for f in @ROOT@/nx-threads/*; do [ -f "$f" ] && echo "[1] threads/$(basename "$f")  (-, 2026-12-13T00:00:00Z)"; done
+        exit 0
+        ;;
+    "memory get")
+        [ "$3" = --project ] && [ "$4" = threads ] && [ "$5" = --title ] && [ -f "@ROOT@/nx-threads/$6" ] && exec cat "@ROOT@/nx-threads/$6"
+        ;;
+esac
+exit 1
+"""
+
+
 def _missing_tools() -> list[str]:
     return [t for t in ("tmux", "perl", "jq") if shutil.which(t) is None]
 
@@ -195,7 +221,10 @@ def rig(tmp_path: Path):
     # substitution fail loudly when the script's text changes.
     text = SCRIPT.read_text(encoding="utf-8")
     assert text.count("/proc/$pst_pid/stat") == 2, "the script's /proc reads moved: update this substitution"
-    (root / "scripts" / "claude-tmux-state").write_text(text.replace("/proc/$pst_pid/stat", f"{root}/proc/$pst_pid/stat"), encoding="utf-8")
+    # The board read looks for nx in the account's directories and none other; the rig's fake nx goes first on that path.
+    assert text.count("\nBOARD_EXTRA_PATH=\n") == 1, "the script's BOARD_EXTRA_PATH line moved: update this substitution"
+    text = text.replace("\nBOARD_EXTRA_PATH=\n", f"\nBOARD_EXTRA_PATH={root}/tbin\n").replace("/proc/$pst_pid/stat", f"{root}/proc/$pst_pid/stat")
+    (root / "scripts" / "claude-tmux-state").write_text(text, encoding="utf-8")
     (root / "scripts" / "claude-tmux-state").chmod(0o755)
     helper_dir = root / "conexus" / "hooks" / "scripts"
     helper_dir.mkdir(parents=True)
@@ -207,6 +236,8 @@ def rig(tmp_path: Path):
     wrap.mkdir()
     (wrap / "tmux").write_text(TMUX_WRAPPER.replace("@REAL@", shutil.which("tmux") or "tmux"))
     (wrap / "tmux").chmod(0o755)
+    (wrap / "nx").write_text(NX_FAKE.replace("@ROOT@", str(root)))
+    (wrap / "nx").chmod(0o755)
     (wrap / "readlink").write_text(READLINK_WRAPPER)
     (wrap / "readlink").chmod(0o755)
     (root / "home").mkdir()
