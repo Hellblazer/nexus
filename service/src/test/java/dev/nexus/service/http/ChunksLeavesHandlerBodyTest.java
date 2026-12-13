@@ -166,13 +166,13 @@ class ChunksLeavesHandlerBodyTest {
     @Test
     void aHeldViewWithNoRecallOrReasonRendersThemAsNull() throws Exception {
         var held = new PciMaintenanceStatus.Entry("pci_" + "f".repeat(24), "red", null, 10, 0.8, 0.9, 3, "after_reindex",
-            MEASURED_AT, "built", 1.0, 0.0, false, new PciMaintenanceStatus.Held(MEASURED_AT, "none", null, null));
+            MEASURED_AT, "built", 1.0, 0.0, false, new PciMaintenanceStatus.Held(MEASURED_AT, "rebuild", null, null));
 
         JsonNode ru = render(PciMaintenanceStatus.phase1(List.of(held))).get("canary_indexes").get(0).get("red_unfixed");
 
         assertThat(ru.get("recall").isNull()).isTrue();
         assertThat(ru.get("reason").isNull()).isTrue();
-        assertThat(ru.get("remedy").asText()).isEqualTo("none");
+        assertThat(ru.get("remedy").asText()).isEqualTo("rebuild");
     }
 
     @Test

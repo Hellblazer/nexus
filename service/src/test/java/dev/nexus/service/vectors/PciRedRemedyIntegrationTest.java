@@ -416,6 +416,14 @@ class PciRedRemedyIntegrationTest extends PciIdIndexSupport {
         var anchor = fx.anchor();
         assertThat(anchor.redUnfixed()).as("recorded red_unfixed, as in step 1").isNotNull();
         assertThat(anchor.redUnfixed().reason()).as("no remedy ran: no reason").isNull();
+        // nexus-enew7 step 3: the 6-arg RedMarker path records the recall, remedy none; no remedy ran, so a plain red, not held
+        assertThat(anchor.redUnfixed().remedy()).as("no remedy in force").isEqualTo("none");
+        assertThat(anchor.redUnfixed().recall()).as("the mean recall of the re-measure that held it").isNotNull()
+            .isEqualTo(after.meanRecall(), org.assertj.core.data.Offset.offset(1e-6));
+        var canary = fx.reconciler.maintenance().canary();
+        assertThat(canary.red()).isEqualTo(1);
+        assertThat(canary.held()).as("a remedy did not run: not held").isZero();
+        assertThat(canary.indexes().get(0).held()).isNull();
         assertThat(anchor.buildParams()).as("default mode: an adopted index at other options is recorded as it always was").isNull();
         assertThat(anchor.exactRoute()).isNull();
         assertThat(logged("pci_red_remedied")).isZero();

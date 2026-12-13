@@ -255,8 +255,55 @@ class PciMaintenanceStatusTest {
         assertThat(rebuilt.held().remedy()).isEqualTo("rebuild");
         assertThat(rolledBack.held().remedy()).isEqualTo("rebuild");
         assertThat(routed.held().remedy()).isEqualTo("exact_route");
-        assertThat(bare.held().remedy()).as("step 1's hold: no remedy ran").isEqualTo("none");
-        assertThat(bare.held().recall()).as("no recall was recorded").isNull();
+        assertThat(bare.held()).as("step 1's hold: no remedy ran, so it is a plain red and not held").isNull();
+        assertThat(bare.state()).isEqualTo("red");
+    }
+
+    /** A hold with remedy none is not held under any reading of "a remedy ran and could not lift it". */
+    @Test
+    void aHoldWhoseRemedyIsNone_isNotHeld_whetherRecordedOrDerived_andIsNotCounted() {
+        var recorded = PciMaintenanceStatus.entry(result(1, State.RED, T0), held(hold(null, 0.95, "none")), Optional.empty());
+        var derived = PciMaintenanceStatus.entry(result(2, State.RED, T0), held(hold(null, null, null)), Optional.empty());
+        var withRemedy = PciMaintenanceStatus.entry(result(3, State.RED, T0),
+            held(hold("rebuild_exhausted m=32 ef_construction=200", 0.95, "rebuild")), Optional.empty());
+
+        assertThat(recorded.held()).isNull();
+        assertThat(derived.held()).isNull();
+        var canary = PciMaintenanceStatus.phase1(List.of(recorded, derived, withRemedy)).canary();
+        assertThat(canary.held()).isEqualTo(1);
+        assertThat(canary.red()).isEqualTo(3);
+    }
+
+    /** A green or unmeasured index with a leftover red_unfixed (it is cleared on a later reconcile) is not held: held never exceeds red. */
+    @Test
+    void aGreenOrUnmeasuredIndexWithALeftoverRedUnfixed_isNotHeld_andHeldNeverExceedsRed() {
+        var rebuild = held(hold("rebuild_exhausted m=32 ef_construction=200", 0.95, "rebuild"));
+        var green = PciMaintenanceStatus.entry(result(1, State.GREEN, T0), rebuild, Optional.empty());
+        var unmeasured = PciMaintenanceStatus.entry(result(2, State.UNMEASURED, T0), rebuild, Optional.empty());
+        var red = PciMaintenanceStatus.entry(result(3, State.RED, T0), rebuild, Optional.empty());
+
+        assertThat(green.held()).isNull();
+        assertThat(unmeasured.held()).isNull();
+        assertThat(red.held()).isNotNull();
+        var only = PciMaintenanceStatus.phase1(List.of(green, unmeasured)).canary();
+        assertThat(only.red()).isZero();
+        assertThat(only.held()).isZero();
+        var all = PciMaintenanceStatus.phase1(List.of(green, unmeasured, red)).canary();
+        assertThat(all.held()).isEqualTo(1).isLessThanOrEqualTo(all.red());
+    }
+
+    /** An entry built by hand with a held view and a state that is not red cannot carry it. */
+    @Test
+    void anEntryThatIsNotRed_cannotCarryAHeldView() {
+        var view = new PciMaintenanceStatus.Held(T0, "rebuild", 0.95, "rebuild_exhausted m=32 ef_construction=200");
+        for (String state : new String[] {"green", "unmeasured"}) {
+            var e = new PciMaintenanceStatus.Entry(indexName(1), state, null, 10, 0.9, 0.9, 0, "daily", T0, "built", null, null,
+                false, view);
+            assertThat(e.held()).as(state).isNull();
+            assertThat(e.wire().get("red_unfixed")).as(state).isNull();
+        }
+        assertThat(PciMaintenanceStatus.phase1(List.of(new PciMaintenanceStatus.Entry(indexName(1), "green", null, 10, 0.9, 0.9,
+            0, "daily", T0, "built", null, null, false, view))).canary().held()).isZero();
     }
 
     /** Held is a subset of red, counted over every entry, not only the 64 shown. */

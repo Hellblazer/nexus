@@ -46,8 +46,8 @@ public record PciMaintenanceStatus(String reindex, String reindexing, Instant la
      * @param red        indexes whose latest result is red (a held index is among them: its canary state is still red, so
      *                   a client that reads only {@code red} still sees it)
      * @param unmeasured indexes whose latest result is unmeasured
-     * @param held       indexes whose anchor holds {@code red_unfixed} (nexus-enew7 step 3): a remedy ran and could not lift
-     *                   them. Counted over every entry; normally a subset of {@code red}, since a green run clears the hold
+     * @param held       red indexes whose anchor holds {@code red_unfixed} after a remedy ran (nexus-enew7 step 3): a remedy ran
+     *                   and could not lift them. Counted over every entry, never above {@code red}: only a red entry has a held view
      * @param lastRunAt  the latest {@code measuredAt} of any result, or null when this engine has none
      * @param indexes    at most {@link #MAX_ENTRIES} entries, in the order above
      */
@@ -64,8 +64,15 @@ public record PciMaintenanceStatus(String reindex, String reindexing, Instant la
      * @param reason why no remedy cured it ({@code rebuild_exhausted m=32 ef_construction=200}), or null when none was tried
      */
     public record Held(Instant at, String remedy, Double recall, String reason) {
+        /**
+         * The held view of a hold, or null when there is none or no remedy ran: a hold with remedy {@code none} (step 1's, or a
+         * REINDEX with no remedy in force) is a plain red, and under a remedy the engine runs the remedy at the next red REINDEX.
+         */
         static Held of(PciCatalog.RedUnfixed red) {
-            return red == null ? null : new Held(red.at(), red.remedyRan(), red.recall(), red.reason());
+            if (red == null || PciCatalog.RedUnfixed.REMEDY_NONE.equals(red.remedyRan())) {
+                return null;
+            }
+            return new Held(red.at(), red.remedyRan(), red.recall(), red.reason());
         }
 
         Map<String, Object> wire() {
@@ -102,13 +109,20 @@ public record PciMaintenanceStatus(String reindex, String reindexing, Instant la
      *                        day has passed (a green run clears the flag; the 24 hour floor on the next red-canary
      *                        REINDEX stands either way; operator-only; never on the
      *                        unauthenticated status route)
-     * @param held            the index's anchor holds {@code red_unfixed}: a remedy ran and could not lift it (nexus-enew7
-     *                        step 3); null for an index that does not. Its {@code state} stays {@code red}: the 0.99 line is
+     * @param held            the index reads red now and its anchor holds {@code red_unfixed} after a remedy ran (nexus-enew7
+     *                        step 3: a remedy ran and could not lift it); null otherwise, a hold with remedy {@code none} included. Its {@code state} stays {@code red}: the 0.99 line is
      *                        unchanged, and the held view says why no remedy is in flight (operator-only)
      */
     public record Entry(String index, String state, String reason, int queries, Double minRecall, Double meanRecall,
                         int top1Misses, String trigger, Instant measuredAt, String anchor, Double sizeRatio,
                         Double deletesSinceBuild, boolean redAfterReindex, Held held) {
+
+        /** An index that is not red is never held: a leftover {@code red_unfixed} on a green or unmeasured index is cleared on a later reconcile. */
+        public Entry {
+            if (!"red".equals(state)) {
+                held = null;
+            }
+        }
 
         /** An entry that is not held. */
         public Entry(String index, String state, String reason, int queries, Double minRecall, Double meanRecall,
@@ -128,7 +142,7 @@ public record PciMaintenanceStatus(String reindex, String reindexing, Instant la
 
         /**
          * The entry as the {@code canary_indexes} element of {@code GET /v1/admin/chunks-leaves}: the fourteen keys in
-         * the order of this record's components ({@code red_unfixed} is null unless the index is held). Times are whole seconds; recall is rounded to three places, the size
+         * the order of this record's components ({@code red_unfixed} is null unless the index is held). Times are whole seconds; recall is rounded to three places (the {@code red_unfixed} one to four, because a recall that is held is near the 0.99 line), the size
          * ratio to two and the delete fraction to three, as plain decimals; a value that is not finite is null.
          */
         public Map<String, Object> wire() {
