@@ -120,7 +120,7 @@ class Rdr229BodyScanTest {
         p.add(pair("qualified", "a %TYPE of the dropped column is a qualified name",
             "declare v nexus.topics.collection%type; begin v := 'x'; end",
             "declare v nexus.topics.collection_id%type; w nexus.gc_audit.collection%type; begin v := 1; end"));
-        p.add(pair("select-star", "SELECT * INTO a record, then a field of it",
+        p.add(pair("select-star", "a SELECT * INTO a record, then a field of it",
             "select * into r from nexus.topics where id = 1; v := r.collection;",
             "select * into r from nexus.gc_audit where id = 1; v := r.collection;"));
         p.add(pair("select-star", "FOR r IN SELECT *, then a field of r in the loop",
@@ -199,7 +199,7 @@ class Rdr229BodyScanTest {
         p.add(pair("quoted", "a capitalised quoted alias is an alias of the table",
             "select 1 from nexus.topics \"Tp\" where \"Tp\".collection = 1",
             "select 1 from nexus.topics \"Tp\" where \"Tp\".id = 1 and \"Collection\" = 2"));
-        p.add(pair("insert-list", "INSERT INTO t (select ...) is a subquery, not a column list",
+        p.add(pair("insert-list", "an INSERT INTO t (select ...) takes a subquery, not a column list",
             "insert into nexus.gc_audit (select collection from nexus.topics)",
             "insert into nexus.gc_audit (select id from nexus.topics)"));
         // S1a (confirmation review): a FOR ... LOOP header and the statement that follows it are two scopes; so are the halves of IF ... THEN ... ELSE

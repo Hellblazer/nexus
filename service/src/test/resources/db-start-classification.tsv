@@ -72,6 +72,7 @@ PciRedRemedyPlannerMeasurementTest	startDedicated	SIZED	outgrows the default tmp
 ShortPageCountMeasurementTest	startDedicated	SIZED	outgrows the default tmpfs; needs a 6g tmpfs and 10g container (220,000 chunks of 384 dimensions under an HNSW index, a trigram and a full-text index)
 PgBouncerTenantIsolationTest	newContainer	NETWORK	attaches the Postgres container to a Docker network shared with a PgBouncer container
 PlpgsqlCheckGateTest	newContainer	IMAGE	builds its own container from a different image (plpgsql_check)
+Rdr229P41PlpgsqlCheckPostStep5IntegrationTest	newContainer	IMAGE	builds its own container from a derived image: the pg_background image (the store needs the drop move's worker) plus the pinned plpgsql_check package
 DdlCountSwitchTest	newContainer	INFRA	tests the DDL counter's switch on the container factory's own output (tmpfs, server log, probe)
 DdlCountSwitchTest	startDedicated	INFRA	tests the DDL counter's switch on a dedicated container (its server log goes to Docker when the counter is off)
 DdlCountSwitchTest	startEmptyDatabase	INFRA	tests the DDL counter's switch on an empty database (the probe is installed only when the counter is on)
