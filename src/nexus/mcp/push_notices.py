@@ -9,13 +9,19 @@ caller reading ``channel._board_notification_content`` keeps working.
 """
 from __future__ import annotations
 
+import threading
+from collections.abc import Callable
+from contextvars import copy_context
+
 from nexus.db.t2.records import TupleRow
 from nexus.tuple_sender import (
     CASE_AGENT,
     CASE_NULL,
+    CASE_UNRESOLVED,
     canonical_session,
     case_word,
     sender_case,
+    sender_resolver,
 )
 
 
@@ -36,20 +42,58 @@ from nexus.tuple_sender import (
 #: live row from being referenced in the FIRST place, but a race after
 #: the reference is already in flight is still possible): the model calls
 #: `tuple_in`, gets nothing, and this text already says what that means.
-def _row_case(row: TupleRow) -> str | None:
-    """Why one pushed row is labelled (``CASE_MISMATCH``, ``CASE_NULL`` or
-    ``CASE_AGENT``), or ``None`` when it earns no label (bead nexus-ggmg7, F3
-    step 2c, JDR-002), from the row's claimed ``from`` and the engine's
-    ``sender_session`` stamp. ``None`` also for a row from an engine that never
-    sent the stamp (``sender_session_known`` False). NO LABEL IS NOT
-    VERIFICATION: any data-token holder can mint a session token for any
-    session id."""
-    from nexus.identity.board import identity_for_session  # noqa: PLC0415 -- deferred: read only for an identity-shaped from
+def _sender_lookup() -> Callable[[str], str]:
+    from nexus.identity.board import identity_for_session  # noqa: PLC0415 -- deferred for startup
 
+    def fetch(session: str, budget: float) -> object:
+        # A socket timeout alone cannot bound setup, minting and all the reads
+        # together. As in the drain, late answers cannot change the rendered label.
+        result: object = None
+
+        def read() -> None:
+            nonlocal result
+            try:
+                from nexus.db.data_token import mint_deadline  # noqa: PLC0415 -- only on a local miss
+                from nexus.identity.bind_client import IdentityClient  # noqa: PLC0415
+
+                with mint_deadline(budget):
+                    client = IdentityClient.from_config(timeout=budget)
+                    try:
+                        result = client.session(session)
+                    finally:
+                        client.close()
+            except Exception:  # noqa: BLE001 -- lookup failure leaves the warning in place
+                result = None
+
+        worker = threading.Thread(target=copy_context().run, args=(read,), daemon=True)
+        worker.start()
+        worker.join(budget)
+        return None if worker.is_alive() else result
+
+    return sender_resolver(identity_for_session, fetch)
+
+
+def _row_case(row: TupleRow, identity_of: Callable[[str], str] | None = None) -> str | None:
+    """A match suppresses the warning only. It does not authorize a request."""
     return sender_case(
         row.dims.get("from"), row.sender_session, stamp_known=row.sender_session_known,
-        identity_of=identity_for_session,
+        identity_of=identity_of or _sender_lookup(),
     )
+
+
+def _batch_labels(rows: list[TupleRow], meta: dict[str, str]) -> list[tuple[str, str, str | None]]:
+    """Identify labelled posts, setting a batch label only if it applies to every row."""
+    identity_of = _sender_lookup()
+    labels = [
+        (row.id, case, canonical_session(row.sender_session))
+        for row in rows if (case := _row_case(row, identity_of)) is not None
+    ]
+    if labels:
+        meta["labelled_tuple_ids"] = ",".join(tid for tid, _, _ in labels)
+        words = {case_word(case) for _, case, _ in labels}
+        if len(labels) == len(rows) and len(words) == 1:
+            meta["sender"] = words.pop()
+    return labels
 
 
 def _label_meta(meta: dict[str, str], row: TupleRow, case: str | None) -> None:
@@ -81,6 +125,8 @@ def _label_sentence(case: str, session: str | None) -> str:
             " Sender unattested: the engine has no session on record for the writer of this "
             "message"
         )
+    elif case == CASE_UNRESOLVED:
+        body = f" Sender unverified (binding unavailable for session {session})"
     elif case == CASE_AGENT:
         body = (
             f" Agent mail, sent under session {session}: the claimed from is an agent "
@@ -170,6 +216,7 @@ def _board_batch_notification_content(
         text += f" Sender not confirmed on {len(unverified)} of them."
         for case, lead in (
             ("mismatch", "Unverified, claimed from does not match the writing session"),
+            (CASE_UNRESOLVED, "Unverified, binding unavailable"),
             (CASE_NULL, "Unattested, the engine has no session on record for the writer"),
             (CASE_AGENT, "Agent mail, sent under a session, claimed from is an agent id"),
         ):
