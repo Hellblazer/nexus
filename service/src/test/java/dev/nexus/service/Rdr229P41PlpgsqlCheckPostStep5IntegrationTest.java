@@ -43,8 +43,8 @@ class Rdr229P41PlpgsqlCheckPostStep5IntegrationTest {
     private static PostgreSQLContainer<?> pg;
     private static Connection su;
 
-    /** The floor of plpgsql routines the analyser must have examined (see the class javadoc for owner and incident). */
-    private static final int SCANNED_FLOOR = 0;
+    /** The floor of plpgsql routines the analyser must have examined (measured 63 on chas 2026-12-13; the class javadoc names owner and incident; lowering it is Sam's call). */
+    private static final int SCANNED_FLOOR = 60;
 
     @BeforeAll
     static void boot() throws Exception {

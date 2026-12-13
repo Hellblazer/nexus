@@ -81,10 +81,10 @@ class Rdr229P41PgProcBodyCheckIntegrationTest {
 
     /** The floor of functions the scan must read (LANGUAGE sql and plpgsql): chas 2026-12-13 measured 128 of the 273 functions in the schema (the rest are extension C functions); a drop of the floor is a finding, not a number to move. */
     private static final int EXAMINED_FLOOR = 120;
-    /** The floor of dropped overloads the left-over check must find on the store before the drop. */
-    private static final int LEFT_OVER_CONTROL_FLOOR = 1;
-    /** The floor of LANGUAGE sql functions the recompile probe must re-create after step 5 (see the class javadoc for owner and incident). */
-    private static final int RECOMPILED_FLOOR = 0;
+    /** The floor of dropped overloads the left-over check must find on the store before the drop (measured 61 of the 62). */
+    private static final int LEFT_OVER_CONTROL_FLOOR = 55;
+    /** The floor of LANGUAGE sql functions the recompile probe must re-create after step 5 (measured 76; see the class javadoc for owner and incident). */
+    private static final int RECOMPILED_FLOOR = 70;
     /** The floor of readers the same scan must find on the store before the drop (measured 102 of 189 functions, 30 of them callers of a dropped function). */
     private static final int CONTROL_READERS_FLOOR = 90;
     /** The floor of statements the scan must read in all (measured 1647). */
