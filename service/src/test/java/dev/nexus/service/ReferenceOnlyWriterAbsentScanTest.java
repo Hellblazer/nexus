@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Hal Hildebrand. All rights reserved.
 // owner: engine
 // guards: nexus-z0o2p.36, RDR-223; service/src/main
-// class: A
+// class: U
 package dev.nexus.service;
 
 import static org.assertj.core.api.Assertions.assertThat;
