@@ -29,9 +29,10 @@ every write signal to any of them, each in its own tenant transaction. So an
 idle session costs Postgres k transactions a second (k is the number of
 subspaces in its wait, typically 2 to 5), and one write to a subspace that N
 sessions watch costs N x k queries. A held wait's other costs (a socket, a
-virtual thread, a park slot) are cheap; this polling is the one that loads
-the database. Today the edge long-poll pool (24) binds first, by
-construction; once the caps are raised, Postgres is the first hop doing real
+virtual thread, a park slot) are cheap, and it holds no pooled connection
+while parked (Relationship to Prior RDRs, RDR-205); this polling is its
+database cost. Before bob's 48/64 stopgap the edge long-poll pool (24) bound
+first, by construction; once the caps are raised, Postgres is the first hop doing real
 work per subscriber (analysis section 2, paraphrased in research
 267-research-4). Source: T2
 nexus/subscription-scaling-analysis-2026-12-12 (id 57239).
@@ -66,8 +67,13 @@ without fixing these and the row waits for the safety re-check.
 RDR-205's Wake section says every waiter is signalled on shutdown, so a parked
 call returns at once and a deploy gap is a retry, not a stall. The shutdown
 path signals only the single-subspace waiters; a parked `waitAny` (the call
-every session's channel uses) notices shutdown at its next 1 s tick. With a
-slow safety timer it would ride out its whole budget.
+every session's channel uses) notices shutdown at its next 1 s tick. The
+signal it does send is not remembered either: `shutdown()` (TWR:917-928)
+sets the flag and calls `condition.signalAll()` without the generation bump
+`wakeLocked` makes (TWR:324-330), so a single-subspace `rd` or `in` that
+checked the flag at its loop top (TR:1229, TR:2030) just before the signal
+parks through it. Today both are capped at 1 s; with a slow safety timer
+they would ride out the whole budget (research 267-research-6).
 
 ## Relationship to Prior RDRs
 
@@ -159,8 +165,8 @@ JDBC path.
    mailbox wait adds the announce test: it sees a row again at
    `announced_at + interval_s` while its announce count is under the max. A
    per-subscriber board wait sees a row again at its delivery stamp plus the
-   interval (never with the client's max of 1), and only for rows created
-   after the subscriber's `since` watermark (TR:1565-1567). A row is visible
+   interval (never with the client's max of 1), and, when the spec carries a
+   `since` watermark, only for rows created after it (TR:1565-1567). A row is visible
    only when every term holds at once, with one exception: `claimOnce` hands a
    claimant back a row it already holds under a live lease (TR:2108-2126).
 5. **Three nack paths make a row claimable without a signal** (Gap 3): plain nack and
@@ -175,7 +181,7 @@ JDBC path.
    through the due timer. Tests that tell a signal wake from a timer wake
    (for example `TupleRepositoryTest.java:1190-1236`) only gain margin.
 
-Recorded research (T2 `nexus_rdr/267-research-1` to `-5`):
+Recorded research (T2 `nexus_rdr/267-research-1` to `-6`):
 
 - **✅ Verified** (source search) — the write census and the discarded
   signalled set (`267-research-1`).
@@ -191,6 +197,9 @@ Recorded research (T2 `nexus_rdr/267-research-1` to `-5`):
   *Source: TupleRepository.java; gate round 1 critique*
 - **✅ Verified** (source search) — the `since` term, the same-claimant
   retake, the signal sites and the candidate selects (`267-research-5`).
+- ✅ Verified (source search): the shutdown path, `wakeLocked`, the loop-top
+  shutdown checks, the park cap and pool defaults, and `claimOnce`'s two
+  selects, quoted for the gate round 2 fixes (`267-research-6`).
   *Source: TupleRepository.java; fix check of round 1*
 
 ### Critical Assumptions
@@ -208,9 +217,10 @@ Recorded research (T2 `nexus_rdr/267-research-1` to `-5`):
   `in`, announce or board spec (a least-over-rows of a per-row greatest, and
   a join to `tuple_deliveries` for boards) costs one bounded query per spec,
   not a scan. Status: inferred, not read. `idx_tuples_claim_scan` and
-  `idx_tuples_claim_lease` cover parts; nothing indexes `available_at` or
-  `announced_at`; any index follows Step 1's EXPLAIN of these forms.
-  Method: EXPLAIN on a seeded local engine (Phase 1, Step 1).
+  `idx_tuples_claim_lease` cover parts, and `idx_tuples_subspace_scan` covers
+  the base filter; nothing indexes `available_at` or `announced_at`.
+  Method: EXPLAIN on a seeded local engine (Phase 1, Step 2), whose exit
+  rule says what happens when a form is not cheap.
 - [ ] **CA 3: a rolled-back claim leaves no lost row.** A claim or announce
   transaction that locked rows (`SKIP LOCKED`) and then rolled back sends no
   signal. Status: inferred. Method: a test that rolls back a claim under a
@@ -224,15 +234,18 @@ Keep the park loop's shape (register, query, park, repeat) and change what a
 wake does and when the timer fires:
 
 1. A wake re-queries only the specs whose subspace signalled.
-2. Each spec carries a next-due instant, from a due query in the same
-   transaction as its candidate query, using the database clock. The park
-   sleeps until the earliest due instant across specs, capped by a slow
-   safety interval (default 15 s, an engine setting), or until a signal.
+2. Each `in`, announce and board spec carries a next-due instant, from a
+   due query in the same transaction as its candidate query, using the
+   database clock (a plain `rd` or `wait` spec has none). The park sleeps
+   until the earliest due instant across specs, capped by a slow safety
+   deadline (default 15 s after the last full re-query, an engine setting),
+   or until a signal.
 3. When the timer fires, the loop re-queries the specs that are due, or all
-   of them when the safety interval fired.
+   of them when the safety deadline passed.
 4. `nack` signals the row's subspace after commit whenever it makes a row
    available or moves its retry time (Gap 3).
-5. Shutdown wakes every `MultiWaiter` as well as every group (Gap 4).
+5. Shutdown wakes every waiter so that the wake is remembered: every group
+   and every `MultiWaiter`, for `rd`, `in` and `waitAny` (Gap 4).
 
 ### Technical Design
 
@@ -240,17 +253,19 @@ wake does and when the timer fires:
 `waitAny` keeps that set and passes it to the query step, which runs
 `queryOnce` only for those specs. The waiter-token check
 (TR:1939-1949) still runs over every spec, every round: narrowing the queries
-must not narrow the fence. A spec that was never queried in this wait (the
-first round) is always queried. A timer wake returns an empty signalled set
-(TWR:504-516); it re-queries the specs that are due, never none (Step 3 builds
-the wake set and the due timer together).
+must not narrow the fence. The entry query (TR:1874) covers every spec
+before the first park. A timer wake returns an empty signalled set
+(TWR:504-516); it re-queries the specs that are due, so a timer wake never
+re-queries none (Step 3 builds the wake set and the due timer together). A
+wake caused by the remaining budget leads to the deadline's final query,
+which covers every spec.
 
 **Due instant per spec.** For each spec, a row's due instant is the earliest
 moment it satisfies the spec's whole candidate predicate: the greatest of the
 times at which each time-based term becomes true. `due_s` is the least such
 instant over the spec's matching rows (base condition: tenant, subspace,
-not consumed, not expired, the key pattern, and for a board spec the `since`
-watermark) minus the database's `now()`, or
+not consumed, not expired, the key pattern, and for a board spec with a
+`since` watermark the watermark) minus the database's `now()`, or
 null when no row can become visible without a write. The terms, read from
 the candidate queries (research 267-research-4):
 
@@ -269,8 +284,8 @@ the candidate queries (research 267-research-4):
   otherwise the delivery term comes true at the delivery's
   `announced_at + interval_s` (at once with no delivery row). The row's
   instant is the greatest of `available_at`, `lease_until` (when claimed) and
-  that delivery instant. A row created at or before the spec's `since`
-  watermark never comes due (TR:1565-1567), so a board topic with older
+  that delivery instant. When the spec carries a `since` watermark, a row
+  created at or before it never comes due (TR:1565-1567), so a board topic with older
   retained posts does not trigger the re-check below.
 
 So a row claimed under a live lease whose announce interval has passed is
@@ -283,18 +298,34 @@ that ran out of passes (TR:2246) still reports rows as due. It reads without
 `SKIP LOCKED`. If it finds a row whose instant is already past (the row
 satisfies the whole predicate now, yet the locking query returned nothing,
 because another transaction holds it, CA 3), it reports a short re-check of
-250 ms (a new constant; inferred, not measured) instead of zero. The usual
-holders (another `claimOnce`, another announce stamp) do not signal when they
-commit (research 267-research-5): after a commit the next due query reports
-the new `lease_until` or announce instant, and after a rollback the row is
-found at once, so the loop neither spins nor loses the row. The re-check
-applies only when every term, the static ones (`since`, max reached, dead)
-included, holds now.
+250 ms plus a random 0 to 250 ms (new constants; inferred, not measured)
+instead of zero; the jitter keeps waiters that woke on one signal from
+re-checking in lockstep. The usual holders (another `claimOnce`, another
+announce stamp) do not signal when they commit (research 267-research-5).
+After a claim commits, the next due query reports the new `lease_until`; after
+a row-level announce stamp it reports the new announce instant; after another
+subscriber's per-subscriber stamp the row is still due for this subscriber,
+so this waiter's next candidate query returns it; after a rollback the
+candidate query finds the row. The re-check applies only when every term,
+the static ones (`since`, max reached, dead) included, holds now.
 
-**Timer.** The `MultiWaiter` parks for
-`min(min over specs of due_s, safety_s, remaining budget)`. On a timer wake
-it re-queries the specs whose due instant has passed; on the safety wake it
-re-queries all. The same applies to a single-subspace `rd` or `in` park
+The due statement is built from the same jOOQ `Condition` objects as its
+candidate query (the base condition, `claimableMirror`, the announce and
+delivery terms), so the two predicates cannot drift apart by hand edits, the
+failure `claimableMirror`'s own comment records (TR:1382-1386). Two bounds
+hold even if they do: after 4 consecutive short re-checks of one spec that
+find no row, the spec falls back to a 1 s park for the rest of the wait and a
+park_stats counter counts the fallback; and a due statement that throws
+degrades to "due in 1 s" with a log line, so the optimisation never fails the
+wait.
+
+**Timer.** The `MultiWaiter` parks until the earliest of: the least due
+instant over specs, the safety deadline, and the end of the budget. The
+safety deadline is `safety_s` after the last full re-query of every spec (the
+entry query, then each safety round); a signal that re-queries only some
+specs does not move it, so a busy spec cannot starve the others' safety
+round. On a timer wake it re-queries the specs whose due instant has passed;
+when the safety deadline has passed it re-queries all. The same applies to a single-subspace `rd` or `in` park
 (TWR:695), which has one spec.
 
 **Nack.** After the nack transaction commits, if the row became available
@@ -302,8 +333,13 @@ re-queries all. The same applies to a single-subspace `rd` or `in` park
 signals the row's subspace, the same call `release` uses (TR:2615). A row
 that dead-letters needs no signal.
 
-**Shutdown.** The shutdown path signals every registered `MultiWaiter` as
-well as every group, so a parked `waitAny` returns the probe result at once.
+**Shutdown.** `shutdown()` sets the flag and then calls `wakeLocked` for
+every group (TWR:324-330), which bumps the generation and notifies every
+`MultiWaiter` listening on it. Both `awaitSignalOrTimer` methods check the
+flag under the lock before they await. A shutdown that lands between a
+call's loop-top check (TR:1229, TR:1888, TR:2030) and its await is then seen
+at once, and a parked `rd`, `in` or `waitAny` returns the probe result at
+once.
 
 **Unchanged.** Register before the first query; both lost-wakeup mechanisms;
 claim semantics; RLS (every query stays in `withTenant`); the HTTP routes,
@@ -317,7 +353,7 @@ the edge and the clients.
 | Due instant | candidate queries in `queryOnce` / `claimOnce` (TR) | Extend: a due query beside each, except plain `rd`/`wait`, same transaction |
 | Timer | the fixed 1 s park (TWR:508, 695) | Replace with a computed park |
 | Nack signal | `release` signals at TR:2615 | Reuse the same call from nack |
-| Shutdown wake | group signal at TWR:919-929 | Extend to `MultiWaiter`s |
+| Shutdown wake | group signal at TWR:917-928; `wakeLocked` at TWR:324-330 | Replace the bare signal with `wakeLocked` per group, plus a flag check under the lock |
 
 ### Decision Rationale
 
@@ -375,21 +411,25 @@ keep growing after this lands.
   query as its own statement, about 6k statements, about 4.3 times fewer.
 - A write wakes only the specs on that subspace.
 - A writer outside the registry (a second JVM, an overlapping deploy, hand
-  SQL) is seen within the safety interval, not within a second.
+  SQL) is seen within the safety interval of the last full re-query, not
+  within a second.
 
 ### Risks and Mitigations
 
 - **Risk**: a visibility change the census missed, or added later, signals
-  nothing and has no due time. **Mitigation**: the safety re-check bounds the
-  delay at 15 s, and the deadline's final query at 25 s. The Test Plan pins
+  nothing and has no due time. **Mitigation**: the safety round bounds the
+  delay at 15 s after the last full re-query, and the deadline's final query
+  at 25 s. The Test Plan pins
   the three unsignalled nack paths and the due-timed paths it lists (delayed
   row, lapsed lease, announce, board); a path added later is bounded only by
-  the safety interval and shows in the park_stats counter.
-- **Risk**: the due query adds cost to every round. **Mitigation**: it runs
-  only for `in`, announce and board specs, and only when the candidate query
-  returned no row; CA 2's
-  EXPLAIN decides whether a partial index on `(tenant_id, subspace,
-  available_at)` ships with it.
+  the safety interval and shows in the park_stats find counters.
+- **Risk**: the due query costs more than the candidate query it follows (it
+  is a least over rows of a per-row greatest, and a large retained board whose
+  rows are all at max must be scanned to prove none comes due).
+  **Mitigation**: it runs only for `in`, announce and board specs, and only
+  when the candidate query returned no row; Step 2's EXPLAIN and its exit
+  rule decide, per wait kind, between the plain query, an index changeset that
+  Step 2 owns, and keeping the 1 s park for that kind.
 
 ### Failure Modes
 
@@ -397,48 +437,72 @@ keep growing after this lands.
   as a lost row: the row stays in the table and the next safety round finds
   it.
 - A wrong due instant (too late) shows the same way; too early costs one
-  empty query.
-- Diagnosis: `park_stats` gains a count of rows found on safety rounds; a
-  non-zero rate names a missing signal.
+  empty query; an instant that stays in the past is bounded by the 4-re-check
+  fallback.
+- Diagnosis: `park_stats` gains counts of rows found on safety rounds and on
+  the deadline's final query, and of short re-check fallbacks; a non-zero
+  find rate names a missing signal.
 
 ## Implementation Plan
 
 ### Prerequisites
 
 - [ ] RDR-205 Wake amendment text agreed in this RDR's gate.
-- [ ] The park_stats sample during bob's 48/64 stopgap (analysis 57239,
-  section 4): `global_in_use`, `refused_global`, `max_global` every 10 s for
-  an hour, beside the edge's long-poll refusals; with pg_stat_statements
-  calls a second for the four candidate selects (plain read, row-level
-  announce, per-subscriber announce, `claimOnce`; research 267-research-5),
-  it gives k_avg and the cost this RDR removes. Sam's cloud window; read-only.
-  **Decision rule**: Step 3 starts only after this sample is read. k_avg is
-  the four selects' summed calls a second divided by `global_in_use` (every
-  parked call counts, single-subspace `rd`/`in` parks as 1, so it is a
-  mix-weighted average). If k_avg is under 1.5 (a judgement, not derived),
-  the polling Step 3 removes is too small to justify its size, and Steps 3
-  and 4 are deferred; Steps 1 and 2 (the EXPLAIN, nack signals, shutdown
-  wakes `waitAny`) fix standing defects and go ahead either way.
+- [ ] The park_stats sample, taken after Step 1 ships (analysis 57239,
+  section 4): every 10 s for an hour, `global_in_use` (W, parked calls),
+  `refused_global`, `max_global`, and Step 1's poll counter (R, the candidate
+  statements parked waits run after their entry query, each `claimOnce`
+  round counted as its two statements, TR:2115 and TR:2130), beside the
+  edge's long-poll refusals. R counts only parked polling: unparked probes,
+  entry queries and deadline queries are not in it. Sam's cloud window;
+  read-only.
+  **Decision rule**: Steps 2 to 4 start only after this sample is read.
+  k_avg is R / W. The projected polling at the target is R_t = k_avg x W_t,
+  where W_t is the global park cap bob's full raise sets (inferred, not read:
+  the analysis names a raise, not a number). Steps 2 to 4 go ahead if R_t is
+  at least 100 statements a second (a judgement, not derived: about a tenth
+  of what a 10-connection pool, `NX_POOL_SIZE` default 10 at Main.java:144,
+  serves at 1 ms a statement). Under it, Steps 2 to 4 are deferred: the RDR
+  closes with Step 1 done and Gaps 1 and 2 open, and the sample goes on the
+  deferral's bead. Step 1 goes ahead either way: the shutdown race is a
+  defect today (Gap 4); the nack signals and the counter are cheap and
+  independent of the timer change.
 
 ### Minimum Viable Validation
 
-On a local engine with 30 parked `waitAny` calls of 4 per-subscriber board
-subspaces each and no writes, the per-subscriber announce select's calls a
+Runs in Step 3. On a local engine with `NX_TUPLE_PARK_CAP_GLOBAL` at 30 or
+more (default 16, TR:108), 30 parked `waitAny` calls with distinct
+subscriber ids (an older waiter token on the same subspace and subscriber is
+superseded) of 4 per-subscriber board subspaces each, seeded with delivered
+rows at their max, a 25 s wait timeout and no writes, the per-subscriber announce select's calls a
 second fall from about 125
 (30 x 4 x 26 / 25) to under 20 (the design gives 30 x 4 x 3 / 25 = 14.4),
 and a 2 s delayed row is still picked up within 1.5 to 5.0 s.
 
 ### Phase 1: Code Implementation
 
-#### Step 1: Due-query EXPLAIN
-
-Seed a local engine with a large queue and EXPLAIN the due queries (CA 2).
-
-#### Step 2: Nack signals and shutdown wakes waitAny
+#### Step 1: Nack signals, the shutdown wake, the poll counter
 
 Nack signals the subspace when it makes a row available or moves its retry;
-shutdown wakes every `MultiWaiter`. Tests first: a parked `in` gets a nacked
-row with no timer; a parked `waitAny` returns at shutdown within 100 ms.
+`shutdown()` wakes through `wakeLocked` and both awaits check the flag under
+the lock; park_stats gains the poll counter R the Prerequisites sample reads.
+Ships in an engine cut on its own, before the sample. Tests first: a parked
+`in` gets a nacked row with no timer (counted through `setTestOnlySignalHook`,
+TR:205-225); a parked `rd`, `in` and `waitAny` each return at shutdown within
+100 ms; and a race test that runs `shutdown()` from `testOnlyAtParkLoopTop`
+(TR:317, run at TR:1225 and TR:1884), after the loop-top check, and asserts
+the call returns at once instead of after its park.
+
+#### Step 2: Due-query EXPLAIN and its exit rule
+
+Only past the Prerequisites decision rule. Seed a local engine with the
+largest queue and board the sample shows (at least 100k rows per subspace,
+and a retained board whose rows are all at max) and EXPLAIN each due form
+(CA 2). Exit rule, per wait kind: a form that reads under 1 ms and touches
+no more rows than its candidate query ships as written; one that needs an
+index ships with a Liquibase changeset this step owns (a concurrent index
+build, tested on the seeded engine); one that neither meets that nor gains
+from an index keeps the 1 s park for that kind, recorded in this RDR.
 
 #### Step 3: Re-query only signalled specs, with due instants and the computed park
 
@@ -449,31 +513,35 @@ the same to single-subspace `rd`/`in`. Update the two timer tests;
 `TupleDelayedVisibilityTest` must pass unchanged. Tests first: a write to one
 of four subspaces runs one query (counted by a query counter this step adds
 for tests; inferred that none exists today), the rolled-back claim (CA 3),
-the out-of-passes claim, and the announce and board scenarios in the Test
-Plan.
+the out-of-passes claim, the announce and board scenarios in the Test Plan,
+and the MVV.
 
-#### Step 4: park_stats counter and the RDR-205 amendment
+#### Step 4: park_stats find counters and the RDR-205 amendment
 
-Add the safety-round find counter; amend RDR-205's Wake section to this
+Add the counters of rows found on safety rounds and on the deadline's final
+query, and of short re-check fallbacks; amend RDR-205's Wake section to this
 design.
 
 ### Phase 2: Operational Activation
 
 #### Activation Step 1: Ride a later engine cut
 
-Ships in an engine cut after the next one (Sam's cut). After deploy, read
-park_stats and pg_stat_statements in an announced window: the delivery
-candidate selects' calls a second per parked wait should fall about
-8.7-fold, and the safety-round find counter should stay near zero
-(`AspectQueueDrain` signals once after its loop, so a few finds during a
-drain are expected).
+Step 1 ships in an engine cut after the next one (Sam's cut); the sample is
+taken after it. If the decision rule lets Steps 2 to 4 go ahead, they ship in
+a later cut, and after that deploy park_stats is read in an announced
+window: for idle waits the poll counter R per parked wait should fall about
+8.7-fold, and the find counters should stay near zero. `AspectQueueDrain`
+signals once per batch (AspectQueueDrain.java:318), so a find during a drain
+names a row committed before its batch's signal. If Steps 2 to 4 are
+deferred, this step ends after the sample.
 
 ### Day 2 Operations
 
 | Resource | List | Info | Verify | Remove/Revoke | Backup/Restore | In scope? |
 | --- | --- | --- | --- | --- | --- | --- |
 | `NX_TUPLE_SAFETY_RECHECK_SECONDS` setting | engine config | park_stats | MVV test | unset = default 15 s | n/a | Yes |
-| safety-round find counter | park_stats | park_stats | Activation Step 1 | n/a | n/a | Yes |
+| poll counter R | park_stats | park_stats | Prerequisites sample | n/a | n/a | Yes |
+| safety and deadline find counters, re-check fallback counter | park_stats | park_stats | Activation Step 1 (if Steps 2 to 4 ship) | n/a | n/a | Yes |
 
 ### New Dependencies
 
@@ -508,7 +576,21 @@ None.
 - **Scenario**: a claim whose lease lapses (5 s) under a parked `in` of
   another claimant. **Verify**: delivered at about the lease end, not at the
   safety round.
-- **Scenario**: shutdown with a parked `waitAny`. **Verify**: returns within
+- **Scenario**: a mailbox row already at its max announce count, a dead row,
+  and a row-level mailbox row past `announced_at + interval_s` with count
+  under max, each under a parked announce-mode `waitAny`. **Verify**: no
+  250 ms re-query for the first two; the third is announced again at about
+  its interval.
+- **Scenario**: a row locked by a held transaction for 3 s under a parked
+  `in`. **Verify**: at most 4 short re-checks, then the 1 s fallback, and the
+  fallback counter rises.
+- **Scenario**: a due statement that throws (test hook). **Verify**: the wait
+  continues on a 1 s park and logs once.
+- **Scenario**: a write signal on one busy spec every 5 s for 40 s under a
+  `waitAny` whose other spec gets a hand-SQL row. **Verify**: the row is found
+  by the safety round about 15 s after the entry query, not at the deadline.
+- **Scenario**: shutdown with a parked `rd`, `in` and `waitAny`, and the race
+  (shutdown after the loop-top check). **Verify**: each returns within
   100 ms.
 - **Scenario**: a row inserted by hand SQL (no signal). **Verify**: delivered
   by the safety round, and the counter rises.
@@ -519,15 +601,16 @@ None.
 
 Engine unit and integration tests against the local PG (Testcontainers), as
 the existing tuple tests run. No mocks of the registry: the tests park real
-waits and count queries with the counter Step 3 adds.
+waits and count queries with the counters Steps 1 and 3 add.
 
 ### Performance Expectations
 
 Inferred, not measured: an idle 25 s wait with k specs costs 3k
 transactions instead of about 26k, about 8.7 times fewer (about 6k
-statements with the due query); a write to a subspace N
-waits watch costs N queries instead of N x k. The MVV and Activation Step 1
-measure it.
+statements at most with the due query); a write to a subspace N waits watch
+costs N queries instead of N x k (plus a due statement where the signalled
+spec finds no row). The MVV and Activation Step 1 measure it, if Steps 2 to 4
+ship.
 
 ## Finalization Gate
 
@@ -539,22 +622,27 @@ text. It also brings the code back to a sentence of Wake that the code does
 not meet today ("On shutdown every waiter is signalled", Gap 4). The
 per-wait-kind due sources and the 250 ms re-check are defined in Technical
 Design (the 250 ms value also appears in the Test Plan); the 15 s safety
-interval is also repeated in Approach, Risks and Day 2, all with the same
-value.
+interval is stated in Approach, Risks, Test Plan and Day 2, all with the same
+value, and the figures derived from it (3k, 8.7, 6k, 4.3 in Decision
+Rationale, Consequences and Performance Expectations; 14.4 in the MVV; the
+8.7-fold in Activation) hold only at 15 s.
 
 ### Assumption Verification
 
-CA 1 verified by the census; CA 2 and CA 3 verified in Phase 1, Steps 1 and 3.
+CA 1 verified by the census; CA 2 and CA 3 verified in Phase 1, Steps 2 and
+3, if the decision rule lets them run; otherwise both stay unverified and
+nothing depends on them.
 
 #### API Verification
 
 | API Call | Library | Verification |
 | --- | --- | --- |
-| `Condition.awaitNanos` | JDK | existing use in TWR |
+| `Condition.await(long, TimeUnit)` | JDK | existing use in TWR (TWR:508, 695) |
 
 ### Scope Verification
 
-The MVV is in scope and runs in Phase 1.
+The MVV is in scope and runs in Step 3; if the decision rule defers Steps 2
+to 4, it is deferred with them.
 
 ### Cross-Cutting Concerns
 
@@ -565,14 +653,15 @@ The MVV is in scope and runs in Phase 1.
   interval (Consequences).
 - **IDE compatibility**: none.
 - **Incremental adoption**: the safety interval is a setting; setting it to 1
-  restores today's timing.
+  restores today's timing, though not today's cost (the due statements still
+  run).
 - **Secret/credential lifecycle**: none.
 - **Memory management**: one `due` field per spec.
 
 ### Proportionality
 
 Engine-only, about 400 to 800 lines with tests (analysis 57239); four steps,
-one code phase and one activation phase, Steps 3 and 4 started only past the
+one code phase and one activation phase, Steps 2 to 4 started only past the
 Prerequisites decision rule. The size matches the gain: it is the change that lets the park
 caps rise without the database cost rising with them.
 
