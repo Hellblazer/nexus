@@ -174,9 +174,34 @@ class Rdr229BodyScanTest {
         p.add(pair("function-call", "a name with a surviving overload: only a call with the dropped overload's argument count is a call of it",
             "perform nexus.taxonomy_ann_query_384(v_emb, p_c, false, 10, p_m, p_t)",
             "perform nexus.taxonomy_ann_query_384(v_emb, p_c, false, 10, p_m, p_t, p_id); perform nexus.taxonomy_ann_query_384(f(a, b), g(c))"));
+        p.add(pair("function-call", "an ARRAY[...] or a subscript[...] argument has commas that are not argument separators (F5)",
+            "perform nexus.taxonomy_ann_query_384(v_emb, p_c, false, 10, p_m, array[1, 2]); perform nexus.taxonomy_ann_query_384(v_emb, p_c, false, 10, p_m, v[1, 2])",
+            "perform nexus.taxonomy_ann_query_384(v_emb, p_c, false, 10, p_m, p_t, array[1, 2]); perform nexus.taxonomy_ann_query_384(v_emb, p_c, false, 10, p_m, p_t, v[1, 2])"));
         p.add(pair("holder", "a bare name in a statement that also names a table that still has the column resolves there",
             "select collection from nexus.chunks c where c.chash = x",
             "select collection from nexus.chunks c join nexus.live_chunks l on l.chash = c.chash"));
+        // S1 (review r1): the exemption is the tables of the FROM/JOIN/USING of the scope that reads the column, never an INSERT or UPDATE target, never a table named in another subquery
+        p.add(pair("holder", "an INSERT target that still has the column is not a holder of what the SELECT reads from chunks (the gc_audit writers' shape)",
+            "insert into nexus.gc_audit (tenant_id, collection) select 1, collection from nexus.chunks",
+            "insert into nexus.gc_audit (tenant_id, collection) select 1, collection from nexus.live_chunks l where exists (select 1 from nexus.chunks c where c.chash = l.chash)"));
+        p.add(pair("holder", "a holder named only in a subquery does not resolve the column read by the outer statement",
+            "delete from nexus.chunks where collection = p and exists (select 1 from nexus.live_chunks l where l.chash = chash)",
+            "delete from nexus.chunks c where exists (select 1 from nexus.live_chunks where collection = p and chash = c.chash)"));
+        p.add(pair("holder", "a holder in the other branch of a UNION does not resolve the column read in this branch",
+            "select collection from nexus.chunks union select collection from nexus.gc_audit",
+            "select c.chash from nexus.chunks c union select collection from nexus.gc_audit"));
+        p.add(pair("holder", "the join form: chunks and the holder in one FROM",
+            "select collection from nexus.chunks c where exists (select 1 from nexus.gc_audit g where g.chash = c.chash)",
+            "select collection from nexus.chunks c, nexus.gc_audit g where g.chash = c.chash"));
+        p.add(pair("composite", "a variable declared of the table's composite type is a row of it",
+            "declare r nexus.topics; begin r := (select t from nexus.topics t limit 1); return r.collection; end",
+            "declare r nexus.gc_audit; begin r := (select g from nexus.gc_audit g limit 1); return r.collection; end"));
+        p.add(pair("quoted", "a capitalised quoted alias is an alias of the table",
+            "select 1 from nexus.topics \"Tp\" where \"Tp\".collection = 1",
+            "select 1 from nexus.topics \"Tp\" where \"Tp\".id = 1 and \"Collection\" = 2"));
+        p.add(pair("insert-list", "INSERT INTO t (select ...) is a subquery, not a column list",
+            "insert into nexus.gc_audit (select collection from nexus.topics)",
+            "insert into nexus.gc_audit (select id from nexus.topics)"));
         p.add(pair("assign", "an output alias, a named argument and an assignment target are not reads",
             "select collection as x from nexus.topics t",
             "select c.name as collection from nexus.topics t join nexus.catalog_collections c on c.collection_id = t.collection_id"));
