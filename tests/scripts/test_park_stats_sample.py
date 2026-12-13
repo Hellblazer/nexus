@@ -112,7 +112,7 @@ def _scenario() -> list[Any]:
         httpx.ConnectError("edge went away"),
         _stats(6, rg=3, rc=1, bcap=2, R_polls=250),
         _stats(4, rg=3, rc=1, bcap=2, R_polls=300),
-        _stats(4, rg=4, rc=2, bcap=5, max_global=10, R_polls=400),
+        _stats(4, rg=4, rc=2, bcap=5, R_polls=400),
     ]
 
 
@@ -269,7 +269,11 @@ class TestSampleLines:
         lines = [json.loads(line) for line in out.read_text().splitlines()]
         assert len(lines) == 3 and "summary" in lines[-1]
         assert summary["interrupted"] is True and summary["samples_ok"] == 2
-        assert summary["w"] == {"mean": 1.5, "p95": 2, "max": 2}
+        assert (summary["w"]["mean"], summary["w"]["p95"], summary["w"]["max"]) == (
+            1.5,
+            2,
+            2,
+        )
 
 
 class TestSummary:
@@ -278,8 +282,18 @@ class TestSummary:
         assert s["interrupted"] is False
         assert s["elapsed_s"] == 50.0
         # W over the five ok samples: 2, 4, 6, 4, 4. p95 is the nearest rank: ceil(.95 * 5) = 5th of the sorted five.
-        assert s["w"] == {"mean": 4.0, "p95": 6, "max": 6}
-        assert s["max_global"] == {"first": 8, "last": 10}
+        assert (s["w"]["mean"], s["w"]["p95"], s["w"]["max"], s["w"]["n"]) == (
+            4.0,
+            6,
+            6,
+            5,
+        )
+        assert s["max_global"] == {"first": 8, "last": 8}
+        assert s["warnings"] == [] and s["delta_resets"] == {
+            "refused_global": 0,
+            "refused_claimant": 0,
+            "board_read_park_cap": 0,
+        }
         assert s["deltas"] == {
             "refused_global": 4,
             "refused_claimant": 2,
@@ -388,6 +402,180 @@ class TestSummary:
         assert s["unknown_fields"] == ["extra_one"]
 
 
+class TestOneProcessAssumption:
+    """park_stats is per engine process (TupleRepository). A restart or several replicas behind the edge break the
+    counters; the summary must say so and withhold the verdict rather than project a wrong rate."""
+
+    def test_two_alternating_replicas_get_a_warning_and_no_verdict(
+        self, tmp_path: Path
+    ) -> None:
+        # True k is 10: each replica holds W=5 and polls 50 a second. Replica B's counter started far higher.
+        a = [_stats(5, R_polls=1000 + 500 * i) for i in range(0, 6, 2)]
+        b = [_stats(5, R_polls=900_000 + 500 * i) for i in range(1, 6, 2)]
+        responses = [x for pair in zip(a, b) for x in pair]
+        _, s, _ = _run(responses, tmp_path, r_field="R_polls", target_cap=100)
+        assert s["r_resets"] > 0
+        assert any("R_polls" in w and "fell" in w for w in s["warnings"]), s["warnings"]
+        assert s["k_avg"] is None and s["r_t"] is None and s["rule_passes"] is None
+        assert s["verdict_withheld"], "the reason is stated"
+
+    def test_a_restart_gives_a_non_negative_reset_aware_refusal_delta_and_a_count(
+        self, tmp_path: Path
+    ) -> None:
+        # refused_global 5 -> 9 (+4), restart, 2 (+2 from zero), 4 (+2): 8, one reset.
+        # refused_claimant rises without a reset: 1 -> 3.
+        responses = [
+            _stats(1, rg=5, rc=1),
+            _stats(1, rg=9, rc=2),
+            _stats(1, rg=2, rc=3),
+            _stats(1, rg=4, rc=3),
+        ]
+        _, s, _ = _run(responses, tmp_path)
+        assert s["deltas"]["refused_global"] == 8
+        assert s["delta_resets"] == {
+            "refused_global": 1,
+            "refused_claimant": 0,
+            "board_read_park_cap": 0,
+        }
+        assert s["deltas"]["refused_claimant"] == 2
+        assert any("refused_global" in w and "fell" in w for w in s["warnings"])
+
+    def test_warnings_are_computed_without_an_r_field_and_a_restart_withholds_a_stated_verdict(
+        self, tmp_path: Path
+    ) -> None:
+        _, s, _ = _run([_stats(2, bcap=7), _stats(2, bcap=1)], tmp_path)
+        assert any("board_read_park_cap" in w for w in s["warnings"])
+        assert "verdict_withheld" not in s, "no r_field, no verdict to withhold"
+        second = tmp_path / "second"
+        second.mkdir()
+        _, s2, _ = _run(
+            [_stats(2, R_polls=10, bcap=7), _stats(2, R_polls=20, bcap=1)],
+            second,
+            r_field="R_polls",
+            target_cap=100,
+        )
+        assert s2["rule_passes"] is None and s2["k_avg"] is None and s2["r_t"] is None
+        assert "board_read_park_cap" in s2["verdict_withheld"]
+
+    def test_a_changing_max_global_or_max_per_claimant_is_a_warning_and_withholds(
+        self, tmp_path: Path
+    ) -> None:
+        responses = [
+            _stats(5, R_polls=1000),
+            _stats(5, R_polls=1500, max_global=16),
+            _stats(5, R_polls=2000),
+        ]
+        _, s, _ = _run(responses, tmp_path, r_field="R_polls", target_cap=100)
+        assert any("max_global" in w and "more than one" in w for w in s["warnings"])
+        assert s["max_global"] == {"first": 8, "last": 8}
+        assert s["rule_passes"] is None and s["verdict_withheld"]
+
+    def test_max_per_claimant_changing_is_a_warning(self, tmp_path: Path) -> None:
+        a, b = _stats(1), _stats(1)
+        b["max_per_claimant"] = 2
+        _, s, _ = _run([a, b], tmp_path)
+        assert any("max_per_claimant" in w for w in s["warnings"])
+
+    def test_one_engine_process_has_no_warning_and_a_verdict(
+        self, tmp_path: Path
+    ) -> None:
+        _, s, _ = _run(_const(5, 100), tmp_path, r_field="R_polls", target_cap=50)
+        assert s["warnings"] == [] and "verdict_withheld" not in s
+        assert s["rule_passes"] is True
+
+    def test_target_cap_without_r_field_is_a_warning(self, tmp_path: Path) -> None:
+        _, s, _ = _run(_const(5, 100), tmp_path, target_cap=50)
+        assert any("--target-cap" in w and "--r-field" in w for w in s["warnings"])
+
+
+class TestSummaryExtras:
+    def test_p95_is_the_nearest_rank_and_below_max(self, tmp_path: Path) -> None:
+        _, s, _ = _run([_stats(w) for w in range(1, 21)], tmp_path)
+        assert s["w"]["p95"] == 19 and s["w"]["max"] == 20 and s["w"]["n"] == 20
+
+    def test_k_avg_uses_the_w_of_the_samples_that_carry_the_counter(
+        self, tmp_path: Path
+    ) -> None:
+        # t=0..20: W=2, no counter. t=30..50: W=10, counter 0, 100, 200 (10/s over 20 s). k = 10 / 10 = 1.0.
+        # Over the whole window the mean W is 6, which would have given 1.666667.
+        responses = [_stats(2), _stats(2), _stats(2)] + [
+            _stats(10, R_polls=v) for v in (0, 100, 200)
+        ]
+        _, s, _ = _run(responses, tmp_path, r_field="R_polls")
+        assert s["k_avg"] == 1.0 and s["r_rate_per_s"] == 10.0
+        assert (s["r_n"], s["r_span_s"], s["r_w_mean"]) == (3, 20.0, 10.0)
+        assert (s["w"]["n"], s["w"]["span_s"], s["w"]["mean"]) == (6, 50.0, 6.0)
+
+    def test_w_halves_at_max_fraction_and_max_gap(self, tmp_path: Path) -> None:
+        responses = [
+            _stats(0),
+            _stats(2),
+            _stats(8),
+            _stats(8),
+            httpx.ReadTimeout("x"),
+            _stats(4),
+        ]
+        _, s, _ = _run(responses, tmp_path)
+        # ok samples at t=0, 10, 20, 30, 50: W = 0, 2, 8, 8, 4; halves split at n // 2 = 2.
+        assert s["w"]["mean_first_half"] == 1.0
+        assert s["w"]["mean_second_half"] == pytest.approx(20 / 3)
+        assert s["at_max_global_fraction"] == pytest.approx(2 / 5)
+        assert s["max_gap_s"] == 20.0
+
+    def test_a_single_ok_sample_has_no_second_half_and_no_gap(
+        self, tmp_path: Path
+    ) -> None:
+        _, s, _ = _run([_stats(3)], tmp_path)
+        assert s["w"]["mean_first_half"] is None and s["w"]["mean_second_half"] == 3.0
+        assert s["max_gap_s"] is None
+
+    def test_what_was_not_measured_and_the_route_mix_are_stated_in_every_summary(
+        self, tmp_path: Path
+    ) -> None:
+        _, s, _ = _run([_stats(1)], tmp_path)
+        assert s["not_measured"] == ["edge long-poll refusals"]
+        assert (
+            "blocking rd" in s["note"]
+            and "8ce93db1e2" in s["note"]
+            and "rollout" in s["note"]
+        )
+        empty = tmp_path / "empty"
+        empty.mkdir()
+        _, s2, _ = _run([httpx.ReadTimeout("x")], empty)
+        assert (
+            s2["not_measured"] == ["edge long-poll refusals"]
+            and s2["note"] == s["note"]
+        )
+
+
+class TestSlowGet:
+    def test_a_slow_get_skips_the_missed_slots_instead_of_catching_up_back_to_back(
+        self, tmp_path: Path
+    ) -> None:
+        fake = FakeTime()
+        calls = 0
+
+        def fetch() -> dict[str, Any]:
+            nonlocal calls
+            calls += 1
+            if calls == 2:
+                fake.t += 25.0  # the sample due at 10 s takes 25 s; slots 20 and 30 are missed
+            return _stats(1)
+
+        out = tmp_path / "o.jsonl"
+        ps.run(
+            fetch,
+            out=out,
+            interval=10.0,
+            duration=70.0,
+            clock=fake.clock,
+            now=fake.now,
+            sleep=fake.sleep,
+        )
+        lines = [json.loads(line) for line in out.read_text().splitlines()]
+        assert [ln["elapsed_s"] for ln in lines[:-1]] == [0.0, 10.0, 40.0, 50.0, 60.0]
+
+
 class _FakeStore:
     def __init__(self) -> None:
         self.calls: list[tuple[Any, ...]] = []
@@ -449,6 +637,28 @@ class TestMain:
             None,
             None,
         )
+
+    def test_an_existing_out_file_is_refused_with_exit_2_and_nothing_is_written(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        out = tmp_path / "old.jsonl"
+        out.write_text("keep me\n")
+
+        def never() -> dict[str, Any]:
+            raise AssertionError("no GET before the file is accepted")
+
+        assert ps.main(["--out", str(out)], fetch=never) == 2
+        assert out.read_text() == "keep me\n"
+        captured = capsys.readouterr()
+        assert captured.out == "" and "already exists" in captured.err
+
+    def test_help_states_the_one_process_assumption(
+        self, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        with pytest.raises(SystemExit) as exc:
+            ps.parse_args(["--help"])
+        assert exc.value.code == 0
+        assert "one engine process" in capsys.readouterr().out
 
     def test_a_non_positive_interval_is_refused(self) -> None:
         with pytest.raises(SystemExit):
