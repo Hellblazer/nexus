@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (c) 2026 Hal Hildebrand. All rights reserved.
 """Notification text for the channel waiter and `nx tuple wait` (RDR-211, RDR-213, RDR-233).
 
 The fixed, identifier-only templates a mailbox row or board post sends, and the
