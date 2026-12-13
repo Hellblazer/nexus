@@ -28,12 +28,12 @@ candidate query for every subspace in the wait once a second, and again on
 every write signal to any of them, each in its own tenant transaction. So an
 idle session costs Postgres k transactions a second (k is the number of
 subspaces in its wait, typically 2 to 5), and one write to a subspace that N
-sessions watch costs N x k queries. That per-subscriber polling is the one
-cost in a held wait that is not a socket or a virtual thread. Today the
-park caps (edge long-poll pool 24, engine park cap 32) bind first, by
-construction; once they are raised, this polling is the first cost that grows
-with every subscriber (analysis section 2: "the first hop that does real work
-per subscriber is Postgres"). Source: T2
+sessions watch costs N x k queries. A held wait's other costs (a socket, a
+virtual thread, a park slot) are cheap; this polling is the one that loads
+the database. Today the edge long-poll pool (24) binds first, by
+construction; once the caps are raised, Postgres is the first hop doing real
+work per subscriber (analysis section 2, paraphrased in research
+267-research-4). Source: T2
 nexus/subscription-scaling-analysis-2026-12-12 (id 57239).
 
 ### Enumerated gaps to close
@@ -151,15 +151,18 @@ JDBC path.
    that waits for delayed rows, so it is in scope.
 4. **Wait kinds differ in what time can do.** A plain `rd` or plain `wait`
    spec sees only rows that arrive through a signalled write: it needs no due
-   timer at all. Every other kind applies the claimable test
-   (`claimableMirror`, TR:1382-1386: not dead, no live lease, `available_at`
-   passed), so each can see a row come due at `available_at` (a delayed `out`
+   timer at all. Every other kind applies the claimable test (not dead, no
+   live lease, `available_at` passed: `claimableMirror` at TR:1382-1386 in the
+   two announce queries, the same three terms inline in `claimOnce` at
+   TR:2128-2144), so each can see a row come due at `available_at` (a delayed `out`
    or a nack's retry) and at `lease_until` (a lapsed claim). An announce-mode
    mailbox wait adds the announce test: it sees a row again at
    `announced_at + interval_s` while its announce count is under the max. A
    per-subscriber board wait sees a row again at its delivery stamp plus the
-   interval (never with the client's max of 1). A row is visible only when
-   every term holds at once.
+   interval (never with the client's max of 1), and only for rows created
+   after the subscriber's `since` watermark (TR:1565-1567). A row is visible
+   only when every term holds at once, with one exception: `claimOnce` hands a
+   claimant back a row it already holds under a live lease (TR:2108-2126).
 5. **Three nack paths signal nothing** (Gap 3): plain nack and
    nack with `retry_after_s` (TR:2789), and the dead nack on a row replaced
    while claimed (TR:2806-2826).
@@ -172,7 +175,7 @@ JDBC path.
    through the due timer. Tests that tell a signal wake from a timer wake
    (for example `TupleRepositoryTest.java:1190-1236`) only gain margin.
 
-Recorded research (T2 `nexus_rdr/267-research-1` to `-3`):
+Recorded research (T2 `nexus_rdr/267-research-1` to `-5`):
 
 - **✅ Verified** (source search) — the write census and the discarded
   signalled set (`267-research-1`).
@@ -183,20 +186,31 @@ Recorded research (T2 `nexus_rdr/267-research-1` to `-3`):
 - **❓ Assumed** (docs only) — CA 2 and CA 3: the due query's cost and the
   rolled-back claim (`267-research-3`), verified in Phase 1.
   *Source: inferred from the same record, Q3 and risks 4-5*
+- **✅ Verified** (source search) — the claimable, announce and delivery
+  predicates and the cost arithmetic (`267-research-4`).
+  *Source: TupleRepository.java; gate round 1 critique*
+- **✅ Verified** (source search) — the `since` term, the same-claimant
+  retake, the signal sites and the candidate selects (`267-research-5`).
+  *Source: TupleRepository.java; fix check of round 1*
 
 ### Critical Assumptions
 
 - [ ] **CA 1: one writer path.** Every write that changes visibility goes
   through this JVM's `TupleRepository`, so after the nack fix every visibility
-  change either signals or has a due time. Status: verified for develop by the
+  change either signals or has a due time, except the same-claimant retake
+  (TR:2108-2126): a parked `in` whose own claimant took a row through a
+  concurrent call sees it at the safety round, an accepted case of the
+  bound. Status: verified for develop by the
   census (57289); a second JVM, an overlapping deploy or hand SQL breaks it,
   and the safety re-check then bounds the delay.
   Method: source search (census counts above).
 - [ ] **CA 2: a due query is cheap.** Computing the next due instant for an
-  `in` or announce spec costs one indexed query per spec, not a scan.
-  Status: inferred, not read. `idx_tuples_claim_scan` and
+  `in`, announce or board spec (a least-over-rows of a per-row greatest, and
+  a join to `tuple_deliveries` for boards) costs one bounded query per spec,
+  not a scan. Status: inferred, not read. `idx_tuples_claim_scan` and
   `idx_tuples_claim_lease` cover parts; nothing indexes `available_at` or
-  `announced_at`. Method: EXPLAIN on a seeded local engine (Phase 1, Step 1).
+  `announced_at`; any index follows Step 1's EXPLAIN of these forms.
+  Method: EXPLAIN on a seeded local engine (Phase 1, Step 1).
 - [ ] **CA 3: a rolled-back claim leaves no lost row.** A claim or announce
   transaction that locked rows (`SKIP LOCKED`) and then rolled back sends no
   signal. Status: inferred. Method: a test that rolls back a claim under a
@@ -235,7 +249,8 @@ the wake set and the due timer together).
 moment it satisfies the spec's whole candidate predicate: the greatest of the
 times at which each time-based term becomes true. `due_s` is the least such
 instant over the spec's matching rows (base condition: tenant, subspace,
-not consumed, not expired, the key pattern) minus the database's `now()`, or
+not consumed, not expired, the key pattern, and for a board spec the `since`
+watermark) minus the database's `now()`, or
 null when no row can become visible without a write. The terms, read from
 the candidate queries (research 267-research-4):
 
@@ -254,10 +269,12 @@ the candidate queries (research 267-research-4):
   otherwise the delivery term comes true at the delivery's
   `announced_at + interval_s` (at once with no delivery row). The row's
   instant is the greatest of `available_at`, `lease_until` (when claimed) and
-  that delivery instant.
+  that delivery instant. A row created at or before the spec's `since`
+  watermark never comes due (TR:1565-1567), so a board topic with older
+  retained posts does not trigger the re-check below.
 
-So a claimed row whose announce interval has passed is due at its
-`lease_until`, never now, and a delayed row that was never announced is due
+So a row claimed under a live lease whose announce interval has passed is
+due at its `lease_until`, not now, and a delayed row that was never announced is due
 at its `available_at`.
 
 The due query is a separate statement in the same transaction, run after the
@@ -266,9 +283,13 @@ that ran out of passes (TR:2246) still reports rows as due. It reads without
 `SKIP LOCKED`. If it finds a row whose instant is already past (the row
 satisfies the whole predicate now, yet the locking query returned nothing,
 because another transaction holds it, CA 3), it reports a short re-check of
-250 ms (a new constant; inferred, not measured) instead of zero: a holder that
-commits signals, and a holder that rolls back is caught by the re-check, so
-the loop neither spins nor loses the row.
+250 ms (a new constant; inferred, not measured) instead of zero. The usual
+holders (another `claimOnce`, another announce stamp) do not signal when they
+commit (research 267-research-5): after a commit the next due query reports
+the new `lease_until` or announce instant, and after a rollback the row is
+found at once, so the loop neither spins nor loses the row. The re-check
+applies only when every term, the static ones (`since`, max reached, dead)
+included, holds now.
 
 **Timer.** The `MultiWaiter` parks for
 `min(min over specs of due_s, safety_s, remaining budget)`. On a timer wake
