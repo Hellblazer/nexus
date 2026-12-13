@@ -4553,8 +4553,7 @@ its acceptance is that test green plus the census pin it lowers.
   source id. `GET /v1/status` carries a `p41` object under `rdr229_completion`, and `nx doctor` an `RDR-229 P4.1`
   row that says how many changesets waiting on the drop move have not applied and
   whether one restart can apply them.
-  Test, run after P4.1's last changeset (the target; what ships reports and
-  fails on nothing, see the end of this paragraph): P4.1 creates one drop
+  Test, run after P4.1's last changeset: P4.1 creates one drop
   list, a list of table-qualified columns that its changesets, its drop
   move's `on_complete` and this test read. The test reads the body (`prosrc`) of every function in
   schema `nexus` from `pg_proc` and fails when a body references a column
@@ -4565,13 +4564,21 @@ its acceptance is that test green plus the census pin it lowers.
   records the label at the time of the event. `superseded_by` is on the
   list only once the registry changeset has run. The test also fails
   unless every function of the dispositions tsv outside its `name-kept`
-  and `no-caller` rows was examined (linda 2026-11-23 and 2026-11-24; T2
-  `229-research-322`, `229-research-323`, `229-research-325`). The test ships in
-  report mode (Sam, 2026-12-10, ask `rdr229-pgproc-test-criterion`):
-  `Rdr229P41Step4FullWalkIntegrationTest` scans `pg_proc` with `REPORT_MODE`
-  true (house rule h), prints what it finds against the readers dispositioned in
-  `p41-step4-function-readers.tsv`, and fails on neither a new nor a stale row.
-  The failing body check described above is Phase H's work (c2adfeb96d).
+  and `no-caller` rows was examined, or is asserted absent when P4.1 drops
+  it (linda 2026-11-23 and 2026-11-24; T2 `229-research-322`,
+  `229-research-323`, `229-research-325`; the absent case per Sam,
+  2026-12-13, ask `rdr229-p41-examined-rule`, option 1). Of the 57 such
+  functions, 50 survive step 5 and are examined; the 7 dropped at step 2
+  (the three `*_name_from_chunk` and the four chunk-family
+  `*_name_from_id`) are asserted absent. The check is
+  `Rdr229P41PgProcBodyCheckIntegrationTest`, on a store where step 5 has
+  applied, over the scan in `Rdr229BodyScan`; it fails, with no report
+  mode. On the same store the recompile probe of every `LANGUAGE sql`
+  body must find no failure, and `plpgsql_check` must find no error
+  outside its allowance (`Rdr229P41PlpgsqlCheckPostStep5IntegrationTest`).
+  The step-4 scan `Rdr229P41Step4FullWalkIntegrationTest` stays in report
+  mode (Sam, 2026-12-10, ask `rdr229-pgproc-test-criterion`); it covers
+  the store before step 5.
   UNIQUE `(tenant_id,
   collection_id, embedding_model)` stays: the RDR-225 composite depends on
   it, and PostgreSQL drops such a constraint only with CASCADE (item 6; T2
@@ -5367,3 +5374,4 @@ large, and moved under a ratchet.
 - 2026-12-10: P4.1's wording matches the shipped changesets (grant 3, nexus-p2m1x.35; reviewed code on develop 4b40cf3c78, released as engine-service-v0.1.209; T2 `nexus/rdr229-p41-wording-amendment-2026-12-10`). The P4.1 step now says what `vectors-088` to `vectors-096` do: the id CHECKs and name-from-id triggers that prepare the drop, the registration conditions and the arm row, the drop move's order (survivors, views, child keys, triggers, the four chunk-family columns, the keys), `nexus.chunks` keeping its id UNIQUE with no primary key (Sam, ask `rdr229-p41-g7-method`, option 1), the eleven per-table changesets and where the centroids' primary key lands, the registry changeset's order and 44 function drops, the name-lookup functions changeset, the label reuse guard (Sam, ask `p41-label-reuse-scope`, option 3), the `retired_no_successor` wire marker, `reembed_jobs.source_label`, and the one hold left, `NamePathRetired.PRESENT`. Row 23's wait now covers P4.1's drop move, a fresh install applies P4.1's changesets in its second boot, and item 10 states the effect on a backup taken before P3.1. One test line changed: the label-reuse Test now names the shared-tuple clause and its test class, narrowed under Sam's ruling `p41-label-reuse-scope` (option 3). The `pg_proc` body test and the drop list stay as written, ahead of Phase H.
 - 2026-12-10: the P4.1 pg_proc body test is stated as shipped, in report mode, with the failing check left to Phase H (Sam, option 1 on ask `rdr229-pgproc-test-criterion`; nexus-p2m1x.35).
 - 2026-12-10: `vectors-090`'s lock bound and an operator note against a hand-run `CREATE INDEX CONCURRENTLY` during an upgrade (Sam, option 1 on ask `p2m1x-35-1-fork`; nexus-p2m1x.35.1).
+- 2026-12-13: the P4.1 pg_proc body check is stated as built, failing on a store where step 5 has applied (Phase H; grant 3, nexus-p2m1x.35), with the recompile and `plpgsql_check` arms on that store; the examined rule reads "examined, or asserted absent when P4.1 drops it" (Sam, option 1 on ask `rdr229-p41-examined-rule`).
