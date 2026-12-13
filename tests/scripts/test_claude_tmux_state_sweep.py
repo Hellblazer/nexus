@@ -33,11 +33,10 @@ MAX_CLEARS = 4  # the sweep's bound per run
 
 
 def _start(pid: int | str) -> str:
-    """The token the hook records: starttime (field 22, after the last `)`) from /proc where it exists, else lstart under a
-    fixed TZ and locale, words joined with _."""
-    stat = Path(f"/proc/{pid}/stat")
-    if stat.exists():
-        return stat.read_text().rsplit(") ", 1)[1].split()[19]
+    """The token the rig's hook records for a real pid: lstart under a fixed TZ and locale, words joined with _. The rig's
+    copy of the hook reads ``<rig root>/proc``, which holds a stat file only where a test writes one with ``_fake_proc``
+    (and those tests state the starttime they expect), so a real pid falls back to the process table there, on Linux as
+    on macOS. Reading the real ``/proc`` here made every Linux run expect starttime ticks the hook never read."""
     out = subprocess.run(["ps", "-o", "lstart=", "-p", str(pid)], capture_output=True, text=True, timeout=10,
                          env={**os.environ, "LC_ALL": "C", "TZ": "UTC"}).stdout
     return "_".join(out.split())
