@@ -163,7 +163,7 @@ JDBC path.
    after the subscriber's `since` watermark (TR:1565-1567). A row is visible
    only when every term holds at once, with one exception: `claimOnce` hands a
    claimant back a row it already holds under a live lease (TR:2108-2126).
-5. **Three nack paths signal nothing** (Gap 3): plain nack and
+5. **Three nack paths make a row claimable without a signal** (Gap 3): plain nack and
    nack with `retry_after_s` (TR:2789), and the dead nack on a row replaced
    while claimed (TR:2806-2826).
 6. **Shutdown misses `waitAny`** (Gap 4; TWR:919-929 against rdr-205's Wake,
@@ -314,7 +314,7 @@ the edge and the clients.
 | Proposed Component | Existing Module | Decision |
 | --- | --- | --- |
 | Wake set | `MultiWaiter.awaitSignalOrTimer` (TWR) returns it today | Extend: use the returned set |
-| Due instant | candidate queries in `queryOnce` / `claimOnce` (TR) | Extend: a due query beside each, same transaction |
+| Due instant | candidate queries in `queryOnce` / `claimOnce` (TR) | Extend: a due query beside each, except plain `rd`/`wait`, same transaction |
 | Timer | the fixed 1 s park (TWR:508, 695) | Replace with a computed park |
 | Nack signal | `release` signals at TR:2615 | Reuse the same call from nack |
 | Shutdown wake | group signal at TWR:919-929 | Extend to `MultiWaiter`s |
@@ -370,8 +370,9 @@ keep growing after this lands.
 
 ### Consequences
 
-- Idle Postgres cost of a parked 25 s wait drops from about 26k queries to
-  3k, about 8.7 times fewer.
+- Idle Postgres cost of a parked 25 s wait drops from about 26k transactions
+  (and candidate selects) to 3k, about 8.7 times fewer; counting the due
+  query as its own statement, about 6k statements, about 4.3 times fewer.
 - A write wakes only the specs on that subspace.
 - A writer outside the registry (a second JVM, an overlapping deploy, hand
   SQL) is seen within the safety interval, not within a second.
@@ -380,8 +381,10 @@ keep growing after this lands.
 
 - **Risk**: a visibility change the census missed, or added later, signals
   nothing and has no due time. **Mitigation**: the safety re-check bounds the
-  delay at 15 s, and the deadline's final query at 25 s; the Step 2 and Step 3
-  behaviour tests pin each path the census found.
+  delay at 15 s, and the deadline's final query at 25 s. The Test Plan pins
+  the three unsignalled nack paths and the due-timed paths it lists (delayed
+  row, lapsed lease, announce, board); a path added later is bounded only by
+  the safety interval and shows in the park_stats counter.
 - **Risk**: the due query adds cost to every round. **Mitigation**: it runs
   only for `in`, announce and board specs, and only when the candidate query
   returned no row; CA 2's
@@ -406,18 +409,22 @@ keep growing after this lands.
 - [ ] The park_stats sample during bob's 48/64 stopgap (analysis 57239,
   section 4): `global_in_use`, `refused_global`, `max_global` every 10 s for
   an hour, beside the edge's long-poll refusals; with pg_stat_statements
-  calls a second for the delivery select, it gives k_avg and the cost this
-  RDR removes. Sam's cloud window; read-only.
-  **Decision rule**: Phase 1 starts only after this sample is read. If the
-  delivery select's calls a second divided by `global_in_use` is under 1.5
-  (k_avg below 1.5 subspaces re-queried per wait per second), the polling this
-  RDR removes is too small to justify about 400 to 800 lines, and the RDR is
-  deferred instead of built.
+  calls a second for the four candidate selects (plain read, row-level
+  announce, per-subscriber announce, `claimOnce`; research 267-research-5),
+  it gives k_avg and the cost this RDR removes. Sam's cloud window; read-only.
+  **Decision rule**: Step 3 starts only after this sample is read. k_avg is
+  the four selects' summed calls a second divided by `global_in_use` (every
+  parked call counts, single-subspace `rd`/`in` parks as 1, so it is a
+  mix-weighted average). If k_avg is under 1.5 (a judgement, not derived),
+  the polling Step 3 removes is too small to justify its size, and Steps 3
+  and 4 are deferred; Steps 1 and 2 (the EXPLAIN, nack signals, shutdown
+  wakes `waitAny`) fix standing defects and go ahead either way.
 
 ### Minimum Viable Validation
 
-On a local engine with 30 parked `waitAny` calls of 4 subspaces each and no
-writes, the delivery select's calls a second fall from about 125
+On a local engine with 30 parked `waitAny` calls of 4 per-subscriber board
+subspaces each and no writes, the per-subscriber announce select's calls a
+second fall from about 125
 (30 x 4 x 26 / 25) to under 20 (the design gives 30 x 4 x 3 / 25 = 14.4),
 and a 2 s delayed row is still picked up within 1.5 to 5.0 s.
 
@@ -435,7 +442,7 @@ row with no timer; a parked `waitAny` returns at shutdown within 100 ms.
 
 #### Step 3: Re-query only signalled specs, with due instants and the computed park
 
-One step, so no build re-queries nothing on a timer wake. `waitAny` uses the
+One step, so no build leaves a timer wake with nothing to re-query. `waitAny` uses the
 drained set; the waiter-token check still covers every spec. Add the due
 query, park until the earliest due instant or the safety interval, and apply
 the same to single-subspace `rd`/`in`. Update the two timer tests;
@@ -456,8 +463,10 @@ design.
 
 Ships in an engine cut after the next one (Sam's cut). After deploy, read
 park_stats and pg_stat_statements in an announced window: the delivery
-select's calls a second per parked wait should fall about 8.7-fold, and the
-safety-round find counter should stay at zero.
+candidate selects' calls a second per parked wait should fall about
+8.7-fold, and the safety-round find counter should stay near zero
+(`AspectQueueDrain` signals once after its loop, so a few finds during a
+drain are expected).
 
 ### Day 2 Operations
 
@@ -491,6 +500,14 @@ None.
   end.
 - **Scenario**: a board row under a parked per-subscriber wait, re-announce
   allowed by the spec. **Verify**: announced again at about its interval.
+- **Scenario**: a board post created before the subscriber's `since`
+  watermark, undelivered, under a parked per-subscriber wait. **Verify**: no
+  250 ms re-query; the wait parks until the safety round.
+- **Scenario**: a dead nack on a row replaced while claimed, under a parked
+  `in`. **Verify**: the requeued row is delivered on the signal.
+- **Scenario**: a claim whose lease lapses (5 s) under a parked `in` of
+  another claimant. **Verify**: delivered at about the lease end, not at the
+  safety round.
 - **Scenario**: shutdown with a parked `waitAny`. **Verify**: returns within
   100 ms.
 - **Scenario**: a row inserted by hand SQL (no signal). **Verify**: delivered
@@ -506,8 +523,9 @@ waits and count queries with the counter Step 3 adds.
 
 ### Performance Expectations
 
-Inferred, not measured: an idle 25 s wait with k specs costs 3k queries
-instead of about 26k, about 8.7 times fewer; a write to a subspace N
+Inferred, not measured: an idle 25 s wait with k specs costs 3k
+transactions instead of about 26k, about 8.7 times fewer (about 6k
+statements with the due query); a write to a subspace N
 waits watch costs N queries instead of N x k. The MVV and Activation Step 1
 measure it.
 
@@ -520,8 +538,9 @@ Wake, and says so in Relationship to Prior RDRs; Phase 1 Step 4 amends that
 text. It also brings the code back to a sentence of Wake that the code does
 not meet today ("On shutdown every waiter is signalled", Gap 4). The
 per-wait-kind due sources and the 250 ms re-check are defined in Technical
-Design; the 15 s safety interval is also repeated in Approach, Consequences,
-Risks and Day 2, all with the same value.
+Design (the 250 ms value also appears in the Test Plan); the 15 s safety
+interval is also repeated in Approach, Risks and Day 2, all with the same
+value.
 
 ### Assumption Verification
 
@@ -553,7 +572,8 @@ The MVV is in scope and runs in Phase 1.
 ### Proportionality
 
 Engine-only, about 400 to 800 lines with tests (analysis 57239); four steps,
-one phase, started only past the Prerequisites decision rule. The size matches the gain: it is the change that lets the park
+one code phase and one activation phase, Steps 3 and 4 started only past the
+Prerequisites decision rule. The size matches the gain: it is the change that lets the park
 caps rise without the database cost rising with them.
 
 ## References
