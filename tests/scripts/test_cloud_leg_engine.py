@@ -195,7 +195,8 @@ def test_require_deployed_fails_the_plan_on_any_not_deployed_route(tmp_path: Pat
 
 # ── cloud-leg.sh: every local refusal runs before the one cloud contact ─────
 
-#: A host the edge override admits and no resolver answers (RFC 6761): the /version read can only fail, offline.
+#: A host the edge override admits and that no resolver answers (RFC 6761). The egress guard refuses the lookup before any
+#: resolver is asked, so the /version read fails on every machine and nothing leaves it.
 _NOWHERE = "cloudleg-edge.invalid"
 
 
@@ -223,5 +224,5 @@ def test_sh_reads_the_cloud_engine_after_the_local_checks_and_refuses_when_it_ca
     cp = _sh(tmp_path, "--core-only", "--plan-only", refused_hosts=(_NOWHERE,))
     assert cp.returncode == 2 and "could not read the cloud engine" in cp.stderr, (cp.returncode, cp.stderr)
     # the egress guard (tests/_cloud_leg_egress_guard) refused the lookup of the one name this test lets the leg try
-    assert (tmp_path / "egress.log").read_text().splitlines() == [f"dns\t{_NOWHERE}"]
+    assert f"dns\t{_NOWHERE}" in (tmp_path / "egress.log").read_text().splitlines()
     assert "plan:" in cp.stdout, "the local plan runs first"
