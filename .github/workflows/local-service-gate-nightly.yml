@@ -601,7 +601,7 @@ jobs:
             --require tests/test_host_harness_scratch_scope_lint=11 \
             --require tests/test_mode_string_site_census=2 \
             --require tests/test_nexus_config_dir_setattr_lint=24 \
-            --require tests/test_vw594_fence_coverage_gate=24 \
+            --require tests/test_vw594_fence_coverage_gate=58 \
             --require "tests/catalog/test_rdr_dependency_edges::TestRealRepoNonVacuityFloor::test_real_tree_produces_the_exact_known_supersedes_edges_and_a_relates_floor=1" \
             --require "tests/test_llm_backend::TestProbeSites::test_all_five_call_sites_exist=1" \
             --require "tests/test_llm_backend::TestProbeSites::test_doctor_and_index_use_the_delegating_probes=1" \

@@ -119,7 +119,8 @@ batches: in report mode the floor would let the U gate skip-pass.
 - **Vacuity floors (`assert_*_ran`, `check_junit_floor`, `ci_junit_verdict`): A, apparatus**, per the RDR table. The
   tests they floor are product tests and are not check modules.
 - **Mixed modules** (`z0o2p12_note_write`, `t2_prefix_scan`, `rdr237_extraction_method_vocabulary`) are A: the marked check
-  is a scan of code shape, and the rest are product tests outside the class system.
+  is a scan of code shape, and the rest are product tests outside the class system. The exception is
+  `test_bc7ps_routing_uses_live_listing`, a mixed module Sam ruled class U on 2026-12-12 (keep it blocking).
   The same holds for an unmarked test that asserts code shape, repository text or a size count: it makes its module a
   check module through a header and an entry in `scripts/check-modules.txt` (inventory rule 2), and the module is classed
   by that test. Six carry this today, found through the red-run baseline, which names the failing tests of each:
@@ -127,6 +128,8 @@ batches: in report mode the floor would let the U gate skip-pass.
   `test_bc7ps_routing_uses_live_listing`, `test_z0o2p_note_writer_landing`, `test_hooks` (the SessionStart byte
   budgets) and `test_llm_backend` (the call-site scans). A module whose tests assert behaviour (`test_doctor_cmd`,
   `test_mcp_server`) is a product test and takes no header; `scripts/check_review.py batch` lists such a check as "product test: no header by rule".
+- **vw594 fence coverage gate: A, the whole module in report mode** (Sam 2026-12-12, "demote all six"). The module's kill-control
+  and mutation self-tests are in report mode with the scan; none of it stays blocking.
 - **Windows rules: U**, because the incident behind each was a crash or a wrong ACL on a Windows user's machine.
 - **Plugin text and docs a user reads: U** when the check keeps what they say true of the shipped product (a command exists,
   a tool is listed, a path opens). Counts in prose, citations, wording lexicons and repository-internal text are A. The RDR

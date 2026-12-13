@@ -130,7 +130,7 @@ Columns: file (relative to tests/), source (c = census-marked, r = red), cases (
 | scripts/test_release_skill_fast_lane.py | test_skill_outside_the_section_does_not_point_at_the_retired_channel | c | 1 |  |  | A | candidate | skill outside the section does not point at the retired channel |
 | scripts/test_release_skill_fast_lane.py | test_step_11c_stays_in_the_lane | c | 1 |  |  | A | candidate | step 11c stays in the lane |
 | scripts/test_release_skill_fast_lane.py | test_the_releaser_is_sam | c | 1 |  |  | A | candidate | the releaser is sam |
-| test_bc7ps_routing_uses_live_listing.py | test_routing_modules_never_call_the_bare_listing | r | 1 | 2 | shard | A | candidate | routing modules list collections only through the live-listing helpers |
+| test_bc7ps_routing_uses_live_listing.py | test_routing_modules_never_call_the_bare_listing | r | 1 | 2 | shard | U | candidate | routing modules list collections only through the live-listing helpers |
 | test_catalog_ttl_check_no_trigger.py | test_nothing_in_the_repository_names_the_routes_but_the_engine_classes_and_their_tests | r | 1 | 3 | shard | U | keeps blocking | a source scan: only the engine classes and their tests name the check routes (no automatic trigger) |
 | test_changelog_validate_precondition_lint.py | test_real_changelog_zero_violations_and_full_allowlist_consumption | r | 1 | 2 | shard | U | keeps blocking | no Liquibase VALIDATE CONSTRAINT without a precondition guard (the failure class that broke engine upgrades) |
 | test_chunker_span_text_contract.py | test_note_pieces_windowed_split_has_no_overlap_claim | r | 1 | 1 | shard | P | keeps blocking | note pieces windowed split has no overlap claim |

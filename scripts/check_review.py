@@ -1174,15 +1174,27 @@ def _changes(repo: Path, cand: Row, check_tests: Sequence[str], values: dict[str
             prefix = path.removesuffix(".py")
             if module_level_lint(text):
                 changes.append(f"{path}: every test is the check (module-level lint mark): add pytest.mark.class_a to its pytestmark and `--require {prefix}={max(1, len(every))}` "
-                               "(its test-function count; lower it by any skip-marked test) to the test-class-a-report step in ci.yml and its nightly twin")
+                               "(the reporter counts collected node ids, so a module with a parametrized test takes the `pytest --collect-only -q -o addopts= -m class_a` "
+                               "count of the module, not its test-function count; lower it by any skip-marked test) to the test-class-a-report step in ci.yml and its nightly twin")
             else:
-                by_leaf = {e.split("::")[-1]: e for e in every}   # the baseline names a test by its leaf; a method reads Class::test
-                mine = [by_leaf[t.split("::")[-1]] for t in check_tests if t.split("::")[-1] in by_leaf] or list(check_tests)
+                # The baseline names a test by its leaf; a method reads Class::test. A leaf two classes share lists every match.
+                leaves: dict[str, list[str]] = {}
+                for e in every:
+                    leaves.setdefault(e.split("::")[-1], []).append(e)
+                mine: list[str] = []
+                shared: list[str] = []
+                for t in check_tests:
+                    got = [t] if t in every else leaves.get(t.split("::")[-1], [])
+                    if len(got) > 1:
+                        shared.append(t.split("::")[-1])
+                    mine += [g for g in got if g not in mine]
+                mine = mine or list(check_tests)
                 rest = [t for t in every if t not in mine]
                 if mine:
                     changes.append(f"{path}: add pytest.mark.class_a to ONLY these test(s) ({', '.join(mine)}) and add "
                                    + ", ".join(f"`--require {prefix}::{t}=1`" for t in mine) + " to the test-class-a-report step in ci.yml and its nightly twin; "
-                                   f"the other {len(rest)} test(s) in the module stay blocking in test-lint")
+                                   f"the other {len(rest)} test(s) in the module stay blocking in test-lint"
+                                   + (f"; more than one class defines {', '.join(sorted(set(shared)))}: every match is listed, keep the one the baseline failed" if shared else ""))
                 else:
                     changes.append(f"{path}: not every test in this module is the check and the baseline names no failing test: choose the tests to mark; none is chosen here")
         else:

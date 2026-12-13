@@ -581,10 +581,11 @@ local TRIPWIRES = {
   {
     -- The vw594 fence gate: it AST-scans every fire_batch( call site under src/nexus/
     -- and mutates the real source by exact-string anchors; an edit that reshapes an
-    -- anchored line, or adds an unfenced call site anywhere under src/nexus/, reds
-    -- develop ("non-vacuity: '<anchor>' in <source>"). Its scan is the whole tree, so
-    -- its trigger is too (about 11 s). When an anchor moves, repoint the tuple and keep
-    -- the mutation deleting the same stamp.
+    -- anchored line, or adds an unfenced call site anywhere under src/nexus/, fails the
+    -- gate ("non-vacuity: '<anchor>' in <source>"); the gate is class A in report mode
+    -- (RDR-258 batch 3), so the step prints the failure and passes, and CI lists it. Its
+    -- scan is the whole tree, so its trigger is too (about 11 s). When an anchor moves,
+    -- repoint the tuple and keep the mutation deleting the same stamp.
     when = function(names)
       return any(names, "^src/nexus/.*%.py$")
     end,

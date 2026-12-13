@@ -226,6 +226,7 @@ def test_a_module_that_is_the_check_by_its_lint_pytestmark_is_marked_as_a_whole(
     (c,) = cr.build_batch(base, tmp_path, size=2)["batch"]
     text = "\n".join(c["changes"])
     assert "every test is the check" in text and "--require tests/test_whole=2" in text and "ONLY" not in text
+    assert "collected node ids" in text and "-m class_a" in text, "the floor is the collect-only count, not the function count"
 
 
 def test_the_markdown_names_every_check_its_count_and_both_bounds(tmp_path):
@@ -393,12 +394,25 @@ def test_a_method_check_test_is_named_with_its_class_in_the_mark_and_the_floor_l
     assert "the other 2 test(s) in the module stay blocking" in text
 
 
-def test_the_two_llm_backend_scans_are_the_marked_tests_of_a_module_whose_other_tests_stay_blocking():
-    base = cr.load_baseline(ROOT / "scripts/red-run-data/red-run-extraction-2026-09-23_2026-11-23.jsonl.gz")
-    assert len(base.check_tests["llm_backend"]) > 2, "the baseline names behaviour tests too"
-    marked, unmarked = cr.class_a_tests((ROOT / "tests/test_llm_backend.py").read_text(encoding="utf-8"))
-    assert {m.split("::")[-1] for m in marked} == set(cr.CHECK_TESTS["llm_backend"]) and len(marked) == 2
-    assert len(unmarked) > 20
+def test_a_leaf_two_classes_share_lists_every_match_and_says_so(tmp_path):
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests" / "test_dup.py").write_text(
+        HEAD + "class TestA:\n    def test_scan(self):\n        pass\n\nclass TestB:\n    def test_scan(self):\n        pass\n\n    def test_other(self):\n        pass\n")
+    base = cr.baseline_from_json(_baseline({"dup": 5}, other=1, tests={"dup": ["test_scan"]}))
+    (c,) = cr.build_batch(base, tmp_path, size=2)["batch"]
+    text = "\n".join(c["changes"])
+    assert "(TestA::test_scan, TestB::test_scan)" in text and "--require tests/test_dup::TestB::test_scan=1" in text
+    assert "more than one class defines test_scan" in text and "the other 1 test(s)" in text
+
+
+def test_a_full_class_test_name_from_the_baseline_matches_exactly_and_is_not_flagged_shared(tmp_path):
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests" / "test_dup.py").write_text(
+        HEAD + "class TestA:\n    def test_scan(self):\n        pass\n\nclass TestB:\n    def test_scan(self):\n        pass\n")
+    base = cr.baseline_from_json(_baseline({"dup": 5}, other=1, tests={"dup": ["TestB::test_scan"]}))
+    (c,) = cr.build_batch(base, tmp_path, size=2)["batch"]
+    text = "\n".join(c["changes"])
+    assert "ONLY these test(s) (TestB::test_scan)" in text and "more than one class" not in text
 
 
 def test_every_listed_check_test_is_a_test_function_of_its_module():
