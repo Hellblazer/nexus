@@ -78,7 +78,7 @@ class ChunksLeavesHandlerBodyTest {
     }
 
     @Test
-    void eachEntryHasExactlyTheThirteenDocumentedKeys_redFirstThenUnmeasuredThenGreen() throws Exception {
+    void eachEntryHasExactlyTheFourteenDocumentedKeys_redFirstThenUnmeasuredThenGreen() throws Exception {
         JsonNode list = render(canaryHistory()).get("canary_indexes");
 
         assertThat(list).hasSize(3);
@@ -88,7 +88,7 @@ class ChunksLeavesHandlerBodyTest {
         for (JsonNode e : list) {
             assertThat(keys(e)).containsExactly("index", "state", "reason", "queries", "min_recall", "mean_recall",
                 "top1_misses", "trigger", "measured_at", "anchor", "size_ratio", "deletes_since_build",
-                "red_after_reindex");
+                "red_after_reindex", "red_unfixed");
             assertThat(e.get("index").asText()).matches("^pci_[0-9a-f]{24}$");
             assertThat(e.get("measured_at").asText()).as("whole seconds, like the other times")
                 .isEqualTo("2026-10-20T08:01:10Z");
@@ -130,6 +130,49 @@ class ChunksLeavesHandlerBodyTest {
         assertThat(list.get(0).get("trigger").asText()).isEqualTo("after_reindex");
         assertThat(java.util.stream.StreamSupport.stream(list.spliterator(), false)
             .map(e -> e.get("red_after_reindex").asBoolean()).toList()).containsExactlyInAnyOrder(false, true);
+    }
+
+    /** nexus-enew7 step 3 (Sam, 2026-12-12: "show it as its own state"): a held red_unfixed is an object, a plain red is null. */
+    @Test
+    void redUnfixed_isNullForAPlainRed_andAHeldObjectWithRecallRemedyAndWhenForAHeldIndex() throws Exception {
+        var plain = entry("pci_" + "d".repeat(24), "red", null, 10, 0.9, 0.95, 1, "after_reindex", "built", 1.0, 0.0);
+        var heldAt = Instant.parse("2026-10-21T09:30:00.987654Z");
+        var held = new PciMaintenanceStatus.Entry("pci_" + "e".repeat(24), "red", null, 10, 0.8, 0.9536, 3, "after_reindex",
+            MEASURED_AT, "built", 1.0, 0.0, false,
+            new PciMaintenanceStatus.Held(heldAt, "rebuild", 0.95364, "rebuild_exhausted m=32 ef_construction=200"));
+
+        JsonNode list = render(PciMaintenanceStatus.phase1(List.of(plain, held))).get("canary_indexes");
+
+        JsonNode byIndex = null;
+        for (JsonNode e : list) {
+            if (e.get("index").asText().equals(held.index())) {
+                byIndex = e;
+            } else {
+                assertThat(e.has("red_unfixed")).as("the key is always there").isTrue();
+                assertThat(e.get("red_unfixed").isNull()).as("a plain red reads as plain").isTrue();
+            }
+        }
+        assertThat(byIndex).isNotNull();
+        JsonNode ru = byIndex.get("red_unfixed");
+        assertThat(keys(ru)).containsExactly("held", "remedy", "recall", "at", "reason");
+        assertThat(ru.get("held").asBoolean()).isTrue();
+        assertThat(ru.get("remedy").asText()).isEqualTo("rebuild");
+        assertThat(ru.get("recall").decimalValue()).isEqualByComparingTo("0.9536");
+        assertThat(ru.get("at").asText()).as("whole seconds").isEqualTo("2026-10-21T09:30:00Z");
+        assertThat(ru.get("reason").asText()).isEqualTo("rebuild_exhausted m=32 ef_construction=200");
+        assertThat(byIndex.get("state").asText()).as("the canary's own state is unchanged").isEqualTo("red");
+    }
+
+    @Test
+    void aHeldViewWithNoRecallOrReasonRendersThemAsNull() throws Exception {
+        var held = new PciMaintenanceStatus.Entry("pci_" + "f".repeat(24), "red", null, 10, 0.8, 0.9, 3, "after_reindex",
+            MEASURED_AT, "built", 1.0, 0.0, false, new PciMaintenanceStatus.Held(MEASURED_AT, "none", null, null));
+
+        JsonNode ru = render(PciMaintenanceStatus.phase1(List.of(held))).get("canary_indexes").get(0).get("red_unfixed");
+
+        assertThat(ru.get("recall").isNull()).isTrue();
+        assertThat(ru.get("reason").isNull()).isTrue();
+        assertThat(ru.get("remedy").asText()).isEqualTo("none");
     }
 
     @Test

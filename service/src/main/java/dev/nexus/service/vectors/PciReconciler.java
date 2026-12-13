@@ -387,7 +387,7 @@ public final class PciReconciler {
         this.canary = canary;
         this.ledger = new PciAnchorLedger(Objects.requireNonNull(clock, "clock"), reindex::reference,
             name -> reindex.owedAnchors().containsKey(name));
-        this.phase = new PciReindexPhase(reindex, canary, clock, this::writeAnchor, ledger::markRedUnfixed, ledger);
+        this.phase = new PciReindexPhase(reindex, canary, clock, this::writeAnchor, ledger, ledger);
         ledger.afterWrite(() -> refreshSweep("anchor", false));
         this.phase.idCanaryWhen(idBuilds::gate3Holds);
         this.ringExpiry = Objects.requireNonNull(ringExpiry, "ringExpiry");

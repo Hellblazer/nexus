@@ -208,4 +208,72 @@ class PciMaintenanceStatusTest {
         assertThat(empty.sizeRatio()).isNull();
         assertThat(empty.deletesSinceBuild()).isNull();
     }
+    // -- nexus-enew7 step 3: a held red_unfixed is its own state ------------------------------------------------
+
+    private static PciCatalog.RedUnfixed hold(String reason, Double recall, String remedy) {
+        return new PciCatalog.RedUnfixed(T0.plusSeconds(90), 16421L, 1000L, List.of("0123456789abcdef"), reason, recall, remedy);
+    }
+
+    private static PciReconciler.IndexReading held(PciCatalog.RedUnfixed red) {
+        var anchor = new PciCatalog.Anchor(T0, 1000, 8_000_000, "built", 16421L, red);
+        return new PciReconciler.IndexReading(anchor, 8_000_000, 1000, 0, T0);
+    }
+
+    @Test
+    void anIndexWhoseAnchorHoldsRedUnfixed_carriesAHeldViewWithTheHoldTimeRecallRemedyAndReason() {
+        var e = PciMaintenanceStatus.entry(result(1, State.RED, T0),
+            held(hold("rebuild_exhausted m=32 ef_construction=200", 0.9536, "rebuild")), Optional.empty());
+
+        assertThat(e.held()).isNotNull();
+        assertThat(e.held().at()).isEqualTo(T0.plusSeconds(90));
+        assertThat(e.held().remedy()).isEqualTo("rebuild");
+        assertThat(e.held().recall()).isEqualTo(0.9536);
+        assertThat(e.held().reason()).isEqualTo("rebuild_exhausted m=32 ef_construction=200");
+        assertThat(e.state()).as("the canary's own state is still red: the 0.99 line is unchanged").isEqualTo("red");
+    }
+
+    @Test
+    void anIndexWithNoRedUnfixed_hasNoHeldView() {
+        assertThat(entryOf(1, State.RED, T0).held()).isNull();
+        var plain = new PciCatalog.Anchor(T0, 1000, 8_000_000, "built", 16421L);
+        var e = PciMaintenanceStatus.entry(result(1, State.RED, T0),
+            new PciReconciler.IndexReading(plain, 8_000_000, 1000, 0, T0), Optional.empty());
+        assertThat(e.held()).isNull();
+    }
+
+    @Test
+    void aCommentWrittenBeforeTheRemedyField_getsItsRemedyFromTheReasonsPrefix_andNoRemedyWhenThereIsNoReason() {
+        assertThat(held(hold("rebuild_exhausted m=16 ef_construction=100", null, null)).anchor().redUnfixed().remedy()).isNull();
+        var rebuilt = PciMaintenanceStatus.entry(result(1, State.RED, T0),
+            held(hold("rebuild_exhausted m=16 ef_construction=100", null, null)), Optional.empty());
+        var rolledBack = PciMaintenanceStatus.entry(result(1, State.RED, T0),
+            held(hold("rebuild_unused_rolled_back m=32 ef_construction=200", null, null)), Optional.empty());
+        var routed = PciMaintenanceStatus.entry(result(1, State.RED, T0),
+            held(hold("too_large_for_exact rows=60000 max_rows=50000", null, null)), Optional.empty());
+        var bare = PciMaintenanceStatus.entry(result(1, State.RED, T0), held(hold(null, null, null)), Optional.empty());
+
+        assertThat(rebuilt.held().remedy()).isEqualTo("rebuild");
+        assertThat(rolledBack.held().remedy()).isEqualTo("rebuild");
+        assertThat(routed.held().remedy()).isEqualTo("exact_route");
+        assertThat(bare.held().remedy()).as("step 1's hold: no remedy ran").isEqualTo("none");
+        assertThat(bare.held().recall()).as("no recall was recorded").isNull();
+    }
+
+    /** Held is a subset of red, counted over every entry, not only the 64 shown. */
+    @Test
+    void theCanaryCountsHeld_overEveryEntry_andRedStillCountsTheHeldOnes() {
+        var entries = new ArrayList<PciMaintenanceStatus.Entry>();
+        for (int n = 0; n < 70; n++) {
+            entries.add(PciMaintenanceStatus.entry(result(n, State.RED, T0.plusSeconds(n)),
+                n % 10 == 0 ? held(hold("rebuild_exhausted m=32 ef_construction=200", 0.95, "rebuild")) : null,
+                Optional.empty()));
+        }
+
+        var canary = PciMaintenanceStatus.phase1(entries).canary();
+
+        assertThat(canary.held()).isEqualTo(7);
+        assertThat(canary.red()).as("a held index is red too: an older client that reads only red still sees it").isEqualTo(70);
+        assertThat(canary.indexes()).hasSize(PciMaintenanceStatus.MAX_ENTRIES);
+        assertThat(PciMaintenanceStatus.phase1(List.of(entryOf(1, State.RED, T0))).canary().held()).isZero();
+    }
 }

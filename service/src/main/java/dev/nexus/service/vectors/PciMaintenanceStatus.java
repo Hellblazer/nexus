@@ -43,12 +43,41 @@ public record PciMaintenanceStatus(String reindex, String reindexing, Instant la
 
     /**
      * @param green      indexes whose latest result on this engine is green
-     * @param red        indexes whose latest result is red
+     * @param red        indexes whose latest result is red (a held index is among them: its canary state is still red, so
+     *                   a client that reads only {@code red} still sees it)
      * @param unmeasured indexes whose latest result is unmeasured
+     * @param held       indexes whose anchor holds {@code red_unfixed} (nexus-enew7 step 3): a remedy ran and could not lift
+     *                   them. Counted over every entry; normally a subset of {@code red}, since a green run clears the hold
      * @param lastRunAt  the latest {@code measuredAt} of any result, or null when this engine has none
      * @param indexes    at most {@link #MAX_ENTRIES} entries, in the order above
      */
-    public record Canary(int green, int red, int unmeasured, Instant lastRunAt, List<Entry> indexes) { }
+    public record Canary(int green, int red, int unmeasured, int held, Instant lastRunAt, List<Entry> indexes) { }
+
+    /**
+     * The held view of an index whose anchor holds {@code red_unfixed} (nexus-enew7 step 3; Sam, 2026-12-12: "show it as its own
+     * state"): a remedy ran and could not lift the index. Operator-only, like the rest of the entry.
+     *
+     * @param at     when the index was held
+     * @param remedy {@code none}, {@code rebuild}, {@code exact_route} or {@code unknown}: what ran (see
+     *               {@link PciCatalog.RedUnfixed#remedyRan})
+     * @param recall the canary's mean recall of the re-measure that held it, or null when the hold did not record one
+     * @param reason why no remedy cured it ({@code rebuild_exhausted m=32 ef_construction=200}), or null when none was tried
+     */
+    public record Held(Instant at, String remedy, Double recall, String reason) {
+        static Held of(PciCatalog.RedUnfixed red) {
+            return red == null ? null : new Held(red.at(), red.remedyRan(), red.recall(), red.reason());
+        }
+
+        Map<String, Object> wire() {
+            var m = new LinkedHashMap<String, Object>();
+            m.put("held", true);
+            m.put("remedy", remedy);
+            m.put("recall", decimal(recall, 4));
+            m.put("at", at == null ? null : at.truncatedTo(ChronoUnit.SECONDS).toString());
+            m.put("reason", reason);
+            return m;
+        }
+    }
 
     /**
      * One index's latest canary result.
@@ -73,10 +102,21 @@ public record PciMaintenanceStatus(String reindex, String reindexing, Instant la
      *                        day has passed (a green run clears the flag; the 24 hour floor on the next red-canary
      *                        REINDEX stands either way; operator-only; never on the
      *                        unauthenticated status route)
+     * @param held            the index's anchor holds {@code red_unfixed}: a remedy ran and could not lift it (nexus-enew7
+     *                        step 3); null for an index that does not. Its {@code state} stays {@code red}: the 0.99 line is
+     *                        unchanged, and the held view says why no remedy is in flight (operator-only)
      */
     public record Entry(String index, String state, String reason, int queries, Double minRecall, Double meanRecall,
                         int top1Misses, String trigger, Instant measuredAt, String anchor, Double sizeRatio,
-                        Double deletesSinceBuild, boolean redAfterReindex) {
+                        Double deletesSinceBuild, boolean redAfterReindex, Held held) {
+
+        /** An entry that is not held. */
+        public Entry(String index, String state, String reason, int queries, Double minRecall, Double meanRecall,
+                     int top1Misses, String trigger, Instant measuredAt, String anchor, Double sizeRatio,
+                     Double deletesSinceBuild, boolean redAfterReindex) {
+            this(index, state, reason, queries, minRecall, meanRecall, top1Misses, trigger, measuredAt, anchor,
+                sizeRatio, deletesSinceBuild, redAfterReindex, null);
+        }
 
         /** An entry that is not {@code red_after_reindex}. */
         public Entry(String index, String state, String reason, int queries, Double minRecall, Double meanRecall,
@@ -87,8 +127,8 @@ public record PciMaintenanceStatus(String reindex, String reindexing, Instant la
         }
 
         /**
-         * The entry as the {@code canary_indexes} element of {@code GET /v1/admin/chunks-leaves}: the thirteen keys in
-         * the order of this record's components. Times are whole seconds; recall is rounded to three places, the size
+         * The entry as the {@code canary_indexes} element of {@code GET /v1/admin/chunks-leaves}: the fourteen keys in
+         * the order of this record's components ({@code red_unfixed} is null unless the index is held). Times are whole seconds; recall is rounded to three places, the size
          * ratio to two and the delete fraction to three, as plain decimals; a value that is not finite is null.
          */
         public Map<String, Object> wire() {
@@ -106,6 +146,7 @@ public record PciMaintenanceStatus(String reindex, String reindexing, Instant la
             m.put("size_ratio", decimal(sizeRatio, 2));
             m.put("deletes_since_build", decimal(deletesSinceBuild, 3));
             m.put("red_after_reindex", redAfterReindex);
+            m.put("red_unfixed", held == null ? null : held.wire());
             return m;
         }
     }
@@ -138,8 +179,12 @@ public record PciMaintenanceStatus(String reindex, String reindexing, Instant la
         int green = 0;
         int red = 0;
         int unmeasured = 0;
+        int held = 0;
         Instant lastRun = null;
         for (Entry e : entries) {
+            if (e.held() != null) {
+                held++;
+            }
             switch (e.state()) {
                 case "green" -> green++;
                 case "red" -> red++;
@@ -151,7 +196,7 @@ public record PciMaintenanceStatus(String reindex, String reindexing, Instant la
         }
         List<Entry> shown = entries.stream().sorted(ORDER).limit(MAX_ENTRIES).toList();
         return new PciMaintenanceStatus(reindexOn ? "on" : "off", reindexing, lastReindexAt, reindexes,
-            unanchored, new Canary(green, red, unmeasured, lastRun, shown));
+            unanchored, new Canary(green, red, unmeasured, held, lastRun, shown));
     }
 
     private static int rank(String state) {
@@ -187,7 +232,7 @@ public record PciMaintenanceStatus(String reindex, String reindexing, Instant la
         String anchor = PciCatalog.ORIGIN_BUILT.equals(origin) || PciCatalog.ORIGIN_ADOPTED.equals(origin) ? origin : null;
         return new Entry(r.target().index(), r.state().wire(), r.reason(), r.queries(), r.minRecall(), r.meanRecall(),
             r.top1Misses(), r.trigger(), r.at(), anchor, sizeRatio(anchor, reading), deletesSinceBuild(reading),
-            redAfterReindex);
+            redAfterReindex, reading == null ? null : Held.of(reading.anchor().redUnfixed()));
     }
 
     private static Double sizeRatio(String anchor, PciReconciler.IndexReading reading) {

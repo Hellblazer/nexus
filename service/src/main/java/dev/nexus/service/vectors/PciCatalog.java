@@ -332,7 +332,8 @@ public final class PciCatalog {
 
     /**
      * A red recall canary that a REINDEX did not cure (RDR-230 Phase 2, nexus-4lnn1.1.10), kept in the anchor:
-     * {@code "red_unfixed":{"at":"<ISO-8601 Z>","relfilenode":N,"rows":N,"queries":["<16 hex>",...]}}. The red-canary
+     * {@code "red_unfixed":{"at":"<ISO-8601 Z>","relfilenode":N,"rows":N,"queries":["<16 hex>",...]}}, with the optional
+     * {@code reason}, {@code recall} and {@code remedy} (a held index, shown as its own state: nexus-enew7 step 3). The red-canary
      * trigger skips an index while the field holds ({@link PciReindexPolicy#redUnfixedHolds}): the index has the
      * relfilenode it names, every query that reads red now is among the queries it lists, and the collection has not
      * grown by 10% or more since. A rebuild, a red query it does not list or that growth lifts it, with no write; a red
@@ -344,21 +345,47 @@ public final class PciCatalog {
      * @param queries     {@link PciQueryRing#queryIds} of the queries that read red in the re-measure: sorted, distinct,
      *                    at most {@value #MAX_QUERIES} (the canary's window), never empty
      * @param reason      why no remedy cured it (nexus-enew7): a short word and its figures, or {@code null} when none was tried
+     * @param recall      the canary's mean recall of the re-measure that held the index (nexus-enew7 step 3), in [0, 1], or
+     *                    {@code null} when none was recorded (a comment written before the field)
+     * @param remedy      the remedy that ran when the index was held: {@value #REMEDY_NONE}, {@value #REMEDY_REBUILD} or
+     *                    {@value #REMEDY_EXACT_ROUTE}, or {@code null} when none was recorded (a comment written before the field)
      */
-    public record RedUnfixed(Instant at, long relfilenode, long rows, List<String> queries, String reason) {
+    public record RedUnfixed(Instant at, long relfilenode, long rows, List<String> queries, String reason, Double recall,
+                             String remedy) {
         /** The most queries a canary run has, so the most it can read red. */
         public static final int MAX_QUERIES = PciCanaryPolicy.MAX_QUERIES;   // the canary's window, one source
 
+        /** {@link #remedy}: the REINDEX alone ran, no remedy was in force. */
+        public static final String REMEDY_NONE = "none";
+        /** {@link #remedy}: the rebuild at stronger build options ran. */
+        public static final String REMEDY_REBUILD = "rebuild";
+        /** {@link #remedy}: the exact route was tried. */
+        public static final String REMEDY_EXACT_ROUTE = "exact_route";
+
+        private static final String WORD = "[a-z0-9_=:., -]{1,120}";
+        private static final String REMEDY_WORD = "[a-z_]{1,32}";
+
+        /** A {@code red_unfixed} with a reason and no recall or remedy (the shape before nexus-enew7 step 3). */
+        public RedUnfixed(Instant at, long relfilenode, long rows, List<String> queries, String reason) {
+            this(at, relfilenode, rows, queries, reason, null, null);
+        }
+
         /** A {@code red_unfixed} for which no remedy was tried. */
         public RedUnfixed(Instant at, long relfilenode, long rows, List<String> queries) {
-            this(at, relfilenode, rows, queries, null);
+            this(at, relfilenode, rows, queries, null, null, null);
         }
 
         public RedUnfixed {
             Objects.requireNonNull(at, "at");
             Objects.requireNonNull(queries, "queries");
-            if (reason != null && !reason.matches("[a-z0-9_=:., -]{1,120}")) {
+            if (reason != null && !reason.matches(WORD)) {
                 throw new IllegalArgumentException("reason must be 1 to 120 characters of [a-z0-9_=:., -]");
+            }
+            if (recall != null && (recall.isNaN() || recall < 0.0 || recall > 1.0)) {
+                throw new IllegalArgumentException("recall must be in [0, 1]");
+            }
+            if (remedy != null && !remedy.matches(REMEDY_WORD)) {
+                throw new IllegalArgumentException("remedy must be 1 to 32 characters of [a-z_]");
             }
             if (relfilenode < 0 || rows < 0 || queries.isEmpty() || queries.size() > MAX_QUERIES
                 || queries.stream().anyMatch(q -> q == null || q.length() != PciQueryRing.QUERY_ID_HEX
@@ -368,6 +395,28 @@ public final class PciCatalog {
             }
             at = at.truncatedTo(ChronoUnit.MICROS);
             queries = List.copyOf(new java.util.TreeSet<>(queries));
+            recall = recall == null ? null : Math.round(recall * 1_000_000d) / 1_000_000d;   // six places: what the comment keeps
+        }
+
+        /**
+         * The remedy that ran: the recorded one, else (a comment written before the field) the one the reason's prefix names, else
+         * {@value #REMEDY_NONE} when there is no reason (step 1's hold: the REINDEX alone ran) and {@code "unknown"} for a
+         * reason this engine does not map to a remedy.
+         */
+        public String remedyRan() {
+            if (remedy != null) {
+                return remedy;
+            }
+            if (reason == null) {
+                return REMEDY_NONE;
+            }
+            if (reason.startsWith("rebuild")) {
+                return REMEDY_REBUILD;
+            }
+            if (reason.startsWith("too_large_for_exact") || reason.startsWith("route_not_written")) {
+                return REMEDY_EXACT_ROUTE;
+            }
+            return "unknown";
         }
 
         /** The field's value as JSON: numbers, a timestamp and hex strings, so nothing needs escaping. */
@@ -375,7 +424,9 @@ public final class PciCatalog {
             return "{\"at\":\"" + at + "\",\"relfilenode\":" + relfilenode + ",\"rows\":" + rows
                 + ",\"queries\":[" + queries.stream().map(q -> "\"" + q + "\"")
                     .collect(java.util.stream.Collectors.joining(",")) + "]"
-                + (reason == null ? "" : ",\"reason\":\"" + reason + "\"") + "}";
+                + (reason == null ? "" : ",\"reason\":\"" + reason + "\"")
+                + (recall == null ? "" : ",\"recall\":" + java.math.BigDecimal.valueOf(recall).toPlainString())
+                + (remedy == null ? "" : ",\"remedy\":\"" + remedy + "\"") + "}";
         }
     }
 
@@ -441,9 +492,14 @@ public final class PciCatalog {
                 ids.add(q.asText());
             }
             JsonNode reason = n.get("reason");
+            JsonNode recall = n.get("recall");
+            JsonNode remedy = n.get("remedy");
             return new RedUnfixed(Instant.parse(at.asText()), rf.asLong(), rows.asLong(), ids,
                 reason != null && reason.isTextual() && reason.asText().matches("[a-z0-9_=:., -]{1,120}")
-                    ? reason.asText() : null);
+                    ? reason.asText() : null,
+                recall != null && recall.isNumber() && recall.asDouble() >= 0.0 && recall.asDouble() <= 1.0
+                    ? recall.asDouble() : null,
+                remedy != null && remedy.isTextual() && remedy.asText().matches("[a-z_]{1,32}") ? remedy.asText() : null);
         } catch (DateTimeParseException | IllegalArgumentException e) {
             return null;
         }

@@ -218,8 +218,9 @@ def test_the_golden_fixture_is_not_vacuous() -> None:
     # the row ignores, or a row that stopped reading them, fails here rather than passing quietly.
     seen = {name: _row(_golden(name)) for name in _GOLDEN}
     with_canary = {n for n, r in seen.items() if not _is_not_applicable(r)}
-    assert with_canary == {"holder_with_canary", "standby_with_canary_history", "never_held_lock"}
-    assert {n for n, r in seen.items() if r.warn} == {"holder_with_canary", "standby_with_canary_history"}
+    assert with_canary == {"holder_with_canary", "standby_with_canary_history", "never_held_lock", "holder_with_held_canary"}
+    assert {n for n, r in seen.items() if r.warn} == {"holder_with_canary", "standby_with_canary_history",
+                                                      "holder_with_held_canary"}
 
 
 # ── wiring ───────────────────────────────────────────────────────────────────

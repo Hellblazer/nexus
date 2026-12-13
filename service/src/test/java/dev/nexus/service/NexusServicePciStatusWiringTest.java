@@ -121,6 +121,19 @@ class NexusServicePciStatusWiringTest {
         JsonNode one = status().at("/per_collection_indexes/this_engine/maintenance/canary");
         assertThat(one.get("unmeasured").asInt()).as("read per request, not captured at binding").isEqualTo(1);
         assertThat(one.has("indexes")).as("no per-index entry, so no pci_ name, on /v1/status").isFalse();
+
+        // nexus-enew7 step 3: the held count reaches the wire through the real route, and only the count.
+        maintenance.set(dev.nexus.service.vectors.PciMaintenanceStatus.phase1(java.util.List.of(
+            new dev.nexus.service.vectors.PciMaintenanceStatus.Entry("pci_" + "1".repeat(24), "red", null, 10, 0.8, 0.9, 2,
+                "after_reindex", Instant.parse("2026-10-10T08:00:00Z"), "built", null, null, false,
+                new dev.nexus.service.vectors.PciMaintenanceStatus.Held(Instant.parse("2026-10-10T07:00:00Z"), "rebuild",
+                    0.9536, "rebuild_exhausted m=32 ef_construction=200")))));
+        JsonNode held = status().at("/per_collection_indexes/this_engine/maintenance/canary");
+        assertThat(held.get("held").asInt()).isEqualTo(1);
+        assertThat(held.get("red").asInt()).isEqualTo(1);
+        assertThat(held.has("indexes")).isFalse();
+        assertThat(held.toString()).as("the count only: no name, recall, remedy or time of the held index")
+            .doesNotContain("pci_").doesNotContain("0.9536").doesNotContain("rebuild").doesNotContain("07:00");
     }
 
     /**

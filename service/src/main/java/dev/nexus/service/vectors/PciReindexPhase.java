@@ -45,6 +45,15 @@ final class PciReindexPhase {
     interface RedMarker {
         /** @return whether the field is written */
         boolean mark(PciBuilderSession.Pass pass, Leaf leaf, PciCatalog.Index index, Instant at, List<String> queries);
+
+        /**
+         * As above with the canary's mean recall of the re-measure that held the index ({@code null} when it has none), which
+         * {@code red_unfixed} keeps (nexus-enew7 step 3). A marker that does not keep it need not override this.
+         */
+        default boolean mark(PciBuilderSession.Pass pass, Leaf leaf, PciCatalog.Index index, Instant at, List<String> queries,
+                             Double recall) {
+            return mark(pass, leaf, index, at, queries);
+        }
     }
 
     /**
@@ -58,6 +67,12 @@ final class PciReindexPhase {
         /** Records {@code red_unfixed} with {@code reason}; @return whether the field is written */
         boolean unfixed(PciBuilderSession.Pass pass, Leaf leaf, PciCatalog.Index index, Instant at, List<String> queries,
                         String reason);
+
+        /** As above with the canary's mean recall at the hold, or null (nexus-enew7 step 3); a ledger that keeps it overrides this. */
+        default boolean unfixed(PciBuilderSession.Pass pass, Leaf leaf, PciCatalog.Index index, Instant at, List<String> queries,
+                                String reason, Double recall) {
+            return unfixed(pass, leaf, index, at, queries, reason);
+        }
 
         /** The remedy rebuilt the index at {@code params}: the engine's anchor for it records them before its fresh anchor is written. */
         void noteBuild(Leaf leaf, String index, PciCatalog.BuildParams params);
@@ -327,9 +342,9 @@ final class PciReindexPhase {
             if (after.redQueries() != null && pass.live()) {
                 List<String> ids = PciQueryRing.queryIds(after.redQueries());
                 if (reason == null) {
-                    redMarker.mark(pass, leaf, index, clock.instant(), ids);
+                    redMarker.mark(pass, leaf, index, clock.instant(), ids, after.meanRecall());
                 } else {
-                    marks.unfixed(pass, leaf, index, clock.instant(), ids, reason);
+                    marks.unfixed(pass, leaf, index, clock.instant(), ids, reason, after.meanRecall());
                 }
             }
         } catch (RuntimeException e) {

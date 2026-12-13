@@ -736,6 +736,45 @@ class PciRedRemedyIntegrationTest extends PciIdIndexSupport {
         assertThat(calls[0]).as("no second rebuild while the hold stands").isEqualTo(1);
     }
 
+    /**
+     * nexus-enew7 step 3 (Sam, 2026-12-12: "A, show it as its own state"): the index the remedy could not lift reports held, with
+     * the canary's mean recall at the hold, the remedy that ran and when; the 0.99 line is unchanged (its canary state reads red),
+     * and the status counts it as held (a subset of red). The anchor's comment carries the two new fields.
+     */
+    @Test
+    void aHeldIndex_reportsHeldNotPlainRed_withTheRecallTheRemedyAndWhenItWasHeld() throws Exception {
+        var fx = new Fixture("held-view");
+        PciRedRemedyPolicy.overrideForTests(new Choice(Remedy.REBUILD, STRONG, 1));
+        fx.reconciler.remedyRebuilderForTests((pass, leaf, index, params) ->
+            pass.rebuildAt(leaf, index, new PciCatalog.BuildParams(WEAK_M + 1, 2 * (WEAK_M + 1))));
+        fx.buildIndex(WEAK_M, WEAK_EF_CONSTRUCTION);
+
+        fx.reindexOnRed();
+
+        var latest = fx.latest();
+        assertThat(latest.state()).as(PciCanary.line(latest)).isEqualTo(State.RED);
+        var red = fx.anchor().redUnfixed();
+        assertThat(red).isNotNull();
+        assertThat(red.remedy()).as("written next to the reason").isEqualTo("rebuild");
+        assertThat(red.recall()).as("the mean recall of the re-measure that held it").isNotNull().isLessThan(0.99)
+            .isEqualTo(latest.meanRecall(), org.assertj.core.data.Offset.offset(1e-6));
+
+        var status = fx.reconciler.maintenance();
+        assertThat(status.canary().held()).isEqualTo(1);
+        assertThat(status.canary().red()).as("held is a subset of red: the 0.99 line is unchanged").isEqualTo(1);
+        var entry = status.canary().indexes().get(0);
+        assertThat(entry.state()).isEqualTo("red");
+        assertThat(entry.held()).as("its own state, not a plain red").isNotNull();
+        assertThat(entry.held().remedy()).isEqualTo("rebuild");
+        assertThat(entry.held().recall()).isEqualTo(red.recall());
+        assertThat(entry.held().at()).isEqualTo(red.at());
+        assertThat(entry.held().reason()).isEqualTo("rebuild_exhausted m=16 ef_construction=100");
+        var wire = entry.wire().get("red_unfixed");
+        assertThat(wire).isInstanceOf(java.util.Map.class);
+        assertThat(((java.util.Map<?, ?>) wire).get("held")).isEqualTo(true);
+        assertThat(fx.anchor().toJson()).contains("\"recall\":").contains("\"remedy\":\"rebuild\"");
+    }
+
     /** A rebuild that lost to a lock or a deadlock is not held: the normal 24 hour REINDEX floor decides when it is tried again. */
     @Test
     void aTransientRebuildFailure_isNotHeld_andTheRemedyIsTriedAgainAtTheNextRedReindex() throws Exception {
