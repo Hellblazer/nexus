@@ -976,13 +976,13 @@ class TestGatewayRetry:
             calls.append(request.url.path)
             if len(calls) == 1:
                 return httpx.Response(502, text="bad gateway")
-            return httpx.Response(200, json={"tuples": [{
+            return httpx.Response(200, json={"results": [{"subspace": "mailbox/x", "tuples": [{
                 "id": "a" * 64, "subspace": "mailbox/x", "template": "mailbox/<address>",
                 "keys": {"to": "x"}, "dims": {"from": "y"}, "body": "hi",
                 "claim_state": None, "claimant": None, "lease_until": None,
                 "attempts": 0, "consumed_at": None, "consumed_by": None,
                 "expires_at": None, "created_at": None,
-            }]})
+            }]}]})
 
         store._client = httpx.Client(
             base_url="https://mock.test", transport=httpx.MockTransport(handler),
@@ -990,7 +990,7 @@ class TestGatewayRetry:
 
         rows = store.rd("mailbox/x", {"to": "x"}, timeout_s=5)
 
-        assert calls == ["/v1/tuples/rd", "/v1/tuples/rd"]
+        assert calls == ["/v1/tuples/wait", "/v1/tuples/wait"]  # a blocking ascending rd rides /wait
         assert len(rows) == 1
         assert rows[0].id == "a" * 64
 

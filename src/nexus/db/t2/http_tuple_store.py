@@ -1026,6 +1026,21 @@ class HttpTupleStore(RawHandleGuardMixin, RefreshableHttpStoreMixin):
             payload["timeout_s"] = timeout_s
         _add_order(payload, order)
         req_timeout = timeout_s + _PARK_TIMEOUT_MARGIN_S if timeout_s > 0 else None
+        if timeout_s > 0 and order == "asc":
+            # A blocking ascending read is a /wait of one spec with no announce: the engine runs the same query, cursor and
+            # park slot, and the edge admits only that path to its long-poll class (a blocking /rd takes the main pool).
+            # /wait has no order field, so a descending read stays on /rd, as does a request /wait's wrapper pushes past the cap.
+            wait_body: dict[str, Any] = {
+                "subspaces": [{k: v for k, v in payload.items() if k != "timeout_s"}], "timeout_s": timeout_s,
+            }
+            try:
+                _check_request_size(wait_body)
+            except RequestTooLargeError:
+                pass
+            else:
+                r = self._post("/wait", wait_body, mutates=False, timeout=req_timeout)
+                first = next(iter((r or {}).get("results") or []), {})
+                return [_body_to_tuple_row(t) for t in first.get("tuples", [])], None
         r = self._post("/rd", payload, mutates=False, timeout=req_timeout)
         limit = _require_order_echo(r, order)
         return [_body_to_tuple_row(t) for t in (r or {}).get("tuples", [])], limit
