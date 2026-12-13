@@ -65,9 +65,16 @@ global tmux option keyed by pane, and a detached sweep, at most once every
 pid was reused. Two review rounds found three ways the first versions cleared
 a live session or missed a dead one: a start time read in the pane's timezone
 and locale, a same-name resume in another pane, and a reused pid shielded by
-its own pane's options. Each was fixed with a test that failed first. A killed
-tmux server and a laptop crash or reboot stay uncovered; Sam accepted both on
-2026-12-12.
+its own pane's options. Each was fixed with a test that failed first. The
+first two fixes were confirmed by a second review pass; the last (5f56dd0e7c,
+the reused pid) was verified by the orchestrator only, by its tests and a
+mutation check, with no independent review. Five paths stay uncovered. Sam
+accepted two on 2026-12-12: a killed tmux server, and a laptop crash or reboot.
+Three are not accepted: a kill of the last tmux session or window (tmux exits
+with the records), rows posted before the sweep existed, and any dead row while
+every other session is idle, since the sweep runs only after another session's
+state change. In each, a dead `needs` or unseen `waiting` row stays lit, because
+the reader's fade exempts those two states, until it expires at 48 hours.
 
 **The reader's fade rule changed.** The RDR said a row older than 12 hours is
 faded. labrun's reader, as merged, shows the age past 12 hours but keeps `needs`
