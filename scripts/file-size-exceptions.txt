@@ -102,7 +102,7 @@ src/nexus/exporter.py 2279
 src/nexus/health.py 13602
 src/nexus/indexer.py 7679
 src/nexus/indexer_utils.py 1865
-src/nexus/mcp/channel.py 1628
+src/nexus/mcp/channel.py 1639
 src/nexus/mcp/core.py 17349
 src/nexus/mcp_infra.py 4744
 src/nexus/operators/dispatch.py 1959

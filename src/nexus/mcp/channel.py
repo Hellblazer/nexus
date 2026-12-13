@@ -1038,7 +1038,7 @@ class ChannelWaiter:
         self._publish_status()
         try:
             await self._check_engine_floor_at_start()
-            if not self._stopped:
+            if not self._stopped and self._channel_flag is not False:  # channel-less: `nx tuple wait` owns the mailbox
                 await self._catchup_mailbox_rows()
             while not self._stopped:
                 tick_started = time.monotonic()
@@ -1390,7 +1390,13 @@ class ChannelWaiter:
         `since=None` (the field's own default) is `WaitSpec`'s unchanged
         "no watermark" case on both client and engine."""
         specs: list[WaitSpec] = []
-        for entry in (self.subs.entries() if entries is None else entries):
+        source = self.subs.entries() if entries is None else entries
+        if self._channel_flag is False:
+            # A session launched without the channel hears nothing this waiter sends, and `nx tuple wait` already parks
+            # on its mailbox and boards. Wait only on the topics an aura holds: only this waiter feeds auras (RDR-249).
+            held = set(self.subs.aura_topics())
+            source = [e for e in source if e["subspace"] in held]
+        for entry in source:
             subspace = entry["subspace"]
             if subspace.startswith("board/"):
                 since: tuple[str, str] | None = None
@@ -1500,8 +1506,8 @@ class ChannelWaiter:
                 self.aura_sink(subspace, kept)
             except Exception as e:  # noqa: BLE001 -- an aura never stops delivery
                 _log.warning("aura_sink_failed", subspace=subspace, error=str(e))
-        if self.aura_sink is not None and self.subs.aura_only(subspace):
-            return  # RDR-249 TD3: a topic only an aura holds is evaluated, not announced
+        if self._channel_flag is False or (self.aura_sink is not None and self.subs.aura_only(subspace)):
+            return  # RDR-249 TD3: a topic only an aura holds is evaluated, not announced; a channel-less session announces nothing
         last = kept[-1]
 
         def delivered() -> None:
