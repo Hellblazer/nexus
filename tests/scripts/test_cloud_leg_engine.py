@@ -199,9 +199,9 @@ def test_require_deployed_fails_the_plan_on_any_not_deployed_route(tmp_path: Pat
 _NOWHERE = "cloudleg-edge.invalid"
 
 
-def _sh(tmp_path: Path, *args: str, wheel: bool = False):
+def _sh(tmp_path: Path, *args: str, wheel: bool = False, refused_hosts: tuple[str, ...] = ()):
     return _leg(tmp_path, "--window", "w1", *args, op={**GOOD, "service_url": f"https://{_NOWHERE}"}, wheel=wheel,
-                ambient={"NX_CLOUDLEG_EDGE_HOST_OVERRIDE": _NOWHERE})
+                ambient={"NX_CLOUDLEG_EDGE_HOST_OVERRIDE": _NOWHERE}, refused_hosts=refused_hosts)
 
 
 @pytest.mark.parametrize("args,fragment", [
@@ -220,6 +220,8 @@ def test_sh_refuses_locally_before_reading_the_cloud_engine(tmp_path: Path, args
 def test_sh_reads_the_cloud_engine_after_the_local_checks_and_refuses_when_it_cannot(tmp_path: Path) -> None:
     """The control for the test above: with every local check passing, the read is reached, and an engine the leg
     cannot name refuses the run before any sandbox."""
-    cp = _sh(tmp_path, "--core-only", "--plan-only")
+    cp = _sh(tmp_path, "--core-only", "--plan-only", refused_hosts=(_NOWHERE,))
     assert cp.returncode == 2 and "could not read the cloud engine" in cp.stderr, (cp.returncode, cp.stderr)
+    # the egress guard (tests/_cloud_leg_egress_guard) refused the lookup of the one name this test lets the leg try
+    assert (tmp_path / "egress.log").read_text().splitlines() == [f"dns\t{_NOWHERE}"]
     assert "plan:" in cp.stdout, "the local plan runs first"

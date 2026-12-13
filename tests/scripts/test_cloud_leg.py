@@ -35,6 +35,7 @@ LEG_SH = E2E / "cloud-leg.sh"
 SANDBOX_SH = E2E / "lib" / "candidate_sandbox.sh"
 LEG_PY = E2E / "lib" / "cloud_leg.py"
 TAP_DIR = E2E / "lib" / "cloud_leg_tap"
+EGRESS_GUARD_DIR = REPO_ROOT / "tests" / "_cloud_leg_egress_guard"
 BASH = shutil.which("bash") or "/bin/bash"
 SECRET = "tok-SECRET-0123456789abcdef"
 
@@ -587,7 +588,7 @@ def _stub_op(bindir: Path, fields: dict[str, str] | None, *, fail: bool = False,
 
 def _leg(tmp_path: Path, *args: str, op: dict[str, str] | None = None, op_fail: bool = False, window: bool = True,
          ambient: dict[str, str] | None = None, wheel: bool = False, title: str = REAL_TITLE, bash: str = BASH,
-         extra_path: Path | None = None) -> subprocess.CompletedProcess[str]:
+         extra_path: Path | None = None, refused_hosts: tuple[str, ...] = ()) -> subprocess.CompletedProcess[str]:
     bindir = tmp_path / "bin"
     _stub_op(bindir, op, fail=op_fail, title=title)
     wdir = tmp_path / "windows"
@@ -599,15 +600,27 @@ def _leg(tmp_path: Path, *args: str, op: dict[str, str] | None = None, op_fail: 
     path = f"{bindir}:{os.environ['PATH']}"
     if extra_path is not None:
         path = f"{extra_path}:{path}"
+    egress_log = tmp_path / "egress.log"
     env = {"PATH": path, "HOME": str(home), "NX_CLOUD_WINDOW_DIR": str(wdir),
-           "NEXUS_CONFIG_DIR": str(home / ".config/nexus"), **(ambient or {})}
+           "NEXUS_CONFIG_DIR": str(home / ".config/nexus"),
+           # a unit test never leaves loopback: the guard refuses any other host in every interpreter the leg starts,
+           # and the one cloud contact (GET /version on the pinned edge) is answered locally (tests/_cloud_leg_egress_guard)
+           "PYTHONPATH": str(EGRESS_GUARD_DIR), "NX_TEST_EGRESS_LOG": str(egress_log),
+           "NX_TEST_EDGE_VERSION_URL": "https://api.conexus-nexus.com/version",
+           "NX_TEST_EDGE_VERSION_BODY": '{"release_version": "1.0.0"}',
+           **(ambient or {})}
     env = child_env_with_tmpdir(env, tmp_path)
     extra = []
     if wheel:
         w = tmp_path / "x.whl"
         w.write_text("not a wheel")
         extra = ["--wheel", str(w)]
-    return subprocess.run([bash, str(LEG_SH), *extra, *args], env=env, capture_output=True, text=True, timeout=120, cwd=REPO_ROOT)
+    cp = subprocess.run([bash, str(LEG_SH), *extra, *args], env=env, capture_output=True, text=True, timeout=120, cwd=REPO_ROOT)
+    refused = [ln for ln in (egress_log.read_text().splitlines() if egress_log.exists() else []) if not ln.startswith("answered\t")]
+    # *refused_hosts*: hosts a test means the leg to try, and the guard to refuse (a name that cannot resolve)
+    refused = [ln for ln in refused if ln.split("\t", 1)[-1] not in refused_hosts]
+    assert refused == [], ("the leg reached for a host that is not loopback", refused, cp.stderr[-600:])
+    return cp
 
 
 GOOD = {"service_url": "https://api.conexus-nexus.com", "token": SECRET, "mint_tenant": "release-test"}
@@ -870,6 +883,8 @@ def test_keep_leaves_no_credential_or_token_in_the_kept_directory(tmp_path: Path
     cp, work, leaklog = _keep_run(tmp_path)
     assert cp.returncode == 0, (cp.stdout[-1500:], cp.stderr[-1500:])
     assert "CLOUD LEG PASSED" in cp.stdout and "CORE-ONLY: " in cp.stdout and " ledger routes not driven" in cp.stdout
+    # the leg's one cloud contact ran, and was answered locally (a run that never read /version would prove less)
+    assert (tmp_path / "egress.log").read_text().splitlines() == ["answered\thttps://api.conexus-nexus.com/version"]
     assert leaklog.read_text().count("leaked") >= 2, "the stub never leaked, so this test proves nothing"
     assert (work / "plan.json").is_file() and (work / "report.txt").is_file(), "--keep must keep the work dir"
     hits = [str(p) for p in work.rglob("*") if p.is_file() and any(t.encode() in p.read_bytes() for t in (SECRET, "localtok-LOCALTOKEN"))]
