@@ -118,7 +118,8 @@ def test_an_alarm_line_below_the_pin_is_refused() -> None:
 
 def test_the_committed_pin_and_line_are_sams() -> None:
     assert report.ALARM_LINE == 203
-    assert report.ALARM_LINE == census.PARSE_SITE_PIN + 5
+    # Sam's margin was 5 over the pin of 198. A pin lowered since (196 at nexus-p2m1x.39) leaves his line at 203: only he moves it.
+    assert report.ALARM_LINE >= census.PARSE_SITE_PIN + 5
     assert census.PARSE_SITE_PIN <= report.ALARM_LINE
     assert sum(census.CLASS_PIN.values()) == sum(census.SHAPE_PIN.values()) == census.PARSE_SITE_PIN
 
