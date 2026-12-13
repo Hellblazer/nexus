@@ -5,6 +5,7 @@ package dev.nexus.service.datamove;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import dev.nexus.service.PgCatalogProbes;
+import dev.nexus.service.PgContainerHelper;
 import dev.nexus.service.PgCatalogProbes.FunctionDefinition;
 import dev.nexus.service.Rdr229CompleteStamps;
 import dev.nexus.service.datamove.Rdr229BodyScan.Dropped;
