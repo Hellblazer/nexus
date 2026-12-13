@@ -162,6 +162,16 @@ ALLOWLIST: dict[str, tuple[int, str]] = {
         "NX_LOCAL+SANDBOX: self-provisioned substrate engine, minted tenant, scratch NEXUS_CONFIG_DIR "
         "(like local-service-gate); all eight matches are docstring or message text",
     ),
+    # nexus-p2m1x.39: RDR-229 P3.R's gate, the same shape as the P2.R entry above: the checks rename a collection and put
+    # one note in process through the CLI and the MCP tool on the pytest engine substrate (a hermetic PG and the stamped jar
+    # of this checkout), into a tenant minted for the test, with a scratch NEXUS_CONFIG_DIR; tests/e2e/rdr229-p3r-mvv.sh
+    # gives it the production-write reason for that one command. One match is the RDR's quoted text, three are the MCP
+    # tool's import, its patched seam and its call.
+    "tests/e2e/rdr229_p3r_mvv_checks.py": (
+        4,
+        "NX_LOCAL+SANDBOX: self-provisioned substrate engine, minted tenant, scratch NEXUS_CONFIG_DIR "
+        "(like local-service-gate); one match is quoted RDR text, three are the MCP tool's import, patched seam and call",
+    ),
     # nexus-s08oe: the RDR-210 Phase 6 scenarios store one note through the real client into the gate's own
     # engine: a scratch NEXUS_CONFIG_DIR provisioned by `nx init --service` in a fenced HOME, torn down at exit.
     "tests/e2e/dual-embedder-gate.sh": (
