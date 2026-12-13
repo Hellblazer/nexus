@@ -58,9 +58,21 @@ while not os.path.exists(release) and time.time() < deadline:
 # Everything but list-clients and list-panes goes to the real tmux. A private detached server has no
 # client, so the final block's focused-client test needs this one answer faked; list-panes with FAKE_NO_PANES
 # answers nothing, as a tmux that could not list its panes would; FAKE_PANES_LOG records the process group of each caller of
-# list-panes and FAKE_PANES_DELAY sleeps before answering (the sweep is the only caller).
+# list-panes and FAKE_PANES_DELAY sleeps before answering (the sweep is the only caller). FAKE_TMUX_LOG logs every call's
+# arguments. FAKE_HOLD_PANE holds a read of that pane's @cc_post (logging to FAKE_HOLD_LOG) until FAKE_HOLD_FILE is removed:
+# a test then changes the registry while a sweep is between its judgment and its unset.
 TMUX_WRAPPER = """\
 #!/bin/sh
+[ -n "${FAKE_TMUX_LOG:-}" ] && echo "$*" >>"$FAKE_TMUX_LOG"
+if [ "$1" = show ] && [ -n "${FAKE_HOLD_PANE:-}" ]; then
+    case "$*" in
+        *"-t $FAKE_HOLD_PANE "*@cc_post*)
+            echo held >>"$FAKE_HOLD_LOG"
+            n=0
+            while [ -e "$FAKE_HOLD_FILE" ] && [ "$n" -lt 400 ]; do sleep 0.05; n=$((n + 1)); done
+            ;;
+    esac
+fi
 if [ "$1" = list-clients ] && [ -n "${FAKE_FOCUSED:-}" ]; then
     echo attached,focused
     exit 0

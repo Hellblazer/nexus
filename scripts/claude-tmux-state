@@ -46,11 +46,14 @@
 # live shell) leaves its last row on the board for the 48 h retention, and tmux fires no
 # hook for most of those paths. So each post also records its pane's session in a
 # server-global tmux option, @cc_reg_<pane id without %> = "<pid> <start> <name>" (start:
-# the process start time from the process table, whitespace folded to _, or - when it
-# cannot be read), which outlives the pane, and each state change sweeps the registry
-# after its own post: an entry is dead when its pane no longer exists, its pid is gone,
-# or its pid now has another start time (a recycled pid), and a dead entry gets a clear
-# post under its recorded name and pane, then is forgotten. At most 4 dead entries per
+# starttime from /proc/<pid>/stat where there is one, else lstart from ps under a fixed
+# TZ and locale, words joined with _; - when neither can be read), which outlives the
+# pane, and each state change sweeps the registry after its own post: an entry is dead
+# when its pane no longer exists, its pid is gone, or its pid now has another start time
+# (a recycled pid), and a dead entry gets a clear post under its recorded name and pane,
+# then is forgotten, unless another live pane holds the same name (rows are keyed by
+# name, so that clear would replace the live session's row: the entry is dropped with no
+# post). At most 4 dead entries per
 # run. The sweep must not slow the session it reports, so it runs at most once per 30 s
 # per tmux server (the hook stamps @cc_sweep_at before it starts one) and detached, in
 # its own session with stdio on /dev/null, as the internal verb sweep-run <pane id>
@@ -172,18 +175,34 @@ post_state_log() {
     return 0
 }
 
-# proc_start <pid>: sets pst to the process's start time as one token (lstart from the process table, its words joined
-# with _; no subshell for the join, this runs on every post). macOS and Linux procps print it; a ps without lstart
-# (busybox) prints nothing, pst is empty, and the registry then records - for it.
+# proc_start <pid>: sets pst to a token that names this process's start and does not change with the caller's time zone,
+# locale or the clock: on Linux starttime (field 22 of /proc/<pid>/stat, ticks since boot; read after the last ")", since
+# the command name in field 2 can hold spaces and parentheses), elsewhere lstart from ps under LC_ALL=C TZ=UTC with its words
+# joined by _. CLAUDE_TMUX_STATE_PROC names another /proc root (the tests' fake one). pst is empty when neither can be read
+# (a ps without lstart, such as busybox's, or no such process), and the registry then records - for it. No subshell for the
+# join: this runs on every post.
 proc_start() {
-    pst=
+    pst='' pst_pid=$1
+    if [ -r "${CLAUDE_TMUX_STATE_PROC:-/proc}/$pst_pid/stat" ]; then
+        read -r pst_stat <"${CLAUDE_TMUX_STATE_PROC:-/proc}/$pst_pid/stat" 2>/dev/null || pst_stat=
+        # shellcheck disable=SC2086  # split the fields on purpose
+        set -- ${pst_stat##*) }
+        if [ $# -ge 20 ]; then
+            shift 19
+            case $1 in '' | *[!0-9]*) ;; *) pst=$1 ;; esac
+        fi
+        [ -z "$pst" ] || return 0
+    fi
     # shellcheck disable=SC2046  # split the time into its words on purpose
-    set -- $(ps -o lstart= -p "$1" 2>/dev/null)
+    set -- $(LC_ALL=C TZ=UTC ps -o lstart= -p "$pst_pid" 2>/dev/null)
     [ $# -gt 0 ] || return 0
     pst=$1
     shift
     for pst_w in "$@"; do pst=${pst}_$pst_w; done
 }
+
+# reg_ids: the pane ids (digits, no %) that have a registry entry, one tmux call.
+reg_ids() { tmux show -g 2>/dev/null | sed -n 's/^@cc_reg_\([0-9][0-9]*\) .*/\1/p'; }
 
 # reg_key <pane id>: the global option that holds the pane's registry entry (tmux allows any user-option name).
 reg_key() { printf '@cc_reg_%s' "${1#%}"; }
@@ -209,15 +228,44 @@ reg_alive() {
     [ -z "$pst" ] || [ "$pst" = "$2" ]
 }
 
-# sweep_clear <pane id> <pid> <name>: post clear for a dead session under its recorded name and the pane it was
-# recorded for, then forget its entry (only when a helper was started: otherwise the next sweep tries again). A
+# name_live <name>: true when a live session holds <name> now, so that a clear for the name would replace its row (rows
+# are keyed by name; the highest sequence number wins). The caller's own entry is dead (that is why it asks), so it cannot
+# answer true itself. Two sources: a
+# registry entry under the name whose pid is still the recorded process and whose pane still exists (a session that posted,
+# or registered and has not posted yet), and a pane that carries the name in @cc_name with a @cc_pid that answers kill -0.
+# Clobbers rp_*: call it in a subshell.
+name_live() {
+    nl_name=$1
+    for nl_id in $(reg_ids); do
+        reg_parse "$(tmux show -gqv "@cc_reg_$nl_id" 2>/dev/null)"
+        [ -n "$rp_ok" ] && [ "$rp_name" = "$nl_name" ] || continue
+        reg_alive "$rp_pid" "$rp_start" || continue
+        # display exits 0 for a pane that does not exist and prints nothing, so the answer is read, not the status.
+        [ "$(tmux display -p -t "%$nl_id" '#{pane_id}' 2>/dev/null)" = "%$nl_id" ] && return 0
+    done
+    tmux list-panes -a -F '#{pane_id}|#{@cc_pid}|#{@cc_name}' 2>/dev/null | {
+        while IFS='|' read -r _ nl_pid nl_who; do
+            [ "$nl_who" = "$nl_name" ] && reg_alive "$nl_pid" - && exit 0
+        done
+        exit 1
+    }
+}
+
+# sweep_clear <pane id> <pid> <name> <entry>: end a dead session's entry. Unless another live pane holds the name
+# (name_live), post clear under the recorded name and the pane it was recorded for, and only when a helper was started
+# go on; then forget the entry, but only if it still holds <entry>, the value the caller judged (a new session may have
+# written its own since; tmux has no atomic compare-and-delete, so the window is the two calls, not the whole sweep). A
 # subshell, so post_state's variables stay out of the caller's. post_sweep keeps post_state from writing @cc_name,
-# @cc_pid and the registry for the dead session. Two sweeps may clear the same entry before either forgets it: clear is
-# idempotent on the board, so the second post only repeats the first.
+# @cc_pid and the registry for the dead session. Two sweeps may clear the same dead name before either forgets the entry:
+# the second post repeats the first, and the board holds the dead session's clear either way. What is never repeated is a
+# clear over a live session: that is what name_live is for.
 sweep_clear() (
-    p=$1 post_pid=$2 post_name=$3 post_sweep=1
-    post_state clear "$(date +%s)" 0 600
-    [ -n "${post_spawned:-}" ] || return 1
+    p=$1 post_pid=$2 post_name=$3 post_sweep=1 sc_entry=$4
+    if ! name_live "$post_name"; then
+        post_state clear "$(date +%s)" 0 600
+        [ -n "${post_spawned:-}" ] || return 1
+    fi
+    [ "$(tmux show -gqv "$(reg_key "$1")" 2>/dev/null)" = "$sc_entry" ] || return 0
     tmux set -g -u "$(reg_key "$1")" 2>/dev/null
     return 0
 )
@@ -230,7 +278,7 @@ sweep_clear() (
 SWEEP_MAX=4
 SWEEP_EVERY=30
 sweep() {
-    sw_ids=$(tmux show -g 2>/dev/null | sed -n 's/^@cc_reg_\([0-9][0-9]*\) .*/\1/p')
+    sw_ids=$(reg_ids)
     [ -n "$sw_ids" ] || return 0
     sw_live=$(tmux list-panes -a -F '#{pane_id}' 2>/dev/null)
     [ -n "$sw_live" ] || return 0 # no answer from tmux: no pane is judged gone by it
@@ -238,7 +286,8 @@ sweep() {
     for sw_id in $sw_ids; do
         [ "$sw_id" = "${p#%}" ] && continue
         [ "$sw_n" -lt "$SWEEP_MAX" ] || break
-        reg_parse "$(tmux show -gqv "@cc_reg_$sw_id" 2>/dev/null)"
+        sw_entry=$(tmux show -gqv "@cc_reg_$sw_id" 2>/dev/null)
+        reg_parse "$sw_entry"
         if [ -z "$rp_ok" ]; then
             tmux set -g -u "@cc_reg_$sw_id" 2>/dev/null
             sw_n=$((sw_n + 1))
@@ -252,14 +301,14 @@ $sw_live
 "*) reg_alive "$rp_pid" "$rp_start" && continue ;;
         esac
         sw_n=$((sw_n + 1))
-        sweep_clear "%$sw_id" "$rp_pid" "$rp_name"
+        sweep_clear "%$sw_id" "$rp_pid" "$rp_name" "$sw_entry"
     done
     return 0
 }
 
 # sweep_start <now>: after a state change's own post, start a sweep when none started in the last SWEEP_EVERY seconds on this
 # tmux server (the stamp is a global option, set before the sweep starts, so concurrent hooks mostly skip; two that both
-# pass the check run two sweeps, and clear is idempotent on the board, so the second only repeats a post). A skipped sweep
+# pass the check run two sweeps; sweep_clear says what that costs). A skipped sweep
 # costs one tmux read. The sweep runs as `sweep-run <pane id>` of this script, detached the way post_state starts the
 # helper: its own session (perl, else python3, else a plain background job), stdio on /dev/null, never waited for. A stamp
 # in the future (the clock was set back) or one that is not a number counts as due.
@@ -339,15 +388,18 @@ post_state() {
         ps_old=$(tmux show -gqv "$ps_rk" 2>/dev/null)
         reg_parse "$ps_old"
         if [ -n "$rp_ok" ] && [ "$rp_name" != "$ps_name" ] && ! reg_alive "$rp_pid" "$rp_start"; then
-            sweep_clear "$p" "$rp_pid" "$rp_name"
+            sweep_clear "$p" "$rp_pid" "$rp_name" "$ps_old"
         fi
-        case $ps_pid in
-            '' | *[!0-9]*) ;;
-            *)
-                proc_start "$ps_pid"
-                [ "$ps_old" = "$ps_pid ${pst:--} $ps_name" ] || tmux set -g "$ps_rk" "$ps_pid ${pst:--} $ps_name" 2>/dev/null
-                ;;
-        esac
+        # A clear is followed by the SessionEnd arm forgetting the entry: nothing to write for it.
+        if [ "$1" != clear ]; then
+            case $ps_pid in
+                '' | *[!0-9]*) ;;
+                *)
+                    proc_start "$ps_pid"
+                    [ "$ps_old" = "$ps_pid ${pst:--} $ps_name" ] || tmux set -g "$ps_rk" "$ps_pid ${pst:--} $ps_name" 2>/dev/null
+                    ;;
+            esac
+        fi
         tmux set -p -t "$p" @cc_name "$ps_name" 2>/dev/null
         tmux set -p -t "$p" @cc_pid "$ps_pid" 2>/dev/null
     fi

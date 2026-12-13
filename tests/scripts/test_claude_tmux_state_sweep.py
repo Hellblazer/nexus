@@ -16,10 +16,10 @@ stamps ``@cc_sweep_at`` before it starts one, and the sweep sets ``@cc_sweep_end
 from __future__ import annotations
 
 import os
-import statistics
 import subprocess
 import sys
 import time
+from pathlib import Path
 
 import pytest
 
@@ -32,7 +32,13 @@ MAX_CLEARS = 4  # the sweep's bound per run
 
 
 def _start(pid: int | str) -> str:
-    out = subprocess.run(["ps", "-o", "lstart=", "-p", str(pid)], capture_output=True, text=True, timeout=10).stdout
+    """The token the hook records: starttime (field 22, after the last `)`) from /proc where it exists, else lstart under a
+    fixed TZ and locale, words joined with _."""
+    stat = Path(f"/proc/{pid}/stat")
+    if stat.exists():
+        return stat.read_text().rsplit(") ", 1)[1].split()[19]
+    out = subprocess.run(["ps", "-o", "lstart=", "-p", str(pid)], capture_output=True, text=True, timeout=10,
+                         env={**os.environ, "LC_ALL": "C", "TZ": "UTC"}).stdout
     return "_".join(out.split())
 
 
@@ -124,10 +130,25 @@ def test_a_post_registers_its_pane_with_pid_start_and_name(rig: Rig) -> None:
     assert _entry(rig, rig.pane) == f"{pid} {_start(pid)} {SESSION}"
 
 
-def test_a_clear_post_does_not_register(rig: Rig) -> None:
-    SITES["clear"](rig)
+def test_a_clear_post_does_not_write_a_registry_entry(rig: Rig, tmp_path) -> None:
+    """The clear arm forgets the entry afterwards, so the end state cannot show a write: the tmux calls do."""
+    log = tmp_path / "tmux.log"
+    rig.run("clear", "", FAKE_TMUX_LOG=str(log))
     rig.wait_records(1)
+    calls = log.read_text().splitlines()
+    assert not [c for c in calls if c.startswith("set -g @cc_reg_")], calls
     assert _entry(rig, rig.pane) == ""
+
+
+def test_session_end_also_clears_a_stale_entry_of_another_name_in_its_pane(rig: Rig) -> None:
+    """A session that ended and was replaced in the pane without a SessionEnd: the new session's SessionEnd clears the
+    old name too."""
+    _reg(rig, rig.pane, _dead_pid())
+    rig.run("clear", "")
+    got = rig.wait_records(2)
+    rig.settle()
+    names = sorted(r["argv"][5] for r in rig.records())
+    assert names == sorted([GHOST, SESSION]) and all(r["argv"][0] == "clear" for r in got)
 
 
 def test_session_end_unsets_the_key(rig: Rig) -> None:
@@ -174,9 +195,9 @@ def test_session_end_that_posts_nothing_leaves_a_foreign_entry_for_the_sweep(rig
 
 
 @pytest.mark.parametrize("site", SITES)
-def test_each_site_sweeps_after_its_own_post(rig: Rig, site: str) -> None:
+def test_each_site_sweeps_after_its_own_post(rig: Rig, sleepers, site: str) -> None:
     gone = _window(rig)
-    _reg(rig, gone, _dead_pid())
+    _reg(rig, gone, sleepers().pid)  # a live pid: only the missing pane condemns it
     rig.tmux("kill-pane", "-t", gone)
     SITES[site](rig)
     got = rig.wait_records(2)
@@ -191,9 +212,9 @@ def test_each_site_sweeps_after_its_own_post(rig: Rig, site: str) -> None:
 
 
 @pytest.mark.parametrize("kill", [("kill-pane",), ("kill-window",), ("kill-session",)], ids=lambda k: k[0])
-def test_a_destroyed_pane_is_cleared_by_the_next_state_change_elsewhere(rig: Rig, kill: tuple[str]) -> None:
+def test_a_destroyed_pane_is_cleared_by_the_next_state_change_elsewhere(rig: Rig, sleepers, kill: tuple[str]) -> None:
     gone = _window(rig, "s4" if kill[0] != "kill-session" else "other")
-    _reg(rig, gone, _dead_pid())
+    _reg(rig, gone, sleepers().pid)  # a live pid: only the missing pane condemns it
     rig.tmux(kill[0], "-t", gone)
     assert gone not in _panes(rig)
     SITES["bg"](rig)
@@ -347,22 +368,23 @@ def test_a_run_clears_at_most_four_entries_and_the_next_run_the_rest(rig: Rig) -
     assert cleared == [f"ghost {i}" for i in range(6)]
 
 
-def test_the_sweep_never_reads_stdin(rig: Rig) -> None:
-    """`need` is run by hand and never reads stdin; an open pipe nobody writes to would hold a hook that did."""
+def test_the_sweep_run_verb_never_reads_stdin(rig: Rig) -> None:
+    """`sweep-run` is what the detached sweep runs; an open pipe nobody writes to would hold it if it read stdin."""
     gone = _window(rig)
     _reg(rig, gone, _dead_pid())
     rig.tmux("kill-pane", "-t", gone)
-    rig.put("@cc_state", "waiting")
     env = dict(rig.env)
     r, w = os.pipe()
     try:
-        done = subprocess.run([str(rig.hook), "need"], stdin=r, env=env, capture_output=True, text=True, timeout=20)
+        done = subprocess.run([str(rig.hook), "sweep-run", rig.pane], stdin=r, env=env, capture_output=True, text=True,
+                              timeout=20)
     finally:
         os.close(r)
         os.close(w)
     assert done.returncode == 0, done.stderr
-    argvs = _clears(rig, 2)
+    argvs = _clears(rig, 1)
     assert len(argvs) == 1 and _ghost_clear(argvs[0], gone)
+    assert rig.tmux("show", "-gqv", "@cc_sweep_end") != ""
 
 
 def test_a_second_sweep_finds_the_key_already_gone(rig: Rig) -> None:
@@ -487,33 +509,202 @@ def test_the_sweep_runs_detached_and_the_hook_does_not_wait_for_it(rig: Rig, tmp
     assert len(argvs) == 1 and _ghost_clear(argvs[0], gone)
 
 
-# --- return time -----------------------------------------------------------------------------------
+# --- the start token does not depend on the caller's TZ or locale -------------------------------------
 
 
-def test_return_time_baseline_due_and_not_due_is_recorded(rig: Rig, sleepers, capsys: pytest.CaptureFixture[str]) -> None:
-    """Each run posts (the fake helper blocks); the medians go to the bead, not a bound. `due` starts a detached sweep over
-    3 live entries on every run, `not due` finds the stamp fresh."""
-    for _ in range(3):
-        _reg(rig, _window(rig), sleepers().pid, name="live session")
+@pytest.mark.parametrize(
+    "record,sweep",
+    [
+        ({"TZ": "UTC"}, {"TZ": None}),
+        ({"TZ": "Asia/Tokyo"}, {"TZ": "America/New_York"}),
+        ({"LC_ALL": "de_DE.UTF-8"}, {"LC_ALL": None}),
+        ({"LC_ALL": "fr_FR.UTF-8", "TZ": "Asia/Tokyo"}, {"LC_ALL": "C", "TZ": "UTC"}),
+    ],
+    ids=["utc-vs-default", "tokyo-vs-new-york", "de-vs-default", "fr-tokyo-vs-c-utc"],
+)
+def test_a_live_session_recorded_under_another_tz_or_locale_is_not_cleared(
+    rig: Rig, record: dict[str, str | None], sweep: dict[str, str | None]
+) -> None:
+    other = _window(rig)
+    rig.put("@cc_state", "waiting")
+    rig.run("bg", **record)
+    rig.wait_records(1)
+    entry = _entry(rig, rig.pane)
+    assert entry == f"{os.getpid()} {_start(os.getpid())} {SESSION}", "the token is the same whatever the caller's TZ and locale"
+    _due(rig)
+    rig.run("bg", TMUX_PANE=other, **sweep)
+    _wait_sweep(rig)
+    rig.settle()
+    assert [r["argv"][0] for r in rig.records()] == ["working", "working"]
+    assert _entry(rig, rig.pane) == entry
 
-    def runs(n: int, *, due: bool) -> float:
-        times = []
-        for _ in range(n):
-            rig.put("@cc_state", "working")
-            if due:
-                _due(rig)
-            else:
-                rig.tmux("set", "-g", "@cc_sweep_at", str(int(time.time())))
-            t = time.monotonic()
-            rig.run("waiting")
-            times.append(time.monotonic() - t)
-        return statistics.median(times) * 1000
 
-    not_due = runs(15, due=False)
-    due = runs(15, due=True)
-    rig.wait_records(30)
-    with capsys.disabled():
-        print(  # noqa: T201
-            f"\nclaude-tmux-state post path with 3 live entries: median {not_due:.0f} ms sweep not due, "
-            f"{due:.0f} ms sweep due ({sys.platform}, {os.uname().nodename})"
-        )
+# --- the Linux branch, through a fake /proc root ------------------------------------------------------
+
+
+def _fake_proc(root: Path, pid: int, starttime: str, comm: str = "claude (x) y") -> None:
+    """/proc/<pid>/stat as Linux writes it: fields 1 and 2 are the pid and `(comm)`, and comm may hold spaces and parens; field
+    22 is starttime."""
+    d = root / str(pid)
+    d.mkdir(parents=True, exist_ok=True)
+    mid = " ".join(["1"] * 18)  # fields 4 to 21
+    (d / "stat").write_text(f"{pid} ({comm}) S {mid} {starttime} 0 0 0\n")
+
+
+def test_the_linux_start_token_is_field_22_after_the_last_paren(rig: Rig, tmp_path) -> None:
+    root = tmp_path / "proc"
+    _fake_proc(root, os.getpid(), "424242")
+    rig.put("@cc_state", "waiting")
+    rig.run("bg", CLAUDE_TMUX_STATE_PROC=str(root))
+    assert _entry(rig, rig.pane) == f"{os.getpid()} 424242 {SESSION}"
+
+
+def test_a_linux_pid_whose_starttime_changed_is_cleared_and_one_that_did_not_is_kept(rig: Rig, sleepers, tmp_path) -> None:
+    root = tmp_path / "proc"
+    kept, recycled = sleepers(), sleepers()
+    live, cycled = _window(rig), _window(rig)
+    _fake_proc(root, kept.pid, "1000")
+    _fake_proc(root, recycled.pid, "2000")
+    _reg(rig, live, kept.pid, name="kept session", start="1000")
+    _reg(rig, cycled, recycled.pid, name="recycled session", start="1999")
+    rig.put("@cc_state", "waiting")
+    rig.run("bg", CLAUDE_TMUX_STATE_PROC=str(root))
+    argvs = _clears(rig, 2)
+    assert [(a[3], a[5]) for a in argvs] == [(cycled, "recycled session")]
+    assert _entry(rig, live) == f"{kept.pid} 1000 kept session"
+
+
+def test_a_pid_with_no_stat_file_falls_back_to_ps(rig: Rig, sleepers, tmp_path) -> None:
+    child = sleepers()
+    live = _window(rig)
+    _reg(rig, live, child.pid, name="kept session")  # recorded with ps, as the fallback reads it
+    rig.put("@cc_state", "waiting")
+    rig.run("bg", CLAUDE_TMUX_STATE_PROC=str(tmp_path / "empty-proc"))
+    _wait_sweep(rig)
+    rig.settle()
+    assert [r["argv"][0] for r in rig.records()] == ["working"]
+    assert _entry(rig, live) != ""
+
+
+# --- a clear never replaces a live session of the same name -------------------------------------------------
+
+
+def _live_pane_holding(rig: Rig, sleepers, name: str = SESSION) -> tuple[str, int]:
+    """A pane whose Claude (a sleeper) is alive and registered under `name`, with no post made for it."""
+    child = sleepers()
+    live = _window(rig)
+    _reg(rig, live, child.pid, name=name)
+    return live, child.pid
+
+
+def _ghost_gone(rig: Rig, name: str = SESSION) -> str:
+    gone = _window(rig)
+    _reg(rig, gone, _dead_pid(), name=name)
+    rig.tmux("kill-pane", "-t", gone)
+    return gone
+
+
+def test_a_dead_entry_does_not_clear_the_name_a_live_session_just_posted_under(rig: Rig) -> None:
+    """`claude --resume X` in a new pane after pane A's Claude died under name X: rows are keyed by name, so a clear for X
+    would replace the live session's row."""
+    gone = _ghost_gone(rig)
+    SITES["bg"](rig)
+    _wait_sweep(rig)
+    rig.wait_records(1)
+    rig.settle()
+    assert [r["argv"][0] for r in rig.records()] == ["working"]
+    assert _entry(rig, gone) == "", "the dead entry is still dropped"
+
+
+def test_a_registered_live_pane_that_has_not_posted_yet_also_holds_its_name(rig: Rig, sleepers) -> None:
+    _live_pane_holding(rig, sleepers)
+    gone = _ghost_gone(rig)
+    rig.write_registry(None)
+    rig.put("@cc_state", "working")
+    rig.run("waiting")
+    _wait_sweep(rig)
+    rig.settle()
+    assert rig.records() == []
+    assert _entry(rig, gone) == ""
+
+
+def test_a_pane_that_carries_the_name_with_a_live_pid_holds_it(rig: Rig, sleepers) -> None:
+    live = _window(rig)
+    rig.tmux("set", "-p", "-t", live, "@cc_name", SESSION)
+    rig.tmux("set", "-p", "-t", live, "@cc_pid", str(sleepers().pid))
+    gone = _ghost_gone(rig)
+    rig.write_registry(None)
+    rig.put("@cc_state", "working")
+    rig.run("waiting")
+    _wait_sweep(rig)
+    rig.settle()
+    assert rig.records() == []
+    assert _entry(rig, gone) == ""
+
+
+def test_a_pane_that_carries_the_name_with_a_dead_pid_does_not_hold_it(rig: Rig) -> None:
+    live = _window(rig)
+    rig.tmux("set", "-p", "-t", live, "@cc_name", SESSION)
+    rig.tmux("set", "-p", "-t", live, "@cc_pid", str(_dead_pid()))
+    gone = _ghost_gone(rig)
+    rig.write_registry(None)
+    rig.put("@cc_state", "working")
+    rig.run("waiting")
+    argvs = _clears(rig, 1)
+    assert len(argvs) == 1 and _ghost_clear(argvs[0], gone, SESSION)
+
+
+def test_a_live_pid_whose_pane_is_gone_does_not_hold_the_name(rig: Rig, sleepers) -> None:
+    """Two dead sessions under one name, one of them with a pid that is still running in a pane that no longer exists: both
+    are cleared."""
+    first = _ghost_gone(rig)
+    second = _window(rig)
+    _reg(rig, second, sleepers().pid, name=SESSION)
+    rig.tmux("kill-pane", "-t", second)
+    rig.write_registry(None)
+    rig.put("@cc_state", "working")
+    rig.run("waiting")
+    argvs = _clears(rig, 2)
+    assert sorted(a[3] for a in argvs) == sorted([first, second])
+
+
+def test_a_live_entry_with_a_start_time_that_does_not_match_does_not_hold_the_name(rig: Rig, sleepers) -> None:
+    live = _window(rig)
+    _reg(rig, live, sleepers().pid, name=SESSION, start="Mon_Jan__1_00:00:00_1990")
+    gone = _ghost_gone(rig)
+    rig.write_registry(None)
+    rig.put("@cc_state", "working")
+    rig.run("waiting")
+    argvs = _clears(rig, 2)
+    assert sorted(a[3] for a in argvs) == sorted([gone, live])
+
+
+def test_a_new_session_does_not_clear_the_old_name_while_another_pane_holds_it(rig: Rig, sleepers) -> None:
+    _live_pane_holding(rig, sleepers, GHOST)
+    _reg(rig, rig.pane, _dead_pid(), name=GHOST)  # this pane's previous session, dead
+    SITES["bg"](rig)  # a new session, SESSION, in the pane
+    rig.wait_records(1)
+    _wait_sweep(rig)
+    rig.settle()
+    assert [r["argv"][0] for r in rig.records()] == ["working"]
+    assert _entry(rig, rig.pane) == f"{os.getpid()} {_start(os.getpid())} {SESSION}"
+
+
+def test_the_unset_keeps_an_entry_replaced_after_the_sweep_judged_it(rig: Rig, tmp_path) -> None:
+    """compare-and-delete: between the sweep's reading of the entry and its unset a new session wrote its own."""
+    gone = _ghost_gone(rig, GHOST)
+    hold, held = tmp_path / "hold", tmp_path / "held.log"
+    hold.touch()
+    rig.write_registry(None)
+    rig.put("@cc_state", "working")
+    rig.run("waiting", FAKE_HOLD_PANE=gone, FAKE_HOLD_FILE=str(hold), FAKE_HOLD_LOG=str(held))
+    deadline = time.monotonic() + 15
+    while time.monotonic() < deadline and not held.exists():
+        time.sleep(0.05)
+    assert held.exists(), "the sweep never reached the clear"
+    fresh = f"{os.getpid()} {_start(os.getpid())} new session"
+    rig.tmux("set", "-g", _key(gone), fresh)
+    hold.unlink()
+    _wait_sweep(rig)
+    assert _entry(rig, gone) == fresh
+    assert [a[5] for a in _clears(rig, 1)] == [GHOST]
