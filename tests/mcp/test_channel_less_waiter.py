@@ -11,7 +11,9 @@ Every test asserts what reaches the wire: the `wait` and `rd` calls the store sa
 
 from __future__ import annotations
 
+import asyncio
 import uuid
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -26,12 +28,12 @@ OTHER_BOARD = "board/release-notes"
 
 def _waiter(
     subs: SubscriptionSet, fake: _FakeTupleStore, sender: _FakeSender, probe_value: bool | None,
-    *, state_dir: Path | None = None,
+    *, state_dir: Path | None = None, wait_timeout_s: int = 0,
 ) -> channel.ChannelWaiter:
     return channel.ChannelWaiter(
         subs.session_id, _fake_store_factory(fake), subs, sender=sender, state_dir=state_dir,
         channel_flag_probe=lambda: probe_value, engine_version_probe=lambda: None,
-        wait_timeout_s=0,  # an idle tick returns at once instead of parking for a real interval
+        wait_timeout_s=wait_timeout_s,  # 0: an idle tick returns at once instead of parking for a real interval
         min_tick_interval_s=0.0, board_coalesce_s=0.0,
     )
 
@@ -138,3 +140,72 @@ async def test_a_channel_or_unknown_launch_keeps_the_mailbox_and_board_specs(pro
     assert [call[0] for call in fake.rd_calls] == [f"mailbox/{subs.session_id}"]
     # and the rows are announced as before
     assert {m["subspace"] for _c, m in sender.calls} == {f"mailbox/{subs.session_id}", OTHER_BOARD}
+
+
+@pytest.mark.asyncio
+async def test_an_aura_hold_on_a_topic_the_session_subscribes_enters_a_channel_less_waiters_specs() -> None:
+    subs, fake = _seeded_session()
+    subs.subscribe(BOARD, templates=[])
+    waiter = _waiter(subs, fake, _FakeSender(), False)
+    waiter._channel_flag = False  # noqa: SLF001 -- what `run()` reads at start-up
+    assert waiter._build_specs() == []  # noqa: SLF001 -- no aura yet: the waiter has nothing to park on
+
+    subs.subscribe_aura("ci-red", BOARD)
+
+    assert [s.subspace for s in waiter._build_specs()] == [BOARD]  # noqa: SLF001
+
+
+@pytest.mark.asyncio
+async def test_an_idle_channel_less_waiter_is_woken_by_an_aura_hold_on_a_topic_the_session_subscribes() -> None:
+    subs, fake = _seeded_session()
+    subs.subscribe(BOARD, templates=[])
+    # A park this long never ends inside the test: only the subscription change can end the idle tick.
+    waiter = _waiter(subs, fake, _FakeSender(), False, wait_timeout_s=60)
+    task = asyncio.create_task(waiter.run())
+    try:
+        for _ in range(200):  # the idle tick is parked once the waiter is alive and has made no wait
+            if waiter._alive and waiter._loop is not None:  # noqa: SLF001
+                break
+            await asyncio.sleep(0.01)
+        await asyncio.sleep(0.05)
+        assert fake.wait_calls == []
+
+        subs.subscribe_aura("ci-red", BOARD)
+
+        for _ in range(200):
+            if fake.wait_calls:
+                break
+            await asyncio.sleep(0.01)
+        assert [s.subspace for s in fake.wait_calls[0][0]] == [BOARD]
+    finally:
+        waiter._stopped = True  # noqa: SLF001
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("probe_value", [False, True, None])
+async def test_a_topic_the_session_subscribed_before_an_aura_held_it_starts_where_the_waiter_can_replay_from(
+    probe_value: bool | None,
+) -> None:
+    """A channel-less waiter never parked the session's topic, so nothing is stamped there: the aura's spec starts
+    at the aura's own hold time. A channel waiter has been stamping since the session subscribed: it keeps the min."""
+    sid = str(uuid.uuid4())
+    started = (datetime.now(UTC) - timedelta(hours=2)).isoformat()
+    subs = SubscriptionSet.from_json({"session_id": sid, "board": [BOARD], "board_since": {BOARD: started}})
+    subs.identity = sid
+    held_at = datetime.now(UTC)
+    subs.subscribe_aura("ci-red", BOARD)
+    fake = _FakeTupleStore()
+    waiter = _waiter(subs, fake, _FakeSender(), probe_value)
+
+    await _run_one_tick(waiter)
+
+    spec = next(s for s in fake.wait_calls[0][0] if s.subspace == BOARD)
+    assert spec.since is not None
+    skew = timedelta(seconds=waiter.board_start_skew_s)
+    sent = datetime.fromisoformat(spec.since[0]) + skew
+    if probe_value is False:
+        assert sent >= held_at
+    else:
+        assert sent == datetime.fromisoformat(started)

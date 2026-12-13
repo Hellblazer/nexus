@@ -620,8 +620,8 @@ def _inject_extra_mailbox(subs, addr: str) -> None:
     base_unsubscribe = subs.unsubscribe
     state = {"active": True}
 
-    def _entries():
-        out = base_entries()
+    def _entries(**kwargs):
+        out = base_entries(**kwargs)
         if state["active"]:
             out.append({"subspace": addr})
         return out
@@ -2974,9 +2974,9 @@ class TestBoardStartAtNowAndFold:
         calls = {"n": 0}
         real_entries = subs.entries
 
-        def _entries_then_unsubscribe():
+        def _entries_then_unsubscribe(**kwargs):
             calls["n"] += 1
-            out = real_entries()
+            out = real_entries(**kwargs)
             if calls["n"] == 1:  # the tool fires between the two reads of the old shape
                 subs._board.pop("board/ci/x", None)  # noqa: SLF001
             return out

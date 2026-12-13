@@ -1242,7 +1242,7 @@ class ChannelWaiter:
         self._clear_stall_if_open()
         await self._flush_held()
         self._subs_changed.clear()  # before the read below, so a change after it still ends an idle tick
-        entries = self.subs.entries()
+        entries = self.subs.entries(aura_own_since=self._channel_flag is False)
         live_subspaces = {e["subspace"] for e in entries}
         for subspace in list(self._last_seen):
             if subspace not in live_subspaces:
@@ -1390,10 +1390,10 @@ class ChannelWaiter:
         `since=None` (the field's own default) is `WaitSpec`'s unchanged
         "no watermark" case on both client and engine."""
         specs: list[WaitSpec] = []
-        source = self.subs.entries() if entries is None else entries
+        source = self.subs.entries(aura_own_since=self._channel_flag is False) if entries is None else entries
         if self._channel_flag is False:
-            # A session launched without the channel hears nothing this waiter sends, and `nx tuple wait` already parks
-            # on its mailbox and boards. Wait only on the topics an aura holds: only this waiter feeds auras (RDR-249).
+            # A channel-less session hears nothing this waiter sends, and `nx tuple wait` parks on its mailbox and boards.
+            # Wait only on aura topics (only this waiter feeds auras, RDR-249), from each aura's own hold time (`entries`).
             held = set(self.subs.aura_topics())
             source = [e for e in source if e["subspace"] in held]
         for entry in source:
@@ -1461,11 +1461,11 @@ class ChannelWaiter:
         unchanged code, a plain no-op here rather than a special case."""
         since_by_topic: dict[str, datetime | None] = {}
         if self._board_since_supported:
-            for e in (self.subs.entries() if entries is None else entries):
+            for e in (self.subs.entries(aura_own_since=self._channel_flag is False) if entries is None else entries):
                 since_by_topic[e["subspace"]] = None
         else:
             skew = timedelta(seconds=self.board_start_skew_s)
-            for e in (self.subs.entries() if entries is None else entries):
+            for e in (self.subs.entries(aura_own_since=self._channel_flag is False) if entries is None else entries):
                 start = _parse_created_at(e.get("since"))
                 since_by_topic[e["subspace"]] = (start - skew) if start is not None else None
         for result in results:
