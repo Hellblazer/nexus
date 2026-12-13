@@ -202,6 +202,32 @@ class Rdr229BodyScanTest {
         p.add(pair("insert-list", "INSERT INTO t (select ...) is a subquery, not a column list",
             "insert into nexus.gc_audit (select collection from nexus.topics)",
             "insert into nexus.gc_audit (select id from nexus.topics)"));
+        // S1a (confirmation review): a FOR ... LOOP header and the statement that follows it are two scopes; so are the halves of IF ... THEN ... ELSE
+        p.add(pair("scope-split", "a header that reads a holder does not exempt the first statement of the loop body",
+            "for r in select id from nexus.gc_audit loop update nexus.chunks set x = 1 where collection = r.id",
+            "for r in select id from nexus.chunks loop update nexus.gc_audit set x = 1 where collection = r.id"));
+        p.add(pair("scope-split", "a body statement that reads a holder does not exempt a header that reads chunks",
+            "for r in select collection from nexus.chunks loop delete from nexus.gc_audit where id = r.id",
+            "for r in select c.chash from nexus.chunks c loop delete from nexus.gc_audit where collection = r.chash"));
+        p.add(pair("scope-split", "a header on several lines",
+            "for r in\n  select id\n    from nexus.gc_audit g\n   where g.id > 0\n  loop\n  update nexus.chunks set x = 1 where collection = r.id",
+            "for r in\n  select c.id\n    from nexus.chunks c\n   where c.id > 0\n  loop\n  update nexus.gc_audit set x = 1 where collection = r.id"));
+        p.add(pair("scope-split", "the halves of IF ... THEN ... ELSE are separate scopes",
+            "if v then select collection into w from nexus.chunks else delete from nexus.gc_audit where id = 1",
+            "if v then select collection_id into w from nexus.chunks else delete from nexus.gc_audit where id = 1"));
+        p.add(pair("scope-split", "a CASE ... THEN ... ELSE inside one statement is not a cut: the column is still read from the table of its FROM",
+            "select case when v then collection else 1 end from nexus.chunks",
+            "select case when v then collection_id else 1 end from nexus.chunks"));
+        // S1b: a data-modifying CTE is a scope of its own
+        p.add(pair("holder", "a DELETE in a CTE: the join to a holder in the outer select is not the CTE's FROM",
+            "with d as (delete from nexus.chunks where collection = 'x' returning chash) select 1 from d join nexus.gc_audit g on g.chash = d.chash",
+            "with d as (delete from nexus.gc_audit where collection = 'x' returning chash) select 1 from d join nexus.chunks c on c.chash = d.chash"));
+        p.add(pair("holder", "an INSERT ... SELECT in a CTE",
+            "with i as (insert into nexus.gc_audit (tenant_id, collection) select 1, collection from nexus.chunks returning id) select 1 from i join nexus.gc_audit g on g.id = i.id",
+            "with i as (insert into nexus.gc_audit (tenant_id, collection) select 1, collection from nexus.live_chunks l where exists (select 1 from nexus.chunks c where c.chash = l.chash) returning id) select 1 from i join nexus.gc_audit g on g.id = i.id"));
+        p.add(pair("holder", "an UPDATE in a CTE",
+            "with u as (update nexus.chunks set x = 1 where collection = 'x' returning chash) select 1 from u join nexus.gc_audit g on g.chash = u.chash",
+            "with u as (update nexus.gc_audit g set x = 1 from nexus.live_chunks l where collection = 'x' and l.chash = g.chash returning g.chash) select 1 from u join nexus.chunks c on c.chash = u.chash"));
         p.add(pair("assign", "an output alias, a named argument and an assignment target are not reads",
             "select collection as x from nexus.topics t",
             "select c.name as collection from nexus.topics t join nexus.catalog_collections c on c.collection_id = t.collection_id"));
