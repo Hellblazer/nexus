@@ -88,6 +88,11 @@ def exercise(home: Path) -> None:
                         brief = cache / "skills/prose-edit/scripts/brief.py"
                         assert json.loads(run(sys.executable, str(brief), "parse", "setup"))["mode"] == "setup"
 
+        codex_market = markets["codex"]
+        installed = json.loads(run("codex", "plugin", "list", "--marketplace", codex_market["name"], "--json"))
+        assert {p["pluginId"]: p["version"] for p in installed["installed"]} == {
+            plugin["name"] + "@" + codex_market["name"]: release for plugin in codex_market["plugins"]
+        }
         servers = {row["name"]: row for row in json.loads(run("codex", "mcp", "list", "--json")) if row["enabled"]}
         assert set(servers) == {"nexus", "nexus-catalog", "sequential-thinking", "serena", "context7"}, servers.keys()
         for server in ("nexus", "sequential-thinking"):

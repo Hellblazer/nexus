@@ -342,6 +342,8 @@ def converge_codex(*, dry_run: bool, home: Path | None = None, run: Runner = run
 
     try:
         before = installed()
+        if unknown := sorted(enabled - before.keys()):
+            return f"Codex could not match enabled plugins to installed versions ({', '.join(unknown)}). Check with {manual}"
         behind = {key for key, version in before.items() if version < target}
         if not behind:
             return None
@@ -349,7 +351,7 @@ def converge_codex(*, dry_run: bool, home: Path | None = None, run: Runner = run
         after = installed()
     except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError):
         return f"Codex plugin update could not be verified. Check with {manual}"
-    missing = sorted(key for key in behind if after.get(key, (0, 0, 0)) < target)
+    missing = sorted(key for key in enabled if after.get(key, (0, 0, 0)) < target)
     if missing:
         return f"Codex plugins still behind or missing after refresh: {', '.join(missing)}. Check with {manual}"
     return "Codex plugins updated. Start a new Codex session to load them."

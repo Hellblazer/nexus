@@ -26,6 +26,7 @@ from pathlib import Path
 
 # Both hosts ship one client version. Charge the shared Codex catalog to
 # conexus once, so its declaration has one owner in the pending ledger.
+
 #: Per-plugin BEHAVIOURAL surface -- what a session actually executes or reads
 #: from the INSTALLED (pinned) copy. Keyed by the plugin name in
 #: marketplace.json; tests/test_plugin_surface_map_behaviour.py fails for a

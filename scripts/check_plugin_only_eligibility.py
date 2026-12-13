@@ -98,6 +98,7 @@ HARNESS_EXACT: tuple[str, ...] = (
     "tests/e2e/release-preflight.sh",
     "tests/e2e/plugin-lockstep-tests.sh",
     "tests/e2e/plugin-delivery-proof.sh",
+    "tests/e2e/dual_host_delivery.py",
     "tests/test_plugin_lockstep.py",
     "tests/hooks/test_lockstep_survives_cli_skew.py",
     "tests/test_plugin_channel.py",

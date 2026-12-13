@@ -205,11 +205,12 @@ def test_a_changeset_is_engine_and_schema(repo: Path) -> None:
     assert names[0].startswith("build the gate jar") and names.index(parity["check"]) > 0
 
 
-def test_a_hook_change_gets_the_hook_tests_and_other_plugin_paths_add_none(
+def test_hook_and_skill_changes_run_codex_distribution(
     repo: Path,
 ) -> None:
     _change(repo, {"conexus/hooks/x.py": "x\n"})
     assert _bare(_commands(_Run(repo)())["plugin"]) == [
+        "uv run pytest -q -rf -p no:randomly --color=no tests/test_codex_distribution.py",
         "uv run pytest -q -rf -p no:randomly --color=no tests/hooks"
     ]
     _change(repo, {"conexus/skills/x/SKILL.md": "x\n"})
@@ -217,8 +218,17 @@ def test_a_hook_change_gets_the_hook_tests_and_other_plugin_paths_add_none(
     _change(repo, {"conexus/skills/x/SKILL.md": "y\n"})
     out = _Run(repo)("after-hook")
     assert _class_names(out) == ["plugin"]
-    assert "plugin" not in _commands(out)
+    assert _bare(_commands(out)["plugin"]) == [
+        "uv run pytest -q -rf -p no:randomly --color=no tests/test_codex_distribution.py"
+    ]
     assert out["code"] is True  # the drift ledger is a standing check
+
+
+@pytest.mark.parametrize("path", ["scripts/build_codex_plugins.py", "scripts/codex/guidance.md",
+                                  "codex/sn/plugin.json", ".agents/plugins/marketplace.json"])
+def test_codex_inputs_run_distribution(repo: Path, path: str) -> None:
+    _change(repo, {path: "example\n"})
+    assert any("tests/test_codex_distribution.py" in cmd for cmd in _commands(_Run(repo)())["plugin"])
 
 
 def test_a_workflow_change_gets_actionlint(repo: Path) -> None:

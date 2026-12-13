@@ -14,6 +14,8 @@ import pathlib
 import subprocess
 
 import ledger_mode
+import plugin_channel
+import plugin_surface
 import pytest
 
 from tests import test_plugin_release_drift_ledger as drift
@@ -81,3 +83,15 @@ def test_a_change_under_each_marketplace_plugins_surface_is_refused_as_undeclare
         drift.test_every_drifted_file_is_declared_in_the_ledger()
     unseen = [p for p in paths if p not in str(refused.value)]
     assert not unseen, f"the ledger check refused but did not name {unseen}: part of {plugin}'s surface is not watched"
+
+
+def test_codex_marketplace_packages_participate_in_release_checks() -> None:
+    catalog = ".agents/plugins/marketplace.json"
+    entries = json.loads((drift.REPO_ROOT / catalog).read_text())["plugins"]
+    assert entries
+    targets = [(entry["name"], entry["source"]["path"].removeprefix("./") + "/plugin.json") for entry in entries]
+    for plugin, path in [("conexus", catalog), *targets]:
+        assert plugin_surface.matches(path), path
+        assert plugin_channel.is_channel_path(path), path
+        assert any(path == prefix or (prefix.endswith("/") and path.startswith(prefix))
+                   for prefix in plugin_surface.SURFACE_BY_PLUGIN[plugin]), (plugin, path)

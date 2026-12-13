@@ -326,7 +326,7 @@ local CLASSES = {
     -- The paths the drift-ledger job watches (scripts/plugin_surface.py,
     -- SURFACE_PATHS; ci.yml's plugin-ledger-gate calls the workflow). The ledger
     -- itself is a standing check of every code push, and every plugin path
-    -- is code; the class adds the hook tests when a hook changed.
+    -- runs the distribution tests. Hook changes get the hook tests too.
     name = "plugin",
     patterns = {
       "^conexus/hooks/", "^conexus/commands/", "^conexus/skills/",
@@ -338,6 +338,8 @@ local CLASSES = {
       "^prose%-edit/%.claude%-plugin/plugin%.json$",
       "^%.claude%-plugin/marketplace%.json$", "^%.agents/plugins/marketplace%.json$",
       "^codex/conexus/", "^codex/sn/", "^codex/conexus%-prose%-edit/",
+      "^scripts/build_codex_plugins%.py$", "^scripts/codex/", "^tests/test_codex_distribution%.py$",
+      "^conexus/registry%.yaml$",
       "^scripts/plugin_ledger%.py$", "^scripts/plugin_channel%.py$",
       "^scripts/plugin_surface%.py$", "^scripts/ledger_mode%.py$",
       "^tests/_ledger_terminal%.py$",
@@ -348,7 +350,9 @@ local CLASSES = {
       "^tests/e2e/hook%-cli%-skew/",
     },
     checks = function(files)
-      local out = {}
+      local out = {
+        step("the Codex distribution tests", gated(PYTEST .. " tests/test_codex_distribution.py"), false),
+      }
       if any(files, "^conexus/hooks/") then
         table.insert(out, step("the hook tests", gated(PYTEST .. " tests/hooks"), false))
       end

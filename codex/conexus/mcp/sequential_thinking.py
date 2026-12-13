@@ -9,7 +9,7 @@
 A port of ``@modelcontextprotocol/server-sequential-thinking``'s one tool,
 ``sequentialthinking``, with the same name, field names and result JSON, so
 the tool name every skill and agent cites
-(``mcp__plugin_conexus_sequential-thinking__sequentialthinking``) is unchanged.
+(``mcp__sequential_thinking__sequentialthinking``) is unchanged.
 Synced with upstream 2.2.0 (2026-11-18): its annotations and its history bound.
 Two differences are deliberate. The tool and field descriptions are reworded
 (GH #1661, see TOOL_DESCRIPTION). The protocol list stops at 2025-06-18:

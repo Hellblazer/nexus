@@ -408,7 +408,7 @@ uv-lock-version-matches-pyproject test.
 - `.claude-plugin/marketplace.json`: **`plugins[].source.ref` for every plugin the file lists** — must be `"vX.Y.Z"` (the tag form). Easy to forget. This is what decouples installed users from main HEAD: plugin installs follow the pinned tag, not whatever main currently is. **CRITICAL: nexus-mkj6u 2026-05-23**
 - `uv.lock`: `version` — pinned exact versions the release publishes from
 - every plugin's own `<plugin>/.claude-plugin/plugin.json`: `version` (today `conexus/.claude-plugin/plugin.json`, `sn/.claude-plugin/plugin.json`, `tool-spill/.claude-plugin/plugin.json` **and** `prose-edit/.claude-plugin/plugin.json`; the directories are `tool-spill/` and `prose-edit/`, the plugins `conexus-tool-spill` and `conexus-prose-edit`; bump each file the marketplace lists; `test_every_plugins_own_plugin_json_version_matches_pyproject` loops over all of them, so a plugin added there is covered with no test edit)
-- After the version and Claude pins agree, run `uv run python scripts/build_codex_plugins.py`. This renders `.agents/plugins/marketplace.json` and the three `codex/` packages. Stage those paths and run `uv run python tests/e2e/dual_host_delivery.py` with both CLIs installed. See [dual-host delivery](../../../docs/agents/plugin-release-channel.md).
+- **Verify both plugin clients.** After the version and Claude pins agree, run `uv run python scripts/build_codex_plugins.py`. This renders `.agents/plugins/marketplace.json` and the three `codex/` packages. Stage those paths and run `uv run python tests/e2e/dual_host_delivery.py` with both CLIs installed. See [dual-host delivery](../../../docs/agents/plugin-release-channel.md).
 - `conexus/PENDING_RELEASE.md`: **empty the pending list.** Not a version field (nothing here equals `X.Y.Z`) — a drift LEDGER. Advancing `source.ref` is exactly what makes those plugin changes live, so the ledger's entries stop being pending at this step. `tests/test_plugin_release_drift_ledger.py` FAILS on a stale entry, so a forgotten clear blocks the release rather than rotting silently. The list you are deleting is also the honest "what becomes active in this release" note for the CHANGELOG (nexus-mk3tw / the 2026-07-25 inert-guard incident: three guards were merged, closed as "mechanized", and protecting nothing because the pin had not moved).
 
 Optional but recommended: also bump `plugins[].source.sha` to the 40-char SHA of the release commit, for protection against tag force-push. Add post-commit (Step 8a, see below).
@@ -1418,7 +1418,7 @@ its own change, so link the report from the ship record and leave the list to Sa
 ## Plugin-only fast lane
 
 A patch release that ships plugin-surface content (`conexus/`, `sn/`,
-`tool-spill/`, `prose-edit/`, `.claude-plugin/marketplace.json`) while `develop` carries `src/`
+`tool-spill/`, `prose-edit/`, the three Codex packages, and both marketplaces) while `develop` carries `src/`
 work that must not ship yet. It is a client release: same tag form, same
 `release.yml` publish, same version surfaces. This section lists only what
 differs; every step it points at runs exactly as written above. Design record:
@@ -1464,7 +1464,7 @@ git worktree add ../nexus-wt/release-vX.Y.N -b release/vX.Y.N vX.Y.Z
 # the ledger names the entries to ship (each entry names its bead); skip those
 # under "Deferred to the next client release". This log only helps you FIND
 # their commits: pick the ledger's commits, not everything the range lists.
-git log --reverse --format='%h %s' vX.Y.Z..origin/develop -- conexus sn tool-spill prose-edit .claude-plugin/marketplace.json
+git log --reverse --format='%h %s' vX.Y.Z..origin/develop -- conexus sn tool-spill prose-edit codex .claude-plugin/marketplace.json .agents/plugins/marketplace.json
 git cherry-pick -x <sha> [<sha> ...]     # -x records the develop sha in each message
 ```
 
@@ -1504,6 +1504,9 @@ nx verb the tag lacks fails the verb-rot tests (`tests/test_release_artifact_ver
 `mcpb/pyproject.toml`, `mcpb/manifest.json`, `.claude-plugin/marketplace.json`
 version and `source.ref` for every plugin, every `plugin.json`, `uv.lock`), both
 changelogs, and `conexus/PENDING_RELEASE.md` emptied of the entries that shipped.
+After the bump, regenerate with `uv run python scripts/build_codex_plugins.py`.
+Stage `.agents/plugins/marketplace.json`, `codex/conexus`, `codex/sn` and
+`codex/conexus-prose-edit` and repeat Step 3's two-client delivery check.
 In `uv.lock` change only the `version` line under `name = "conexus"` and confirm
 with `uv lock --check`; do not run Step 5's `uv sync`. A local uv newer than the
 one that wrote the tag's lock rewrites the whole file (on 7.87.1 it added

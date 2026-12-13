@@ -1,10 +1,14 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: plugin
+# guards: nexus-hxa24; codex/, .agents/plugins/, scripts/codex/
+# class: U
 """Exercise the packages as a consumer of the Git marketplace, outside the checkout."""
 from __future__ import annotations
 
 import json
 import os
 from pathlib import Path
+import re
 import runpy
 import shlex
 import subprocess
@@ -26,6 +30,8 @@ def test_build_resolves_tagged_self_contained_plugins(tmp_path: Path) -> None:
     entries = json.loads((tmp_path / CATALOG).read_text())["plugins"]
     assert sorted(p["name"] for p in entries) == ["conexus", "conexus-prose-edit", "sn"]
     servers = {}
+    used_servers: set[str] = set()
+    references = 0
     for plugin in entries:
         source = plugin["source"]
         assert source["source"] == "git-subdir" and source["ref"] == f"v{VERSION}"
@@ -40,12 +46,20 @@ def test_build_resolves_tagged_self_contained_plugins(tmp_path: Path) -> None:
             _, header, body = skill.read_text().split("---", 2)
             meta = yaml.safe_load(header)
             assert meta["name"] == skill.parent.name and meta["description"]
-            assert "mcp__nexus-catalog__" not in body and "mcp__sequential-thinking__" not in body
+            used_servers.update(re.findall(r"mcp__([a-z0-9_-]+?)__", body))
+            for relative in re.findall(r"\$\{PLUGIN_ROOT\}/([\w./-]+)", body):
+                resource = (package / relative.rstrip(".")).resolve()
+                assert resource.is_relative_to(package) and resource.exists(), (skill, relative)
+                references += 1
             assert "CLAUDE_PLUGIN_ROOT" not in body and "mcp__plugin_" not in body
         if (package / "mcp.json").exists():
             spec = json.loads((package / "mcp.json").read_text())
             assert spec["$schema"] == "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json"
+            source_servers = json.loads((ROOT / plugin["name"] / ".mcp.json").read_text())
+            assert spec["mcpServers"].keys() == source_servers.keys()
             servers.update(spec["mcpServers"])
+    assert references and used_servers
+    assert used_servers <= {name.replace("-", "_") for name in servers}
     assert set(servers) == {"nexus", "nexus-catalog", "sequential-thinking", "serena", "context7"}
     assert "codex" in servers["serena"]["args"]
     assert servers["context7"]["type"] == "streamable-http"

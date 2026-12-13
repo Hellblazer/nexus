@@ -2,7 +2,7 @@
 
 `nx-mcp` is a plain stdio MCP server, so any host that can launch a local command can use it. This page gives the setup for Cursor, OpenAI Codex CLI, Gemini CLI, and VS Code with GitHub Copilot agent mode, then the generic case. Claude Code and Claude Desktop are covered in [Desktop Deployment](desktop-deployment.md).
 
-The direct MCP examples below describe manual setup. The native Codex packages also have a [two-client delivery test](../tests/e2e/dual_host_delivery.py).
+The manual Cursor, Gemini, Copilot and Codex TOML examples below have not been tested against Nexus. The native Codex packages also have a [two-client delivery test](../tests/e2e/dual_host_delivery.py).
 
 ## Before you configure any host
 

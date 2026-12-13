@@ -48,6 +48,8 @@ def _skill(path: Path, name: str, role: bool) -> str:
         description = json.loads(description)
     if role:
         description = f"Apply the {name} role when explicitly requested. {description}"
+    # The two messaging skills share Claude metadata only. Their channel
+    # and drain instructions depend on Claude hooks, so Codex owns the body.
     if name in {"mailbox", "peer-messaging"}:
         body = (ADAPTERS / "messaging.md").read_text(encoding="utf-8")
     if name in {"prose-edit", "prose-cut"}:
@@ -143,7 +145,8 @@ def build(output: Path) -> None:
                 write(package / "skills" / skill / "SKILL.md", _skill(path, skill, path.parent.name == "agents"))
                 continue
             data = path.read_text(encoding="utf-8")
-            if path.suffix == ".md" or path.name == "registry.yaml":
+            # The orchestration and RDR skills link to the pipeline order in registry.yaml.
+            if path.suffix == ".md" or path.name in {"registry.yaml", "sequential_thinking.py"}:
                 data = _adapt(data)
             if path.name == "brief.py":
                 # The Codex setup workflow has no Claude settings dependency.

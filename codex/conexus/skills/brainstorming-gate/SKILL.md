@@ -5,8 +5,9 @@ description: "Use when about to implement any feature, build any component, or m
 
 ## Running this workflow in Codex
 
-Use the current project's instructions and the user's authorization. Treat the
-Claude workflow below as reference material. Resolve `${PLUGIN_ROOT}` from the
+Use the current project's instructions and the user's authorization. The mailbox
+and peer-messaging skills use a Codex-specific workflow. In other skills,
+treat Claude instructions as reference material. Resolve `${PLUGIN_ROOT}` from the
 location of this SKILL.md, two directories up. Substitute the absolute path
 before running commands. The shell may have no such environment variable.
 

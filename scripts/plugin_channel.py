@@ -42,7 +42,7 @@ class TagVisibilityError(RuntimeError):
 
 
 #: The channel allowlist — a strict SUPERSET of the loader-visible
-#: SURFACE_BY_PLUGIN in tests/test_plugin_release_drift_ledger.py: it
+#: SURFACE_BY_PLUGIN in scripts/plugin_surface.py: it
 #: also admits conexus/CHANGELOG.md, conexus/registry.yaml,
 #: conexus/evals/, conexus/PENDING_RELEASE.md and every path under sn/,
 #: tool-spill/ (the opt-in conexus-tool-spill mod, its README and tests
@@ -63,7 +63,7 @@ DENIED_PREFIXES: tuple[str, ...] = ("conexus/plans/", "conexus/daemon/")
 #: moves refs by it any more; tests/test_plugin_channel.py pins it against
 #: marketplace.json so a new plugin directory must be added to
 #: ALLOWED_PREFIXES and here together (docs/agents/plugin-release-channel.md).
-#: .claude-plugin/marketplace.json belongs to no plugin.
+#: Each host catalog belongs to the marketplace as a whole.
 PLUGIN_BY_ALLOWLIST_PREFIX: dict[str, str] = {
     "conexus/": "conexus",
     "sn/": "sn",
