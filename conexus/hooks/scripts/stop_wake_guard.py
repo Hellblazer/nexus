@@ -41,9 +41,9 @@ gone from it at the Stop while its ``<task-notification>`` waits in the queue (c
 7 s after it started, and the guard said nothing was armed). When the text would block and the transcript shows a task
 notification this turn queued and nothing consumed yet (:func:`queued_task_notifications`), the guard still continues
 the turn once, but the block says a task has finished and asks for its result to be read, instead of saying nothing
-is armed. It does not allow the stop: the 28 such notifications among this project's 773 past blocks all arrived
-within 6 s of the block's continuation, but a notification queued at a stop that was NOT blocked sat for over 10 s
-about one time in ten, so the continuation is the delivery that is shown to work.
+is armed. It does not allow the stop, because a queued notification is not shown to wake a session that stopped:
+replays of this project's transcripts found notifications that sat unconsumed for tens of seconds after a turn
+ended, so an allow would trade a wrong sentence for a possible sleep. The block is the conservative choice.
 
 Otherwise only the TAIL of the text is read (the last ``_TAIL_CHARS`` characters, from a sentence
 boundary): the end of a turn is where a promise lives, and a status line near the top must not
@@ -863,10 +863,10 @@ def block_reason(cls: str, clause: str, ci_wait: "str | None" = None, queued: in
     do_now = "" if gated else "If the step can be done right now, do it. "
     if queued:
         state = (
-            f'Stop-hook wake guard: your last message closes on {what} ("{quoted}"), and a background task this turn '
-            "started has already finished: its notification is queued, and nothing else is running. Read its result "
-            "now and act on it; do not report it as still running. If the step waits on something else, arm a wake "
-            "for that, then end the turn: "
+            f'Stop-hook wake guard: your last message closes on {what} ("{quoted}"), and a background task has '
+            "already finished: a task notification is queued, and nothing is running. Read that task's result (its "
+            "output file, or the notification when it arrives) and act on it; do not report it as still running. If "
+            "the step waits on something else, arm a wake for that, then end the turn: "
         )
     else:
         state = (

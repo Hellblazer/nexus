@@ -6,8 +6,8 @@ at 22:35:28.961 and its ``<task-notification>`` was enqueued, and the Stop hook 
 ``background_tasks`` was ``[]``, correctly: nothing was in flight. The guard blocked with "nothing is
 armed to wake this session", and the queued notification started the next turn 1.7 s later. Of
 773 guard blocks in this project's transcripts, 28 had a task notification enqueued in their own turn
-and not yet consumed, and every one was delivered 1.4-6 s after the Stop. The guard keeps the block, since
-the continuation is the delivery those 28 show working, and changes its text: the task finished, read
+and not yet consumed, and every one was delivered 1.4-6 s after the Stop. The guard keeps the block (a queued
+notification is not shown to wake a session that stopped) and changes its text: a task finished, read
 its result.
 
 The records below copy the shapes Claude Code writes to the transcript (keys and ``operation`` /
@@ -105,7 +105,7 @@ class TestTheIncident:
         assert proc.returncode == 0, proc.stderr
         context = json.loads(proc.stdout)["hookSpecificOutput"]["additionalContext"]
         assert "nothing is armed" not in context, context
-        assert "a background task this turn started has already finished: its notification is queued" in context
+        assert "a background task has already finished: a task notification is queued" in context
         assert "do not report it as still running" in context
         assert "Never start work the user held back" in context, "the standing guidance stays"
         log = _log(tmp_path)
@@ -169,7 +169,7 @@ class TestTheTail:
         decision = swg.decide(_incident_payload(path), {})
         assert decision.block and decision.queued == 1, decision
 
-    def test_a_record_cut_by_the_window_and_a_torn_line_are_skipped(self, tmp_path: Path) -> None:
+    def test_a_torn_last_line_is_skipped(self, tmp_path: Path) -> None:
         records = _incident_turn()
         path = _transcript(tmp_path, records)
         with path.open("a", encoding="utf-8") as fh:
@@ -182,3 +182,29 @@ class TestTheTail:
                    _assistant("2026-12-12T22:35:28.986Z", _INCIDENT_TEXT)]
         decision = swg.decide(_incident_payload(_transcript(tmp_path, records)), {})
         assert decision.block and decision.queued == 1 and decision.detail.endswith(" queued=1"), decision
+
+    def test_the_line_the_window_cuts_is_not_read(self, tmp_path: Path) -> None:
+        """The window's first line is cut, so it is never parsed, even when what is left of it is valid JSON: here the
+        window starts inside the leading blanks of an enqueue line, whose rest parses as a whole record."""
+        cut_line = " " * 100 + json.dumps(_enqueue("2026-12-12T22:35:28.961Z"))
+        closing = json.dumps(_assistant("2026-12-12T22:35:28.986Z", _INCIDENT_TEXT))
+        filler_len = swg.QUEUE_TAIL_BYTES - len(cut_line) - 1 + 50 - len(closing) - 2  # window starts 50 bytes in
+        empty = json.dumps({"type": "progress", "pad": ""})
+        filler = json.dumps({"type": "progress", "pad": "x" * (filler_len - len(empty))})
+        path = tmp_path / f"{_SID}.jsonl"
+        path.write_text(f"{cut_line}\n{filler}\n{closing}\n", encoding="utf-8")
+        start = path.stat().st_size - swg.QUEUE_TAIL_BYTES
+        assert 0 < start < 100 and path.read_bytes()[start:start + 1] == b" ", start
+        assert swg.queued_task_notifications(str(path)) == 0
+
+    def test_a_dequeue_consumes_a_queued_notification(self, tmp_path: Path) -> None:
+        """A dequeue names no item, so it counts as consuming one: a notification enqueued and then dequeued (it started
+        this very turn, with no turn end in the window) is not queued."""
+        records = [_enqueue("2026-12-12T22:35:28.961Z"), _dequeue("2026-12-12T22:35:28.970Z"),
+                   _user("2026-12-12T22:35:28.975Z", _NOTIFICATION), _assistant("2026-12-12T22:35:28.986Z", _INCIDENT_TEXT)]
+        assert swg.queued_task_notifications(str(_transcript(tmp_path, records))) == 0
+
+    def test_absorbing_a_peer_message_does_not_consume_a_task_notification(self, tmp_path: Path) -> None:
+        records = [*_incident_turn()[:-1], _enqueue("2026-12-12T22:35:28.965Z", _PEER_MESSAGE),
+                   _remove("2026-12-12T22:35:28.970Z", _PEER_MESSAGE), _assistant("2026-12-12T22:35:28.986Z", _INCIDENT_TEXT)]
+        assert swg.queued_task_notifications(str(_transcript(tmp_path, records))) == 1
