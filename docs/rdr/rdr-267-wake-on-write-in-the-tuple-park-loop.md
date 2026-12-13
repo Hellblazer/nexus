@@ -585,3 +585,5 @@ caps rise without the database cost rising with them.
 ## Revision History
 
 - 2026-12-13: draft (wren), from the scaling analysis and the engine census.
+- 2026-12-13: Gate round 1 — BLOCKED (1 Critical, 4 Significant, 1 ship-blocker(s)); blob `e4af06b2a0ef`; critique `nexus_rdr/267-gate-critique-2026-12-13-r1`.
+- 2026-12-13: Gate round 2 — PASSED (0 Critical, 5 Significant, 0 ship-blocker(s)); blob `b28e95a8decd`; critique `nexus_rdr/267-gate-critique-2026-12-13-r2`.
