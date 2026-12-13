@@ -155,32 +155,52 @@ async def test_an_aura_hold_on_a_topic_the_session_subscribes_enters_a_channel_l
     assert [s.subspace for s in waiter._build_specs()] == [BOARD]  # noqa: SLF001
 
 
+class _ParkSignalEvent(asyncio.Event):
+    """The waiter's `_subs_changed`, announcing when an idle tick has reached its park."""
+
+    def __init__(self, parked: asyncio.Event) -> None:
+        super().__init__()
+        self._parked = parked
+
+    async def wait(self) -> bool:
+        self._parked.set()  # no suspension between this and the park below, so a later `set()` cannot be missed
+        return await super().wait()
+
+
 @pytest.mark.asyncio
 async def test_an_idle_channel_less_waiter_is_woken_by_an_aura_hold_on_a_topic_the_session_subscribes() -> None:
     subs, fake = _seeded_session()
     subs.subscribe(BOARD, templates=[])
     # A park this long never ends inside the test: only the subscription change can end the idle tick.
     waiter = _waiter(subs, fake, _FakeSender(), False, wait_timeout_s=60)
+    loop = asyncio.get_running_loop()
+    parked, waited = asyncio.Event(), asyncio.Event()
+    waiter._subs_changed = _ParkSignalEvent(parked)  # noqa: SLF001 -- the seam the idle tick parks on
+    real_wait = fake.wait
+
+    def wait_then_stop(specs, timeout_s):  # runs on a worker thread (`asyncio.to_thread`)
+        try:
+            return real_wait(specs, timeout_s)
+        finally:
+            waiter._stopped = True  # noqa: SLF001 -- one wait is all this test needs; end the loop after it
+            loop.call_soon_threadsafe(waited.set)
+
+    fake.wait = wait_then_stop  # type: ignore[method-assign]
     task = asyncio.create_task(waiter.run())
     try:
-        for _ in range(200):  # the idle tick is parked once the waiter is alive and has made no wait
-            if waiter._alive and waiter._loop is not None:  # noqa: SLF001
-                break
-            await asyncio.sleep(0.01)
-        await asyncio.sleep(0.05)
+        # The timeouts only guard a hang: each event is set by the code under test, not by the clock.
+        await asyncio.wait_for(parked.wait(), 30)
         assert fake.wait_calls == []
 
         subs.subscribe_aura("ci-red", BOARD)
 
-        for _ in range(200):
-            if fake.wait_calls:
-                break
-            await asyncio.sleep(0.01)
+        await asyncio.wait_for(waited.wait(), 30)
+        assert len(fake.wait_calls) == 1
         assert [s.subspace for s in fake.wait_calls[0][0]] == [BOARD]
     finally:
         waiter._stopped = True  # noqa: SLF001
-        task.cancel()
-        await asyncio.gather(task, return_exceptions=True)
+        waiter._subs_changed.set()  # noqa: SLF001 -- release a park left behind by a failed assertion
+        await asyncio.wait_for(asyncio.gather(task, return_exceptions=True), 30)
 
 
 @pytest.mark.asyncio
