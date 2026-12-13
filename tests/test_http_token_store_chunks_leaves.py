@@ -76,3 +76,17 @@ def test_a_read_never_calls_the_production_write_guard(monkeypatch: pytest.Monke
     store, _ = _store(lambda r: httpx.Response(200, json={"leaves": []}))
     with store:
         assert store.chunks_leaves() == {"leaves": []}
+
+
+def test_the_client_reads_with_the_timeout_it_was_built_with_and_keeps_it_when_replaced() -> None:
+    """The doctor's held-canary read builds a store with a short timeout; a store built without one keeps 30 s
+    (nexus-enew7). The built client carries it, and so does the client a heal path swaps in."""
+    with HttpTokenStore(base_url=_BASE, _token=_TOKEN, timeout=5.0) as short:
+        assert short._client.timeout.read == 5.0 and short._client.timeout.connect == 5.0
+        short._replace_client()
+        assert short._client.timeout.read == 5.0
+    with HttpTokenStore(base_url=_BASE, _token=_TOKEN) as default:
+        assert default._client.timeout.read == 30.0
+        default._replace_client()
+        assert default._client.timeout.read == 30.0
+
