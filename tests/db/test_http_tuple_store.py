@@ -926,12 +926,12 @@ class TestTimeoutOrdering:
         captured: dict = {}
 
         def fake_post(self, path, payload, **kwargs):
-            captured.update(kwargs)
-            return {"tuples": []}
+            captured.update(kwargs, path=path)
+            return {"results": []}
 
         monkeypatch.setattr(HttpTupleStore, "_post", fake_post)
         store.rd("mailbox/x", timeout_s=10)
-        assert captured["timeout"] == 10 + _PARK_TIMEOUT_MARGIN_S
+        assert (captured["path"], captured["timeout"]) == ("/wait", 10 + _PARK_TIMEOUT_MARGIN_S)
 
     def test_rd_with_no_timeout_s_passes_no_timeout_override(
         self, monkeypatch: pytest.MonkeyPatch,
@@ -940,12 +940,12 @@ class TestTimeoutOrdering:
         captured: dict = {}
 
         def fake_post(self, path, payload, **kwargs):
-            captured.update(kwargs)
+            captured.update(kwargs, path=path)
             return {"tuples": []}
 
         monkeypatch.setattr(HttpTupleStore, "_post", fake_post)
         store.rd("mailbox/x")
-        assert captured["timeout"] is None
+        assert (captured["path"], captured["timeout"]) == ("/rd", None)
 
     def test_in_park_timeout_is_above_timeout_s(self, monkeypatch: pytest.MonkeyPatch) -> None:
         store = HttpTupleStore.__new__(HttpTupleStore)

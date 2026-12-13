@@ -7,7 +7,7 @@ carries no ``announce`` returns what ``rd`` returns (same query, same cursor, sa
 ``HttpTupleStore.rd`` with ``timeout_s > 0`` and ``order="asc"`` rides ``/wait``. A read that
 ``/wait`` cannot express stays on ``/rd``: ``timeout_s=0`` and every descending read.
 
-Real engine, no mocks. A request recorder on the store's ``httpx`` client (an event hook) says
+Two tests run against the engine substrate (one tenant each); the classes at the end stub the transport. A request recorder on the store's ``httpx`` client (an event hook) says
 which path went out. A row is written mid-park by watching the engine's own ``park_stats`` gauge:
 the park slot is taken after the first query came back empty, so a write made once the gauge has
 risen lands inside the park, with no sleep standing in for that state.
@@ -20,12 +20,20 @@ import uuid
 from collections.abc import Callable
 from typing import Any
 
+import httpx
 import pytest
 
 from nexus import ci_wait
 from nexus.db.t2 import http_tuple_store
-from nexus.db.t2.http_tuple_store import HttpTupleStore, UnknownSubspaceError
+from nexus.db.t2._refreshable_client import RefreshableHttpStoreMixin
+from nexus.db.t2.http_tuple_store import (
+    BoardReadParkCapError,
+    HttpTupleStore,
+    ParkCapExceededError,
+    UnknownSubspaceError,
+)
 from nexus.db.t2.records import TupleRow
+from tests._settle import settle
 
 _RD = "/v1/tuples/rd"
 _WAIT = "/v1/tuples/wait"
@@ -47,6 +55,13 @@ def _recording(store: HttpTupleStore) -> list[str]:
     return paths
 
 
+def _drain(wire: list[str]) -> list[str]:
+    """The paths recorded so far; the list starts empty again."""
+    seen = list(wire)
+    wire.clear()
+    return seen
+
+
 def _post_row(store: HttpTupleStore, session: str, body: str) -> TupleRow:
     store.out(SUBSPACE, {"session": session}, body=body, nonce=_uniq("n"))
     rows = store.rd(SUBSPACE, {"session": session}, n=300)
@@ -58,6 +73,8 @@ class _Parked:
 
     def __init__(self, observer: HttpTupleStore, call: Callable[[], Any]) -> None:
         self._observer = observer
+        # No ordering closes this window: the gauge is engine-wide, so a stray park released between this read and the
+        # call's own park leaves it never above the baseline (await_park then times out, a failure, never a false pass).
         self._baseline = observer.park_stats().global_in_use
         self.result: Any = None
         self.error: BaseException | None = None
@@ -73,15 +90,15 @@ class _Parked:
 
     def await_park(self) -> None:
         """Returns once the engine's global park gauge is above its starting value: the call holds a park slot."""
-        tick = threading.Event()
-        for _ in range(int(_HANG_S / 0.02)):
-            if self._observer.park_stats().global_in_use > self._baseline:
-                return
+
+        def not_parked() -> object:
             if not self._thread.is_alive():
-                break  # the call ended without parking; finish() reports why
-            tick.wait(0.02)
-        self.finish()
-        raise AssertionError("the call returned without parking on the engine")
+                self.finish()  # re-raises the call's own error
+                pytest.fail("the call returned without parking on the engine")
+            in_use = self._observer.park_stats().global_in_use
+            return in_use <= self._baseline and {"global_in_use": in_use, "baseline": self._baseline}
+
+        settle(not_parked, _HANG_S, interval=0.02, what="the call's park")
 
     def finish(self) -> Any:
         self._thread.join(_HANG_S)
@@ -102,7 +119,7 @@ def stores(t2_service_env: str):
 
 
 class TestBlockingAscendingReadRidesWait:
-    def test_a_row_written_during_the_park_is_returned_and_the_request_was_a_wait(self, stores) -> None:
+    def test_a_row_written_mid_park_is_returned_and_find_done_row_parks_as_a_wait(self, stores) -> None:
         reader, writer = stores
         session = _uniq("park")
         wire = _recording(reader)
@@ -112,9 +129,27 @@ class TestBlockingAscendingReadRidesWait:
         rows = parked.finish()
         assert [r.body for r in rows] == ["arrived"]
         assert rows[0].keys == {"session": session} and rows[0].subspace == SUBSPACE
-        assert wire == [_WAIT]
+        assert _drain(wire) == [_WAIT]
 
-    def test_since_keys_pattern_and_n_are_honoured_and_an_empty_park_returns_no_rows(self, stores) -> None:
+        sha = uuid.uuid4().hex + uuid.uuid4().hex[:8]
+        subspace = ci_wait.done_subspace("nexus", "develop")
+        topic = subspace.removeprefix("board/ci/")
+        parked = _Parked(
+            writer,
+            lambda: ci_wait.find_done_row(reader, subspace, sha, timeout_s=_PARK_S + 5, park_s=_PARK_S),
+        )
+        parked.await_park()
+        body = json.dumps({"state": "concluded", "sha": sha, "runs": [[7, 1, "CI", "success"]], "url": "https://example.test/run/7"})
+        row_id = writer.out(
+            subspace, {"topic": topic}, {"from": "test", "kind": "sha", "outcome": "success"}, body, nonce=_uniq("n"),
+        )
+        done = parked.finish()
+        assert done is not None
+        assert (done.tuple_id, done.sha, done.outcome_dim) == (row_id, sha, "success")
+        assert [(r.run_id, r.conclusion) for r in done.runs] == [(7, "success")]
+        assert _drain(wire) == [_RD, _WAIT], "the drain of what is already there is a probe; the park is a wait"
+
+    def test_the_cursor_pattern_and_page_hold_an_empty_park_is_empty_and_what_a_wait_cannot_say_stays_on_rd(self, stores) -> None:
         reader, writer = stores
         mine, other = _uniq("mine"), _uniq("other")
         first = _post_row(writer, mine, "a1")
@@ -133,57 +168,24 @@ class TestBlockingAscendingReadRidesWait:
 
         nothing = reader.rd(SUBSPACE, {"session": _uniq("nobody")}, n=5, timeout_s=1)
         assert nothing == [], "a park that times out with no match is an empty list, not an error"
-        assert wire == [_WAIT, _WAIT, _WAIT]
+        assert _drain(wire) == [_WAIT, _WAIT, _WAIT]
 
-    def test_a_read_the_wait_cannot_express_stays_on_rd(self, stores) -> None:
-        reader, writer = stores
-        session = _uniq("stay")
-        _post_row(writer, session, "old")
-        newest = _post_row(writer, session, "new")
-        wire = _recording(reader)
-
-        assert [r.body for r in reader.rd(SUBSPACE, {"session": session}, n=5)] == ["old", "new"]
+        assert [r.body for r in reader.rd(SUBSPACE, {"session": mine}, n=5)] == ["a1", "a2", "a3", "a4"]
         probe = reader.rd(SUBSPACE, {"session": _uniq("none")}, n=1, timeout_s=0)
         assert probe == []
-        page = reader.rd_newest(SUBSPACE, {"session": session}, n=1, timeout_s=5)
-        assert [r.id for r in page.rows] == [newest.id], "a descending read with a timeout still returns the newest row"
-        descending = reader.rd(SUBSPACE, {"session": session}, n=1, timeout_s=5, order="desc")
-        assert [r.id for r in descending] == [newest.id]
-        assert wire == [_RD] * 4, "timeout 0 and every descending read are /rd"
+        page = reader.rd_newest(SUBSPACE, {"session": mine}, n=1, timeout_s=5)
+        assert [r.body for r in page.rows] == ["a4"], "a descending read with a timeout still returns the newest row"
+        descending = reader.rd(SUBSPACE, {"session": mine}, n=1, timeout_s=5, order="desc")
+        assert [r.body for r in descending] == ["a4"]
+        assert _drain(wire) == [_RD] * 4, "timeout 0 and every descending read are /rd"
 
-    def test_an_unknown_subspace_with_a_timeout_raises_what_rd_raises(self, stores) -> None:
-        reader, _ = stores
         missing = _uniq("nosuch") + "/space"
-        wire = _recording(reader)
         with pytest.raises(UnknownSubspaceError) as via_rd:
             reader.rd(missing, n=1)
         with pytest.raises(UnknownSubspaceError) as via_wait:
             reader.rd(missing, n=1, timeout_s=5)
-        assert wire == [_RD, _WAIT]
+        assert _drain(wire) == [_RD, _WAIT]
         assert str(via_wait.value) == str(via_rd.value)
-
-
-class TestCiWaitFindsADoneRowPostedDuringThePark:
-    def test_find_done_row_returns_the_row_and_parks_as_a_wait(self, stores) -> None:
-        reader, writer = stores
-        sha = uuid.uuid4().hex + uuid.uuid4().hex[:8]
-        subspace = ci_wait.done_subspace("nexus", "develop")
-        topic = subspace.removeprefix("board/ci/")
-        wire = _recording(reader)
-        parked = _Parked(
-            writer,
-            lambda: ci_wait.find_done_row(reader, subspace, sha, timeout_s=_PARK_S + 5, park_s=_PARK_S),
-        )
-        parked.await_park()
-        body = json.dumps({"state": "concluded", "sha": sha, "runs": [[7, 1, "CI", "success"]], "url": "https://example.test/run/7"})
-        row_id = writer.out(
-            subspace, {"topic": topic}, {"from": "test", "kind": "sha", "outcome": "success"}, body, nonce=_uniq("n"),
-        )
-        done = parked.finish()
-        assert done is not None
-        assert (done.tuple_id, done.sha, done.outcome_dim) == (row_id, sha, "success")
-        assert [(r.run_id, r.conclusion) for r in done.runs] == [(7, "success")]
-        assert wire == [_RD, _WAIT], "the drain of what is already there is a probe; the park is a wait"
 
 
 def _wire_row(body: str) -> dict[str, Any]:
@@ -241,3 +243,44 @@ class TestTheWaitRequest:
         store, calls = _stubbed(monkeypatch, lambda p: {"tuples": [_wire_row("m1")]})
         assert [r.body for r in store.rd(SUBSPACE, pattern, timeout_s=5)] == ["m1"]
         assert [c[0] for c in calls] == ["/rd"]
+
+    def test_the_spec_carries_each_named_rd_field_and_an_rd_payload_that_grows_one_fails_here(self, monkeypatch) -> None:
+        """A field added to the /rd payload must be a decision about the /wait spec, not a silent drop."""
+        store, calls = _stubbed(monkeypatch, lambda p: {"results": []} if p == "/wait" else {"tuples": [], "order": "desc", "limit": 3})
+        since = ("2026-12-13T09:00:00Z", "cd" * 32)
+        store.rd(SUBSPACE, {"session": "s"}, n=3, since=since, timeout_s=7)
+        store.rd(SUBSPACE, {"session": "s"}, n=3, since=since, timeout_s=7, order="desc")
+        store.rd(SUBSPACE, {"session": "s"}, n=3, since=since)
+        (wait_path, wait_body, _), (rd_path, rd_payload, _), (probe_path, probe_payload, _) = calls
+        assert (wait_path, rd_path, probe_path) == ("/wait", "/rd", "/rd")
+        assert set(rd_payload) == {"subspace", "n", "keys_pattern", "since", "timeout_s", "order"}
+        (spec,) = wait_body["subspaces"]
+        assert set(spec) == {"subspace", "n", "keys_pattern", "since"}
+        assert set(spec) == set(probe_payload), "every field of the non-blocking /rd payload is on the spec"
+        assert set(rd_payload) == set(spec) | {"timeout_s", "order"}, "the descending /rd payload adds only the park and the order"
+
+
+def _refusal(code: str) -> httpx.HTTPStatusError:
+    request = httpx.Request("POST", "http://x.test/v1/tuples/wait")
+    response = httpx.Response(429, json={"results": [], "error": code, "detail": f"{code} detail"}, request=request)
+    return httpx.HTTPStatusError("HTTP 429", request=request, response=response)
+
+
+class TestARefusedParkIsTheSameTypedErrorOnBothRoutes:
+    @pytest.mark.parametrize("code,cls", [("ParkCapExceeded", ParkCapExceededError), ("BoardReadParkCap", BoardReadParkCapError)])
+    def test_a_429_on_the_wait_raises_what_a_429_on_rd_raises(self, monkeypatch, code: str, cls: type[Exception]) -> None:
+        sent: list[str] = []
+
+        def refuse(self, path, payload, **kwargs):
+            sent.append(path)
+            raise _refusal(code)
+
+        monkeypatch.setattr(RefreshableHttpStoreMixin, "_post", refuse)
+        store = HttpTupleStore.__new__(HttpTupleStore)
+        with pytest.raises(cls) as via_wait:
+            store.rd(SUBSPACE, {"session": "s"}, timeout_s=5)
+        with pytest.raises(cls) as via_rd:
+            store.rd(SUBSPACE, {"session": "s"}, timeout_s=5, order="desc")
+        assert sent == ["/v1/tuples/wait", "/v1/tuples/rd"]
+        assert via_wait.value.code == via_rd.value.code == code
+        assert str(via_wait.value) == str(via_rd.value)

@@ -921,7 +921,8 @@ class HttpTupleStore(RawHandleGuardMixin, RefreshableHttpStoreMixin):
         yields its real tail; ``"asc"`` (default) is the oldest *n*, oldest
         first, and sends no ``order`` field at all. Raises
         :class:`DescendingReadUnsupportedError` when the engine did not echo a
-        descending read.
+        descending read. A blocking ascending read is sent as a one-spec
+        ``/v1/tuples/wait`` (the edge's long-poll class); every other read is ``/rd``.
         """
         rows, _ = self._rd_request(subspace, keys_pattern, n, since, timeout_s, order)
         return rows
@@ -1030,9 +1031,12 @@ class HttpTupleStore(RawHandleGuardMixin, RefreshableHttpStoreMixin):
             # A blocking ascending read is a /wait of one spec with no announce: the engine runs the same query, cursor and
             # park slot, and the edge admits only that path to its long-poll class (a blocking /rd takes the main pool).
             # /wait has no order field, so a descending read stays on /rd, as does a request /wait's wrapper pushes past the cap.
-            wait_body: dict[str, Any] = {
-                "subspaces": [{k: v for k, v in payload.items() if k != "timeout_s"}], "timeout_s": timeout_s,
-            }
+            spec: dict[str, Any] = {"subspace": subspace, "n": n}
+            if keys_pattern:
+                spec["keys_pattern"] = keys_pattern
+            if since_body is not None:
+                spec["since"] = since_body
+            wait_body: dict[str, Any] = {"subspaces": [spec], "timeout_s": timeout_s}
             try:
                 _check_request_size(wait_body)
             except RequestTooLargeError:
