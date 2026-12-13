@@ -1,0 +1,347 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (c) 2026 Hal Hildebrand. All rights reserved.
+package dev.nexus.service.datamove;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import dev.nexus.service.PgCatalogProbes;
+import dev.nexus.service.PgCatalogProbes.FunctionDefinition;
+import dev.nexus.service.Rdr229CompleteStamps;
+import dev.nexus.service.datamove.Rdr229BodyScan.Dropped;
+import dev.nexus.service.datamove.Rdr229BodyScan.Fn;
+import dev.nexus.service.datamove.Rdr229PostDropSchemaFixture.DropColumn;
+import org.jooq.DSLContext;
+import org.jooq.Field;
+import org.jooq.SQLDialect;
+import org.jooq.impl.DSL;
+import org.jooq.impl.SQLDataType;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.MethodOrderer;
+import org.junit.jupiter.api.Order;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.TestInstance;
+import org.junit.jupiter.api.TestMethodOrder;
+import org.testcontainers.containers.PostgreSQLContainer;
+
+import java.io.IOException;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
+import java.sql.Connection;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.TreeMap;
+import java.util.TreeSet;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+/**
+ * RDR-229 P4.1, Phase H (nexus-p2m1x.35): the {@code pg_proc} body check that FAILS, on the store the real path leaves after step 5. The RDR's test paragraph (P4.1, "Test, run after
+ * P4.1's last changeset") and Sam's ruling of 2026-12-10 (the failing check is Phase H's; {@code Rdr229P41Step4FullWalkIntegrationTest} keeps its report mode): this is not report mode.
+ *
+ * <p>The store is {@link P41Step5Support#bootRealPost2} followed by {@link P41Step5Support#migrate}: the stamped pre-drop store, the drop move's real {@code on_complete}, the POST2
+ * shape, both moves planted complete, then the real Liquibase tree, which applies step 4's eleven changesets and step 5's two. (Not {@code SharedLabelTestBase.dropTheNameKeys}: that
+ * drops the two name keys on the head schema and runs no drop move, so the columns and the old bodies stay.)
+ *
+ * <p>What it reads: {@code prosrc} of every function in schema {@code nexus} ({@link PgCatalogProbes#functionDefinitionsIn}), with each function's triggers from
+ * {@code pg_trigger}. What fails it, with {@link Rdr229BodyScan} doing the reading:
+ * <ul>
+ *   <li>a body that references a column of {@link Rdr229PostDropSchemaFixture#dropList()} (table and column; {@code superseded_by} counted because the registry column is absent
+ *       on this store), the four history name columns left out by name;</li>
+ *   <li>a body that calls a function P4.1 drops: the 44 of {@code p41-step5-drop-list.tsv}, the 7 of {@code p41-drop-on-complete.sql} and the 11 {@code _name_from_id} of vectors-094;</li>
+ *   <li>a scan that examined nothing, or fewer than the floors below; a function of the dispositions file outside its {@code name-kept} and {@code no-caller} rows that the scan did
+ *       not examine (the seven step 2 dropped are asserted absent instead: no body is left to read, and the RDR wording that asks for all of them to be examined is amended to say so).</li>
+ * </ul>
+ * A hit is a real finding: it names the function, the line of its body and the statement. It is not dispositioned away here; a code fix comes first.
+ */
+@TestInstance(TestInstance.Lifecycle.PER_CLASS)
+@TestMethodOrder(MethodOrderer.OrderAnnotation.class)
+class Rdr229P41PgProcBodyCheckIntegrationTest {
+
+    private static final String SCHEMA = "nexus";
+    private static final String DROP_ON_COMPLETE = "/db/rdr229/p41-drop-on-complete.sql";
+    private static final String STEP4_CHANGELOG = "/db/changelog/vectors-094-rdr229-p41-step4-continue.xml";
+    private static final Pattern DROP_FUNCTION = Pattern.compile("DROP\\s+FUNCTION\\s+(?:IF\\s+EXISTS\\s+)?nexus\\.([a-z0-9_]+)\\s*\\(", Pattern.CASE_INSENSITIVE);
+
+    /** The floor of functions the scan must read (LANGUAGE sql and plpgsql): the static rebuild of the post-step-5 schema counted 126; a drop of the floor is a finding, not a number to move. */
+    private static final int EXAMINED_FLOOR = 100;
+    /** The floor of statements the scan must read in all. */
+    private static final int STATEMENTS_FLOOR = 1000;
+
+    /** What one scan of a set of functions found. */
+    private record Scanned(Map<String, Rdr229BodyScan.Result> byFunction, Set<String> examinedNames, int examined, int statements) {
+        List<String> hitsOf(boolean calls) {
+            List<String> out = new ArrayList<>();
+            byFunction.forEach((identity, r) -> r.hits().forEach(h -> {
+                if (h.what().startsWith("call:") == calls) out.add(identity + " line " + h.line() + ": " + h.what() + " in " + h.snippet());
+            }));
+            return out;
+        }
+    }
+
+    private PostgreSQLContainer<?> pg;
+    private Connection su;
+    private DSLContext ctx;
+    private Map<String, FunctionDefinition> functions;
+    private Map<String, Fn> triggers;
+    private Dropped dropped;
+    private List<DropColumn> dropList;
+    private Scanned scanned;
+    private Set<String> droppedFunctionNames;
+    private Set<String> step2Dropped;
+
+    @BeforeAll
+    void bootTheStoreAfterStep5AndScan() throws Exception {
+        pg = BootedSchema.startContainer();
+        su = pg.createConnection("");
+        P41Step5Support.bootRealPost2(su);
+        P41Step5Support.migrate(su);
+        ctx = DSL.using(su, SQLDialect.POSTGRES);
+        dropList = Rdr229PostDropSchemaFixture.dropList();
+        functions = PgCatalogProbes.functionDefinitionsIn(ctx, SCHEMA);
+        triggers = triggersOf(ctx);
+        step2Dropped = dropsOf(DROP_ON_COMPLETE);
+        droppedFunctionNames = droppedFunctionNames();
+        dropped = droppedOf(ctx, dropList, droppedFunctionNames);
+        scanned = scanAll(functions, triggers, dropped);
+    }
+
+    @AfterAll
+    void stop() throws Exception {
+        if (su != null) su.close();
+        if (pg != null) pg.stop();
+    }
+
+    // -- the store ----------------------------------------------------------------------------------------------------------------
+
+    @Test
+    @Order(1)
+    void theStoreIsTheOneStep5Leaves_everyDropListColumnIsGoneAndTheTwoStep5ChangesetsAreRecorded() {
+        List<String> still = new ArrayList<>();
+        for (DropColumn c : dropList) {
+            if (PgCatalogProbes.columnExists(ctx, SCHEMA, c.table(), c.column())) {
+                still.add(c.table() + "." + c.column());
+            }
+        }
+        assertThat(still).as("non-vacuity: this is the store after step 5, so no drop-list column is still there (the scan below would miss the ones that are)").isEmpty();
+        assertThat(dropList).as("the design's drop list: 17 name columns and the registry's superseded_by").hasSize(18);
+        int counted = dropped.columns().values().stream().mapToInt(Set::size).sum();
+        assertThat(counted).as("every column of the drop list is counted: the registry's superseded_by too, because it is absent").isEqualTo(dropList.size());
+        assertThat(dropped.columns().get("catalog_collections")).as("superseded_by is on the list once the registry changeset has run").contains("superseded_by");
+        var id = DSL.field(DSL.name("id"), String.class);
+        var exectype = DSL.field(DSL.name("exectype"), String.class);
+        for (String changeset : List.of(P41Step5Support.STEP5_ID, P41Step5Support.NAME_LOOKUP_ID)) {
+            var row = ctx.select(exectype).from(DSL.table(DSL.name("public", "databasechangelog"))).where(id.eq(changeset)).fetchOne();
+            assertThat(row).as("%s is recorded in databasechangelog", changeset).isNotNull();
+            assertThat(row.get(exectype)).as("%s applied", changeset).isIn("EXECUTED", "RERAN");
+        }
+    }
+
+    @Test
+    @Order(2)
+    void theHistoryNameColumnsAreExcludedByNameAndAreNotOnTheDropList() throws IOException {
+        Set<String> history = new TreeSet<>();
+        for (String[] row : Rdr229CompleteStamps.checkRows()) {
+            if (row[4].equals("HISTORY")) history.add(row[0] + "." + row[1]);
+        }
+        assertThat(history).as("the four history rows of p31-checks.tsv are the four the scan excludes by name").isEqualTo(new TreeSet<>(Rdr229BodyScan.HISTORY_COLUMNS));
+        Set<String> listed = new TreeSet<>();
+        dropList.forEach(c -> listed.add(c.table() + "." + c.column()));
+        assertThat(listed).as("no history column is on the drop list").doesNotContainAnyElementsOf(history);
+        assertThat(dropped.columns()).as("the scan does not list a history table").doesNotContainKeys("gc_audit", "relevance_log", "search_telemetry", "hook_failures");
+    }
+
+    // -- the check ----------------------------------------------------------------------------------------------------------------
+
+    @Test
+    @Order(3)
+    void noFunctionBodyReferencesAColumnOfTheDropList() {
+        assertThat(scanned.hitsOf(false)).as("a function whose body still names a dropped column (function, line, statement). A real hit is fixed in the function, not dispositioned here").isEmpty();
+    }
+
+    @Test
+    @Order(4)
+    void noFunctionBodyCallsAFunctionP41Drops_andNoneOfThemIsLeftInTheSchema() {
+        assertThat(scanned.hitsOf(true)).as("a function whose body still calls a dropped function (function, line, statement)").isEmpty();
+        Set<String> present = new TreeSet<>();
+        functions.keySet().forEach(identity -> present.add(identity.substring(0, identity.indexOf('('))));
+        Set<String> left = new TreeSet<>(droppedFunctionNames);
+        left.retainAll(present);
+        assertThat(left).as("a dropped function still exists, so a body that calls it would not fail: the calls are checked by name").isEmpty();
+    }
+
+    @Test
+    @Order(5)
+    void theThreeSourcesOfDroppedFunctionsAreWhatTheyAreCountedToBe() throws IOException {
+        Set<String> step5 = new TreeSet<>();
+        P41Step5Support.dropList().forEach(o -> step5.add(o.name()));
+        Set<String> step4 = dropsOf(STEP4_CHANGELOG);
+        assertThat(P41Step5Support.dropList()).as("p41-step5-drop-list.tsv: 44 overloads").hasSize(44);
+        assertThat(step2Dropped).as("p41-drop-on-complete.sql drops the three *_name_from_chunk and the four chunk-family *_name_from_id").hasSize(7);
+        assertThat(step4).as("vectors-094 drops the eleven <table>_name_from_id").hasSize(11)
+            .containsExactlyInAnyOrderElementsOf(Rdr229PostDropSchemaFixture.elevenNameFromIdFunctions());
+        Set<String> all = new TreeSet<>(step5);
+        all.addAll(step2Dropped);
+        all.addAll(step4);
+        assertThat(droppedFunctionNames).as("the names the call arm looks for are the union of the three").isEqualTo(all);
+        assertThat(droppedFunctionNames).as("non-vacuity: 62 distinct names or more (44 overloads are fewer names)").hasSizeGreaterThanOrEqualTo(40);
+    }
+
+    // -- what it examined -----------------------------------------------------------------------------------------------------------
+
+    @Test
+    @Order(6)
+    void theScanExaminedAFloorOfFunctionsAndStatements() {
+        assertThat(scanned.examined()).as("non-vacuity: functions read, LANGUAGE sql and plpgsql (zero is a failure)").isPositive();
+        assertThat(scanned.examined()).as("the floor of examined functions: the static rebuild counted 126 (65 sql, 61 plpgsql)").isGreaterThanOrEqualTo(EXAMINED_FLOOR);
+        assertThat(scanned.statements()).as("the floor of statements the scan read").isGreaterThanOrEqualTo(STATEMENTS_FLOOR);
+        long empty = scanned.byFunction().values().stream().filter(r -> r.statements() == 0).count();
+        assertThat(empty).as("a function body that yielded no statement at all was not read").isZero();
+    }
+
+    @Test
+    @Order(7)
+    void everyDispositionedFunctionOutsideNameKeptAndNoCallerWasExamined_andTheSevenStep2DroppedAreAbsent() throws IOException {
+        Set<String> outside = new TreeSet<>();
+        for (String line : P41Step5Support.lines(P41Step5Support.DISPOSITIONS)) {
+            String[] f = line.split("\t", -1);
+            if (f[0].equals("function") && !f[3].equals("name-kept") && !f[3].equals("no-caller")) outside.add(f[1].substring(f[1].indexOf('.') + 1));
+        }
+        assertThat(outside).as("the dispositions file has 57 functions outside its name-kept and no-caller rows").hasSize(57);
+        Set<String> gone = new TreeSet<>(outside);
+        gone.retainAll(step2Dropped);
+        assertThat(gone).as("seven of them are the functions step 2 drops: the three *_name_from_chunk and the four chunk-family *_name_from_id").hasSize(7);
+        Set<String> survivors = new TreeSet<>(outside);
+        survivors.removeAll(step2Dropped);
+        assertThat(survivors).as("the survivors: 57 less the 7").hasSize(50);
+        Set<String> present = new TreeSet<>();
+        functions.keySet().forEach(identity -> present.add(identity.substring(0, identity.indexOf('('))));
+        assertThat(present).as("the seven are absent from the schema").doesNotContainAnyElementsOf(gone);
+        Set<String> notExamined = new TreeSet<>(survivors);
+        notExamined.removeAll(scanned.examinedNames());
+        assertThat(notExamined).as("a survivor the scan did not examine (absent, or neither LANGUAGE sql nor plpgsql)").isEmpty();
+    }
+
+    // -- the check can fail ---------------------------------------------------------------------------------------------------------
+
+    @Test
+    @Order(8)
+    void theSameScanFindsAPlantedReaderATriggerFunctionAndACallerOfADroppedFunction_andNotTheirCleanTwins() {
+        String callee = droppedFunctionNames.iterator().next();
+        Map<String, FunctionDefinition> planted = new TreeMap<>(functions);
+        Map<String, Fn> plantedTriggers = new TreeMap<>(triggers);
+        planted.put("zz_reader()", plantedFunction("zz_reader()", "plpgsql", "begin return (select t.collection from nexus.topics t limit 1); end"));
+        planted.put("zz_reader_twin()", plantedFunction("zz_reader_twin()", "plpgsql", "begin return (select t.collection_id::text from nexus.topics t limit 1); end"));
+        planted.put("zz_trigger()", plantedFunction("zz_trigger()", "plpgsql", "begin new.collection := 'x'; return new; end"));
+        plantedTriggers.put("zz_trigger()", Fn.firedOn("topics"));
+        planted.put("zz_trigger_twin()", plantedFunction("zz_trigger_twin()", "plpgsql", "begin new.collection := 'x'; return new; end"));
+        plantedTriggers.put("zz_trigger_twin()", Fn.firedOn("gc_audit"));
+        planted.put("zz_caller()", plantedFunction("zz_caller()", "plpgsql", "begin perform nexus." + callee + "(1); end"));
+        planted.put("zz_caller_twin()", plantedFunction("zz_caller_twin()", "plpgsql", "begin perform nexus." + callee + "_by_id(1); end"));
+        Scanned s = scanAll(planted, plantedTriggers, dropped);
+        List<String> columnHits = s.hitsOf(false).stream().filter(h -> h.startsWith("zz_")).toList();
+        assertThat(columnHits).as("the planted reader and the planted trigger function are found, their twins are not")
+            .hasSize(2).anyMatch(h -> h.startsWith("zz_reader() line 1")).anyMatch(h -> h.startsWith("zz_trigger() line 1"));
+        assertThat(s.hitsOf(true).stream().filter(h -> h.startsWith("zz_")).toList()).as("the planted caller is found, its _by_id twin is not")
+            .hasSize(1).allMatch(h -> h.startsWith("zz_caller() line 1"));
+        assertThat(s.examined()).as("the planted functions are examined too").isEqualTo(scanned.examined() + 6);
+    }
+
+    private static FunctionDefinition plantedFunction(String identity, String language, String body) {
+        return new FunctionDefinition(identity, "", "void", body, "", "v", language, false, null, "nexus", null);
+    }
+
+    // -- the machinery --------------------------------------------------------------------------------------------------------------
+
+    /** Scans every function: its body with the triggers that fire it. Only LANGUAGE sql and plpgsql bodies are source; the others (a C function's {@code prosrc} is a symbol) are not read. */
+    private static Scanned scanAll(Map<String, FunctionDefinition> functions, Map<String, Fn> triggers, Dropped dropped) {
+        Map<String, Rdr229BodyScan.Result> out = new TreeMap<>();
+        Set<String> names = new TreeSet<>();
+        int examined = 0;
+        int statements = 0;
+        for (var e : functions.entrySet()) {
+            FunctionDefinition f = e.getValue();
+            if (!(f.language().equals("sql") || f.language().equals("plpgsql"))) continue;
+            var result = Rdr229BodyScan.STANDARD.scan(f.body(), dropped, triggers.getOrDefault(e.getKey(), Fn.UNATTACHED));
+            out.put(e.getKey(), result);
+            names.add(e.getKey().substring(0, e.getKey().indexOf('(')));
+            examined++;
+            statements += result.statements();
+        }
+        return new Scanned(out, names, examined, statements);
+    }
+
+    /**
+     * The dropped list of this store: the drop list's columns that the store no longer has, the history columns left out by name, the functions that go, and for each column name
+     * the tables (and views) of schema nexus that still carry a column of that name.
+     */
+    private static Dropped droppedOf(DSLContext ctx, List<DropColumn> list, Set<String> functions) {
+        List<String[]> rows = new ArrayList<>();
+        list.forEach(c -> rows.add(new String[] {c.table(), c.column()}));
+        Map<String, Set<String>> columns = Rdr229BodyScan.STANDARD.droppedColumns(rows,
+            (table, column) -> !PgCatalogProbes.columnExists(ctx, SCHEMA, table, column));
+        Set<String> names = new TreeSet<>();
+        columns.values().forEach(names::addAll);
+        Map<String, Set<String>> holders = new TreeMap<>();
+        for (var c : PgCatalogProbes.columnsIn(ctx, List.of(SCHEMA))) {
+            if (names.contains(c.column())) holders.computeIfAbsent(c.column(), k -> new TreeSet<>()).add(c.table());
+        }
+        return new Dropped(columns, functions, holders);
+    }
+
+    /** The names of every function P4.1 drops: the step-5 list, the drop move's on_complete, and step 4's. */
+    private Set<String> droppedFunctionNames() throws IOException {
+        Set<String> out = new TreeSet<>();
+        P41Step5Support.dropList().forEach(o -> out.add(o.name()));
+        out.addAll(step2Dropped);
+        out.addAll(dropsOf(STEP4_CHANGELOG));
+        return out;
+    }
+
+    /** The function names a resource's {@code DROP FUNCTION nexus.name(} statements name (comments are not removed: the resources keep their DROP lines out of comments). */
+    private static Set<String> dropsOf(String resource) throws IOException {
+        try (InputStream in = Rdr229P41PgProcBodyCheckIntegrationTest.class.getResourceAsStream(resource)) {
+            assertThat(in).as(resource + " is on the test classpath").isNotNull();
+            String text = new String(in.readAllBytes(), StandardCharsets.UTF_8);
+            Set<String> out = new TreeSet<>();
+            Matcher m = DROP_FUNCTION.matcher(text);
+            while (m.find()) out.add(m.group(1));
+            return out;
+        }
+    }
+
+    /**
+     * The triggers of schema nexus by the identity of the function they fire ({@code name(identity arguments)}, the key of {@link PgCatalogProbes#functionDefinitionsIn}): the tables
+     * (a trigger cloned onto a partition is the parent's trigger, so only {@code tgparentid = 0}) and the transition table aliases ({@code tgnewtable}, {@code tgoldtable}).
+     */
+    private static Map<String, Fn> triggersOf(DSLContext ctx) {
+        Field<String> proname = DSL.field(DSL.name("p", "proname"), String.class);
+        Field<String> identityArgs = DSL.function("pg_get_function_identity_arguments", String.class, DSL.field(DSL.name("p", "oid")));
+        Field<String> relname = DSL.field(DSL.name("c", "relname"), String.class);
+        Field<String> newTable = DSL.field(DSL.name("t", "tgnewtable")).cast(SQLDataType.VARCHAR);
+        Field<String> oldTable = DSL.field(DSL.name("t", "tgoldtable")).cast(SQLDataType.VARCHAR);
+        Field<Long> parent = DSL.field(DSL.name("t", "tgparentid")).cast(SQLDataType.BIGINT);
+        Map<String, Set<String>> tables = new TreeMap<>();
+        Map<String, Map<String, String>> aliases = new TreeMap<>();
+        ctx.select(proname, identityArgs, relname, newTable, oldTable)
+            .from(DSL.table(DSL.name("pg_catalog", "pg_trigger")).as("t"))
+            .join(DSL.table(DSL.name("pg_catalog", "pg_proc")).as("p")).on(DSL.field(DSL.name("p", "oid")).eq(DSL.field(DSL.name("t", "tgfoid"))))
+            .join(DSL.table(DSL.name("pg_catalog", "pg_namespace")).as("n")).on(DSL.field(DSL.name("n", "oid")).eq(DSL.field(DSL.name("p", "pronamespace"))))
+            .join(DSL.table(DSL.name("pg_catalog", "pg_class")).as("c")).on(DSL.field(DSL.name("c", "oid")).eq(DSL.field(DSL.name("t", "tgrelid"))))
+            .where(DSL.field(DSL.name("t", "tgisinternal"), Boolean.class).isFalse())
+            .and(DSL.field(DSL.name("n", "nspname"), String.class).eq(SCHEMA))
+            .and(parent.eq(0L))
+            .fetch().forEach(row -> {
+                String identity = row.get(proname) + "(" + row.get(identityArgs) + ")";
+                tables.computeIfAbsent(identity, k -> new TreeSet<>()).add(row.get(relname));
+                for (String alias : new String[] {row.get(newTable), row.get(oldTable)}) {
+                    if (alias != null) aliases.computeIfAbsent(identity, k -> new TreeMap<>()).put(alias, row.get(relname));
+                }
+            });
+        Map<String, Fn> out = new TreeMap<>();
+        tables.forEach((identity, ts) -> out.put(identity, new Fn(ts, aliases.getOrDefault(identity, Map.of()))));
+        return out;
+    }
+}

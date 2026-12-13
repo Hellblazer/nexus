@@ -246,43 +246,14 @@ class Rdr229P41Step4FullWalkIntegrationTest {
         Map<String, FunctionDefinition> functions = PgCatalogProbes.functionDefinitionsIn(r, SCHEMA);
         assertThat(functions).as("non-vacuity: the functions of the schema were read").hasSizeGreaterThan(100);
         Set<String> dropped = new TreeSet<>();
-        Set<String> tables = new TreeSet<>();
         for (Tbl t : Rdr229P41Step4ChangesetsIntegrationTest.TABLES) {
-            tables.add(t.table());
             dropped.addAll(t.nameColumns());
         }
         assertThat(dropped).containsExactlyInAnyOrder("collection", "physical_collection", "source_collection", "target_collection");
-        // a hand-made body that reads a dropped column of a step-4 table is found by the same scan (the scan can fail), a comment is not a read
-        assertThat(readsOf("select collection from nexus.topics where id = 1", tables, dropped)).isNotEmpty();
-        assertThat(readsOf("select t.source_collection from chash_remap t", tables, dropped)).isNotEmpty();
-        assertThat(readsOf("execute format('select collection from nexus.topics')", tables, dropped)).as("a dynamic statement is a read").isNotEmpty();
-        assertThat(readsOf("raise exception 'topics has no collection %', 1; select 1 from nexus.topics", tables, dropped)).as("a RAISE text naming the column is not a read").isEmpty();
-        assertThat(readsOf("execute format('select collection from nexus.topics where id = %s', 1)", tables, dropped)).as("a dynamic statement stays a read").isNotEmpty();
-        assertThat(readsOf("v := 'select collection from nexus.topics'; execute v", tables, dropped)).as("SQL text assigned to a variable stays a read").isNotEmpty();
-        assertThat(readsOf("execute format('update nexus.topics set %I = 1', 'collection')", tables, dropped)).as("a format( argument naming the column is a read").isNotEmpty();
-        assertThat(readsOf("select format('%I', 'collection') from nexus.topics", tables, dropped)).as("a format( argument beside the table, outside execute").isNotEmpty();
-        assertThat(readsOf("raise notice 'collection'; select format('%I', 'collection_id') from nexus.topics", tables, dropped)).as("a RAISE text after a format( call is blanked again").isEmpty();
-        assertThat(readsOf("select collection_id from nexus.topics", tables, dropped)).isEmpty();
-        assertThat(readsOf("raise exception 'x -- y'; insert into nexus.canary_query_ring (collection_id) values (1); raise warning 'collection %', 1;", tables, dropped))
-            .as("a comment marker inside a literal does not eat the closing quote").isEmpty();
-        assertThat(readsOf("raise exception 'x -- y'; insert into nexus.canary_query_ring (collection) values (1);", tables, dropped))
-            .as("a real read after such a literal is still found").isNotEmpty();
-        assertThat(readsOf("-- it's a comment with a quote\nselect 1 from nexus.topics where collection_id = 1; raise notice 'collection'", tables, dropped)).as("a quote inside a comment").isEmpty();
-        assertThat(readsOf("raise exception e'it\\'s collection'; select 1 from nexus.topics", tables, dropped)).as("an E string with a backslash-escaped quote").isEmpty();
-        assertThat(readsOf("v := $q$select collection from nexus.topics$q$; execute v", tables, dropped)).as("SQL in a dollar quote stays a read").isNotEmpty();
-        assertThat(readsOf("raise exception $m$no collection of topics$m$", tables, dropped)).as("a plain dollar-quoted message is not a read").isEmpty();
-
-        assertThat(readsOf("select r.collection into v from nexus.topics_doc_count_drift(1) r; update nexus.topics set doc_count = 1", tables, dropped)).as("a function result's column is not a read").isEmpty();
-        assertThat(readsOf("collection := r.collection; update nexus.topics set doc_count = 2", tables, dropped)).as("an assignment to an OUT parameter is not a read").isEmpty();
-        assertThat(readsOf("select w.collection from _rc_w w; select 1 from nexus.topics", tables, dropped)).as("a temp table's column is not a read").isEmpty();
-
-        assertThat(readsOf("select x from nexus.topics tp where tp.collection = 1", tables, dropped)).as("an alias of the table").isNotEmpty();
-        assertThat(readsOf("select c.collection from nexus.chunks c, nexus.topics tp where tp.id = 1", tables, dropped)).as("another table's column, qualified").isEmpty();
-        assertThat(readsOf("insert into nexus.topics (tenant_id, collection) values (1, 2)", tables, dropped)).as("an insert column list").isNotEmpty();
-        assertThat(readsOf("-- the collection of the topics\nselect 1 /* collection topics */", tables, dropped)).as("comments are not reads").isEmpty();
+        // the scan itself (what is a read, what is text) is Rdr229BodyScan; its planted cases are Rdr229BodyScanTest's
         Map<String, List<String>> found = new TreeMap<>();
         functions.forEach((identity, def) -> {
-            List<String> reads = readsOf(def.body(), tables, dropped);
+            List<String> reads = readsOf(def.body());
             if (!reads.isEmpty()) found.put(identity, reads);
         });
         Set<String> foundNames = new TreeSet<>();
@@ -295,12 +266,12 @@ class Rdr229P41Step4FullWalkIntegrationTest {
         found.forEach((identity, where) -> where.forEach(w -> System.out.println("PINROW\t" + identity + "\t" + w.substring(0, w.indexOf(':')).replace('.', '\t') + "\t" + w.substring(w.indexOf(':') + 2))));
         Map<String, List<String>> preDropFound = new TreeMap<>();
         functionsPreDrop.forEach((identity, def) -> {
-            List<String> reads = readsOf(def.body(), tables, dropped);
+            List<String> reads = readsOf(def.body());
             if (!reads.isEmpty()) preDropFound.put(identity, reads);
         });
         Map<String, List<String>> beforeFound = new TreeMap<>();
         functionsBefore.forEach((identity, def) -> {
-            List<String> reads = readsOf(def.body(), tables, dropped);
+            List<String> reads = readsOf(def.body());
             if (!reads.isEmpty()) beforeFound.put(identity, reads);
         });
         Set<String> wbNames = new TreeSet<>();
@@ -525,140 +496,16 @@ class Rdr229P41Step4FullWalkIntegrationTest {
 
     // -- machinery -----------------------------------------------------------------------------------------------------
 
-    private static final Set<String> NOT_AN_ALIAS = Set.of("set", "where", "on", "using", "values", "select", "join", "left", "right", "inner", "outer", "cross", "full",
-        "for", "group", "order", "limit", "returning", "as", "from", "into", "and", "or", "when", "then", "else", "end", "loop", "do", "union", "except", "intersect",
-        "natural", "lateral", "tablesample", "with", "is", "in", "not", "the");
+    /** The step-4 columns by table, the list this class's pin is over (the post-step-5 drop list is Rdr229P41PgProcBodyCheckIntegrationTest's). */
+    private static final Rdr229BodyScan.Dropped STEP4_COLUMNS = Rdr229BodyScan.Dropped.columnsOnly(
+        Rdr229P41Step4ChangesetsIntegrationTest.TABLES.stream().collect(java.util.stream.Collectors.toMap(Tbl::table, t -> Set.copyOf(t.nameColumns()))));
 
-    /**
-     * Where a function body (comments removed, split into statements at {@code ;}) names a step-4 table as a whole word and, in the same statement, one of that
-     * table's dropped columns as a whole word: bare, qualified by the table, or qualified by an alias the statement gives the table. One snippet per table and column. A statement
-     * that does not name the table cannot read its column, so a body that names the column of another table (a parameter, a literal key) is not a hit unless it also
-     * names the table beside it; a bare name in a statement that names the table is a hit, since SQL resolves it to a column of a table in that statement.
-     */
-    static List<String> readsOf(String body, Set<String> tables, Set<String> dropped) {
-        return readsOf(body, Rdr229P41Step4ChangesetsIntegrationTest.TABLES.stream().collect(java.util.stream.Collectors.toMap(Tbl::table, Tbl::nameColumns)), tables, dropped);
-    }
+    /** No trigger table: NEW and OLD in a trigger function are attributed to no table, so the pin stays what it measured (the trigger functions are the Phase H check's). */
+    private static final Rdr229BodyScan.Fn NO_TRIGGER_TABLE = new Rdr229BodyScan.Fn(Set.of("-"), Map.of());
 
-    static List<String> readsOf(String body, Map<String, List<String>> columnsOf, Set<String> tables, Set<String> dropped) {
-        String code = lexed(body.toLowerCase(java.util.Locale.ROOT));
-        Map<String, String> out = new TreeMap<>();
-        for (String statement : code.split(";")) {
-            for (String table : tables) {
-                if (!word(table).matcher(statement).find()) continue;
-                Set<String> qualifiers = new TreeSet<>(Set.of(table));
-                var alias = Pattern.compile("(?<![a-z0-9_])" + Pattern.quote(table) + "\\s+(?:as\\s+)?([a-z_][a-z0-9_]*)").matcher(statement);
-                while (alias.find()) {
-                    if (!NOT_AN_ALIAS.contains(alias.group(1))) qualifiers.add(alias.group(1));
-                }
-                for (String column : columnsOf.getOrDefault(table, List.of())) {
-                    var m = word(column).matcher(statement);
-                    while (m.find()) {
-                        String before = statement.substring(0, m.start());
-                        boolean qualified = before.endsWith(".");
-                        String qualifier = "";
-                        if (qualified) {
-                            var q = Pattern.compile("([a-z_][a-z0-9_]*)\\.$").matcher(before);
-                            qualifier = q.find() ? q.group(1) : "";
-                        }
-                        if (!qualified || qualifiers.contains(qualifier)) {
-                            out.putIfAbsent(table + "." + column, statement.substring(Math.max(0, m.start() - 40), Math.min(statement.length(), m.end() + 40)).replaceAll("\\s+", " "));
-                        }
-                    }
-                }
-            }
-        }
-        List<String> rows = new ArrayList<>();
-        out.forEach((k, v) -> rows.add(k + ": " + v));
-        return rows;
-    }
-
-    private static final Pattern SQL_TEXT = Pattern.compile("^\\s*(select|insert|update|delete|with|merge)\\b");
-    private static final Pattern EXECUTES_OR_FORMATS = Pattern.compile("(?:execute\\s+(?:format\\s*\\(\\s*)?|format\\s*\\(\\s*)$");
-
-    /**
-     * One lexical pass over a (lower-cased) body, so that a comment marker inside a literal and a quote inside a comment cannot misread what follows: line comments
-     * ({@code --}) and block comments become a space; a plain string literal ({@code '...'} with {@code ''} escapes, {@code E'...'} with backslash escapes, a
-     * {@code $tag$...$tag$} body) becomes {@code ' '} (a RAISE message that names a column is text, not a read); a literal that is SQL stays whole, since it runs:
-     * one that follows {@code execute}, one inside a {@code format(} call (its text and its arguments: {@code format('%I', 'collection')} names the column), and one
-     * that starts with a SQL verb (a statement assigned to a variable and executed later). The limit: a literal handed to a variable and formatted elsewhere,
-     * outside any {@code format(} call and not starting with a SQL verb, is blanked.
-     */
-    static String lexed(String code) {
-        StringBuilder out = new StringBuilder();
-        int n = code.length();
-        int i = 0;
-        int depth = 0;
-        int formatDepth = -1;   // the paren depth of the format( call the lexer is inside, or -1
-        while (i < n) {
-            char c = code.charAt(i);
-            if (c == '(' || c == ')') {
-                if (c == '(') {
-                    depth++;
-                    out.append(c);
-                    if (formatDepth < 0 && FORMAT_OPEN.matcher(out).find()) formatDepth = depth;
-                } else {
-                    if (depth == formatDepth) formatDepth = -1;
-                    depth--;
-                    out.append(c);
-                }
-                i++;
-            } else if (c == '-' && i + 1 < n && code.charAt(i + 1) == '-') {
-                while (i < n && code.charAt(i) != '\n') i++;
-                out.append(' ');
-            } else if (c == '/' && i + 1 < n && code.charAt(i + 1) == '*') {
-                int end = code.indexOf("*/", i + 2);
-                i = end < 0 ? n : end + 2;
-                out.append(' ');
-            } else if (c == '\'' ) {
-                boolean escapes = i > 0 && code.charAt(i - 1) == 'e' && (i < 2 || !isIdentChar(code.charAt(i - 2)));
-                int j = i + 1;
-                while (j < n) {
-                    char d = code.charAt(j);
-                    if (escapes && d == '\\') { j += 2; continue; }
-                    if (d == '\'') {
-                        if (j + 1 < n && code.charAt(j + 1) == '\'') { j += 2; continue; }
-                        break;
-                    }
-                    j++;
-                }
-                int end = Math.min(j + 1, n);
-                literal(out, code.substring(i + 1, Math.min(j, n)), code.substring(i, end), formatDepth >= 0);
-                i = end;
-            } else if (c == '$' && dollarTagAt(code, i) != null) {
-                String tag = dollarTagAt(code, i);
-                int close = code.indexOf(tag, i + tag.length());
-                int end = close < 0 ? n : close + tag.length();
-                literal(out, code.substring(i + tag.length(), close < 0 ? n : close), code.substring(i, end), formatDepth >= 0);
-                i = end;
-            } else {
-                out.append(c);
-                i++;
-            }
-        }
-        return out.toString();
-    }
-
-    private static boolean isIdentChar(char c) {
-        return Character.isLetterOrDigit(c) || c == '_';
-    }
-
-    /** The {@code $tag$} that opens at {@code i}, or null when the dollar is not the start of a dollar quote. */
-    private static String dollarTagAt(String code, int i) {
-        int j = i + 1;
-        while (j < code.length() && (isIdentChar(code.charAt(j)))) j++;
-        if (j < code.length() && code.charAt(j) == '$' && (i == 0 || !isIdentChar(code.charAt(i - 1)))
-            && (j == i + 1 || !Character.isDigit(code.charAt(i + 1)))) {
-            return code.substring(i, j + 1);
-        }
-        return null;
-    }
-
-    private static final Pattern FORMAT_OPEN = Pattern.compile("(?<![a-z0-9_])format\\s*\\($");
-
-    private static void literal(StringBuilder out, String content, String whole, boolean inFormatCall) {
-        // a literal inside a format( call is the format text or an argument of it (format('%I', 'collection') names the column an identifier slot receives): it stays
-        boolean sql = inFormatCall || EXECUTES_OR_FORMATS.matcher(out).find() || SQL_TEXT.matcher(content).find();
-        out.append(sql ? whole : " ' ' ");
+    /** Where a function body names a dropped column of a step-4 table: the scan is {@link Rdr229BodyScan}'s, one snippet per table and column. */
+    static List<String> readsOf(String body) {
+        return Rdr229BodyScan.STANDARD.readsOf(body, STEP4_COLUMNS, NO_TRIGGER_TABLE);
     }
 
     private static Pattern word(String w) {
