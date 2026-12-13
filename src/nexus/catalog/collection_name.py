@@ -21,7 +21,7 @@ from typing import TYPE_CHECKING, Any
 import httpx
 import structlog
 
-from nexus.catalog.rows.legacy_names import candidate_attributes, version_of_blank_row_label
+from nexus.catalog.rows.legacy_names import candidate_attributes
 from nexus.corpus import CANONICAL_EMBEDDING_MODELS, CONTENT_TYPES, LOCAL_EMBEDDING_MODELS
 
 if TYPE_CHECKING:
@@ -170,9 +170,31 @@ def row_version_number(raw: object) -> int | None:
     return int(digits) if digits.isascii() and digits.isdigit() and int(digits) >= 1 else None
 
 
+class BlankModelVersionError(ValueError):
+    """A registry row whose ``model_version`` is blank is refused, with the repair in the message.
+
+    RDR-229 P1.4 read such a row's version from its conformant label; Sam ruled 2026-12-13
+    (nexus-p2m1x.39) that it is refused instead, because D2's cloud run left none. The repair is the
+    engine's data move ``repair-catalog-collection-model-version`` (engine 0.1.200 and later), which sets
+    the column from a conformant name. No ``nx`` verb fills it by hand, and re-registering the collection
+    does not, since an upsert never rewrites an existing row's version.
+    """
+
+    def __init__(self, label: object) -> None:
+        self.label = label
+        super().__init__(
+            f"collection {label!r} has a blank model_version, so its version cannot be read (it is no longer "
+            "read from the name). The engine's data move repair-catalog-collection-model-version (engine "
+            "0.1.200 and later) sets it from a conformant name: run `nx upgrade` so the engine is current, "
+            "restart it, and check the Data moves rows of `nx doctor`. `nx catalog collections-census` lists "
+            "the rows still blank. The move leaves a row whose name is not conformant (a legacy slug) as it "
+            "found it, and no `nx` verb fills that one; re-registering the collection does not either."
+        )
+
+
 def version_from_for_tuple_row(
     row: dict, *, content_type: str, owner_id: str, embedding_model: str,
-) -> int | None:
+) -> int:
     """The existing collection version of a ``/collections/for_tuple`` row.
 
     RDR-229 P1.4: the version is the ROW's ``model_version`` (``"v<N>"``,
@@ -188,21 +210,11 @@ def version_from_for_tuple_row(
       used to refuse a quarantine sibling (nexus-n9xjy). A row with no
       ``lifecycle_state`` (an engine older than P2.5) is accepted as before.
 
-    An EMPTY ``model_version`` (the column is ``NOT NULL DEFAULT ''`` and an
-    upsert never rewrites it, so such rows exist and cannot be repaired by
-    re-registering) falls back to the returned conformant name, with a warning.
-    When the name carries no version either (a legacy slug or a non-conformant
-    label: ``for_tuple`` answers such a pre-RDR-103 row since engine
-    0.1.200, RDR-229 P2.8) the answer is ``None``, a row with no readable version:
-    the caller answers the row as it is and refuses only a bump. A name that
-    parses to version 0 raises.
-
-    The fallback is temporary and lives in
-    :func:`nexus.catalog.rows.legacy_names.version_of_blank_row_label` (a migration
-    source, RDR-229 P2.2): P1.2's production census (nexus-p2m1x.2) counts rows with an
-    empty ``model_version``, and it comes out once D2's cloud run completes (no bead owns
-    the removal). It refuses a model token outside :data:`KNOWN_EMBEDDING_MODELS`, as
-    ``CollectionName.parse`` did.
+    An EMPTY ``model_version`` raises :class:`BlankModelVersionError` (a ``ValueError``)
+    whatever the row's name. The column is ``NOT NULL DEFAULT ''`` and an upsert never
+    rewrites it, so re-registering does not repair such a row; the engine's data move does.
+    Until nexus-p2m1x.39 (Sam, 2026-12-13) the version was read from a conformant name with
+    a warning; D2's cloud run had left no such row.
     """
     got = (row.get("content_type"), row.get("owner_id"), row.get("embedding_model"))
     want = (content_type, owner_id, embedding_model)
@@ -219,7 +231,7 @@ def version_from_for_tuple_row(
         )
     raw = row.get("model_version")
     if raw == "":
-        return version_of_blank_row_label(row.get("name"), models=KNOWN_EMBEDDING_MODELS)
+        raise BlankModelVersionError(row.get("name"))
     version = row_version_number(raw)
     if version is None:
         raise ValueError(
@@ -245,8 +257,8 @@ class CollectionAttributes:
     ``ids_stable`` signal: do not cache by it before then. ``label`` is the
     registered name; until the engine sends a separate label field it is the
     row's ``name``. ``model_version`` is ``None`` for a registered row whose
-    ``model_version`` is blank and whose name carries none (a grandfathered slug):
-    nothing can be bumped from it.
+    ``model_version`` is not read (``need_version=False``) or does not parse on a
+    named registration: nothing can be bumped from it.
     """
 
     collection_id: int | None
@@ -269,8 +281,8 @@ class CollectionAttributes:
         """The attributes of a ``/collections/for_tuple`` row for the requested tuple.
 
         Raises ``ValueError`` when the row is for another tuple or carries a
-        malformed version (:func:`version_from_for_tuple_row`), or has no name.
-        A blank version the name cannot supply answers ``model_version=None``.
+        malformed version (:func:`version_from_for_tuple_row`), or has no name,
+        and :class:`BlankModelVersionError` (a ``ValueError``) when its version is blank.
         """
         label = row.get("label") or row.get("name")
         if not isinstance(label, str) or not label:
@@ -306,14 +318,6 @@ class CollectionAttributes:
             embedding_model=embedding_model, model_version=model_version,
             dimension=None, lifecycle_state=None,
         )
-
-
-def version_unreadable_message(label: str) -> str:
-    """The refusal for a bump asked on a registered row that has no readable version."""
-    return (
-        f"collection {label!r} is registered with no readable model_version, so no next version "
-        "can be minted from it: set the row's model_version, or re-register the collection"
-    )
 
 
 def find_collection_row(
@@ -394,8 +398,6 @@ def collection_for_repo_row(
     row = find_collection(content_type, owner_id, embedding_model)
     if row is not None and not bump:
         return row
-    if row is not None and row.model_version is None:
-        raise ValueError(version_unreadable_message(row.label))
     version = row.model_version + 1 if row is not None else 1
     return CollectionAttributes.minted(
         label=CollectionName(

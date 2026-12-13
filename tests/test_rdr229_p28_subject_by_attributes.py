@@ -24,7 +24,7 @@ import pytest
 import nexus.catalog.factory as factory
 import nexus.corpus as corpus
 import nexus.repo_identity as repo_identity
-from nexus.catalog.collection_name import CollectionAttributes
+from nexus.catalog.collection_name import BlankModelVersionError, CollectionAttributes
 from nexus.catalog.http_catalog_client import HttpCatalogClient
 from nexus.corpus import CollectionRegistryUnreadableError, _resolve_promoted_model_token, t3_collection_name
 from nexus.db.http_vector_client import HttpVectorClient, _process_default_tenant
@@ -322,23 +322,18 @@ def test_the_no_row_repo_path_reads_for_tuple_once(monkeypatch) -> None:
     assert calls.count("/collections/for_tuple") == 1
 
 
-# -- a row with no readable version (lead ruling 2026-11-20, engine 0.1.200) --
-# for_tuple now answers a grandfathered row, so a non-conformant label with a blank
-# model_version can win its tuple. It is answered as it is, with no version: nothing
-# is minted from it, and only a bump (which needs a version to add one to) refuses.
+# -- a row with a blank version (nexus-p2m1x.39, Sam 2026-12-13) --
+# Engine 0.1.200 answers a grandfathered row from for_tuple, so a non-conformant label with a blank
+# model_version can win its tuple. It used to be answered as it was, with no version, and only a bump
+# refused. Every read of it is refused now, naming the repair: no version is read from the name.
 
 _BLANK = _row("notes-from-2024", "code", "1-7", version="")
 
 
-def test_find_collection_answers_a_blank_version_row_with_no_version(monkeypatch) -> None:
-    """The lead's row: a NON-conformant name (a slug; the old ``legacy_grandfathered`` flag is gone) and an empty
-    ``model_version``. ``version_from_for_tuple_row`` raised on it; the row is now answered as it is,
-    with ``model_version=None`` (RDR-229 Technical Design item 11 (legacy_grandfathered goes, D5): "the P2.8 test for that row is not yet written")."""
+def test_find_collection_refuses_a_blank_version_row(monkeypatch) -> None:
     cat = _client(monkeypatch, {("code", "1-7", _MODEL): _BLANK})
-    got = cat.find_collection("code", "1-7", _MODEL)
-    assert got is not None
-    assert got.label == "notes-from-2024"
-    assert got.model_version is None
+    with pytest.raises(BlankModelVersionError, match="repair-catalog-collection-model-version"):
+        cat.find_collection("code", "1-7", _MODEL)
 
 
 @pytest.mark.parametrize("bad", ["v0", "3", "vx"])
@@ -348,23 +343,15 @@ def test_a_malformed_non_empty_version_still_raises(monkeypatch, bad) -> None:
         cat.find_collection("code", "1-7", _MODEL)
 
 
-def test_collection_for_returns_a_blank_version_row_as_it_is(monkeypatch) -> None:
+@pytest.mark.parametrize("bump", [False, True])
+def test_collection_for_refuses_a_blank_version_row(monkeypatch, bump) -> None:
     cat = _client(monkeypatch, {("code", "1-7", _MODEL): _BLANK})
-    got = cat.collection_for("code", "1.7", _MODEL)
-    assert got.render() == "notes-from-2024"
-    assert got.model_version is None
+    with pytest.raises(BlankModelVersionError, match="notes-from-2024"):
+        cat.collection_for("code", "1.7", _MODEL, bump=bump)
 
 
-def test_collection_for_with_a_bump_refuses_a_blank_version_row(monkeypatch) -> None:
-    """The refusal names both fixes: set the row's model_version, or re-register the collection (RDR-229 Technical Design item 11 (legacy_grandfathered goes, D5): "the P2.8 test for that row is not yet written")."""
-    cat = _client(monkeypatch, {("code", "1-7", _MODEL): _BLANK})
-    with pytest.raises(ValueError, match="set the row's model_version, or re-register the collection"):
-        cat.collection_for("code", "1.7", _MODEL, bump=True)
-
-
-def test_collection_for_repo_answers_a_blank_version_row_and_refuses_a_bump(monkeypatch) -> None:
+@pytest.mark.parametrize("bump", [False, True])
+def test_collection_for_repo_refuses_a_blank_version_row(monkeypatch, bump) -> None:
     cat = _repo_client(monkeypatch, {("code", "1-7", _MODEL): _BLANK})
-    got = cat.collection_for_repo(Path("/repo"), "code")
-    assert (got.label, got.model_version) == ("notes-from-2024", None)
-    with pytest.raises(ValueError, match="set the row's model_version"):
-        cat.collection_for_repo(Path("/repo"), "code", bump=True)
+    with pytest.raises(BlankModelVersionError, match="repair-catalog-collection-model-version"):
+        cat.collection_for_repo(Path("/repo"), "code", bump=bump)

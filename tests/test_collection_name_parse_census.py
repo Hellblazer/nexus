@@ -429,13 +429,17 @@ for _site in LEDGER:
 #:
 #: P4.3 review r1: ``entity_keys``' match of a configured glob against the name a registry row renders stays COUNTED (RDR item 5: its
 #: meaning depends on the name grammar). label-pattern 1 -> 2, fnmatch 0 -> 1, total 197 -> 198.
-PARSE_SITE_PIN: int = 198
+#:
+#: nexus-p2m1x.39 (Sam 2026-12-13, RDR-229 P1.4 GAP-1): the two blank-``model_version`` fallback sites left the ledger. A blank row
+#: is refused with ``BlankModelVersionError``; its version is never read from its label, and ``legacy_names.version_of_blank_row_label``
+#: is deleted. migration-source 22 -> 20, primitive_call 177 -> 175, total 198 -> 196. Sam's alarm line (203) is his and does not move.
+PARSE_SITE_PIN: int = 196
 CLASS_PIN: dict[str, int] = {
-    "mint": 129, "diagnostic": 43, "migration-source": 22,
+    "mint": 129, "diagnostic": 43, "migration-source": 20,
     "label-pattern": 2, "uri-classifier": 2,
 }
 SHAPE_PIN: dict[str, int] = {
-    "primitive_call": 177, "const_prefix": 5, "fnmatch": 1,
+    "primitive_call": 175, "const_prefix": 5, "fnmatch": 1,
     "strip_prefix": 4, "startswith": 2, "split": 2,
     "fstring_prefix": 2, "regex_prefix": 1, "in": 1,
     "sql_prefix": 1, "concat_prefix": 1, "endswith": 1,

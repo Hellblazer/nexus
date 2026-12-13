@@ -10,9 +10,9 @@ outcomes (Technical Design item 1), the three the write paths tell apart today:
   it answers with the name too, flagged, so the unchanged-content skip does not judge a
   stored stamp against that guess (``doc_indexer._target_model``, nexus-s8r5o).
 
-A Row whose ``model_version`` is blank (53 live rows until D2 completes) takes the same
-conformant-name fallback ``collection_for`` uses, with the same warning; under a
-non-conformant name it reads as Unreadable for the model.
+A row whose ``model_version`` is blank reads as Unreadable for the model, whatever its name
+(nexus-p2m1x.39: the conformant-name fallback is gone); a caller that reads no version
+(``need_version=False``) is not refused over one.
 """
 from __future__ import annotations
 
@@ -24,7 +24,7 @@ import pytest
 from structlog.testing import capture_logs
 
 import nexus.mcp_infra as mcp_infra
-from nexus.catalog.collection_name import CollectionAttributes
+from nexus.catalog.collection_name import BlankModelVersionError, CollectionAttributes
 from nexus.catalog.http_catalog_client import HttpCatalogClient
 from nexus.catalog.rows import resolve as resolve_mod
 from nexus.catalog.rows.resolve import (
@@ -159,24 +159,19 @@ def test_a_collection_id_read_that_fails_is_unreadable(monkeypatch: pytest.Monke
 # -- a blank model_version ------------------------------------------------------
 
 
-def test_a_blank_version_under_a_conformant_name_reads_the_names_version_and_warns() -> None:
-    resolver = _resolver({_NAME: _row(model_version="")})
+@pytest.mark.parametrize("name", [_NAME, "notes-from-2024", "code__1-1__bge-base-en-v15-768__v0"])
+def test_a_blank_version_is_unreadable_for_the_model_whatever_the_name(name: str) -> None:
     with capture_logs() as logs:
-        out = resolve_collection(_NAME, row_resolver=resolver)
-    assert isinstance(out, Row) and out.attributes.model_version == 2
-    warned = [e for e in logs if e["event"] == "collection_for_row_model_version_empty"]
-    assert len(warned) == 1 and warned[0]["collection"] == _NAME and warned[0]["log_level"] == "warning"
+        out = resolve_collection(name, row_resolver=_resolver({name: _row(model_version="")}))
+    assert isinstance(out, Unreadable) and out.reason == "model_version" and out.ref == name
+    assert isinstance(out.cause, BlankModelVersionError)
+    assert "repair-catalog-collection-model-version" in str(out.cause)
+    assert not [e for e in logs if e["event"].startswith("collection_for_row_model_version")]
 
 
-def test_a_blank_version_under_a_non_conformant_name_is_unreadable_for_the_model() -> None:
-    out = resolve_collection("notes-from-2024", row_resolver=_resolver({"notes-from-2024": _row(model_version="")}))
-    assert isinstance(out, Unreadable) and out.reason == "model_version" and out.ref == "notes-from-2024"
-
-
-def test_a_blank_version_under_a_v0_name_is_unreadable_for_the_model() -> None:
-    name = "code__1-1__bge-base-en-v15-768__v0"
-    out = resolve_collection(name, row_resolver=_resolver({name: _row(model_version="")}))
-    assert isinstance(out, Unreadable) and out.reason == "model_version"
+def test_a_blank_version_is_no_refusal_for_a_reader_that_takes_no_version() -> None:
+    out = resolve_collection(_NAME, row_resolver=_resolver({_NAME: _row(model_version="")}), need_version=False)
+    assert isinstance(out, Row) and out.attributes.model_version is None
 
 
 @pytest.mark.parametrize("bad", ["3", "v", "vx", "v0", "V2", None])

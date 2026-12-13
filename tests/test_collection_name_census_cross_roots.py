@@ -75,15 +75,13 @@ def test_the_two_roots_the_review_found_missing_are_derived() -> None:
 def test_live_callers_of_both_roots_are_counted() -> None:
     raw = _scan.raw_sites()
     sites = {(rel, ln) for rel, hits in raw.items() for ln, shape in hits if shape == "primitive_call"}
-    # The eight the review named, found by content so a line shift cannot stale this.
+    # The seven the review named, found by content so a line shift cannot stale this.
     named = {
         "src/nexus/doctor_search.py": "return resolve_corpus(name, all_collections)",
         "src/nexus/commands/search_cmd.py": "matched = resolve_corpus(c, all_collections)",
         "src/nexus/commands/collection.py": "candidates = resolve_corpus(name, [c[\"name\"] for c in cols])",
         "src/nexus/sensitive_write.py": "return CollectionName.parse(collection_name)",
         "src/nexus/catalog/sensitivity_doctor.py": "token = CollectionName.parse(collection).embedding_model",
-        # P2.2: the P1.4 fallback is legacy_names.version_of_blank_row_label now, a counted call of a derived helper
-        "src/nexus/catalog/collection_name.py": 'return version_of_blank_row_label(row.get("name"), models=KNOWN_EMBEDDING_MODELS)',
     }
     for rel, text in named.items():
         lines = (_scan.REPO_ROOT / rel).read_text(encoding="utf-8").splitlines()

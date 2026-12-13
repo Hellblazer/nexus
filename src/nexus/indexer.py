@@ -1044,21 +1044,15 @@ def _migrate_legacy_collections(
                 # (removed at RDR-229 P2.3, nexus-p2m1x.8; the arm's old
                 # defect, a bare register_collection(conformant) that fell
                 # back to name-parsing, was closed by nexus-aotql).
-                if conformant_name.model_version is None:
-                    # A registered row with no readable version (engine 0.1.200, RDR-229
-                    # P2.8): the row exists, so there is nothing to register, and a blank
-                    # model_version is refused for a new row (P2.5, D1).
-                    _log.debug("phase4_register_skipped_row_has_no_version", new=conformant)
-                else:
-                    register_kwargs = {
-                        "content_type": conformant_name.content_type,
-                        "owner_id": conformant_name.owner_id,
-                        "embedding_model": conformant_name.embedding_model,
-                        "model_version": f"v{conformant_name.model_version}",
-                    }
-                    ensure_collection_registered(
-                        conformant, registrar=lambda: w, kwargs=register_kwargs,
-                    )
+                register_kwargs = {
+                    "content_type": conformant_name.content_type,
+                    "owner_id": conformant_name.owner_id,
+                    "embedding_model": conformant_name.embedding_model,
+                    "model_version": f"v{conformant_name.model_version}",
+                }
+                ensure_collection_registered(
+                    conformant, registrar=lambda: w, kwargs=register_kwargs,
+                )
             except Exception:  # noqa: BLE001 — best-effort path; error surfaced via log, must not crash caller
                 _log.warning(
                     "phase4_register_collection_failed_after_rename",
