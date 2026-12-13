@@ -77,8 +77,12 @@ def test_build_resolves_tagged_self_contained_plugins(tmp_path: Path) -> None:
     }
 
 
-@pytest.mark.parametrize("thread", ["thread-one", "thread-two", ""])
-def test_launcher_uses_an_isolated_session_and_preserves_project(tmp_path: Path, thread: str, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize(("thread", "version"), [
+    ("thread-one", "8.8.0"), ("thread-two", "8.8.0.dev1"), ("", "8.8.0rc1"),
+])
+def test_launcher_uses_an_isolated_session_and_preserves_project(
+    tmp_path: Path, thread: str, version: str, monkeypatch: pytest.MonkeyPatch,
+) -> None:
     plugin = ROOT / "codex/conexus"
     server = json.loads((plugin / "mcp.json").read_text())["mcpServers"]["nexus"]
     launcher = next(a for a in server["args"] if a.endswith(".py")).replace("${PLUGIN_ROOT}", str(plugin))
@@ -90,7 +94,7 @@ def test_launcher_uses_an_isolated_session_and_preserves_project(tmp_path: Path,
     launched = []
     server_path = str(tmp_path / "bin" / "nx-mcp")
     monkeypatch.setattr(shutil, "which", lambda name, **kwargs: server_path)
-    monkeypatch.setattr(subprocess, "check_output", lambda *args, **kwargs: "nx, version 8.8.0\n")
+    monkeypatch.setattr(subprocess, "check_output", lambda *args, **kwargs: f"nx, version {version}\n")
     monkeypatch.setattr(os, "execv", lambda cmd, args: launched.append((cmd, args)))
     monkeypatch.setattr(os, "execvp", lambda *args: pytest.fail("used an unchecked program"))
 
@@ -130,7 +134,10 @@ def test_packaged_sequential_thinking_advertises_its_tool_over_stdio(tmp_path: P
     assert message["id"] == 1 and [tool["name"] for tool in message["result"]["tools"]] == ["sequentialthinking"]
 
 
-@pytest.mark.parametrize("reported", ["nx, version 8.7.1", "unknown"])
+@pytest.mark.parametrize("reported", [
+    "nx, version 8.7.1", "nx, version 8.7.1rc1", "nx, version 8.7.1+local",
+    "nx, version unknown", "unknown", "8.8.0",
+])
 def test_launcher_refuses_a_wheel_without_host_identities(monkeypatch, tmp_path, reported) -> None:
     monkeypatch.setattr(shutil, "which", lambda name, **kwargs: str(tmp_path / "nx-mcp"))
     monkeypatch.setattr(subprocess, "check_output", lambda *args, **kwargs: reported)

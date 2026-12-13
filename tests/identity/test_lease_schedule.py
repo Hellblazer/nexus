@@ -309,8 +309,8 @@ def test_the_swap_never_regresses_the_session_id_the_hook_wrote(tmp_path: Path) 
     assert read_token_file(path).session_id == "branch"
 
 
-@pytest.mark.parametrize("loss", ["expiry", "lapse", "superseded"])
-def test_process_lease_refreshes_in_memory_then_stops_on_expiry(tmp_path: Path, loss: str) -> None:
+@pytest.mark.parametrize("loss", ["expiry", "lapse", "superseded", "shutdown", "shutdown_offline"])
+def test_process_lease_refreshes_in_memory_then_drops_its_mailbox(tmp_path: Path, loss: str) -> None:
     class Engine(_Engine):
         def create_ephemeral(self, **kwargs: Any) -> dict:
             return self.bind("i10", "create", 1)
@@ -318,7 +318,10 @@ def test_process_lease_refreshes_in_memory_then_stops_on_expiry(tmp_path: Path, 
         def bind(self, identity: str, event: str, generation: int, evidence: Any = None, **kwargs: Any) -> dict:
             if loss == "lapse" and event == "refresh" and len(self.calls) > 4:
                 raise IdentityApiError(403, "identity_token_required", "expired", {})
-            return super().bind(identity, event, generation, **kwargs)
+            result = super().bind(identity, event, generation, **kwargs)
+            if loss == "shutdown_offline" and event == "end":
+                raise IdentityUnavailableError("engine offline")
+            return result
 
     engine = Engine()
     now = [1000.0]
@@ -336,8 +339,12 @@ def test_process_lease_refreshes_in_memory_then_stops_on_expiry(tmp_path: Path, 
         assert lease.process_record().token == "tok-4"
         if loss == "superseded":
             engine.refuse_renew = IdentityApiError(409, "generation_superseded", "replaced", {})
-        now[0] += 4000 if loss == "expiry" else 2400
-        lease.tick()
+        if loss in {"shutdown", "shutdown_offline"}:
+            lease.shutdown()
+            assert engine.calls[-1] == ("end", ("i10", 1))
+        else:
+            now[0] += 4000 if loss == "expiry" else 2400
+            lease.tick()
         count = len(engine.calls)
         now[0] += 60
         lease.tick()

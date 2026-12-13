@@ -1,11 +1,16 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# /// script
+# requires-python = ">=3.12"
+# dependencies = ["packaging==26.3"]
+# ///
 """Keep scratch separate from Claude and other Codex threads."""
 import os
 from pathlib import Path
-import re
 import shutil
 import subprocess
 import uuid
+
+from packaging.version import InvalidVersion, Version
 
 
 def checked_server() -> str:
@@ -19,8 +24,13 @@ def checked_server() -> str:
         version = subprocess.check_output([str(cli), "--version"], text=True, timeout=5).strip()
     except (OSError, subprocess.SubprocessError) as exc:
         raise SystemExit("Cannot check Nexus. Run nx upgrade and reconnect.") from exc
-    match = re.fullmatch(r"nx, version (\d+)\.(\d+)\.(\d+)", version)
-    if not match or tuple(map(int, match.groups())) <= (8, 7, 1):
+    prefix, _, reported = version.partition(", version ")
+    try:
+        installed = Version(reported)
+    except InvalidVersion as exc:
+        raise SystemExit("Cannot check Nexus. Run nx upgrade and reconnect.") from exc
+    # Accept development and release candidates of newer releases, but not local builds of 8.7.1.
+    if prefix != "nx" or Version(installed.base_version) <= Version("8.7.1"):
         raise SystemExit("This plugin needs Nexus session identities. Run nx upgrade and reconnect.")
     return server
 
