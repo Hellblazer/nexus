@@ -27,8 +27,16 @@ from nexus.health import _check_recall_canary
 _LABEL = "Recall canary"
 _FETCH = "nexus.db.http_engine_status.fetch_engine_status"
 _ADMIN_ROUTE = "GET /v1/admin/chunks-leaves"
+_ADMIN_FETCH = "nexus.recall_canary_health._fetch_canary_indexes"
 
 _GOLDEN = json.loads((Path(__file__).parent / "fixtures" / "pci_status_bodies.json").read_text())["cases"]
+
+
+@pytest.fixture(autouse=True)
+def _no_admin_read():
+    """A held row reads the operator route when it can; no test reads it for real, so the default is "no operator token"."""
+    with patch(_ADMIN_FETCH, return_value=(None, "no operator token in this test")):
+        yield
 
 
 def _golden(name: str) -> dict:
@@ -268,3 +276,120 @@ def test_the_sweep_runs_the_row_on_the_status_it_was_handed(monkeypatch) -> None
 
     assert "_check_recall_canary" in ran
     assert [r.label for r in results if r.warn] == [_LABEL]
+
+
+# ── nexus-enew7 step 3: a held red_unfixed is its own state, not a plain red ──
+#
+# The engine counts the indexes whose anchor holds red_unfixed (a remedy ran and could not lift them) as
+# canary.held, a subset of red. The status carries the count only; recall, remedy and when are in canary_indexes
+# on the operator route, which the row reads when it can.
+
+_HELD_ENTRY = {
+    "index": "pci_" + "a" * 24, "state": "red", "mean_recall": 0.95, "red_after_reindex": True,
+    "red_unfixed": {"held": True, "remedy": "rebuild", "recall": 0.9536, "at": "2026-10-21T09:30:00Z",
+                    "reason": "rebuild_exhausted m=32 ef_construction=200"},
+}
+_PLAIN_RED_ENTRY = {"index": "pci_" + "b" * 24, "state": "red", "mean_recall": 0.9, "red_after_reindex": False,
+                    "red_unfixed": None}
+
+
+def test_a_held_canary_warns_as_its_own_state_not_as_a_plain_red() -> None:
+    r = _row(_golden("holder_with_held_canary"))
+    assert r.ok is False and r.warn is True and not r.fatal
+    assert "held" in r.detail and "could not lift" in r.detail and "remedy ran" in r.detail
+    assert "1 per-collection index" in r.detail
+    assert not r.detail.startswith("this engine's recall canary reads"), "that is the plain red wording"
+    assert "reads 1 per-collection index red" not in r.detail
+
+
+def test_a_held_canary_names_the_admin_route_when_it_could_not_read_it() -> None:
+    r = _row(_golden("holder_with_held_canary"))
+    text = r.detail + " ".join(r.fix_suggestions)
+    assert _ADMIN_ROUTE in text and "canary_indexes" in text and "red_unfixed" in text
+    assert "no operator token in this test" in text, "why the figures are not here"
+
+
+def test_a_held_canary_shows_the_recall_the_remedy_and_when_from_the_admin_route() -> None:
+    with patch(_ADMIN_FETCH, return_value=([_HELD_ENTRY, _PLAIN_RED_ENTRY], "")):
+        r = _row(_golden("holder_with_held_canary"))
+    assert r.warn is True
+    assert "0.9536" in r.detail
+    assert "rebuild" in r.detail
+    assert "2026-10-21T09:30:00Z" in r.detail
+    assert "rebuild_exhausted m=32 ef_construction=200" in r.detail
+    assert "pci_" + "b" * 24 not in r.detail, "a plain red index is not shown as held"
+
+
+def test_a_hold_with_no_remedy_says_the_reindex_alone_ran() -> None:
+    entry = {**_HELD_ENTRY, "red_unfixed": {**_HELD_ENTRY["red_unfixed"], "remedy": "none", "reason": None}}
+    with patch(_ADMIN_FETCH, return_value=([entry], "")):
+        r = _row(_golden("holder_with_held_canary"))
+    assert "the REINDEX alone" in r.detail and "none remedy" not in r.detail
+
+
+def test_a_held_entry_without_a_recall_says_so() -> None:
+    entry = {**_HELD_ENTRY, "red_unfixed": {**_HELD_ENTRY["red_unfixed"], "recall": None}}
+    with patch(_ADMIN_FETCH, return_value=([entry], "")):
+        r = _row(_golden("holder_with_held_canary"))
+    assert "recall not recorded" in r.detail
+
+
+def test_held_indexes_among_other_red_ones_are_counted_apart() -> None:
+    body = _with_canary(green=1, red=3, unmeasured=0, held=2)
+    r = _row(body)
+    assert r.warn is True
+    assert "2 per-collection indexes" in r.detail and "held" in r.detail
+    assert "1 other" in r.detail and "red" in r.detail, "the plain red index is not dropped"
+
+
+def test_the_held_row_is_the_standby_row_too_when_the_engine_is_a_standby() -> None:
+    body = _golden("standby_with_canary_history")
+    _canary(body).update(held=1)
+    r = _row(body)
+    assert "could not lift" in r.detail and "this engine is a standby" in r.detail
+
+
+def test_an_engine_that_predates_the_held_count_reads_exactly_as_before() -> None:
+    body = _golden("holder_with_held_canary")
+    del _canary(body)["held"]
+    r = _row(body)
+    assert r.warn is True and "reads 1 per-collection index red" in r.detail
+    assert "held" not in r.detail and "could not lift" not in r.detail
+
+
+def test_a_held_count_of_zero_is_the_plain_red_row() -> None:
+    zero = _row(_with_canary(held=0))
+    assert zero.detail == _row(_golden("holder_with_canary")).detail
+    assert "held" not in zero.detail
+
+
+def test_a_green_canary_with_a_zero_held_count_is_unchanged() -> None:
+    r = _row(_with_canary(green=4, red=0, unmeasured=1, held=0))
+    assert r.ok is True and not r.warn and "held" not in r.detail
+
+
+@pytest.mark.parametrize("bad", ["2", -1, True, 1.5, [1], {}], ids=repr)
+def test_a_held_count_that_is_not_a_non_negative_int_could_not_be_read(bad) -> None:
+    r = _row(_with_canary(held=bad))
+    assert r.ok is False and r.warn is True and not r.fatal
+    assert "could not read" in r.detail and "held" in r.detail
+
+
+def test_the_admin_read_is_made_only_for_a_held_canary() -> None:
+    with patch(_ADMIN_FETCH, side_effect=AssertionError("must not read the admin route")):
+        assert _row(_golden("holder_with_canary")).warn is True
+        assert _row(_with_canary(green=2, red=0, held=0)).ok is True
+        assert _row(_with_canary(red=1, held=0)).warn is True
+
+
+def test_a_failing_admin_read_never_breaks_the_row() -> None:
+    with patch(_ADMIN_FETCH, side_effect=RuntimeError("boom")):
+        r = _row(_golden("holder_with_held_canary"))
+    assert r.warn is True and "held" in r.detail and "could not lift" in r.detail
+
+
+def test_an_admin_body_this_client_cannot_read_leaves_the_count_row() -> None:
+    for bad in ("x", [1, "x", None], [{"red_unfixed": "x"}], [{"red_unfixed": {"held": False}}]):
+        with patch(_ADMIN_FETCH, return_value=(bad, "")):
+            r = _row(_golden("holder_with_held_canary"))
+        assert r.warn is True and "held" in r.detail and "0.9536" not in r.detail, bad

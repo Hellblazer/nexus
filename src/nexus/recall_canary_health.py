@@ -5,8 +5,14 @@ The engine reports its recall canary as counts under ``per_collection_indexes.th
 ``GET /v1/status`` (``green``, ``red``, ``unmeasured``, ``last_run_at``): this engine's own history, kept after it
 becomes a standby, and zeros for an engine that has never held the builder lock. The route is unauthenticated, so no
 ``pci_`` index is named (Sam, 2026-11-06, ask ``pci-names-on-status``, option b); the per-index list is ``canary_indexes``
-on the operator-only ``GET /v1/admin/chunks-leaves``. This row names that route and never calls it.
+on the operator-only ``GET /v1/admin/chunks-leaves``. This row names that route, and calls it only to describe a held index
+(below), best-effort.
 
+* warn, held (nexus-enew7 step 3; Sam, 2026-12-12: "show it as its own state"): ``held`` > 0. The engine counts the
+  indexes whose anchor holds ``red_unfixed`` (a remedy ran and could not lift them) as ``held``, a subset of ``red``: the
+  0.99 red line is unchanged and an older client that reads only ``red`` still sees them. The row says so in its own words,
+  and reads each held index's recall, remedy and held-at from ``canary_indexes`` on the operator route when the CLI's
+  token can; otherwise it says where to read them. An engine that does not report ``held`` reads as before.
 * warn: ``red`` > 0, with the count, the other counts and where the names are.
 * pass: no red; the counts are shown (``unmeasured`` is information, not a warning).
 * not applicable (ok, no warning): the engine cannot be reached, or does not report ``per_collection_indexes``,
@@ -18,6 +24,8 @@ Kept out of :mod:`nexus.health` (a file over its size cap), like :mod:`nexus.dat
 fetched by the caller, as for the other engine-status rows.
 """
 from __future__ import annotations
+
+from typing import Any
 
 import structlog
 
@@ -36,6 +44,81 @@ _RDR = "https://github.com/Hellblazer/nexus/blob/main/docs/rdr/rdr-230-event-key
 def _count(value: object) -> int | None:
     """A canary count, or None when it is not a non-negative int (a bool is not a count)."""
     return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else None
+
+
+def _fetch_canary_indexes() -> tuple[list | None, str]:
+    """The ``canary_indexes`` list of the operator route and why it is missing when it is: ``(entries, "")`` or
+    ``(None, reason)``. Never raises: the row is built from the status counts whether or not this read works."""
+    try:
+        from nexus.db.t2.http_token_store import HttpTokenStore, TokenAdminAuthError  # noqa: PLC0415 — deferred: only a held canary reads it
+    except Exception as exc:  # noqa: BLE001 — best-effort: must not crash `nx doctor`
+        return None, f"the operator route could not be read ({type(exc).__name__})"
+    try:
+        with HttpTokenStore() as store:
+            body = store.chunks_leaves()
+    except TokenAdminAuthError as exc:
+        return None, (f"{ADMIN_ROUTE} answered {exc.response.status_code}: it needs the operator (root) token "
+                      "(`nx config set service_token <root token>` or NX_SERVICE_TOKEN)")
+    except Exception as exc:  # noqa: BLE001 — best-effort: must not crash `nx doctor`
+        _log.debug("doctor_recall_canary_admin_read_failed", error=str(exc))
+        return None, f"{ADMIN_ROUTE} could not be read ({type(exc).__name__})"
+    if body is None:
+        return None, f"{ADMIN_ROUTE} answered 404: this engine predates the route"
+    entries = body.get("canary_indexes") if isinstance(body, dict) else None
+    if not isinstance(entries, list):
+        return None, f"{ADMIN_ROUTE} carries no canary_indexes list"
+    return entries, ""
+
+
+def _held_lines(entries: object) -> list[str]:
+    """One line per held index in the operator route's ``canary_indexes``: when it was held, the remedy that ran and the
+    canary's mean recall at the hold. Entries this client cannot read are skipped; never raises."""
+    if not isinstance(entries, list):
+        return []
+    lines: list[str] = []
+    for e in entries:
+        ru = e.get("red_unfixed") if isinstance(e, dict) else None
+        if not isinstance(ru, dict) or ru.get("held") is not True:
+            continue
+        recall = ru.get("recall")
+        recall_text = (f"recall {recall:.4f}" if isinstance(recall, (int, float)) and not isinstance(recall, bool)
+                       else "recall not recorded")
+        reason = ru.get("reason")
+        remedy = ru.get("remedy", "?")
+        ran = "the REINDEX alone (no remedy was in force)" if remedy == "none" else f"the {remedy} remedy"
+        lines.append(f"{e.get('index', '?')}: held at {ru.get('at', '?')} after {ran}, {recall_text}"
+                     + (f" ({reason})" if isinstance(reason, str) and reason else ""))
+    return lines
+
+
+def _held_row(held: int, red: int, counts: str, when: str, standby: str) -> list[HealthResult]:
+    """The row for ``held`` > 0: its own state, not a plain red. The figures come from the operator route when it can be read."""
+    try:
+        entries, why = _fetch_canary_indexes()
+    except Exception as exc:  # noqa: BLE001 — best-effort: must not crash `nx doctor`
+        _log.debug("doctor_recall_canary_admin_read_failed", error=str(exc))
+        entries, why = None, f"{ADMIN_ROUTE} could not be read ({type(exc).__name__})"
+    lines = _held_lines(entries)
+    others = f"; {red - held} other {'index reads' if red - held == 1 else 'indexes read'} red" if red > held else ""
+    plural = held != 1
+    detail = (f"this engine's recall canary holds {held} per-collection {'indexes' if plural else 'index'} in a held-red "
+              f"state: a remedy ran and could not lift {'them' if plural else 'it'} ({counts}; {when}){standby}{others}")
+    if lines:
+        detail += "; " + "; ".join(lines)
+    fixes = [
+        "A held index is not rebuilt again by the engine: a green canary run, a rebuild, a red query the hold does not "
+        "list, or 10% growth of the collection lifts it. The 0.99 red line is unchanged",
+    ]
+    if lines:
+        fixes.append(f"Read from {ADMIN_ROUTE} (operator token): canary_indexes, red_unfixed")
+    else:
+        why_text = f" ({why})" if why else ""
+        fixes.append(f"{ADMIN_ROUTE} needs the operator (root) token (`nx config set service_token <root token>` or "
+                     f"NX_SERVICE_TOKEN): its canary_indexes entry names each held index and its red_unfixed object gives "
+                     f"the canary recall, the remedy that ran and when it was held{why_text}")
+    fixes += ["The engine log has event=pci_red_unfixed_recorded and event=pci_red_after_reindex lines with the index, "
+              "collection and tenant", _RDR]
+    return [HealthResult(label=LABEL, ok=False, warn=True, detail=detail, fix_suggestions=fixes)]
 
 
 def check_recall_canary(engine_status: object = _ENGINE_STATUS_UNSET) -> list[HealthResult]:
@@ -96,6 +179,12 @@ def check_recall_canary(engine_status: object = _ENGINE_STATUS_UNSET) -> list[He
     # RDR-230 Technical Design 7: the counts are this engine's own history and stay after it becomes a standby.
     standby = (" (this engine is a standby: the counts are from when it held the builder lock)"
                if isinstance(this_engine, dict) and this_engine.get("builder_state") == "standby" else "")
+    held_raw: Any = canary.get("held")   # absent on an engine that predates nexus-enew7 step 3: read as before
+    held = _count(held_raw) if held_raw is not None else None
+    if held_raw is not None and held is None:
+        return _unreadable(f"maintenance.canary.held is not a non-negative count (got {repr(held_raw)[:40]})")
+    if held:
+        return _held_row(held, red, counts, when, standby)
     if red > 0:
         return [HealthResult(
             label=LABEL, ok=False, warn=True,
@@ -114,3 +203,4 @@ def check_recall_canary(engine_status: object = _ENGINE_STATUS_UNSET) -> list[He
         bad = "green" if green is None else "unmeasured"
         return _unreadable(f"maintenance.canary.{bad} is not a non-negative count (got {repr(canary.get(bad))[:40]})")
     return [HealthResult(label=LABEL, ok=True, detail=f"{counts}; {when}{standby}")]
+
