@@ -110,10 +110,15 @@ run_gate() {  # <repo> <shim dir> [env assignments...]; stdout+stderr to $WORKDI
 mkdir -p "$WORKDIR/home" "$WORKDIR/tmp" "$WORKDIR/sysbin"
 # The only system tools the gate calls, linked into a PATH of their own: the host's own java and VCS tool (macOS
 # ships stubs of both under /usr/bin) must not satisfy a "missing" case.
-for tool in bash env dirname mktemp rm mkdir tee tail cat head grep ls; do
+for tool in bash env dirname rm mkdir tee tail cat head grep ls; do
   src="$(command -v "$tool")" || fail_loud_and_exit "the test host has no $tool"
   ln -s "$src" "$WORKDIR/sysbin/$tool"
 done
+# mktemp logs its call to the shim log before it runs: the gate's EXIT trap deletes its scratch dir, so a dir left behind
+# proves nothing about whether it was made, but a logged mktemp call does. Section 2's positive control shows the log fires.
+real_mktemp="$(command -v mktemp)" || fail_loud_and_exit "the test host has no mktemp"
+printf '#!/bin/sh\necho "mktemp $*" >> "$SHIM_LOG"\nexec %s "$@"\n' "$real_mktemp" > "$WORKDIR/sysbin/mktemp"
+chmod +x "$WORKDIR/sysbin/mktemp"
 
 echo "== 1. an absent dependency or file exits 2 before anything runs"
 for missing in uv java git; do
@@ -122,9 +127,8 @@ for missing in uv java git; do
   make_shims "$shims" "$([[ $missing == uv ]] && echo 0 || echo 1)" "$([[ $missing == java ]] && echo 0 || echo 1)" \
     "$([[ $missing == git ]] && echo 0 || echo 1)"
   rc="$(run_gate "$repo" "$shims")"
-  if [[ "$rc" == 2 ]] && grep -q "GATE ERROR: $missing is not on PATH" "$WORKDIR/out" && [[ ! -s "$WORKDIR/shim.log" ]] \
-     && ! compgen -G "$WORKDIR/tmp/nx-rdr229-p3r-mvv.*" >/dev/null; then
-    ok "no $missing: exit 2 naming it, no shim called, no scratch dir made"
+  if [[ "$rc" == 2 ]] && grep -q "GATE ERROR: $missing is not on PATH" "$WORKDIR/out" && [[ ! -s "$WORKDIR/shim.log" ]]; then
+    ok "no $missing: exit 2 naming it, no shim called, no mktemp called (no scratch dir made)"
   else
     bad "no $missing: rc=$rc; out: $(head -3 "$WORKDIR/out" | tr '\n' ' '); shim log: $(cat "$WORKDIR/shim.log" 2>/dev/null | tr '\n' ' ')"
   fi
@@ -145,8 +149,9 @@ done
 echo "== 2. positive control and the build failure"
 repo="$WORKDIR/repo-ctl"; make_repo "$repo"; shims="$WORKDIR/shims-ctl"; make_shims "$shims" 1 1 1
 rc="$(run_gate "$repo" "$shims" FAKE_BUILD_RC=1)"
-if [[ "$rc" == 2 ]] && grep -q "build-gate-jar.sh failed" "$WORKDIR/out" && grep -q '^build-gate-jar' "$WORKDIR/shim.log"; then
-  ok "all present: preflight passes, the jar build runs, its failure exits 2 (not 0)"
+if [[ "$rc" == 2 ]] && grep -q "build-gate-jar.sh failed" "$WORKDIR/out" && grep -q '^build-gate-jar' "$WORKDIR/shim.log" \
+   && grep -q '^mktemp ' "$WORKDIR/shim.log"; then
+  ok "all present: preflight passes, mktemp is called (the section 1 probe fires), the jar build runs, its failure exits 2 (not 0)"
 else
   bad "build failure: rc=$rc; out: $(tail -3 "$WORKDIR/out" | tr '\n' ' ')"
 fi
@@ -174,6 +179,14 @@ if grep -q 'tests/e2e/rdr229_p3r_mvv_checks.py' "$WORKDIR/shim.log" && grep -q '
 else
   bad "the pytest call is not of the checks module"
 fi
+# Check 5 judges the engine's own pci_ index: the engine must boot with the tenant pool off (the pool turns the builder
+# off) and the builder on, over a one-row threshold, on its fastest sweep.
+posture_ok=1
+for want in 'NX_TEST_TENANT_POOL=0' 'NX_SEARCH_PCI=1' 'NX_SEARCH_PCI_BUILD_MIN_ROWS=1' 'NX_SEARCH_PCI_SWEEP_SECONDS=60'; do
+  grep -qE "^export $want\$" "$GATE" || { posture_ok=0; echo "    missing: export $want"; }
+done
+if [[ "$posture_ok" == 1 ]]; then ok "the gate boots the engine with the per-collection index builder on (pool off, PCI on, threshold 1, 60 s sweep)"
+else bad "the gate does not give check 5 an engine that builds a per-collection index"; fi
 
 echo "== 4. no exit path but the report's, and no cloud"
 code_lines() { grep -vE '^\s*#' "$1"; }
@@ -234,6 +247,13 @@ rc="$(report "$WORKDIR/rep/all-pass.jsonl" "$WORKDIR/rep/guard-ok.jsonl")"
 [[ "$rc" == 0 ]] && grep -q "RESULT: PASS" "$WORKDIR/rep/out" && ok "seven PASS and seven RED guards: exit 0" || bad "all pass gave rc=$rc"
 [[ "$(grep -c 'guard: RED as required' "$WORKDIR/rep/out")" == 7 ]] && ok "each of the seven checks prints the mutation that turned it red" || bad "the guard lines are not seven"
 grep -q "NOTE (check 7)" "$WORKDIR/rep/out" && ok "a bare subject that finds nothing is printed as a NOTE, not hidden" || bad "no NOTE for the bare subject"
+grep -q "NOTE (check 1).*force-prefix-change" "$WORKDIR/rep/out" && ok "the plain-label rename the gate does not run is named in a NOTE" || bad "no NOTE for the omitted --force-prefix-change rename"
+# a check may carry several mutations, one guard row each: the check is proved only when every one is RED
+{ cat "$WORKDIR/rep/guard-ok.jsonl"
+  printf '%s\n' '{"n": 5, "mutation": "second mutation", "expected_failure": "x", "status": "NOT_RED", "green_before": true, "mutated_status": "PASS", "mutated_error": "", "green_error": ""}'
+} > "$WORKDIR/rep/guard-two-rows.jsonl"
+rc="$(report "$WORKDIR/rep/all-pass.jsonl" "$WORKDIR/rep/guard-two-rows.jsonl")"
+[[ "$rc" == 2 ]] && grep -q "guard: NOT RED" "$WORKDIR/rep/out" && ok "a check with two mutations, one not red: exit 2" || bad "a second NOT_RED mutation gave rc=$rc"
 mk_results "$WORKDIR/rep/one-fail.jsonl" "$WORKDIR/rep/guard-ok.jsonl" FAIL
 rc="$(report "$WORKDIR/rep/one-fail.jsonl" "$WORKDIR/rep/guard-ok.jsonl")"
 [[ "$rc" == 1 ]] && grep -q "check 3  FAIL" "$WORKDIR/rep/out" && grep -q "P3.7" "$WORKDIR/rep/out" && grep -q "RESULT: FAIL" "$WORKDIR/rep/out" \

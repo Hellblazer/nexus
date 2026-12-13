@@ -3027,7 +3027,7 @@ quarantine-literal ceilings 0 (`CollectionParseGateTest`). After Phase 3, the sa
 renamed and searched: the rename touches one registry row, its chunks and
 per-collection index are unchanged, and `store_put` to a new subject
 registers a collection with a minted label that `nx search --corpus
-<subject>` finds.
+knowledge__<subject>` finds.
 
 ### Proposed beads
 
@@ -5375,3 +5375,4 @@ large, and moved under a ratchet.
 - 2026-12-10: the P4.1 pg_proc body test is stated as shipped, in report mode, with the failing check left to Phase H (Sam, option 1 on ask `rdr229-pgproc-test-criterion`; nexus-p2m1x.35).
 - 2026-12-10: `vectors-090`'s lock bound and an operator note against a hand-run `CREATE INDEX CONCURRENTLY` during an upgrade (Sam, option 1 on ask `p2m1x-35-1-fork`; nexus-p2m1x.35.1).
 - 2026-12-13: the P4.1 pg_proc body check is stated as built, failing on a store where step 5 has applied (Phase H; grant 3, nexus-p2m1x.35), with the recompile and `plpgsql_check` arms on that store; the examined rule reads "examined, or asserted absent when P4.1 drops it" (Sam, option 1 on ask `rdr229-p41-examined-rule`).
+- 2026-12-13: the Minimum Viable Validation names `nx search --corpus knowledge__<subject>`, not the bare `<subject>`. A bare word is a label prefix by design (`resolve_corpus` stage 3b in `src/nexus/corpus.py`, kept by P2.7) and never resolved a subject; `knowledge__<subject>` is the form that resolves through the registry row (stage 3a). The wording matches the code and the P3.R gate (nexus-p2m1x.39).

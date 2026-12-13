@@ -12,24 +12,29 @@ subject registers a collection with a minted label that ``nx search --corpus <su
 clause:
 
 1. the fixture is renamed (the CLI rename verb): the engine took the one-row path, so the registry row keeps its
-   ``collection_id`` under the new label and no row is left under the old one
+   ``collection_id`` under the new label and no row is left under the old one, and the row's owner is reset from the new
+   name (a column of the same row)
 2. the renamed fixture is searched: ``nx search --corpus <new label>`` finds its chunks, and the old label finds none
 3. the rename touches one registry row: of the tenant's registry rows, exactly the fixture's changed (xmin, name)
 4. its chunks are unchanged: the chunk and manifest rows are the same rows (same xmin, same name, same id)
-5. its per-collection index is unchanged: the partial index on the collection's id is the same index (same oid, same
-   relfilenode, same definition)
+5. its per-collection index is unchanged: the engine's own ``pci_`` index on the collection's id is the same index
+   (same oid, same relfilenode, same definition), and its predicate names the collection's current registry id
 6. a put to a new subject registers a collection with a minted label: ``c<id>``, ``label == "c" + id``,
    registered by attributes with the engine's model, whose chunks carry that model
-7. ``nx search --corpus <subject>`` finds it, the minted label being no part of the argument
+7. ``nx search --corpus knowledge__<subject>`` finds it, the minted label being no part of the argument (the RDR names
+   this form: the bare ``<subject>`` is a label prefix by design, ``resolve_corpus`` stage 3b, and never resolved a subject)
 
 The fixture is Phase 2's: one collection named ``knowledge__<name owner>__voyage-context-3__v1`` whose row says another
 owner and the engine's own model (registered, then its owner corrected by the seed file's function), plus a control
 collection, so a rename that rewrites more than one registry row shows.
 
-LIMIT OF CHECK 5. The substrate engine builds no per-collection index (``NX_SEARCH_PCI`` is off with the tenant pool, and
-a fixture's few chunks sit under ``NX_SEARCH_PCI_BUILD_MIN_ROWS``). The index is the stand-in the engine's own
-``Rdr229P37OneRowRenameTest`` uses: a partial index on ``nexus.chunks`` whose predicate is the collection's id. It
-proves the rename drops and rebuilds no index keyed on the id; it cannot prove the engine's own index builder.
+CHECK 5 AND THE ENGINE'S OWN INDEX. The gate boots the engine as develop does: the tenant pool off (the pool is what
+turns the builder off, ``tests/_engine_substrate.py``), ``NX_SEARCH_PCI=1``, ``NX_SEARCH_PCI_BUILD_MIN_ROWS=1`` and the
+60 s sweep (its lowest). The fixture waits for the builder to make the collection's ``pci_<hash>`` index on
+``WHERE collection_id = <id>``, the only index the engine's drop and rebuild code touches (``PciBuilderSession``,
+``PciCatalog.indexNameById``). That index's oid, relfilenode and definition are taken before the rename and after it, and
+its predicate must name the registry row's current id, so a name-path rename (a new id, the old index stranded on the old
+one) and a rebuild each go red.
 
 THE GUARD. A gate that cannot go red proves nothing, so the second test builds a second fixture, renames it, runs each
 check green, then breaks the one property each check judges and demands that check go red: a registry row touched, a
@@ -40,6 +45,10 @@ red for a gate fault (``_GateError``) or stayed green is ``NOT_RED`` and the gat
 
 Each check records ``{n, name, status, evidence, error}`` to ``$P3R_RESULTS`` (one JSON line) whatever happens in it. A
 check that examined nothing fails (non-vacuity): ``examined`` must be positive.
+
+A rename to a plain unparseable label (``--force-prefix-change``, the RDR's headline use) is NOT run: the fixture is
+renamed to a conformant four-segment name, which the verb's model-token and prefix guards require without the force flag.
+The report names the omission.
 """
 from __future__ import annotations
 
@@ -75,12 +84,19 @@ SUBJECT_QUERY = "p3r mvv subject marker phrase axolotl lemur"
 MINTED = r"c[0-9]+"
 #: How long a fresh install's rename may stay refused (``missing: name_key_drop_move``, about 10 s on an empty store).
 RENAME_DEADLINE_S = 300.0
+#: How long the fixture waits for the engine's builder to make its per-collection index: the 60 s sweep, the first pass
+#: after a start-up jitter of up to 6 s, and the passes the id build waits on (the name-keyed index first, then the id
+#: one, each a pass).
+INDEX_DEADLINE_S = 600.0
+#: The engine posture check 5 needs, set by the gate script (see CHECK 5 AND THE ENGINE'S OWN INDEX).
+GATE_POSTURE = {"NX_TEST_TENANT_POOL": "0", "NX_SEARCH_PCI": "1", "NX_SEARCH_PCI_BUILD_MIN_ROWS": "1"}
 
 
 @pytest.fixture(scope="module", autouse=True)
 def _require_gate_driver() -> None:
     """Refuse a bare run before the engine substrate boots: module-scoped, so it runs ahead of ``t2_service_env``."""
     missing = [v for v in ("P3R_RESULTS", "P3R_GUARD_RESULTS") if not os.environ.get(v)]
+    missing += [f"{v}={want}" for v, want in GATE_POSTURE.items() if os.environ.get(v) != want]
     if missing:
         pytest.fail(f"{', '.join(missing)} not set: this file is a gate's check module, not a test file; run "
                     "tests/e2e/rdr229-p3r-mvv.sh", pytrace=False)
@@ -194,6 +210,47 @@ def _index_state(index: str) -> list[str]:
         "ORDER BY c.relname")]
 
 
+_ID_PREDICATE = re.compile(r"^\(collection_id = '([0-9]{1,19})'::bigint\)$")
+
+
+def _engine_indexes(cid: int) -> list[str]:
+    """The valid ``pci_<hash>`` indexes the engine's builder made on ``WHERE collection_id = <cid>``."""
+    predicate = "(collection_id = '" + str(cid) + "'::bigint)"
+    return [r[0] for r in _rows(
+        "SELECT c.relname FROM pg_index x JOIN pg_class c ON c.oid = x.indexrelid JOIN pg_namespace n ON n.oid = c.relnamespace "
+        "WHERE n.nspname = 'nexus' AND x.indisvalid AND c.relname ~ '^pci_[0-9a-f]{24}$' "
+        f"AND pg_get_expr(x.indpred, x.indrelid) = {_lit(predicate)} ORDER BY 1")]
+
+
+def _index_predicate_id(index: str) -> int | None:
+    """The collection id the index's predicate names, or None when it is not ``collection_id = <id>``."""
+    got = _rows("SELECT pg_get_expr(x.indpred, x.indrelid) FROM pg_index x JOIN pg_class c ON c.oid = x.indexrelid "
+                f"JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'nexus' AND c.relname = {_lit(index)}")
+    m = _ID_PREDICATE.match(got[0][0]) if got else None
+    return int(m.group(1)) if m else None
+
+
+def _all_pci_indexes() -> list[str]:
+    return ["|".join(r) for r in _rows(
+        "SELECT c.relname, x.indisvalid::text, coalesce(pg_get_expr(x.indpred, x.indrelid), '') FROM pg_index x "
+        "JOIN pg_class c ON c.oid = x.indexrelid JOIN pg_namespace n ON n.oid = c.relnamespace "
+        "WHERE n.nspname = 'nexus' AND c.relname ~ '^pci_' ORDER BY 1")]
+
+
+def _wait_engine_index(cid: int) -> str:
+    """Wait for the engine's builder to make the collection's id index. A builder that makes none inside the deadline is a
+    gate error: the property check 5 judges has nothing to judge."""
+    deadline = time.monotonic() + INDEX_DEADLINE_S
+    while True:
+        found = _engine_indexes(cid)
+        if found:
+            return found[0]
+        if time.monotonic() > deadline:
+            raise _GateError(f"the engine built no per-collection index on collection_id = {cid} in {INDEX_DEADLINE_S:.0f} s",
+                             {"pci_indexes_seen": _all_pci_indexes()})
+        time.sleep(5.0)
+
+
 def _json_array(output: str) -> list[dict[str, Any]]:
     """The JSON array a ``--json`` verb printed, skipping any log line ahead of it and any text after it."""
     lines = output.splitlines(keepends=True)
@@ -246,12 +303,11 @@ def build_fixture(tenant: str, root: Path) -> dict[str, Any]:
     if row is None or row["owner_id"] != ROW_OWNER or row["embedding_model"] != ROW_MODEL:
         raise _GateError(f"the fixture row is not the contradictory one the gate needs: {row}")
     cid = int(row["collection_id"])
-    index = f"p3r_{suffix}_chunks_by_id"
-    # the stand-in for the per-collection index P3.4 builds: a partial index on the collection's id (see LIMIT OF CHECK 5)
-    _sql(f"CREATE INDEX {index} ON nexus.chunks (chash) WHERE collection_id = {cid}")
+    index = _wait_engine_index(cid)   # the engine's own per-collection index, made by its builder (see CHECK 5 above)
     ctx: dict[str, Any] = {
         "tenant": tenant, "root": root, "suffix": suffix, "old": name, "control": control, "new": new, "id": cid,
         "id_before": cid, "row_before": row, "index": index, "index_before": _index_state(index),
+        "new_owner": f"p3rrenamed{suffix}",
         "registry_before": _registry(tenant), "chunks_before": _chunk_rows(tenant, cid),
         "manifest_before": _manifest_rows(tenant, cid), "search_corpus": new, "label_pattern": MINTED,
         "subject": f"p3r-subject-{suffix}",
@@ -271,6 +327,10 @@ def rename_fixture(ctx: dict[str, Any]) -> None:
     attempts = 0
     while True:
         attempts += 1
+        # the fixture's snapshots were taken before the wait for the engine's index and the retries: take the ones the rename is
+        # judged against again, just before this attempt, so an engine write of its own in between is not read as the rename's
+        ctx["registry_before"] = _registry(ctx["tenant"])
+        ctx["index_before"] = _index_state(ctx["index"])
         mi.invalidate_collections_cache()
         res = CliRunner().invoke(main, ["collection", "rename", ctx["old"], ctx["new"]])
         refused = res.exit_code != 0 and "service rename refused" in res.output
@@ -295,19 +355,24 @@ def _renamed(ctx: dict[str, Any], evidence: dict[str, Any]) -> None:
 
 def check_renamed(ctx: dict[str, Any]) -> dict[str, Any]:
     """1. The fixture is renamed, and the engine took the one-row path: the row keeps its ``collection_id`` under the new
-    label, nothing is left under the old one (no tombstone), and a rename keeps the row's model."""
+    label, nothing is left under the old one (no tombstone), a rename keeps the row's model, and the row's owner is the one
+    the new name carries (the engine resets it in the same row: the fixture's contradictory owner is consumed)."""
     tenant, old, new = ctx["tenant"], ctx["old"], ctx["new"]
     evidence: dict[str, Any] = {"old": old, "new": new, "id_before": ctx["id_before"]}
     _renamed(ctx, evidence)
     after, left = _registry_row(tenant, new), _registry_row(tenant, old)
-    evidence.update(row_after=after, row_left_under_old=left, examined=len(_registry(tenant)))
+    evidence.update(row_after=after, row_left_under_old=left, examined=len(_registry(tenant)),
+                    owner_before=ctx["row_before"]["owner_id"], owner_expected=ctx["new_owner"])
     _require(after is not None, f"no registry row under the new label {new!r}", evidence)
+    assert after is not None   # narrows the Optional for the type checker; _require has raised
     _require(int(after["collection_id"]) == ctx["id_before"],
              f"the renamed row has id {after['collection_id']}, the collection had {ctx['id_before']}: the name path, not the one-row rename",
              evidence)
     _require(left is None, f"a row is left under the old label {old!r} (a tombstone: the name path)", evidence)
     _require(after["embedding_model"] == ROW_MODEL and after["lifecycle_state"] == "live",
              f"the renamed row is {after}, a rename keeps the model and the state", evidence)
+    _require(after["owner_id"] == ctx["new_owner"],
+             f"the renamed row's owner is {after['owner_id']!r}, the new name carries {ctx['new_owner']!r}: the engine resets the owner in the one row", evidence)
     return evidence
 
 
@@ -319,7 +384,7 @@ def check_searched(ctx: dict[str, Any]) -> dict[str, Any]:
     rc, hits, tail = _search(ctx["search_corpus"], QUERY)
     evidence.update(search_exit=rc, search_tail=tail, hits_by_collection=_by_col(hits), examined=len(hits))
     _require(rc == 0, f"nx search --corpus {ctx['search_corpus']} exited {rc}: {tail}", evidence)
-    _require(hits and {h.get("collection") for h in hits} == {ctx["new"]},
+    _require(bool(hits) and {h.get("collection") for h in hits} == {ctx["new"]},
              f"the search over the new label did not return its chunks alone: {_by_col(hits)}", evidence)
     old_rc, old_hits, _t = _search(ctx["old"], QUERY)
     evidence.update(old_label_exit=old_rc, old_label_hits=len(old_hits))
@@ -366,14 +431,24 @@ def check_chunks_unchanged(ctx: dict[str, Any]) -> dict[str, Any]:
 
 
 def check_index_unchanged(ctx: dict[str, Any]) -> dict[str, Any]:
-    """5. Its per-collection index is unchanged: the partial index on the collection's id has the same oid, the same file
-    and the same predicate, so it was neither dropped nor rebuilt nor left on the old id."""
+    """5. Its per-collection index is unchanged: the engine's own ``pci_`` index on the collection's id has the same oid, the
+    same file and the same definition, so it was neither dropped nor rebuilt, and its predicate names the id the registry row
+    now has, so it was not left on an id the rename retired (the name path gives the new label a new id)."""
     now = _index_state(ctx["index"])
     ident = lambda rows: ["|".join(r.split("|")[:3]) for r in rows]  # noqa: E731 -- name, oid, relfilenode: the identity a rebuild changes
+    row = _registry_row(ctx["tenant"], ctx["new"])
+    predicate_id = _index_predicate_id(ctx["index"])
     evidence: dict[str, Any] = {"index": ctx["index"], "before": ident(ctx["index_before"]), "after": ident(now),
-                                "predicate": ctx["index_before"][-1].split("|", 3)[3][-60:], "examined": len(ctx["index_before"])}
+                                "predicate_id": predicate_id, "registry_id_now": row and int(row["collection_id"]),
+                                "predicate": ctx["index_before"][-1].split("|", 3)[3][-80:] if ctx["index_before"] else "",
+                                "examined": len(ctx["index_before"])}
     _renamed(ctx, evidence)
     _require(now == ctx["index_before"], f"the per-collection index is not the same index after the rename: {now}", evidence)
+    _require(row is not None, f"no registry row under the new label {ctx['new']!r} to compare the index with", evidence)
+    assert row is not None
+    _require(predicate_id == int(row["collection_id"]),
+             f"the index predicate names collection {predicate_id}, the collection's registry id is now {row['collection_id']}: "
+             "the index is left on an id the rename retired", evidence)
     return evidence
 
 
@@ -410,14 +485,13 @@ def check_store_put_mints(ctx: dict[str, Any]) -> dict[str, Any]:
 
 
 def check_subject_found(ctx: dict[str, Any]) -> dict[str, Any]:
-    """7. ``nx search --corpus <subject>`` finds the new subject's chunks, though the minted label is no part of what was
-    typed: the subject is found through its registry row.
+    """7. ``nx search --corpus knowledge__<subject>`` finds the new subject's chunks, though the minted label is no part of
+    what was typed: the subject is found through its registry row.
 
-    The typed form is the two-segment ``knowledge__<subject>``, the one ``docs/collections.md`` Rule 3 says "takes the same
-    path" as the bare subject the put takes, and the one ``resolve_corpus`` stage 3a reads by row tuple. The RDR writes
-    ``<subject>`` and does not say which form. A bare subject (``--corpus <subject>``) is not a form ``resolve_corpus`` reads
-    (it matches a candidate by its label, or by ``<content_type>__<owner>``): its result is recorded as ``bare_subject_hits``
-    and printed by the report as a NOTE, never asserted, so the reading is the reader's to rule on, not hidden."""
+    The typed form is the two-segment ``knowledge__<subject>``, which ``resolve_corpus`` stage 3a reads as a row tuple
+    (``<content_type>__<owner>``) and answers from the registry row. The bare ``<subject>`` is a label prefix by design
+    (stage 3b, kept by RDR-229 P2.7) and never resolved a subject, before or after Phase 3; the RDR names the two-segment
+    form. The bare form's result is recorded as ``bare_subject_hits`` and printed by the report as a NOTE, never asserted."""
     minted = ctx.get("minted_label")
     evidence: dict[str, Any] = {"corpus": ctx["search_subject"], "minted_label": minted}
     if not minted:
@@ -428,7 +502,7 @@ def check_subject_found(ctx: dict[str, Any]) -> dict[str, Any]:
     _require(rc == 0, f"nx search --corpus {ctx['search_subject']} exited {rc}: {tail}", evidence)
     bare_rc, bare_hits, bare_tail = _search(ctx["subject"], SUBJECT_QUERY)
     evidence.update(bare_subject_search=ctx["subject"], bare_subject_exit=bare_rc, bare_subject_hits=len(bare_hits), bare_subject_tail=bare_tail[-120:])
-    _require(hits and {h.get("collection") for h in hits} == {minted},
+    _require(bool(hits) and {h.get("collection") for h in hits} == {minted},
              f"the search over the subject did not return the minted collection's chunks alone: {_by_col(hits)}", evidence)
     return evidence
 
@@ -440,7 +514,7 @@ CHECKS: list[tuple[int, str, Callable[[dict[str, Any]], dict[str, Any]]]] = [
     (4, "its chunks and manifest rows are unchanged", check_chunks_unchanged),
     (5, "its per-collection index is unchanged", check_index_unchanged),
     (6, "a put to a new subject registers a collection with a minted label", check_store_put_mints),
-    (7, "nx search --corpus <subject> finds the new subject", check_subject_found),
+    (7, "nx search --corpus knowledge__<subject> finds the new subject", check_subject_found),
 ]
 
 
@@ -454,7 +528,7 @@ def test_rdr229_p3r_mvv_phase3_half(t2_service_env: str, tmp_path: Path) -> None
     _record(0, "fixture", "PASS", {
         "name": ctx["old"], "new": ctx["new"], "row": row, "name_owner": f"{NAME_OWNER}{ctx['suffix']}", "name_model": NAME_MODEL,
         "collection_id": ctx["id"], "chunks": len(ctx["chunks_before"]), "manifest": len(ctx["manifest_before"]),
-        "index": ctx["index"], "registry_rows": len(ctx["registry_before"]),
+        "engine_index": ctx["index"], "registry_rows": len(ctx["registry_before"]),
         "tree": os.environ.get("P3R_TREE", ""),
     })
     rename_fixture(ctx)
@@ -478,9 +552,26 @@ def _mutate_chunks(ctx: dict[str, Any]) -> str:
 
 
 def _mutate_index(ctx: dict[str, Any]) -> str:
-    """The per-collection index dropped and rebuilt (a new oid and file, the same definition)."""
-    _sql(f"DROP INDEX nexus.{ctx['index']}; CREATE INDEX {ctx['index']} ON nexus.chunks (chash) WHERE collection_id = {ctx['id']}")
-    return "the per-collection index dropped and rebuilt"
+    """The engine's index dropped and rebuilt from its own definition (a new oid and file, the same name and predicate), by
+    the gate's SQL: what a rename that rebuilt the collection's index would leave."""
+    definition = _rows(f"SELECT pg_get_indexdef(c.oid) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "
+                       f"WHERE n.nspname = 'nexus' AND c.relname = {_lit(ctx['index'])}")
+    if not definition or not definition[0][0].startswith("CREATE INDEX"):
+        raise _GateError(f"cannot read the definition of {ctx['index']} to rebuild it: {definition}")
+    _sql(f"DROP INDEX nexus.{ctx['index']}; {definition[0][0]}")
+    return "the engine's per-collection index dropped and rebuilt from its own definition"
+
+
+def _mutate_index_expectation(ctx: dict[str, Any]) -> str:
+    """The id the index is compared with is another collection's (the control's), as the registry id of a collection that a
+    name-path rename gave a fresh id would differ from the one the index still names."""
+    ctx["new"] = ctx["control"]
+    return "the registry id the index predicate is compared with is the control's, as after a rename that gave the label a new id"
+
+
+def _mutate_owner_expectation(ctx: dict[str, Any]) -> str:
+    ctx["new_owner"] = ROW_OWNER
+    return "the expected owner is the row's pre-rename owner, as a rename that left the owner behind would show"
 
 
 def _mutate_id_expectation(ctx: dict[str, Any]) -> str:
@@ -506,14 +597,17 @@ def _mutate_search_other_subject(ctx: dict[str, Any]) -> str:
 
 #: check number: the mutation that breaks its property, and the words of the failure that show the check went red for that
 #: reason (a check that went red for another one proves nothing about the property)
-MUTATIONS: dict[int, tuple[Callable[[dict[str, Any]], str], str]] = {
-    1: (_mutate_id_expectation, "the name path, not the one-row rename"),
-    2: (_mutate_search_old_label, "did not return its chunks alone"),
-    3: (_mutate_registry_row, "registry rows changed"),
-    4: (_mutate_chunks, "chunk rows differ"),
-    5: (_mutate_index, "not the same index"),
-    6: (_mutate_label_pattern, "not of the minted form"),
-    7: (_mutate_search_other_subject, "did not return the minted collection's chunks alone"),
+MUTATIONS: dict[int, list[tuple[Callable[[dict[str, Any]], str], str]]] = {
+    1: [(_mutate_id_expectation, "the name path, not the one-row rename"),
+        (_mutate_owner_expectation, "the engine resets the owner in the one row")],
+    2: [(_mutate_search_old_label, "did not return its chunks alone")],
+    3: [(_mutate_registry_row, "registry rows changed")],
+    4: [(_mutate_chunks, "chunk rows differ")],
+    # the expectation first: the rebuild changes the index every later run of the check compares with
+    5: [(_mutate_index_expectation, "left on an id the rename retired"),
+        (_mutate_index, "not the same index")],
+    6: [(_mutate_label_pattern, "not of the minted form")],
+    7: [(_mutate_search_other_subject, "did not return the minted collection's chunks alone")],
 }
 #: Checks 1 to 5 judge a state the rename leaves; check 6 adds a registry row, which check 3 would read as a second row, so
 #: the guard runs 1 to 5 (green, then mutated) before it runs 6 and 7.
@@ -548,16 +642,18 @@ def test_rdr229_p3r_mvv_guard(t2_service_env: str, tmp_path: Path) -> None:
         green = {n: _attempt(lambda fn=by_n[n][1]: fn(ctx)) for n in group}
         for n in group:
             title, fn = by_n[n]
-            mutation, expect = MUTATIONS[n]
-            mutated = dict(ctx)
-            description = mutation(mutated)
-            status, error = _attempt(lambda fn=fn, mutated=mutated: fn(mutated))
-            red = green[n][0] == "PASS" and status == "FAIL" and expect in error
-            verdicts[n] = "RED" if red else "NOT_RED"
-            _append("P3R_GUARD_RESULTS", {
-                "n": n, "check": title, "mutation": description, "expected_failure": expect,
-                "green_before": green[n][0] == "PASS", "green_error": green[n][1],
-                "mutated_status": status, "mutated_error": error, "status": verdicts[n],
-            })
+            verdicts[n] = "RED"
+            for mutation, expect in MUTATIONS[n]:
+                mutated = dict(ctx)
+                description = mutation(mutated)
+                status, error = _attempt(lambda fn=fn, mutated=mutated: fn(mutated))
+                red = green[n][0] == "PASS" and status == "FAIL" and expect in error
+                verdict = "RED" if red else "NOT_RED"
+                verdicts[n] = verdict if verdicts[n] == "RED" else verdicts[n]
+                _append("P3R_GUARD_RESULTS", {
+                    "n": n, "check": title, "mutation": description, "expected_failure": expect,
+                    "green_before": green[n][0] == "PASS", "green_error": green[n][1],
+                    "mutated_status": status, "mutated_error": error, "status": verdict,
+                })
     not_red = sorted(n for n, v in verdicts.items() if v != "RED")
     assert not not_red, f"these checks did not go red for the reason their mutation gives (green first, then red): {not_red}"

@@ -25,10 +25,10 @@ CLAUSES = {
     2: ("and searched", "P3.5 readers by id, P3.7: the renamed label resolves and the old one is gone"),
     3: ("the rename touches one registry row", "P3.7 the one-row rename: it rewrites the registry row alone"),
     4: ("its chunks are unchanged", "P3.7 the one-row rename: the chunk and manifest rows are not rewritten, they follow the id"),
-    5: ("its per-collection index is unchanged", "P3.4 and P3.7: an index on the collection's id survives a rename"),
+    5: ("its per-collection index is unchanged", "P3.4 and P3.7: the engine's index on the collection's id survives a rename"),
     6: ("a put to a new subject registers a collection with a minted label",
         "P3.8 minting: the engine mints c<id> and the client registers the subject by attributes"),
-    7: ("that nx search --corpus <subject> finds", "P3.8 and P2.8: a subject is found by its registry row, not by a rendered name"),
+    7: ("that nx search --corpus knowledge__<subject> finds", "P3.8 and P2.8: a subject is found by its registry row, not by a rendered name"),
 }
 
 
@@ -38,7 +38,9 @@ def _load(path: Path) -> list[dict]:
 
 def report(results: Path, guard: Path) -> int:
     rows = {rec["n"]: rec for rec in _load(results)}
-    proofs = {rec["n"]: rec for rec in _load(guard)}
+    proofs: dict[int, list[dict]] = {}   # a check may carry several mutations, one guard row each; every one must be RED
+    for rec in _load(guard):
+        proofs.setdefault(rec["n"], []).append(rec)
     out: list[str] = ["", "RDR-229 P3.R MVV, post-Phase 3 half", "=" * 36]
     ok_all = True
     gate_error = False
@@ -50,7 +52,7 @@ def report(results: Path, guard: Path) -> int:
                    f"  tree: {f.get('tree') or '?'}")
     for n in range(1, 8):
         clause, waits = CLAUSES[n]
-        rec, proof = rows.get(n), proofs.get(n)
+        rec, proof_list = rows.get(n), proofs.get(n, [])
         if rec is None:
             out.append(f"check {n}  NOT RUN  [{clause}]")
             failures.append((f"check {n} did not run", waits))
@@ -68,25 +70,29 @@ def report(results: Path, guard: Path) -> int:
             ok_all = False
             out.append("          error: " + rec["error"].strip().splitlines()[0][:1200])
             failures.append((f"check {n} ({clause})", waits))
-        if proof is None:
+        if not proof_list:
             out.append("          guard: NOT RECORDED")
             gate_error = True
             ok_all = False
-        elif proof["status"] == "RED":
-            out.append(f"          guard: RED as required, with {proof['mutation']}")
-        elif rec["status"] == "FAIL" and not proof.get("green_before"):
-            out.append("          guard: not run green (the product is red on this check, so is the guard's fixture); the FAIL above is the finding")
-        else:
-            gate_error = True
-            ok_all = False
-            out.append(f"          guard: NOT RED for the reason its mutation gives (green first: {proof.get('green_before')}; "
-                       f"mutated: {proof.get('mutated_status')}; wanted the failure to say {proof.get('expected_failure')!r}): "
-                       f"{(proof.get('mutated_error') or proof.get('green_error') or '').strip()[:300]}")
+        for proof in proof_list:
+            if proof["status"] == "RED":
+                out.append(f"          guard: RED as required, with {proof['mutation']}")
+            elif rec["status"] == "FAIL" and not proof.get("green_before"):
+                out.append("          guard: not run green (the product is red on this check, so is the guard's fixture); the FAIL above is the finding")
+            else:
+                gate_error = True
+                ok_all = False
+                out.append(f"          guard: NOT RED for the reason its mutation gives (green first: {proof.get('green_before')}; "
+                           f"mutated: {proof.get('mutated_status')}; wanted the failure to say {proof.get('expected_failure')!r}): "
+                           f"{(proof.get('mutated_error') or proof.get('green_error') or '').strip()[:300]}")
+    if (rec1 := rows.get(1)) and rec1["status"] == "PASS":
+        out.append("NOTE (check 1): the fixture is renamed to a conformant four-segment name, which the verb accepts without a force flag. "
+                   "A rename to a plain unparseable label (--force-prefix-change) is not run.")
     if (rec7 := rows.get(7)) and rec7["status"] == "PASS" and rec7["evidence"].get("bare_subject_hits") == 0:
         ev = rec7["evidence"]
         out.append(f"NOTE (check 7): `nx search --corpus {ev.get('bare_subject_search')}` (the bare subject) found {ev['bare_subject_hits']} chunks "
-                   f"(exit {ev.get('bare_subject_exit')}). The RDR writes `--corpus <subject>`; the check types `knowledge__<subject>`, the form "
-                   "docs/collections.md Rule 3 says takes the same path. Whether the bare form is meant to resolve is for the reader of the RDR to rule on.")
+                   f"(exit {ev.get('bare_subject_exit')}), by design: a bare word is a label prefix (resolve_corpus stage 3b) and never resolved "
+                   "a subject. The check types knowledge__<subject>, the form the RDR names, which resolves through the registry row.")
     out.append("")
     if failures:
         out.append("FAIL, and what each waits on:")

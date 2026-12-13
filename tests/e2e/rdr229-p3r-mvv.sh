@@ -16,7 +16,8 @@
 #   2. nx search --corpus finds the renamed fixture's chunks (and the old label finds none)
 #   3. the rename touches one registry row
 #   4. its chunks and manifest rows are unchanged
-#   5. its per-collection index is unchanged (a stand-in index on the collection's id: see the checks module)
+#   5. its per-collection index is unchanged (the engine's own pci_ index on the collection's id: same oid, same file,
+#      same predicate, and the predicate names the collection's current registry id)
 #   6. store_put to a new subject registers a collection with a minted label (c<id>)
 #   7. nx search --corpus <subject> finds it (typed as knowledge__<subject>; a bare subject is recorded, not asserted)
 # The checks are tests/e2e/rdr229_p3r_mvv_checks.py on the engine substrate; the report is
@@ -68,6 +69,13 @@ unset NX_TEST_EXTERNAL_ENGINE_URL NX_TEST_EXTERNAL_TENANT_TOKEN
 # product's own dml_utils bootstrap (pg_background, the library roles) before the engine migrates. Opt-in, read by
 # tests/_engine_substrate.py only.
 export NX_TEST_SUBSTRATE_DATA_MOVES=1
+# Check 5 judges the engine's own per-collection index, so the engine boots as develop does (the tenant pool off: it is
+# what turns the builder off, tests/_engine_substrate.py) with the builder on and a fixture's few chunks over its
+# threshold. The builder sweeps every 60 s (its lowest setting); the checks wait for the index it makes.
+export NX_TEST_TENANT_POOL=0
+export NX_SEARCH_PCI=1
+export NX_SEARCH_PCI_BUILD_MIN_ROWS=1
+export NX_SEARCH_PCI_SWEEP_SECONDS=60
 
 LAB_ARGS=()
 [ -z "${NX_GATE_BUILD_LAB_CLASS:-}" ] || LAB_ARGS=(--lab-run "$NX_GATE_BUILD_LAB_CLASS")
