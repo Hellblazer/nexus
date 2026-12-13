@@ -1463,8 +1463,9 @@ class CredentialsPage:
                 # Over the cap, the OLDEST connection whose request is not yet read is shut down and the new one is
                 # admitted: a real request is read in milliseconds, so what is still unread is a stall or a dripper,
                 # and a dripper that reconnects the moment it is closed gets no more than the slot it just lost. A
-                # connection past its read (a check in progress) is never evicted; if every slot is one, the new
-                # connection is closed at the door.
+                # connection that has been answered and is only being read out after a refusal (_linger) counts as
+                # unread again, since it holds nothing a real request needs. A connection past its read (a check in
+                # progress) is never evicted; if every slot is one, the new connection is closed at the door.
                 victim = None
                 with self._conns_lock:
                     if len(self._conns) >= PAGE_MAX_CONNECTIONS:
@@ -1498,6 +1499,11 @@ class CredentialsPage:
                 with self._conns_lock:
                     if request in self._conns:
                         self._conns[request] = True
+
+            def _mark_unread(self, request: Any) -> None:
+                with self._conns_lock:
+                    if request in self._conns:
+                        self._conns[request] = False
 
             def process_request_thread(self, request: Any, client_address: Any) -> None:
                 try:
@@ -1551,6 +1557,9 @@ class CredentialsPage:
                     return
                 deadline = time.monotonic() + PAGE_LINGER_SECONDS
                 left = PAGE_LINGER_BYTES
+                # Evictable again: sixteen peers that send a refused POST and no body must not hold every slot. An
+                # eviction shuts this socket down, which ends the read below.
+                self.server._mark_unread(self.request)  # type: ignore[attr-defined]
                 with contextlib.suppress(OSError):
                     self.wfile.flush()
                     self.connection.shutdown(socket.SHUT_WR)
