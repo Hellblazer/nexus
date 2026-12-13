@@ -38,6 +38,9 @@ LABEL = "Recall canary"
 #: The authenticated route whose ``canary_indexes`` names each index the status counts.
 ADMIN_ROUTE = "GET /v1/admin/chunks-leaves"
 
+#: The operator-route read of a held index is a nicety on a default `nx doctor`: it gets a short timeout, not the client's 30 s.
+ADMIN_READ_TIMEOUT_SECONDS = 5.0
+
 _RDR = "https://github.com/Hellblazer/nexus/blob/main/docs/rdr/rdr-230-event-keyed-reindex-and-recall-canary.md (Day 2 Operations)"
 
 
@@ -54,7 +57,7 @@ def _fetch_canary_indexes() -> tuple[list | None, str]:
     except Exception as exc:  # noqa: BLE001 — best-effort: must not crash `nx doctor`
         return None, f"the operator route could not be read ({type(exc).__name__})"
     try:
-        with HttpTokenStore() as store:
+        with HttpTokenStore(timeout=ADMIN_READ_TIMEOUT_SECONDS) as store:
             body = store.chunks_leaves()
     except TokenAdminAuthError as exc:
         return None, (f"{ADMIN_ROUTE} answered {exc.response.status_code}: it needs the operator (root) token "
@@ -72,7 +75,8 @@ def _fetch_canary_indexes() -> tuple[list | None, str]:
 
 def _held_lines(entries: object) -> list[str]:
     """One line per held index in the operator route's ``canary_indexes``: when it was held, the remedy that ran and the
-    canary's mean recall at the hold. Entries this client cannot read are skipped; never raises."""
+    canary's mean recall at the hold (for a hold written before the engine recorded it, the entry's current mean recall
+    instead). Entries this client cannot read are skipped; never raises."""
     if not isinstance(entries, list):
         return []
     lines: list[str] = []
@@ -81,12 +85,15 @@ def _held_lines(entries: object) -> list[str]:
         if not isinstance(ru, dict) or ru.get("held") is not True:
             continue
         recall = ru.get("recall")
-        recall_text = (f"recall {recall:.4f}" if isinstance(recall, (int, float)) and not isinstance(recall, bool)
-                       else "recall not recorded")
+        if isinstance(recall, (int, float)) and not isinstance(recall, bool):
+            recall_text = f"recall {recall:.4f}"
+        else:
+            now = e.get("mean_recall")
+            recall_text = "recall at hold not recorded" + (
+                f"; now {now:.3f}" if isinstance(now, (int, float)) and not isinstance(now, bool) else "")
         reason = ru.get("reason")
         remedy = ru.get("remedy", "?")
-        ran = "the REINDEX alone (no remedy was in force)" if remedy == "none" else f"the {remedy} remedy"
-        lines.append(f"{e.get('index', '?')}: held at {ru.get('at', '?')} after {ran}, {recall_text}"
+        lines.append(f"{e.get('index', '?')}: held at {ru.get('at', '?')} after the {remedy} remedy, {recall_text}"
                      + (f" ({reason})" if isinstance(reason, str) and reason else ""))
     return lines
 
@@ -103,11 +110,13 @@ def _held_row(held: int, red: int, counts: str, when: str, standby: str) -> list
     plural = held != 1
     detail = (f"this engine's recall canary holds {held} per-collection {'indexes' if plural else 'index'} in a held-red "
               f"state: a remedy ran and could not lift {'them' if plural else 'it'} ({counts}; {when}){standby}{others}")
+    if entries is not None and len(lines) < held:
+        detail += f"; {len(lines)} of {held} held {'index' if held == 1 else 'indexes'} shown (the operator route lists 64 at most)"
     if lines:
         detail += "; " + "; ".join(lines)
     fixes = [
-        "A held index is not rebuilt again by the engine: a green canary run, a rebuild, a red query the hold does not "
-        "list, or 10% growth of the collection lifts it. The 0.99 red line is unchanged",
+        "A held index is not rebuilt again by the engine until a green canary run, a rebuild of the index or 10% growth of "
+        "the collection lifts the hold. The 0.99 red line is unchanged",
     ]
     if lines:
         fixes.append(f"Read from {ADMIN_ROUTE} (operator token): canary_indexes, red_unfixed")
@@ -203,4 +212,3 @@ def check_recall_canary(engine_status: object = _ENGINE_STATUS_UNSET) -> list[He
         bad = "green" if green is None else "unmeasured"
         return _unreadable(f"maintenance.canary.{bad} is not a non-negative count (got {repr(canary.get(bad))[:40]})")
     return [HealthResult(label=LABEL, ok=True, detail=f"{counts}; {when}{standby}")]
-

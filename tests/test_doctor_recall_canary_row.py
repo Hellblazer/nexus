@@ -16,12 +16,16 @@ from __future__ import annotations
 import copy
 import json
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
+import httpx
 import pytest
+
+from nexus import recall_canary_health
 
 import nexus.db.http_engine_status as http_status
 import nexus.health as health
+from nexus.db.t2.http_token_store import TokenAdminAuthError
 from nexus.health import _check_recall_canary
 
 _LABEL = "Recall canary"
@@ -320,18 +324,103 @@ def test_a_held_canary_shows_the_recall_the_remedy_and_when_from_the_admin_route
     assert "pci_" + "b" * 24 not in r.detail, "a plain red index is not shown as held"
 
 
-def test_a_hold_with_no_remedy_says_the_reindex_alone_ran() -> None:
-    entry = {**_HELD_ENTRY, "red_unfixed": {**_HELD_ENTRY["red_unfixed"], "remedy": "none", "reason": None}}
+def test_a_held_entry_without_a_recall_says_so_and_shows_the_current_mean_recall() -> None:
+    entry = {**_HELD_ENTRY, "mean_recall": 0.9512, "red_unfixed": {**_HELD_ENTRY["red_unfixed"], "recall": None}}
     with patch(_ADMIN_FETCH, return_value=([entry], "")):
         r = _row(_golden("holder_with_held_canary"))
-    assert "the REINDEX alone" in r.detail and "none remedy" not in r.detail
+    assert "recall at hold not recorded; now 0.951" in r.detail
 
 
-def test_a_held_entry_without_a_recall_says_so() -> None:
-    entry = {**_HELD_ENTRY, "red_unfixed": {**_HELD_ENTRY["red_unfixed"], "recall": None}}
+def test_a_held_entry_without_a_recall_or_a_current_mean_recall_says_only_that() -> None:
+    entry = {**_HELD_ENTRY, "mean_recall": None, "red_unfixed": {**_HELD_ENTRY["red_unfixed"], "recall": None}}
     with patch(_ADMIN_FETCH, return_value=([entry], "")):
         r = _row(_golden("holder_with_held_canary"))
-    assert "recall not recorded" in r.detail
+    assert "recall at hold not recorded" in r.detail and "recall at hold not recorded; now" not in r.detail
+
+
+def test_a_capped_admin_list_says_how_many_held_indexes_it_shows() -> None:
+    body = _with_canary(green=0, red=3, unmeasured=0, held=3)
+    with patch(_ADMIN_FETCH, return_value=([_HELD_ENTRY], "")):
+        r = _row(body)
+    assert "1 of 3 held indexes shown" in r.detail
+    with patch(_ADMIN_FETCH, return_value=([_HELD_ENTRY], "")):
+        assert "shown" not in _row(_golden("holder_with_held_canary")).detail, "one held, one shown: nothing is missing"
+
+
+def test_the_lift_text_names_only_conditions_that_lift_every_hold() -> None:
+    # A hold whose rebuild the planner did not use (rebuild_unused_rolled_back) is not lifted by a new red query, so the
+    # text, which cannot tell the holds apart from the status counts, must not offer one.
+    text = " ".join(_row(_golden("holder_with_held_canary")).fix_suggestions)
+    assert "new red query" not in text and "a red query" not in text
+    assert "green canary run" in text and "rebuild" in text and "10% growth" in text
+
+
+# ── the operator-route read: it never raises, and it is quick ──
+
+_REAL_FETCH = recall_canary_health._fetch_canary_indexes
+_STORE = "nexus.db.t2.http_token_store.HttpTokenStore"
+
+
+def _store_returning(result=None, *, raises: Exception | None = None) -> MagicMock:
+    store = MagicMock()
+    store.__enter__.return_value = store
+    if raises is not None:
+        store.chunks_leaves.side_effect = raises
+    else:
+        store.chunks_leaves.return_value = result
+    return MagicMock(return_value=store)
+
+
+def _auth_error(status: int):
+    request = httpx.Request("GET", "http://engine/v1/admin/chunks-leaves")
+    return TokenAdminAuthError(["refused"], request=request, response=httpx.Response(status, request=request))
+
+
+@pytest.mark.parametrize("status", [401, 403])
+def test_a_refused_credential_returns_the_reason_and_no_entries(status) -> None:
+    with patch(_STORE, _store_returning(raises=_auth_error(status))):
+        entries, why = _REAL_FETCH()
+    assert entries is None and str(status) in why and "operator (root) token" in why
+
+
+def test_an_engine_without_the_route_returns_the_reason_and_no_entries() -> None:
+    with patch(_STORE, _store_returning(None)):
+        entries, why = _REAL_FETCH()
+    assert entries is None and "404" in why
+
+
+@pytest.mark.parametrize("body", [{"canary_indexes": "x"}, {"leaves": []}, ["x"], 5], ids=repr)
+def test_a_body_without_a_canary_indexes_list_returns_the_reason_and_no_entries(body) -> None:
+    with patch(_STORE, _store_returning(body)):
+        entries, why = _REAL_FETCH()
+    assert entries is None and "canary_indexes" in why
+
+
+def test_a_good_body_returns_its_entries() -> None:
+    with patch(_STORE, _store_returning({"canary_indexes": [_HELD_ENTRY]})):
+        assert _REAL_FETCH() == ([_HELD_ENTRY], "")
+
+
+@pytest.mark.parametrize("error", [httpx.ConnectError("refused"), httpx.ReadTimeout("slow"), OSError("down"),
+                                   ValueError("not json")], ids=lambda e: type(e).__name__)
+def test_a_failed_read_returns_the_reason_and_never_raises(error) -> None:
+    with patch(_STORE, _store_returning(raises=error)):
+        entries, why = _REAL_FETCH()
+    assert entries is None and type(error).__name__ in why
+
+
+def test_a_store_that_cannot_be_built_returns_the_reason_and_never_raises() -> None:
+    with patch(_STORE, MagicMock(side_effect=RuntimeError("no endpoint"))):
+        entries, why = _REAL_FETCH()
+    assert entries is None and "RuntimeError" in why
+
+
+def test_the_read_uses_a_short_timeout_not_the_clients_thirty_seconds() -> None:
+    ctor = _store_returning({"canary_indexes": []})
+    with patch(_STORE, ctor):
+        _REAL_FETCH()
+    assert ctor.call_args.kwargs.get("timeout") == recall_canary_health.ADMIN_READ_TIMEOUT_SECONDS
+    assert 0 < recall_canary_health.ADMIN_READ_TIMEOUT_SECONDS <= 5.0
 
 
 def test_held_indexes_among_other_red_ones_are_counted_apart() -> None:
