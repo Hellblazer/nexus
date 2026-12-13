@@ -4,7 +4,8 @@
 The engine reports its recall canary under ``per_collection_indexes.this_engine.maintenance.canary`` in
 ``GET /v1/status`` as counts only (``green``, ``red``, ``unmeasured``, ``last_run_at``): the route is unauthenticated,
 so no ``pci_`` index is named (Sam's ruling of 2026-11-06, ask ``pci-names-on-status``, option b). The per-index list is
-``canary_indexes`` on the operator-only ``GET /v1/admin/chunks-leaves``; the row names that route and never calls it.
+``canary_indexes`` on the operator-only ``GET /v1/admin/chunks-leaves``; the row names that route and calls it only when
+the status counts a held index (nexus-enew7), to describe that index.
 
 The row warns on ``red`` > 0, reports the other counts informationally, is not applicable for an engine that predates the
 keys, and says "could not read" for a value it cannot read: never a clean row it did not check. The bodies are the golden
@@ -342,17 +343,70 @@ def test_a_capped_admin_list_says_how_many_held_indexes_it_shows() -> None:
     body = _with_canary(green=0, red=3, unmeasured=0, held=3)
     with patch(_ADMIN_FETCH, return_value=([_HELD_ENTRY], "")):
         r = _row(body)
-    assert "1 of 3 held indexes shown" in r.detail
+    assert "1 of 3 held indexes shown" in r.detail and "64" not in r.detail
     with patch(_ADMIN_FETCH, return_value=([_HELD_ENTRY], "")):
         assert "shown" not in _row(_golden("holder_with_held_canary")).detail, "one held, one shown: nothing is missing"
 
 
-def test_the_lift_text_names_only_conditions_that_lift_every_hold() -> None:
-    # A hold whose rebuild the planner did not use (rebuild_unused_rolled_back) is not lifted by a new red query, so the
-    # text, which cannot tell the holds apart from the status counts, must not offer one.
-    text = " ".join(_row(_golden("holder_with_held_canary")).fix_suggestions)
-    assert "new red query" not in text and "a red query" not in text
-    assert "green canary run" in text and "rebuild" in text and "10% growth" in text
+_ROLLED_BACK = {**_HELD_ENTRY, "red_unfixed": {**_HELD_ENTRY["red_unfixed"], "reason": "rebuild_unused_rolled_back"}}
+_BASE_LIFT = "a green canary run, a rebuild of the index or 10% growth of the collection"
+
+
+def _fixes(entries, body=None) -> str:
+    with patch(_ADMIN_FETCH, return_value=(entries, "") if entries is not None else (None, "no token")):
+        return " ".join((_row(body or _golden("holder_with_held_canary"))).fix_suggestions)
+
+
+def test_the_lift_text_says_what_the_red_canary_reindex_skips_not_what_the_engine_rebuilds() -> None:
+    text = _fixes([_HELD_ENTRY])
+    assert "red-canary REINDEX skips" in text
+    assert "not rebuilt again by the engine" not in text
+
+
+def test_a_hold_with_an_ordinary_reason_is_also_lifted_by_a_red_query_it_does_not_list() -> None:
+    text = _fixes([_HELD_ENTRY])
+    assert _BASE_LIFT in text and "a red query the hold does not list" in text
+    assert "rebuild_unused_rolled_back" not in text
+
+
+def test_a_rolled_back_hold_is_not_lifted_by_a_new_red_query_and_the_text_says_so() -> None:
+    text = _fixes([_ROLLED_BACK])
+    assert _BASE_LIFT in text
+    assert "a red query the hold does not list lifts" not in text and "or a red query" not in text
+    assert "a new red query does not lift" in text and "rebuild_unused_rolled_back" in text
+
+
+def test_mixed_holds_name_the_rolled_back_ones_as_the_exception() -> None:
+    body = _with_canary(green=0, red=2, unmeasured=0, held=2)
+    other = {**_HELD_ENTRY, "index": "pci_" + "c" * 24}
+    text = _fixes([_HELD_ENTRY, {**_ROLLED_BACK, "index": other["index"]}], body)
+    assert "a red query the hold does not list" in text and "except" in text and other["index"] in text
+
+
+def test_without_the_reasons_the_text_does_not_claim_one_set_of_conditions_for_every_hold() -> None:
+    text = _fixes(None)
+    assert _BASE_LIFT in text and "most holds also lift on a red query the hold does not list" in text
+    assert "rebuild_unused_rolled_back" in text
+
+
+def test_a_partial_listing_does_not_claim_the_conditions_of_the_holds_it_did_not_show() -> None:
+    body = _with_canary(green=0, red=3, unmeasured=0, held=3)
+    text = _fixes([_ROLLED_BACK], body)
+    assert "most holds also lift on a red query the hold does not list" in text
+
+
+def test_a_listing_with_no_held_index_says_they_were_lifted_not_that_a_token_is_missing() -> None:
+    with patch(_ADMIN_FETCH, return_value=([_PLAIN_RED_ENTRY], "")):
+        r = _row(_golden("holder_with_held_canary"))
+    text = r.detail + " " + " ".join(r.fix_suggestions)
+    assert "0 of 1 held index shown" in r.detail
+    assert "not in the listing" in text and "lifted since the status read" in text
+    assert "needs the operator (root) token" not in text
+
+
+def test_a_listing_that_could_not_be_read_still_says_the_token_is_needed() -> None:
+    text = _fixes(None)
+    assert "needs the operator (root) token" in text and "no token" in text
 
 
 # ── the operator-route read: it never raises, and it is quick ──

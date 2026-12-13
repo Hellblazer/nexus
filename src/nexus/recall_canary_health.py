@@ -73,17 +73,24 @@ def _fetch_canary_indexes() -> tuple[list | None, str]:
     return entries, ""
 
 
-def _held_lines(entries: object) -> list[str]:
-    """One line per held index in the operator route's ``canary_indexes``: when it was held, the remedy that ran and the
-    canary's mean recall at the hold (for a hold written before the engine recorded it, the entry's current mean recall
-    instead). Entries this client cannot read are skipped; never raises."""
+def _held_entries(entries: object) -> list[tuple[dict, dict]]:
+    """``(entry, red_unfixed)`` for each held index in the operator route's ``canary_indexes``; entries this client cannot
+    read are skipped. Never raises."""
     if not isinstance(entries, list):
         return []
-    lines: list[str] = []
+    held: list[tuple[dict, dict]] = []
     for e in entries:
         ru = e.get("red_unfixed") if isinstance(e, dict) else None
-        if not isinstance(ru, dict) or ru.get("held") is not True:
-            continue
+        if isinstance(ru, dict) and ru.get("held") is True:
+            held.append((e, ru))
+    return held
+
+
+def _held_lines(held: list[tuple[dict, dict]]) -> list[str]:
+    """One line per held index: when it was held, the remedy that ran and the canary's mean recall at the hold (for a hold
+    written before the engine recorded it, the entry's current mean recall instead)."""
+    lines: list[str] = []
+    for e, ru in held:
         recall = ru.get("recall")
         if isinstance(recall, (int, float)) and not isinstance(recall, bool):
             recall_text = f"recall {recall:.4f}"
@@ -98,6 +105,33 @@ def _held_lines(entries: object) -> list[str]:
     return lines
 
 
+#: What lifts any hold (PciReindexPolicy.redUnfixedHolds): a green run clears it, a rebuild or 10% growth of the collection ends it.
+_LIFTS_ANY_HOLD = "a green canary run, a rebuild of the index or 10% growth of the collection"
+#: PciRedRemedy.ROLLED_BACK: the planner does not use the remedy's index at this size, so a new red query changes nothing.
+_ROLLED_BACK = "rebuild_unused_rolled_back"
+
+
+def _lift_text(held: list[tuple[dict, dict]], shown_all: bool) -> str:
+    """When the red-canary REINDEX stops skipping a held index, per hold. A red query the hold does not list also lifts a
+    hold, except one recorded under the reason rebuild_unused_rolled_back. With no reasons to read (the admin read failed, or
+    it did not list every held index) the text says "most holds" and names the exception instead of claiming one set."""
+    head = "The red-canary REINDEX skips a held index until "
+    tail = ". The 0.99 red line is unchanged"
+    generic = (f"{head}{_LIFTS_ANY_HOLD} lifts the hold (most holds also lift on a red query the hold does not list; "
+               f"one whose reason is {_ROLLED_BACK} does not){tail}")
+    if not held or not shown_all:
+        return generic
+    rolled = [str(e.get("index", "?")) for e, ru in held
+              if isinstance(ru.get("reason"), str) and ru["reason"].startswith(_ROLLED_BACK)]
+    if not rolled:
+        return f"{head}{_LIFTS_ANY_HOLD} or a red query the hold does not list lifts the hold{tail}"
+    if len(rolled) == len(held):
+        return (f"{head}{_LIFTS_ANY_HOLD} lifts the hold: a new red query does not lift a {_ROLLED_BACK} hold, "
+                f"because the planner does not use the rebuilt index at this size{tail}")
+    return (f"{head}{_LIFTS_ANY_HOLD} lifts the hold; a red query the hold does not list also lifts it, except for the "
+            f"{_ROLLED_BACK} holds ({', '.join(rolled)}), which a new red query does not lift{tail}")
+
+
 def _held_row(held: int, red: int, counts: str, when: str, standby: str) -> list[HealthResult]:
     """The row for ``held`` > 0: its own state, not a plain red. The figures come from the operator route when it can be read."""
     try:
@@ -105,21 +139,22 @@ def _held_row(held: int, red: int, counts: str, when: str, standby: str) -> list
     except Exception as exc:  # noqa: BLE001 — best-effort: must not crash `nx doctor`
         _log.debug("doctor_recall_canary_admin_read_failed", error=str(exc))
         entries, why = None, f"{ADMIN_ROUTE} could not be read ({type(exc).__name__})"
-    lines = _held_lines(entries)
+    held_entries = _held_entries(entries)
+    lines = _held_lines(held_entries)
     others = f"; {red - held} other {'index reads' if red - held == 1 else 'indexes read'} red" if red > held else ""
     plural = held != 1
     detail = (f"this engine's recall canary holds {held} per-collection {'indexes' if plural else 'index'} in a held-red "
               f"state: a remedy ran and could not lift {'them' if plural else 'it'} ({counts}; {when}){standby}{others}")
     if entries is not None and len(lines) < held:
-        detail += f"; {len(lines)} of {held} held {'index' if held == 1 else 'indexes'} shown (the operator route lists 64 at most)"
+        detail += f"; {len(lines)} of {held} held {'index' if held == 1 else 'indexes'} shown"
     if lines:
         detail += "; " + "; ".join(lines)
-    fixes = [
-        "A held index is not rebuilt again by the engine until a green canary run, a rebuild of the index or 10% growth of "
-        "the collection lifts the hold. The 0.99 red line is unchanged",
-    ]
+    fixes = [_lift_text(held_entries, len(lines) >= held)]
     if lines:
         fixes.append(f"Read from {ADMIN_ROUTE} (operator token): canary_indexes, red_unfixed")
+    elif entries is not None:
+        fixes.append(f"{ADMIN_ROUTE} was read, but the {held} held {'index' if held == 1 else 'indexes'} counted by /v1/status "
+                     "were not in the listing (lifted since the status read)")
     else:
         why_text = f" ({why})" if why else ""
         fixes.append(f"{ADMIN_ROUTE} needs the operator (root) token (`nx config set service_token <root token>` or "
