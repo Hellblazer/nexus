@@ -60,7 +60,8 @@ while not os.path.exists(release) and time.time() < deadline:
 # answers nothing, as a tmux that could not list its panes would; FAKE_PANES_LOG records the process group of each caller of
 # list-panes and FAKE_PANES_DELAY sleeps before answering (the sweep is the only caller). FAKE_TMUX_LOG logs every call's
 # arguments. FAKE_HOLD_PANE holds a read of that pane's @cc_post (logging to FAKE_HOLD_LOG) until FAKE_HOLD_FILE is removed:
-# a test then changes the registry while a sweep is between its judgment and its unset.
+# a test then changes the registry while a sweep is between its judgment and its unset. FAKE_HOLD_STATE holds the first
+# command that changes that pane's @cc_state the same way (the board read's change of a pane it has just looked at).
 TMUX_WRAPPER = """\
 #!/bin/sh
 [ -n "${FAKE_TMUX_LOG:-}" ] && echo "$*" >>"$FAKE_TMUX_LOG"
@@ -68,6 +69,15 @@ if [ "$1" = show ] && [ -n "${FAKE_HOLD_PANE:-}" ]; then
     case "$*" in
         *"-t $FAKE_HOLD_PANE "*@cc_post*)
             echo held >>"$FAKE_HOLD_LOG"
+            n=0
+            while [ -e "$FAKE_HOLD_FILE" ] && [ "$n" -lt 400 ]; do sleep 0.05; n=$((n + 1)); done
+            ;;
+    esac
+fi
+if [ "$1" != show ] && [ -n "${FAKE_HOLD_STATE:-}" ]; then
+    case "$*" in
+        *"-t $FAKE_HOLD_STATE "*@cc_state*)
+            echo held-state >>"$FAKE_HOLD_LOG"
             n=0
             while [ -e "$FAKE_HOLD_FILE" ] && [ "$n" -lt 400 ]; do sleep 0.05; n=$((n + 1)); done
             ;;
@@ -105,6 +115,7 @@ exec /usr/bin/readlink "$@"
 NX_FAKE = """\
 #!/bin/sh
 echo "$*" >>@ROOT@/nx.log
+pwd >>@ROOT@/nx.cwd
 n=0
 while [ -e @ROOT@/nx-hold ] && [ "$n" -lt 400 ]; do sleep 0.05; n=$((n + 1)); done
 [ -e @ROOT@/nx-fail ] && exit 1
@@ -112,6 +123,7 @@ case "$1 $2" in
     "ask list") [ -f @ROOT@/nx-ask.json ] && [ "$3" = --json ] && exec cat @ROOT@/nx-ask.json ;;
     "memory list")
         [ -d @ROOT@/nx-threads ] || exit 1
+        [ -n "$(ls @ROOT@/nx-threads)" ] || { echo "No entries found."; exit 0; }
         for f in @ROOT@/nx-threads/*; do [ -f "$f" ] && echo "[1] threads/$(basename "$f")  (-, 2026-12-13T00:00:00Z)"; done
         exit 0
         ;;
@@ -221,9 +233,14 @@ def rig(tmp_path: Path):
     # substitution fail loudly when the script's text changes.
     text = SCRIPT.read_text(encoding="utf-8")
     assert text.count("/proc/$pst_pid/stat") == 2, "the script's /proc reads moved: update this substitution"
-    # The board read looks for nx in the account's directories and none other; the rig's fake nx goes first on that path.
-    assert text.count("\nBOARD_EXTRA_PATH=\n") == 1, "the script's BOARD_EXTRA_PATH line moved: update this substitution"
-    text = text.replace("\nBOARD_EXTRA_PATH=\n", f"\nBOARD_EXTRA_PATH={root}/tbin\n").replace("/proc/$pst_pid/stat", f"{root}/proc/$pst_pid/stat")
+    # The board read looks for nx in the account's directories and none other; the rig's fake nx goes first on that path. Its
+    # opt-in file and log are under <root>/acct, not the real account's home.
+    for seam in ("BOARD_EXTRA_PATH", "BOARD_HOME"):
+        assert text.count(f"\n{seam}=\n") == 1, f"the script's {seam} line moved: update this substitution"
+    text = text.replace("\nBOARD_EXTRA_PATH=\n", f"\nBOARD_EXTRA_PATH={root}/tbin\n").replace("\nBOARD_HOME=\n", f"\nBOARD_HOME={root}/acct\n")
+    text = text.replace("/proc/$pst_pid/stat", f"{root}/proc/$pst_pid/stat")
+    (root / "acct" / ".config" / "nexus").mkdir(parents=True)
+    (root / "acct" / ".config" / "nexus" / "conexus.json").write_text('{"version": 1, "session_state_post": true}\n')
     (root / "scripts" / "claude-tmux-state").write_text(text, encoding="utf-8")
     (root / "scripts" / "claude-tmux-state").chmod(0o755)
     helper_dir = root / "conexus" / "hooks" / "scripts"

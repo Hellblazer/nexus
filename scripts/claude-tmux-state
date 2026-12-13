@@ -63,24 +63,31 @@
 # own pane's entry.
 # A tmux server that dies takes the registry with it, and a machine that dies takes the
 # sessions and the sweep together: those rows wait out their retention.
-# Open asks (nexus-9hs8z; Sam 2026-12-13: red from the moment a session has an unanswered ask or needs_sam on the
-# board, blocking or not, and red across turns until it is answered or removed; holds stay yellow). "need" by hand
-# lives in the per-turn flag @cc_bg, which the next turn wipes, so the sweep also reads the board: sweep-run, at most
-# once per 60 s per tmux server (@cc_board_at, set before the read; @cc_board_end when sweep-run is done with it), runs
-# `nx ask list --json` and the threads entries of the registered sessions, and keeps one server-global option per
-# session with an open need, @cc_need_<hex of the session name> = 1. A need is any structured ask not yet answered
-# (groups interrupt, batch, quiet, conditional; the entry title is the session name) or a `needs_sam:` line on the
-# session's threads entry that says something (not empty, none, no, n/a, -, and not a bare `ask <id>` pointer, which
-# the structured ask covers). The legacy group of `nx ask list` is not read: it folds waiting_on prose such as
-# "hold (Sam ...)" into needs_sam. The read never runs on a hook's own path. nx runs under env -i, like the post helper
-# (a repository's settings env could point it at another endpoint with the account's bearer), killed after 60 s; a
-# read that fails in any part (no nx, no jq, an error, a shape that is not the ask list) leaves the options as they
-# were, so a failed read never clears red. A Stop whose session has the option set shows needs, whatever @cc_bg says
-# (a pane already showing needs keeps its OSC kind); the read also sets every waiting or held pane of such a session to
-# needs at once and marks it @cc_needby, and when the option goes off it re-resolves the marked panes as a Stop would
-# (held if jobs remain, else waiting). A working pane is left alone: its next Stop resolves red. Needs from a
-# permission prompt or a hand `need` carry no mark and are not cleared by the read. The post for a board need is
-# the needs state (the board's blocked) and the OSC report is blocked, kind question.
+# Open asks (nexus-9hs8z; Sam 2026-12-13: red from the moment a session has an unanswered ask or needs_sam on the board, blocking or
+# not, and red across turns until it is answered or removed; holds stay yellow). `need` by hand lives in the per-turn flag
+# @cc_bg, which the next turn wipes, so the board is read, detached, never on a hook's own path: by the sweep (sweep-run),
+# at most once per 60 s per tmux server, and by a Stop (board-run, started by board_kick; a short turn that files an ask, or
+# an answer inside the 60 s window, would otherwise see no read), once the last read is 10 s old. Only for an account that
+# opted in to session_state_post (@cc_board_off remembers it is not). A read runs `nx ask list --json` and, for each live
+# registered session, its threads entry, and keeps one server-global option per session with an open need,
+# @cc_need_<hex of the session name> = 1 (@cc_board_at is the stamp, @cc_board_lock holds the read so two never overlap,
+# @cc_board_again asks the holder for one more pass, @cc_board_kick is a Stop's pending read, @cc_board_end is set when a
+# run is done). A need is a structured ask not yet answered, whether it blocks or not and whether it is conditional (an
+# `after:` line) or not (groups interrupt, batch, quiet, conditional and malformed; the entry title is the session name),
+# or a `needs_sam:` line on the session's threads entry that says something (the board parser's rules: key spelling, a
+# value on the next line, none/no/n/a/- say nothing, and `ask <id>` says nothing when the ask list holds the id, open or
+# answered). Only filed asks and needs_sam lines count: waiting_on is not read, and neither is the legacy group of
+# `nx ask list`, which folds waiting_on prose such as "hold (Sam ...)" into needs_sam, so holds stay yellow. nx runs under
+# env -i from the account's home, like the post helper (a repository's settings env could point it at another endpoint with
+# the account's bearer), killed after 60 s. A read that fails in any part (no nx, no jq, an error, a shape that is not the
+# ask list, no titles) logs one line to session_state_post.log and leaves the options as they were, so a failed read never
+# clears red; a session whose entry nx lists as unreadable keeps its option as it is. A Stop whose session has the option set
+# shows needs, whatever @cc_bg says (a pane already showing needs keeps its OSC kind); the read also sets every waiting or
+# held pane of such a session, whose Claude is alive, to needs at once and marks it with @cc_needby, the state it left (held
+# or waiting), and when the option goes off it gives the marked panes that state back (held also when jobs remain). A working
+# pane is left alone: its next Stop resolves red. Needs from a permission prompt or a hand `need` carry no mark and are not
+# cleared by the read. The post for a board need is the needs state (the board's blocked) and the OSC report is blocked,
+# kind question.
 # Always exits 0 quickly: a hook that fails or stalls must never get in a
 # session's way.
 
@@ -307,11 +314,14 @@ sweep_clear() (
 # nothing: an entry is forgotten only after its clear was started.
 SWEEP_MAX=4
 SWEEP_EVERY=30
-# The board read (see the header) runs at most once per BOARD_EVERY seconds per tmux server. BOARD_EXTRA_PATH is empty here
-# and in production, and is assigned, never read from the environment: the test rig's copy of this script puts its fake nx
-# there.
+# The board read (see the header) runs from a sweep at most once per BOARD_EVERY seconds per tmux server, and from a Stop (board_kick)
+# once the last read is BOARD_FLOOR seconds old. BOARD_EXTRA_PATH and BOARD_HOME are empty here and in production, and are
+# assigned, never read from the environment: the test rig's copy of this script puts its fake nx directory in the first and
+# an account directory it can write (the opt-in file and the log) in the second.
 BOARD_EVERY=60
+BOARD_FLOOR=10
 BOARD_EXTRA_PATH=
+BOARD_HOME=
 sweep() {
     sw_ids=$(reg_ids)
     [ -n "$sw_ids" ] || return 0
@@ -341,30 +351,37 @@ $sw_live
     return 0
 }
 
+# detach_self <verb>: run `<verb> <pane id>` of this script detached: its own session (perl, else python3, else a plain
+# background job), stdio on /dev/null, never waited for. The interpreter comes from system directories, never the inherited
+# PATH (see post_state).
+detach_self() {
+    ds_py=
+    ds_path=/usr/local/bin:/usr/bin:/bin
+    [ -d /opt/homebrew/bin ] && ds_path=/opt/homebrew/bin:$ds_path
+    ds_perl=$(PATH=$ds_path; command -v perl 2>/dev/null)
+    [ -n "$ds_perl" ] || ds_py=$(PATH=$ds_path; command -v python3 2>/dev/null)
+    if [ -n "$ds_perl" ]; then
+        "$ds_perl" -MPOSIX -e 'POSIX::setsid(); exec @ARGV' /bin/sh "$0" "$1" "$p" </dev/null >/dev/null 2>&1 &
+    elif [ -n "$ds_py" ]; then
+        "$ds_py" -c 'import os, sys; os.setsid(); os.execv(sys.argv[1], sys.argv[1:])' /bin/sh "$0" "$1" "$p" </dev/null >/dev/null 2>&1 &
+    else
+        /bin/sh "$0" "$1" "$p" </dev/null >/dev/null 2>&1 &
+    fi
+}
+
 # sweep_start <now>: after a state change's own post, start a sweep when none started in the last SWEEP_EVERY seconds on this
 # tmux server (the stamp is a global option, set before the sweep starts, so concurrent hooks mostly skip; two that both
 # pass the check run two sweeps; sweep_clear says what that costs). A skipped sweep
 # costs one tmux read. The sweep runs as `sweep-run <pane id>` of this script, detached the way post_state starts the
-# helper: its own session (perl, else python3, else a plain background job), stdio on /dev/null, never waited for. A stamp
+# helper (detach_self). A stamp
 # in the future (the clock was set back) or one that is not a number counts as due.
 sweep_start() {
-    ss_now=$1 ss_py=
+    ss_now=$1
     ss_last=$(tmux show -gqv @cc_sweep_at 2>/dev/null)
     case $ss_last in '' | *[!0-9]*) ss_last=0 ;; esac
     [ $((ss_now - ss_last)) -ge "$SWEEP_EVERY" ] || [ "$ss_last" -gt "$ss_now" ] || return 0
     tmux set -g @cc_sweep_at "$ss_now" 2>/dev/null
-    # The interpreter comes from system directories, never the inherited PATH (see post_state).
-    ss_path=/usr/local/bin:/usr/bin:/bin
-    [ -d /opt/homebrew/bin ] && ss_path=/opt/homebrew/bin:$ss_path
-    ss_perl=$(PATH=$ss_path; command -v perl 2>/dev/null)
-    [ -n "$ss_perl" ] || ss_py=$(PATH=$ss_path; command -v python3 2>/dev/null)
-    if [ -n "$ss_perl" ]; then
-        "$ss_perl" -MPOSIX -e 'POSIX::setsid(); exec @ARGV' /bin/sh "$0" sweep-run "$p" </dev/null >/dev/null 2>&1 &
-    elif [ -n "$ss_py" ]; then
-        "$ss_py" -c 'import os, sys; os.setsid(); os.execv(sys.argv[1], sys.argv[1:])' /bin/sh "$0" sweep-run "$p" </dev/null >/dev/null 2>&1 &
-    else
-        /bin/sh "$0" sweep-run "$p" </dev/null >/dev/null 2>&1 &
-    fi
+    detach_self sweep-run
     return 0
 }
 
@@ -505,8 +522,9 @@ need_key() { printf '@cc_need_%s' "$(printf '%s' "$1" | od -An -tx1 | tr -d ' \n
 need_open() { [ -n "$1" ] && [ "$(tmux show -gqv "$(need_key "$1")" 2>/dev/null)" = 1 ]; }
 
 # stop_state: the state a Stop gives pane $p, in $state: needs when the turn was flagged need or the session has an open need on
-# the board (board_need is then set), else held when background work remains or the turn started some, else waiting. Prunes
-# @cc_jobs and clears the turn flag.
+# the board, else held when background work remains or the turn started some, else waiting. When the board made it needs
+# (not a hand flag), board_need is the state the Stop would have given without it, held or waiting, which @cc_needby keeps
+# so the read can give it back. Prunes @cc_jobs and clears the turn flag.
 stop_state() {
     st_jobs=$(prune "$(get @cc_jobs)")
     tmux set -p -t "$p" @cc_jobs "$st_jobs" 2>/dev/null
@@ -517,18 +535,21 @@ stop_state() {
         1) state=held ;;
     esac
     tmux set -p -t "$p" -u @cc_bg 2>/dev/null
-    if need_open "$(get @cc_name)"; then state=needs board_need=1; fi
+    if [ "$state" != needs ] && need_open "$(get @cc_name)"; then board_need=$state state=needs; fi
 }
 
 # commit_state: write $state on pane $p, post and report it. A change of state restarts the clock, posts, and starts a sweep
 # (unless commit_nosweep: the board read is itself the sweep's). A needs from the board is marked @cc_needby (the read may
 # clear it later) and reported blocked, kind question; a pane that already showed needs keeps the kind it was reported with.
 commit_state() {
-    cur=$(get @cc_state)
-    tmux set -p -t "$p" @cc_state "$state" 2>/dev/null
+    # board_apply has set the state already (one conditional command) and names the one it replaced in commit_cur.
+    if [ -n "${commit_cur:-}" ]; then cur=$commit_cur; else
+        cur=$(get @cc_state)
+        tmux set -p -t "$p" @cc_state "$state" 2>/dev/null
+    fi
     tmux set -p -t "$p" @cc_cmd "$(tmux display -p -t "$p" '#{pane_current_command}' 2>/dev/null)" 2>/dev/null
     if [ "$state" = needs ] && [ -n "${board_need:-}" ]; then
-        tmux set -p -t "$p" @cc_needby 1 2>/dev/null
+        tmux set -p -t "$p" @cc_needby "$board_need" 2>/dev/null
     else
         tmux set -p -t "$p" -u @cc_needby 2>/dev/null
     fi
@@ -545,6 +566,8 @@ commit_state() {
             tmux set -p -t "$p" @cc_seen 1 2>/dev/null
             seen=1
         fi
+        # A hook that moved the pane since board_apply set it has the newer word: no post for this one.
+        if [ -n "${commit_cur:-}" ] && [ "$(get @cc_state)" != "$state" ]; then return 0; fi
         post_state "$state" "$since" "$seen"
         [ -n "${commit_nosweep:-}" ] || sweep_start "$since"
     fi
@@ -581,57 +604,190 @@ if [ "$1" = seen ]; then
     exit 0
 fi
 
-# board_run <nx arguments>: nx under the account's own environment (the header says why), killed after 60 s. Needs br_perl or
-# br_py, br_home, br_path and br_nx from board_read.
+# board_fail <text>: one line in the post helper's log (post_state_log: the same file and form, written only for an account that
+# opted in, which every read here is). The text names no URL and no token.
+board_fail() {
+    ps_home=${BOARD_HOME:-$br_home}
+    post_state_log board "$1"
+    return 0
+}
+
+# board_run <nx arguments>: nx under the account's own environment (the header says why), from the account's home so that
+# nx's own queries (nx ask list asks bd about the beads of its cwd) never run in the hook's repository, killed after 60 s.
+# Needs br_perl or br_py, br_home, br_path and br_nx from board_pass.
 board_run() {
     if [ -n "$br_perl" ]; then
         /usr/bin/env -i HOME="$br_home" PATH="$br_path" ${LANG:+"LANG=$LANG"} ${LC_ALL:+"LC_ALL=$LC_ALL"} ${LC_CTYPE:+"LC_CTYPE=$LC_CTYPE"} \
-            "$br_perl" -e 'alarm 60; exec @ARGV' "$br_nx" "$@" </dev/null 2>/dev/null
+            "$br_perl" -e 'chdir($ENV{HOME}) or exit 1; alarm 60; exec @ARGV' "$br_nx" "$@" </dev/null 2>/dev/null
     else
         /usr/bin/env -i HOME="$br_home" PATH="$br_path" ${LANG:+"LANG=$LANG"} ${LC_ALL:+"LC_ALL=$LC_ALL"} ${LC_CTYPE:+"LC_CTYPE=$LC_CTYPE"} \
-            "$br_py" -c 'import os, signal, sys; signal.alarm(60); os.execv(sys.argv[1], sys.argv[1:])' "$br_nx" "$@" </dev/null 2>/dev/null
+            "$br_py" -c 'import os, signal, sys; os.chdir(os.environ["HOME"]); signal.alarm(60); os.execv(sys.argv[1], sys.argv[1:])' "$br_nx" "$@" </dev/null 2>/dev/null
     fi
 }
 
-# board_says_need: stdin is a threads entry; exit 0 when one of its needs_sam lines says something. The values the board's own
-# parser calls empty (none, no, n/a, -) say nothing, and `ask <id>` is a pointer to a structured ask, which the ask list covers.
+# board_says_need <ids>: stdin is a threads entry; exit 0 when one of its needs_sam lines says something. It reads what the
+# board's parser (src/nexus/console/threads.py) reads of that field: the key is matched after runs of space, _ and - fold
+# to one _, blank lines are dropped, and a needs_sam left empty takes the next line unless that line is a thread field
+# (ref, state, waiting_on, due, worktree, needs_sam) or a heading. The values the parser calls empty (none, no, n/a, -) say
+# nothing. `ask <id>` is a pointer to a structured ask: it says nothing when <ids> (space-separated, one session's asks
+# in any group or answered) holds the id, because the ask list covers it or it was answered; a pointer to an id nobody
+# holds is a need. waiting_on is not read.
 board_says_need() {
-    awk '
-        match(tolower($0), /^[ \t]*needs[ _-]sam[ \t]*:/) {
-            v = tolower(substr($0, RLENGTH + 1)); sub(/^[ \t]+/, "", v); sub(/[ \t]+$/, "", v)
-            if (v == "" || v == "none" || v == "no" || v == "n/a" || v == "-" || v == "—") next
-            if (split(v, w, /[ \t]+/) == 2 && w[1] == "ask") next
+    awk -v ids=" $1 " '
+        function say(v,   lv, n, w) {
+            lv = tolower(v)
+            if (lv == "" || lv == "none" || lv == "no" || lv == "n/a" || lv == "-" || lv == "—") return
+            n = split(lv, w, /[ \t]+/)
+            if (n == 2 && w[1] == "ask" && index(ids, " " w[2] " ") > 0) return
             found = 1
+        }
+        BEGIN { split("ref refs state waiting_on needs_sam due worktree", f, " "); for (i in f) known[f[i]] = 1 }
+        {
+            line = $0; gsub(/^[ \t]+|[ \t]+$/, "", line)
+            if (line == "") next
+            if (line ~ /^(#|##|###)[ \t]+[^ \t]/) { pend = 0; next }
+            c = index(line, ":"); key = ""; val = ""
+            if (c > 0) {
+                key = tolower(substr(line, 1, c - 1)); gsub(/^[ \t]+|[ \t]+$/, "", key); gsub(/[ \t_-]+/, "_", key)
+                val = substr(line, c + 1); gsub(/^[ \t]+|[ \t]+$/, "", val)
+            }
+            if (key == "updated" || key == "identity" || key == "session") next
+            if (pend && !(key in known)) {
+                pend = 0
+                lv = tolower(line); n = split(lv, w, /[ \t]+/)
+                if (n == 2 && w[1] == "ask" && index(ids, " " w[2] " ") > 0) next
+                found = 1; next
+            }
+            pend = 0
+            if (key == "needs_sam") {
+                if (val == "") pend = 1
+                else say(val)
+            }
         }
         END { exit found ? 0 : 1 }'
 }
 
 # board_apply <pane id> <pid> <name>: bring pane <pane id> in line with the cache, the way a Stop would (a subshell, so its
-# variables stay out of the caller's). Cache on: a waiting or held pane becomes needs. Cache off: a pane the board made needs
-# is re-resolved. Anything else (working, a needs the board did not make, no state) is left as it is.
+# variables stay out of the caller's). Only a pane whose Claude is the recorded process is touched. Cache on: a waiting or
+# held pane becomes needs and @cc_needby keeps which of the two it was. Cache off: a pane the board made needs goes back to
+# that state, or to held when background jobs remain. Anything else (working, a needs the board did not make, no state) is
+# left as it is. The change is one conditional tmux command, `if-shell -F` on the state read a moment ago, so a hook that
+# set working in between is not overwritten; the state is read back, and the post is skipped when it moved again.
 board_apply() (
     p=$1 post_pid=$2 post_name=$3 post_sweep=1 commit_nosweep=1
     cur=$(get @cc_state)
     if need_open "$post_name"; then
         case $cur in waiting | held) ;; *) return 0 ;; esac
-        state=needs board_need=1
+        state=needs board_need=$cur
     else
-        [ "$cur" = needs ] && [ "$(get @cc_needby)" = 1 ] || return 0
-        stop_state
+        board_prior=$(get @cc_needby)
+        [ "$cur" = needs ] && [ -n "$board_prior" ] || return 0
+        state=waiting board_need=
+        { [ "$board_prior" = held ] || [ -n "$(prune "$(get @cc_jobs)")" ]; } && state=held
     fi
+    tmux if-shell -F -t "$p" "#{==:#{@cc_state},$cur}" "set -p -t $p @cc_state $state" 2>/dev/null
+    [ "$(get @cc_state)" = "$state" ] || return 0
+    commit_cur=$cur
     osc_tty=$(tmux display -p -t "$p" '#{pane_tty}' 2>/dev/null)
     commit_state
     tmux refresh-client -S 2>/dev/null
     return 0
 )
 
-# board_read: the board read of the header, run by sweep-run. Any part that fails returns before the options change.
+# board_pass: one read of the board, with the lock held (board_read). Any part that fails writes one log line and returns
+# before the options change.
+board_pass() {
+    br_nx=$(PATH=$br_path; command -v nx 2>/dev/null)
+    [ -n "$br_nx" ] || { board_fail "nx not found"; return 0; }
+    br_ids=$(reg_ids)
+    br_live=$(tmux list-panes -a -F '#{pane_id}' 2>/dev/null)
+    [ -n "$br_live" ] || return 0
+    # The structured asks, by the session each was written for. The shape check keeps an error page or an empty answer from
+    # reading as "no asks". Malformed asks count too: someone filed them.
+    br_json=$(board_run ask list --json) || { board_fail "nx ask list failed"; return 0; }
+    br_names=$(printf '%s' "$br_json" | jq -r '
+        if (type == "object" and has("interrupt")) then
+            ((.interrupt // []) + (.batch // []) + (.quiet // []) + (.conditional // []) + (.malformed // []))[]
+            | .entry | select(type == "string" and . != "")
+        else error("not the ask list") end' 2>/dev/null) || { board_fail "nx ask list: not the ask list"; return 0; }
+    # Entries nx could not read: their asks are not listed, so their sessions' options are left as they are.
+    br_unread=$(printf '%s' "$br_json" | jq -r '(.unreadable // [])[] | select(type == "string" and . != "")' 2>/dev/null) ||
+        { board_fail "nx ask list: unreadable list"; return 0; }
+    # The threads entries of the sessions this server runs, read from the entry whose title is exactly the name (nx memory get
+    # falls back to a unique prefix, so the titles are listed first). A list with no title in it is no answer.
+    br_titles=$(board_run memory list --project threads) || { board_fail "nx memory list failed"; return 0; }
+    br_titles=$(printf '%s\n' "$br_titles" | sed -n 's/^\[[0-9]*\] threads\/\(.*\)  (.*)$/\1/p')
+    [ -n "$br_titles" ] || { board_fail "nx memory list: no entries"; return 0; }
+    br_seen='
+'
+    for br_id in $br_ids; do
+        reg_parse "$(tmux show -gqv "@cc_reg_$br_id" 2>/dev/null)"
+        [ -n "$rp_ok" ] || continue
+        case "
+$br_live
+" in *"
+%$br_id
+"*) ;; *) continue ;; esac
+        reg_alive "$rp_pid" "$rp_start" || continue
+        case "$br_seen" in *"
+$rp_name
+"*) continue ;; esac
+        br_seen="$br_seen$rp_name
+"
+        printf '%s\n' "$br_titles" | grep -Fxq -- "$rp_name" || continue
+        printf '%s\n' "$br_unread" | grep -Fxq -- "$rp_name" && continue
+        br_known=$(printf '%s' "$br_json" | jq -r --arg n "$rp_name" '
+            [((.interrupt // []) + (.batch // []) + (.quiet // []) + (.conditional // []) + (.malformed // []) + (.answered // []))[]
+             | select(.entry == $n) | .id | select(type == "string")] | join(" ")' 2>/dev/null) ||
+            { board_fail "nx ask list: unreadable ids"; return 0; }
+        br_entry=$(board_run memory get --project threads --title "$rp_name") || { board_fail "nx memory get failed"; return 0; }
+        if printf '%s\n' "$br_entry" | board_says_need "$br_known"; then
+            br_names="$br_names
+$rp_name"
+        fi
+    done
+    # The cache: on for every session with an open need, off for every other key but those of sessions nx could not read.
+    br_keep=' '
+    while IFS= read -r br_n; do
+        [ -n "$br_n" ] || continue
+        br_k=$(need_key "$br_n")
+        case $br_keep in *" $br_k "*) continue ;; esac
+        br_keep="$br_keep$br_k "
+        tmux set -g "$br_k" 1 2>/dev/null
+    done <<BOARD_NAMES
+$br_names
+BOARD_NAMES
+    while IFS= read -r br_n; do
+        [ -n "$br_n" ] && br_keep="$br_keep$(need_key "$br_n") "
+    done <<BOARD_UNREAD
+$br_unread
+BOARD_UNREAD
+    for br_k in $(tmux show -g 2>/dev/null | sed -n 's/^\(@cc_need_[0-9a-f]*\) .*/\1/p'); do
+        case $br_keep in *" $br_k "*) ;; *) tmux set -g -u "$br_k" 2>/dev/null ;; esac
+    done
+    for br_id in $br_ids; do
+        reg_parse "$(tmux show -gqv "@cc_reg_$br_id" 2>/dev/null)"
+        [ -n "$rp_ok" ] || continue
+        reg_alive "$rp_pid" "$rp_start" || continue
+        case "
+$br_live
+" in *"
+%$br_id
+"*) board_apply "%$br_id" "$rp_pid" "$rp_name" ;; esac
+    done
+    return 0
+}
+
+# board_read <floor>: the board read of the header, when the last one is at least <floor> seconds old (a stamp in the
+# future or one that is not a number counts as due). Only for an account that opted in to session_state_post (its
+# conexus.json, the file post_state_log reads): the answer is kept in @cc_board_off for the hook's own path, which starts
+# a read only when it is unset. One read at a time: a read that finds the lock (less than 300 s old) leaves @cc_board_again
+# and the holder reads once more when it is done, so an ask filed during a read is not lost; the stamp is taken with the lock.
 board_read() {
     br_now=$(date +%s)
     br_last=$(tmux show -gqv @cc_board_at 2>/dev/null)
     case $br_last in '' | *[!0-9]*) br_last=0 ;; esac
-    [ $((br_now - br_last)) -ge "$BOARD_EVERY" ] || [ "$br_last" -gt "$br_now" ] || return 0
-    tmux set -g @cc_board_at "$br_now" 2>/dev/null
+    [ $((br_now - br_last)) -ge "$1" ] || [ "$br_last" -gt "$br_now" ] || return 0
     command -v jq >/dev/null 2>&1 || return 0
     br_path=/usr/local/bin:/usr/bin:/bin
     [ -d /opt/homebrew/bin ] && br_path=/opt/homebrew/bin:$br_path
@@ -648,68 +804,58 @@ board_read() {
     fi
     case $br_home in /*) ;; *) return 0 ;; esac
     br_path=${BOARD_EXTRA_PATH:+$BOARD_EXTRA_PATH:}$br_home/.local/share/nexus/tools/current/bin:$br_home/.local/bin:$br_path
-    br_nx=$(PATH=$br_path; command -v nx 2>/dev/null)
-    [ -n "$br_nx" ] || return 0
-    br_ids=$(reg_ids)
-    br_live=$(tmux list-panes -a -F '#{pane_id}' 2>/dev/null)
-    [ -n "$br_live" ] || return 0
-    # The structured asks, by the session each was written for. The shape check keeps an error page or an empty answer from
-    # reading as "no asks".
-    br_json=$(board_run ask list --json) || return 0
-    br_names=$(printf '%s' "$br_json" | jq -r '
-        if (type == "object" and has("interrupt")) then
-            ((.interrupt // []) + (.batch // []) + (.quiet // []) + (.conditional // []))[] | .entry | select(type == "string" and . != "")
-        else error("not the ask list") end' 2>/dev/null) || return 0
-    # The threads entries of the sessions this server runs, read from the entry whose title is exactly the name (nx memory get
-    # falls back to a unique prefix, so the titles are listed first).
-    br_titles=$(board_run memory list --project threads) || return 0
-    br_titles=$(printf '%s\n' "$br_titles" | sed -n 's/^\[[0-9]*\] threads\/\(.*\)  (.*)$/\1/p')
-    br_seen='
-'
-    for br_id in $br_ids; do
-        reg_parse "$(tmux show -gqv "@cc_reg_$br_id" 2>/dev/null)"
-        [ -n "$rp_ok" ] || continue
-        case "
-$br_live
-" in *"
-%$br_id
-"*) ;; *) continue ;; esac
-        case "$br_seen" in *"
-$rp_name
-"*) continue ;; esac
-        br_seen="$br_seen$rp_name
-"
-        printf '%s\n' "$br_titles" | grep -Fxq -- "$rp_name" || continue
-        br_entry=$(board_run memory get --project threads --title "$rp_name") || return 0
-        if printf '%s\n' "$br_entry" | board_says_need; then
-            br_names="$br_names
-$rp_name"
-        fi
+    br_cfg=${BOARD_HOME:-$br_home}
+    if ! grep -Eq '"session_state_post"[[:space:]]*:[[:space:]]*true' "$br_cfg/.config/nexus/conexus.json" 2>/dev/null; then
+        tmux set -g @cc_board_at "$br_now" 2>/dev/null
+        tmux set -g @cc_board_off 1 2>/dev/null
+        return 0
+    fi
+    tmux set -g -u @cc_board_off 2>/dev/null
+    br_lock=$(tmux show -gqv @cc_board_lock 2>/dev/null)
+    case $br_lock in '' | *[!0-9]*) br_lock=0 ;; esac
+    if [ "$br_lock" -le "$br_now" ] && [ $((br_now - br_lock)) -lt 300 ] && [ "$br_lock" -gt 0 ]; then
+        tmux set -g @cc_board_again 1 2>/dev/null
+        return 0
+    fi
+    br_pass=0
+    while :; do
+        tmux set -g @cc_board_lock "$(date +%s)" 2>/dev/null
+        tmux set -g -u @cc_board_again 2>/dev/null
+        tmux set -g @cc_board_at "$(date +%s)" 2>/dev/null
+        board_pass
+        br_pass=$((br_pass + 1))
+        [ -n "$(tmux show -gqv @cc_board_again 2>/dev/null)" ] && [ "$br_pass" -lt 2 ] || break
     done
-    # The cache: on for every session with an open need, off for every other key.
-    br_keep=' '
-    while IFS= read -r br_n; do
-        [ -n "$br_n" ] || continue
-        br_k=$(need_key "$br_n")
-        case $br_keep in *" $br_k "*) continue ;; esac
-        br_keep="$br_keep$br_k "
-        tmux set -g "$br_k" 1 2>/dev/null
-    done <<BOARD_NAMES
-$br_names
-BOARD_NAMES
-    for br_k in $(tmux show -g 2>/dev/null | sed -n 's/^\(@cc_need_[0-9a-f]*\) .*/\1/p'); do
-        case $br_keep in *" $br_k "*) ;; *) tmux set -g -u "$br_k" 2>/dev/null ;; esac
-    done
-    for br_id in $br_ids; do
-        reg_parse "$(tmux show -gqv "@cc_reg_$br_id" 2>/dev/null)"
-        [ -n "$rp_ok" ] || continue
-        case "
-$br_live
-" in *"
-%$br_id
-"*) board_apply "%$br_id" "$rp_pid" "$rp_name" ;; esac
-    done
+    tmux set -g -u @cc_board_lock 2>/dev/null
     return 0
+}
+
+# board_wait: hold until the last read is BOARD_FLOOR seconds old, at most BOARD_FLOOR seconds in all, so a Stop soon after a
+# read still gets its own read instead of none.
+board_wait() {
+    bw_n=0
+    while [ "$bw_n" -lt 2 ]; do
+        bw_now=$(date +%s)
+        bw_last=$(tmux show -gqv @cc_board_at 2>/dev/null)
+        case $bw_last in '' | *[!0-9]*) bw_last=0 ;; esac
+        if [ "$bw_last" -gt "$bw_now" ] || [ $((bw_now - bw_last)) -ge "$BOARD_FLOOR" ]; then return 0; fi
+        sleep $((BOARD_FLOOR - bw_now + bw_last))
+        bw_n=$((bw_n + 1))
+    done
+}
+
+# board_kick: a Stop (the hook's own path, so nothing here waits) starts a detached `board-run`, which reads the board once
+# the last read is BOARD_FLOOR old, whatever the 60 s sweep stamp says: a turn that files an ask, or an answer that arrives,
+# inside the sweep's window is seen at its Stop. At most one kick waits at a time (@cc_board_kick, taken here, cleared by
+# board-run when it starts the read; one older than 30 s counts as gone), and none starts for an account that did not opt in.
+board_kick() {
+    [ -z "$(tmux show -gqv @cc_board_off 2>/dev/null)" ] || return 0
+    bk_now=$(date +%s)
+    bk_last=$(tmux show -gqv @cc_board_kick 2>/dev/null)
+    case $bk_last in '' | *[!0-9]*) bk_last=0 ;; esac
+    [ "$bk_last" -gt "$bk_now" ] || [ $((bk_now - bk_last)) -ge 30 ] || return 0
+    tmux set -g @cc_board_kick "$bk_now" 2>/dev/null
+    detach_self board-run
 }
 
 # sweep-run <pane id>: the detached sweep sweep_start starts (internal; never a hook). Reads no stdin.
@@ -718,7 +864,18 @@ if [ "$1" = sweep-run ]; then
     command -v tmux >/dev/null 2>&1 && [ -n "$p" ] || exit 0
     sweep
     tmux set -g @cc_sweep_end "$(date +%s)" 2>/dev/null
-    board_read
+    board_read "$BOARD_EVERY"
+    tmux set -g @cc_board_end "$(date +%s)" 2>/dev/null
+    exit 0
+fi
+
+# board-run <pane id>: the detached read board_kick starts (internal; never a hook). Reads no stdin.
+if [ "$1" = board-run ]; then
+    p=${2:-}
+    command -v tmux >/dev/null 2>&1 && [ -n "$p" ] || exit 0
+    board_wait
+    tmux set -g -u @cc_board_kick 2>/dev/null
+    board_read "$BOARD_FLOOR"
     tmux set -g @cc_board_end "$(date +%s)" 2>/dev/null
     exit 0
 fi
@@ -797,6 +954,7 @@ case "$state" in
     waiting)
         cat >/dev/null 2>&1
         stop_state
+        stop_kick=1
         ;;
     working)
         cat >/dev/null 2>&1
@@ -822,6 +980,8 @@ esac
 case "$state" in
     working|waiting|needs|held)
         commit_state
+        # A Stop re-arms the board read (see board_kick); nothing here waits for it.
+        [ -z "${stop_kick:-}" ] || board_kick
         ;;
     clear)
         tmux set -p -t "$p" -u @cc_state 2>/dev/null

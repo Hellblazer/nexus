@@ -17,6 +17,8 @@ from __future__ import annotations
 
 import json
 import os
+import pwd
+import shutil
 import subprocess
 import sys
 import time
@@ -25,7 +27,7 @@ from pathlib import Path
 import pytest
 
 from tests.scripts.test_claude_tmux_state_post import SESSION, Rig, rig  # noqa: F401 -- `rig` is a fixture
-from tests.scripts.test_claude_tmux_state_sweep import _reg, _start, _window
+from tests.scripts.test_claude_tmux_state_sweep import _dead_pid, _reg, _start, _window
 
 pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="POSIX sh script")
 
@@ -46,13 +48,18 @@ def _need_key(name: str) -> str:
     return "@cc_need_" + _hex(name)
 
 
-def _ask(rig: Rig, *entries: str, group: str = "interrupt", legacy: list[dict] | None = None) -> None:
+def _ask(rig: Rig, *entries: str, group: str = "interrupt", legacy: list[dict] | None = None, extra: dict | None = None) -> None:
     """The `nx ask list --json` answer: one structured ask per entry (session name) in `group`; every group is present."""
     body = {g: [] for g in (*GROUPS, "answered")}
     body[group] = [{"ref": f"{e}/q", "id": "q", "entry": e, "identity": "i1", "question": "which?"} for e in entries]
     body["legacy"] = legacy or []
+    body.update(extra or {})
     (rig.root / "nx-ask.json").write_text(json.dumps(body), encoding="utf-8")
     (rig.root / "nx-threads").mkdir(exist_ok=True)
+    # nx memory list with no entry at all answers "No entries found." and the read takes that for no answer: the session
+    # has an entry (without a need in it) unless a test writes its own.
+    if not (rig.root / "nx-threads" / SESSION).exists():
+        _thread(rig, SESSION, "identity: i1\n")
 
 
 def _thread(rig: Rig, name: str, text: str) -> None:
@@ -74,10 +81,41 @@ def _board(rig: Rig, *, due: bool = True, **env_over: str) -> None:
                    check=True)
 
 
+def _board_only(rig: Rig, *, due: bool = True, **env_over: str) -> None:
+    """One board read through `board-run`, the verb a Stop's detached read runs, without the registry sweep before it. With the
+    stamp forgotten it does not wait for the 10 s floor."""
+    if due:
+        rig.tmux("set", "-gu", "@cc_board_at")
+    subprocess.run([str(rig.hook), "board-run", rig.pane], env={**rig.env, **env_over}, stdin=subprocess.DEVNULL,
+                   capture_output=True, timeout=60, check=True)
+
+
+def _wait_for(what: str, ok, timeout: float = 20.0) -> None:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if ok():
+            return
+        time.sleep(0.05)
+    raise AssertionError(f"timed out waiting for {what}")
+
+
+def _arm_kick(rig: Rig, stamp_age: int) -> None:
+    """Let the next Stop start its own read: no kick pending, the last read `stamp_age` seconds old, no read finished yet."""
+    rig.tmux("set", "-g", "@cc_board_at", str(int(time.time()) - stamp_age))
+    rig.tmux("set", "-gu", "@cc_board_kick")
+    rig.tmux("set", "-gu", "@cc_board_end")
+
+
+def _wait_board_end(rig: Rig) -> None:
+    _wait_for("the read to finish", lambda: bool(rig.tmux("show", "-gqv", "@cc_board_end")))
+
+
 def _idle(rig: Rig) -> None:
     """A session in its pane that finished a turn: working (which registers and names it), then waiting. The sweep stamp is
     set first, so no detached sweep starts and reads the board behind the test's back; the tests that want one clear it."""
-    rig.tmux("set", "-g", "@cc_sweep_at", str(int(time.time())))
+    now = str(int(time.time()))
+    rig.tmux("set", "-g", "@cc_sweep_at", now)
+    rig.tmux("set", "-g", "@cc_board_kick", now)  # a read a Stop started is pending: none starts behind the test's back
     rig.put("@cc_state", "waiting")
     rig.run("bg")
     rig.run("waiting")
@@ -89,6 +127,13 @@ def _later_turn(rig: Rig) -> None:
     rig.run("bg")
     assert rig.get("@cc_state") == "working"
     rig.run("waiting")
+
+
+def _spawns(rig: Rig, pane: str | None = None) -> int:
+    """How many times the hook started the post helper for the pane: its @cc_post counter, which the hook raises before it
+    spawns, so a post that did not happen shows as no change at once and nothing is waited for."""
+    out = rig.get("@cc_post") if pane is None else rig.tmux("show", "-p", "-t", pane, "-qv", "@cc_post")
+    return int(out or 0)
 
 
 def _posted(rig: Rig, state: str, pane: str | None = None, timeout: float = 15.0) -> list[str]:
@@ -111,7 +156,7 @@ def test_an_open_ask_keeps_the_pane_red_across_a_later_turn(rig: Rig, group: str
     _ask(rig, SESSION, group=group)
     _board(rig)
     assert rig.get("@cc_state") == "needs"
-    assert rig.get("@cc_needby") == "1"
+    assert rig.get("@cc_needby") == "waiting"
     assert rig.tmux("show", "-gqv", _need_key(SESSION)) == "1"
     # The post carries needs, the board's blocked, under the session's name and pane.
     argv = _posted(rig, "needs")
@@ -120,7 +165,7 @@ def test_an_open_ask_keeps_the_pane_red_across_a_later_turn(rig: Rig, group: str
     _later_turn(rig)
     assert rig.get("@cc_bg") == ""
     assert rig.get("@cc_state") == "needs"
-    assert rig.get("@cc_needby") == "1"
+    assert rig.get("@cc_needby") == "waiting"
 
 
 def test_without_an_open_ask_the_same_turn_ends_waiting(rig: Rig) -> None:
@@ -140,11 +185,10 @@ def test_the_read_sets_idle_panes_red_without_a_turn_and_the_post_is_made_once(r
     _ask(rig, SESSION)
     _board(rig)
     _posted(rig, "needs")
-    before = len(rig.records())
+    before = _spawns(rig)
     since = rig.get("@cc_since")
     _board(rig)  # the ask is still open: nothing changes, nothing posts again
-    rig.settle()
-    assert len(rig.records()) == before
+    assert _spawns(rig) == before
     assert rig.get("@cc_since") == since
 
 
@@ -200,7 +244,14 @@ def test_an_ask_for_another_session_turns_that_sessions_pane_red_and_posts_under
         ("## Idle\nneeds_sam: no\n", False),
         ("## Idle\nneeds_sam: n/a\n", False),
         ("## Idle\nneeds_sam: -\n", False),
-        ("## Pointer\nneeds_sam: ask pick-a-plan\n", False),
+        ("## Dangling\nneeds_sam: ask pick-a-plan\n", True),
+        ("## Prose\nneeds_sam: ask Sam which plan\n", True),
+        ("## Spelled\nNeeds  -  Sam : pick\n", True),
+        ("## Next line\nneeds_sam:\nSam picks the plan\nstate: x\n", True),
+        ("## Next line after a blank\nneeds_sam:\n\n   Sam picks the plan\n", True),
+        ("## Next line is a field\nneeds_sam:\nstate: waiting\n", False),
+        ("## Next line is a heading\nneeds_sam:\n## Next\nstate: x\n", False),
+        ("## Waiting on Sam\nwaiting_on: Sam's word on the plan\nneeds_sam: none\n", False),
         ('## Hold\nwaiting_on: hold (Sam 2026-11-12, "keep both indexes, wait for RDR-229")\nneeds_sam: none\n', False),
     ],
 )
@@ -245,6 +296,7 @@ def test_the_threads_entry_is_found_by_its_exact_title_never_by_a_prefix(rig: Ri
     """`nx memory get --title` falls back to a unique prefix; an entry for another session must not stand in."""
     _idle(rig)
     _ask(rig)
+    (rig.root / "nx-threads" / SESSION).unlink()  # this session has no entry; another one's title starts with its name
     _thread(rig, SESSION + " extra", "identity: i2\n\n## Pick\nneeds_sam: Sam chooses\n")
     _board(rig)
     assert rig.get("@cc_state") == "waiting"
@@ -309,7 +361,7 @@ def test_a_failed_read_leaves_the_red_on(rig: Rig, failure: str) -> None:
         (rig.root / "nx-ask.json").write_text("{}")
     else:
         _ask(rig)
-        (rig.root / "nx-threads").rmdir()  # `memory list` fails; the ask list alone would clear the cache
+        shutil.rmtree(rig.root / "nx-threads")  # `memory list` fails; the ask list alone would clear the cache
     _board(rig)
     assert _nx_calls(rig, "ask list")[-1] == "ask list --json"
     assert rig.get("@cc_state") == "needs"
@@ -448,12 +500,11 @@ def test_a_stop_on_a_pane_already_red_posts_nothing_new(rig: Rig) -> None:
     _ask(rig, SESSION)
     _board(rig)
     _posted(rig, "needs")
-    count = len(rig.records())
+    count = _spawns(rig)
     rig.put("@cc_state", "needs")  # the pane still shows the red the board gave it
     rig.run("waiting")
-    rig.settle()
     assert rig.get("@cc_state") == "needs"
-    assert len(rig.records()) == count
+    assert _spawns(rig) == count
 
 
 def test_need_by_hand_still_makes_the_turn_end_red_and_no_longer(rig: Rig) -> None:
@@ -492,3 +543,274 @@ def test_the_read_reports_blocked_question_to_the_panes_terminal_and_back(rig: R
     while time.monotonic() < deadline and back not in out.read_bytes():
         time.sleep(0.05)
     assert back in out.read_bytes()
+
+
+# --- the read is re-armed by a Stop ---------------------------------------------------------------
+
+
+@pytest.mark.parametrize("age", [20, 8])
+def test_a_short_turn_that_files_an_ask_is_red_at_its_stop_with_no_other_hook(rig: Rig, age: int) -> None:
+    """The turn start's sweep took the 60 s stamp, so no sweep reads at the Stop: the Stop starts its own read, held to the
+    10 s floor when the last read was younger (age 8 waits 2 s)."""
+    _idle(rig)
+    _ask(rig)
+    rig.run("bg")
+    _ask(rig, SESSION)  # the turn files the ask
+    _arm_kick(rig, age)
+    rig.run("waiting")
+    assert rig.get("@cc_state") == "waiting", "the hook itself did not read the board"
+    _wait_board_end(rig)
+    assert rig.get("@cc_state") == "needs"
+    assert rig.get("@cc_needby") == "waiting"
+    assert _posted(rig, "needs")[5] == SESSION
+
+
+def test_an_answer_inside_the_window_is_seen_at_the_next_stop_with_no_other_hook(rig: Rig) -> None:
+    _idle(rig)
+    _ask(rig, SESSION)
+    _board(rig)
+    assert rig.get("@cc_state") == "needs"
+    rig.run("bg")  # the turn that answers
+    _ask(rig)
+    _arm_kick(rig, 20)
+    rig.run("waiting")
+    assert rig.get("@cc_state") == "needs", "the Stop paints from the cache it has"
+    _wait_board_end(rig)
+    assert rig.get("@cc_state") == "waiting"
+    assert rig.get("@cc_needby") == ""
+
+
+def test_a_stop_starts_one_read_while_one_is_pending(rig: Rig) -> None:
+    """Two Stops inside one wait share a read: the second finds the first's @cc_board_kick."""
+    _idle(rig)
+    _ask(rig)
+    _arm_kick(rig, 20)
+    (rig.root / "nx-hold").touch()
+    rig.run("bg")
+    rig.run("waiting")
+    _wait_for("the read to reach nx", lambda: bool(_nx_calls(rig, "ask list")))
+    assert rig.tmux("show", "-gqv", "@cc_board_kick") == "", "the read cleared its own mark when it started"
+    rig.run("bg")
+    rig.run("waiting")  # a second read now: the first has started, so this Stop's ask would not be missed
+    assert rig.tmux("show", "-gqv", "@cc_board_kick") != ""
+    (rig.root / "nx-hold").unlink()
+    _wait_for("both reads to be done", lambda: len(_nx_calls(rig, "ask list")) >= 2)
+
+
+def test_the_stop_that_starts_a_read_does_not_wait_for_nx(rig: Rig) -> None:
+    _idle(rig)
+    _ask(rig)
+    (rig.root / "nx-hold").touch()
+    _arm_kick(rig, 20)
+    rig.run("bg")
+    rig.run("waiting")
+    assert max(rig.runs) < 10
+    _wait_for("the detached read to reach nx", lambda: bool(_nx_calls(rig, "ask list")))
+    assert rig.tmux("show", "-gqv", "@cc_board_end") == ""
+    (rig.root / "nx-hold").unlink()
+    _wait_board_end(rig)
+
+
+# --- a hold is given back -------------------------------------------------------------------------
+
+
+def test_a_hold_with_no_jobs_is_held_again_when_the_ask_goes(rig: Rig) -> None:
+    _idle(rig)
+    rig.run("bg")
+    rig.run("hold")
+    rig.run("waiting")
+    assert rig.get("@cc_state") == "held" and rig.get("@cc_jobs") == ""
+    _ask(rig, SESSION)
+    _board(rig)
+    assert rig.get("@cc_state") == "needs"
+    assert rig.get("@cc_needby") == "held"
+    _ask(rig)
+    _board(rig)
+    assert rig.get("@cc_state") == "held"
+    assert rig.get("@cc_needby") == ""
+
+
+def test_a_hold_that_ends_its_turn_red_is_given_back_too(rig: Rig) -> None:
+    """The Stop is what resolved red here, not the read: the state it would have had is kept the same way."""
+    _idle(rig)
+    _ask(rig, SESSION)
+    _board(rig)
+    rig.run("bg")
+    rig.run("hold")
+    rig.run("waiting")
+    assert rig.get("@cc_state") == "needs"
+    assert rig.get("@cc_needby") == "held"
+    _ask(rig)
+    _board(rig)
+    assert rig.get("@cc_state") == "held"
+
+
+# --- asks that count ------------------------------------------------------------------------------
+
+
+def test_a_malformed_ask_counts(rig: Rig) -> None:
+    _idle(rig)
+    _ask(rig, extra={"malformed": [{"entry": SESSION, "thread": "t", "id": "q", "question": "?", "reason": "no options"}]})
+    _board(rig)
+    assert rig.get("@cc_state") == "needs"
+
+
+def test_a_pointer_to_an_answered_or_an_open_ask_says_nothing_by_itself(rig: Rig) -> None:
+    _idle(rig)
+    _ask(rig, extra={"answered": [{"entry": SESSION, "id": "pick-a-plan"}, {"entry": OTHER, "id": "elsewhere"}]})
+    _thread(rig, SESSION, "identity: i1\n\n## Pick\nneeds_sam: ask pick-a-plan\n")
+    _board(rig)
+    assert rig.get("@cc_state") == "waiting"
+    _thread(rig, SESSION, "identity: i1\n\n## Pick\nneeds_sam: ask elsewhere\n")  # an id that is another session's
+    _board(rig)
+    assert rig.get("@cc_state") == "needs"
+
+
+def test_the_legacy_group_and_waiting_on_never_turn_a_pane_red(rig: Rig) -> None:
+    _idle(rig)
+    _ask(rig, legacy=[{**HOLD_LEGACY, "needs_sam": "Sam picks the port"}])
+    _thread(rig, SESSION, "identity: i1\n\n## T\nwaiting_on: Sam picks the port\nneeds_sam: none\n")
+    _board(rig)
+    assert rig.get("@cc_state") == "waiting"
+
+
+# --- a partial read never clears red --------------------------------------------------------------
+
+
+def test_a_session_whose_entry_nx_could_not_read_keeps_its_option(rig: Rig) -> None:
+    _idle(rig)
+    _ask(rig, SESSION)
+    _board(rig)
+    assert rig.get("@cc_state") == "needs"
+    _ask(rig, extra={"unreadable": [SESSION]})  # its asks are not listed because its entry did not parse
+    _board(rig)
+    assert rig.get("@cc_state") == "needs"
+    assert rig.tmux("show", "-gqv", _need_key(SESSION)) == "1"
+    _ask(rig, extra={"unreadable": []})  # readable again, and no ask
+    _board(rig)
+    assert rig.get("@cc_state") == "waiting"
+
+
+def test_a_threads_listing_with_no_entries_is_no_answer(rig: Rig) -> None:
+    _idle(rig)
+    _ask(rig, SESSION)
+    _board(rig)
+    _ask(rig)
+    (rig.root / "nx-threads" / SESSION).unlink()  # `nx memory list` now prints "No entries found."
+    _board(rig)
+    assert rig.get("@cc_state") == "needs"
+    assert rig.tmux("show", "-gqv", _need_key(SESSION)) == "1"
+
+
+def test_a_failed_read_writes_one_log_line_without_a_url_or_a_token(rig: Rig) -> None:
+    _idle(rig)
+    (rig.root / "nx-fail").touch()
+    _board(rig)
+    log = rig.root / "acct" / ".config" / "nexus" / "logs" / "session_state_post.log"
+    lines = log.read_text().splitlines()
+    assert len(lines) == 1 and " state=board: nx ask list failed" in lines[0], lines
+    assert "http" not in lines[0].lower() and "token" not in lines[0].lower()
+
+
+# --- who is painted, and when -----------------------------------------------------------------------
+
+
+def test_a_pane_whose_claude_is_gone_is_neither_painted_nor_posted(rig: Rig) -> None:
+    _idle(rig)
+    other = _window(rig)
+    rig.tmux("set", "-p", "-t", other, "@cc_state", "waiting")
+    _reg(rig, other, _dead_pid(), name=OTHER)
+    _ask(rig, OTHER)
+    _board_only(rig)
+    assert _nx_calls(rig, "ask list"), "the read ran"
+    assert rig.tmux("show", "-p", "-t", other, "-qv", "@cc_state") == "waiting"
+    assert _spawns(rig, other) == 0
+
+
+def test_a_hook_that_sets_working_between_the_check_and_the_change_is_not_overwritten(rig: Rig, tmp_path: Path) -> None:
+    """The read looked at the pane (waiting) and a bg hook sets working before the read changes it: the change is one
+    conditional tmux command on the state it looked at, so it does nothing, and nothing is posted for it."""
+    _idle(rig)
+    _ask(rig, SESSION)
+    hold, held = tmp_path / "hold", tmp_path / "held.log"
+    hold.touch()
+    proc = subprocess.Popen(
+        [str(rig.hook), "board-run", rig.pane], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        env={**rig.env, "FAKE_HOLD_STATE": rig.pane, "FAKE_HOLD_FILE": str(hold), "FAKE_HOLD_LOG": str(held)},
+    )
+    rig.tmux("set", "-gu", "@cc_board_at")
+    try:
+        _wait_for("the read to reach the pane", lambda: held.exists())
+        posts = _spawns(rig)
+        rig.run("bg")
+        assert rig.get("@cc_state") == "working"
+    finally:
+        hold.unlink()
+        proc.wait(timeout=60)
+    assert rig.get("@cc_state") == "working"
+    assert rig.get("@cc_needby") == ""
+    assert _spawns(rig) == posts + 1, "only the bg hook's own post (working)"
+
+
+# --- the read's own conditions ----------------------------------------------------------------------
+
+
+def test_an_account_that_did_not_opt_in_has_no_board_read(rig: Rig) -> None:
+    _idle(rig)
+    _ask(rig, SESSION)
+    (rig.root / "acct" / ".config" / "nexus" / "conexus.json").write_text('{"version": 1, "session_state_post": false}\n')
+    _board(rig)
+    assert _nx_calls(rig) == []
+    assert rig.get("@cc_state") == "waiting"
+    assert rig.tmux("show", "-gqv", "@cc_board_off") == "1"
+    # A Stop then starts no read (the mark says so), and the account opting in again brings it back with the next sweep.
+    (rig.root / "acct" / ".config" / "nexus" / "conexus.json").write_text('{"version": 1, "session_state_post": true}\n')
+    _board(rig)
+    assert rig.tmux("show", "-gqv", "@cc_board_off") == ""
+    assert rig.get("@cc_state") == "needs"
+
+
+def test_a_stop_for_an_account_that_did_not_opt_in_ends_in_a_read_that_does_nothing(rig: Rig) -> None:
+    _idle(rig)
+    _ask(rig, SESSION)
+    (rig.root / "acct" / ".config" / "nexus" / "conexus.json").write_text('{"version": 1, "session_state_post": false}\n')
+    _arm_kick(rig, 20)
+    rig.run("bg")
+    rig.run("waiting")
+    _wait_board_end(rig)
+    assert _nx_calls(rig) == []
+    assert rig.tmux("show", "-gqv", "@cc_board_off") == "1"
+
+
+def test_nx_runs_from_the_accounts_home_not_the_hooks_directory(rig: Rig) -> None:
+    _idle(rig)
+    _ask(rig, SESSION)
+    elsewhere = rig.root / "a-repository"
+    elsewhere.mkdir()
+    subprocess.run([str(rig.hook), "sweep-run", rig.pane], env=rig.env, cwd=elsewhere, stdin=subprocess.DEVNULL,
+                   capture_output=True, timeout=60, check=True)
+    cwds = (rig.root / "nx.cwd").read_text().split("\n")[:-1]
+    assert cwds and {os.path.realpath(c) for c in cwds} == {os.path.realpath(pwd.getpwuid(os.getuid()).pw_dir)}
+
+
+def test_a_read_that_finds_another_in_flight_leaves_it_one_more_pass(rig: Rig) -> None:
+    """The holder's calls are held; a second read that is due finds the lock, makes no call, and asks for another pass."""
+    _idle(rig)
+    _ask(rig, SESSION)
+    (rig.root / "nx-hold").touch()
+    first = subprocess.Popen([str(rig.hook), "board-run", rig.pane], env=rig.env, stdin=subprocess.DEVNULL,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    rig.tmux("set", "-gu", "@cc_board_at")
+    try:
+        _wait_for("the first read to reach nx", lambda: bool(_nx_calls(rig, "ask list")))
+        assert rig.tmux("show", "-gqv", "@cc_board_lock") != ""
+        rig.tmux("set", "-g", "@cc_board_at", str(int(time.time()) - 100))
+        calls = len(_nx_calls(rig))
+        _board(rig, due=False)
+        assert len(_nx_calls(rig)) == calls, "an overlapping read made a call"
+        assert rig.tmux("show", "-gqv", "@cc_board_again") == "1"
+    finally:
+        (rig.root / "nx-hold").unlink()
+        first.wait(timeout=60)
+    assert len(_nx_calls(rig, "ask list")) == 2, "the holder read once more when it was done"
+    assert rig.tmux("show", "-gqv", "@cc_board_lock") == "" and rig.tmux("show", "-gqv", "@cc_board_again") == ""
