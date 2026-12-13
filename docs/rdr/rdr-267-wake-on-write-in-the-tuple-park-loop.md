@@ -453,7 +453,13 @@ measure it.
 
 ### Contradiction Check
 
-To be completed at gate.
+This RDR changes one stated behaviour of RDR-205, the one-second timer in
+Wake, and says so in Relationship to Prior RDRs; Phase 1 Step 5 amends that
+text. It also brings the code back to a sentence of Wake that the code does
+not meet today ("On shutdown every waiter is signalled", Gap 4). The safety
+interval, the 250 ms re-check and the per-wait-kind due sources are stated
+once, in Technical Design; the Test Plan and the Implementation Plan refer
+to them without restating other values.
 
 ### Assumption Verification
 
