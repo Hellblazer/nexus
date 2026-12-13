@@ -2,12 +2,12 @@
 title: "Wake on write in the tuple park loop: a parked wait queries only the subspaces that signalled"
 id: RDR-267
 type: Architecture
-status: draft
+status: accepted
 priority: medium
 author: Hal Hildebrand
 reviewed-by: self
 created: 2026-12-13
-accepted_date:
+accepted_date: 2026-12-13
 related_issues: [RDR-205]
 ---
 
@@ -704,3 +704,4 @@ caps rise without the database cost rising with them.
 - 2026-12-13: draft (wren), from the scaling analysis and the engine census.
 - 2026-12-13: Gate round 1 — BLOCKED (1 Critical, 4 Significant, 1 ship-blocker(s)); blob `e4af06b2a0ef`; critique `nexus_rdr/267-gate-critique-2026-12-13-r1`.
 - 2026-12-13: Gate round 2 — PASSED (0 Critical, 5 Significant, 0 ship-blocker(s)); blob `b28e95a8decd`; critique `nexus_rdr/267-gate-critique-2026-12-13-r2`.
+- 2026-12-13: After the round 2 pass, on Sam's choices (ask rdr267-fix-list option 1, then in session "Fix five, then accept"): the five round 2 Significants and the fix-check defects fixed; fix checks `nexus_rdr/267-fix-check-15c9f534e873` and `nexus_rdr/267-fix-check-9db241086392`, both PASS 3/3; accepted by Sam.
