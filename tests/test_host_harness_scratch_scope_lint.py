@@ -109,7 +109,7 @@ import pytest
 
 from tests import _count_report as count
 
-pytestmark = pytest.mark.lint
+pytestmark = [pytest.mark.lint, pytest.mark.class_a]
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 

@@ -332,7 +332,7 @@ from tests._collection_name_census_notes import BYPASS as _BYPASS_NOTE
 from tests._collection_name_census_notes import LABEL_TYPED
 from tests._lint_line_anchor import resolve_anchor, resolve_ledger
 
-pytestmark = pytest.mark.lint
+pytestmark = [pytest.mark.lint, pytest.mark.class_a]
 
 REPO_ROOT = _scan.REPO_ROOT
 SRC = _scan.SRC

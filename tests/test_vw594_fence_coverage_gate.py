@@ -59,9 +59,9 @@ from dataclasses import dataclass
 
 import pytest
 
-# A repo-structure census in the default loop: scripts/meta_tests.py runs it before a push
-# when the diff reaches what it scans.
-pytestmark = pytest.mark.census
+# A class-A check in report mode (RDR-258 Phase 1 step 7, batch 3, nexus-2jomg.2): it leaves the default loop and the blocking
+# test-lint job and runs in the advisory test-class-a-report job.
+pytestmark = [pytest.mark.lint, pytest.mark.class_a]
 
 REPO_ROOT = pathlib.Path(__file__).parent.parent
 SRC_ROOT = REPO_ROOT / "src" / "nexus"

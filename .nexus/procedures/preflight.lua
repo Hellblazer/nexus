@@ -589,8 +589,10 @@ local TRIPWIRES = {
       return any(names, "^src/nexus/.*%.py$")
     end,
     step = step("the vw594 fence coverage gate (an edit to an anchored line reds it; repoint the anchor,"
-      .. " and keep the mutation deleting the same stamp)",
-      gated(PYTEST .. " tests/test_vw594_fence_coverage_gate.py"), false),
+      .. " and keep the mutation deleting the same stamp; report only: class A, CI lists it and does not fail develop)",
+      reported(gated(PYTEST .. " " .. NOT_SLOW .. " tests/test_vw594_fence_coverage_gate.py"),
+        "preflight: the vw594 fence coverage gate is class A, report only (RDR-258 Phase 1): the red above is listed, not refused"),
+      false),
   },
   {
     -- The wire-ledger check scans COMMITS, so it runs
