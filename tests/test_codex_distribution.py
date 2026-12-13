@@ -11,6 +11,7 @@ from pathlib import Path
 import re
 import runpy
 import shlex
+import shutil
 import subprocess
 import sys
 import tomllib
@@ -57,6 +58,11 @@ def test_build_resolves_tagged_self_contained_plugins(tmp_path: Path) -> None:
             assert spec["$schema"] == "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json"
             source_servers = json.loads((ROOT / plugin["name"] / ".mcp.json").read_text())
             assert spec["mcpServers"].keys() == source_servers.keys()
+            for config in spec["mcpServers"].values():
+                for arg in [config.get("command", ""), *config.get("args", [])]:
+                    if "${PLUGIN_ROOT}" in arg:
+                        target = Path(arg.replace("${PLUGIN_ROOT}", str(package))).resolve()
+                        assert target.is_relative_to(package) and target.exists(), arg
             servers.update(spec["mcpServers"])
     assert references and used_servers
     assert used_servers <= {name.replace("-", "_") for name in servers}
@@ -82,11 +88,15 @@ def test_launcher_uses_an_isolated_session_and_preserves_project(tmp_path: Path,
         monkeypatch.setenv(name, value)
     monkeypatch.setenv("NX_MCP_HOST", "")  # record the old state even when the key was absent
     launched = []
-    monkeypatch.setattr(os, "execvp", lambda cmd, args: launched.append((cmd, args)))
+    server_path = str(tmp_path / "bin" / "nx-mcp")
+    monkeypatch.setattr(shutil, "which", lambda name, **kwargs: server_path)
+    monkeypatch.setattr(subprocess, "check_output", lambda *args, **kwargs: "nx, version 8.8.0\n")
+    monkeypatch.setattr(os, "execv", lambda cmd, args: launched.append((cmd, args)))
+    monkeypatch.setattr(os, "execvp", lambda *args: pytest.fail("used an unchecked program"))
 
     def start() -> str:
         runpy.run_path(launcher, run_name="__main__")
-        assert launched.pop() == ("nx-mcp", ["nx-mcp"])
+        assert launched.pop() == (server_path, [server_path])
         assert "NX_T1_SESSION" not in os.environ and "NX_T1_SESSION_ID" not in os.environ
         assert os.environ["NX_MCP_HOST"] == "codex" and Path.cwd() == tmp_path.resolve()
         return str(uuid.UUID(os.environ["NX_SESSION_ID"]))
@@ -104,3 +114,27 @@ def test_codex_prose_setup_uses_nexus_and_t2_without_claude_permissions(tmp_path
     for reachable in (True, False):
         report = brief["setup_report"](shlex.quote(sys.executable), {"reachable": reachable}, status)
         assert report["ready"] is reachable and "allow_rules" not in report
+
+
+def test_packaged_sequential_thinking_advertises_its_tool_over_stdio(tmp_path: Path) -> None:
+    package = ROOT / "codex/conexus"
+    server = json.loads((package / "mcp.json").read_text())["mcpServers"]["sequential-thinking"]
+    script = server["args"][-1].replace("${PLUGIN_ROOT}", str(package))
+    request = {"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}}
+    response = subprocess.run(
+        [sys.executable, "-I", "-B", script], input=json.dumps(request) + "\n", cwd=tmp_path,
+        capture_output=True, text=True, timeout=10,
+    )
+    assert response.returncode == 0, response.stderr
+    message = json.loads(response.stdout)
+    assert message["id"] == 1 and [tool["name"] for tool in message["result"]["tools"]] == ["sequentialthinking"]
+
+
+@pytest.mark.parametrize("reported", ["nx, version 8.7.1", "unknown"])
+def test_launcher_refuses_a_wheel_without_host_identities(monkeypatch, tmp_path, reported) -> None:
+    monkeypatch.setattr(shutil, "which", lambda name, **kwargs: str(tmp_path / "nx-mcp"))
+    monkeypatch.setattr(subprocess, "check_output", lambda *args, **kwargs: reported)
+    monkeypatch.setattr(os, "execv", lambda *args: pytest.fail("started an incompatible server"))
+    monkeypatch.setattr(os, "execvp", lambda *args: pytest.fail("started an incompatible server"))
+    with pytest.raises(SystemExit, match="upgrade"):
+        runpy.run_path(str(ROOT / "codex/conexus/launch/codex_session.py"), run_name="__main__")

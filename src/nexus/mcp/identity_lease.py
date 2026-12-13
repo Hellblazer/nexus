@@ -73,7 +73,7 @@ WAKE_JUMP_S: float = HEARTBEAT_S
 WAKE_GAP_S: float = 3 * HEARTBEAT_S
 #: The one log line for a token that cannot be refreshed any more (engine 0.1.198: a refresh or fork needs a live token).
 #: Refreshing stops until a SessionStart bind writes a fresh token into the file.
-TOKEN_LAPSED_NOTICE = "the identity token expired while the session slept; it rebinds on the next start"
+TOKEN_LAPSED_NOTICE = "identity expired during sleep. Reconnect a standalone MCP server or restart the host session."
 
 
 @dataclass(frozen=True)

@@ -136,6 +136,9 @@ def build(output: Path) -> None:
             ["git", "ls-files", "-z", "--", "skills", "commands", "agents", "resources", "mcp", "registry.yaml"],
             cwd=base, text=True,
         )
+        if name == "conexus":
+            files += subprocess.check_output(
+                ["git", "ls-files", "--error-unmatch", "-z", "--", "launch/_stdio_loop.py"], cwd=base, text=True)
         for rel in filter(None, files.split("\0")):
             path = base / rel
             if path.is_symlink() or not path.is_file():

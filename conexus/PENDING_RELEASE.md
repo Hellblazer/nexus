@@ -69,6 +69,7 @@ ONE PATH PER BULLET, on the bullet's FIRST line.
 - `codex/conexus-prose-edit/skills/prose-edit/scripts/memory.py`: nexus-hxa24
 - `codex/conexus-prose-edit/skills/prose-edit/scripts/review.py`: nexus-hxa24
 - `codex/conexus-prose-edit/skills/prose-edit/scripts/suggest.py`: nexus-hxa24
+- `codex/conexus/launch/_stdio_loop.py`: nexus-hxa24
 - `codex/conexus/launch/codex_session.py`: nexus-hxa24
 - `codex/conexus/mcp.json`: nexus-hxa24
 - `codex/conexus/mcp/sequential_thinking.py`: nexus-hxa24

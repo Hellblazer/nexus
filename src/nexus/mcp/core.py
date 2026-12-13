@@ -130,6 +130,7 @@ from nexus.ttl import parse_ttl
 from nexus.tuple_directory import (
     DirectoryResolutionError,
     check_from_address_is_own,
+    default_reply_from,
     no_session_id_message,
     resolve_default_sender,
     resolve_env_session_id,
@@ -9373,23 +9374,7 @@ _REPLY_FIELDS: frozenset[str] = frozenset(ReplySpec.__dataclass_fields__)
 
 
 def _default_reply_from(reply: dict[str, Any] | None) -> dict[str, Any] | None:
-    """A mailbox reply whose dims omit ``from`` is sent as this sender
-    (nexus-g2ckl): the same address ``mailbox_send`` defaults to (the bound
-    identity, else the session the engine stamps the reply with), so a
-    genuine reply reads unlabelled. Returns a copy; any other reply, or no resolvable session,
-    passes through untouched and the engine judges it as before."""
-    if not isinstance(reply, dict) or not str(reply.get("subspace", "")).startswith("mailbox/"):
-        return reply
-    dims = reply.get("dims")
-    if dims is not None and not isinstance(dims, dict):
-        return reply
-    if dims and dims.get("from"):
-        return reply
-    try:
-        own = resolve_default_sender()
-    except DirectoryResolutionError:
-        return reply
-    return {**reply, "dims": {**(dims or {}), "from": own}}
+    return default_reply_from(reply, resolve_default_sender)
 
 
 def _reply_spec_from_tool_arg(reply: dict[str, Any] | None) -> ReplySpec | None:
@@ -9438,7 +9423,7 @@ def tuple_ack(
             "\"dims\": {\"kind\": \"ack\"}, \"body\": \"...\"}. Fields: subspace "
             "and keys (required), dims/body/ttl_seconds (optional). No nonce — "
             "the engine sets it to the request's tuple id. A mailbox reply with no "
-            "dims.from is sent as this session's own id."
+            "dims.from uses the bound identity when available. Standalone hosts require it."
         ),
     )] = None,
 ) -> str:

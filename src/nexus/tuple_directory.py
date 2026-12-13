@@ -454,3 +454,21 @@ def resolve_default_sender(*, state_dir: Path | None = None, claude_pid: int | N
     except Exception:  # noqa: BLE001 -- an unreadable token file or an unreachable index is no identity
         identity = ""
     return identity or resolve_default_from(state_dir=sd, claude_pid=pid)
+
+
+def default_reply_from(reply: dict[str, Any] | None, sender: Callable[[], str]) -> dict[str, Any] | None:
+    """Use the bound sender for mailbox replies. Unbound legacy clients may omit it."""
+    if not isinstance(reply, dict) or not str(reply.get("subspace", "")).startswith("mailbox/"):
+        return reply
+    dims = reply.get("dims")
+    if dims is not None and not isinstance(dims, dict):
+        return reply
+    if dims and dims.get("from"):
+        return reply
+    try:
+        own = sender()
+    except DirectoryResolutionError:
+        if os.environ.get("NX_MCP_HOST", "").strip():
+            raise
+        return reply
+    return {**reply, "dims": {**(dims or {}), "from": own}}

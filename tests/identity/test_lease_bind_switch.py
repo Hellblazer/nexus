@@ -9,7 +9,7 @@ import pytest
 
 from nexus import tuple_directory
 from nexus.identity import token_header
-from nexus.mcp import identity_lease
+from nexus.mcp import core, identity_lease
 
 
 @pytest.fixture
@@ -74,3 +74,10 @@ def test_standalone_mail_waits_for_a_reply_address(probe, monkeypatch) -> None:
     with pytest.raises(tuple_directory.DirectoryResolutionError):
         tuple_directory.check_from_address_is_own("i12")
     assert probe == []
+
+
+def test_standalone_ack_waits_for_a_bound_reply_address(monkeypatch) -> None:
+    monkeypatch.setenv("NX_MCP_HOST", "example")
+    monkeypatch.delenv("NX_IDENTITY_TOKEN", raising=False)
+    with pytest.raises(tuple_directory.DirectoryResolutionError, match="tuple_subscriptions"):
+        core._default_reply_from({"subspace": "mailbox/i37", "keys": {"to": "i37"}})

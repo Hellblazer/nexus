@@ -8,8 +8,11 @@ import threading
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 from nexus.identity.bind_client import IdentityApiError, IdentityUnavailableError
 from nexus.identity.token_file import TokenFile, read_token_file, token_path, write_token_file
+from nexus.mcp import identity_lease
 from nexus.mcp.identity_lease import HEARTBEAT_S, STARTUP_POLL_S, STARTUP_WINDOW_S, IdentityLease, ProcessSession
 from tests.identity.fakes import FakeProcesses
 
@@ -306,10 +309,16 @@ def test_the_swap_never_regresses_the_session_id_the_hook_wrote(tmp_path: Path) 
     assert read_token_file(path).session_id == "branch"
 
 
-def test_process_lease_refreshes_in_memory_then_stops_on_expiry(tmp_path: Path) -> None:
+@pytest.mark.parametrize("loss", ["expiry", "lapse", "superseded"])
+def test_process_lease_refreshes_in_memory_then_stops_on_expiry(tmp_path: Path, loss: str) -> None:
     class Engine(_Engine):
         def create_ephemeral(self, **kwargs: Any) -> dict:
             return self.bind("i10", "create", 1)
+
+        def bind(self, identity: str, event: str, generation: int, evidence: Any = None, **kwargs: Any) -> dict:
+            if loss == "lapse" and event == "refresh" and len(self.calls) > 4:
+                raise IdentityApiError(403, "identity_token_required", "expired", {})
+            return super().bind(identity, event, generation, **kwargs)
 
     engine = Engine()
     now = [1000.0]
@@ -317,14 +326,37 @@ def test_process_lease_refreshes_in_memory_then_stops_on_expiry(tmp_path: Path) 
                            host="local", pid=100, started_at=100_000, proc_start=T0)
     lease = IdentityLease(client_factory=lambda: engine, config_dir=tmp_path,
                           process_session=facts, clock=lambda: now[0])
-    assert lease.tick().pending_bound
-    assert lease.token_path() is None and lease.process_record().token == "tok-1"
-    now[0] += 2400
-    assert lease.tick().refreshed
-    assert lease.process_record().token == "tok-4"
-    now[0] += 4000
-    lease.tick()
-    now[0] += 60
-    lease.tick()
-    assert not lease.bound and lease.process_record() is None
-    assert [event for event, _ in engine.calls] == ["create", "renew", "renew", "refresh"]
+    got: list[str | None] = []
+    identity_lease.add_identity_listener(got.append)
+    try:
+        assert lease.tick().pending_bound
+        assert lease.token_path() is None and lease.process_record().token == "tok-1"
+        now[0] += 2400
+        assert lease.tick().refreshed
+        assert lease.process_record().token == "tok-4"
+        if loss == "superseded":
+            engine.refuse_renew = IdentityApiError(409, "generation_superseded", "replaced", {})
+        now[0] += 4000 if loss == "expiry" else 2400
+        lease.tick()
+        count = len(engine.calls)
+        now[0] += 60
+        lease.tick()
+        assert not lease.bound and lease.process_record() is None
+        assert got == ["i10", None]
+        assert len(engine.calls) == count == (4 if loss == "expiry" else 5)
+    finally:
+        identity_lease.remove_identity_listener(got.append)
+
+
+def test_late_listener_does_not_advertise_a_superseded_claude_lease(tmp_path: Path, monkeypatch) -> None:
+    lease, engine, _ = _setup(tmp_path, [1000.0])
+    _file(tmp_path, "old", 4000.0)
+    engine.refuse_renew = IdentityApiError(409, "generation_superseded", "replaced", {})
+    assert lease.tick().superseded
+    monkeypatch.setattr(identity_lease, "_LEASE", lease)
+    got: list[str | None] = []
+    identity_lease.add_identity_listener(got.append)
+    try:
+        assert not got
+    finally:
+        identity_lease.remove_identity_listener(got.append)

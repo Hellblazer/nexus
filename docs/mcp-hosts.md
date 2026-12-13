@@ -100,7 +100,8 @@ and ends it at clean shutdown. A reconnect can change the reply address.
 Only the server process holds the lease in memory. If its credentials
 expire during sleep, reconnect and check the new address before sending.
 While binding is pending or expired, `mailbox_send` returns an error.
-Only the bound identity can be used as a sender override.
+Use only the bound identity as a sender override for `mailbox_send`.
+A `tuple_ack` mailbox reply with no sender also requires a bound identity.
 The host label is for display only. No existing seat is claimed. Set
 `NX_IDENTITY_BIND=0` to disable binding.
 
