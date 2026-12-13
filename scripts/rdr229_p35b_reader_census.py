@@ -38,6 +38,13 @@ THE BASELINE. The committed file is P3.5b's surface: the readers as they stand b
 P3.5b's redefinitions included, and prints that census to stdout; tests/test_rdr229_p35b_reader_census.py checks it:
 after P3.5b a form A object reads no name column but the registry's label, so P4.1's drop meets none of them.
 
+THE DROP MOVE'S ON_COMPLETE (nexus-p2m1x.35). --live also reads service/src/main/resources/db/rdr229/p41-drop-on-complete.sql, the plain SQL text the
+drop move runs when it completes, as a definer: its CREATE OR REPLACE replaces the last definition of a function or view and its DROP FUNCTION and
+DROP TRIGGER remove them. Its place in the order is just before vectors-095-rdr229-p41-step5-name-lookup-functions.xml, which is CONTINUE-gated on the
+move having completed and rewrites 20 of the on_complete's objects after it (a tree with no such include reads the on_complete last). The committed
+baseline does not read it. Function identity here is the name; the on_complete is therefore checked by signature (a CREATE OR REPLACE must match a
+signature an earlier definer gave, and a DROP must name the one signature the name has), and --live refuses the tree when it does not.
+
 Usage: rdr229_p35b_reader_census.py <tree-root> [--write] [--check] [--live]
   default: print totals; --write rewrites service/src/test/resources/rdr229/p35b-reader-census.tsv;
   --check exits 1 when the committed file differs from a fresh run; --live prints the whole-tree census, writes nothing.
@@ -320,12 +327,73 @@ def stmt_end(text, start):
 
 
 # RDR-229 P4.1 step 2's on_complete (nexus-p2m1x.35): the plain SQL text MoveSql.runOnComplete runs when the drop move completes. It is a definer
-# like a changelog and runs AFTER every changelog (the move completes once the changesets before it have run): it replaces 44 survivor bodies and
-# the two form-B views in their final form, and drops seven trigger functions with their triggers. --live reads it, in that place in the order;
-# the committed baseline is the surface before P3.5b and does not. Sam's ruling of 2026-12-13 (ask rdr229-p35b-pin-target, option 1).
+# like a changelog: it replaces 44 survivor bodies and the two form-B views in their final form, and drops seven trigger functions with their triggers.
+# It is NOT the last definer. vectors-095-rdr229-p41-step5-name-lookup-functions.xml is CONTINUE-gated on the move having completed (its header,
+# "WHEN IT RUNS": its bodies are always written AFTER the on_complete) and redefines 20 of the same objects, so the on_complete sits just before that
+# include in the order. --live reads it there; the committed baseline is the surface before P3.5b and does not. Sam's ruling of 2026-12-13
+# (ask rdr229-p35b-pin-target, option 1).
 ON_COMPLETE = "db/rdr229/p41-drop-on-complete.sql"
+AFTER_ON_COMPLETE = "db/changelog/vectors-095-rdr229-p41-step5-name-lookup-functions.xml"
+
+
+def with_on_complete(includes):
+    """The include order with the on_complete in its place: before the changeset gated on the move having completed, else last."""
+    if AFTER_ON_COMPLETE in includes:
+        i = includes.index(AFTER_ON_COMPLETE)
+        return includes[:i] + [ON_COMPLETE] + includes[i:]
+    return includes + [ON_COMPLETE]
+
+
+TYPE_ALIASES = {"int": "integer", "int4": "integer", "int8": "bigint", "int2": "smallint", "bool": "boolean", "float8": "double precision",
+                "float4": "real", "varchar": "character varying", "timestamptz": "timestamp with time zone"}
+
+
+def arg_types(text, open_at):
+    """Normalized argument types of the parenthesized list opening at open_at, or None when it does not close. A CREATE's list has argument names
+    (p_collection text, dim integer DEFAULT 1) and a DROP's may not (text, integer): the name is the first word of a multi-word argument, a mode
+    (IN, INOUT, VARIADIC) goes first, an OUT argument is no part of the signature, a DEFAULT clause is no part of the type."""
+    depth, i, parts, cur = 0, open_at, [], []
+    while i < len(text):
+        c = text[i]
+        if c == "(":
+            depth += 1
+            if depth > 1:
+                cur.append(c)
+        elif c == ")":
+            depth -= 1
+            if depth == 0:
+                parts.append("".join(cur))
+                break
+            cur.append(c)
+        elif c == "," and depth == 1:
+            parts.append("".join(cur))
+            cur = []
+        else:
+            cur.append(c)
+        i += 1
+    else:
+        return None
+    out = []
+    for a in parts:
+        words = re.sub(r"\s+DEFAULT\b.*$|\s*=.*$", "", " ".join(a.split()), flags=re.I | re.S).split(" ")
+        words = [w for w in words if w]
+        if not words:
+            continue
+        mode = words[0].lower() if words[0].lower() in ("in", "out", "inout", "variadic") else ""
+        if mode:
+            words = words[1:]
+        if mode == "out" or not words:
+            continue
+        if len(words) > 1 and not re.match(r"(?i)(double precision|character varying|bit varying|timestamp with|timestamp without|time with|time without)\b", " ".join(words)):
+            words = words[1:]  # the argument's name
+        base, dims = re.match(r"(.*?)((?:\[\d*\])*)$", " ".join(words).lower()).groups()
+        out.append(TYPE_ALIASES.get(base, base) + dims)
+    return tuple(out)
+
+
+signatures = collections.defaultdict(set)  # nexus.<name> -> the signatures live so far (--live only, for the on_complete's guard)
 live = {}  # key -> (kind, object, file, create_line, body_line, body)
-for inc in includes + ([] if BASELINE else [ON_COMPLETE]):
+for inc in (includes if BASELINE else with_on_complete(includes)):
     own = BASELINE and inc in P35B_OWN
     p = RES / inc
     if not p.exists():
@@ -365,6 +433,21 @@ for inc in includes + ([] if BASELINE else [ON_COMPLETE]):
     for pos, what, key, mm in sorted(ev, key=lambda e: e[0]):
         if own and key in live:
             continue  # a P3.5b redefinition of an object the baseline already holds: that object is what P3.5b disposes
+        if key[0] == "function" and not BASELINE:
+            fname_, known = mm.group(1).lower(), signatures[mm.group(1).lower()]
+            if what == "def":
+                sig = arg_types(text, mm.end() - 1)
+                if inc == ON_COMPLETE and sig not in known:
+                    raise SystemExit(f"{inc}: CREATE OR REPLACE {fname_}{sig} matches no signature an earlier definer gave ({sorted(known)}): "
+                                     "PG creates an overload there, and this census keys a function by name")
+                known.add(sig)
+            else:
+                m2 = re.match(r"\s*\(", text[mm.end():])
+                sig = arg_types(text, mm.end() + m2.end() - 1) if m2 else None
+                if inc == ON_COMPLETE and (sig is None and len(known) != 1 or sig is not None and sig not in known or len(known) > 1):
+                    raise SystemExit(f"{inc}: DROP FUNCTION {fname_}{'' if sig is None else sig} names no single existing overload "
+                                     f"(signatures so far: {sorted(known)}): a DROP here removes the function by name, siblings included")
+                known.discard(sig) if sig is not None else known.clear()
         if what == "drop":
             live.pop(key, None)
             continue

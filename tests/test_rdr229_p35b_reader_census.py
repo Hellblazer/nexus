@@ -11,6 +11,7 @@ object set against pg_catalog of a migrated database, which catches an object th
 """
 from __future__ import annotations
 
+import collections
 import re
 import subprocess
 import sys
@@ -282,51 +283,62 @@ def test_a_both_or_id_disposition_names_an_object_p35b_redefines():
 # three D8 taxonomy_ann_query text ones); the scanner honours a DROP by name.
 # That pin carried a note that P4.1 lowers it to 0. It could not reach 0, for two reasons the scanner had: it read changelogs only, never
 # db/rdr229/p41-drop-on-complete.sql (which replaces 44 survivor bodies and the two form-B views and drops seven functions when the drop move
-# completes), and it counted the ~40 dispositions rows that read the registry label catalog_collections.name, a column that stays by design.
+# completes), and it counted the ~40 dispositions rows that read the registry label catalog_collections.name, a column that stays.
 #
 # Re-measured 2026-12-13, Sam's ruling on ask rdr229-p35b-pin-target, option 1 ("count the on_complete as a definer, split the label reads into
 # their own line, and pin each part at its measured value"); owner tamsin, bead nexus-p2m1x.35. The scanner now reads the on_complete as a definer
-# after every changelog (--live only), and the pin is three lines, each counting objects (kind, name) with at least one row of its part:
+# (--live only) just before vectors-095-rdr229-p41-step5-name-lookup-functions.xml, which is gated on the drop move having completed and rewrites 20
+# of the on_complete's objects after it. The pin is three lines, each over objects (kind, name) with at least one row of its part:
 #   92 -> 74 objects in all; the parts overlap (an object can read the label and a metadata key), so they do not sum to the total.
-#   * a dropped or kept NAME COLUMN (collection, physical_collection, source_collection, target_collection, superseded_by): 33 -> 3.
-#     The three left are not reads of a dropped column, each checked against its body in the on_complete (see _NOT_READS). No real reader of a
-#     dropped column remains.
-#   * the REGISTRY LABEL (catalog_collections.name, which stays): 84 -> 73. The 7 functions the on_complete drops and the survivors it
-#     rewrites to a clean body leave this line too; what is left reads the label by design (the dispositions' label-kept rows).
-#   * a LABEL KEY of a jsonb column (metadata.origin_collection, the quarantine origin: the R1 reaper rows disposed label-kept): 8 -> 8. The key
-#     is data in chunks.metadata, not a column, so the drop does not touch it.
-_LIVE_NAME_COLUMN_READERS_PIN = 3
+#   * a NAME COLUMN (collection, physical_collection, source_collection, target_collection, superseded_by): 33 -> 3 objects. The three left are
+#     not reads of a dropped column; each of their 6 rows is pinned by (object, column, row count) in _NOT_READS, so a real read added to one of them
+#     is a different count. No real reader of a dropped column remains.
+#   * the REGISTRY LABEL (catalog_collections.name, which stays): 84 -> 73 objects, a count. The 7 functions the on_complete drops and the survivors it
+#     rewrites to a clean body leave this line. Of the 73 as measured: 14 have a label-kept dispositions row, 9 a both or id row, and 50 have no
+#     dispositions row for the label (the *_by_id twins, taxonomy_*, chunk_sensitive*, the two views); nothing here enforces that split.
+#   * a LABEL KEY of a jsonb column (metadata.origin_collection, the quarantine origin: the R1 reaper rows disposed label-kept): 8 -> 8 objects,
+#     pinned by name in _LIVE_LABEL_KEY_READERS. The key is data in chunks.metadata, not a column, so the drop does not touch it.
 _LIVE_LABEL_READERS_PIN = 73
-_LIVE_LABEL_KEY_READERS_PIN = 8
-#: The three objects of the name-column line, none a read of a dropped column:
-#: catalog_reconcile_commit  r.physical_collection / w.physical_collection of the staging table nexus.catalog_reconcile_rows and its temp table
-#:                           _rc_w (catalog_documents.physical_collection is dropped at step 4; these columns are the staging table's own and stay);
+_LIVE_LABEL_KEY_READERS = frozenset({
+    ("function", "nexus.gc_expire_quarantine"), ("function", "nexus.gc_expire_quarantine_bounded"),
+    ("function", "nexus.gc_restore_rereferenced"), ("function", "nexus.gc_restore_rereferenced_bounded"),
+    ("function", "nexus.quarantine_reattach_plan"), ("function", "nexus.quarantine_restore_chunks"),
+    ("function", "nexus.reaper_expire_client_quarantine"), ("function", "nexus.reaper_expire_quarantine")})
+#: The name-column rows that are left, as (kind, object, column) -> row count. None is a read of a dropped column:
+#: catalog_reconcile_commit  r.physical_collection / w.physical_collection of the staging table nexus.catalog_reconcile_rows and its temp table _rc_w
+#:                           (catalog_documents.physical_collection is dropped at step 4; these columns are the staging table's own and stay), at
+#:                           vectors-095-rdr229-p41-step5-name-lookup-functions.xml:605, :716, :825 and :910;
 #: topics_recount_doc_count  `collection := r.collection` copies a column of topics_doc_count_drift's result row (the registry label by id) into the
-#:                           function's own OUT parameter;
-#: collection_vector_stats   `collection` in the outer SELECT is the subquery's `r.name AS collection` output column.
-_NOT_READS = frozenset({("function", "nexus.catalog_reconcile_commit"), ("function", "nexus.topics_recount_doc_count"),
-                        ("view", "nexus.collection_vector_stats")})
+#:                           function's own OUT parameter (p41-drop-on-complete.sql:5576; vectors-095 does not redefine it);
+#: collection_vector_stats   `collection` in the outer SELECT is the subquery's `r.name AS collection` output column (p41-drop-on-complete.sql:5612).
+_NOT_READS = {("function", "nexus.catalog_reconcile_commit", "physical_collection"): 4,
+              ("function", "nexus.topics_recount_doc_count", "collection"): 1,
+              ("view", "nexus.collection_vector_stats", "collection"): 1}
 
 
-def _live_parts(live: list[list[str]]) -> tuple[set[tuple[str, str]], set[tuple[str, str]], set[tuple[str, str]]]:
-    """(name-column readers, registry-label readers, label-key readers) of the live rows, each a set of (kind, object)."""
-    column = {(r[0], r[1]) for r in live if r[4] != "catalog_collections.name" and not r[4].startswith("metadata.")}
+def _live_parts(live: list[list[str]]) -> tuple[collections.Counter, set[tuple[str, str]], set[tuple[str, str]]]:
+    """(name-column rows per (kind, object, column), registry-label readers, label-key readers) of the live rows."""
+    column = collections.Counter((r[0], r[1], r[4]) for r in live
+                                 if r[4] != "catalog_collections.name" and not r[4].startswith("metadata."))
     label = {(r[0], r[1]) for r in live if r[4] == "catalog_collections.name"}
     key = {(r[0], r[1]) for r in live if r[4].startswith("metadata.")}
     return column, label, key
 
 
 def test_the_live_name_readers_are_pinned_part_by_part():
-    live = _live_rows()
-    column, label, key = _live_parts(live)
-    assert len(column) == _LIVE_NAME_COLUMN_READERS_PIN, (
-        f"{len(column)} live SQL objects read a collection name column (pin {_LIVE_NAME_COLUMN_READERS_PIN}): {sorted(column)}")
-    assert column == _NOT_READS, f"the name-column readers are not the three known non-reads: {sorted(column ^ _NOT_READS)}"
+    column, label, key = _live_parts(_live_rows())
+    assert dict(column) == _NOT_READS, (
+        f"the live name-column rows are not the known non-reads: {dict(column)}; a row added is a read to look at, a row gone a reader removed")
     assert len(label) == _LIVE_LABEL_READERS_PIN, (
         f"{len(label)} live SQL objects read catalog_collections.name (pin {_LIVE_LABEL_READERS_PIN}): the label stays, so a move here is a reader "
         "added or removed")
-    assert len(key) == _LIVE_LABEL_KEY_READERS_PIN, (
-        f"{len(key)} live SQL objects read a metadata label key (pin {_LIVE_LABEL_KEY_READERS_PIN}): {sorted(key)}")
+    assert key == _LIVE_LABEL_KEY_READERS, f"the metadata label-key readers moved: {sorted(key ^ _LIVE_LABEL_KEY_READERS)}"
+
+
+def test_a_read_added_to_a_known_non_read_object_is_not_hidden_by_it():
+    live = [["function", "nexus.catalog_reconcile_commit", "x.xml:1", "1", "physical_collection", "B"] for _ in range(5)]
+    column, _label, _key = _live_parts(live)
+    assert dict(column) != _NOT_READS and column[("function", "nexus.catalog_reconcile_commit", "physical_collection")] == 5
 
 
 # ---- the metadata-key reads (nexus-p2m1x.25): the scanner on a planted changelog -----------------------------------------------
@@ -376,37 +388,57 @@ def test_the_scanner_finds_each_form_of_a_metadata_key_read(tmp_path):
 # ---- the drop move's on_complete as a definer (nexus-p2m1x.35, Sam 2026-12-13): the scanner on a planted tree --------------------
 
 _ON_COMPLETE = "db/rdr229/p41-drop-on-complete.sql"
-_FN = "CREATE OR REPLACE FUNCTION nexus.{name}(p text) RETURNS bigint LANGUAGE sql AS $f${body}$f$;"
+#: the changeset gated on the drop move having completed: the census reads the on_complete just before it, so it wins over the on_complete
+_AFTER_MOVE = "db/changelog/vectors-095-rdr229-p41-step5-name-lookup-functions.xml"
+_FN = "CREATE OR REPLACE FUNCTION nexus.{name}({args}) RETURNS bigint LANGUAGE sql AS $f${body}$f$;"
 _READS_NAME = "SELECT count(*) FROM nexus.chunks c WHERE c.collection = p"
 _READS_ID = "SELECT count(*) FROM nexus.chunks c WHERE c.collection_id = 1"
-_PLANTED_CHANGELOG = (
-    '<?xml version="1.0"?><databaseChangeLog><changeSet id="o-1" author="t"><sql splitStatements="false">\n'
-    + "\n".join(_FN.format(name=n, body=_READS_NAME) for n in ("replaced_clean", "replaced_dirty", "dropped", "untouched"))
-    + "\n</sql></changeSet></databaseChangeLog>")
+
+
+def _fn(name: str, body: str, args: str = "p text") -> str:
+    return _FN.format(name=name, args=args, body=body)
+
+
+def _changelog(*statements: str) -> str:
+    return ('<?xml version="1.0"?><databaseChangeLog><changeSet id="o-1" author="t"><sql splitStatements="false">\n'
+            + "\n".join(statements) + "\n</sql></changeSet></databaseChangeLog>")
+
+
+_PLANTED_CHANGELOG = _changelog(*(_fn(n, _READS_NAME) for n in ("replaced_clean", "replaced_dirty", "dropped", "untouched",
+                                                                 "later_dirty", "later_clean")))
+# the changeset gated on the drop move: it writes after the on_complete, so its bodies are the live ones
+_PLANTED_AFTER_MOVE = _changelog(_fn("later_dirty", _READS_NAME), _fn("later_clean", _READS_ID))
 # the on_complete: a clean body over one reader, a body that still reads the name over another (written clean in the changelog below), a DROP,
 # a -- comment that names a CREATE and a DROP (neither is one), and the tail of a plain SQL file
 _PLANTED_ON_COMPLETE = "\n".join([
     "-- CREATE OR REPLACE FUNCTION nexus.untouched(p text) would replace it; DROP FUNCTION IF EXISTS nexus.untouched(text) would drop it",
-    _FN.format(name="replaced_clean", body=_READS_ID),
-    _FN.format(name="replaced_dirty", body=_READS_NAME),
+    _fn("replaced_clean", _READS_ID),
+    _fn("replaced_dirty", _READS_NAME),
+    _fn("later_dirty", _READS_ID),
+    _fn("later_clean", _READS_NAME),
     "DROP FUNCTION IF EXISTS nexus.dropped(text);",
     "ALTER TABLE nexus.chunks DROP COLUMN collection RESTRICT;",
     ""])
 
 
-def _planted_rows(tmp_path: Path, on_complete: str | None, *, live: bool = True, changelog: str = _PLANTED_CHANGELOG):
+def _run_census_on_a_planted_tree(tmp_path: Path, on_complete: str | None, *, live: bool = True, changelog: str = _PLANTED_CHANGELOG,
+                                  after_move: str | None = _PLANTED_AFTER_MOVE):
+    """Write a tree of the changelog (and the gated changeset when after_move is given, included after it) and the on_complete, run the
+    script on it, and return the finished process."""
     res = tmp_path / "service/src/main/resources"
     (res / "db/changelog").mkdir(parents=True)
     (res / "db/rdr229").mkdir(parents=True)
     (res / "db/rdr229/p31-checks.tsv").write_text((_REPO / "service/src/main/resources/db/rdr229/p31-checks.tsv").read_text())
+    includes = ["db/changelog/planted.xml"] + ([_AFTER_MOVE] if after_move is not None else [])
     (res / "db/changelog/db.changelog-master.xml").write_text(
-        '<databaseChangeLog><include file="db/changelog/planted.xml"/></databaseChangeLog>')
+        "<databaseChangeLog>" + "".join(f'<include file="{i}"/>' for i in includes) + "</databaseChangeLog>")
     (res / "db/changelog/planted.xml").write_text(changelog)
+    if after_move is not None:
+        (res / _AFTER_MOVE).write_text(after_move)
     if on_complete is not None:
         (res / _ON_COMPLETE).write_text(on_complete)
-    proc = subprocess.run([sys.executable, str(_SCRIPT), str(tmp_path), "--live" if live else "--write"],
+    return subprocess.run([sys.executable, str(_SCRIPT), str(tmp_path), "--live" if live else "--write"],
                           capture_output=True, text=True, timeout=120)
-    return proc
 
 
 def _rows_of(proc) -> list[list[str]]:
@@ -415,11 +447,11 @@ def _rows_of(proc) -> list[list[str]]:
 
 
 def _planted_live(tmp_path: Path) -> dict[str, list[str]]:
-    return {r[1]: r for r in _rows_of(_planted_rows(tmp_path, _PLANTED_ON_COMPLETE))}
+    return {r[1]: r for r in _rows_of(_run_census_on_a_planted_tree(tmp_path, _PLANTED_ON_COMPLETE))}
 
 
 def test_the_on_complete_replacing_a_reader_with_a_clean_body_leaves_no_reader(tmp_path):
-    # a CREATE OR REPLACE there replaces the last definition, and the on_complete runs after every changelog
+    # a CREATE OR REPLACE there replaces the last definition
     assert "nexus.replaced_clean" not in _planted_live(tmp_path)
 
 
@@ -437,18 +469,66 @@ def test_an_object_the_on_complete_does_not_define_keeps_its_changelog_definitio
     # a -- comment naming a CREATE and a DROP of nexus.untouched replaces and drops nothing
     live = _planted_live(tmp_path)
     assert live["nexus.untouched"][2].startswith("planted.xml:"), live
-    assert set(live) == {"nexus.replaced_dirty", "nexus.untouched"}, live
+    assert set(live) == {"nexus.replaced_dirty", "nexus.untouched", "nexus.later_dirty"}, live
+
+
+def test_a_changeset_gated_on_the_drop_move_writes_after_the_on_complete_and_wins(tmp_path):
+    live = _planted_live(tmp_path)
+    # the on_complete made later_dirty clean; the gated changeset reads the name again, and its body is the live one
+    assert live["nexus.later_dirty"][2].startswith("vectors-095-rdr229-p41-step5-name-lookup-functions.xml:"), live
+    # the on_complete made later_clean dirty; the gated changeset cleans it
+    assert "nexus.later_clean" not in live, live
+
+
+def test_a_tree_without_the_gated_changeset_reads_the_on_complete_last(tmp_path):
+    proc = _run_census_on_a_planted_tree(tmp_path, _PLANTED_ON_COMPLETE, after_move=None)
+    live = {r[1]: r for r in _rows_of(proc)}
+    assert live["nexus.later_clean"][2].startswith("p41-drop-on-complete.sql:"), live
 
 
 def test_the_baseline_does_not_read_the_on_complete(tmp_path):
     # the committed baseline is the surface before P3.5b; the on_complete is a --live definer only
-    proc = _planted_rows(tmp_path, _PLANTED_ON_COMPLETE, live=False)
+    proc = _run_census_on_a_planted_tree(tmp_path, _PLANTED_ON_COMPLETE, live=False)
     assert proc.returncode == 0, proc.stderr[-1500:]
     out = (tmp_path / "service/src/test/resources/rdr229/p35b-reader-census.tsv").read_text()
     rows = [ln.split("\t") for ln in out.splitlines() if ln and not ln.startswith("#")][1:]
-    assert {r[1] for r in rows} == {"nexus.replaced_clean", "nexus.replaced_dirty", "nexus.dropped", "nexus.untouched"}, rows
+    assert {r[1] for r in rows} == {"nexus.replaced_clean", "nexus.replaced_dirty", "nexus.dropped", "nexus.untouched",
+                                    "nexus.later_dirty", "nexus.later_clean"}, rows
 
 
 def test_a_tree_without_the_on_complete_is_refused_not_read_without_it(tmp_path):
-    proc = _planted_rows(tmp_path, None)
+    proc = _run_census_on_a_planted_tree(tmp_path, None)
     assert proc.returncode != 0 and "p41-drop-on-complete.sql is missing" in (proc.stderr + proc.stdout), (proc.returncode, proc.stderr[-500:])
+
+
+# the census keys a function by its name, so the on_complete is checked by signature: PG makes an overload of a CREATE OR REPLACE whose argument
+# types differ, and a DROP FUNCTION of one signature leaves its siblings, where the census would drop the name
+_OVERLOADS = _changelog(_fn("ov", _READS_NAME, "p text"), _fn("two", _READS_NAME, "p text"), _fn("two", _READS_NAME, "p integer"))
+
+
+def _overload_run(tmp_path: Path, on_complete: str):
+    return _run_census_on_a_planted_tree(tmp_path, on_complete, changelog=_OVERLOADS, after_move=None)
+
+
+def test_a_create_or_replace_with_a_new_signature_is_refused(tmp_path):
+    proc = _overload_run(tmp_path, _fn("ov", _READS_ID, "p text, q integer"))
+    assert proc.returncode != 0 and "matches no signature an earlier definer gave" in proc.stderr + proc.stdout, (proc.returncode, proc.stderr[-500:])
+
+
+def test_a_drop_of_one_of_several_overloads_is_refused(tmp_path):
+    proc = _overload_run(tmp_path, "DROP FUNCTION IF EXISTS nexus.two(text);")
+    assert proc.returncode != 0 and "names no single existing overload" in proc.stderr + proc.stdout, (proc.returncode, proc.stderr[-500:])
+
+
+def test_a_drop_of_a_signature_that_does_not_exist_is_refused(tmp_path):
+    proc = _overload_run(tmp_path, "DROP FUNCTION IF EXISTS nexus.ov(bigint);")
+    assert proc.returncode != 0 and "names no single existing overload" in proc.stderr + proc.stdout, (proc.returncode, proc.stderr[-500:])
+
+
+def test_the_same_signature_in_other_spellings_is_a_replacement_and_its_drop_is_allowed(tmp_path):
+    # argument names, DEFAULT clauses and type aliases are no part of the signature
+    changelog = _changelog(_fn("ov", _READS_NAME, "p text, q integer DEFAULT 1, r double precision"),
+                           _fn("gone", _READS_NAME, "p timestamp with time zone, q int4[]"))
+    on_complete = "\n".join([_fn("ov", _READS_ID, "a text, b int4, c float8"), "DROP FUNCTION IF EXISTS nexus.gone(timestamp with time zone, integer[]);"])
+    live = {r[1] for r in _rows_of(_run_census_on_a_planted_tree(tmp_path, on_complete, changelog=changelog, after_move=None))}
+    assert live == set()
