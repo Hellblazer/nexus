@@ -3,139 +3,12 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="description" content="The Nexus tuple space: one set of small records in the engine's Postgres database where sessions, agents, hooks, and CI leave records for each other, take them exclusively, and wait for them.">
+<meta name="description" content="How two workers can share a queue without claiming the same job, and what happens if one crashes.">
 <meta name="color-scheme" content="light dark">
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Ctext y='.9em' font-size='90'%3E%F0%9F%94%AD%3C/text%3E%3C/svg%3E">
+<link rel="icon" href="assets/dome.svg">
 <title>The Nexus Tuple Space</title>
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Source+Serif+4:opsz,wght@8..60,500;8..60,600&family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&display=swap">
-<style>
-:root{
-  --bg:#EEF1F4; --paper:#FFFFFF; --ink:#1B2430; --ink-2:#4A5666; --ink-3:#7A8697;
-  --line:#D5DBE3; --brass:#A87A22; --brass-soft:#F3EAD3; --blue:#24466B; --blue-soft:#E1E9F3;
-  --ok:#2E7D4F; --ok-soft:#E3F1E8; --warn:#9A6A12; --code-bg:#1B2430; --code-fg:#E9EDF2; --code-cmt:#8A97A8;
-  --t1:#B96E2B; --t2:#24466B; --t3:#2E7D4F;
-  --radius:6px;
-}
-@media (prefers-color-scheme: dark){
-  :root:not([data-theme="light"]){
-    --bg:#131920; --paper:#1B232D; --ink:#E6EAF0; --ink-2:#B3BDCA; --ink-3:#7F8B9A;
-    --line:#2C3743; --brass:#D9A441; --brass-soft:#2B2618; --blue:#8FB4DD; --blue-soft:#1E2C3C;
-    --ok:#6CC58F; --ok-soft:#1B2E22; --warn:#E0B24C; --code-bg:#0E1319; --code-fg:#E6EAF0; --code-cmt:#7F8B9A;
-    --t1:#E0955A; --t2:#8FB4DD; --t3:#6CC58F;
-  }
-}
-:root[data-theme="dark"]{
-  --bg:#131920; --paper:#1B232D; --ink:#E6EAF0; --ink-2:#B3BDCA; --ink-3:#7F8B9A;
-  --line:#2C3743; --brass:#D9A441; --brass-soft:#2B2618; --blue:#8FB4DD; --blue-soft:#1E2C3C;
-  --ok:#6CC58F; --ok-soft:#1B2E22; --warn:#E0B24C; --code-bg:#0E1319; --code-fg:#E6EAF0; --code-cmt:#7F8B9A;
-  --t1:#E0955A; --t2:#8FB4DD; --t3:#6CC58F;
-}
-*{box-sizing:border-box}
-/* Code blocks scroll sideways inside their column. A grid or flex child defaults to min-width:auto, which lets a long <pre> line widen the track and the page; min-width:0 on every wrapper between the track and the <pre> stops that. */
-.wrap,.wrap>*,main,.step,.cmd,.tbl,.further,.callout,.lesson{min-width:0}
-pre{max-width:100%}
-
-html{margin:0}
-body{margin:0;background:var(--bg);color:var(--ink);font-family:"IBM Plex Sans",system-ui,-apple-system,Segoe UI,sans-serif;font-size:16px;line-height:1.55;padding-inline:clamp(16px,4vw,40px);padding-block:40px 80px;}
-.wrap{max-width:1040px;margin:0 auto;display:grid;grid-template-columns:220px minmax(0,1fr);gap:48px;align-items:start}
-@media (max-width:820px){.wrap{grid-template-columns:1fr;gap:24px}.rail{position:static!important}}
-h1,h2,h3{font-family:"Source Serif 4",Georgia,"Times New Roman",serif;font-weight:600;line-height:1.15;text-wrap:balance;margin:0}
-h1{font-size:clamp(34px,5vw,46px);letter-spacing:-.01em}
-h2{font-size:27px}
-h3{font-size:18px;margin-top:26px}
-p{margin:12px 0;max-width:68ch}
-.lede{font-size:18px;color:var(--ink-2);max-width:62ch}
-.topnav{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:baseline;gap:12px;margin-bottom:12px}
-.topnav a{font-size:14px;font-weight:500;text-decoration:none}
-.topnav a:hover{text-decoration:underline}
-.eyebrow{font-size:12px;letter-spacing:.12em;text-transform:uppercase;color:var(--brass);font-weight:600;margin-bottom:12px}
-a{color:var(--blue)}
-code{font-family:"IBM Plex Mono",ui-monospace,SFMono-Regular,Menlo,monospace;font-size:.92em;background:var(--blue-soft);padding:1px 5px;border-radius:4px}
-.hidden{display:none!important}
-
-/* rail */
-.rail{position:sticky;top:24px}
-.rail .eyebrow{margin-bottom:8px}
-.rail ol{list-style:none;padding:0;margin:0;display:grid;gap:2px}
-.rail a{display:block;padding:7px 8px;border-radius:4px;color:var(--ink-2);text-decoration:none;font-size:14px;line-height:1.35}
-.rail a:hover{background:var(--paper)}
-.rail .meta{font-size:12px;color:var(--ink-3);margin-top:14px;line-height:1.5}
-
-/* lessons */
-.lesson{padding:36px 0 8px;border-top:1px solid var(--line);scroll-margin-top:16px}
-.lesson:first-of-type{border-top:0;padding-top:8px}
-.lhead{display:flex;align-items:baseline;gap:14px;flex-wrap:wrap}
-.lnum{font-family:"Source Serif 4",Georgia,serif;font-size:30px;font-weight:600;color:var(--brass);line-height:1}
-.ltime{font-size:13px;color:var(--ink-3);margin-left:auto}
-.why{border-left:3px solid var(--brass);padding:2px 0 2px 14px;color:var(--ink-2);margin:16px 0 10px;max-width:66ch}
-pre{margin:0;background:var(--code-bg);color:var(--code-fg);border-radius:var(--radius);padding:14px 16px;font-family:"IBM Plex Mono",ui-monospace,Menlo,monospace;font-size:14px;line-height:1.6;overflow-x:auto}
-pre{white-space:pre-wrap;overflow-wrap:anywhere;padding-right:76px}
-pre .c{color:var(--code-cmt)}
-.cmd{position:relative;margin:12px 0}
-.copy{position:absolute;top:8px;right:8px;font:inherit;font-size:12px;font-weight:500;padding:4px 9px;border-radius:4px;border:1px solid rgba(255,255,255,.18);background:rgba(255,255,255,.06);color:var(--code-fg);cursor:pointer}
-.copy:hover{background:rgba(255,255,255,.14)}
-.copy:focus-visible{outline:2px solid var(--brass)}
-.see{margin:10px 0 4px;font-size:13px;letter-spacing:.06em;text-transform:uppercase;color:var(--ink-3);font-weight:600}
-pre.out{background:var(--paper);color:var(--ink-2);border:1px dashed var(--line);font-size:13px}
-pre.out b{color:var(--ink);font-weight:500}
-.note{font-size:14px;color:var(--ink-2);margin:8px 0;max-width:68ch}
-.callout{border-left:3px solid var(--brass);background:var(--brass-soft);padding:12px 16px;border-radius:0 var(--radius) var(--radius) 0;margin:18px 0;font-size:15px;max-width:68ch}
-.callout p{margin:4px 0}
-.callout.rule{border-color:var(--blue);background:var(--blue-soft)}
-
-.ph{color:var(--brass);font-style:italic}
-pre .ph{color:#E0B24C}
-
-
-/* figures */
-figure.fig{margin:18px 0;max-width:68ch}
-figure.fig svg{width:100%;height:auto;display:block;color:var(--ink)}
-figure.fig figcaption{font-size:13px;color:var(--ink-3);margin-top:6px}
-figure.fig text{font-family:"IBM Plex Sans",system-ui,sans-serif;font-size:12.5px;fill:currentColor}
-figure.fig .sm{font-size:10.5px;fill:var(--ink-3);letter-spacing:.05em;text-transform:uppercase}
-figure.fig .lbl{font-size:11px;fill:var(--ink-2)}
-figure.fig rect.box{fill:var(--paper);stroke:currentColor;stroke-width:1}
-figure.fig rect.you{fill:var(--brass-soft);stroke:var(--brass);stroke-width:1.2}
-figure.fig line,figure.fig path{stroke:currentColor;stroke-width:1.2;fill:none}
-figure.fig .you-edge{stroke:var(--brass)}
-figure.fig .dash{stroke-dasharray:4 3}
-
-/* investigate further */
-.further{margin:22px 0 6px;border:1px solid var(--line);border-left:3px solid var(--blue);border-radius:0 var(--radius) var(--radius) 0;background:var(--paper);padding:12px 16px;max-width:68ch}
-.further h4{margin:0 0 6px;font-family:"Source Serif 4",Georgia,serif;font-size:16px;font-weight:600;color:var(--blue)}
-.further ul{margin:0;padding-left:20px;font-size:15px;color:var(--ink-2)}
-.further li{margin:4px 0}
-
-/* tier diagram */
-.tiers{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin:18px 0;max-width:68ch}
-@media (max-width:560px){.tiers{grid-template-columns:1fr}}
-.tier{background:var(--paper);border:1px solid var(--line);border-top:4px solid var(--tc);border-radius:var(--radius);padding:12px 14px}
-.tier b{font-family:"Source Serif 4",Georgia,serif;font-size:20px;font-weight:600;color:var(--tc);display:block}
-.tier small{display:block;font-size:12px;letter-spacing:.06em;text-transform:uppercase;color:var(--ink-3);margin-bottom:6px}
-.tier p{font-size:14px;margin:4px 0;color:var(--ink-2)}
-.tier code{font-size:.85em}
-.arrowrow{font-size:13px;color:var(--ink-3);margin:-6px 0 14px;max-width:68ch}
-
-/* entry table */
-table{border-collapse:collapse;width:100%;font-size:15px;margin:14px 0;max-width:68ch}
-th,td{text-align:left;padding:9px 10px;border-bottom:1px solid var(--line);vertical-align:top}
-th{font-size:12px;letter-spacing:.08em;text-transform:uppercase;color:var(--ink-3);font-weight:600}
-.tbl{overflow-x:auto}
-.gloss-wrap{margin:22px 0 8px;max-width:68ch}
-details.gloss{border:1px solid var(--line);border-radius:var(--radius);background:var(--paper);margin:6px 0}
-details.gloss summary{cursor:pointer;padding:10px 14px;font-weight:500;list-style:none;display:flex;justify-content:space-between}
-details.gloss summary::after{content:"+";color:var(--brass);font-family:"IBM Plex Mono",monospace}
-details.gloss[open] summary::after{content:"–"}
-details.gloss table{margin:0;font-size:14px}
-details.gloss td:first-child{font-weight:500;white-space:nowrap;width:9em}
-details.gloss tr:last-child td{border-bottom:0}
-ol.plain,ul.plain{margin:6px 0 10px;padding-left:22px;max-width:66ch}
-ol.plain li,ul.plain li{margin:3px 0}
-.finish{border:1px solid var(--line);background:var(--paper);border-radius:var(--radius);padding:18px 20px;margin-top:40px;max-width:68ch}
-.finish h2{font-size:24px}
-.footer{margin-top:60px;font-size:13px;color:var(--ink-3)}
-@media (prefers-reduced-motion:reduce){.copy{transition:none}}
-</style>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Source+Serif+4:opsz,wght@8..60,500;8..60,600&amp;family=IBM+Plex+Sans:wght@400;500;600&amp;family=IBM+Plex+Mono:wght@400;500&amp;display=swap">
+<link rel="stylesheet" href="assets/site.css">
 <style>
 details.gloss td:first-child{width:11em;white-space:normal}
 details.gloss.out{max-width:68ch;margin:10px 0}
@@ -149,26 +22,37 @@ figure.fig .hd{font-weight:600}
 figure.fig .arrow{fill:currentColor;stroke:none}
 </style>
 <script data-goatcounter="https://hellblazer-nexus.goatcounter.com/count" async src="//gc.zgo.at/count.js"></script>
+<script defer src="assets/site.js"></script>
 </head>
 <body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="mast">
+  <a class="brand" href="index.html"><img src="assets/dome.svg" width="38" height="32" alt="">Nexus</a>
+  <nav aria-label="Site">
+    <a href="index.html#install">Install</a>
+    <a href="index.html#guides">Guides</a>
+    <a href="tutorial.html">Tutorial</a>
+    <a class="repo" href="https://github.com/Hellblazer/nexus">GitHub ↗</a>
+  </nav>
+</header>
 <div class="wrap">
 
 <nav class="rail" aria-label="Sections">
-  <div class="eyebrow">The tuple space</div>
+  <button class="contents" aria-controls="toc" aria-expanded="false" hidden>On this page</button>
   <ol id="toc">
-    <li><a href="#glance">The space at a glance</a></li>
-    <li><a href="#task">One task, end to end</a></li>
-    <li><a href="#kinds">The other kinds</a></li>
+    <li><a href="#glance">Where the work waits</a></li>
+    <li><a href="#task">How a worker claims a job</a></li>
+    <li><a href="#kinds">Boards, locks and mailboxes</a></li>
     <li><a href="#limits">Limits and health</a></li>
     <li><a href="#reference">Reference</a></li>
   </ol>
-  <div class="meta"><a href="./">← Install guide</a><br><a href="getting-started.html">← Getting started</a><br><a href="tutorial.html">← Tutorial</a><br><a href="rdr.html">← Working with RDRs</a><br><a href="research.html">← Research with Nexus</a><br><a href="research-in-nexus.html">← Research in Nexus</a><br><a href="journey-from-7-6-1.html">← From 7.6.1 to 8.1.2</a><br><a href="journey-from-8-1-2.html">← From 8.1.2 to 8.5.15</a><br><a href="coordination.html">Coordination →</a><br><a href="how-agents-ship.html">How agents ship →</a></div>
 </nav>
 
 <main>
-<div class="topnav"><span class="eyebrow" style="margin:0">Nexus · coordination</span><a href="research-in-nexus.html">← Research in Nexus</a><a href="journey-from-7-6-1.html">← From 7.6.1 to 8.1.2</a></div>
-<h1>The Nexus Tuple Space</h1>
-<p class="lede">The tuple space is a shared set of small records in the engine's Postgres database. Sessions, agents, hooks and CI leave records there for each other. A take is exclusive, so when two participants reach for the same record, one gets it. A reader can also wait for a record that hasn't arrived yet. A queue, a lock, a board and a mailbox are the same operations on different record shapes.</p>
+<h1 id="main" tabindex="-1">The Nexus Tuple Space</h1>
+<p class="lede">Nexus gives the agents working on a project a place to leave work for one another. A session can post a job there before it knows which agent will be free to take it. The agent that eventually picks it up may be running on another machine.</p>
+<p>We call that shared space a <em>tuple space</em>. Each job is a small record, or <em>tuple</em>, that a worker can find by describing the kind of work it’s looking for. The same mechanism lets sessions exchange mail and follow the progress of a build.</p>
+<p>A queue of jobs is a good place to see how this works. Two workers may be waiting for the same job. Both should be able to look at it, only one should be able to claim it at a time, and the job should be available again if that worker dies halfway through.</p>
 <p class="note">The <a href="https://github.com/Hellblazer/nexus/blob/main/docs/tuple-space.md">reference</a> lists every operation's parameters. The <a href="https://github.com/Hellblazer/nexus/blob/main/docs/tuple-space-walkthroughs.md">walkthroughs</a> draw each use as a sequence. <a href="https://github.com/Hellblazer/nexus/blob/main/docs/rdr/rdr-205-linda-tuple-space-over-postgres.md">RDR-205</a> records the design.</p>
 
 <div class="gloss-wrap"><details class="gloss"><summary>Terms used on this page</summary><div class="tbl"><table class="terms">
@@ -182,7 +66,7 @@ figure.fig .arrow{fill:currentColor;stroke:none}
 </table></div></details></div>
 
 <section class="lesson" id="glance">
-<div class="lhead"><h2>The space at a glance</h2></div>
+<div class="lhead"><h2>Where the work waits</h2></div>
 <figure class="fig">
 <svg viewBox="0 0 760 330" role="img" aria-label="Four kinds of participant around one tuple space in Postgres. A session and its peers write, read, and take. Agents take work and post results. Hooks take what waits for a session and show it. A CI adapter posts build results. The space holds queue tasks, board posts, locks, and mailbox messages.">
   <defs><marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker>
@@ -205,16 +89,16 @@ figure.fig .arrow{fill:currentColor;stroke:none}
   <line x1="540" y1="270" x2="467" y2="231" marker-start="url(#ar)" marker-end="url(#ar)"/>
   <text x="380" y="322" text-anchor="middle" class="sm">brass: the session that decides what to do</text>
 </svg>
-<figcaption>Participants meet only in the space.</figcaption>
+<figcaption>Sessions, agents and hooks share records in Postgres. A webhook adapter posts CI results to the same space.</figcaption>
 </figure>
 
-<p>Sessions and agents write records, read them and take them. Hooks run around harness events. CI writes through a webhook adapter that posts to the CI board.</p>
-<p>SendMessage reaches a live session by name, and it works well while both sides are running. The tuple space adds three things: a take goes to one worker, a wait wakes when a record arrives, and a lease returns a task when its holder dies. A record also waits in the engine until it expires, so the reader doesn't have to be running. <a href="coordination.html#cmp">Coordination</a> compares the two.</p>
-<p>Sessions on different machines share one space when they use one engine. Cloud mode always does. In local mode each machine has its own engine.</p>
+<p>The tuple space is a set of small records, called <em>tuples</em>, in the Nexus engine’s Postgres database. A job waiting in a queue is one example of a tuple. A message in a mailbox is another.</p><p>There are two ways to ask for a job. You can read the record with <code>rd</code>, leaving it available to everyone, or you can take it with <code>in</code>. Taking the job gives you an exclusive claim for a limited time. We call that interval the <em>lease</em>.</p>
+<p>The useful property here is that neither party has to know when the other one will be running. A job can wait for a worker that hasn’t started yet, just as a worker can wait for the next job. For comparison, <code>SendMessage</code> addresses a live session by name. <a href="coordination.html#cmp">Coordination</a> covers both ways of reaching another session.</p>
+<p>Sessions on different machines share a tuple space if they connect to the same engine and tenant. Separate local installs have separate spaces.</p>
 </section>
 
 <section class="lesson" id="task">
-<div class="lhead"><h2>One task, end to end</h2></div>
+<div class="lhead"><h2>How a worker claims a job</h2></div>
 <figure class="fig">
 <svg viewBox="0 0 760 210" role="img" aria-label="The states of one queue task. A producer's out makes it available. In makes it claimed. Ack moves it to consumed. Nack, release, or a lease that ends returns it to available. A failed attempt that reaches the limit moves it to dead letter.">
   <defs><marker id="ar2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker></defs>
@@ -227,14 +111,14 @@ figure.fig .arrow{fill:currentColor;stroke:none}
   <path d="M380 70 V34 H110 V61" marker-end="url(#ar2)"/><text x="245" y="26" text-anchor="middle" class="lbl">nack, release, or a lease that ends</text>
   <line x1="380" y1="114" x2="380" y2="141" marker-end="url(#ar2)"/><text x="392" y="134" class="lbl">attempt limit reached</text>
 </svg>
-<figcaption>The states of one queue task.</figcaption>
+<figcaption>A job returns to the queue if the worker gives it back or the lease expires.</figcaption>
 </figure>
 
 <h3>Add the task</h3>
-<p>A producer calls <code>out</code> on a subspace such as <code>queue/site-demo</code>. The queue template wants one key, <code>queue</code>, and one dimension, <code>from</code>. The engine refuses an <code>out</code> that doesn't fit. A task can set a shorter lifetime with <code>--ttl-seconds</code>.</p>
-<p>The identity comes from the keys, the <code>from</code> field and the nonce, so a retry after a dropped connection lands on the same task. Reusing a nonce with a different body is refused as <code>NonceReuseConflict</code>. <code>tuple_out</code> also takes <code>mode="replace"</code>, which rewrites the task on a repeat.</p>
+<p>In this example the planner has a job for whichever worker is free to rebuild the gate jar. It puts a tuple in <code>queue/site-demo</code> with <code>out</code>. The queue template requires a <code>queue</code> key and a <code>from</code> field, and the engine checks both before it accepts the tuple. For the demonstration we’ve given the job a lifetime of just two minutes with <code>--ttl-seconds 120</code>. If you pause to read the examples and the job expires, submit a fresh job with a new nonce before trying to claim it.</p>
+<p>Suppose the connection drops before the planner gets a reply. The job may already be in the queue. To retry the request, the planner sends the same keys, <code>from</code> field, body and nonce. The engine recognizes the retry and returns the original job.</p><p>In the example output, watch what happens to the ID on the second call. On the third call the body has changed, so reusing the nonce raises <code>NonceReuseConflictError</code>. A caller that intends to replace the record can use <code>tuple_out</code> with <code>mode="replace"</code>.</p>
 <div class="cmd"><pre>nx tuple out queue/site-demo --key queue=site-demo --dim from=planner --body "rebuild the gate jar" --nonce job-17 --ttl-seconds 120</pre><button class="copy" type="button">Copy</button></div>
-<details class="gloss out"><summary>Example output: the task, the same task again, and a changed body</summary><pre class="out">$ nx tuple out queue/site-demo … --body "rebuild the gate jar" --nonce job-17
+<details class="gloss out"><summary>Retry with the same body, then with a different one</summary><pre class="out">$ nx tuple out queue/site-demo … --body "rebuild the gate jar" --nonce job-17
 <b>48ba5b597a1e…</b>
 $ nx tuple out queue/site-demo … --body "rebuild the gate jar" --nonce job-17
 <b>48ba5b597a1e…</b>
@@ -242,8 +126,8 @@ $ nx tuple out queue/site-demo … --body "rebuild something else" --nonce job-1
 Error: <b>NonceReuseConflictError</b>: tuple id 48ba5b597a1e… already exists in subspace 'queue/site-demo' with a different body or dimensions; a nonce names one write, so mint a fresh nonce for a new message, or resend the original body to retry</pre></details>
 
 <h3>Claim it</h3>
-<p>A worker calls <code>in</code> and names every key the template pins, so a wide pattern can't claim a task by accident. It gets the oldest available task and a lease: a time limit, at most 900 seconds on a queue, after which the engine treats the claim as abandoned.</p>
-<p>A worker that finds nothing can wait. With <code>--timeout-s 25</code> the call holds until a task arrives or the timeout ends. A longer wait is refused with <code>TimeoutTooLong</code>, so loop instead.</p>
+<p>A worker calls <code>in</code> with all the keys required by the template. That keeps an overly broad request from claiming an unrelated job. Of the available jobs that match, the worker gets the oldest. Here <code>worker-a</code> asks for a 60-second lease on the job. The maximum lease is 900 seconds.</p>
+<p>If the queue is empty, <code>--timeout-s 25</code> waits up to 25 seconds for a job. That’s the default limit. A request over the limit returns <code>TimeoutTooLong</code>. A worker can call again to wait longer.</p>
 <div class="cmd"><pre>nx tuple in queue/site-demo --pattern queue=site-demo --claimant worker-a --lease-s 60</pre><button class="copy" type="button">Copy</button></div>
 <details class="gloss out"><summary>Example output</summary><pre class="out"><b>claim_id=f99cc6e2-759a-4bc2-907f-1f0790fa298f</b>
   id: 48ba5b597a1e…
@@ -254,15 +138,15 @@ Error: <b>NonceReuseConflictError</b>: tuple id 48ba5b597a1e… already exists i
   body: rebuild the gate jar
   claim_state: claimed</pre></details>
 
-<h3>Finish, or give it back</h3>
-<p>A worker with a long job calls <code>renew</code> before its lease ends. When the work is done, <code>ack</code> consumes the task, and any reply is written in the same transaction. When the work fails, <code>nack</code> returns the task and counts one failed attempt. <code>release</code> returns it without counting. A crashed worker calls nothing, and its lapsed lease counts as a failed attempt.</p>
+<h3>Finish the job or return it</h3>
+<p>The result above contains two IDs. The tuple ID identifies the job the planner submitted. The claim ID identifies this particular worker’s turn at doing it. The worker uses the claim ID to <code>renew</code> the lease if the build takes longer than expected.</p><p>When the build finishes, <code>ack</code> removes the task and sends any reply in the same transaction. If the worker can’t finish, <code>nack</code> records a failed attempt and <code>release</code> gives the job back without counting a failure. Letting the lease expire counts as a failed attempt.</p><p>A worker that can’t finish has a choice. Use <code>nack</code> to report a failed attempt or <code>release</code> to return the job without counting a failure. If the worker crashes, the expired lease counts as a failure.</p>
 <details class="gloss out"><summary>Example output: a renew, then the ack</summary><pre class="out">$ nx tuple renew --claim-id f99cc6e2-… --claimant worker-a --lease-s 60
 <b>…T05:22:55.375602+00:00</b>
 $ nx tuple ack f99cc6e2-… --claimant worker-a
 <b>Acked claim f99cc6e2-…</b></pre></details>
 
-<h3>Fail, and the dead letter</h3>
-<p>After three failed attempts a task becomes a dead letter. Anyone can read it, but nobody can take it, so a task that breaks every worker stays visible and stops looping. An untaken task expires after two days on a queue.</p>
+<h3>After three failed attempts</h3>
+<p>The engine marks the task as a dead letter. Other workers can still read it to find out what went wrong, but they can’t claim it again. An unclaimed queue task normally expires after two days.</p>
 <details class="gloss out"><summary>Example output after three claims that each ended in a nack</summary><pre class="out">$ nx tuple stats queue/site-demo
 subspace: queue/site-demo
 total: 1
@@ -275,16 +159,16 @@ expired_unpurged: 0
 $ nx tuple in queue/site-demo --pattern queue=site-demo --claimant worker-a --lease-s 30
 No matching tuple.</pre></details>
 
-<h3>The sweep</h3>
-<p>Every six hours the engine releases abandoned claims, dead-letters tasks at their limit and removes expired tuples. So a worker that dies costs a delay, not a task.</p>
+<h3>When a lease expires</h3>
+<p>With the 60-second lease in our example, a second worker can claim the job as soon as the minute is up, provided the first worker hasn’t renewed the lease and the job is still eligible. The second worker can do this even if the first worker is merely slow. It’s worth bearing that possibility in mind if repeating the work has consequences.</p><p>The engine also does housekeeping every six hours. It releases abandoned claims, marks dead letters and deletes expired tuples. Workers don’t have to wait for that sweep to reclaim a job.</p>
 </section>
 
 <section class="lesson" id="kinds">
-<div class="lhead"><h2>The other kinds</h2></div>
-<p>The other kinds reuse the same operations. <code>nx tuple templates</code> lists the templates the engine loaded.</p>
-<p>A board is a topic where take is disabled, so any number of readers can read each post, resume from a cursor, or wait for the next one. The <code>from</code> dimension is whatever the poster typed, so it isn't proof of who wrote the post.</p>
-<p>A lock is one task for one resource, identified by its key alone. <code>in</code> takes it, <code>renew</code> keeps it, and <code>release</code> hands it on. <code>ack</code> is refused, since a consumed lock could never be taken again. A lock never dead-letters. When its holder's lease ends, the lock is free.</p>
-<p>A mailbox holds the messages for one identity or one agent. <a href="coordination.html">Coordination</a> covers them.</p>
+<div class="lhead"><h2>Boards, locks and mailboxes</h2></div>
+<p>The queue is one of several ways to use the same operations. Which operations make sense depends on what the record represents. Run <code>nx tuple templates</code> to see the templates your engine has loaded.</p>
+<p>On a board, everyone can read a post and nobody can take it. Readers can resume from a cursor or wait for the next post. The person posting supplies the <code>from</code> field, so it can’t establish authorship.</p>
+<p>A lock has one key for each resource. A worker takes it with <code>in</code>, extends the lease with <code>renew</code> and gives it back with <code>release</code>. The engine rejects <code>ack</code> because that would remove the lock permanently. When the lease expires the lock is free again, however many times that’s happened.</p>
+<p>Each mailbox belongs to one identity or one agent. <a href="coordination.html">Coordination</a> shows how to send and collect messages.</p>
 <div class="tbl"><table>
 <tr><th>Kind</th><th>Take</th><th>Lifetime</th><th>Limits</th></tr>
 <tr><td><code>queue/&lt;name&gt;</code></td><td>yes</td><td>2 days</td><td>10,000 live rows, 3 attempts</td></tr>
@@ -299,7 +183,7 @@ No matching tuple.</pre></details>
 
 <section class="lesson" id="limits">
 <div class="lhead"><h2>Limits and health</h2></div>
-<p>The engine enforces these limits. A call that breaks one gets a named error.</p>
+
 <div class="tbl"><table>
 <tr><th>Limit</th><th>Value</th><th>When it is broken</th></tr>
 <tr><td>Body</td><td>4,096 bytes, or less if the template sets it</td><td><code>TooLarge</code></td></tr>
@@ -310,7 +194,7 @@ No matching tuple.</pre></details>
 <tr><td>Wait slots</td><td>4 for each claimant, 16 for the engine, by default</td><td><code>ParkCapExceeded</code>: the caller gets the probe result and backs off</td></tr>
 <tr><td>Live rows in a subspace</td><td>the cap in the table above</td><td>the write is refused until rows are consumed or expire</td></tr>
 </table></div>
-<p><code>nx tuple list</code> prints counts for each subspace, and <code>nx tuple stats</code> gives one subspace's census. <code>nx tuple rd</code> with an empty pattern reads every live tuple, dead letters included. A read returns one tuple unless you pass <code>-n</code> or <code>--all</code>.</p>
+<p><code>nx tuple list</code> shows counts for all subspaces. Use <code>nx tuple stats</code> for details about one of them. With an empty pattern, <code>nx tuple rd</code> matches every live tuple, including dead letters. It returns one match unless you specify <code>-n</code> or <code>--all</code>.</p>
 <details class="gloss out"><summary>Example output: list the mailboxes, then read one</summary><pre class="out">$ nx tuple list --prefix mailbox/
 mailbox/i4  total=0 available=0 claimed=0 lapsed=0 dead=0 consumed=31 expired_unpurged=0
 mailbox/i9  total=1 available=<b>1</b> claimed=0 lapsed=0 dead=0 consumed=20 expired_unpurged=0
@@ -326,14 +210,13 @@ $ nx tuple rd mailbox/i9 -n 300
 
 <section class="lesson" id="reference">
 <div class="lhead"><h2>Reference</h2></div>
-<p>You don't need this to read the page.</p>
 
-<details class="gloss"><summary>Surfaces</summary><div class="pad">
+<details class="gloss"><summary>Calling the tools</summary><div class="pad">
 <p>Claude calls the tuple MCP tools, and <code>nx tuple</code> has the same verbs in the terminal for hooks and scripts. The <code>/conexus:mailbox</code> skill holds the rules for sending and reading messages.</p>
 </div></details>
 
 <details class="gloss"><summary>The space and the other stores</summary><div class="pad">
-<p>The session's scratch (T1), memory (T2) and knowledge (T3) share the database and tenant, so a tuple can name an item in any of them. Point to content rather than copying it. A copy goes stale when the original is corrected. A pointer names a chunk by content hash, a document by catalog address, or a memory entry by project and title.</p>
+<p>A tuple can point to a document by catalog address, a passage by content hash or a memory entry by project and title. If a correction should reach the next reader, send the address. A copy in the message will still contain the original mistake.</p>
 </div></details>
 </section>
 
@@ -341,18 +224,5 @@ $ nx tuple rd mailbox/i9 -n 300
 </main>
 </div>
 
-<script>
-(function(){
-  document.querySelectorAll(".copy").forEach(function(btn){
-    btn.addEventListener("click",function(){
-      var pre=btn.parentElement.querySelector("pre");
-      var text=pre.textContent.split("\n").map(function(l){return l.replace(/\s+#.*$/,"");}).filter(function(l){return l.trim();}).join("\n");
-      function ok(){btn.textContent="Copied";setTimeout(function(){btn.textContent="Copy";},1400);}
-      function fail(){btn.textContent="Select and copy";setTimeout(function(){btn.textContent="Copy";},2200);}
-      if(navigator.clipboard&&navigator.clipboard.writeText){navigator.clipboard.writeText(text).then(ok,fail);}else{fail();}
-    });
-  });
-})();
-</script>
 </body>
 </html>

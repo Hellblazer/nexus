@@ -3,148 +3,74 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="description" content="Install Nexus: shared memory, search by meaning and decision records for AI agents working on a project. Local search and storage need no API key and no account.">
+<meta name="description" content="Install Nexus for Claude Code, Claude Desktop or the terminal. Index a project and run your first search locally without an API key.">
 <meta name="color-scheme" content="light dark">
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Ctext y='.9em' font-size='90'%3E%F0%9F%94%AD%3C/text%3E%3C/svg%3E">
-<title>Installing Nexus</title>
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Source+Serif+4:opsz,wght@8..60,500;8..60,600&family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&display=swap">
-<style>
-:root{
-  --bg:#EEF1F4; --paper:#FFFFFF; --ink:#1B2430; --ink-2:#4A5666; --ink-3:#7A8697;
-  --line:#D5DBE3; --brass:#A87A22; --brass-soft:#F3EAD3; --blue:#24466B; --blue-soft:#E1E9F3;
-  --ok:#2E7D4F; --warn:#9A6A12; --code-bg:#1B2430; --code-fg:#E9EDF2; --code-cmt:#8A97A8;
-  --radius:6px;
-}
-@media (prefers-color-scheme: dark){
-  :root:not([data-theme="light"]){
-    --bg:#131920; --paper:#1B232D; --ink:#E6EAF0; --ink-2:#B3BDCA; --ink-3:#7F8B9A;
-    --line:#2C3743; --brass:#D9A441; --brass-soft:#2B2618; --blue:#8FB4DD; --blue-soft:#1E2C3C;
-    --ok:#6CC58F; --warn:#E0B24C; --code-bg:#0E1319; --code-fg:#E6EAF0; --code-cmt:#7F8B9A;
-  }
-}
-:root[data-theme="dark"]{
-  --bg:#131920; --paper:#1B232D; --ink:#E6EAF0; --ink-2:#B3BDCA; --ink-3:#7F8B9A;
-  --line:#2C3743; --brass:#D9A441; --brass-soft:#2B2618; --blue:#8FB4DD; --blue-soft:#1E2C3C;
-  --ok:#6CC58F; --warn:#E0B24C; --code-bg:#0E1319; --code-fg:#E6EAF0; --code-cmt:#7F8B9A;
-}
-*{box-sizing:border-box}
-/* Code blocks scroll sideways inside their column. A grid or flex child defaults to min-width:auto, which lets a long <pre> line widen the track and the page; min-width:0 on every wrapper between the track and the <pre> stops that. */
-.wrap,.wrap>*,main,.step,.cmd,.tools,.tools li,.further,.callout,.lesson{min-width:0}
-pre{max-width:100%}
-
-html{margin:0}body{margin:0;background:var(--bg);color:var(--ink);font-family:"IBM Plex Sans",system-ui,-apple-system,Segoe UI,sans-serif;font-size:16px;line-height:1.55;padding-inline:clamp(16px,4vw,40px);padding-block:40px 80px;}
-.wrap{max-width:820px;margin:0 auto}
-h1,h2,h3{font-family:"Source Serif 4",Georgia,"Times New Roman",serif;font-weight:600;line-height:1.15;text-wrap:balance;margin:0}
-h1{font-size:clamp(34px,5vw,48px);letter-spacing:-.01em}
-h2{font-size:26px;margin-top:56px;padding-top:20px;border-top:1px solid var(--line)}
-h3{font-size:19px;margin-top:28px}
-p{margin:12px 0;max-width:66ch}
-.lede{font-size:19px;color:var(--ink-2);max-width:60ch}
-.dome{float:right;width:min(280px,40%);height:auto;margin:4px 0 12px 24px;border-radius:var(--radius)}
-@media (max-width:560px){.dome{float:none;display:block;width:100%;max-width:320px;margin:16px auto}}
-h2{clear:both}
-.topnav{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:baseline;gap:12px;margin-bottom:14px}
-.topnav .links{display:flex;gap:16px;flex-wrap:wrap}
-.topnav a{font-size:14px;font-weight:500;text-decoration:none}
-h2{scroll-margin-top:16px}
-.topnav a:hover{text-decoration:underline}
-.eyebrow{font-size:12px;letter-spacing:.12em;text-transform:uppercase;color:var(--brass);font-weight:600;margin-bottom:14px}
-a{color:var(--blue)}
-code{font-family:"IBM Plex Mono",ui-monospace,SFMono-Regular,Menlo,monospace;font-size:.92em;background:var(--blue-soft);padding:1px 5px;border-radius:4px}
-code{overflow-wrap:anywhere}
-kbd{font-family:"IBM Plex Mono",monospace;font-size:.9em;border:1px solid var(--line);border-bottom-width:2px;border-radius:4px;padding:0 5px}
-
-/* choosers */
-.choose{display:flex;flex-wrap:wrap;gap:8px;margin:16px 0 8px}
-.choose button{font:inherit;font-size:15px;font-weight:500;padding:9px 16px;border-radius:999px;border:1px solid var(--line);background:var(--paper);color:var(--ink-2);cursor:pointer}
-.choose button[aria-pressed="true"]{background:var(--ink);color:var(--bg);border-color:var(--ink)}
-.choose button:focus-visible{outline:2px solid var(--brass);outline-offset:2px}
-.choose-label{font-size:13px;color:var(--ink-3);margin-top:20px}
-.oswrap{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
-.oswrap .choose{margin:0}
-.who{color:var(--ink-2);font-size:15px;margin-top:6px}
-
-/* steps */
-ol.steps{list-style:none;counter-reset:s;padding:0;margin:24px 0 0;display:grid;gap:22px}
-ol.steps>li{counter-increment:s;display:grid;grid-template-columns:44px minmax(0,1fr);gap:14px}
-ol.steps>li::before{content:counter(s);font-family:"Source Serif 4",Georgia,serif;font-size:26px;font-weight:600;color:var(--brass);line-height:1.1;padding-top:2px}
-.step h3{margin-top:0}
-.step p{margin:6px 0 10px}
-pre{margin:0;background:var(--code-bg);color:var(--code-fg);border-radius:var(--radius);padding:14px 16px;font-family:"IBM Plex Mono",ui-monospace,Menlo,monospace;font-size:14px;line-height:1.6;overflow-x:auto;position:relative}
-pre{white-space:pre-wrap;overflow-wrap:anywhere;padding-right:76px}
-pre .c{color:var(--code-cmt)}
-.cmd{position:relative}
-.copy{position:absolute;top:8px;right:8px;font:inherit;font-size:12px;font-weight:500;padding:4px 9px;border-radius:4px;border:1px solid rgba(255,255,255,.18);background:rgba(255,255,255,.06);color:var(--code-fg);cursor:pointer}
-.copy:hover{background:rgba(255,255,255,.14)}
-.copy:focus-visible{outline:2px solid var(--brass)}
-.note{font-size:14px;color:var(--ink-2);margin-top:8px}
-.ph{color:var(--brass);font-style:italic}
-pre .ph{color:#E0B24C}
-.expect{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:1px;background:var(--line);border:1px solid var(--line);border-radius:var(--radius);overflow:hidden;margin:18px 0}
-.expect div{background:var(--paper);padding:12px 14px}
-.expect b{display:block;font-family:"Source Serif 4",Georgia,serif;font-size:22px;font-weight:600;font-variant-numeric:tabular-nums}
-.expect span{font-size:13px;color:var(--ink-2)}
-.callout{border-left:3px solid var(--brass);background:var(--brass-soft);padding:12px 16px;border-radius:0 var(--radius) var(--radius) 0;margin:18px 0;font-size:15px}
-.callout.ok{border-color:var(--ok);background:var(--blue-soft)}
-.callout p{margin:4px 0}
-.hidden{display:none!important}
-
-/* tools checklist */
-ul.tools{padding-left:20px;margin:10px 0 0}
-ul.tools>li{margin:0 0 18px}
-ul.tools>li::marker{color:var(--brass)}
-ul.tools p{margin:4px 0 8px}
-
-/* troubleshooting */
-details{border-top:1px solid var(--line);padding:12px 0}
-details:last-of-type{border-bottom:1px solid var(--line)}
-summary{cursor:pointer;font-weight:500;list-style:none;display:flex;justify-content:space-between;gap:12px}
-summary::after{content:"+";color:var(--brass);font-family:"IBM Plex Mono",monospace}
-details[open] summary::after{content:"–"}
-details p{margin:8px 0 4px;font-size:15px}
-.footer{margin-top:60px;font-size:13px;color:var(--ink-3)}
-table{border-collapse:collapse;width:100%;font-size:15px;margin:14px 0;max-width:68ch}
-th,td{text-align:left;padding:9px 10px;border-bottom:1px solid var(--line);vertical-align:top}
-th{font-size:12px;letter-spacing:.08em;text-transform:uppercase;color:var(--ink-3);font-weight:600}
-.tbl{overflow-x:auto;min-width:0}
-td:first-child{font-weight:500;white-space:nowrap}
-@media (prefers-reduced-motion:no-preference){.copy{transition:background .15s}}
-@media (max-width:480px){ol.steps>li{grid-template-columns:32px minmax(0,1fr)}ol.steps>li::before{font-size:22px}}
-</style>
+<link rel="icon" href="assets/dome.svg">
+<title>Nexus · Project memory for coding agents</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Source+Serif+4:opsz,wght@8..60,500;8..60,600&amp;family=IBM+Plex+Sans:wght@400;500;600&amp;family=IBM+Plex+Mono:wght@400;500&amp;display=swap">
+<link rel="stylesheet" href="assets/site.css">
+<link rel="stylesheet" href="assets/install.css">
 <script data-goatcounter="https://hellblazer-nexus.goatcounter.com/count" async src="//gc.zgo.at/count.js"></script>
+<script defer src="assets/site.js"></script>
 </head>
 <body>
-
-<div class="wrap">
-<div class="topnav"><span class="eyebrow" style="margin:0">Nexus · install</span><span class="links"><a href="#update">Update</a><a href="#uninstall">Uninstall</a><a href="#problems">Problems</a><a href="getting-started.html">Getting started →</a><a href="tutorial.html">Tutorial →</a><a href="rdr.html">RDRs →</a><a href="research.html">Research →</a><a href="research-in-nexus.html">Research in Nexus →</a><a href="journey-from-7-6-1.html">From 7.6.1 to 8.1.2 →</a><a href="journey-from-8-1-2.html">From 8.1.2 to 8.5.15 →</a><a href="tuple-space.html">Tuple space →</a><a href="coordination.html">Coordination →</a><a href="how-agents-ship.html">How agents ship →</a></span></div>
-<h1>Installing Nexus</h1>
-<img class="dome" src="assets/a-stately-pleasure-dome.png" alt="A brass-ribbed crystal dome on a hilltop at dusk" width="1024" height="571">
-<p class="lede">Nexus gives your AI coding agents a project memory that lasts between sessions. It runs on your machine by default, with no account and no API key.</p>
-<p>It's more than search. Every file, paper and note you index becomes a document in a catalog, and documents link to each other: this code implements that design, this paper cites that one, this note supersedes an older one. Agents follow those links when they research, so an answer can trace from your question to the code and the decision behind it. Papers also get their key facts pulled out into fields you can filter and compare. Decisions are kept as records you can read and review, and sessions can hand work to each other through a shared message space.</p>
-
-<p class="choose-label">How do you use Claude?</p>
-<div class="choose" role="group" aria-label="Surface">
-  <button data-surface="code" aria-pressed="true">Claude Code (terminal)</button>
-  <button data-surface="cli" aria-pressed="false">Just the nx CLI</button>
-  <button data-surface="desktop" aria-pressed="false">Claude Desktop only</button>
-</div>
-<p class="who" data-for="code">You run <code>claude</code> in a terminal. You get the <code>nx</code> command and a plugin that adds tools, agents, and skills to Claude Code.</p>
-<p class="who hidden" data-for="cli">You search from the terminal, and you can add the Claude plugin later.</p>
-<p class="who hidden" data-for="desktop">You use Claude Desktop without Claude Code, and add Nexus to it as a plugin.</p>
-
-<div class="oswrap" style="margin-top:14px">
-  <span class="choose-label" style="margin:0">Operating system</span>
-  <div class="choose" role="group" aria-label="Operating system">
-    <button data-os="mac" aria-pressed="true">macOS</button>
-    <button data-os="linux" aria-pressed="false">Linux</button>
-    <button data-os="windows" aria-pressed="false">Windows</button>
+<a class="skip" href="#main">Skip to content</a>
+<header class="mast">
+  <a class="brand" href="#main"><img src="assets/dome.svg" width="38" height="32" alt="">Nexus</a>
+  <nav aria-label="Site">
+    <a href="#install">Install</a>
+    <a href="#guides">Guides</a>
+    <a href="tutorial.html">Tutorial</a>
+    <a class="repo" href="https://github.com/Hellblazer/nexus">GitHub ↗</a>
+  </nav>
+</header>
+<main id="main" tabindex="-1">
+<section class="intro">
+  <div>
+    <h1>Project memory for coding agents</h1>
+    <p>Nexus gives your coding agents a shared memory of the projects you work on. They can search your code and documents by meaning, follow the links between them and pick up decisions you made in an earlier session.</p>
+    <p class="local">You can search and store documents locally without an account or an API key.</p>
+    <div class="actions"><a class="primary" href="#install">Install Nexus ↓</a><a href="getting-started.html">Getting started →</a></div>
   </div>
-</div>
+  <img src="assets/a-stately-pleasure-dome.png" alt="A brass-ribbed glass observatory overlooking a bay at dusk" width="1024" height="571">
+</section>
 
-<h2 id="before">Before you start</h2>
-<p>Nexus runs on Apple Silicon Macs with macOS 14 or later, on Linux with x86-64 or arm64, and on Windows 11 with x64. You need git, which Nexus uses to index a repository and Claude Code uses to fetch the plugin. The one command installs uv if it is missing.</p>
+<div class="manual">
+<section id="install">
+  <div class="heading">
+    <h2>Install Nexus</h2>
+    <nav aria-label="Maintenance"><a href="#update">Update</a><a href="#uninstall">Uninstall</a><a href="#problems">Problems</a></nav>
+  </div>
+  <div class="setup">
+    <div class="choose" role="group" aria-label="How you use Nexus">
+      <span>Use Nexus with</span>
+      <button data-surface="code" aria-pressed="true">Claude Code</button>
+      <button data-surface="cli" aria-pressed="false">nx CLI</button>
+      <button data-surface="desktop" aria-pressed="false">Claude Desktop</button>
+    </div>
+    <div class="choose" role="group" aria-label="Operating system">
+      <span>Operating system</span>
+      <button data-os="mac" aria-pressed="true">macOS</button>
+      <button data-os="linux" aria-pressed="false">Linux</button>
+      <button data-os="windows" aria-pressed="false">Windows</button>
+    </div>
+    <noscript><p>These instructions show Claude Code on macOS. Enable JavaScript to change platforms or see the <a href="https://github.com/Hellblazer/nexus#install">README</a> for other options.</p></noscript>
+    <div class="instructions" aria-live="polite">
+      <p data-os-block="mac">On Apple Silicon with macOS 14 or later, open Terminal. <span data-for="code">Install <a href="#prereqs">Git</a> first.</span></p>
+      <p class="hidden" data-os-block="linux">On x86-64 or arm64 Linux, open a terminal. <span data-for="code">Install <a href="#prereqs">Git</a> first.</span></p>
+      <p class="hidden" data-os-block="windows">On Windows 11 x64, open a regular PowerShell window without administrator rights. Check the <a href="#limits">platform limits</a> first. <span data-for="code">You’ll need <a href="#prereqs">Git</a> for the plugin.</span></p>
+      <div class="cmd" data-os-block="mac linux"><pre>curl -LsSf https://hellblazer.github.io/nexus/install.sh | sh</pre><button class="copy" type="button">Copy</button></div>
+      <div class="cmd hidden" data-os-block="windows"><pre>irm https://hellblazer.github.io/nexus/install.ps1 | iex</pre><button class="copy" type="button">Copy</button></div>
+      <p class="note" data-for="code">Choose <strong>1 · Local</strong> at the prompt to search on this machine. Then <a href="#plugin">connect Claude Code</a>.</p>
+      <p class="note hidden" data-for="cli">Choose <strong>1 · Local</strong> to <a href="#after">search from the terminal</a>. If the installer finds <code>claude</code> on your PATH it also adds the Claude Code plugin.</p>
+      <p class="note hidden" data-for="desktop">Choose <strong>1 · Local</strong> for search on this machine. After the command finishes, <a href="#plugin">add the plugin in Claude Desktop</a>.</p>
+    </div>
+  </div>
+</section>
 
-<details><summary>Install uv or git yourself</summary>
+<h3 id="before">Requirements and options</h3>
+<p>You’ll need <a href="#prereqs">Git</a> to index a repository. The choice of Claude Code, Claude Desktop or a terminal determines how you’ll use Nexus. The installer asks a separate question about <a href="#question">where to run the service</a>. You’ll find the <a href="#sizes">download and disk sizes</a> for each option below.</p>
+<details id="prereqs"><summary>Install uv or Git yourself</summary>
 <p>Install uv before you add the plugin on its own, because the plugin starts its tools through uv. To install uv:</p>
 <div class="cmd" data-os-block="mac"><pre>brew install uv</pre><button class="copy" type="button">Copy</button></div>
 <div class="cmd hidden" data-os-block="linux"><pre>curl -LsSf https://astral.sh/uv/install.sh | sh</pre><button class="copy" type="button">Copy</button></div>
@@ -175,30 +101,22 @@ if ($entries -notcontains $git -and $entries -notcontains '%LOCALAPPDATA%\Progra
 </details>
 </details>
 
-<details><summary>Platform limits</summary>
+<details id="limits"><summary>Platform limits</summary>
 <p>An Intel Mac or Windows on ARM stops when Nexus sets up the storage service. macOS 13 or earlier fails while it resolves dependencies, and no GPU is needed.</p>
-<details data-os-block="windows"><summary>Windows 10 and Smart App Control</summary>
+<div class="hidden" data-os-block="windows">
 <p><strong>Windows 10 is not supported.</strong> On Windows 11, Smart App Control blocks setup while it is on, because the engine and PostgreSQL binaries are not code-signed. Run commands in a normal PowerShell window, not an elevated one. The <a href="https://github.com/Hellblazer/nexus/blob/main/docs/windows-install.md#what-is-not-supported-or-not-measured">Windows install guide</a> lists the rest.</p>
-</details>
+</div>
 </details>
 
-<h2 id="install">Install with one command</h2>
-<p>Paste this into a terminal. Before it downloads anything, it asks <a href="#question">where Nexus should run</a>. Then it installs the <code>nx</code> command, and uv too if you don't have it.</p>
-<p>Install <a href="https://github.com/gastownhall/beads">beads</a> (<code>bd</code>) too, so Claude's planning and review steps can track their work as tasks. The installer doesn't add it yet, so run this as well. Once it's there, <code>nx init</code> sets it up to work with Nexus.</p>
-<div class="cmd" data-os-block="mac"><pre>brew install beads</pre><button class="copy" type="button">Copy</button></div>
-<div class="cmd hidden" data-os-block="linux"><pre>curl -fsSL https://raw.githubusercontent.com/gastownhall/beads/main/scripts/install.sh | bash</pre><button class="copy" type="button">Copy</button></div>
-<div class="cmd hidden" data-os-block="windows"><pre>irm https://raw.githubusercontent.com/gastownhall/beads/main/install.ps1 | iex</pre><button class="copy" type="button">Copy</button></div>
-<p data-for="code cli">It also adds the plugin to Claude Code when <code>claude</code> is on your PATH.</p>
-<p class="hidden" data-for="desktop">It cannot add the plugin to Claude Desktop. You add it below.</p>
-<div class="cmd" data-os-block="mac linux"><pre>curl -LsSf https://hellblazer.github.io/nexus/install.sh | sh</pre><button class="copy" type="button">Copy</button></div>
-<div class="cmd hidden" data-os-block="windows"><pre>irm https://hellblazer.github.io/nexus/install.ps1 | iex</pre><button class="copy" type="button">Copy</button></div>
-<p class="note" data-os-block="mac linux">If the script says <code>~/.local/bin</code> is not on your PATH, add it and open a new terminal before the next step.</p>
-<p class="note hidden" data-os-block="windows">Install Git first if you want the script to add the plugin. Open a new PowerShell window after you install uv or Git, so the command is on your PATH.</p>
+<p>The script installs <code>nx</code> and adds <code>uv</code> and <a href="https://github.com/gastownhall/beads">beads</a> (<code>bd</code>) if they’re missing. Claude uses beads to track tasks. Use <a href="#flags"><code>--no-beads</code></a> to skip it.</p>
+<p class="note" data-os-block="mac linux">If the script asks you to add <code>~/.local/bin</code> to your PATH, do that and open a new terminal.</p>
+<p class="note hidden" data-os-block="windows">Open a new PowerShell window after installation so it picks up changes to your PATH.</p>
 
 <h3 id="question">Where Nexus runs</h3>
-<p>The script asks where Nexus should run. Pick Local to run it on this machine, Cloud if you have a managed service, or CLI only to decide later. If you pick Local, it also asks whether to start at login. Type <code>y</code> for yes, anything else means no.</p>
+<p>For a first installation on your own computer, choose <strong>1 · Local</strong>. The installer then asks whether to start the service automatically when you log in. Type <code>y</code> for yes or press Enter for no.</p><p>If you already have a service address and token, choose <strong>2 · Cloud</strong> to use that service.</p>
+<p>Pressing Enter at the <em>first</em> prompt selects <strong>3 · CLI only</strong>. That installs the <code>nx</code> command and leaves the choice of service for later. You’ll need a service even if you plan to work entirely from the terminal. Before your first search, run <code>nx init</code> for Local or <code>nx config init</code> for Cloud.</p>
 
-<details><summary>What each choice installs, and how big it is</summary>
+<details id="sizes"><summary>What each choice installs, and how big it is</summary>
 <div class="tbl"><table>
 <tr><th>Choice</th><th>What happens</th><th>Download</th></tr>
 <tr><td>Local</td><td>Install <code>nx</code> and run a Nexus service on this machine</td><td>about 0.8 GB down (1.0 GB on Linux), 2.6 to 2.9 GB on disk</td></tr>
@@ -209,40 +127,40 @@ if ($entries -notcontains $git -and $entries -notcontains '%LOCALAPPDATA%\Progra
 <p class="note">The sizes include PDF support, which <code>--slim</code> leaves out. They don't include MinerU's model weights, about 1.2 GB, which the first PDF you index downloads once. Windows sizes have not been measured.</p>
 </details>
 
-<details><summary>If you press Enter, or choose CLI only</summary>
-<p>Enter picks CLI only, and so does running the script without a terminal. Then run <code>nx init</code> for a local service or <code>nx config init</code> for a managed one before you index. In Claude Code, <code>/conexus:setup</code> does the same.</p>
-</details>
-
 <details><summary>If you use a managed service (Cloud)</summary>
 <p>Cloud needs the service address and token, and a tenant if your token is a mint credential. Through the plugin, a browser page takes the token, so Claude never sees it.</p>
 </details>
 
 <details id="flags"><summary>Skip the question with a flag</summary>
-<p data-os-block="mac linux">Add a flag after <code>sh -s --</code>: <code>--local</code>, <code>--cloud</code> or <code>--cli-only</code>. With <code>--local</code>, also add <code>--autostart</code> or <code>--no-autostart</code>. Add <code>--slim</code> to leave out PDF support. For example:</p>
+<p data-os-block="mac linux">Add a flag after <code>sh -s --</code>: <code>--local</code>, <code>--cloud</code> or <code>--cli-only</code>. With <code>--local</code>, also add <code>--autostart</code> or <code>--no-autostart</code>. Use <code>--slim</code> to skip PDF support and <code>--no-beads</code> to skip beads. For example:</p>
 <div class="cmd" data-os-block="mac linux"><pre>curl -LsSf https://hellblazer.github.io/nexus/install.sh | sh -s -- --local --no-autostart</pre><button class="copy" type="button">Copy</button></div>
-<p class="hidden" data-os-block="windows">The <code>iex</code> form cannot take flags, so run the script as a block and put them after it. The flags are the same: <code>--local</code>, <code>--cloud</code> or <code>--cli-only</code>, <code>--autostart</code> or <code>--no-autostart</code> with <code>--local</code>, and <code>--slim</code> to leave out PDF support. For example:</p>
+<p class="hidden" data-os-block="windows">The <code>iex</code> form cannot take flags, so run the script as a block and put them after it. The flags are the same: <code>--local</code>, <code>--cloud</code> or <code>--cli-only</code>, <code>--autostart</code> or <code>--no-autostart</code> with <code>--local</code>, <code>--slim</code> to skip PDF support and <code>--no-beads</code> to skip beads. For example:</p>
 <div class="cmd hidden" data-os-block="windows"><pre>&amp; ([scriptblock]::Create((irm https://hellblazer.github.io/nexus/install.ps1))) --local --no-autostart</pre><button class="copy" type="button">Copy</button></div>
 </details>
 
-<h2 id="plugin">Add the plugin</h2>
-<div data-for="code cli">
-<p>If the one command did not add the plugin, start <code>claude</code> and type these two commands inside it, not in the terminal:</p>
+<section id="plugin" data-for="code desktop">
+<h2>Connect <span data-for="code">Claude Code</span><span class="hidden" data-for="desktop">Claude Desktop</span></h2>
+<div data-for="code">
+<p>The installer adds the plugin if it finds <code>claude</code> on your PATH. If Nexus appears in <code>/mcp</code>, <a href="#after">try your first search</a>. Otherwise, run these two commands in Claude Code.</p>
 <div class="cmd"><pre>/plugin marketplace add Hellblazer/nexus
 /plugin install conexus@nexus-plugins</pre><button class="copy" type="button">Copy</button></div>
-<p>If you added the plugin before <code>nx</code> existed and uv is installed, run <code>/reload-plugins</code> or start a new session. Claude then asks the install question, and Not now shows one reminder line per session that names <code>/conexus:setup</code>.</p>
-<p>Setup runs in the background. When it is done, type <code>/mcp</code>, choose <code>nexus</code>, and choose Reconnect. A new session works too.</p>
+<p>If you installed the plugin before <code>nx</code>, make sure uv is installed and run <code>/reload-plugins</code> or start a new session. When Claude asks where to run Nexus, you can choose <em>Not now</em>. Claude will remind you once per session that you can finish with <code>/conexus:setup</code>.</p>
+<p>When setup finishes, type <code>/mcp</code>, select <code>nexus</code> and choose Reconnect. You can also start a new session.</p>
 </div>
 <div class="hidden" data-for="desktop">
-<p>Chat and Cowork read the plugins on your Claude account, so add it here too. In Customize → Plugins, add the marketplace <code>Hellblazer/nexus</code> and install <code>conexus</code>. If you added that marketplace before, remove it and add it again, because an older copy has no setup tool.</p>
-<p>Open a conversation and say this, because Desktop does not warn you when Nexus is missing.</p>
+<p>In Customize → Plugins, add the <code>Hellblazer/nexus</code> marketplace and install <code>conexus</code> for Chat and Cowork. If you added the marketplace earlier, remove it and add it again to get the setup tool.</p>
+<p>Desktop won’t warn you if Nexus is missing, so open a conversation and ask Claude to check.</p>
 <div class="cmd"><pre>Set up Nexus.</pre><button class="copy" type="button">Copy</button></div>
-<p>Claude shows what is missing and asks before it installs anything. When setup is done, quit Claude Desktop fully and reopen it. A new conversation keeps the old server.</p>
+<p>Claude asks before installing anything. Quit Claude Desktop and reopen it when setup finishes, because a new conversation will still use the old server.</p>
 <details><summary>The conexus.mcpb extension</summary>
 <p>The <code>conexus.mcpb</code> extension does not update itself. Use it or the plugin, not both, or you get two copies of the tools. The <a href="https://github.com/Hellblazer/nexus/blob/main/docs/desktop-deployment.md#surface-3-claude-desktop-chat-desktop-extension">Desktop deployment guide</a> covers it.</p>
 </details>
 </div>
 
-<h2 id="after">Check the install and index a repository</h2>
+</section>
+
+<h2 id="after">Run your first search</h2>
+<p>Open a terminal in a Git repository you’ve worked on before. If you chose CLI only during installation, <a href="#question">set up a service</a> first.</p>
 <ol class="steps">
 <li><div class="step">
   <h3>Check the install</h3>
@@ -253,24 +171,31 @@ if ($entries -notcontains $git -and $entries -notcontains '%LOCALAPPDATA%\Progra
   </details>
 </div></li>
 <li><div class="step">
-  <h3>Index a repository and search it</h3>
-  <div class="cmd"><pre>cd your-project
-nx index repo .
-nx search "how does retry work"</pre><button class="copy" type="button">Copy</button></div>
-  <p class="note">A second run skips unchanged files. Add <code>--monitor</code> for per-file progress on a large repository.</p>
+  <h3>Index the current repository</h3>
+  <div class="cmd"><pre>nx index repo .</pre><button class="copy" type="button">Copy</button></div>
+  <p class="note">Wait for indexing to finish. A second run skips unchanged files.</p>
+</div></li>
+<li><div class="step">
+  <h3>Find code by what it does</h3>
+  <p>Try a question about a piece of code you know well. For instance, if your project makes requests to another service, you probably have a pretty good idea of what happens when that service is unavailable.</p>
+  <div class="cmd"><pre>nx search "how does retry work"</pre><button class="copy" type="button">Copy</button></div>
+  <p>The results include file names and line numbers. Open one of the files and see how close the search came to the code you had in mind. It’s worth trying the same search again using the words you’d use to describe the problem to a colleague who’s never seen the code.</p>
 </div></li>
 </ol>
-
-<div class="callout ok"><p>Next: <a href="getting-started.html"><strong>Getting started</strong></a>, the lessons for working inside Claude Code.</p></div>
+<div class="callout rule">
+  <p data-for="code"><a href="getting-started.html">Follow the lessons</a> in Claude Code or <a href="tutorial.html">start the interactive tutorial</a>.</p>
+  <p class="hidden" data-for="cli">To search just the code, try <code>nx search "retry" --corpus code</code>. The <a href="https://github.com/Hellblazer/nexus/blob/main/docs/querying-guide.md">querying guide</a> covers more filters.</p>
+  <p class="hidden" data-for="desktop">Open a chat in Claude Desktop and ask “Where does this project retry a failed request? Use Nexus to show me the code.”</p>
+</div>
 
 <h2 id="update">Update Nexus</h2>
-<p>Run both of these every time:</p>
+<p>Run these commands in order to update the client and then the service.</p>
 <div class="cmd"><pre>nx self install   <span class="c"># install the new version next to the current one</span>
 nx upgrade        <span class="c"># update the service, the data, and the plugins</span></pre><button class="copy" type="button">Copy</button></div>
 <div class="callout"><p><strong>Do not</strong> update with <code>uv tool install conexus</code>. It builds a second copy that Nexus does not use, and with <code>--force</code> it takes over the <code>nx</code> shims. <code>nx self install</code> puts them back.</p></div>
-<p class="note">After <code>/plugin update</code>, the next Claude Code session runs both commands for you. It does not restart a running service, so run <code>nx upgrade</code> yourself once.</p>
-<p data-for="desktop">In Claude Desktop, remove the <code>Hellblazer/nexus</code> marketplace and add it again. A marketplace stays at the release it was added at.</p>
-<details><summary>If a command says something else</summary>
+<p data-for="code" class="note">After <code>/plugin update</code>, the next Claude Code session runs both commands for you. It does not restart a running service, so run <code>nx upgrade</code> yourself once.</p>
+<p data-for="desktop" class="hidden">In Claude Desktop, remove the <code>Hellblazer/nexus</code> marketplace and add it again. A marketplace stays at the release it was added at.</p>
+<details><summary>If the update fails</summary>
 <p>If <code>nx self install</code> says there is no such command, run <code>uv tool upgrade conexus</code> once, then both commands. If Nexus names <code>chroma.sqlite3</code>, <code>t2.db</code>, <code>memory.db</code> or <code>.catalog.db</code>, follow the <a href="https://github.com/Hellblazer/nexus/blob/main/docs/migration-runbook.md">migration runbook</a>. If <code>nx upgrade</code> says to run <code>nx backup</code>, see <a href="#problems">Problems</a>.</p>
 </details>
 
@@ -287,7 +212,7 @@ nx upgrade        <span class="c"># update the service, the data, and the plugin
 </div></li>
 <li><div class="step">
   <h3>Remove the Claude integration</h3>
-  <p data-for="code cli">In Claude Code:</p>
+  <p data-for="code cli">If you have the plugin, run this inside Claude Code. Otherwise skip this command.</p>
   <div class="cmd" data-for="code cli"><pre>/plugin uninstall conexus@nexus-plugins</pre><button class="copy" type="button">Copy</button></div>
   <p class="hidden" data-for="desktop">In Claude Desktop, open Customize → Plugins and remove <code>conexus</code>. Remove the <code>Hellblazer/nexus</code> marketplace too if you want it gone.</p>
   <p>Then end Claude Code sessions and quit Claude Desktop, before step 3. Running sessions hold the Nexus files open, and on Windows the removal fails with "in use" otherwise.</p>
@@ -329,18 +254,18 @@ Test-Path "$HOME\.local\share\nexus"                                  <span clas
 
 <h2 id="problems">Problems</h2>
 <details class="hidden" data-os-block="windows"><summary>Windows: uv tool install fails with "untrusted mount point (os error 448)"</summary><p>An old <code>python3.exe</code> in <code>%USERPROFILE%\.local\bin</code> hides the Python that uv manages. Add <code>--python-preference only-managed</code> to the install command and run it again.</p></details>
-<details data-os-block="mac linux"><summary>nx: command not found</summary><p>Add <code>~/.local/bin</code> to your PATH and open a new terminal. If PATH is already right, run the one command from <a href="#install">Install with one command</a> again.</p></details>
+<details data-os-block="mac linux"><summary>nx: command not found</summary><p>Add <code>~/.local/bin</code> to your PATH and open a new terminal. If PATH is already right, run the one command from <a href="#install">Install Nexus</a> again.</p></details>
 <details class="hidden" data-os-block="windows"><summary>nx: command not found</summary><p>Open a new PowerShell window. If <code>nx</code> is still missing, check that <code>%USERPROFILE%\.local\share\nexus\tools\bin</code> is on your user PATH.</p></details>
 <details class="hidden" data-os-block="linux"><summary>Linux: uv says "unexpected argument '--torch-backend'"</summary><p>Your uv is too old. Run <code>uv self update</code>, or update uv with the package manager that installed it, then run the install again.</p></details>
-<details><summary>The service will not start and says to run <code>nx backup</code></summary><p>Your store holds old-format rows that the first start would delete, so Nexus refuses to start until a backup exists. Run <code>nx backup</code> now. A backup from before the refusal does not count. Then run <code>nx daemon service start</code>, not <code>nx upgrade</code>, which can time out on a large backup. This applies to the bundled Postgres only.</p></details>
+<details><summary><span>The service will not start and says to run <code>nx backup</code></span></summary><p>Your store holds old-format rows that the first start would delete, so Nexus refuses to start until a backup exists. Run <code>nx backup</code> now. A backup from before the refusal does not count. Then run <code>nx daemon service start</code>, not <code>nx upgrade</code>, which can time out on a large backup. This applies to the bundled Postgres only.</p></details>
 <details><summary>nx search returns nothing</summary><p>Run <code>nx doctor</code>. If you chose CLI only, run <code>nx init</code> or <code>nx config init</code> first. An interrupted index resumes when you run <code>nx index repo .</code> again.</p></details>
-<details data-for="code cli"><summary>Plugin installed but its tools never appear</summary><p>Usually <code>nx</code> is not installed, setup has not finished, or you chose Not now. Type <code>/conexus:setup</code>, which shows what is missing and asks before it installs anything. Then reconnect the <code>nexus</code> server with <code>/mcp</code>.</p></details>
+<details data-for="code"><summary>Plugin installed but its tools never appear</summary><p>Usually <code>nx</code> is not installed, setup has not finished, or you chose Not now. Type <code>/conexus:setup</code>, which shows what is missing and asks before it installs anything. Then reconnect the <code>nexus</code> server with <code>/mcp</code>.</p></details>
 <details class="hidden" data-for="desktop"><summary>Plugin added but Claude shows no Nexus tools</summary><p>Say <em>Set up Nexus</em> in a conversation, and Claude shows what is missing. Once setup is done, quit Claude Desktop fully and open it again.</p></details>
 <details><summary>Nothing above helps</summary><p>Paste the <a href="https://gist.github.com/Hellblazer/08f0a615e3d73e47d8062bce4829b611">recovery runbook</a> into a Claude Code session. Claude checks the install and asks before it changes any data.</p></details>
 
 <h2 id="appendix">Appendix</h2>
 <details id="by-hand"><summary>Install by hand</summary>
-<p>The one command runs these for you, and each is safe to run again.</p>
+<p>For a manual local install, start with uv and Git. These commands install the base package. Nexus downloads PDF support the first time you index a PDF.</p>
 <div class="cmd" data-os-block="mac linux"><pre>uv tool install conexus --python 3.12
 nx self install
 nx init
@@ -350,22 +275,53 @@ nx self install</pre><button class="copy" type="button">Copy</button></div>
 <p class="hidden" data-os-block="windows">Open a new PowerShell window, then run the rest. Programs started before the install keep the old PATH.</p>
 <div class="cmd hidden" data-os-block="windows"><pre>nx init
 nx doctor</pre><button class="copy" type="button">Copy</button></div>
-<p class="note"><code>nx init</code> asks about starting at login first. Use <code>nx init --yes</code> or <code>nx init --no-autostart</code> to answer in advance. Then add the plugin, as <a href="#plugin">Add the plugin</a> shows.</p>
+<p class="note"><code>nx init</code> asks about starting at login first. Use <code>nx init --yes</code> or <code>nx init --no-autostart</code> to answer in advance. <span data-for="code desktop">Then <a href="#plugin">connect the plugin</a>.</span></p>
 </details>
 <details id="what"><summary>What it installs and sends</summary>
-<p>Nexus is one service on your computer, with a Postgres 17 database and three stores: scratch, memory and knowledge. The search model runs locally, and only a Voyage AI key sends your text to an outside service.</p>
+<p>With Local, Nexus stores scratch, memory and knowledge in Postgres 17 on this computer. With Cloud, your managed service stores them. Local search uses an on-device model by default. If you configure Voyage AI for embeddings, it receives the text to embed.</p>
 <p>While Claude uses Nexus, it sends one short daily message with no paths or content. <code>nx telemetry off</code> stops it, and the <a href="https://github.com/Hellblazer/nexus/blob/main/docs/privacy-policy.md">privacy policy</a> lists the fields.</p>
 </details>
 
 <p>More: <a href="https://github.com/Hellblazer/nexus/blob/main/docs/cli-reference.md">CLI reference</a>. The code is <a href="https://github.com/Hellblazer/nexus/blob/main/LICENSE">AGPL-3.0-or-later</a>, and everything you make with Nexus is yours, under the <a href="https://github.com/Hellblazer/nexus/blob/main/LICENSING.md">licensing terms</a> for commercial use.</p>
 
-<p class="footer">Corrections are welcome in <a href="https://github.com/Hellblazer/nexus">Hellblazer/nexus</a>.</p>
 </div>
+<section id="guides">
+  <h2>Guides</h2>
+  <p>The first search will usually get you to the code. Finding out why somebody chose a particular retry limit may take you back through a design discussion and the measurements that settled it. The guides show how to keep that material with your project and make the connections available to the next session.</p>
+  <div class="directory">
+    <section>
+      <h3>Learn the basics</h3>
+      <a href="getting-started.html">Getting started in Claude Code</a>
+      <a href="tutorial.html">Interactive tutorial</a>
+      <a href="https://github.com/Hellblazer/nexus/blob/main/docs/cli-reference.md">CLI reference ↗</a>
+    </section>
+    <section>
+      <h3>Research and decisions</h3>
+      <a href="rdr.html">Record a decision with an RDR</a>
+      <a href="research.html">Research with Nexus</a>
+      <a href="research-in-nexus.html">How New Research Shapes Nexus</a>
+    </section>
+    <section>
+      <h3>Work across sessions</h3>
+      <a href="coordination.html">Coordinate sessions and agents</a>
+      <a href="tuple-space.html">The Nexus tuple space</a>
+      <a href="how-agents-ship.html">How agents build and ship Nexus</a>
+    </section>
+    <section>
+      <h3>Follow releases</h3>
+      <a href="https://github.com/Hellblazer/nexus/releases">Latest releases ↗</a>
+      <a href="journey-from-8-1-2.html">From 8.1.2 to 8.5.15</a>
+      <a href="journey-from-7-6-1.html">From 7.6.1 to 8.1.2</a>
+    </section>
+  </div>
+</section>
+<p class="footer">Corrections are welcome in <a href="https://github.com/Hellblazer/nexus">Hellblazer/nexus</a>.</p>
+</main>
 
 <script>
 (function(){
   var state={surface:"code",os:"mac"};
-  try{var s=JSON.parse(localStorage.getItem("nx-guide")||"{}");if(s.surface)state.surface=s.surface;if(["mac","linux","windows"].indexOf(s.os)>=0)state.os=s.os;}catch(e){}
+  try{var s=JSON.parse(localStorage.getItem("nx-guide")||"{}");if(["code","cli","desktop"].includes(s.surface))state.surface=s.surface;if(["mac","linux","windows"].indexOf(s.os)>=0)state.os=s.os;}catch(e){}
   function save(){try{localStorage.setItem("nx-guide",JSON.stringify(state));}catch(e){}}
   function apply(){
     document.querySelectorAll("[data-for]").forEach(function(el){
@@ -380,19 +336,6 @@ nx doctor</pre><button class="copy" type="button">Copy</button></div>
   }
   document.querySelectorAll("[data-surface]").forEach(function(b){b.addEventListener("click",function(){state.surface=b.getAttribute("data-surface");save();apply();});});
   document.querySelectorAll("[data-os]").forEach(function(b){b.addEventListener("click",function(){state.os=b.getAttribute("data-os");save();apply();});});
-  document.querySelectorAll(".copy").forEach(function(btn){
-    btn.addEventListener("click",function(){
-      var pre=btn.parentElement.querySelector("pre");
-      var text=Array.prototype.filter.call(pre.childNodes,function(n){
-        return !(n.nodeType===1&&n.classList.contains("hidden"));
-      }).map(function(n){return n.textContent;}).join("");
-      text=text.split("\n").map(function(l){return l.replace(/\s*#.*$/,"");}).filter(function(l){return l.trim();}).join("\n");
-      function done(){btn.textContent="Copied";setTimeout(function(){btn.textContent="Copy";},1400);}function fail(){btn.textContent="Select and copy";setTimeout(function(){btn.textContent="Copy";},2200);}
-      if(navigator.clipboard&&navigator.clipboard.writeText){navigator.clipboard.writeText(text).then(done,fail);}else{fail();}
-    });
-  });
-  function openHash(){var e=location.hash&&document.getElementById(location.hash.slice(1));if(e&&e.tagName==="DETAILS")e.open=true;}
-  openHash();addEventListener("hashchange",openHash);
   apply();
 })();
 </script>

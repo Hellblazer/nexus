@@ -3,169 +3,50 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="description" content="Working with RDRs in Claude Code and Nexus: conversation to draft, research, the gate, acceptance, a phased build across sessions, and close.">
+<meta name="description" content="Write down why you chose a design, check the assumptions with Claude and compare the finished work with the plan.">
 <meta name="color-scheme" content="light dark">
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Ctext y='.9em' font-size='90'%3E%F0%9F%94%AD%3C/text%3E%3C/svg%3E">
+<link rel="icon" href="assets/dome.svg">
 <title>Working with RDRs</title>
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Source+Serif+4:opsz,wght@8..60,500;8..60,600&family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&display=swap">
-<style>
-:root{
-  --bg:#EEF1F4; --paper:#FFFFFF; --ink:#1B2430; --ink-2:#4A5666; --ink-3:#7A8697;
-  --line:#D5DBE3; --brass:#A87A22; --brass-soft:#F3EAD3; --blue:#24466B; --blue-soft:#E1E9F3;
-  --ok:#2E7D4F; --ok-soft:#E3F1E8; --warn:#9A6A12; --code-bg:#1B2430; --code-fg:#E9EDF2; --code-cmt:#8A97A8;
-  --t1:#B96E2B; --t2:#24466B; --t3:#2E7D4F;
-  --radius:6px;
-}
-@media (prefers-color-scheme: dark){
-  :root:not([data-theme="light"]){
-    --bg:#131920; --paper:#1B232D; --ink:#E6EAF0; --ink-2:#B3BDCA; --ink-3:#7F8B9A;
-    --line:#2C3743; --brass:#D9A441; --brass-soft:#2B2618; --blue:#8FB4DD; --blue-soft:#1E2C3C;
-    --ok:#6CC58F; --ok-soft:#1B2E22; --warn:#E0B24C; --code-bg:#0E1319; --code-fg:#E6EAF0; --code-cmt:#7F8B9A;
-    --t1:#E0955A; --t2:#8FB4DD; --t3:#6CC58F;
-  }
-}
-:root[data-theme="dark"]{
-  --bg:#131920; --paper:#1B232D; --ink:#E6EAF0; --ink-2:#B3BDCA; --ink-3:#7F8B9A;
-  --line:#2C3743; --brass:#D9A441; --brass-soft:#2B2618; --blue:#8FB4DD; --blue-soft:#1E2C3C;
-  --ok:#6CC58F; --ok-soft:#1B2E22; --warn:#E0B24C; --code-bg:#0E1319; --code-fg:#E6EAF0; --code-cmt:#7F8B9A;
-  --t1:#E0955A; --t2:#8FB4DD; --t3:#6CC58F;
-}
-*{box-sizing:border-box}
-/* Code blocks scroll sideways inside their column. A grid or flex child defaults to min-width:auto, which lets a long <pre> line widen the track and the page; min-width:0 on every wrapper between the track and the <pre> stops that. */
-.wrap,.wrap>*,main,.step,.cmd,.tbl,.further,.callout,.lesson{min-width:0}
-pre{max-width:100%}
-
-html{margin:0}
-body{margin:0;background:var(--bg);color:var(--ink);font-family:"IBM Plex Sans",system-ui,-apple-system,Segoe UI,sans-serif;font-size:16px;line-height:1.55;padding-inline:clamp(16px,4vw,40px);padding-block:40px 80px;}
-.wrap{max-width:1040px;margin:0 auto;display:grid;grid-template-columns:220px minmax(0,1fr);gap:48px;align-items:start}
-@media (max-width:820px){.wrap{grid-template-columns:1fr;gap:24px}.rail{position:static!important}}
-h1,h2,h3{font-family:"Source Serif 4",Georgia,"Times New Roman",serif;font-weight:600;line-height:1.15;text-wrap:balance;margin:0}
-h1{font-size:clamp(34px,5vw,46px);letter-spacing:-.01em}
-h2{font-size:27px}
-h3{font-size:18px;margin-top:26px}
-p{margin:12px 0;max-width:68ch}
-.lede{font-size:18px;color:var(--ink-2);max-width:62ch}
-.topnav{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:baseline;gap:12px;margin-bottom:12px}
-.topnav a{font-size:14px;font-weight:500;text-decoration:none}
-.topnav a:hover{text-decoration:underline}
-.eyebrow{font-size:12px;letter-spacing:.12em;text-transform:uppercase;color:var(--brass);font-weight:600;margin-bottom:12px}
-a{color:var(--blue)}
-code{font-family:"IBM Plex Mono",ui-monospace,SFMono-Regular,Menlo,monospace;font-size:.92em;background:var(--blue-soft);padding:1px 5px;border-radius:4px}
-.hidden{display:none!important}
-
-/* rail */
-.rail{position:sticky;top:24px}
-.rail .eyebrow{margin-bottom:8px}
-.rail ol{list-style:none;padding:0;margin:0;display:grid;gap:2px}
-.rail a{display:block;padding:7px 8px;border-radius:4px;color:var(--ink-2);text-decoration:none;font-size:14px;line-height:1.35}
-.rail a:hover{background:var(--paper)}
-.rail .meta{font-size:12px;color:var(--ink-3);margin-top:14px;line-height:1.5}
-
-/* lessons */
-.lesson{padding:36px 0 8px;border-top:1px solid var(--line);scroll-margin-top:16px}
-.lesson:first-of-type{border-top:0;padding-top:8px}
-.lhead{display:flex;align-items:baseline;gap:14px;flex-wrap:wrap}
-.lnum{font-family:"Source Serif 4",Georgia,serif;font-size:30px;font-weight:600;color:var(--brass);line-height:1}
-.ltime{font-size:13px;color:var(--ink-3);margin-left:auto}
-.why{border-left:3px solid var(--brass);padding:2px 0 2px 14px;color:var(--ink-2);margin:16px 0 10px;max-width:66ch}
-pre{margin:0;background:var(--code-bg);color:var(--code-fg);border-radius:var(--radius);padding:14px 16px;font-family:"IBM Plex Mono",ui-monospace,Menlo,monospace;font-size:14px;line-height:1.6;overflow-x:auto}
-pre{white-space:pre-wrap;overflow-wrap:anywhere;padding-right:76px}
-pre .c{color:var(--code-cmt)}
-.cmd{position:relative;margin:12px 0}
-.copy{position:absolute;top:8px;right:8px;font:inherit;font-size:12px;font-weight:500;padding:4px 9px;border-radius:4px;border:1px solid rgba(255,255,255,.18);background:rgba(255,255,255,.06);color:var(--code-fg);cursor:pointer}
-.copy:hover{background:rgba(255,255,255,.14)}
-.copy:focus-visible{outline:2px solid var(--brass)}
-.see{margin:10px 0 4px;font-size:13px;letter-spacing:.06em;text-transform:uppercase;color:var(--ink-3);font-weight:600}
-pre.out{background:var(--paper);color:var(--ink-2);border:1px dashed var(--line);font-size:13px}
-pre.out b{color:var(--ink);font-weight:500}
-.note{font-size:14px;color:var(--ink-2);margin:8px 0;max-width:68ch}
-.callout{border-left:3px solid var(--brass);background:var(--brass-soft);padding:12px 16px;border-radius:0 var(--radius) var(--radius) 0;margin:18px 0;font-size:15px;max-width:68ch}
-.callout p{margin:4px 0}
-.callout.rule{border-color:var(--blue);background:var(--blue-soft)}
-
-.ph{color:var(--brass);font-style:italic}
-pre .ph{color:#E0B24C}
-
-
-/* figures */
-figure.fig{margin:18px 0;max-width:68ch}
-figure.fig svg{width:100%;height:auto;display:block;color:var(--ink)}
-figure.fig figcaption{font-size:13px;color:var(--ink-3);margin-top:6px}
-figure.fig text{font-family:"IBM Plex Sans",system-ui,sans-serif;font-size:12.5px;fill:currentColor}
-figure.fig .sm{font-size:10.5px;fill:var(--ink-3);letter-spacing:.05em;text-transform:uppercase}
-figure.fig .lbl{font-size:11px;fill:var(--ink-2)}
-figure.fig rect.box{fill:var(--paper);stroke:currentColor;stroke-width:1}
-figure.fig rect.you{fill:var(--brass-soft);stroke:var(--brass);stroke-width:1.2}
-figure.fig line,figure.fig path{stroke:currentColor;stroke-width:1.2;fill:none}
-figure.fig .you-edge{stroke:var(--brass)}
-figure.fig .dash{stroke-dasharray:4 3}
-
-/* investigate further */
-.further{margin:22px 0 6px;border:1px solid var(--line);border-left:3px solid var(--blue);border-radius:0 var(--radius) var(--radius) 0;background:var(--paper);padding:12px 16px;max-width:68ch}
-.further h4{margin:0 0 6px;font-family:"Source Serif 4",Georgia,serif;font-size:16px;font-weight:600;color:var(--blue)}
-.further ul{margin:0;padding-left:20px;font-size:15px;color:var(--ink-2)}
-.further li{margin:4px 0}
-
-/* tier diagram */
-.tiers{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin:18px 0;max-width:68ch}
-@media (max-width:560px){.tiers{grid-template-columns:1fr}}
-.tier{background:var(--paper);border:1px solid var(--line);border-top:4px solid var(--tc);border-radius:var(--radius);padding:12px 14px}
-.tier b{font-family:"Source Serif 4",Georgia,serif;font-size:20px;font-weight:600;color:var(--tc);display:block}
-.tier small{display:block;font-size:12px;letter-spacing:.06em;text-transform:uppercase;color:var(--ink-3);margin-bottom:6px}
-.tier p{font-size:14px;margin:4px 0;color:var(--ink-2)}
-.tier code{font-size:.85em}
-.arrowrow{font-size:13px;color:var(--ink-3);margin:-6px 0 14px;max-width:68ch}
-
-/* entry table */
-table{border-collapse:collapse;width:100%;font-size:15px;margin:14px 0;max-width:68ch}
-th,td{text-align:left;padding:9px 10px;border-bottom:1px solid var(--line);vertical-align:top}
-th{font-size:12px;letter-spacing:.08em;text-transform:uppercase;color:var(--ink-3);font-weight:600}
-.tbl{overflow-x:auto}
-.gloss-wrap{margin:22px 0 8px;max-width:68ch}
-details.gloss{border:1px solid var(--line);border-radius:var(--radius);background:var(--paper);margin:6px 0}
-details.gloss summary{cursor:pointer;padding:10px 14px;font-weight:500;list-style:none;display:flex;justify-content:space-between}
-details.gloss summary::after{content:"+";color:var(--brass);font-family:"IBM Plex Mono",monospace}
-details.gloss[open] summary::after{content:"–"}
-details.gloss table{margin:0;font-size:14px}
-details.gloss td:first-child{font-weight:500;white-space:nowrap;width:9em}
-details.gloss tr:last-child td{border-bottom:0}
-ol.plain,ul.plain{margin:6px 0 10px;padding-left:22px;max-width:66ch}
-ol.plain li,ul.plain li{margin:3px 0}
-.finish{border:1px solid var(--line);background:var(--paper);border-radius:var(--radius);padding:18px 20px;margin-top:40px;max-width:68ch}
-.finish h2{font-size:24px}
-.footer{margin-top:60px;font-size:13px;color:var(--ink-3)}
-@media (prefers-reduced-motion:reduce){.copy{transition:none}}
-</style>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Source+Serif+4:opsz,wght@8..60,500;8..60,600&amp;family=IBM+Plex+Sans:wght@400;500;600&amp;family=IBM+Plex+Mono:wght@400;500&amp;display=swap">
+<link rel="stylesheet" href="assets/site.css">
 <style>
 details.gloss>.pad{padding:0 14px 12px}
 </style>
 <script data-goatcounter="https://hellblazer-nexus.goatcounter.com/count" async src="//gc.zgo.at/count.js"></script>
+<script defer src="assets/site.js"></script>
 </head>
 <body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="mast">
+  <a class="brand" href="index.html"><img src="assets/dome.svg" width="38" height="32" alt="">Nexus</a>
+  <nav aria-label="Site">
+    <a href="index.html#install">Install</a>
+    <a href="index.html#guides">Guides</a>
+    <a href="tutorial.html">Tutorial</a>
+    <a class="repo" href="https://github.com/Hellblazer/nexus">GitHub ↗</a>
+  </nav>
+</header>
 <div class="wrap">
 
 <nav class="rail" aria-label="Lessons">
-  <div class="eyebrow">Working with RDRs</div>
+  <button class="contents" aria-controls="toc" aria-expanded="false" hidden>On this page</button>
   <ol id="toc">
     <li><a href="#l1">1. Start an RDR</a></li>
-    <li><a href="#l2">2. Research, read, and react</a></li>
+    <li><a href="#l2">2. Check the evidence</a></li>
     <li><a href="#l3">3. Run the gate</a></li>
-    <li><a href="#l4">4. Accept, and the plan follows</a></li>
-    <li><a href="#l5">5. Build it across many sessions</a></li>
-    <li><a href="#l6">6. Close it</a></li>
-    <li><a href="#appendix">Appendix: the statuses</a></li>
+    <li><a href="#l4">4. Accept the decision and review the plan</a></li>
+    <li><a href="#l5">5. Continue the build across sessions</a></li>
+    <li><a href="#l6">6. Close the RDR</a></li>
+    <li><a href="#appendix">RDR statuses</a></li>
   </ol>
-  <div class="meta"><a href="./">← Install guide</a><br><a href="getting-started.html">← Getting started</a><br><a href="tutorial.html">← Tutorial</a><br><a href="research.html">Research with Nexus →</a><br><a href="research-in-nexus.html">Research in Nexus →</a><br><a href="journey-from-7-6-1.html">From 7.6.1 to 8.1.2 →</a><br><a href="journey-from-8-1-2.html">From 8.1.2 to 8.5.15 →</a><br><a href="tuple-space.html">The tuple space →</a><br><a href="coordination.html">Coordination →</a><br><a href="how-agents-ship.html">How agents ship →</a></div>
 </nav>
 
 <main>
-<div class="topnav"><span class="eyebrow" style="margin:0">Nexus · RDR</span><a href="getting-started.html">← Getting started</a></div>
-<h1>Working with RDRs</h1>
-<p class="lede">An RDR is a decision you and Claude shape together. It holds the problem, what research found, the options, and the choice. This page follows one RDR from the first conversation to the day you close it.</p>
-<p>Without a record, the reasoning behind the code ends up in chat history. An RDR is that record. If the build proves one wrong, you abandon it and write the next.</p>
-<p class="note">Words in <span class="ph">&lt;ORANGE CAPITALS&gt;</span> are placeholders. Use your own words in the prompts. Continuations (<a href="getting-started.html#handoff">lesson 6</a>) and renderings (<a href="getting-started.html#rendering">the appendix</a>) are explained in <a href="getting-started.html">Getting started</a>.</p>
-<div class="callout rule"><p>You steer as much as Claude does. You bring the first ideas and decide what to research. Claude searches and drafts, and it objects when the evidence says an idea won't work. Say "this is what we build against" at acceptance and "this is what happened" at close.</p></div>
-
+<h1 id="main" tabindex="-1">Working with RDRs</h1>
+<p class="lede">When we’re working on a design with Claude, much of the reasoning behind it ends up in the conversation. By the time the change is in the repository, the code tells you what you decided to do. Recovering the alternatives you considered, the assumptions you made and the evidence that persuaded you is considerably harder.</p>
+<p>We use Research, Design and Review records (RDRs) to preserve that reasoning. An RDR is a document in the repository that you and Claude start while you’re still discussing the problem. It gives the agents doing the implementation a design they can refer to, question and, when the evidence warrants it, challenge.</p>
+<p>We’ll follow a draft through review and acceptance, then come back to it during implementation and again at the end to compare what you built with what you had in mind.</p>
+<p class="note">The prompts below pick up where the preceding discussion leaves off. Substitute your own details for the <span class="ph">&lt;PLACEHOLDERS&gt;</span>. <a href="getting-started.html">Getting started</a> covers <a href="getting-started.html#handoff">moving between sessions</a> and <a href="getting-started.html#rendering">reading a rendered draft</a>.</p>
 
 <figure class="fig"><svg viewBox="0 0 680 275" role="img" aria-label="The RDR cycle. A conversation becomes a draft. Research grows it in cycles. You read and react, sometimes with a critic. A gate checks it within a budget. You accept and the plan follows. Sessions build it, each with a continuation, each phase with a review. You close it, and the post-mortem goes into the knowledge store. RDRs are indexed from the first repository index, where the next RDR finds them."><defs><marker id="a4" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="currentColor" stroke="none"/></marker><marker id="a4-y" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="var(--brass)" stroke="none"/></marker></defs>
 <rect class="box" x="10" y="20" width="120" height="46" rx="6"/><text x="70" y="40" text-anchor="middle" font-weight="600">conversation</text><text x="70" y="56" text-anchor="middle" class="lbl">problem, options</text>
@@ -186,25 +67,23 @@ details.gloss>.pad{padding:0 14px 12px}
 <rect class="box" x="10" y="225" width="160" height="36" rx="6"/><text x="90" y="248" text-anchor="middle" font-weight="600">rdr collection</text>
 <line x1="70" y1="161" x2="70" y2="223" marker-end="url(#a4)"/><text x="78" y="196" class="lbl">post-mortem</text>
 <path d="M170 243 L640 243 L640 10 L70 10 L70 18" marker-end="url(#a4)" class="dash"/><text x="420" y="237" text-anchor="middle" class="lbl">indexed from the first nx index repo, found by the next RDR's research</text>
-</svg><figcaption>The cycle from conversation to closed RDR. Orange boxes are your decisions.</figcaption></figure>
+</svg><figcaption>You decide when to accept the design and when to close the record.</figcaption></figure>
 
 <!-- ============ 1 ============ -->
 <section class="lesson" id="l1">
 <div class="lhead"><span class="lnum">1</span><h2>Start an RDR</h2></div>
-<p class="why">An RDR starts in conversation, when a problem is bigger than a quick fix. The conversation is the first draft.</p>
+<p class="why">By the time you decide a problem warrants an RDR, you may already have spent quite a while discussing it with Claude. That conversation makes a good first draft, particularly the parts where you disagreed.</p>
 
-<h3>When it starts</h3>
-<p>Say so when the problem has several fixes, an unknown cause, or things that depend on it:</p>
 <div class="see">What you type</div>
 <div class="cmd"><pre>This is bigger than a patch. Let's make it an RDR. Start from what we just discussed.</pre><button class="copy" type="button">Copy</button></div>
 <div class="see">What Claude does</div>
-<p>Claude creates the file with <a href="https://github.com/Hellblazer/nexus/blob/main/conexus/skills/rdr-create/SKILL.md"><code>/conexus:rdr-create</code></a>, with the next number and the status <code>draft</code>. It also saves a memory entry, so later sessions know the RDR exists.</p>
+<p>Claude uses <a href="https://github.com/Hellblazer/nexus/blob/main/conexus/skills/rdr-create/SKILL.md"><code>/conexus:rdr-create</code></a> to create the file, assign it the next available number and mark it <code>draft</code>. Claude also saves a reference to the RDR in project memory so you can pick up the discussion in a later session.</p>
 
-<h3>Choose the size now</h3>
-<p>Every RDR has the same sections, and the size decides how much goes in each one.</p>
+<h3>How much detail do you need?</h3>
+<p>That depends a great deal on what’s still in doubt. For a bug you can reproduce and explain, a few sentences in each section may be plenty. An architectural change usually takes more work, particularly if several reasonable alternatives are still under consideration.</p>
 <div class="cmd"><pre>This is a bug with one cause. Keep every section short.</pre><button class="copy" type="button">Copy</button></div>
 <div class="cmd"><pre>This is an architecture change. Use the full template, and we will need real alternatives.</pre><button class="copy" type="button">Copy</button></div>
-<p>The usual problem is too much text. When Claude adds a section, ask which decision it serves, and remove it if none does.</p>
+<p>Suppose you’re considering caching the results of a search. It’s easy enough to describe how the cache would work. What will matter to the next person who reads the design is whether someone who has just edited a document can expect to find the new text on their very next search.</p>
 
 <h3>Before you stop</h3>
 <p>Before you stop for the day or change subject, run <a href="https://github.com/Hellblazer/nexus/blob/main/conexus/commands/continuation.md"><code>/conexus:continuation</code></a>. The handoff names the RDR, the open questions, and the first research to do.</p>
@@ -212,10 +91,9 @@ details.gloss>.pad{padding:0 14px 12px}
 
 <!-- ============ 2 ============ -->
 <section class="lesson" id="l2">
-<div class="lhead"><span class="lnum">2</span><h2>Research, read, and react</h2></div>
-<p class="why">Research runs in cycles, and each cycle adds findings to the RDR.</p>
+<div class="lhead"><span class="lnum">2</span><h2>Check the evidence</h2></div>
+<p class="why">In the search example, there’s an assumption we’ve made without even mentioning it. We’re counting on people to run the same search often enough for the cache to do some good.</p>
 
-<h3>A research cycle</h3>
 <div class="see">What you type</div>
 <div class="cmd"><pre>Research how <span class="ph">&lt;THE THING THE DECISION DEPENDS ON&gt;</span> actually behaves. Check our code, our knowledge store, and the outside sources. Add what you find to RDR <span class="ph">&lt;NUMBER&gt;</span>.</pre><button class="copy" type="button">Copy</button></div>
 <div class="see">What Claude does</div>
@@ -226,117 +104,114 @@ details.gloss>.pad{padding:0 14px 12px}
 <tr><td>Documented</td><td>Supported only by documentation. Not checked against the real system.</td></tr>
 <tr><td>Assumed</td><td>Believed, but not checked. The design may depend on it.</td></tr>
 </table></div>
-<p>The gate flags Assumed findings that have only documentation behind them. Ask for the list now: <em>"List the assumptions this design depends on, and mark which are verified."</em></p>
-<p>Read the new findings, not the whole RDR, and let each one raise the next question, such as <em>"Measure it. How long does this take now?"</em></p>
-<div class="callout rule"><p>Write each option into Alternatives Considered as soon as it is clear.</p></div>
+<p>The distinction between <em>Documented</em> and <em>Verified</em> matters when you get to the formal review, which we call the gate. If the design depends on how a library behaves, the documentation tells you what to expect. A small test against the version you ship will tell you whether you can rely on it.</p>
+<p>To get some idea of how useful our cache might be, we could count repeated searches. If every edit invalidates the cache, though, we ought to count how often a search repeats <em>between edits</em>. A search that repeats a hundred times a day may never hit the cache if there’s an edit between every pair of searches.</p>
+<div class="callout rule"><p>Keep the alternatives in the draft as you go. An entry in <em>Alternatives Considered</em> is particularly useful when it explains what would have to change for you to reconsider an option.</p></div>
 
-<h3>Read it and react</h3>
-<p>Once the Proposed Solution is clear, read the whole RDR as a new reader would.</p>
+<h3>Read the draft</h3>
+<p>Once there’s a <em>Proposed Solution</em>, it’s worth reading the whole draft in one sitting. The problem you started out trying to solve may have changed considerably in the course of the research.</p>
 <div class="see">What you type</div>
 <div class="cmd"><pre>Show me RDR <span class="ph">&lt;NUMBER&gt;</span> as it is now. The problem, what we know, the options, and which way the design is going.</pre><button class="copy" type="button">Copy</button></div>
-<p>Look for the place where you stop understanding, a claim with no finding behind it, or an option that gets one line while another gets a page. Say so in your own words. If you edit the file yourself, tell Claude, and it updates every place the same fact appears.</p>
+<p>Pay particular attention to the alternatives. It’s easy to spend three pages working out the details of the approach you favor and dismiss another in a sentence for a difficulty the two have in common.</p><p>You can edit the file yourself, of course. Tell Claude what you changed so it can bring the rest of the document into agreement.</p>
 
 <h3>Ask a second reader</h3>
 <div class="see">What you type</div>
 <div class="cmd"><pre>Have the critic read RDR <span class="ph">&lt;NUMBER&gt;</span> before I do. Structural problems, unsupported claims, missing alternatives.</pre><button class="copy" type="button">Copy</button></div>
-<p>Claude runs <a href="https://github.com/Hellblazer/nexus/blob/main/conexus/skills/substantive-critique/SKILL.md"><code>/conexus:substantive-critique</code></a> and reports what it finds, most important first. A critic read costs less than the gate, so ask for one as often as you like.</p>
-<p>While the RDR is a draft, nothing is final. Before you ask for the gate, check that you can explain the design in your own words.</p>
+<p>Claude runs <a href="https://github.com/Hellblazer/nexus/blob/main/conexus/skills/substantive-critique/SKILL.md"><code>/conexus:substantive-critique</code></a> and lists the most important issues first. If you’re still revising the draft, this costs less than running the full gate.</p>
+
 </section>
 
 <!-- ============ 3 ============ -->
 <section class="lesson" id="l3">
 <div class="lhead"><span class="lnum">3</span><h2>Run the gate</h2></div>
-<p class="why">The gate is the formal check before acceptance, and an RDR can't be accepted until it passes.</p>
+<p class="why">When you’re satisfied with the draft, run the gate. This is the formal review the RDR has to pass before you can accept it. You can still change your mind about the design after it passes.</p>
 
-<h3>You say when</h3>
 <div class="see">What you type</div>
 <div class="cmd"><pre>Run the gate on RDR <span class="ph">&lt;NUMBER&gt;</span>.</pre><button class="copy" type="button">Copy</button></div>
 <div class="see">What Claude does</div>
-<p>Claude runs <a href="https://github.com/Hellblazer/nexus/blob/main/conexus/skills/rdr-gate-checklist/SKILL.md"><code>/conexus:rdr-gate</code></a>. It checks the structure, checks that the high-risk assumptions are verified or accepted, and gets an independent critique. The result is PASSED, or BLOCKED with findings marked Critical, Significant, or Observation.</p>
+<p>Claude runs <a href="https://github.com/Hellblazer/nexus/blob/main/conexus/skills/rdr-gate-checklist/SKILL.md"><code>/conexus:rdr-gate</code></a> to check the structure and see whether you’ve verified or explicitly accepted the risky assumptions. After an independent critique, Claude reports PASSED or BLOCKED and lists the findings.</p>
 
 <h3>Fixing what it finds</h3>
-<p>Claude runs <a href="https://github.com/Hellblazer/nexus/blob/main/conexus/skills/rdr-fix-checklist/SKILL.md"><code>/conexus:rdr-fix</code></a>. It shows each finding with its place in the document, then fixes it. A fix changes a fact everywhere the fact appears. It adds no new explanation, because new text is where the next findings come from. Then Claude stops until you ask for the next round.</p>
+<p>Claude uses <a href="https://github.com/Hellblazer/nexus/blob/main/conexus/skills/rdr-fix-checklist/SKILL.md"><code>/conexus:rdr-fix</code></a> to find the passages affected by a finding and show you the proposed corrections. A change to an assumption, for instance, may affect both the proposed solution and the reasons given for rejecting an alternative. Read those passages together before running the gate again.</p>
 
-<h3>The budget</h3>
-<div class="callout rule"><p>Rounds 1 and 2 block on any Critical finding. Round 3 is yours to ask for, and from round 3 only a ship-blocker blocks. Other Critical and Significant findings become residuals, and accept refuses until you name a commit or a bead for each one.</p></div>
+<h3>When a finding blocks acceptance</h3>
+<div class="callout rule"><p>In the first two rounds, any Critical finding blocks acceptance. If you request a third round, only a ship-blocker can stop the review from then on. Each remaining Critical or Significant finding needs a commit or a task, called a bead, to track it.</p></div>
 
-<h3>When it passes</h3>
-<p>Read the fixes Claude made to Significant findings, then go to <a href="#l4">lesson 4</a>.</p>
+<p>Once the RDR passes, read through the changes Claude made in response to the review. You’ll be deciding whether to <a href="#l4">accept this version of the design</a>.</p>
 </section>
 
 <!-- ============ 4 ============ -->
 <section class="lesson" id="l4">
-<div class="lhead"><span class="lnum">4</span><h2>Accept, and the plan follows</h2></div>
-<p class="why">Accepting is your decision. After it, the RDR is the reference the code is built against, and planning starts.</p>
-<p>Before you accept, ask <em>"What will the plan have to decide that the RDR does not say?"</em> Settle those points now, while the RDR is still a draft.</p>
+<div class="lhead"><span class="lnum">4</span><h2>Accept the decision and review the plan</h2></div>
+<p class="why">Accepting an RDR means you’ve decided to build against this version of the design. The planner will use it to divide the work into phases and the reviewers will use it to judge the implementation.</p>
+<p>Consider what you’re leaving to the person who writes the code. Choosing the name of the cache is probably safe enough. Deciding how long an edit can remain invisible to a search is a decision about what you’re promising your users. Settle that in the RDR while it’s still a draft.</p>
 
-<h3>What acceptance runs</h3>
 <div class="see">What you type</div>
 <div class="cmd"><pre>Accept RDR <span class="ph">&lt;NUMBER&gt;</span>.</pre><button class="copy" type="button">Copy</button></div>
 <div class="see">What Claude does</div>
-<p>Claude runs <a href="https://github.com/Hellblazer/nexus/blob/main/conexus/skills/rdr-accept-checklist/SKILL.md"><code>/conexus:rdr-accept</code></a>. It asks for a commit or a bead for each residual, then sets the status to <code>accepted</code>. With two or more steps in the Implementation Plan, planning follows. With fewer, Claude asks first, and the default is yes. Planning has three parts, and Claude shows you the task tree at the end:</p>
+<p>Claude runs <a href="https://github.com/Hellblazer/nexus/blob/main/conexus/skills/rdr-accept-checklist/SKILL.md"><code>/conexus:rdr-accept</code></a> and asks for the commit or bead for each outstanding finding before it marks the RDR <code>accepted</code>.</p><p>If the Implementation Plan in the RDR has at least two steps, Claude starts planning automatically. The result is a tree of tasks you can inspect before anyone starts work.</p>
 <ol class="plain">
 <li>The planner turns each phase into <code>bd</code> tasks, all under one epic that names the RDR.</li>
 <li>The plan audit checks those tasks against today's code. It can block in rounds 1 and 2 only.</li>
 <li>Enrichment adds the files, tests, and rules each builder needs.</li>
 </ol>
-<p class="note">With fewer than two steps you can say no and plan later with <a href="https://github.com/Hellblazer/nexus/blob/main/conexus/commands/create-plan.md"><code>/conexus:create-plan</code></a>.</p>
+<p class="note">For a shorter plan, Claude asks first. You can say no and come back to it with <a href="https://github.com/Hellblazer/nexus/blob/main/conexus/commands/create-plan.md"><code>/conexus:create-plan</code></a>.</p>
 
-<h3>Read the tree, not the tasks</h3>
-<p>Check the phases and dependencies, and make sure the first phase proves the design works. Then say go, or ask for changes.</p>
+<h3>Check the dependencies</h3>
+<p>Read through the plan in the order the work can actually be done. If every use of the cache depends on being able to detect an edit, for instance, you’d want to establish early on that you can detect all the ways a document can change. Look for the task that establishes that, and check which other tasks depend on it.</p>
 </section>
 
 <!-- ============ 5 ============ -->
 <section class="lesson" id="l5">
-<div class="lhead"><span class="lnum">5</span><h2>Build it across many sessions</h2></div>
-<p class="why">The build takes days or weeks. The continuation links the sessions, and the phase review closes each phase.</p>
+<div class="lhead"><span class="lnum">5</span><h2>Continue the build across sessions</h2></div>
+<p class="why">A phase may take several sessions to finish. The RDR gives each session the reasoning behind the work, the task list tells you what remains to be done, and the continuation tells you where the last session left off.</p>
 
-<h3>A session in the build</h3>
+<h3>What to do in each session</h3>
 <ol class="plain">
 <li>Paste the last continuation. Claude checks the branch and takes the next ready task.</li>
-<li>Claude writes the test, then the code, then asks for review. A code reviewer and a critic for fit with the design report back. Claude fixes what they find and shows you the rest.</li>
+<li>Claude writes a test and the implementation. A code reviewer checks the change and a critic compares it with the design. Claude fixes what it can and shows you the open issues.</li>
 <li>Claude closes the task and records any decision in memory.</li>
 <li>End with <code>/conexus:continuation</code>.</li>
 </ol>
-<p>Your part is steering. Say when something feels wrong, often before a review catches it. At the start of a session, ask <em>"Where are we on RDR <span class="ph">&lt;NUMBER&gt;</span>?"</em> and check that the answer matches the continuation.</p>
+<p>If you’re coming back to the work after a few days, ask “Where are we on RDR <span class="ph">&lt;NUMBER&gt;</span>?” The answer may differ from the last handoff if somebody else has been working on the same phase.</p>
 
 <h3>The end of a phase</h3>
 <div class="see">What you type</div>
 <div class="cmd"><pre>Phase <span class="ph">&lt;N&gt;</span> looks done. Run the phase review.</pre><button class="copy" type="button">Copy</button></div>
 <div class="see">What Claude does</div>
-<p>Claude runs <a href="https://github.com/Hellblazer/nexus/blob/main/conexus/skills/phase-review-gate/SKILL.md"><code>/conexus:phase-review-gate</code></a>. It lists every numbered item in the RDR's Approach, and each one needs a pointer to the task that delivered it, or <code>none</code> if it is out of scope. Nothing blocks the close, so this is a checklist you walk together.</p>
-<p class="note">Code review and test validation check what was built, and only this comparison shows what was not.</p>
+<p>Claude runs <a href="https://github.com/Hellblazer/nexus/blob/main/conexus/skills/phase-review-gate/SKILL.md"><code>/conexus:phase-review-gate</code></a>. For each numbered item in the phase’s Approach and Implementation Plan, name the task that delivered it or write <code>none</code> and explain why. Check this list with Claude before you close the phase, since no command enforces it.</p>
+<p>It’s worth doing this even if every task is closed. Anything the planner overlooked when it drew up the tasks will be missing from the list of completed work as well. Going back to the RDR gives you a chance to catch the omission.</p>
 
-<h3>When the build proves the RDR wrong</h3>
-<div class="callout rule"><p>Do not rewrite the decision. Mark the RDR abandoned or superseded and start a new one with what you learned, since an accepted RDR keeps its decision text. A changed file name or an unspecified detail goes into the task and memory, not the RDR.</p></div>
-<div class="callout rule"><p>Status says what was decided, not whether code exists. Ask any time: <em>"Does RDR <span class="ph">&lt;NUMBER&gt;</span> have code yet, and on which branch?"</em></p></div>
+<h3>If the design turns out to be wrong</h3>
+<div class="callout rule"><p>Keep the original decision intact. Mark the RDR abandoned or superseded and start a new one explaining what you learned. For smaller changes, like a file rename, update the task and project memory.</p></div>
+<div class="callout rule"><p>An accepted RDR can still be waiting for implementation. Ask “Does RDR <span class="ph">&lt;NUMBER&gt;</span> have code yet, and on which branch?”</p></div>
 </section>
 
 <!-- ============ 6 ============ -->
 <section class="lesson" id="l6">
-<div class="lhead"><span class="lnum">6</span><h2>Close it</h2></div>
-<p class="why">Closing is the last decision, and it is yours.</p>
+<div class="lhead"><span class="lnum">6</span><h2>Close the RDR</h2></div>
+<p class="why">At acceptance you recorded what you intended to build. At close you have the benefit of knowing how well it worked. This is a good time to go back to the measurements you used to justify the change and repeat them against the implementation.</p>
 
 <h3>Before you close</h3>
 <div class="see">What you type</div>
 <div class="cmd"><pre>RDR <span class="ph">&lt;NUMBER&gt;</span> is built. What is still open under it?</pre><button class="copy" type="button">Copy</button></div>
-<p>Claude lists the open tasks under the RDR's epic. Close each one as done, or move it to a named later piece of work. Refuse any proposal to close a blocking task just to pass the gate.</p>
+<p>Claude lists the open tasks under the RDR’s epic. Close the ones you’ve finished and name where you’ll track the work you defer. Leave a blocking task open until you’ve resolved it.</p>
 
 <h3>Close</h3>
 <div class="see">What you type</div>
 <div class="cmd"><pre>Close RDR <span class="ph">&lt;NUMBER&gt;</span>, implemented.</pre><button class="copy" type="button">Copy</button></div>
 <div class="see">What Claude does</div>
-<p>Claude runs <a href="https://github.com/Hellblazer/nexus/blob/main/conexus/skills/rdr-close/SKILL.md"><code>/conexus:rdr-close</code></a>. A critic reads the RDR first, and significant issues block an Implemented close unless you give a reason. Claude then writes the post-mortem: what changed from the plan, what took longer, and what was learned. It sets the status to <code>closed</code> and records the close in memory.</p>
+<p>When you run <a href="https://github.com/Hellblazer/nexus/blob/main/conexus/skills/rdr-close/SKILL.md"><code>/conexus:rdr-close</code></a>, a critic checks the RDR. If you choose Implemented, you’ll need to explain any Significant issue you leave unresolved. Claude writes a post-mortem covering what changed during the build and what you learned, then marks the RDR <code>closed</code> and records the outcome in memory.</p>
 <p class="note">Closing as reverted or abandoned gets a post-mortem offer instead. Both set the status <code>abandoned</code>.</p>
 
-<h3>What remains</h3>
-<p>The RDR file is in its <code>rdr</code> collection after the next <code>nx index repo</code>, drafts included. Closing adds the post-mortem to the knowledge store.</p>
+<h3>Where to find it later</h3>
+<p>The next <code>nx index repo</code> indexes the RDR file in the repository’s <code>rdr</code> collection, even if it’s still a draft. The post-mortem goes into the knowledge store when you close the RDR. A later investigation can then turn up both the reasoning behind the decision and your experience with it.</p>
 </section>
 
 <!-- ============ appendix ============ -->
 <section class="lesson" id="appendix">
-<div class="lhead"><h2>Appendix: the statuses</h2></div>
-<p class="why">RDR means Research, Design, Review, which is the order of the work. The status says where the decision stands.</p>
+<div class="lhead"><h2>RDR statuses</h2></div>
+
 <div class="gloss-wrap"><details class="gloss"><summary>The six statuses and how they change</summary><div class="pad">
 <div class="tbl"><table>
 <tr><th>Status</th><th>Meaning</th><th>It can move to</th></tr>
@@ -360,18 +235,5 @@ details.gloss>.pad{padding:0 14px 12px}
 </main>
 </div>
 
-<script>
-(function(){
-  document.querySelectorAll(".copy").forEach(function(btn){
-    btn.addEventListener("click",function(){
-      var pre=btn.parentElement.querySelector("pre");
-      var text=pre.textContent.split("\n").map(function(l){return l.replace(/\s+#.*$/,"");}).filter(function(l){return l.trim();}).join("\n");
-      function ok(){btn.textContent="Copied";setTimeout(function(){btn.textContent="Copy";},1400);}
-      function fail(){btn.textContent="Select and copy";setTimeout(function(){btn.textContent="Copy";},2200);}
-      if(navigator.clipboard&&navigator.clipboard.writeText){navigator.clipboard.writeText(text).then(ok,fail);}else{fail();}
-    });
-  });
-})();
-</script>
 </body>
 </html>

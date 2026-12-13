@@ -5,137 +5,10 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="description" content="How a handful of Claude Code sessions on one laptop build, test and ship Nexus, and which decisions stay with the owner.">
 <meta name="color-scheme" content="light dark">
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Ctext y='.9em' font-size='90'%3E%F0%9F%94%AD%3C/text%3E%3C/svg%3E">
+<link rel="icon" href="assets/dome.svg">
 <title>How Agents Build and Ship Nexus</title>
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Source+Serif+4:opsz,wght@8..60,500;8..60,600&family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&display=swap">
-<style>
-:root{
-  --bg:#EEF1F4; --paper:#FFFFFF; --ink:#1B2430; --ink-2:#4A5666; --ink-3:#7A8697;
-  --line:#D5DBE3; --brass:#A87A22; --brass-soft:#F3EAD3; --blue:#24466B; --blue-soft:#E1E9F3;
-  --ok:#2E7D4F; --ok-soft:#E3F1E8; --warn:#9A6A12; --code-bg:#1B2430; --code-fg:#E9EDF2; --code-cmt:#8A97A8;
-  --t1:#B96E2B; --t2:#24466B; --t3:#2E7D4F;
-  --radius:6px;
-}
-@media (prefers-color-scheme: dark){
-  :root:not([data-theme="light"]){
-    --bg:#131920; --paper:#1B232D; --ink:#E6EAF0; --ink-2:#B3BDCA; --ink-3:#7F8B9A;
-    --line:#2C3743; --brass:#D9A441; --brass-soft:#2B2618; --blue:#8FB4DD; --blue-soft:#1E2C3C;
-    --ok:#6CC58F; --ok-soft:#1B2E22; --warn:#E0B24C; --code-bg:#0E1319; --code-fg:#E6EAF0; --code-cmt:#7F8B9A;
-    --t1:#E0955A; --t2:#8FB4DD; --t3:#6CC58F;
-  }
-}
-:root[data-theme="dark"]{
-  --bg:#131920; --paper:#1B232D; --ink:#E6EAF0; --ink-2:#B3BDCA; --ink-3:#7F8B9A;
-  --line:#2C3743; --brass:#D9A441; --brass-soft:#2B2618; --blue:#8FB4DD; --blue-soft:#1E2C3C;
-  --ok:#6CC58F; --ok-soft:#1B2E22; --warn:#E0B24C; --code-bg:#0E1319; --code-fg:#E6EAF0; --code-cmt:#7F8B9A;
-  --t1:#E0955A; --t2:#8FB4DD; --t3:#6CC58F;
-}
-*{box-sizing:border-box}
-/* Code blocks scroll sideways inside their column. A grid or flex child defaults to min-width:auto, which lets a long <pre> line widen the track and the page; min-width:0 on every wrapper between the track and the <pre> stops that. */
-.wrap,.wrap>*,main,.step,.cmd,.tbl,.further,.callout,.lesson{min-width:0}
-pre{max-width:100%}
-
-html{margin:0}
-body{margin:0;background:var(--bg);color:var(--ink);font-family:"IBM Plex Sans",system-ui,-apple-system,Segoe UI,sans-serif;font-size:16px;line-height:1.55;padding-inline:clamp(16px,4vw,40px);padding-block:40px 80px;}
-.wrap{max-width:1040px;margin:0 auto;display:grid;grid-template-columns:220px minmax(0,1fr);gap:48px;align-items:start}
-@media (max-width:820px){.wrap{grid-template-columns:1fr;gap:24px}.rail{position:static!important}}
-h1,h2,h3{font-family:"Source Serif 4",Georgia,"Times New Roman",serif;font-weight:600;line-height:1.15;text-wrap:balance;margin:0}
-h1{font-size:clamp(34px,5vw,46px);letter-spacing:-.01em}
-h2{font-size:27px}
-h3{font-size:18px;margin-top:26px}
-p{margin:12px 0;max-width:68ch}
-.lede{font-size:18px;color:var(--ink-2);max-width:62ch}
-.topnav{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:baseline;gap:12px;margin-bottom:12px}
-.topnav a{font-size:14px;font-weight:500;text-decoration:none}
-.topnav a:hover{text-decoration:underline}
-.eyebrow{font-size:12px;letter-spacing:.12em;text-transform:uppercase;color:var(--brass);font-weight:600;margin-bottom:12px}
-a{color:var(--blue)}
-code{font-family:"IBM Plex Mono",ui-monospace,SFMono-Regular,Menlo,monospace;font-size:.92em;background:var(--blue-soft);padding:1px 5px;border-radius:4px}
-.hidden{display:none!important}
-
-/* rail */
-.rail{position:sticky;top:24px}
-.rail .eyebrow{margin-bottom:8px}
-.rail ol{list-style:none;padding:0;margin:0;display:grid;gap:2px}
-.rail a{display:block;padding:7px 8px;border-radius:4px;color:var(--ink-2);text-decoration:none;font-size:14px;line-height:1.35}
-.rail a:hover{background:var(--paper)}
-.rail .meta{font-size:12px;color:var(--ink-3);margin-top:14px;line-height:1.5}
-
-/* lessons */
-.lesson{padding:36px 0 8px;border-top:1px solid var(--line);scroll-margin-top:16px}
-.lesson:first-of-type{border-top:0;padding-top:8px}
-.lhead{display:flex;align-items:baseline;gap:14px;flex-wrap:wrap}
-.lnum{font-family:"Source Serif 4",Georgia,serif;font-size:30px;font-weight:600;color:var(--brass);line-height:1}
-.ltime{font-size:13px;color:var(--ink-3);margin-left:auto}
-.why{border-left:3px solid var(--brass);padding:2px 0 2px 14px;color:var(--ink-2);margin:16px 0 10px;max-width:66ch}
-pre{margin:0;background:var(--code-bg);color:var(--code-fg);border-radius:var(--radius);padding:14px 16px;font-family:"IBM Plex Mono",ui-monospace,Menlo,monospace;font-size:14px;line-height:1.6;overflow-x:auto}
-pre{white-space:pre-wrap;overflow-wrap:anywhere;padding-right:76px}
-pre .c{color:var(--code-cmt)}
-.cmd{position:relative;margin:12px 0}
-.copy{position:absolute;top:8px;right:8px;font:inherit;font-size:12px;font-weight:500;padding:4px 9px;border-radius:4px;border:1px solid rgba(255,255,255,.18);background:rgba(255,255,255,.06);color:var(--code-fg);cursor:pointer}
-.copy:hover{background:rgba(255,255,255,.14)}
-.copy:focus-visible{outline:2px solid var(--brass)}
-.see{margin:10px 0 4px;font-size:13px;letter-spacing:.06em;text-transform:uppercase;color:var(--ink-3);font-weight:600}
-pre.out{background:var(--paper);color:var(--ink-2);border:1px dashed var(--line);font-size:13px}
-pre.out b{color:var(--ink);font-weight:500}
-.note{font-size:14px;color:var(--ink-2);margin:8px 0;max-width:68ch}
-.callout{border-left:3px solid var(--brass);background:var(--brass-soft);padding:12px 16px;border-radius:0 var(--radius) var(--radius) 0;margin:18px 0;font-size:15px;max-width:68ch}
-.callout p{margin:4px 0}
-.callout.rule{border-color:var(--blue);background:var(--blue-soft)}
-
-.ph{color:var(--brass);font-style:italic}
-pre .ph{color:#E0B24C}
-
-
-/* figures */
-figure.fig{margin:18px 0;max-width:68ch}
-figure.fig svg{width:100%;height:auto;display:block;color:var(--ink)}
-figure.fig figcaption{font-size:13px;color:var(--ink-3);margin-top:6px}
-figure.fig text{font-family:"IBM Plex Sans",system-ui,sans-serif;font-size:12.5px;fill:currentColor}
-figure.fig .sm{font-size:10.5px;fill:var(--ink-3);letter-spacing:.05em;text-transform:uppercase}
-figure.fig .lbl{font-size:11px;fill:var(--ink-2)}
-figure.fig rect.box{fill:var(--paper);stroke:currentColor;stroke-width:1}
-figure.fig rect.you{fill:var(--brass-soft);stroke:var(--brass);stroke-width:1.2}
-figure.fig line,figure.fig path{stroke:currentColor;stroke-width:1.2;fill:none}
-figure.fig .you-edge{stroke:var(--brass)}
-figure.fig .dash{stroke-dasharray:4 3}
-
-/* investigate further */
-.further{margin:22px 0 6px;border:1px solid var(--line);border-left:3px solid var(--blue);border-radius:0 var(--radius) var(--radius) 0;background:var(--paper);padding:12px 16px;max-width:68ch}
-.further h4{margin:0 0 6px;font-family:"Source Serif 4",Georgia,serif;font-size:16px;font-weight:600;color:var(--blue)}
-.further ul{margin:0;padding-left:20px;font-size:15px;color:var(--ink-2)}
-.further li{margin:4px 0}
-
-/* tier diagram */
-.tiers{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin:18px 0;max-width:68ch}
-@media (max-width:560px){.tiers{grid-template-columns:1fr}}
-.tier{background:var(--paper);border:1px solid var(--line);border-top:4px solid var(--tc);border-radius:var(--radius);padding:12px 14px}
-.tier b{font-family:"Source Serif 4",Georgia,serif;font-size:20px;font-weight:600;color:var(--tc);display:block}
-.tier small{display:block;font-size:12px;letter-spacing:.06em;text-transform:uppercase;color:var(--ink-3);margin-bottom:6px}
-.tier p{font-size:14px;margin:4px 0;color:var(--ink-2)}
-.tier code{font-size:.85em}
-.arrowrow{font-size:13px;color:var(--ink-3);margin:-6px 0 14px;max-width:68ch}
-
-/* entry table */
-table{border-collapse:collapse;width:100%;font-size:15px;margin:14px 0;max-width:68ch}
-th,td{text-align:left;padding:9px 10px;border-bottom:1px solid var(--line);vertical-align:top}
-th{font-size:12px;letter-spacing:.08em;text-transform:uppercase;color:var(--ink-3);font-weight:600}
-.tbl{overflow-x:auto}
-.gloss-wrap{margin:22px 0 8px;max-width:68ch}
-details.gloss{border:1px solid var(--line);border-radius:var(--radius);background:var(--paper);margin:6px 0}
-details.gloss summary{cursor:pointer;padding:10px 14px;font-weight:500;list-style:none;display:flex;justify-content:space-between}
-details.gloss summary::after{content:"+";color:var(--brass);font-family:"IBM Plex Mono",monospace}
-details.gloss[open] summary::after{content:"–"}
-details.gloss table{margin:0;font-size:14px}
-details.gloss td:first-child{font-weight:500;white-space:nowrap;width:9em}
-details.gloss tr:last-child td{border-bottom:0}
-ol.plain,ul.plain{margin:6px 0 10px;padding-left:22px;max-width:66ch}
-ol.plain li,ul.plain li{margin:3px 0}
-.finish{border:1px solid var(--line);background:var(--paper);border-radius:var(--radius);padding:18px 20px;margin-top:40px;max-width:68ch}
-.finish h2{font-size:24px}
-.footer{margin-top:60px;font-size:13px;color:var(--ink-3)}
-@media (prefers-reduced-motion:reduce){.copy{transition:none}}
-</style>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Source+Serif+4:opsz,wght@8..60,500;8..60,600&amp;family=IBM+Plex+Sans:wght@400;500;600&amp;family=IBM+Plex+Mono:wght@400;500&amp;display=swap">
+<link rel="stylesheet" href="assets/site.css">
 <style>
 details.gloss td:first-child{width:11em;white-space:normal}
 .lesson .lhead{margin-bottom:4px}
@@ -149,27 +22,36 @@ figure.fig .figscroll{overflow-x:auto}
 @media (max-width:640px){figure.fig .figscroll svg{min-width:760px}}
 </style>
 <script data-goatcounter="https://hellblazer-nexus.goatcounter.com/count" async src="//gc.zgo.at/count.js"></script>
+<script defer src="assets/site.js"></script>
 </head>
 <body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="mast">
+  <a class="brand" href="index.html"><img src="assets/dome.svg" width="38" height="32" alt="">Nexus</a>
+  <nav aria-label="Site">
+    <a href="index.html#install">Install</a>
+    <a href="index.html#guides">Guides</a>
+    <a href="tutorial.html">Tutorial</a>
+    <a class="repo" href="https://github.com/Hellblazer/nexus">GitHub ↗</a>
+  </nav>
+</header>
 <div class="wrap">
 
 <nav class="rail" aria-label="Sections">
-  <div class="eyebrow">Agent-run development</div>
+  <button class="contents" aria-controls="toc" aria-expanded="false" hidden>On this page</button>
   <ol id="toc">
-    <li><a href="#glance">The system at a glance</a></li>
-    <li><a href="#agents">Agents, skills and tools</a></li>
-    <li><a href="#flow">One change, end to end</a></li>
+    <li><a href="#glance">Where the work runs</a></li>
+    <li><a href="#agents">What the plugin does</a></li>
+    <li><a href="#flow">How a change reaches a release</a></li>
     <li><a href="#decisions">Who decides what</a></li>
   </ol>
-  <div class="meta"><a href="./">← Install guide</a><br><a href="getting-started.html">← Getting started</a><br><a href="tutorial.html">← Tutorial</a><br><a href="rdr.html">← Working with RDRs</a><br><a href="research.html">← Research with Nexus</a><br><a href="research-in-nexus.html">← Research in Nexus</a><br><a href="journey-from-7-6-1.html">← From 7.6.1 to 8.1.2</a><br><a href="journey-from-8-1-2.html">← From 8.1.2 to 8.5.15</a><br><a href="tuple-space.html">← The tuple space</a><br><a href="coordination.html">← Coordination</a></div>
 </nav>
 
 <main>
-<div class="topnav"><span class="eyebrow" style="margin:0">Nexus · Agent-run development</span><a href="coordination.html">← Coordination</a></div>
-<h1>How Agents Build and Ship Nexus</h1>
-<p class="lede">Nexus is built by a handful of Claude Code sessions on one laptop. Each works in one repository, though many reach into others, and one runs the managed cloud. They share the Nexus engine. The owner watches from tmux and makes the calls that count: releases, cloud deploys and direction. The sessions keep out of each other's way by writing down what they are doing.</p>
-<p>Two parts ship to users: the tuple space, which is part of the engine, and the agents, skills and hooks of the conexus plugin. The lab pool, the managed cloud, the CI adapter and the release checks are this project's own.</p>
-
+<h1 id="main" tabindex="-1">How Agents Build and Ship Nexus</h1>
+<p class="lede">We develop Nexus with the help of several Claude Code sessions running on one laptop. Each session works on its own branch in a separate Git worktree. The project owner follows the work in tmux, sets priorities and decides when to release a new version.</p>
+<p>Separate worktrees let one session spend the afternoon tracking down a bug while another makes changes to the same files. Sooner or later both sessions will want to push. At that point each needs to know what the other has changed, which revision passed the tests and whether it’s safe to go ahead.</p>
+<p>What follows is how we handle that on the Nexus project. The sessions exchange messages and test results through the tuple space and the conexus plugin that ship with Nexus. The test machines, the adapter that brings CI results back to the sessions and the release checks are arrangements we’ve made for this particular project.</p>
 <div class="gloss-wrap"><details class="gloss"><summary>Terms used on this page</summary><div class="tbl"><table>
 <tr><th>Term</th><th>Meaning</th></tr>
 <tr><td>tuple space</td><td>Where sessions and agents leave short records for each other. See <a href="tuple-space.html">The Nexus Tuple Space</a>.</td></tr>
@@ -181,7 +63,7 @@ figure.fig .figscroll{overflow-x:auto}
 </table></div></details></div>
 
 <section class="lesson" id="glance">
-<div class="lhead"><h2>The system at a glance</h2></div>
+<div class="lhead"><h2>Where the work runs</h2></div>
 <figure class="fig">
 <div class="figscroll">
 <svg viewBox="0 0 760 450" role="img" aria-label="The laptop holds the sessions and their worktrees. Sessions write records to the tuple space in the managed engine and get pings back. They push to GitHub and send heavy runs to the lab pool. GitHub and the lab pool exchange CI jobs and their results. GitHub sends webhooks to a CI adapter, which posts to the CI board in the tuple space. The cloud-managing session deploys and checks the engine and exchanges messages through its mailbox. The owner sends decisions to the sessions and approves each deploy to the cloud-managing session.">
@@ -286,42 +168,42 @@ figure.fig .figscroll{overflow-x:auto}
   <text x="242" y="398" class="lbl" transform="rotate(-90 242 398)">decisions</text>
 </svg>
 </div>
-<figcaption>The participants and the links between them: the laptop, GitHub, the lab pool, the CI adapter, the managed engine, the cloud-managing session and the owner.</figcaption>
+<figcaption>The sessions run on the laptop. GitHub and a pool of test machines run the builds.</figcaption>
 </figure>
-<p>Each session has its own worktree and branch, and hands most of its work to subagents: developers, and two standing reviewers. The cloud-managing session is a peer that looks after the managed engine and the tuple space it holds.</p>
-<p>GitHub runs CI on every push to <code>develop</code> and every pull request, and runs the release workflows on tags. It sends the Python test shards, the engine's Java tests and a macOS test job to the lab pool, and runs the rest on its own runners. The lab pool is a few machines on the local network, shared by CI and the sessions. A scheduler gives each run a fixed share of cores and memory. The labrun session looks after the pool.</p>
+<p>Each session has its own branch and its own working copy of the files. When two sessions are working in the same repository they can check out different revisions, build them and run tests independently. They do share a Nexus engine, which one of the sessions looks after. That’s where they leave messages for one another.</p>
+<p>GitHub runs CI on pushes to <code>develop</code> and pull requests targeting <code>main</code> or <code>develop</code>. Tags start the release workflows. The Python test shards, the Java engine tests and a macOS job run on machines on the local network. A scheduler assigns cores and memory to each run. The labrun session manages that pool. GitHub hosts the remaining jobs.</p>
 </section>
 
 <section class="lesson" id="agents">
-<div class="lhead"><h2>Agents, skills and tools</h2></div>
-<p>Every session runs the conexus plugin, with the same agents, skills and hooks. Sessions hand most of their work to background subagents. Hooks brief each subagent when it starts and keep subagents from running git writes in the shared checkout. A hook saves a checkpoint before Claude Code compacts a session's context, and another restores it afterward. Review is a rule the sessions follow, not a hook.</p>
+<div class="lhead"><h2>What the plugin does</h2></div>
+<p>A session can ask a developer agent to work on a change and two other agents to review it. The plugin’s hooks brief the agents when they start and prevent them from writing to Git in the shared checkout. It’s still up to the session that took the job to ask for the reviews.</p><p>A job can easily outlast the conversation in which it started. When Claude Code compacts the conversation, another pair of hooks saves and restores a checkpoint so the session can pick up the work.</p>
 </section>
 
 <section class="lesson" id="flow">
-<div class="lhead"><h2>One change, end to end</h2></div>
+<div class="lhead"><h2>How a change reaches a release</h2></div>
 <h3>Design</h3>
-<p>Work that needs a design decision starts as an RDR, a design record kept in the repository. A critic agent runs it through a gate, and the owner decides whether to accept it. The <code>strategic-planner</code> agent then breaks it into beads. <a href="rdr.html">Working with RDRs</a> covers the record and the gate.</p>
-<h3>Claim and announce</h3>
-<p>A session claims a bead with <code>bd update --claim</code>, so the others skip that work. A peer can message a session by its identity or its seat name. Nobody polls. A session waiting on CI or a peer gets a ping.</p>
+<p>When a change needs a design decision, the session drafts a record in the repository. A critic reviews the RDR and the owner decides whether to accept it. The strategic planner breaks the accepted design into tasks called beads. <a href="rdr.html">Working with RDRs</a> describes the review.</p>
+<h3>Claim a task</h3>
+<p>A session claims a task with <code>bd update --claim</code>. That tells the other sessions who’s doing the work. If another session needs the change before it can proceed, it can address a message to the session’s identity or seat name.</p>
 <h3>The threads board</h3>
-<p>Each session keeps one entry in the <code>threads</code> project of Nexus memory, titled with its session name. The entry holds a block for each open piece of work, headed in plain words, with fields such as <code>state:</code>, <code>waiting_on:</code>, <code>needs_sam:</code> and <code>due:</code> that say where the work stands. The session rewrites the entry when a thread starts, at a push, when it starts waiting and when it finishes. The owner reads the board in the Threads tab of <code>nx console</code>, with the threads that need the owner under Needs you.</p>
+<p>A claim tells you who took the task. It tells you very little about how the work is going, particularly if the session is waiting for an answer from you.</p><p>Each session keeps an entry under its own name in the <code>threads</code> project in Nexus memory. It updates the entry when work starts, when it pushes a change, when it needs to wait and when it finishes. The owner can look under <em>Needs you</em> in the Threads tab of <code>nx console</code> to see which decisions are holding things up.</p>
 <h3>Build and review</h3>
-<p>A developer subagent works in a worktree on a feature branch, writing a failing test and then the fix. Before review, the session writes a "Ship when" line, such as "Ship when the local-upgrade path cannot wedge", and both reviewers judge the change against it. Each finding is either a ship-blocker, which gets fixed, or a new bead, never both. When both reviewers are clean, the session commits by explicit path and closes the bead.</p>
+<p>A developer writes a failing test and then the fix. Before requesting review the session spells out what must be true for the change to ship. For a local upgrade, for instance, a successful run on a small database leaves open the question of whether the upgrade can hang on a large one. Both reviewers need to know if that’s the question they’re being asked to settle.</p><p>The developer fixes anything that blocks the release and records the remaining findings as new beads. Once both reviewers agree, the session commits the relevant paths and closes the original bead.</p>
 <h3>Test</h3>
-<p>Heavy test runs go to the lab pool, not the laptop. <code>lab-remote</code> copies the worktree to a pool machine and runs the command there under <code>lab-run</code>. The session tells the labrun session before a full suite, and a tree that already has a green full run does not get another. The default run skips the lint tests, so a change to the plugin's files, RDR frontmatter, or a hook or storage rule also runs them with <code>-m lint</code>. Once the commit is pushed, CI has the final word.</p>
+<p>For a large test run, <code>lab-remote</code> copies the worktree to a test machine and starts the command under <code>lab-run</code>. The session tells labrun before starting a full suite. Once a tree passes the full suite, other sessions can use that result.</p><p>The default run skips lint tests. Changes to the plugin, RDR frontmatter, hooks or storage rules also need a run with <code>-m lint</code>. CI checks the pushed commit.</p>
 <details class="gloss"><summary>If a lab run waits, or a change touches Windows</summary><div class="pad">
 <p>CI usually goes first, but the scheduler holds CI back for a hand run that has waited a fixed time. If another run holds the worktree's copy on the pool machine, <code>lab-remote</code> exits with code 98, and the session waits and retries rather than running locally. The Mac does not cap memory, so the session warns the labrun session before a large run there.</p>
 <p>A change to files that CI's Windows tests watch also gets a run on the pool's Windows side before the push. <code>scripts/windows_hand_test.py --check</code> says whether it does.</p>
 </div></details>
-<h3>Push</h3>
-<p>A newer push replaces a CI run that is still waiting on <code>develop</code>, so pushes that land close together leave commits without a verdict. One session, the conductor, runs the pushes in turns. The sessions call this the push train. A session with a reviewed, green batch rebases it and queues it in a Nexus memory entry, with the commits, what they close and the evidence: the lint suite and the changed tests, the checks lint leaves out, and the engine and Windows suites when the batch touches them.</p>
-<p>When the last CI run on <code>develop</code> finishes, the conductor opens a push window and sets the order. Each session in it rebases, pushes, fast-forwards the primary checkout and reports its new tip. A fix for a red <code>develop</code> goes first. A red <code>develop</code> has an owner, the session the CI board names as most likely to have caused it. While it is open, the push script holds other pushes. Only the owner and the session that pushed a suspect commit may push without a reason, and anyone else names one with <code>--red-fix</code>. If the owner does not answer by the deadline, the red passes to the next person in line, and then to an operator.</p>
-<p><code>scripts/git-push-develop.sh</code> pushes only the commits the session names, and it refuses when any other commit is outbound, so a peer's work cannot go out with it. It prints the files those commits touch, with a digest, and pushes only when the session repeats the command with that digest.</p>
+<h3>Which change goes first?</h3>
+<p>Suppose two sessions have each tested a change against the same revision of <code>develop</code>. As soon as the first one pushes, the second has a different revision to build on. There’s another complication on GitHub. A push can displace a pending CI run in the same slot, even though a run already in progress will continue.</p><p>We give one session, the conductor, responsibility for the order of the pushes. Each session rebases its reviewed changes and queues a list of commits in Nexus memory along with the tasks they close and the test results. Those results cover lint, the affected tests, checks lint skips and the engine or Windows suites where applicable.</p><p>One session, the conductor, sets the order. Each session rebases its reviewed changes and queues a list of commits in Nexus memory with the tasks they close and the test results. Those include lint, the affected tests, any checks lint skips and the engine or Windows suites where applicable.</p>
+<p>Once CI finishes on <code>develop</code>, the conductor gives each session a turn to rebase, push, fast-forward the primary checkout and report the new commit.</p><p>If the build fails, the other changes wait. The CI board assigns the failure to the session most likely to have caused it. That session and the one that pushed a suspect commit can proceed with a fix. The push script requires anyone else to explain the exception with <code>--red-fix</code>. If the assigned session misses its deadline, responsibility passes to the next in line and eventually to an operator.</p><p>A failing build takes priority. The CI board assigns the failure to the session most likely to have caused it. The push script holds other changes. Only that session and the one that pushed a suspect commit can proceed without giving a reason. Anyone else has to explain the exception with <code>--red-fix</code>. If the assigned session misses its deadline, responsibility passes to the next in line and eventually to an operator.</p>
+<p>Before pushing, <code>scripts/git-push-develop.sh</code> checks that the outgoing commits match the session’s list. It prints the affected files and a digest. The session checks the files and repeats the command with the digest to push.</p>
 <h3>Check CI</h3>
-<p>The CI adapter, an AWS Lambda function, receives GitHub's webhooks and posts each run or job change on <code>develop</code> or <code>main</code> to the CI board. When every push run for a commit has finished, it posts one entry to a second board. Sessions subscribe to that board and get a ping through the Claude Code channel. The design is in <a href="https://github.com/Hellblazer/nexus/blob/develop/docs/rdr/rdr-220-ci-status-from-github-webhooks-to-the-tuple-space.md">RDR-220</a>.</p>
-<p>The ping names the commit's sha, so a session checks that the commit is its own, then reads the run conclusions in the entry. When the entry is cut short, the session reads the check runs with <code>gh api repos/&lt;owner&gt;/&lt;repo&gt;/commits/&lt;sha&gt;/check-runs</code>. A push window counts only when its last commit's run took the full test lane. A documentation-only commit skips the test shards, so a documentation-only batch never pushes last.</p>
+<p>An AWS Lambda function receives GitHub webhooks and posts changes to runs and jobs on <code>develop</code> or <code>main</code> to the CI board. When all the push runs for a commit finish, it posts a single result to a second board. Subscribed sessions get a notification through the Claude Code channel. See <a href="https://github.com/Hellblazer/nexus/blob/develop/docs/rdr/rdr-220-ci-status-from-github-webhooks-to-the-tuple-space.md">RDR-220</a>.</p>
+<p>Since several sessions are watching the same board, the first thing a session checks is whether the commit SHA in the notification is its own. It then reads the conclusions for the individual runs. If the entry is truncated, the session can get the full set with <code>gh api repos/&lt;owner&gt;/&lt;repo&gt;/commits/&lt;sha&gt;/check-runs</code>.</p><p>There’s one further constraint on the order of the pushes. We want the last commit in a push window to have run the full set of tests. A documentation-only commit skips the test shards, so the conductor never puts a documentation-only batch last.</p>
 <details class="gloss"><summary>If a session has no Claude Code channel</summary><div class="pad">
-<p>Such a session sees a post only at its next prompt, so it runs <code>nx ci wait &lt;sha&gt;</code> as a background command instead.</p>
+<p>Without a channel the session normally sees the result at its next prompt. It can run <code>nx ci wait &lt;sha&gt;</code> in the background to hear sooner.</p>
 </div></details>
 <h3>Release the client</h3>
 <p>A release gets its own worktree, because the primary checkout moves with every push to <code>develop</code>. The session bumps the version there and runs <code>tests/e2e/release-battery.sh</code>. A leg that ends without a verdict counts as missing, not passed. The session opens a pull request to <code>main</code>. The owner merges it and pushes the release tag, or authorizes a session to push that one tag. The release workflow checks the tag against the version and the tagged commit's CI results, then publishes to PyPI and creates the GitHub release.</p>
@@ -337,12 +219,12 @@ figure.fig .figscroll{overflow-x:auto}
 <li>An upgrade does not rewrite user data at boot. The first boot writes at most 64 MiB, a plain reboot of the same version writes at most 64 MiB, and a restart during a background index build never discards the build.</li>
 </ul>
 <p>The owner pushes the engine tag, or authorizes a session to push it. The workflow builds and signs the native binaries, and publishes the release only when every asset is present. A check then installs the published binary on a bare machine.</p>
-<p>To deploy, a session mails the cloud-managing session the tag and the evidence, but no approval. The owner types the approval into that session itself, and it refuses any approval relayed by another. The wire-contract ledger sets the order of engine and client. If every entry is safe for old clients, the engine deploys first. If not, the cloud-managing session stages the redeploy and confirms it before the client is tagged, and a person confirms that, since no script does.</p>
+<p>The session preparing the release sends the engine tag and test results to the session that manages the cloud. The owner must approve deployment directly in that session. It refuses approval forwarded by another session.</p><p>The wire-contract ledger determines the order of deployment. If the new engine works with all older clients covered by the ledger, the engine goes first. Otherwise the cloud session stages and confirms the redeployment before the client gets a tag. A person checks that sequence by hand.</p>
 </section>
 
 <section class="lesson" id="decisions">
 <div class="lhead"><h2>Who decides what</h2></div>
-<p>Most steps need no owner. The owner has given standing grants for a set of routine ones. The session does the step and writes one line in its thread naming the grant. Any question an owner's instruction file already answers is followed and recorded, not asked.</p>
+<p>For routine work, the owner has already given permission. The session records which permission it used in its thread. If the owner’s instructions already settle a question, the session records that decision too.</p>
 <div class="tbl"><table>
 <tr><th>Step</th><th>Done by</th></tr>
 <tr><td>Change, tests, reviews, suites, pushes to <code>develop</code>, release preparation</td><td>Agents</td></tr>
@@ -357,7 +239,7 @@ figure.fig .figscroll{overflow-x:auto}
 <tr><td>Lab pool machines, classes and capacity</td><td>The labrun session</td></tr>
 <tr><td>Session restarts, cloud data writes, credentials, spending, lab host installs, messages outside the team, deletions, archives, removing public command-line surface, edits to published records, accepting a known gap or risk, and changes to the direction or to test criteria set in advance</td><td>The owner</td></tr>
 </table></div>
-<p>When a decision belongs to the owner, the session raises an ask in its thread. The ask gives the question, the options with irreversible ones marked, a recommendation if there is one, and whether waiting blocks the work. The owner answers with <code>nx ask answer</code>. The asking session reads its own ask again before acting. It acts without asking only when the ask is reversible and the owner's words choose one of its options.</p>
+<p>For an open question, the session lists the options in its thread, marks any irreversible choices and explains whether work can continue while it waits. It can recommend an option. The owner replies with <code>nx ask answer</code>. The session rereads the question and answer before acting. It can proceed without further confirmation only if the choice is reversible and the answer clearly selects an option.</p>
 </section>
 
 <p class="footer">Further reading: <a href="tuple-space.html">The Nexus Tuple Space</a> covers boards, queues, and locks, and <a href="coordination.html">Coordination</a> covers messages between sessions and agents. The field reference for the threads board is <a href="https://github.com/Hellblazer/nexus/blob/develop/docs/agents/threads-board.md">docs/agents/threads-board.md</a>. Source: <a href="https://github.com/Hellblazer/nexus">Hellblazer/nexus</a>.</p>
