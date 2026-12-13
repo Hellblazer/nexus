@@ -556,6 +556,10 @@ def _check_read_cursor(created_at: str, cursor_id: str) -> None:
 # ── HttpTupleStore ──────────────────────────────────────────────────────────
 
 
+#: The /rd payload keys the one-spec /wait can carry (it has no ``order``). A payload with any other key stays on /rd.
+_WAIT_SPEC_FIELDS = frozenset({"subspace", "n", "keys_pattern", "since", "timeout_s"})
+
+
 def _add_order(payload: dict[str, Any], order: str) -> None:
     """Validate *order* and put it on the wire when it is not the default.
 
@@ -1027,10 +1031,10 @@ class HttpTupleStore(RawHandleGuardMixin, RefreshableHttpStoreMixin):
             payload["timeout_s"] = timeout_s
         _add_order(payload, order)
         req_timeout = timeout_s + _PARK_TIMEOUT_MARGIN_S if timeout_s > 0 else None
-        if timeout_s > 0 and order == "asc":
+        if timeout_s > 0 and order == "asc" and payload.keys() <= _WAIT_SPEC_FIELDS:
             # A blocking ascending read is a /wait of one spec with no announce: the engine runs the same query, cursor and
             # park slot, and the edge admits only that path to its long-poll class (a blocking /rd takes the main pool).
-            # /wait has no order field, so a descending read stays on /rd, as does a request /wait's wrapper pushes past the cap.
+            # /wait has no order field, so a descending read stays on /rd, as does a payload with a key the spec lacks or a request /wait's wrapper pushes past the cap.
             spec: dict[str, Any] = {"subspace": subspace, "n": n}
             if keys_pattern:
                 spec["keys_pattern"] = keys_pattern

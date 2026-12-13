@@ -3,14 +3,16 @@
 
 The edge gives its long-poll admission class only to the exact path ``/v1/tuples/wait``; a
 blocking ``/v1/tuples/rd`` took the 16-permit main pool for up to 25 s. A ``/wait`` whose spec
-carries no ``announce`` returns what ``rd`` returns (same query, same cursor, same park slot), so
-``HttpTupleStore.rd`` with ``timeout_s > 0`` and ``order="asc"`` rides ``/wait``. A read that
-``/wait`` cannot express stays on ``/rd``: ``timeout_s=0`` and every descending read.
+carries no ``announce`` returns what ``rd`` returns (same query, same cursor, same park slot),
+so ``HttpTupleStore.rd`` with ``timeout_s > 0`` and ``order="asc"`` rides ``/wait``. A read that
+``/wait`` cannot express stays on ``/rd``: ``timeout_s=0``, every descending read, and a payload
+with a key the spec does not carry.
 
-Two tests run against the engine substrate (one tenant each); the classes at the end stub the transport. A request recorder on the store's ``httpx`` client (an event hook) says
-which path went out. A row is written mid-park by watching the engine's own ``park_stats`` gauge:
-the park slot is taken after the first query came back empty, so a write made once the gauge has
-risen lands inside the park, with no sleep standing in for that state.
+Two tests run against the engine substrate (one tenant each). A request recorder on the store's
+``httpx`` client (an event hook) says which path went out. A row is written mid-park by watching
+the engine's own ``park_stats`` gauge: the park slot is taken after the first query came back
+empty, so a write made once the gauge has risen lands inside the park, with no sleep standing in
+for that state. The classes at the end stub the transport.
 """
 from __future__ import annotations
 
@@ -73,8 +75,10 @@ class _Parked:
 
     def __init__(self, observer: HttpTupleStore, call: Callable[[], Any]) -> None:
         self._observer = observer
-        # No ordering closes this window: the gauge is engine-wide, so a stray park released between this read and the
-        # call's own park leaves it never above the baseline (await_park then times out, a failure, never a false pass).
+        # No ordering closes this window: the gauge is engine-wide. A stray park released after this read leaves the gauge
+        # never above the baseline, and await_park times out (a failure). A stray park that starts before the call lifts the
+        # gauge above the baseline early, so the write can land before the call's first query and the test passes without
+        # having proved a mid-park write.
         self._baseline = observer.park_stats().global_in_use
         self.result: Any = None
         self.error: BaseException | None = None
@@ -260,9 +264,20 @@ class TestTheWaitRequest:
         assert set(rd_payload) == set(spec) | {"timeout_s", "order"}, "the descending /rd payload adds only the park and the order"
 
 
-def _refusal(code: str) -> httpx.HTTPStatusError:
-    request = httpx.Request("POST", "http://x.test/v1/tuples/wait")
-    response = httpx.Response(429, json={"results": [], "error": code, "detail": f"{code} detail"}, request=request)
+    def test_a_payload_key_the_spec_lacks_sends_the_read_to_rd(self, monkeypatch) -> None:
+        """A field added to the /rd payload must reach the engine, so a payload the spec cannot carry stays on /rd."""
+        monkeypatch.setattr(http_tuple_store, "_add_order", lambda payload, order: payload.update(future_field=1))
+        store, calls = _stubbed(monkeypatch, lambda p: {"tuples": [_wire_row("m1")]})
+        assert [r.body for r in store.rd(SUBSPACE, {"session": "s"}, timeout_s=5)] == ["m1"]
+        (path, payload, _), = calls
+        assert path == "/rd" and payload["future_field"] == 1 and payload["timeout_s"] == 5
+
+
+def _refusal(path: str, code: str) -> httpx.HTTPStatusError:
+    """A 429 as the engine sends it: ``results`` on /wait, ``tuples`` on /rd."""
+    empty = {"results": []} if path.endswith("/wait") else {"tuples": []}
+    request = httpx.Request("POST", f"http://x.test{path}")
+    response = httpx.Response(429, json={**empty, "error": code, "detail": f"{code} detail"}, request=request)
     return httpx.HTTPStatusError("HTTP 429", request=request, response=response)
 
 
@@ -273,7 +288,7 @@ class TestARefusedParkIsTheSameTypedErrorOnBothRoutes:
 
         def refuse(self, path, payload, **kwargs):
             sent.append(path)
-            raise _refusal(code)
+            raise _refusal(path, code)
 
         monkeypatch.setattr(RefreshableHttpStoreMixin, "_post", refuse)
         store = HttpTupleStore.__new__(HttpTupleStore)
