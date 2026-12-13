@@ -51,7 +51,7 @@ import java.util.regex.Pattern;
  *   <li>a body that references a column of {@link Rdr229PostDropSchemaFixture#dropList()} (table and column; {@code superseded_by} counted because the registry column is absent
  *       on this store), the four history name columns left out by name;</li>
  *   <li>a body that calls a function P4.1 drops: the 44 of {@code p41-step5-drop-list.tsv}, the 7 of {@code p41-drop-on-complete.sql} and the 11 {@code _name_from_id} of vectors-094;</li>
- *   <li>a scan that examined nothing, or fewer than the floors below; a function of the dispositions file outside its {@code name-kept} and {@code no-caller} rows that the scan did
+ *   <li>a scan that examined nothing, or fewer than the floors below (and the control: the same scan finds readers and callers on the store before the drop); a function of the dispositions file outside its {@code name-kept} and {@code no-caller} rows that the scan did
  *       not examine (the seven step 2 dropped are asserted absent instead: no body is left to read, and the RDR wording that asks for all of them to be examined is amended to say so).</li>
  * </ul>
  * A hit is a real finding: it names the function, the line of its body and the statement. It is not dispositioned away here; a code fix comes first.
@@ -67,6 +67,8 @@ class Rdr229P41PgProcBodyCheckIntegrationTest {
 
     /** The floor of functions the scan must read (LANGUAGE sql and plpgsql): the static rebuild of the post-step-5 schema counted 126; a drop of the floor is a finding, not a number to move. */
     private static final int EXAMINED_FLOOR = 100;
+    /** The floor of readers the same scan must find on the store before the drop (an offline rebuild of the changelog bodies counted 30 functions). */
+    private static final int CONTROL_READERS_FLOOR = 20;
     /** The floor of statements the scan must read in all. */
     private static final int STATEMENTS_FLOOR = 1000;
 
@@ -89,6 +91,7 @@ class Rdr229P41PgProcBodyCheckIntegrationTest {
     private Dropped dropped;
     private List<DropColumn> dropList;
     private Scanned scanned;
+    private List<P41Step5Support.Overload> droppedOverloads;
     private Set<String> droppedFunctionNames;
     private Set<String> step2Dropped;
 
@@ -103,8 +106,10 @@ class Rdr229P41PgProcBodyCheckIntegrationTest {
         functions = PgCatalogProbes.functionDefinitionsIn(ctx, SCHEMA);
         triggers = triggersOf(ctx);
         step2Dropped = dropsOf(DROP_ON_COMPLETE);
-        droppedFunctionNames = droppedFunctionNames();
-        dropped = droppedOf(ctx, dropList, droppedFunctionNames);
+        droppedOverloads = droppedOverloads();
+        droppedFunctionNames = new TreeSet<>();
+        droppedOverloads.forEach(o -> droppedFunctionNames.add(o.name()));
+        dropped = droppedOf(ctx, dropList, callsOf(droppedOverloads, functions));
         scanned = scanAll(functions, triggers, dropped);
     }
 
@@ -163,18 +168,19 @@ class Rdr229P41PgProcBodyCheckIntegrationTest {
 
     @Test
     @Order(4)
-    void noFunctionBodyCallsAFunctionP41Drops_andNoneOfThemIsLeftInTheSchema() {
+    void noFunctionBodyCallsAFunctionP41Drops_andNoneOfTheDroppedOverloadsIsLeftInTheSchema() {
         assertThat(scanned.hitsOf(true)).as("a function whose body still calls a dropped function (function, line, statement)").isEmpty();
-        Set<String> present = new TreeSet<>();
-        functions.keySet().forEach(identity -> present.add(identity.substring(0, identity.indexOf('('))));
-        Set<String> left = new TreeSet<>(droppedFunctionNames);
-        left.retainAll(present);
-        assertThat(left).as("a dropped function still exists, so a body that calls it would not fail: the calls are checked by name").isEmpty();
+        Map<String, Set<String>> presentTypes = typesByName(functions);
+        List<String> left = new ArrayList<>();
+        for (P41Step5Support.Overload o : droppedOverloads) {
+            if (presentTypes.getOrDefault(o.name(), Set.of()).contains(o.types())) left.add(o.identity());
+        }
+        assertThat(left).as("a dropped overload still exists, so a body that calls it would not fail").isEmpty();
     }
 
     @Test
     @Order(5)
-    void theThreeSourcesOfDroppedFunctionsAreWhatTheyAreCountedToBe() throws IOException {
+    void theThreeSourcesOfDroppedFunctionsAreWhatTheyAreCountedToBe_andTheNamesWithASurvivingOverloadAreTheThreeOfD8() throws IOException {
         Set<String> step5 = new TreeSet<>();
         P41Step5Support.dropList().forEach(o -> step5.add(o.name()));
         Set<String> step4 = dropsOf(STEP4_CHANGELOG);
@@ -182,11 +188,19 @@ class Rdr229P41PgProcBodyCheckIntegrationTest {
         assertThat(step2Dropped).as("p41-drop-on-complete.sql drops the three *_name_from_chunk and the four chunk-family *_name_from_id").hasSize(7);
         assertThat(step4).as("vectors-094 drops the eleven <table>_name_from_id").hasSize(11)
             .containsExactlyInAnyOrderElementsOf(Rdr229PostDropSchemaFixture.elevenNameFromIdFunctions());
+        assertThat(droppedOverloads).as("44 + 7 + 11 overloads").hasSize(62);
         Set<String> all = new TreeSet<>(step5);
         all.addAll(step2Dropped);
         all.addAll(step4);
         assertThat(droppedFunctionNames).as("the names the call arm looks for are the union of the three").isEqualTo(all);
-        assertThat(droppedFunctionNames).as("non-vacuity: 62 distinct names or more (44 overloads are fewer names)").hasSizeGreaterThanOrEqualTo(40);
+        // a name with a surviving overload is looked for by argument count, since a call of the survivor is not a call of the dropped one: the D8 case (linda 2026-12-06), the three
+        // taxonomy_ann_query_<dim> TEXT overloads (six arguments) beside the by-id overloads of vectors-084 (seven)
+        Set<String> ambiguous = new TreeSet<>();
+        dropped.functions().forEach((name, arities) -> {
+            if (!arities.isEmpty()) ambiguous.add(name);
+        });
+        assertThat(ambiguous).as("the names that still have an overload in the schema").containsExactlyInAnyOrder("taxonomy_ann_query_384", "taxonomy_ann_query_768", "taxonomy_ann_query_1024");
+        ambiguous.forEach(n -> assertThat(dropped.functions().get(n)).as("%s: the dropped overload takes six arguments", n).containsExactly(6));
     }
 
     // -- what it examined -----------------------------------------------------------------------------------------------------------
@@ -229,7 +243,7 @@ class Rdr229P41PgProcBodyCheckIntegrationTest {
     @Test
     @Order(8)
     void theSameScanFindsAPlantedReaderATriggerFunctionAndACallerOfADroppedFunction_andNotTheirCleanTwins() {
-        String callee = droppedFunctionNames.iterator().next();
+        String callee = dropped.functions().entrySet().stream().filter(e -> e.getValue().isEmpty()).map(Map.Entry::getKey).sorted().findFirst().orElseThrow();
         Map<String, FunctionDefinition> planted = new TreeMap<>(functions);
         Map<String, Fn> plantedTriggers = new TreeMap<>(triggers);
         planted.put("zz_reader()", plantedFunction("zz_reader()", "plpgsql", "begin return (select t.collection from nexus.topics t limit 1); end"));
@@ -247,6 +261,30 @@ class Rdr229P41PgProcBodyCheckIntegrationTest {
         assertThat(s.hitsOf(true).stream().filter(h -> h.startsWith("zz_")).toList()).as("the planted caller is found, its _by_id twin is not")
             .hasSize(1).allMatch(h -> h.startsWith("zz_caller() line 1"));
         assertThat(s.examined()).as("the planted functions are examined too").isEqualTo(scanned.examined() + 6);
+    }
+
+    /**
+     * The control on a real store: the same scan, with the post-step-5 list, over the store BEFORE the drop (the stamped pre-drop store, no drop move yet), where the name columns are
+     * still read. A scan that finds nothing on the store after step 5 would pass the same on a scan that reads nothing; this is the store it has to find readers in.
+     */
+    @Test
+    @Order(9)
+    void theSameScanFindsTheReadersAndTheCallersOnTheStoreBeforeTheDrop() throws Exception {
+        PostgreSQLContainer<?> before = BootedSchema.startContainer();
+        try (Connection su2 = before.createConnection("")) {
+            Rdr229PostDropSchemaFixture.bootPreDropStore(su2);
+            DSLContext c = DSL.using(su2, SQLDialect.POSTGRES);
+            Scanned s = scanAll(PgCatalogProbes.functionDefinitionsIn(c, SCHEMA), triggersOf(c), dropped);
+            long readers = s.byFunction().values().stream().filter(r -> r.hits().stream().anyMatch(h -> !h.what().startsWith("call:"))).count();
+            long callers = s.byFunction().values().stream().filter(r -> r.hits().stream().anyMatch(h -> h.what().startsWith("call:"))).count();
+            System.err.printf("P41-PGPROC-CONTROL before the drop: functions=%d statements=%d readers_of_a_dropped_column=%d callers_of_a_dropped_function=%d%n",
+                s.examined(), s.statements(), readers, callers);
+            assertThat(s.examined()).as("the pre-drop store has at least the functions the post-step-5 store has").isGreaterThanOrEqualTo(EXAMINED_FLOOR);
+            assertThat(readers).as("functions the scan finds reading a name column before the drop").isGreaterThanOrEqualTo(CONTROL_READERS_FLOOR);
+            assertThat(callers).as("functions the scan finds calling a function P4.1 drops, before the drop").isPositive();
+        } finally {
+            before.stop();
+        }
     }
 
     private static FunctionDefinition plantedFunction(String identity, String language, String body) {
@@ -277,7 +315,7 @@ class Rdr229P41PgProcBodyCheckIntegrationTest {
      * The dropped list of this store: the drop list's columns that the store no longer has, the history columns left out by name, the functions that go, and for each column name
      * the tables (and views) of schema nexus that still carry a column of that name.
      */
-    private static Dropped droppedOf(DSLContext ctx, List<DropColumn> list, Set<String> functions) {
+    private static Dropped droppedOf(DSLContext ctx, List<DropColumn> list, Map<String, Set<Integer>> functions) {
         List<String[]> rows = new ArrayList<>();
         list.forEach(c -> rows.add(new String[] {c.table(), c.column()}));
         Map<String, Set<String>> columns = Rdr229BodyScan.STANDARD.droppedColumns(rows,
@@ -291,12 +329,35 @@ class Rdr229P41PgProcBodyCheckIntegrationTest {
         return new Dropped(columns, functions, holders);
     }
 
-    /** The names of every function P4.1 drops: the step-5 list, the drop move's on_complete, and step 4's. */
-    private Set<String> droppedFunctionNames() throws IOException {
-        Set<String> out = new TreeSet<>();
-        P41Step5Support.dropList().forEach(o -> out.add(o.name()));
-        out.addAll(step2Dropped);
-        out.addAll(dropsOf(STEP4_CHANGELOG));
+    /** Every overload P4.1 drops, as the name and the identity argument types: the step-5 list, the drop move's on_complete and vectors-094's (the last two take no arguments). */
+    private List<P41Step5Support.Overload> droppedOverloads() throws IOException {
+        List<P41Step5Support.Overload> out = new ArrayList<>(P41Step5Support.dropList());
+        step2Dropped.forEach(n -> out.add(new P41Step5Support.Overload(n, "", "on_complete")));
+        dropsOf(STEP4_CHANGELOG).forEach(n -> out.add(new P41Step5Support.Overload(n, "", "step4")));
+        return out;
+    }
+
+    /** The identity argument types of each function name in the schema ({@code name(p_a text, p_b integer)} is {@code text, integer}). */
+    private static Map<String, Set<String>> typesByName(Map<String, FunctionDefinition> functions) {
+        Map<String, Set<String>> out = new TreeMap<>();
+        functions.keySet().forEach(identity -> {
+            int open = identity.indexOf('(');
+            out.computeIfAbsent(identity.substring(0, open), k -> new TreeSet<>()).add(P41Step5Support.typesOnly(identity.substring(open + 1, identity.length() - 1)));
+        });
+        return out;
+    }
+
+    /**
+     * What the call arm looks for: each dropped name with no overload left in the schema is looked for whatever its argument count (empty set); a name with an overload left is looked
+     * for by the argument counts of its dropped overloads, since a call of the survivor is not a call of the dropped one.
+     */
+    private static Map<String, Set<Integer>> callsOf(List<P41Step5Support.Overload> overloads, Map<String, FunctionDefinition> functions) {
+        Map<String, Set<String>> present = typesByName(functions);
+        Map<String, Set<Integer>> out = new TreeMap<>();
+        for (P41Step5Support.Overload o : overloads) {
+            Set<Integer> arities = out.computeIfAbsent(o.name(), k -> new TreeSet<>());
+            if (present.containsKey(o.name())) arities.add(Rdr229BodyScan.argumentCount(o.types() + ")", 0));
+        }
         return out;
     }
 

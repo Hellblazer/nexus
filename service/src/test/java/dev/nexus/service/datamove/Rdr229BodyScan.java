@@ -58,12 +58,20 @@ final class Rdr229BodyScan {
     static final Set<String> HISTORY_COLUMNS = Set.of("relevance_log.collection", "search_telemetry.collection", "hook_failures.collection", "gc_audit.collection");
 
     /**
-     * What the store says is dropped: the columns by table, the functions by name, and for each column name the tables that still carry a column of that name (a bare name in a
-     * statement that names one of them resolves there).
+     * What the store says is dropped: the columns by table; the functions by name, each with the argument counts of its dropped overloads (an empty set: no overload of the name
+     * survives, so every call counts; a set: the name has a surviving overload, so only a call with one of those counts is a call of the dropped one); and for each column name the
+     * tables that still carry a column of that name (a bare name in a statement that names one of them resolves there).
      */
-    record Dropped(Map<String, Set<String>> columns, Set<String> functions, Map<String, Set<String>> holders) {
+    record Dropped(Map<String, Set<String>> columns, Map<String, Set<Integer>> functions, Map<String, Set<String>> holders) {
         static Dropped columnsOnly(Map<String, Set<String>> columns) {
-            return new Dropped(columns, Set.of(), Map.of());
+            return new Dropped(columns, Map.of(), Map.of());
+        }
+
+        /** Every call of these names counts, whatever its argument count: the names no overload of which survives. */
+        static Map<String, Set<Integer>> anyArity(Collection<String> names) {
+            Map<String, Set<Integer>> out = new TreeMap<>();
+            names.forEach(n -> out.put(n, Set.of()));
+            return out;
         }
     }
 
@@ -175,14 +183,30 @@ final class Rdr229BodyScan {
             }
         }
         if (on("function-call")) {
-            for (String f : d.functions()) {
-                Matcher m = Pattern.compile("(?<![a-z0-9_])" + Pattern.quote(f) + "\\s*\\(").matcher(code);
-                if (m.find()) {
-                    hits.putIfAbsent("call:" + f + "@" + lineOf(code, m.start()), new Hit("call:" + f, lineOf(code, m.start()), snippet(code, m.start(), m.end())));
+            for (var f : d.functions().entrySet()) {
+                Matcher m = Pattern.compile("(?<![a-z0-9_])" + Pattern.quote(f.getKey()) + "\\s*\\(").matcher(code);
+                while (m.find()) {
+                    if (!f.getValue().isEmpty() && !f.getValue().contains(argumentCount(code, m.end()))) continue;
+                    hits.putIfAbsent("call:" + f.getKey() + "@" + lineOf(code, m.start()), new Hit("call:" + f.getKey(), lineOf(code, m.start()), snippet(code, m.start(), m.end())));
                 }
             }
         }
         return new Result(List.copyOf(hits.values()), stmts.size());
+    }
+
+    /** The number of arguments of the call whose argument list opens just before {@code from}: top level commas plus one, 0 for an empty list. */
+    static int argumentCount(String code, int from) {
+        int depth = 1;
+        int commas = 0;
+        boolean any = false;
+        for (int i = from; i < code.length() && depth > 0; i++) {
+            char c = code.charAt(i);
+            if (c == '(') depth++;
+            else if (c == ')') depth--;
+            else if (c == ',' && depth == 1) commas++;
+            if (depth > 0 && !Character.isWhitespace(c)) any = true;
+        }
+        return any ? commas + 1 : 0;
     }
 
     private static void add(Map<String, Hit> hits, String what, String code, Stmt s, Matcher m) {

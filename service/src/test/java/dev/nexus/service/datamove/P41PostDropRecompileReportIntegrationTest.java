@@ -301,7 +301,7 @@ class P41PostDropRecompileReportIntegrationTest {
      */
     private static Callers callersOfAllowanced(Connection su, Set<String> allowedNames) {
         DSLContext ctx = DSL.using(su, SQLDialect.POSTGRES);
-        var dropped = new Rdr229BodyScan.Dropped(Map.of(), allowedNames, Map.of());
+        var dropped = new Rdr229BodyScan.Dropped(Map.of(), Rdr229BodyScan.Dropped.anyArity(allowedNames), Map.of());
         int examined = 0;
         int callers = 0;
         List<String> outside = new ArrayList<>();

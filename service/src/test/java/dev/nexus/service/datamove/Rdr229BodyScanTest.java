@@ -32,7 +32,8 @@ class Rdr229BodyScanTest {
     private static final Dropped DROPPED = new Dropped(
         Map.of("topics", Set.of("collection"), "chunks", Set.of("collection"), "chash_remap", Set.of("source_collection", "target_collection"),
             "catalog_collections", Set.of("superseded_by"), "catalog_documents", Set.of("physical_collection")),
-        Set.of("chunk_live_owners", "topics_name_from_id"),
+        // taxonomy_ann_query_384 has a surviving overload (seven arguments); its dropped one has six
+        Map.of("chunk_live_owners", Set.of(), "topics_name_from_id", Set.of(), "taxonomy_ann_query_384", Set.of(6)),
         // the tables that still carry a column of that name: a bare name in a statement that names one of them resolves there
         Map.of("collection", Set.of("gc_audit", "live_chunks"), "physical_collection", Set.of("catalog_reconcile_rows")));
 
@@ -170,6 +171,9 @@ class Rdr229BodyScanTest {
         p.add(pair("function-call", "a call of a dropped function, word-bounded: a _by_id twin and a longer name are not it",
             "perform nexus.chunk_live_owners(p_tenant, p_chash); select topics_name_from_id() from t",
             "perform nexus.chunk_live_owners_by_id(p_tenant, p_chash); perform x_chunk_live_owners(1); -- chunk_live_owners(1)\nraise notice 'chunk_live_owners(x)'"));
+        p.add(pair("function-call", "a name with a surviving overload: only a call with the dropped overload's argument count is a call of it",
+            "perform nexus.taxonomy_ann_query_384(v_emb, p_c, false, 10, p_m, p_t)",
+            "perform nexus.taxonomy_ann_query_384(v_emb, p_c, false, 10, p_m, p_t, p_id); perform nexus.taxonomy_ann_query_384(f(a, b), g(c))"));
         p.add(pair("holder", "a bare name in a statement that also names a table that still has the column resolves there",
             "select collection from nexus.chunks c where c.chash = x",
             "select collection from nexus.chunks c join nexus.live_chunks l on l.chash = c.chash"));
@@ -197,7 +201,7 @@ class Rdr229BodyScanTest {
     }
 
     private static Dropped dropped(Rdr229BodyScan scanner, List<String[]> rows, java.util.function.BiPredicate<String, String> absent) {
-        return new Dropped(scanner.droppedColumns(rows, absent), Set.of(), Map.of());
+        return new Dropped(scanner.droppedColumns(rows, absent), Map.of(), Map.of());
     }
 
     @Test
