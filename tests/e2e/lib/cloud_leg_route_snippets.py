@@ -665,6 +665,26 @@ with HttpTokenStore() as store:
         print("admin storage keys:", sorted(body))
 """
 
+CHUNKS_LEAVES = r"""
+from nexus.db.t2.http_token_store import HttpTokenStore, TokenAdminAuthError
+# nexus-enew7: GET /v1/admin/chunks-leaves is operator-only (the root token) and carries the canary_indexes list the doctor's
+# held-canary read uses. The cloud leg's credential may be a tenant's, which the route refuses: a refusal still exercised the
+# route, so it is a pass and the body is checked only for the operator's. Read-only, nothing is written.
+with HttpTokenStore() as store:
+    try:
+        body = store.chunks_leaves()
+    except TokenAdminAuthError as exc:
+        status = getattr(getattr(exc, "response", None), "status_code", None)
+        assert status in (401, 403), f"chunks-leaves refused with {status}"
+        print("chunks leaves refused for this credential:", status)
+    else:
+        assert isinstance(body, dict), "GET /v1/admin/chunks-leaves did not answer a JSON object"
+        assert "leaves" in body, "chunks leaves body has no 'leaves'"
+        canary = body.get("canary_indexes", [])
+        assert isinstance(canary, list), "canary_indexes is not a list"
+        print("chunks leaves keys:", sorted(body))
+"""
+
 
 # The core steps' identity bind and end (moved here from cloud_leg.py, which is at its size cap).
 IDENTITY_BIND = r"""
