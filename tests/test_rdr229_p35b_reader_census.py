@@ -226,7 +226,8 @@ def test_after_p35b_a_form_a_object_reads_no_name_but_the_label_or_a_writers_sta
     """The whole-tree census, P3.5b's own changelogs included: a form A object's name reads are the registry label, or the
     writer-kept stamp resolve of an object P3.5b left unchanged. Anything else is a form A reader still keyed on the name."""
     live = _live_rows()
-    assert len(live) > 200, f"only {len(live)} live rows: --live stopped seeing the readers"
+    # non-vacuity: 151 rows measured 2026-12-13, with the drop move's on_complete read as a definer (it was 236 before it replaced the survivor bodies)
+    assert len(live) > 140, f"only {len(live)} live rows: --live stopped seeing the readers"
     # writer-kept; and vectors-090's W-B trigger functions (RDR-229 P4.1 A3a), which set the name they read, until P4.1 drops the column
     kept = {(k, o, c) for (k, o, c), (d, _r) in _dispositions().items() if d in ("writer-kept", "name-from-id-stamp")}
     bad = sorted({(r[0], r[1], r[4]) for r in live
@@ -266,29 +267,66 @@ def test_a_both_or_id_disposition_names_an_object_p35b_redefines():
     assert all(r for (_k, _o, _c), (d, r) in _dispositions().items() if d == "unchanged-fallback"), "unchanged-fallback needs a reason"
 
 
-# critique S5 (2026-11-23): the live SQL objects that still read a collection name column after P3.5b (form B's name arm, the
-# name-kept search functions, writer stamp resolves, registry label reads). P4.1 removes the name columns, so it lowers this
-# to 0; any other change to the number is a reader added or removed and must be read, then the pin moved in the same commit.
+# critique S5 (2026-11-23): the live SQL objects that still read a collection name after P3.5b. The pin moves only with a reader added or
+# removed, read first, and in the same commit as the change.
+#
+# History of the single pin this section held until 2026-12-13 (a count of every live object that reads any name column or the label):
 # 129 -> 132 (RDR-229 P3.7, nexus-p2m1x.27; linda 2026-11-23): vectors-079's three child-row trigger functions (on
 # catalog_document_chunks, chunk_orphaned_at and topic_assignments) read chunks.collection to stamp the child's name, by
-# design until P4.1 drops the name keys. P4.1's checklist: drop those three triggers and their functions with the name keys.
+# design until P4.1 drops the name keys.
 # 132 -> 147 (RDR-229 P4.1 step 0, A3a, nexus-p2m1x.35): vectors-090's fifteen <table>_name_from_id trigger functions read (and set) the
-# collection name column they stamp, by design until P4.1 step 4 drops the columns. P4.1's checklist: drop those fifteen triggers and functions
-# with the name columns.
-# 147 -> 136 (RDR-229 P4.1 step 4, vectors-094, nexus-p2m1x.35): the step drops eleven of those <table>_name_from_id functions (aspect_extraction_queue,
-# canary_query_ring, catalog_documents, chash_remap, document_aspects, document_highlights, pdf_pipeline, reembed_jobs, taxonomy_centroids,
-# taxonomy_meta, topics) with the name columns they stamp; the drop accounts for the whole delta (39 census rows, 11 objects).
-# 136 -> 92 (RDR-229 P4.1 step 5, Phase F, nexus-p2m1x.35): vectors-095 drops 44 overloads (the 41 name-kept and no-caller functions and the three
-# D8 taxonomy_ann_query text ones); the census scanner honours a DROP by name, so 44 objects leave the live set. What is left (92) is the name arm
-# the registry key swap and the later steps remove.
-_LIVE_NAME_READERS_PIN = 92
+# collection name column they stamp, by design until P4.1 step 4 drops the columns.
+# 147 -> 136 (RDR-229 P4.1 step 4, vectors-094, nexus-p2m1x.35): the step drops eleven of those <table>_name_from_id functions with the name
+# columns they stamp (39 census rows, 11 objects).
+# 136 -> 92 (RDR-229 P4.1 step 5, Phase F, nexus-p2m1x.35): vectors-095 drops 44 overloads (the 41 name-kept and no-caller functions and the
+# three D8 taxonomy_ann_query text ones); the scanner honours a DROP by name.
+# That pin carried a note that P4.1 lowers it to 0. It could not reach 0, for two reasons the scanner had: it read changelogs only, never
+# db/rdr229/p41-drop-on-complete.sql (which replaces 44 survivor bodies and the two form-B views and drops seven functions when the drop move
+# completes), and it counted the ~40 dispositions rows that read the registry label catalog_collections.name, a column that stays by design.
+#
+# Re-measured 2026-12-13, Sam's ruling on ask rdr229-p35b-pin-target, option 1 ("count the on_complete as a definer, split the label reads into
+# their own line, and pin each part at its measured value"); owner tamsin, bead nexus-p2m1x.35. The scanner now reads the on_complete as a definer
+# after every changelog (--live only), and the pin is three lines, each counting objects (kind, name) with at least one row of its part:
+#   92 -> 74 objects in all; the parts overlap (an object can read the label and a metadata key), so they do not sum to the total.
+#   * a dropped or kept NAME COLUMN (collection, physical_collection, source_collection, target_collection, superseded_by): 33 -> 3.
+#     The three left are not reads of a dropped column, each checked against its body in the on_complete (see _NOT_READS). No real reader of a
+#     dropped column remains.
+#   * the REGISTRY LABEL (catalog_collections.name, which stays): 84 -> 73. The 7 functions the on_complete drops and the survivors it
+#     rewrites to a clean body leave this line too; what is left reads the label by design (the dispositions' label-kept rows).
+#   * a LABEL KEY of a jsonb column (metadata.origin_collection, the quarantine origin: the R1 reaper rows disposed label-kept): 8 -> 8. The key
+#     is data in chunks.metadata, not a column, so the drop does not touch it.
+_LIVE_NAME_COLUMN_READERS_PIN = 3
+_LIVE_LABEL_READERS_PIN = 73
+_LIVE_LABEL_KEY_READERS_PIN = 8
+#: The three objects of the name-column line, none a read of a dropped column:
+#: catalog_reconcile_commit  r.physical_collection / w.physical_collection of the staging table nexus.catalog_reconcile_rows and its temp table
+#:                           _rc_w (catalog_documents.physical_collection is dropped at step 4; these columns are the staging table's own and stay);
+#: topics_recount_doc_count  `collection := r.collection` copies a column of topics_doc_count_drift's result row (the registry label by id) into the
+#:                           function's own OUT parameter;
+#: collection_vector_stats   `collection` in the outer SELECT is the subquery's `r.name AS collection` output column.
+_NOT_READS = frozenset({("function", "nexus.catalog_reconcile_commit"), ("function", "nexus.topics_recount_doc_count"),
+                        ("view", "nexus.collection_vector_stats")})
 
 
-def test_the_live_name_readers_are_pinned_for_p41_to_lower():
+def _live_parts(live: list[list[str]]) -> tuple[set[tuple[str, str]], set[tuple[str, str]], set[tuple[str, str]]]:
+    """(name-column readers, registry-label readers, label-key readers) of the live rows, each a set of (kind, object)."""
+    column = {(r[0], r[1]) for r in live if r[4] != "catalog_collections.name" and not r[4].startswith("metadata.")}
+    label = {(r[0], r[1]) for r in live if r[4] == "catalog_collections.name"}
+    key = {(r[0], r[1]) for r in live if r[4].startswith("metadata.")}
+    return column, label, key
+
+
+def test_the_live_name_readers_are_pinned_part_by_part():
     live = _live_rows()
-    objects = {(r[0], r[1]) for r in live}
-    assert len(objects) == _LIVE_NAME_READERS_PIN, (
-        f"{len(objects)} live SQL objects read a collection name column (pin {_LIVE_NAME_READERS_PIN}); P4.1 lowers it to 0")
+    column, label, key = _live_parts(live)
+    assert len(column) == _LIVE_NAME_COLUMN_READERS_PIN, (
+        f"{len(column)} live SQL objects read a collection name column (pin {_LIVE_NAME_COLUMN_READERS_PIN}): {sorted(column)}")
+    assert column == _NOT_READS, f"the name-column readers are not the three known non-reads: {sorted(column ^ _NOT_READS)}"
+    assert len(label) == _LIVE_LABEL_READERS_PIN, (
+        f"{len(label)} live SQL objects read catalog_collections.name (pin {_LIVE_LABEL_READERS_PIN}): the label stays, so a move here is a reader "
+        "added or removed")
+    assert len(key) == _LIVE_LABEL_KEY_READERS_PIN, (
+        f"{len(key)} live SQL objects read a metadata label key (pin {_LIVE_LABEL_KEY_READERS_PIN}): {sorted(key)}")
 
 
 # ---- the metadata-key reads (nexus-p2m1x.25): the scanner on a planted changelog -----------------------------------------------
@@ -333,3 +371,84 @@ def test_the_scanner_finds_each_form_of_a_metadata_key_read(tmp_path):
     first = min(want)
     assert hit == (want - {first}) | {first - 1}, (hit, want, rows)
     assert "id-key reads (never rows) 1 in 1 objects" in proc.stdout, proc.stdout
+
+
+# ---- the drop move's on_complete as a definer (nexus-p2m1x.35, Sam 2026-12-13): the scanner on a planted tree --------------------
+
+_ON_COMPLETE = "db/rdr229/p41-drop-on-complete.sql"
+_FN = "CREATE OR REPLACE FUNCTION nexus.{name}(p text) RETURNS bigint LANGUAGE sql AS $f${body}$f$;"
+_READS_NAME = "SELECT count(*) FROM nexus.chunks c WHERE c.collection = p"
+_READS_ID = "SELECT count(*) FROM nexus.chunks c WHERE c.collection_id = 1"
+_PLANTED_CHANGELOG = (
+    '<?xml version="1.0"?><databaseChangeLog><changeSet id="o-1" author="t"><sql splitStatements="false">\n'
+    + "\n".join(_FN.format(name=n, body=_READS_NAME) for n in ("replaced_clean", "replaced_dirty", "dropped", "untouched"))
+    + "\n</sql></changeSet></databaseChangeLog>")
+# the on_complete: a clean body over one reader, a body that still reads the name over another (written clean in the changelog below), a DROP,
+# a -- comment that names a CREATE and a DROP (neither is one), and the tail of a plain SQL file
+_PLANTED_ON_COMPLETE = "\n".join([
+    "-- CREATE OR REPLACE FUNCTION nexus.untouched(p text) would replace it; DROP FUNCTION IF EXISTS nexus.untouched(text) would drop it",
+    _FN.format(name="replaced_clean", body=_READS_ID),
+    _FN.format(name="replaced_dirty", body=_READS_NAME),
+    "DROP FUNCTION IF EXISTS nexus.dropped(text);",
+    "ALTER TABLE nexus.chunks DROP COLUMN collection RESTRICT;",
+    ""])
+
+
+def _planted_rows(tmp_path: Path, on_complete: str | None, *, live: bool = True, changelog: str = _PLANTED_CHANGELOG):
+    res = tmp_path / "service/src/main/resources"
+    (res / "db/changelog").mkdir(parents=True)
+    (res / "db/rdr229").mkdir(parents=True)
+    (res / "db/rdr229/p31-checks.tsv").write_text((_REPO / "service/src/main/resources/db/rdr229/p31-checks.tsv").read_text())
+    (res / "db/changelog/db.changelog-master.xml").write_text(
+        '<databaseChangeLog><include file="db/changelog/planted.xml"/></databaseChangeLog>')
+    (res / "db/changelog/planted.xml").write_text(changelog)
+    if on_complete is not None:
+        (res / _ON_COMPLETE).write_text(on_complete)
+    proc = subprocess.run([sys.executable, str(_SCRIPT), str(tmp_path), "--live" if live else "--write"],
+                          capture_output=True, text=True, timeout=120)
+    return proc
+
+
+def _rows_of(proc) -> list[list[str]]:
+    assert proc.returncode == 0, proc.stderr[-1500:]
+    return [ln.split("\t") for ln in proc.stdout.splitlines() if ln and not ln.startswith("#")][1:]
+
+
+def _planted_live(tmp_path: Path) -> dict[str, list[str]]:
+    return {r[1]: r for r in _rows_of(_planted_rows(tmp_path, _PLANTED_ON_COMPLETE))}
+
+
+def test_the_on_complete_replacing_a_reader_with_a_clean_body_leaves_no_reader(tmp_path):
+    # a CREATE OR REPLACE there replaces the last definition, and the on_complete runs after every changelog
+    assert "nexus.replaced_clean" not in _planted_live(tmp_path)
+
+
+def test_the_on_complete_dropping_a_reader_removes_it(tmp_path):
+    assert "nexus.dropped" not in _planted_live(tmp_path)
+
+
+def test_the_on_complete_body_is_the_one_scanned(tmp_path):
+    # the replacement still reads the name: the row that remains is the on_complete's own text, not the changelog's
+    live = _planted_live(tmp_path)
+    assert live["nexus.replaced_dirty"][2].startswith("p41-drop-on-complete.sql:"), live
+
+
+def test_an_object_the_on_complete_does_not_define_keeps_its_changelog_definition(tmp_path):
+    # a -- comment naming a CREATE and a DROP of nexus.untouched replaces and drops nothing
+    live = _planted_live(tmp_path)
+    assert live["nexus.untouched"][2].startswith("planted.xml:"), live
+    assert set(live) == {"nexus.replaced_dirty", "nexus.untouched"}, live
+
+
+def test_the_baseline_does_not_read_the_on_complete(tmp_path):
+    # the committed baseline is the surface before P3.5b; the on_complete is a --live definer only
+    proc = _planted_rows(tmp_path, _PLANTED_ON_COMPLETE, live=False)
+    assert proc.returncode == 0, proc.stderr[-1500:]
+    out = (tmp_path / "service/src/test/resources/rdr229/p35b-reader-census.tsv").read_text()
+    rows = [ln.split("\t") for ln in out.splitlines() if ln and not ln.startswith("#")][1:]
+    assert {r[1] for r in rows} == {"nexus.replaced_clean", "nexus.replaced_dirty", "nexus.dropped", "nexus.untouched"}, rows
+
+
+def test_a_tree_without_the_on_complete_is_refused_not_read_without_it(tmp_path):
+    proc = _planted_rows(tmp_path, None)
+    assert proc.returncode != 0 and "p41-drop-on-complete.sql is missing" in (proc.stderr + proc.stdout), (proc.returncode, proc.stderr[-500:])

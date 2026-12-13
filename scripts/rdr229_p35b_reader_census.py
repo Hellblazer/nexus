@@ -319,14 +319,23 @@ def stmt_end(text, start):
     return n
 
 
+# RDR-229 P4.1 step 2's on_complete (nexus-p2m1x.35): the plain SQL text MoveSql.runOnComplete runs when the drop move completes. It is a definer
+# like a changelog and runs AFTER every changelog (the move completes once the changesets before it have run): it replaces 44 survivor bodies and
+# the two form-B views in their final form, and drops seven trigger functions with their triggers. --live reads it, in that place in the order;
+# the committed baseline is the surface before P3.5b and does not. Sam's ruling of 2026-12-13 (ask rdr229-p35b-pin-target, option 1).
+ON_COMPLETE = "db/rdr229/p41-drop-on-complete.sql"
 live = {}  # key -> (kind, object, file, create_line, body_line, body)
-for inc in includes:
+for inc in includes + ([] if BASELINE else [ON_COMPLETE]):
     own = BASELINE and inc in P35B_OWN
     p = RES / inc
     if not p.exists():
+        if inc == ON_COMPLETE:
+            raise SystemExit(f"{ON_COMPLETE} is missing: --live would read the tree without the drop move's on_complete")
         continue
     raw = p.read_text()
     text = changelog_text.strip_noise(raw)  # comments before rollbacks; the order lives in scripts/changelog_text.py
+    if inc == ON_COMPLETE:
+        text = strip_comments_keep_literals(text)  # plain SQL: a -- comment naming a CREATE or a DROP is not one
     fname = inc.split("/")[-1]
     ev = []
     for mm in FN_RE.finditer(text):
