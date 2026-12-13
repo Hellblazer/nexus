@@ -6,7 +6,9 @@ at 22:35:28.961 and its ``<task-notification>`` was enqueued, and the Stop hook 
 ``background_tasks`` was ``[]``, correctly: nothing was in flight. The guard blocked with "nothing is
 armed to wake this session", and the queued notification started the next turn 1.7 s later. Of
 773 guard blocks in this project's transcripts, 28 had a task notification enqueued in their own turn
-and not yet consumed, and every one was delivered 1.4-6 s after the Stop.
+and not yet consumed, and every one was delivered 1.4-6 s after the Stop. The guard keeps the block, since
+the continuation is the delivery those 28 show working, and changes its text: the task finished, read
+its result.
 
 The records below copy the shapes Claude Code writes to the transcript (keys and ``operation`` /
 ``reason`` values from the incident file; text shortened). Split from test_stop_wake_guard.py, which is
@@ -96,18 +98,22 @@ class TestTheIncident:
         decision = swg.decide(_payload(_INCIDENT_TEXT, session_id=_SID), {})
         assert decision.block and decision.reason == swg.CLASS_CI_WAIT, decision
 
-    def test_a_task_notification_queued_this_turn_allows_the_stop(self, tmp_path: Path) -> None:
-        """The incident, run as hooks.json runs it: nothing printed, so no block reaches the model."""
+    def test_a_task_notification_queued_this_turn_says_the_task_finished(self, tmp_path: Path) -> None:
+        """The incident, run as hooks.json runs it: the turn still continues once, and the block says the task finished
+        instead of claiming nothing is armed."""
         proc = _run(_incident_payload(_transcript(tmp_path, _incident_turn())), tmp_path)
         assert proc.returncode == 0, proc.stderr
-        assert proc.stdout == "", f"blocked although the notification was queued: {proc.stdout}"
+        context = json.loads(proc.stdout)["hookSpecificOutput"]["additionalContext"]
+        assert "nothing is armed" not in context, context
+        assert "a background task this turn started has already finished: its notification is queued" in context
+        assert "do not report it as still running" in context
+        assert "Never start work the user held back" in context, "the standing guidance stays"
         log = _log(tmp_path)
-        assert "allow reason=notification-queued session=75a2171a queued=1" in log, log
-        assert "block class=" not in log, log
+        assert "block class=ci-wait session=75a2171a" in log and "queued=1" in log, log
 
 
-class TestStillBlocks:
-    """A queued wake is only a notification enqueued in this turn and not consumed yet."""
+class TestNothingQueued:
+    """Only a notification enqueued in this turn and not consumed yet changes the block's text."""
 
     @pytest.mark.parametrize(
         ("name", "records"),
@@ -126,9 +132,10 @@ class TestStillBlocks:
             ("nothing queued", [*_incident_turn()[:-2], _assistant("2026-12-12T22:35:28.986Z", _INCIDENT_TEXT)]),
         ],
     )
-    def test_no_pending_notification_still_blocks(self, tmp_path: Path, name: str, records: list[dict]) -> None:
+    def test_no_pending_notification_says_nothing_is_armed(self, tmp_path: Path, name: str, records: list[dict]) -> None:
         decision = swg.decide(_incident_payload(_transcript(tmp_path, records)), {})
-        assert decision.block and decision.reason == swg.CLASS_CI_WAIT, (name, decision)
+        assert decision.block and decision.reason == swg.CLASS_CI_WAIT and decision.queued == 0, (name, decision)
+        assert "nothing is armed" in swg.block_reason(decision.reason, decision.clause, queued=decision.queued)
 
     def test_the_2026_12_13_block_still_fires(self, tmp_path: Path) -> None:
         records = [_turn_end("2026-12-13T16:34:00.000Z"), _dequeue("2026-12-13T16:34:01.000Z"),
@@ -141,14 +148,14 @@ class TestStillBlocks:
         assert "block class=promise" in _log(tmp_path)
 
     @pytest.mark.parametrize("transcript_path", [None, 7, "", "relative/missing.jsonl"])
-    def test_no_readable_transcript_still_blocks(self, tmp_path: Path, transcript_path: object) -> None:
+    def test_no_readable_transcript_counts_nothing(self, tmp_path: Path, transcript_path: object) -> None:
         payload = _payload(_INCIDENT_TEXT, session_id=_SID, transcript_path=transcript_path)
         decision = swg.decide(payload, {})
-        assert decision.block and decision.reason == swg.CLASS_CI_WAIT, decision
+        assert decision.block and decision.reason == swg.CLASS_CI_WAIT and decision.queued == 0, decision
 
-    def test_a_transcript_that_is_a_directory_still_blocks(self, tmp_path: Path) -> None:
+    def test_a_transcript_that_is_a_directory_counts_nothing(self, tmp_path: Path) -> None:
         decision = swg.decide(_incident_payload(tmp_path), {})
-        assert decision.block, decision
+        assert decision.block and decision.queued == 0, decision
 
 
 class TestTheTail:
@@ -160,7 +167,7 @@ class TestTheTail:
         path = _transcript(tmp_path, records, pad=pad)
         assert path.stat().st_size > 2 * swg.QUEUE_TAIL_BYTES
         decision = swg.decide(_incident_payload(path), {})
-        assert not decision.block and decision.reason == "notification-queued", decision
+        assert decision.block and decision.queued == 1, decision
 
     def test_a_record_cut_by_the_window_and_a_torn_line_are_skipped(self, tmp_path: Path) -> None:
         records = _incident_turn()
@@ -168,10 +175,10 @@ class TestTheTail:
         with path.open("a", encoding="utf-8") as fh:
             fh.write('{"type": "queue-operation", "operation": "deq')  # a line still being written
         decision = swg.decide(_incident_payload(path), {})
-        assert not decision.block and decision.reason == "notification-queued", decision
+        assert decision.block and decision.queued == 1, decision
 
     def test_two_queued_and_one_absorbed_counts_one(self, tmp_path: Path) -> None:
         records = [*_incident_turn()[:-1], _enqueue("2026-12-12T22:35:28.970Z"), _remove("2026-12-12T22:35:28.980Z"),
                    _assistant("2026-12-12T22:35:28.986Z", _INCIDENT_TEXT)]
         decision = swg.decide(_incident_payload(_transcript(tmp_path, records)), {})
-        assert not decision.block and decision.detail == "queued=1", decision
+        assert decision.block and decision.queued == 1 and decision.detail.endswith(" queued=1"), decision
