@@ -101,6 +101,8 @@ A Windows-set test is never in a demotion batch: the Windows leg runs with the d
 re-marking a check to `class_a` silently stops it running there (RDR-258 Phase 1 step 7). `check_review.py batch`
 reads the set from the "Windows test set" step of `windows-pg-bundle-rehearsal.yml` (its paths, less its `--ignore`
 entries) and lists any class-A check with a module in it as excluded, "Windows set".
+A class-A Java gate has no pytest mark to change, so `batch` lists it under Excluded as "Java gate: no report mode yet" and
+tallies its runs as `java_gate`.
 
 The vacuity floor of the write-seam gate, `scripts/assert_write_seam_ran.py`, is class A like every other vacuity floor
 (RDR-258 table: apparatus). A vacuity floor whose floored gate is class U is kept out of the Phase 1 step 7 demotion

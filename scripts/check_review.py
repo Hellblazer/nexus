@@ -1247,7 +1247,7 @@ def build_batch(base: Baseline, repo: Path, *, size: int = 8, demoted: Iterable[
             excluded.append({**row, "why": "class U"})
         elif check in FLOORS_OF_U_GATES:
             excluded.append({**row, "why": "floor of a class U gate"})
-        elif any(p.endswith(".java") for p in modules[check]):
+        elif modules[check] and all(p.endswith(".java") for p in modules[check]):
             excluded.append({**row, "why": JAVA_GATE_WHY})   # a class A Java gate: the class_a mark cannot demote it, so no report mode is proposed
         elif any(in_windows_set(p, *windows()) for p in modules[check]):
             excluded.append({**row, "why": WINDOWS_SET_WHY})

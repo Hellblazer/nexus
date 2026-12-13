@@ -310,15 +310,27 @@ def test_every_java_gate_the_red_run_report_names_is_mapped_headed_and_in_the_ch
 def test_a_headed_class_a_java_gate_is_excluded_not_batched_and_its_runs_are_tallied(tmp_path):
     """The class_a mark cannot demote a JUnit test, so a Java gate is listed under Excluded with its runs and never proposed."""
     gate = cr.JAVA_GATE_MODULES["RawSqlGateTest"]
-    base = cr.baseline_from_json({"other_runs": 1, "accounting_runs": {"1": ["RawSqlGateTest"], "2": ["RawSqlGateTest"], "3": ["plain"]},
+    u_gate = cr.JAVA_GATE_MODULES["EgressGuardCensusTest"]
+    base = cr.baseline_from_json({"other_runs": 1, "accounting_runs": {"1": ["RawSqlGateTest", "EgressGuardCensusTest"], "2": ["RawSqlGateTest"], "3": ["plain"]},
                                   "check_modules": {"plain": ["tests/test_plain.py"]}})
     _plant(tmp_path, gate, "A")
+    _plant(tmp_path, u_gate, "U")
     _plant(tmp_path, "tests/test_plain.py", "A")
     out = cr.build_batch(base, tmp_path, size=5)
     assert [c["check"] for c in out["batch"]] == ["plain"], "the Java gate is not proposed"
-    assert [(c["check"], c["red_runs"], c["why"]) for c in out["excluded"]] == [("RawSqlGateTest", 2, "Java gate: no report mode yet")]
+    assert {c["check"]: (c["red_runs"], c["why"]) for c in out["excluded"]} == {"RawSqlGateTest": (2, "Java gate: no report mode yet"), "EgressGuardCensusTest": (1, "class U")}, \
+        "a class U Java gate stays class U"
     assert out["floor_runs_still_blocking_after_all_candidates"]["java_gate"] == 2
     assert "`RawSqlGateTest` (2): Java gate: no report mode yet" in cr.render_batch_markdown(out)
+
+
+def test_a_class_a_check_with_a_python_and_a_java_module_is_not_excluded_as_a_java_gate(tmp_path):
+    gate = cr.JAVA_GATE_MODULES["RawSqlGateTest"]
+    base = cr.baseline_from_json({"other_runs": 1, "accounting_runs": {"1": ["mixed"]}, "check_modules": {"mixed": ["tests/test_mixed.py", gate]}})
+    _plant(tmp_path, "tests/test_mixed.py", "A")
+    _plant(tmp_path, gate, "A")
+    out = cr.build_batch(base, tmp_path, size=5)
+    assert [c["check"] for c in out["batch"]] == ["mixed"] and out["excluded"] == []
 
 
 def test_the_windows_set_is_read_from_the_workflow_not_listed_here():
