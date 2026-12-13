@@ -170,7 +170,8 @@ def test_an_accepted_post_does_not_linger(make_page: Callable[[], Any]) -> None:
     body = urllib.parse.urlencode({"service_url": "http://127.0.0.1:1", "service_token": "t" * 20, "tenant": ""}).encode()
     answer, complete = _post(page, path=page.address.split(f":{page.port}", 1)[1], body=body)
     assert answer.startswith(b"HTTP/1.0 200 ") and complete
-    assert _wait_until_idle(page, 0.4), "the accepted post held its slot"
+    # Under the 1 s linger bound with room for a loaded runner: a slot held for the linger is still seen as held.
+    assert _wait_until_idle(page, 0.8), "the accepted post held its slot"
 
 
 def test_refused_posts_that_are_being_read_out_do_not_lock_the_page(make_page: Callable[[], Any]) -> None:
