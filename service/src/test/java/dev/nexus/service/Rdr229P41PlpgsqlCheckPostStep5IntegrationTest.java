@@ -36,6 +36,11 @@ import java.util.TreeSet;
  * <p>What fails it: an error-level finding in any routine of schema {@code nexus}, except the run-time temp table errors of the three movers that {@link PlpgsqlCheckGateTest} already
  * allows by name; a scan that examined none; and a planted plpgsql function that reads {@code nexus.topics.collection}, which the analyser must report (the positive control).
  * Owner: tamsin (nexus-p2m1x.35); the incident it answers: the pyrrho recompile incident of 2026-12-06.
+ *
+ * <p>A blind spot, stated in {@link PlpgsqlCheckGateTest}: three movers ({@code gc_quarantine_orphans}, {@code gc_quarantine_orphans_bounded}, {@code reaper_quarantine_chunks}) create a
+ * TEMP TABLE in the body and read it afterwards, and the analyser skips every statement that touches a relation that does not exist when it runs. A dropped column read in one of those
+ * statements is not seen here (the sixteen allowed errors are of this kind). It is the text scan of {@code Rdr229P41PgProcBodyCheckIntegrationTest} that reads those three bodies, and
+ * their run-time tests ({@code GcQuarantineOrphansBoundedTest}, {@code PgVectorRepositoryGcQuarantineTest}, {@code ChunkReaperIntegrationTest}).
  */
 @TestMethodOrder(MethodOrderer.OrderAnnotation.class)
 class Rdr229P41PlpgsqlCheckPostStep5IntegrationTest {

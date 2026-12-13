@@ -232,7 +232,7 @@ class Rdr229BodyScanTest {
             "select collection as x from nexus.topics t",
             "select c.name as collection from nexus.topics t join nexus.catalog_collections c on c.collection_id = t.collection_id"));
         p.add(pair("assign", "an OUT parameter assigned in a statement that names the table, and a named argument",
-            "if exists (select 1 from nexus.topics t where t.id = 1) then v := collection; end if",
+            "select 1 from nexus.topics t where t.id = 1 and collection = 'x'",
             "if exists (select 1 from nexus.topics t where t.id = 1) then collection := r.collection; end if; perform nexus.f(collection => 'x') from nexus.topics t"));
         p.add(pair("bare", "a reader of superseded_by once it is gone, and its id twin",
             "select superseded_by from nexus.catalog_collections where name = 'x'",

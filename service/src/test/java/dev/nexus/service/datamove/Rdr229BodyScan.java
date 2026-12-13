@@ -56,7 +56,7 @@ final class Rdr229BodyScan {
 
     /** The arms of the scan; {@link Rdr229BodyScanTest} holds a hit and a clean twin for each and proves that switching the arm off turns one of them red. */
     static final List<String> ARMS = List.of("bare", "qualified", "alias", "insert-list", "update-set", "new-old", "transition", "rowtype",
-        "select-star", "composite", "quoted", "dynamic", "literals", "comments", "raise", "function-call", "absent-only", "history", "holder", "assign");
+        "select-star", "composite", "scope-split", "quoted", "dynamic", "literals", "comments", "raise", "function-call", "absent-only", "history", "holder", "assign");
 
     /** The history name columns the design keeps: each records the label at the time of the event (RDR-229, the pg_proc test paragraph of P4.1). */
     static final Set<String> HISTORY_COLUMNS = Set.of("relevance_log.collection", "search_telemetry.collection", "hook_failures.collection", "gc_audit.collection");
@@ -341,7 +341,8 @@ final class Rdr229BodyScan {
     private static boolean isSubquery(String text, int from) {
         int i = from;
         while (i < text.length() && Character.isWhitespace(text.charAt(i))) i++;
-        return startsWithWord(text, i, "select") || startsWithWord(text, i, "with") || startsWithWord(text, i, "values");
+        return startsWithWord(text, i, "select") || startsWithWord(text, i, "with") || startsWithWord(text, i, "values")
+            || startsWithWord(text, i, "insert") || startsWithWord(text, i, "update") || startsWithWord(text, i, "delete");
     }
 
     private static final Pattern SET_OPERATOR = Pattern.compile("(?<![a-z0-9_])(?:union|intersect|except)(?![a-z0-9_])(?:\\s+all(?![a-z0-9_]))?");
@@ -510,17 +511,74 @@ final class Rdr229BodyScan {
 
     private record Stmt(String text, int offset) { }
 
-    private static List<Stmt> statements(String code) {
+    /**
+     * The statements of a body: the text between semicolons, and (arm {@code scope-split}) cut again after a {@code LOOP}, {@code THEN}, {@code ELSE}, {@code ELSIF} or
+     * {@code BEGIN} at parenthesis depth 0 outside a CASE, since a FOR ... LOOP header, the condition of an IF and the statement that follows them have no semicolon between
+     * them but are separate scopes: a table the header names is not a table of the first statement of the body.
+     */
+    private List<Stmt> statements(String code) {
         List<Stmt> out = new ArrayList<>();
         int start = 0;
         for (int i = 0; i <= code.length(); i++) {
             if (i == code.length() || code.charAt(i) == ';') {
                 String text = code.substring(start, i);
-                if (!text.isBlank()) out.add(new Stmt(text, start));
+                if (on("scope-split")) {
+                    cutAtScopeWords(text, start, out);
+                } else if (!text.isBlank()) {
+                    out.add(new Stmt(text, start));
+                }
                 start = i + 1;
             }
         }
         return out;
+    }
+
+    private static void cutAtScopeWords(String text, int offset, List<Stmt> out) {
+        int depth = 0;
+        int caseDepth = 0;
+        int from = 0;
+        int n = text.length();
+        int i = 0;
+        while (i < n) {
+            char c = text.charAt(i);
+            if (c == '(') {
+                depth++;
+                i++;
+            } else if (c == ')') {
+                depth--;
+                i++;
+            } else if (isIdentChar(c) && (i == 0 || !isIdentChar(text.charAt(i - 1)))) {
+                int end = i;
+                while (end < n && isIdentChar(text.charAt(end))) end++;
+                String word = text.substring(i, end);
+                if (depth == 0) {
+                    switch (word) {
+                        case "case" -> caseDepth++;
+                        case "end" -> {
+                            if (caseDepth > 0) {
+                                caseDepth--;
+                                int next = end;
+                                while (next < n && Character.isWhitespace(text.charAt(next))) next++;
+                                if (startsWithWord(text, next, "case")) end = next + 4;   // END CASE of a CASE statement
+                            }
+                        }
+                        case "loop", "then", "else", "elsif", "begin" -> {
+                            if (caseDepth == 0) {
+                                String piece = text.substring(from, end);
+                                if (!piece.isBlank()) out.add(new Stmt(piece, offset + from));
+                                from = end;
+                            }
+                        }
+                        default -> { }
+                    }
+                }
+                i = end;
+            } else {
+                i++;
+            }
+        }
+        String rest = text.substring(from);
+        if (!rest.isBlank()) out.add(new Stmt(rest, offset + from));
     }
 
     // -- the lexer -----------------------------------------------------------------------------------------------------------------------

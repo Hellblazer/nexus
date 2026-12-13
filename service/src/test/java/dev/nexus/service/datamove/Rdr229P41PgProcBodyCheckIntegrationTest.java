@@ -337,6 +337,23 @@ class Rdr229P41PgProcBodyCheckIntegrationTest {
         assertThat(r.checked()).as("non-vacuity: SQL functions re-created").isGreaterThanOrEqualTo(RECOMPILED_FLOOR);
     }
 
+    /**
+     * The positive control of the recompile test above, last because it leaves a function behind: a LANGUAGE sql function that reads a dropped column
+     * ({@code db.changelog-test-sql-planted-reader.xml}) must be recorded as a failure (42703) by the same probe, so its fail branch is seen to fire on this store.
+     */
+    @Test
+    @Order(11)
+    void aPlantedSqlFunctionReadingADroppedColumnIsAFailureOfTheRecompileProbe() throws Exception {
+        su.setAutoCommit(true);
+        PgContainerHelper.runSuperuserTestChangelog(su, "db/changelog-test/db.changelog-test-sql-planted-reader.xml", "databasechangelog_test_sql_planted_reader", Map.of());
+        P41PostDropRecompileReportIntegrationTest.Recompile r = P41PostDropRecompileReportIntegrationTest.recompile(su);
+        assertThat(r.failures()).as("the probe records the planted reader, and only it").hasSize(1)
+            .allSatisfy(f -> {
+                assertThat(f.function()).isEqualTo("nexus.zz_planted_sql_reader()");
+                assertThat(f.sqlState()).as("42703: column does not exist").isEqualTo("42703");
+            });
+    }
+
     private static FunctionDefinition plantedFunction(String identity, String language, String body) {
         return new FunctionDefinition(identity, "", "void", body, "", "v", language, false, null, "nexus", null);
     }
