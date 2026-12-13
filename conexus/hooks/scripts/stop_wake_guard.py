@@ -750,8 +750,8 @@ def ci_wake_state(session_id: object, env: dict[str, str], *, now: float | None 
 
 
 #: How much of the transcript's end the queued-notification check reads. A notification that counts was enqueued in the
-#: turn that is ending, seconds before the Stop, so it sits in the last records; 256 KiB holds the 28 such notifications
-#: replayed from this project's transcripts with room to spare.
+#: turn that is ending, seconds before the Stop, so it sits in the last records; 256 KiB held all 28 such notifications
+#: in one replay of this project's transcripts (2026-12-13) with room to spare.
 QUEUE_TAIL_BYTES: int = 256 * 1024
 _TASK_NOTIFICATION = "<task-notification>"
 
