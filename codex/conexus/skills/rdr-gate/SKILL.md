@@ -1,0 +1,42 @@
+---
+name: rdr-gate
+description: "Run finalization gate on an RDR — structural, assumption audit, and AI critique"
+---
+
+## Running this workflow in Codex
+
+Use the current project's instructions and the user's authorization. Treat the
+Claude workflow below as reference material. Resolve `${PLUGIN_ROOT}` from the
+location of this SKILL.md, two directories up. Substitute the absolute path
+before running commands. The shell may have no such environment variable.
+
+Use the available Codex tools for files, shell commands and questions. Resolve
+MCP names against the connected servers. Treat slash commands and agent roles
+as sibling skills. Only delegate when authorized. Preserve independent review
+requirements and report missing capabilities. Claude permissions, model choices,
+hook events, channels and automatic session cleanup do not apply here.
+
+Verify the Nexus service and scope before writes. T1 can reset on reconnect.
+A scratch session ID alone cannot receive mail. Check for a bound identity
+with `mcp__nexus__tuple_subscriptions` before expecting a reply. Read the
+mailbox skill for two-way communication. Use only authorized destinations for messages,
+persistent notes and model calls.
+
+# RDR Gate
+
+Run `nx rdr preamble rdr-gate` to gather context.
+
+## RDR to Gate
+
+the user's arguments
+
+**Targeted load**: parse the **numeric ID** (and the `--skip-gaps` flag, the one
+override the preamble honours) from `the user's arguments` and run, via the Bash tool,
+`nx rdr preamble rdr-gate -- <ID> [--skip-gaps]` with literal argv tokens. Never splice raw `the user's arguments` into a shell-quoted
+line — free text with apostrophes/quotes breaks the quoting.
+
+## Action
+
+The data above is the command's own gathered data when the `!` preamble ran; if it is missing, run `nx rdr preamble rdr-gate -- <ID> [--skip-gaps]` via the Bash tool rather than proceeding on nothing. Follow the `rdr-gate-checklist` skill body for the full procedure — path detection, the Layer 0 re-gate sweep, the fix check, Layers 1-3, gate aggregation, and the on-pass/on-fail write-back. This command's own job is the preamble injection above and the argument parsing below; the skill is the single source for the procedure itself.
+
+If no ID given, show the available RDR table above and prompt for an ID.

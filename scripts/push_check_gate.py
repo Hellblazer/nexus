@@ -132,8 +132,8 @@ EXIT_GATE_ERROR = 15
 #: The check a branch must carry for the gate to be armed on it.
 ARMING_SCRIPT = "scripts/file_size_ratchet.py"
 LEDGER_PATH = "docs/wire-contract-pending.md"
-PLUGIN_ROOTS = ("conexus/", "sn/", "tool-spill/", "prose-edit/")
-PLUGIN_FILES = (".claude-plugin/marketplace.json",)
+PLUGIN_ROOTS = ("conexus/", "sn/", "tool-spill/", "prose-edit/", "codex/")
+PLUGIN_FILES = (".claude-plugin/marketplace.json", ".agents/plugins/marketplace.json")
 
 #: ci.yml's write-seam-gate ``seam`` path filter (the dorny/paths-filter list). tests/scripts/test_push_check_gate.py parses
 #: ci.yml and fails when this drifts from it.

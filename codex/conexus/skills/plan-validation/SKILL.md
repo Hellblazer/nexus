@@ -1,0 +1,50 @@
+---
+name: plan-validation
+description: "Use when a plan needs validation before implementation — catches gaps and codebase misalignment."
+---
+
+## Running this workflow in Codex
+
+Use the current project's instructions and the user's authorization. Treat the
+Claude workflow below as reference material. Resolve `${PLUGIN_ROOT}` from the
+location of this SKILL.md, two directories up. Substitute the absolute path
+before running commands. The shell may have no such environment variable.
+
+Use the available Codex tools for files, shell commands and questions. Resolve
+MCP names against the connected servers. Treat slash commands and agent roles
+as sibling skills. Only delegate when authorized. Preserve independent review
+requirements and report missing capabilities. Claude permissions, model choices,
+hook events, channels and automatic session cleanup do not apply here.
+
+Verify the Nexus service and scope before writes. T1 can reset on reconnect.
+A scratch session ID alone cannot receive mail. Check for a bound identity
+with `mcp__nexus__tuple_subscriptions` before expecting a reply. Read the
+mailbox skill for two-way communication. Use only authorized destinations for messages,
+persistent notes and model calls.
+
+# Plan Validation
+
+Calls the `nx_plan_audit` MCP tool. No agent spawn needed.
+
+```
+mcp__nexus__nx_plan_audit(
+    plan_json="<plan JSON string>",
+    context="<codebase context if any>",
+    round_number=<1, then 2, then 3... for THIS plan>,
+    budget_rounds=<declared budget, 0 if unstated>,
+)
+```
+
+## The loop terminates
+
+- Count `round_number` yourself. The tool is one stateless subprocess
+  call and cannot count.
+- Findings come back as `BLOCKS-PLANNING` (fix before implementing) or
+  `DISCOVER-AT-IMPLEMENTATION` (record, carry, do not re-plan).
+- Only `BLOCKS-PLANNING` can return `NOT READY`.
+- Round 3 onward returns `RESIDUALS-ONLY`: planning is over, record the
+  residuals, start building.
+- `budget_rounds` may tighten the cap, never widen it.
+
+Two rounds is not a claim that two rounds suffice. It is the claim that
+a third round's findings are cheaper to discover at the keyboard.

@@ -1,0 +1,33 @@
+---
+name: enrich-plan
+description: "Use when beads need enrichment with execution context — file paths, code patterns, constraints, test commands."
+---
+
+## Running this workflow in Codex
+
+Use the current project's instructions and the user's authorization. Treat the
+Claude workflow below as reference material. Resolve `${PLUGIN_ROOT}` from the
+location of this SKILL.md, two directories up. Substitute the absolute path
+before running commands. The shell may have no such environment variable.
+
+Use the available Codex tools for files, shell commands and questions. Resolve
+MCP names against the connected servers. Treat slash commands and agent roles
+as sibling skills. Only delegate when authorized. Preserve independent review
+requirements and report missing capabilities. Claude permissions, model choices,
+hook events, channels and automatic session cleanup do not apply here.
+
+Verify the Nexus service and scope before writes. T1 can reset on reconnect.
+A scratch session ID alone cannot receive mail. Check for a bound identity
+with `mcp__nexus__tuple_subscriptions` before expecting a reply. Read the
+mailbox skill for two-way communication. Use only authorized destinations for messages,
+persistent notes and model calls.
+
+# Enrich Plan
+
+Calls the `nx_enrich_beads` MCP tool. No agent spawn needed.
+
+```
+mcp__nexus__nx_enrich_beads(bead_description="<title + description>", context="<audit findings if any>")
+```
+
+The tool returns text and writes nothing. If the text is not empty, write it unchanged with the Write tool to a file and run `bd update <id> --append-notes "$(cat <file>)"`. Never use `--description` or `--body-file`: both replace the description.

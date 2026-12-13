@@ -49,9 +49,10 @@ class TagVisibilityError(RuntimeError):
 #: included) and prose-edit/ (the opt-in conexus-prose-edit skill).
 #: Do not narrow this to SURFACE_BY_PLUGIN and do not widen
 #: SURFACE_BY_PLUGIN to this.
-ALLOWED_PREFIXES: tuple[str, ...] = ("conexus/", "sn/", "tool-spill/", "prose-edit/")
+ALLOWED_PREFIXES: tuple[str, ...] = ("conexus/", "sn/", "tool-spill/", "prose-edit/",
+                                    "codex/conexus/", "codex/sn/", "codex/conexus-prose-edit/")
 
-ALLOWED_EXACT: tuple[str, ...] = (".claude-plugin/marketplace.json",)
+ALLOWED_EXACT: tuple[str, ...] = (".claude-plugin/marketplace.json", ".agents/plugins/marketplace.json")
 
 #: Wheel content living inside the plugin trees (hatch force-include
 #: ships them as package data), carved OUT of the channel: a plugin cut
@@ -70,6 +71,9 @@ PLUGIN_BY_ALLOWLIST_PREFIX: dict[str, str] = {
     # opt-in mod as conexus-tool-spill, installed from path tool-spill.
     "tool-spill/": "conexus-tool-spill",
     "prose-edit/": "conexus-prose-edit",
+    "codex/conexus/": "conexus",
+    "codex/sn/": "sn",
+    "codex/conexus-prose-edit/": "conexus-prose-edit",
 }
 
 _CLIENT_TAG_RE = re.compile(r"^v(\d+\.\d+\.\d+)\Z")

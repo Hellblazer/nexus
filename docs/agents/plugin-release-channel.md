@@ -13,3 +13,36 @@ Plugin-surface content (`conexus/`, `sn/`, `tool-spill/`, `prose-edit/`, `.claud
 **A new plugin enters the marketplace on develop first.** Its `marketplace.json` entry carries the current client version and the client tag as `source.ref`, a tag that does not hold its directory yet; the drift ledger keeps that honest, because every file on the plugin's surface differs from the pinned tag and so is declared in `conexus/PENDING_RELEASE.md` until a release moves the ref. A directory that is not a plugin name needs both `ALLOWED_PREFIXES` and `PLUGIN_BY_ALLOWLIST_PREFIX` in `scripts/plugin_channel.py` (conexus-tool-spill installs from `tool-spill/`).
 
 `docs/` is NOT in the allowlist, deliberately: docs-only commits outnumber plugin-surface commits about 12 to 1, and admitting them would make nearly every plugin-only release a docs release.
+
+## One client tag for both hosts
+
+The existing Claude packages stay in their own directories. The Codex
+catalog lives at `.agents/plugins/marketplace.json`. Every entry uses a
+Git subdirectory under `codex/` at the matching client tag. Local-directory
+marketplaces do not exercise the Git upgrade path.
+
+Edit shared content in `conexus/`, `prose-edit/` and `sn/`. The build
+uses the Git file list, so stage new source paths explicitly before generation.
+Codex-specific guidance and the session launcher live in `scripts/codex/`.
+Regenerate after changing a shared input or bumping the client and Claude pins.
+
+```bash
+uv run python scripts/build_codex_plugins.py
+uv run pytest tests/test_codex_distribution.py tests/test_codex_upgrade.py
+```
+
+Review the generated paths and stage them explicitly. Declare each changed
+package file in `conexus/PENDING_RELEASE.md` while the prior tag is pinned.
+The Codex catalog is counted once under Conexus. A release cut clears shipped
+entries as usual. The first cut and changes to the generator, session binding
+or wheel require a normal client release. Subsequent changes confined to the
+plugin directories and catalogs qualify for the existing eligibility check.
+
+Run `uv run python tests/e2e/dual_host_delivery.py` after staging, with both
+CLIs installed. It builds a temporary Git source and clean profiles, checks
+each host's initial install and upgrade with an untagged change at HEAD,
+and verifies Codex server discovery and launcher paths. The older fixture
+tag is synthetic. This covers packaging without publishing or calling models.
+After publishing, verify the real Git marketplace from clean profiles,
+including a live Nexus handshake, mailbox reply and an upgrade from the
+prior release when available. Keep local conversions until those checks pass.

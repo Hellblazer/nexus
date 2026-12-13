@@ -1,0 +1,50 @@
+---
+name: plan-audit
+description: "Audit a plan using mcp__nexus__nx_plan_audit"
+---
+
+## Running this workflow in Codex
+
+Use the current project's instructions and the user's authorization. Treat the
+Claude workflow below as reference material. Resolve `${PLUGIN_ROOT}` from the
+location of this SKILL.md, two directories up. Substitute the absolute path
+before running commands. The shell may have no such environment variable.
+
+Use the available Codex tools for files, shell commands and questions. Resolve
+MCP names against the connected servers. Treat slash commands and agent roles
+as sibling skills. Only delegate when authorized. Preserve independent review
+requirements and report missing capabilities. Claude permissions, model choices,
+hook events, channels and automatic session cleanup do not apply here.
+
+Verify the Nexus service and scope before writes. T1 can reset on reconnect.
+A scratch session ID alone cannot receive mail. Check for a bound identity
+with `mcp__nexus__tuple_subscriptions` before expecting a reply. Read the
+mailbox skill for two-way communication. Use only authorized destinations for messages,
+persistent notes and model calls.
+
+# Plan Audit Request
+
+Run `nx command-context plan-audit` to gather context.
+
+## Plan to Audit
+
+the user's arguments
+
+## Action
+
+Invoke the **plan-validation** skill (calls `mcp__nexus__nx_plan_audit` directly, no agent spawn):
+
+```
+mcp__nexus__nx_plan_audit(
+    plan_json="<serialized plan or plan description>",
+    context="<codebase context relevant to the plan, if any>",
+    round_number=<1 for a first audit; increment for each re-audit of the same plan>,
+    budget_rounds=<the plan's declared effort budget, 0 if unstated>
+)
+```
+
+Fill `plan_json` from the plan to validate (`the user's arguments` or strategic-planner output). Fill `context` from key files referenced in the plan. Track `round_number` yourself — the tool is stateless and cannot.
+
+Deliverable: validation report with go/no-go decision — assumption verification, dependency confirmation, build/test command validation, risk assessment.
+
+Findings arrive classified. `BLOCKS-PLANNING` holds the plan; `DISCOVER-AT-IMPLEMENTATION` is recorded and carried into implementation, never re-planned. A `RESIDUALS-ONLY` verdict means the blocking-round cap is reached: record the residuals and start building.

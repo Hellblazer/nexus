@@ -1,0 +1,66 @@
+---
+name: analyze-code
+description: "Analyze codebase using codebase-deep-analyzer agent"
+---
+
+## Running this workflow in Codex
+
+Use the current project's instructions and the user's authorization. Treat the
+Claude workflow below as reference material. Resolve `${PLUGIN_ROOT}` from the
+location of this SKILL.md, two directories up. Substitute the absolute path
+before running commands. The shell may have no such environment variable.
+
+Use the available Codex tools for files, shell commands and questions. Resolve
+MCP names against the connected servers. Treat slash commands and agent roles
+as sibling skills. Only delegate when authorized. Preserve independent review
+requirements and report missing capabilities. Claude permissions, model choices,
+hook events, channels and automatic session cleanup do not apply here.
+
+Verify the Nexus service and scope before writes. T1 can reset on reconnect.
+A scratch session ID alone cannot receive mail. Check for a bound identity
+with `mcp__nexus__tuple_subscriptions` before expecting a reply. Read the
+mailbox skill for two-way communication. Use only authorized destinations for messages,
+persistent notes and model calls.
+
+# Codebase Analysis Request
+
+Run `nx command-context analyze-code` to gather context.
+
+### Project Context
+
+Gather project context using MCP tools:
+- Use **memory_get** tool: project="{project}", title="" to list T2 memory entries
+- Use **scratch** tool: action="list" to list T1 scratch entries
+
+## Analysis Scope
+
+the user's arguments
+
+## Action
+
+Invoke the **codebase-analysis** skill with the following relay. Fill in dynamic fields from the context above:
+
+```markdown
+## Relay: codebase-deep-analyzer
+
+**Task**: Analyze codebase architecture, patterns, and dependencies
+**Bead**: [fill from active bead above or 'none']
+
+### Input Artifacts
+- Files: [fill from key entry points in project structure above]
+
+### Analysis Scope
+the user's arguments
+
+### Deliverable
+Comprehensive architecture analysis: module structure map, identified design patterns, dependency graph, entry points, coding conventions, and technical debt assessment.
+
+### Quality Criteria
+- [ ] Module structure mapped with responsibilities
+- [ ] Key design patterns identified and documented
+- [ ] Dependencies documented (internal and external)
+- [ ] Entry points identified for each module
+- [ ] Coding conventions and idioms noted
+```
+
+For full relay structure and optional fields, see [RELAY_TEMPLATE.md](${PLUGIN_ROOT}/resources/agent-shared/RELAY_TEMPLATE.md).

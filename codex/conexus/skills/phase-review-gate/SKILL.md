@@ -1,0 +1,58 @@
+---
+name: phase-review-gate
+description: "Use when a phase boundary is being closed — cross-walk RDR §Approach against closing beads to catch silent scope reduction before it is discovered mid-implementation"
+---
+
+## Running this workflow in Codex
+
+Use the current project's instructions and the user's authorization. Treat the
+Claude workflow below as reference material. Resolve `${PLUGIN_ROOT}` from the
+location of this SKILL.md, two directories up. Substitute the absolute path
+before running commands. The shell may have no such environment variable.
+
+Use the available Codex tools for files, shell commands and questions. Resolve
+MCP names against the connected servers. Treat slash commands and agent roles
+as sibling skills. Only delegate when authorized. Preserve independent review
+requirements and report missing capabilities. Claude permissions, model choices,
+hook events, channels and automatic session cleanup do not apply here.
+
+Verify the Nexus service and scope before writes. T1 can reset on reconnect.
+A scratch session ID alone cannot receive mail. Check for a bound identity
+with `mcp__nexus__tuple_subscriptions` before expecting a reply. Read the
+mailbox skill for two-way communication. Use only authorized destinations for messages,
+persistent notes and model calls.
+
+# Phase Review Gate Skill
+
+A manual checklist for the phase boundary. Before a phase is declared closed, every numbered item in the RDR's phase structure (§Approach, or the `### Phase N` / `#### Step N` headings under §Implementation Plan) has an evidence pointer: a closing bead ID, or an explicit deferral.
+
+**Root cause it prevents**: silent scope reduction found mid-implementation. One phase once shipped T2-only work and §Approach item 2 (T3 daemon) was dropped without a word. A bead acceptance criterion (`mcp_infra.get_t3() -> T3Client`) could not compile three closed phases later. Cost: 2-3 days of replanning. The cross-walk takes about 15 minutes.
+
+## When to Use
+
+- A phase-review bead (title contains "P{N}.review" or "Phase {N} gate") is about to close.
+- The implementation plan changed during the phase, or a phase was paused and resumed weeks later.
+
+## Steps
+
+1. Read the RDR's phase structure and list every numbered item for the phase being closed.
+2. For each item, find the closing bead (`bd show <id>`) whose acceptance criteria cover it. Write `Item N = <bead-id>`.
+3. An item with no closing bead is either unfinished or deferred. Finish it, or write `Item N = none` with a one-line reason (for example "T1 stays put, no work needed").
+4. Do not close the phase while an item has no pointer and no stated deferral.
+5. When the phase closes, mark its heading in the RDR: `### Phase N (CLOSED, YYYY-MM-DD): <title>`. `nx memory curate --t2` reads that marker to list the phase's gate records that still have no TTL.
+6. Run `nx memory gate-rollup --rdr N --phase P --beads <the Item N bead ids>` with `--dry-run` first and tell the user its count; the real run (`--counted N`, TTL 30) waits for their word.
+
+Nothing enforces this. No command checks the list and nothing blocks the close. The reviewer is accountable for every `none`.
+
+## Limits
+
+- It checks coverage, not correctness: a bead pointer passes even when that bead's acceptance criteria are weak. Open the evidence and read it.
+- It does not check that code paths between accounted-for items work together. One phase covered every item and still shipped a production regression, caught only by a second code review that named boundary-spanning suspect categories. Where the phase ships integration-seam code (process spawning, supervisor interaction, RPC wiring, env-var resolution), also dispatch `code-review-expert` with the suspect categories from the `orchestration` skill's Review Gate § first-pass reviewer brief.
+
+## Relationship to Other Gates
+
+| Gate | Scope | When |
+|------|-------|------|
+| `/conexus:rdr-gate` | Whole RDR structure, assumptions, AI critique | Before RDR acceptance |
+| `/conexus:rdr-close` | Status flip, post-mortem, T3 archival | At RDR close |
+| this checklist | Phase items against closing beads | At each phase boundary |

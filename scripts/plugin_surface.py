@@ -24,7 +24,86 @@ import subprocess
 import sys
 from pathlib import Path
 
+# Both hosts ship one client version. Charge the shared Codex catalog to
+# conexus once, so its declaration has one owner in the pending ledger.
+#: Per-plugin BEHAVIOURAL surface -- what a session actually executes or reads
+#: from the INSTALLED (pinned) copy. Keyed by the plugin name in
+#: marketplace.json; tests/test_plugin_surface_map_behaviour.py fails for a
+#: plugin that ships without an entry here (its changes would never be seen),
+#: so a third plugin cannot arrive unnoticed.
+#:
+#: WHY EACH CONEXUS ENTRY IS IN. hooks/commands/skills/agents are loaded or read
+#: by Claude Code from $CLAUDE_PLUGIN_ROOT. resources/ is here because it is
+#: dereferenced AT RUNTIME by files that are themselves in the surface --
+#: conexus/skills/rdr-create/SKILL.md and conexus/skills/rdr-close/SKILL.md both
+#: copy templates from `$CLAUDE_PLUGIN_ROOT/resources/rdr/`, so a template edit
+#: is exactly as inert as a hook edit. (Review finding, 2026-07-25: it was
+#: originally omitted with no stated reason. The rdr-create COMMAND this
+#: comment originally named was itself deleted at nexus-cnzei.4 -- rdr-create
+#: is skill-only now -- so the example was updated to two files that still
+#: exist.)
+#:
+#: launch/ holds the script every server and hook entry starts through
+#: (RDR-228, nexus-sv2wx.5): it is run from $CLAUDE_PLUGIN_ROOT exactly as a
+#: hook script is.
+#:
+#: WHY THE REST OF conexus/ IS OUT, stated rather than left to luck:
+#:   CHANGELOG.md / README.md  docs; stale docs in a shipped plugin are
+#:                             harmless, a stale hook is a guard not guarding.
+#:   plans/ daemon/            consumed by the separately-versioned PyPI
+#:                             package (src/nexus/plans/loader.py), not by the
+#:                             plugin loader.
+#:   registry.yaml             top-level; only markdown cross-links reference
+#:                             it. (Distinct from the nested
+#:                             hooks/scripts/routing/registry.yaml, which IS
+#:                             covered via the hooks/ prefix.)
+#:   retrieval-agents.txt      no live reference in the tree.
+#:
+#: sn ships its own hooks (subagent injection, MCP auto-approval) and is
+#: pinned independently, so it is exposed to the identical inertness class.
+#: Each plugin's .mcp.json is on the surface too (nexus-jbt5x): the MCP
+#: server spec is loaded from the pinned tag exactly like a hook, and a
+#: server pin that changes on develop is inert until the ref advances.
+#:
+#: conexus-tool-spill (installed from tool-spill/) is an opt-in mod: its hooks
+#: module is the behaviour, and its plugin.json is on the surface because the
+#: userConfig defaults (the limit and head sizes) live there and the module
+#: reads them at load. Its README and tests are not behaviour.
+SURFACE_BY_PLUGIN: dict[str, tuple[str, ...]] = {
+    "conexus": (
+        ".agents/plugins/marketplace.json",
+        "codex/conexus/",
+        "conexus/hooks/",
+        "conexus/commands/",
+        "conexus/skills/",
+        "conexus/agents/",
+        "conexus/resources/",
+        "conexus/mcp/",
+        "conexus/launch/",
+        "conexus/.mcp.json",
+    ),
+    "sn": (
+        "codex/sn/",
+        "sn/hooks/",
+        "sn/.mcp.json",
+    ),
+    "conexus-tool-spill": (
+        "tool-spill/hooks/",
+        "tool-spill/.claude-plugin/plugin.json",
+    ),
+    "conexus-prose-edit": (
+        "codex/conexus-prose-edit/",
+        "prose-edit/skills/",
+        "prose-edit/agents/",
+        "prose-edit/.claude-plugin/plugin.json",
+    ),
+}
+
 SURFACE_PATHS: tuple[str, ...] = (
+    ".agents/plugins/marketplace.json",
+    "codex/conexus/**",
+    "codex/sn/**",
+    "codex/conexus-prose-edit/**",
     "conexus/hooks/**",
     "conexus/commands/**",
     "conexus/skills/**",

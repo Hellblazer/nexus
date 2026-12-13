@@ -1,0 +1,48 @@
+---
+name: knowledge-tidying
+description: "Use when validated findings need to be consolidated in the T3 knowledge store."
+---
+
+## Running this workflow in Codex
+
+Use the current project's instructions and the user's authorization. Treat the
+Claude workflow below as reference material. Resolve `${PLUGIN_ROOT}` from the
+location of this SKILL.md, two directories up. Substitute the absolute path
+before running commands. The shell may have no such environment variable.
+
+Use the available Codex tools for files, shell commands and questions. Resolve
+MCP names against the connected servers. Treat slash commands and agent roles
+as sibling skills. Only delegate when authorized. Preserve independent review
+requirements and report missing capabilities. Claude permissions, model choices,
+hook events, channels and automatic session cleanup do not apply here.
+
+Verify the Nexus service and scope before writes. T1 can reset on reconnect.
+A scratch session ID alone cannot receive mail. Check for a bound identity
+with `mcp__nexus__tuple_subscriptions` before expecting a reply. Read the
+mailbox skill for two-way communication. Use only authorized destinations for messages,
+persistent notes and model calls.
+
+**Tier-aware discipline** — before starting, check T3 (`search`), T2 (`memory_search`), and T1 (`scratch` search) widest to narrowest so you don't duplicate work already done; check `answer_plan_search` for a saved retrieval plan (never an implementation plan) before a multi-source search. Before returning, write findings back at the tier matching their audience (`scratch` for siblings this session, `memory_put` for this project, `store_put` for permanent cross-project knowledge). Full checklist: [${PLUGIN_ROOT}/resources/tier-discipline.md](../../resources/tier-discipline.md) (shared across every skill that prescribes it). For `memory_put` specifically: omitting `ttl` (or passing `ttl=None`) is now the record-of-record lifetime, permanent (reversed 2026-09-12); pass an explicit `ttl=N` (days) only for an interim finding that should expire.
+
+# Knowledge Tidying
+
+`nx_tidy` is read-only — it consolidates and reports duplicates/contradictions
+in an existing topic but performs no write. Persisting the organized result is
+a separate, explicit `store_put` call.
+
+```
+mcp__nexus__nx_tidy(topic="<topic>", collection="<subject>")
+```
+
+Then store the organized knowledge:
+
+```
+mcp__nexus__store_put(
+    content="<knowledge to persist>",
+    collection="<subject>",
+    title="<research-*|decision-*|pattern-*|debug-*>",
+    tags="<meaningful tags>"
+)
+```
+
+Verify searchability: `mcp__nexus__search(query="<topic>", corpus="knowledge")`

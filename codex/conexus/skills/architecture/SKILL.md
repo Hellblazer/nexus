@@ -1,0 +1,140 @@
+---
+name: architecture
+description: "Use when complex features need architectural design before implementation, or when system design decisions span multiple modules"
+---
+
+## Running this workflow in Codex
+
+Use the current project's instructions and the user's authorization. Treat the
+Claude workflow below as reference material. Resolve `${PLUGIN_ROOT}` from the
+location of this SKILL.md, two directories up. Substitute the absolute path
+before running commands. The shell may have no such environment variable.
+
+Use the available Codex tools for files, shell commands and questions. Resolve
+MCP names against the connected servers. Treat slash commands and agent roles
+as sibling skills. Only delegate when authorized. Preserve independent review
+requirements and report missing capabilities. Claude permissions, model choices,
+hook events, channels and automatic session cleanup do not apply here.
+
+Verify the Nexus service and scope before writes. T1 can reset on reconnect.
+A scratch session ID alone cannot receive mail. Check for a bound identity
+with `mcp__nexus__tuple_subscriptions` before expecting a reply. Read the
+mailbox skill for two-way communication. Use only authorized destinations for messages,
+persistent notes and model calls.
+
+# Architecture Skill
+
+Delegates to the **architect-planner** agent.
+
+## Model Selection
+
+Default: **opus** (`${PLUGIN_ROOT}/skills/architect-planner/SKILL.md` pins `model: opus` in its
+frontmatter, and an agent's own declaration beats the session default, so
+omitting `model` on the Agent tool gets opus). Pass `model: sonnet`
+explicitly for the cheap end of the table below:
+
+| Task Shape | Model | When |
+|-----------|-------|------|
+| Single-module design, extension of existing pattern | sonnet (pass it) | Most architecture work |
+| Multi-phase, novel architecture, or system-wide redesign | opus (default) | Greenfield, cross-cutting concerns |
+
+## Code Navigation
+
+**REQUIRED SUB-SKILL (main session):** Use **/conexus:serena-code-nav** for symbol-level architecture discovery before dispatching, and put the symbol map in the relay: architect-planner's frontmatter denies the shared Serena. Combine with `nx search --hybrid` for semantic discovery — Serena for precision, nx search for conceptual queries.
+
+`--hybrid` and `--lexical` are different flags doing different jobs, and the names invite conflating them. `--hybrid` RE-RANKS vector results by git frecency for code corpora; it never changes which rows come back. `--lexical` ADDS hits from the engine's exact-text indexes (full-text + trigram) to the vector results; it changes which rows come back and is what finds a rare identifier a semantic search misses (measured 0.167 -> 0.698 precision@10 on rare tokens). Reach for `--lexical` when you know the token; `--hybrid` when you want recently-touched code ranked higher.
+
+- **Map system structure**: `get_symbols_overview` for class/interface inventories without reading files
+- **Find architectural patterns**: `find_referencing_symbols` to trace abstraction usage across the codebase
+- **Understand module boundaries**: `find_referencing_symbols` to track cross-module calls
+- **Interface analysis**: `jet_brains_type_hierarchy` (JetBrains backend only) to see the full implementation tree
+- **Serena for precision, nx search for semantic discovery**
+
+### Architecture Discovery Workflow
+```
+1. nx search --corpus code --hybrid (30-50 results) for semantic discovery
+2. get_symbols_overview to map key classes in discovered files
+3. jet_brains_type_hierarchy (JetBrains only) to trace abstraction patterns
+4. find_referencing_symbols to understand cross-module usage
+5. Synthesize findings
+6. Design architecture with clear boundaries
+```
+
+## When This Skill Activates
+
+- Before implementing complex features requiring architecture design
+- When planning multi-step implementations
+- Before major refactoring efforts
+- When system design decisions are needed
+- When establishing module boundaries or interfaces
+
+## Pipeline Position
+
+```
+strategic-planner -> nx_plan_audit -> architect-planner -> developer
+```
+
+## Pre-Dispatch: Seed Link Context
+
+Before dispatching the architect-planner agent, seed T1 scratch with link targets so the auto-linker can create catalog links when the agent stores findings:
+
+1. If the task references an RDR (pattern `RDR-\d+`) or a known document, resolve it: `mcp__nexus_catalog__search(query="RDR-NNN or document title")`
+2. Check T1 scratch for `rdr-planning-context`
+3. Write link context to scratch:
+   ```
+   mcp__nexus__scratch(action="put", content='{"targets": [{"tumbler": "<resolved-tumbler>", "link_type": "relates"}], "source_agent": "architect-planner"}', tags="link-context")
+   ```
+4. If no RDR/document reference found, skip seeding (the auto-linker handles empty context gracefully)
+
+## Agent Invocation
+
+Use the Agent tool to invoke **architect-planner**:
+
+```markdown
+## Relay: architect-planner
+
+**Task**: [what needs to be done]
+**Bead**: [ID] or 'none'
+
+### Input Artifacts
+- Files: [relevant files]
+
+### Deliverable
+Architecture design with execution plan
+
+### Quality Criteria
+- [ ] Component boundaries clearly defined
+- [ ] Interfaces specified
+- [ ] Execution plan created (with beads where the project has a `.beads/` directory)
+```
+
+For full relay structure and optional fields, see [${PLUGIN_ROOT}/resources/agent-shared/RELAY_TEMPLATE.md](../../resources/agent-shared/RELAY_TEMPLATE.md).
+
+## Architecture Methodology
+
+The architect-planner uses `nx search --corpus code --hybrid` for discovery (30-50 results), then:
+1. Understand system architecture and integration patterns
+2. Synthesize findings into architectural approach
+3. Define component boundaries and interfaces
+4. Create execution plan with beads
+5. Identify risks and mitigations
+
+## Success Criteria
+
+- [ ] All requirements addressed in design
+- [ ] Component boundaries clearly defined
+- [ ] Interfaces specified
+- [ ] Execution plan created (with beads where the project has a `.beads/` directory)
+- [ ] Where the project has a `.beads/` directory, beads created for trackable work
+- [ ] Risks identified with mitigations
+- [ ] Ready for `mcp__nexus__nx_plan_audit` validation
+
+## Agent-Specific PRODUCE
+
+- **Architecture Designs**: Store in T3 via store_put tool: content="# Architecture: {component}\n{design}", collection="<subject>", title="architecture-{project}-{component}", tags="architecture,design"
+- **Execution Plans**: Store in T2 memory via memory_put tool: content="plan", project="{project}", title="plan-{component}.md" — omit `ttl` (permanent); a plan future sessions must find is a record of record, not a row that should expire
+- **Design Decisions**: Store in T3 via store_put tool: content="# Decision: {topic}\n{rationale}", collection="<subject>", title="decision-architect-{topic}", tags="decision,architecture"
+- **Beads**: Epic → Phase → Task hierarchy with `bd dep add` for dependencies
+- **Design Notes**: Use T1 scratch for working notes during architecture analysis:
+  - scratch tool: action="put", content="Design consideration: {note}", tags="architecture,design"
+  - scratch_manage tool: action="flag", entry_id="<id>", project="{project}", title="architecture-notes.md"

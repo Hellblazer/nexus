@@ -1,0 +1,68 @@
+---
+name: create-plan
+description: "Create implementation plan using strategic-planner agent"
+---
+
+## Running this workflow in Codex
+
+Use the current project's instructions and the user's authorization. Treat the
+Claude workflow below as reference material. Resolve `${PLUGIN_ROOT}` from the
+location of this SKILL.md, two directories up. Substitute the absolute path
+before running commands. The shell may have no such environment variable.
+
+Use the available Codex tools for files, shell commands and questions. Resolve
+MCP names against the connected servers. Treat slash commands and agent roles
+as sibling skills. Only delegate when authorized. Preserve independent review
+requirements and report missing capabilities. Claude permissions, model choices,
+hook events, channels and automatic session cleanup do not apply here.
+
+Verify the Nexus service and scope before writes. T1 can reset on reconnect.
+A scratch session ID alone cannot receive mail. Check for a bound identity
+with `mcp__nexus__tuple_subscriptions` before expecting a reply. Read the
+mailbox skill for two-way communication. Use only authorized destinations for messages,
+persistent notes and model calls.
+
+# Planning Request
+
+Run `nx command-context create-plan` to gather context.
+
+### Project Context
+
+Gather project context using MCP tools:
+- Use **memory_get** tool: project="{project}", title="" to list T2 memory entries
+- Use **scratch** tool: action="list" to list T1 scratch entries
+
+## Feature/Task to Plan
+
+the user's arguments
+
+## Action
+
+Invoke the **strategic-planning** skill with the following relay. Fill in dynamic fields from the context above:
+
+```markdown
+## Relay: strategic-planner
+
+**Task**: Create comprehensive implementation plan for: the user's arguments
+**Bead**: [fill from the active epic bead above (create one where the project has `.beads/`), or "none"]
+
+### Input Artifacts
+- Files: [fill from relevant existing code for context]
+
+### Requirements
+the user's arguments
+
+### Deliverable
+Phased plan with dependency graph, per-phase success criteria and test strategy, and, where the project has `.beads/`, beads for all trackable items; elsewhere skip the `bd` steps and put the task breakdown in your hand-back and, where the conexus nexus tools are available, in the T2 plan record `plan-{name}.md`.
+
+### Quality Criteria
+- [ ] Work broken into logical phases with clear boundaries
+- [ ] Dependencies identified and ordered correctly
+- [ ] Success criteria defined per phase (measurable)
+- [ ] Test strategy included for each phase
+- [ ] Where the project has `.beads/`, beads created for all trackable items
+
+**IMPORTANT**: After planning completes, call `mcp__nexus__nx_plan_audit` for validation before implementation (a direct MCP call).
+```
+
+For full relay structure and optional fields, see [RELAY_TEMPLATE.md](${PLUGIN_ROOT}/resources/agent-shared/RELAY_TEMPLATE.md).

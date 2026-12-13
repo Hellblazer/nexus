@@ -2,7 +2,7 @@
 
 `nx-mcp` is a plain stdio MCP server, so any host that can launch a local command can use it. This page gives the setup for Cursor, OpenAI Codex CLI, Gemini CLI, and VS Code with GitHub Copilot agent mode, then the generic case. Claude Code and Claude Desktop are covered in [Desktop Deployment](desktop-deployment.md).
 
-**Nothing on this page was run here.** Each host's config format below comes from that host's own documentation, fetched on 2026-10-17 and cited under its heading. We have not started these hosts against Nexus. If a snippet fails, the host's documentation is the authority on its own format; the command and arguments are the part that is ours.
+The direct MCP examples below describe manual setup. The native Codex packages also have a [two-client delivery test](../tests/e2e/dual_host_delivery.py).
 
 ## Before you configure any host
 
@@ -56,6 +56,66 @@ Verify: manage servers from Customize in the sidebar and check that `nexus` is e
 Source: Cursor docs, [MCP](https://cursor.com/docs/mcp) and [CLI MCP](https://cursor.com/docs/cli/mcp). Config per Cursor docs, not run here.
 
 ## OpenAI Codex CLI
+
+### Native Codex plugins
+
+Availability starts with the first client tag containing the Codex packages.
+The earlier v8.7.1 tag contains only the Claude packages. Install the CLI and
+set up the service first. Make sure Codex can find `uv`, `nx-mcp` and
+`nx-mcp-catalog` on its PATH. Use a clean profile for the first installation.
+Avoid enabling a local conversion or duplicate manual server entries alongside
+the native plugins.
+
+```bash
+codex plugin marketplace add https://github.com/Hellblazer/nexus.git
+codex plugin add conexus@nexus-plugins
+codex plugin add sn@nexus-plugins
+codex plugin add conexus-prose-edit@nexus-plugins
+codex plugin list --marketplace nexus-plugins
+codex mcp list
+```
+
+Each plugin is optional. Conexus brings Nexus, Nexus Catalog and Sequential
+Thinking. SN brings Serena in Codex mode and Context7. Activate your project
+explicitly in Serena. Prose Edit uses Python and Nexus, with MarkupEditor for
+file review. Commands and roles appear as skills. Claude hooks, automatic
+dispatch, channel notifications and Tool Spill remain Claude-specific.
+
+Run `codex plugin marketplace upgrade nexus-plugins` to update the Git
+marketplace and installed copies. Start a new session after an upgrade.
+The [OpenAI plugin guide](https://developers.openai.com/plugins/build/plugins)
+covers the marketplace layout and portable manifests.
+
+### Reply addresses for standalone MCP sessions
+
+Hosts that start a dedicated `nx-mcp` process can set `NX_MCP_HOST` to a short
+host label and `NX_SESSION_ID` to a unique UUID. The Codex launcher supplies
+both. It derives the UUID from `CODEX_THREAD_ID` when the server receives it.
+Otherwise it generates a fresh UUID per server process. One server shared by
+several conversations has one identity and scratch scope. Use separate
+processes when conversations must be isolated.
+
+The server obtains an ephemeral identity from the engine, renews its lease
+and ends it at clean shutdown. A reconnect can change the reply address.
+Only the server process holds the lease in memory. If its credentials
+expire during sleep, reconnect and check the new address before sending.
+While binding is pending or expired, sends without a reply address fail.
+The host label is for display only. No existing seat is claimed. Set
+`NX_IDENTITY_BIND=0` to disable binding.
+
+1. Use the Nexus MCP tool `tuple_subscriptions` after startup. The
+   `mailbox/i…` entry gives this server's reply address. A separate shell
+   running `nx identity show` can have a different process context.
+2. Send authorized messages with `mailbox_send`. Use the peer's seat name
+   or identity and omit the sender override. The recipient can reply to
+   the identity in `from`. Check your mailbox explicitly with `tuple_rd`
+   for a non-consuming read. A subscription alone does not wake Codex.
+3. For a shared threads board, put `identity: i…` on the first line of
+   your own entry. Use the bound MCP server for these writes.
+4. If no mailbox appears, use an agreed `board/<topic>` for replies.
+   Never use a session UUID as a mailbox address.
+
+### Direct MCP configuration
 
 Config lives in `~/.codex/config.toml`, or `.codex/config.toml` in a trusted project. The ChatGPT desktop app, Codex CLI and IDE extension share it, per the Codex docs.
 
@@ -152,9 +212,9 @@ The MCP specification describes the [stdio transport](https://modelcontextprotoc
 You get the MCP tools and the storage behind them. These Claude Code features are not part of the server, so they do not exist on the other hosts:
 
 - **Hooks.** The session-start preflight and `nx upgrade --auto`, the subagent-start guidance injection, and the session-end cleanup are Claude Code hooks. After you update the CLI, run `nx upgrade` yourself.
-- **Skills, agents and slash commands.** The `/conexus:*` commands, the conexus skills and the `developer` and reviewer agents ship in the Claude plugin. Nothing on these hosts calls them.
+- **Skills, agents and slash commands.** The `/conexus:*` commands, the conexus skills and the `developer` and reviewer agents ship in the Claude plugin. Direct MCP configuration supplies no skills. The native Codex packages supply their own skill versions.
 - **The setup stand-in.** When the CLI is missing, the Claude plugin starts a stand-in server with two `setup` tools. A host running `nx-mcp` directly just fails to start if `nx-mcp` is not installed. The `setup` tool on a real `nx-mcp` installs nothing without the plugin's setup script and answers with the install commands.
-- **Session scratch (T1).** T1 needs a session id. Claude Code starts the server with a session id, and the server uses it. On other hosts the server has no session id, so the `scratch` tools report that T1 is unavailable for the process and every other tool is unaffected. The server finds a session id in its environment or in the identity token file of a Claude ancestor; a host that gives it neither has none. Set `NX_SESSION_ID` in a host's server entry to give it a scratch scope; that value names the scope, so use a different value per host to keep their scratch separate. A host with no session id can still send mail by passing a session id as `mailbox_send`'s `from_address`; the engine records no session for that write, so a recipient sees the message marked `unattested` (see [Tuple Space](tuple-space.md)).
+- **Session scratch (T1).** T1 needs a session id. Claude Code starts the server with a session id, and the server uses it. On other hosts without a launcher or explicit session ID the server has no session id, so the `scratch` tools report that T1 is unavailable for the process and every other tool is unaffected. The server finds a session id in its environment or in the identity token file of a Claude ancestor; a host that gives it neither has none. Set `NX_SESSION_ID` in a host's server entry to give it a scratch scope; that value names the scope, so use a different value per host to keep their scratch separate. See [reply addresses](#reply-addresses-for-standalone-mcp-sessions).
 - **`nx_answer`, `nx_tidy`, `nx_plan_audit`, `nx_enrich_beads` and the operator plan steps (summarize, rank, generate and the others in [MCP Servers](mcp-servers.md)).** The operator steps and `nx_answer` run through the LLM backend: the Claude CLI when it is installed and signed in on the same machine, otherwise an Anthropic API key (or an `openai_compat` endpoint such as Ollama), which a host without the CLI needs. A host does not see your shell's exports, so persist the key with `nx config set anthropic_api_key --stdin`; `nx doctor` warns when it lives in shell env only and names the backend in use. `nx_plan_audit` and `nx_enrich_beads` use tools and need the CLI whatever the setting. Search, query, store, memory, catalog and tuple tools need neither. See [Configuration](configuration.md#llm-backend).
 - **Working directory.** The Claude plugin's launcher starts `nx-mcp` in your project directory. Other hosts start it in their own working directory, which matters because `nx_answer` names the plans it saves after the directory it runs in. Launch the host from the project directory, or set `cwd` where the host's config allows it.
 - **The other plugin servers.** The `sequential-thinking` entry and the `sn` plugin's Serena and Context7 servers are separate and are not part of Nexus.

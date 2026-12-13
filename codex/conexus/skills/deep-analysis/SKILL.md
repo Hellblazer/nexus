@@ -1,0 +1,115 @@
+---
+name: deep-analysis
+description: "Use when surface-level analysis is insufficient and problems require hypothesis-driven investigation across multiple system components"
+---
+
+## Running this workflow in Codex
+
+Use the current project's instructions and the user's authorization. Treat the
+Claude workflow below as reference material. Resolve `${PLUGIN_ROOT}` from the
+location of this SKILL.md, two directories up. Substitute the absolute path
+before running commands. The shell may have no such environment variable.
+
+Use the available Codex tools for files, shell commands and questions. Resolve
+MCP names against the connected servers. Treat slash commands and agent roles
+as sibling skills. Only delegate when authorized. Preserve independent review
+requirements and report missing capabilities. Claude permissions, model choices,
+hook events, channels and automatic session cleanup do not apply here.
+
+Verify the Nexus service and scope before writes. T1 can reset on reconnect.
+A scratch session ID alone cannot receive mail. Check for a bound identity
+with `mcp__nexus__tuple_subscriptions` before expecting a reply. Read the
+mailbox skill for two-way communication. Use only authorized destinations for messages,
+persistent notes and model calls.
+
+**Tier-aware discipline** — before starting, check T3 (`search`), T2 (`memory_search`), and T1 (`scratch` search) widest to narrowest so you don't duplicate work already done; check `answer_plan_search` for a saved retrieval plan (never an implementation plan) before a multi-source search. Before returning, write findings back at the tier matching their audience (`scratch` for siblings this session, `memory_put` for this project, `store_put` for permanent cross-project knowledge). Full checklist: [${PLUGIN_ROOT}/resources/tier-discipline.md](../../resources/tier-discipline.md) (shared across every skill that prescribes it).
+
+# Deep Analysis Skill
+
+Delegates to the **deep-analyst** agent.
+
+## Model Selection
+
+Default: **opus** (`${PLUGIN_ROOT}/skills/deep-analyst/SKILL.md` pins `model: opus` in its
+frontmatter, and an agent's own declaration beats the session default, so
+omitting `model` on the Agent tool gets opus). Pass `model: sonnet`
+explicitly for the cheap end of the table below:
+
+| Task Shape | Model | When |
+|-----------|-------|------|
+| Single-module or focused question | sonnet (pass it) | Most analysis tasks |
+| >3 modules, system-level, or novel architecture | opus (default) | Cross-cutting investigations |
+
+## When This Skill Activates
+
+- When investigating performance mysteries
+- When debugging multi-component interactions
+- When understanding complex system behavior
+- When surface-level analysis is insufficient
+- When root cause analysis requires deep investigation
+- After debugger if issue is cross-cutting
+
+## Pre-Dispatch: Seed Link Context
+
+Before dispatching the deep-analyst agent, seed T1 scratch with link targets so the auto-linker can create catalog links when the agent stores findings:
+
+1. If the task references an RDR (pattern `RDR-\d+`) or a known document, resolve it: `mcp__nexus_catalog__search(query="RDR-NNN or document title")`
+2. Check T1 scratch for `rdr-planning-context`
+3. Write link context to scratch:
+   ```
+   mcp__nexus__scratch(action="put", content='{"targets": [{"tumbler": "<resolved-tumbler>", "link_type": "relates"}], "source_agent": "deep-analyst"}', tags="link-context")
+   ```
+4. If no RDR/document reference found, skip seeding (the auto-linker handles empty context gracefully)
+
+## Agent Invocation
+
+Use the Agent tool to invoke **deep-analyst**:
+
+```markdown
+## Relay: deep-analyst
+
+**Task**: [what needs to be done]
+**Bead**: [ID] or 'none'
+
+### Input Artifacts
+- Files: [relevant files]
+
+### Deliverable
+Analysis report with findings and recommendations
+
+### Quality Criteria
+- [ ] Multiple hypotheses explored
+- [ ] Root cause(s) identified with confidence
+- [ ] Recommendations are actionable
+```
+
+For full relay structure and optional fields, see [${PLUGIN_ROOT}/resources/agent-shared/RELAY_TEMPLATE.md](../../resources/agent-shared/RELAY_TEMPLATE.md).
+
+## Investigation Methodology
+
+The deep-analyst's method:
+1. Form initial hypothesis about the problem
+2. Identify evidence needed to validate/refute
+3. Gather evidence systematically — use `query(question=..., subtree=..., follow_links="cites")` for citation-aware evidence gathering, or `query(question=..., content_type=...)` for type-scoped retrieval
+4. Evaluate hypothesis against evidence
+5. If refuted, branch to new hypothesis; iterate until root cause found
+6. Synthesize findings and provide actionable recommendations
+
+## Success Criteria
+
+- [ ] Problem clearly understood and scoped
+- [ ] Multiple hypotheses explored
+- [ ] Root cause(s) identified with confidence
+- [ ] Conclusions supported by evidence
+- [ ] Recommendations are actionable
+- [ ] Findings stored in nx store for future reference
+- [ ] T2 memory updated with session findings (if multi-session work)
+
+## Agent-Specific PRODUCE
+
+- **Analysis Findings**: Store in T3 via store_put tool: content="# Analysis: {topic}\n{findings}", collection="<subject>", title="analysis-{topic}-{date}", tags="analysis"
+- **Hypothesis Results**: Document with confidence levels in T3
+- **Recommendations**: Include in output as "Recommended Next Step" for caller to dispatch strategic-planner
+- **Analysis Chain**: Use T1 scratch to track hypothesis progression during investigation:
+  - scratch tool: action="put", content="Analysis step {N}: {hypothesis}\nEvidence: {evidence}\nConfidence: {level}", tags="analysis,step-{N}"
+  - scratch_manage tool: action="promote", entry_id="<id>", project="{project}", title="analysis-chain.md"

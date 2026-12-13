@@ -1,0 +1,72 @@
+---
+name: implement
+description: "Implement feature using developer agent"
+---
+
+## Running this workflow in Codex
+
+Use the current project's instructions and the user's authorization. Treat the
+Claude workflow below as reference material. Resolve `${PLUGIN_ROOT}` from the
+location of this SKILL.md, two directories up. Substitute the absolute path
+before running commands. The shell may have no such environment variable.
+
+Use the available Codex tools for files, shell commands and questions. Resolve
+MCP names against the connected servers. Treat slash commands and agent roles
+as sibling skills. Only delegate when authorized. Preserve independent review
+requirements and report missing capabilities. Claude permissions, model choices,
+hook events, channels and automatic session cleanup do not apply here.
+
+Verify the Nexus service and scope before writes. T1 can reset on reconnect.
+A scratch session ID alone cannot receive mail. Check for a bound identity
+with `mcp__nexus__tuple_subscriptions` before expecting a reply. Read the
+mailbox skill for two-way communication. Use only authorized destinations for messages,
+persistent notes and model calls.
+
+# Implementation Request
+
+Run `nx command-context implement` to gather context.
+
+### Project Context
+
+Gather project context using MCP tools:
+- Use **memory_get** tool: project="{project}", title="" to list T2 memory entries
+- Use **scratch** tool: action="list" to list T1 scratch entries
+
+## Task to Implement
+
+the user's arguments
+
+## Action
+
+**PREREQUISITE**: Plan must be validated by mcp__nexus__nx_plan_audit before implementation.
+
+Dispatch the **developer** agent (Agent tool, `subagent_type: conexus:developer`) with the following relay. Answer the five Brief Checklist questions in the `orchestration` skill (consumers, final point, modes, bounds, state) or mark them `UNKNOWN: resolve first`. Fill in dynamic fields from the context above:
+
+```markdown
+## Relay: developer
+
+**Task**: Implement "the user's arguments" using TDD methodology
+**Bead**: [fill from active in_progress bead above]
+
+### Input Artifacts
+- Files: [fill from existing files to modify or target package]
+
+### Plan Context
+[fill from approved mcp__nexus__nx_plan_audit output]
+
+### Requirements
+the user's arguments
+
+### Deliverable
+Working implementation with passing tests, following TDD red-green-refactor cycle.
+
+### Quality Criteria
+- [ ] Tests written before implementation (TDD)
+- [ ] All tests pass (run the project's test command from CLAUDE.md)
+- [ ] Code follows project conventions (check CLAUDE.md)
+- [ ] No regressions introduced in existing tests
+
+**IMPORTANT**: The developer agent implements and hands back; it cannot run reviewers or commit. After it returns, you (the orchestrator) MUST drive the full tail: dispatch **code-review-expert** AND **substantive-critic** (both, they catch different issue classes), gate on both returning clean, then commit. A clean code review does not excuse skipping the critic. See the `orchestration` skill's "Review Gate" section.
+```
+
+For full relay structure and optional fields, see [RELAY_TEMPLATE.md](${PLUGIN_ROOT}/resources/agent-shared/RELAY_TEMPLATE.md).

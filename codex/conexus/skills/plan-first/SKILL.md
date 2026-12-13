@@ -1,0 +1,76 @@
+---
+name: plan-first
+description: "Use when starting a retrieval task whose answer must be reduced from many documents — routes through nx_answer, which matches the plan library first and inline-plans on a miss. Raw search/query covers file:line or single-fact lookups, in seconds."
+---
+
+## Running this workflow in Codex
+
+Use the current project's instructions and the user's authorization. Treat the
+Claude workflow below as reference material. Resolve `${PLUGIN_ROOT}` from the
+location of this SKILL.md, two directories up. Substitute the absolute path
+before running commands. The shell may have no such environment variable.
+
+Use the available Codex tools for files, shell commands and questions. Resolve
+MCP names against the connected servers. Treat slash commands and agent roles
+as sibling skills. Only delegate when authorized. Preserve independent review
+requirements and report missing capabilities. Claude permissions, model choices,
+hook events, channels and automatic session cleanup do not apply here.
+
+Verify the Nexus service and scope before writes. T1 can reset on reconnect.
+A scratch session ID alone cannot receive mail. Check for a bound identity
+with `mcp__nexus__tuple_subscriptions` before expecting a reply. Read the
+mailbox skill for two-way communication. Use only authorized destinations for messages,
+persistent notes and model calls.
+
+# plan-first
+
+**Gate for reduce-from-many-documents retrieval.** A retrieval task
+whose answer must be reduced from many documents routes through
+`mcp__nexus__nx_answer`. The plan-match-first logic
+(library match → execute → inline planner on miss → auto-save) lives
+INSIDE `nx_answer` — there are no separately exposed `plan_match` /
+`plan_run` MCP tools. Do not attempt to call them.
+
+## Rule
+
+1. Optional pre-check: `mcp__nexus__answer_plan_search(query=<intent>, limit=3)`
+   to see whether a reusable plan exists (presentational only — `nx_answer`
+   re-matches internally either way).
+2. Dispatch `mcp__nexus__nx_answer(question=<intent>,
+   dimensions={verb: "<verb>"} when known)`. On a library hit it executes the
+   matched plan; on a miss it inline-plans and auto-saves the new plan, so the
+   next identical intent is a cache hit.
+3. Raw `search`/`query` covers file:line, single-fact, or keyword lookups
+   ("find X in collection Y") — reach for `nx_answer` only when the answer
+   must be reduced from many documents.
+
+## When to pass bindings
+
+`bindings` supplies typed plan values `nx_answer` will not infer from the
+question. Plans requiring one are not offered unless it is supplied.
+
+| Question carries | Pass |
+|---|---|
+| an artefact kind ("search **RDRs** for X", "in the **code**") | `bindings={"content_type": "rdr"}` |
+| a named author ("what did **Gupta** write about Y") | `bindings={"author": "Gupta"}` |
+| no such cue | omit — do not guess |
+
+- Catalog `content_type` is open-ended: `code`, `prose`, `rdr`, `paper`,
+  `knowledge`, `blog_post` all occur. Values are not validated, so a wrong
+  one retrieves nothing.
+- Omitting is always safe — type-agnostic plans still match.
+
+## When to pin dimensions
+
+- **From a verb skill** (e.g. `/conexus:design-to-code-trace`): pass
+  `dimensions={"verb": "research"}` — narrows the match pool to that verb's
+  plans.
+- **From the top-level agent**: omit `dimensions` and let the semantic match
+  rank across verbs.
+
+## Exit conditions
+
+- `nx_answer` returned → present its answer; the run is recorded and any new
+  plan is auto-saved (no manual `answer_plan_save` needed for retrieval pipelines).
+- `nx_answer` errored → surface the error verbatim; do not retry with a
+  reworded question more than once.

@@ -1,0 +1,68 @@
+---
+name: test-validate
+description: "Validate tests using test-validator agent"
+---
+
+## Running this workflow in Codex
+
+Use the current project's instructions and the user's authorization. Treat the
+Claude workflow below as reference material. Resolve `${PLUGIN_ROOT}` from the
+location of this SKILL.md, two directories up. Substitute the absolute path
+before running commands. The shell may have no such environment variable.
+
+Use the available Codex tools for files, shell commands and questions. Resolve
+MCP names against the connected servers. Treat slash commands and agent roles
+as sibling skills. Only delegate when authorized. Preserve independent review
+requirements and report missing capabilities. Claude permissions, model choices,
+hook events, channels and automatic session cleanup do not apply here.
+
+Verify the Nexus service and scope before writes. T1 can reset on reconnect.
+A scratch session ID alone cannot receive mail. Check for a bound identity
+with `mcp__nexus__tuple_subscriptions` before expecting a reply. Read the
+mailbox skill for two-way communication. Use only authorized destinations for messages,
+persistent notes and model calls.
+
+# Test Validation Request
+
+Run `nx command-context test-validate` to gather context.
+
+### Project Context
+
+Gather project context using MCP tools:
+- Use **memory_get** tool: project="{project}", title="" to list T2 memory entries
+- Use **scratch** tool: action="list" to list T1 scratch entries
+
+## Focus Area
+
+the user's arguments
+
+## Action
+
+Dispatch the **test-validator** agent (Agent tool, `subagent_type: conexus:test-validator`) with the following relay. Fill in dynamic fields from the context above:
+
+```markdown
+## Relay: test-validator
+
+**Task**: Validate test coverage and quality for recent changes
+**Bead**: [fill from active bead above or 'none']
+
+### Input Artifacts
+- Files: [fill from changed source files and their test files above]
+
+### Changes to Validate
+[fill from recently modified files list above]
+
+### Focus Area
+the user's arguments
+
+### Deliverable
+Test coverage report with gap analysis: mapping of source files to test files, identified coverage gaps, assessment of test quality (meaningful vs padding), and pass/fail status.
+
+### Quality Criteria
+- [ ] All changed source files mapped to corresponding test files
+- [ ] Coverage gaps identified with specific missing scenarios
+- [ ] Tests validated as meaningful (not just coverage padding)
+- [ ] All tests pass (verified by running test suite)
+```
+
+For full relay structure and optional fields, see [RELAY_TEMPLATE.md](${PLUGIN_ROOT}/resources/agent-shared/RELAY_TEMPLATE.md).

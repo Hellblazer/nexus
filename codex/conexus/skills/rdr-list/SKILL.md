@@ -1,0 +1,37 @@
+---
+name: rdr-list
+description: "List all RDRs with status, type, and priority"
+---
+
+## Running this workflow in Codex
+
+Use the current project's instructions and the user's authorization. Treat the
+Claude workflow below as reference material. Resolve `${PLUGIN_ROOT}` from the
+location of this SKILL.md, two directories up. Substitute the absolute path
+before running commands. The shell may have no such environment variable.
+
+Use the available Codex tools for files, shell commands and questions. Resolve
+MCP names against the connected servers. Treat slash commands and agent roles
+as sibling skills. Only delegate when authorized. Preserve independent review
+requirements and report missing capabilities. Claude permissions, model choices,
+hook events, channels and automatic session cleanup do not apply here.
+
+Verify the Nexus service and scope before writes. T1 can reset on reconnect.
+A scratch session ID alone cannot receive mail. Check for a bound identity
+with `mcp__nexus__tuple_subscriptions` before expecting a reply. Read the
+mailbox skill for two-way communication. Use only authorized destinations for messages,
+persistent notes and model calls.
+
+# RDR List
+
+Run `nx rdr preamble rdr-list` to gather context.
+
+## Filters
+
+the user's arguments
+
+## Action
+
+The table above is the command's own gathered data when the `!` preamble ran; if it is missing or empty, run `nx rdr preamble rdr-list` (or read `docs/rdr/README.md`) rather than reporting an empty index.
+
+Format the pre-gathered data as a clean index table. Apply any filters from `the user's arguments` (e.g. `--status=draft`, `--type=feature`) to the table. The data source is shown (T2 or files fallback). T2 is the process authority; nothing reconciles it with the files automatically, and `nx rdr preamble rdr-audit` prints a `DRIFT:` line per disagreement.

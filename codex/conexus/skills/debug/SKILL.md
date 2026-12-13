@@ -1,0 +1,67 @@
+---
+name: debug
+description: "Debug test failures using debugger agent"
+---
+
+## Running this workflow in Codex
+
+Use the current project's instructions and the user's authorization. Treat the
+Claude workflow below as reference material. Resolve `${PLUGIN_ROOT}` from the
+location of this SKILL.md, two directories up. Substitute the absolute path
+before running commands. The shell may have no such environment variable.
+
+Use the available Codex tools for files, shell commands and questions. Resolve
+MCP names against the connected servers. Treat slash commands and agent roles
+as sibling skills. Only delegate when authorized. Preserve independent review
+requirements and report missing capabilities. Claude permissions, model choices,
+hook events, channels and automatic session cleanup do not apply here.
+
+Verify the Nexus service and scope before writes. T1 can reset on reconnect.
+A scratch session ID alone cannot receive mail. Check for a bound identity
+with `mcp__nexus__tuple_subscriptions` before expecting a reply. Read the
+mailbox skill for two-way communication. Use only authorized destinations for messages,
+persistent notes and model calls.
+
+# Debug Request
+
+Run `nx command-context debug` to gather context.
+
+## Issue
+
+the user's arguments
+
+### Project Context
+
+Gather project context using MCP tools:
+- Use **memory_get** tool: project="{project}", title="" to list T2 memory entries
+- Use **scratch** tool: action="list" to list T1 scratch entries
+
+## Action
+
+Dispatch the **debugger** agent (Agent tool, `subagent_type: conexus:debugger`) with the following relay. Fill in dynamic fields from the context above:
+
+```markdown
+## Relay: debugger
+
+**Task**: Investigate failure using hypothesis-driven debugging
+**Bead**: [fill from the active bead or tracking id above, or 'none'; where the project has a `.beads/` directory, create a bug bead first]
+
+### Input Artifacts
+- Files: [fill from relevant source and test files]
+
+### Context
+- Error message: [fill from test output above]
+- Stack trace: [fill key frames from test output]
+- Failed attempts: [fill what was already tried, or 'first attempt']
+
+### Deliverable
+Root cause analysis with hypothesis chain, supporting evidence, proposed fix, and regression test recommendation.
+
+### Quality Criteria
+- [ ] Root cause definitively identified with evidence
+- [ ] Hypothesis chain documented (explored and eliminated alternatives)
+- [ ] Fix addresses root cause (not symptoms)
+- [ ] Regression test recommended to prevent recurrence
+```
+
+For full relay structure and optional fields, see [RELAY_TEMPLATE.md](${PLUGIN_ROOT}/resources/agent-shared/RELAY_TEMPLATE.md).

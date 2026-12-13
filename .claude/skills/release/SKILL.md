@@ -408,6 +408,7 @@ uv-lock-version-matches-pyproject test.
 - `.claude-plugin/marketplace.json`: **`plugins[].source.ref` for every plugin the file lists** — must be `"vX.Y.Z"` (the tag form). Easy to forget. This is what decouples installed users from main HEAD: plugin installs follow the pinned tag, not whatever main currently is. **CRITICAL: nexus-mkj6u 2026-05-23**
 - `uv.lock`: `version` — pinned exact versions the release publishes from
 - every plugin's own `<plugin>/.claude-plugin/plugin.json`: `version` (today `conexus/.claude-plugin/plugin.json`, `sn/.claude-plugin/plugin.json`, `tool-spill/.claude-plugin/plugin.json` **and** `prose-edit/.claude-plugin/plugin.json`; the directories are `tool-spill/` and `prose-edit/`, the plugins `conexus-tool-spill` and `conexus-prose-edit`; bump each file the marketplace lists; `test_every_plugins_own_plugin_json_version_matches_pyproject` loops over all of them, so a plugin added there is covered with no test edit)
+- After the version and Claude pins agree, run `uv run python scripts/build_codex_plugins.py`. This renders `.agents/plugins/marketplace.json` and the three `codex/` packages. Stage those paths and run `uv run python tests/e2e/dual_host_delivery.py` with both CLIs installed. See [dual-host delivery](../../../docs/agents/plugin-release-channel.md).
 - `conexus/PENDING_RELEASE.md`: **empty the pending list.** Not a version field (nothing here equals `X.Y.Z`) — a drift LEDGER. Advancing `source.ref` is exactly what makes those plugin changes live, so the ledger's entries stop being pending at this step. `tests/test_plugin_release_drift_ledger.py` FAILS on a stale entry, so a forgotten clear blocks the release rather than rotting silently. The list you are deleting is also the honest "what becomes active in this release" note for the CHANGELOG (nexus-mk3tw / the 2026-07-25 inert-guard incident: three guards were merged, closed as "mechanized", and protecting nothing because the pin had not moved).
 
 Optional but recommended: also bump `plugins[].source.sha` to the 40-char SHA of the release commit, for protection against tag force-push. Add post-commit (Step 8a, see below).
@@ -863,7 +864,7 @@ git merge origin/main   # resolve: changelogs = union (fold main's released
 # CI's mcpb-manifest-version parity check.
 git add pyproject.toml uv.lock CHANGELOG.md conexus/CHANGELOG.md \
         mcpb/pyproject.toml mcpb/manifest.json \
-        .claude-plugin/marketplace.json \
+        .claude-plugin/marketplace.json .agents/plugins/marketplace.json codex/conexus codex/sn codex/conexus-prose-edit \
         conexus/.claude-plugin/plugin.json \
         sn/.claude-plugin/plugin.json \
         tool-spill/.claude-plugin/plugin.json \

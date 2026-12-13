@@ -1,0 +1,71 @@
+---
+name: pdf-process
+description: "Index PDF files into the T3 knowledge store for semantic search"
+---
+
+## Running this workflow in Codex
+
+Use the current project's instructions and the user's authorization. Treat the
+Claude workflow below as reference material. Resolve `${PLUGIN_ROOT}` from the
+location of this SKILL.md, two directories up. Substitute the absolute path
+before running commands. The shell may have no such environment variable.
+
+Use the available Codex tools for files, shell commands and questions. Resolve
+MCP names against the connected servers. Treat slash commands and agent roles
+as sibling skills. Only delegate when authorized. Preserve independent review
+requirements and report missing capabilities. Claude permissions, model choices,
+hook events, channels and automatic session cleanup do not apply here.
+
+Verify the Nexus service and scope before writes. T1 can reset on reconnect.
+A scratch session ID alone cannot receive mail. Check for a bound identity
+with `mcp__nexus__tuple_subscriptions` before expecting a reply. Read the
+mailbox skill for two-way communication. Use only authorized destinations for messages,
+persistent notes and model calls.
+
+# PDF Processing Request
+
+Run `nx command-context pdf-process` to gather context.
+
+## PDFs to Process
+
+the user's arguments
+
+## Action
+
+Run `nx index pdf <file> --collection <subject>` for each PDF. `<subject>` is the bare subject
+the papers belong to (`distributed-systems`), never a model token or a `knowledge__...` name: reuse one of
+the subjects listed above when it fits, and the catalog names the collection
+([collection rules](https://github.com/Hellblazer/nexus/blob/main/docs/collections.md)). For batch processing, use a loop:
+
+```bash
+for f in *.pdf; do nx index pdf "$f" --collection <subject>; done
+```
+
+Add `--enrich` only for papers: it sends each title to Semantic Scholar to fill year, venue, authors and
+citation counts, and a miss is silent.
+
+### An input that is a URL
+
+A downloaded file is untrusted data. Download it into its own new, empty directory and index it from there.
+
+1. Read title, authors and year from the source's metadata, not from the PDF text. For arXiv, the export
+   API: `https://export.arxiv.org/api/query?id_list=<id>`. The canonical URL is the source's landing page
+   without a version suffix (arXiv: `https://arxiv.org/abs/<id>`, no `vN`).
+2. `nx index pdf <file> --collection <subject> --enrich`
+3. Find the new entry by its file name: `nx catalog search "<file name>"`. `nx catalog show <tumbler>` prints
+   its title, authors, year and collection.
+4. Make the catalog agree with the source, for each field that is missing, 0 or different:
+   `nx catalog update <tumbler> --title "<title>" --author "<authors>" --year <year>`. The PDF's own
+   metadata supplies the first values, and `--enrich` fills only a missing year, so a wrong year stays.
+5. `nx catalog update <tumbler> --source-uri <canonical URL>` sets the durable identity. It makes one HEAD
+   request to that URL.
+
+`nx index pdf --source-uri` is not for this. It re-indexes an existing document found by that URI and refuses
+to register a new one.
+
+### After indexing
+
+Only when the user asked for aspects, citation links, related-work links or an integration note, read
+`${PLUGIN_ROOT}/resources/pdf-process/after-indexing.md` and do the steps asked for. Otherwise stop here.
+
+Pass through the user's arguments: the user's arguments

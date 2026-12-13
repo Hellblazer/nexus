@@ -1,0 +1,68 @@
+---
+name: research
+description: "Research topic using deep-research-synthesizer agent"
+---
+
+## Running this workflow in Codex
+
+Use the current project's instructions and the user's authorization. Treat the
+Claude workflow below as reference material. Resolve `${PLUGIN_ROOT}` from the
+location of this SKILL.md, two directories up. Substitute the absolute path
+before running commands. The shell may have no such environment variable.
+
+Use the available Codex tools for files, shell commands and questions. Resolve
+MCP names against the connected servers. Treat slash commands and agent roles
+as sibling skills. Only delegate when authorized. Preserve independent review
+requirements and report missing capabilities. Claude permissions, model choices,
+hook events, channels and automatic session cleanup do not apply here.
+
+Verify the Nexus service and scope before writes. T1 can reset on reconnect.
+A scratch session ID alone cannot receive mail. Check for a bound identity
+with `mcp__nexus__tuple_subscriptions` before expecting a reply. Read the
+mailbox skill for two-way communication. Use only authorized destinations for messages,
+persistent notes and model calls.
+
+# Research Request
+
+Run `nx command-context research` to gather context.
+
+### Project Context
+
+Gather project context using MCP tools:
+- Use **memory_get** tool: project="{project}", title="" to list T2 memory entries
+- Use **scratch** tool: action="list" to list T1 scratch entries
+
+## Research Topic
+
+the user's arguments
+
+## Action
+
+Invoke the **research-synthesis** skill with the following relay. Fill in dynamic fields from the context above:
+
+```markdown
+## Relay: deep-research-synthesizer
+
+**Task**: Research "the user's arguments" across all available sources
+**Bead**: [fill from active bead above or 'none']
+
+### Input Artifacts
+- Files: [fill from relevant code if applicable, or 'none']
+
+### Research Question
+the user's arguments
+
+### Deliverable
+Comprehensive research synthesis that integrates findings from nx store, web, and codebase. Includes executive summary, detailed findings with source citations, contradiction resolution, and prioritized actionable recommendations.
+
+### Quality Criteria
+- [ ] All available sources consulted (nx store, web, codebase)
+- [ ] Findings synthesized into coherent narrative (not just listed)
+- [ ] Contradictions between sources identified and resolved
+- [ ] Actionable recommendations provided with confidence levels
+- [ ] All claims cite their source
+
+**IMPORTANT**: After research completes, call `mcp__nexus__store_put` to persist findings to nx store (a direct call, no agent spawn).
+```
+
+For full relay structure and optional fields, see [RELAY_TEMPLATE.md](${PLUGIN_ROOT}/resources/agent-shared/RELAY_TEMPLATE.md).

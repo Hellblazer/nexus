@@ -1,0 +1,42 @@
+---
+name: nx-preflight
+description: "Check that all conexus plugin dependencies are correctly installed and configured"
+---
+
+## Running this workflow in Codex
+
+Use the current project's instructions and the user's authorization. Treat the
+Claude workflow below as reference material. Resolve `${PLUGIN_ROOT}` from the
+location of this SKILL.md, two directories up. Substitute the absolute path
+before running commands. The shell may have no such environment variable.
+
+Use the available Codex tools for files, shell commands and questions. Resolve
+MCP names against the connected servers. Treat slash commands and agent roles
+as sibling skills. Only delegate when authorized. Preserve independent review
+requirements and report missing capabilities. Claude permissions, model choices,
+hook events, channels and automatic session cleanup do not apply here.
+
+Verify the Nexus service and scope before writes. T1 can reset on reconnect.
+A scratch session ID alone cannot receive mail. Check for a bound identity
+with `mcp__nexus__tuple_subscriptions` before expecting a reply. Read the
+mailbox skill for two-way communication. Use only authorized destinations for messages,
+persistent notes and model calls.
+
+Run `nx command-context nx-preflight` to gather context.
+
+## Summary
+
+The preflight output above is the command's own gathered data when the `!` preamble ran; if it is missing or empty, run `nx command-context nx-preflight` via the Bash tool rather than proceeding on nothing. From it, produce a summary table:
+
+| Dependency | Status | Action needed |
+|-----------|--------|---------------|
+| nx CLI | — | — |
+| nx doctor | — | — |
+| bd (beads) | — | — |
+| uv | — | — |
+| CLAUDE.md | — | — |
+
+Fill in each row from the check results above. Use "PASS", "FAIL", or "WARN" for Status; a check the output prints as "SKIP" (nx doctor outlasting its bound, nx not installed) is a "WARN", and its Action needed says what the line says. Leave Action needed blank for passing checks; for failures/warnings, provide the install command or link.
+
+If all checks pass: print "conexus plugin is ready"
+If any check fails: print "Fix the above before using nx agents"

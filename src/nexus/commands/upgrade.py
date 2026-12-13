@@ -1233,13 +1233,19 @@ def _converge_plugins(*, dry_run: bool) -> None:
     """Bring a behind conexus/sn plugin to the marketplace's pinned version
     (nexus-2uwag; contract in :mod:`nexus.plugin_lockstep`). Best-effort:
     a failure is printed with the manual command and never raised."""
-    from nexus.plugin_lockstep import converge_plugins, render  # noqa: PLC0415 — deferred, CLI cold start
+    from nexus.plugin_lockstep import converge_codex, converge_plugins, render  # noqa: PLC0415 — deferred, CLI cold start
 
     try:
         render(converge_plugins(dry_run=dry_run), click.echo)
     except Exception:  # noqa: BLE001 — advisory step; the data convergence above already happened
         _log.warning("plugin_lockstep_error", exc_info=True)
         click.echo("Plugin lockstep: could not check the installed plugins; run /plugin update in Claude Code")
+    try:
+        if notice := converge_codex(dry_run=dry_run):
+            click.echo(notice)
+    except Exception:  # noqa: BLE001 — an unreadable Codex profile cannot block CLI or Claude upgrades
+        _log.warning("codex_plugin_lockstep_error", exc_info=True)
+        click.echo("Unable to check Codex plugins. Check the Nexus marketplace in Codex.")
     # nexus-qocnk: nx upgrade is the path for old installs, exactly where a
     # retired nx plugin (with its own live hooks) is likeliest to remain.
     try:

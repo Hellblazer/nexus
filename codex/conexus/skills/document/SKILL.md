@@ -1,0 +1,89 @@
+---
+name: document
+description: "Use when authoring or auditing documentation against existing coverage — tries the document plan library first (search prose/code → documentation-for traversal → compare), inline-plans on a miss."
+---
+
+## Running this workflow in Codex
+
+Use the current project's instructions and the user's authorization. Treat the
+Claude workflow below as reference material. Resolve `${PLUGIN_ROOT}` from the
+location of this SKILL.md, two directories up. Substitute the absolute path
+before running commands. The shell may have no such environment variable.
+
+Use the available Codex tools for files, shell commands and questions. Resolve
+MCP names against the connected servers. Treat slash commands and agent roles
+as sibling skills. Only delegate when authorized. Preserve independent review
+requirements and report missing capabilities. Claude permissions, model choices,
+hook events, channels and automatic session cleanup do not apply here.
+
+Verify the Nexus service and scope before writes. T1 can reset on reconnect.
+A scratch session ID alone cannot receive mail. Check for a bound identity
+with `mcp__nexus__tuple_subscriptions` before expecting a reply. Read the
+mailbox skill for two-way communication. Use only authorized destinations for messages,
+persistent notes and model calls.
+
+**Tier-aware discipline** — before starting, check T3 (`search`), T2 (`memory_search`), and T1 (`scratch` search) widest to narrowest so you don't duplicate work already done; check `answer_plan_search` for a saved retrieval plan (never an implementation plan) before a multi-source search. Before returning, write findings back at the tier matching their audience (`scratch` for siblings this session, `memory_put` for this project, `store_put` for permanent cross-project knowledge). Full checklist: [${PLUGIN_ROOT}/resources/tier-discipline.md](../../resources/tier-discipline.md) (shared across every skill that prescribes it).
+
+# document
+
+**Call `nx_answer` for documentation-coverage questions that need the
+cross-reference traversal** (docs linking to code, code linking to
+RDRs) to surface gaps. A single "where is X documented" lookup is a
+`search` call — see "When direct `search` is fine" below.
+
+## The call
+
+```
+mcp__nexus__nx_answer(
+    question=<caller's phrasing>,
+    dimensions={"verb": "document"},
+    context=<area + limit — as JSON string if needed>,
+)
+```
+
+One tool call. `nx_answer` handles match → run → record. Operator chains
+inside plans bundle into a single `claude -p` subprocess — substantially
+faster than per-step isolation (the document plan ends in a `compare`).
+Plan-miss falls through to an inline `claude -p` planner.
+
+## Required bindings
+
+- `area` — the subject area being documented or audited for
+  doc-coverage gaps.
+
+## Optional bindings
+
+- `limit` — per-corpus result cap (`default_bindings` → 10).
+
+## Typical intent shapes
+
+- "audit doc coverage for the taxonomy pipeline"
+- "what existing RDRs should I cite when documenting X?"
+- "find doc-coverage gaps in the auth module"
+
+## When direct `search` is fine
+
+A simple "where is X documented" lookup — one corpus, one keyword
+query — is fine via `mcp__nexus__search`. This skill earns
+its cost when the question requires a cites-graph walk (finding
+undocumented areas) or multi-corpus alignment (code + docs coverage
+comparison).
+
+## Anti-patterns (do not do any of these)
+
+- **Calling `search` directly for a coverage-gap question.** Coverage
+  questions need the cites-graph traversal (docs linking to code,
+  code linking to RDRs). `search` returns top-K chunks; it doesn't
+  walk the graph. For coverage, you need `nx_answer`.
+- **Calling `plan_match` directly instead of `nx_answer`.** You lose
+  the record step, the miss-path inline-planner fallback, and the
+  use_count telemetry on the matched plan.
+- **Using `document` for new writing.** The plan surveys existing
+  coverage and flags gaps; actually authoring new prose belongs to
+  the user + the caller's downstream tool.
+- **Confusing with `research`.** `research` walks from a concept
+  to implementing modules (design-first); `document` walks from
+  an area to its documentation coverage (coverage-first). Different
+  traversal purposes.
+
+See `/conexus:plan-first` and the plan authoring guide (https://github.com/Hellblazer/nexus/blob/main/docs/plan-authoring-guide.md).

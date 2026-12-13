@@ -1,0 +1,98 @@
+---
+name: decision-drift-review
+description: "Use when critiquing a change set against decision history to check it hasn't drifted from what an RDR decided — not for routine code review, that's the `code-review-expert` agent."
+---
+
+## Running this workflow in Codex
+
+Use the current project's instructions and the user's authorization. Treat the
+Claude workflow below as reference material. Resolve `${PLUGIN_ROOT}` from the
+location of this SKILL.md, two directories up. Substitute the absolute path
+before running commands. The shell may have no such environment variable.
+
+Use the available Codex tools for files, shell commands and questions. Resolve
+MCP names against the connected servers. Treat slash commands and agent roles
+as sibling skills. Only delegate when authorized. Preserve independent review
+requirements and report missing capabilities. Claude permissions, model choices,
+hook events, channels and automatic session cleanup do not apply here.
+
+Verify the Nexus service and scope before writes. T1 can reset on reconnect.
+A scratch session ID alone cannot receive mail. Check for a bound identity
+with `mcp__nexus__tuple_subscriptions` before expecting a reply. Read the
+mailbox skill for two-way communication. Use only authorized destinations for messages,
+persistent notes and model calls.
+
+# decision-drift-review
+
+**Call `nx_answer` when a review must align multiple RDRs against a
+change set** (decision-evolution traversal + extract → compare). A
+single "where does RDR-NNN state X" lookup is a `search` call — see
+"When direct `search` is fine" below.
+
+## The call
+
+```
+mcp__nexus__nx_answer(
+    question=<caller's phrasing>,
+    dimensions={"verb": "review"},
+    context=<the change set (files, branch or diff summary) + depth, as JSON string if needed>,
+)
+```
+
+One tool call. `nx_answer` handles match → run → record. Operator chains
+inside review plans (extract → compare) bundle into a single `claude -p`
+subprocess. Plan-miss falls through to an inline `claude -p` planner; on
+total miss the tool returns an error string the caller can show to the
+user.
+
+## Required bindings
+
+- `change_set` — what is being reviewed, as free text (the changed
+  files, the branch, or the question about them). The plan searches on
+  it. `nx_answer` fills it from the question when you do not bind it
+  yourself (pass `bindings={"change_set": "..."}` to set it).
+
+## Optional bindings
+
+- `depth` — traversal depth for decision-evolution walk
+  (`default_bindings` → 1).
+
+## Specialisation hook
+
+For security-reviews, additionally pin `dimensions={domain:
+"security"}`; the loader will prefer the `strategy:security` variant
+when it exists, falling back to `strategy:default` otherwise.
+
+## Typical intent shapes
+
+- "review this change set for X"
+- "did the auth middleware refactor drift from the auth RDR?"
+- "critique the new taxonomy assignment logic"
+
+## When direct `search` is fine
+
+If you just need to find the RDR or chunk that defines something — e.g.
+"show me where the auth RDR states the middleware contract" —
+`mcp__nexus__search` against `rdr__<owner>__<embedding_model>__v1`
+(or the bare `rdr` prefix, which expands to all matching collections)
+is the right tool.
+This skill earns its cost when the review has to *align* multiple
+RDRs against a change set and extract drift claims.
+
+## Anti-patterns (do not do any of these)
+
+- **Calling `search` directly when the review requires aligning
+  multiple RDRs against a change.** You see current chunks, not the
+  decision-evolution traversal. If the critique needs drift analysis
+  across decision history, you need `nx_answer`.
+- **Calling `plan_match` directly instead of `nx_answer`.** You lose
+  the record step, the inline-planner fallback, and use_count telemetry.
+- **Running `review` with a vague change set.** `change_set` is free
+  text that `nx_answer` takes from the question, so a bare "review
+  this" searches on that phrase and returns noise. Name the files or
+  the change in the question.
+- **Using `review` for bug triage.** That's the `debugger` agent; the two
+  verbs differ on what drives the walk (`review` starts from a
+  diff, `debug` starts from a failing path).
+
+See `/conexus:plan-first` and the plan authoring guide (https://github.com/Hellblazer/nexus/blob/main/docs/plan-authoring-guide.md).

@@ -37,7 +37,7 @@ list. Sam is the escalation for every area.
 | --- | --- |
 | `engine` | the Java engine under `service/`, its migrations, the wire contract, the native build |
 | `client` | `src/nexus`: the CLI, MCP servers, stores and clients |
-| `plugin` | `conexus/`, `sn/`, `prose-edit/`, `tool-spill/`, `mcpb/`: skills, agents, hooks, plugin text |
+| `plugin` | `conexus/`, `sn/`, `prose-edit/`, `tool-spill/`, `codex/`, `.agents/plugins/`, `mcpb/`: skills, agents, hooks, plugin text |
 | `release` | the release process, release gates and bookkeeping, the push script |
 | `ci` | workflows, runners, CI wiring and the vacuity floors on CI jobs |
 | `test-harness` | the test suite's own machinery: fixtures, e2e harnesses, isolation |

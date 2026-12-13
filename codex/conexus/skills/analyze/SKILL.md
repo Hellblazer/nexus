@@ -1,0 +1,90 @@
+---
+name: analyze
+description: "Use when synthesising across prose and code corpora or ranking candidates by a criterion — tries the analyze plan library first (search → reference-chain traversal → rank → generate), inline-plans on a miss."
+---
+
+## Running this workflow in Codex
+
+Use the current project's instructions and the user's authorization. Treat the
+Claude workflow below as reference material. Resolve `${PLUGIN_ROOT}` from the
+location of this SKILL.md, two directories up. Substitute the absolute path
+before running commands. The shell may have no such environment variable.
+
+Use the available Codex tools for files, shell commands and questions. Resolve
+MCP names against the connected servers. Treat slash commands and agent roles
+as sibling skills. Only delegate when authorized. Preserve independent review
+requirements and report missing capabilities. Claude permissions, model choices,
+hook events, channels and automatic session cleanup do not apply here.
+
+Verify the Nexus service and scope before writes. T1 can reset on reconnect.
+A scratch session ID alone cannot receive mail. Check for a bound identity
+with `mcp__nexus__tuple_subscriptions` before expecting a reply. Read the
+mailbox skill for two-way communication. Use only authorized destinations for messages,
+persistent notes and model calls.
+
+**Tier-aware discipline** — before starting, check T3 (`search`), T2 (`memory_search`), and T1 (`scratch` search) widest to narrowest so you don't duplicate work already done; check `answer_plan_search` for a saved retrieval plan (never an implementation plan) before a multi-source search. Before returning, write findings back at the tier matching their audience (`scratch` for siblings this session, `memory_put` for this project, `store_put` for permanent cross-project knowledge). Full checklist: [${PLUGIN_ROOT}/resources/tier-discipline.md](../../resources/tier-discipline.md) (shared across every skill that prescribes it).
+
+# analyze
+
+**Call `nx_answer` for cross-corpus synthesis or ranking that must be
+reduced from many documents** — the search → extract → rank → generate
+composition the analyze plans provide. A single-corpus lookup is a
+`search` call — see "When direct `search` is fine" below. This is the
+one verb where bundling gives the biggest wins:
+a 3-op chain collapses from ~45s of per-step spawns to ~15s in a single
+`claude -p` call.
+
+## The call
+
+```
+mcp__nexus__nx_answer(
+    question=<caller's phrasing>,
+    dimensions={"verb": "analyze"},
+    context=<area, criterion, limit — as JSON string if needed>,
+)
+```
+
+One tool call. `nx_answer` handles match → run → record, including the
+operator-bundle optimization. Plan-miss falls through to an inline
+`claude -p` planner.
+
+## Required bindings
+
+- `area` — the subject area being analysed.
+- `criterion` — the axis used to rank candidates (e.g. "recency",
+  "citation count", "coverage breadth").
+
+## Optional bindings
+
+- `limit` — per-corpus result cap (`default_bindings` → 12).
+
+## Typical intent shapes
+
+- "compare how X is handled across ml-systems and networking"
+- "survey approaches to Y"
+- "rank options for Z by cost"
+
+## When direct `search` is fine
+
+If the question is a single-corpus lookup — e.g. "find the chunks that
+mention algorithm X" — use `mcp__nexus__search`. Analyze
+earns its latency cost when the question requires multi-corpus
+alignment, ranking by a semantic criterion, or structured extraction
+before synthesis.
+
+## Anti-patterns (do not do any of these)
+
+- **Calling `search` directly for a cross-corpus synthesis question.**
+  You get top-K chunks with no composition, no cross-corpus alignment,
+  no ranking. If the question requires ranking or comparing across
+  multiple collections, you need `nx_answer`'s full DAG.
+- **Calling `plan_match` directly instead of `nx_answer`.** You lose
+  the record step, the inline-planner fallback, and use_count telemetry.
+- **Using `analyze` when `research` would suffice.** `research` is
+  single-concept; `analyze` implies cross-corpus / cross-approach
+  synthesis. If the caller only wants to understand one thing, use
+  `/conexus:research-synthesis`.
+- **Using bare `criterion`.** "important" is not a criterion; pick
+  an axis the ranker can actually sort by.
+
+See `/conexus:plan-first` and the plan authoring guide (https://github.com/Hellblazer/nexus/blob/main/docs/plan-authoring-guide.md).
