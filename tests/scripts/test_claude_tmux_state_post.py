@@ -310,6 +310,16 @@ def test_clear_carries_state_pane_name_and_600(rig: Rig) -> None:
     assert argv[2] == "0"
 
 
+@pytest.mark.parametrize("reason", ["clear", "resume", "logout", "prompt_input_exit", "other"])
+def test_session_end_posts_the_clear_for_every_reason(rig: Rig, reason: str) -> None:
+    """SessionEnd also fires on /clear and /resume while the pane lives on. The row clears then, as the tmux dot does,
+    and the next state change posts it again: the arm does not read the reason (RDR-265, Clear is a value)."""
+    rig.put("@cc_state", "waiting")
+    rig.run("clear", json.dumps({"hook_event_name": "SessionEnd", "reason": reason}))
+    argv = rig.wait_records(1)[0]["argv"]
+    assert argv[0] == "clear" and argv[5] == SESSION and argv[6:] == ["600"]
+
+
 def test_a_post_remembers_the_name_on_the_pane(rig: Rig) -> None:
     _bg(rig)
     rig.wait_records(1)

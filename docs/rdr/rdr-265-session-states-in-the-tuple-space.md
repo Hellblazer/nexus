@@ -104,7 +104,7 @@ and RDR-211 (the board templates).
 | RDR-205 (closed), Linda tuple space over Postgres | Origin of the rule this RDR meets | It shipped the tuple space with named consumers only, and said a consumer not named there "needs its own RDR". This RDR is that RDR for one consumer, the midnite panel. It adds one literal template, one admission rule, and one template-scoped rule: a replace restarts the row clock, and only this template sets that. |
 | RDR-211 (closed), board, queue and lock templates | Precedent and the rejected interim | It created `board/<topic>`, which labrun offered as the stopgap. This RDR does not use it: each post adds a row, so a busy topic reaches its cap, and the reader must dedupe (Alternative 1). |
 | RDR-220 (closed), CI status to the tuple space | Precedent | Its `board/ci/<topic>` template and its token confined to one template show the shape this RDR uses for a write path that only a narrow token may reach (265-research-9). |
-| RDR-264 (accepted 2026-12-06; on branch `docs/rdr-board-notices`, not yet on develop when this was written), board write notices | Shares the board-read widening | RDR-264 widens the `board-read` admission to `rd` and `wait` on two notice subspaces. This RDR adds `session/state` to the admission rule that RDR-264 Step 5 states for its two subspaces (RDR-264 hard-codes them and has no table, 265-research-43), and lands after it (Read admission). RDR-264 posts notices on memory writes. This RDR posts nothing from the engine. |
+| RDR-264 (accepted 2026-12-06; its engine half shipped in engine-service-v0.1.209), board write notices | Shares the board-read widening | RDR-264 widens the `board-read` admission to `rd` and `wait` on two notice subspaces. This RDR adds `session/state` to the admission rule that RDR-264 Step 5 states for its two subspaces (RDR-264 hard-codes them and has no table, 265-research-43), and lands after it (Read admission). RDR-264 posts notices on memory writes. This RDR posts nothing from the engine. |
 | RDR-209 (closed), heat-based graduation | Constraint | Memory reads and writes carry heat. Session states are not memory, so this RDR keeps them out of the memory tier and its heat accounting (Alternative 2). |
 | nexus-kp0xx (bead, closed; on develop as engine commit `1de72d4a2d`) | Prerequisite | It adds the `board-read` scope this RDR widens. Its `BoardReadGuard` and the check in `AuthFilter` are the place the new rule goes. |
 
@@ -136,7 +136,7 @@ tag and the live-only session set matches tmux (labrun design, T2).
 
 ### Technical Environment
 
-- The state script is a POSIX shell script of 243 lines. It writes tmux pane
+- The state script is a POSIX shell script of 243 lines (at 6637b37d45, before this RDR; the line anchors in Technical Design are of that commit). It writes tmux pane
   options (`@cc_state`, `@cc_since`, `@cc_seen`, `@cc_bg`, `@cc_jobs`,
   `@cc_cmd`) and an OSC 7501 terminal report. It makes no network call
   (265-research-2).
@@ -222,7 +222,8 @@ entries 22 to 86 are items 22 to 86 below.
     bare `setsid` would fail silently.
 19. No `pane-died` hook exists in `~/.tmux.conf` (verified), so no dead-pane
     clear is posted today. `scripts/claude-restart-sessions` exists and is the
-    Phase 2 candidate.
+    Phase 2 candidate. (At close the dead-pane clear was built as a sweep in
+    the state hook, not as a `pane-died` hook; see Dead sessions.)
 20. The threads entry is titled with the session name (documented, CLAUDE.md,
     Cross-session board). The reader joins on that title.
 21. The labrun_79e consumer answers (documented, labrun_79e mail 2026-12-06):
@@ -340,7 +341,8 @@ the repository's.
   (perl `POSIX::setsid`, then `exec`) survives the hook's group kill. A
   `nohup ... &` child does not. The hook uses the setsid form. The spike
   simulated a group kill; how the harness kills a hook was not read. The
-  return time of the hook is not yet measured, and Phase 2 Step 4 measures it.
+  hook's return time was measured in Phase 2 Step 4: 86 ms before the post and
+  118 ms after, median of 15 (Performance Expectations).
   Not tested on Linux. If the setsid form fails on a host, the post moves to a
   long-lived helper process, which this RDR does not design.
 - A2: The state hook is registered in the user's settings on Sam's laptop
@@ -441,7 +443,7 @@ it is looked up before any parameterised template (265-research-14).
 
 #### The write
 
-The hook posts only on a change, at four sites. Each site posts after its block has set `since` and `seen`, so the post carries both as they now stand: the bg branch after line 136 (state `working`, since now, seen unset), the agentdone branch after line 171 (state `waiting`, seen unset), the final block after line 224 (inside the change block, after the focused-pane test that sets `seen`, before the block's closing `fi` at line 225), and the clear branch after line 238 (state `clear`, seen unset). The guards already limit the posts to changes: the bg branch runs only when the state is not `working` (line 133), the agentdone branch only from `held` (line 168), and the final block only inside the change test (line 215). The clear branch has no change guard. That `SessionEnd` fires once per session is inferred, not read (265-research-67). Each post passes its state, `since`, `seen`, the pane id, the post counter and the session name to the helper; the clear post also passes `600`, the ttl it needs. The shell reads the name at this point; for every post but the clear, the Claude process is alive and its registry file is there (Technical Design, the helper paragraphs below). Besides the counter `@cc_post`, which the shell increments at every spawn, the seen arm included, and passes to the helper (the clear branch does not unset it), a post sets `@cc_name` and `@cc_pid` to the name it used and the Claude pid it found it under; only the clear branch reads them, and it unsets them. The post keeps no posted marker. A post the helper cannot land is retried by the helper (see the helper paragraph), and a later event does not repost it, because no event reads a marker. The focus hook is the one post with no state change behind it (see "seen is Phase 2").
+The hook posts only on a change, at four sites (line numbers in this section are of the script at 6637b37d45, before this RDR's changes; the dead-session sweep added at close posts from a fifth path, Dead sessions). Each site posts after its block has set `since` and `seen`, so the post carries both as they now stand: the bg branch after line 136 (state `working`, since now, seen unset), the agentdone branch after line 171 (state `waiting`, seen unset), the final block after line 224 (inside the change block, after the focused-pane test that sets `seen`, before the block's closing `fi` at line 225), and the clear branch after line 238 (state `clear`, seen unset). The guards already limit the posts to changes: the bg branch runs only when the state is not `working` (line 133), the agentdone branch only from `held` (line 168), and the final block only inside the change test (line 215). The clear branch has no change guard. `SessionEnd` is not once per session: it also fires on `/clear` and `/resume`, with `reason` `clear` or `resume`, while the Claude process and its pane live on (Claude Code's hook reference lists the reasons `clear`, `resume`, `logout`, `prompt_input_exit` and `other`; read at close, correcting 265-research-67). The clear arm does not read the reason, so the row clears then, as the tmux dot does, and the session's next state change posts it again; `test_session_end_posts_the_clear_for_every_reason` pins that. Each post passes its state, `since`, `seen`, the pane id, the post counter and the session name to the helper; the clear post also passes `600`, the ttl it needs. The shell reads the name at this point; for every post but the clear, the Claude process is alive and its registry file is there (Technical Design, the helper paragraphs below). Besides the counter `@cc_post`, which the shell increments at every spawn, the seen arm included, and passes to the helper (the clear branch does not unset it), a post sets `@cc_name` and `@cc_pid` to the name it used and the Claude pid it found it under; only the clear branch reads them, and it unsets them. The post keeps no posted marker. A post the helper cannot land is retried by the helper (see the helper paragraph), and a later event does not repost it, because no event reads a marker. The focus hook is the one post with no state change behind it (see "seen is Phase 2").
 
 The script writes `@cc_state` at three sites (265-research-34): the bg branch
 (line 134), the agentdone branch (line 169) and the final block (line 212). The
@@ -489,7 +491,7 @@ helper_path() {
 }
 ```
 
-The helper that runs is the copy in the checkout the link names, so a change to the helper reaches a session only after that checkout is updated (265-research-51). The helper is stdlib only, and its first statement after the docstring is `from __future__ import annotations`, as `_interpreter.py:76` and `mailbox_drain.py:76` have (265-research-85). That statement defers annotations but does not change what the parser accepts, so the file uses no 3.10+ syntax before the re-exec (inferred, not run under 3.9). It imports `_interpreter` and `_endpoint_resolve`, both stdlib-only, and reads the opt-in through `_audience` (265-research-53, 265-research-54, 265-research-56, 265-research-79). Next its statements drop `SSLKEYLOGFILE` and `OPENSSL_CONF` as `mailbox_drain.py` does (lines 80-87, 265-research-63). The ec37o test reads only the scripts `hooks.json` launches, so Step 5 tests this drop on the helper itself. Then the helper inserts its own directory on `sys.path` and calls `_interpreter.reexec_if_needed()` (lines 108-115, 265-research-53). After the re-exec it reads the opt-in and exits 0 when the setting is off. It does not rely on `configure_hook_logging()` (`_hook_logging.py` line 62), which writes `hook.log` only when `nexus` imports, nor on stderr, which the detach discards (265-research-70). It appends one line per failed post to `~/.config/nexus/logs/session_state_post.log`, the nexus log directory `src/nexus/logging_setup.py:104-109` and `:294-295` define when `NEXUS_CONFIG_DIR` is unset (265-research-84). It does not read `NEXUS_CONFIG_DIR`, since a repository's settings env can set it; the home directory comes from the account, as `_audience.py`'s account home does. It creates the directory if missing. The helper does not read `NEXUS_CONFIG_DIR`: a repository's settings env can set it, and the header of `_audience.py` keeps environment variables out of the account home for that reason, so the helper writes to the account home's `~/.config/nexus/logs/session_state_post.log` and never to a path an environment variable chose (author decision).
+The helper that runs is the copy in the checkout the link names, so a change to the helper reaches a session only after that checkout is updated (265-research-51). The helper is stdlib only, and its first statement after the docstring is `from __future__ import annotations`, as `_interpreter.py:76` and `mailbox_drain.py:76` have (265-research-85). That statement defers annotations but does not change what the parser accepts, so the file uses no 3.10+ syntax before the re-exec (inferred, not run under 3.9). It imports `_interpreter` and `_endpoint_resolve`, both stdlib-only, and reads the opt-in through `_audience` (265-research-53, 265-research-54, 265-research-56, 265-research-79). Next its statements drop `SSLKEYLOGFILE` and `OPENSSL_CONF` as `mailbox_drain.py` does (lines 80-87, 265-research-63). The ec37o test reads only the scripts `hooks.json` launches, so Step 5 tests this drop on the helper itself. Then the helper inserts its own directory on `sys.path` and calls `_interpreter.reexec_if_needed()` (lines 108-115, 265-research-53). After the re-exec it reads the opt-in and exits 0 when the setting is off. It does not rely on `configure_hook_logging()` (`_hook_logging.py` line 62), which writes `hook.log` only when `nexus` imports, nor on stderr, which the detach discards (265-research-70). It appends one line per failed post to `~/.config/nexus/logs/session_state_post.log`, the nexus log directory `src/nexus/logging_setup.py:104-109` and `:294-295` define when `NEXUS_CONFIG_DIR` is unset (265-research-84). It creates the directory if missing. The helper does not read `NEXUS_CONFIG_DIR` for the log path: a repository's settings env can set it, and the header of `_audience.py` keeps environment variables out of the account home for that reason, so the helper writes to the account home's `~/.config/nexus/logs/session_state_post.log` and never to a path an environment variable chose (author decision).
 
 It resolves the endpoint and the credential as the telemetry senders do, not as `mailbox_drain.py`'s `_resolve_endpoint` does (Sam 2026-12-10, ask rdr265-endpoint-trust option 1): `_endpoint_resolve.pinned_endpoint(config_dir)`, with `config_dir` the account home's `.config/nexus` from `_audience.telemetry_child_env` (the OS account database, as `routing/_lib.py`'s `_pinned_endpoint` takes it) and no environment variable read. A repository's settings env can set `NX_SERVICE_URL`, `NX_SERVICE_TOKEN`, `NEXUS_CONFIG_DIR`, `HOME` and the proxy variables, and the helper sends the user's bearer and session names, so none of them names where the post goes (RDR-259 Decision 9). The endpoint is the saved `service_url` with the token that may go to it, else the live local supervisor lease; no engine named under the account means exit 0 with no request and one log line. The origin binding, the refusal of a bearer over plain http off this machine and are `pinned_endpoint`'s, so the helper's own `require_secure_transport` and `select_service_token` calls are gone. `pinned_endpoint` reads the supervisor lease with `read_storage_service_lease`, without the owner-only file audit that `audited_lease` adds; the telemetry senders read it the same way, and Sam chose parity with them (Sam 2026-12-10, ask rdr265-endpoint-trust option 1). Each request opens through `bearer_opener` over that same directory, so the proxy and CA come from the account's `config.yml` (265-research-54). `pinned_endpoint` takes a keyword, `lease_margin`, that the helper sets to 0.20 and the telemetry senders leave at 0: the helper does not retry a 401, so it takes the margin the module's docstring gives for a caller with no retry (`_endpoint_resolve.py` lines 887-890), and a lease inside the margin is passed over for the saved or supervisor token. `EndpointUnresolvable` and `CredentialRefused` no longer reach the helper: every refusal is `(None, None)` from the resolver, and the helper logs one line and exits 0 with no stderr, since the detach discards stderr (265-research-69, 265-research-70).
 
@@ -530,26 +532,51 @@ labrun PR #246). A row past retention is gone.
 
 #### Clear is a value, not a delete
 
-A `SessionEnd` posts `state: clear` from the clear branch, after line 238 and before `osc clear` at line 239 (265-research-35, 265-research-67). The post carries `since` set to the clear time and `seen` false. Claude removes the session's registry file before the `SessionEnd` hook runs, so the lookup the other posts use usually finds nothing here; the design had inferred the opposite (265-research-59), and Activation Step B1's check (b) refuted it on a live session. The clear branch uses the registry name when the file is still there. Otherwise it uses `@cc_name`, the name the session's last post used, but only when `@cc_pid`, the Claude pid that post found it under, is an ancestor of the hook; a name that a crashed session left in the pane is not this session's, and the clear is then skipped. It unsets both options after the post. A session that never posted, and one whose pane is gone before the hook runs, post no clear; their rows expire with retention. The post carries `ttl_seconds` 600 (265-research-72), so the clear row expires 10 minutes after it. The reader
+A `SessionEnd` posts `state: clear` from the clear branch, after line 238 and before `osc clear` at line 239 (265-research-35, 265-research-67). The post carries `since` set to the clear time and `seen` false. Claude removes the session's registry file before the `SessionEnd` hook runs, so the lookup the other posts use usually finds nothing here; the design had inferred the opposite (265-research-59, 265-research-65), and Activation Step B1's check (b) refuted it on a live session. The clear branch uses the registry name when the file is still there. Otherwise it uses `@cc_name`, the name the session's last post used, but only when `@cc_pid`, the Claude pid that post found it under, is an ancestor of the hook; a name that a crashed session left in the pane is not this session's, and the clear is then skipped. It unsets both options after the post. A session that never posted, and one whose pane is gone before the hook runs, post no clear; their rows expire with retention. The post carries `ttl_seconds` 600 (265-research-72), so the clear row expires 10 minutes after it. The reader
 drops a `clear` row. No row is deleted, because the template's `take` is
 disabled and the design read no delete route for such a template (inferred,
 not read). The `clear` row expires 600 s after its post, not with the rest, so the session's cap slot frees 10 minutes after it ends.
 
 #### Dead sessions
 
-The hook cannot post a pane that has died, because the hook does not run. A
-session that dies without a `SessionEnd` keeps its last row until retention
-expires, up to 48 hours. The reader (Phase 3) shows that row's age past
-12 hours, and fades it unless it is `needs` or unseen `waiting` (labrun_79e). Phase 2, not required: a dead-pane clear.
-`scripts/claude-restart-sessions` (or a tmux `pane-died` hook, none exists
-today, 265-research-19) would post `clear` for a pane that no longer runs
-Claude.
+The hook cannot post for a session that has died, because that session's hook
+does not run. Another session's hook posts for it instead (added at close,
+nexus-9hs8z). Every post except a clear records the session in a global tmux option keyed by
+pane, `@cc_reg_<pane>`, as `<pid> <start time> <name>`; a global option
+outlives the pane. The start time is read in a fixed form (`/proc/<pid>/stat`
+on Linux, `ps -o lstart` under `LC_ALL=C TZ=UTC` elsewhere), so it does not
+depend on a pane's timezone or locale. After a state change the hook starts a sweep, detached from the hook
+and run at most once every 30 s per tmux server. The sweep posts `clear`
+(ttl 600) for every recorded session whose pane is gone, whose pid is dead, or
+whose pid's start time no longer matches (a reused pid), then drops the entry;
+it handles at most four such entries per run and skips its own pane's entry.
+It posts no clear for a name that another live pane or live entry holds, so a
+session resumed under the same name in another pane keeps its row, except in
+the window between that check and the clear's post: a resume that posts inside
+it is overwritten by the clear until its next state change.
+When a new session posts from a pane whose recorded session is dead under
+another name, the old name is cleared first. This covers a Claude crash with
+its shell alive, a killed pane process, `kill-pane`, and `kill-window` or
+`kill-session` while another tmux session survives. A `pane-died` hook was built first and dropped: tmux fires it
+only with `remain-on-exit` on, an explicit `kill-pane` fires no hook, and its
+liveness check raced a Claude still exiting.
+
+Limits. A killed tmux server, a `kill-window` or `kill-session` that closes the
+last session (tmux then exits), or a laptop crash takes the records with it, so
+those rows keep their last state until retention expires, up to 48 hours; the
+reader (Phase 3) shows such a row's age past 12 hours and fades it unless it is
+`needs` or unseen `waiting` (labrun_79e). A sweep needs another session's state
+change, so when every other session is idle a dead row waits for the next one.
+Where the start time comes from `ps` it has one-second resolution, so a pid
+reused within the same second reads as the same process, and an entry whose
+start time could not be read never detects a reused pid. A row posted before
+the sweep was installed has no entry and waits out its retention. Two of these are accepted limits (Sam 2026-12-12, "accept both limits", in halcyon's session; recorded on nexus-9hs8z): a killed tmux server and a laptop crash or reboot leave the last rows until the 48-hour retention.
 
 #### seen is Phase 2
 
 From the hook's first release (Phase 2 Step 4), the post carries `seen` as the final block already knows it: true only when a turn ends in the focused pane (`claude-tmux-state` lines 220-223). The panel shows the seen split for those turns and waiting for the rest. Phase 2 adds the seen post, which covers a focus change with no state change (Gap 5).
 
-The focus hook does not call the state script today. Line 110 of `~/.tmux.conf` sets `@cc_seen` itself, guarded only by the waiting state (265-research-58, 265-research-74). The new call replaces that set: a call that ran after it would find `@cc_seen` already 1 and return. The waiting guard stays in front of the call, so a pane that is not waiting spawns nothing. Phase 2 Step 6 changes that line to call the script's `seen` arm with the pane id (`#{pane_id}`), and the arm does the flip. It reads `@cc_state` first and returns unless the pane is waiting, then reads `@cc_seen` and returns at once when the value is already 1, so a second focus posts nothing. Otherwise it sets `@cc_seen` to 1 and refreshes the client (`tmux refresh-client -S`) at once, as the hook it replaces does, then increments `@cc_post` as every spawn does and posts the row with `seen` true, carrying the pane's `@cc_state` and `@cc_since`. The no-tmux check at line 69, which reads `TMUX_PANE`, is skipped when `$1` is `seen`, because the focus call passes the pane id as an argument; the arm (line 248) needs tmux and that argument itself, and exits 0 without them. It finds the session as the helper paragraph describes, from `pane_pid` (265-research-59). A pane that is not waiting posts nothing and is not marked. A session with no name, or a pane with no valid `@cc_since`, posts nothing, but the pane is still marked seen and the client still refreshed. `~/.tmux.conf` is Sam's configuration; he gave the go on 2026-12-06 (265-research-23).
+The focus hook does not call the state script today. Line 110 of `~/.tmux.conf` sets `@cc_seen` itself, guarded only by the waiting state (265-research-58, 265-research-74). The new call replaces that set: a call that ran after it would find `@cc_seen` already 1 and return. The waiting guard stays in front of the call, so a pane that is not waiting spawns nothing. Activation Step 6 (nexus-9hs8z.13, on Sam's go) changes that line to call the script's `seen` arm, which Phase 2 Step 6 adds with the pane id (`#{pane_id}`), and the arm does the flip. It reads `@cc_state` first and returns unless the pane is waiting, then reads `@cc_seen` and returns at once when the value is already 1, so a second focus posts nothing. Otherwise it sets `@cc_seen` to 1 and refreshes the client (`tmux refresh-client -S`) at once, as the hook it replaces does, then increments `@cc_post` as every spawn does and posts the row with `seen` true, carrying the pane's `@cc_state` and `@cc_since`. The no-tmux check at line 69, which reads `TMUX_PANE`, is skipped when `$1` is `seen`, because the focus call passes the pane id as an argument; the arm (line 248) needs tmux and that argument itself, and exits 0 without them. It finds the session as the helper paragraph describes, from `pane_pid` (265-research-59). A pane that is not waiting posts nothing and is not marked. A session with no name, or a pane with no valid `@cc_since`, posts nothing, but the pane is still marked seen and the client still refreshed. `~/.tmux.conf` is Sam's configuration; he gave the go on 2026-12-06 (265-research-23).
 
 #### The cap path
 
@@ -597,7 +624,7 @@ does not say "the engine alone".
 | Detached hook post | Missing; detach form verified on macOS | Spike (265-research-15); `perl POSIX::setsid` (265-research-18) |
 | Session name | Exists | `holder.py` registry fields (265-research-11); identity optional, not looked up |
 | `seen` post | Missing; Phase 2; Sam's go given 2026-12-06 (265-research-23) | Gap 5 (265-research-4), focus hook (265-research-17) |
-| Dead-pane clear | Missing; Phase 2, not required | `claude-restart-sessions` candidate (265-research-19) |
+| Dead-pane clear | Built at close as a sweep in `claude-tmux-state` (nexus-9hs8z) | Dead sessions |
 
 ### Decision Rationale
 
@@ -674,8 +701,9 @@ labrun's panel needs a 60 s refresh, which a timer would meet (265-research-66);
   is an estimate, not a measurement. A clear row counts for 600 s after its session ends (the clear post's ttl), so a name leaves the count 10 minutes after its end.
 - The `board-read` admission rule gains one subspace. It is one more place
   a wrong rule can admit too much, so the admission tests cover it.
-- A post costs the hook one detached process spawn per change, and with the opt-in off the helper ends at once after that spawn (265-research-55). With the opt-in off a change also pays the shell's ancestor walk and registry-file read, both before the spawn; they are bounded by the walk and one file read, and not measured. Phase 2 Step 4
-  measures the hook's return time.
+- A post costs the hook one detached process spawn per change, and with the opt-in off the helper ends at once after that spawn (265-research-55). With the opt-in off a change also pays the shell's ancestor walk and registry-file read, both before the spawn; they are bounded by the walk and one file read. Phase 2 Step 4 measured the
+  hook's return time at 118 ms median, against 86 ms before the post (Performance
+  Expectations).
 
 ### Risks and Mitigations
 
@@ -688,7 +716,13 @@ labrun's panel needs a 60 s refresh, which a timer would meet (265-research-66);
   RDR-264 Step 5 rule and lands after it (Read admission).
 - **A dead session lingers up to 48 hours.** Mitigation: the reader shows the
   age of a row past 12 hours and fades it unless it is `needs` or unseen
-  `waiting`, which stay lit. A dead-pane clear is Phase 2.
+  `waiting`, which stay lit. The sweep (Dead sessions) clears a dead session
+  while its tmux server lives. The risk remains for a killed tmux server, a
+  laptop crash or reboot (both accepted, Sam 2026-12-12), a kill of the last
+  tmux session or window (tmux exits with the records), a row posted before the
+  sweep existed, and, until another session's next state change, any dead row
+  while every other session is idle.
+- **A session renamed mid-life leaves its old row.** The row is keyed by the session name, so after a rename the next post writes a new row and the old one stays until its retention expires, holding a slot of the tenant's cap meanwhile. Mitigation: none in this RDR; renames are rare and the old row ages out.
 - **A wait longer than 48 hours drops off with no marker.** A row that expires
   while its session still waits is gone, and the reader cannot tell it from an
   ended session. Mitigation: the panel shows `since` on every row, and the
@@ -731,8 +765,8 @@ local engine. The panel is not needed for this.
 
 Step 0.1: Done (265-research-15, macOS). A child started in its own session
 (perl `POSIX::setsid`, then `exec`) survives the parent group's kill, and a
-`nohup ... &` child does not. The hook's return time was not recorded, so
-Phase 2 Step 4 records it on a laptop with a live engine. Linux is not
+`nohup ... &` child does not. The hook's return time was not recorded here;
+Phase 2 Step 4 measured it (Performance Expectations). Linux is not
 covered. This closes Assumption A1 for macOS.
 
 ### Phase 1: Engine, tests first
@@ -767,9 +801,9 @@ with `announce`, a write, `/rdp`, `/out` or `/in`, and a subspace outside the ad
 
 ### Phase 2: Hook, tests first
 
-Step 4: The state script posts on change only, from each of its four post sites (bg, agentdone, final block, clear). The hook spawns the helper on each change whether or not the opt-in is on; the helper decides (Technical Design, Opt-in). Test first, with a fake helper executable (Test Plan): no spawn when the state is unchanged; one spawn per change from each of the four sites, and the final block's spawn carries `seen`; the clear spawn carries the session name, the pane id, state `clear`, and the ttl argument `600`, which only the clear arm passes; no spawn on the no-tmux path; no spawn for a session with no registry file, except a clear whose remembered `@cc_name` was found under a Claude pid that is the hook's ancestor, and no clear under a name whose pid is not. The test runs the hook with stdout and stderr as pipes, and the return time is recorded on the RDR (Performance Expectations). The live check of the clear row is Activation Step B1, which runs after the engine release that carries the template.
+Step 4: The state script posts on change only, from each of its four post sites (bg, agentdone, final block, clear). The hook spawns the helper on each change whether or not the opt-in is on; the helper decides (Technical Design, Opt-in). Test first, with a fake helper executable (Test Plan): no spawn when the state is unchanged; one spawn per change from each of the four sites, and the final block's spawn carries `seen`; the clear spawn carries the session name, the pane id, state `clear`, and the ttl argument `600`, which only the clear arm passes; no spawn on the no-tmux path; no spawn for a session with no registry file, except a clear whose remembered `@cc_name` was found under a Claude pid that is the hook's ancestor, and no clear under a name whose pid is not. The test runs the hook with stdout and stderr as pipes; the return time was measured by hand and is recorded under Performance Expectations. The live check of the clear row is Activation Step B1, which runs after the engine release that carries the template.
 
-Step 5a: audience, before Step 5, which imports the reader. Test first: the audience lint, `tests/test_audience_settings.py`, `tests/test_audience_subagent_rules.py` and `tests/test_settings_docs_lint.py` fail until the pins named in Technical Design move with the key. Move `_windows_profile_dir` (`_audience.py` lines 230-259) into `_audience_profile.py` in both copies, as `windows_profile_dir`, and leave `_windows_profile_dir` in `_audience.py` as a wrapper that imports it on first use, so `account_home` and `tests/hooks/test_audience_account_home.py` keep their names (265-research-77). Add the `SETTINGS` entry after `telemetry` (line 126), the reader beside `telemetry_enabled`, and the table rows of Technical Design. Move the pins that name the key set (265-research-80): the key order and the "fourteen" title in `tests/test_audience_settings.py:57-68`, the defaults at `:102` and `:106-108`, `tests/test_audience_subagent_rules.py:36` (`list(s)[-3:]` becomes `['telemetry', 'session_state_post', 't1_nudge']`), and the `docs/settings.md` row after `telemetry` (line 67). Each count is read at implementation.
+Step 5a: audience, before Step 5, which imports the reader. Test first: the audience lint, `tests/test_audience_settings.py`, `tests/test_audience_subagent_rules.py` and `tests/test_settings_docs_lint.py` fail until the pins named in Technical Design move with the key. Move `_windows_profile_dir` (`_audience.py` lines 230-259) into `_audience_profile.py` in both copies, as `windows_profile_dir`, and leave `_windows_profile_dir` in `_audience.py` as a wrapper that imports it on first use, so `account_home` and `tests/hooks/test_audience_account_home.py` keep their names (265-research-77). Add the `SETTINGS` entry after `telemetry` (line 126), the reader beside `telemetry_enabled`, and the table rows of Technical Design. Move the pins that name the key set (265-research-80): the key order and the "fourteen" title in `tests/test_audience_settings.py:57-68`, the defaults at `:102` and `:106-108`, `tests/test_audience_subagent_rules.py:36` (`list(s)[-3:]` becomes `['telemetry', 'session_state_post', 't1_nudge']`), the expected-settings dicts at `tests/test_audience.py:72`, `:146` and `:172`, and the `docs/settings.md` row after `telemetry` (line 67). Each count is read at implementation.
 
 Step 5: The post helper. Test first. The helper's own tests run against a local listener on port 0, with `_RETRY_DELAYS_S` set to zero and an attempt deadline (`_ATTEMPT_DEADLINE_S`) that the test shortens, so no wall-clock wait is needed. They cover: a 429 whose body is not the cap is retried; a 429 with `MaxLiveRowsExceeded` is not retried; another 4xx is not retried; a 5xx and a connection error are retried; an attempt that does not answer by its deadline is retried; no credential exits 0 with no request and one log line; the opt-in off exits 0 with no request. Also: an `EndpointUnresolvable` and a `CredentialRefused` each exit 0 with no request and no stderr line; a lease over non-loopback http sends nothing; a credential bound to another origin is refused with no request; the data-token lease is read at a 0.20 margin, passed as `pinned_endpoint(..., lease_margin=0.20)` (Sam 2026-12-10, ask rdr265-endpoint-trust option 1); the OpenSSL drop clears `SSLKEYLOGFILE` and `OPENSSL_CONF` before the first import of the helper; and a retry is skipped when the pane's `@cc_post` differs from the counter the post was given, for every state including clear. A newer spawn, a seen post included, makes an older helper skip its retry, also when both spawns fall in the same second. A retry goes ahead when `TMUX` is not set, when the pane has no counter, and when the pane or the server is gone. The clear body carries `ttl_seconds` 600 and no other body carries a ttl. Under Sam 2026-12-10, ask rdr265-endpoint-trust option 1, the endpoint tests set every endpoint, token, config-directory, `HOME` and proxy variable to a decoy engine and assert that the post reaches the account's engine and the decoy sees nothing, and that an account with no engine configured posts nothing; the `EndpointUnresolvable` and `CredentialRefused` cases above then read as `(None, None)` from `pinned_endpoint`. The retry tests run against a private tmux socket (`tmux -L`), as Step 6 does. The helper is started with the perl setsid form (or `os.setsid` as the fallback) with stdio on `/dev/null`. A test against the real engine asserts that the row lands, posted over `POST /v1/tuples/out` with `mode: "replace"`, the nonce `state`, and the body in Technical Design, The template.
 
@@ -777,9 +811,9 @@ Step 6: The seen post (Sam's go given, 265-research-23). Test first, against a r
 
 ### Phase 3: Reader (labrun)
 
-The panel reads `rd` once for the whole subspace (`n` at least 300, timeout 20, highest `seq` per session; labrun's 33b7976 reader asks for 500, which conforms, 265-research-71), then
+The panel reads `rd` once for the whole subspace (`n` at least 300, timeout 0, highest `seq` per session; labrun's 33b7976 reader asks for 500, which conforms, 265-research-71), then
 `wait` for changes, and does a full `rd` every 60 s as a floor: a row whose `created_at` commits after the cursor has passed it is never returned by a wait from that cursor (265-research-44). RDR-264 takes a different floor for notices, a re-read of the last 60 s after each wake and an hourly reconcile (264 lines 97-101). This RDR has no reconcile notice, so its full read every 60 s is its only recovery for a missed wake (265-research-60). It drops `clear` rows, shows the age of rows older than 12 hours and fades them, except `needs` and unseen `waiting` rows, which stay lit (labrun-916r.25), and
-drops rows past retention. Phase 3 keeps the row with the highest `seq` per session and drops a row whose `seq` is lower (Risks and Mitigations gives the residual). This phase is in labrun's repository, not nexus's. This paragraph is the contract labrun builds to (265-research-66).
+drops rows past retention. Phase 3 keeps the row with the highest `seq` per session and drops a row whose `seq` is lower (Risks and Mitigations gives the residual). This phase is in labrun's repository, not nexus's. This paragraph is the contract labrun builds to (265-research-66). The `rd` timeout is 0, sent explicitly: a parked `rd` would take the second of the two parked waits RDR-264 allows a bearer, beside the notice wait; the 60 s floor, which runs at 60 to 95 s, and the `session/state` spec in the wait cover an empty subspace (labrun_79e, nexus-9hs8z.10). End to end on 2026-12-12 at 22:39:25Z, the board on chas (`lab-sessions` with `--states`, on since 16:26Z, labrun#267) showed session `wren` working, age now, with ten other live rows (labrun_79e, mailbox reply 6738bc83 to wren, 2026-12-12).
 
 ### Phase 4: Activation
 
@@ -806,9 +840,10 @@ None beyond the standard library. The post helper is stdlib Python. It imports `
 
 - Java integration tests against real Postgres, as the rules require. No
   mocks of the tuple store.
-- Shell test of the state script with a real listener on port 0. The test
-  asserts at least one post in the change case, so an unwired post cannot pass
-  as no post.
+- Shell test of the state script with a fake helper that records its argv
+  (Phase 2 Step 4). The test asserts at least one spawn in the change case, so
+  an unwired post cannot pass as no post. The test against a real listener on
+  port 0 is the helper's own (Step 5).
 - Detach test, deterministic: the test copies the hook to `<tmp>/scripts/claude-tmux-state` and places a fake helper at `<tmp>/conexus/hooks/scripts/session_state_post.py`, so no environment variable names the executable; the fake records its session id and where fds
   0 to 2 point, then blocks until the test releases it. The test asserts that
   the session id differs from the hook's and that fds 0 to 2 are `/dev/null`.
@@ -820,6 +855,7 @@ None beyond the standard library. The post helper is stdlib Python. It imports `
 - Admission tests on both `AuthFilter` and `TupleHandler` (Phase 1 Step 3).
 - A non-vacuity check: the Phase 2 test fails if the script posts on an
   unchanged state.
+- The dead-session sweep (added at close) is tested in `tests/scripts/test_claude_tmux_state_sweep.py` on real tmux servers with a fake helper: pane-gone, dead and reused pids, the timezone and locale of the start time, a same-name session elsewhere, the 30 s limit, the detach, and the four-entry cap. The Linux `/proc` branch is tested through a fake `/proc` root only.
 
 ## Validation
 
@@ -831,8 +867,20 @@ time.
 
 ### Performance Expectations
 
-Expected, not measured: a hook returns in under 50 ms when the post is
-detached. Phase 2 Step 4 records the measured return time on this RDR. The
+Expected before Phase 2: a hook returns in under 50 ms when the post is
+detached. Measured in Phase 2 Step 4 (nexus-9hs8z.5, median of 15 runs): 86 ms
+before the post was added and 118 ms after, so the post adds about 32 ms and the
+hook's return is over the 50 ms expectation. The 32 ms is the spawn and the
+shell's name lookup (inferred, not read); it is paid once per state change.
+The dead-session sweep (Dead sessions, added at close) adds, measured the same
+way (median of 15, three live entries, a blocked fake helper): about 20 ms per
+state change when no sweep is due (the registry write and the sweep stamp
+read), 45 to 75 ms when one is due (the stamp write and the detached launch;
+the sweep itself runs detached, at most once every 30 s per tmux server and at
+most four entries per run), and about 110 ms once per new session that starts
+in a pane whose previous session died, where the old name's clear runs inline;
+that last cost grows with the number of registry entries (inferred from the
+code, not measured). The
 test asserts that the hook exits while the fake helper is blocked, not a
 wall-clock bound. The detached post's bounds are the helper's 5 s socket timeout and its 8 s attempt deadline (Step 5).
 
@@ -869,7 +917,7 @@ were read (265-research-24 to -34).
 
 One consumer (the midnite panel), one template, one template field, one
 admission subspace in RDR-264's Step 5 rule, one setting key, one reader function in each audience copy, one block moved out of each audience copy (Step 5a), one hook and one helper.
-The `seen` post and the dead-pane clear are Phase 2, outside Phase 1. The
+The `seen` post is Phase 2, outside Phase 1; the dead-pane clear was added at close (Dead sessions). The
 faded-row display is in the reader (Phase 3), outside this nexus RDR.
 
 ### Cross-Cutting Concerns
@@ -881,7 +929,7 @@ faded-row display is in the reader (Phase 3), outside this nexus RDR.
   `since` in its own code, after its own filter. Bounds: `max_live_rows` 300
   per tenant, the default read cap (265-research-26); the reader reads every
   live row in one `rd`; the detached post has no shared pool. State: the tmux
-  pane options `@cc_state`, `@cc_post`, `@cc_name` and `@cc_pid` are written by the script; the helper writes no pane option, and the
+  pane options `@cc_state`, `@cc_post`, `@cc_name` and `@cc_pid`, and the global options `@cc_reg_<pane>`, `@cc_sweep_at` and `@cc_sweep_end` (Dead sessions), are written by the script; the helper writes no pane option, and the
   script's own comparison reads `@cc_state`; no cache in the engine,
   and a live replace on a flagged template sets the row's clock itself.
 - **Recorded beside the design.** The tenant token is the security boundary.
@@ -891,7 +939,7 @@ faded-row display is in the reader (Phase 3), outside this nexus RDR.
 ### Proportionality
 
 One literal template, one template field that a live replace reads, one
-admission subspace, one setting key, one reader function, one block moved out of each audience copy, one hook change and one helper. The field is the one new tuple
+admission subspace, one setting key, one reader function, one block moved out of each audience copy, one hook change and one helper. The dead-session sweep added at close (Dead sessions) is the largest part of the hook change: a registry of global options and a detached sweep, about 400 of the script's 660 lines. The field is the one new tuple
 rule, and it applies to one template. The design adds no notices and no new
 table.
 
@@ -916,7 +964,7 @@ The flag is kept for retention. Without it a replace keeps the first post's `exp
    post, not "12 hours past since" (265-research-21). The panel accepts it.
 2. **Closed (labrun_79e, 2026-12-06).** A row older than 12 hours is faded with
    its age, and a row past retention is dropped. A `dead` pane does not appear
-   in the panel, because the hook cannot post it. A dead-pane clear is Phase 2.
+   in the panel, because the hook cannot post it. The dead-pane clear was added at close as a sweep (Dead sessions).
 3. **Closed (Sam, 2026-12-06; 265-research-23).** Sam said "yes, have the focus
    hook post seen". Phase 2 Step 6 may proceed.
 4. **Closed (Sam, 2026-12-06; 265-research-22).** Sam said "48 hours is fine".
@@ -934,3 +982,6 @@ The flag is kept for retention. Without it a replace keeps the first post's `exp
 - 2026-12-06: Gate round 2 — PASSED (0 Critical, 3 Significant, 0 ship-blocker(s)); blob `363b501f752a`; critique `nexus_rdr/265-gate-critique-2026-12-06-r2`.
 - 2026-12-06: Gate round 3 — PASSED (0 Critical, 2 Significant, 0 ship-blocker(s)); blob `42e6b32c2405`; critique `nexus_rdr/265-gate-critique-2026-12-06-r3`.
 - 2026-12-06: Accepted (Sam, ask rdr265-accept option 1). Residual dispositions: all 7 gate residuals to epic nexus-9hs8z, folded into phase-step beads by the planning chain.
+- 2026-12-10: Endpoint pin (Sam, ask rdr265-endpoint-trust option 1): the helper resolves its endpoint and credential through `pinned_endpoint` as the telemetry senders do, and the launcher starts it through `env -i` with an allowlist (28081e92a1). Phase 2 wording amended to the reviewed code under grant 3 (545385f432, 4a09dd6292, 781658d7c4).
+- 2026-12-12: Activation B1 check (b) refuted 265-research-59: the registry file is gone at `SessionEnd`. The clear posts under the remembered `@cc_name` when `@cc_pid` is the hook's ancestor (cf872d2663). The reader's fade rule amended to labrun's merged reader (52af469680).
+- 2026-12-12: Close amendments under grant 3 (close critique `nexus/critique-81de6bde33-nexus-9hs8z-2026-12-12-r1`): the measured hook return time, the Test Plan's spawn test, the rd timeout 0 and the live-row record, the Activation Step 6 attribution, the stale RDR-264 row, and the dead-pane clear. The two `docs/wire-contract-pending.md` entries for this RDR's engine commits (1871366195, e47885d480) still read `engine-service-vNEXT`; the release skill's Step 4b moves a release's entries to `## Shipped` in its release commit, so the next conexus release moves them.
