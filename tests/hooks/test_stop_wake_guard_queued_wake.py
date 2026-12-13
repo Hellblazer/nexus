@@ -4,8 +4,8 @@
 Incident: session 75a2171a started a background Bash (bvbo81bi0) at 22:35:21, the command failed
 at 22:35:28.961 and its ``<task-notification>`` was enqueued, and the Stop hook ran at 22:35:29.055.
 ``background_tasks`` was ``[]``, correctly: nothing was in flight. The guard blocked with "nothing is
-armed to wake this session", and the queued notification started the next turn 1.7 s later. Of
-773 guard blocks in this project's transcripts, 28 had a task notification enqueued in their own turn
+armed to wake this session", and the queued notification started the next turn 1.7 s later. In one
+replay (2026-12-13), of 773 guard blocks in this project's transcripts, 28 had a task notification enqueued in their own turn
 and not yet consumed, and every one was delivered 1.4-6 s after the Stop. The guard keeps the block (a queued
 notification is not shown to wake a session that stopped) and changes its text: a task finished, read
 its result.
