@@ -66,7 +66,7 @@ def test_launcher_uses_an_isolated_session_and_preserves_project(tmp_path: Path,
     for name, value in {"NX_T1_SESSION": "parent", "NX_T1_SESSION_ID": "parent-id",
                         "NX_SESSION_ID": "inherited", "CODEX_THREAD_ID": thread}.items():
         monkeypatch.setenv(name, value)
-    monkeypatch.delenv("NX_MCP_HOST", raising=False)
+    monkeypatch.setenv("NX_MCP_HOST", "")  # record the old state even when the key was absent
     launched = []
     monkeypatch.setattr(os, "execvp", lambda cmd, args: launched.append((cmd, args)))
 
