@@ -197,10 +197,11 @@ Recorded research (T2 `nexus_rdr/267-research-1` to `-6`):
   *Source: TupleRepository.java; gate round 1 critique*
 - **✅ Verified** (source search) — the `since` term, the same-claimant
   retake, the signal sites and the candidate selects (`267-research-5`).
-- ✅ Verified (source search): the shutdown path, `wakeLocked`, the loop-top
-  shutdown checks, the park cap and pool defaults, and `claimOnce`'s two
-  selects, quoted for the gate round 2 fixes (`267-research-6`).
   *Source: TupleRepository.java; fix check of round 1*
+- **✅ Verified** (source search) — the shutdown path, `wakeLocked`, the
+  loop-top shutdown checks, the park cap and pool defaults, and `claimOnce`'s
+  two selects (`267-research-6`).
+  *Source: TupleWaitRegistry.java, TupleRepository.java, Main.java; gate round 2 critique*
 
 ### Critical Assumptions
 
