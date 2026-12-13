@@ -62,18 +62,18 @@ that was replaced while claimed (requeued as available). Today the 1 s timer
 hides this; a waiting `in` picks the row up within a second. Remove the timer
 without fixing these and the row waits for the safety re-check.
 
-#### Gap 4: Shutdown does not wake a multi-subspace wait
+#### Gap 4: Shutdown does not wake a multi-subspace wait, and its wake can be lost
 
 RDR-205's Wake section says every waiter is signalled on shutdown, so a parked
 call returns at once and a deploy gap is a retry, not a stall. The shutdown
 path signals only the single-subspace waiters; a parked `waitAny` (the call
 every session's channel uses) notices shutdown at its next 1 s tick. The
-signal it does send is not remembered either: `shutdown()` (TWR:917-928)
+signal it does send is not remembered either: `shutdown()` (TWR:919-929)
 sets the flag and calls `condition.signalAll()` without the generation bump
 `wakeLocked` makes (TWR:324-330), so a single-subspace `rd` or `in` that
 checked the flag at its loop top (TR:1229, TR:2030) just before the signal
 parks through it. Today both are capped at 1 s; with a slow safety timer
-they would ride out the whole budget (research 267-research-6).
+they would park up to the safety deadline (research 267-research-6).
 
 ## Relationship to Prior RDRs
 
@@ -125,7 +125,9 @@ removes, which is not.
   uses the database clock (`now()`).
 
 Line numbers are of develop c3bb838303, read by the research agent
-(T2 nexus/rdr267-wake-research-2026-12-13, id 57289).
+(T2 nexus/rdr267-wake-research-2026-12-13, id 57289); those added in the
+gate round 2 fixes were re-read in this branch's working tree
+(`267-research-6`, `267-research-7`).
 
 ## Research Findings
 
@@ -172,7 +174,7 @@ JDBC path.
 5. **Three nack paths make a row claimable without a signal** (Gap 3): plain nack and
    nack with `retry_after_s` (TR:2789), and the dead nack on a row replaced
    while claimed (TR:2806-2826).
-6. **Shutdown misses `waitAny`** (Gap 4; TWR:919-929 against rdr-205's Wake,
+6. **Shutdown misses `waitAny`, and a single-subspace wait can miss it** (Gap 4; TWR:919-929 against rdr-205's Wake,
    "On shutdown every waiter is signalled").
 7. **Tests pin the timer.** `TupleWaitRegistryTest.java:61-73` and
    `TupleWaitRegistryMultiTest.java:65-77` assert the 1 s timer itself and
@@ -181,7 +183,7 @@ JDBC path.
    through the due timer. Tests that tell a signal wake from a timer wake
    (for example `TupleRepositoryTest.java:1190-1236`) only gain margin.
 
-Recorded research (T2 `nexus_rdr/267-research-1` to `-6`):
+Recorded research (T2 `nexus_rdr/267-research-1` to `-7`):
 
 - **✅ Verified** (source search) — the write census and the discarded
   signalled set (`267-research-1`).
@@ -190,7 +192,8 @@ Recorded research (T2 `nexus_rdr/267-research-1` to `-6`):
   shutdown gap (`267-research-2`).
   *Source: T2 nexus/rdr267-wake-research-2026-12-13*
 - **❓ Assumed** (docs only) — CA 2 and CA 3: the due query's cost and the
-  rolled-back claim (`267-research-3`), verified in Phase 1.
+  rolled-back claim (`267-research-3`), verified in Phase 1 if the decision
+  rule lets Steps 2 and 3 run.
   *Source: inferred from the same record, Q3 and risks 4-5*
 - **✅ Verified** (source search) — the claimable, announce and delivery
   predicates and the cost arithmetic (`267-research-4`).
@@ -202,6 +205,10 @@ Recorded research (T2 `nexus_rdr/267-research-1` to `-6`):
   loop-top shutdown checks, the park cap and pool defaults, and `claimOnce`'s
   two selects (`267-research-6`).
   *Source: TupleWaitRegistry.java, TupleRepository.java, Main.java; gate round 2 critique*
+- **✅ Verified** (source search) — the park-loop hook runs before the
+  shutdown check, the 25 s wait cap, the corrected shutdown and hook line
+  ranges, and which candidate terms test against `now()` (`267-research-7`).
+  *Source: TupleRepository.java, TupleWaitRegistry.java; fix check 15c9f534e873*
 
 ### Critical Assumptions
 
@@ -218,8 +225,8 @@ Recorded research (T2 `nexus_rdr/267-research-1` to `-6`):
   `in`, announce or board spec (a least-over-rows of a per-row greatest, and
   a join to `tuple_deliveries` for boards) costs one bounded query per spec,
   not a scan. Status: inferred, not read. `idx_tuples_claim_scan` and
-  `idx_tuples_claim_lease` cover parts, and `idx_tuples_subspace_scan` covers
-  the base filter; nothing indexes `available_at` or `announced_at`.
+  `idx_tuples_claim_lease` cover parts, and `idx_tuples_subspace_scan`
+  narrows the base filter by tenant and subspace; nothing indexes `available_at` or `announced_at`.
   Method: EXPLAIN on a seeded local engine (Phase 1, Step 2), whose exit
   rule says what happens when a form is not cheap.
 - [ ] **CA 3: a rolled-back claim leaves no lost row.** A claim or announce
@@ -310,13 +317,19 @@ so this waiter's next candidate query returns it; after a rollback the
 candidate query finds the row. The re-check applies only when every term,
 the static ones (`since`, max reached, dead) included, holds now.
 
-The due statement is built from the same jOOQ `Condition` objects as its
-candidate query (the base condition, `claimableMirror`, the announce and
-delivery terms), so the two predicates cannot drift apart by hand edits, the
-failure `claimableMirror`'s own comment records (TR:1382-1386). Two bounds
-hold even if they do: after 4 consecutive short re-checks of one spec that
-find no row, the spec falls back to a 1 s park for the rest of the wait and a
-park_stats counter counts the fallback; and a due statement that throws
+The due statement shares the candidate query's non-time terms as the same
+jOOQ `Condition` objects: the base condition (subspace, not consumed, not
+expired, key pattern), dead, max reached and `since`. Its time terms cannot
+be shared, because the candidate's (`lease_until` and `available_at` in
+`claimableMirror`, the announce interval, the delivery `blocked` term) test
+against `now()` and a due statement must find the rows they exclude; it
+restates each as the instant the term becomes true. Step 3 extracts the
+inline `in` predicate (TR:2115-2144) and the announce and delivery terms
+(method locals today) into named conditions, so both statements are built
+from one definition of each term. Two bounds hold if the restated time terms
+drift from the candidate's: after 4 consecutive short re-checks of one spec that
+find no row, the spec falls back to a 1 s park for the rest of the wait (a signal does not
+reset the count) and a park_stats counter counts the fallback; and a due statement that throws
 degrades to "due in 1 s" with a log line, so the optimisation never fails the
 wait.
 
@@ -354,7 +367,7 @@ the edge and the clients.
 | Due instant | candidate queries in `queryOnce` / `claimOnce` (TR) | Extend: a due query beside each, except plain `rd`/`wait`, same transaction |
 | Timer | the fixed 1 s park (TWR:508, 695) | Replace with a computed park |
 | Nack signal | `release` signals at TR:2615 | Reuse the same call from nack |
-| Shutdown wake | group signal at TWR:917-928; `wakeLocked` at TWR:324-330 | Replace the bare signal with `wakeLocked` per group, plus a flag check under the lock |
+| Shutdown wake | group signal at TWR:919-929; `wakeLocked` at TWR:324-330 | Replace the bare signal with `wakeLocked` per group, plus a flag check under the lock |
 
 ### Decision Rationale
 
@@ -442,7 +455,8 @@ keep growing after this lands.
   fallback.
 - Diagnosis: `park_stats` gains counts of rows found on safety rounds and on
   the deadline's final query, and of short re-check fallbacks; a non-zero
-  find rate names a missing signal.
+  find rate points at a missing signal, a due instant that came too late,
+  or a writer outside the registry (CA 1).
 
 ## Implementation Plan
 
@@ -460,8 +474,9 @@ keep growing after this lands.
   **Decision rule**: Steps 2 to 4 start only after this sample is read.
   k_avg is R / W. The projected polling at the target is R_t = k_avg x W_t,
   where W_t is the global park cap bob's full raise sets (inferred, not read:
-  the analysis names a raise, not a number). Steps 2 to 4 go ahead if R_t is
-  at least 100 statements a second (a judgement, not derived: about a tenth
+  the analysis gives the stopgap as 48/64 and the raise only as "to hundreds",
+section 4; Sam's cloud window reads the number). Steps 2 to 4 go ahead if R_t is
+  at least 100 statements a second (a judgement, not derived: about a hundredth
   of what a 10-connection pool, `NX_POOL_SIZE` default 10 at Main.java:144,
   serves at 1 ms a statement). Under it, Steps 2 to 4 are deferred: the RDR
   closes with Step 1 done and Gaps 1 and 2 open, and the sample goes on the
@@ -489,15 +504,20 @@ Nack signals the subspace when it makes a row available or moves its retry;
 the lock; park_stats gains the poll counter R the Prerequisites sample reads.
 Ships in an engine cut on its own, before the sample. Tests first: a parked
 `in` gets a nacked row with no timer (counted through `setTestOnlySignalHook`,
-TR:205-225); a parked `rd`, `in` and `waitAny` each return at shutdown within
-100 ms; and a race test that runs `shutdown()` from `testOnlyAtParkLoopTop`
-(TR:317, run at TR:1225 and TR:1884), after the loop-top check, and asserts
-the call returns at once instead of after its park.
+TR:208-227); a parked `rd`, `in` and `waitAny` each return at shutdown within
+100 ms; and a race test that lands `shutdown()` between the loop-top
+`isShuttingDown()` check (TR:1229, TR:1888, TR:2030) and the await, through a
+new test-only hook that runs after that check. The existing
+`testOnlyAtParkLoopTop` (TR:317, run at TR:1225, TR:1884 and TR:2026) runs
+before the check (its javadoc, TR:315-316), so a shutdown from it is seen by
+the check and the test would pass without the fix. The test asserts the call
+returns at once, and it fails on today's `shutdown()`.
 
 #### Step 2: Due-query EXPLAIN and its exit rule
 
 Only past the Prerequisites decision rule. Seed a local engine with the
-largest queue and board the sample shows (at least 100k rows per subspace,
+largest queue and board on the cloud engine, counted by a read-only SQL count
+in the same window as the sample (at least 100k rows per subspace,
 and a retained board whose rows are all at max) and EXPLAIN each due form
 (CA 2). Exit rule, per wait kind: a form that reads under 1 ms and touches
 no more rows than its candidate query ships as written; one that needs an
@@ -509,18 +529,20 @@ from an index keeps the 1 s park for that kind, recorded in this RDR.
 
 One step, so no build leaves a timer wake with nothing to re-query. `waitAny` uses the
 drained set; the waiter-token check still covers every spec. Add the due
-query, park until the earliest due instant or the safety interval, and apply
+query, park until the earliest due instant or the safety deadline, and apply
 the same to single-subspace `rd`/`in`. Update the two timer tests;
 `TupleDelayedVisibilityTest` must pass unchanged. Tests first: a write to one
 of four subspaces runs one query (counted by a query counter this step adds
-for tests; inferred that none exists today), the rolled-back claim (CA 3),
-the out-of-passes claim, the announce and board scenarios in the Test Plan,
-and the MVV.
+for tests, or Step 1's poll counter R if it serves), the rolled-back claim
+(CA 3), the out-of-passes claim, the announce and board scenarios, the locked
+row's 4-re-check fallback with its counter, the throwing due statement, and
+the busy-spec safety round in the Test Plan, and the MVV. The fallback
+counter ships with the fallback, in this step.
 
 #### Step 4: park_stats find counters and the RDR-205 amendment
 
 Add the counters of rows found on safety rounds and on the deadline's final
-query, and of short re-check fallbacks; amend RDR-205's Wake section to this
+query; amend RDR-205's Wake section to this
 design.
 
 ### Phase 2: Operational Activation
@@ -531,7 +553,8 @@ Step 1 ships in an engine cut after the next one (Sam's cut); the sample is
 taken after it. If the decision rule lets Steps 2 to 4 go ahead, they ship in
 a later cut, and after that deploy park_stats is read in an announced
 window: for idle waits the poll counter R per parked wait should fall about
-8.7-fold, and the find counters should stay near zero. `AspectQueueDrain`
+24-fold (R counts neither the entry nor the deadline query; the MVV's 8.7
+counts both), and the find counters should stay near zero. `AspectQueueDrain`
 signals once per batch (AspectQueueDrain.java:318), so a find during a drain
 names a row committed before its batch's signal. If Steps 2 to 4 are
 deferred, this step ends after the sample.
@@ -542,7 +565,7 @@ deferred, this step ends after the sample.
 | --- | --- | --- | --- | --- | --- | --- |
 | `NX_TUPLE_SAFETY_RECHECK_SECONDS` setting | engine config | park_stats | MVV test | unset = default 15 s | n/a | Yes |
 | poll counter R | park_stats | park_stats | Prerequisites sample | n/a | n/a | Yes |
-| safety and deadline find counters, re-check fallback counter | park_stats | park_stats | Activation Step 1 (if Steps 2 to 4 ship) | n/a | n/a | Yes |
+| safety and deadline find counters (Step 4), re-check fallback counter (Step 3) | park_stats | park_stats | Activation Step 1 (if Steps 2 to 4 ship) | n/a | n/a | Yes |
 
 ### New Dependencies
 
@@ -565,34 +588,36 @@ None.
   safety round.
 - **Scenario**: a mailbox row claimed by another caller (lease 60 s) whose
   announce interval has passed, under a parked announce-mode `waitAny`.
-  **Verify**: the wait does not re-query at 250 ms; its next due is the lease
+  **Verify**: the wait does not take the short re-check; its next due is the lease
   end.
 - **Scenario**: a board row under a parked per-subscriber wait, re-announce
   allowed by the spec. **Verify**: announced again at about its interval.
 - **Scenario**: a board post created before the subscriber's `since`
   watermark, undelivered, under a parked per-subscriber wait. **Verify**: no
-  250 ms re-query; the wait parks until the safety round.
+  short re-check; the wait parks until the safety round.
 - **Scenario**: a dead nack on a row replaced while claimed, under a parked
   `in`. **Verify**: the requeued row is delivered on the signal.
 - **Scenario**: a claim whose lease lapses (5 s) under a parked `in` of
   another claimant. **Verify**: delivered at about the lease end, not at the
   safety round.
 - **Scenario**: a mailbox row already at its max announce count, a dead row,
-  and a row-level mailbox row past `announced_at + interval_s` with count
-  under max, each under a parked announce-mode `waitAny`. **Verify**: no
-  250 ms re-query for the first two; the third is announced again at about
+  and a row-level mailbox row announced once, with count under max and its
+  interval still to run, each under a parked announce-mode `waitAny`. **Verify**: no
+  short re-check for the first two; the third is announced again at about
   its interval.
 - **Scenario**: a row locked by a held transaction for 3 s under a parked
   `in`. **Verify**: at most 4 short re-checks, then the 1 s fallback, and the
   fallback counter rises.
 - **Scenario**: a due statement that throws (test hook). **Verify**: the wait
   continues on a 1 s park and logs once.
-- **Scenario**: a write signal on one busy spec every 5 s for 40 s under a
-  `waitAny` whose other spec gets a hand-SQL row. **Verify**: the row is found
+- **Scenario**: a signal with no visible row on one busy spec every 5 s for
+  the whole 25 s wait (the default cap, TR:102) under a `waitAny` whose other
+  spec gets a hand-SQL row. **Verify**: the row is found
   by the safety round about 15 s after the entry query, not at the deadline.
 - **Scenario**: shutdown with a parked `rd`, `in` and `waitAny`, and the race
-  (shutdown after the loop-top check). **Verify**: each returns within
-  100 ms.
+  (shutdown between the loop-top check and the await, through Step 1's new
+  hook). **Verify**: each returns within 100 ms; the race case fails on
+  today's code.
 - **Scenario**: a row inserted by hand SQL (no signal). **Verify**: delivered
   by the safety round, and the counter rises.
 
@@ -621,12 +646,13 @@ This RDR changes one stated behaviour of RDR-205, the one-second timer in
 Wake, and says so in Relationship to Prior RDRs; Phase 1 Step 4 amends that
 text. It also brings the code back to a sentence of Wake that the code does
 not meet today ("On shutdown every waiter is signalled", Gap 4). The
-per-wait-kind due sources and the 250 ms re-check are defined in Technical
-Design (the 250 ms value also appears in the Test Plan); the 15 s safety
+per-wait-kind due sources and the short re-check (250 ms plus 0 to 250 ms of
+jitter) are defined in Technical Design (the Test Plan names it the short
+re-check); the 15 s safety
 interval is stated in Approach, Risks, Test Plan and Day 2, all with the same
 value, and the figures derived from it (3k, 8.7, 6k, 4.3 in Decision
 Rationale, Consequences and Performance Expectations; 14.4 in the MVV; the
-8.7-fold in Activation) hold only at 15 s.
+24-fold in Activation) hold only at 15 s.
 
 ### Assumption Verification
 
@@ -657,7 +683,8 @@ to 4, it is deferred with them.
   restores today's timing, though not today's cost (the due statements still
   run).
 - **Secret/credential lifecycle**: none.
-- **Memory management**: one `due` field per spec.
+- **Memory management**: per spec, one `due` field, a short re-check count
+  and a fallback flag; per wait, the time of the last full re-query.
 
 ### Proportionality
 
