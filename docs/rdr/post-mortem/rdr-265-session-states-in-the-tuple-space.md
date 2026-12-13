@@ -66,7 +66,7 @@ pid was reused. Two review rounds found three ways the first versions cleared
 a live session or missed a dead one: a start time read in the pane's timezone
 and locale, a same-name resume in another pane, and a reused pid shielded by
 its own pane's options. Each was fixed with a test that failed first. The
-first two fixes were confirmed by a second review pass; the last (5f56dd0e7c,
+first two fixes were confirmed by a second review pass; the last (b337de40ec,
 the reused pid) was verified by the orchestrator only, by its tests and a
 mutation check, with no independent review. Five paths stay uncovered. Sam
 accepted two on 2026-12-12: a killed tmux server, and a laptop crash or reboot.
