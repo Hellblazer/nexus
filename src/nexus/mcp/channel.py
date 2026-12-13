@@ -136,7 +136,7 @@ from nexus.db.limits import MAX_QUERY_RESULTS
 from nexus.mcp.ci_notice import ci_done_sha
 from nexus.db.t2.http_tuple_store import SchemaViolationError
 from nexus.db.t2.records import Announce, TupleRow, WaitResult, WaitSpec
-from nexus.mcp.channel_notices import (  # noqa: F401 -- re-exported: tuple_wait and the tests read these off `channel`
+from nexus.mcp.push_notices import (  # noqa: F401 -- re-exported: tuple_wait and the tests read these off `channel`
     _BOARD_BATCH_READ_ROWS,
     _SHARED_STATE_CLAUSE,
     _board_batch_notification_content,
