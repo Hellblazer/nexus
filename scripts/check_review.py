@@ -1176,7 +1176,8 @@ def _changes(repo: Path, cand: Row, check_tests: Sequence[str], values: dict[str
                 changes.append(f"{path}: every test is the check (module-level lint mark): add pytest.mark.class_a to its pytestmark and `--require {prefix}={max(1, len(every))}` "
                                "(its test-function count; lower it by any skip-marked test) to the test-class-a-report step in ci.yml and its nightly twin")
             else:
-                mine = [t for t in check_tests if t in every] or list(check_tests)
+                by_leaf = {e.split("::")[-1]: e for e in every}   # the baseline names a test by its leaf; a method reads Class::test
+                mine = [by_leaf[t.split("::")[-1]] for t in check_tests if t.split("::")[-1] in by_leaf] or list(check_tests)
                 rest = [t for t in every if t not in mine]
                 if mine:
                     changes.append(f"{path}: add pytest.mark.class_a to ONLY these test(s) ({', '.join(mine)}) and add "

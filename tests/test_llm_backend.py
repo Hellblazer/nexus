@@ -623,6 +623,8 @@ class TestProbeSites:
             f"{path.name} still probes PATH for claude directly; route through llm_backend_available"
         )
 
+    @pytest.mark.lint
+    @pytest.mark.class_a
     def test_doctor_and_index_use_the_delegating_probes(self) -> None:
         # Both import the probe by name at call time, so a test (or a later
         # phase) that moves the answer moves every site together.
@@ -631,6 +633,8 @@ class TestProbeSites:
         assert "from nexus.daemon.aspect_worker_daemon import _claude_available" in doctor
         assert "from nexus.commands.taxonomy_cmd import _claude_available" in index
 
+    @pytest.mark.lint
+    @pytest.mark.class_a
     def test_all_five_call_sites_exist(self) -> None:
         # Non-vacuity: the sites this phase rewired are really there.
         counts = {}

@@ -412,7 +412,7 @@ batches: in report mode the floor would let the U gate skip-pass.
 | `tests/test_kmo9h_catalog_gate_census.py` | A | client | per-file census of a local catalog gate class (it also pins behaviour); class confirmed by Sam 2026-12-04 |
 | `tests/test_label_quoted_in_hints_lint.py` | U | client | a remedy hint a user pastes must quote a collection label |
 | `tests/test_lint_line_anchor.py` | A | test-harness | controls for a lint helper |
-| `tests/test_llm_backend.py` | A | client | mixed module: the checks are the call-site scans (every `_claude_available` site stays routed through `llm_backend_available`; the doctor and index imports); the other tests are product tests of backend selection; A for the two code-shape scans (Sam 2026-12-12), not demoted in batch 3 |
+| `tests/test_llm_backend.py` | A | client | mixed module: the checks are the call-site scans (every `_claude_available` site stays routed through `llm_backend_available`; the doctor and index imports); the other tests are product tests of backend selection; A, two scans in report mode (batch 3, Sam 2026-12-13) |
 | `tests/test_llm_surface_registry_lint.py` | U | client | every place text leaves the machine is registered: a privacy property |
 | `tests/test_local_agent_copies.py` | A | plugin | the repository's own read-only reviewer copies match what the generator writes: dev tooling, a user never runs them |
 | `tests/test_log_call_message_kwarg_lint.py` | U | client | a log call with message= raises KeyError once structlog is configured |

@@ -381,13 +381,24 @@ def test_a_moved_check_batches_only_the_failing_tests_its_new_module_defines(tmp
     assert any("names no failing test" in c for c in changes) and not any("test_stays_behind" in c for c in changes)
 
 
-def test_a_mixed_modules_change_line_names_only_its_check_tests_not_the_behaviour_tests_that_failed_beside_them():
+def test_a_method_check_test_is_named_with_its_class_in_the_mark_and_the_floor_line(tmp_path):
+    """The baseline names a test by its leaf; a method of a class is ``Class::test`` in the floor's node id prefix."""
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests" / "test_cls.py").write_text(
+        HEAD + "class TestSites:\n    def test_the_scan(self):\n        pass\n\n    def test_behaviour(self):\n        pass\n\ndef test_other():\n    pass\n")
+    base = cr.baseline_from_json(_baseline({"cls": 5}, other=1, tests={"cls": ["test_the_scan"]}))
+    (c,) = cr.build_batch(base, tmp_path, size=2)["batch"]
+    text = "\n".join(c["changes"])
+    assert "ONLY these test(s) (TestSites::test_the_scan)" in text and "--require tests/test_cls::TestSites::test_the_scan=1" in text
+    assert "the other 2 test(s) in the module stay blocking" in text
+
+
+def test_the_two_llm_backend_scans_are_the_marked_tests_of_a_module_whose_other_tests_stay_blocking():
     base = cr.load_baseline(ROOT / "scripts/red-run-data/red-run-extraction-2026-09-23_2026-11-23.jsonl.gz")
     assert len(base.check_tests["llm_backend"]) > 2, "the baseline names behaviour tests too"
-    out = cr.build_batch(base, ROOT, size=500)
-    line = next(c for c in out["batch"] if c["check"] == "llm_backend")["changes"][0]
-    named = set(cr.re.findall(r"test_\w+", line.split("ONLY these test(s) (")[1].split(")")[0]))
-    assert named == set(cr.CHECK_TESTS["llm_backend"]), line
+    marked, unmarked = cr.class_a_tests((ROOT / "tests/test_llm_backend.py").read_text(encoding="utf-8"))
+    assert {m.split("::")[-1] for m in marked} == set(cr.CHECK_TESTS["llm_backend"]) and len(marked) == 2
+    assert len(unmarked) > 20
 
 
 def test_every_listed_check_test_is_a_test_function_of_its_module():
