@@ -4,12 +4,13 @@ polls for its token file once a second for up to 30 seconds, then on the 60-seco
 and refreshes at half the token's life. A fake engine and a fixed clock: tenant-free."""
 from __future__ import annotations
 
+import threading
 from pathlib import Path
 from typing import Any
 
-from nexus.identity.bind_client import IdentityApiError
-from nexus.identity.token_file import TokenFile, token_path, write_token_file
-from nexus.mcp.identity_lease import HEARTBEAT_S, STARTUP_POLL_S, STARTUP_WINDOW_S, IdentityLease
+from nexus.identity.bind_client import IdentityApiError, IdentityUnavailableError
+from nexus.identity.token_file import TokenFile, read_token_file, token_path, write_token_file
+from nexus.mcp.identity_lease import HEARTBEAT_S, STARTUP_POLL_S, STARTUP_WINDOW_S, IdentityLease, ProcessSession
 from tests.identity.fakes import FakeProcesses
 
 T0 = "2026-11-17T08:00:00Z"
@@ -81,7 +82,6 @@ def test_renewal_is_every_sixty_seconds_and_refresh_comes_at_half_the_token_life
     refreshed = lease.tick()
     assert refreshed.refreshed and ("refresh", ("i1", 1)) in engine.calls
     path = token_path(tmp_path / "config" / "identity", 100, 100_000)
-    from nexus.identity.token_file import read_token_file
 
     on_disk = read_token_file(path)
     assert on_disk.token and on_disk.token != "tok-0" and on_disk.expires_at == now[0] + 3600
@@ -120,7 +120,6 @@ def test_a_lease_that_still_holds_the_old_identity_never_overwrites_a_switch_the
                                      pid=100, started_at=100_000, proc_start=T0, session_ids=("g-sid",)))
     lease.token, lease.token_expires_at = "tok-refreshed", now[0] + 3600
     lease._rewrite_file()
-    from nexus.identity.token_file import read_token_file
 
     kept = read_token_file(path)
     assert (kept.identity, kept.generation, kept.token) == ("i2", 4, "tok-i2")
@@ -136,7 +135,6 @@ def test_a_lease_that_still_holds_the_old_identity_never_overwrites_a_switch_the
 def test_a_marker_is_adopted_while_a_heartbeat_is_stuck_in_an_engine_call(tmp_path: Path) -> None:
     """The handoff watcher calls adopt_marker on the asyncio loop: it must never wait on the engine. The heartbeat holds
     its own lock across the call; the state lock adopt_marker needs is free."""
-    import threading
 
     now = [1_000.0]
     lease, engine, _ = _setup(tmp_path, now)
@@ -210,7 +208,6 @@ def test_refresh_fork_and_end_carry_the_process_they_speak_for(tmp_path: Path) -
 
 
 def test_the_lease_reuses_one_engine_client_closes_it_on_shutdown_and_rebuilds_after_an_unreachable_engine(tmp_path: Path) -> None:
-    from nexus.identity.bind_client import IdentityUnavailableError
 
     now = [1_000.0]
     procs = FakeProcesses(tmp_path / "sessions")
@@ -248,7 +245,6 @@ def test_a_call_that_was_out_when_a_marker_moved_the_lease_changes_nothing_of_th
     """The heartbeat's refresh (or a refused renewal) is about the identity it was sent for. If adopt_marker moved the
     lease to another identity while the call was in flight, its answer must neither overwrite the new token nor flag the
     new identity superseded."""
-    import threading
 
     for outcome in ("refresh_answers", "renew_refused"):
         now = [1_000.0]
@@ -293,7 +289,6 @@ def test_a_call_that_was_out_when_a_marker_moved_the_lease_changes_nothing_of_th
 def test_the_swap_never_regresses_the_session_id_the_hook_wrote(tmp_path: Path) -> None:
     """The hook wrote s2 (a /clear) after the lease last read the file; the lease's refresh still thinks s1. The file keeps
     s2: it is later in the file's own list."""
-    from nexus.identity.token_file import read_token_file
 
     now = [1_000.0]
     lease, engine, _ = _setup(tmp_path, now)
@@ -309,3 +304,27 @@ def test_the_swap_never_regresses_the_session_id_the_hook_wrote(tmp_path: Path) 
     lease.session_id = "branch"                       # a fork the lease just made is newer than anything in the file
     lease._rewrite_file()
     assert read_token_file(path).session_id == "branch"
+
+
+def test_process_lease_refreshes_in_memory_then_stops_on_expiry(tmp_path: Path) -> None:
+    class Engine(_Engine):
+        def create_ephemeral(self, **kwargs: Any) -> dict:
+            return self.bind("i10", "create", 1)
+
+    engine = Engine()
+    now = [1000.0]
+    facts = ProcessSession(session_id="16303603-01a6-4d9b-81ca-984bdd1d350a", name="example",
+                           host="local", pid=100, started_at=100_000, proc_start=T0)
+    lease = IdentityLease(client_factory=lambda: engine, config_dir=tmp_path,
+                          process_session=facts, clock=lambda: now[0])
+    assert lease.tick().pending_bound
+    assert lease.token_path() is None and lease.process_record().token == "tok-1"
+    now[0] += 2400
+    assert lease.tick().refreshed
+    assert lease.process_record().token == "tok-4"
+    now[0] += 4000
+    lease.tick()
+    now[0] += 60
+    lease.tick()
+    assert not lease.bound and lease.process_record() is None
+    assert [event for event, _ in engine.calls] == ["create", "renew", "renew", "refresh"]

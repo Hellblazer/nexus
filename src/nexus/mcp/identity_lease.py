@@ -2,7 +2,8 @@
 # Copyright (c) 2026 Hal Hildebrand. All rights reserved.
 """The MCP server's half of session identity (RDR-253 Step 3): handover, renewal, refresh, fork row, pending bind, end.
 
-The SessionStart hook binds and writes the process's token file; this module keeps the binding alive from the
+Standalone MCP hosts opt into a fresh, process-owned identity. Its lease lives in memory and ends on disconnect.
+For Claude Code, the SessionStart hook binds and writes the process's token file; this module keeps the binding alive from the
 server, which is the one process that outlives every ``/clear``:
 
 * **token read.** A new server reads the token file of its own Claude process (its pid and the registry's
@@ -31,8 +32,10 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import os
+import re
 import threading
 import time
+import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -73,6 +76,18 @@ WAKE_GAP_S: float = 3 * HEARTBEAT_S
 TOKEN_LAPSED_NOTICE = "the identity token expired while the session slept; it rebinds on the next start"
 
 
+@dataclass(frozen=True)
+class ProcessSession:
+    """Evidence for a host that allocates one MCP process per session."""
+
+    session_id: str
+    name: str
+    host: str
+    pid: int
+    started_at: int
+    proc_start: str
+
+
 @dataclass
 class TickReport:
     """What one lease tick did, for tests and the log."""
@@ -95,9 +110,9 @@ _IDENTITY_LISTENERS: list[Callable[[str | None], None]] = []
 def add_identity_listener(callback: Callable[[str | None], None]) -> None:
     """Register *callback*; it is called at once with the current lease's identity when one is bound."""
     _IDENTITY_LISTENERS.append(callback)
-    identity = getattr(globals().get("_LEASE"), "identity", None)  # _LEASE is defined below, set by start()
-    if identity:
-        callback(identity)
+    lease = _LEASE
+    if lease and lease.bound:
+        callback(lease.identity)
 
 
 def remove_identity_listener(callback: Callable[[str | None], None]) -> None:
@@ -117,21 +132,24 @@ def _notify_identity(identity: str | None) -> None:
 
 
 class IdentityLease:
-    """This MCP server's binding, kept alive. *claude_pid* is the nearest Claude ancestor.
+    """The owner is a standalone MCP session or the nearest Claude ancestor.
 
     Two locks. ``_tick_lock`` serialises a heartbeat and a shutdown and is held across the engine calls; ``_lock``
     guards the in-memory state only and is never held across I/O, so a caller on the asyncio loop
     (:meth:`adopt_marker`) is never made to wait on the engine. *close_client* makes the lease close the engine client
     the factory made (production); a test that shares its client leaves it open."""
 
-    def __init__(self, *, client_factory: Callable[[], Any], config_dir: Path, claude_pid: int,
+    def __init__(self, *, client_factory: Callable[[], Any], config_dir: Path, claude_pid: int | None = None,
                  procs: Processes | Any | None = None, clock: Callable[[], float] = time.time,
                  client_version: str | None = None, sleep: Callable[[float], None] = time.sleep,
                  close_client: bool = False, monotonic: Callable[[], float] | None = None,
-                 fork_grace: bool = True) -> None:
+                 fork_grace: bool = True, process_session: ProcessSession | None = None) -> None:
         self._factory = client_factory
         self._idir = identity_dir(config_dir)
-        self._claude_pid = claude_pid
+        if (process_session is None) == (claude_pid is None):
+            raise ValueError("Expected exactly one session owner")
+        self._claude_pid = claude_pid or 0
+        self._process_session = process_session
         self._procs = procs if procs is not None else Processes()
         self._clock = clock
         self._sleep = sleep
@@ -168,11 +186,28 @@ class IdentityLease:
 
     @property
     def bound(self) -> bool:
-        return self.identity is not None and not self.superseded
+        return self.identity is not None and not self.superseded and (
+            self._process_session is None or not self._token_lapsed)
+
+    def process_record(self) -> TokenFile | None:
+        """Snapshot the current in-memory lease for sends and fenced operations."""
+        with self._lock:
+            facts = self._process_session
+            if facts is None or not self.bound or self.identity is None or self.generation is None:
+                return None
+            return self._record(facts, self.identity, self.generation, self.token, self.token_expires_at)
+
+    @staticmethod
+    def _record(facts: ProcessSession, identity: str, generation: int, token: str | None, expires: float | None) -> TokenFile:
+        return TokenFile(identity=identity, generation=generation, token=token, expires_at=expires,
+                         pid=facts.pid, started_at=facts.started_at, proc_start=facts.proc_start,
+                         session_id=facts.session_id, host=facts.host, session_ids=(facts.session_id,))
 
     def token_path(self) -> Path | None:
         """This process's token file: its Claude pid and the ``startedAt`` the registry records; None until the
         registry file exists."""
+        if self._process_session is not None:
+            return None
         return ancestor_token_path(self._idir, self._claude_pid, self._procs.sessions_dir)
 
     def _engine(self) -> Any:
@@ -189,6 +224,10 @@ class IdentityLease:
 
     def _process_evidence(self) -> dict[str, Any]:
         """The process a refresh, fork or end speaks for: host, Claude pid, ``startedAt`` and OS start time."""
+        if self._process_session is not None:
+            facts = self._process_session
+            return {"host": facts.host, "pid": facts.pid, "started_at": facts.started_at,
+                    "proc_start": facts.proc_start}
         entry = read_registry_entry(self._claude_pid, self._procs.sessions_dir)
         record = read_token_file(self.token_path()) if self.token_path() is not None else None
         start = (record.proc_start if record else None) or normalise_instant(self._procs.os_start(self._claude_pid))
@@ -218,9 +257,13 @@ class IdentityLease:
             self._next_heartbeat = now + (STARTUP_POLL_S if unbound_early else HEARTBEAT_S)
             self._observe_wake(now)
             try:
-                report.adopted = self._reread()
-                if self.identity is None:
-                    report.pending_bound = self._pending_bind()
+                if self._process_session is not None:
+                    if self.identity is None:
+                        report.pending_bound = self._bind_process()
+                else:
+                    report.adopted = self._reread()
+                    if self.identity is None:
+                        report.pending_bound = self._pending_bind()
                 if self.bound:
                     self._maintain(now, report)
                 else:
@@ -292,14 +335,14 @@ class IdentityLease:
             if record.session_id:
                 self._known_sessions.add(record.session_id)
         if changed:
-            _notify_identity(record.identity)  # outside the lock: a listener may take its own
+            _notify_identity(record.identity if self.bound else None)  # outside the lock: a listener may take its own
         return True
 
     def adopt_marker(self, *, identity: str | None, generation: int | None, token_file: str | None) -> bool:
         """Adopt the identity a T1 handoff marker names, reading the token file it points at. The path must be this
         process's own token file: a marker naming another path is ignored, never followed. The file is read before
         the state lock is taken, so this never waits on an engine call a heartbeat has in flight."""
-        if not identity or token_file is None:
+        if self._process_session is not None or not identity or token_file is None:
             return False
         own = self.token_path()
         if own is None or Path(token_file) != own:
@@ -315,11 +358,17 @@ class IdentityLease:
     def _maintain(self, now: float, report: TickReport) -> None:
         with self._lock:
             identity, generation = self.identity, self.generation
+        if self._process_session is not None and not self._live_token():
+            self._token_lapsed = True
+            _notify_identity(None)
+            _log.warning("identity_token_lapsed", identity=identity, consequence=TOKEN_LAPSED_NOTICE)
+            return
         client = self._engine()
         if now >= self._next_renew:
             try:
                 try:
-                    self._fork_if_unknown(client, report)
+                    if self._process_session is None:
+                        self._fork_if_unknown(client, report)
                 except IdentityApiError as exc:
                     if (token_contract.is_stale_generation(exc.status, exc.code)
                             or (exc.status == 409 and exc.code in ("not_held", "identity_not_held"))):
@@ -337,6 +386,9 @@ class IdentityLease:
                     self._superseded(exc, identity, generation)
                     return
                 if exc.status == 409 and exc.code in ("not_held", "identity_not_held"):  # Step 1 / Step 2 spellings
+                    if self._process_session is not None:
+                        self._superseded(exc, identity, generation)
+                        return
                     _log.info("identity_lease_not_held", identity=identity, state=exc.body.get("state"))
                     self._wake_done()   # nothing to refresh for a seat nobody holds: the next bind brings its own token
                     return  # the seat was released or ended under this process: the token file will say what is next
@@ -377,6 +429,8 @@ class IdentityLease:
             first, self._token_lapsed = not self._token_lapsed, True
             self._wake_pending, self._wake_failures = False, 0
         if first:
+            if self._process_session is not None:
+                _notify_identity(None)
             _log.warning("identity_token_lapsed", identity=identity, consequence=TOKEN_LAPSED_NOTICE)
         return True
 
@@ -487,10 +541,28 @@ class IdentityLease:
             first = not self.superseded
             self.superseded = True
         if first:
+            if self._process_session is not None:
+                _notify_identity(None)
             _log.error("identity_lease_superseded", identity=identity, generation=generation, detail=str(exc),
                        consequence="another process holds this identity now; this server stops writing identity state")
 
     # ── unbound: the pending bind ───────────────────────────────────────────
+
+    def _bind_process(self) -> bool:
+        """No SessionStart hook. Bind on the lease thread so engine I/O never blocks initialization."""
+        facts = self._process_session
+        assert facts is not None
+        view = self._engine().create_ephemeral(
+            display_name=facts.name, created_by="session",
+            evidence=evidence_body(session_id=facts.session_id, lease="leased", client_version=self._version,
+                                   **self._process_evidence()))
+        token, life = token_contract.token_from_response(view)
+        expires = token_contract.expires_at(life, now=self._clock())
+        if life:
+            self.token_life_s = life
+        if not token_contract.usable(token, expires, now=self._clock()):
+            self._token_lapsed = True  # retain the identity for shutdown, never mint another on a retry
+        return self._adopt(self._record(facts, view["id"], int(view["generation"]), token, expires))
 
     def _pending_bind(self) -> bool:
         """Bind from the hook's pending file, when it names exactly this Claude process (pid and OS start time)."""
@@ -532,11 +604,11 @@ class IdentityLease:
         because it was superseded sends nothing. Best effort and never raises."""
         got = self._tick_lock.acquire(timeout=1.0)        # a heartbeat stuck in a call must not hold the exit hostage
         try:
-            if wait_for_claude:
+            if self._process_session is None and wait_for_claude:
                 deadline = self._clock() + CLAUDE_EXIT_WAIT_S
                 while self._procs.alive(self._claude_pid) and self._clock() < deadline:
                     self._sleep(0.1)
-            if self._procs.alive(self._claude_pid):
+            if self._process_session is None and self._procs.alive(self._claude_pid):
                 return
             with self._lock:
                 identity, generation, superseded = self.identity, self.generation, self.superseded
@@ -549,12 +621,15 @@ class IdentityLease:
             path = self.token_path()
             if path is not None:
                 delete_token_file(path)
-            else:
+            elif self._process_session is None:
                 for stale in self._idir.glob(f"{self._claude_pid}.*.token"):
                     delete_token_file(stale)
         except Exception as exc:  # noqa: BLE001 — shutdown is best effort
             _log.warning("identity_shutdown_failed", error=f"{type(exc).__name__}: {exc}")
         finally:
+            if self._process_session is not None:
+                self._token_lapsed = True
+                _notify_identity(None)
             self._drop_engine()
             if got:
                 self._tick_lock.release()
@@ -593,9 +668,16 @@ _STOP = threading.Event()
 _GUARD = threading.Lock()
 
 
+def _session_uuid(value: str) -> bool:
+    try:
+        return str(uuid.UUID(value)) == value.lower()
+    except ValueError:
+        return False
+
+
 def start() -> IdentityLease | None:
-    """Start this server's identity lease on its own daemon thread. Idempotent. None when there is no Claude
-    ancestor (a server started by hand) or identity is switched off with ``NX_IDENTITY_LEASE=0`` or ``NX_IDENTITY_BIND=0``."""
+    """Start the thread for a Claude ancestor or a standalone MCP process that explicitly opts in.
+    No lease when neither applies, or identity is switched off with ``NX_IDENTITY_LEASE=0`` or ``NX_IDENTITY_BIND=0``."""
     global _LEASE, _THREAD
     with _GUARD:
         if _LEASE is not None:
@@ -606,15 +688,36 @@ def start() -> IdentityLease | None:
         from importlib.metadata import PackageNotFoundError, version as _dist_version  # noqa: PLC0415
         from nexus.session import _command_name_of, find_immediate_claude_pid  # noqa: PLC0415
 
-        pid = find_immediate_claude_pid(start_pid=os.getpid())
-        if pid <= 0 or not _command_name_of(pid).lower().startswith("claude"):
-            return None
-        lease = IdentityLease(client_factory=IdentityClient.from_config, config_dir=_nx_config.nexus_config_dir(), claude_pid=pid,
-                              client_version=_conexus_version(PackageNotFoundError, _dist_version), close_client=True)
+        host = os.environ.get("NX_MCP_HOST", "").strip()
+        process = None
+        version = _conexus_version(PackageNotFoundError, _dist_version)
+        if host:
+            if os.environ.get("NX_IDENTITY_TOKEN", "").strip():
+                return None  # delegated child
+            sid = os.environ.get("NX_SESSION_ID", "").strip()
+            if not re.fullmatch(r"[a-zA-Z0-9_-]{1,40}", host) or not _session_uuid(sid):
+                _log.warning("identity_invalid_mcp_session")
+                return None
+            pid = os.getpid()
+            procs = Processes()
+            start = procs.os_start(pid)
+            if not start:
+                _log.warning("identity_mcp_start_unknown")
+                return None
+            process = ProcessSession(session_id=sid, host=procs.host, pid=pid,
+                                     started_at=time.time_ns() // 1_000_000, proc_start=start,
+                                     name=f"{host}-{sid[:8]}")
+        else:
+            pid = find_immediate_claude_pid(start_pid=os.getpid())
+            if pid <= 0 or not _command_name_of(pid).lower().startswith("claude"):
+                return None
+        lease = IdentityLease(client_factory=IdentityClient.from_config, config_dir=_nx_config.nexus_config_dir(),
+                              claude_pid=None if process else pid, process_session=process,
+                              client_version=version, close_client=True)
         _STOP.clear()
         from nexus.identity import token_header  # noqa: PLC0415 — deferred: server start cost
 
-        token_header.set_lease_owner(True)      # this server's spawn-time session id says nothing about its identity
+        token_header.set_lease_owner(True, process_record=lease.process_record if process else None)
         _THREAD = threading.Thread(target=_run, args=(lease,), name="nx-identity-lease", daemon=True)
         _LEASE = lease
         _THREAD.start()
@@ -622,6 +725,8 @@ def start() -> IdentityLease | None:
 
 
 def _run(lease: IdentityLease) -> None:
+    if lease._process_session is not None:
+        lease.tick()
     while not _STOP.wait(THREAD_POLL_S):
         if lease.due():
             lease.tick()

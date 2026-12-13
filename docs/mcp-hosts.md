@@ -99,7 +99,8 @@ The server obtains an ephemeral identity from the engine, renews its lease
 and ends it at clean shutdown. A reconnect can change the reply address.
 Only the server process holds the lease in memory. If its credentials
 expire during sleep, reconnect and check the new address before sending.
-While binding is pending or expired, sends without a reply address fail.
+While binding is pending or expired, `mailbox_send` returns an error.
+Only the bound identity can be used as a sender override.
 The host label is for display only. No existing seat is claimed. Set
 `NX_IDENTITY_BIND=0` to disable binding.
 

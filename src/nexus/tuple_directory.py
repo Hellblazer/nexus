@@ -278,6 +278,8 @@ def _own_identity(state_dir: Path | None, claude_pid: int | None) -> str:
         record = None
     if record is not None and looks_like_identity_id(str(record.identity)):
         return str(record.identity)
+    if os.environ.get("NX_MCP_HOST", "").strip():
+        return ""
     try:
         own = _own_session_ids(state_dir, claude_pid)
     except DirectoryResolutionError:
@@ -304,6 +306,10 @@ def check_from_address_is_own(
     confused model, not a hostile caller.
     """
     validate_from_address(value)
+    if os.environ.get("NX_MCP_HOST", "").strip() and not looks_like_identity_id(value):
+        raise DirectoryResolutionError(
+            "A standalone MCP session needs its own bound identity as the reply address. "
+            "Omit from_address and check tuple_subscriptions.")
     if looks_like_agent_id(value):
         return value
     if looks_like_identity_id(value):
@@ -412,7 +418,8 @@ def resolve_default_from(*, state_dir: Path | None = None, claude_pid: int | Non
     from nexus.session_marker import _read_session_marker  # noqa: PLC0415 — deferred: MCP/CLI startup cost, rare path
 
     sd = state_dir if state_dir is not None else _nx_config.nexus_config_dir()
-    pid = claude_pid if claude_pid is not None else find_immediate_claude_pid()
+    pid = 0 if os.environ.get("NX_MCP_HOST", "").strip() else (
+        claude_pid if claude_pid is not None else find_immediate_claude_pid())
     marker = _read_session_marker(sd, pid) if pid else None
     if marker:
         return marker
@@ -429,12 +436,18 @@ def resolve_default_sender(*, state_dir: Path | None = None, claude_pid: int | N
     else :func:`resolve_default_from`'s session id (RDR-253 Phase 2).
 
     A session id is not a mail address, so a recipient replying to a session-id ``from`` was refused; an identity is one.
-    An identity lookup that fails is "no identity" and falls back, never a failed send. :func:`resolve_default_from`
-    itself stays the session reader (``nx ask`` and the sender-session comparisons want the session)."""
+    Legacy clients fall back to a session id when the identity lookup fails. :func:`resolve_default_from`
+    itself stays the session reader. Standalone MCP sessions require their own live reply address even during startup."""
     from nexus import config as _nx_config  # noqa: PLC0415 — deferred: MCP/CLI startup cost, rare path
     from nexus.session import find_immediate_claude_pid  # noqa: PLC0415 — deferred: MCP/CLI startup cost, rare path
 
     sd = state_dir if state_dir is not None else _nx_config.nexus_config_dir()
+    if os.environ.get("NX_MCP_HOST", "").strip():
+        if sender := _own_identity(sd, None):
+            return sender
+        raise DirectoryResolutionError(
+            "No active MCP session identity. Check tuple_subscriptions for mailbox/i… and retry. "
+            "Reconnect the server if the lease has expired.")
     pid = claude_pid if claude_pid is not None else find_immediate_claude_pid()
     try:
         identity = _own_identity(sd, pid)

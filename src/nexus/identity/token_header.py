@@ -2,14 +2,15 @@
 # Copyright (c) 2026 Hal Hildebrand. All rights reserved.
 """The CLI HTTP layers' identity token (RDR-253 "The resolver", last sentences; Step 3 item 10).
 
-Every ``nx`` call reads the token file of its nearest Claude ancestor process (a Bash child of the session, or the
-MCP server itself) and sends the token in :data:`~nexus.identity.token_contract.IDENTITY_TOKEN_HEADER`:
+A standalone MCP process reads its live lease from memory. A delegated child uses its explicit token file.
+Claude Code clients read the nearest Claude ancestor's file. Requests carry the identity in
+:data:`~nexus.identity.token_contract.IDENTITY_TOKEN_HEADER`:
 
 * only a request the engine FENCES carries the token (:func:`is_fenced`: threads-entry and other memory writes and the
   mailbox claim operations; identity scratch has its own rule in ``http_scratch_store``: its WRITES carry it, its reads
   never do). An identity token the engine
   cannot resolve is a 401 on every route it rides, and an unfenced read must not depend on it;
-* a process with no Claude ancestor, or an ancestor with no token file, sends none: behaviour is exactly as before;
+* a process without a live credential sends no identity header.
 * before it sends one, a process whose ``CLAUDE_CODE_SESSION_ID`` is not one the token file lists asks
   :func:`~nexus.identity.resolver.resolve_identity` whether that session still belongs to the identity the file names,
   and a Bash child started before a cross-seat ``/resume`` is refused with the resolver's message, sending nothing;
@@ -124,6 +125,8 @@ def _discover() -> Path | None:
     explicit = (os.environ.get(NX_IDENTITY_TOKEN_ENV) or "").strip()
     if explicit:
         return Path(explicit)
+    if os.environ.get("NX_MCP_HOST", "").strip():
+        return None
     ancestor = _ancestor()
     return None if ancestor is None else ancestor_token_path(ancestor[1], ancestor[0])
 
@@ -155,6 +158,9 @@ def _pause(seconds: float) -> None:
 
 def _read() -> tuple[Path | None, TokenFile | None]:
     """The token file path this process's registry names right now, and its record (None where there is no readable one)."""
+    reader = _PROCESS_RECORD
+    if reader is not None and not os.environ.get(NX_IDENTITY_TOKEN_ENV, "").strip():
+        return None, reader()
     path = token_file_path()
     return path, (read_token_file(path) if path is not None else None)
 
@@ -187,7 +193,8 @@ def _current_with_path(*, now: float | None = None) -> tuple[Path | None, TokenF
 def has_claude_ancestor() -> bool:
     """Whether this process has a token file to look for: a Claude ancestor, or a delegated child's explicit file. A process
     with neither has no identity and is never made to wait for one."""
-    return bool((os.environ.get(NX_IDENTITY_TOKEN_ENV) or "").strip()) or _ancestor() is not None
+    return bool((os.environ.get(NX_IDENTITY_TOKEN_ENV) or "").strip()) or (
+        not os.environ.get("NX_MCP_HOST", "").strip() and _ancestor() is not None)
 
 
 _MEMORY_WRITES = frozenset({"put", "put_or_merge", "merge", "import", "import_batch", "delete", "summaries", "restore"})
@@ -218,18 +225,20 @@ def is_send(method: str, path: str) -> bool:
 
 _VERIFIED: set[tuple[str, str]] = set()
 _LEASE_OWNER = False
+_PROCESS_RECORD: Callable[[], TokenFile | None] | None = None
 _RESOLVER_DOWN_UNTIL = 0.0
 #: How long an engine that could not be asked is not asked again (seconds): a session-id check is a courtesy, and a
 #: process whose engine is down must not pay a connect timeout on every write.
 RESOLVER_BACKOFF_S: float = 30.0
 
 
-def set_lease_owner(owner: bool) -> None:
+def set_lease_owner(owner: bool, *, process_record: Callable[[], TokenFile | None] | None = None) -> None:
     """Called by the MCP server's identity lease: this process owns the binding, so its spawn-time session id is not
     evidence of anything. After a cross-seat ``/resume`` the server still has the session id it started with (it never
     sees the new one), which the index maps to the old identity; checking it would refuse every write of the server."""
-    global _LEASE_OWNER
+    global _LEASE_OWNER, _PROCESS_RECORD
     _LEASE_OWNER = owner
+    _PROCESS_RECORD = process_record if owner else None
 
 
 def _resolver_client() -> Any:
