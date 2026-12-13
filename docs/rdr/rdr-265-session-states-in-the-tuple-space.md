@@ -121,8 +121,11 @@ from the hook events that Claude Code fires (265-research-1):
 - `waiting`: the turn ended and the session waits on Sam. Set by `Stop`.
 - `held`: the turn ended while background work is still running (a
   background shell or agent). Set by `Stop` when jobs are outstanding.
-- `needs`: a blocking question or a permission prompt waits on Sam. Set by
-  `Notification`, or by hand with `claude-tmux-state need`.
+- `needs`: a question or a permission prompt waits on Sam. Set by
+  `Notification`; by hand with `claude-tmux-state need`, for the turn it was run
+  in; and by the board read (Board read, below) for any session with an open
+  ask or a `needs_sam:` line on the board, blocking or not, from the moment it
+  exists until it is answered or removed (Sam 2026-12-13).
 - `clear`: the session ended and the state is forgotten. Set by `SessionEnd`.
 
 Two more facts appear on the tmux pane but are not hook states. `seen` says
@@ -450,7 +453,11 @@ The script writes `@cc_state` at three sites (265-research-34): the bg branch
 (line 134), the agentdone branch (line 169) and the final block (line 212). The
 posts are made at the sites above, after the writes; the clear branch adds a fourth. A `hold` or `need` run mid-turn sets
 only `@cc_bg`, so the row shows `working` until the turn's Stop, as the tmux
-dot does. A session on the no-tmux path (lines 63-87) posts nothing
+dot does. The Stop also reads the board cache (Board read, below): a session
+whose `@cc_need_<hex of its name>` option is set ends `needs` whatever `@cc_bg`
+says, a hold with no open ask stays `held`, and the Stop starts a detached board
+read. The board read changes `@cc_state` of other panes too, through the same
+final-block code, so those changes post as a Stop's do. A session on the no-tmux path (lines 63-87) posts nothing
 and is absent from the panel, because it has no pane option to compare.
 
 The post is an HTTP `POST /v1/tuples/out` with `mode: "replace"`
@@ -469,7 +476,7 @@ reads:
 perl -MPOSIX -e 'POSIX::setsid(); exec @ARGV' python3 <helper> <state> <since> <seen> <pane> <post> "<session>" [600] </dev/null >/dev/null 2>&1 &
 ```
 
-The detach runs the helper under the bootstrap token `python3`. The shell hook cannot compute the generation python, because `_interpreter.resolve()` is Python code, and plain `python3` is not in its list (`_interpreter.py:185-193`). The helper's re-exec runs after its OpenSSL drop and its `sys.path` insert, as `mailbox_drain.py` does (lines 108-115; 265-research-39). Open Question 6 records that this is a bare `python3` where none was wanted. The launcher starts it through `env -i` with an environment it builds, not the inherited one: `HOME` from the account database, a fixed `PATH` (system directories, with the account's `<home>/.local/share/nexus/tools/current/bin` first when it exists), `TMUX` (the pane-counter read) and `LANG`, `LC_ALL`, `LC_CTYPE` and `TERM` when set. Everything else is dropped, so no repository variable (`NX_*`, `PYTHON*`, `PERL*`, `LD_*`, `DYLD_*`, `SSL_*`, `OPENSSL_*`, `GCONV_PATH`, an unknown name) can steer the endpoint, the credential, the interpreter or the loader, and perl and python3 are found on that `PATH`, not the inherited one. No account home or no python3 means no spawn; for an account whose `conexus.json` sets `session_state_post` the launcher then appends one line to `session_state_post.log` (Sam 2026-12-10, ask rdr265-endpoint-trust option 1).
+The detach runs the helper under the bootstrap token `python3`. The shell hook cannot compute the generation python, because `_interpreter.resolve()` is Python code, and plain `python3` is not in its list (`_interpreter.py:185-193`). The helper's re-exec runs after its OpenSSL drop and its `sys.path` insert, as `mailbox_drain.py` does (lines 108-115; 265-research-39). Open Question 6 records that this is a bare `python3` where none was wanted. The launcher starts it through `env -i` with an environment it builds, not the inherited one: `HOME` from the account database, a fixed `PATH` (system directories, with the account's `<home>/.local/share/nexus/tools/current/bin` first when it exists), `TMUX` (the pane-counter read) and `LANG`, `LC_ALL`, `LC_CTYPE` and `TERM` when set. The board read starts `nx` the same way (`env -i`; `HOME`, a fixed `PATH` with the account's tools and `~/.local/bin` first, the locale variables when set; from the account's home; killed after 60 s), so no repository variable can point nx at another endpoint with the account's bearer. Everything else is dropped, so no repository variable (`NX_*`, `PYTHON*`, `PERL*`, `LD_*`, `DYLD_*`, `SSL_*`, `OPENSSL_*`, `GCONV_PATH`, an unknown name) can steer the endpoint, the credential, the interpreter or the loader, and perl and python3 are found on that `PATH`, not the inherited one. No account home or no python3 means no spawn; for an account whose `conexus.json` sets `session_state_post` the launcher then appends one line to `session_state_post.log` (Sam 2026-12-10, ask rdr265-endpoint-trust option 1).
 
 Perl ships with macOS. The spike showed that a child started with `nohup ... &`
 dies when the hook's process group is killed, and a child that calls
@@ -551,6 +558,7 @@ and run at most once every 30 s per tmux server. The sweep posts `clear`
 (ttl 600) for every recorded session whose pane is gone, whose pid is dead, or
 whose pid's start time no longer matches (a reused pid), then drops the entry;
 it handles at most four such entries per run and skips its own pane's entry.
+When it has done that it runs the board read (Board read, below).
 It posts no clear for a name that another live pane or live entry holds, so a
 session resumed under the same name in another pane keeps its row, except in
 the window between that check and the clear's post: a resume that posts inside
@@ -561,6 +569,34 @@ its shell alive, a killed pane process, `kill-pane`, and `kill-window` or
 `kill-session` while another tmux session survives. A `pane-died` hook was built first and dropped: tmux fires it
 only with `remain-on-exit` on, an explicit `kill-pane` fires no hook, and its
 liveness check raced a Claude still exiting.
+
+Board read (nexus-9hs8z). `need` by hand sets the per-turn flag `@cc_bg`, which
+the next turn wipes, so a session with an open ask went green at the first
+turn that was not Sam's. The sweep's board read keeps it red. It runs
+detached and never on a hook's own path, at most once per 60 s per tmux server
+from the sweep and once the last read is 10 s old from a Stop (a short turn that
+files an ask, or an answer inside the 60 s window, would otherwise see no read),
+only for an account that opted in to `session_state_post`, one at a time
+(`@cc_board_lock`; a read that finds it leaves `@cc_board_again` and the holder
+reads once more). It runs `nx ask list --json` and reads the threads entry of
+each live registered session (`nx memory get`, by exact title, after
+`nx memory list`), and keeps `@cc_need_<hex of the session name>` for every
+session with an open need: a filed ask not yet answered (groups interrupt,
+batch, quiet, conditional, malformed; blocking or not) or a `needs_sam:` line
+that says something (the board parser's rules; `ask <id>` says nothing when the
+ask list holds the id, open or answered). `waiting_on` and the legacy group are
+not read: the legacy group folds hold prose into `needs_sam`, and holds stay
+yellow. The read then sets each waiting or held pane of such a session to
+`needs` at once, whose Claude is alive and which no hook changed in between
+(one conditional tmux command), keeping the state it left in `@cc_needby`, and
+gives that state back when the option goes off. A failed read, an answer with
+no threads entries, or a session whose entry nx lists as unreadable leaves the
+options as they were, so a failed read never clears red; a failed read logs one
+line to `session_state_post.log`. The post is the `needs` state (the board's
+blocked) and the OSC report is blocked, kind question. A permission prompt's
+`needs` and a hand `need` carry no mark and the read does not clear them. When
+every session is idle and nothing changes, no hook runs, and an answered ask
+keeps its pane red until the next state change.
 
 Limits. A killed tmux server, a `kill-window` or `kill-session` that closes the
 last session (tmux then exits), or a laptop crash takes the records with it, so
@@ -667,6 +703,12 @@ without need.
 
 The engine could derive some states from data it already holds. An open ask
 gives `needs`. A background work row could give `held`.
+
+Partly adopted (Sam 2026-12-13): the hook reads the board for open asks, in the
+detached board read, and keeps the answer as a cache that its own Stop reads.
+That makes `needs` follow the ask, which the hook alone could not do across
+turns. The hook still derives every state and the engine derives none; the
+rejection below stands for `working`, `seen`, `dead` and `held`.
 
 Rejected. The engine sees asks and work rows, but not whether a turn is
 running (`working`), whether a pane has focus (`seen`), or whether a Claude
@@ -883,7 +925,13 @@ the sweep itself runs detached, at most once every 30 s per tmux server and at
 most four entries per run), and about 110 ms once per new session that starts
 in a pane whose previous session died, where the old name's clear runs inline;
 that last cost grows with the number of registry entries (inferred from the
-code, not measured). The
+code, not measured). The board read adds to the hook's own path only tmux
+reads of its options (the cache at a Stop, and two more with a spawn when a
+Stop starts a read), and a Stop's pane change is the same final block as before.
+The read itself runs detached and costs `nx ask list --json` (about 4 s on
+Sam's board, 2026-12-13), one `nx memory list` and one `nx memory get` per
+registered session (about 0.4 s each), at most once per 60 s from the sweep and
+once per 10 s from Stops. The
 test asserts that the hook exits while the fake helper is blocked, not a
 wall-clock bound. The detached post's bounds are the helper's 5 s socket timeout and its 8 s attempt deadline (Step 5).
 
@@ -932,7 +980,7 @@ faded-row display is in the reader (Phase 3), outside this nexus RDR.
   `since` in its own code, after its own filter. Bounds: `max_live_rows` 300
   per tenant, the default read cap (265-research-26); the reader reads every
   live row in one `rd`; the detached post has no shared pool. State: the tmux
-  pane options `@cc_state`, `@cc_post`, `@cc_name` and `@cc_pid`, and the global options `@cc_reg_<pane>`, `@cc_sweep_at` and `@cc_sweep_end` (Dead sessions), are written by the script; the helper writes no pane option, and the
+  pane options `@cc_state`, `@cc_post`, `@cc_name` and `@cc_pid`, and the pane options `@cc_needby` (the state a board need replaced), and the global options `@cc_reg_<pane>`, `@cc_sweep_at` and `@cc_sweep_end` (Dead sessions) and `@cc_need_<hex of session name>`, `@cc_board_at`, `@cc_board_lock`, `@cc_board_again`, `@cc_board_kick`, `@cc_board_off` and `@cc_board_end` (Board read), are written by the script; the helper writes no pane option, and the
   script's own comparison reads `@cc_state`; no cache in the engine,
   and a live replace on a flagged template sets the row's clock itself.
 - **Recorded beside the design.** The tenant token is the security boundary.
@@ -988,3 +1036,4 @@ The flag is kept for retention. Without it a replace keeps the first post's `exp
 - 2026-12-10: Endpoint pin (Sam, ask rdr265-endpoint-trust option 1): the helper resolves its endpoint and credential through `pinned_endpoint` as the telemetry senders do, and the launcher starts it through `env -i` with an allowlist (28081e92a1). Phase 2 wording amended to the reviewed code under grant 3 (545385f432, 4a09dd6292, 781658d7c4).
 - 2026-12-12: Activation B1 check (b) refuted 265-research-59: the registry file is gone at `SessionEnd`. The clear posts under the remembered `@cc_name` when `@cc_pid` is the hook's ancestor (cf872d2663). The reader's fade rule amended to labrun's merged reader (52af469680).
 - 2026-12-12: Close amendments under grant 3 (close critique `nexus/critique-81de6bde33-nexus-9hs8z-2026-12-12-r1`): the measured hook return time, the Test Plan's spawn test, the rd timeout 0 and the live-row record, the Activation Step 6 attribution, the stale RDR-264 row, and the dead-pane clear. The two `docs/wire-contract-pending.md` entries for this RDR's engine commits (1871366195, e47885d480) still read `engine-service-vNEXT`; the release skill's Step 4b moves a release's entries to `## Shipped` in its release commit, so the next conexus release moves them.
+- 2026-12-13: Sam via labrun_79e: any open ask turns the session red, blocking or not, and it stays red across turns until the ask is answered or removed; holds stay yellow; working shows working; sessions file real asks. The board read (nexus-9hs8z) implements it; the RDR text amended to the reviewed code under grant 3.
