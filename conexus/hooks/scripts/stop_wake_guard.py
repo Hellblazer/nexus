@@ -22,6 +22,9 @@ THE RULE. Exit 0 and print nothing (allow the stop) when any of these holds:
   build that does not send them would otherwise have this guard fire while a subagent or Monitor is
   running. Both fields were present on the build below, so this branch is a guard for older builds;
 - the closing text (``last_assistant_message``) is empty or not text;
+- the text would block, but the transcript shows a ``<task-notification>`` this turn queued and nothing consumed yet
+  (:func:`queued_task_notifications`): a background command that exited during the turn is no longer in
+  ``background_tasks``, and its queued notification wakes the session (colophon 2026-12-12; 28 of 773 past blocks);
 - every clause that would block is a develop-CI wait (it names CI, checks, runs, a workflow, a
   pipeline, shards, the push or a sha, and no PR, release, tag, main, reviewer, agent or deploy;
   :func:`is_develop_ci_clause`) and the session's nexus MCP server records a CI wake
@@ -739,6 +742,64 @@ def ci_wake_state(session_id: object, env: dict[str, str], *, now: float | None 
     return CI_WAKE_ARMED
 
 
+#: How much of the transcript's end the queued-notification check reads. A notification that counts was enqueued in the
+#: turn that is ending, seconds before the Stop, so it sits in the last records; 256 KiB holds the 28 such notifications
+#: replayed from this project's transcripts with room to spare.
+QUEUE_TAIL_BYTES: int = 256 * 1024
+_TASK_NOTIFICATION = "<task-notification>"
+
+
+def queued_task_notifications(transcript_path: object) -> int:
+    """How many task notifications the ending turn queued that nothing has consumed yet; 0 on any doubt.
+
+    ``background_tasks`` lists tasks in flight, so a background command that exits during the turn is gone from it by
+    the Stop, while its ``<task-notification>`` waits in the queue and starts the next turn (the 2026-12-12 false alarm:
+    enqueued 94 ms before the Stop, delivered 1.7 s after). The transcript records the queue: ``queue-operation``
+    records with ``operation`` enqueue, dequeue (a queued item starts a turn; no content) or remove (absorbed into the
+    running turn; with content). Only the records after the last ``turn_duration`` count, so an item an earlier turn
+    left (a restart can drop one without a record) never does. The count is a lower bound: the largest excess of
+    task-notification enqueues over consumes in any suffix of that window, every dequeue counted as a consume."""
+    if not isinstance(transcript_path, str) or not transcript_path:
+        return 0
+    try:
+        with open(transcript_path, "rb") as handle:
+            size = handle.seek(0, os.SEEK_END)
+            start = max(0, size - QUEUE_TAIL_BYTES)
+            handle.seek(start)
+            tail = handle.read(QUEUE_TAIL_BYTES)
+    except (OSError, ValueError):
+        return 0
+    lines = tail.split(b"\n")
+    if start:
+        lines = lines[1:]  # the window's first line is cut
+    steps: list[int] = []
+    for raw in lines:
+        if b'"queue-operation"' not in raw and b'"turn_duration"' not in raw:
+            continue
+        try:
+            record = json.loads(raw)
+        except ValueError:  # a torn line (still being written) or not JSON
+            continue
+        if not isinstance(record, dict):
+            continue
+        if record.get("type") == "system" and record.get("subtype") == "turn_duration":
+            steps.clear()
+            continue
+        if record.get("type") != "queue-operation":
+            continue
+        operation, content = record.get("operation"), record.get("content")
+        is_task = isinstance(content, str) and content.startswith(_TASK_NOTIFICATION)
+        if operation == "enqueue" and is_task:
+            steps.append(1)
+        elif (operation == "remove" and is_task) or operation == "dequeue":
+            steps.append(-1)
+    best = net = 0
+    for step in reversed(steps):
+        net += step
+        best = max(best, net)
+    return best
+
+
 def decide(payload: object, env: dict[str, str], *, now: float | None = None) -> Decision:
     if env.get(KILL_SWITCH_ENV, "").strip() == "0":
         return Decision(False, "kill-switch", "", "")
@@ -766,6 +827,10 @@ def decide(payload: object, env: dict[str, str], *, now: float | None = None) ->
                 return Decision(False, "ci-wake-armed", "", detail)
             verdict = covered
     if verdict.block:
+        # Read only on the way to a block: the transcript is the one signal for a task that ended this turn.
+        queued = queued_task_notifications(payload.get("transcript_path"))
+        if queued:
+            return Decision(False, "notification-queued", "", f"queued={queued}")
         return Decision(True, verdict.cls, verdict.clause, detail)
     if verdict.final_user:
         return Decision(False, "final-to-user", "", f"{detail} would_block_class={verdict.cls}")
