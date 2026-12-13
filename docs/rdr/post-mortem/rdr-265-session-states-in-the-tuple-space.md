@@ -70,7 +70,7 @@ first two fixes were confirmed by a second review pass; the last (5f56dd0e7c,
 the reused pid) was verified by the orchestrator only, by its tests and a
 mutation check, with no independent review. Five paths stay uncovered. Sam
 accepted two on 2026-12-12: a killed tmux server, and a laptop crash or reboot.
-Three are not accepted: a kill of the last tmux session or window (tmux exits
+Sam accepted the other three on 2026-12-13 at the close: a kill of the last tmux session or window (tmux exits
 with the records), rows posted before the sweep existed, and any dead row while
 every other session is idle, since the sweep runs only after another session's
 state change. In each, a dead `needs` or unseen `waiting` row stays lit, because

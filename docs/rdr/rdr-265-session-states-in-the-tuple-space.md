@@ -2,7 +2,8 @@
 title: "Session states in the tuple space: the tmux state hook posts each session's state and the board panel reads it"
 id: RDR-265
 type: Feature
-status: accepted
+status: closed
+closed_date: 2026-12-13
 accepted_date: 2026-12-06
 priority: medium
 author: Hal Hildebrand
@@ -720,7 +721,7 @@ labrun's panel needs a 60 s refresh, which a timer would meet (265-research-66);
   are the rows that ask for Sam, so a dead `needs` row stays lit until it is
   cleared or expires. The sweep (Dead sessions) clears a dead session
   while its tmux server lives. The risk remains for a killed tmux server, a
-  laptop crash or reboot (both accepted, Sam 2026-12-12; the three below are not accepted), a kill of the last
+  laptop crash or reboot (both accepted, Sam 2026-12-12; the three below accepted, Sam 2026-12-13), a kill of the last
   tmux session or window (tmux exits with the records), a row posted before the
   sweep existed, and, until another session's next state change, any dead row
   while every other session is idle.
