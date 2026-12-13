@@ -178,13 +178,12 @@ post_state_log() {
 # proc_start <pid>: sets pst to a token that names this process's start and does not change with the caller's time zone,
 # locale or the clock: on Linux starttime (field 22 of /proc/<pid>/stat, ticks since boot; read after the last ")", since
 # the command name in field 2 can hold spaces and parentheses), elsewhere lstart from ps under LC_ALL=C TZ=UTC with its words
-# joined by _. CLAUDE_TMUX_STATE_PROC names another /proc root (the tests' fake one). pst is empty when neither can be read
-# (a ps without lstart, such as busybox's, or no such process), and the registry then records - for it. No subshell for the
-# join: this runs on every post.
+# joined by _. pst is empty when neither can be read (a ps without lstart, such as busybox's, or no such process), and the
+# registry then records - for it. No subshell for the join: this runs on every post.
 proc_start() {
     pst='' pst_pid=$1
-    if [ -r "${CLAUDE_TMUX_STATE_PROC:-/proc}/$pst_pid/stat" ]; then
-        read -r pst_stat <"${CLAUDE_TMUX_STATE_PROC:-/proc}/$pst_pid/stat" 2>/dev/null || pst_stat=
+    if [ -r "/proc/$pst_pid/stat" ]; then
+        read -r pst_stat <"/proc/$pst_pid/stat" 2>/dev/null || pst_stat=
         # shellcheck disable=SC2086  # split the fields on purpose
         set -- ${pst_stat##*) }
         if [ $# -ge 20 ]; then
@@ -229,14 +228,18 @@ reg_alive() {
 }
 
 # name_live <name>: true when a live session holds <name> now, so that a clear for the name would replace its row (rows
-# are keyed by name; the highest sequence number wins). The caller's own entry is dead (that is why it asks), so it cannot
-# answer true itself. Two sources: a
-# registry entry under the name whose pid is still the recorded process and whose pane still exists (a session that posted,
-# or registered and has not posted yet), and a pane that carries the name in @cc_name with a @cc_pid that answers kill -0.
-# Clobbers rp_*: call it in a subshell.
+# are keyed by name; the highest sequence number wins). Two sources. A registry entry under the name whose pid is still the
+# recorded process (same start time) and whose pane still exists: a session that posted, or registered and has not posted
+# yet. And a pane that carries the name in @cc_name with a @cc_pid that answers kill -0, but only a pane with no registry
+# entry of its own: post_state writes @cc_name and @cc_pid with the same pid as the entry, so for a pane that has an entry
+# the entry, judged by start time, is the authority (a recycled pid answers kill -0 and must not shield its own dead
+# entry's name). A pane without an entry is one that carries a name before it is recorded, or from before the registry.
+# The caller's own entry is dead (that is why it asks), so it cannot answer true itself. Clobbers rp_*: call it in a
+# subshell.
 name_live() {
-    nl_name=$1
+    nl_name=$1 nl_set=' '
     for nl_id in $(reg_ids); do
+        nl_set="$nl_set$nl_id "
         reg_parse "$(tmux show -gqv "@cc_reg_$nl_id" 2>/dev/null)"
         [ -n "$rp_ok" ] && [ "$rp_name" = "$nl_name" ] || continue
         reg_alive "$rp_pid" "$rp_start" || continue
@@ -244,7 +247,8 @@ name_live() {
         [ "$(tmux display -p -t "%$nl_id" '#{pane_id}' 2>/dev/null)" = "%$nl_id" ] && return 0
     done
     tmux list-panes -a -F '#{pane_id}|#{@cc_pid}|#{@cc_name}' 2>/dev/null | {
-        while IFS='|' read -r _ nl_pid nl_who; do
+        while IFS='|' read -r nl_pane nl_pid nl_who; do
+            case $nl_set in *" ${nl_pane#%} "*) continue ;; esac
             [ "$nl_who" = "$nl_name" ] && reg_alive "$nl_pid" - && exit 0
         done
         exit 1
@@ -267,6 +271,10 @@ sweep_clear() (
     fi
     [ "$(tmux show -gqv "$(reg_key "$1")" 2>/dev/null)" = "$sc_entry" ] || return 0
     tmux set -g -u "$(reg_key "$1")" 2>/dev/null
+    # The pane (when it still exists) carries the dead session's name and pid from its last post: with the entry gone,
+    # name_live would count that pid, now another process or none, as a live holder of the name. They go with the entry.
+    tmux set -p -t "$1" -u @cc_name 2>/dev/null
+    tmux set -p -t "$1" -u @cc_pid 2>/dev/null
     return 0
 )
 

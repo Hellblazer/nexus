@@ -190,7 +190,12 @@ def rig(tmp_path: Path):
         pytest.skip(f"{missing} not installed on this host: the claude-tmux-state post tests need a real tmux, perl and jq")
     root = tmp_path
     (root / "scripts").mkdir()
-    shutil.copy(SCRIPT, root / "scripts" / "claude-tmux-state")
+    # The hook reads /proc for a process's start time. The rig's copy reads <root>/proc instead (empty unless a test fills it
+    # in), so no test depends on the host's /proc, and production has no hook for another root. The count makes the
+    # substitution fail loudly when the script's text changes.
+    text = SCRIPT.read_text(encoding="utf-8")
+    assert text.count("/proc/$pst_pid/stat") == 2, "the script's /proc reads moved: update this substitution"
+    (root / "scripts" / "claude-tmux-state").write_text(text.replace("/proc/$pst_pid/stat", f"{root}/proc/$pst_pid/stat"), encoding="utf-8")
     (root / "scripts" / "claude-tmux-state").chmod(0o755)
     helper_dir = root / "conexus" / "hooks" / "scripts"
     helper_dir.mkdir(parents=True)

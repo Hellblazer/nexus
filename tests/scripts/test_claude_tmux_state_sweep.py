@@ -4,10 +4,11 @@
 A session that ends without SessionEnd (its pane killed, its Claude crashed under a live shell, its pid recycled) leaves
 its last ``session/state`` row on the board for the 48-hour retention. tmux fires no hook that covers those paths, so
 each post registers its pane's session in a server-global option, ``@cc_reg_<pane id without %>`` = ``<pid> <start>
-<name>`` (the start is ``ps -o lstart=`` with whitespace folded to ``_``), and each state change sweeps the registry after
-its own post: an entry whose pane is gone, whose pid is dead, or whose pid now has another start time (a recycled pid) is
+<name>`` (the start is ``starttime`` from ``/proc/<pid>/stat`` where that exists, else ``lstart`` from the process table
+read with a fixed TZ and locale, with whitespace folded to ``_``), and each state change sweeps the registry after its own post: an entry whose pane is gone, whose pid is dead, or whose pid now has another start time (a recycled pid) is
 posted ``clear`` (ttl 600) under its recorded name and the pane id it was recorded for, then forgotten. The rig is Step 4's:
-a real tmux server on a private socket, a copy of the hook, and a fake helper that records its argv.
+a real tmux server on a private socket, a copy of the hook, and a fake helper that records its argv. The rig's copy of the
+hook reads ``<rig root>/proc`` where production reads ``/proc``, so the Linux branch runs here from fake stat files.
 
 The sweep runs detached (its own session, stdio on /dev/null) and at most once per 30 seconds per tmux server: the hook
 stamps ``@cc_sweep_at`` before it starts one, and the sweep sets ``@cc_sweep_end`` when it finishes. Tests move the stamp
@@ -46,9 +47,14 @@ def _key(pane: str) -> str:
     return "@cc_reg_" + pane.lstrip("%")
 
 
-def _reg(rig: Rig, pane: str, pid: int | str, name: str = GHOST, start: str | None = None) -> None:
+def _reg(rig: Rig, pane: str, pid: int | str, name: str = GHOST, start: str | None = None, *, carry: bool = True) -> None:
+    """The state a post leaves: the registry entry and, on the pane, @cc_name and @cc_pid with the same name and pid
+    (post_state writes all three). `carry=False` leaves the pane options out. A pane that no longer exists takes no options."""
     # A dead pid has no start time to read now; the entry records the one it had while alive, which the test makes up.
     rig.tmux("set", "-g", _key(pane), f"{pid} {start if start is not None else (_start(pid) or 'Mon_Jan__1_00:00:00_2000')} {name}")
+    if carry:
+        rig.tmux("set", "-p", "-t", pane, "@cc_name", name)
+        rig.tmux("set", "-p", "-t", pane, "@cc_pid", str(pid))
 
 
 def _entry(rig: Rig, pane: str) -> str:
@@ -237,7 +243,7 @@ def test_a_pane_gone_with_its_pid_still_alive_is_cleared(rig: Rig, sleepers) -> 
 def test_a_claude_killed_under_a_live_shell_is_cleared(rig: Rig, sleepers) -> None:
     child = sleepers()
     pane = _window(rig)
-    _reg(rig, pane, child.pid)
+    _reg(rig, pane, child.pid, carry=False)  # no options on the pane, so what the sweep writes there shows
     child.kill()
     child.wait()
     SITES["bg"](rig)
@@ -258,6 +264,9 @@ def test_a_recycled_pid_is_cleared_and_the_process_left_alone(rig: Rig, sleepers
     assert len(argvs) == 1 and _ghost_clear(argvs[0], pane)
     assert child.poll() is None
     assert _entry(rig, pane) == ""
+    # the pane's carried name and pid went with the entry, or the recycled process would hold the name for the next sweep
+    assert rig.tmux("show", "-p", "-t", pane, "-qv", "@cc_name") == ""
+    assert rig.tmux("show", "-p", "-t", pane, "-qv", "@cc_pid") == ""
 
 
 def test_a_live_pid_with_its_start_time_is_never_cleared(rig: Rig, sleepers) -> None:
@@ -551,16 +560,22 @@ def _fake_proc(root: Path, pid: int, starttime: str, comm: str = "claude (x) y")
     (d / "stat").write_text(f"{pid} ({comm}) S {mid} {starttime} 0 0 0\n")
 
 
-def test_the_linux_start_token_is_field_22_after_the_last_paren(rig: Rig, tmp_path) -> None:
-    root = tmp_path / "proc"
-    _fake_proc(root, os.getpid(), "424242")
+def test_the_linux_start_token_is_field_22_after_the_last_paren(rig: Rig) -> None:
+    _fake_proc(rig.root / "proc", os.getpid(), "424242")
     rig.put("@cc_state", "waiting")
-    rig.run("bg", CLAUDE_TMUX_STATE_PROC=str(root))
+    rig.run("bg")
     assert _entry(rig, rig.pane) == f"{os.getpid()} 424242 {SESSION}"
 
 
-def test_a_linux_pid_whose_starttime_changed_is_cleared_and_one_that_did_not_is_kept(rig: Rig, sleepers, tmp_path) -> None:
-    root = tmp_path / "proc"
+def test_a_stat_file_without_a_numeric_starttime_falls_back_to_the_process_table(rig: Rig) -> None:
+    _fake_proc(rig.root / "proc", os.getpid(), "not-a-number")
+    rig.put("@cc_state", "waiting")
+    rig.run("bg")
+    assert _entry(rig, rig.pane) == f"{os.getpid()} {_start(os.getpid())} {SESSION}"
+
+
+def test_a_linux_pid_whose_starttime_changed_is_cleared_and_one_that_did_not_is_kept(rig: Rig, sleepers) -> None:
+    root = rig.root / "proc"
     kept, recycled = sleepers(), sleepers()
     live, cycled = _window(rig), _window(rig)
     _fake_proc(root, kept.pid, "1000")
@@ -568,18 +583,19 @@ def test_a_linux_pid_whose_starttime_changed_is_cleared_and_one_that_did_not_is_
     _reg(rig, live, kept.pid, name="kept session", start="1000")
     _reg(rig, cycled, recycled.pid, name="recycled session", start="1999")
     rig.put("@cc_state", "waiting")
-    rig.run("bg", CLAUDE_TMUX_STATE_PROC=str(root))
+    rig.run("bg")
     argvs = _clears(rig, 2)
     assert [(a[3], a[5]) for a in argvs] == [(cycled, "recycled session")]
     assert _entry(rig, live) == f"{kept.pid} 1000 kept session"
 
 
-def test_a_pid_with_no_stat_file_falls_back_to_ps(rig: Rig, sleepers, tmp_path) -> None:
+def test_a_pid_with_no_stat_file_falls_back_to_the_process_table(rig: Rig, sleepers) -> None:
     child = sleepers()
+    assert not (rig.root / "proc" / str(child.pid)).exists()
     live = _window(rig)
     _reg(rig, live, child.pid, name="kept session")  # recorded with ps, as the fallback reads it
     rig.put("@cc_state", "waiting")
-    rig.run("bg", CLAUDE_TMUX_STATE_PROC=str(tmp_path / "empty-proc"))
+    rig.run("bg")
     _wait_sweep(rig)
     rig.settle()
     assert [r["argv"][0] for r in rig.records()] == ["working"]
