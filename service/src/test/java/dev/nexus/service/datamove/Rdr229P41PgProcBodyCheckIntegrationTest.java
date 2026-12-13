@@ -65,12 +65,12 @@ class Rdr229P41PgProcBodyCheckIntegrationTest {
     private static final String STEP4_CHANGELOG = "/db/changelog/vectors-094-rdr229-p41-step4-continue.xml";
     private static final Pattern DROP_FUNCTION = Pattern.compile("DROP\\s+FUNCTION\\s+(?:IF\\s+EXISTS\\s+)?nexus\\.([a-z0-9_]+)\\s*\\(", Pattern.CASE_INSENSITIVE);
 
-    /** The floor of functions the scan must read (LANGUAGE sql and plpgsql): the static rebuild of the post-step-5 schema counted 126; a drop of the floor is a finding, not a number to move. */
-    private static final int EXAMINED_FLOOR = 100;
-    /** The floor of readers the same scan must find on the store before the drop (an offline rebuild of the changelog bodies counted 30 functions). */
-    private static final int CONTROL_READERS_FLOOR = 20;
-    /** The floor of statements the scan must read in all. */
-    private static final int STATEMENTS_FLOOR = 1000;
+    /** The floor of functions the scan must read (LANGUAGE sql and plpgsql): chas 2026-12-13 measured 128 of the 273 functions in the schema (the rest are extension C functions); a drop of the floor is a finding, not a number to move. */
+    private static final int EXAMINED_FLOOR = 120;
+    /** The floor of readers the same scan must find on the store before the drop (measured 102 of 189 functions, 30 of them callers of a dropped function). */
+    private static final int CONTROL_READERS_FLOOR = 90;
+    /** The floor of statements the scan must read in all (measured 1647). */
+    private static final int STATEMENTS_FLOOR = 1500;
 
     /** What one scan of a set of functions found. */
     private record Scanned(Map<String, Rdr229BodyScan.Result> byFunction, Set<String> examinedNames, int examined, int statements) {
@@ -211,7 +211,7 @@ class Rdr229P41PgProcBodyCheckIntegrationTest {
         System.err.printf("P41-PGPROC after step 5: functions_in_schema=%d examined=%d statements=%d dropped_names=%d column_pairs=%d%n",
             functions.size(), scanned.examined(), scanned.statements(), droppedFunctionNames.size(), dropped.columns().values().stream().mapToInt(Set::size).sum());
         assertThat(scanned.examined()).as("non-vacuity: functions read, LANGUAGE sql and plpgsql (zero is a failure)").isPositive();
-        assertThat(scanned.examined()).as("the floor of examined functions: the static rebuild counted 126 (65 sql, 61 plpgsql)").isGreaterThanOrEqualTo(EXAMINED_FLOOR);
+        assertThat(scanned.examined()).as("the floor of examined functions").isGreaterThanOrEqualTo(EXAMINED_FLOOR);
         assertThat(scanned.statements()).as("the floor of statements the scan read").isGreaterThanOrEqualTo(STATEMENTS_FLOOR);
         long empty = scanned.byFunction().values().stream().filter(r -> r.statements() == 0).count();
         assertThat(empty).as("a function body that yielded no statement at all was not read").isZero();
