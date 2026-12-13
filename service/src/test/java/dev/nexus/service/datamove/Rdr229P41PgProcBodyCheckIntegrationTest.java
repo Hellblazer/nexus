@@ -208,6 +208,8 @@ class Rdr229P41PgProcBodyCheckIntegrationTest {
     @Test
     @Order(6)
     void theScanExaminedAFloorOfFunctionsAndStatements() {
+        System.err.printf("P41-PGPROC after step 5: functions_in_schema=%d examined=%d statements=%d dropped_names=%d column_pairs=%d%n",
+            functions.size(), scanned.examined(), scanned.statements(), droppedFunctionNames.size(), dropped.columns().values().stream().mapToInt(Set::size).sum());
         assertThat(scanned.examined()).as("non-vacuity: functions read, LANGUAGE sql and plpgsql (zero is a failure)").isPositive();
         assertThat(scanned.examined()).as("the floor of examined functions: the static rebuild counted 126 (65 sql, 61 plpgsql)").isGreaterThanOrEqualTo(EXAMINED_FLOOR);
         assertThat(scanned.statements()).as("the floor of statements the scan read").isGreaterThanOrEqualTo(STATEMENTS_FLOOR);
