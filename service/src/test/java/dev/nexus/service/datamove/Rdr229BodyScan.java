@@ -52,7 +52,7 @@ final class Rdr229BodyScan {
 
     /** The arms of the scan; {@link Rdr229BodyScanTest} holds a hit and a clean twin for each and proves that switching the arm off turns one of them red. */
     static final List<String> ARMS = List.of("bare", "qualified", "alias", "insert-list", "update-set", "new-old", "transition", "rowtype",
-        "select-star", "quoted", "dynamic", "literals", "comments", "raise", "function-call", "absent-only", "history", "holder", "assign");
+        "select-star", "composite", "quoted", "dynamic", "literals", "comments", "raise", "function-call", "absent-only", "history", "holder", "assign");
 
     /** The history name columns the design keeps: each records the label at the time of the event (RDR-229, the pg_proc test paragraph of P4.1). */
     static final Set<String> HISTORY_COLUMNS = Set.of("relevance_log.collection", "search_telemetry.collection", "hook_failures.collection", "gc_audit.collection");
@@ -173,7 +173,7 @@ final class Rdr229BodyScan {
                             Matcher q = QUALIFIER_BEFORE.matcher(before);
                             hit = q.find() && qualifiers.contains(q.group(1));
                         } else {
-                            hit = on("bare") && named && !assigned(s.text, m, before) && !holderNamed(s.text, d, column, table);
+                            hit = on("bare") && named && !assigned(s.text, m, before) && !holderInScope(s.text, m.start(), d, column, table);
                         }
                         if (hit) {
                             add(hits, table + "." + column, code, s, m);
@@ -194,15 +194,15 @@ final class Rdr229BodyScan {
         return new Result(List.copyOf(hits.values()), stmts.size());
     }
 
-    /** The number of arguments of the call whose argument list opens just before {@code from}: top level commas plus one, 0 for an empty list. */
+    /** The number of arguments of the call whose argument list opens just before {@code from}: top level commas plus one, 0 for an empty list; a comma inside ARRAY[...] or a subscript [...] is not a separator. */
     static int argumentCount(String code, int from) {
         int depth = 1;
         int commas = 0;
         boolean any = false;
         for (int i = from; i < code.length() && depth > 0; i++) {
             char c = code.charAt(i);
-            if (c == '(') depth++;
-            else if (c == ')') depth--;
+            if (c == '(' || c == '[') depth++;
+            else if (c == ')' || c == ']') depth--;
             else if (c == ',' && depth == 1) commas++;
             if (depth > 0 && !Character.isWhitespace(c)) any = true;
         }
@@ -272,21 +272,111 @@ final class Rdr229BodyScan {
         return ASSIGN_AFTER.matcher(text.substring(m.end())).lookingAt() || AS_BEFORE.matcher(before).find();
     }
 
-    private boolean holderNamed(String text, Dropped d, String column, String table) {
+    /**
+     * Whether the bare column at {@code at} resolves to a table that still has the column: a table of the FROM, JOIN or USING of the scope that reads it. The scope is the
+     * innermost parenthesised subquery around {@code at} (the statement when there is none), cut at the UNION, INTERSECT or EXCEPT that bounds it, with its own nested
+     * parentheses blanked. The target of an INSERT or UPDATE is not a table of any FROM, and a table named only in another subquery or branch is not in this scope.
+     */
+    private boolean holderInScope(String text, int at, Dropped d, String column, String table) {
         if (!on("holder")) return false;
-        for (String h : d.holders().getOrDefault(column, Set.of())) {
-            if (!h.equals(table) && word(h).matcher(text).find()) return true;
+        Set<String> holders = d.holders().getOrDefault(column, Set.of());
+        if (holders.isEmpty()) return false;
+        for (String t : fromTables(scopeAround(text, at))) {
+            if (!t.equals(table) && holders.contains(t)) return true;
         }
         return false;
     }
 
+    /** The text of the scope around {@code at}, same length as the statement text up to the cut: nested parentheses blank, bounded by the set operators. */
+    private static String scopeAround(String text, int at) {
+        int lo = 0;
+        int hi = text.length();
+        java.util.ArrayDeque<Integer> open = new java.util.ArrayDeque<>();
+        for (int i = 0; i < text.length(); i++) {
+            char c = text.charAt(i);
+            if (c == '(') {
+                open.push(i);
+            } else if (c == ')' && !open.isEmpty()) {
+                int o = open.pop();
+                if (o < at && i > at && isSubquery(text, o + 1)) {
+                    lo = o + 1;
+                    hi = i;
+                    break;
+                }
+            }
+        }
+        StringBuilder b = new StringBuilder(text.substring(lo, hi));
+        int depth = 0;
+        for (int i = 0; i < b.length(); i++) {
+            char c = b.charAt(i);
+            if (c == '(') {
+                depth++;
+                b.setCharAt(i, ' ');
+            } else if (c == ')') {
+                depth--;
+                b.setCharAt(i, ' ');
+            } else if (depth > 0) {
+                b.setCharAt(i, ' ');
+            }
+        }
+        String scope = b.toString();
+        int rel = at - lo;
+        int from = 0;
+        int to = scope.length();
+        Matcher m = SET_OPERATOR.matcher(scope);
+        while (m.find()) {
+            if (m.end() <= rel) from = m.end();
+            else if (m.start() >= rel) {
+                to = m.start();
+                break;
+            }
+        }
+        return scope.substring(from, to);
+    }
+
+    private static boolean isSubquery(String text, int from) {
+        int i = from;
+        while (i < text.length() && Character.isWhitespace(text.charAt(i))) i++;
+        return startsWithWord(text, i, "select") || startsWithWord(text, i, "with") || startsWithWord(text, i, "values");
+    }
+
+    private static final Pattern SET_OPERATOR = Pattern.compile("(?<![a-z0-9_])(?:union|intersect|except)(?![a-z0-9_])(?:\\s+all(?![a-z0-9_]))?");
+    private static final Pattern FROM_KEYWORD = Pattern.compile("(?<![a-z0-9_])(?:from|join|using)(?![a-z0-9_])\\s*");
+    private static final Pattern TABLE_REF = Pattern.compile("(?:only\\s+)?(?:[a-z_][a-z0-9_]*\\.)?([a-z_][a-z0-9_]*)");
+    private static final Pattern TABLE_ALIAS = Pattern.compile("\\s+(?:as\\s+)?([a-z_][a-z0-9_]*)");
+    private static final Pattern COMMA = Pattern.compile("\\s*,\\s*");
+
+    /** The tables a scope names after FROM, JOIN and USING, with their comma lists. */
+    private static Set<String> fromTables(String scope) {
+        Set<String> out = new TreeSet<>();
+        Matcher k = FROM_KEYWORD.matcher(scope);
+        while (k.find()) {
+            int pos = k.end();
+            while (true) {
+                Matcher r = TABLE_REF.matcher(scope).region(pos, scope.length());
+                if (!r.lookingAt()) break;
+                out.add(r.group(1));
+                pos = r.end();
+                Matcher al = TABLE_ALIAS.matcher(scope).region(pos, scope.length());
+                if (al.lookingAt() && !NOT_AN_ALIAS.contains(al.group(1))) pos = al.end();
+                Matcher c = COMMA.matcher(scope).region(pos, scope.length());
+                if (!c.lookingAt()) break;
+                pos = c.end();
+            }
+        }
+        return out;
+    }
+
     private static final Pattern ROWTYPE = Pattern.compile("(?<![a-z0-9_.])([a-z_][a-z0-9_]*)\\s+(?:[a-z_][a-z0-9_]*\\.)?([a-z_][a-z0-9_]*)\\s*%\\s*rowtype");
+    /** A declaration {@code r nexus.topics} (the statement is the name and the table, and nothing else): r is a row of the table. */
+    private static final Pattern COMPOSITE = Pattern.compile("^\\s*(?:declare\\s+)?([a-z_][a-z0-9_]*)\\s+(?:[a-z_][a-z0-9_]*\\.)?([a-z_][a-z0-9_]*)\\s*$");
     private static final String STAR = "select\\s+(?:[a-z_][a-z0-9_]*\\.)?\\*";
     private static final Pattern FOR_STAR = Pattern.compile("(?<![a-z0-9_])for\\s+([a-z_][a-z0-9_]*)\\s+in\\s+(?:execute\\s+)?\\(?\\s*" + STAR);
     private static final Pattern INTO_STAR = Pattern.compile(STAR);
     private static final Pattern INTO_VAR = Pattern.compile("(?<![a-z0-9_])into\\s+(?:strict\\s+)?([a-z_][a-z0-9_]*)");
     private static final Pattern RETURNING_STAR = Pattern.compile("returning\\s+\\*\\s+into\\s+(?:strict\\s+)?([a-z_][a-z0-9_]*)");
     private static final Pattern INSERT_INTO = Pattern.compile("(?<![a-z0-9_])insert\\s+into\\s+(?:[a-z_][a-z0-9_]*\\.)?([a-z_][a-z0-9_]*)(?:\\s+as\\s+[a-z_][a-z0-9_]*)?\\s*\\(([^()]*)\\)");
+    private static final Pattern SUBQUERY_LIST = Pattern.compile("\\s*(?:select|with|values)(?![a-z0-9_])");
     private static final Pattern INSERT_ANY = Pattern.compile("(?<![a-z0-9_])insert\\s+into\\s+(?:[a-z_][a-z0-9_]*\\.)?([a-z_][a-z0-9_]*)");
     private static final Pattern ON_CONFLICT = Pattern.compile("(?<![a-z0-9_])on\\s+conflict\\s*\\(([^()]*)\\)");
     private static final Pattern UPDATE_SET = Pattern.compile("(?<![a-z0-9_])update\\s+(?:only\\s+)?(?:[a-z_][a-z0-9_]*\\.)?([a-z_][a-z0-9_]*)(?:\\s+(?:as\\s+)?[a-z_][a-z0-9_]*)?\\s+set(?![a-z0-9_])");
@@ -300,6 +390,10 @@ final class Rdr229BodyScan {
             while (m.find()) {
                 if (d.columns().containsKey(m.group(2))) bound.computeIfAbsent(m.group(1), k -> new TreeSet<>()).add(m.group(2));
             }
+        }
+        if (on("composite")) {
+            Matcher m = COMPOSITE.matcher(t);
+            if (m.find() && d.columns().containsKey(m.group(2))) bound.computeIfAbsent(m.group(1), k -> new TreeSet<>()).add(m.group(2));
         }
         if (on("select-star")) {
             int loop = indexOfWord(t, "loop");
@@ -351,6 +445,7 @@ final class Rdr229BodyScan {
         if (on("insert-list")) {
             Matcher m = INSERT_INTO.matcher(t);
             while (m.find()) {
+                if (SUBQUERY_LIST.matcher(m.group(2)).lookingAt()) continue;   // INSERT INTO t (select ...) is a subquery
                 insertTarget = m.group(1);
                 out.add(new Span(m.start(2), m.end(2), m.group(1)));
             }
@@ -432,12 +527,13 @@ final class Rdr229BodyScan {
     private static final Pattern RAISE_WORD = Pattern.compile("(?<![a-z0-9_])raise(?![a-z0-9_])");
     private static final Pattern FORMAT_OPEN = Pattern.compile("(?<![a-z0-9_])format\\s*\\($");
     private static final Pattern SIMPLE_IDENT = Pattern.compile("[a-z_][a-z0-9_]*");
+    private static final Pattern MIXED_CASE_IDENT = Pattern.compile("[A-Za-z_][A-Za-z0-9_]*");
 
     /**
      * One lexical pass over a body, so that a comment marker inside a literal and a quote inside a comment cannot misread what follows. The result is lower case for everything
      * that is not a quoted identifier, keeps the line structure of the body (a removed stretch leaves its newlines), and has: line and block comments ({@code comments}) as a space;
      * a literal that is text ({@code '...'} with {@code ''} escapes, {@code E'...'} with backslash escapes, a {@code $tag$...$tag$} body) as {@code ' '}; a literal that runs
-     * ({@code dynamic}) whole; a quoted identifier ({@code quoted}) as the bare name when it is a lower case identifier and as {@code "~"} when it is another identifier.
+     * ({@code dynamic}) whole; a quoted identifier ({@code quoted}) as the bare name when it is a lower case identifier, as {@code _q_<lower case>} when it is a mixed case one and as {@code "~"} when it is another identifier.
      */
     String lexed(String code) {
         StringBuilder out = new StringBuilder(code.length());
@@ -558,9 +654,10 @@ final class Rdr229BodyScan {
         return b.toString();
     }
 
-    /** {@code "collection"} is the column: the bare name; {@code "Collection"} or {@code "a b"} is another identifier, which no list names. */
+    /** {@code "collection"} is the column: the bare name; {@code "Collection"} is another identifier, which no list names, but one a statement can use as an alias ({@code _q_collection}); {@code "a b"} is {@code "~"}. */
     private static String quotedIdentifier(String content) {
-        return SIMPLE_IDENT.matcher(content).matches() ? content : "\"~\"";
+        if (SIMPLE_IDENT.matcher(content).matches()) return content;
+        return MIXED_CASE_IDENT.matcher(content).matches() ? "_q_" + content.toLowerCase(Locale.ROOT) : "\"~\"";
     }
 
     private static boolean isIdentChar(char c) {

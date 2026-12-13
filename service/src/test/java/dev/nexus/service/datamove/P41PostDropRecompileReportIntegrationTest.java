@@ -308,6 +308,7 @@ class P41PostDropRecompileReportIntegrationTest {
         for (var e : PgCatalogProbes.functionDefinitionsIn(ctx, "nexus").entrySet()) {
             String language = e.getValue().language();
             if (!(language.equals("sql") || language.equals("plpgsql"))) {
+                assertThat(language).as("%s: the languages skipped are the C and internal ones, whose prosrc is a symbol", e.getKey()).isIn("c", "internal");
                 continue;
             }
             examined++;
@@ -367,13 +368,15 @@ class P41PostDropRecompileReportIntegrationTest {
     record Result(int checked, int recompileFailures, int skippedAtomic, int executedFunctions, int executedCalls, int executedFailures,
                   int controlCalls, int controlOk, List<Failure> failures) { }
 
-    private static Result measure(Connection su) throws Exception {
+    /** The recompile arm alone: how many LANGUAGE sql functions were re-created from their own definition, how many were skipped as atomic, and which the server refused. */
+    record Recompile(int checked, int skippedAtomic, List<Failure> failures) { }
+
+    /** The recompile arm on {@code su}, whichever store it is: the probe lives in the changelog (it has no SQL text in Java), runs as the superuser and changes nothing. */
+    static Recompile recompile(Connection su) throws Exception {
         su.setAutoCommit(true);
         PgContainerHelper.runSuperuserTestChangelog(su, "db/changelog-test/db.changelog-test-sql-recompile-probe.xml",
             "databasechangelog_test_sql_recompile_probe", Map.of());   // the changelog names PROBE's schema itself: no parameter, so RawSqlGateTest has nothing to validate
         DSLContext ctx = DSL.using(su, SQLDialect.POSTGRES);
-
-        // arm 1: recompiled
         Integer checked = ctx.select(DSL.function(DSL.name(PROBE, "recompile"), SQLDataType.INTEGER)).fetchOne(0, Integer.class);
         Table<?> rows = DSL.table(DSL.name(PROBE, "recompile_result"));
         Field<String> schema = DSL.field(DSL.name("schema_name"), String.class);
@@ -390,6 +393,16 @@ class P41PostDropRecompileReportIntegrationTest {
                 failures.add(new Failure("recompiled", row.value1() + "." + row.value2(), row.value4(), row.value5()));
             }
         }
+        return new Recompile(checked == null ? 0 : checked, skipped, failures);
+    }
+
+    private static Result measure(Connection su) throws Exception {
+        // arm 1: recompiled
+        Recompile recompiled = recompile(su);
+        DSLContext ctx = DSL.using(su, SQLDialect.POSTGRES);
+        Integer checked = recompiled.checked();
+        List<Failure> failures = new ArrayList<>(recompiled.failures());
+        int skipped = recompiled.skippedAtomic();
         int recompileFailures = failures.size();
 
         // arm 2: executed, in a transaction that is rolled back, one savepoint a call

@@ -51,10 +51,24 @@ import java.util.regex.Pattern;
  *   <li>a body that references a column of {@link Rdr229PostDropSchemaFixture#dropList()} (table and column; {@code superseded_by} counted because the registry column is absent
  *       on this store), the four history name columns left out by name;</li>
  *   <li>a body that calls a function P4.1 drops: the 44 of {@code p41-step5-drop-list.tsv}, the 7 of {@code p41-drop-on-complete.sql} and the 11 {@code _name_from_id} of vectors-094;</li>
- *   <li>a scan that examined nothing, or fewer than the floors below (and the control: the same scan finds readers and callers on the store before the drop); a function of the dispositions file outside its {@code name-kept} and {@code no-caller} rows that the scan did
- *       not examine (the seven step 2 dropped are asserted absent instead: no body is left to read, and the RDR wording that asks for all of them to be examined is amended to say so).</li>
+ *   <li>a scan that examined nothing, or fewer than the floors below (and the control: the same scan finds readers and callers on the store before the drop); a function of the
+ *       dispositions file outside its {@code name-kept} and {@code no-caller} rows that the scan did not examine. The seven functions step 2 drops are asserted absent instead: no body is
+ *       left to read. The RDR's test paragraph says every dispositioned function is examined; that sentence is not edited here, and the change to "examined or asserted absent" for
+ *       those seven is being taken to Sam;</li>
+ *   <li>a LANGUAGE sql function the server refuses to re-create from its own definition ({@code check_function_bodies = on}, the recompile probe of
+ *       {@code P41PostDropRecompileReportIntegrationTest}): the text scan is heuristic, the server's name resolution is not.</li>
  * </ul>
- * A hit is a real finding: it names the function, the line of its body and the statement. It is not dispositioned away here; a code fix comes first.
+ * The floors are fails, not report lines. Owner: tamsin (nexus-p2m1x.35). The incidents they answer: the nexus-moht0 vacuous-gate doctrine (a sweep that found nothing to check is a
+ * failure, not a pass) and the pyrrho recompile incident of 2026-12-06 (a body reading a dropped column went unseen until it ran). Each floor is just under what chas measured on
+ * 2026-12-13, so the alarm line is the floor itself; lowering one is Sam's call (RDR-258 rule (h)).
+ *
+ * <p>What the text scan does not see (the planted pairs of {@link Rdr229BodyScanTest} show what it does): {@code SELECT *} carried through a CTE or a derived table and then read as
+ * {@code x.collection}; an {@code ON CONFLICT ON CONSTRAINT} (it names a constraint, not a column); a column read through a string key ({@code to_jsonb(NEW)->>'collection'},
+ * {@code hstore}); a statement split at a {@code ;} inside a dynamic text; one record variable name reused for two tables; a literal built in pieces. The recompile probe covers the SQL
+ * functions the server re-creates; a plpgsql body that reads a dropped column through one of these shapes is caught only when it runs. A composite-typed variable ({@code r nexus.topics;})
+ * and a capitalised quoted alias ({@code "Tp".collection}) are read.
+ *
+ * <p>A hit is a real finding: it names the function, the line of its body and the statement. It is not dispositioned away here; a code fix comes first.
  */
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 @TestMethodOrder(MethodOrderer.OrderAnnotation.class)
@@ -67,6 +81,10 @@ class Rdr229P41PgProcBodyCheckIntegrationTest {
 
     /** The floor of functions the scan must read (LANGUAGE sql and plpgsql): chas 2026-12-13 measured 128 of the 273 functions in the schema (the rest are extension C functions); a drop of the floor is a finding, not a number to move. */
     private static final int EXAMINED_FLOOR = 120;
+    /** The floor of dropped overloads the left-over check must find on the store before the drop. */
+    private static final int LEFT_OVER_CONTROL_FLOOR = 1;
+    /** The floor of LANGUAGE sql functions the recompile probe must re-create after step 5 (see the class javadoc for owner and incident). */
+    private static final int RECOMPILED_FLOOR = 0;
     /** The floor of readers the same scan must find on the store before the drop (measured 102 of 189 functions, 30 of them callers of a dropped function). */
     private static final int CONTROL_READERS_FLOOR = 90;
     /** The floor of statements the scan must read in all (measured 1647). */
@@ -170,11 +188,7 @@ class Rdr229P41PgProcBodyCheckIntegrationTest {
     @Order(4)
     void noFunctionBodyCallsAFunctionP41Drops_andNoneOfTheDroppedOverloadsIsLeftInTheSchema() {
         assertThat(scanned.hitsOf(true)).as("a function whose body still calls a dropped function (function, line, statement)").isEmpty();
-        Map<String, Set<String>> presentTypes = typesByName(functions);
-        List<String> left = new ArrayList<>();
-        for (P41Step5Support.Overload o : droppedOverloads) {
-            if (presentTypes.getOrDefault(o.name(), Set.of()).contains(o.types())) left.add(o.identity());
-        }
+        List<String> left = leftOver(droppedOverloads, functions);
         assertThat(left).as("a dropped overload still exists, so a body that calls it would not fail").isEmpty();
     }
 
@@ -215,6 +229,20 @@ class Rdr229P41PgProcBodyCheckIntegrationTest {
         assertThat(scanned.statements()).as("the floor of statements the scan read").isGreaterThanOrEqualTo(STATEMENTS_FLOOR);
         long empty = scanned.byFunction().values().stream().filter(r -> r.statements() == 0).count();
         assertThat(empty).as("a function body that yielded no statement at all was not read").isZero();
+    }
+
+    @Test
+    @Order(60)
+    void theLanguagesTheScanSkipsAreTheCOnesAndTheTriggersResolvedToTheFunctionsOfTheSchema() {
+        Set<String> skipped = new TreeSet<>();
+        functions.values().forEach(f -> {
+            if (!(f.language().equals("sql") || f.language().equals("plpgsql"))) skipped.add(f.language());
+        });
+        assertThat(skipped).as("a function of any other language than sql and plpgsql is not source: only C symbols and internal functions are skipped").isSubsetOf("c", "internal");
+        assertThat(triggers).as("non-vacuity: the trigger map has entries").isNotEmpty();
+        assertThat(functions.keySet()).as("every trigger function resolved to a function the scan reads (a key that matched none would leave NEW and OLD unattributed)").containsAll(triggers.keySet());
+        assertThat(triggers.values().stream().filter(f -> !f.transitionAliases().isEmpty()).count())
+            .as("at least one trigger function binds a transition table, so the transition arm has something to read on the real store").isPositive();
     }
 
     @Test
@@ -284,9 +312,29 @@ class Rdr229P41PgProcBodyCheckIntegrationTest {
             assertThat(s.examined()).as("the pre-drop store has at least the functions the post-step-5 store has").isGreaterThanOrEqualTo(EXAMINED_FLOOR);
             assertThat(readers).as("functions the scan finds reading a name column before the drop").isGreaterThanOrEqualTo(CONTROL_READERS_FLOOR);
             assertThat(callers).as("functions the scan finds calling a function P4.1 drops, before the drop").isPositive();
+            List<String> left = leftOver(droppedOverloads, PgCatalogProbes.functionDefinitionsIn(c, SCHEMA));
+            System.err.printf("P41-PGPROC-CONTROL before the drop: dropped overloads still in the schema=%d of %d%n", left.size(), droppedOverloads.size());
+            assertThat(left).as("positive control of the left-over check: before the drop the schema has the overloads P4.1 drops, so the comparison of names and argument types can match")
+                .hasSizeGreaterThanOrEqualTo(LEFT_OVER_CONTROL_FLOOR);
         } finally {
             before.stop();
         }
+    }
+
+    /**
+     * The server's own reading of the SQL functions, on this store: each LANGUAGE sql function is re-created from its own definition with {@code check_function_bodies = on}, which
+     * resolves every name in it. The text scan is a heuristic; this is not, and a SQL body that still read a dropped column would fail here (42703). The plpgsql functions are not
+     * covered by it (the server checks only their syntax); see the class javadoc.
+     */
+    @Test
+    @Order(10)
+    void theServerRecompilesEverySqlFunctionOfTheStoreAfterStep5() throws Exception {
+        su.setAutoCommit(true);
+        P41PostDropRecompileReportIntegrationTest.Recompile r = P41PostDropRecompileReportIntegrationTest.recompile(su);
+        System.err.printf("P41-PGPROC recompile after step 5: checked=%d skipped_atomic=%d failures=%d%n", r.checked(), r.skippedAtomic(), r.failures().size());
+        assertThat(r.failures()).as("a LANGUAGE sql function the server refuses to re-create after step 5 (function, SQLSTATE, message)")
+            .extracting(f -> f.function() + "  " + f.sqlState() + " " + f.message()).isEmpty();
+        assertThat(r.checked()).as("non-vacuity: SQL functions re-created").isGreaterThanOrEqualTo(RECOMPILED_FLOOR);
     }
 
     private static FunctionDefinition plantedFunction(String identity, String language, String body) {
@@ -337,6 +385,16 @@ class Rdr229P41PgProcBodyCheckIntegrationTest {
         step2Dropped.forEach(n -> out.add(new P41Step5Support.Overload(n, "", "on_complete")));
         dropsOf(STEP4_CHANGELOG).forEach(n -> out.add(new P41Step5Support.Overload(n, "", "step4")));
         return out;
+    }
+
+    /** The dropped overloads (name and identity argument types) that the schema still has. */
+    private static List<String> leftOver(List<P41Step5Support.Overload> overloads, Map<String, FunctionDefinition> functions) {
+        Map<String, Set<String>> presentTypes = typesByName(functions);
+        List<String> left = new ArrayList<>();
+        for (P41Step5Support.Overload o : overloads) {
+            if (presentTypes.getOrDefault(o.name(), Set.of()).contains(o.types())) left.add(o.identity());
+        }
+        return left;
     }
 
     /** The identity argument types of each function name in the schema ({@code name(p_a text, p_b integer)} is {@code text, integer}). */
