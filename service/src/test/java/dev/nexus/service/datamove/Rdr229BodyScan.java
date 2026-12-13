@@ -25,7 +25,8 @@ import java.util.regex.Pattern;
  *   <li>{@code qualified}: {@code table.column} or {@code schema.table.column};</li>
  *   <li>{@code alias}: {@code alias.column}, the alias the statement gives the table ({@code from nexus.topics tp});</li>
  *   <li>{@code bare}: the column, unqualified, in a statement that names the table (SQL resolves it to a column of a table in that statement), unless
- *       {@code holder} (another table the statement names still has a column of that name, so the name resolves there), {@code assign} (it is the target of
+ *       {@code holder} (a table of the FROM, JOIN or USING of the scope that reads the column still has a column of that name, so the name resolves there; the scope is the
+ *       innermost subquery around the name, cut at a UNION, INTERSECT or EXCEPT; an INSERT or UPDATE target and a table named only in another subquery are not holders), {@code assign} (it is the target of
  *       {@code :=}, a named argument {@code =>} or an output alias {@code as collection}: not a read of a table);</li>
  *   <li>{@code insert-list}, {@code update-set}: the column list of an INSERT, the left side of a SET, and an ON CONFLICT list belong to the table written, so
  *       they are a hit for the table on the list and not a read of any other table the statement names;</li>
@@ -33,11 +34,12 @@ import java.util.regex.Pattern;
  *       {@code pg_trigger}); a function no trigger fires {@link Fn#UNATTACHED} answers for every table, with no exemption;</li>
  *   <li>{@code transition}: a transition table alias ({@code tgnewtable}, {@code tgoldtable}) is another name of the trigger's table;</li>
  *   <li>{@code rowtype}: {@code v nexus.topics%ROWTYPE} makes {@code v.column} a read of the table ({@code nexus.topics.collection%TYPE} is a {@code qualified} one);</li>
+ *   <li>{@code composite}: a declaration {@code r nexus.topics;} makes {@code r.column} a read of the table;</li>
  *   <li>{@code select-star}: {@code SELECT * INTO r FROM t}, {@code FOR r IN SELECT * FROM t} and {@code RETURNING * INTO r} make {@code r.column} a read of t.</li>
  * </ul>
  * What is text and not code: {@code comments}, and {@code raise} (a RAISE message), and every literal that is not SQL ({@code literals}: a VALUES row or a JSON key is blanked; {@code dynamic}:
  * a literal that follows {@code execute}, sits in a {@code format(} call, starts with a SQL verb or is in an EXECUTE statement stays whole, since it runs).
- * {@code quoted}: {@code "collection"} is the column, {@code "Collection"} is another identifier, and an unquoted {@code Collection} folds to the column.
+ * {@code quoted}: {@code "collection"} is the column, {@code "Collection"} is another identifier (but usable as an alias), and an unquoted {@code Collection} folds to the column.
  * {@code function-call}: a call {@code name(} of a dropped function, word-bounded, so {@code name_by_id(} is not it.
  *
  * <p>The list is the caller's: {@link #droppedColumns} turns the {@code p31-checks.tsv} drop list into the map of table to dropped columns, counting a column only once the
@@ -46,7 +48,9 @@ import java.util.regex.Pattern;
  *
  * <p>The limits, stated: a literal handed to a variable and executed elsewhere, outside {@code format(} and not starting with a SQL verb, is blanked; a statement is split at every
  * {@code ;}, so a table in one half of a dynamic text with a {@code ;} and its column in the other is not joined; a record variable is bound by its name for the whole body, so one
- * name reused for two tables is attributed to both.
+ * name reused for two tables is attributed to both; {@code SELECT *} carried through a CTE or a derived table and then read as {@code x.column} is not bound to the table; an
+ * {@code ON CONFLICT ON CONSTRAINT} names a constraint and no column, so it is not read; a column read through a string key ({@code to_jsonb(NEW)->>'collection'}) is a literal, and
+ * literals are not code; a bare name in a scope with no FROM of its own (a correlated subquery that reads the outer row) is attributed by the statement's tables, not the outer scope's.
  */
 final class Rdr229BodyScan {
 
