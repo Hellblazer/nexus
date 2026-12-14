@@ -52,7 +52,9 @@ import java.util.TreeSet;
 import java.util.regex.Pattern;
 
 /**
- * RDR-229 P4.1 Phase R item (c) (nexus-p2m1x.35; Sam's choice 1 on ask rdr229-p41-route-census, 2026-12-14, local, no cloud): the engine's HTTP routes, called on a store migrated
+ * Owner: tamsin (nexus-p2m1x.35). This test answers RDR-229 P4.1 Phase R item (c): the fork took no route census, so no one had called the engine's routes on a post-drop store.
+ *
+ * <p>RDR-229 P4.1 Phase R item (c) (nexus-p2m1x.35; Sam's choice 1 on ask rdr229-p41-route-census, 2026-12-14, local, no cloud): the engine's HTTP routes, called on a store migrated
  * past the drop (post5), the store {@link P41Step5Support#bootRealPost2} then {@link P41Step5Support#migrate} leaves: the stamped pre-drop store, the drop move's real
  * {@code on_complete}, the POST2 shape, then the real Liquibase tree applying step 4 and step 5. The rows a test seeds on the pre-drop store go through all of that, so the engine
  * answers over the data an install holds after the drop, not over empty tables.
@@ -70,7 +72,7 @@ import java.util.regex.Pattern;
  * </ul>
  *
  * <p><b>What fails it.</b> A call that answers 5xx; a GET, POST or flow row that answers otherwise than the control of the Stage B gate recorded, or whose answer lacks the text the table's check names; a body, or a line of the PostgreSQL server log after the first call, that names SQLSTATE 42703 (undefined column) or 42883
- * (undefined function) or says a column or function does not exist; a path that no class takes; and the floors below (measured on the first run, chas lab-m, 2026-12-14; see {@link #ENUMERATED_FLOOR}).
+ * (undefined function) or says a column or function does not exist; a path that no class takes; and the floors below (measured on chas lab-m, 2026-12-14; see {@link #ENUMERATED_FLOOR}).
  * A route that fails at post5 is a P4.1 finding, never a reason to weaken this test.
  *
  * <p>The engine is {@link NexusService} over the store as {@code Rdr229RenameEngine} builds it (a vector repository with a fake 384-wide embedder behind {@code /v1/vectors}, the
@@ -93,16 +95,16 @@ class Rdr229P41PostDropRouteCensusIntegrationTest {
     private static final String MINI = "minilm-l6-v2-384";
 
     /**
-     * Floors, set from the first run of this version (chas lab-m, 2026-12-14); a lower floor is Sam's call (the class javadoc names the owner and the incident).
-     * See the printed {@code P41-ROUTE-CENSUS post5:} line for what the run measured.
+     * Floors, each a little below the count of the run of 2026-12-14 (chas lab-m): enumerated 404, GET rows 125, GET paths 142, POST rows 37, export flow calls 35, probed 81, answering 2xx 218,
+     * width calls 16, local-engine calls 2. A lower floor is a change to what the census covers: it is Sam's call, and the class javadoc names the owner (tamsin, nexus-p2m1x.35) and the ask.
      */
-    static final int ENUMERATED_FLOOR = 380;
-    static final int GET_ROWS_CALLED_FLOOR = 115;
-    static final int GET_PATHS_CALLED_FLOOR = 130;
-    static final int POST_ROWS_CALLED_FLOOR = 35;
-    static final int EXPORT_FLOW_CALLS_FLOOR = 30;
-    static final int PROBED_FLOOR = 70;
-    static final int ANSWERED_2XX_FLOOR = 190;
+    static final int ENUMERATED_FLOOR = 395;
+    static final int GET_ROWS_CALLED_FLOOR = 120;
+    static final int GET_PATHS_CALLED_FLOOR = 138;
+    static final int POST_ROWS_CALLED_FLOOR = 36;
+    static final int EXPORT_FLOW_CALLS_FLOOR = 33;
+    static final int PROBED_FLOOR = 78;
+    static final int ANSWERED_2XX_FLOOR = 212;
     static final int WIDTH_CALLS_FLOOR = 16;
     static final int LOCAL_ENGINE_CALLS_FLOOR = 2;
     static final int SKIPPED_CEILING = 2;

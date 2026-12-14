@@ -333,7 +333,7 @@ NOT_READ	/v1/admin/manifest-chunk-index-check/validate	write	POST: validates the
 NOT_READ	/v1/admin/manifest-chunk-index-check/census	admin	operator POST read of the CHECK's survey over the manifest; 503 until Main binds an admin connection, which neither the Stage B harness nor the post5 route census binds, so it is listed and not called; it reads catalog_document_chunks chunk_index and position, not the dropped collection
 NOT_READ	/v1/admin/manifest-labels-check/add	write	POST: adds the manifest labels CHECK (operator DDL)
 NOT_READ	/v1/admin/manifest-labels-check/validate	write	POST: validates the manifest labels CHECK (operator DDL)
-NOT_READ	/v1/admin/manifest-labels-check/census	admin	operator POST read of the CHECK's survey over the manifest; 503 until Main binds an admin connection (as the chunk_index check's census)
+NOT_READ	/v1/admin/manifest-labels-check/census	admin	operator POST read of the CHECK's survey over the manifest; 503 until Main binds an admin connection, which neither the Stage B harness nor the post5 route census binds, so it is listed and not called; it reads catalog_document_chunks labels_written and the section_title, section_type and page_number columns, not the dropped collection
 NOT_READ	/v1/chash/delete_collection	write	retired write: the handler answers 410 Gone
 NOT_READ	/v1/chash/delete_stale	write	retired write: the handler answers 410 Gone
 NOT_READ	/v1/chash/import	write	retired write: the handler answers 410 Gone
