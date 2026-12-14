@@ -409,7 +409,7 @@ def test_the_parallel_script_starts_one_lab_remote_run_per_host() -> None:
     runs = [ln for ln in cp.stdout.splitlines() if ln.startswith("DRY RUN: lab-remote")]
     assert len(runs) == 2
     hosts = [ln.split("--host ")[1].split()[0] for ln in runs]
-    assert hosts == ["chas", "qwent"], "one part per host: a copy takes one run at a time"
+    assert hosts == ["chas!", "qwent!"], "one part per host, pinned with the ! form: a copy takes one run at a time"
     assert all("-c lab-m" in ln and "tests/e2e/upgrade-rehearsal.sh" in ln for ln in runs)
     outs = [ln.split("--json-out ")[1].split()[0] for ln in runs]
     assert len(set(outs)) == 2
@@ -417,5 +417,4 @@ def test_the_parallel_script_starts_one_lab_remote_run_per_host() -> None:
     assert fetched == outs
     starts = [ln.split("--from-version ")[1].split()[0] for ln in runs]
     assert sorted(",".join(starts).split(",")) == sorted(STARTS)
-    assert "chas!" not in cp.stdout
     assert any(ln.startswith("DRY RUN: ") and "upgrade_rehearsal_merge.py merge" in ln for ln in cp.stdout.splitlines())

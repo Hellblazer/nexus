@@ -6,7 +6,7 @@
 # What it does, from a worktree (laptop side, nothing heavy runs here):
 #   1. `scripts/upgrade_rehearsal_merge.py plan` splits the starts the serial run would run for this
 #      candidate over the hosts, balanced by time (7.76.0, the longest, shares its host with one start);
-#   2. one background `lab-remote --host <h> -c lab-m --fetch <file> -- tests/e2e/upgrade-rehearsal.sh
+#   2. one background `lab-remote --host <h>! -c lab-m --fetch <file> -- tests/e2e/upgrade-rehearsal.sh
 #      --from-version <starts> --json-out <file>` per host, in parallel;
 #   3. when every part has ended, `upgrade_rehearsal_merge.py merge` over the fetched verdicts prints each
 #      start's step table and the usual "UPGRADE REHEARSAL GATE: <word> ..." last line, and this script
@@ -14,8 +14,9 @@
 #
 # One part per host, because lab-remote keeps one copy of a worktree per host and takes one run at a
 # time per copy (exit 98 on a second run on the same host). Two parts on one host would need two
-# worktrees; this script does not do that. The host is pinned with `--host chas`, `--host qwent` (the
-# installed lab-remote rejects the `chas!` form: "unknown host"). Both are lab-m (8c/16G), the class
+# worktrees; this script does not do that. The host is pinned with `--host chas!`, `--host qwent!`: the
+# `!` form holds the pin where a plain `--host chas` may be redirected to another host (labrun PR #277),
+# which would put both parts on one host. Both are lab-m (8c/16G), the class
 # the serial gate runs in; qwent has lab-m.
 #
 # Usage: tests/e2e/upgrade-rehearsal-parallel.sh [options] [-- driver flags for every part]
@@ -93,7 +94,7 @@ for i in "${!PLAN[@]}"; do
 done
 part_cmd() { # part index -> CMD (an array)
     local i=$1
-    CMD=(lab-remote --host "${HOST_LIST[$i]}" -c "$CLASS")
+    CMD=(lab-remote --host "${HOST_LIST[$i]}!" -c "$CLASS")
     [ -n "$WAIT" ] && CMD+=(--wait "$WAIT")
     CMD+=(--fetch "${FILES[$i]}" -- tests/e2e/upgrade-rehearsal.sh --from-version "${PLAN[$i]}" --json-out "${FILES[$i]}")
     CMD+=("${EXTRA[@]+"${EXTRA[@]}"}")
