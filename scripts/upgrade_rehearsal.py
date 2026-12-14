@@ -155,6 +155,20 @@ def _load_seed_cache():
 
 seed_cache = _load_seed_cache()
 
+
+def _load_merge():
+    """The parallel gate's merge module beside this script (``scripts/upgrade_rehearsal_merge.py``)."""
+    name = "upgrade_rehearsal_merge"
+    if name in sys.modules:
+        return sys.modules[name]
+    spec = importlib.util.spec_from_file_location(name, Path(__file__).resolve().with_name(f"{name}.py"))
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
 # --- named limits, from the 2026-11-10 real-store runs (slowest measured in brackets) ---------
 DEFAULT_SILENCE_LIMIT_S: float = (
     10.0  # Sam's decision of record (Sam 2026-11-10, halcyon)
@@ -851,14 +865,20 @@ def resolve_from_versions(
     finals = {v: _vkey(v) for v in published}
     finals = {v: k for v, k in finals.items() if k is not None}
     if spec != "both":
-        base, variant = split_start(spec)
-        old = _vkey(OLD_BUNDLE_VERSION)
-        if base not in published or (variant and (variant != ENGINE_FIRST or _vkey(base) is None or _vkey(base) > old)):
-            raise RehearsalError(
-                f"--from-version {spec} is not a published conexus version"
-                + (f" (a +{ENGINE_FIRST} start needs one up to {OLD_BUNDLE_VERSION}, whose bundle lacks pg_background)" if variant else "")
-            )
-        return [spec]
+        # one start, or a comma list of them: a part of the parallel gate (upgrade_rehearsal_merge.py)
+        picked: list[str] = []
+        for one in spec.split(","):
+            base, variant = split_start(one)
+            old = _vkey(OLD_BUNDLE_VERSION)
+            if base not in published or (variant and (variant != ENGINE_FIRST or _vkey(base) is None or _vkey(base) > old)):
+                raise RehearsalError(
+                    f"--from-version {one} is not a published conexus version"
+                    + (f" (a +{ENGINE_FIRST} start needs one up to {OLD_BUNDLE_VERSION}, whose bundle lacks pg_background)" if variant else "")
+                )
+            if one in picked:
+                raise RehearsalError(f"--from-version names {one} twice")
+            picked.append(one)
+        return picked
     ckey = _vkey(candidate)
     if ckey is None:
         raise RehearsalError(
@@ -3120,7 +3140,8 @@ def _build_parser() -> argparse.ArgumentParser:
         "--from-version",
         default="both",
         metavar="X.Y.Z[+engine-first]|both",
-        help="previous release to start from. 'both' (the release-gate default) runs the newest published "
+        help="previous release to start from, or a comma list of them (a part of the parallel gate: "
+        "upgrade_rehearsal_merge.py combines the parts). 'both' (the release-gate default) runs the newest published "
         f"version below the candidate, the last published 7.x, {PRE_PCI_VERSION} (the PCI keep check) and, for "
         f"a candidate above {OLD_BUNDLE_VERSION}, the two old-bundle starts ({OLD_BUNDLE_VERSION}, then "
         f"{OLD_BUNDLE_VERSION}+{ENGINE_FIRST}: install-binary of the candidate's pinned engine without its "
@@ -3307,6 +3328,20 @@ def main(argv: Sequence[str] | None = None) -> int:
         say(f"{GATE_MARK} NOT RUN: {exc}", err=True)
         return EXIT_NOT_RUN
 
+    # What the parallel gate's merge compares across parts (upgrade_rehearsal_merge.py); taken before
+    # anything runs, from the tree this run was started on.
+    try:
+        serial_starts: list[str] | None = resolve_from_versions("both", published, candidate=candidate)
+    except RehearsalError:
+        serial_starts = None
+    part = _load_merge().part_record(
+        repo,
+        candidate=candidate,
+        target_kind="wheel" if args.target_wheel is not None else "release",
+        engine_pin=expected_engine,
+        expected_starts=serial_starts,
+        starts=versions,
+    )
     flags = non_default_flags(ap, args)
     if engine_jar and "--engine-jar" not in flags:
         flags.append("--engine-jar")  # NEXUS_SERVICE_JAR in the environment counts too
@@ -3391,6 +3426,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             "exit_code": code,
             "non_default_flags": flags,
             "runs": verdicts,
+            "part": part,
         },
         args.json_out or cfg.work / "verdict.json",
     )
