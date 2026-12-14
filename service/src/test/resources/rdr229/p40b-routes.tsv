@@ -178,7 +178,7 @@ READ	GET	/v1/schema/chash-conformance		200	-
 READ	FLOW	/v1/tenant/export	-	200	-
 NOT_READ	/v1/admin/catalog-ttl-check/add	write	root-scope ADD CONSTRAINT job: a write
 NOT_READ	/v1/admin/catalog-ttl-check/validate	write	root-scope VALIDATE CONSTRAINT job: a write (the router reads it from the handler's Set.of("/census", "/add", "/validate"))
-NOT_READ	/v1/admin/catalog-ttl-check/census	admin	root-scope constraint census over pg_constraint; reads no row of the drop-list tables
+NOT_READ	/v1/admin/catalog-ttl-check/census	admin	root-scope census: reads catalog_documents.metadata (ttl_days) and deleted_at, not the dropped physical_collection
 NOT_READ	/v1/admin/chunk-keys/add-constraints	write	root-scope ADD CONSTRAINT job: a write
 NOT_READ	/v1/admin/chunk-keys/sweep	write	root-scope chunk-key sweep job: a write
 NOT_READ	/v1/admin/chunk-keys/validate-constraints	write	root-scope VALIDATE CONSTRAINT job: a write
@@ -330,7 +330,7 @@ NOT_READ	/v1/vectors/upsert-reference-only	write	POST handler Vector: writes
 NOT_READ	/v1/admin/chunk-keys/sweep/jobs/{id}/cancel	write	POST: cancels a chunk-key sweep job (a path variable under the sweep's job route, read by the router's constant dispatch)
 NOT_READ	/v1/admin/manifest-chunk-index-check/add	write	POST: adds the manifest chunk_index CHECK (an operator DDL step; the context is mounted in a loop over ManifestCheck.values())
 NOT_READ	/v1/admin/manifest-chunk-index-check/validate	write	POST: validates the manifest chunk_index CHECK (operator DDL)
-NOT_READ	/v1/admin/manifest-chunk-index-check/census	admin	operator POST read of the CHECK's survey over the manifest; 503 until Main binds an admin connection, which the Stage B harness does not (Rdr229P41PostDropRouteCensusIntegrationTest binds it and calls it)
+NOT_READ	/v1/admin/manifest-chunk-index-check/census	admin	operator POST read of the CHECK's survey over the manifest; 503 until Main binds an admin connection, which neither the Stage B harness nor the post5 route census binds, so it is listed and not called; it reads catalog_document_chunks chunk_index and position, not the dropped collection
 NOT_READ	/v1/admin/manifest-labels-check/add	write	POST: adds the manifest labels CHECK (operator DDL)
 NOT_READ	/v1/admin/manifest-labels-check/validate	write	POST: validates the manifest labels CHECK (operator DDL)
 NOT_READ	/v1/admin/manifest-labels-check/census	admin	operator POST read of the CHECK's survey over the manifest; 503 until Main binds an admin connection (as the chunk_index check's census)
