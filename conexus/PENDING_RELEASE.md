@@ -64,5 +64,6 @@ ONE PATH PER BULLET, on the bullet's FIRST line.
 - `conexus/hooks/scripts/routing/_git_target_tables.py`: the clone and init flag tables for that rule: the flags a clone or init may carry in the main checkout, the boolean flags that hide no path, and `--template` and abbreviated flags read by their value (nexus-h0krx.1)
 - `conexus/skills/rdr-close/SKILL.md`: the override record carries a `kind:` (`fixed-not-rerun`, `accepted-gap` or `critic-wrong`), the partial branch asks for it, and the 20% advisory-mode sentence is replaced by the audit's tuning flag on real overrides
 - `conexus/skills/rdr-gate-checklist/SKILL.md`: a round opened to review a design change the user ruled is marked with `rdr-verdict --ruling <ref>`, which writes `ruling: <ref>` on the gate record and restarts the round count
+- `conexus/skills/upgrade/SKILL.md`: from 8.8.0 `nx upgrade` on a local install waits for the RDR-229 stamp moves and restarts the engine once, and the local supervisor starts a local engine with `NX_DATA_MOVE_SLEEP_MS=0` (a value the user set is kept), so the moves no longer take about 38 hours (nexus-880-upgrade-floor-wait)
 
 ## Deferred to the next client release
