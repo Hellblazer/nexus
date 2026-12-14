@@ -684,7 +684,14 @@ was written (Phase 0), which is the owner's answer to Open Question 1.
   on the `ledger` skill's before-and-after check of the working tree, which
   is designed and not built.
 - [ ] The grader's marking of supports and contrary rows is stable enough to
-  fail a build on (rule 19) — **Status**: Unverified — **Method**: Re-trial in
+  fail a build on (rule 19) — **Status**: Not supported by the second trial
+  (269-research-34, lamina's figures, not checked here). A second grader marked
+  all 176 ledger rows from scratch and
+  found 17 synthesis rows, where the first independent marking had 38, with 15
+  in common; it put one row over its ceiling where the first put seven or eight.
+  On the 12 rows both graders marked, the step agreed on 11, the contrary rows
+  were identical on 8, and the supports on 2. Neither marking was adjudicated
+  when rule 19 was made to report only on 2026-12-14. — **Method**: Re-trial in
   lamina, with the grader doing the marking. The evidence so far is one marking
   of 26 statements in lamina, where one row turned on a disputed support.
 
@@ -775,10 +782,8 @@ finding in the project's build. It exits 1 for rules 1, 2, 4 (including the
 stale check on `graded_at`) and 7, which the owner accepted as failing from the
 first day (Open Question 4). It also
 exits 1 for rule 3's existence check and for rule 12 (Open Question 13), for
-rule 22's missing `process.tsv` line from its adoption, and for rule 19 on a synthesis
-row once that row cites a grader's report that lists its supports and
-contrary rows (Open Question 12), and when it examined nothing or the checkout
-is shallow (Failure Modes). For every other rule the finding is printed and the exit code
+rule 22's missing `process.tsv` line from its adoption, and when it examined
+nothing or the checkout is shallow (Failure Modes). Rule 19 never exits 1. For every other rule the finding is printed and the exit code
 is unchanged, as RDR-258 rule (h) asks. "Grader" means the `result-auditor` agent decides, in a
 committed report.
 
@@ -803,7 +808,7 @@ committed report.
 | 16 | The ratio of document edits to code edits. | cut 2026-12-14 | Cut: its one figure counted run records as documents. | The edit counts | cut |
 | 17 | Each checker rule, and the grader, is qualified: shown a planted defect and a clean control, with what it caught and what it wrongly flagged on record. | M | The plugin's own test suite, which is a different gate from `ledger_check.py` in a project, fails when a rule has no qualification row. For the grader, the Minimum Viable Validation. | 269-research-14 | 1 |
 | 18 | A change to the bar file after the run, to a grader's report or to the checker's config is refused when the working session makes it. | M | Phase 2: a hook refuses the edit. Phase 1 has no enforcer: a check that fails one commit touching both a report and a row is passed by two commits and trips on the ordinary audit, which writes both. | 269-research-19 | 2 |
-| 19 | A synthesis row's grade is at or below its ceiling: the lowest grade among its supports, and E when a contrary row is graded A, B or C. A headline's status word is ranked against that ceiling by a table in the config. | M, reports, then fails per synthesis row (Open Question 12) | Checker. The finding gives the ceiling and, for a stale row, why (rule 20 is folded in). It fails the build for a synthesis row once that row cites a grader's report that lists its `rests_on` and `against`; until then the finding is printed with exit 0 and the grader's coherence pass reads the report. | Gap 7 | held |
+| 19 | A synthesis row's grade is at or below its ceiling: the lowest grade among its supports, and E when a contrary row is graded A, B or C. A headline's status word is ranked against that ceiling by a table in the config. | M, reports only (Open Question 12) | Checker. The finding gives the ceiling and, for a stale row, why (rule 20 is folded in). It is printed with exit 0 for every synthesis row, whether or not the row cites a grader's report that lists its `rests_on` and `against`. It may fail a build again only after written definitions of a synthesis row and of a contrary row are in the grader's brief, a trial shows two graders agreeing, and the owner decides. Until then the grader's coherence pass reads the report. | Gap 7 | held |
 | 20 | A row resting on a support that was graded lower, or reworded, since it was written is marked stale, so the finding under rule 19 says why. | cut 2026-12-14 | Cut as a rule: folded into rule 19's finding message. It found nothing of its own in the trial. | Gap 7 | cut |
 | 21 | The step is labelled honestly, contrary rows are listed, and every row that is a statement about other rows is marked as one. | J | Grader, coherence pass: it fills `against` and lists unmarked synthesis rows; the harder label wins. | Gap 7 | held |
 | 22 | A change to the grade definitions, the grader's brief, the checker's config or the copied checker comes with a dated line in `process.tsv`; a statement whose supports span a split is reported. | M, fails for a missing line; reports a split | Checker. It examines the commits since the last line in `process.tsv`; a change to those files in that range with no `process.tsv` line after it fails the build from adoption (Open Question 12). A split is reported, and the grader's coherence pass reads it. | Gap 7 | held |
@@ -814,7 +819,8 @@ committed report.
 Rules 19, 21, 22 and 24 are held: no part is built until lamina has used it
 on work done after it was written (the owner's condition in Phase 0). The
 owner's answers of 2026-12-14 to Open Questions 10 to 12 settled their shape
-and which of them fail the build, not that condition. The two fit
+and which of them fail the build, not that condition (rule 19 has since
+been made report-only; Open Question 12). The two fit
 together this way: the hold governs when a rule is built, and "fails from
 adoption" governs what it does once it is built and a project turns it on.
 The same goes for rule 3, whose check fails the build and is still not built
@@ -825,12 +831,12 @@ or for rule 20's stale mark, which now sits in rule 19's message. Rules 22
 and 24 have cases behind them and no use. Rules 16, 20, 23 and 25 were cut
 on 2026-12-14.
 
-Apart from rules 1, 2, 4 and 7, four parts fail the build: rule 3's
-existence check, rule 12 from Phase 2, rule 22's missing process line, and
-rule 19 for a synthesis row once it cites a grader's report that lists its
-supports and contrary rows. The rest only reports: 7a, 8, 9, 11 and 13 in
-their mechanical part, 14, 15 and 24 entirely, rule 19 on a row that does not
-yet cite such a report, and the split half of rule 22. Rule 10 has no
+Apart from rules 1, 2, 4 and 7, three parts fail the build: rule 3's
+existence check, rule 12 from Phase 2, and rule 22's missing process line. The
+rest only reports: 7a, 8, 9, 11 and 13 in their mechanical part, 14, 15 and 24
+entirely, the split half of rule 22, and rule 19 on every synthesis row. On
+2026-12-14, after acceptance, the owner decided that rule 19 reports and never
+fails a build until the conditions in Open Question 12 hold (269-research-34). Rule 10 has no
 mechanical part of its own, since rules 2 and 4 enforce it. Gap 6 says a rule
 that names neither a failure nor a decider is cut, and a printed finding is
 neither. So each report names a reader, as RDR-258 rule (h) asks of a
@@ -1091,9 +1097,9 @@ synthesis rows. One trial on one project; the figures are a subagent's
 recount from lamina's two files (269-research-29).
 
 The checker computes a ceiling for the row's grade and reports a grade
-above it. A synthesis row's build fails once that row cites a grader's report that
-lists its supports and contrary rows (Open Question 12); until then the
-finding is printed with exit 0. The ceiling is the lowest
+above it. The finding is printed with exit 0 and does not fail a build. On
+2026-12-14, after acceptance, the owner decided that rule 19 reports only
+(269-research-34). The ceiling is the lowest
 current grade among the supports, and E when an `against` row is graded A,
 B or C. A headline carries a status word and not a grade, so the config holds
 a table that ranks each status word against the grades (what "Met", "partly
@@ -1139,7 +1145,8 @@ is such a commit. A disputed entry in a grader's report goes to a second
 reading first. The owner may overrule one entry with a dated line in
 `process.tsv` that names the row, the entry and the reason; the checker then
 ignores that entry for that row. The working session cannot write that line
-for itself. A synthesis row whose supports fall on both sides of a split is
+for itself. While rule 19 only reports, nothing needs overruling and this path
+is not in force. A synthesis row whose supports fall on both sides of a split is
 reported. This is how "the standard changed" stops being something a reader
 discovers.
 
@@ -1249,17 +1256,17 @@ names, which limits where a project starts red and does not prevent it:
 rule 1 fails every one of lamina's headlines today, and lamina's prototype
 tolerates a list of 19 known gaps for that reason. Whether adoption needs
 such a list is a Phase 0 comparison that has not been run. On 2026-12-14 the owner decided, against that
-default and as for the first four, that rules 3, 12 and 22 fail the build,
-and that rule 19 fails for a synthesis row once that row cites a grader's report that lists its supports and contrary rows
-(Open Questions 12 and 13). Every other check lands in report mode, as
+default and as for the first four, that rules 3, 12 and 22 fail the build
+(Open Questions 12 and 13). Rule 19 reports only, as decided after acceptance
+(see the paragraph after the rule table). Every other check lands in report mode, as
 rule (h) asks. If Phase 1's validation shows the fail checks mostly catching
 their own bookkeeping, they move to report mode under the same rule.
 
 Rules 19, 21, 22 and 24 are also accounting checks. They are held, and when
 adopted they land in report mode under rule (h), each with the case it
-answers (the Answers column), except rule 22's missing process line and
-rule 19 on a synthesis row once it cites such a report, which fails the build
-(Open Question 12). Rules 16, 20, 23 and 25 were cut on 2026-12-14.
+answers (the Answers column), except rule 22's missing process line, which
+fails the build (Open Question 12). Rule 19 reports in every case. Rules 16,
+20, 23 and 25 were cut on 2026-12-14.
 
 A separate plugin, because conexus's process reaches every user of it and
 most projects make no empirical claims.
@@ -1482,8 +1489,9 @@ defect is copied.
   brief) are older than the plugin. The copied checker prints its version on
   every run; the skill's setup step reports a stale copy, and an installed
   plugin newer than the copies is printed as a warning with exit 0.
-- A wrong grader entry turns a build red. The path is a second reading, then
-  the owner's overrule line in `process.tsv`.
+- A wrong grader entry does not turn a build red while rule 19 only reports. If
+  rule 19 is made to fail a build again, the path is a second reading, then the
+  owner's overrule line in `process.tsv`, which is not in force meanwhile.
 - A shallow checkout. The checker asks git
   whether the checkout is shallow and exits non-zero with one line saying so
   and how to fetch full history. It does not skip the history rules and does
@@ -1903,8 +1911,8 @@ shape and which of them fail the build. The three columns are already
 optional fields of the Phase 1 row format. The checks, the `--coherence`
 flag and the coherence pass are built when the hold lifts, and this phase is
 the earliest they can enter. Rule 22's
-missing line, for the files rule 22 names, and rule 19 for a synthesis row
-that cites a grader's report fail the build as Open Question 12 sets.
+missing line, for the files rule 22 names, fails the build as Open Question 12
+sets. Rule 19 reports only.
 
 ### Phase 3: A second project, and what to cut
 
@@ -1971,9 +1979,10 @@ build needs Python 3, and the checker names the minimum version it needs.
   bar file after its run, or the checker's config — **Verify**: the hook
   refuses the edit (rule 18).
 - **Held, with rules 19, 21, 22 and 24**: a synthesis row graded above its
-  ceiling is reported with exit 0 until the row cites a grader's report that
-  lists its supports and contrary rows, then exits 1 for that row; an entry the
-  owner has overruled in `process.tsv` is ignored for that row; a support
+  ceiling is reported with exit 0, whether or not the row cites a grader's
+  report, since rule 19 only reports; an entry the owner has overruled in
+  `process.tsv` is ignored for that row, and no overrule is in force while rule
+  19 only reports; a support
   regraded lower after the row was written is reported with the stale mark in
   the finding (rule 20, folded into rule 19); a change to the grade definitions, the grader's brief, the
   checker's config or the copied checker with no `process.tsv` line since the
@@ -2085,6 +2094,21 @@ Phase 1 and reported.
     `rests_on` and `against` for a project's synthesis rows, and fails the
     build for that project from then on. On 2026-12-14, answering gate finding
     S2, the owner made the trigger per row and added the dispute path.
+    Answered again by the owner on 2026-12-14, after acceptance: rule 19
+    reports and never fails a build. It may fail a build again only after
+    written definitions of a synthesis row and of a contrary row are in the
+    grader's brief and a trial shows two graders agreeing, and then only on
+    the owner's decision. The dispute path is not in force meanwhile. This
+    answer replaces the rule 19 parts of the answers above.
+    An adjudication of the two markings followed the same day
+    (269-research-35; one reader that did neither marking, not re-read). Of
+    47 disputes, 24 trace to a definition neither grader was given, 22 are
+    reading or coverage errors that a definition would not fix, and one is
+    judgment. Written definitions should remove about half the disagreement
+    and leave the rest. Two of the four rows the adjudication puts over their
+    ceiling depend on which of two short wordings of "bears against" is
+    chosen, and the count also moves with whether the ceiling is computed
+    from the first grades or the second readings. Neither is decided.
 13. Rules 3, 7a, 8, 9, 10, 11, 12 and 13 have a mechanical part. The draft's
     default is that each reports, since only rules 1, 2, 4 and 7 were put to
     the owner as failing. Should any of them fail the build? And each
@@ -2117,8 +2141,8 @@ decision and not an error:
   A or C row needs its report (Open Question 9). The
   findings do not show the grader can tell sound work from weak; they show
   it was not softer than the working session on twelve rows.
-- Rules 3, 12, 22 and, per synthesis row, 19 fail the build against RDR-258 rule
-  (h)'s report-mode default. The owner decided this (Open Questions 12 and
+- Rules 3, 12 and 22 fail the build against RDR-258 rule (h)'s report-mode
+  default. Rule 19 reports only. The owner decided this (Open Questions 12 and
   13), as with rules 1, 2, 4 and 7.
 - Phase 1 lists the checker and grader as steps, and the owner's condition
   holds each until lamina has used it on work done after it was written.
@@ -2152,9 +2176,10 @@ Of the six Critical Assumptions, two are verified and four are not.
 - Unverified: that a plugin agent with `Bash` and no edit tool changes
   nothing in the working tree. Plan: the before-and-after check in the
   `ledger` skill, tested in Phase 1 Step 3; Phase 2 adds a hook.
-- Unverified: that the grader's marking of supports and contrary rows is
-  stable enough to fail a build on (rule 19). Plan: the re-trial in lamina with
-  the grader doing the marking.
+- Not supported by the second trial (269-research-34): that the grader's
+  marking of supports and contrary rows is stable enough to fail a build on
+  (rule 19). Rule 19 reports only. Plan: the re-trial in lamina with the grader
+  doing the marking, after the written definitions are in the brief.
 
 #### API Verification
 
@@ -2377,3 +2402,5 @@ records would roughly halve it, and has not been done.
 - 2026-12-14: for landing on develop, home-directory and session scratch paths were
   replaced with `~` and placeholders, and the branch was squashed, so the gated
   blob is named by the gate record and not cited here. No other text changed.
+- 2026-12-14: after acceptance, on the owner's decision: rule 19 reports and does not fail a build until written definitions of a synthesis row and of a contrary row are in the grader's brief and a trial shows two graders agreeing (269-research-34). The dispute path is not in force meanwhile.
+- 2026-12-14: the adjudication of the two markings recorded under Open Question 12 (269-research-35).
