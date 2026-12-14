@@ -1422,7 +1422,10 @@ while the engine serves:
   registry and `nexus.chunks`), only when no orphan row remains (below). Its
   `statement_timeout_ms` bounds each verification run and the
   `on_complete`, and RDR-246 sets the `on_complete`'s `lock_timeout`
-  to "min(5 s, `statement_timeout_ms` / 2)". P3.2 sizes the timeout, with
+  to "min(5 s, `statement_timeout_ms` / 2)" (since 2026-12-13, a bounded
+  chunk-family move with an `on_complete` that is not a stamp or id-twin
+  validation move waits at most 900 ms, under `deadlock_timeout`;
+  `VerifyingFinisher.lockTimeoutMs`, nexus-p2m1x.35). P3.2 sizes the timeout, with
   `chunk_size` and `sleep_ms`: `nexus.chunks` 100 rows and a 20 s pause,
   `taxonomy_centroids` 100 rows and 2 s, every other table 1000 rows and 4
   s, and 60 s for the timeout on all of them. That 60 s is what
@@ -5376,3 +5379,4 @@ large, and moved under a ratchet.
 - 2026-12-10: `vectors-090`'s lock bound and an operator note against a hand-run `CREATE INDEX CONCURRENTLY` during an upgrade (Sam, option 1 on ask `p2m1x-35-1-fork`; nexus-p2m1x.35.1).
 - 2026-12-13: the P4.1 pg_proc body check is stated as built, failing on a store where step 5 has applied (Phase H; grant 3, nexus-p2m1x.35), with the recompile and `plpgsql_check` arms on that store; the examined rule reads "examined, or asserted absent when P4.1 drops it" (Sam, option 1 on ask `rdr229-p41-examined-rule`).
 - 2026-12-13: the Minimum Viable Validation names `nx search --corpus knowledge__<subject>`, not the bare `<subject>`. A bare word is a label prefix by design (`resolve_corpus` stage 3b in `src/nexus/corpus.py`, kept by P2.7) and never resolved a subject; `knowledge__<subject>` is the form that resolves through the registry row (stage 3a). The wording matches the code and the P3.R gate (nexus-p2m1x.39).
+- 2026-12-13: wording to reviewed code (grant 3, nexus-p2m1x.35): the P3.2 paragraph's `on_complete` `lock_timeout` names the 900 ms cap on bounded chunk-family moves with an `on_complete`, stamp and id-twin validation moves excepted.
