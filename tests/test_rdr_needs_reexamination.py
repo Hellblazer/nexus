@@ -541,7 +541,7 @@ def test_set_status_prepends_a_status_line_when_the_entry_has_only_prose(tmp_pat
     assert t2.puts[0]["title"] == "RDR-14"
     # The file's own accepted_date travels with the flip (set-status mirrors the file's lifecycle keys).
     assert t2.puts[0]["content"] == (
-        "status: closed\nclosed_date: 2026-09-02\naccepted_date: 2026-01-01\nRDR-14 thing. STATUS: accepted.\n"
+        "status: closed\naccepted_date: 2026-01-01\nclosed_date: 2026-09-02\nRDR-14 thing. STATUS: accepted.\n"
     )
 
 
