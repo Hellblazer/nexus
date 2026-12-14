@@ -179,12 +179,14 @@ DEFAULT_SILENCE_LIMIT_S: float = (
 #: 2026-12-07, conexus 8.7.0 / engine 0.1.208: the first `nx upgrade` waits behind the boot floor while the
 #: P4.1 data moves run (ladder Step 3 retries a boot_floor 503 every 5 s). Measured at a 3600 s ceiling on
 #: qwent lab-m: 8.6.0 362 s, 7.99.0 441 s, 8.2.0 442 s, 7.76.0 448 s (140k rows). Sam (T2
-#: nexus/sam-ruling-870-step6e-2026-12-07): every start's ceiling is 600 s.
+#: nexus/sam-ruling-870-step6e-2026-12-07): every start's ceiling is 600 s. Since 8.8.0 nx upgrade waits for the
+#: RDR-229 moves (local pause 0) and the engine's one restart: qwent lab-m 7.99.0 395.5 s, 8.2.0 374.9 s, 7.76.0 over
+#: 600 s (killed while finishing gate 3). Sam (T2 nexus/sam-ruling-880-776-ceiling-2026-12-14): 7.76.0 gets 1200 s.
 #: A None entry makes that start PENDING: never a PASS, only the hang guard bounding it.
 UPGRADE_CEILINGS_S: dict[str, float | None] = {
     "newest-below": 600.0,
     "last-7x": 600.0,
-    "pre-pci": 600.0,
+    "pre-pci": 1200.0,
 }
 #: The pre-PCI rung: how long the 7.76.0 start's ``nx upgrade`` spends in its own step "Run the upgrade
 #: ladder's data steps" (the title ``nx upgrade`` announces, ``commands/upgrade.py``; read back from the step

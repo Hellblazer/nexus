@@ -585,7 +585,7 @@ gate's own, not his. The ceilings are per start, measured on 2026-11-10 on chas 
   boot-floor wait: 362 s from 8.6.0; before that 120 s, 12.7 s from 8.0.0,
   a real engine change, 0.1.184 to 0.1.186).
 - `nx upgrade` from the last 7.x: 600 s (441 s from 7.99.0 on 2026-12-07; before that 120 s, 12.6 to 14.2 s from 7.99.0).
-- `nx upgrade` from 7.76.0: 600 s (448 s on 2026-12-07, Sam's 8.7.0 ruling; before that 420 s, calibrated on chas lab-m). Measured 209 to 211 s on chas lab-m with the
+- `nx upgrade` from 7.76.0: 1200 s (Sam 2026-12-14, T2 `nexus/sam-ruling-880-776-ceiling-2026-12-14`: 8.8.0's nx upgrade waits for the RDR-229 moves and the engine's restart, over 600 s on this fixture; before that 600 s, 448 s on 2026-12-07, Sam's 8.7.0 ruling; before that 420 s, calibrated on chas lab-m). Measured 209 to 211 s on chas lab-m with the
   rung-scan fix (nexus-mjmjl, conexus 8.1.1: 211 s at e979863a6, 209.1 s on develop
   after 8.1.1) for 140,000 rows in five collections (2.6 GB); 460 to 662 s before that
   fix. The ceiling is twice the measurement, because the same upgrade varied about 1.45
