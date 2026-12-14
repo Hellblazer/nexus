@@ -78,8 +78,8 @@ for that variable is kept, and a blank one counts as unset. Do not set it for th
 When every stamp move is complete the engine lists one more `boot_work` entry, `rdr229-restart`
 ("restart the engine once"). Until it runs, a collection rename still works the old way and is not
 refused. After it, the engine refuses a rename (409) for as long as one background move runs, seconds
-on a small store, and then renames work. From 8.8.0 `nx upgrade` on a local install does that restart itself once
-the moves are done, then waits for the engine to serve; otherwise it is the one manual step and nothing is lost by
+on a small store, and then renames work. From 8.8.0 an interactive `nx upgrade` on a local install does that restart itself once
+the moves are done (the detached run of the lockstep hook never restarts the service), then waits for the engine to serve; otherwise it is the one manual step and nothing is lost by
 waiting: the user restarts the engine, never you. A rollback starts with the down-step
 ([runbook](https://github.com/Hellblazer/nexus/blob/main/docs/runbooks/rdr-229-p31-rollback.md)).
 
