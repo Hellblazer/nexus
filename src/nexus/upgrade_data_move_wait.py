@@ -14,7 +14,7 @@ and the ``boot_work`` entries, the fields ``nx doctor``'s data-move rows read). 
 (``BootFloorTest``, ``Rdr229P40BootFloorHalfStampedTest``) is: ``[gate3_latch, name_key_drop_move]`` while the stamp moves run; then
 every stamp move is complete, the engine publishes ``rdr229-restart`` in ``boot_work`` and still refuses, because the P3.5b changesets
 apply only at boot; one restart; ``[name_key_drop_move]``; then ``held``. So the wait restarts the engine itself, once, when the stamp
-moves are done and the engine asks, and goes on waiting until ``held`` is true:
+moves are done, no other data move is open (the chunks swap included) and the engine asks, and goes on waiting until ``held`` is true:
 
 * floor open (``held`` true) or no floor reported: return, silently when nothing was waited for;
 * floor closed for a cause no wait lifts (a missing library, an engine build that needs upgrading): return and say so, as the
@@ -23,11 +23,13 @@ moves are done and the engine asks, and goes on waiting until ``held`` is true:
   when the floor opens;
 * fail when a move is ``failed``, ``stalled`` (the engine's own 15 minute bound) or needs an operator, when nothing advances for
   :data:`STALL_S` (the stuck rule of ``scripts/upgrade_boot_writes.py``), when the engine has not answered for that long, when the
-  restart fails, or at :data:`CEILING_S`.
+  restart fails, or at :data:`CEILING_S`. A needs-an-operator move whose last failure was a lock wait (``55P03``) at ``on_complete``
+  while no index build runs is the exception: the engine retries it by itself, so the wait goes on and says so.
 
 Progress is any change in the moves' states, counts and text, in which entries exist, or in the floor's ``missing`` list: a move that
 finishes and the next that starts count, and so does a ``validating for N`` text. A move waiting for an index build to end is not
-stalled (the engine continues it by itself), so it never trips the stall rule; the ceiling bounds it. Clock, sleep, the status read and
+stalled (the engine continues it by itself), so it never trips the stall rule; the ceiling bounds it. A move retrying after a lock wait
+is the same. Clock, sleep, the status read and
 the restart are injected for tests.
 """
 from __future__ import annotations
@@ -65,7 +67,6 @@ RESTART_BOOT_S = 300.0
 
 #: The engine's id prefix for a data move's ``boot_work`` entry (``MoveBootWork.ID_PREFIX``).
 _MOVE_PREFIX = "data-move:"
-_STAMP_PREFIX = _MOVE_PREFIX + "rdr229-stamp-"
 #: The ``boot_work`` entry that asks for the one restart (``CompletionBootWork.RESTART_ENTRY_ID``).
 _RESTART_ENTRY = "rdr229-restart"
 #: Floor conditions no wait and no restart lifts: a library the bundle lacks, an engine build that needs upgrading. Derived from the two
@@ -80,6 +81,12 @@ _WAITING_FOR_BUILDS = frozenset({"waiting_for_builds", "waiting_for_builds_overd
 #: flat count here is not a stall: like a move waiting for builds, it is bounded by the ceiling, and the floor lifts when it finishes.
 #: ``id-unique-index-held`` is not here: it is a standing condition, not work.
 _BUILD_PASS_IDS = frozenset({"leaf-index-pass", "id-unique-index-pass", "pci-reconcile"})
+#: A move listed in ``data_moves_need_operator_moves`` whose last failure was a lock wait (``55P03``) at its ``on_complete`` step: the
+#: finisher's lock bound (700 ms) is under PostgreSQL's ``deadlock_timeout``, so an autovacuum worker on the chunks leaf outlasts it, and
+#: the engine's third such failure in a row latches the move into this list in memory only (``MoveRetryPolicy``). The engine keeps
+#: retrying (30 s doubling to 15 min) and the attempt after the vacuum ends succeeds, so this is a wait and not a failure.
+_LOCK_WAIT_SQLSTATE = "55P03"
+_LOCK_WAIT_STEP = "on_complete"
 
 
 class DataMoveWaitError(RuntimeError):
@@ -153,7 +160,31 @@ def _describe(status: dict[str, Any], missing: list[str]) -> str:
     if done is not None and total is not None:
         text += f" {done:,}/{total:,} {working.get('unit') or 'chunks'}"
     rest = len(moves) - 1
-    return text + (f"; {rest} more queued" if rest > 0 else "")
+    text += f"; {rest} more queued" if rest > 0 else ""
+    lock_waits = sorted(_lock_wait_labels(status))
+    if lock_waits:
+        text += f"; {', '.join(lock_waits)} retrying after a lock wait (the engine tries again by itself)"
+    return text
+
+
+def _need_operator_items(status: dict[str, Any]) -> list[dict[str, Any]]:
+    """The engine's ``data_moves_need_operator_moves`` entries that carry a label (one object each, ``StatusHandler``)."""
+    listed = status.get("data_moves_need_operator_moves")
+    if not isinstance(listed, list):
+        return []
+    return [i for i in listed if isinstance(i, dict) and isinstance(i.get("label"), str) and i["label"]]
+
+
+def _lock_wait_labels(status: dict[str, Any]) -> set[str]:
+    """Labels of the needs-an-operator moves that are only waiting out a lock (see :data:`_LOCK_WAIT_SQLSTATE`): the failing step is
+    ``on_complete``, the SQLSTATE is ``55P03`` and no index build is running. Read from the structured ``sqlstate`` and ``step`` fields
+    of the entry; a process that has not seen the failure reports no step and is not one. Any other entry stays terminal."""
+    if _only_waiting_for_builds(status):
+        return set()
+    return {
+        i["label"] for i in _need_operator_items(status)
+        if i.get("sqlstate") == _LOCK_WAIT_SQLSTATE and i.get("step") == _LOCK_WAIT_STEP
+    }
 
 
 def _failure(status: dict[str, Any]) -> str | None:
@@ -164,20 +195,20 @@ def _failure(status: dict[str, Any]) -> str | None:
     for entry in _moves(status):
         if _state(entry) == "stalled":
             return f"data move {_label(entry)} stalled: the engine reports no chunk completed within its stall bound"
-    listed = status.get("data_moves_need_operator_moves")
-    if isinstance(listed, list):
-        for item in listed:
-            if isinstance(item, dict) and isinstance(item.get("label"), str) and item["label"]:
-                return f"data move {item['label']} needs an operator (it has failed repeatedly)"
+    for item in _need_operator_items(status):
+        if item["label"] not in _lock_wait_labels(status):
+            return f"data move {item['label']} needs an operator (it has failed repeatedly)"
     return None
 
 
 def _restart_asked(status: dict[str, Any], missing: list[str]) -> bool:
     """The engine asks for its one restart (``rdr229-restart`` in ``boot_work``, or ``restart`` in the floor's ``missing``) and no
-    stamp move is still running, queued or paused (the engine publishes the entry only when every one is complete; this is the guard)."""
+    data move is still running, queued, blocked or paused (the engine publishes the entry only when every stamp move is complete; this
+    is the guard, and it covers every move: a restart while the chunks swap ran widened the gap in which an autovacuum took its lock,
+    nexus-880-upgrade-floor-wait)."""
     asked = "restart" in missing or any(e["id"] == _RESTART_ENTRY for e in _entries(status))
-    stamping = any(e["id"].startswith(_STAMP_PREFIX) and _state(e) != "runs complete" for e in _entries(status))
-    return asked and not stamping
+    open_move = any(_state(m) != "runs complete" for m in _moves(status))
+    return asked and not open_move
 
 
 def _only_waiting_for_builds(status: dict[str, Any]) -> bool:
@@ -280,7 +311,7 @@ def wait_for_engine_data_moves(
                 last_sig, last_change, last_print = None, clock(), float("-inf")
                 continue
             sig = _signature(status, missing)
-            if sig != last_sig or _only_waiting_for_builds(status):
+            if sig != last_sig or _only_waiting_for_builds(status) or _lock_wait_labels(status):
                 last_sig, last_change = sig, now
             elif now - last_change >= stall_s:
                 again = " The engine asked for a second restart." if restarts and _restart_asked(status, missing) else ""

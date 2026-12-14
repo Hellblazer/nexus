@@ -316,6 +316,40 @@ def test_the_engine_is_not_restarted_while_a_stamp_move_still_runs() -> None:
     assert w.restart_calls == 0
 
 
+@pytest.mark.parametrize("other_state", ["working", "queued", "blocked", "paused"])
+def test_the_engine_is_not_restarted_while_any_other_move_is_open(other_state: str) -> None:
+    """nexus-880-upgrade-floor-wait (swap race): the restart that fired while ``rdr229-swap-chunks`` was mid-run widened the gap after the
+    stamp move's ``on_complete`` and left the swap's own ``on_complete`` to fail on a new autovacuum. The guard covers every move, not only
+    the stamp moves; once the swap is done the one restart goes ahead."""
+    swap_done_at = 100.0
+
+    def at(w: World, t: float) -> dict | None:
+        if w.restarted_at is not None:
+            return {"boot_floor": OPEN, "boot_work": []}
+        work: list[dict] = [{"id": "rdr229-restart", "what": "restart the engine once"}]
+        if t < swap_done_at:
+            work.append(_move("rdr229-swap-chunks", other_state, 5, 10))
+        return {"boot_floor": CLOSED, "boot_work": work}
+
+    w = World(at, restart_s=10.0)
+    w.run(stall_s=500.0)
+    assert w.restart_calls == 1
+    assert w._restart_began is not None and w._restart_began >= swap_done_at
+
+
+def test_a_completed_move_listed_as_runs_complete_does_not_hold_the_restart() -> None:
+    def at(w: World, t: float) -> dict | None:
+        if w.restarted_at is not None:
+            return {"boot_floor": OPEN, "boot_work": []}
+        return {"boot_floor": CLOSED, "boot_work": [
+            {"id": "rdr229-restart", "what": "restart the engine once"}, _move("rdr229-swap-chunks", "runs complete", 10, 10),
+        ]}
+
+    w = World(at, restart_s=10.0)
+    w.run()
+    assert w.restart_calls == 1 and w._restart_began == 0.0
+
+
 def test_a_second_request_for_a_restart_is_not_obeyed_and_ends_in_the_stall_failure() -> None:
     def at(w: World, t: float) -> dict | None:
         return {"boot_floor": CLOSED, "boot_work": [{"id": "rdr229-restart", "what": "restart the engine once"}]}
@@ -463,3 +497,83 @@ def test_the_bounded_read_returns_a_quick_answer_and_asks_with_a_three_second_ti
     monkeypatch.setattr("nexus.db.http_engine_status.fetch_engine_status", quick)
     assert wait_mod.fetch_status_bounded(2.0) == {"boot_floor": OPEN}
     assert asked == {"timeout": 3.0, "mint_deadline_s": 3.0}
+
+
+# -- a lock wait at on_complete is retried by the engine, not terminal (nexus-880-upgrade-floor-wait, swap race) --
+
+SWAP = "rdr229-swap-chunks"
+
+
+def _need_operator(**over: object) -> dict:
+    """The shape of ``tests/fixtures/data_moves_need_operator_status/paged.json``: the swap's ``on_complete`` lost the lock three times."""
+    item = {
+        "label": SWAP, "retries": 3, "last_attempt_at": "2026-11-23T10:00:00Z", "next_retry_at": "2026-11-23T10:02:00Z",
+        "sqlstate": "55P03", "statement_timeout_ms": 1400, "terminates_index_builds": True, "step": "on_complete", "bound_ms": 700,
+        "retry_in_progress": False,
+    }
+    item.update(over)
+    return item
+
+
+def _lock_blocked(open_at: float, item: dict | None = None, extra_work: list[dict] | None = None) -> Callable[[World, float], dict | None]:
+    """The swap parked on a 55P03 at ``on_complete`` (the engine retries on its own backoff) until *open_at*, then the floor opens."""
+    def at(_w: World, t: float) -> dict | None:
+        if t >= open_at:
+            return {"boot_floor": OPEN, "boot_work": []}
+        return {
+            "boot_floor": CLOSED,
+            "boot_work": [_move(SWAP, "blocked", 10, 10), *(extra_work or [])],
+            "data_moves_need_operator": True,
+            "data_moves_need_operator_labels": [SWAP],
+            "data_moves_need_operator_moves": [item or _need_operator()],
+        }
+    return at
+
+
+def test_a_lock_wait_at_on_complete_is_waited_out_past_the_stall_window_and_says_so() -> None:
+    w = World(_lock_blocked(open_at=600.0))
+    w.run(stall_s=150.0)
+    assert w.t >= 600.0
+    lines = [line for _, line in w.lines]
+    assert any("retrying after a lock wait" in line and SWAP in line for line in lines)
+    assert any("collection routes are open" in line for line in lines)
+    assert w.max_gap() < 10.0
+
+
+@pytest.mark.parametrize("over", [
+    {"sqlstate": "57014"},               # a statement timeout, not a lock wait
+    {"sqlstate": None},                  # unknown
+    {"sqlstate": "55P03", "step": None},      # a process that has not seen the failure: no step to trust
+    {"sqlstate": "55P03", "step": "walk"},    # another step
+])
+def test_any_other_needs_operator_entry_stays_terminal(over: dict) -> None:
+    w = World(_lock_blocked(open_at=600.0, item=_need_operator(**over)))
+    with pytest.raises(DataMoveWaitError) as err:
+        w.run()
+    assert SWAP in str(err.value) and "needs an operator" in str(err.value) and w.t == 0.0
+
+
+@pytest.mark.parametrize("build_pass", ["leaf-index-pass", "id-unique-index-pass", "pci-reconcile"])
+def test_a_lock_wait_while_an_index_build_runs_stays_terminal(build_pass: str) -> None:
+    w = World(_lock_blocked(open_at=600.0, extra_work=[{"id": build_pass, "what": "building"}]))
+    with pytest.raises(DataMoveWaitError, match="needs an operator"):
+        w.run()
+
+
+def test_a_second_entry_that_is_not_a_lock_wait_still_fails_the_wait() -> None:
+    def at(w: World, t: float) -> dict | None:
+        status = _lock_blocked(open_at=600.0)(w, t)
+        assert status is not None
+        status["data_moves_need_operator_moves"].append(_need_operator(label="rdr229-stamp-chunks", sqlstate="40001"))
+        return status
+
+    w = World(at)
+    with pytest.raises(DataMoveWaitError, match="rdr229-stamp-chunks"):
+        w.run()
+
+
+def test_the_ceiling_still_bounds_a_lock_wait_that_never_clears() -> None:
+    w = World(_lock_blocked(open_at=10**9))
+    with pytest.raises(DataMoveWaitError, match="did not finish within"):
+        w.run(ceiling_s=1000.0)
+    assert 1000.0 <= w.t < 1100.0
