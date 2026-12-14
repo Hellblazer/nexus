@@ -206,8 +206,7 @@ def _upgrade_steps(
 
     steps.append((
         "Run the upgrade ladder's data steps",
-        "a pending step can read every document in your store; minutes on a large one; "
-        "on a store from before 8.7 it first waits for the engine's collection moves, 7 to 10 minutes on a store of 100k rows",
+        "a pending step can read every document in your store; minutes on a large one",
         _ladder,
     ))
     # nexus-b03o: advisory for collections named for a model whose width
@@ -245,15 +244,35 @@ def _upgrade_steps(
 def _wait_for_engine_data_moves() -> None:
     """Wait until the engine's boot floor is open (nexus-880-upgrade-floor-wait; the rules are in ``nexus.upgrade_data_move_wait``).
 
-    Only ``nx upgrade`` waits this long: every other command keeps the 8.7.1 one-window fail-fast (nexus-p2m1x.35). A move that
-    failed, a stall or the ceiling fails the upgrade with the move named."""
-    from nexus.db.http_engine_status import fetch_engine_status  # noqa: PLC0415 — deferred, keeps the CLI cold start light
-    from nexus.upgrade_data_move_wait import DataMoveWaitError, wait_for_engine_data_moves  # noqa: PLC0415 — deferred, as above
+    Only ``nx upgrade`` waits this long: every other command keeps the 8.7.1 one-window fail-fast (nexus-p2m1x.35). It runs on an
+    interactive upgrade and on the lockstep hook's detached one (``NX_UPGRADE_UNATTENDED``): skipping it there would leave that user's
+    next ``nx search`` behind the floor, and the stall rule bounds it. A managed (cloud) engine is not this client's to move or restart.
+    A move that failed, a stall, a failed restart or the ceiling fails the upgrade with the cause named."""
+    from nexus import config as _config  # noqa: PLC0415 — deferred, keeps the CLI cold start light
+    from nexus.upgrade_data_move_wait import (  # noqa: PLC0415 — deferred, as above
+        DataMoveWaitError,
+        fetch_status_bounded,
+        wait_for_engine_data_moves,
+    )
 
+    if not _config.is_local_mode():
+        return
     try:
-        wait_for_engine_data_moves(fetch_status=fetch_engine_status, echo=click.echo)
+        wait_for_engine_data_moves(fetch_status=fetch_status_bounded, restart=_restart_engine_for_moves, echo=click.echo)
     except DataMoveWaitError as exc:
         raise click.ClickException(str(exc)) from exc
+
+
+def _restart_engine_for_moves() -> str | None:
+    """Stop and start the local storage service, the way the version-skew cycle does (:func:`_restart`); the failure text or ``None``.
+    Quiet: the wait prints while this runs."""
+    from nexus import config as _config  # noqa: PLC0415 — deferred, keeps the CLI cold start light
+    from nexus.commands.daemon import _resolve_nx_bin  # noqa: PLC0415 — deferred, as above
+    from nexus.daemon.service_registry import ServiceRegistry, service_identity  # noqa: PLC0415 — deferred, as above
+
+    registry = ServiceRegistry(dir=_config.nexus_config_dir(), tier="storage_service")
+    scope = service_identity()
+    return _restart(_resolve_nx_bin(), run_bounded, lambda: registry.discover(scope), "", auto_mode=True)
 
 
 def _report_pending_pg_bundle() -> None:
