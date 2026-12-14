@@ -3,7 +3,7 @@
 
 ``nx t3 retire-keys`` blocks such a collection and its advice says what to do about it. The advice must not offer an
 export: the export reads the live-filtered chunks, a collection no catalog document owns has none, so the file holds a
-header and no records. This test runs the export against the real engine substrate and pins the count, so the advice
+header and an empty record stream. This test runs the export against the real engine substrate and pins the count, so the advice
 cannot drift back to offering a backup that is empty.
 """
 from __future__ import annotations
@@ -28,8 +28,10 @@ def test_exporting_a_collection_of_ownerless_taxonomy_chunks_writes_no_records(t
     out = tmp_path / "taxonomy.nxexp"
     result = export_collection(db=client, collection_name=name, output_path=out)
 
-    with gzip.open(out, "rt", encoding="utf-8") as fh:
-        lines = [json.loads(line) for line in fh if line.strip()]
-    records = lines[1:]
+    with out.open("rb") as f:  # the file is a JSON header line, then a gzip-compressed msgpack stream of records
+        header = json.loads(f.readline())
+        with gzip.GzipFile(fileobj=f, mode="rb") as gz:
+            body = gz.read()
+    assert header["collection_name"] == name, "control: the file is this collection's export"
     assert result["exported_count"] == 0, result
-    assert records == [], f"the export of ownerless chunks carried {len(records)} records"
+    assert body == b"", f"the export of ownerless chunks carried a record stream of {len(body)} bytes"
