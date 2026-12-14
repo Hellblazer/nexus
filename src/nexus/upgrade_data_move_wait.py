@@ -32,7 +32,7 @@ run, which restarts nothing, answers at the ask), and goes on waiting until ``he
 Progress is any change in the moves' states, counts and text, in which entries exist, or in the floor's ``missing`` list: a move that
 finishes and the next that starts count, and so does a ``validating for N`` text. A move waiting for an index build to end is not
 stalled (the engine continues it by itself), so it never trips the stall rule; the ceiling bounds it. A move retrying after a lock wait
-is exempt for its own progress only; another open move that stands still still trips the rule. Clock, wall clock, sleep, the status read
+is exempt for its own progress only; another open move that stands still still trips the rule, unless an index pass is running (that resets the clock for every move, as it always did). Clock, wall clock, sleep, the status read
 and the restart are injected for tests.
 """
 from __future__ import annotations
@@ -411,7 +411,7 @@ def wait_for_engine_data_moves(
             lock_ids = {_MOVE_PREFIX + label for label in lock_items}
             sig = _signature(status, missing, lock_ids)
             others_open = any(m["id"] not in lock_ids and _state(m) != "runs complete" for m in _moves(status))
-            # A retrying lock-wait move is exempt for its own progress only: another open move that stands still still trips the rule.
+            # A retrying lock-wait move is exempt for its own progress only: another open move that stands still still trips the rule, unless an index pass is running (that resets the clock for every move, as it always did).
             if sig != last_sig or _only_waiting_for_builds(status) or (lock_items and not others_open):
                 last_sig, last_change = sig, now
             elif now - last_change >= stall_s:

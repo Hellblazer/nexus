@@ -561,8 +561,9 @@ def test_the_bounded_read_returns_a_quick_answer_and_asks_with_a_three_second_ti
 # -- a lock wait at on_complete is retried by the engine, not terminal (nexus-880-upgrade-floor-wait, swap race) --
 
 SWAP = "rdr229-swap-chunks"
-#: The engine's backoff after the third failure, doubling from 30 s to the 15 minute cap (``MoveRetryPolicy.backoff``).
-BACKOFF_S = (30.0, 60.0, 120.0, 240.0, 480.0, 900.0, 900.0)
+#: The engine's wait after the third failure and each one after it: ``min(30 s * 2^(retries - 1), 15 min)`` (``MoveRetryPolicy.backoff``), so
+#: 120 s at retry 3, then 240, 480, and 900 from retry 6.
+BACKOFF_S = (120.0, 240.0, 480.0, 900.0)
 FIXTURE = Path(__file__).parent / "fixtures" / "data_moves_need_operator_status" / "paged.json"
 
 
@@ -584,7 +585,7 @@ def _retrying(
     static: bool = False,
 ) -> Callable[[World, float], dict | None]:
     """The swap parked on a lock wait at ``on_complete`` until *open_at*, then the floor opens. Unless *static*, the engine retries on its
-    backoff: each attempt that fails raises ``retries`` and ``last_attempt_at`` and sets ``next_retry_at`` by the doubling backoff; a
+    backoff: each attempt that fails raises ``retries`` and ``last_attempt_at`` and sets ``next_retry_at`` by the engine's backoff (:data:`BACKOFF_S`); a
     *static* entry never changes (an engine that stopped retrying)."""
     def at(_w: World, t: float) -> dict | None:
         if t >= open_at:
@@ -668,6 +669,39 @@ def test_a_lock_wait_entry_that_stops_retrying_fails_pointing_at_doctor_and_the_
     text = str(err.value)
     assert SWAP in text and "nx doctor" in text and "pg_stat_activity" in text and "chunks leaf" in text
     assert BACKOFF_S[0] + wait_mod.RETRY_SLACK_S <= w.t < BACKOFF_S[0] + wait_mod.RETRY_SLACK_S + 10.0
+
+
+def test_a_lock_wait_whose_only_advance_is_last_attempt_at_is_not_stale() -> None:
+    """The retry count stays at 3 and ``next_retry_at`` is long past; only ``last_attempt_at`` moves, on every read. That is progress, so the
+    entry is not stale even though the slack past ``next_retry_at`` has run out."""
+    def at(_w: World, t: float) -> dict | None:
+        if t >= 600.0:
+            return {"boot_floor": OPEN, "boot_work": []}
+        item = _need_operator(retries=3, last_attempt_at=_iso(t), next_retry_at=_iso(30.0))
+        return {"boot_floor": CLOSED, "boot_work": [_move(SWAP, "blocked", 10, 10)], "data_moves_need_operator": True,
+                "data_moves_need_operator_labels": [SWAP], "data_moves_need_operator_moves": [item]}
+
+    w = World(at)
+    w.run(stall_s=150.0)
+    assert w.t >= 600.0
+
+
+def test_a_lock_wait_whose_next_attempt_is_late_by_less_than_the_slack_is_not_stale() -> None:
+    """``next_retry_at`` is 100 s; the engine's retry lands at 145 s, 45 s late (a busy worker cycle). Nothing advances in between, and the
+    move is still retrying."""
+    def at(_w: World, t: float) -> dict | None:
+        if t >= 200.0:
+            return {"boot_floor": OPEN, "boot_work": []}
+        if t < 145.0:
+            item = _need_operator(retries=3, last_attempt_at=_iso(0.0), next_retry_at=_iso(100.0))
+        else:
+            item = _need_operator(retries=4, last_attempt_at=_iso(145.0), next_retry_at=_iso(145.0 + 240.0))
+        return {"boot_floor": CLOSED, "boot_work": [_move(SWAP, "blocked", 10, 10)], "data_moves_need_operator": True,
+                "data_moves_need_operator_labels": [SWAP], "data_moves_need_operator_moves": [item]}
+
+    w = World(at)
+    w.run(stall_s=150.0)
+    assert w.t >= 200.0
 
 
 def test_a_lock_wait_that_retries_for_the_whole_backoff_ladder_is_not_stale() -> None:
