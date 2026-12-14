@@ -56,6 +56,42 @@ for cmd in ("git worktree add <scratch>/x", "git worktree add -B nb <scratch>/x"
             "git worktree add --orphan <scratch>/x", "git worktree add --detach <primary>", "git worktree add $P --detach",
             "git worktree remove <sibling>", "git worktree prune"):
     D("A", cmd, "primary", "A:worktree")
+# clone and init: what is written is the destination operand, not the directory git runs in
+_URL = "https://example.invalid/o/r.git"
+for cmd in (f"git clone {_URL} <scratch>/c1", f"git clone -q --depth 1 -b main --single-branch {_URL} <scratch>/c2",
+            "git clone --bare <other> <scratch>/c3", "git init <scratch>/i1", "git init -q -b main <scratch>/i2",
+            "git init --bare --initial-branch=main <scratch>/i3"):
+    A(cmd, "primary", "new-repo:scratch-from-primary")
+for cmd in (f"git clone {_URL}", f"git clone {_URL} sub", f"git clone {_URL} <primary>/sub", f"git clone {_URL} <nested>/sub",
+            f"git clone {_URL} <holder>/sub", f"git clone {_URL} $D", f"git clone {_URL} \"$(mktemp -d)\"", f"git clone {_URL} ~/c",
+            f"git clone {_URL} <scratch>/a <scratch>/b", "git clone ext::sh <scratch>/c", "git clone -- ext::sh <scratch>/c",
+            f"git clone --template=<scratch> {_URL} <scratch>/c", f"git clone -c core.fsmonitor=x {_URL} <scratch>/c",
+            f"git clone --config core.fsmonitor=x {_URL} <scratch>/c", f"git clone -u prog {_URL} <scratch>/c",
+            f"git clone --upload-pack=prog {_URL} <scratch>/c", f"git clone --separate-git-dir <scratch>/g {_URL} <scratch>/c",
+            f"git clone --recurse-submodules {_URL} <scratch>/c", f"git clone --reference <primary> {_URL} <scratch>/c",
+            "git init", "git init sub", "git init <primary>", "git init <primary>/sub", "git init <nested>", "git init $D",
+            "git init --template=<scratch> <scratch>/i", "git init --separate-git-dir <scratch>/g <scratch>/i",
+            "git init <scratch>/a <scratch>/b"):
+    D("A", cmd, "primary", "new-repo:from-primary")
+D("A", f"git clone {_URL} <link>/sub", "primary", "new-repo:from-primary", "symlink")
+D("A", "git init <link>", "primary", "new-repo:from-primary", "symlink")
+# run somewhere else, aimed at the primary: the destination, a git dir or a template the command names
+for cmd in (f"git -C <scratch> clone {_URL} <primary>/sub", f"cd <scratch> && git clone {_URL} <primary>/sub",
+            "git -C <scratch> init <primary>", "git -C <scratch> init --template=<scratch> <primary>",
+            "git -C <scratch> init <primary>/sub", "git -C <scratch> init --separate-git-dir=<primary>/g x",
+            "git -C <scratch> init --separate-git-dir <holder>/g x", f"git -C <scratch> clone --separate-git-dir=<common>/g {_URL} x",
+            "git -C <scratch> init $D", f"git -C <scratch> clone {_URL} \"$(pwd)\"", "git -C <other> init <primary>/sub"):
+    D("A", cmd, "primary", "new-repo:into-primary")
+for cmd in ("git init <primary>/sub", f"git clone {_URL} <primary>/sub", "git init <holder>/sub"):
+    D("A", cmd, "nested", "new-repo:into-primary")
+D("A", "git init <primary>", "scratch", "new-repo:into-primary")
+D("A", "git -C <scratch> init <link>", "primary", "new-repo:into-primary", "symlink")
+for cmd in (f"git -C <scratch> clone {_URL} repo", f"cd <scratch> && git clone --depth 1 {_URL} repo", "git -C <scratch> init x",
+            "git -C <scratch> init --template=<scratch>/t x", f"git -C <scratch> clone -c a.b=c {_URL}",
+            'D=<scratch>/v && git -C <scratch> init "$D"'):
+    A(cmd, "primary", "new-repo:elsewhere")
+A("git init <scratch>/n1", "nested", "new-repo:elsewhere")
+A("git init sub", "nested", "new-repo:elsewhere")
 # exec-bearing flags, globals and prefixes on an allowlisted verb
 for cmd, tag in (
     ("git -c core.fsmonitor='touch x' status", "-c"), ("git log --output=f", "--output"), ("git grep -O x", "-O"),
