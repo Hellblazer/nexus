@@ -92,11 +92,13 @@ def test_the_upgrade_ceiling_is_per_start_and_a_none_entry_is_pending(
 
 def test_the_pre_pci_ceiling_is_set_from_the_develop_measurement() -> None:
     # was 2 x the 209-211 s measured with the rung-scan fix (420 s); 600 s since Sam's 2026-12-07 ruling
-    assert ur.UPGRADE_CEILINGS_S["pre-pci"] == 600.0
-    assert ur.upgrade_ceiling_for("7.76.0") == 600.0
+    # Sam 2026-12-14 (nexus/sam-ruling-880-776-ceiling-2026-12-14): 1200 s once nx upgrade waits for the RDR-229 moves.
+    assert ur.UPGRADE_CEILINGS_S["pre-pci"] == 1200.0
+    assert ur.upgrade_ceiling_for("7.76.0") == 1200.0
+    # Sam 2026-12-14 (nexus/sam-ruling-880-6e-ceilings-and-swap-race-2026-12-14): every start 1200 s.
+    assert ur.UPGRADE_CEILINGS_S == {"newest-below": 1200.0, "last-7x": 1200.0, "pre-pci": 1200.0}
     # Sam 2026-12-07 (nexus/sam-ruling-870-step6e-2026-12-07): 600 s for engine 0.1.208's boot-floor wait.
     # It no longer sits below the pre-rung-scan-fix 460-662 s, so 6e stops catching that regression (nexus-mjmjl).
-    assert ur.UPGRADE_CEILINGS_S["pre-pci"] == 600.0
     # the pre-PCI rung is read on its own, report only (nexus-518aj; tests/test_upgrade_rehearsal_pre_pci_rung.py)
 
 
