@@ -1552,7 +1552,12 @@ def judge_pci(
     stop finished 55.0 s, restart finished 64.1 s, adopted, valid, one pid). ``scripts/upgrade_boot_writes.py``
     ``resume_analysis`` counts a pid alive after the stop as kept for the same reason. Without ``stopped_t`` the anchor
     falls back to ``restart_t`` (a restart that recorded no stop time). The single-pid, adoption-line and valid-at-end
-    rules are unchanged."""
+    rules are unchanged.
+
+    What the sighting proves: a pid still in the progress view after the stop finished survived the stop (a build the
+    stop killed leaves the view at once). It does not prove the build kept running to the end. A kill that a later
+    sighting could hide, or a rebuild, is caught by the other rules: the adoption line, a second pid for the index, the
+    failure events and the index being valid at the end."""
     anchor = restart_t if stopped_t is None else stopped_t
     why: list[str] = []
     pids: dict[str, list[int]] = {}
