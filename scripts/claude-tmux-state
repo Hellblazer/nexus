@@ -4,7 +4,8 @@
 #
 # Record a Claude Code session's turn state on its tmux pane, for the status
 # line and the jump key (claude-tmux-next). Called from Claude Code hooks:
-#   working  UserPromptSubmit  the agent has the turn
+#   working  UserPromptSubmit  the agent has the turn (under a strong need:
+#                              needs, marked working; see Red wins, below)
 #   waiting  Stop              the turn ended; the session waits on Sam,
 #                              or "held" if the turn started background work
 #   notify   Notification      permission/question -> needs; idle -> waiting
@@ -12,6 +13,8 @@
 #                              working (a turn begun by a peer message or a
 #                              task notification fires no UserPromptSubmit,
 #                              and an answered permission prompt left needs).
+#                              Under a strong need (Red wins, below) it sets
+#                              needs, marked working, and re-arms the board read.
 #                              Agent/Bash run_in_background, ScheduleWakeup,
 #                              Monitor also mark the turn as having started
 #                              background work, so its Stop shows "held"
@@ -33,6 +36,7 @@
 # background agent). Stop shows held while @cc_jobs is non-empty; a Bash job
 # is done when its output file ends "[exited with code N]" or "[killed]", an
 # agent when SubagentStop names it. Entries older than 12 h are dropped.
+# @cc_needby and @cc_needlvl belong to the board read (below).
 # Under herdr-core (HC_TERMINAL_ID set) the state is also reported in-band as
 # OSC 7501 to Claude's terminal, so hc and any OSC 7501 viewer see it too:
 # working/held -> working, waiting -> done (unseen) or idle (seen),
@@ -70,9 +74,10 @@
 # an answer inside the 60 s window, would otherwise see no read), once the last read is 10 s old. Only for an account that
 # opted in to session_state_post (@cc_board_off remembers it is not). A read runs `nx ask list --json` and, for each live
 # registered session, its threads entry, and keeps one server-global option per session with an open need,
-# @cc_need_<hex of the session name> = 1 (@cc_board_at is the stamp, @cc_board_lock holds the read so two never overlap,
-# @cc_board_again asks the holder for one more pass, @cc_board_kick is a Stop's pending read, @cc_board_end is set when a
-# run is done). A need is a structured ask not yet answered, whether it blocks or not and whether it is conditional (an
+# @cc_need_<hex of the session name> = 2 or 1 (strong or weak, below; @cc_board_at is the stamp, @cc_board_lock holds
+# the read so two never overlap, @cc_board_again asks the holder for one more pass, @cc_board_kick is a pending read
+# that a Stop or a tool call started, @cc_board_end is set when a run is done). A need is a structured ask not yet
+# answered, whether it blocks or not and whether it is conditional (an
 # `after:` line) or not (groups interrupt, batch, quiet, conditional and malformed; the entry title is the session name),
 # or a `needs_sam:` line on the session's threads entry that says something (the board parser's rules: key spelling, a
 # value on the next line, none/no/n/a/- say nothing, and `ask <id>` says nothing when the ask list holds the id, open or
@@ -84,10 +89,27 @@
 # clears red; a session whose entry nx lists as unreadable keeps its option as it is. A Stop whose session has the option set
 # shows needs, whatever @cc_bg says (a pane already showing needs keeps its OSC kind); the read also sets every waiting or
 # held pane of such a session, whose Claude is alive, to needs at once and marks it with @cc_needby, the state it left (held
-# or waiting), and when the option goes off it gives the marked panes that state back (held also when jobs remain). A working
-# pane is left alone: its next Stop resolves red. Needs from a permission prompt or a hand `need` carry no mark and are not
-# cleared by the read. The post for a board need is the needs state (the board's blocked) and the OSC report is blocked,
-# kind question.
+# or waiting), and when the option goes off it gives the marked panes that state back (held also when jobs remain).
+# Red wins for blocking (Sam 2026-12-13; session tamsin held a blocking ask 18 h with its option set and the ask still
+# open, its pane `working` throughout because a background job kept its turns going, so no Stop ever showed red). A need
+# is STRONG, the option 2, when the session has an open blocking ask (`blocking: yes`, in the groups interrupt, batch or
+# quiet of the ask list, the open and answerable ones) or a needs_sam line that says something; strong wins over weak
+# asks of the same session. A need is WEAK, the option 1, otherwise: every open ask is non-blocking, or conditional (an
+# `after:` line: the board's open count leaves it out and only its asker clears it), or malformed (it has no flag to
+# read). An answered ask is no need at all. A strong need shows needs on a working pane too: the read turns it red,
+# marked @cc_needby working, and the working (UserPromptSubmit) and bg (PostToolUse) verbs keep it needs, marked
+# working, instead of repainting it working. They find the need through @cc_needlvl, a pane option the read keeps on
+# every live pane of the session (2 or 1, unset when the need is gone), in the one tmux display they make for @cc_state:
+# a tool call pays no od, no `tmux show -g` and no process for it. When the option goes off or falls to 1, a pane marked
+# working goes back to working. A weak need leaves a working pane alone and its next Stop resolves red. hold and need by
+# hand, run on a pane that is needs marked working, flag the turn as they do on a working one. A pane the agent keeps
+# working never reaches a Stop, so nothing else would read the board for it once the ask is answered: the bg verb
+# re-arms the read (board_kick) once the last read is 30 s old (BOARD_TOOL_EVERY, against @cc_board_at), so a working
+# agent starts at most one read per 30 s; inside that window the tool call starts no process, because it takes the time
+# and the options from what bg has already. Needs from a permission prompt or a hand `need` carry no
+# mark and are not cleared by the read; a tool call that follows a strong need marks such a pane working, so the read
+# gives it back as working. The post for a board need is the needs state (the board's blocked) and the OSC report is
+# blocked, kind question.
 # Always exits 0 quickly: a hook that fails or stalls must never get in a
 # session's way.
 
@@ -304,6 +326,9 @@ sweep_clear() (
     # name_live would count that pid, now another process or none, as a live holder of the name. They go with the entry.
     tmux set -p -t "$1" -u @cc_name 2>/dev/null
     tmux set -p -t "$1" -u @cc_pid 2>/dev/null
+    # The read visits only live registered panes, so a dead session's need level would outlive it on the pane and turn
+    # the next Claude there red on its first tool call.
+    tmux set -p -t "$1" -u @cc_needlvl 2>/dev/null
     return 0
 )
 
@@ -320,6 +345,9 @@ SWEEP_EVERY=30
 # an account directory it can write (the opt-in file and the log) in the second.
 BOARD_EVERY=60
 BOARD_FLOOR=10
+# A tool call on a pane the strong rule keeps red re-arms the read at most once per BOARD_TOOL_EVERY seconds since the
+# last read started (@cc_board_at).
+BOARD_TOOL_EVERY=30
 BOARD_EXTRA_PATH=
 BOARD_HOME=
 sweep() {
@@ -518,8 +546,29 @@ pane_session_lookup() {
 # a valid option name for any session name and no two names share one.
 need_key() { printf '@cc_need_%s' "$(printf '%s' "$1" | od -An -tx1 | tr -d ' \n')"; }
 
-# need_open <session name>: the board read found an open ask or needs_sam for this session (see the header).
-need_open() { [ -n "$1" ] && [ "$(tmux show -gqv "$(need_key "$1")" 2>/dev/null)" = 1 ]; }
+# need_open <session name>: the board read found an open ask or needs_sam for this session (see the header): the option
+# is 1 (weak: only non-blocking asks) or 2 (strong: a blocking ask or a needs_sam line).
+need_open() {
+    [ -n "$1" ] && case "$(tmux show -gqv "$(need_key "$1")" 2>/dev/null)" in 1 | 2) true ;; *) false ;; esac
+}
+
+# need_strong <session name>: the option is 2 (see the header). Only the board read uses it, detached; the hooks read
+# the pane's own copy, @cc_needlvl (pane_view), so that a tool call costs no od pipeline and no global read.
+need_strong() { [ -n "$1" ] && [ "$(tmux show -gqv "$(need_key "$1")" 2>/dev/null)" = 2 ]; }
+
+# pane_view: one tmux display of what the bg, working, hold and need verbs read, in pv_state, pv_lvl (@cc_needlvl, the
+# need level the board read stored on this pane: 2, 1 or empty), pv_by (@cc_needby), pv_off and pv_kick (the server's
+# @cc_board_off and @cc_board_kick, which board_kick wants) and pv_at (@cc_board_at, when the last read started). No
+# process but the one tmux client.
+pane_view() {
+    pv=$(tmux display -p -t "$p" \
+        '#{@cc_state}|#{@cc_needlvl}|#{@cc_needby}|#{@cc_board_off}|#{@cc_board_kick}|#{@cc_board_at}' 2>/dev/null)
+    pv_state=${pv%%|*} pv=${pv#*|}
+    pv_lvl=${pv%%|*} pv=${pv#*|}
+    pv_by=${pv%%|*} pv=${pv#*|}
+    pv_off=${pv%%|*} pv=${pv#*|}
+    pv_kick=${pv%%|*} pv_at=${pv#*|}
+}
 
 # stop_state: the state a Stop gives pane $p, in $state: needs when the turn was flagged need or the session has an open need on
 # the board, else held when background work remains or the turn started some, else waiting. When the board made it needs
@@ -667,25 +716,44 @@ board_says_need() {
         END { exit found ? 0 : 1 }'
 }
 
-# board_apply <pane id> <pid> <name>: bring pane <pane id> in line with the cache, the way a Stop would (a subshell, so its
-# variables stay out of the caller's). Only a pane whose Claude is the recorded process is touched. Cache on: a waiting or
-# held pane becomes needs and @cc_needby keeps which of the two it was. Cache off: a pane the board made needs goes back to
-# that state, or to held when background jobs remain. Anything else (working, a needs the board did not make, no state) is
-# left as it is. The change is one conditional tmux command, `if-shell -F` on the state read a moment ago, so a hook that
-# set working in between is not overwritten; the state is read back, and the post is skipped when it moved again.
+# board_apply <pane id> <pid> <name>: bring pane <pane id> in line with the cache, the way a Stop would (a subshell, so
+# its variables stay out of the caller's). Only a pane whose Claude is the recorded process is touched. Cache on: a
+# waiting or held pane becomes needs and @cc_needby keeps which of the two it was; a working pane becomes needs, marked
+# working, only for a strong need (cache 2), and goes back to working when the need drops to weak (1). Cache off: a pane
+# the board made needs goes back to that state, or to held when background jobs remain. Anything else (a working pane
+# under a weak need, a needs the board did not make, no state) is left as it is. The change is one conditional tmux
+# command, `if-shell -F` on the state read a moment ago (and, for a pane that is needs, on the mark read with it), so a
+# hook that set working, or a Stop that changed the mark, in between is not overwritten; the state is read back, and the
+# post is skipped when it moved again.
 board_apply() (
     p=$1 post_pid=$2 post_name=$3 post_sweep=1 commit_nosweep=1
     cur=$(get @cc_state)
     if need_open "$post_name"; then
-        case $cur in waiting | held) ;; *) return 0 ;; esac
-        state=needs board_need=$cur
+        case $cur in
+            waiting | held) state=needs board_need=$cur ;;
+            working) need_strong "$post_name" || return 0; state=needs board_need=working ;;
+            needs)
+                # Strong down to weak: a pane the strong rule made red while it worked goes back to working.
+                need_strong "$post_name" && return 0
+                board_prior=$(get @cc_needby)
+                [ "$board_prior" = working ] || return 0
+                state=working board_need=
+                ;;
+            *) return 0 ;;
+        esac
     else
         board_prior=$(get @cc_needby)
         [ "$cur" = needs ] && [ -n "$board_prior" ] || return 0
         state=waiting board_need=
-        { [ "$board_prior" = held ] || [ -n "$(prune "$(get @cc_jobs)")" ]; } && state=held
+        case $board_prior in
+            working) state=working ;;
+            held) state=held ;;
+            *) [ -z "$(prune "$(get @cc_jobs)")" ] || state=held ;;
+        esac
     fi
-    tmux if-shell -F -t "$p" "#{==:#{@cc_state},$cur}" "set -p -t $p @cc_state $state" 2>/dev/null
+    ba_cond="#{==:#{@cc_state},$cur}"
+    [ "$cur" != needs ] || ba_cond="#{&&:$ba_cond,#{==:#{@cc_needby},$board_prior}}"
+    tmux if-shell -F -t "$p" "$ba_cond" "set -p -t $p @cc_state $state" 2>/dev/null
     [ "$(get @cc_state)" = "$state" ] || return 0
     commit_cur=$cur
     osc_tty=$(tmux display -p -t "$p" '#{pane_tty}' 2>/dev/null)
@@ -710,6 +778,13 @@ board_pass() {
             ((.interrupt // []) + (.batch // []) + (.quiet // []) + (.conditional // []) + (.malformed // []))[]
             | .entry | select(type == "string" and . != "")
         else error("not the ask list") end' 2>/dev/null) || { board_fail "nx ask list: not the ask list"; return 0; }
+    # Of those, the sessions with an open blocking ask: a strong need. The list's `blocking` flag counts in the groups
+    # the board shows as open and answerable (interrupt, batch, quiet); a conditional ask (an `after:` line, only its
+    # asker clears it), an answered one and a malformed one (no flag) are weak.
+    br_strong=$(printf '%s' "$br_json" | jq -r '
+        ((.interrupt // []) + (.batch // []) + (.quiet // []))[]
+        | select(.blocking == true) | .entry | select(type == "string" and . != "")' 2>/dev/null) ||
+        { board_fail "nx ask list: unreadable blocking flags"; return 0; }
     # Entries nx could not read: their asks are not listed, so their sessions' options are left as they are.
     br_unread=$(printf '%s' "$br_json" | jq -r '(.unreadable // [])[] | select(type == "string" and . != "")' 2>/dev/null) ||
         { board_fail "nx ask list: unreadable list"; return 0; }
@@ -744,16 +819,21 @@ $rp_name
         if printf '%s\n' "$br_entry" | board_says_need "$br_known"; then
             br_names="$br_names
 $rp_name"
+            br_strong="$br_strong
+$rp_name"
         fi
     done
-    # The cache: on for every session with an open need, off for every other key but those of sessions nx could not read.
+    # The cache: 2 for a session with a strong need, 1 for any other open need, off for every other key but those of
+    # sessions nx could not read.
     br_keep=' '
     while IFS= read -r br_n; do
         [ -n "$br_n" ] || continue
         br_k=$(need_key "$br_n")
         case $br_keep in *" $br_k "*) continue ;; esac
         br_keep="$br_keep$br_k "
-        tmux set -g "$br_k" 1 2>/dev/null
+        br_v=1
+        printf '%s\n' "$br_strong" | grep -Fxq -- "$br_n" && br_v=2
+        tmux set -g "$br_k" "$br_v" 2>/dev/null
     done <<BOARD_NAMES
 $br_names
 BOARD_NAMES
@@ -773,7 +853,16 @@ BOARD_UNREAD
 $br_live
 " in *"
 %$br_id
-"*) board_apply "%$br_id" "$rp_pid" "$rp_name" ;; esac
+"*)
+            # The level the hooks read, on the pane itself: set for every live pane of a session with a need, unset for
+            # the rest.
+            br_lvl=$(tmux show -gqv "$(need_key "$rp_name")" 2>/dev/null)
+            case $br_lvl in
+                1 | 2) tmux set -p -t "%$br_id" @cc_needlvl "$br_lvl" 2>/dev/null ;;
+                *) tmux set -p -t "%$br_id" -u @cc_needlvl 2>/dev/null ;;
+            esac
+            board_apply "%$br_id" "$rp_pid" "$rp_name"
+            ;; esac
     done
     return 0
 }
@@ -844,14 +933,23 @@ board_wait() {
     done
 }
 
-# board_kick: a Stop (the hook's own path, so nothing here waits) starts a detached `board-run`, which reads the board once
-# the last read is BOARD_FLOOR old, whatever the 60 s sweep stamp says: a turn that files an ask, or an answer that arrives,
-# inside the sweep's window is seen at its Stop. At most one kick waits at a time (@cc_board_kick, taken here, cleared by
-# board-run when it starts the read; one older than 30 s counts as gone), and none starts for an account that did not opt in.
+# board_kick: a Stop or, for a pane the strong rule keeps red while it works, a tool call (the hook's own path, so
+# nothing here waits) starts a detached `board-run`, which reads the board once the last read is BOARD_FLOOR old,
+# whatever the 60 s sweep stamp says: a turn that files an ask, or an answer that arrives, inside the sweep's window is
+# seen at its Stop. At most one kick waits at a time (@cc_board_kick, taken here, cleared by board-run when it starts
+# the read; one older than 30 s counts as gone), and none starts for an account that did not opt in. The bg hook passes
+# the three values it has already read (@cc_board_off, @cc_board_kick, the time), so a call inside the 30 s window
+# starts no process.
 board_kick() {
-    [ -z "$(tmux show -gqv @cc_board_off 2>/dev/null)" ] || return 0
-    bk_now=$(date +%s)
-    bk_last=$(tmux show -gqv @cc_board_kick 2>/dev/null)
+    if [ $# -ge 3 ]; then
+        # The bg hook has read these already (pane_view) and has the time: inside the window this starts no process.
+        bk_off=$1 bk_last=$2 bk_now=$3
+    else
+        bk_off=$(tmux show -gqv @cc_board_off 2>/dev/null)
+        bk_now=$(date +%s)
+        bk_last=$(tmux show -gqv @cc_board_kick 2>/dev/null)
+    fi
+    [ -z "$bk_off" ] || return 0
     case $bk_last in '' | *[!0-9]*) bk_last=0 ;; esac
     [ "$bk_last" -gt "$bk_now" ] || [ $((bk_now - bk_last)) -ge 30 ] || return 0
     tmux set -g @cc_board_kick "$bk_now" 2>/dev/null
@@ -900,7 +998,27 @@ case "$state" in
         ;;
     bg)
         payload=$(cat)
-        if [ "$(get @cc_state)" != working ]; then
+        now=$(date +%s)
+        pane_view
+        if [ "$pv_lvl" = 2 ]; then
+            # A strong need keeps the pane red while the agent works (see the header): needs, marked working. A pane
+            # already red from the board keeps its time and its post; only its mark moves to working.
+            if [ "$pv_state" = needs ]; then
+                [ "$pv_by" = working ] || tmux set -p -t "$p" @cc_needby working 2>/dev/null
+            else
+                state=needs board_need=working
+                commit_state
+                tmux refresh-client -S 2>/dev/null
+            fi
+            # An agent that keeps working never reaches a Stop, so nothing else would read the board for it once the
+            # ask is answered: the tool call re-arms the read, but only once the last read is BOARD_TOOL_EVERY seconds
+            # old. board_kick's own 30 s window covers only a kick still waiting, and board-run clears it as the read
+            # starts, so without this a working agent would start a read every BOARD_FLOOR seconds.
+            case $pv_at in '' | *[!0-9]*) pv_at=0 ;; esac
+            if [ "$pv_at" -gt "$now" ] || [ $((now - pv_at)) -ge "$BOARD_TOOL_EVERY" ]; then
+                board_kick "$pv_off" "$pv_kick" "$now"
+            fi
+        elif [ "$pv_state" != working ]; then
             tmux set -p -t "$p" @cc_state working 2>/dev/null
             tmux set -p -t "$p" -u @cc_needby 2>/dev/null
             since=$(date +%s)
@@ -912,7 +1030,6 @@ case "$state" in
             tmux refresh-client -S 2>/dev/null
             osc working
         fi
-        now=$(date +%s)
         job=$(printf '%s' "$payload" | jq -r --arg now "$now" '
             if (.tool_name == "Bash" and (.tool_response.backgroundTaskId // "") != "") then
                 ((.scratchpad_dir // "") | rtrimstr("/") | rtrimstr("scratchpad")) as $d
@@ -959,14 +1076,18 @@ case "$state" in
     working)
         cat >/dev/null 2>&1
         tmux set -p -t "$p" -u @cc_bg 2>/dev/null
+        # A strong need keeps the pane red through the turn (see the header): needs, marked working.
+        pane_view
+        if [ "$pv_lvl" = 2 ]; then state=needs board_need=working; fi
         ;;
     hold|need)
         # By hand: never read stdin (see the no-tmux branch above).
-        # Run by a session mid-turn (state working): flag the turn, so its
+        # Run by a session mid-turn (state working, or needs marked working by a strong need): flag the turn, so its
         # Stop shows held (hold) or needs (need, a blocking ask is waiting
         # on Sam) rather than being overwritten with waiting.
         flag=1; [ "$state" = need ] && flag=need
-        if [ "$(get @cc_state)" = working ]; then
+        pane_view
+        if [ "$pv_state" = working ] || { [ "$pv_state" = needs ] && [ "$pv_by" = working ]; }; then
             tmux set -p -t "$p" @cc_bg "$flag" 2>/dev/null
             exit 0
         fi
@@ -991,6 +1112,7 @@ case "$state" in
         tmux set -p -t "$p" -u @cc_cmd 2>/dev/null
         tmux set -p -t "$p" -u @cc_seen 2>/dev/null
         tmux set -p -t "$p" -u @cc_needby 2>/dev/null
+        tmux set -p -t "$p" -u @cc_needlvl 2>/dev/null
         # @cc_post stays: the counter must keep rising across a clear. The registry file is
         # usually gone by SessionEnd, so the clear posts under the name the last post used,
         # but only when the Claude pid that post found (@cc_pid) is this hook's ancestor: a
