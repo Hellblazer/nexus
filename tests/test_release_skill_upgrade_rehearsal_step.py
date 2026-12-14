@@ -63,6 +63,21 @@ def test_the_rehearsal_sits_after_the_release_commit_and_before_the_push() -> No
     assert re.search(r"\| 6d, 6e, 6f \|", text), "the order table names 6e (and 6f, the step after it)"
 
 
+def test_the_numbering_note_lists_the_steps_in_the_order_tables_run_order() -> None:
+    """The Order table and the numbering note's list are two statements of one run order; a reorder of one
+    without the other fails here."""
+    text = SKILL.read_text(encoding="utf-8")
+    table = text[text.index("## Order: one gated sha") : text.index("## What a change voids")]
+    from_table: list[str] = []
+    for row in re.findall(r"^\| \d+ \| ([^|]+) \|", table, re.M):
+        for part in row.split(","):
+            from_table.append(re.sub(r"\s*\(.*\)", "", part).strip())
+    note = next(line for line in text.splitlines() if line.startswith("**Numbering note.**"))
+    listed = re.search(r"in the order they run \(.*?\): ([0-9a-z, ]+)\.$", note)
+    assert listed is not None, "the numbering note has no run-order list"
+    assert [s.strip() for s in listed.group(1).split(",")] == from_table
+
+
 def test_the_step_states_the_five_starts_and_runs_them_serially() -> None:
     step = _step()
     assert "The five starts" in step and "serially" in step

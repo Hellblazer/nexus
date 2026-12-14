@@ -40,7 +40,7 @@ Why the release commit comes first. These are measured from the scripts, not gue
 - `wire-ledger-shipped` is NOT-APPLICABLE until `pyproject.toml` is newer than the newest `v*` tag, so before the bump it passes over nothing; it only checks Step 4b's work on the bumped tree.
 - `tests/test_engine_version.py::test_pinned_floor_is_current` reads the engine pairing from the newest released `CHANGELOG.md` section: a pin bump with no section yet is red at 0c.
 - `migration-rehearsal/run.sh --package-upgrade` (leg `pkgup`) picks its starting release by dropping the tag equal to the tree's own version. On an unbumped tree that drops the newest release and tests the hop from the one before it.
-- The cheap checks (Step 8's greps and the parity and constraints tests) and the PR's CI run on the release commit too, and they take seconds to a CI run, so they go before the long gates: a red there is fixed like any gate red, under the table below, before 6e is started.
+- The cheap checks (Step 8's greps and the parity and constraints tests) and the PR's CI run on the release commit too, and they cost far less than a gate, so they go before the long gates: a red there is fixed like any gate red, under the table below, before 6e is started.
 - The `resolve` leg reads `src/nexus/_install/constraints.txt`, which Step 5 regenerates. 6e refuses a wheel whose version is already on PyPI (exit 2), so it needs the bump. 6f reads the `## Shipped` ledger entries Step 4b writes.
 
 The tag lands on the merge commit of the PR. When `origin/main` has no commit the branch lacks, that merge commit's tree equals the gated tree; Step 9 refuses to tag otherwise. When main has moved, merge it into the branch again and treat what it brought as a change class below.
@@ -59,7 +59,8 @@ A commit made after a gate ran voids the gates its row marks. A voided gate reru
 | `pyproject.toml` beyond the version lines, `uv.lock`, `constraints.txt`, `overrides.txt` | V | V | V | V | V | V | ?(6) | V | V |
 | `service/` (engine source) (3) | V | V | - | - | V | - | - | - | V |
 | `scripts/build-gate-jar.sh` | V | V | - | - | V | - | - | - | V |
-| `scripts/check_*.py` (the preflight's own checks) | V | - | - | - | - | - | - | - | - |
+| `scripts/check_wire_contract_pairing.py` (0c's pairing check; `tests/e2e/lib/cloud_leg.py` imports it) | V | - | - | - | - | - | - | - | V |
+| `scripts/check_*.py` other than that one (the preflight's own checks; the row above is not covered by this glob) | V | - | - | - | - | - | - | - | - |
 | Plugin surface (`conexus/` except `plans/` and `daemon/`, `sn/`, `tool-spill/`, `prose-edit/`, `marketplace.json`) | V | - | - | - | - | - | V | - | - |
 | `tests/plugin-audience.yaml` | V | - | - | - | - | - | V | - | - |
 | `mcpb/` | V | - | - | ?(7) | - | - | - | - | - |
@@ -75,7 +76,7 @@ A change class with no row here voids every gate. That includes any other file u
 - The plugin-surface row is the plugin-only battery's own rule (`release-battery.sh --plugin-only` skips `lsg`, `pkgup`, `mvv`, `dual` and `resolve` for a diff that leaves the plugin surface).
 
 1. 6f installs the wheel and drives write paths and ledger routes; it does not run `nx upgrade`, but its local slot boots an engine through the daemon spawn path. Judgment.
-2. `pkgup` and 6e reach upgrade, init-convergence, doctor and search. A change to a command module they do not call is unlikely to change their verdict, but no script enforces that: name the module and the reason on the bead, or rerun.
+2. `pkgup` and 6e reach upgrade, init-convergence, doctor and search. `conexus/plans` and `conexus/daemon` are package data the wheel ships, not command modules (init seeds the plans; the daemon install reads its templates), so a change there is judgment on the same terms. A change to a command module they do not call is unlikely to change their verdict, but no script enforces that: name the module and the reason on the bead, or rerun.
 3. A release tree carries no engine source past the pinned tag (Step 7b), so on a release branch this class cannot stand: it means a new engine cut and the engine-pin row. The cells say what the gates read.
 4. A ledger edit (`docs/wire-contract-pending.md`) voids 6f, which selects its routes from the `## Shipped` entries; a changelog edit does not.
 5. `dual` runs the three `keyed_voyage` tests of `tests/test_integration.py`; a change to those voids it.
@@ -127,7 +128,7 @@ The Sam rulings found that the steps rely on (T2 was searched for each row; "non
 
 ## Steps
 
-**Numbering note.** Cleanup step 11 (nexus-0r1uz) removed Step 1c, Step 6, Step 6b and Step 6c with the scripts they ran; the numbers were left as they were. The battery is six legs behind one preflight: the fresh-install MVV (mvv), the package-upgrade convergence MVV (pkgup), the local-service gate (lsg), the dual-embedder gate (dual), the constraints resolve gate (resolve) and the plugin out-of-repo gate (plugins). Steps that remain, in the order they run: 7, 0, 2, 3, 4, 4a, 4b, 5, 5a, 0c, 8b, 1, 6d, 6e, 6f, 8, 7b, 8a, 9, 10, 11, 11b, 11c, 12, 12a.
+**Numbering note.** Cleanup step 11 (nexus-0r1uz) removed Step 1c, Step 6, Step 6b and Step 6c with the scripts they ran; the numbers were left as they were. The battery is six legs behind one preflight: the fresh-install MVV (mvv), the package-upgrade convergence MVV (pkgup), the local-service gate (lsg), the dual-embedder gate (dual), the constraints resolve gate (resolve) and the plugin out-of-repo gate (plugins). Steps that remain, in the order they run (the Order table above is the same list, and a test keeps the two equal; 7b appears twice, its push-and-open half and its merge half): 7, 0, 2, 3, 4, 4a, 4b, 5, 5a, 8, 7b, 0c, 8b, 1, 6d, 6e, 6f, 7b, 8a, 9, 10, 11, 11b, 11c, 12, 12a.
 
 **RDR-237 prerequisite (the release that first carries MinerU-only extraction).** That release (every PDF through MinerU, the old extractor removed, no default-on MinerU end-to-end check in PR CI) has one more prerequisite, checked before Step 1 and not discovered at Step 11c: the RDR-237 Minimum Viable Validation (nexus-tr1rj.6, real MinerU on the laptop and chas, numbers in T2 `nexus_rdr/237-mvv-<date>`) must be done and its bead closed before the tag. After the publish, Step 11c's formula-PDF check on the published bytes is required as well (default-on; a skip needs a recorded reason). Later releases need only Step 11c's check.
 
@@ -369,7 +370,7 @@ The check passes only on the two closed statuses, so a misspelt or new status bl
 
 ### 8b. Publish the MinerU weights assets (F35, nexus-7t3w1; BEFORE the tag, under the release's go)
 
-The preflight's `mineru-weights-published` leg (step 0c) fails on any tree that carries it until the tag serves every asset, because a client cut without the tag ships broken fresh installs. The first client cut that ships the leg therefore meets it red at step 0c: run this step then (dry run, then the upload under the release's go) and re-run the preflight. Once the tag carries every asset the leg passes and this step is a no-op. A plugin-only lane runs the preflight its base tag carries, so a lane off a tag older than F35 has no such leg, and a lane off a later tag finds the weights already published.
+The preflight's `mineru-weights-published` leg (step 0c) fails on any tree that carries it until the tag serves every asset, because a client cut without the tag ships broken fresh installs. Run this step only when 0c's `mineru-weights-published` leg is red (dry run, then the upload under the release's go), then re-run the preflight. Otherwise the tag already carries every asset, the leg passes and this step is a no-op. A plugin-only lane runs the preflight its base tag carries, so a lane off a tag older than F35 has no such leg, and a lane off a later tag finds the weights already published.
 
 A fresh install fetches MinerU's pipeline weights (about 1.2 GB) from the release assets of the immutable tag `mineru-pipeline-ed6b654c` (`WEIGHTS_ASSET_TAG` in `src/nexus/mineru_weights.py`), never from Hugging Face. The wheel Step 9 publishes needs those assets to exist, so they go up first. Run it from the release commit; the pinned files and their digests are `MANIFEST` in that module, the one source the client, the gate and this script share:
 
@@ -379,7 +380,7 @@ uv run --extra pdf python scripts/publish-mineru-weights.py --stage-dir "$STAGE"
 uv run --extra pdf python scripts/publish-mineru-weights.py --stage-dir "$STAGE" --upload              # only under the release's go
 ```
 
-The script stages the 20 files from the local Hugging Face cache (any revision whose bytes verify; otherwise a download at the pinned revision), verifies each against the manifest, writes `LICENSE-AGPL-3.0.txt`, `LICENSE-Apache-2.0.txt`, `THIRD-PARTY-NOTICES.md` and `MANIFEST.tsv`, and uploads to the tag only what is absent. It creates the release when it is absent, with the tag at `--target` (default `main`, printed in the dry run; not marked latest), and otherwise uploads only the missing assets, never overwriting. It is a no-op once the tag carries every asset, so run it at every cut. It refuses, with nothing uploaded and a one-line reason:
+The script stages the 20 files from the local Hugging Face cache (any revision whose bytes verify; otherwise a download at the pinned revision), verifies each against the manifest, writes `LICENSE-AGPL-3.0.txt`, `LICENSE-Apache-2.0.txt`, `THIRD-PARTY-NOTICES.md` and `MANIFEST.tsv`, and uploads to the tag only what is absent. It creates the release when it is absent, with the tag at `--target` (default `main`, printed in the dry run; not marked latest), and otherwise uploads only the missing assets, never overwriting. It is a no-op once the tag carries every asset. It refuses, with nothing uploaded and a one-line reason:
 
 - a staged weight file or `MANIFEST.tsv` that does not match the manifest (delete it and stage again);
 - an existing release asset whose sha256 differs for a weight file or `MANIFEST.tsv`;
@@ -526,7 +527,7 @@ It installs the wheel into a scratch HOME, drives the core write paths (identity
 
 ### 8. Pre-push verification (do NOT skip)
 
-Run from the release branch BEFORE pushing, right after Step 5a, before any long gate (seconds against the gates' minutes):
+Run from the release branch BEFORE pushing, right after Step 5a, before any long gate (measured once, 2026-12-14, warm, on the laptop: about 3 s for the two pytest lines together; the greps are instant):
 
 ```bash
 git diff --name-only main..HEAD          # all release files must appear
@@ -541,7 +542,7 @@ grep '"ref"' .claude-plugin/marketplace.json        # every plugin entry must eq
 grep '"version"' mcpb/manifest.json                 # must equal X.Y.Z
 grep '^version' mcpb/pyproject.toml                 # must equal X.Y.Z
 NX_TEST_T2_SUBSTRATE=none uv run pytest tests/test_install_constraints_pin.py tests/test_engine_version.py -q   # the constraints and engine-pin parity
-NX_TEST_T2_SUBSTRATE=none uv run pytest tests/test_plugin_structure.py -q -k "Version"                         # marketplace version and ref parity, as CI runs them
+NX_TEST_T2_SUBSTRATE=none uv run pytest tests/test_plugin_structure.py -q -m "" -k TestMarketplaceVersion  # marketplace version and ref parity; the file is lint-marked, so -m "" is needed or nothing is selected
 ```
 
 The version+ref strings must all line up. CI's `TestMarketplaceVersion` parity checks (version field AND `source.ref` field, looped over EVERY plugin marketplace.json lists — not a fixed count) fail the build if any mismatch. Add one more `grep '"version"' <plugin>/.claude-plugin/plugin.json` line here for each plugin marketplace.json gains; the four shown are today's set (conexus, sn, tool-spill, prose-edit), not a ceiling.
@@ -574,6 +575,8 @@ PR CI now runs beside the gates. A CI red is fixed like any gate red: a fix comm
 Part 2. When the gates are green on the final `RELEASE_SHA` and CI is green on the same head, merge:
 
 ```bash
+: "${RELEASE_SHA:?set it from the cut bead}"
+[ "$(gh pr view <N> --json headRefOid -q .headRefOid)" = "$RELEASE_SHA" ] || { echo "the PR head is not the gated sha"; exit 1; }
 gh pr merge <N> --merge   # NOT --squash — preserves the chore(release) commit verbatim; NEVER --auto (see below)
 git fetch origin main     # the merge commit is now origin/main; nothing checks out main
 ```
@@ -595,14 +598,19 @@ git switch -c release/vX.Y.Z-pin-sha origin/main   # in the release worktree
 # Edit .claude-plugin/marketplace.json: add "sha": "$MERGE_SHA" alongside "ref": "vX.Y.Z" for every plugin the file lists
 git add .claude-plugin/marketplace.json
 git commit -m "chore(release): pin sha for vX.Y.Z"
+PIN_SHA=$(git rev-parse HEAD)   # write it on the cut bead
 git push -u origin release/vX.Y.Z-pin-sha
 gh pr create --base main --title "release: pin sha for vX.Y.Z" --body-file <body.md>
 ```
 
 Wait for CI green and merge by hand with `gh pr merge <N> --merge` (never `--auto`), as in Step 7b. Step 9 then tags the NEW merge commit on main, not `MERGE_SHA`. Record the pin PR's head as `PIN_SHA` on the cut bead (`git rev-parse HEAD` on the pin branch): Step 9 compares main's tree with `PIN_SHA`'s when this step ran, and `RELEASE_SHA` stays the gated sha.
 
-Tradeoff: an extra PR cycle and commit on main, and for that whole CI cycle main's marketplace.json already names a `vX.Y.Z` that is not tagged yet, so a plugin install in that window fails. It guards against someone force-pushing the `vX.Y.Z` tag. For solo / small-team projects the `ref` alone is usually fine; skip this step unless the force-push risk outweighs that window. This commit is plugin surface (`marketplace.json`) after the gates ran, so by "What a change voids" it voids 0c and the plugins leg: run `tests/e2e/release-battery.sh --only plugins` on the pin branch with `HEAD` equal to `PIN_SHA` and a clean tree (it runs the preflight and that leg), and write `PIN_SHA` beside the result on the bead, or say on the cut bead why the `source.sha` field is outside what they read.
+Tradeoff: an extra PR cycle and commit on main, and for that whole CI cycle main's marketplace.json already names a `vX.Y.Z` that is not tagged yet, so a plugin install in that window fails. It guards against someone force-pushing the `vX.Y.Z` tag. For solo / small-team projects the `ref` alone is usually fine; skip this step unless the force-push risk outweighs that window. This commit is plugin surface (`marketplace.json`) after the gates ran, so by "What a change voids" it voids 0c and the plugins leg: run `tests/e2e/release-battery.sh --only plugins` (it runs the preflight and that leg) after the check below, which stands in for the `RELEASE_SHA` check for this one rerun, and write `PIN_SHA` beside the result on the bead, or say on the cut bead why the `source.sha` field is outside what they read.
 
+```bash
+: "${PIN_SHA:?set it from the cut bead}"
+{ [ "$(git rev-parse HEAD)" = "$PIN_SHA" ] && [ -z "$(git status --porcelain)" ]; } || { echo "not the pin branch head"; exit 1; }
+```
 
 ### 9. Tag and push IMMEDIATELY after merge (triggers Release workflow + PyPI publish via OIDC)
 
@@ -613,13 +621,14 @@ Tradeoff: an extra PR cycle and commit on main, and for that whole CI cycle main
 
 Authority for the protocol: `docs/agents/engine-service-release.md` (nexus-1emxn refinement paragraph) — this step carries the operational form; on any wording conflict, that file wins.
 
-The releaser pushes the tag: Sam, or the AI on Sam's go for the named release (`engine-release` skill Step 4). After Step 7b's PR merges (or, when you ran Step 8a, the pin PR's merge commit), fetch and tag `origin/main`, with no checkout of main. When Step 8a ran, set `RELEASE_SHA` to the cut bead's `PIN_SHA` for the tree check below (its tree is what main carries now); otherwise it is the gated sha:
+The releaser pushes the tag: Sam, or the AI on Sam's go for the named release (`engine-release` skill Step 4). After Step 7b's PR merges (or, when you ran Step 8a, the pin PR's merge commit), fetch and tag `origin/main`, with no checkout of main. When Step 8a ran, set `PIN_SHA` from the cut bead before the block (the pin PR's head tree is what main carries now); when it did not run, leave `PIN_SHA` unset and the check compares against `RELEASE_SHA`:
 
 ```bash
 git fetch origin main
 TAG_TARGET=$(git rev-parse origin/main)  # the merge commit you mean to tag; write it on the bead
 : "${RELEASE_SHA:?set it from the cut bead}"
-[ "$(git rev-parse "$TAG_TARGET^{tree}")" = "$(git rev-parse "$RELEASE_SHA^{tree}")" ] || { echo "main's tree is not the gated tree: name what differs and run the gates the table marks"; exit 1; }
+EXPECT_SHA="${PIN_SHA:-$RELEASE_SHA}"
+[ "$(git rev-parse "$TAG_TARGET^{tree}")" = "$(git rev-parse "$EXPECT_SHA^{tree}")" ] || { echo "main's tree is not the gated tree: name what differs and run the gates the table marks"; exit 1; }
 git tag -a vX.Y.Z -m "conexus X.Y.Z" "$TAG_TARGET"
 git push origin vX.Y.Z
 ```
