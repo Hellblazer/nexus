@@ -284,8 +284,43 @@ def _a_allows(ctx: Ctx, cmd: P.Cmd, call: P.GitCall, where: "str | None" = None)
     if verb == "fetch":
         ok, why = T.fetch_ok(args)
         return None if ok else why
+    if verb in T.NEW_REPO_VALUED:
+        ok, why, dest = T.new_repo_ok(verb, args)
+        if not ok:
+            return why
+        if ctx.makes_links or _place(ctx, where, dest, cmd.known) != "elsewhere":
+            return verb + " into a repository"
+        return None
     ok, why = T.read_only_ok(verb, args)
     return None if ok else (why or verb)
+
+
+def _place(ctx: Ctx, base: "str | None", path: str, known: dict[str, str]) -> str:
+    """The class of *path* named from *base*, read lexically and physically; ``primary`` when either reading is, or when
+    it cannot be read."""
+    if base is None:
+        return "primary"
+    lex, phys = _join(base, path, known), _join_physical(os.path.realpath(base), path, known)
+    if lex is None or phys is None:
+        return "primary"
+    classes = {ctx.res.classify(lex), ctx.res.classify(phys)}
+    return next(c for c in ("primary", "worktree", "repo", "elsewhere") if c in classes)
+
+
+def _new_repo_in_primary(ctx: Ctx, cmd: P.Cmd, call: P.GitCall, where: "str | None") -> "str | None":
+    """For a ``clone`` or ``init`` that runs outside the primary: the word that aims it at the primary, else None. What
+    these two verbs write is the path they name (the destination, ``--separate-git-dir``, and ``--template`` when the
+    destination is the primary), not the directory git runs in."""
+    if call.verb not in T.NEW_REPO_VALUED or call.hidden_verb:
+        return None
+    for word, must in T.new_repo_paths(call.verb, call.args):
+        if P.expand(word, cmd.known) is None:
+            if must:
+                return "a path the shell fills in"
+            continue
+        if _place(ctx, where, word, cmd.known) == "primary" or (must and ctx.makes_links):
+            return "into the main checkout"
+    return None
 
 
 def _row_a(ctx: Ctx) -> "Verdict | None":
@@ -294,6 +329,10 @@ def _row_a(ctx: Ctx) -> "Verdict | None":
     for cmd, call in ctx.git_cmds:
         for t in targets_of(ctx, cmd, call):
             if t.cls != "primary":
+                bad = _new_repo_in_primary(ctx, cmd, call, t.directory)
+                if bad is not None:
+                    what = (call.verb or "command") + " (" + bad + ")"
+                    return _deny("A", ctx.res.primary or t.label, what, _text("A", what=what, target=ctx.res.primary or t.label))
                 continue
             bad = _a_allows(ctx, cmd, call, t.directory)
             if bad is not None:
