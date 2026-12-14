@@ -211,7 +211,7 @@ def test_no_t2_record_says_to_create_it_and_not_to_re_run(repo):
     res = CliRunner().invoke(rdr, ["set-status", "31", "closed", "--date", "2026-12-01", "--root", str(repo["root"])])
     assert res.exit_code == 0, res.output
     assert f"no T2 record {repo['project']}/31" in res.stderr, res.stderr
-    assert "create it with" in res.stderr and "nx memory put" in res.stderr, res.stderr
+    assert "Create it with" in res.stderr and "nx memory put" in res.stderr, res.stderr
     assert "re-run" not in res.stderr, res.stderr
 
 
