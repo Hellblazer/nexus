@@ -186,6 +186,10 @@ def _upgrade_steps(
         # nexus-75w5d: `--auto` is UNATTENDED, whatever the deadline says.
         from nexus.upgrade_ladder.unattended import unattended_run  # noqa: PLC0415 — deferred to avoid import cost on cold CLI start
 
+        if not dry_run and not auto_mode:
+            # nexus-880-upgrade-floor-wait: an engine still running RDR-229 stamp moves holds the boot floor for minutes and
+            # a rung that meets it defers. Wait here, on the engine's own move progress, so the rungs run with the floor open.
+            _wait_for_engine_data_moves()
         with _standing_consent(assume_yes), unattended_run(auto_mode):
             _run_ladder(dry_run=dry_run, auto_mode=auto_mode, deadline=deadline)
         if dry_run:
@@ -202,7 +206,8 @@ def _upgrade_steps(
 
     steps.append((
         "Run the upgrade ladder's data steps",
-        "a pending step can read every document in your store; minutes on a large one",
+        "a pending step can read every document in your store; minutes on a large one; "
+        "on a store from before 8.7 it first waits for the engine's collection moves, 7 to 10 minutes on a store of 100k rows",
         _ladder,
     ))
     # nexus-b03o: advisory for collections named for a model whose width
@@ -235,6 +240,20 @@ def _upgrade_steps(
             lambda: _install_beads_prime_best_effort(no_beads_prime=no_beads_prime),
         ))
     return steps
+
+
+def _wait_for_engine_data_moves() -> None:
+    """Wait until the engine's boot floor is open (nexus-880-upgrade-floor-wait; the rules are in ``nexus.upgrade_data_move_wait``).
+
+    Only ``nx upgrade`` waits this long: every other command keeps the 8.7.1 one-window fail-fast (nexus-p2m1x.35). A move that
+    failed, a stall or the ceiling fails the upgrade with the move named."""
+    from nexus.db.http_engine_status import fetch_engine_status  # noqa: PLC0415 — deferred, keeps the CLI cold start light
+    from nexus.upgrade_data_move_wait import DataMoveWaitError, wait_for_engine_data_moves  # noqa: PLC0415 — deferred, as above
+
+    try:
+        wait_for_engine_data_moves(fetch_status=fetch_engine_status, echo=click.echo)
+    except DataMoveWaitError as exc:
+        raise click.ClickException(str(exc)) from exc
 
 
 def _report_pending_pg_bundle() -> None:

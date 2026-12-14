@@ -24,6 +24,7 @@ def ran(monkeypatch) -> list[str]:
     calls: list[str] = []
     for name in STEP_FUNCS:
         monkeypatch.setattr(up, name, lambda *a, _n=name, **k: calls.append(_n))
+    monkeypatch.setattr(up, "_wait_for_engine_data_moves", lambda: None)   # nexus-880-upgrade-floor-wait: its own tests
     monkeypatch.setattr("nexus.config.backfill_install_mode_record", lambda: None)
     monkeypatch.setattr("nexus.lockstep_marker.settle_upgrade_retry", lambda *_a: None)
     return calls

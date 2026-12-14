@@ -313,6 +313,7 @@ def quiet_upgrade(monkeypatch, tmp_path: Path) -> dict:
         "_run_upgrade", "_run_ladder", "_emit_name_vs_embed_dim_advisory",
         "_migrate_repos_json_to_catalog", "_refresh_all_git_hooks", "_converge_plugins",
         "_refresh_generated_agents", "_install_beads_prime_best_effort",
+        "_wait_for_engine_data_moves",   # nexus-880-upgrade-floor-wait: asks the engine; tests/test_upgrade_ladder_floor_wait.py
     ):
         monkeypatch.setattr(upgrade_mod, name, lambda *_a, **_k: None)
     monkeypatch.setattr(lockstep_marker, "settle_upgrade_retry", lambda *_a, **_k: None)
