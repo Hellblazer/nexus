@@ -44,7 +44,7 @@ History, earlier attempts, and design rationale belong in the essay, once. A how
 - "poorly worded": read every sentence aloud. If it is not how a person would say it, rewrite it.
 - Input blocks are labelled "What you type", never "You might say". A prompt block that follows a paragraph introducing it, as on `web/research.html`, may go without the label.
 
-Sam called the approved site "a good combo of the voices of astra and claude" (2026-12-13), and the pages in commit 0f1f031449 are the voice models: `web/research.html`, `research-in-nexus.html`, `getting-started.html`, `tutorial.html`, `rdr.html` and `index.html`. The longer pages keep the tutorial's plain voice with more room. They say "we" for our own work and "you" for what the reader does.
+Sam called the approved site "a good combo of the voices of astra and claude" (2026-12-13), and the pages that site shipped with are the voice models: `web/research.html`, `research-in-nexus.html`, `getting-started.html`, `tutorial.html`, `rdr.html` and `index.html`. The longer pages keep the tutorial's plain voice with more room. They say "we" for our own work and "you" for what the reader does.
 
 Contractions are fine.
 
