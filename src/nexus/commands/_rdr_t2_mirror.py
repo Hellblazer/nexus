@@ -36,32 +36,54 @@ def file_mirror_fields(meta: Mapping[str, object], render: Callable[[str], str])
     return out
 
 
+#: A record may carry an older spelling of a key (nexus_rdr/226 has ``closed:``,
+#: not ``closed_date:``). The mirror updates the spelling the record already
+#: uses and never adds the other.
+_ALIASES: dict[str, tuple[str, ...]] = {"closed_date": ("closed",)}
+
+
 def _is_key_line(line: str, key: str) -> bool:
-    return line.strip().startswith(f"{key}:")
+    """True for an unindented ``key:`` line. An indented one belongs to some
+    other key's block value and is prose here."""
+    return line.startswith(f"{key}:")
+
+
+def _spelling(lines: list[str], key: str) -> str:
+    """The key as the record spells it: the key itself when present, else its
+    alias when that is present, else the key."""
+    for name in (key, *_ALIASES.get(key, ())):
+        if any(_is_key_line(ln, name) for ln in lines):
+            return name
+    return key
 
 
 def mirror_content(content: str, new_status: str, fields: Mapping[str, str]) -> str:
     """*content* with ``status:`` set to *new_status* and each key of *fields*
-    set to its rendered value: the first existing line for a key is replaced
-    (with any indented continuation lines it had), a missing one is inserted
-    right after ``status:``, and every other line is kept as it was. A record
-    with no ``status:`` line gets one first."""
-    targets: dict[str, str] = {"status": f"status: {new_status}"}
-    targets.update({k: f"{k}: {v}" for k, v in fields.items() if k != "status"})
+    set to its rendered value: the first unindented line for a key (under the
+    record's own spelling) is replaced together with the indented lines or
+    ``- `` list items that were its value, a missing key is inserted right
+    after ``status:``, and every other line is kept as it was. A record with
+    no ``status:`` line gets one first."""
+    source = content.splitlines()
+    wanted: dict[str, str] = {"status": new_status}
+    wanted.update({k: v for k, v in fields.items() if k != "status"})
+    spelled = {key: _spelling(source, key) for key in wanted}
+    targets = {spelled[k]: f"{spelled[k]}: {v}" for k, v in wanted.items()}
     seen: set[str] = set()
     out: list[str] = []
     skipping = False
-    for line in content.splitlines():
-        if skipping and line[:1] in (" ", "\t") and line.strip():
+    skip_list = False
+    for line in source:
+        if skipping and line.strip() and (line[:1] in (" ", "\t") or (skip_list and line.startswith("- "))):
             continue
-        skipping = False
+        skipping = skip_list = False
         key = next((k for k in targets if k not in seen and _is_key_line(line, k)), None)
         if key is None:
             out.append(line)
             continue
         seen.add(key)
         out.append(targets[key])
-        skipping = True
+        skipping, skip_list = True, not line.split(":", 1)[1].strip()
     if "status" not in seen:
         out.insert(0, targets["status"])
     at = next(i for i, ln in enumerate(out) if _is_key_line(ln, "status")) + 1
@@ -78,7 +100,8 @@ def content_drift(content: str, new_status: str, fields: Mapping[str, str]) -> l
     wanted = {"status": new_status, **{k: v for k, v in fields.items() if k != "status"}}
     drift: list[str] = []
     for key, want in wanted.items():
-        line = next((ln for ln in content.splitlines() if _is_key_line(ln, key)), None)
+        lines = content.splitlines()
+        line = next((ln for ln in lines if _is_key_line(ln, _spelling(lines, key))), None)
         if line is None:
             drift.append(key)
             continue

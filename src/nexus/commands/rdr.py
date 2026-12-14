@@ -867,6 +867,10 @@ def _write_t2_status(
     try:
         with _t2_client_factory() as client:
             for title in _t2_rdr_titles(rdr_num):
+                # Read-modify-write with no version check: a writer that updates this
+                # record between the get and the put (a needs-reexamination marker, a
+                # lifecycle skill) is overwritten. The window is one round trip and the
+                # file is the authority; a same-status re-run repairs the fields.
                 entry = client.get(project=project, title=title)
                 if not entry:
                     continue
@@ -881,7 +885,7 @@ def _write_t2_status(
                 written.append(title)
         if written:
             return ", ".join(written), None
-        return None, f"no T2 entry for RDR {rdr_num} in {project} -- status not mirrored"
+        return None, f"no T2 record {project}/{rdr_num} -- status not mirrored"
     except Exception as exc:  # noqa: BLE001 — the file flip already happened; a T2 failure is named, never allowed to fail the command
         return None, f"T2 status not mirrored: {type(exc).__name__}: {exc}"
 
@@ -900,7 +904,17 @@ def _t2_fields_behind(repo_name: str, rdr_num: int, new_status: str, fields: dic
     return False
 
 
-def _warn_t2_not_mirrored(note: str, rdr_id: str, new_status: str) -> None:
+def _warn_t2_not_mirrored(note: str, rdr_id: str, new_status: str, project: str, rdr_num: int) -> None:
+    """Say on stderr that T2 does not match the file, and what puts it right:
+    a re-run when the write failed, creating the record when there is none (a
+    re-run finds nothing to complete in that case)."""
+    if note.startswith("no T2 record"):
+        click.echo(
+            f"WARNING: no T2 record {project}/{rdr_num}; the file and README are written. "
+            f"Create it with `nx memory put \"status: {new_status}\" --project {project} --title {rdr_num}`.",
+            err=True,
+        )
+        return
     click.echo(
         f"WARNING: {note}. The file and README are written and T2 does not match them; "
         f"re-run `nx rdr set-status {rdr_id} {new_status}` to complete the mirror.",
@@ -1321,7 +1335,7 @@ def set_status(
                 if t2_title:
                     click.echo(f"updated T2 {repo_name}_rdr/{t2_title} status -> {new_status}")
                 if t2_note:
-                    _warn_t2_not_mirrored(t2_note, rdr_id, new_status)
+                    _warn_t2_not_mirrored(t2_note, rdr_id, new_status, f"{repo_name}_rdr", int(num_match.group(0)))
                 return
         click.echo(f"{rdr_file.name} is already {new_status} (no-op)")
         return
@@ -1371,14 +1385,22 @@ def set_status(
     flipped_num_match = re.search(r"\d+", rdr_file.stem)
     if flipped_num_match:
         repo_name = _gate_repo_name(repo_root)
+        try:
+            mirror_fields = file_mirror_fields(_preamble_parse_frontmatter(rdr_file)[0], _yaml_scalar)
+        except Exception as exc:  # noqa: BLE001 — the file flip is done; an unreadable file costs the extra fields, never the command
+            mirror_fields = {}
+            click.echo(
+                f"WARNING: could not read the file's lifecycle fields for the T2 mirror ({type(exc).__name__}: {exc}); "
+                "only the status and the flip's own date are mirrored.",
+                err=True,
+            )
         t2_title, t2_note = _write_t2_status(
-            repo_name, int(flipped_num_match.group(0)), new_status, date, reason or "",
-            fields=file_mirror_fields(_preamble_parse_frontmatter(rdr_file)[0], _yaml_scalar),
+            repo_name, int(flipped_num_match.group(0)), new_status, date, reason or "", fields=mirror_fields,
         )
         if t2_title:
             click.echo(f"updated T2 {repo_name}_rdr/{t2_title} status -> {new_status}")
         if t2_note:
-            _warn_t2_not_mirrored(t2_note, rdr_id, new_status)
+            _warn_t2_not_mirrored(t2_note, rdr_id, new_status, f"{repo_name}_rdr", int(flipped_num_match.group(0)))
         if new_status == "superseded":
             # nexus-u1jxt.10: the factory used to be evaluated outside the
             # edge writer's own try, so a factory failure tracebacked AFTER
@@ -4028,12 +4050,16 @@ def preamble_rdr_verdict(args: tuple[str, ...]) -> None:
     rdr_dir = _preamble_rdr_dir(repo_root)
     rdr_path = Path(repo_root) / rdr_dir
     tokens = [a for a in args if a.strip()]
-    ruling = ""  # --ruling <ref>: this round reviews a design change Sam ruled
+    ruling = ""  # --ruling <ref>: this round reviews a design change the user ruled
+    ruling_flag = False
     if "--ruling" in tokens:
-        at = tokens.index("--ruling")
+        ruling_flag, at = True, tokens.index("--ruling")
         ruling = tokens[at + 1] if at + 1 < len(tokens) else ""
         tokens = tokens[:at] + tokens[at + 2:]
-    if len(tokens) < 2 or not re.search(r"\d+", tokens[0]) or ("--ruling" in args and not ruling):
+    elif (eq := next((t for t in tokens if t.startswith("--ruling=")), None)) is not None:
+        ruling_flag, ruling = True, eq.split("=", 1)[1]
+        tokens.remove(eq)
+    if len(tokens) < 2 or not re.search(r"\d+", tokens[0]) or (ruling_flag and not ruling):
         print("> **Usage**: `nx rdr preamble rdr-verdict <id> <critique-title> [--ruling <ref>]`")
         # nexus-sis0m.4: a malformed call is a usage error, not a result a
         # caller could read as a computed verdict.

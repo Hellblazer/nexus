@@ -45,6 +45,36 @@ def test_mirror_replaces_a_multiline_value_whole():
     assert got == 'status: closed\nclose_reason: "new"\nid: 1\n'
 
 
+def test_mirror_never_touches_indented_lines_under_another_key():
+    """An indented ``closed_date:`` inside a block scalar is prose, not the key."""
+    content = "status: accepted\nsummary: |\n  closed_date: x\n  more prose\nid: 1\n"
+    got = mirror_content(content, "closed", {"closed_date": "2026-12-01"})
+    lines = got.splitlines()
+    assert "summary: |" in lines and "  closed_date: x" in lines and "  more prose" in lines
+    assert "closed_date: 2026-12-01" in lines
+
+
+def test_mirror_replaces_a_block_list_value_whole():
+    got = mirror_content("status: accepted\nsuperseded_by:\n- 12\n- 13\nid: 1\n", "superseded", {"superseded_by": "RDR-99"})
+    assert got == "status: superseded\nsuperseded_by: RDR-99\nid: 1\n"
+
+
+def test_mirror_updates_the_closed_alias_instead_of_adding_closed_date():
+    """nexus_rdr/226 carries ``closed:`` and no ``closed_date:``."""
+    got = mirror_content("status: abandoned\nclosed: 2026-10-09\nid: 226\n", "abandoned", {"closed_date": "2026-12-01"})
+    assert got == "status: abandoned\nclosed: 2026-12-01\nid: 226\n"
+
+
+def test_a_record_with_both_closed_keys_gets_the_closed_date_one():
+    got = mirror_content("status: closed\nclosed: a\nclosed_date: b\n", "closed", {"closed_date": "2026-12-01"})
+    assert got == "status: closed\nclosed: a\nclosed_date: 2026-12-01\n"
+
+
+def test_drift_reads_the_closed_alias():
+    assert content_drift("status: closed\nclosed: 2026-12-01\n", "closed", {"closed_date": "2026-12-01"}) == []
+    assert content_drift("status: closed\nclosed: 2026-10-09\n", "closed", {"closed_date": "2026-12-01"}) == ["closed_date"]
+
+
 def test_mirror_prepends_status_when_the_record_has_none():
     got = mirror_content("STATUS: Accepted (prose)\nid: 5\n", "closed", {"closed_date": "2026-12-01"})
     assert got.splitlines()[:2] == ["status: closed", "closed_date: 2026-12-01"]
@@ -170,3 +200,33 @@ def test_a_failed_t2_write_keeps_the_file_and_warns_with_the_rerun_command(repo,
     assert "status: closed" in f.read_text(encoding="utf-8")
     assert "WARNING" in res.stderr and "T2 status not mirrored" in res.stderr, res.stderr
     assert "nx rdr set-status 9 closed" in res.stderr, res.stderr
+
+
+# ------------------------------------------------- record absent, file unreadable
+
+
+@pytest.mark.t2_tenant
+def test_no_t2_record_says_to_create_it_and_not_to_re_run(repo):
+    _write_file(repo["rdr_dir"], 31, "accepted", "accepted_date: 2026-06-23\n")
+    res = CliRunner().invoke(rdr, ["set-status", "31", "closed", "--date", "2026-12-01", "--root", str(repo["root"])])
+    assert res.exit_code == 0, res.output
+    assert f"no T2 record {repo['project']}/31" in res.stderr, res.stderr
+    assert "create it with" in res.stderr and "nx memory put" in res.stderr, res.stderr
+    assert "re-run" not in res.stderr, res.stderr
+
+
+@pytest.mark.t2_tenant
+def test_an_unreadable_file_for_the_mirror_does_not_fail_the_flip(repo, monkeypatch):
+    f = _write_file(repo["rdr_dir"], 32, "accepted", "accepted_date: 2026-06-23\n")
+    repo["db"].put(project=repo["project"], title="32", content="status: accepted\nid: 32\n", ttl=None)
+
+    def boom(meta, render):
+        raise OSError("disk went away")
+
+    monkeypatch.setattr(rdr_mod, "file_mirror_fields", boom)
+    res = CliRunner().invoke(rdr, ["set-status", "32", "closed", "--date", "2026-12-01", "--root", str(repo["root"])])
+    assert res.exit_code == 0, res.output
+    assert "status: closed" in f.read_text(encoding="utf-8")
+    assert "lifecycle fields" in res.stderr and "disk went away" in res.stderr, res.stderr
+    # The status still reaches the record.
+    assert "status: closed" in repo["db"].get(project=repo["project"], title="32")["content"]

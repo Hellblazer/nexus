@@ -552,7 +552,7 @@ def test_set_status_names_a_missing_t2_entry_and_still_flips(tmp_path, monkeypat
     result = _flip(tmp_path, 14, "closed")
     assert result.exit_code == 0, result.output
     assert "status: closed" in path.read_text()
-    assert "no T2 entry for RDR 14" in result.output
+    assert "no T2 record" in result.output and "/14" in result.output
 
 
 def test_t2_title_shapes_include_the_zero_padded_early_records():

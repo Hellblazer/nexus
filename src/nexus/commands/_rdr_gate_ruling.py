@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Gate rounds opened to review a design change Sam ruled.
+"""Gate rounds opened to review a design change the user ruled.
 
-Such a round restarts the round count (Sam, 2026-12-14): the design under
+Such a round restarts the round count (2026-12-14): the design under
 review is the new one, and the cap that bounds a loop over one design does not
 apply across a ruling. The round is marked on its own gate record with a
 ``ruling: <ref>`` line (``<ref>`` is the ruling's bead or T2 record). When the
@@ -12,6 +12,7 @@ survives every later round with no field of its own.
 from __future__ import annotations
 
 import re
+from urllib.parse import quote, unquote
 
 _CHAIN_ENTRY = re.compile(r"\[\d+\]\s*(?:\(([^)]*)\))?")
 _RULING_IN_ENTRY = re.compile(r"\bruling\s+(\S+?)\s*$")
@@ -32,7 +33,7 @@ def _latest_ref(content: str) -> str:
 def ruling_refs(content: str) -> list[str]:
     """The ruling refs a gate record shows, oldest first: each marked chain
     entry, then the record's own ``ruling:`` line."""
-    refs = [m.group(1) for e in reversed(_chain_entries(content)) if (m := _RULING_IN_ENTRY.search(e.strip()))]
+    refs = [unquote(m.group(1)) for e in reversed(_chain_entries(content)) if (m := _RULING_IN_ENTRY.search(e.strip()))]
     if (own := _latest_ref(content)):
         refs.append(own)
     return refs
@@ -54,4 +55,6 @@ def chain_entry_mark(content: str) -> str:
     """The `` ruling <ref>`` suffix a superseded record's chain entry carries
     (empty when the record has no ``ruling:`` line)."""
     ref = _latest_ref(content)
-    return f" ruling {ref}" if ref else ""
+    # Percent-encoded so a ref with a parenthesis or a space cannot end the
+    # chain entry's own parentheses or split its token; read back by ruling_refs.
+    return f" ruling {quote(ref, safe='/:@#.,+=')}" if ref else ""
