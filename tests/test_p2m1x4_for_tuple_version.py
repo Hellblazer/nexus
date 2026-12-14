@@ -9,8 +9,10 @@ version is ``v3`` while its name's suffix says ``v1``.
 
 An EMPTY row version (``catalog_collections.model_version`` is ``NOT NULL
 DEFAULT ''`` and an upsert never rewrites it) is refused with
-``BlankModelVersionError`` naming the repair (nexus-p2m1x.39, Sam 2026-12-13):
-the P1.4 fallback that read the version from the name is gone, whatever the name.
+``BlankModelVersionError`` naming the repair when the row's name is conformant (nexus-p2m1x.39,
+Sam 2026-12-13): the P1.4 fallback that read the version from the name is gone. A slug (non-conformant)
+name keeps the P2.8 arm: the row is answered as it is, with no version, and only a bump refuses (Sam,
+T2 nexus/sam-ruling-rdr229-p4g-gap1-scope-2026-12-13).
 """
 from __future__ import annotations
 
@@ -82,7 +84,6 @@ def test_a_malformed_row_version_is_loud(monkeypatch, bad) -> None:
 _BLANK_NAMES = [
     "code__1-1__bge-base-en-v15-768__v4",  # conformant: the old fallback read v4
     "code__1-1__bge-base-en-v15-768__v0",  # the old fallback raised on v0
-    "notes-from-2024",  # a slug: the old path answered the row as it was
     "code__1-1__stub-code-1024__v3",  # a model token outside the closed set
 ]
 
@@ -100,6 +101,7 @@ def test_an_empty_row_version_is_refused_naming_the_repair(monkeypatch, name, bu
     assert "repair-catalog-collection-model-version" in message
     assert "nx upgrade" in message
     assert "nx catalog collections-census" in message
+    assert "no `nx` verb" not in message
     assert not [e for e in logs if e["event"].startswith("collection_for_row_model_version")]
 
 
@@ -120,3 +122,22 @@ def test_a_row_for_another_tuple_is_loud(monkeypatch, field, value) -> None:
     cat = _client(monkeypatch, _row(**{field: value}))
     with pytest.raises(ValueError, match="for_tuple answered"):
         cat.collection_for("code", _OWNER, _MODEL)
+
+
+def test_an_empty_row_version_with_a_slug_name_is_answered_as_it_is(monkeypatch) -> None:
+    """Engine 0.1.200 (RDR-229 P2.8): a grandfathered slug row with a blank version can win its
+    tuple. It is returned unchanged; only a bump refuses (tests/test_rdr229_p28_subject_by_attributes.py)."""
+    cat = _client(monkeypatch, _row(name="notes-from-2024", model_version=""))
+    got = cat.collection_for("code", _OWNER, _MODEL)
+    assert got.render() == "notes-from-2024"
+    assert got.model_version is None
+    with pytest.raises(ValueError, match="set the row's model_version, or re-register the collection"):
+        cat.collection_for("code", _OWNER, _MODEL, bump=True)
+
+
+def test_a_slug_row_with_no_readable_version_logs_the_warning_once(monkeypatch) -> None:
+    """The version is read once per call: a second read logged the unreadable warning twice."""
+    cat = _client(monkeypatch, _row(name="notes-from-2024", model_version=""))
+    with capture_logs() as logs:
+        cat.collection_for("code", _OWNER, _MODEL)
+    assert [e["event"] for e in logs].count("collection_for_row_model_version_unreadable") == 1

@@ -322,18 +322,23 @@ def test_the_no_row_repo_path_reads_for_tuple_once(monkeypatch) -> None:
     assert calls.count("/collections/for_tuple") == 1
 
 
-# -- a row with a blank version (nexus-p2m1x.39, Sam 2026-12-13) --
-# Engine 0.1.200 answers a grandfathered row from for_tuple, so a non-conformant label with a blank
-# model_version can win its tuple. It used to be answered as it was, with no version, and only a bump
-# refused. Every read of it is refused now, naming the repair: no version is read from the name.
+# -- a row with no readable version (lead ruling 2026-11-20, engine 0.1.200) --
+# for_tuple now answers a grandfathered row, so a non-conformant label with a blank
+# model_version can win its tuple. It is answered as it is, with no version: nothing
+# is minted from it, and only a bump (which needs a version to add one to) refuses.
 
 _BLANK = _row("notes-from-2024", "code", "1-7", version="")
 
 
-def test_find_collection_refuses_a_blank_version_row(monkeypatch) -> None:
+def test_find_collection_answers_a_blank_version_row_with_no_version(monkeypatch) -> None:
+    """The lead's row: a NON-conformant name (a slug; the old ``legacy_grandfathered`` flag is gone) and an empty
+    ``model_version``. ``version_from_for_tuple_row`` raised on it; the row is now answered as it is,
+    with ``model_version=None`` (RDR-229 Technical Design item 11 (legacy_grandfathered goes, D5): "the P2.8 test for that row is not yet written")."""
     cat = _client(monkeypatch, {("code", "1-7", _MODEL): _BLANK})
-    with pytest.raises(BlankModelVersionError, match="repair-catalog-collection-model-version"):
-        cat.find_collection("code", "1-7", _MODEL)
+    got = cat.find_collection("code", "1-7", _MODEL)
+    assert got is not None
+    assert got.label == "notes-from-2024"
+    assert got.model_version is None
 
 
 @pytest.mark.parametrize("bad", ["v0", "3", "vx"])
@@ -343,15 +348,66 @@ def test_a_malformed_non_empty_version_still_raises(monkeypatch, bad) -> None:
         cat.find_collection("code", "1-7", _MODEL)
 
 
-@pytest.mark.parametrize("bump", [False, True])
-def test_collection_for_refuses_a_blank_version_row(monkeypatch, bump) -> None:
+def test_collection_for_returns_a_blank_version_row_as_it_is(monkeypatch) -> None:
     cat = _client(monkeypatch, {("code", "1-7", _MODEL): _BLANK})
-    with pytest.raises(BlankModelVersionError, match="notes-from-2024"):
-        cat.collection_for("code", "1.7", _MODEL, bump=bump)
+    got = cat.collection_for("code", "1.7", _MODEL)
+    assert got.render() == "notes-from-2024"
+    assert got.model_version is None
+
+
+def test_collection_for_with_a_bump_refuses_a_blank_version_row(monkeypatch) -> None:
+    """The refusal names both fixes: set the row's model_version, or re-register the collection (RDR-229 Technical Design item 11 (legacy_grandfathered goes, D5): "the P2.8 test for that row is not yet written")."""
+    cat = _client(monkeypatch, {("code", "1-7", _MODEL): _BLANK})
+    with pytest.raises(ValueError, match="set the row's model_version, or re-register the collection"):
+        cat.collection_for("code", "1.7", _MODEL, bump=True)
+
+
+def test_collection_for_repo_answers_a_blank_version_row_and_refuses_a_bump(monkeypatch) -> None:
+    cat = _repo_client(monkeypatch, {("code", "1-7", _MODEL): _BLANK})
+    got = cat.collection_for_repo(Path("/repo"), "code")
+    assert (got.label, got.model_version) == ("notes-from-2024", None)
+    with pytest.raises(ValueError, match="set the row's model_version"):
+        cat.collection_for_repo(Path("/repo"), "code", bump=True)
+
+
+# -- a conformant row with a blank version (nexus-p2m1x.39, Sam 2026-12-13) --
+# The slug arm above is unchanged (T2 nexus/sam-ruling-rdr229-p4g-gap1-scope-2026-12-13). A row whose name
+# is conformant used to take its version from the name; it is refused now, naming the repair.
+
+_BLANK_CONFORMANT = _row("code__1-7__bge-base-en-v15-768__v3", "code", "1-7", version="")
+
+
+def test_find_collection_refuses_a_blank_version_row_with_a_conformant_name(monkeypatch) -> None:
+    cat = _client(monkeypatch, {("code", "1-7", _MODEL): _BLANK_CONFORMANT})
+    with pytest.raises(BlankModelVersionError, match="repair-catalog-collection-model-version"):
+        cat.find_collection("code", "1-7", _MODEL)
 
 
 @pytest.mark.parametrize("bump", [False, True])
-def test_collection_for_repo_refuses_a_blank_version_row(monkeypatch, bump) -> None:
-    cat = _repo_client(monkeypatch, {("code", "1-7", _MODEL): _BLANK})
+def test_collection_for_and_collection_for_repo_refuse_it_too(monkeypatch, bump) -> None:
+    cat = _repo_client(monkeypatch, {("code", "1-7", _MODEL): _BLANK_CONFORMANT})
+    with pytest.raises(BlankModelVersionError, match="code__1-7__bge-base-en-v15-768__v3"):
+        cat.collection_for("code", "1.7", _MODEL, bump=bump)
     with pytest.raises(BlankModelVersionError, match="repair-catalog-collection-model-version"):
         cat.collection_for_repo(Path("/repo"), "code", bump=bump)
+
+
+def test_a_read_of_a_knowledge_subject_with_a_blank_version_row_surfaces_the_error() -> None:
+    """The read path used to fall back to the rendered name with a warning, which can be another collection than
+    the subject's own (a row at v3 against a rendered v1). A blank row is named instead of guessed past."""
+    class _Blank(_T3):
+        def find_collection(self, *a):  # type: ignore[override]
+            raise BlankModelVersionError("knowledge__field-notes__bge-base-en-v15-768__v3")
+
+    with pytest.raises(BlankModelVersionError, match="repair-catalog-collection-model-version"):
+        t3_collection_name("field-notes", t3=_Blank({"knowledge__field-notes__bge-base-en-v15-768__v1"}))
+
+
+def test_a_write_of_a_knowledge_subject_with_a_blank_version_row_carries_the_repair() -> None:
+    class _Blank(_T3):
+        def find_collection(self, *a):  # type: ignore[override]
+            raise BlankModelVersionError("knowledge__field-notes__bge-base-en-v15-768__v3")
+
+    with pytest.raises(CollectionRegistryUnreadableError, match="repair-catalog-collection-model-version"):
+        t3_collection_name("field-notes", t3=_Blank({"knowledge__field-notes"}), for_write=True)
+

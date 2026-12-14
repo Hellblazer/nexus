@@ -66,3 +66,7 @@ MINT_T3DB: str = (
 DIAG_DRIFT: str = (
     "doctor_search's model_drift probe is a row-consistency check: the model the collection's own row content_type calls for (corpus.canonical_embedding_model) against the embedding_model the row registers. It no longer compares the label's model token, because once the one-row rename is live (8.5.6 and later, after the engine's restart) a rename changes only the label (RDR-229), so a label's model token is not authority. This site is the fallback for a collection whose row has no content_type, where the NAME's rule decides."
 )
+MIG_BLANK: str = (
+    "RDR-229 P1.4 / P2.8 (nexus-p2m1x.39): a registry row with a blank model_version is refused with BlankModelVersionError when its label is conformant (the engine's repair move fills those from the name), and answered as it is, with no version, when it is a legacy slug (P2.8). The one name test that tells the two apart; the label is from an older era. The conformant-name fallback that read the version from it is deleted."
+)
+

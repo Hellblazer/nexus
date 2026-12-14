@@ -13,6 +13,7 @@ from __future__ import annotations
 from tests._collection_name_census_notes import (
     DIAG_D,
     DIAG_P12,
+    MIG_BLANK,
     MIG_SRC,
     MINT_A,
     MINT_NOROW,
@@ -165,6 +166,9 @@ SITES: tuple[S, ...] = (
     S('src/nexus/commands/catalog_cmds/reconcile_stale.py',
       ('and resolve_row_preferred(', 'entry.physical_collection, "content_type",', 'lambda n: split_candidate_collection_name(n)[0],'),
       'primitive_call', 'diagnostic', DIAG_D),
+    S('src/nexus/catalog/collection_name.py',
+      ('name = row.get("name")', 'if isinstance(name, str) and is_conformant_collection_name(name):'),
+      'primitive_call', 'migration-source', MIG_BLANK),
     S('src/nexus/catalog/rows/resolve.py',
       ('from nexus.corpus import embedding_model_for_collection  # noqa: PLC0415 — circular-dep avoidance (corpus imports this package)', 'return embedding_model_for_collection(name)'),
       'primitive_call', 'mint', MINT_NOROW),

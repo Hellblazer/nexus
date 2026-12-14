@@ -4,11 +4,11 @@
 # class: A
 """RDR-258 Phase 0 step 5 (nexus-2jomg.1): the collection-name parse census is a report-mode check with one alarm line.
 
-Sam's ruling, 2026-12-04: the census fails only above 203 classed parse sites (the pin of 198 plus 5; it was 217, 212 plus its
+Sam's ruling, 2026-12-04: the census fails only above the pin plus 5 classed parse sites (203 at the pin of 198; 202 at the pin of 197 since nexus-p2m1x.39, T2 ``nexus/sam-ruling-rdr229-p4g-gap1-scope-2026-12-13``; it was 217, 212 plus its
 largest rise since the scan was redefined, before P4.3's non-mint cleanup); every change below it, up or down against ``PARSE_SITE_PIN``, is reported and passes. The first half
 of this file drives the verdict (``tests/_collection_name_census_report.py``) with fixture counts; the second half runs
-the census's own test with a fixture live scan of exactly 197, 199, 203 and 204 sites, so the wiring is what is proved,
-not only the arithmetic: 199 reports and passes, 203 reports and passes, 204 fails naming the check and the line. The verdict
+the census's own test with a fixture live scan of exactly 196, 198, 202 and 203 sites, so the wiring is what is proved,
+not only the arithmetic: 198 reports and passes, 202 reports and passes, 203 fails naming the check and the line. The verdict
 tests of the first half use their own fixture pin and line (212 and 217), which are not the committed ones.
 """
 from __future__ import annotations
@@ -117,9 +117,9 @@ def test_an_alarm_line_below_the_pin_is_refused() -> None:
 
 
 def test_the_committed_pin_and_line_are_sams() -> None:
-    assert report.ALARM_LINE == 203
-    # Sam's margin was 5 over the pin of 198. A pin lowered since (196 at nexus-p2m1x.39) leaves his line at 203: only he moves it.
-    assert report.ALARM_LINE >= census.PARSE_SITE_PIN + 5
+    # Sam's rule: the line is the pin plus 5. 203 at the pin of 198; 202 at 197 (nexus-p2m1x.39, T2 nexus/sam-ruling-rdr229-p4g-gap1-scope-2026-12-13).
+    assert report.ALARM_LINE == 202
+    assert report.ALARM_LINE == census.PARSE_SITE_PIN + 5
     assert census.PARSE_SITE_PIN <= report.ALARM_LINE
     assert sum(census.CLASS_PIN.values()) == sum(census.SHAPE_PIN.values()) == census.PARSE_SITE_PIN
 
@@ -156,12 +156,12 @@ def _run_census_test(monkeypatch, real_scan, total: int) -> list[str]:
     return [str(w.message) for w in caught]
 
 
-@pytest.mark.parametrize("total", [197, 199, 203])
+@pytest.mark.parametrize("total", [196, 198, 202])
 def test_the_census_reports_and_passes_up_to_the_line(monkeypatch, real_scan, total: int) -> None:
     (message,) = _run_census_test(monkeypatch, real_scan, total)
     first = message.splitlines()[0]
     assert rm.parse_report_line(first) == {
-        "name": "collection_name_parse_census", "value": total, "baseline": census.PARSE_SITE_PIN, "alarm_line": 203,
+        "name": "collection_name_parse_census", "value": total, "baseline": census.PARSE_SITE_PIN, "alarm_line": 202,
         "verdict": "report" if total != census.PARSE_SITE_PIN else "ok",
     }
     assert f"total: {census.PARSE_SITE_PIN} -> {total}" in message
@@ -171,12 +171,12 @@ def test_the_census_reports_and_passes_up_to_the_line(monkeypatch, real_scan, to
 
 def test_the_census_fails_above_the_line_naming_the_check_and_the_line(monkeypatch, real_scan) -> None:
     live, resolved, problems = real_scan
-    monkeypatch.setattr(census, "_live_and_ledger", lambda: (_live_with_total(live, 204), resolved, problems))
+    monkeypatch.setattr(census, "_live_and_ledger", lambda: (_live_with_total(live, 203), resolved, problems))
     with pytest.raises(pytest.fail.Exception) as excinfo:
         census.test_the_parse_site_count_is_within_its_alarm_line()
     text = str(excinfo.value)
-    assert "collection_name_parse_census" in text and "204 classed collection-name parse sites is 1 above the alarm line 203" in text
-    assert "value=204" in text and text.count("verdict: fail") == 1
+    assert "collection_name_parse_census" in text and "203 classed collection-name parse sites is 1 above the alarm line 202" in text
+    assert "value=203" in text and text.count("verdict: fail") == 1
 
 
 def test_the_line_is_read_at_run_time_not_copied(monkeypatch, real_scan) -> None:

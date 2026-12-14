@@ -18,7 +18,7 @@ three outcomes. They are the three the write paths tell apart today:
   (``doc_indexer._target_model``, nexus-s8r5o).
 
 A row whose ``model_version`` is blank is :class:`Unreadable` for the model, with a
-:class:`~nexus.catalog.collection_name.BlankModelVersionError` as its cause (the repair is in
+:class:`~nexus.collection_errors.BlankModelVersionError` as its cause (the repair is in
 its message): the name is never read for a version (nexus-p2m1x.39). A reader that takes no
 version from the row passes ``need_version=False`` and is not refused over a version it
 never reads.
@@ -35,7 +35,8 @@ from typing import Any, Literal
 
 import structlog
 
-from nexus.catalog.collection_name import BlankModelVersionError, CollectionAttributes, row_version_number
+from nexus.catalog.collection_name import CollectionAttributes, row_version_number
+from nexus.collection_errors import BlankModelVersionError
 
 _log = structlog.get_logger(__name__)
 

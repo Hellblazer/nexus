@@ -75,7 +75,7 @@ def test_the_two_roots_the_review_found_missing_are_derived() -> None:
 def test_live_callers_of_both_roots_are_counted() -> None:
     raw = _scan.raw_sites()
     sites = {(rel, ln) for rel, hits in raw.items() for ln, shape in hits if shape == "primitive_call"}
-    # The seven the review named, found by content so a line shift cannot stale this.
+    # The five the review named, found by content so a line shift cannot stale this.
     named = {
         "src/nexus/doctor_search.py": "return resolve_corpus(name, all_collections)",
         "src/nexus/commands/search_cmd.py": "matched = resolve_corpus(c, all_collections)",

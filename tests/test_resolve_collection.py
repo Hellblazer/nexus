@@ -11,7 +11,7 @@ outcomes (Technical Design item 1), the three the write paths tell apart today:
   stored stamp against that guess (``doc_indexer._target_model``, nexus-s8r5o).
 
 A row whose ``model_version`` is blank reads as Unreadable for the model, whatever its name
-(nexus-p2m1x.39: the conformant-name fallback is gone); a caller that reads no version
+(nexus-p2m1x.39: the conformant-name fallback is gone), with a typed cause; a caller that reads no version
 (``need_version=False``) is not refused over one.
 """
 from __future__ import annotations

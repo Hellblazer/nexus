@@ -27,8 +27,8 @@ cloud client, so no agent runs it against a managed tenant.
   ``NAME ASC`` and under ``created_at ASC`` then ``NAME ASC``, and every tuple where they differ (Sam's ruling
   ``nexus/sam-ruling-rdr229-p14-tie-2026-11-20``: the switch holds only if that count is zero).
 * **Unusable model versions.** Live rows whose ``model_version`` is empty or not ``v<digits>``: the client refuses
-  a row with an empty value (``BlankModelVersionError``, nexus-p2m1x.39), and the engine's data move
-  ``repair-catalog-collection-model-version`` fills it from a conformant name.
+  a row with an empty value and a conformant name (``BlankModelVersionError``, nexus-p2m1x.39), and the engine's data move
+  ``repair-catalog-collection-model-version`` fills it from that name; a slug-named row is answered as it is (RDR-229 P2.8).
 * **Minted-form names.** Live names matching ``^c[0-9]+$``, the form P3.x mints (T2 ``229-research-38``).
 * **Dangling tombstones.** Rows whose ``superseded_by`` is set and names no row of the tenant (T2 ``229-research-50``).
 
@@ -255,7 +255,7 @@ def _unusable_versions(live: list[dict]) -> dict[str, Any]:
             if not _VERSION_RE.match(_str(r, "model_version"))]
     return {
         "label": ("live rows whose model_version is empty or not v<digits>: RDR-229 P1.4's client refuses a row "
-                  "with an empty value, and the engine's repair-catalog-collection-model-version move fills it from a conformant name"),
+                  "with an empty value and a conformant name, and the engine's repair-catalog-collection-model-version move fills it from that name"),
         "count": len(rows),
         "empty": sum(1 for x in rows if not x["model_version"]),
         "malformed": sum(1 for x in rows if x["model_version"]),

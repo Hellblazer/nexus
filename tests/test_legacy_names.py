@@ -11,7 +11,6 @@ from __future__ import annotations
 import inspect
 
 import pytest
-from structlog.testing import capture_logs
 
 import nexus.catalog.collection_name as collection_name_mod
 import nexus.corpus as corpus_mod
@@ -20,7 +19,6 @@ from nexus.catalog.rows import legacy_names
 pytestmark = pytest.mark.usefixtures("cloud_mode")
 
 _CONFORMANT = "code__1-1__bge-base-en-v15-768__v4"
-_MODELS = collection_name_mod.KNOWN_EMBEDDING_MODELS
 
 #: Every name parser that used to be defined in ``nexus.corpus``.
 _MOVED_FROM_CORPUS = (
@@ -130,16 +128,7 @@ def test_the_parsers_behave_as_they_did_in_corpus() -> None:
     assert legacy_names.candidate_knowledge_subject("delos") == "delos"
 
 
-# -- the empty-version fallback is gone (nexus-p2m1x.39) ------------------------------------------------------
-
-
-def test_the_empty_version_fallback_is_gone() -> None:
-    """RDR-229 P1.4's fallback read a blank row's version from its label; Sam ruled 2026-12-13 that such a row is
-    refused instead (D2's cloud run read zero at engine 0.1.200). Its helper and its warning events do not return."""
-    assert not hasattr(legacy_names, "version_of_blank_row_label")
-    source = inspect.getsource(legacy_names)
-    assert "collection_for_row_model_version_empty" not in source
-    assert "collection_for_row_model_version_unreadable" not in source
+# -- the empty-version fallback is gone (nexus-p2m1x.39): the behaviour tests are test_p2m1x4_for_tuple_version.py -----
 
 
 def test_a_for_tuple_row_with_a_blank_version_under_a_non_canonical_model_is_refused() -> None:

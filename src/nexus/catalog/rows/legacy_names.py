@@ -15,7 +15,7 @@ calls this module (it reads the row's ``content_type``, item 12).
 Every other name read is a classified census caller of something here. P4.3 deletes the
 parsers outside this module (RDR-229, Phase 4); this module stays as the floor, and P4.4
 removes the bundle callers of it. (The blank-``model_version`` fallback that lived here was
-removed by nexus-p2m1x.39: a blank row is refused, never read from its label.) Nothing in this
+removed by nexus-p2m1x.39: a blank row with a conformant name is refused, never read from its label.) Nothing in this
 module imports another ``nexus`` module, because ``nexus.corpus`` imports it.
 """
 from __future__ import annotations

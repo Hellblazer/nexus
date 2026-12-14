@@ -801,6 +801,7 @@ def _migrate_legacy_collections(
     # up into commands/. The CLI wrapper in commands/collection.py
     # adds the ``t3_db=_t3()`` default; we pass ``t3_db`` explicitly.
     from nexus.catalog.collection_name import owner_segment_for_tumbler  # noqa: PLC0415  — circular-dep avoidance (nexus.catalog.collection_name)
+    from nexus.collection_errors import BlankModelVersionError  # noqa: PLC0415  — circular-dep avoidance (nexus.collection_errors)
     from nexus.collection_rename import (  # noqa: PLC0415  — circular-dep avoidance (nexus.collection_rename)
         rename_collection_data_plane,
     )
@@ -839,18 +840,24 @@ def _migrate_legacy_collections(
         # is configured. Previously reached only because an outer
         # ``except Exception`` in the caller (nx index repo) happened to
         # swallow the raise, not by design.
-        conformant_name = cat_obj.collection_for(
-            content_type=ct,
-            owner=owner,
-            embedding_model=resolve_write_embedding_model(
-                ct,
-                collection_exists=(
-                    lambda token, _owner_id=owner_id, _ct=ct: t3_db.collection_exists(
-                        f"{_ct}__{_owner_id}__{token}__v1"
-                    )
+        try:
+            conformant_name = cat_obj.collection_for(
+                content_type=ct,
+                owner=owner,
+                embedding_model=resolve_write_embedding_model(
+                    ct,
+                    collection_exists=(
+                        lambda token, _owner_id=owner_id, _ct=ct: t3_db.collection_exists(
+                            f"{_ct}__{_owner_id}__{token}__v1"
+                        )
+                    ),
                 ),
-            ),
-        )
+            )
+        except BlankModelVersionError as exc:
+            # nexus-p2m1x.39: a registered row with a blank model_version and a conformant name is refused.
+            # The other content types go on; this one is migrated once the engine's repair move has run.
+            _log.warning("phase4_migration_blank_model_version", content_type=ct, error=str(exc))
+            continue
         conformant = conformant_name.render()
 
         # nexus-7vuw: pick the first source candidate that exists in T3.
@@ -1044,15 +1051,21 @@ def _migrate_legacy_collections(
                 # (removed at RDR-229 P2.3, nexus-p2m1x.8; the arm's old
                 # defect, a bare register_collection(conformant) that fell
                 # back to name-parsing, was closed by nexus-aotql).
-                register_kwargs = {
-                    "content_type": conformant_name.content_type,
-                    "owner_id": conformant_name.owner_id,
-                    "embedding_model": conformant_name.embedding_model,
-                    "model_version": f"v{conformant_name.model_version}",
-                }
-                ensure_collection_registered(
-                    conformant, registrar=lambda: w, kwargs=register_kwargs,
-                )
+                if conformant_name.model_version is None:
+                    # A registered row with no readable version (engine 0.1.200, RDR-229
+                    # P2.8): the row exists, so there is nothing to register, and a blank
+                    # model_version is refused for a new row (P2.5, D1).
+                    _log.debug("phase4_register_skipped_row_has_no_version", new=conformant)
+                else:
+                    register_kwargs = {
+                        "content_type": conformant_name.content_type,
+                        "owner_id": conformant_name.owner_id,
+                        "embedding_model": conformant_name.embedding_model,
+                        "model_version": f"v{conformant_name.model_version}",
+                    }
+                    ensure_collection_registered(
+                        conformant, registrar=lambda: w, kwargs=register_kwargs,
+                    )
             except Exception:  # noqa: BLE001 — best-effort path; error surfaced via log, must not crash caller
                 _log.warning(
                     "phase4_register_collection_failed_after_rename",

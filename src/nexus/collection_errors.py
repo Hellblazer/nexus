@@ -528,3 +528,25 @@ def _boot_floor_error_of(exc: BaseException, surface: str) -> EngineBootFloorErr
         except Exception:  # noqa: BLE001 — an unreadable body is never the floor
             return None
     return boot_floor_error_from_body(status, body, surface)
+
+
+class BlankModelVersionError(ValueError):
+    """A registry row whose ``model_version`` is blank, and whose name is conformant, is refused, with the repair in the message.
+
+    RDR-229 P1.4 read such a row's version from its conformant label; Sam ruled 2026-12-13 (nexus-p2m1x.39) that it is refused instead,
+    because D2's cloud run left none. The repair is the engine's data move ``repair-catalog-collection-model-version`` (engine 0.1.200
+    and later), which sets the column from a conformant name; re-registering the collection does not, since an upsert never rewrites
+    an existing row's version. A row with a non-conformant (slug) name is not refused: it is answered as it is, with no version
+    (RDR-229 P2.8). The CLI shows the message as one error line (``_StorageBackendGuardGroup``); it is a ``ValueError`` so callers
+    that already treat a malformed ``model_version`` as one still catch it.
+    """
+
+    def __init__(self, label: object) -> None:
+        self.label = label
+        super().__init__(
+            f"collection {label!r} has a blank model_version, so its version cannot be read (it is no longer read from the name). "
+            "The engine's data move repair-catalog-collection-model-version (engine 0.1.200 and later) sets it from a conformant "
+            "name: run `nx upgrade` so the engine is current, restart it, and check the Data moves rows of `nx doctor` (the move "
+            "shows there as blocked when PostgreSQL lacks pg_background, which `nx upgrade` fixes). "
+            "`nx catalog collections-census` lists the rows still blank."
+        )

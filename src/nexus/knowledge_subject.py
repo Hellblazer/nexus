@@ -108,6 +108,13 @@ def knowledge_subject_label(
                 f"cannot read the catalog row for knowledge subject {subject!r}; "
                 f"refusing to write under the rendered name {rendered!r}: {cause}"
             ) from exc
+        from nexus.collection_errors import BlankModelVersionError  # noqa: PLC0415 — deferred: keeps this module's import surface small
+
+        if isinstance(exc, BlankModelVersionError):
+            # nexus-p2m1x.39: the subject's row exists with a blank model_version. Falling back to the rendered name could
+            # answer another collection than the subject's own (a row at v3, a render at v1), so a read names the row and
+            # its repair instead of guessing past it.
+            raise
         _log.warning("t3_collection_name_subject_row_read_failed", subject=subject, exc_info=True)
         return None
     if not isinstance(row, CollectionAttributes) or row.label == rendered:

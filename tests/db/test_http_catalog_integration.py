@@ -46,7 +46,6 @@ from tests.db._service_port import free_port_below_ephemeral, spawn_service_on_o
 import pytest
 
 from nexus._install.layout_core import exe_name
-from nexus.catalog.collection_name import BlankModelVersionError
 from nexus.db.pg_provision import bootstrap_superuser
 from tests.conftest import make_vector_test_client
 from tests._pg_ctl import pg_ctl_start
@@ -1071,12 +1070,12 @@ class TestETLFidelity:
         assert found.model_version == 1
         assert cat.find_collection("knowledge", "p213-no-such-subject", "bge-base-en-v15-768") is None
 
-    def test_a_grandfathered_slug_with_a_blank_version_is_refused(self, cat, pg_instance) -> None:
+    def test_a_grandfathered_slug_with_a_blank_version_is_answered_as_it_is(self, cat, pg_instance) -> None:
         """RDR-229 P2.8, engine 0.1.200 (RDR-229 Technical Design item 11 (legacy_grandfathered goes, D5): "the P2.8 test for that row is not yet written"): the lead's row through the real engine
         route: a non-conformant slug name (the pre-RDR-103 shape the dropped ``legacy_grandfathered`` flag marked), an
         empty ``model_version``.
-        ``for_tuple`` answers it; the client refuses the row with ``BlankModelVersionError``, bump or
-        not, naming the repair (nexus-p2m1x.39, Sam 2026-12-13: no version is read from the name)."""
+        ``for_tuple`` answers it; the client answers the row as it is with no version, and only a
+        bump refuses, naming both fixes."""
         slug = "p213-blank-notes-from-2024"
         model = "bge-base-en-v15-768"
         # Seeded by SQL: engine 0.1.200's upsert refuses a blank model_version for a NEW row (P2.5, D1)
@@ -1090,11 +1089,11 @@ class TestETLFidelity:
         ))
         assert cat.get_collection(slug)["model_version"] == "", "guard: the version is blank"
 
-        with pytest.raises(BlankModelVersionError, match="repair-catalog-collection-model-version"):
-            cat.find_collection("knowledge", "1-213", model)
-        for bump in (False, True):
-            with pytest.raises(BlankModelVersionError, match=slug):
-                cat.collection_for("knowledge", "1.213", model, bump=bump)
+        found = cat.find_collection("knowledge", "1-213", model)
+        assert found is not None and found.label == slug and found.model_version is None
+        assert cat.collection_for("knowledge", "1.213", model).render() == slug
+        with pytest.raises(ValueError, match="set the row's model_version, or re-register the collection"):
+            cat.collection_for("knowledge", "1.213", model, bump=True)
 
     def test_rename_collection(self, cat) -> None:
         """rename_collection returns the count of DOCUMENTS updated (not collections).
