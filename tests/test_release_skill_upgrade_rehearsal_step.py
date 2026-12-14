@@ -356,21 +356,33 @@ def test_the_step_names_the_parallel_form_and_what_clears_it() -> None:
     assert "sam-ruling-parallel-6e-2026-12-14" in step and "Either form is the gate; run one, not both" in step
     # every part's wrapper outcome counts, and a dead part is a rerun only when it is infrastructure
     assert "exit 1 or a FAILED line" in step and "fails the gate whatever the part's verdict file says" in step
-    assert "exit 98, 137, 255" in step and "rerun that part" in step
+    assert "exit 75, 97, 98, 130 or 137, or with 255 (an ssh drop)" in step and "rerun that part" in step
+    assert "a failed fetch shows as the part's exit 2 with no verdict file" in step
+    assert "never rerun only the failed part, on any host, to turn the merge green" in step
+    assert "goes to Sam" not in step.split("The parallel form")[1].split("The five starts")[0]
     assert "commands.txt" in step and "keeps the run id" in step
     # the void rule is checked by the merge, which is given the worktree
-    assert "the merge is given the worktree the script ran from" in step and "voids it" in step
+    assert "the merge is given the worktree the script ran from" in step
+    assert "voids on ANY new commit or tracked change, so it is stricter than the void table" in step
+    assert "uncommitted bump" not in step and "Record the merge's last line and `merged.json` on the bead" in step
+    assert "goes to the first host in `--hosts`, chas by default" in step
     # evidence stays on each part's host; the cut bead gets every part's lines
     assert "stays on that part's host" in step and "read every `part-N.out`" in step
     assert "per-part lines (host, lab-remote exit, starts, wheel digest)" in step
     assert "`--host chas!`" in step and "--class chas=lab-m,qwent=lab-4c8g" in step
-    assert "AGENTS.md rule 12" in step and "is never rerun on chas to get a pass" in step
+    assert "AGENTS.md rule 12" in step
 
 
 def test_the_step_records_qwents_first_readings_of_the_ceiling() -> None:
     step = _step()
-    assert "qwent's first readings of the 1200 s ceiling (2026-12-14, lab-m, one run each)" in step
+    assert "qwent's first readings of the 1200 s ceiling (2026-12-14, lab-m, one run each; T2 `nexus/6e-parallel-first-runs-2026-12-14`)" in step
+    assert "took 49 minutes wall and its merge was PASSED" in step
     for reading in ("13 s from 8.7.1", "378 s from 7.99.0", "786 s from 7.76.0", "406 s from 8.2.0", "434 s from 8.2.0+engine-first"):
         assert reading in step, reading
     assert "chas, 8.8.0 gate: 18, 492, 1018, 497 and 485 s" in step
     assert "qwent has no reading" not in step
+
+
+def test_a_hand_from_version_run_stays_a_trial() -> None:
+    text = " ".join(SKILL.read_text(encoding="utf-8").split())
+    assert "A hand `--from-version` run carries no run id and never merges, so it stays a trial" in text
