@@ -47,8 +47,8 @@ import java.util.regex.Pattern;
  *
  * <p><b>The retired taxonomy prefix.</b> A {@code taxonomy__} collection was in the bypass set until RDR-229 P4.3
  * (nexus-p2m1x.39); the install census read zero and Sam ruled it out. It is now an ordinary name to the allow-list
- * check and to the CHECK. {@link #isRetiredTaxonomyName} stays so the sweep can tell such a name and refuse it by name
- * ({@link ChunkKeySweep#TAXONOMY_RETIRED}) instead of stripping its rows: the census covered the managed cloud tenant
+ * check and to the CHECK. {@link #isRetiredTaxonomyName} stays so the retire-keys sweep can tell such a name and block
+ * it by name (reason {@code taxonomy_collection_retired}) instead of stripping its rows: the census covered the managed cloud tenant
  * only, and a local install may still hold one. The prefix is built from the collection-name grammar ({@code
  * <content_type>} then the double-underscore separator), not written as a literal: {@code CollectionParseGateTest}
  * counts the string literals that hold the separator and only lets them go down. {@link QuarantineOrigin#PREFIX} is
