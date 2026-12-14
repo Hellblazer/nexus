@@ -255,7 +255,12 @@ def _wait_for_engine_data_moves() -> None:
         wait_for_engine_data_moves,
     )
 
-    if not _config.is_local_mode():
+    try:
+        local = _config.is_local_mode()
+    except Exception:  # noqa: BLE001 — a config the client cannot read (a malformed config.yml) must not fail an upgrade that otherwise runs
+        _log.warning("upgrade_data_move_wait_skipped_unreadable_config", exc_info=True)
+        return
+    if not local:
         return
     try:
         wait_for_engine_data_moves(fetch_status=fetch_status_bounded, restart=_restart_engine_for_moves, echo=click.echo)

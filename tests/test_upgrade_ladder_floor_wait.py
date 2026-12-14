@@ -109,3 +109,17 @@ def test_the_restart_goes_through_the_version_skew_cycles_stop_and_start(monkeyp
     monkeypatch.setattr("nexus.commands.daemon._resolve_nx_bin", lambda: ["nx"])
     assert up._restart_engine_for_moves() == "failed: X"
     assert seen["nx"] == ["nx"] and seen["run"] is up.run_bounded and seen["auto_mode"] is True
+
+
+def test_a_config_the_client_cannot_read_skips_the_wait_and_does_not_fail_the_upgrade(monkeypatch) -> None:
+    """tests/test_upgrade_cmd.py pins that a malformed config.yml leaves a successful upgrade successful."""
+    def unreadable() -> bool:
+        raise ValueError("while parsing a flow sequence")
+
+    monkeypatch.setattr("nexus.config.is_local_mode", unreadable)
+
+    def must_not_run(**_k) -> None:
+        raise AssertionError("the wait ran without knowing the install's mode")
+
+    monkeypatch.setattr("nexus.upgrade_data_move_wait.wait_for_engine_data_moves", must_not_run)
+    up._wait_for_engine_data_moves()
