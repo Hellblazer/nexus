@@ -242,8 +242,8 @@ service/src/main/java/dev/nexus/service/db/TrashPurgeRegistryReads.java	41	catal
 service/src/main/java/dev/nexus/service/db/TrashPurgeRegistryReads.java	42	catalog_document_chunks	collection	expr	Field<String> manifestLabel = key.byId() ? DSL.castNull(String.class) : CATALOG_DOCUMENT_CHUNKS.COLLECTION;
 service/src/main/java/dev/nexus/service/db/UriSegmentCensusReads.java	91	catalog_collections	name	expr	Field<String> coll = DSL.coalesce(c.NAME, DSL.inline(""));
 service/src/main/java/dev/nexus/service/reembed/TargetSelection.java	237	gc_audit	collection	select	"SELECT collection, details FROM nexus.gc_audit WHERE operation = 'rdr229_reown_skipped'";
-service/src/main/java/dev/nexus/service/vectors/ChunkKeySweep.java	878	catalog_collections	name	select	String current = scope.withTenant(tenant, ctx -> ctx.select(CATALOG_COLLECTIONS.NAME).from(CATALOG_COLLECTIONS)
-service/src/main/java/dev/nexus/service/vectors/ChunkKeySweep.java	880	catalog_collections	name	result	.fetchOne(CATALOG_COLLECTIONS.NAME));
+service/src/main/java/dev/nexus/service/vectors/ChunkKeySweep.java	898	catalog_collections	name	select	String current = scope.withTenant(tenant, ctx -> ctx.select(CATALOG_COLLECTIONS.NAME).from(CATALOG_COLLECTIONS)
+service/src/main/java/dev/nexus/service/vectors/ChunkKeySweep.java	900	catalog_collections	name	result	.fetchOne(CATALOG_COLLECTIONS.NAME));
 service/src/main/java/dev/nexus/service/vectors/CollectionSelector.java	111	catalog_collections	name	select	ctx.select(CATALOG_COLLECTIONS.NAME, CATALOG_COLLECTIONS.COLLECTION_ID)
 service/src/main/java/dev/nexus/service/vectors/CollectionSelector.java	114	catalog_collections	name	where	.and(CATALOG_COLLECTIONS.NAME.in(nonEmpty))
 service/src/main/java/dev/nexus/service/vectors/CollectionSelector.java	224	catalog_collections	name	distinct_on	return out.or(idCol.in(DSL.select(CATALOG_COLLECTIONS.COLLECTION_ID).distinctOn(CATALOG_COLLECTIONS.NAME)

@@ -18,6 +18,7 @@ import org.junit.jupiter.api.TestMethodOrder;
 
 import java.net.http.HttpResponse;
 import java.sql.Connection;
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -80,6 +81,23 @@ class ChunkConstraintTaxonomyIntegrationTest extends ChunkKeysTestBase {
 
     @Test
     @Order(3)
+    void anOlderClientsPlanNamingTheRetiredPrefixIsJudgedLikeTheCurrentOne_onValidateAndOnAdd() throws Exception {
+        Map<String, Object> older = plan("bypass_prefixes", List.of("quarantine-", TAXONOMY_NAME_PREFIX));
+
+        HttpResponse<String> validate = post("/v1/admin/chunk-keys/validate-constraints", ROOT, older);
+        assertThat(validate.statusCode()).as("accepted and judged on the tenant (409), not refused as a 400: " + validate.body())
+            .isEqualTo(409);
+        assertThat(json(validate).path("reason").asText()).isEqualTo("tenant_violates_constraint");
+        assertThat(json(validate).path("tenants").get(0).path("retired_key_rows").asLong()).isEqualTo(1);
+
+        HttpResponse<String> add = post("/v1/admin/chunk-keys/add-constraints", ROOT, older);
+        assertThat(add.statusCode()).as("the add is idempotent and takes the older plan: " + add.body()).isEqualTo(200);
+        assertThat(json(add).path("left_behind").get(0).path("blocked_collections").get(0).path("blocked").asText())
+            .isEqualTo("taxonomy_collection_retired");
+    }
+
+    @Test
+    @Order(4)
     void validateIsRefusedWhileTheRetiredTaxonomyRowStands_andRunsOnceItIsDeleted() throws Exception {
         HttpResponse<String> r = post("/v1/admin/chunk-keys/validate-constraints", ROOT, plan());
 

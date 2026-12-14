@@ -193,9 +193,10 @@ public record ChunkKeyPlan(List<String> allowed, List<String> rowKeys, List<Stri
             }
         }
         // An older client still names the retired taxonomy prefix (nexus-p2m1x.39): accepted and dropped, so a client
-        // that has not been upgraded keeps working. It exempts nothing; the plan this builds carries the quarantine prefix alone.
+        // that has not been upgraded keeps working. A current client sends it on purpose for engines from before this change, so it is
+        // expected on every request and logged at debug. It exempts nothing; the plan this builds carries the quarantine prefix alone.
         if (sent.remove(RETIRED_TAXONOMY_PREFIX)) {
-            log.info("event=chunk_key_plan_retired_prefix_ignored prefix={}", RETIRED_TAXONOMY_PREFIX);
+            log.debug("event=chunk_key_plan_retired_prefix_ignored prefix={}", RETIRED_TAXONOMY_PREFIX);
         }
         for (String required : BYPASS_PREFIXES) {
             if (!sent.contains(required)) {
