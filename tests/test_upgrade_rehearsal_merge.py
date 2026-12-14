@@ -6,110 +6,38 @@ verdicts a merge step combines, under the same requirements as the serial run. A
 ``--from-version`` run that records where it ran (tree, candidate, options); ``merge`` is the gate.
 
 * every start the serial run would run for this candidate is present exactly once,
-* every part has the same tree sha and the same candidate wheel version,
+* every part has the same tree sha, candidate wheel version, wheel contents, engine pin and run id,
 * no part used a non-default option (``--from-version`` itself is the split, not a relaxation),
-* every start PASSED.
+* every start PASSED, and every part ended with the wrapper's exit 2 and a NOT THE RELEASE GATE line.
 
-Anything else is FAILED or NOT RUN with the reason named, and only all four give PASSED, exit 0.
+Anything else is FAILED or NOT RUN with the reason named, and only all of them give PASSED, exit 0.
 """
 
 from __future__ import annotations
 
-import importlib.util
 import json
 import subprocess
 import sys
+import zipfile
 from pathlib import Path
 
 import pytest
 
-SCRIPTS = Path(__file__).resolve().parent.parent / "scripts"
-REPO = SCRIPTS.parent
-
-
-def _load(name: str, file: str):
-    spec = importlib.util.spec_from_file_location(name, SCRIPTS / file)
-    assert spec is not None and spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[name] = module
-    spec.loader.exec_module(module)
-    return module
-
-
-ur = _load("_ur_for_merge_tests", "upgrade_rehearsal.py")
-mg = _load("_urm_for_merge_tests", "upgrade_rehearsal_merge.py")
-
-STARTS = ["8.7.1", "7.99.0", "7.76.0", "8.2.0", "8.2.0+engine-first"]
-SHA = "a" * 40
-GATE = "UPGRADE REHEARSAL GATE:"
-
-
-def _run(version: str, state: str = "PASSED", target: str = "wheel conexus-8.8.0-py3-none-any.whl") -> dict:
-    ok = state == "PASSED"
-    steps = [
-        ur.StepResult(name=n, status="ok", exit_code=0, wall_s=1.0)
-        for n in ur.JUDGED_STEPS
-    ]
-    if not ok:
-        steps[1] = ur.StepResult(
-            name="upgrade", status="ceiling", exit_code=None, wall_s=700.0,
-            reason="ran past its 600 s ceiling",
-        )
-    return ur.build_verdict(
-        from_version=version,
-        target=target,
-        steps=steps,
-        findings=[],
-        prepare={"verdict": "prepared", "collections": {"a": 60_000}},
-        floor=1,
-    )
-
-
-def _part(
-    starts: list[str],
-    *,
-    states: dict[str, str] | None = None,
-    tree: str | None = SHA,
-    diff: str = "",
-    candidate: str | None = "8.8.0",
-    flags: tuple[str, ...] = ("--from-version",),
-    expected: list[str] | None = None,
-    engine: str | None = "0.1.211",
-    host: str = "chas",
-    kind: str = "wheel",
-) -> dict:
-    states = states or {}
-    return {
-        "passed": False,
-        "result": "NOT THE RELEASE GATE",
-        "exit_code": 2,
-        "non_default_flags": list(flags),
-        "runs": [_run(v, states.get(v, "PASSED")) for v in starts],
-        "part": {
-            "tree_sha": tree,
-            "tree_diff": diff,
-            "candidate": candidate,
-            "target_kind": kind,
-            "engine_pin": engine,
-            "expected_starts": STARTS if expected is None else expected,
-            "starts": starts,
-            "host": host,
-        },
-    }
-
-
-def _write(tmp_path: Path, name: str, data: dict) -> Path:
-    path = tmp_path / name
-    path.write_text(json.dumps(data))
-    return path
-
-
-def _two(tmp_path: Path, a: dict, b: dict) -> list[Path]:
-    return [_write(tmp_path, "part-1.json", a), _write(tmp_path, "part-2.json", b)]
-
-
-def _split() -> tuple[dict, dict]:
-    return _part(["7.76.0", "8.7.1"]), _part(["7.99.0", "8.2.0", "8.2.0+engine-first"], host="qwent")
+from tests._rehearsal_parts import (  # noqa: E402
+    CLEAN_LINE,
+    GATE,
+    REPO,
+    SCRIPTS,
+    SHA,
+    STARTS,
+    _part,
+    _run,
+    _split,
+    _two,
+    _write,
+    mg,
+    ur,
+)
 
 
 def _last(text: str) -> str:
@@ -262,12 +190,6 @@ def test_a_verdict_from_a_driver_without_the_part_record_is_not_run(tmp_path: Pa
     assert res.code == 2 and "part-1.json" in last and "part record" in last
 
 
-def test_a_full_serial_verdict_merges_to_the_same_pass(tmp_path: Path) -> None:
-    serial = _part(STARTS, flags=())
-    res = mg.merge([_write(tmp_path, "verdict.json", serial)])
-    assert res.code == 0 and _last(res.text).startswith(f"{GATE} PASSED")
-
-
 def test_merged_json_records_the_decision(tmp_path: Path) -> None:
     a, b = _split()
     res = mg.merge(_two(tmp_path, a, b))
@@ -320,8 +242,10 @@ def _part_run(driver, tmp_path: Path, name: str, spec: str, *extra: str) -> tupl
     out = tmp_path / f"{name}.json"
     rc = driver.main(
         ["--work", str(tmp_path / name), "--target-release", "9.9.9", "--from-version", spec,
-         "--json-out", str(out), *extra]
+         "--json-out", str(out), "--run-id", "RUN1", *extra]
     )
+    out.with_suffix(".rc").write_text(f"{rc}\n")  # what the parallel script leaves beside a part
+    out.with_suffix(".out").write_text(CLEAN_LINE + "\n" if rc == 2 else "")
     return rc, out
 
 
@@ -331,7 +255,8 @@ def test_a_part_run_is_not_the_gate_and_records_its_provenance(driver, tmp_path:
     assert rc == 2 and data["result"] == "NOT THE RELEASE GATE"
     assert [r["from_version"] for r in data["runs"]] == ["8.0.0", "7.76.0"]
     part = data["part"]
-    assert part["candidate"] == "9.9.9" and part["target_kind"] == "release"
+    assert part["candidate"] == "9.9.9" and part["target_kind"] == "release" and part["run_id"] == "RUN1"
+    assert part["wheel_content_sha256"] is None
     assert part["starts"] == ["8.0.0", "7.76.0"]
     assert part["expected_starts"] == ["8.0.0", "7.99.0", "7.76.0"]
     head = subprocess.run(
@@ -396,25 +321,267 @@ def test_plan_prints_one_from_version_list_per_part() -> None:
     assert sorted(",".join(lines).split(",")) == sorted(STARTS)
 
 
-# --- the driver script ----------------------------------------------------------------------------
+# --- the wrapper's own outcome for each part (review round 1) ------------------------------------
 
 
-def test_the_parallel_script_starts_one_lab_remote_run_per_host() -> None:
-    cp = subprocess.run(
-        ["bash", str(REPO / "tests/e2e/upgrade-rehearsal-parallel.sh"), "--dry-run",
-         "--candidate", "8.8.0", "--published-versions", "7.76.0,7.99.0,8.2.0,8.7.1"],
-        capture_output=True, text=True, check=False,
+WORD_CODE = {"PASSED": 0, "FAILED": 1, "NOT RUN": 2, "NOT THE RELEASE GATE": 2}
+
+
+def _merged_with(tmp_path: Path, a: dict, b: dict, *, rc1: int | None = 2, line1: str | None = CLEAN_LINE,
+                 rc2: int | None = 2, line2: str | None = CLEAN_LINE, **kw):
+    files = [
+        _write(tmp_path, "part-1.json", a, rc=rc1, line=line1),
+        _write(tmp_path, "part-2.json", b, rc=rc2, line=line2),
+    ]
+    return mg.merge(files, **kw)
+
+
+def test_exit_1_fails_the_gate_over_a_passed_verdict_file(tmp_path: Path) -> None:
+    a, b = _split()
+    survived = f"{GATE} FAILED: postmaster 4242 from x survived the run (was: {CLEAN_LINE})"
+    res = _merged_with(tmp_path, a, b, rc1=1, line1=survived)
+    last = _last(res.text)
+    assert res.code == 1 and last.startswith(f"{GATE} FAILED")
+    assert "part-1.json" in last and "postmaster 4242" in last
+    assert all(r["state"] == "PASSED" for r in a["runs"]), "the verdict file said PASSED"
+
+
+def test_exit_1_with_no_verdict_is_failed_not_not_run(tmp_path: Path) -> None:
+    a, b = _split()
+    files = _two(tmp_path, a, b)
+    files[0].unlink()
+    files[0].with_suffix(".rc").write_text("1\n")
+    files[0].with_suffix(".out").write_text(f"{GATE} FAILED: wheel build failed (see x)\n")
+    res = mg.merge(files)
+    assert res.code == 1 and _last(res.text).startswith(f"{GATE} FAILED")
+    assert "wheel build failed" in _last(res.text)
+
+
+def test_a_failed_gate_line_fails_the_part_whatever_the_exit_code(tmp_path: Path) -> None:
+    a, b = _split()
+    res = _merged_with(tmp_path, a, b, rc2=2, line2=f"{GATE} FAILED: the driver ended without a verdict line")
+    assert res.code == 1 and _last(res.text).startswith(f"{GATE} FAILED")
+
+
+@pytest.mark.parametrize("rc", [98, 137, 255, 130, 75])
+def test_an_infrastructure_exit_is_not_run_and_says_rerun(tmp_path: Path, rc: int) -> None:
+    a, b = _split()
+    res = _merged_with(tmp_path, a, b, rc2=rc, line2=None)
+    last = _last(res.text)
+    assert res.code == 2 and last.startswith(f"{GATE} NOT RUN")
+    assert f"exit {rc}" in last and "rerun the part" in last
+
+
+def test_a_clean_part_whose_fetch_failed_is_not_run(tmp_path: Path) -> None:
+    a, b = _split()
+    files = _two(tmp_path, a, b)
+    files[1].unlink()  # the wrapper ended well; the verdict never came back
+    res = mg.merge(files)
+    last = _last(res.text)
+    assert res.code == 2 and last.startswith(f"{GATE} NOT RUN") and "fetch failed" in last
+
+
+def test_no_exit_code_recorded_is_not_run(tmp_path: Path) -> None:
+    a, b = _split()
+    res = _merged_with(tmp_path, a, b, rc1=None)
+    last = _last(res.text)
+    assert res.code == 2 and "no exit code recorded" in last
+
+
+def test_a_part_that_exits_0_with_passed_is_not_a_clean_part(tmp_path: Path) -> None:
+    a, b = _split()
+    res = _merged_with(tmp_path, a, b, rc1=0, line1=f"{GATE} PASSED: from 7.76.0 to x")
+    assert res.code == 2 and _last(res.text).startswith(f"{GATE} NOT RUN")
+
+
+def test_exit_2_with_a_not_run_line_is_not_a_clean_part(tmp_path: Path) -> None:
+    a, b = _split()
+    res = _merged_with(tmp_path, a, b, line1=f"{GATE} NOT RUN: no usable Python for the harness")
+    assert res.code == 2 and _last(res.text).startswith(f"{GATE} NOT RUN")
+    assert "no usable Python" in _last(res.text)
+
+
+def test_a_failed_copy_of_a_duplicated_start_is_never_printed_as_passed(tmp_path: Path) -> None:
+    a, b = _split()
+    b["runs"].append(_run("7.76.0", "FAILED"))  # the failed copy is not the first one
+    res = _merged_with(tmp_path, a, b)
+    last = _last(res.text)
+    assert res.code == 1 and last.startswith(f"{GATE} FAILED"), last
+    assert "twice" in last and "7.76.0" in last
+
+
+def test_a_start_with_an_unknown_state_is_not_run_not_passed(tmp_path: Path) -> None:
+    a, b = _split()
+    b["runs"][0] = _run("7.99.0", "SKIPPED")
+    res = _merged_with(tmp_path, a, b)
+    last = _last(res.text)
+    assert res.code == 2 and last.startswith(f"{GATE} NOT RUN") and "SKIPPED" in last
+    assert "PASSED:" not in last
+
+
+def test_an_unknown_state_beside_a_failed_start_is_failed(tmp_path: Path) -> None:
+    a, b = _split()
+    a["runs"][0] = _run("7.76.0", "FAILED")
+    b["runs"][0] = _run("7.99.0", "SKIPPED")
+    res = _merged_with(tmp_path, a, b)
+    assert res.code == 1 and _last(res.text).startswith(f"{GATE} FAILED")
+
+
+def test_a_pending_ceiling_is_not_run(tmp_path: Path) -> None:
+    a, b = _split()
+    b["runs"][0] = _run("7.99.0", "PENDING")
+    res = _merged_with(tmp_path, a, b)
+    last = _last(res.text)
+    assert res.code == 2 and last.startswith(f"{GATE} NOT RUN") and "7.99.0" in last
+
+
+def test_the_last_line_and_the_exit_code_always_name_the_same_word(tmp_path: Path) -> None:
+    def dup_failed(a: dict, b: dict) -> None:
+        b["runs"].append(_run("7.76.0", "FAILED"))
+
+    def dup_passed(a: dict, b: dict) -> None:
+        b["runs"].append(_run("7.76.0"))
+
+    def failed_second(a: dict, b: dict) -> None:
+        b["runs"][1] = _run("8.2.0", "FAILED")
+
+    def unknown(a: dict, b: dict) -> None:
+        a["runs"][0] = _run("7.76.0", "SKIPPED")
+
+    def pending(a: dict, b: dict) -> None:
+        a["runs"][0] = _run("7.76.0", "PENDING")
+
+    def missing(a: dict, b: dict) -> None:
+        b["runs"].pop()
+
+    def flagged(a: dict, b: dict) -> None:
+        a["non_default_flags"] = ["--from-version", "--standin"]
+
+    def other_tree(a: dict, b: dict) -> None:
+        b["part"]["tree_sha"] = "c" * 40
+
+    seen: set[str] = set()
+    for mutate in (lambda a, b: None, dup_failed, dup_passed, failed_second, unknown, pending, missing,
+                   flagged, other_tree):
+        a, b = _split()
+        mutate(a, b)
+        res = _merged_with(tmp_path, a, b)
+        last = _last(res.text)
+        word = next(w for w in sorted(WORD_CODE, key=len, reverse=True) if last.startswith(f"{GATE} {w}"))
+        assert word == res.word and res.code == WORD_CODE[word], (mutate, last)
+        assert res.combined["exit_code"] == res.code and res.combined["result"] == res.word
+        seen.add(word)
+    assert seen == set(WORD_CODE), seen
+
+
+# --- what the parts must agree on (run id, wheel, engine, planned starts) ------------------------
+
+
+def test_a_part_of_another_run_is_a_stale_file(tmp_path: Path) -> None:
+    a, b = _split()
+    b["part"]["run_id"] = "RUN0"
+    res = _merged_with(tmp_path, a, b, run_id="RUN1")
+    last = _last(res.text)
+    assert res.code == 2 and "stale file" in last and "part-2.json" in last
+
+
+def test_parts_of_two_runs_do_not_merge_even_without_a_run_id_given(tmp_path: Path) -> None:
+    a, b = _split()
+    b["part"]["run_id"] = "RUN0"
+    res = _merged_with(tmp_path, a, b)
+    assert res.code == 2 and "run id" in _last(res.text)
+
+
+def test_a_part_with_no_run_id_is_not_run(tmp_path: Path) -> None:
+    a, b = _split()
+    a["part"]["run_id"] = b["part"]["run_id"] = None
+    res = _merged_with(tmp_path, a, b)
+    assert res.code == 2 and "no run id recorded" in _last(res.text)
+
+
+def test_parts_that_disagree_on_the_starts_the_serial_run_would_run_are_not_run(tmp_path: Path) -> None:
+    a, b = _split()
+    b["part"]["expected_starts"] = STARTS[:-1]
+    res = _merged_with(tmp_path, a, b)
+    assert res.code == 2 and "list of starts" in _last(res.text)
+
+
+def test_the_starts_the_caller_planned_must_be_the_starts_the_parts_name(tmp_path: Path) -> None:
+    a, b = _split()
+    res = _merged_with(tmp_path, a, b, expect_starts=STARTS)
+    assert res.code == 0, res.text
+    short = [s for s in STARTS if s != "8.2.0"]
+    for part in (a, b):
+        part["part"]["expected_starts"] = short
+    b["runs"] = [r for r in b["runs"] if r["from_version"] != "8.2.0"]
+    res = _merged_with(tmp_path, a, b, expect_starts=STARTS)
+    last = _last(res.text)
+    assert res.code == 2 and "planned" in last and "8.2.0" in last
+
+
+def test_a_built_wheel_with_no_engine_pin_is_not_run_but_a_published_release_may_have_none(tmp_path: Path) -> None:
+    a, b = _split()
+    a["part"]["engine_pin"] = b["part"]["engine_pin"] = None
+    res = _merged_with(tmp_path, a, b)
+    assert res.code == 2 and "no engine pin recorded" in _last(res.text)
+    a, b = _split()
+    for part in (a, b):
+        part["part"].update(engine_pin=None, wheel_content_sha256=None, target_kind="release")
+    assert _merged_with(tmp_path, a, b).code == 0
+
+
+def test_parts_built_from_different_wheels_are_not_run(tmp_path: Path) -> None:
+    a, b = _split()
+    b["part"]["wheel_content_sha256"] = "x" * 64
+    res = _merged_with(tmp_path, a, b)
+    assert res.code == 2 and "wheel contents" in _last(res.text)
+
+
+def test_a_built_wheel_with_no_digest_is_not_run(tmp_path: Path) -> None:
+    a, b = _split()
+    a["part"]["wheel_content_sha256"] = b["part"]["wheel_content_sha256"] = None
+    res = _merged_with(tmp_path, a, b)
+    assert res.code == 2 and "no wheel contents" in _last(res.text)
+
+
+def test_the_merged_json_records_host_starts_exit_and_wheel_per_part(tmp_path: Path) -> None:
+    a, b = _split()
+    res = _merged_with(tmp_path, a, b)
+    rows = res.combined["parallel"]["parts"]
+    assert [r["part"] for r in rows] == ["part-1.json", "part-2.json"]
+    assert [r["host"] for r in rows] == ["chas", "qwent"]
+    assert [r["starts"] for r in rows] == [["7.76.0", "8.7.1"], ["7.99.0", "8.2.0", "8.2.0+engine-first"]]
+    assert [r["rc"] for r in rows] == [2, 2] and all(r["outcome"] == "clean" for r in rows)
+    assert all(r["wheel_content_sha256"] == "w" * 64 for r in rows)
+    assert res.combined["parallel"]["run_id"] == "RUN1"
+    assert "part part-1.json: host chas, lab-remote exit 2 (clean)" in res.text
+
+
+def test_the_wheel_digest_ignores_zip_timestamps_and_compression_but_not_contents(tmp_path: Path) -> None:
+    def build(path: Path, body: bytes, compression: int, stamp: tuple) -> Path:
+        with zipfile.ZipFile(path, "w", compression) as z:
+            for name, data in (("nexus/a.py", body), ("conexus-8.8.0.dist-info/METADATA", b"Name: conexus\n")):
+                z.writestr(zipfile.ZipInfo(name, stamp), data)
+        return path
+
+    one = build(tmp_path / "one.whl", b"print(1)\n", zipfile.ZIP_STORED, (2020, 2, 2, 0, 0, 0))
+    two = build(tmp_path / "two.whl", b"print(1)\n", zipfile.ZIP_DEFLATED, (2026, 12, 14, 9, 8, 6))
+    three = build(tmp_path / "three.whl", b"print(2)\n", zipfile.ZIP_DEFLATED, (2020, 2, 2, 0, 0, 0))
+    assert one.read_bytes() != two.read_bytes()
+    assert mg.wheel_content_sha256(one) == mg.wheel_content_sha256(two)
+    assert mg.wheel_content_sha256(one) != mg.wheel_content_sha256(three)
+    assert mg.wheel_content_sha256(tmp_path / "missing.whl") is None
+
+
+def test_a_driver_run_on_a_wheel_records_the_wheel_digest_and_the_engine_pin(driver, tmp_path: Path) -> None:
+    wheel = tmp_path / "conexus-9.9.9-py3-none-any.whl"
+    with zipfile.ZipFile(wheel, "w") as z:
+        z.writestr("nexus/engine_version.py", "REQUIRED_ENGINE_VERSION: tuple[int, int, int] = (0, 1, 211)\n")
+    out = tmp_path / "p.json"
+    rc = driver.main(
+        ["--work", str(tmp_path / "w"), "--target-wheel", str(wheel), "--from-version", "7.99.0",
+         "--json-out", str(out), "--run-id", "RUN7"]
     )
-    assert cp.returncode == 0, cp.stdout + cp.stderr
-    runs = [ln for ln in cp.stdout.splitlines() if ln.startswith("DRY RUN: lab-remote")]
-    assert len(runs) == 2
-    hosts = [ln.split("--host ")[1].split()[0] for ln in runs]
-    assert hosts == ["chas!", "qwent!"], "one part per host, pinned with the ! form: a copy takes one run at a time"
-    assert all("-c lab-m" in ln and "tests/e2e/upgrade-rehearsal.sh" in ln for ln in runs)
-    outs = [ln.split("--json-out ")[1].split()[0] for ln in runs]
-    assert len(set(outs)) == 2
-    fetched = [ln.split("--fetch ")[1].split()[0] for ln in runs]
-    assert fetched == outs
-    starts = [ln.split("--from-version ")[1].split()[0] for ln in runs]
-    assert sorted(",".join(starts).split(",")) == sorted(STARTS)
-    assert any(ln.startswith("DRY RUN: ") and "upgrade_rehearsal_merge.py merge" in ln for ln in cp.stdout.splitlines())
+    part = json.loads(out.read_text())["part"]
+    assert rc == 2 and part["target_kind"] == "wheel" and part["engine_pin"] == "0.1.211"
+    assert part["wheel_content_sha256"] == mg.wheel_content_sha256(wheel) and part["run_id"] == "RUN7"

@@ -6,86 +6,126 @@
 # What it does, from a worktree (laptop side, nothing heavy runs here):
 #   1. `scripts/upgrade_rehearsal_merge.py plan` splits the starts the serial run would run for this
 #      candidate over the hosts, balanced by time (7.76.0, the longest, shares its host with one start);
-#   2. one background `lab-remote --host <h>! -c lab-m --fetch <file> -- tests/e2e/upgrade-rehearsal.sh
-#      --from-version <starts> --json-out <file>` per host, in parallel;
-#   3. when every part has ended, `upgrade_rehearsal_merge.py merge` over the fetched verdicts prints each
-#      start's step table and the usual "UPGRADE REHEARSAL GATE: <word> ..." last line, and this script
-#      exits with its code (0 PASSED, 1 FAILED, 2 NOT RUN or NOT THE RELEASE GATE).
+#   2. one background `lab-remote --host <h>! -c <class> --fetch <file> -- tests/e2e/upgrade-rehearsal.sh
+#      --from-version <starts> --json-out <file> --run-id <id>` per host, in parallel; each part's output
+#      goes to part-N.out and, when it ends, its lab-remote exit code to part-N.rc;
+#   3. when every part has ended, `upgrade_rehearsal_merge.py merge` over the fetched verdicts, the exit
+#      codes and the last gate lines prints each start's step table and the usual "UPGRADE REHEARSAL GATE:
+#      <word> ..." last line, and this script exits with its code (0 PASSED, 1 FAILED, 2 NOT RUN or NOT THE
+#      RELEASE GATE). A part counts as clean only with exit 2 and a last line of NOT THE RELEASE GATE; exit 1
+#      or a FAILED line (a surviving postmaster, a failed wheel build) fails the gate whatever its verdict
+#      file says. Exit 98, 137, 255 (an ssh drop or a failed fetch) or no verdict is NOT RUN.
 #
-# One part per host, because lab-remote keeps one copy of a worktree per host and takes one run at a
-# time per copy (exit 98 on a second run on the same host). Two parts on one host would need two
-# worktrees; this script does not do that. The host is pinned with `--host chas!`, `--host qwent!`: the
-# `!` form holds the pin where a plain `--host chas` may be redirected to another host (labrun PR #277),
-# which would put both parts on one host. Both are lab-m (8c/16G), the class
-# the serial gate runs in; qwent has lab-m.
+# One part per host, because lab-remote keeps one copy of a worktree per host and takes one run at a time
+# per copy (exit 98 on a second run on the same host). Two parts on one host would need two worktrees;
+# this script does not do that. The host is pinned with the `!` form (`--host chas!`): a plain `--host chas`
+# may be redirected to another host (labrun PR #277), which would put both parts on one host.
 #
 # Usage: tests/e2e/upgrade-rehearsal-parallel.sh [options] [-- driver flags for every part]
-#   --hosts chas,qwent     one part per host (default chas,qwent)
-#   --class lab-m          lab-remote class of each part
+#   --hosts chas,qwent     one part per host (default chas,qwent); names only, no `!`, no repeats
+#   --class lab-m          lab-remote class of every part, or per host: --class chas=lab-m,qwent=lab-4c8g
+#                          (default lab-m; qwent runs lab-4c8g or smaller while develop CI has shards queued,
+#                          AGENTS.md rule 12; that class has no reading for this gate yet)
 #   --wait MIN             lab-remote --wait: wait for a host's copy to be free (exit 98 otherwise)
-#   --out DIR              verdicts, logs and the merged verdict (default output/upgrade-rehearsal-parallel/<tree>-<time>, inside the worktree, git-ignored)
-#   --candidate X.Y.Z, --published-versions CSV    for `plan`: the candidate (default this tree's pyproject version) and an offline PyPI listing
+#   --out DIR              verdicts, outputs and the merged verdict (default
+#                          output/upgrade-rehearsal-parallel/<tree>-<time>, inside the worktree, git-ignored);
+#                          a directory that already exists is refused
+#   --candidate X.Y.Z, --published-versions CSV    for `plan`: the candidate (default this tree's pyproject
+#                          version) and an offline PyPI listing
 #   --dry-run              print the lab-remote and merge commands and run nothing
 # A driver flag after `--` (--engine-jar, a ceiling, ...) is a non-default option: the merge ends NOT THE RELEASE GATE.
 # Do not use lab-remote's --no-git: a part records the tree sha it ran from, and a copy without git has none.
+# $OUT/commands.txt holds each part's command and the merge command: a dead part is rerun by its line there
+# (output to part-N.out, its exit code to part-N.rc) and the merge line run again.
 # Run it in the background with its output in a file; it prints each part's own gate line as it ends.
+# shellcheck disable=SC2329  # stop_parts and interrupted are called through the trap
 set -euo pipefail
 
-# shellcheck source=lib/python.sh disable=SC1091
-source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/python.sh"
-e2e_python_resolve 11 || {
-    echo "UPGRADE REHEARSAL GATE: NOT RUN: no usable Python for the harness (see the message above)"
+die() {
+    echo "UPGRADE REHEARSAL GATE: NOT RUN: $*"
     exit 2
 }
 
+# shellcheck source=lib/python.sh disable=SC1091
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/python.sh"
+e2e_python_resolve 11 || die "no usable Python for the harness (see the message above)"
+
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 HOSTS="chas,qwent"
-CLASS="lab-m"
+CLASS_SPEC="lab-m"
 WAIT=""
 OUT=""
 DRY=0
 PLAN_ARGS=()
 EXTRA=()
+value() { # value <argument count> <option>: the option needs a value
+    [ "$1" -ge 2 ] || die "$2 needs a value (see --help)"
+}
 while [ $# -gt 0 ]; do
     case "$1" in
-        --hosts) HOSTS="$2"; shift 2 ;;
-        --class) CLASS="$2"; shift 2 ;;
-        --wait) WAIT="$2"; shift 2 ;;
-        --out) OUT="$2"; shift 2 ;;
-        --candidate) PLAN_ARGS+=(--candidate "$2"); shift 2 ;;
-        --published-versions) PLAN_ARGS+=(--published-versions "$2"); shift 2 ;;
+        --hosts) value $# "$1"; HOSTS="$2"; shift 2 ;;
+        --class) value $# "$1"; CLASS_SPEC="$2"; shift 2 ;;
+        --wait) value $# "$1"; WAIT="$2"; shift 2 ;;
+        --out) value $# "$1"; OUT="$2"; shift 2 ;;
+        --candidate) value $# "$1"; PLAN_ARGS+=(--candidate "$2"); shift 2 ;;
+        --published-versions) value $# "$1"; PLAN_ARGS+=(--published-versions "$2"); shift 2 ;;
         --dry-run) DRY=1; shift ;;
         -h|--help)
             sed -n '2,/^set -euo/p' "${BASH_SOURCE[0]}" | sed '$d' | sed 's/^# \{0,1\}//'
             exit 0
             ;;
         --) shift; EXTRA=("$@"); break ;;
-        *) echo "UPGRADE REHEARSAL GATE: NOT RUN: unknown option $1 (see --help)"; exit 2 ;;
+        *) die "unknown option $1 (see --help)" ;;
     esac
 done
 
+# --hosts: at least one name, none empty, none carrying the pin, none twice
+case "$HOSTS" in ""|,*|*,|*,,*) die "--hosts '$HOSTS' has an empty host name" ;; esac
 IFS=',' read -r -a HOST_LIST <<<"$HOSTS"
+SEEN=","
+for h in "${HOST_LIST[@]}"; do
+    case "$h" in
+        *'!'*) die "--hosts '$h': the script adds the ! pin itself" ;;
+        *[!A-Za-z0-9._-]*) die "--hosts '$h' is not a host name" ;;
+    esac
+    case "$SEEN" in *",$h,"*) die "--hosts names $h twice: one part per host" ;; esac
+    SEEN="$SEEN$h,"
+done
+
+# --class: one class for every part, or host=class entries (a host not named runs lab-m)
+class_for() {
+    local item plain=""
+    local -a items
+    IFS=',' read -r -a items <<<"$CLASS_SPEC"
+    for item in "${items[@]}"; do
+        case "$item" in
+            "$1"=*) echo "${item#*=}"; return ;;
+            *=*) ;;
+            *) plain="$item" ;;
+        esac
+    done
+    echo "${plain:-lab-m}"
+}
+case "$CLASS_SPEC" in ""|,*|*,|*,,*|*=|*=,*) die "--class '$CLASS_SPEC' has an empty class" ;; esac
+
 MERGE="$REPO_ROOT/scripts/upgrade_rehearsal_merge.py"
 PLAN_OUT="$("$E2E_PYTHON" "$MERGE" plan --parts "${#HOST_LIST[@]}" "${PLAN_ARGS[@]+"${PLAN_ARGS[@]}"}")" || {
-    echo "UPGRADE REHEARSAL GATE: NOT RUN: the start plan could not be made (see the message above)"
-    exit 2
+    die "the start plan could not be made (see the message above)"
 }
 PLAN=()
 while IFS= read -r line; do
     [ -n "$line" ] && PLAN+=("$line")
 done <<<"$PLAN_OUT"
-if [ "${#PLAN[@]}" -eq 0 ]; then
-    echo "UPGRADE REHEARSAL GATE: NOT RUN: the start plan is empty"
-    exit 2
-fi
+[ "${#PLAN[@]}" -gt 0 ] || die "the start plan is empty"
+ALL_STARTS="$(IFS=','; echo "${PLAN[*]}")"
 
 STAMP="$(git -C "$REPO_ROOT" rev-parse --short=12 HEAD 2>/dev/null || echo nogit)-$(date +%Y%m%d-%H%M%S)"
+RUN_ID="$STAMP-$$"
 OUT="${OUT:-output/upgrade-rehearsal-parallel/$STAMP}"
-case "$OUT" in /*|*..*) echo "UPGRADE REHEARSAL GATE: NOT RUN: --out must be a path inside the worktree"; exit 2 ;; esac
+case "$OUT" in /*|*..*) die "--out must be a path inside the worktree" ;; esac
 
 cd "$REPO_ROOT" || exit 1
-mkdir -p "$OUT"
-rm -f "$OUT"/part-*.json "$OUT"/part-*.out "$OUT"/merged.json
+[ ! -e "$OUT" ] || die "--out $OUT already exists: a stale part file must not reach the merge; name a new directory"
 
 PARTS_N="${#PLAN[@]}"
 FILES=()
@@ -94,12 +134,13 @@ for i in "${!PLAN[@]}"; do
 done
 part_cmd() { # part index -> CMD (an array)
     local i=$1
-    CMD=(lab-remote --host "${HOST_LIST[$i]}!" -c "$CLASS")
+    CMD=(lab-remote --host "${HOST_LIST[$i]}!" -c "$(class_for "${HOST_LIST[$i]}")")
     [ -n "$WAIT" ] && CMD+=(--wait "$WAIT")
-    CMD+=(--fetch "${FILES[$i]}" -- tests/e2e/upgrade-rehearsal.sh --from-version "${PLAN[$i]}" --json-out "${FILES[$i]}")
+    CMD+=(--fetch "${FILES[$i]}" -- tests/e2e/upgrade-rehearsal.sh --from-version "${PLAN[$i]}" --json-out "${FILES[$i]}" --run-id "$RUN_ID")
     CMD+=("${EXTRA[@]+"${EXTRA[@]}"}")
 }
-MERGE_CMD=("$E2E_PYTHON" "$MERGE" merge --json-out "$OUT/merged.json" "${FILES[@]}")
+MERGE_CMD=("$E2E_PYTHON" "$MERGE" merge --run-id "$RUN_ID" --expect-starts "$ALL_STARTS" --json-out "$OUT/merged.json" "${FILES[@]}")
+
 if [ "$DRY" = 1 ]; then
     for i in "${!PLAN[@]}"; do
         part_cmd "$i"
@@ -109,19 +150,34 @@ if [ "$DRY" = 1 ]; then
     exit 0
 fi
 
+mkdir -p "$(dirname "$OUT")"
+mkdir "$OUT"
+{
+    for i in "${!PLAN[@]}"; do
+        part_cmd "$i"
+        echo "part $((i + 1)): ${CMD[*]} > ${FILES[$i]%.json}.out 2>&1; echo \$? > ${FILES[$i]%.json}.rc"
+    done
+    echo "merge: ${MERGE_CMD[*]}"
+} >"$OUT/commands.txt"
+
 PIDS=()
-cleanup() {
+stop_parts() {
     local pid
     for pid in "${PIDS[@]+"${PIDS[@]}"}"; do
         kill -TERM "$pid" 2>/dev/null || true
     done
 }
-trap 'cleanup; exit 130' INT TERM HUP
+interrupted() {
+    stop_parts
+    echo "UPGRADE REHEARSAL GATE: NOT RUN: interrupted"
+    exit 2
+}
+trap interrupted INT TERM HUP
 
-echo "upgrade rehearsal (parallel): tree $STAMP, $PARTS_N parts, output in $OUT"
+echo "upgrade rehearsal (parallel): run $RUN_ID, $PARTS_N parts, output in $OUT"
 for i in "${!PLAN[@]}"; do
     n=$((i + 1))
-    echo "part $n on ${HOST_LIST[$i]}: ${PLAN[$i]}"
+    echo "part $n on ${HOST_LIST[$i]} ($(class_for "${HOST_LIST[$i]}")): ${PLAN[$i]}"
     part_cmd "$i"
     "${CMD[@]}" >"$OUT/part-$n.out" 2>&1 &
     PIDS+=("$!")
@@ -131,6 +187,7 @@ for i in "${!PIDS[@]}"; do
     n=$((i + 1))
     rc=0
     wait "${PIDS[$i]}" || rc=$?
+    echo "$rc" >"$OUT/part-$n.rc"
     echo "part $n (${HOST_LIST[$i]}) ended, lab-remote exit $rc: $(grep -E '^UPGRADE REHEARSAL GATE:' "$OUT/part-$n.out" | tail -n1 || true)"
     if [ ! -f "${FILES[$i]}" ]; then
         echo "part $n left no verdict file; the end of its output:"

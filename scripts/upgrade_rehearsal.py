@@ -137,28 +137,9 @@ from pathlib import Path
 
 
 
-def _load_seed_cache():
-    """The seed cache module beside this script (``scripts/upgrade_rehearsal_seed_cache.py``): loaded by
-    path, because this script is run, and imported by tests, without ``scripts/`` on ``sys.path``."""
-    name = "upgrade_rehearsal_seed_cache"
-    if name in sys.modules:
-        return sys.modules[name]
-    spec = importlib.util.spec_from_file_location(
-        name, Path(__file__).resolve().with_name(f"{name}.py")
-    )
-    assert spec is not None and spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[name] = module
-    spec.loader.exec_module(module)
-    return module
-
-
-seed_cache = _load_seed_cache()
-
-
-def _load_merge():
-    """The parallel gate's merge module beside this script (``scripts/upgrade_rehearsal_merge.py``)."""
-    name = "upgrade_rehearsal_merge"
+def _load_sibling(name: str):
+    """A module beside this script (``scripts/<name>.py``), loaded by path: this script is run, and
+    imported by tests, without ``scripts/`` on ``sys.path``."""
     if name in sys.modules:
         return sys.modules[name]
     spec = importlib.util.spec_from_file_location(name, Path(__file__).resolve().with_name(f"{name}.py"))
@@ -168,6 +149,8 @@ def _load_merge():
     spec.loader.exec_module(module)
     return module
 
+
+seed_cache = _load_sibling("upgrade_rehearsal_seed_cache")
 
 # --- named limits, from the 2026-11-10 real-store runs (slowest measured in brackets) ---------
 DEFAULT_SILENCE_LIMIT_S: float = (
@@ -3240,6 +3223,12 @@ def _build_parser() -> argparse.ArgumentParser:
         "its verdict; changes nothing that is judged, so it is not a non-default setting",
     )
     ap.add_argument(
+        "--run-id",
+        default=None,
+        help="the id the parallel script gives every part of one run; recorded in the verdict, "
+        "and the merge refuses parts of different runs (changes nothing that is judged)",
+    )
+    ap.add_argument(
         "--json-out",
         type=Path,
         help="combined verdict file (default WORK/verdict.json)",
@@ -3252,7 +3241,7 @@ def _build_parser() -> argparse.ArgumentParser:
 _NEUTRAL_DESTS = frozenset(
     {"work", "target_wheel", "target_release", "json_out", "keep_work", "help",
      # --expect-engine only adds a refusal and a check; it relaxes nothing
-     "expect_engine"}
+     "expect_engine", "run_id"}
 )
 
 
@@ -3328,19 +3317,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         say(f"{GATE_MARK} NOT RUN: {exc}", err=True)
         return EXIT_NOT_RUN
 
-    # What the parallel gate's merge compares across parts (upgrade_rehearsal_merge.py); taken before
-    # anything runs, from the tree this run was started on.
-    try:
-        serial_starts: list[str] | None = resolve_from_versions("both", published, candidate=candidate)
-    except RehearsalError:
-        serial_starts = None
-    part = _load_merge().part_record(
-        repo,
-        candidate=candidate,
-        target_kind="wheel" if args.target_wheel is not None else "release",
-        engine_pin=expected_engine,
-        expected_starts=serial_starts,
-        starts=versions,
+    # what the parallel gate's merge compares across parts (upgrade_rehearsal_merge.py)
+    part = _load_sibling("upgrade_rehearsal_merge").part_record(
+        repo, args, candidate=candidate, engine_pin=expected_engine, published=published, versions=versions
     )
     flags = non_default_flags(ap, args)
     if engine_jar and "--engine-jar" not in flags:

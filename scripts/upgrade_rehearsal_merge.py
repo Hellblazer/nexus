@@ -4,27 +4,37 @@
 
 Sam's ruling of 2026-12-14: the gate may be per-start runs on different hosts whose verdicts a merge
 step combines, under the same requirements as the serial run. A *part* is an ordinary
-``tests/e2e/upgrade-rehearsal.sh --from-version A,B --json-out part.json`` run: it is not the gate by
-itself (``--from-version`` is a non-default option, so it ends NOT THE RELEASE GATE, exit 2), and its
-verdict file carries a ``part`` record (tree sha, uncommitted-change digest, candidate, engine pin, the
-starts it ran, the starts the serial run would run, the host) next to ``non_default_flags``.
+``tests/e2e/upgrade-rehearsal.sh --from-version A,B --json-out part.json --run-id ID`` run: it is not the
+gate by itself (``--from-version`` is a non-default option, so it ends NOT THE RELEASE GATE, exit 2), and
+its verdict file carries a ``part`` record (tree sha, uncommitted-change digest, candidate, wheel content
+digest, engine pin, run id, the starts it ran, the starts the serial run would run, the host) next to
+``non_default_flags``. Beside ``part-N.json`` the parallel script leaves ``part-N.out`` (the part's whole
+output) and ``part-N.rc`` (its lab-remote exit code): the wrapper's own verdict, which the merge reads,
+because the serial wrapper fails a run (a surviving postmaster, a failed wheel build, a driver with no gate
+line) that its verdict.json does not show.
 
     upgrade_rehearsal_merge.py plan --parts 2 [--candidate X.Y.Z] [--published-versions CSV]
-    upgrade_rehearsal_merge.py merge [--json-out FILE] part-1.json part-2.json ...
+    upgrade_rehearsal_merge.py merge [--run-id ID] [--expect-starts CSV] [--json-out FILE] part-1.json ...
 
 ``plan`` prints one comma list per part for ``--from-version``. ``merge`` prints every start's step
 table and the usual ``UPGRADE REHEARSAL GATE: <word> ...`` last line, and exits with its code. PASSED,
-exit 0, only when all four hold:
+exit 0, only when all of these hold:
 
-* every start the serial run would run for this candidate is present exactly once;
-* every part has the same tree sha (and the same uncommitted changes), candidate and engine pin;
+* every part ended with lab-remote exit exactly 2 and a last gate line of NOT THE RELEASE GATE (a clean
+  part: its starts passed under ``--from-version`` alone);
+* every start the serial run would run for this candidate is present exactly once (and, with
+  ``--expect-starts``, that list is the one the caller planned);
+* every part has the same tree sha, uncommitted changes, candidate, wheel content digest, engine pin and
+  run id (and ``--run-id``, when given, is that run id);
 * no part used a non-default option other than ``--from-version`` (the same rule as the serial run);
-* every start PASSED.
+* every start's state is PASSED.
 
-A FAILED start is FAILED (exit 1) whatever else is wrong. A missing, duplicated or unexpected start, a
-part that did not arrive, a mismatch, or a part from a driver that records no ``part`` is NOT RUN (exit
-2): nothing about the candidate was judged on the combination, rerun the part. A non-default option on a
-part whose starts all passed is NOT THE RELEASE GATE (exit 2), as in the serial run.
+FAILED (exit 1): a start FAILED, or a part ended with exit 1 or a FAILED gate line, whatever its
+verdict.json says (exit 1 with no verdict is FAILED). NOT RUN (exit 2): a missing, duplicated, unexpected
+or unknown-state start, a pending ceiling, a part that left no exit code or no verdict (exit 98, 137, an
+ssh drop 255, a failed fetch), a mismatch: nothing about the candidate was judged on the combination,
+rerun the part. A non-default option on parts that otherwise pass is NOT THE RELEASE GATE (exit 2), as in
+the serial run. The last line and the exit code always name the same word.
 """
 
 from __future__ import annotations
@@ -34,10 +44,12 @@ import dataclasses
 import hashlib
 import importlib.util
 import json
+import re
 import socket
 import subprocess
 import sys
 import tomllib
+import zipfile
 from collections.abc import Callable, Sequence
 from pathlib import Path
 
@@ -46,12 +58,20 @@ _DRIVER_NAME = "upgrade_rehearsal"
 SPLIT_FLAGS: frozenset[str] = frozenset({"--from-version"})
 #: What every part must agree on, with the words the NOT RUN line uses for it.
 _AGREE: tuple[tuple[str, str], ...] = (
+    ("run_id", "run id"),
     ("tree_sha", "tree sha"),
     ("tree_diff", "uncommitted changes (digest of git diff HEAD)"),
     ("candidate", "candidate version"),
     ("target_kind", "candidate kind (built wheel or published release)"),
+    ("wheel_content_sha256", "wheel contents (sha256 over the files in the wheel)"),
     ("engine_pin", "engine pin"),
     ("expected_starts", "list of starts the serial run would run"),
+)
+#: A part is clean only with this wrapper exit and this last gate word: the starts passed under
+#: ``--from-version`` alone, so the wrapper called the run not the gate.
+CLEAN_RC, CLEAN_WORD = 2, "NOT THE RELEASE GATE"
+_GATE_LINE = re.compile(
+    r"^UPGRADE REHEARSAL GATE: (PASSED|FAILED|NOT RUN|NOT THE RELEASE GATE)\b.*$", re.M
 )
 #: Relative cost of a start, for splitting them over hosts: the 7.76.0 start prepares five large
 #: collections and waits for every pci_ build, about twice the others (release skill, Step 6e).
@@ -99,25 +119,48 @@ def git_identity(repo: Path) -> tuple[str | None, str | None]:
     return sha.strip(), hashlib.sha256(diff.encode()).hexdigest() if diff else ""
 
 
+def wheel_content_sha256(wheel: Path) -> str | None:
+    """sha256 over the names and contents of the files in the wheel, in name order. Two builds of one
+    tree on two hosts differ in zip timestamps and compression, so the bytes of the wheel itself are
+    not compared; None when the wheel cannot be read."""
+    try:
+        with zipfile.ZipFile(wheel) as z:
+            h = hashlib.sha256()
+            for name in sorted(z.namelist()):
+                h.update(name.encode() + b"\0" + hashlib.sha256(z.read(name)).digest())
+            return h.hexdigest()
+    except (OSError, zipfile.BadZipFile):
+        return None
+
+
 def part_record(
     repo: Path,
+    args: argparse.Namespace,
     *,
     candidate: str,
-    target_kind: str,
     engine_pin: str | None,
-    expected_starts: Sequence[str] | None,
-    starts: Sequence[str],
+    published: Sequence[str],
+    versions: Sequence[str],
 ) -> dict:
-    """The ``part`` key of a verdict file: what ``merge`` compares across parts."""
+    """The ``part`` key of a verdict file: what ``merge`` compares across parts. ``args`` is the driver's
+    parsed command line (``target_wheel``, ``run_id``); ``versions`` the starts this run ran."""
+    drv = _driver()
     sha, diff = git_identity(repo)
+    try:
+        serial: list[str] | None = drv.resolve_from_versions("both", published, candidate=candidate)
+    except drv.RehearsalError:
+        serial = None
+    wheel = args.target_wheel
     return {
+        "run_id": args.run_id,
         "tree_sha": sha,
         "tree_diff": diff,
         "candidate": candidate,
-        "target_kind": target_kind,
+        "target_kind": "wheel" if wheel is not None else "release",
+        "wheel_content_sha256": wheel_content_sha256(wheel.resolve()) if wheel is not None else None,
         "engine_pin": engine_pin,
-        "expected_starts": None if expected_starts is None else list(expected_starts),
-        "starts": list(starts),
+        "expected_starts": serial,
+        "starts": list(versions),
         "host": socket.gethostname().split(".")[0],
     }
 
@@ -147,6 +190,55 @@ def partition(
     return [sorted(p, key=order.__getitem__) for p in got]
 
 
+# --- the wrapper's own outcome for a part ----------------------------------------------------------
+
+
+@dataclasses.dataclass
+class Outcome:
+    rc: int | None
+    line: str | None  # the last "UPGRADE REHEARSAL GATE:" line of the part's output
+
+    @property
+    def word(self) -> str | None:
+        m = _GATE_LINE.match(self.line or "")
+        return m.group(1) if m else None
+
+
+def read_outcome(verdict: Path) -> Outcome:
+    """``part-N.rc`` (the lab-remote exit code) and the last gate line of ``part-N.out``, beside
+    ``part-N.json``. Either may be absent."""
+    rc: int | None = None
+    try:
+        rc = int(verdict.with_suffix(".rc").read_text().strip())
+    except (OSError, ValueError):
+        pass
+    line: str | None = None
+    try:
+        text = verdict.with_suffix(".out").read_text(errors="replace")
+        lines = [m.group(0) for m in _GATE_LINE.finditer(text)]
+        line = lines[-1] if lines else None
+    except OSError:
+        pass
+    return Outcome(rc, line)
+
+
+def classify(outcome: Outcome, label: str) -> tuple[str, str]:
+    """("clean" | "failed" | "notrun", why). FAILED is the wrapper's own: exit 1 or a FAILED line fails the
+    part whatever its verdict file says, a verdict or not. Anything that is not exit 2 with a
+    NOT THE RELEASE GATE line is not a judgement of the candidate (98, 137, 255, a failed fetch)."""
+    said = outcome.line or "no gate line"
+    if outcome.rc == 1 or outcome.word == "FAILED":
+        return "failed", f"{label} ended with exit {outcome.rc}: {said}"
+    if outcome.rc is None:
+        return "notrun", f"{label}: no exit code recorded ({Path(label).with_suffix('.rc').name})"
+    if outcome.rc == CLEAN_RC and outcome.word == CLEAN_WORD:
+        return "clean", said
+    return "notrun", (
+        f"{label} ended with exit {outcome.rc}, last gate line: {said} "
+        "(an infrastructure outcome, not a judgement: rerun the part)"
+    )
+
+
 # --- the merge -----------------------------------------------------------------------------------
 
 
@@ -164,7 +256,7 @@ def _short(value: object) -> str:
 
 def _load_part(path: Path) -> tuple[dict | None, str | None]:
     if not path.is_file():
-        return None, f"{path.name}: no verdict file (that part's run ended without one: rerun it)"
+        return None, f"{path.name}: no verdict file"
     try:
         data = json.loads(path.read_text())
     except (OSError, ValueError) as exc:
@@ -179,41 +271,78 @@ def _load_part(path: Path) -> tuple[dict | None, str | None]:
     return data, None
 
 
-def merge(paths: Sequence[Path]) -> Merged:
+def merge(
+    paths: Sequence[Path],
+    *,
+    run_id: str | None = None,
+    expect_starts: Sequence[str] | None = None,
+) -> Merged:
     """Combine the verdict files of the parts into one gate answer."""
     drv = _driver()
-    problems: list[str] = []
-    parts: list[tuple[str, dict]] = []
-    for path in paths:
-        data, problem = _load_part(Path(path))
-        if problem:
-            problems.append(problem)
-        elif data is not None:
-            parts.append((Path(path).name, data))
+    problems: list[str] = []  # NOT RUN reasons
+    failures: list[str] = []  # FAILED reasons that are not a start's own
+    parts: list[tuple[str, dict, Outcome]] = []
+    summary: list[dict] = []
+    for path in map(Path, paths):
+        outcome = read_outcome(path)
+        kind, why = classify(outcome, path.name)
+        data, problem = _load_part(path)
+        entry = {"part": path.name, "rc": outcome.rc, "outcome": kind, "gate_line": outcome.line}
+        summary.append(entry)
+        if kind == "failed":
+            failures.append(why)
+        elif kind == "notrun":
+            problems.append(why)
+        if data is None:
+            if kind == "clean":  # the part ended well and its verdict never arrived: a failed fetch
+                problems.append(f"{problem} (the part ended cleanly: its fetch failed)")
+            continue
+        entry.update(
+            host=data["part"].get("host"),
+            starts=data["part"].get("starts"),
+            wheel_content_sha256=data["part"].get("wheel_content_sha256"),
+        )
+        parts.append((path.name, data, outcome))
 
     # what the parts must agree on
     seen: dict[str, dict[str, list[str]]] = {key: {} for key, _ in _AGREE}
-    for label, data in parts:
+    for label, data, _ in parts:
         for key, _ in _AGREE:
             seen[key].setdefault(json.dumps(data["part"].get(key)), []).append(label)
     for key, words in _AGREE:
         values = seen[key]
-        if key in ("tree_sha", "candidate") and "null" in values:
+        # the identity of the run and of the tree is always needed; the wheel and engine pin are for a built wheel
+        needed = key in ("run_id", "tree_sha", "candidate") or (
+            key in ("wheel_content_sha256", "engine_pin")
+            and any(d["part"].get("target_kind") == "wheel" for _, d, _ in parts)
+        )
+        if needed and "null" in values:
             problems.append(f"{', '.join(values['null'])}: no {words} recorded")
         if len(values) > 1:
             shown = "; ".join(f"{_short(json.loads(v))} in {', '.join(who)}" for v, who in values.items())
             problems.append(f"the parts differ in {words}: {shown}")
+    if run_id is not None:
+        for label, data, _ in parts:
+            if data["part"].get("run_id") != run_id:
+                problems.append(
+                    f"{label} belongs to run {_short(data['part'].get('run_id'))}, not {_short(run_id)} (a stale file)"
+                )
 
     # which starts, each exactly once
     expected: list[str] = []
-    for _, data in parts:
+    for _, data, _ in parts:
         if isinstance(data["part"].get("expected_starts"), list):
             expected = data["part"]["expected_starts"]
             break
     if parts and not expected:
         problems.append("no part recorded the starts the serial run would run for this candidate")
+    if expect_starts is not None and sorted(expect_starts) != sorted(expected):
+        problems.append(
+            f"the starts planned ({', '.join(expect_starts)}) are not the starts the parts say the serial "
+            f"run would run ({', '.join(expected) or 'none'})"
+        )
     runs: dict[str, list[tuple[str, dict]]] = {}
-    for label, data in parts:
+    for label, data, _ in parts:
         for run in data["runs"]:
             runs.setdefault(str(run.get("from_version")), []).append((label, run))
     missing = [s for s in expected if s not in runs]
@@ -224,19 +353,30 @@ def merge(paths: Sequence[Path]) -> Merged:
             problems.append(f"start {start} ran twice ({', '.join(label for label, _ in found)})")
         if expected and start not in expected:
             problems.append(f"start {start} is not a start of this candidate's gate ({', '.join(expected)})")
+    every = [r for s in expected for _, r in runs.get(s, [])]
+    every += [r for s, found in runs.items() if s not in expected for _, r in found]
+    for r in every:
+        if r.get("state") not in ("PASSED", "FAILED", "PENDING"):
+            problems.append(f"start {r.get('from_version')} has state {r.get('state')!r}, not PASSED")
 
     ordered: list[dict] = [runs[s][0][1] for s in expected if s in runs]
     ordered += [found[0][1] for s, found in runs.items() if s not in expected]
     flags: list[str] = []
-    for _, data in parts:
+    for _, data, _ in parts:
         for flag in data.get("non_default_flags") or []:
             if flag not in SPLIT_FLAGS and flag not in flags:
                 flags.append(flag)
-    failed = any(r.get("state") == "FAILED" for found in runs.values() for _, r in found)
+    run_failed = any(r.get("state") == "FAILED" for r in every)
 
-    if failed:
-        # a candidate that failed is FAILED whatever else is wrong with the combination
-        line = drv.gate_result(ordered, flags)[1]
+    if run_failed or failures:
+        # a candidate that failed is FAILED whatever else is wrong with the combination; the line is built
+        # from every run (a duplicate's failed copy too) and from the parts the wrapper failed
+        if run_failed:
+            line = drv.gate_result(every, flags)[1]
+            if failures:
+                line += f"; {'; '.join(failures)}"
+        else:
+            line = f"{drv.GATE_MARK} FAILED: {'; '.join(failures)}"
         if problems:
             line += f" (merge: {'; '.join(problems)})"
         word, code = "FAILED", drv.EXIT_FAILED
@@ -245,6 +385,9 @@ def merge(paths: Sequence[Path]) -> Merged:
         line = f"{drv.GATE_MARK} NOT RUN: the parts do not make one gate run: {'; '.join(problems)}"
     else:
         word, line, code = drv.gate_result(ordered, flags)
+    if word == "PASSED" and any(r.get("state") != "PASSED" for r in every):  # cannot happen; never print it
+        word, code = "FAILED", drv.EXIT_FAILED
+        line = f"{drv.GATE_MARK} FAILED: a start that did not pass reached the PASSED line"
 
     lines: list[str] = []
     for run in ordered:
@@ -252,11 +395,10 @@ def merge(paths: Sequence[Path]) -> Merged:
         lines.append("")
     lines.append("== combined ==")
     lines.extend(drv.verdict_line(r) for r in ordered)
-    for label, data in parts:
-        p = data["part"]
+    for e in summary:
         lines.append(
-            f"part {label}: host {p.get('host')}, tree {_short(p.get('tree_sha'))}, "
-            f"starts {', '.join(p.get('starts') or []) or 'none'}"
+            f"part {e['part']}: host {e.get('host')}, lab-remote exit {e['rc']} ({e['outcome']}), "
+            f"starts {', '.join(e.get('starts') or []) or 'none'}, wheel {_short(e.get('wheel_content_sha256'))}"
         )
     lines.append(line)
     first = parts[0][1]["part"] if parts else {}
@@ -267,8 +409,9 @@ def merge(paths: Sequence[Path]) -> Merged:
         "non_default_flags": flags,
         "runs": ordered,
         "parallel": {
-            "parts": [label for label, _ in parts],
-            "problems": problems,
+            "parts": summary,
+            "problems": problems + failures,
+            "run_id": first.get("run_id"),
             "tree_sha": first.get("tree_sha"),
             "tree_diff": first.get("tree_diff"),
             "candidate": first.get("candidate"),
@@ -305,7 +448,8 @@ def _plan(args: argparse.Namespace) -> int:
 
 
 def _merge(args: argparse.Namespace) -> int:
-    result = merge(args.verdicts)
+    expect = args.expect_starts.split(",") if args.expect_starts else None
+    result = merge(args.verdicts, run_id=args.run_id, expect_starts=expect)
     sys.stdout.write(result.text)
     if args.json_out:
         args.json_out.parent.mkdir(parents=True, exist_ok=True)
@@ -322,7 +466,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     plan.add_argument("--published-versions", help="comma-separated override for the PyPI listing (offline)")
     plan.set_defaults(run=_plan)
     mrg = sub.add_parser("merge", help="combine the parts' verdict files into the gate's answer")
-    mrg.add_argument("verdicts", nargs="+", type=Path, help="each part's --json-out file")
+    mrg.add_argument("verdicts", nargs="+", type=Path, help="each part's --json-out file (part-N.rc and part-N.out beside it)")
+    mrg.add_argument("--run-id", help="the run id every part was given; a part of another run is refused")
+    mrg.add_argument("--expect-starts", help="comma list of the starts planned; the parts must name the same list")
     mrg.add_argument("--json-out", type=Path, help="write the combined verdict here")
     mrg.set_defaults(run=_merge)
     args = ap.parse_args(argv)
