@@ -31,6 +31,12 @@ override-dependencies = [
     "opencv-python; sys_platform == 'never'",
 ]
 
+# nexus-880: same scikit-build bound as the root pyproject.toml (see there). The
+# bundle persists its uv.lock, and a relock against a lock that holds
+# opencv-python as an sdist only builds that sdist, which needs scikit-build <1.
+# Pinned to parity by tests/test_uv_build_constraint.py.
+build-constraint-dependencies = ["scikit-build<1"]
+
 # nexus-92gxf: the bundle is its own workspace root. Without this table uv walks
 # up from the bundle for a pyproject.toml whose [tool.uv.workspace] members match
 # it, and a match (~/pyproject.toml, or C:\pyproject.toml, which any local Windows
