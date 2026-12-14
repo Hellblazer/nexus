@@ -1,0 +1,3 @@
+### Fixed
+
+- **A chunk-family data move with a statement bound and an `on_complete` waits for a lock at most 900 ms, under PostgreSQL's 1 s `deadlock_timeout` (RDR-229 P4.1, nexus-p2m1x.35).** Only the two label-keyed drop moves had that cap; any other bounded move over the chunk family waited half its bound (2000 ms at a 4000 ms bound), so a `CREATE INDEX CONCURRENTLY` starting inside the wait could be chosen as the deadlock victim. The cap now covers every such move. A move with no statement bound keeps its 5 s wait, and a chunk-family move with no `on_complete` (the quarantine origin-id backfill) keeps half its bound. No move registered by a shipped changelog changes its wait.

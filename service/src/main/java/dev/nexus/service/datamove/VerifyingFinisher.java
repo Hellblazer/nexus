@@ -48,8 +48,8 @@ import java.util.function.Consumer;
  * The exception is a move that waits instead ({@link ChunkFamily#waitsForIndexBuilds}, the name-key drop): a build in flight defers
  * its completion, see {@link BuildWait}.
  * {@code on_complete} runs under {@code SET LOCAL lock_timeout} below the move's {@code statement_timeout_ms} on every
- * move, so a lock it cannot get fails fast with 55P03 and no reader queues behind it. A move that waits for builds gets a
- * {@code lock_timeout} that is also below {@link #DEADLOCK_TIMEOUT_MS}, see {@link #lockTimeoutMs(DataMove)}.
+ * move, so a lock it cannot get fails fast with 55P03 and no reader queues behind it. A move that waits for builds, and a bounded chunk-family move with
+ * an {@code on_complete}, gets a {@code lock_timeout} that is also below {@link #DEADLOCK_TIMEOUT_MS}, see {@link #lockTimeoutMs(DataMove)}.
  *
  * <p><b>A move with no statement bound</b> ({@link DataMove#unbounded}: a validation that blocks no writer, Sam 2026-11-23) does not run
  * {@code on_complete} in the transaction above. {@link #validateBeforeClaim} runs it first, in a transaction of its own under
@@ -102,10 +102,18 @@ final class VerifyingFinisher implements MoveFinisher {
         return Math.max(1, Math.min(LOCK_TIMEOUT_CEILING_MS, statementTimeoutMs / 2));
     }
 
-    /** {@link #lockTimeoutMs(int)} for {@code move}; a move that waits for builds is also held under {@link #WAITING_LOCK_TIMEOUT_CEILING_MS}. */
+    /**
+     * {@link #lockTimeoutMs(int)} for {@code move}, held under {@link #WAITING_LOCK_TIMEOUT_CEILING_MS} for a move that waits for builds and for every
+     * other bounded chunk-family move with an {@code on_complete} (nexus-p2m1x.35, M12): its DDL queues on the chunk leaves like the drop's, so a wait past
+     * {@code deadlock_timeout} could make a {@code CREATE INDEX CONCURRENTLY} the deadlock victim. Not capped: a move with no statement bound (Sam, T2
+     * {@code nexus/sam-ruling-validate-bounds-lock-wait-only-2026-11-23}: 5 s, see {@link DataMove#UNBOUNDED_LOCK_TIMEOUT_MS}) and a chunk-family move with
+     * no {@code on_complete}, which runs no DDL.
+     */
     static int lockTimeoutMs(DataMove move) {
         int ms = lockTimeoutMs(move.statementTimeoutMs());
-        return ChunkFamily.waitsForIndexBuilds(move) ? Math.min(ms, WAITING_LOCK_TIMEOUT_CEILING_MS) : ms;
+        boolean held = ChunkFamily.waitsForIndexBuilds(move)
+            || (ChunkFamily.touches(move) && !move.unbounded() && move.onComplete() != null);
+        return held ? Math.min(ms, WAITING_LOCK_TIMEOUT_CEILING_MS) : ms;
     }
 
     /** Test seam: runs after the second read of the row and before the completion transaction, where a pause can slip in. */

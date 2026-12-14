@@ -58,7 +58,7 @@ class NameKeyDropMoveDefinitionTest {
     }
 
     @Test
-    void theDropsLockWaitStaysUnderDeadlockTimeout_whateverTheStatementBound_andAnotherMovesDoesNotChange() {
+    void theDropsLockWaitStaysUnderDeadlockTimeout_whateverTheStatementBound_andSoDoesAnotherChunkFamilyMovesWithAnOnComplete() {
         DataMove drop = move();
         assertThat(VerifyingFinisher.lockTimeoutMs(drop)).as("1400 ms statement: half of it, 700 ms").isEqualTo(700);
         assertThat(VerifyingFinisher.lockTimeoutMs(drop)).isLessThan(VerifyingFinisher.DEADLOCK_TIMEOUT_MS);
@@ -72,7 +72,9 @@ class NameKeyDropMoveDefinitionTest {
         DataMove otherRaised = new DataMove("some-other-chunk-move", drop.template(), drop.drivingSchema(), drop.drivingTable(),
             drop.chunkSize(), drop.sleepMs(), 4000, drop.verification(), drop.onComplete(), null, null, null, 0, null, null,
             drop.verifyStatementTimeoutMs());
-        assertThat(VerifyingFinisher.lockTimeoutMs(otherRaised)).as("another move's lock_timeout is unchanged").isEqualTo(2000);
+        assertThat(ChunkFamily.touches(otherRaised)).as("non-vacuity: the other move is bounded chunk-family with an on_complete").isTrue();
+        assertThat(VerifyingFinisher.lockTimeoutMs(otherRaised)).as("another bounded chunk-family move's lock_timeout is held under deadlock_timeout too (M12)")
+            .isEqualTo(VerifyingFinisher.WAITING_LOCK_TIMEOUT_CEILING_MS);
     }
 
     @Test

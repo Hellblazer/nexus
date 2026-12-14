@@ -308,10 +308,10 @@ and never by prefix:
 - the retry of 2BP01 as "needs an operator" (`DataMoveFailureClassifier.operatorObject`): without it 2BP01 is a permanent failure and the move needs another superseding move;
 - finishing on an empty store with no worker libraries (`DataMoveWorker.EMPTY_STORE_FINISHABLE`).
 
-The engine release that registers the replacement must add its label to those three; a replacement registered by SQL alone runs without them. One consequence needs a decision
-before a SQL-only replacement at `statement_timeout_ms` 4000: a move outside `ChunkFamily.waitsForIndexBuilds` ends in-flight index builds at each attempt, and its completion lock wait is half the
-statement bound (2000 ms; a move that waits is held to 900 ms, `VerifyingFinisher.WAITING_LOCK_TIMEOUT_CEILING_MS`). 2000 ms is past PostgreSQL's 1 s `deadlock_timeout`, so a `CREATE INDEX CONCURRENTLY`
-that starts inside that wait can be chosen as the deadlock victim. The engine does not cap this for any other label (it is every chunk-family move's behaviour, not this move's), so
-prefer the engine-release route above, which gives the replacement the wait and the 900 ms cap. The stage-B gate is the exception:
+The engine release that registers the replacement must add its label to those three; a replacement registered by SQL alone runs without them. One consequence for a SQL-only replacement at `statement_timeout_ms` 4000: a move outside `ChunkFamily.waitsForIndexBuilds` ends in-flight index builds at each attempt, where the label-keyed
+move waits for them and defers. Its completion lock wait is held under PostgreSQL's 1 s `deadlock_timeout` all the same: a bounded chunk-family move with an `on_complete` gets 900 ms
+(`VerifyingFinisher.WAITING_LOCK_TIMEOUT_CEILING_MS`, `lockTimeoutMs(DataMove)`), so the move gives up (55P03) before the deadlock check could end a `CREATE INDEX CONCURRENTLY` that starts inside the wait, and the
+next attempt retries. An unbounded move keeps 5000 ms and a chunk-family move with no `on_complete` keeps half its bound, as before. The engine-release route above still gives the replacement the wait for builds, which a
+SQL-only replacement does not get, so prefer it. The stage-B gate is the exception:
 it is keyed on the move's text, so a replacement that carries this engine's `on_complete` is still gated, and a replacement whose text lacks the gate is not this move's text and is
 not covered by this runbook.
