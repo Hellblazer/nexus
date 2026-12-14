@@ -336,7 +336,7 @@ def _git_env(ctx: Ctx, call: P.GitCall) -> "str | None":
     return next((name + "=" for name in sorted(ctx.assigned) if name.upper().startswith("GIT_")), None)
 
 
-_ALIAS_DEPTH = 8  # aliases followed one into the next; a chain longer than this is read as leading to clone or init
+_ALIAS_DEPTH = 8  # aliases followed one into the next: a chain of 8 is read to its end, a 9th alias in it is read as leading to clone or init
 
 
 def _alias_leads_to_new_repo(call: P.GitCall) -> bool:
@@ -352,7 +352,7 @@ def _alias_leads_to_new_repo(call: P.GitCall) -> bool:
             defined.setdefault(key[6:].lower(), []).append(body)
 
     def leads(name: str, seen: frozenset[str], depth: int) -> bool:
-        if depth > _ALIAS_DEPTH:
+        if depth >= _ALIAS_DEPTH:
             return True
         for body in defined.get(name, ()):
             if "\\" in body:

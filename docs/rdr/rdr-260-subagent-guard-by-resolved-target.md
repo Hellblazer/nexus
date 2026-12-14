@@ -535,7 +535,11 @@ and `init` write the path they name, so they are judged by it:
   `--separate-git-dir`, `--template` or a `GIT_` variable it sets names the primary, when
   one of those cannot be read, or when an `init` lands in a linked worktree,
   whose git directory is the primary's. A clone's source is only read, so
-  naming the primary there passes. This is an exception to "everything
+  naming the primary there passes. `--template` denies when it names the
+  primary even though a template is only read: git accepts an abbreviation
+  (`--templ`), so its value cannot be told from a positional word, and a
+  template carries hooks that are copied into the new repository, so the
+  conservative reading is kept. This is an exception to "everything
   outside the primary is allowed" in the amendment above. Other verbs that
   can write a file into the primary through a flag (`--output`,
   `format-patch -o`, `worktree add <path in the primary>`) stay the accepted
@@ -546,16 +550,21 @@ and `init` write the path they name, so they are judged by it:
   the guard does not read it, though the same command aimed at the primary
   (`git -C <primary> $X`) denies. And a path inside an alias body: the guard
   does not read paths there, so `-c "alias.i=init <primary>/x" i` from
-  outside the primary passes, as does an alias read from the environment
-  (`--config-env`). The body is literal text on the command line, not a word
-  the shell fills in.
+  outside the primary passes. So does an alias read from somewhere other than
+  the command line: from the environment (`--config-env`, or
+  `GIT_CONFIG_COUNT`, `GIT_CONFIG_KEY_<n>` and `GIT_CONFIG_VALUE_<n>`), or
+  from a config file (`git config alias.i init`, then `git i <primary>/x`,
+  or an alias in `~/.gitconfig`). The body of a `-c` alias is literal text
+  on the command line, not a word the shell fills in.
 - An alias the command defines with `-c alias.<name>=<body>` is followed to
   the verb it runs, through other aliases the command defines (to 8 deep) and
   through quotes. When that verb is `clone` or `init`, or the body cannot be
   read (empty, `!`, led by an option, filled in by the shell, a backslash,
   deeper than 8), every operand that names the primary denies. An alias for
-  any other verb changes nothing. Only `clone`, `init` and the verbs with the
-  operand flags accepted above are exposed to the paths inside a body.
+  any other verb changes nothing. A path inside an alias body is not read for
+  any verb. It matters for `clone` and `init`, which write the path they are
+  given, and for the verbs with the operand flags accepted above, which can
+  write a file through one; for a read-only verb a path in a body is only read.
 
 The final table is derived in Phase 1 from the replay fixture's read-only
 commands and the git documentation for each listed verb, and pinned by a test
@@ -1594,3 +1603,9 @@ temporary log.
   by its value in every spelling. Gap text corrected: a literal alias body
   is not shell-filled, the guard does not read paths inside it, and a
   hidden verb denies only when aimed at the primary.
+- 2026-12-14: Confirmation round (nexus-h0krx.1): more boolean and valued
+  clone flags (`--ipv4`, `--ipv6`, `--object-format`, `--no-<valued flag>`)
+  known outside the primary; the alias depth is 8 in the code and here
+  (a chain of 8 is read to its end, a 9th alias denies); the case folds of
+  an alias key, name and chain pinned; gap 2 also names config-file and
+  `GIT_CONFIG_COUNT` aliases; the reason `--template` denies is stated.

@@ -359,7 +359,7 @@ _NEW_REPO = {
 #: to or copies from. Read for a command that runs outside the primary, where the flags are otherwise not this rule's business.
 NEW_REPO_VALUED = {
     "clone": (frozenset("""template origin branch upload-pack reference reference-if-able separate-git-dir depth shallow-since
-              shallow-exclude jobs config server-option filter bundle-uri revision ref-format""".split()), "obucj"),
+              shallow-exclude jobs config server-option filter bundle-uri revision ref-format object-format""".split()), "obucj"),
     "init": (frozenset("template separate-git-dir object-format ref-format initial-branch".split()), "b"),
 }
 #: The long flags of ``clone`` and ``init`` that take no path: switches, and the ones whose optional ``=`` value is a pathspec or a
@@ -368,7 +368,8 @@ NEW_REPO_VALUED = {
 #: no path, and must not turn the source into an unknown word.
 NEW_REPO_BOOL = {
     "clone": frozenset("""quiet verbose progress bare mirror checkout sparse single-branch tags local hardlinks shared dissociate
-                       recurse-submodules recursive shallow-submodules remote-submodules also-filter-submodules reject-shallow""".split()),
+                       recurse-submodules recursive shallow-submodules remote-submodules also-filter-submodules reject-shallow
+                       ipv4 ipv6""".split()),
     "init": frozenset("quiet bare shared".split()),
 }
 #: ``--separate-git-dir`` is the one flag whose value must resolve. ``--template`` is read too, as a value that need not.
@@ -437,8 +438,9 @@ def new_repo_paths(verb: str, args: list[str]) -> list[tuple[str, bool]]:
         if a.startswith("--"):
             name, eq, val = a[2:].partition("=")
             base = name[3:] if name.startswith("no-") else name
-            unknown = unknown or not (name in known or base in bools)
-            if name in bools or base in bools:
+            negated = base != name and base in valued | NEW_REPO_PATH_FLAGS  # --no-template: the flag reset, which takes no value
+            unknown = unknown or not (name in known or base in bools or negated)
+            if name in bools or base in bools or negated:
                 pass  # no path: an optional value is a pathspec or a permission
             elif eq:
                 out.append((val, name in NEW_REPO_PATH_FLAGS))

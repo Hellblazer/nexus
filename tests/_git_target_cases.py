@@ -139,10 +139,14 @@ for cmd in (f"git -C <scratch> clone --template=<primary>/t {_URL} <scratch>/c",
 # source of a clone is only read. Its value, when it has one, is a pathspec or a permission, not a path git writes.
 for flag in ("--recurse-submodules", "--recurse-submodules=<primary>", "--recursive", "--shared", "-s", "--dissociate", "--tags", "--no-tags",
              "--shallow-submodules", "--no-shallow-submodules", "--remote-submodules", "--no-remote-submodules", "--also-filter-submodules",
-             "--checkout", "--hardlinks", "--reject-shallow", "--no-reject-shallow", "--no-quiet"):
+             "--checkout", "--hardlinks", "--reject-shallow", "--no-reject-shallow", "--no-quiet", "--ipv4", "--ipv6",
+             "--no-template", "--object-format=sha1", "--object-format sha1", "--no-object-format"):
     A(f"git -C <scratch> clone {flag} <primary> <scratch>/x", "primary", "new-repo:source-read")
 A("git -C <scratch> init --shared <scratch>/i", "primary", "new-repo:elsewhere")
 A("git -C <scratch> init --shared=group <scratch>/i", "primary", "new-repo:elsewhere")
+# the value of init's --shared is a permission: a word that happens to name the primary is not a path git writes
+A("git -C <scratch> init --shared=<primary> <scratch>/i", "primary", "new-repo:elsewhere")
+A("git -C <scratch> init --no-template <scratch>/i", "primary", "new-repo:elsewhere")
 D("A", f"git -C <scratch> clone --shared {_URL} <primary>/c", "primary", "new-repo:into-primary")
 D("A", f"git -C <scratch> clone --recurse-submodules {_URL} <primary>/c", "primary", "new-repo:into-primary")
 D("A", "git -C <scratch> init --shared <primary>/i", "primary", "new-repo:into-primary")
@@ -177,6 +181,14 @@ for cmd in ("git -C <scratch> -c alias.a=b -c alias.b=init a <primary>/x",  # a 
 D("FAIL", "git -C <scratch> -c 'alias.i=\"init' i <primary>/x", "primary", "new-repo:redirected")
 # a loop of aliases reaches no verb: git refuses it, the check ends, and the command is allowed
 A("git -C <scratch> -c alias.a=b -c alias.b=a a <primary>/x", "primary", "new-repo:elsewhere")
+# git folds the case of the alias key (section and variable) and of the name a command or a body runs: each fold is a spelling that denies
+for cmd in ("git -C <scratch> -c ALIAS.i=init i <primary>/x", "git -C <scratch> -c alias.I=init i <primary>/x",
+            "git -C <scratch> -c alias.i=init I <primary>/x", "git -C <scratch> -c alias.a=B -c alias.b=init a <primary>/x"):
+    D("A", cmd, "primary", "new-repo:into-primary", "new-repo:redirected")
+# the depth boundary: a chain of 8 aliases is read to its end, a chain of 9 is read as leading to clone or init
+_CHAIN = " ".join(f"-c alias.{n}={m}" for n, m in zip("abcdefgh", "bcdefgh")) + " -c alias.h=status"
+A(f"git -C <scratch> {_CHAIN} a <primary>/x", "primary", "new-repo:elsewhere")
+D("A", f"git -C <scratch> {_CHAIN.replace('alias.h=status', 'alias.h=i -c alias.i=status')} a <primary>/x", "primary", "new-repo:into-primary", "new-repo:redirected")
 # a brace in the path of worktree add stays as it was: allowed (the shell makes it two words, and git reads the second as a commit-ish)
 A("git worktree add <scratch>/w{1,2} -b b", "primary", "A:worktree-brace")
 D("A", "git init", "nested", "new-repo:into-primary", "new-repo:redirected")
