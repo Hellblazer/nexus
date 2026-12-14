@@ -30,8 +30,8 @@ import java.util.Map;
  *
  * <p>What is pinned, each against rows a superuser reads back: a request that does not say {@code dry_run:false}
  * writes nothing; apply strips exactly the keys outside the allow-list and keeps the rest; a rerun finds nothing;
- * {@code last_written_at} is untouched; another tenant and a {@code quarantine-} collection are left alone, and a
- * retired {@code taxonomy} collection is blocked with its own reason and never rewritten (RDR-229 P4.3); a collection whose census reads {@code legacy-unmanifested} is skipped and a row with a
+ * {@code last_written_at} is untouched; another tenant and a {@code quarantine-} collection are left alone (a retired
+ * {@code taxonomy} collection is pinned in {@link ChunkKeySweepTaxonomyIntegrationTest}); a collection whose census reads {@code legacy-unmanifested} is skipped and a row with a
  * 16-byte chash is not rewritten; the preconditions are counted from the rows and refuse apply until each is accepted;
  * batches and the per-call batch limit work; a data credential and no credential are refused.
  */
@@ -64,16 +64,14 @@ class ChunkKeySweepIntegrationTest extends ChunkKeysTestBase {
 
     // ---- the happy path: a fixture swept clean ------------------------------------------------------------------
 
-    /** One tenant with a swept-able collection, a quarantine sibling and a taxonomy collection; another tenant beside. */
-    private record Fx(String tenant, String token, String live, String quarantine, String taxonomy,
-                      List<String> legacyRows, List<String> cleanRows, List<String> quarantineRows,
-                      List<String> taxonomyRows) {}
+    /** One tenant with a swept-able collection and a quarantine sibling; another tenant beside. */
+    private record Fx(String tenant, String token, String live, String quarantine,
+                      List<String> legacyRows, List<String> cleanRows, List<String> quarantineRows) {}
 
     private Fx tenantFixture(String tenant) throws Exception {
         String token = tenantToken(tenant);
         String live = conformant(tenant);
         String quarantine = "quarantine-" + live;
-        String taxonomy = TAXONOMY_NAME_PREFIX + tenant;
         Map<String, Map<String, Object>> liveRows = new LinkedHashMap<>();
         for (int i = 1; i <= 5; i++) {
             liveRows.put("legacy" + i, legacy(keyed(tenant, live, "legacy" + i)));
@@ -86,9 +84,7 @@ class ChunkKeySweepIntegrationTest extends ChunkKeysTestBase {
                 "origin_collection", live)),
             "q2", legacy(keyed(tenant, quarantine, "q2", "quarantined_at", "2026-01-02T00:00:00Z",
                 "origin_collection", live))));
-        List<String> taxo = seed(tenant, taxonomy, rows("t1", legacy(Map.of("anything", "goes"))));
-        return new Fx(tenant, token, live, quarantine, taxonomy, hex.subList(0, 5), hex.subList(5, 7), quarantined,
-            taxo);
+        return new Fx(tenant, token, live, quarantine, hex.subList(0, 5), hex.subList(5, 7), quarantined);
     }
 
     private Map<String, Object> applyBody(Object... extra) {
@@ -113,18 +109,13 @@ class ChunkKeySweepIntegrationTest extends ChunkKeysTestBase {
         assertThat(r.statusCode()).as(r.body()).isEqualTo(200);
         JsonNode body = json(r);
         assertThat(body.path("dry_run").asBoolean()).isTrue();
-        assertThat(body.path("collections")).as("the live collection and the blocked taxonomy one").hasSize(2);
-        JsonNode c = collectionRow(body, f.live());
+        assertThat(body.path("collections")).hasSize(1);
+        JsonNode c = body.path("collections").get(0);
+        assertThat(c.path("collection").asText()).isEqualTo(f.live());
         assertThat(c.path("retired_key_rows").asLong()).isEqualTo(5);
         assertThat(c.path("sweepable_rows").asLong()).isEqualTo(5);
         assertThat(body.path("totals").path("sweepable_rows").asLong()).isEqualTo(5);
         assertThat(body.path("applicable").asBoolean()).isTrue();
-        // RDR-229 P4.3: the taxonomy collection is no longer exempt, so it is counted, and refused by name with its own reason.
-        JsonNode taxonomy = collectionRow(body, f.taxonomy());
-        assertThat(taxonomy.path("blocked").asText()).isEqualTo("taxonomy_collection_retired");
-        assertThat(taxonomy.path("retired_key_rows").asLong()).isEqualTo(1);
-        assertThat(taxonomy.path("sweepable_rows").asLong()).isZero();
-        assertThat(body.path("totals").path("blocked_rows").asLong()).isEqualTo(1);
         // The quarantine collection holds retired keys and is not counted: the allow-list leaves it be.
         assertThat(r.body()).doesNotContain(f.quarantine());
 
@@ -138,16 +129,6 @@ class ChunkKeySweepIntegrationTest extends ChunkKeysTestBase {
         assertThat(metadataOf(f.tenant(), f.live(), f.legacyRows().get(0)))
             .as("nothing changed").isEqualTo(before);
         assertThat(retiredRowCount(f.tenant(), f.live())).isEqualTo(5);
-    }
-
-    /** The row of {@code collection} in a sweep answer's {@code collections}; the test fails when it is absent. */
-    private static JsonNode collectionRow(JsonNode body, String collection) {
-        for (JsonNode c : body.path("collections")) {
-            if (collection.equals(c.path("collection").asText())) {
-                return c;
-            }
-        }
-        throw new AssertionError("no row for " + collection + " in " + body.path("collections"));
     }
 
     // ---- the dry run is read-only (B4) --------------------------------------------------------------------------
@@ -258,11 +239,8 @@ class ChunkKeySweepIntegrationTest extends ChunkKeysTestBase {
         assertThat(again.path("done").asBoolean()).isTrue();
         assertThat(again.path("remaining_rows").asLong()).isZero();
         JsonNode dry = json(sweep(f.token(), plan()));
-        assertThat(dry.path("totals").path("retired_key_rows").asLong())
-            .as("the retired taxonomy collection's one row is the only one left, and it is blocked, not swept").isEqualTo(1);
-        assertThat(dry.path("collections")).hasSize(1);
-        assertThat(dry.path("collections").get(0).path("collection").asText()).isEqualTo(f.taxonomy());
-        assertThat(dry.path("collections").get(0).path("blocked").asText()).isEqualTo("taxonomy_collection_retired");
+        assertThat(dry.path("totals").path("retired_key_rows").asLong()).isZero();
+        assertThat(dry.path("collections")).isEmpty();
     }
 
     @Test
@@ -293,12 +271,11 @@ class ChunkKeySweepIntegrationTest extends ChunkKeysTestBase {
     }
 
     @Test
-    void anotherTenantAQuarantineCollectionAndABlockedTaxonomyCollectionAreUntouched() throws Exception {
+    void anotherTenantAndTheBypassCollectionAreUntouched() throws Exception {
         Fx mine = tenantFixture("sw-iso-a");
         Fx theirs = tenantFixture("sw-iso-b");
         Map<String, Object> theirRow = metadataOf(theirs.tenant(), theirs.live(), theirs.legacyRows().get(0));
         Map<String, Object> quarantined = metadataOf(mine.tenant(), mine.quarantine(), mine.quarantineRows().get(0));
-        Map<String, Object> taxonomy = metadataOf(mine.tenant(), mine.taxonomy(), mine.taxonomyRows().get(0));
 
         assertThat(sweep(mine.token(), applyBody()).statusCode()).isEqualTo(200);
 
@@ -308,8 +285,6 @@ class ChunkKeySweepIntegrationTest extends ChunkKeysTestBase {
         assertThat(metadataOf(mine.tenant(), mine.quarantine(), mine.quarantineRows().get(0)))
             .as("a quarantine collection's retired keys wait for the restore, which strips to the CHUNK keys")
             .isEqualTo(quarantined).containsKey("title");
-        assertThat(metadataOf(mine.tenant(), mine.taxonomy(), mine.taxonomyRows().get(0)))
-            .as("a retired taxonomy collection is blocked, never swept").isEqualTo(taxonomy).containsKey("title");
     }
 
     @Test
@@ -934,13 +909,12 @@ class ChunkKeySweepIntegrationTest extends ChunkKeysTestBase {
     }
 
     @Test
-    void aForgedResumeNamingTaxonomyQuarantineAndCensusBlockedCollectionsSweepsNoneOfThem() throws Exception {
+    void aForgedResumeNamingQuarantineAndCensusBlockedCollectionsSweepsNoneOfThem() throws Exception {
         String tenant = "sw-forged";
         String token = tenantToken(tenant);
         String live = conformant(tenant + "-live");
         String blocked = conformant(tenant + "-blocked");
         String quarantine = "quarantine-" + live;
-        String taxonomy = TAXONOMY_NAME_PREFIX + tenant;
         try (Connection su = pg.createConnection("")) {
             PgContainerHelper.insertCatalogDocument(DSL.using(su, SQLDialect.POSTGRES), tenant, "census.f");
         }
@@ -950,10 +924,9 @@ class ChunkKeySweepIntegrationTest extends ChunkKeysTestBase {
         List<String> quarantineRows = seed(tenant, quarantine, rows(
             "q1", legacy(keyed(tenant, quarantine, "q1", "quarantined_at", "2026-01-02T00:00:00Z",
                 "origin_collection", live))));
-        List<String> taxonomyRows = seed(tenant, taxonomy, rows("t1", legacy(Map.of("anything", "goes"))));
         Map<String, Object> forged = new LinkedHashMap<>();
         forged.put("cursor", null);
-        forged.put("collections", List.of(taxonomy, quarantine, blocked));
+        forged.put("collections", List.of(quarantine, blocked));
         forged.put("blocked", List.of());
         forged.put("remaining", 99);
 
@@ -963,16 +936,12 @@ class ChunkKeySweepIntegrationTest extends ChunkKeysTestBase {
         assertThat(r.statusCode()).as(r.body()).isEqualTo(200);
         JsonNode body = json(r);
         assertThat(body.path("resume_ignored").asBoolean()).as("an unsigned token is not a continuation").isTrue();
-        assertThat(metadataOf(tenant, taxonomy, taxonomyRows.get(0))).containsKey("title");
         assertThat(metadataOf(tenant, quarantine, quarantineRows.get(0))).containsKey("title");
         assertThat(metadataOf(tenant, blocked, blockedRows.get(0))).as("the census-blocked collection is still "
             + "blocked: the call checked it itself").containsKeys("title", "catalog_doc_id");
         assertThat(metadataOf(tenant, live, liveRows.get(0))).as("the call did its own first-call work")
             .doesNotContainKey("title");
-        List<String> blockedNames = new ArrayList<>();
-        body.path("blocked_collections").forEach(c -> blockedNames.add(c.path("collection").asText()));
-        assertThat(blockedNames).as("the call named its own blocked collections, the taxonomy one included")
-            .containsExactlyInAnyOrder(blocked, taxonomy);
+        assertThat(body.path("blocked_collections").get(0).path("collection").asText()).isEqualTo(blocked);
     }
 
     @Test
@@ -1121,7 +1090,7 @@ class ChunkKeySweepIntegrationTest extends ChunkKeysTestBase {
     }
 
     @Test
-    void aSignedResumeNamingBypassAndTaxonomyCollectionsStillLeavesThemAlone_theBatchExcludesThemInSql() throws Exception {
+    void aSignedResumeNamingBypassCollectionsStillLeavesThemAlone_theBatchExcludesThemInSql() throws Exception {
         Belt b = signedTokenNamingBypassAndBlocked("sw-belt-bypass");
 
         assertThat(metadataOf(b.tenant(), b.taxonomy(), b.taxonomyRow())).containsKey("title");

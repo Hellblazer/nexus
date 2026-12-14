@@ -498,7 +498,7 @@ public final class ChunkKeySweep {
         if (ChunkKeyPlan.isRetiredTaxonomyName(c.collection())) {
             // A name from an older era: its rows were never swept and are not now. The name decides; no census is asked.
             log.warn("event=retire_keys_taxonomy_collection_blocked tenant={} collection=\"{}\" rows={} "
-                    + "action=\"left whole: delete the collection with nx collection delete if nothing reads it\"",
+                    + "action=\"left whole: its rows cannot be exported or imported again and nothing reads them; nx collection delete clears this\"",
                 tenant, OwnerlessLogText.plain(c.collection(), 256), c.retiredRows());
             return new CollectionCount(c.collection(), c.retiredRows(), c.wrongWidthRows(), null, TAXONOMY_RETIRED);
         }
@@ -560,7 +560,7 @@ public final class ChunkKeySweep {
         Field<String> rowTtl = DSL.jsonbGetAttributeAsText(c.METADATA, "ttl_days");
         out.put("keyless_ttl_rows", (long) ctx.fetchCount(
             DSL.selectOne().from(c)
-                .where(c.TENANT_ID.eq(tenant)).and(notBypass(label(c), plan))
+                .where(c.TENANT_ID.eq(tenant)).and(notBypass(label(c), plan)).and(notRetiredTaxonomy(label(c)))
                 .and(rowTtl.isNotNull()).and(rowTtl.ne("0")).and(rowTtl.ne(""))
                 .andNotExists(DSL.selectOne().from(m).join(d)
                     .on(d.TENANT_ID.eq(m.TENANT_ID).and(d.TUMBLER.eq(m.DOC_ID)))
@@ -667,7 +667,8 @@ public final class ChunkKeySweep {
         stage.accept("precondition:row_keys_on_live_rows");
         out.put("row_keys_on_live_rows", plan.rowKeys().isEmpty() ? 0L : (long) ctx.fetchCount(
             DSL.selectOne().from(CHUNKS).where(CHUNKS.TENANT_ID.eq(tenant))
-                .and(notBypass(label(CHUNKS), plan)).and(hasAny(CHUNKS.METADATA, plan.rowKeys()))));
+                .and(notBypass(label(CHUNKS), plan)).and(notRetiredTaxonomy(label(CHUNKS)))
+                .and(hasAny(CHUNKS.METADATA, plan.rowKeys()))));
         stage.accept("precondition:quarantine_implication_violations");
         out.put("quarantine_implication_violations", plan.quarantineImplies().isEmpty() ? 0L : (long) ctx.fetchCount(
             DSL.selectOne().from(CHUNKS).where(CHUNKS.TENANT_ID.eq(tenant)).and(quarantineBreach(plan))));

@@ -112,11 +112,9 @@ class ChunkKeyPlanTest {
         assertThatThrownBy(() -> ChunkKeyPlan.of(allowed(), List.of(TAXONOMY), PAIR))
             .as("quarantine omitted").isInstanceOf(IllegalArgumentException.class)
             .hasMessageContaining(QuarantineOrigin.PREFIX);
-        assertThatThrownBy(() -> ChunkKeyPlan.of(allowed(), List.of(TAXONOMY, QuarantineOrigin.PREFIX), PAIR))
-            .as("a client that predates the ruling still sends the taxonomy prefix: refused, the item named, and "
-                + "nothing is exempted for it")
-            .isInstanceOf(IllegalArgumentException.class).hasMessageContaining(TAXONOMY)
-            .hasMessageContaining("not a bypass prefix").hasMessageContaining("upgrade");
+        assertThatThrownBy(() -> ChunkKeyPlan.of(allowed(), List.of(TAXONOMY, "knowledge" + "_".repeat(2)), PAIR))
+            .as("the retired prefix does not stand in for the quarantine prefix, and an extra one is still refused")
+            .isInstanceOf(IllegalArgumentException.class).hasMessageContaining(QuarantineOrigin.PREFIX);
         String extra = "knowledge" + "_".repeat(2);
         assertThatThrownBy(() -> ChunkKeyPlan.of(allowed(), List.of(QuarantineOrigin.PREFIX, extra), PAIR))
             .as("an extra prefix would exempt a whole collection family from the CHECK")
@@ -127,6 +125,24 @@ class ChunkKeyPlanTest {
             PAIR)).isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> ChunkKeyPlan.of(allowed(), List.of(QuarantineOrigin.PREFIX, QuarantineOrigin.PREFIX),
             PAIR)).isInstanceOf(IllegalArgumentException.class).hasMessageContaining("twice");
+    }
+
+    /**
+     * nexus-p2m1x.39, both wire directions: a client that predates the removal still names the retired taxonomy prefix.
+     * The engine takes the plan and drops the entry, so the plan it builds is the one a new client sends, and the
+     * prefix exempts nothing.
+     */
+    @Test
+    void anOlderClientsPlanThatStillNamesTheRetiredTaxonomyPrefixIsAcceptedAndTheEntryIgnored() {
+        ChunkKeyPlan fromOld = ChunkKeyPlan.of(allowed(), List.of(QuarantineOrigin.PREFIX, TAXONOMY), PAIR);
+        ChunkKeyPlan fromNew = ChunkKeyPlan.of(allowed(), List.of(QuarantineOrigin.PREFIX), PAIR);
+        assertThat(fromOld.bypassPrefixes()).containsExactly(QuarantineOrigin.PREFIX);
+        assertThat(fromOld.fingerprint()).as("the same plan, so the same sweep job").isEqualTo(fromNew.fingerprint());
+        assertThat(ChunkKeyPlan.of(allowed(), List.of(TAXONOMY, QuarantineOrigin.PREFIX), PAIR).bypassPrefixes())
+            .as("in either order").containsExactly(QuarantineOrigin.PREFIX);
+        assertThatThrownBy(() -> ChunkKeyPlan.of(allowed(), List.of(QuarantineOrigin.PREFIX, TAXONOMY, TAXONOMY), PAIR))
+            .as("named twice is still a malformed list").isInstanceOf(IllegalArgumentException.class)
+            .hasMessageContaining("twice");
     }
 
     @Test

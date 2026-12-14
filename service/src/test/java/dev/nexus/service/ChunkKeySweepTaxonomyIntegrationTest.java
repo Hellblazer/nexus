@@ -7,6 +7,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import com.fasterxml.jackson.databind.JsonNode;
 import org.junit.jupiter.api.Test;
 
+import java.net.http.HttpResponse;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -89,5 +90,109 @@ class ChunkKeySweepTaxonomyIntegrationTest extends ChunkKeysTestBase {
 
         assertThat(dry.path("collections")).isEmpty();
         assertThat(dry.path("totals").path("blocked_rows").asLong()).isZero();
+    }
+
+    /** A tenant with a swept-able live collection, a quarantine sibling and a retired taxonomy collection. */
+    private record Fx(String tenant, String token, String live, String taxonomy, List<String> liveRows,
+                      List<String> taxonomyRows) {}
+
+    private Fx fixture(String tenant, Map<String, Object> taxonomyRow) throws Exception {
+        String token = tenantToken(tenant);
+        String live = conformant(tenant);
+        String taxonomy = TAXONOMY_NAME_PREFIX + tenant;
+        List<String> liveRows = seed(tenant, live, rows("l1", legacy(keyed(tenant, live, "l1")),
+            "l2", legacy(keyed(tenant, live, "l2"))));
+        List<String> taxonomyRows = seed(tenant, taxonomy, rows("t1", taxonomyRow));
+        return new Fx(tenant, token, live, taxonomy, liveRows, taxonomyRows);
+    }
+
+    private static JsonNode collectionRow(JsonNode body, String collection) {
+        for (JsonNode c : body.path("collections")) {
+            if (collection.equals(c.path("collection").asText())) {
+                return c;
+            }
+        }
+        throw new AssertionError("no row for " + collection + " in " + body.path("collections"));
+    }
+
+    @Test
+    void overHttp_theDryRunListsTheTaxonomyCollectionBlocked_applySweepsOnlyTheLiveOne_andARerunLeavesTheTaxonomyRow()
+            throws Exception {
+        Fx f = fixture("sw-tax-http", legacy(Map.of("anything", "goes", "title", "kept")));
+        Map<String, Object> before = metadataOf(f.tenant(), f.taxonomy(), f.taxonomyRows().get(0));
+
+        JsonNode dry = json(sweep(f.token(), plan()));
+        assertThat(dry.path("collections")).hasSize(2);
+        JsonNode t = collectionRow(dry, f.taxonomy());
+        assertThat(t.path("blocked").asText()).isEqualTo("taxonomy_collection_retired");
+        assertThat(t.path("retired_key_rows").asLong()).isEqualTo(1);
+        assertThat(t.path("sweepable_rows").asLong()).isZero();
+        assertThat(collectionRow(dry, f.live()).path("sweepable_rows").asLong()).isEqualTo(2);
+        assertThat(dry.path("totals").path("blocked_rows").asLong()).isEqualTo(1);
+
+        JsonNode applied = json(sweep(f.token(), plan("dry_run", false)));
+        assertThat(applied.path("rows_swept").asLong()).as("the live collection's two rows, not the taxonomy one")
+            .isEqualTo(2);
+        assertThat(applied.path("blocked_collections").get(0).path("collection").asText()).isEqualTo(f.taxonomy());
+        assertThat(metadataOf(f.tenant(), f.taxonomy(), f.taxonomyRows().get(0))).isEqualTo(before);
+
+        JsonNode again = json(sweep(f.token(), plan()));
+        assertThat(again.path("collections")).hasSize(1);
+        assertThat(again.path("collections").get(0).path("collection").asText()).isEqualTo(f.taxonomy());
+    }
+
+    @Test
+    void aForgedResumeAndAnOnlyOptionNamingTheTaxonomyCollectionSweepNothingOfIt() throws Exception {
+        Fx f = fixture("sw-tax-forged", legacy(Map.of("anything", "goes", "title", "kept")));
+        Map<String, Object> forged = new LinkedHashMap<>();
+        forged.put("cursor", null);
+        forged.put("collections", List.of(f.taxonomy(), f.live()));
+        forged.put("blocked", List.of());
+        forged.put("remaining", 99);
+
+        JsonNode body = json(sweep(f.token(), plan("dry_run", false, "resume", forged)));
+
+        assertThat(body.path("resume_ignored").asBoolean()).isTrue();
+        assertThat(metadataOf(f.tenant(), f.taxonomy(), f.taxonomyRows().get(0))).containsKey("title");
+        List<String> blockedNames = new java.util.ArrayList<>();
+        body.path("blocked_collections").forEach(c -> blockedNames.add(c.path("collection").asText()));
+        assertThat(blockedNames).containsExactly(f.taxonomy());
+
+        JsonNode named = json(sweep(f.token(), plan("dry_run", false, "collection", f.taxonomy())));
+        assertThat(named.path("rows_swept").asLong()).as("naming it with collection= does not unblock it").isZero();
+        assertThat(metadataOf(f.tenant(), f.taxonomy(), f.taxonomyRows().get(0))).containsKey("title");
+    }
+
+    /** nexus-p2m1x.39, an older client: it still names the retired prefix, the engine takes the plan and exempts nothing. */
+    @Test
+    void anOlderClientsPlanNamingTheRetiredPrefixIsAcceptedOverHttp_andTheTaxonomyCollectionIsStillBlocked()
+            throws Exception {
+        Fx f = fixture("sw-tax-oldplan", legacy(Map.of("anything", "goes", "title", "kept")));
+        Map<String, Object> oldPlan = plan("bypass_prefixes", List.of("quarantine-", TAXONOMY_NAME_PREFIX));
+
+        HttpResponse<String> r = sweep(f.token(), oldPlan);
+
+        assertThat(r.statusCode()).as("accepted, not a 400: " + r.body()).isEqualTo(200);
+        JsonNode body = json(r);
+        assertThat(collectionRow(body, f.taxonomy()).path("blocked").asText())
+            .as("the entry exempts nothing: the collection is counted and blocked like any other").isEqualTo(
+                "taxonomy_collection_retired");
+        assertThat(body.path("totals").path("sweepable_rows").asLong()).isEqualTo(2);
+        assertThat(json(sweep(f.token(), plan())).path("totals"))
+            .as("the same answer as the plan a current client sends").isEqualTo(body.path("totals"));
+    }
+
+    @Test
+    void aTaxonomyRowCarryingATtlOrARowKeyRaisesNeitherPrecondition_butALiveRowDoes() throws Exception {
+        Fx f = fixture("sw-tax-pre", legacy(Map.of("ttl_days", "30", "quarantined_by", "engine", "title", "kept")));
+        // The control: the same keys on a live collection's row do count, so the zeros below are not a blind query.
+        String control = conformant("sw-tax-pre-control");
+        seed(f.tenant(), control, rows("c1", legacy(keyed(f.tenant(), control, "c1", "ttl_days", "30",
+            "quarantined_by", "engine"))));
+
+        JsonNode pre = json(sweep(f.token(), plan())).path("preconditions");
+
+        assertThat(pre.path("keyless_ttl_rows").asLong()).as("only the live control row").isEqualTo(1);
+        assertThat(pre.path("row_keys_on_live_rows").asLong()).as("only the live control row").isEqualTo(1);
     }
 }

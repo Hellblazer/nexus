@@ -160,7 +160,7 @@ chunks	chunks	service/src/main/java/dev/nexus/service/db/CatalogRepository.java	
 chunks	chunks	service/src/main/java/dev/nexus/service/db/DepartedWriterSpans.java	693	update	jooq	-	collection_id	yes		unproven	update
 chunks	chunks	service/src/main/java/dev/nexus/service/db/QuarantineOrigin.java	460	update	jooq	-	collection_id	yes		unproven	retagRowsOf
 chunks	chunks	service/src/main/java/dev/nexus/service/db/TenantImportLoad.java	370	insert	by-name	collection	collection_id	yes	TenantImportLoad by-name INSERT ... SELECT over TenantExport.TABLES	unproven	
-chunks	chunks	service/src/main/java/dev/nexus/service/vectors/ChunkKeySweep.java	1019	update	jooq	-	collection_id	yes		unproven	oneBatch
+chunks	chunks	service/src/main/java/dev/nexus/service/vectors/ChunkKeySweep.java	1020	update	jooq	-	collection_id	yes		unproven	oneBatch
 chunks	chunks	service/src/main/java/dev/nexus/service/vectors/PgVectorRepository.java	1344	insert	helper	-	collection_id	yes	ch.table() helper	require	upsertChunksInternal
 chunks	chunks	service/src/main/java/dev/nexus/service/vectors/PgVectorRepository.java	8487	update	helper	-	collection_id	yes	ch.table() helper	unproven	updateMetadataOneRow
 chunks	chunks	service/src/main/java/dev/nexus/service/vectors/PgVectorRepository.java	8603	update	helper	-	collection_id	yes	ch.table() helper	unproven	batchUpdateMetadata

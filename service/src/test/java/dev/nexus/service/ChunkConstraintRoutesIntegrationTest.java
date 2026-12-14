@@ -488,8 +488,6 @@ class ChunkConstraintRoutesIntegrationTest extends ChunkKeysTestBase {
         allowed.addAll(ROW_KEYS);
         Map<String, Map<String, Object>> variants = new LinkedHashMap<>();
         variants.put("quarantine omitted", plan("bypass_prefixes", List.of(TAXONOMY_NAME_PREFIX)));
-        variants.put("a client that still sends the retired taxonomy prefix (RDR-229 P4.3)",
-            plan("bypass_prefixes", List.of(TAXONOMY_NAME_PREFIX, "quarantine-")));
         variants.put("an extra prefix", plan("bypass_prefixes", List.of("quarantine-",
             "knowledge" + "_".repeat(2))));
         List<String> unknown = new ArrayList<>(allowed);

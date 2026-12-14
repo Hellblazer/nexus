@@ -16,6 +16,9 @@ import java.util.Set;
 import java.util.TreeSet;
 import java.util.regex.Pattern;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
 /**
  * What a retire-keys sweep or constraint request asks the engine to enforce (RDR-236 Phase 4 Step 3, nexus-6pfgb.43):
  * the allowed metadata keys, the collection-name prefixes the allow-list does not apply to, and the quarantine
@@ -38,8 +41,9 @@ import java.util.regex.Pattern;
  *       would strip it from every row) and an unknown key (the CHECK would admit it) both change the digest;</li>
  *   <li>the bypass prefix is exactly {@link QuarantineOrigin#PREFIX}: a request that omits it would make the sweep
  *       strip quarantine rows (irreversible), and an extra prefix would exempt a collection from the CHECK for good.
- *       A request that still names the retired taxonomy prefix is refused with the item named: the prefix left the set
- *       when the install census read zero (RDR-229 P4.3), so an older client's plan is one this engine does not take;</li>
+ *       A request that still names the retired taxonomy prefix is accepted and the entry ignored (logged once per
+ *       request): the prefix left the set when the install census read zero (RDR-229 P4.3), and an older client keeps
+ *       working. The accepted plan carries the quarantine prefix alone, so the entry exempts nothing;</li>
  *   <li>the quarantine implication is present and its pair hashes to {@link
  *       ChunkMetadataKeys#QUARANTINE_IMPLIES_SHA256}.</li>
  * </ul>
@@ -61,6 +65,8 @@ import java.util.regex.Pattern;
  */
 public record ChunkKeyPlan(List<String> allowed, List<String> rowKeys, List<String> bypassPrefixes,
                            List<String> quarantineImplies) {
+
+    private static final Logger log = LoggerFactory.getLogger(ChunkKeyPlan.class);
 
     /** The collection-name separator (the RDR-103 grammar): two underscores. Built, not written, so no literal holds it. */
     static final String COLLECTION_SEPARATOR = "_".repeat(2);
@@ -186,6 +192,11 @@ public record ChunkKeyPlan(List<String> allowed, List<String> rowKeys, List<Stri
                 throw new IllegalArgumentException("bypass_prefixes names " + p + " twice");
             }
         }
+        // An older client still names the retired taxonomy prefix (nexus-p2m1x.39): accepted and dropped, so a client
+        // that has not been upgraded keeps working. It exempts nothing; the plan this builds carries the quarantine prefix alone.
+        if (sent.remove(RETIRED_TAXONOMY_PREFIX)) {
+            log.info("event=chunk_key_plan_retired_prefix_ignored prefix={}", RETIRED_TAXONOMY_PREFIX);
+        }
         for (String required : BYPASS_PREFIXES) {
             if (!sent.contains(required)) {
                 throw new IllegalArgumentException("bypass_prefixes must name " + required
@@ -196,9 +207,7 @@ public record ChunkKeyPlan(List<String> allowed, List<String> rowKeys, List<Stri
             if (!BYPASS_PREFIXES.contains(p)) {
                 throw new IllegalArgumentException("bypass_prefixes names " + p
                     + ", which is not a bypass prefix: the bypass set is exactly " + BYPASS_PREFIXES
-                    + (isRetiredTaxonomyName(p)
-                        ? " (the taxonomy prefix left the set in RDR-229 P4.3: this client predates that, upgrade it)"
-                        : " (an extra prefix would exempt a collection from the allow-list for good)"));
+                    + " (an extra prefix would exempt a collection from the allow-list for good)");
             }
         }
 
