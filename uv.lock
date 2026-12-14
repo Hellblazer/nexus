@@ -16,6 +16,7 @@ overrides = [
     { name = "opencv-python", marker = "sys_platform == 'never'" },
     { name = "pdftext", specifier = ">=0.6.3,<0.7" },
 ]
+build-constraints = [{ name = "scikit-build", specifier = "<1" }]
 
 [[package]]
 name = "aiofiles"
