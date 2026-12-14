@@ -27,6 +27,13 @@ from nexus.commands._rdr_gate_ruling import rounds_since_ruling, ruling_refs
 #: later is "since".
 GATE_CAP_SHIPPED: str = "2026-09-07T12:58:21-07:00"
 _CAP_DAY: str = GATE_CAP_SHIPPED[:10]
+#: The bound test says nothing with fewer complete histories than this on a
+#: side: it prints the figures and no verdict.
+MIN_COMPLETE_PER_SIDE: int = 5
+#: A difference smaller than this is flat (2.286 rounds against 2.270 is not a
+#: fall): rounds per RDR, and Criticals per round.
+_TOL_ROUNDS: float = 0.25
+_TOL_CRITICALS: float = 0.05
 _ISO_DAY = re.compile(r"\d{4}-\d{2}-\d{2}")
 
 
@@ -96,16 +103,21 @@ def gate_loop_health_lines(rows: list[dict]) -> list[str]:
             f"- RDR-{m.group(1)}: {gated.rounds} round{'s' if gated.rounds != 1 else ''}; "
             f"Criticals per round: {', '.join(series)}; residuals: {_residual_count(content)}"
         )
-        # A round that reviewed a design change Sam ruled restarts the count:
+        # A round that reviewed a design change the user ruled restarts the count:
         # listed here, and only the rounds since the last one can overrun the cap.
         refs = ruling_refs(content)
         since_ruling = rounds_since_ruling(content)
         counted = since_ruling if since_ruling is not None else gated.rounds
         if refs:
             line += (
-                f"; ruling round{'s' if len(refs) != 1 else ''}: {', '.join(refs)} "
-                f"({counted} round{'s' if counted != 1 else ''} since the last, not counted toward the cap)"
+                f"; {len(refs)} ruling round{'s' if len(refs) != 1 else ''} ({', '.join(refs)}); "
+                f"{counted} round{'s' if counted != 1 else ''} since the last, not counted toward the cap"
             )
+            if len(refs) > 1:
+                line += (
+                    "; more than one ruling round: check that each reviewed a ruled design change "
+                    "and none only restarted the count"
+                )
         if counted > GATE_MAX_ANY_CRITICAL_ROUNDS + 1:
             line += (
                 f"; the cap did not end the loop (more than {GATE_MAX_ANY_CRITICAL_ROUNDS + 1} rounds): "
@@ -140,15 +152,24 @@ def gate_loop_health_lines(rows: list[dict]) -> list[str]:
             f"Bound test ({scope}; excluded: {excluded} without a per-round history, {undated} undated): "
             f"rounds per RDR {r_b:.1f} -> {r_s:.1f}; Criticals per round {f_b:.2f} -> {f_s:.2f}."
         )
-        if r_s < r_b and f_s < f_b:
-            out.append(
-                "BOTH FELL: the round cap may be suppressing recall. Revert to full-review "
-                "rounds for the next gate and surface it (orchestration doctrine)."
+        if min(len(done_b), len(done_s)) < MIN_COMPLETE_PER_SIDE:
+            out[-1] = out[-1][:-1] + (
+                f"; too few complete histories to conclude (at least {MIN_COMPLETE_PER_SIDE} on each side)."
             )
-        elif r_s <= r_b and f_s >= f_b:
-            out.append("Rounds fell and findings per round did not: the bound is doing its job.")
         else:
-            out.append("Mixed: rounds did not fall; the cap is not the limiting factor yet.")
+            rounds_fell = r_s - r_b < -_TOL_ROUNDS
+            findings_fell = f_s - f_b < -_TOL_CRITICALS
+            if rounds_fell and findings_fell:
+                out.append(
+                    "BOTH FELL: the round cap may be suppressing recall. Revert to full-review "
+                    "rounds for the next gate and surface it (orchestration doctrine)."
+                )
+            elif rounds_fell:
+                out.append("Rounds fell and findings per round did not: the bound is doing its job.")
+            else:
+                out.append(
+                    f"Mixed: rounds did not fall by more than {_TOL_ROUNDS}; the cap is not the limiting factor yet."
+                )
     else:
         out.append(
             f"Bound test: not yet measurable ({scope}; {undated} undated); it needs both sides, "

@@ -938,12 +938,12 @@ _HEALTH_CASES = [
     # since the cap shipped.
     {"name": "bound_test_flags_both_falling",
      "entries": {
-         "100-gate-latest": "outcome: \"PASSED\"\ndate: \"2026-08-01\"\ncritical_count: 0\nprior: [1] (BLOCKED 3C), [2] (BLOCKED 2C)\n",
-         "101-gate-latest": "outcome: \"PASSED\"\ndate: \"2026-08-02\"\ncritical_count: 1\nprior: [3] (BLOCKED 2C)\n",
-         "300-gate-latest": "outcome: \"PASSED\"\ndate: \"2026-09-08\"\ncritical_count: 0\n",
-         "300-gate-critique-2026-09-08": "round 1",
+         **{f"{100 + i}-gate-latest": "outcome: \"PASSED\"\ndate: \"2026-08-01\"\ncritical_count: 0\nprior: [1] (BLOCKED 3C), [2] (BLOCKED 2C)\n"
+            for i in range(5)},
+         **{f"{300 + i}-gate-latest": "outcome: \"PASSED\"\ndate: \"2026-09-08\"\ncritical_count: 0\n" for i in range(5)},
+         **{f"{300 + i}-gate-critique-2026-09-08": "round 1" for i in range(5)},
      },
-     "has": ["Bound test (complete gate histories only", "before: 2 of 2, since: 1 of 1", "BOTH FELL"]},
+     "has": ["Bound test (complete gate histories only", "before: 5 of 5, since: 5 of 5", "BOTH FELL"]},
     {"name": "bound_test_needs_both_sides",
      "entries": {"300-gate-latest": "outcome: \"PASSED\"\ndate: \"2026-09-08\"\ncritical_count: 0\n"},
      "has": ["not yet measurable (complete gate histories only", "before: 0 of 0, since: 0 of 1"]},

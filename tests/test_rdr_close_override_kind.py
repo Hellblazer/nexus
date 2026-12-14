@@ -58,7 +58,24 @@ def test_real_overrides_over_twenty_percent_flag_the_critic_prompt():
     rows = [_closed(n) for n in range(1, 6)] + [_override(1, "accepted-gap"), _override(2, "critic-wrong")]
     text = _text(rows)
     assert "2 against 5 closes (40%)" in text, text
-    assert "above the 20% trigger" in text and "critic prompt" in text and "RDR-069" in text, text
+    assert "above the 20% trigger" in text and "critic prompt" in text, text
+    assert "RDR-" not in text, text  # nexus-only record numbers do not go out to every user
+
+
+def test_unclassified_overrides_that_could_tip_the_ratio_make_it_undecidable():
+    """Eleven unclassified overrides against 23 closes read as 0 real, "under
+    the trigger"; four of them were accepted gaps. When real alone is under 20%
+    but real plus unclassified is over, the row says it cannot decide."""
+    rows = [_closed(n) for n in range(1, 6)] + [_override(1, "fixed-not-rerun"), _override(2, None), _override(3, None)]
+    text = _text(rows)
+    assert "not decidable: 2 unclassified" in text, text
+    assert "under the 20% trigger" not in text, text
+
+
+def test_unclassified_under_the_line_even_if_all_were_real_stay_under():
+    rows = [_closed(n) for n in range(1, 11)] + [_override(1, None), _override(2, "fixed-not-rerun")]
+    text = _text(rows)
+    assert "under the 20% trigger" in text and "not decidable" not in text, text
 
 
 def test_real_overrides_at_exactly_twenty_percent_do_not_flag():
@@ -84,6 +101,8 @@ def test_the_skill_names_the_three_kinds_and_drops_the_advisory_sentence():
     assert "kind: {kind}" in skill
     assert "advisory mode" not in skill
     assert "degrades" not in skill
+    assert "RDR-0" not in skill.split("Override audit entry")[1].split("Scenario 4")[0]
+    assert "Sam" not in skill
 
 
 def test_the_audit_preamble_still_reaches_the_function_under_its_old_name():

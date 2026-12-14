@@ -95,7 +95,7 @@ mcp__plugin_conexus_nexus__memory_put(
 )
 ```
 
-`{kind}` is `fixed-not-rerun`, `accepted-gap` or `critic-wrong`; a record with no `kind:` counts as `unclassified`. The audit preamble (`nx rdr preamble rdr-audit`) reports each kind separately. Only `accepted-gap` and `critic-wrong` count as real overrides: above 20% of closes in a 30-day window the preamble flags the critic prompt for tuning (RDR-069). Nothing in this step changes with that flag.
+`{kind}` is `fixed-not-rerun`, `accepted-gap` or `critic-wrong`; a record with no `kind:` counts as `unclassified`. The audit preamble (`nx rdr preamble rdr-audit`) reports each kind separately. Only `accepted-gap` and `critic-wrong` count as real overrides: above 20% of closes in a 30-day window the preamble flags the critic prompt for tuning. Nothing in this step changes with that flag.
 
 **Scenario 4 — timeout or transport failure**: if the Agent tool dispatch fails, times out (>5 minutes without response), or returns an unparseable response (not just a missing Verdict block, but genuinely malformed output), ask: "Critic dispatch failed. Proceed without critique? (y/N)". Never block or proceed silently; the user chooses.
 

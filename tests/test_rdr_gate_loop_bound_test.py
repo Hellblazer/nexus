@@ -15,6 +15,7 @@ from __future__ import annotations
 
 from nexus.commands._rdr_gate_loop_health import (
     GATE_CAP_SHIPPED,
+    MIN_COMPLETE_PER_SIDE,
     gate_loop_health_lines,
 )
 
@@ -76,7 +77,51 @@ def test_complete_histories_on_both_sides_are_compared_and_the_line_says_so():
     assert "before: 2 of 3" in line and "since: 1 of 1" in line, line
     assert "rounds per RDR 2.5 -> 1.0" in line, line
     assert "Criticals per round 1.58 -> 0.00" in line, line
+
+
+def test_under_the_minimum_per_side_the_numbers_print_with_no_verdict():
+    """Two before, one since: the figures print, flagged as too few to conclude,
+    and no verdict sentence follows."""
+    rows = [
+        _gate(100, "2026-08-01", 0, prior="[1] (BLOCKED 3C), [2] (BLOCKED 2C)"),
+        _gate(101, "2026-08-02", 1, prior="[3] (BLOCKED 2C)"),
+        _gate(300, "2026-09-08", 0),
+        _critique(300, "2026-09-08"),
+    ]
+    lines = gate_loop_health_lines(rows)
+    bound = _bound_lines(lines)[0]
+    assert "too few complete histories to conclude" in bound, bound
+    assert f"at least {MIN_COMPLETE_PER_SIDE}" in bound, bound
+    assert "rounds per RDR 2.5 -> 1.0" in bound, bound
+    text = "\n".join(lines)
+    for verdict in ("BOTH FELL", "bound is doing its job", "Mixed"):
+        assert verdict not in text, text
+
+
+def _cohort(first_num: int, n: int, day: str, chain: str) -> list[dict]:
+    return [_gate(first_num + i, day, 0, prior=chain) for i in range(n)]
+
+
+def test_both_falling_over_the_minimum_gives_the_verdict():
+    n = MIN_COMPLETE_PER_SIDE
+    rows = _cohort(100, n, "2026-08-01", "[1] (BLOCKED 3C), [2] (BLOCKED 2C), [3] (BLOCKED 2C)")
+    rows += _cohort(300, n, "2026-09-20", "[9] (BLOCKED 1C)")
+    lines = gate_loop_health_lines(rows)
     assert any("BOTH FELL" in ln for ln in lines), lines
+    assert "too few" not in _bound_lines(lines)[0]
+
+
+def test_a_difference_inside_the_tolerance_is_not_a_finding():
+    """Rounds 2.02 against 2.00 and Criticals 0.503 against 0.500 both "fell",
+    and the audit said BOTH FELL. A difference that small is flat."""
+    rows = _cohort(100, 49, "2026-08-01", "[1] (BLOCKED 1C)")
+    rows += [_gate(199, "2026-08-01", 0, prior="[2] (BLOCKED 1C), [1] (BLOCKED 1C)")]
+    rows += _cohort(300, 50, "2026-09-20", "[9] (BLOCKED 1C)")
+    lines = gate_loop_health_lines(rows)
+    text = "\n".join(lines)
+    assert "rounds per RDR 2.0 -> 2.0" in text, text
+    assert "BOTH FELL" not in text and "bound is doing its job" not in text, text
+    assert "Mixed" in text, text
 
 
 def test_a_one_round_gate_with_a_critique_record_is_complete():

@@ -5,13 +5,13 @@ A close override is a ``*-close-override-*`` record the rdr-close skill writes
 when the user closes past a critic verdict. Each carries a ``kind:``:
 
 - ``fixed-not-rerun``: every finding was fixed and the critic was not run again
-- ``accepted-gap``: Sam accepted a known gap
+- ``accepted-gap``: the user accepted a known gap
 - ``critic-wrong``: the critic's finding was a false positive
 
 A record with no ``kind:`` (every record written before the field existed), or
 one the skill does not define, counts as ``unclassified``. Only a real override
 (``accepted-gap`` or ``critic-wrong``) says anything about the critic; above 20%
-of closes in 30 days the row flags the critic prompt for tuning (RDR-069).
+of closes in 30 days the row flags the critic prompt for tuning.
 """
 from __future__ import annotations
 
@@ -26,7 +26,7 @@ REAL_OVERRIDE_TRIGGER_PCT: int = 20
 def close_override_lines(rows: list[dict], today: str) -> list[str]:
     """Audit row: closes and `*-close-override-*` records in the last 30 days,
     the overrides by kind, and the real-override ratio against the 20% trigger
-    (nexus-5r0ho item 3; kinds per Sam's ruling 2026-12-14)."""
+    (nexus-5r0ho item 3)."""
     from nexus.commands.rdr import (  # noqa: PLC0415 — circular-dep avoidance: rdr.py imports this module at load
         _audit_rows_one_per_rdr,
         _preamble_parse_t2_field,
@@ -85,8 +85,12 @@ def close_override_lines(rows: list[dict], today: str) -> list[str]:
         verdict = "overrides with no dated closes in the window; check `closed_date` fields"
     elif closes and real_pct > REAL_OVERRIDE_TRIGGER_PCT:
         verdict = (
-            f"above the {REAL_OVERRIDE_TRIGGER_PCT}% trigger: flag the critic prompt for tuning (RDR-069)"
+            f"above the {REAL_OVERRIDE_TRIGGER_PCT}% trigger: flag the critic prompt for tuning"
         )
+    elif closes and 100 * (real + kinds["unclassified"]) / closes > REAL_OVERRIDE_TRIGGER_PCT:
+        # Under the line only because the unclassified ones are left out; any of
+        # them may be real, so the row cannot call it.
+        verdict = f"not decidable: {kinds['unclassified']} unclassified"
     else:
         verdict = f"under the {REAL_OVERRIDE_TRIGGER_PCT}% trigger"
     lines.append(
