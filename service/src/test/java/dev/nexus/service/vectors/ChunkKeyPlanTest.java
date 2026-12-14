@@ -32,7 +32,7 @@ class ChunkKeyPlanTest {
     }
 
     private static List<String> prefixes() {
-        return List.of(TAXONOMY, QuarantineOrigin.PREFIX);
+        return List.of(QuarantineOrigin.PREFIX);
     }
 
     @Test
@@ -41,14 +41,24 @@ class ChunkKeyPlanTest {
 
         assertThat(plan.allowed()).containsExactlyInAnyOrderElementsOf(allowed()).isSorted();
         assertThat(plan.rowKeys()).containsExactlyElementsOf(ROW);
-        assertThat(plan.bypassPrefixes()).containsExactly(QuarantineOrigin.PREFIX, TAXONOMY);
+        assertThat(plan.bypassPrefixes()).containsExactly(QuarantineOrigin.PREFIX);
         assertThat(plan.quarantineImplies()).containsExactly("quarantined_by", "quarantined_at");
     }
 
+    /**
+     * RDR-229 P4.3 (nexus-p2m1x.39): the taxonomy census read zero and Sam ruled the prefix out of the bypass set. The
+     * set is the quarantine prefix alone; the taxonomy prefix is a name the sweep recognises to refuse, never an exemption.
+     */
     @Test
-    void theEnginesTaxonomyPrefixIsTheCollectionGrammarsContentTypeAndSeparator() {
-        assertThat(ChunkKeyPlan.TAXONOMY_PREFIX).isEqualTo(TAXONOMY);
-        assertThat(ChunkKeyPlan.BYPASS_PREFIXES).containsExactly(QuarantineOrigin.PREFIX, TAXONOMY);
+    void theBypassSetIsTheQuarantinePrefixAlone_aTaxonomyNameIsRecognisedAsRetiredButNotExempt() {
+        assertThat(ChunkKeyPlan.BYPASS_PREFIXES).containsExactly(QuarantineOrigin.PREFIX);
+        assertThat(ChunkKeyPlan.BYPASS_PREFIXES).as("the retired prefix is not in the set").doesNotContain(TAXONOMY);
+        assertThat(ChunkKeyPlan.isRetiredTaxonomyName(TAXONOMY + "centroids")).isTrue();
+        assertThat(ChunkKeyPlan.isRetiredTaxonomyName("knowledge" + "_".repeat(2) + "x")).isFalse();
+        assertThat(ChunkKeyPlan.isRetiredTaxonomyName("taxonomy-x")).as("the prefix ends in the separator").isFalse();
+        assertThat(ChunkKeyPlan.isRetiredTaxonomyName("docs" + "_".repeat(2) + TAXONOMY)).as("a prefix, not a substring")
+            .isFalse();
+        assertThat(ChunkKeyPlan.isRetiredTaxonomyName(null)).isFalse();
     }
 
     @Test
@@ -98,23 +108,25 @@ class ChunkKeyPlanTest {
     }
 
     @Test
-    void theBypassSetIsExactlyQuarantineAndTaxonomy() {
-        assertThatThrownBy(() -> ChunkKeyPlan.of(allowed(), List.of(QuarantineOrigin.PREFIX), PAIR))
-            .as("taxonomy omitted: the sweep would strip taxonomy rows")
-            .isInstanceOf(IllegalArgumentException.class).hasMessageContaining(TAXONOMY);
+    void theBypassSetIsExactlyQuarantine() {
         assertThatThrownBy(() -> ChunkKeyPlan.of(allowed(), List.of(TAXONOMY), PAIR))
             .as("quarantine omitted").isInstanceOf(IllegalArgumentException.class)
             .hasMessageContaining(QuarantineOrigin.PREFIX);
+        assertThatThrownBy(() -> ChunkKeyPlan.of(allowed(), List.of(TAXONOMY, QuarantineOrigin.PREFIX), PAIR))
+            .as("a client that predates the ruling still sends the taxonomy prefix: refused, the item named, and "
+                + "nothing is exempted for it")
+            .isInstanceOf(IllegalArgumentException.class).hasMessageContaining(TAXONOMY)
+            .hasMessageContaining("not a bypass prefix").hasMessageContaining("upgrade");
         String extra = "knowledge" + "_".repeat(2);
-        assertThatThrownBy(() -> ChunkKeyPlan.of(allowed(), List.of(TAXONOMY, QuarantineOrigin.PREFIX, extra), PAIR))
+        assertThatThrownBy(() -> ChunkKeyPlan.of(allowed(), List.of(QuarantineOrigin.PREFIX, extra), PAIR))
             .as("an extra prefix would exempt a whole collection family from the CHECK")
             .isInstanceOf(IllegalArgumentException.class).hasMessageContaining(extra);
         assertThatThrownBy(() -> ChunkKeyPlan.of(allowed(), List.of(QuarantineOrigin.PREFIX, "docs"), PAIR))
             .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("docs");
         assertThatThrownBy(() -> ChunkKeyPlan.of(allowed(), List.of(QuarantineOrigin.PREFIX, "x'; --" + "_".repeat(2)),
             PAIR)).isInstanceOf(IllegalArgumentException.class);
-        assertThatThrownBy(() -> ChunkKeyPlan.of(allowed(), List.of(TAXONOMY, TAXONOMY, QuarantineOrigin.PREFIX), PAIR))
-            .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("twice");
+        assertThatThrownBy(() -> ChunkKeyPlan.of(allowed(), List.of(QuarantineOrigin.PREFIX, QuarantineOrigin.PREFIX),
+            PAIR)).isInstanceOf(IllegalArgumentException.class).hasMessageContaining("twice");
     }
 
     @Test

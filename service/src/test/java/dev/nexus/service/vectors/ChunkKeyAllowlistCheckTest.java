@@ -84,6 +84,31 @@ class ChunkKeyAllowlistCheckTest {
         assertThat(ChunkKeyAllowlistActivity.wouldRefuseTotal()).isEqualTo(1);
     }
 
+    /** RDR-229 P4.3 (nexus-p2m1x.39): a taxonomy name was exempt, and is an ordinary collection to this check now. */
+    @Test
+    void aTaxonomyCollectionIsNotExempt_itsOffendingKeysAreCountedAndLoggedLikeAnyOther() {
+        String taxonomy = "taxonomy" + "_".repeat(2) + "centroids";
+        assertThat(ChunkKeyAllowlistCheck.isBypass(taxonomy)).isFalse();
+        var check = new ChunkKeyAllowlistCheck();
+        check.observe("t", taxonomy, "upsert-chunks", List.of(Map.<String, Object>of("topic_id", 3)), 1, null, null);
+        assertThat(ChunkKeyAllowlistActivity.wouldRefuseTotal()).isEqualTo(1);
+        assertThat(lines()).hasSize(1);
+        assertThat(lines().get(0)).contains("collection=\"" + taxonomy + "\"").contains("other:topic_id");
+    }
+
+    @Test
+    void inEnforceATaxonomyCollectionWriteIsRefusedWithTheTypedRefusal_andACleanOneIsNot() {
+        String taxonomy = "taxonomy" + "_".repeat(2) + "centroids";
+        var check = new ChunkKeyAllowlistCheck(new ChunkKeyCheckPolicy(ChunkKeyCheckMode.ENFORCE));
+        var refusal = check.observe("t", taxonomy, "upsert-chunks",
+            List.of(Map.<String, Object>of("topic_id", 3, "chunk_text_hash", "h")), 1, null, null);
+        assertThat(refusal).as("the typed chunk_metadata_key_refused data, as for any non-bypass collection").isNotNull();
+        assertThat(refusal.collection()).isEqualTo(taxonomy);
+        assertThat(refusal.keys()).extracting(ChunkKeyAllowlistCheck.RefusedKey::key).containsExactly("topic_id");
+        assertThat(check.observe("t", taxonomy, "upsert-chunks", List.of(Map.<String, Object>of("chunk_text_hash", "h")),
+            1, null, null)).as("a write with CHUNK keys only offends nothing").isNull();
+    }
+
     @Test
     void aLongListOfOtherKeys_isCutAtTheCap_andNamesHowManyWereLeftOut() {
         var check = new ChunkKeyAllowlistCheck();

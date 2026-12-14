@@ -63,6 +63,11 @@ public record ChunkKeyPlan(List<String> allowed, List<String> rowKeys, List<Stri
     /** The taxonomy collections' prefix: the content type, then the separator. */
     public static final String TAXONOMY_PREFIX = "taxonomy" + COLLECTION_SEPARATOR;
 
+    /** RED STUB (nexus-p2m1x.39): replaced by the implementation commit. */
+    public static boolean isRetiredTaxonomyName(String name) {
+        return false;
+    }
+
     /** The exact bypass set, quarantine first (the order the DDL lists them in). */
     public static final List<String> BYPASS_PREFIXES = List.of(QuarantineOrigin.PREFIX, TAXONOMY_PREFIX);
 

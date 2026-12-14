@@ -157,7 +157,7 @@ class Rdr229P35cVectorsReaperIdReadTest extends AtomicWriteTestBase {
     private static ChunkKeyPlan plan() {
         List<String> allowed = new ArrayList<>(ChunkMetadataKeys.CHUNK);
         allowed.addAll(ROW_KEYS);
-        return ChunkKeyPlan.of(allowed, List.of(ChunkKeyPlan.TAXONOMY_PREFIX, "quarantine-"),
+        return ChunkKeyPlan.of(allowed, List.of("quarantine-"),
             List.of("quarantined_by", "quarantined_at"));
     }
 
