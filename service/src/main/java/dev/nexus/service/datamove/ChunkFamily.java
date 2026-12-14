@@ -86,8 +86,8 @@ final class ChunkFamily {
     static final List<String> STAMP_AND_VALIDATION_LABEL_PREFIXES = List.of("rdr229-stamp-", "rdr229-fkvalidate-");
 
     /**
-     * True for a stamp or id-twin validation move, a re-run ({@code nexus.rdr229_restamp}'s {@code <label>-rerun-N}) included. Their {@code on_complete} is a
-     * {@code VALIDATE CONSTRAINT}, which takes SHARE UPDATE EXCLUSIVE and blocks no writer. Sam's ruling (T2
+     * True for a stamp or id-twin validation move, a re-run ({@code nexus.rdr229_restamp}'s {@code <label>-rerun-N}) included. Their {@code on_complete} validates a
+     * constraint, which takes SHARE UPDATE EXCLUSIVE and blocks no writer. Sam's ruling (T2
      * {@code nexus/sam-ruling-validate-bounds-lock-wait-only-2026-11-23}) gives the unbounded ones a 5 s wait. A base row that completed before vectors-081 keeps
      * its 60000 ms bound and a re-run copies it, so that re-run keeps the min(5 s, half its bound) it had before this cap. {@link VerifyingFinisher#lockTimeoutMs(DataMove)} leaves them out of the cap. Named by prefix because a re-run's label is not known in advance.
      */

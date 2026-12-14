@@ -65,16 +65,20 @@ class ChunkFamilyLockWaitRegistryIntegrationTest {
         String answer = ctx.select(DSL.function(DSL.name("nexus", "rdr229_restamp"), SQLDataType.VARCHAR, DSL.val("catalog_document_chunks"))).fetchOne(0, String.class);
         assertThat(answer).as("non-vacuity: the re-run was registered").isEqualTo("registered: " + BASE + "-rerun-1");
 
-        var rows = ctx.fetch("select label, template, driving_schema, driving_table, chunk_size, sleep_ms, statement_timeout_ms, verification, on_complete "
-            + "from nexus.data_moves order by label");
+        var moves = DSL.table(DSL.name("nexus", "data_moves"));
+        var label = DSL.field(DSL.name("label"), String.class);
+        var rows = ctx.select(label, DSL.field(DSL.name("template"), String.class), DSL.field(DSL.name("driving_schema"), String.class),
+                DSL.field(DSL.name("driving_table"), String.class), DSL.field(DSL.name("chunk_size"), Integer.class), DSL.field(DSL.name("sleep_ms"), Integer.class),
+                DSL.field(DSL.name("statement_timeout_ms"), Integer.class), DSL.field(DSL.name("verification"), String.class), DSL.field(DSL.name("on_complete"), String.class))
+            .from(moves).orderBy(label).fetch();
         List<String> changed = new ArrayList<>();
         int examined = 0;
         boolean rerun = false;
         int boundedChunkFamilyWithOnComplete = 0;
         for (var r : rows) {
-            DataMove m = new DataMove(r.get("label", String.class), r.get("template", String.class), r.get("driving_schema", String.class), r.get("driving_table", String.class),
-                r.get("chunk_size", Integer.class), r.get("sleep_ms", Integer.class), r.get("statement_timeout_ms", Integer.class), r.get("verification", String.class),
-                r.get("on_complete", String.class), null, null, null, 0, null, null, DataMove.DEFAULT_VERIFY_STATEMENT_TIMEOUT_MS);
+            DataMove m = new DataMove(r.get(DSL.field(DSL.name("label"), String.class)), r.get(DSL.field(DSL.name("template"), String.class)), r.get(DSL.field(DSL.name("driving_schema"), String.class)), r.get(DSL.field(DSL.name("driving_table"), String.class)),
+                r.get(DSL.field(DSL.name("chunk_size"), Integer.class)), r.get(DSL.field(DSL.name("sleep_ms"), Integer.class)), r.get(DSL.field(DSL.name("statement_timeout_ms"), Integer.class)), r.get(DSL.field(DSL.name("verification"), String.class)),
+                r.get(DSL.field(DSL.name("on_complete"), String.class)), null, null, null, 0, null, null, DataMove.DEFAULT_VERIFY_STATEMENT_TIMEOUT_MS);
             examined++;
             if (m.label().equals(BASE + "-rerun-1")) {
                 rerun = true;

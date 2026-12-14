@@ -15,8 +15,8 @@ import org.junit.jupiter.api.Test;
  */
 class ChunkFamilyLockWaitTest {
 
-    private static final String CHUNK_DDL = "ALTER TABLE nexus.topic_assignments VALIDATE CONSTRAINT topic_assignments_chunk_fk";
-    private static final String OTHER_DDL = "ALTER TABLE nexus.topics VALIDATE CONSTRAINT topics_collection_id_fk";
+    private static final String CHUNK_DDL = "the validation of the topic_assignments chunk key";
+    private static final String OTHER_DDL = "the validation of the topics collection key";
 
     private static DataMove move(String label, String table, int statementMs, String onComplete) {
         return new DataMove(label, "select 1", "nexus", table, 1000, 1000, statementMs, "select 1 where false", onComplete, null, null, null, 0, null, null,
