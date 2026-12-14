@@ -53,22 +53,24 @@ import java.util.regex.Pattern;
  * answers over the data an install holds after the drop, not over empty tables.
  *
  * <p><b>The routes.</b> {@link Rdr229P40bRoutes#router()}: every {@code createContext} of the engine's sources and every {@code case} and {@code op.equals} route of its handler, read
- * from the sources and not from a list. Each enumerated path lands in exactly one of four classes, and the test fails on a path that lands in none:
+ * from the sources and not from a list. A read route is any verb that reads: Sam's "call each read route once" covers the READ POST rows and the export flow as much as the GET rows. Each enumerated path lands in exactly one of five classes, and the test fails on a path that lands in none:
  * <ul>
  *   <li><b>GET called</b>: a GET row of {@code rdr229/p40b-routes.tsv} (the request, with its placeholders filled from the seeded rows, is the table's); each row is called once.</li>
+ *   <li><b>POST called</b>: a READ POST row of the table, with its body filled from the seeded rows; and the tenant export, the one FLOW row, driven here as Stage B drives it (open a session,
+ *       read the first page of each table, close it).</li>
  *   <li><b>GET probed</b>: a path the table classifies only as a family that reads no table of the drop list (T2 memory, plans, scratch, tuples, identity, group, the probes, the
  *       token admin): the table does not say which verb a path takes, so it is called with a bare GET, and a 405 moves it to the non-GET class.</li>
- *   <li><b>Non-GET, listed and not called</b>: a read the table drives by POST or by a multi-step flow, a write the table names as one, and a probed path that answered 405.</li>
+ *   <li><b>Not a read, listed and not called</b>: a write the table names as one, and a probed path that answered 405.</li>
  *   <li><b>Skipped, with the table's reason</b>: a route the table says answers 503 on this engine (no local embedder, no leaf sweep).</li>
  * </ul>
  *
- * <p><b>What fails it.</b> A GET that answers 5xx; a body, or a line of the PostgreSQL server log after the first call, that names SQLSTATE 42703 (undefined column) or 42883
+ * <p><b>What fails it.</b> A call that answers 5xx; a GET, POST or flow row that answers otherwise than the control of the Stage B gate recorded, or whose answer lacks the text the table's check names; a body, or a line of the PostgreSQL server log after the first call, that names SQLSTATE 42703 (undefined column) or 42883
  * (undefined function) or says a column or function does not exist; a path that no class takes; and the floors below (measured on the first run, chas lab-m, 2026-12-14; see {@link #ENUMERATED_FLOOR}).
  * A route that fails at post5 is a P4.1 finding, never a reason to weaken this test.
  *
  * <p>The engine is {@link NexusService} over the store as {@code Rdr229RenameEngine} builds it (a vector repository with a fake 384-wide embedder behind {@code /v1/vectors}, the
- * tuple space bound, gate 3 latched, no boot floor), without the data-move worker and the completion check: the subject is the SQL of the routes, not the boot. The READ POST rows
- * of the table are not called here (Sam's ask names GET); {@code Rdr229P40StageBReadGateIntegrationTest} calls them at POST2 and POST5 over the fixture's shape.
+ * tuple space bound, gate 3 latched, no boot floor), without the data-move worker and the completion check: the subject is the SQL of the routes, not the boot. {@code Rdr229P40StageBReadGateIntegrationTest}
+ * calls the same rows at POST2 and POST5 over the fixture's shape, and compares each answer with the control's; this test calls them on the store the real changelogs leave.
  */
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class Rdr229P41PostDropRouteCensusIntegrationTest {
@@ -81,12 +83,14 @@ class Rdr229P41PostDropRouteCensusIntegrationTest {
     private static final String TENANT_TOKEN = "tok-p40bgate-0-0123456789abcdefghijklmnopqrstuv";
 
     /** The first run (chas lab-m, 2026-12-14) measured the counts the floors are set from; a lower floor is Sam's call (the class javadoc names the owner and the incident). */
-    /** Measured 387 enumerated, 121 GET rows, 138 GET paths (117 rows' and 21 bare probes'), 79 probed, 127 answering 2xx. */
+    /** Measured 387 enumerated, 121 GET rows, 138 GET paths (117 rows' and 21 bare probes'), 79 probed, 127 answering 2xx; with the POST rows and the export flow: 37 POST rows, 35 flow calls, 198 answering 2xx, 193 of 193 recorded rows as recorded. */
     static final int ENUMERATED_FLOOR = 380;
     static final int GET_ROWS_CALLED_FLOOR = 115;
     static final int GET_PATHS_CALLED_FLOOR = 130;
+    static final int POST_ROWS_CALLED_FLOOR = 35;
+    static final int EXPORT_FLOW_CALLS_FLOOR = 30;
     static final int PROBED_FLOOR = 70;
-    static final int ANSWERED_2XX_FLOOR = 120;
+    static final int ANSWERED_2XX_FLOOR = 190;
 
     private static final Pattern SQLSTATE = Pattern.compile("\\b(42703|42883)\\b");
     private static final Pattern MISSING_NAME = Pattern.compile("(?i)(column|function)\\b[^\\n]{0,160}does not exist");
@@ -198,11 +202,20 @@ class Rdr229P41PostDropRouteCensusIntegrationTest {
         Rdr229P40bRoutes.Table table = Rdr229P40bRoutes.table();
 
         Map<String, List<Read>> getRows = new TreeMap<>();
-        Set<String> readByPostOrFlow = new TreeSet<>();
+        List<Read> postRows = new ArrayList<>();
+        List<Read> flowRows = new ArrayList<>();
         for (Read r : table.reads()) {
-            if (r.method().equals("GET")) getRows.computeIfAbsent(r.path(), k -> new ArrayList<>()).add(r);
-            else readByPostOrFlow.add(r.path());
+            switch (r.method()) {
+                case "GET" -> getRows.computeIfAbsent(r.path(), k -> new ArrayList<>()).add(r);
+                case "POST" -> postRows.add(r);
+                case "FLOW" -> flowRows.add(r);
+                default -> throw new IllegalStateException("a READ row of an unknown method: " + r.label());
+            }
         }
+        Set<String> readByPostOrFlow = new TreeSet<>();
+        postRows.forEach(r -> readByPostOrFlow.add(r.path()));
+        flowRows.forEach(r -> readByPostOrFlow.add(r.path()));
+        assertThat(flowRows.stream().map(Read::path)).as("the one multi-step read the census drives by name").containsExactly("/v1/tenant/export");
         Map<String, NotRead> notReads = new TreeMap<>();
         table.notReads().forEach(n -> notReads.put(n.path(), n));
 
@@ -213,10 +226,8 @@ class Rdr229P41PostDropRouteCensusIntegrationTest {
         for (String path : enumerated) {
             NotRead n = notReads.get(path);
             Prefix family = table.prefixes().stream().filter(p -> path.equals(p.prefix()) || path.startsWith(p.prefix() + "/")).findFirst().orElse(null);
-            if (getRows.containsKey(path)) {
-                continue;
-            } else if (readByPostOrFlow.contains(path)) {
-                nonGet.put(path, "a read the table drives by POST or by a flow");
+            if (getRows.containsKey(path) || readByPostOrFlow.contains(path)) {
+                continue;   // called: by GET, by POST, or by the export flow
             } else if (n != null && n.category().equals("gap")) {
                 skipped.put(path, n.reason());
             } else if (n != null && (n.category().equals("write") || n.reason().toLowerCase().contains("write") || n.reason().toLowerCase().contains("a write"))) {
@@ -247,6 +258,18 @@ class Rdr229P41PostDropRouteCensusIntegrationTest {
             }
         }
         int getRowsCalled = called.size();
+        List<String> lacking = new ArrayList<>();
+        for (Read row : postRows) {
+            String request = facts.expand(row.request());
+            HttpResponse<String> r = call("POST", row.path(), TENANT_TOKEN, request);
+            called.add(new Called("POST " + row.path() + " " + abbreviate(request), "post", r.statusCode(), r.body(), row.expect()));
+            if (row.check().startsWith("has:") && !r.body().contains(facts.expand(row.check().substring(4)))) {
+                lacking.add("POST " + row.path() + " lacks \"" + facts.expand(row.check().substring(4)) + "\": " + called.get(called.size() - 1).brief());
+            }
+        }
+        int postRowsCalled = postRows.size();
+        called.addAll(exportFlow());
+        int flowCalls = called.size() - getRowsCalled - postRowsCalled;
         List<Called> probes = new ArrayList<>();
         for (String path : probed) {
             String token = path.startsWith("/v1/admin/") || path.startsWith("/v1/tenants") || path.startsWith("/v1/service-tokens") ? ROOT : TENANT_TOKEN;
@@ -269,26 +292,52 @@ class Rdr229P41PostDropRouteCensusIntegrationTest {
         Map<String, Integer> statuses = new TreeMap<>();
         called.forEach(c -> statuses.merge(String.valueOf(c.status()), 1, Integer::sum));
         Set<String> getPathsCalled = new TreeSet<>(getRows.keySet());
-        getPathsCalled.addAll(probes.stream().map(c -> c.label().substring(4)).toList());
+        probes.forEach(c -> getPathsCalled.add(c.label().substring(4)));
+        Set<String> postPathsCalled = new TreeSet<>();
+        postRows.forEach(r -> postPathsCalled.add(r.path()));
 
-        System.err.printf("P41-ROUTE-CENSUS post5: enumerated=%d (contexts=%d factory_contexts=%d case_routes=%d) get_rows_called=%d get_paths_called=%d probed_bare=%d (of which 405 to non-GET=%d)"
+        System.err.printf("P41-ROUTE-CENSUS post5: enumerated=%d (contexts=%d factory_contexts=%d case_routes=%d) get_rows_called=%d get_paths_called=%d post_rows_called=%d post_paths_called=%d export_flow_calls=%d probed_bare=%d (of which 405 to non-GET=%d)"
                 + " non_get_listed=%d skipped=%d answered_2xx=%d as_recorded=%d statuses=%s 5xx=%d body_names_missing=%d server_log_missing_names=%d%n",
-            enumerated.size(), router.contexts(), router.factoryContexts(), router.caseRoutes(), getRowsCalled, getPathsCalled.size(), probed.size(), probed.size() - probes.size(),
+            enumerated.size(), router.contexts(), router.factoryContexts(), router.caseRoutes(), getRowsCalled, getPathsCalled.size(), postRowsCalled, postPathsCalled.size(), flowCalls, probed.size(), probed.size() - probes.size(),
             nonGet.size(), skipped.size(), ok2xx, asRecorded, statuses, fivexx.size(), named.size(), missingNames.size());
-        System.err.println("P41-ROUTE-CENSUS non-GET, listed and not called (" + nonGet.size() + "): " + Rdr229P40bRoutes.join(nonGet.entrySet().stream().map(e -> e.getKey() + "  [" + e.getValue() + "]").toList()));
+        System.err.println("P41-ROUTE-CENSUS not GET or the read table drives by POST, listed and not called (" + nonGet.size() + "): " + Rdr229P40bRoutes.join(nonGet.entrySet().stream().map(e -> e.getKey() + "  [" + e.getValue() + "]").toList()));
         System.err.println("P41-ROUTE-CENSUS skipped (" + skipped.size() + "): " + Rdr229P40bRoutes.join(skipped.entrySet().stream().map(e -> e.getKey() + "  [" + e.getValue() + "]").toList()));
         System.err.println("P41-ROUTE-CENSUS probed bare, not 405 (" + probes.size() + "): " + Rdr229P40bRoutes.join(probes.stream().map(Called::brief).toList()));
         System.err.println("P41-ROUTE-CENSUS rows answering otherwise than the table records (" + differs.size() + "): " + Rdr229P40bRoutes.join(differs));
 
-        assertThat(fivexx).as("GET routes answering 5xx at post5").isEmpty();
-        assertThat(differs).as("GET rows of the table answering otherwise than the control of the Stage B gate recorded (the world of this store lines up with it)").isEmpty();
+        assertThat(fivexx).as("routes answering 5xx at post5").isEmpty();
+        assertThat(differs).as("rows of the table (GET, POST and the export flow) answering otherwise than the control of the Stage B gate recorded (the world of this store lines up with it)").isEmpty();
+        assertThat(lacking).as("POST rows whose answer lacks the text the table's check names").isEmpty();
         assertThat(named).as("answers that name SQLSTATE 42703 or 42883, or a column or function that does not exist").isEmpty();
         assertThat(missingNames).as("lines of the PostgreSQL server log after the first call that say a column or function does not exist (42703, 42883)").isEmpty();
         assertThat(enumerated.size()).as("non-vacuity: routes enumerated from the router").isGreaterThanOrEqualTo(ENUMERATED_FLOOR);
         assertThat(getRowsCalled).as("non-vacuity: GET rows called").isGreaterThanOrEqualTo(GET_ROWS_CALLED_FLOOR);
         assertThat(getPathsCalled.size()).as("non-vacuity: distinct GET paths called (rows and bare probes)").isGreaterThanOrEqualTo(GET_PATHS_CALLED_FLOOR);
+        assertThat(postRowsCalled).as("non-vacuity: POST read rows called").isGreaterThanOrEqualTo(POST_ROWS_CALLED_FLOOR);
+        assertThat(flowCalls).as("non-vacuity: calls of the export flow (open, a page per table, close)").isGreaterThanOrEqualTo(EXPORT_FLOW_CALLS_FLOOR);
         assertThat(probed.size()).as("non-vacuity: paths probed with a bare GET").isGreaterThanOrEqualTo(PROBED_FLOOR);
         assertThat(ok2xx).as("non-vacuity: calls that answered 2xx (a world the seed does not reach answers 404 everywhere)").isGreaterThanOrEqualTo(ANSWERED_2XX_FLOOR);
+    }
+
+    /** The tenant export, a multi-step read: open a session, read the first page of each table it lists, close it. The page bodies are row bytes, so they are not kept. */
+    private List<Called> exportFlow() throws Exception {
+        List<Called> out = new ArrayList<>();
+        HttpResponse<String> open = call("POST", "/v1/tenant/export", TENANT_TOKEN, "{}");
+        out.add(new Called("POST /v1/tenant/export {}", "flow", open.statusCode(), open.body(), 200));
+        if (open.statusCode() != 200) return out;
+        var header = Rdr229P40bRoutes.MAPPER.readTree(open.body());
+        String session = header.path("session_id").asText();
+        try {
+            for (var t : header.path("tables")) {
+                String name = t.path("name").asText();
+                HttpResponse<String> page = call("GET", "/v1/tenant/export/" + session + "/rows?table=" + Rdr229P40bRoutes.enc(name), TENANT_TOKEN, null);
+                out.add(new Called("GET /v1/tenant/export/{session}/rows?table=" + name, "flow", page.statusCode(), "", 200));
+            }
+        } finally {
+            HttpResponse<String> close = call("DELETE", "/v1/tenant/export/" + session, TENANT_TOKEN, null);
+            out.add(new Called("DELETE /v1/tenant/export/{session}", "flow", close.statusCode(), close.body(), 200));
+        }
+        return out;
     }
 
     private static String abbreviate(String s) {
