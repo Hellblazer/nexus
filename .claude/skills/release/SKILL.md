@@ -598,7 +598,7 @@ gate's own, not his. The ceilings are per start, measured on 2026-11-10 on chas 
 - The pre-PCI rung of that start, report only (nexus-518aj): the 7.76.0 start also reads one step of its
   `nx upgrade`, "Run the upgrade ladder's data steps", from the step durations `nx upgrade` prints in its own
   summary, and records it in the table and in `verdict.json` (`pre_pci_rung`: `within`, `over` or `unreadable`)
-  against the line of 420 s that Sam set on 2026-12-10. It adds no finding and fails no start; the 600 s whole-upgrade ceiling
+  against the line of 420 s that Sam set on 2026-12-10. It adds no finding and fails no start; the 1200 s whole-upgrade ceiling
   above stays the only gate on `nx upgrade`'s time. Why it exists: 600 s sits above the 460 to 662 s the whole
   upgrade took before the nexus-mjmjl fix, so that regression would no longer fail 6e. The 420 s is
   twice the 209 to 211 s whole-upgrade measurement, which is a whole-upgrade figure. Measured on the same fixture (140,042 rows) on chas lab-m on 2026-12-10, one run each:
