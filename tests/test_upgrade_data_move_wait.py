@@ -18,9 +18,12 @@ The clock, the sleep, the status read and the restart are injected, so a ten-min
 """
 from __future__ import annotations
 
+import json
 import threading
 import time
+from datetime import UTC, datetime
 from collections.abc import Callable
+from pathlib import Path
 
 import pytest
 
@@ -32,6 +35,8 @@ from nexus.upgrade_data_move_wait import DataMoveWaitError, wait_for_engine_data
 CLOSED = {"held": False, "missing": ["gate3_latch", "name_key_drop_move"]}
 OPEN = {"held": True, "missing": []}
 MOVE = "rdr229-stamp-catalog_document_chunks"
+#: The wall time the fake clock's zero stands for: the engine's ``last_attempt_at`` and ``next_retry_at`` are wall-clock text.
+WALL0 = datetime(2026, 12, 14, 12, 0, 0, tzinfo=UTC).timestamp()
 
 
 def _move(label: str, state: str, done: int | None = None, total: int | None = None, **extra) -> dict:
@@ -83,8 +88,11 @@ class World:
     def run(self, *, with_restart: bool = True, **kw: float) -> None:
         wait_for_engine_data_moves(
             fetch_status=self.fetch, restart=self.restart if with_restart else None, sleep=self.sleep, clock=self.clock,
-            echo=self.echo, **kw,
+            echo=self.echo, wall_clock=self.wall_clock, **kw,
         )
+
+    def wall_clock(self) -> float:
+        return WALL0 + self.t
 
     def max_gap(self) -> float:
         stamps = [t for t, _ in self.lines]
@@ -553,67 +561,170 @@ def test_the_bounded_read_returns_a_quick_answer_and_asks_with_a_three_second_ti
 # -- a lock wait at on_complete is retried by the engine, not terminal (nexus-880-upgrade-floor-wait, swap race) --
 
 SWAP = "rdr229-swap-chunks"
+#: The engine's wait after the third failure and each one after it: ``min(30 s * 2^(retries - 1), 15 min)`` (``MoveRetryPolicy.backoff``), so
+#: 120 s at retry 3, then 240, 480, and 900 from retry 6.
+BACKOFF_S = (120.0, 240.0, 480.0, 900.0)
+FIXTURE = Path(__file__).parent / "fixtures" / "data_moves_need_operator_status" / "paged.json"
+
+
+def _iso(offset_s: float) -> str:
+    return datetime.fromtimestamp(WALL0 + offset_s, tz=UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def _need_operator(**over: object) -> dict:
-    """The shape of ``tests/fixtures/data_moves_need_operator_status/paged.json``: the swap's ``on_complete`` lost the lock three times."""
-    item = {
-        "label": SWAP, "retries": 3, "last_attempt_at": "2026-11-23T10:00:00Z", "next_retry_at": "2026-11-23T10:02:00Z",
-        "sqlstate": "55P03", "statement_timeout_ms": 1400, "terminates_index_builds": True, "step": "on_complete", "bound_ms": 700,
-        "retry_in_progress": False,
-    }
+    """The engine's entry, from the fixture the doctor's tests and the Java status test share (``paged.json``): the swap's ``on_complete``
+    lost the lock three times."""
+    item = json.loads(FIXTURE.read_text())["data_moves_need_operator_moves"][0]
+    assert item["label"] == SWAP and item["step"] == "on_complete" and item["sqlstate"] == "55P03" and item["bound_ms"] == 700
     item.update(over)
     return item
 
 
-def _lock_blocked(open_at: float, item: dict | None = None, extra_work: list[dict] | None = None) -> Callable[[World, float], dict | None]:
-    """The swap parked on a 55P03 at ``on_complete`` (the engine retries on its own backoff) until *open_at*, then the floor opens."""
+def _retrying(
+    open_at: float, *, over: dict | None = None, extra_work: Callable[[float], list[dict]] | None = None, swap_state: str = "blocked",
+    static: bool = False,
+) -> Callable[[World, float], dict | None]:
+    """The swap parked on a lock wait at ``on_complete`` until *open_at*, then the floor opens. Unless *static*, the engine retries on its
+    backoff: each attempt that fails raises ``retries`` and ``last_attempt_at`` and sets ``next_retry_at`` by the engine's backoff (:data:`BACKOFF_S`); a
+    *static* entry never changes (an engine that stopped retrying)."""
     def at(_w: World, t: float) -> dict | None:
         if t >= open_at:
             return {"boot_floor": OPEN, "boot_work": []}
+        retries, last, nxt, step = 3, 0.0, BACKOFF_S[0], 0
+        while not static and nxt <= t:
+            last, retries, step = nxt, retries + 1, step + 1
+            nxt = last + BACKOFF_S[min(step, len(BACKOFF_S) - 1)]
+        item = _need_operator(**({"retries": retries, "last_attempt_at": _iso(last), "next_retry_at": _iso(nxt)} | (over or {})))
         return {
             "boot_floor": CLOSED,
-            "boot_work": [_move(SWAP, "blocked", 10, 10), *(extra_work or [])],
+            "boot_work": [_move(SWAP, swap_state, 10, 10), *(extra_work(t) if extra_work else [])],
             "data_moves_need_operator": True,
             "data_moves_need_operator_labels": [SWAP],
-            "data_moves_need_operator_moves": [item or _need_operator()],
+            "data_moves_need_operator_moves": [item],
         }
     return at
 
 
-def test_a_lock_wait_at_on_complete_is_waited_out_past_the_stall_window_and_says_so() -> None:
-    w = World(_lock_blocked(open_at=600.0))
+def test_a_lock_wait_at_on_complete_is_waited_out_past_the_stall_window_and_shows_the_retry() -> None:
+    w = World(_retrying(open_at=600.0))
     w.run(stall_s=150.0)
     assert w.t >= 600.0
     lines = [line for _, line in w.lines]
-    assert any("retrying after a lock wait" in line and SWAP in line for line in lines)
+    assert any("retrying after a lock wait" in line and SWAP in line and "retry 3" in line and "next attempt in" in line for line in lines)
+    assert any(f"retry {n}" in line for line in lines for n in (4, 5)), "the count the engine reports moves with each attempt"
     assert any("collection routes are open" in line for line in lines)
     assert w.max_gap() < 10.0
 
 
+@pytest.mark.parametrize("sqlstate", ["55P03", "57014"])
+def test_a_lock_wait_or_a_statement_timeout_at_on_complete_is_a_wait(sqlstate: str) -> None:
+    """The engine's ``isTimeout`` treats the two alike; both carry the bound they missed."""
+    w = World(_retrying(open_at=400.0, over={"sqlstate": sqlstate}))
+    w.run()
+    assert w.t >= 400.0
+
+
 @pytest.mark.parametrize("over", [
-    {"sqlstate": "57014"},               # a statement timeout, not a lock wait
-    {"sqlstate": None},                  # unknown
-    {"sqlstate": "55P03", "step": None},      # a process that has not seen the failure: no step to trust
-    {"sqlstate": "55P03", "step": "walk"},    # another step
+    {"sqlstate": "55P03", "bound_ms": None},   # the move's own refusal (MoveRetryPolicy.boundMs): nothing was waited on, waiting clears nothing
+    {"sqlstate": "57014", "bound_ms": None},
+    {"sqlstate": "40001"},                     # not a timeout
+    {"sqlstate": None},
+    {"sqlstate": "55P03", "step": None},       # a process that has not seen the failure: no step to trust
+    {"sqlstate": "55P03", "step": "verification"},
 ])
 def test_any_other_needs_operator_entry_stays_terminal(over: dict) -> None:
-    w = World(_lock_blocked(open_at=600.0, item=_need_operator(**over)))
+    w = World(_retrying(open_at=600.0, over=over))
     with pytest.raises(DataMoveWaitError) as err:
         w.run()
     assert SWAP in str(err.value) and "needs an operator" in str(err.value) and w.t == 0.0
 
 
 @pytest.mark.parametrize("build_pass", ["leaf-index-pass", "id-unique-index-pass", "pci-reconcile"])
-def test_a_lock_wait_while_an_index_build_runs_stays_terminal(build_pass: str) -> None:
-    w = World(_lock_blocked(open_at=600.0, extra_work=[{"id": build_pass, "what": "building"}]))
-    with pytest.raises(DataMoveWaitError, match="needs an operator"):
+def test_an_index_build_that_reappears_during_a_lock_wait_does_not_end_the_wait(build_pass: str) -> None:
+    """Each failed ``on_complete`` retry ends the index builds (``terminates_index_builds``), and the engine rebuilds them: the pass shows in
+    ``boot_work`` for a stretch of the wait. The entry is still a lock wait, and the wait goes on to the success."""
+    def build(t: float) -> list[dict]:
+        return [{"id": build_pass, "what": "building", "done": 0, "total": 3}] if 100.0 <= t < 250.0 else []
+
+    w = World(_retrying(open_at=700.0, extra_work=build))
+    w.run()
+    assert w.t >= 700.0
+    assert any("collection routes are open" in line for _, line in w.lines)
+
+
+def test_a_lock_wait_while_the_swap_is_working_and_a_retry_runs_is_a_wait() -> None:
+    """``retry_in_progress`` true: a retry runs now, so ``next_retry_at`` is already past. The entry has not advanced yet and is not stale."""
+    w = World(_retrying(open_at=900.0, swap_state="working", static=True,
+                        over={"retry_in_progress": True, "retries": 3, "next_retry_at": _iso(30.0)}))
+    w.run(stall_s=150.0)
+    assert w.t >= 900.0
+    assert any("an attempt is running now" in line for _, line in w.lines)
+
+
+def test_a_lock_wait_entry_that_stops_retrying_fails_pointing_at_doctor_and_the_lock_holders() -> None:
+    """Static count and ``last_attempt_at`` and a ``next_retry_at`` more than the slack in the past: the engine is not retrying."""
+    w = World(_retrying(open_at=10**9, static=True))
+    with pytest.raises(DataMoveWaitError) as err:
         w.run()
+    text = str(err.value)
+    assert SWAP in text and "nx doctor" in text and "pg_stat_activity" in text and "chunks leaf" in text
+    assert BACKOFF_S[0] + wait_mod.RETRY_SLACK_S <= w.t < BACKOFF_S[0] + wait_mod.RETRY_SLACK_S + 10.0
+
+
+def test_a_lock_wait_whose_only_advance_is_last_attempt_at_is_not_stale() -> None:
+    """The retry count stays at 3 and ``next_retry_at`` is long past; only ``last_attempt_at`` moves, on every read. That is progress, so the
+    entry is not stale even though the slack past ``next_retry_at`` has run out."""
+    def at(_w: World, t: float) -> dict | None:
+        if t >= 600.0:
+            return {"boot_floor": OPEN, "boot_work": []}
+        item = _need_operator(retries=3, last_attempt_at=_iso(t), next_retry_at=_iso(30.0))
+        return {"boot_floor": CLOSED, "boot_work": [_move(SWAP, "blocked", 10, 10)], "data_moves_need_operator": True,
+                "data_moves_need_operator_labels": [SWAP], "data_moves_need_operator_moves": [item]}
+
+    w = World(at)
+    w.run(stall_s=150.0)
+    assert w.t >= 600.0
+
+
+def test_a_lock_wait_whose_next_attempt_is_late_by_less_than_the_slack_is_not_stale() -> None:
+    """``next_retry_at`` is 100 s; the engine's retry lands at 145 s, 45 s late (a busy worker cycle). Nothing advances in between, and the
+    move is still retrying."""
+    def at(_w: World, t: float) -> dict | None:
+        if t >= 200.0:
+            return {"boot_floor": OPEN, "boot_work": []}
+        if t < 145.0:
+            item = _need_operator(retries=3, last_attempt_at=_iso(0.0), next_retry_at=_iso(100.0))
+        else:
+            item = _need_operator(retries=4, last_attempt_at=_iso(145.0), next_retry_at=_iso(145.0 + 240.0))
+        return {"boot_floor": CLOSED, "boot_work": [_move(SWAP, "blocked", 10, 10)], "data_moves_need_operator": True,
+                "data_moves_need_operator_labels": [SWAP], "data_moves_need_operator_moves": [item]}
+
+    w = World(at)
+    w.run(stall_s=150.0)
+    assert w.t >= 200.0
+
+
+def test_a_lock_wait_that_retries_for_the_whole_backoff_ladder_is_not_stale() -> None:
+    """The backoff reaches 15 minutes; a move quiet that long between attempts is healthy while ``next_retry_at`` is ahead."""
+    w = World(_retrying(open_at=3600.0))
+    w.run(stall_s=150.0)
+    assert w.t >= 3600.0
+
+
+def test_the_lock_wait_exemption_covers_its_own_progress_not_another_stuck_move() -> None:
+    """A healthy lock wait must not hide another move that stands still: its 150 s rule still runs."""
+    def other(_t: float) -> list[dict]:
+        return [_move("rdr229-p41-idnn-topic_assignments", "working", 5, 10)]
+
+    w = World(_retrying(open_at=10**9, extra_work=other))
+    with pytest.raises(DataMoveWaitError, match="stopped progressing"):
+        w.run(stall_s=150.0)
+    assert 150.0 <= w.t < 170.0
 
 
 def test_a_second_entry_that_is_not_a_lock_wait_still_fails_the_wait() -> None:
     def at(w: World, t: float) -> dict | None:
-        status = _lock_blocked(open_at=600.0)(w, t)
+        status = _retrying(open_at=600.0)(w, t)
         assert status is not None
         status["data_moves_need_operator_moves"].append(_need_operator(label="rdr229-stamp-chunks", sqlstate="40001"))
         return status
@@ -624,7 +735,40 @@ def test_a_second_entry_that_is_not_a_lock_wait_still_fails_the_wait() -> None:
 
 
 def test_the_ceiling_still_bounds_a_lock_wait_that_never_clears() -> None:
-    w = World(_lock_blocked(open_at=10**9))
+    w = World(_retrying(open_at=10**9))
     with pytest.raises(DataMoveWaitError, match="did not finish within"):
         w.run(ceiling_s=1000.0)
     assert 1000.0 <= w.t < 1100.0
+
+
+# -- the restart is this process's to hold only when this process restarts (nexus-880-upgrade-floor-wait, swap race) --
+
+def test_the_unattended_run_returns_at_the_ask_while_moves_are_working() -> None:
+    """``restart=None``: nothing this run does restarts the engine, so a working move or an open swap does not hold the answer. It says the
+    restart is left to the user and returns, as before the swap-race change."""
+    def at(w: World, t: float) -> dict | None:
+        return {"boot_floor": CLOSED, "boot_work": [
+            {"id": "rdr229-restart", "what": "restart the engine once"}, _move(SWAP, "working", 5, 10), _move("rdr229-reembed-source-model", "working", 1, 9),
+            {"id": "leaf-index-pass", "what": "building unique id indexes", "done": 1, "total": 4},
+        ]}
+
+    w = World(at)
+    w.run(with_restart=False)
+    assert w.restart_calls == 0 and w.t == 0.0
+    assert "needs one restart" in w.lines[-1][1] and "interactive `nx upgrade`" in w.lines[-1][1]
+
+
+def test_the_engine_is_not_restarted_while_the_leaf_index_pass_builds() -> None:
+    """The swap registers only after the leaf builds (``LeafIndexPass``), and a restart that applies a changeset ends a build in flight so
+    it restarts from zero. The pass needs no restart to progress (it waits on gate 1 only), so the wait holds the restart until it ends."""
+    def at(w: World, t: float) -> dict | None:
+        if w.restarted_at is not None:
+            return {"boot_floor": OPEN, "boot_work": []}
+        work: list[dict] = [{"id": "rdr229-restart", "what": "restart the engine once"}]
+        if t < 100.0:
+            work.append({"id": "leaf-index-pass", "what": "building unique id indexes", "done": int(t // 20), "total": 8, "unit": "indexes"})
+        return {"boot_floor": CLOSED, "boot_work": work}
+
+    w = World(at, restart_s=10.0)
+    w.run(stall_s=500.0)
+    assert w.restart_calls == 1 and w._restart_began is not None and w._restart_began >= 100.0
