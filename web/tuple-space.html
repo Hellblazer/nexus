@@ -117,7 +117,7 @@ figure.fig .arrow{fill:currentColor;stroke:none}
 <h3>Add the task</h3>
 <p>In this example the planner has a job for whichever worker is free to rebuild the gate jar. It puts a tuple in <code>queue/site-demo</code> with <code>out</code>. The queue template requires a <code>queue</code> key and a <code>from</code> field, and the engine checks both before it accepts the tuple. For the demonstration we’ve given the job a lifetime of just two minutes with <code>--ttl-seconds 120</code>. If you pause to read the examples and the job expires, submit a fresh job with a new nonce before trying to claim it.</p>
 <p>Suppose the connection drops before the planner gets a reply. The job may already be in the queue. To retry the request, the planner sends the same keys, <code>from</code> field, body and nonce. The engine recognizes the retry and returns the original job.</p><p>In the example output, watch what happens to the ID on the second call. On the third call the body has changed, so reusing the nonce raises <code>NonceReuseConflictError</code>. A caller that intends to replace the record can use <code>tuple_out</code> with <code>mode="replace"</code>.</p>
-<div class="cmd"><pre>nx tuple out queue/site-demo --key queue=site-demo --dim from=planner --body "rebuild the gate jar" --nonce job-17 --ttl-seconds 120</pre><button class="copy" type="button">Copy</button></div>
+<div class="cmd"><pre>nx tuple out queue/site-demo --key queue=site-demo --dim from=planner --body "rebuild the gate jar" --nonce job-17 --ttl-seconds 120</pre><button class="copy" type="button" hidden>Copy</button></div>
 <details class="gloss out"><summary>Retry with the same body, then with a different one</summary><pre class="out">$ nx tuple out queue/site-demo … --body "rebuild the gate jar" --nonce job-17
 <b>48ba5b597a1e…</b>
 $ nx tuple out queue/site-demo … --body "rebuild the gate jar" --nonce job-17
@@ -127,8 +127,8 @@ Error: <b>NonceReuseConflictError</b>: tuple id 48ba5b597a1e… already exists i
 
 <h3>Claim it</h3>
 <p>A worker calls <code>in</code> with all the keys required by the template. That keeps an overly broad request from claiming an unrelated job. Of the available jobs that match, the worker gets the oldest. Here <code>worker-a</code> asks for a 60-second lease on the job. The maximum lease is 900 seconds.</p>
-<p>If the queue is empty, <code>--timeout-s 25</code> waits up to 25 seconds for a job. That’s the default limit. A request over the limit returns <code>TimeoutTooLong</code>. A worker can call again to wait longer.</p>
-<div class="cmd"><pre>nx tuple in queue/site-demo --pattern queue=site-demo --claimant worker-a --lease-s 60</pre><button class="copy" type="button">Copy</button></div>
+<p>By default, <code>nx tuple in</code> returns immediately if the queue is empty. To wait for a job, add <code>--timeout-s 25</code> to the command below. The engine normally allows up to 25 seconds per call. If you ask for more than the configured limit, you’ll get <code>TimeoutTooLong</code>. To wait longer, call again.</p>
+<div class="cmd"><pre>nx tuple in queue/site-demo --pattern queue=site-demo --claimant worker-a --lease-s 60</pre><button class="copy" type="button" hidden>Copy</button></div>
 <details class="gloss out"><summary>Example output</summary><pre class="out"><b>claim_id=f99cc6e2-759a-4bc2-907f-1f0790fa298f</b>
   id: 48ba5b597a1e…
   subspace: queue/site-demo
@@ -139,7 +139,8 @@ Error: <b>NonceReuseConflictError</b>: tuple id 48ba5b597a1e… already exists i
   claim_state: claimed</pre></details>
 
 <h3>Finish the job or return it</h3>
-<p>The result above contains two IDs. The tuple ID identifies the job the planner submitted. The claim ID identifies this particular worker’s turn at doing it. The worker uses the claim ID to <code>renew</code> the lease if the build takes longer than expected.</p><p>When the build finishes, <code>ack</code> removes the task and sends any reply in the same transaction. If the worker can’t finish, <code>nack</code> records a failed attempt and <code>release</code> gives the job back without counting a failure. Letting the lease expire counts as a failed attempt.</p><p>A worker that can’t finish has a choice. Use <code>nack</code> to report a failed attempt or <code>release</code> to return the job without counting a failure. If the worker crashes, the expired lease counts as a failure.</p>
+<p>The result above contains two IDs. The tuple ID identifies the job the planner submitted. The claim ID identifies this particular worker’s turn at doing it. The worker uses the claim ID to <code>renew</code> the lease if the build takes longer than expected.</p>
+<p>When the build finishes, <code>ack</code> removes the task and sends any reply in the same transaction. If the worker can’t finish, <code>nack</code> records a failed attempt and <code>release</code> gives the job back without counting a failure. Letting the lease expire counts as a failed attempt.</p>
 <details class="gloss out"><summary>Example output: a renew, then the ack</summary><pre class="out">$ nx tuple renew --claim-id f99cc6e2-… --claimant worker-a --lease-s 60
 <b>…T05:22:55.375602+00:00</b>
 $ nx tuple ack f99cc6e2-… --claimant worker-a

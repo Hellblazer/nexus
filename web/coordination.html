@@ -70,7 +70,7 @@ figure.fig circle.ev{fill:currentColor;stroke:none}
 
 <div class="see">What you type</div>
 <div class="cmd"><pre>Ask <span class="ph">&lt;PEER NAME&gt;</span> to <span class="ph">&lt;DEPLOY THE SERVICE&gt;</span>. The details are in memory <span class="ph">&lt;PROJECT&gt;/&lt;TITLE&gt;</span>. Tell me when the reply arrives.
-Send <span class="ph">&lt;PEER NAME&gt;</span> a note that <span class="ph">&lt;THE RELEASE IS PUBLISHED&gt;</span>.</pre><button class="copy" type="button">Copy</button></div>
+Send <span class="ph">&lt;PEER NAME&gt;</span> a note that <span class="ph">&lt;THE RELEASE IS PUBLISHED&gt;</span>.</pre><button class="copy" type="button" hidden>Copy</button></div>
 <div class="see">What happens</div>
 <p>Claude uses <code>mailbox_send</code> to send a <code>request</code>. It gives the request a new correlation ID, which the other session includes in its reply. If you’ve sent off several jobs and the last one finishes first, Claude can still tell which job the result belongs to.</p>
 
@@ -128,7 +128,7 @@ tuple_ack  … → Acked</pre></details>
 
 <h3>Other machines</h3>
 <p>You can send the request from your laptop to a session on a test machine, provided both sessions use the same Nexus engine and tenant. If you installed Nexus locally on each machine, each has a mailbox service of its own. A message left on one machine won’t turn up on the other.</p>
-<div class="cmd"><pre>Ask <span class="ph">&lt;REMOTE NAME&gt;</span> to run <span class="ph">&lt;THE FULL TEST SUITE&gt;</span> and send me the result.</pre><button class="copy" type="button">Copy</button></div>
+<div class="cmd"><pre>Ask <span class="ph">&lt;REMOTE NAME&gt;</span> to run <span class="ph">&lt;THE FULL TEST SUITE&gt;</span> and send me the result.</pre><button class="copy" type="button" hidden>Copy</button></div>
 <details class="gloss out"><summary>A ping from a session on another machine</summary><pre class="out"><span class="c"># the send, on the second host</span>
 → {"tuple_id": "8ce10d62…", "to": "<b>i9</b>", "address_kind": "identity", "from": "<b>i31</b>"}
 
@@ -150,7 +150,7 @@ nexus mailbox message: subspace mailbox/i9, tuple 8ce10d62…. If its body is re
 <p class="why">You can also send a message to a background agent your own session started. This is useful when you realize halfway through a job that you gave the agent an old file name or pointed it at the wrong test. The mailbox is addressed by the agent ID, an <code>a</code> followed by 16 hexadecimal digits.</p>
 
 <div class="see">What you type</div>
-<div class="cmd"><pre>Tell the agent that works on <span class="ph">&lt;THE TASK&gt;</span> that <span class="ph">&lt;THE CHANGE&gt;</span>.</pre><button class="copy" type="button">Copy</button></div>
+<div class="cmd"><pre>Tell the agent that works on <span class="ph">&lt;THE TASK&gt;</span> that <span class="ph">&lt;THE CHANGE&gt;</span>.</pre><button class="copy" type="button" hidden>Copy</button></div>
 <div class="see">What happens</div>
 <p>Claude sends the correction with <code>mailbox_send</code>. The agent’s startup instructions ask it to check for messages before reporting back. It can still miss a correction, particularly if it’s just finishing up, so check the result against the new instructions when it comes back.</p>
 <div class="see">What you see</div>
@@ -165,7 +165,7 @@ nexus mailbox message: subspace mailbox/i9, tuple 8ce10d62…. If its body is re
 <div class="see">What you type</div>
 <div class="cmd"><pre>Which identity does the name <span class="ph">&lt;NAME&gt;</span> reach?
 What is waiting in your mailbox?
-Is my channel push working?</pre><button class="copy" type="button">Copy</button></div>
+Is my channel push working?</pre><button class="copy" type="button" hidden>Copy</button></div>
 <div class="see">What happens</div>
 <p>Claude runs <code>nx identity show</code> to look up the seat and its current session. It uses <code>tuple_rd</code> to read the mailbox.</p>
 <p>For delivery problems, Claude checks the channel row in <code>nx doctor</code> to see whether the channel is running and when it last woke up.</p>
@@ -177,7 +177,7 @@ Is my channel push working?</pre><button class="copy" type="button">Copy</button
 nx tuple stats mailbox/<span class="ph">&lt;IDENTITY&gt;</span>  <span class="c"># one mailbox</span>
 nx tuple rd mailbox/<span class="ph">&lt;IDENTITY&gt;</span> -n 20  <span class="c"># read without taking</span>
 nx identity show <span class="ph">&lt;SEAT NAME&gt;</span>  <span class="c"># which identity a name reaches</span>
-nx doctor  <span class="c"># includes the tuple rows</span></pre><button class="copy" type="button">Copy</button></div>
+nx doctor  <span class="c"># includes the tuple rows</span></pre><button class="copy" type="button" hidden>Copy</button></div>
 <details class="gloss out"><summary>Three mailboxes in a single listing</summary><pre class="out">tuple_list
 {"subspace": "mailbox/i9",   "available": 0, "claimed": 0, "lapsed": 0, "dead": 0, "consumed": <b>24</b>}
 {"subspace": "mailbox/i14",  "available": <b>2</b>, "claimed": 0, "lapsed": 0, "dead": 0, "consumed": 0, "oldest_created_at": "…"}

@@ -59,11 +59,11 @@
       <p data-os-block="mac">On Apple Silicon with macOS 14 or later, open Terminal. <span data-for="code">Install <a href="#prereqs">Git</a> first.</span></p>
       <p class="hidden" data-os-block="linux">On x86-64 or arm64 Linux, open a terminal. <span data-for="code">Install <a href="#prereqs">Git</a> first.</span></p>
       <p class="hidden" data-os-block="windows">On Windows 11 x64, open a regular PowerShell window without administrator rights. Check the <a href="#limits">platform limits</a> first. <span data-for="code">You’ll need <a href="#prereqs">Git</a> for the plugin.</span></p>
-      <div class="cmd" data-os-block="mac linux"><pre>curl -LsSf https://hellblazer.github.io/nexus/install.sh | sh</pre><button class="copy" type="button">Copy</button></div>
-      <div class="cmd hidden" data-os-block="windows"><pre>irm https://hellblazer.github.io/nexus/install.ps1 | iex</pre><button class="copy" type="button">Copy</button></div>
-      <p class="note" data-for="code">Choose <strong>1 · Local</strong> at the prompt to search on this machine. Then <a href="#plugin">connect Claude Code</a>.</p>
-      <p class="note hidden" data-for="cli">Choose <strong>1 · Local</strong> to <a href="#after">search from the terminal</a>. If the installer finds <code>claude</code> on your PATH it also adds the Claude Code plugin.</p>
-      <p class="note hidden" data-for="desktop">Choose <strong>1 · Local</strong> for search on this machine. After the command finishes, <a href="#plugin">add the plugin in Claude Desktop</a>.</p>
+      <div class="cmd" data-os-block="mac linux"><pre>curl -LsSf https://hellblazer.github.io/nexus/install.sh | sh</pre><button class="copy" type="button" hidden>Copy</button></div>
+      <div class="cmd hidden" data-os-block="windows"><pre>irm https://hellblazer.github.io/nexus/install.ps1 | iex</pre><button class="copy" type="button" hidden>Copy</button></div>
+      <p class="note" data-for="code">Choose <strong>1) local</strong> at the prompt to search on this machine. Then <a href="#plugin">connect Claude Code</a>.</p>
+      <p class="note hidden" data-for="cli">Choose <strong>1) local</strong> to <a href="#after">search from the terminal</a>. If the installer finds <code>claude</code> on your PATH it also adds the Claude Code plugin.</p>
+      <p class="note hidden" data-for="desktop">Choose <strong>1) local</strong> for search on this machine. After the command finishes, <a href="#plugin">add the plugin in Claude Desktop</a>.</p>
     </div>
   </div>
 </section>
@@ -72,14 +72,14 @@
 <p>You’ll need <a href="#prereqs">Git</a> to index a repository. The choice of Claude Code, Claude Desktop or a terminal determines how you’ll use Nexus. The installer asks a separate question about <a href="#question">where to run the service</a>. You’ll find the <a href="#sizes">download and disk sizes</a> for each option below.</p>
 <details id="prereqs"><summary>Install uv or Git yourself</summary>
 <p>Install uv before you add the plugin on its own, because the plugin starts its tools through uv. To install uv:</p>
-<div class="cmd" data-os-block="mac"><pre>brew install uv</pre><button class="copy" type="button">Copy</button></div>
-<div class="cmd hidden" data-os-block="linux"><pre>curl -LsSf https://astral.sh/uv/install.sh | sh</pre><button class="copy" type="button">Copy</button></div>
-<div class="cmd hidden" data-os-block="windows"><pre>powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"</pre><button class="copy" type="button">Copy</button></div>
+<div class="cmd" data-os-block="mac"><pre>brew install uv</pre><button class="copy" type="button" hidden>Copy</button></div>
+<div class="cmd hidden" data-os-block="linux"><pre>curl -LsSf https://astral.sh/uv/install.sh | sh</pre><button class="copy" type="button" hidden>Copy</button></div>
+<div class="cmd hidden" data-os-block="windows"><pre>powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"</pre><button class="copy" type="button" hidden>Copy</button></div>
 <p class="note hidden" data-os-block="windows"><code>winget install --id astral-sh.uv --scope user</code> also works. Answer <code>Y</code> when winget asks you to accept its source agreements.</p>
 <div class="hidden" data-for="desktop"><p class="note" data-os-block="mac linux">Installed this way, uv is on the path Claude Desktop checks, so you do not need to change your PATH.</p></div>
 <p>To install git:</p>
-<div class="cmd" data-os-block="mac"><pre>brew install git</pre><button class="copy" type="button">Copy</button></div>
-<div class="cmd hidden" data-os-block="linux"><pre>sudo apt install git   <span class="c"># Debian and Ubuntu. Other distributions use their own package manager</span></pre><button class="copy" type="button">Copy</button></div>
+<div class="cmd" data-os-block="mac"><pre>brew install git</pre><button class="copy" type="button" hidden>Copy</button></div>
+<div class="cmd hidden" data-os-block="linux"><pre>sudo apt install git   <span class="c"># Debian and Ubuntu. Other distributions use their own package manager</span></pre><button class="copy" type="button" hidden>Copy</button></div>
 <details class="hidden" data-os-block="windows"><summary>Windows: install Git without administrator rights</summary>
 <p>The Git for Windows installer needs administrator rights, so this block installs PortableGit, the same Git, without them.</p>
 <div class="cmd"><pre>$ProgressPreference = 'SilentlyContinue'
@@ -97,7 +97,7 @@ if ($entries -notcontains $git -and $entries -notcontains '%LOCALAPPDATA%\Progra
   Set-ItemProperty -Path 'HKCU:\Environment' -Name Path -Value $new -Type $kind
   [Environment]::SetEnvironmentVariable('NX_ENV_REFRESH', '1', 'User')
   [Environment]::SetEnvironmentVariable('NX_ENV_REFRESH', $null, 'User')
-}</pre><button class="copy" type="button">Copy</button></div>
+}</pre><button class="copy" type="button" hidden>Copy</button></div>
 </details>
 </details>
 
@@ -113,7 +113,7 @@ if ($entries -notcontains $git -and $entries -notcontains '%LOCALAPPDATA%\Progra
 <p class="note hidden" data-os-block="windows">Open a new PowerShell window after installation so it picks up changes to your PATH.</p>
 
 <h3 id="question">Where Nexus runs</h3>
-<p>For a first installation on your own computer, choose <strong>1 · Local</strong>. The installer then asks whether to start the service automatically when you log in. Type <code>y</code> for yes or press Enter for no.</p><p>If you already have a service address and token, choose <strong>2 · Cloud</strong> to use that service.</p>
+<p>For a first installation on your own computer, choose <strong>1) local</strong>. The installer then asks whether to start the service automatically when you log in. Type <code>y</code> for yes or press Enter for no.</p><p>If you already have a service address and token, choose <strong>2) cloud</strong> to use that service.</p>
 <p>Pressing Enter at the <em>first</em> prompt selects <strong>3 · CLI only</strong>. That installs the <code>nx</code> command and leaves the choice of service for later. You’ll need a service even if you plan to work entirely from the terminal. Before your first search, run <code>nx init</code> for Local or <code>nx config init</code> for Cloud.</p>
 
 <details id="sizes"><summary>What each choice installs, and how big it is</summary>
@@ -133,9 +133,9 @@ if ($entries -notcontains $git -and $entries -notcontains '%LOCALAPPDATA%\Progra
 
 <details id="flags"><summary>Skip the question with a flag</summary>
 <p data-os-block="mac linux">Add a flag after <code>sh -s --</code>: <code>--local</code>, <code>--cloud</code> or <code>--cli-only</code>. With <code>--local</code>, also add <code>--autostart</code> or <code>--no-autostart</code>. Use <code>--slim</code> to skip PDF support and <code>--no-beads</code> to skip beads. For example:</p>
-<div class="cmd" data-os-block="mac linux"><pre>curl -LsSf https://hellblazer.github.io/nexus/install.sh | sh -s -- --local --no-autostart</pre><button class="copy" type="button">Copy</button></div>
+<div class="cmd" data-os-block="mac linux"><pre>curl -LsSf https://hellblazer.github.io/nexus/install.sh | sh -s -- --local --no-autostart</pre><button class="copy" type="button" hidden>Copy</button></div>
 <p class="hidden" data-os-block="windows">The <code>iex</code> form cannot take flags, so run the script as a block and put them after it. The flags are the same: <code>--local</code>, <code>--cloud</code> or <code>--cli-only</code>, <code>--autostart</code> or <code>--no-autostart</code> with <code>--local</code>, <code>--slim</code> to skip PDF support and <code>--no-beads</code> to skip beads. For example:</p>
-<div class="cmd hidden" data-os-block="windows"><pre>&amp; ([scriptblock]::Create((irm https://hellblazer.github.io/nexus/install.ps1))) --local --no-autostart</pre><button class="copy" type="button">Copy</button></div>
+<div class="cmd hidden" data-os-block="windows"><pre>&amp; ([scriptblock]::Create((irm https://hellblazer.github.io/nexus/install.ps1))) --local --no-autostart</pre><button class="copy" type="button" hidden>Copy</button></div>
 </details>
 
 <section id="plugin" data-for="code desktop">
@@ -143,14 +143,14 @@ if ($entries -notcontains $git -and $entries -notcontains '%LOCALAPPDATA%\Progra
 <div data-for="code">
 <p>The installer adds the plugin if it finds <code>claude</code> on your PATH. If Nexus appears in <code>/mcp</code>, <a href="#after">try your first search</a>. Otherwise, run these two commands in Claude Code.</p>
 <div class="cmd"><pre>/plugin marketplace add Hellblazer/nexus
-/plugin install conexus@nexus-plugins</pre><button class="copy" type="button">Copy</button></div>
+/plugin install conexus@nexus-plugins</pre><button class="copy" type="button" hidden>Copy</button></div>
 <p>If you installed the plugin before <code>nx</code>, make sure uv is installed and run <code>/reload-plugins</code> or start a new session. When Claude asks where to run Nexus, you can choose <em>Not now</em>. Claude will remind you once per session that you can finish with <code>/conexus:setup</code>.</p>
 <p>When setup finishes, type <code>/mcp</code>, select <code>nexus</code> and choose Reconnect. You can also start a new session.</p>
 </div>
 <div class="hidden" data-for="desktop">
 <p>In Customize → Plugins, add the <code>Hellblazer/nexus</code> marketplace and install <code>conexus</code> for Chat and Cowork. If you added the marketplace earlier, remove it and add it again to get the setup tool.</p>
 <p>Desktop won’t warn you if Nexus is missing, so open a conversation and ask Claude to check.</p>
-<div class="cmd"><pre>Set up Nexus.</pre><button class="copy" type="button">Copy</button></div>
+<div class="cmd"><pre>Set up Nexus.</pre><button class="copy" type="button" hidden>Copy</button></div>
 <p>Claude asks before installing anything. Quit Claude Desktop and reopen it when setup finishes, because a new conversation will still use the old server.</p>
 <details><summary>The conexus.mcpb extension</summary>
 <p>The <code>conexus.mcpb</code> extension does not update itself. Use it or the plugin, not both, or you get two copies of the tools. The <a href="https://github.com/Hellblazer/nexus/blob/main/docs/desktop-deployment.md#surface-3-claude-desktop-chat-desktop-extension">Desktop deployment guide</a> covers it.</p>
@@ -164,7 +164,7 @@ if ($entries -notcontains $git -and $entries -notcontains '%LOCALAPPDATA%\Progra
 <ol class="steps">
 <li><div class="step">
   <h3>Check the install</h3>
-  <div class="cmd"><pre>nx doctor</pre><button class="copy" type="button">Copy</button></div>
+  <div class="cmd"><pre>nx doctor</pre><button class="copy" type="button" hidden>Copy</button></div>
   <p class="note">No line should show <span style="font-weight:600">✗</span>, except on CLI only. That choice has no service yet, so <code>nx doctor</code> shows <span style="font-weight:600">✗</span> on "Vector service (/v1/vectors)" and <span style="font-weight:600">⚠</span> on several service lines. Read every other <span style="font-weight:600">⚠</span> line.</p>
   <details><summary>A ⚠ line says "Orphan uv install"</summary>
   <p>That is normal right after <code>nx self install</code>. The next <code>nx self install</code> or <code>nx self gc</code> removes the old copy.</p>
@@ -172,13 +172,13 @@ if ($entries -notcontains $git -and $entries -notcontains '%LOCALAPPDATA%\Progra
 </div></li>
 <li><div class="step">
   <h3>Index the current repository</h3>
-  <div class="cmd"><pre>nx index repo .</pre><button class="copy" type="button">Copy</button></div>
+  <div class="cmd"><pre>nx index repo .</pre><button class="copy" type="button" hidden>Copy</button></div>
   <p class="note">Wait for indexing to finish. A second run skips unchanged files.</p>
 </div></li>
 <li><div class="step">
   <h3>Find code by what it does</h3>
   <p>Try a question about a piece of code you know well. For instance, if your project makes requests to another service, you probably have a pretty good idea of what happens when that service is unavailable.</p>
-  <div class="cmd"><pre>nx search "how does retry work"</pre><button class="copy" type="button">Copy</button></div>
+  <div class="cmd"><pre>nx search "how does retry work"</pre><button class="copy" type="button" hidden>Copy</button></div>
   <p>The results include file names and line numbers. Open one of the files and see how close the search came to the code you had in mind. It’s worth trying the same search again using the words you’d use to describe the problem to a colleague who’s never seen the code.</p>
 </div></li>
 </ol>
@@ -191,7 +191,7 @@ if ($entries -notcontains $git -and $entries -notcontains '%LOCALAPPDATA%\Progra
 <h2 id="update">Update Nexus</h2>
 <p>Run these commands in order to update the client and then the service.</p>
 <div class="cmd"><pre>nx self install   <span class="c"># install the new version next to the current one</span>
-nx upgrade        <span class="c"># update the service, the data, and the plugins</span></pre><button class="copy" type="button">Copy</button></div>
+nx upgrade        <span class="c"># update the service, the data, and the plugins</span></pre><button class="copy" type="button" hidden>Copy</button></div>
 <div class="callout"><p><strong>Do not</strong> update with <code>uv tool install conexus</code>. It builds a second copy that Nexus does not use, and with <code>--force</code> it takes over the <code>nx</code> shims. <code>nx self install</code> puts them back.</p></div>
 <p data-for="code" class="note">After <code>/plugin update</code>, the next Claude Code session runs both commands for you. It does not restart a running service, so run <code>nx upgrade</code> yourself once.</p>
 <p data-for="desktop" class="hidden">In Claude Desktop, remove the <code>Hellblazer/nexus</code> marketplace and add it again. A marketplace stays at the release it was added at.</p>
@@ -206,21 +206,21 @@ nx upgrade        <span class="c"># update the service, the data, and the plugin
 <li><div class="step">
   <h3>Optional: keep a copy of your data</h3>
   <p><code>nx backup</code> writes your local database, memory included, to one file in <code>~/nexus-backups/</code>. A managed service gets a <code>.nxtenant</code> file, which needs a tenant or data token and engine 0.1.191 or later. Move the file somewhere safe first.</p>
-  <div class="cmd"><pre>nx backup</pre><button class="copy" type="button">Copy</button></div>
+  <div class="cmd"><pre>nx backup</pre><button class="copy" type="button" hidden>Copy</button></div>
   <p>To keep only the knowledge store, export it:</p>
-  <div class="cmd"><pre>nx store export --all -o <span class="ph">&lt;A-DIRECTORY-TO-KEEP&gt;</span>   <span class="c"># one .nxexp file per collection</span></pre><button class="copy" type="button">Copy</button></div>
+  <div class="cmd"><pre>nx store export --all -o <span class="ph">&lt;A-DIRECTORY-TO-KEEP&gt;</span>   <span class="c"># one .nxexp file per collection</span></pre><button class="copy" type="button" hidden>Copy</button></div>
 </div></li>
 <li><div class="step">
   <h3>Remove the Claude integration</h3>
   <p data-for="code cli">If you have the plugin, run this inside Claude Code. Otherwise skip this command.</p>
-  <div class="cmd" data-for="code cli"><pre>/plugin uninstall conexus@nexus-plugins</pre><button class="copy" type="button">Copy</button></div>
+  <div class="cmd" data-for="code cli"><pre>/plugin uninstall conexus@nexus-plugins</pre><button class="copy" type="button" hidden>Copy</button></div>
   <p class="hidden" data-for="desktop">In Claude Desktop, open Customize → Plugins and remove <code>conexus</code>. Remove the <code>Hellblazer/nexus</code> marketplace too if you want it gone.</p>
   <p>Then end Claude Code sessions and quit Claude Desktop, before step 3. Running sessions hold the Nexus files open, and on Windows the removal fails with "in use" otherwise.</p>
 </div></li>
 <li><div class="step">
   <h3>Stop the service and delete the data</h3>
   <div class="cmd"><pre>nx uninstall                          <span class="c"># preview, changes nothing</span>
-nx uninstall --yes --remove-data      <span class="c"># stop the service and its workers, remove autostart, delete notes, plans, catalog, the database and the search models</span></pre><button class="copy" type="button">Copy</button></div>
+nx uninstall --yes --remove-data      <span class="c"># stop the service and its workers, remove autostart, delete notes, plans, catalog, the database and the search models</span></pre><button class="copy" type="button" hidden>Copy</button></div>
   <p class="note">Without <code>--remove-data</code>, your data stays in <code>~/.config/nexus</code>. Use that form if you plan to install again.</p>
 </div></li>
 <li><div class="step">
@@ -228,10 +228,10 @@ nx uninstall --yes --remove-data      <span class="c"># stop the service and its
   <p><code>nx uninstall</code> leaves <code>nx</code> and older versions in place. Remove them by hand:</p>
   <div class="cmd" data-os-block="mac linux"><pre>uv tool uninstall conexus 2&gt;/dev/null      <span class="c"># the uv install, if one exists</span>
 rm -rf ~/.local/share/nexus                <span class="c"># program versions</span>
-rm -f ~/.local/bin/nx ~/.local/bin/nx-mcp ~/.local/bin/nx-mcp-catalog ~/.local/bin/nx-session-end-launcher ~/.local/bin/nx-hook ~/.local/bin/mineru ~/.local/bin/mineru-api</pre><button class="copy" type="button">Copy</button></div>
+rm -f ~/.local/bin/nx ~/.local/bin/nx-mcp ~/.local/bin/nx-mcp-catalog ~/.local/bin/nx-session-end-launcher ~/.local/bin/nx-hook ~/.local/bin/mineru ~/.local/bin/mineru-api</pre><button class="copy" type="button" hidden>Copy</button></div>
   <div class="cmd hidden" data-os-block="windows"><pre>uv tool uninstall conexus
 Remove-Item -Recurse -Force "$HOME\.local\share\nexus" -ErrorAction SilentlyContinue
-Remove-Item -Force "$HOME\.local\bin\nx.exe", "$HOME\.local\bin\nx-mcp.exe", "$HOME\.local\bin\nx-mcp-catalog.exe", "$HOME\.local\bin\nx-session-end-launcher.exe", "$HOME\.local\bin\nx-hook.exe" -ErrorAction SilentlyContinue</pre><button class="copy" type="button">Copy</button></div>
+Remove-Item -Force "$HOME\.local\bin\nx.exe", "$HOME\.local\bin\nx-mcp.exe", "$HOME\.local\bin\nx-mcp-catalog.exe", "$HOME\.local\bin\nx-session-end-launcher.exe", "$HOME\.local\bin\nx-hook.exe" -ErrorAction SilentlyContinue</pre><button class="copy" type="button" hidden>Copy</button></div>
   <p class="note hidden" data-os-block="windows">uv, its Python, its cache and PortableGit stay, because they are not Nexus. The <a href="https://github.com/Hellblazer/nexus/blob/main/docs/windows-install.md#removing-nexus">Windows install guide</a> lists leftover engine folders.</p>
 </div></li>
 </ol>
@@ -239,17 +239,17 @@ Remove-Item -Force "$HOME\.local\bin\nx.exe", "$HOME\.local\bin\nx-mcp.exe", "$H
 <div class="cmd" data-os-block="mac"><pre>which nx                        <span class="c"># must print nothing</span>
 launchctl list | grep -i nexus  <span class="c"># must print nothing</span>
 ls ~/.config/nexus              <span class="c"># must not exist (only with --remove-data)</span>
-ls ~/.cache/nexus               <span class="c"># must not exist (only with --remove-data)</span></pre><button class="copy" type="button">Copy</button></div>
+ls ~/.cache/nexus               <span class="c"># must not exist (only with --remove-data)</span></pre><button class="copy" type="button" hidden>Copy</button></div>
 <div class="cmd hidden" data-os-block="linux"><pre>which nx                                          <span class="c"># must print nothing</span>
 systemctl --user list-unit-files | grep -i nexus  <span class="c"># must print nothing</span>
 ls ~/.config/nexus                                <span class="c"># must not exist (only with --remove-data)</span>
-ls ~/.cache/nexus                                 <span class="c"># must not exist (only with --remove-data)</span></pre><button class="copy" type="button">Copy</button></div>
+ls ~/.cache/nexus                                 <span class="c"># must not exist (only with --remove-data)</span></pre><button class="copy" type="button" hidden>Copy</button></div>
 <div class="cmd hidden" data-os-block="windows"><pre>Get-Command nx -ErrorAction SilentlyContinue                          <span class="c"># must print nothing</span>
 Get-ScheduledTask NexusStorageService -ErrorAction SilentlyContinue   <span class="c"># must print nothing</span>
 Test-Path "$HOME\.config\nexus"                                       <span class="c"># must print False (only with --remove-data)</span>
 Test-Path "$HOME\.cache\nexus"                                        <span class="c"># must print False (only with --remove-data)</span>
 Test-Path "$env:LOCALAPPDATA\nexus"                                   <span class="c"># must print False (only with --remove-data)</span>
-Test-Path "$HOME\.local\share\nexus"                                  <span class="c"># must print False</span></pre><button class="copy" type="button">Copy</button></div>
+Test-Path "$HOME\.local\share\nexus"                                  <span class="c"># must print False</span></pre><button class="copy" type="button" hidden>Copy</button></div>
 </details>
 
 <h2 id="problems">Problems</h2>
@@ -269,12 +269,12 @@ Test-Path "$HOME\.local\share\nexus"                                  <span clas
 <div class="cmd" data-os-block="mac linux"><pre>uv tool install conexus --python 3.12
 nx self install
 nx init
-nx doctor</pre><button class="copy" type="button">Copy</button></div>
+nx doctor</pre><button class="copy" type="button" hidden>Copy</button></div>
 <div class="cmd hidden" data-os-block="windows"><pre>uv tool install conexus --python 3.12
-nx self install</pre><button class="copy" type="button">Copy</button></div>
+nx self install</pre><button class="copy" type="button" hidden>Copy</button></div>
 <p class="hidden" data-os-block="windows">Open a new PowerShell window, then run the rest. Programs started before the install keep the old PATH.</p>
 <div class="cmd hidden" data-os-block="windows"><pre>nx init
-nx doctor</pre><button class="copy" type="button">Copy</button></div>
+nx doctor</pre><button class="copy" type="button" hidden>Copy</button></div>
 <p class="note"><code>nx init</code> asks about starting at login first. Use <code>nx init --yes</code> or <code>nx init --no-autostart</code> to answer in advance. <span data-for="code desktop">Then <a href="#plugin">connect the plugin</a>.</span></p>
 </details>
 <details id="what"><summary>What it installs and sends</summary>

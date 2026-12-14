@@ -35,4 +35,5 @@ for (const button of document.querySelectorAll('.copy')) {
     clearTimeout(reset)
     reset = setTimeout(() => { button.textContent = 'Copy' }, 2000)
   })
+  button.hidden = false
 }
