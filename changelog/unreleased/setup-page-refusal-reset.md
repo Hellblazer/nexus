@@ -1,3 +1,0 @@
-### Fixed
-
-- **A Windows browser that posts to the `nx setup` credentials page and is refused (a stale tab, a cross-origin post) now sees the 403 or 404.** It got a connection abort instead, because the page answered a refused POST before reading its body and closed with the body unread, which sends a reset that Windows lets discard the answer. After such an answer the page now ends its side of the stream and reads out what the peer still sends, for at most one second and 256 KiB, then closes; a peer that sends more than 256 KiB is cut off and may see a reset. The slot being read out can be evicted like an unread one, so such peers cannot hold the page's connections. A refused body is still never parsed or submitted.

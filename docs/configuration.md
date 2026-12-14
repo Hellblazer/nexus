@@ -634,7 +634,7 @@ Central configuration: `src/nexus/logging_setup.py` — `configure_logging(mode,
 | `nx-mcp` (core MCP) | `mcp` | `~/.config/nexus/logs/mcp.log` | RotatingFileHandler 10 MB × 5 |
 | `nx-mcp-catalog` | `mcp` | `~/.config/nexus/logs/mcp.log` | Shares log with core MCP |
 | `nx console` | `console` | `~/.config/nexus/logs/console.log` | RotatingFileHandler 10 MB × 5 |
-| plugin hooks (`nx-hook`) | `hook` | `~/.config/nexus/logs/hook.log` | RotatingFileHandler 10 MB × 5 |
+| plugin hooks (`nx-hook`) | `hook` | `~/.config/nexus/logs/hook.log` | RotatingFileHandler 10 MB × 5. Stderr gets WARNING and above; INFO stays in `hook.log` unless `NEXUS_LOG_LEVEL` is set |
 | daemon watchdog | `watchdog` | `~/.config/nexus/logs/watchdog.log` | RotatingFileHandler 10 MB × 5 |
 | storage-service supervisor | `storage_service` | `~/.config/nexus/logs/storage_service.log` | RotatingFileHandler 10 MB × 5 |
 | Windows autostart launcher | `windows_autostart` | `~/.config/nexus/logs/windows_autostart.log` | RotatingFileHandler 10 MB × 5 |
