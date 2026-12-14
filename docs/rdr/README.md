@@ -281,6 +281,7 @@ An RDR (Research-Design-Review) is a short document that records a technical dec
 | [RDR-264](rdr-264-board-write-notices-in-the-tuple-space.md) | Board write notices in the tuple space: the engine announces each write to the threads and asks projects | Feature | Accepted | 2026-12-06 |
 | [RDR-265](rdr-265-session-states-in-the-tuple-space.md) | Session states in the tuple space: the tmux state hook posts each session's state and the board panel reads it | Feature | Closed | 2026-12-06 |
 | [RDR-267](rdr-267-wake-on-write-in-the-tuple-park-loop.md) | Wake on write in the tuple park loop: a parked wait queries only the subspaces that signalled | Architecture | Accepted | 2026-12-13 |
+| [RDR-269](rdr-269-research-plugin-results-ledger.md) | A research plugin: a results ledger, a checker that fails the build, and a grader that did not do the work | Architecture | Accepted | 2026-12-13 |
 
 > RDR-216 is unused on `develop`: drafted, gated BLOCKED, then abandoned 2026-09-19 without landing. Its measurements survive in T2 as `nexus_rdr/216-research-1` through `-19` and in `nexus/manticore-auto-chunking-analysis-2026-09-19`; the record itself never merged.
 
