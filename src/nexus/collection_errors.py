@@ -385,6 +385,14 @@ _BOOT_FLOOR_STAMP_WINDOW = "gate3_latch"
 #: The shipped pacing of the stamp moves (100 chunks, then a 20 s pause), as a rate a reader can multiply by their own store.
 _MOVE_PACE = "about 18,000 chunks an hour, at 100 chunks per 20 s"
 
+#: How long the id moves take, by engine: a local engine started by conexus 8.8.0 or later runs them without the pause (the local supervisor
+#: sets ``NX_DATA_MOVE_SLEEP_MS=0``); a managed or throttled engine keeps :data:`_MOVE_PACE`.
+_MOVE_TIME = (
+    "A local engine started by conexus 8.8.0 or later runs these moves without a pause between chunks: minutes, up to the better part "
+    f"of an hour on a large store. A managed or throttled engine takes hours on a large store ({_MOVE_PACE}, so 215,000 chunks take "
+    "about 12 hours)"
+)
+
 #: The conditions that name an engine build without what the migration needs: no wait lifts them, an upgrade does.
 _BOOT_FLOOR_ENGINE_BUILD: frozenset[str] = frozenset({"p35b_list_missing", "p35c_readers_absent"})
 
@@ -399,7 +407,7 @@ def boot_floor_waits(missing: tuple[str, ...] | list[str]) -> str:
 def boot_floor_outlook(missing: tuple[str, ...] | list[str], surface: str | None = "cli") -> str:
     """How long a floor that waits on a lifting cause lasts, and whether anything is to be done, by cause (not the library causes).
 
-    The stamp window (``gate3_latch``) is hours on a large store; the name-key drop move alone is a few minutes; ``restart`` is lifted
+    The stamp window (``gate3_latch``) is minutes to the better part of an hour on a local engine started by 8.8.0 and hours on a managed or throttled one; the name-key drop move alone is a few minutes; ``restart`` is lifted
     by one restart and no wait; the rest lift within a minute or two. *surface* is ``"cli"`` or ``"mcp"`` for the error (its retry
     advice names the verb of that surface) and ``None`` for ``nx doctor``'s floor row, which has nothing to repeat."""
     missing = tuple(missing)
@@ -411,20 +419,21 @@ def boot_floor_outlook(missing: tuple[str, ...] | list[str], surface: str | None
 
         text = f"The engine needs one restart to finish: run {_SERVICE_RESTART_COMMAND}. Waiting does not lift this. Memory, plans and tuples keep working."
         if _BOOT_FLOOR_STAMP_WINDOW in missing:
-            text += f" After the restart its collection-id moves run on their own and take hours on a large store ({_MOVE_PACE})."
+            text += f" After the restart its collection-id moves run on their own. {_MOVE_TIME}."
         return text
     if _BOOT_FLOOR_ENGINE_BUILD.intersection(missing):
         # The table says to upgrade the engine for these: no wait supplies a missing reader or a pending-change list.
         text = "This engine build needs upgrading: run `nx upgrade`. Waiting does not lift this. Memory, plans and tuples keep working."
         if _BOOT_FLOOR_STAMP_WINDOW in missing:
-            text += f" Once it is upgraded, its collection-id moves run on their own and take hours on a large store ({_MOVE_PACE})."
+            text += f" Once it is upgraded, its collection-id moves run on their own. {_MOVE_TIME}."
         return text
     if _BOOT_FLOOR_STAMP_WINDOW in missing:
-        # The stamp moves run in the background at their shipped pacing (100 chunks, then a 20 s pause): about 12 hours for 215,000
-        # chunks, so a retry in a minute gets the same answer. T2 routes name no collection and keep serving.
+        # The stamp moves run in the background. A local engine started by 8.8.0 runs them without the pause between chunks; a
+        # managed or throttled one keeps the shipped pacing (100 chunks, then a 20 s pause). Either way a retry in a minute gets the same
+        # answer. T2 routes name no collection and keep serving.
         sooner = f"; {gerund} will not get through sooner" if gerund else ""
         return (
-            f"On a large store this takes hours ({_MOVE_PACE}, so 215,000 chunks take about 12 hours). The engine does this on its own and "
+            f"{_MOVE_TIME}. The engine does this on its own and "
             f"nothing needs doing{sooner}. Memory, plans and tuples keep working."
         )
     if "name_key_drop_move" in missing:

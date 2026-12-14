@@ -59,6 +59,9 @@ READ_LIMIT_S = 3.0
 #: A first read that finds nobody answering is retried this long (an engine restarted a moment ago) before the wait concludes there is
 #: no engine to wait for.
 FIRST_READ_GRACE_S = 20.0
+#: After the restart this wait ordered, the engine runs its Liquibase changesets before it binds HTTP, so a silent engine is normal for
+#: longer than during the moves. The outage allowance is at least this (the larger of it and the stall window).
+RESTART_BOOT_S = 300.0
 
 #: The engine's id prefix for a data move's ``boot_work`` entry (``MoveBootWork.ID_PREFIX``).
 _MOVE_PREFIX = "data-move:"
@@ -72,6 +75,11 @@ _UNWAITABLE = frozenset(BOOT_FLOOR_PERMANENT_MISSING | _BOOT_FLOOR_ENGINE_BUILD)
 #: ``reason_class`` of a ``blocked:`` move that waits for an index build (``MoveReasons.WAITING_FOR_BUILDS``, ``..._OVERDUE``): it
 #: continues by itself and has no count to advance, so the stall rule does not apply to it.
 _WAITING_FOR_BUILDS = frozenset({"waiting_for_builds", "waiting_for_builds_overdue"})
+#: ``boot_work`` entries of the engine's index passes, which run after the stamp moves and the restart and have no move around them
+#: (``LeafIndexPass.BOOT_WORK_ID``, ``IdUniqueIndexPass.BOOT_WORK_ID``, ``PciBootWork.ID``). An index build is one long statement, so a
+#: flat count here is not a stall: like a move waiting for builds, it is bounded by the ceiling, and the floor lifts when it finishes.
+#: ``id-unique-index-held`` is not here: it is a standing condition, not work.
+_BUILD_PASS_IDS = frozenset({"leaf-index-pass", "id-unique-index-pass", "pci-reconcile"})
 
 
 class DataMoveWaitError(RuntimeError):
@@ -173,6 +181,10 @@ def _restart_asked(status: dict[str, Any], missing: list[str]) -> bool:
 
 
 def _only_waiting_for_builds(status: dict[str, Any]) -> bool:
+    """The engine waits on index builds, which it continues by itself and which show no count to advance: an index pass of the engine
+    (:data:`_BUILD_PASS_IDS`) is present, or every open move is blocked on one."""
+    if any(e["id"] in _BUILD_PASS_IDS for e in _entries(status)):
+        return True
     moves = [m for m in _moves(status) if _state(m) != "runs complete"]
     return bool(moves) and all(_state(m) == "blocked" and m.get("reason_class") in _WAITING_FOR_BUILDS for m in moves)
 
@@ -189,12 +201,16 @@ def wait_for_engine_data_moves(
     poll_s: float = POLL_S,
     print_s: float = PRINT_S,
     first_read_grace_s: float = FIRST_READ_GRACE_S,
+    restart_boot_s: float = RESTART_BOOT_S,
 ) -> None:
     """Return once the engine's boot floor is open, or at once when there is nothing to wait for; raise
     :class:`DataMoveWaitError` when the moves fail or stall, the engine stops answering, the restart fails or *ceiling_s* passes.
 
     *restart* stops and starts the engine and returns the failure text or ``None``; the wait calls it at most once, when the engine
-    asks for its one restart, and keeps printing while it runs."""
+    asks for its one restart, and keeps printing while it runs. With no *restart* (the lockstep hook's unattended run never restarts
+    the service, nexus-f3yqd P0) the wait still waits for the moves; when the engine then asks for its restart it says so and returns,
+    and the ladder defers as it always did. After a restart the outage allowance is at least *restart_boot_s*, counted from the first
+    failed read after the restart's start returned."""
     start = clock()
     last_change = start
     last_print = float("-inf")
@@ -219,8 +235,10 @@ def wait_for_engine_data_moves(
             outage = now - down_since
             if not engaged and outage >= first_read_grace_s:
                 _log.info("upgrade_data_move_wait_no_engine", outage_s=round(outage, 1))
+                echo(f"  no engine answered for {outage:.0f} s, so there is nothing to wait for; the upgrade goes on without it.")
                 return   # no engine to ask: the ladder's own engine handling applies
-            if engaged and outage >= stall_s:
+            allowed = max(stall_s, restart_boot_s) if restarts else stall_s
+            if engaged and outage >= allowed:
                 raise DataMoveWaitError(
                     f"the engine stopped answering for {outage:.0f} s while its data moves ran ({last_desc}); "
                     "`nx doctor` shows where it stands. Run `nx upgrade` again once it answers."
@@ -248,6 +266,14 @@ def wait_for_engine_data_moves(
                 engaged = True
                 echo("  the engine is still moving collections to ids (RDR-229); waiting for it, then restarting it once. How long depends on the size of your store; the lines below show its progress.")
             last_desc = _describe(status, missing)
+            if restarts == 0 and restart is None and _restart_asked(status, missing):
+                # The unattended run never restarts the service (P0): say what does, and leave the ladder to defer.
+                from nexus.corpus import _SERVICE_RESTART_COMMAND  # noqa: PLC0415 — deferred: keeps the CLI cold start light
+
+                echo("  the engine needs one restart to open collection routes; the next interactive `nx upgrade` or "
+                     f"`{_SERVICE_RESTART_COMMAND}` does it.")
+                _log.info("upgrade_data_move_wait_restart_left_to_the_user", waited_s=round(now - start, 1))
+                return
             if restarts == 0 and restart is not None and _restart_asked(status, missing):
                 _run_restart(restart, echo=echo, sleep=sleep, clock=clock, poll_s=poll_s, print_s=print_s)
                 restarts += 1

@@ -3,8 +3,9 @@
 
 The wait sits inside the ladder step, before the walk, so the rungs run with the boot floor open and nothing is deferred. It is not
 run on ``--dry-run`` (read-only), on ``--auto`` (the SessionStart hook is budgeted and quiet) or against a managed engine, and a
-failed wait stops the upgrade non-zero before any rung runs. It does run in the lockstep hook's detached child
-(``NX_UPGRADE_UNATTENDED``): skipping it there would bring back the broken ``nx search`` for those users, and the stall rule bounds it.
+failed wait stops the upgrade non-zero before any rung runs. ``--skip-t3`` promises no engine work, so it neither waits nor restarts.
+The lockstep hook's detached child (``NX_UPGRADE_UNATTENDED``) waits too, but never restarts the service (the P0 rule of nexus-f3yqd):
+the wrapper hands it ``restart=None``, and the wait says what restarts the engine and returns.
 The wait itself is tested in ``tests/test_upgrade_data_move_wait.py``; the 8.7.1 fail-fast behaviour of every other command is pinned
 by ``tests/test_boot_floor_fail_fast.py`` and is untouched here.
 """
@@ -39,17 +40,18 @@ def test_an_interactive_upgrade_waits_for_the_moves_and_then_walks_the_ladder(or
     assert order == ["wait", "ladder"]
 
 
-def test_the_lockstep_hooks_unattended_child_waits_too(order, monkeypatch) -> None:
+def test_the_lockstep_hooks_unattended_child_waits_but_never_restarts(order, monkeypatch) -> None:
     """The detached plain `nx upgrade` the lockstep hook starts on a version drift (NX_UPGRADE_UNATTENDED) is the run that
-    meets the stamp moves for a user who never types `nx upgrade`; without the wait its rungs defer and `nx search` fails."""
+    meets the stamp moves for a user who never types `nx upgrade`; it waits for them (the ladder step runs the wait), and the wrapper
+    gives it no restart (see the wrapper test below), so the P0 rule that only a person's own `nx upgrade` restarts the service holds."""
     monkeypatch.setenv("NX_UPGRADE_UNATTENDED", "1")
     result = CliRunner().invoke(up.upgrade, [])
     assert result.exit_code == 0, result.output
     assert order == ["wait", "ladder"]
 
 
-@pytest.mark.parametrize("flags", [["--dry-run"], ["--auto"]])
-def test_dry_run_and_auto_do_not_wait(order, flags: list[str]) -> None:
+@pytest.mark.parametrize("flags", [["--dry-run"], ["--auto"], ["--skip-t3"]])
+def test_dry_run_auto_and_skip_t3_do_not_wait(order, flags: list[str]) -> None:
     result = CliRunner().invoke(up.upgrade, flags)
     assert result.exit_code == 0, result.output
     assert order == ["ladder"]
@@ -78,12 +80,25 @@ def test_the_wrapper_turns_the_waits_error_into_a_click_exception(monkeypatch) -
 
 def test_the_wrapper_hands_the_wait_a_bounded_read_the_restart_and_click_echo(monkeypatch) -> None:
     seen: dict = {}
+    monkeypatch.delenv("NX_UPGRADE_UNATTENDED", raising=False)
     monkeypatch.setattr("nexus.config.is_local_mode", lambda: True)
     monkeypatch.setattr("nexus.upgrade_data_move_wait.wait_for_engine_data_moves", lambda **kw: seen.update(kw))
     up._wait_for_engine_data_moves()
     assert seen["fetch_status"] is fetch_status_bounded
     assert seen["restart"] is up._restart_engine_for_moves
     assert seen["echo"] is up.click.echo
+
+
+def test_the_unattended_child_is_handed_no_restart(monkeypatch) -> None:
+    """The lockstep hook's detached run never restarts the service (P0, nexus-f3yqd): the wait gets restart=None, so an engine that asks
+    for its one restart is left for the user's next interactive `nx upgrade`."""
+    seen: dict = {}
+    monkeypatch.setenv("NX_UPGRADE_UNATTENDED", "1")
+    monkeypatch.setattr("nexus.config.is_local_mode", lambda: True)
+    monkeypatch.setattr("nexus.upgrade_data_move_wait.wait_for_engine_data_moves", lambda **kw: seen.update(kw))
+    up._wait_for_engine_data_moves()
+    assert seen["restart"] is None
+    assert seen["fetch_status"] is fetch_status_bounded
 
 
 def test_a_managed_engine_is_not_waited_for_or_restarted(monkeypatch) -> None:

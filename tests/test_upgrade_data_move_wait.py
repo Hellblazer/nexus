@@ -145,6 +145,7 @@ def test_an_engine_that_never_answers_is_not_waited_for_beyond_the_grace_and_say
     w.run(first_read_grace_s=20.0)
     assert 20.0 <= w.t < 25.0 and w.lines, "a line while it retried"
     assert w.max_gap() < 10.0
+    assert "no engine answered" in w.lines[-1][1] and "nothing to wait for" in w.lines[-1][1], "the return says why, not only the log"
 
 
 def test_the_documented_ladder_restarts_the_engine_once_and_returns_only_when_held() -> None:
@@ -332,6 +333,66 @@ def test_restart_alone_in_missing_asks_for_the_restart_too() -> None:
     w = World(at, restart_s=10.0)
     w.run()
     assert w.restart_calls == 1
+
+
+def test_the_unattended_run_waits_for_the_moves_never_restarts_and_says_what_does() -> None:
+    """restart=None is the lockstep hook's detached run (P0, nexus-f3yqd: only a person's own `nx upgrade` restarts the service). It still
+    waits while the stamp moves run; when the engine asks for its one restart it says so and returns, and the ladder defers."""
+    w = World(_ladder(stamp_s=300.0), latency=0.5)
+    w.run(with_restart=False)
+    assert w.restart_calls == 0 and w.restarted_at is None
+    assert 300.0 <= w.t < 320.0, "waited through the stamp moves, returned when the engine asked"
+    assert any("waiting for the engine's data moves" in line for _, line in w.lines), "progress lines while it waited"
+    last = w.lines[-1][1]
+    assert "needs one restart" in last and "nx daemon service stop" in last and "interactive `nx upgrade`" in last, last
+
+
+@pytest.mark.parametrize("entry", ["leaf-index-pass", "id-unique-index-pass", "pci-reconcile"])
+def test_an_index_pass_after_the_restart_is_not_a_stall(entry: str) -> None:
+    """Critic S2: after the restart the floor stays closed with no move around it and an index pass whose count is flat for longer than
+    the stall window (one long CREATE INDEX). It is bounded by the ceiling, not by the stall rule."""
+    def at(w: World, t: float) -> dict | None:
+        if t >= 600.0:
+            return {"boot_floor": OPEN, "boot_work": []}
+        return {"boot_floor": CLOSED, "boot_work": [{"id": entry, "what": "building the leaf indexes", "done": 0, "total": 3}]}
+
+    w = World(at)
+    w.run(stall_s=150.0)
+    assert w.t >= 600.0
+
+
+def test_the_ceiling_still_bounds_an_index_pass_that_never_ends() -> None:
+    def at(w: World, t: float) -> dict | None:
+        return {"boot_floor": CLOSED, "boot_work": [{"id": "leaf-index-pass", "what": "building the leaf indexes", "done": 0, "total": 3}]}
+
+    w = World(at)
+    with pytest.raises(DataMoveWaitError, match="did not finish"):
+        w.run(stall_s=150.0, ceiling_s=900.0)
+
+
+def test_a_held_index_condition_is_not_work_and_still_stalls() -> None:
+    """``id-unique-index-held`` is a standing condition the engine reports, not an index build in progress."""
+    def at(w: World, t: float) -> dict | None:
+        return {"boot_floor": CLOSED, "boot_work": [{"id": "id-unique-index-held", "what": "held: a twin", "done": 0, "total": 1}]}
+
+    w = World(at)
+    with pytest.raises(DataMoveWaitError, match="stopped progressing"):
+        w.run(stall_s=150.0)
+
+
+def test_the_engine_gets_five_minutes_to_bind_after_the_restart_this_wait_ordered() -> None:
+    """Liquibase runs before the engine binds HTTP, so the silence after our restart is longer than one during the moves; the
+    150 s outage allowance applies elsewhere."""
+    w = World(_ladder(boot_s=200.0), latency=0.5, restart_s=70.0)
+    w.run()
+    final = w.status_at(w, w.t)
+    assert final is not None and final["boot_floor"]["held"] is True, "waited through a 200 s boot (over the 150 s allowance)"
+    assert w.max_gap() < 10.0
+
+    w = World(_ladder(boot_s=400.0), latency=0.5, restart_s=70.0)
+    with pytest.raises(DataMoveWaitError, match="stopped answering"):
+        w.run()
+    assert w.restarted_at is not None and 295.0 <= w.t - w.restarted_at < 320.0, "gave up 300 s after the restart returned"
 
 
 def test_without_a_restart_callable_the_wait_still_returns_the_floor_held() -> None:
