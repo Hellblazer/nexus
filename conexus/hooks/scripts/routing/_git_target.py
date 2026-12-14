@@ -340,7 +340,9 @@ def _new_repo_in_primary(ctx: Ctx, cmd: P.Cmd, call: P.GitCall, t: Target) -> "s
     these two verbs write is the path they name (the destination and ``--separate-git-dir``), not the directory git
     runs in. A clone's source is read, so naming the primary there passes."""
     verb = T.new_repo_verb(call.verb)
-    aliased = any(pair.split("=", 1)[0].lower().startswith("alias.") for pair in call.c_pairs)
+    # only when the verb run is itself an alias this command defines: an alias for another verb changes nothing here
+    bodies = [pair.partition("=")[2].split() for pair in call.c_pairs if pair.partition("=")[0].lower() == "alias." + (call.verb or "").lower()]
+    aliased = any(not b or T.new_repo_verb(b[0]) is not None or not T.unsplit_literal(b[0]) or b[0].startswith("!") for b in bodies)
     if call.hidden_verb or (verb is None and not aliased):
         return None
     bases = t.bases or (t.directory,)

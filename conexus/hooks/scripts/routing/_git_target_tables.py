@@ -372,7 +372,7 @@ NEW_REPO_SHAPE = {
 
 
 def _literal_path(path: str) -> bool:
-    return not (any(c in path for c in "$`*?[{") or "NXSUBST" in path or path.startswith("~"))
+    return not (any(c in path for c in "$`*?[") or "NXSUBST" in path or path.startswith("~"))
 
 
 def new_repo_verb(verb: "str | None") -> "str | None":
@@ -405,12 +405,15 @@ def new_repo_ok(verb: str, args: list[str]) -> tuple[bool, str, str]:
 
 def new_repo_paths(verb: str, args: list[str]) -> list[tuple[str, bool]]:
     """Every word of a ``clone`` or ``init`` that may name a place git writes: ``(word, must resolve)``. The first
-    positional of a clone is its source, which is read and never listed; every later positional is (after a flag this
-    table does not know, one of them may be that flag's value). ``--separate-git-dir`` must resolve; any other flag's
+    positional of a clone is its source, which is read and not listed, unless a long flag this table does not know by
+    its full name came first: git accepts an abbreviation (``--separate <dir>``), whose value is then the first
+    positional, so every positional is listed. ``--separate-git-dir`` must resolve; any other flag's
     value is listed and need not."""
     valued, shortv = NEW_REPO_VALUED[verb]
     pos: list[str] = []
     out: list[tuple[str, bool]] = []
+    unknown = False
+    known = _NEW_REPO[verb].long | valued | NEW_REPO_PATH_FLAGS | {"template"}
     i = 0
     while i < len(args):
         a = args[i]
@@ -423,6 +426,7 @@ def new_repo_paths(verb: str, args: list[str]) -> list[tuple[str, bool]]:
             continue
         if a.startswith("--"):
             name, eq, val = a[2:].partition("=")
+            unknown = unknown or name not in known
             if name == "template":
                 i += 0 if eq or i >= len(args) else 1
             elif eq:
@@ -441,7 +445,7 @@ def new_repo_paths(verb: str, args: list[str]) -> list[tuple[str, bool]]:
                     out.append((args[i], False))
                     i += 1
                 break
-    out.extend((p, True) for p in pos[1 if verb == "clone" else 0:])
+    out.extend((p, True) for p in pos[1 if verb == "clone" and not unknown else 0:])
     return out
 
 

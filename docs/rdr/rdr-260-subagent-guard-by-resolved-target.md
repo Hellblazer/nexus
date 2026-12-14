@@ -539,7 +539,11 @@ and `init` write the path they name, so they are judged by it:
   outside the primary is allowed" in the amendment above. Other verbs that
   can write a file into the primary through a flag (`--output`,
   `format-patch -o`, `worktree add <path in the primary>`) stay the accepted
-  gap they were.
+  gap they were. So do two routes the review of this rule reproduced, which
+  are open for every verb and not only these two: a `GIT_` variable set
+  through a name the shell fills in (`N=GIT_DIR; export $N=...`, `read`,
+  `printf -v`), and a verb or an alias body the shell fills in at run time
+  (`X=init; git $X <path>`, `-c "alias.i=init <path>" i`, `--config-env`).
 
 The final table is derived in Phase 1 from the replay fixture's read-only
 commands and the git documentation for each listed verb, and pinned by a test
