@@ -2619,8 +2619,9 @@ has. The routing class is 24 sites plus the `taxonomy__` half of the 12
   `commands/taxonomy_cmd.py:109` are migration-source (a name from an older era
   with no row), and since P2.2 all three read it through
   `legacy_names.is_taxonomy_collection_name`; the engine's
-  `ChunkKeyPlan.TAXONOMY_PREFIX` is the same class. P4.3 retires them once a
-  census shows no install holds a `taxonomy__` collection. With them
+  bypass-set entry for it was the same class, and left the set at P4.3
+  (nexus-p2m1x.39). P4.3 retires the client's three once a census shows no
+  install holds a `taxonomy__` collection. With them
   reclassified and the other sites moved, P2.9 measures the routing class at
   zero (client census 240 -> 229 at develop 0d9e53391 with P2.8). On the
   Phase 2 integration tree the client census is 217 (7817cd3251, then
@@ -4661,8 +4662,18 @@ its acceptance is that test green plus the census pin it lowers.
   two fallbacks.
 
   The `taxonomy__` install census (the P2.9 paragraph on the routing helper) was not run at
-  P4.3, so the taxonomy handling stays migration-source, `ChunkKeyPlan.TAXONOMY_PREFIX` in the
-  bypass set included, until a census shows that no install holds a `taxonomy__` collection.
+  P4.3. Sam ruled on 2026-12-13 (GAP-3, T2 `nexus/sam-ruling-rdr229-p4g-gaps-2026-12-13`) to run
+  it read-only in an announced cloud window and, on a zero, to drop the engine's bypass entry
+  in a test-first follow-up. It read zero on 2026-12-14 (T2
+  `nexus/rdr229-taxonomy-census-cloud-2026-12-14`), on the managed cloud tenant only: a local
+  install is not visible from there. The engine's chunk-key bypass set is now the `quarantine-`
+  prefix alone (nexus-p2m1x.39). A `taxonomy__` collection is an ordinary name to the allow-list
+  check and to the CHECK, and the retire-keys sweep reports one as blocked with the reason
+  `taxonomy_collection_retired` and never rewrites its rows, so a local install that still holds
+  one is told what happened and what to do. The client's handling stays migration-source until
+  a census covers local installs: the routing helper's `taxonomy__` test, the carve-outs in
+  `catalog/manifest_backfill.py` and `commands/taxonomy_cmd.py`, and the `taxonomy__` skip in
+  `db/t3._BYPASS_SCHEMA_PREFIXES`.
 - P4.4 At minor release N+1 after P3.9 (Open Item O1): old bundles refused with the
   re-export message naming the last version that imports them;
   `legacy_names` loses its bundle callers; and `ReembedHandler.targetModelVersion`'s
@@ -5397,3 +5408,4 @@ large, and moved under a ratchet.
 - 2026-12-13: the P4.1 pg_proc body check is stated as built, failing on a store where step 5 has applied (Phase H; grant 3, nexus-p2m1x.35), with the recompile and `plpgsql_check` arms on that store; the examined rule reads "examined, or asserted absent when P4.1 drops it" (Sam, option 1 on ask `rdr229-p41-examined-rule`).
 - 2026-12-13: the Minimum Viable Validation names `nx search --corpus knowledge__<subject>`, not the bare `<subject>`. A bare word is a label prefix by design (`resolve_corpus` stage 3b in `src/nexus/corpus.py`, kept by P2.7) and never resolved a subject; `knowledge__<subject>` is the form that resolves through the registry row (stage 3a). The wording matches the code and the P3.R gate (nexus-p2m1x.39).
 - 2026-12-13: wording to reviewed code (grant 3, nexus-p2m1x.35): the P3.2 paragraph's `on_complete` `lock_timeout` names the 900 ms cap on bounded chunk-family moves with an `on_complete`, stamp and id-twin validation moves excepted.
+- 2026-12-14: P4.3's `taxonomy__` census and the engine's bypass entry (Sam's GAP-3 ruling of 2026-12-13, T2 `nexus/sam-ruling-rdr229-p4g-gaps-2026-12-13`; nexus-p2m1x.39). The census read zero at 2026-12-14T02:13:16Z, read-only, on the managed cloud tenant (T2 `nexus/rdr229-taxonomy-census-cloud-2026-12-14`); local installs were not counted. The engine's bypass set is the `quarantine-` prefix alone, the retire-keys sweep blocks a `taxonomy__` collection with `taxonomy_collection_retired` and leaves its rows whole, and the client's migration-source handling of the name stays. P4.3 and the P2.9 paragraph say so.

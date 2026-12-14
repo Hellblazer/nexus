@@ -274,6 +274,24 @@ def _render_details(report: dict) -> None:
         )
 
 
+#: What to do about a collection the engine blocks for a reason a name alone explains. The engine's reason code is the
+#: key; a reason with no entry is printed as its code, as before.
+_BLOCKED_ADVICE: dict[str, str] = {
+    "taxonomy_collection_retired": (
+        "A retired taxonomy collection (a name from before the taxonomy moved to its own tables): the engine no longer "
+        "exempts it from the allow-list, and the sweep does not rewrite it. Nothing in nexus reads it. Export it first "
+        "if you want the rows (nx store export), then remove it with `nx collection delete`."
+    ),
+}
+
+
+def _advise(reason: object) -> None:
+    """One indented line of advice under a blocked collection whose reason has some."""
+    advice = _BLOCKED_ADVICE.get(str(reason))
+    if advice:
+        click.echo(f"    {advice}")
+
+
 def _render_dry_run(report: dict, *, tenant: str) -> None:
     click.echo(f"Tenant {tenant}: retire-keys dry run")
     cols = report.get("collections") or []
@@ -287,6 +305,8 @@ def _render_dry_run(report: dict, *, tenant: str) -> None:
             f" ({c['sweepable_rows']} to sweep, {c['wrong_width_rows']} with a wrong-width chash"
             f"{'' if census is None else f', legacy-unmanifested {census}'}){note}"
         )
+        if c.get("blocked"):
+            _advise(c["blocked"])
     totals = report.get("totals") or {}
     click.echo(
         f"  Total: {totals.get('retired_key_rows', 0)} rows with a retired key, "
@@ -533,6 +553,7 @@ def _run_sweep(client: Any, *, tenant: str, apply: bool, accept: dict[str, int],
         click.echo(ln)
     for c in last.get("blocked_collections") or []:
         click.echo(f"  Left alone: {c['collection']} ({c['blocked']}), {c.get('retired_key_rows', '?')} rows.")
+        _advise(c["blocked"])
 
 
 def _render_constraints(result: dict, *, add: bool) -> None:
@@ -561,6 +582,7 @@ def _render_constraints(result: dict, *, add: bool) -> None:
         for t in left:
             for c in t.get("blocked_collections") or []:
                 click.echo(f"    tenant {t['tenant']}: {c['collection']} ({c['blocked']}), {c['retired_key_rows']} rows")
+                _advise(c["blocked"])
 
 
 def _is_timeout(exc: BaseException) -> bool:

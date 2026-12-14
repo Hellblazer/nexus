@@ -97,8 +97,8 @@ def _raw() -> dict:
     return tomllib.loads(data.decode("utf-8"))
 
 
-#: Collections whose writes bypass the canonical chunk schema; named once here and pinned
-#: equal to ``nexus.db.t3._BYPASS_SCHEMA_PREFIXES``.
+#: Collections the engine's chunk-key allow-list leaves alone, named once here: the quarantine prefix (RDR-229 P4.3
+#: took ``taxonomy__`` out). A test pins it against ``nexus.db.t3._BYPASS_SCHEMA_PREFIXES``, the client's wider skip.
 BYPASS_PREFIXES: Final[tuple[str, ...]] = tuple(_raw()["chunk_metadata"]["bypass_prefixes"])
 
 
@@ -120,7 +120,7 @@ def engine_plan() -> dict[str, list[str]]:
     (nexus-6pfgb.43): ``allowed_keys`` (the CHUNK and ROW metadata keys, sorted), ``bypass_prefixes`` and
     ``quarantine_implies``. The engine cannot name the ROW keys, so it takes them from here, and it pins what it
     gets: the ROW keys must hash to the digest ``scripts/gen_chunk_metadata_keys_java.py`` renders from this table,
-    the bypass prefixes must be exactly the quarantine and taxonomy prefixes, the implication must be this pair.
+    the bypass prefixes must be exactly the quarantine prefix (the taxonomy prefix left the set in RDR-229 P4.3), the implication must be this pair.
     A list that differs (a dropped or unknown key, a missing or extra prefix) is a 400."""
     return {
         "allowed_keys": sorted(keys_of("CHUNK") | keys_of("ROW")),

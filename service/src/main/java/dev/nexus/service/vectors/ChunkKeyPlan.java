@@ -36,22 +36,27 @@ import java.util.regex.Pattern;
  *   <li>the ROW keys (the allowed keys that are not CHUNK keys) hash to {@link ChunkMetadataKeys#ROW_KEYS_SHA256},
  *       which {@code scripts/gen_chunk_metadata_keys_java.py} renders from the table: a dropped ROW key (the sweep
  *       would strip it from every row) and an unknown key (the CHECK would admit it) both change the digest;</li>
- *   <li>the bypass prefixes are exactly {@link QuarantineOrigin#PREFIX} and {@link #TAXONOMY_PREFIX}: a request that
- *       omits the taxonomy prefix would make the sweep strip taxonomy rows (irreversible), and an extra prefix would
- *       exempt a collection from the CHECK for good;</li>
+ *   <li>the bypass prefix is exactly {@link QuarantineOrigin#PREFIX}: a request that omits it would make the sweep
+ *       strip quarantine rows (irreversible), and an extra prefix would exempt a collection from the CHECK for good.
+ *       A request that still names the retired taxonomy prefix is refused with the item named: the prefix left the set
+ *       when the install census read zero (RDR-229 P4.3), so an older client's plan is one this engine does not take;</li>
  *   <li>the quarantine implication is present and its pair hashes to {@link
  *       ChunkMetadataKeys#QUARANTINE_IMPLIES_SHA256}.</li>
  * </ul>
  * A stale or malicious client sends a plan the engine refuses with the item named.
  *
- * <p>The taxonomy prefix is built from the collection-name grammar ({@code <content_type>} then the double-underscore
- * separator), not written as a literal: {@code CollectionParseGateTest} counts the string literals that hold the
- * separator and only lets them go down. {@link QuarantineOrigin#PREFIX} is the one constant the engine's other guards
- * share.
+ * <p><b>The retired taxonomy prefix.</b> A {@code taxonomy__} collection was in the bypass set until RDR-229 P4.3
+ * (nexus-p2m1x.39); the install census read zero and Sam ruled it out. It is now an ordinary name to the allow-list
+ * check and to the CHECK. {@link #isRetiredTaxonomyName} stays so the sweep can tell such a name and refuse it by name
+ * ({@link ChunkKeySweep#TAXONOMY_RETIRED}) instead of stripping its rows: the census covered the managed cloud tenant
+ * only, and a local install may still hold one. The prefix is built from the collection-name grammar ({@code
+ * <content_type>} then the double-underscore separator), not written as a literal: {@code CollectionParseGateTest}
+ * counts the string literals that hold the separator and only lets them go down. {@link QuarantineOrigin#PREFIX} is
+ * the one constant the engine's other guards share.
  *
  * @param allowed          CHUNK and ROW keys, in sorted order (the DDL array is rendered in this order)
  * @param rowKeys          {@code allowed} minus the CHUNK keys: the engine-owned keys, never named in this source
- * @param bypassPrefixes   collection-name prefixes whose rows the allow-list leaves alone, quarantine first
+ * @param bypassPrefixes   collection-name prefixes whose rows the allow-list leaves alone: the quarantine prefix
  * @param quarantineImplies {@code [by, at]}: the key {@code by} may be present only when {@code at} is
  */
 public record ChunkKeyPlan(List<String> allowed, List<String> rowKeys, List<String> bypassPrefixes,
@@ -60,16 +65,20 @@ public record ChunkKeyPlan(List<String> allowed, List<String> rowKeys, List<Stri
     /** The collection-name separator (the RDR-103 grammar): two underscores. Built, not written, so no literal holds it. */
     static final String COLLECTION_SEPARATOR = "_".repeat(2);
 
-    /** The taxonomy collections' prefix: the content type, then the separator. */
-    public static final String TAXONOMY_PREFIX = "taxonomy" + COLLECTION_SEPARATOR;
+    /** The retired taxonomy collections' prefix: the content type, then the separator. A recogniser, never an exemption. */
+    static final String RETIRED_TAXONOMY_PREFIX = "taxonomy" + COLLECTION_SEPARATOR;
 
-    /** RED STUB (nexus-p2m1x.39): replaced by the implementation commit. */
+    /** The exact bypass set: the quarantine prefix, the one collection family the allow-list leaves alone. */
+    public static final List<String> BYPASS_PREFIXES = List.of(QuarantineOrigin.PREFIX);
+
+    /**
+     * True when {@code name} is a retired taxonomy collection ({@code taxonomy__} then anything). Such a name is not in
+     * {@link #BYPASS_PREFIXES}: the allow-list check and the CHECK treat it as any other collection, and the sweep
+     * refuses it by name rather than rewrite its rows.
+     */
     public static boolean isRetiredTaxonomyName(String name) {
-        return false;
+        return name != null && name.startsWith(RETIRED_TAXONOMY_PREFIX);
     }
-
-    /** The exact bypass set, quarantine first (the order the DDL lists them in). */
-    public static final List<String> BYPASS_PREFIXES = List.of(QuarantineOrigin.PREFIX, TAXONOMY_PREFIX);
 
     /** A metadata key as the table writes it: lower-case words joined by underscores, or the dotted frecency key. */
     private static final Pattern KEY_SHAPE = Pattern.compile("^[a-z][a-z0-9_.]{0,63}$");
@@ -187,7 +196,9 @@ public record ChunkKeyPlan(List<String> allowed, List<String> rowKeys, List<Stri
             if (!BYPASS_PREFIXES.contains(p)) {
                 throw new IllegalArgumentException("bypass_prefixes names " + p
                     + ", which is not a bypass prefix: the bypass set is exactly " + BYPASS_PREFIXES
-                    + " (an extra prefix would exempt a collection from the allow-list for good)");
+                    + (isRetiredTaxonomyName(p)
+                        ? " (the taxonomy prefix left the set in RDR-229 P4.3: this client predates that, upgrade it)"
+                        : " (an extra prefix would exempt a collection from the allow-list for good)"));
             }
         }
 

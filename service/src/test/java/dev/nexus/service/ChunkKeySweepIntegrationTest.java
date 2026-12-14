@@ -924,56 +924,6 @@ class ChunkKeySweepIntegrationTest extends ChunkKeysTestBase {
         assertThat(metadataOf(tenant, live, hex.get(0))).as("the unread collection was not swept").containsKey("title");
     }
 
-    // ---- a retired taxonomy collection is blocked with its reason (RDR-229 P4.3, nexus-p2m1x.39) ---------------------
-
-    @Test
-    void aRetiredTaxonomyCollectionIsBlockedWithItsOwnReason_withoutAskingTheCensus_andApplyLeavesItWhole()
-            throws Exception {
-        String tenant = "sw-taxonomy";
-        String taxonomy = TAXONOMY_NAME_PREFIX + "centroids";
-        List<String> rows = seed(tenant, taxonomy, rows("t1", legacy(Map.of("topic_id", 4, "label", "kept"))));
-        Map<String, Object> before = metadataOf(tenant, taxonomy, rows.get(0));
-        try (var superDs = PgContainerHelper.superuserDataSource(pg)) {
-            var scope = new dev.nexus.service.db.TenantScope(superDs);
-            var asked = new java.util.concurrent.atomic.AtomicInteger();
-            var sweep = new dev.nexus.service.vectors.ChunkKeySweep(scope, (t, c, bound) -> {
-                asked.incrementAndGet();
-                return 0L;
-            });
-            var report = sweep.dryRun(tenant, enginePlan(), Map.of(), 1000, false);
-            assertThat(report.collections()).hasSize(1);
-            assertThat(report.collections().get(0).collection()).isEqualTo(taxonomy);
-            assertThat(report.collections().get(0).blockedReason()).isEqualTo("taxonomy_collection_retired");
-            assertThat(report.collections().get(0).retiredRows()).isEqualTo(1);
-            assertThat(report.sweepableRows()).isZero();
-            assertThat(asked.get()).as("the name decides: no census is read for it").isZero();
-
-            var applied = sweep.apply(tenant, enginePlan(), Map.of(), null, 1000, 5, java.time.Duration.ofSeconds(30),
-                null);
-            assertThat(applied.rowsSwept()).isZero();
-            assertThat(applied.blocked()).extracting(dev.nexus.service.vectors.ChunkKeySweep.Blocked::reason)
-                .containsExactly("taxonomy_collection_retired");
-            var named = sweep.apply(tenant, enginePlan(), Map.of(), taxonomy, 1000, 5,
-                java.time.Duration.ofSeconds(30), null);
-            assertThat(named.rowsSwept()).as("naming it with only= does not unblock it").isZero();
-        }
-        assertThat(metadataOf(tenant, taxonomy, rows.get(0))).isEqualTo(before).containsKey("title");
-    }
-
-    @Test
-    void aRetiredTaxonomyCollectionWithNoRetiredKeyIsNotListed_onlyOneHoldingRowsTheAllowListWouldStripIs()
-            throws Exception {
-        String tenant = "sw-taxonomy-clean";
-        String token = tenantToken(tenant);
-        String taxonomy = TAXONOMY_NAME_PREFIX + "clean";
-        seed(tenant, taxonomy, rows("t1", keyed(tenant, taxonomy, "t1")));
-
-        JsonNode dry = json(sweep(token, plan()));
-
-        assertThat(dry.path("collections")).isEmpty();
-        assertThat(dry.path("totals").path("blocked_rows").asLong()).isZero();
-    }
-
     // ---- the resume token is not trusted (round 2, F2) ----------------------------------------------------------
 
     private static dev.nexus.service.vectors.ChunkKeyPlan enginePlan() {

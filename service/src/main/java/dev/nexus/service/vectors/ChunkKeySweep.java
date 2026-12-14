@@ -61,9 +61,11 @@ import javax.crypto.spec.SecretKeySpec;
  * taken off is not empty. A row whose metadata is not a JSON object cannot be rewritten by key; it is skipped and counted
  * ({@code non_object_metadata_rows}), never selected again and again.
  *
- * <p><b>What it never touches.</b> {@code quarantine-*} and {@code taxonomy__*} rows (the plan's bypass prefixes; the
- * quarantine restore strips its own rows to CHUNK keys, nexus-l003p, so they never carry a retired key into a live
- * collection); a row whose chash is not 32 bytes (the existing NOT VALID {@code chunks_chash_octet_check} would refuse
+ * <p><b>What it never touches.</b> {@code quarantine-*} rows (the plan's bypass prefix; the quarantine restore strips
+ * its own rows to CHUNK keys, nexus-l003p, so they never carry a retired key into a live collection); a retired
+ * {@code taxonomy__*} collection (RDR-229 P4.3, nexus-p2m1x.39: no longer a bypass prefix, so it is counted and reported
+ * as blocked with {@link #TAXONOMY_RETIRED}, its rows never rewritten: the install census read zero on the managed cloud
+ * tenant, and a local install may still hold one); a row whose chash is not 32 bytes (the existing NOT VALID {@code chunks_chash_octet_check} would refuse
  * the UPDATE, RF-23: counted, not swept); and a collection whose manifest-less census reads {@code legacy-unmanifested}
  * above zero or could not be read (the census's forward join reads {@code catalog_doc_id}/{@code doc_id} off the row,
  * RF-19, so the sweep would blind it: the collection is skipped and reported as blocked).
@@ -171,6 +173,11 @@ public final class ChunkKeySweep {
     public static final String CENSUS_UNREAD = "census_unread";
     /** The reason a collection is blocked when its census reads legacy-unmanifested chunks. */
     public static final String LEGACY_UNMANIFESTED = "legacy_unmanifested";
+    /**
+     * The reason a retired taxonomy collection is blocked (RDR-229 P4.3): its name decides, no census is read for it, and
+     * its rows are never rewritten. The operator keeps or deletes the collection; the sweep does neither.
+     */
+    public static final String TAXONOMY_RETIRED = "taxonomy_collection_retired";
 
     /** Reads a collection's {@code legacy-unmanifested} total, bounded; a thrown exception reads as "not read". */
     @FunctionalInterface
@@ -411,6 +418,11 @@ public final class ChunkKeySweep {
         return c;
     }
 
+    /** A row outside every retired taxonomy collection: the sweep counts those rows and never rewrites them. */
+    static Condition notRetiredTaxonomy(Field<String> collection) {
+        return DSL.not(collection.startsWith(ChunkKeyPlan.RETIRED_TAXONOMY_PREFIX));
+    }
+
     static Condition width(boolean correct) {
         Field<Integer> w = DSL.function("octet_length", SQLDataType.INTEGER, CHUNKS.CHASH);
         return correct ? w.eq(CHASH_WIDTH) : w.ne(CHASH_WIDTH);
@@ -483,6 +495,13 @@ public final class ChunkKeySweep {
 
     /** The manifest-less census's {@code legacy-unmanifested} total for one collection, or a blocked verdict. */
     private CollectionCount withCensus(String tenant, CollectionCount c) {
+        if (ChunkKeyPlan.isRetiredTaxonomyName(c.collection())) {
+            // A name from an older era: its rows were never swept and are not now. The name decides; no census is asked.
+            log.warn("event=retire_keys_taxonomy_collection_blocked tenant={} collection=\"{}\" rows={} "
+                    + "action=\"left whole: delete the collection with nx collection delete if nothing reads it\"",
+                tenant, OwnerlessLogText.plain(c.collection(), 256), c.retiredRows());
+            return new CollectionCount(c.collection(), c.retiredRows(), c.wrongWidthRows(), null, TAXONOMY_RETIRED);
+        }
         try {
             long legacy = census.legacyUnmanifested(tenant, c.collection(), CENSUS_BOUND);
             return new CollectionCount(c.collection(), c.retiredRows(), c.wrongWidthRows(), legacy,
@@ -671,7 +690,7 @@ public final class ChunkKeySweep {
         return ctx.fetchCount(DSL.selectOne().from(CHUNKS)
             .where(CHUNKS.TENANT_ID.eq(tenant))
             .and(IdOnly.collectionIn(tenant, CHUNKS.COLLECTION_ID, collections))
-            .and(notBypass(label(CHUNKS), plan))
+            .and(notBypass(label(CHUNKS), plan)).and(notRetiredTaxonomy(label(CHUNKS)))
             .and(retired(plan)).and(width(true)));
     }
 
@@ -975,6 +994,7 @@ public final class ChunkKeySweep {
             .where(CHUNKS.TENANT_ID.eq(tenant))
             .and(IdOnly.collectionIn(tenant, CHUNKS.COLLECTION_ID, collections))
             .and(notBypass(label(CHUNKS), plan))   // whatever the caller's set says: the exemption is the batch's own
+            .and(notRetiredTaxonomy(label(CHUNKS)))   // and a retired taxonomy name is blocked in SQL, whatever a signed token lists
             .and(width(true))
             .and(retired(plan))
             .and(keyset)

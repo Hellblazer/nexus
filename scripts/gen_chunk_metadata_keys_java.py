@@ -87,7 +87,7 @@ def render() -> str:
         " * {@code EngineOwnedPredicateIntegrationTest} forbids a main source naming them) and names the\n"
         " * home of the others in its {@code chunk_metadata_key_refused} 422; the database CHECK admits\n"
         " * {@link #CHUNK} and the ROW keys. Only metadata keys are listed here; the table's columns,\n"
-        " * tables and catalog rows are not. The bypass prefixes (taxonomy, quarantine) are deliberately NOT\n"
+        " * tables and catalog rows are not. The bypass prefix (quarantine) is deliberately NOT\n"
         " * generated: a collection-prefix string literal is a parse site that {@code CollectionParseGateTest}\n"
         " * counts down, never up, so the Phase 4 check resolves the bypass another way.\n"
         " */\n"

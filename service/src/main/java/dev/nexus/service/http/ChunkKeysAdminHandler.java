@@ -61,7 +61,8 @@ import java.util.function.Supplier;
  * once; a {@code resume} whose signature does not verify (edited, another tenant's, or from before an engine restart)
  * is ignored: the answer says {@code resume_ignored: true} and the call ran as a first call, checks and all. The sweep never
  * touches the bypass collections or a row whose chash is not 32 bytes, skips a collection whose census reads {@code
- * legacy-unmanifested} or could not be read, skips a row whose metadata is not an object, and does not set {@code
+ * legacy-unmanifested} or could not be read, reports a retired {@code taxonomy__} collection as blocked with the reason
+ * {@code taxonomy_collection_retired} (RDR-229 P4.3: no longer a bypass collection, and never rewritten), skips a row whose metadata is not an object, and does not set {@code
  * last_written_at}. A run is {@code done} only when a pass from the start finds nothing it can take and nothing is left;
  * rows left by a lock are reported as {@code locked_skipped_rows} and {@code done} stays false.
  * DATA EFFECT: the metadata of every swept row loses its retired keys; nothing else on the row changes.
