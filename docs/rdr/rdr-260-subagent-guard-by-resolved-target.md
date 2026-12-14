@@ -532,18 +532,30 @@ and `init` write the path they name, so they are judged by it:
   `.git` at it or above it).
 - From anywhere else, a `clone` or `init` (`init-db` and an alias the
   command defines included) is denied when its destination,
-  `--separate-git-dir` or a `GIT_` variable it sets names the primary, when
+  `--separate-git-dir`, `--template` or a `GIT_` variable it sets names the primary, when
   one of those cannot be read, or when an `init` lands in a linked worktree,
   whose git directory is the primary's. A clone's source is only read, so
   naming the primary there passes. This is an exception to "everything
   outside the primary is allowed" in the amendment above. Other verbs that
   can write a file into the primary through a flag (`--output`,
   `format-patch -o`, `worktree add <path in the primary>`) stay the accepted
-  gap they were. So do two routes the review of this rule reproduced, which
-  are open for every verb and not only these two: a `GIT_` variable set
-  through a name the shell fills in (`N=GIT_DIR; export $N=...`, `read`,
-  `printf -v`), and a verb or an alias body the shell fills in at run time
-  (`X=init; git $X <path>`, `-c "alias.i=init <path>" i`, `--config-env`).
+  gap they were. Three more routes are open, for every verb and not only
+  these two. A `GIT_` variable set through a name the shell fills in
+  (`N=GIT_DIR; export $N=...`, `read`, `printf -v`). A verb the shell fills
+  in (`X=init; git -C <scratch> $X <primary>/x`): from outside the primary
+  the guard does not read it, though the same command aimed at the primary
+  (`git -C <primary> $X`) denies. And a path inside an alias body: the guard
+  does not read paths there, so `-c "alias.i=init <primary>/x" i` from
+  outside the primary passes, as does an alias read from the environment
+  (`--config-env`). The body is literal text on the command line, not a word
+  the shell fills in.
+- An alias the command defines with `-c alias.<name>=<body>` is followed to
+  the verb it runs, through other aliases the command defines (to 8 deep) and
+  through quotes. When that verb is `clone` or `init`, or the body cannot be
+  read (empty, `!`, led by an option, filled in by the shell, a backslash,
+  deeper than 8), every operand that names the primary denies. An alias for
+  any other verb changes nothing. Only `clone`, `init` and the verbs with the
+  operand flags accepted above are exposed to the paths inside a body.
 
 The final table is derived in Phase 1 from the replay fixture's read-only
 commands and the git documentation for each listed verb, and pinned by a test
@@ -1576,3 +1588,9 @@ temporary log.
   (nexus-h0krx.1): a third conditioned write from the primary, and a deny
   from elsewhere when the path is the primary. Wording added to match the
   reviewed code.
+- 2026-12-14: Fix round on the clone and init rule (nexus-h0krx.1): an alias
+  is followed through other aliases and quotes; boolean clone flags no
+  longer turn a clone's source into a written path; `--template` is judged
+  by its value in every spelling. Gap text corrected: a literal alias body
+  is not shell-filled, the guard does not read paths inside it, and a
+  hidden verb denies only when aimed at the primary.

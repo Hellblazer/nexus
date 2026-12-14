@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import os
 import re
+import shlex
 from typing import NamedTuple
 
 import _git_target_parse as P
@@ -335,14 +336,50 @@ def _git_env(ctx: Ctx, call: P.GitCall) -> "str | None":
     return next((name + "=" for name in sorted(ctx.assigned) if name.upper().startswith("GIT_")), None)
 
 
+_ALIAS_DEPTH = 8  # aliases followed one into the next; a chain longer than this is read as leading to clone or init
+
+
+def _alias_leads_to_new_repo(call: P.GitCall) -> bool:
+    """True when the verb *call* runs is an alias the command itself defines (``-c alias.<verb>=<body>``) whose body leads to
+    ``clone`` or ``init``, directly or through other aliases defined the same way, or whose body cannot be read. git keeps the
+    last value of a repeated key, so every body of a name is read. The first word of a body is read as git's own splitting
+    reads it, quotes removed; a body that is empty, a shell command (``!``), led by an option, filled in by the shell, or
+    carries a backslash is read as leading there. A loop of aliases reaches no verb."""
+    defined: dict[str, list[str]] = {}
+    for pair in call.c_pairs:
+        key, _, body = pair.partition("=")
+        if key.lower().startswith("alias."):
+            defined.setdefault(key[6:].lower(), []).append(body)
+
+    def leads(name: str, seen: frozenset[str], depth: int) -> bool:
+        if depth > _ALIAS_DEPTH:
+            return True
+        for body in defined.get(name, ()):
+            if "\\" in body:
+                return True
+            words = shlex.split(body)  # an unclosed quote raises, and the rule's failure path denies
+            if not words:
+                return True
+            first = words[0]
+            if not T.unsplit_literal(first) or first.startswith(("!", "-")) or T.new_repo_verb(first) is not None:
+                return True
+            nxt = first.lower()
+            if nxt in defined and nxt not in seen and leads(nxt, seen | {nxt}, depth + 1):
+                return True
+        return False
+
+    name = (call.verb or "").lower()
+    return leads(name, frozenset((name,)), 0)
+
+
 def _new_repo_in_primary(ctx: Ctx, cmd: P.Cmd, call: P.GitCall, t: Target) -> "str | None":
     """For a ``clone`` or ``init`` that runs outside the primary: the word that aims it at the primary, else None. What
     these two verbs write is the path they name (the destination and ``--separate-git-dir``), not the directory git
     runs in. A clone's source is read, so naming the primary there passes."""
     verb = T.new_repo_verb(call.verb)
-    # only when the verb run is itself an alias this command defines: an alias for another verb changes nothing here
-    bodies = [pair.partition("=")[2].split() for pair in call.c_pairs if pair.partition("=")[0].lower() == "alias." + (call.verb or "").lower()]
-    aliased = any(not b or T.new_repo_verb(b[0]) is not None or not T.unsplit_literal(b[0]) or b[0].startswith("!") for b in bodies)
+    # only when the verb run is itself an alias this command defines that leads to clone or init: an alias for another verb
+    # changes nothing here
+    aliased = verb is None and _alias_leads_to_new_repo(call)
     if call.hidden_verb or (verb is None and not aliased):
         return None
     bases = t.bases or (t.directory,)

@@ -362,7 +362,16 @@ NEW_REPO_VALUED = {
               shallow-exclude jobs config server-option filter bundle-uri revision ref-format""".split()), "obucj"),
     "init": (frozenset("template separate-git-dir object-format ref-format initial-branch".split()), "b"),
 }
-#: ``--template`` is not here: it is copied from, and where the copy lands is the destination, which is judged anyway.
+#: The long flags of ``clone`` and ``init`` that take no path: switches, and the ones whose optional ``=`` value is a pathspec or a
+#: permission (``--recurse-submodules=<pathspec>``, ``--shared=<perm>``). A ``no-`` form of one is known too. This is wider than
+#: what the primary allows (``_NEW_REPO``): outside it, a flag that only changes what a clone does with its source still hides
+#: no path, and must not turn the source into an unknown word.
+NEW_REPO_BOOL = {
+    "clone": frozenset("""quiet verbose progress bare mirror checkout sparse single-branch tags local hardlinks shared dissociate
+                       recurse-submodules recursive shallow-submodules remote-submodules also-filter-submodules reject-shallow""".split()),
+    "init": frozenset("quiet bare shared".split()),
+}
+#: ``--separate-git-dir`` is the one flag whose value must resolve. ``--template`` is read too, as a value that need not.
 NEW_REPO_PATH_FLAGS = frozenset(("separate-git-dir",))
 #: What a refused ``clone`` or ``init`` in the primary is told it may be.
 NEW_REPO_SHAPE = {
@@ -413,7 +422,8 @@ def new_repo_paths(verb: str, args: list[str]) -> list[tuple[str, bool]]:
     pos: list[str] = []
     out: list[tuple[str, bool]] = []
     unknown = False
-    known = _NEW_REPO[verb].long | valued | NEW_REPO_PATH_FLAGS | {"template"}
+    known = _NEW_REPO[verb].long | valued | NEW_REPO_PATH_FLAGS
+    bools = NEW_REPO_BOOL[verb]
     i = 0
     while i < len(args):
         a = args[i]
@@ -426,9 +436,10 @@ def new_repo_paths(verb: str, args: list[str]) -> list[tuple[str, bool]]:
             continue
         if a.startswith("--"):
             name, eq, val = a[2:].partition("=")
-            unknown = unknown or name not in known
-            if name == "template":
-                i += 0 if eq or i >= len(args) else 1
+            base = name[3:] if name.startswith("no-") else name
+            unknown = unknown or not (name in known or base in bools)
+            if name in bools or base in bools:
+                pass  # no path: an optional value is a pathspec or a permission
             elif eq:
                 out.append((val, name in NEW_REPO_PATH_FLAGS))
             elif name in valued and i < len(args):
