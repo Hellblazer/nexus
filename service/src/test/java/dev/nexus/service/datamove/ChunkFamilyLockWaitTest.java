@@ -8,9 +8,10 @@ import org.junit.jupiter.api.Test;
 
 /**
  * RDR-229 P4.1 (nexus-p2m1x.35, bead comment M12): the {@code lock_timeout} of {@code on_complete} stays under PostgreSQL's 1 s {@code deadlock_timeout}
- * for every bounded chunk-family move that has an {@code on_complete}, not only the moves that wait for index builds. Unbounded moves keep their 5 s wait
- * (Sam, T2 {@code nexus/sam-ruling-validate-bounds-lock-wait-only-2026-11-23}), and a move with no {@code on_complete} runs no DDL, so none of the moves
- * registered by a shipped changelog changes its wait. No database: the value is what the finisher sets ({@link VerifyingFinisher#lockTimeoutMs(DataMove)}).
+ * for every bounded chunk-family move that has an {@code on_complete}, not only the moves that wait for index builds, except the stamp and id-twin validation
+ * moves (re-runs included). Unbounded moves keep their 5 s wait (Sam, T2 {@code nexus/sam-ruling-validate-bounds-lock-wait-only-2026-11-23}), and a move with no
+ * {@code on_complete} runs no DDL. No database: the value is what the finisher sets ({@link VerifyingFinisher#lockTimeoutMs(DataMove)}); the registry as a whole is
+ * {@link ChunkFamilyLockWaitRegistryIntegrationTest}.
  */
 class ChunkFamilyLockWaitTest {
 
@@ -55,6 +56,19 @@ class ChunkFamilyLockWaitTest {
         assertThat(VerifyingFinisher.lockTimeoutMs(four)).isEqualTo(2_000);
         assertThat(VerifyingFinisher.lockTimeoutMs(move("some-other-move", "topics", 60_000, OTHER_DDL))).isEqualTo(5_000);
         assertThat(VerifyingFinisher.lockTimeoutMs(move("some-other-move", "topics", 1_400, OTHER_DDL))).isEqualTo(700);
+    }
+
+    @Test
+    void aStampOrValidationMove_aRerunIncluded_keepsItsWait_whateverItsBoundAndTable() {
+        for (String label : new String[] {"rdr229-stamp-catalog_document_chunks", "rdr229-stamp-catalog_document_chunks-rerun-1", "rdr229-stamp-topic_assignments-rerun-2",
+            "rdr229-fkvalidate-topic_assignments", "rdr229-fkvalidate-topic_assignments-rerun-1"}) {
+            DataMove m = move(label, "topic_assignments", 60_000, CHUNK_DDL);
+            assertThat(ChunkFamily.touches(m)).as("non-vacuity: %s is chunk-family", label).isTrue();
+            assertThat(m.unbounded()).isFalse();
+            assertThat(VerifyingFinisher.lockTimeoutMs(m)).as(label).isEqualTo(5_000);
+        }
+        assertThat(VerifyingFinisher.lockTimeoutMs(move("rdr229-stamp-topic_assignments-rerun-1", "topic_assignments", 4_000, CHUNK_DDL))).as("half the bound, as before").isEqualTo(2_000);
+        assertThat(VerifyingFinisher.lockTimeoutMs(move("rdr229-p41-something", "topic_assignments", 60_000, CHUNK_DDL))).as("another label: capped").isEqualTo(900);
     }
 
     @Test

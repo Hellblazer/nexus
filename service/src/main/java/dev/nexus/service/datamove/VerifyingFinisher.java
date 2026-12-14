@@ -104,15 +104,16 @@ final class VerifyingFinisher implements MoveFinisher {
 
     /**
      * {@link #lockTimeoutMs(int)} for {@code move}, held under {@link #WAITING_LOCK_TIMEOUT_CEILING_MS} for a move that waits for builds and for every
-     * other bounded chunk-family move with an {@code on_complete} (nexus-p2m1x.35, M12): its DDL queues on the chunk leaves like the drop's, so a wait past
-     * {@code deadlock_timeout} could make a {@code CREATE INDEX CONCURRENTLY} the deadlock victim. Not capped: a move with no statement bound (Sam, T2
-     * {@code nexus/sam-ruling-validate-bounds-lock-wait-only-2026-11-23}: 5 s, see {@link DataMove#UNBOUNDED_LOCK_TIMEOUT_MS}) and a chunk-family move with
-     * no {@code on_complete}, which runs no DDL.
+     * bounded chunk-family move with an {@code on_complete} except the stamp and id-twin validation moves (nexus-p2m1x.35, M12): its DDL queues on the chunk
+     * leaves like the drop's, so a wait past {@code deadlock_timeout} could make a {@code CREATE INDEX CONCURRENTLY} the deadlock victim. Not capped: a move
+     * with no statement bound (Sam, T2 {@code nexus/sam-ruling-validate-bounds-lock-wait-only-2026-11-23}: 5 s, see {@link DataMove#UNBOUNDED_LOCK_TIMEOUT_MS}),
+     * a stamp or validation move ({@link ChunkFamily#isStampOrValidation}: a re-run of one that completed before vectors-081 still carries its 60000 ms bound,
+     * and its {@code VALIDATE} blocks no writer), and a chunk-family move with no {@code on_complete}, which runs no DDL.
      */
     static int lockTimeoutMs(DataMove move) {
         int ms = lockTimeoutMs(move.statementTimeoutMs());
         boolean held = ChunkFamily.waitsForIndexBuilds(move)
-            || (ChunkFamily.touches(move) && !move.unbounded() && move.onComplete() != null);
+            || (ChunkFamily.touches(move) && !move.unbounded() && move.onComplete() != null && !ChunkFamily.isStampOrValidation(move));
         return held ? Math.min(ms, WAITING_LOCK_TIMEOUT_CEILING_MS) : ms;
     }
 

@@ -310,8 +310,10 @@ and never by prefix:
 
 The engine release that registers the replacement must add its label to those three; a replacement registered by SQL alone runs without them. One consequence for a SQL-only replacement at `statement_timeout_ms` 4000: a move outside `ChunkFamily.waitsForIndexBuilds` ends in-flight index builds at each attempt, where the label-keyed
 move waits for them and defers. Its completion lock wait is held under PostgreSQL's 1 s `deadlock_timeout` all the same: a bounded chunk-family move with an `on_complete` gets 900 ms
-(`VerifyingFinisher.WAITING_LOCK_TIMEOUT_CEILING_MS`, `lockTimeoutMs(DataMove)`), so the move gives up (55P03) before the deadlock check could end a `CREATE INDEX CONCURRENTLY` that starts inside the wait, and the
-next attempt retries. An unbounded move keeps 5000 ms and a chunk-family move with no `on_complete` keeps half its bound, as before. The engine-release route above still gives the replacement the wait for builds, which a
+(`VerifyingFinisher.WAITING_LOCK_TIMEOUT_CEILING_MS`, `lockTimeoutMs(DataMove)`), so the move gives up (55P03) before the deadlock check could end a `CREATE INDEX CONCURRENTLY` that starts inside the wait.
+A 55P03 at 900 ms is a lock timeout like any other: it counts toward `MoveRetryPolicy` and, three in a row at `on_complete`, puts the move in needs-an-operator, as a 2000 ms one did.
+Not capped: an unbounded move (5000 ms), a stamp or id-twin validation move (label `rdr229-stamp-` or `rdr229-fkvalidate-`, re-runs included, whose `VALIDATE` blocks no writer), and a chunk-family move with no
+`on_complete`; each keeps min(5000 ms, half its bound). The engine-release route above still gives the replacement the wait for builds, which a
 SQL-only replacement does not get, so prefer it. The stage-B gate is the exception:
 it is keyed on the move's text, so a replacement that carries this engine's `on_complete` is still gated, and a replacement whose text lacks the gate is not this move's text and is
 not covered by this runbook.

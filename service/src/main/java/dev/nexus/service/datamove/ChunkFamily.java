@@ -82,6 +82,20 @@ final class ChunkFamily {
         return ID_NOT_NULL_LABELS.contains(move.label());
     }
 
+    /** The label prefixes of the stamp moves ({@code rdr229-stamp-<table>}) and the id-twin validation moves ({@code rdr229-fkvalidate-<...>}); a re-run adds {@code -rerun-N}. */
+    static final List<String> STAMP_AND_VALIDATION_LABEL_PREFIXES = List.of("rdr229-stamp-", "rdr229-fkvalidate-");
+
+    /**
+     * True for a stamp or id-twin validation move, a re-run ({@code nexus.rdr229_restamp}'s {@code <label>-rerun-N}) included. Their {@code on_complete} is a
+     * {@code VALIDATE CONSTRAINT}, which takes SHARE UPDATE EXCLUSIVE and blocks no writer, and the lock wait they carry is Sam's (T2
+     * {@code nexus/sam-ruling-validate-bounds-lock-wait-only-2026-11-23}); a base row that completed before vectors-081 keeps its 60000 ms bound, and a re-run
+     * copies it. {@link VerifyingFinisher#lockTimeoutMs(DataMove)} leaves them out of the cap. Named by prefix because a re-run's label is not known in advance.
+     */
+    static boolean isStampOrValidation(DataMove move) {
+        String label = move.label();
+        return label != null && STAMP_AND_VALIDATION_LABEL_PREFIXES.stream().anyMatch(label::startsWith);
+    }
+
     /**
      * True when a completion attempt of {@code move} ends the in-flight index builds: chunk-family, and not a move that waits for them or one whose
      * completion conflicts with no build ({@link #validatesWithoutConflict}).
