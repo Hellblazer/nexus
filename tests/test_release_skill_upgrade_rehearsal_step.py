@@ -78,9 +78,10 @@ def test_the_numbering_note_lists_the_steps_in_the_order_tables_run_order() -> N
     assert [s.strip() for s in listed.group(1).split(",")] == from_table
 
 
-def test_the_step_states_the_five_starts_and_runs_them_serially() -> None:
+def test_the_step_states_the_five_starts_for_the_serial_run_and_the_parallel_form() -> None:
     step = _step()
-    assert "The five starts" in step and "serially" in step
+    assert "The five starts" in step and "one after another in the serial run and split over hosts in the parallel form" in step
+    assert "until the parallel form lands" not in step and "lands with the nexus-6e-parallel branch" not in step
     for start in ("the newest published version below the candidate", "the last published 7.x", "7.76.0",
                   "8.2.0, the last release whose PostgreSQL bundle has no pg_background", "`8.2.0+engine-first`"):
         assert start in step, start
@@ -347,3 +348,29 @@ def test_the_stamp_wait_exemption_is_one_cut_and_not_a_live_rule() -> None:
     row = next(line for line in text.splitlines() if "sam-ruling-870-step6e-2026-12-07" in line)
     assert "sam-ruling-870-stamp-wait-exemption-scope-2026-12-14" in row and "one cut (8.7.0)" in row
     assert "stamp-wait exemption" in _history()
+
+
+def test_the_step_names_the_parallel_form_and_what_clears_it() -> None:
+    step = _step()
+    assert "tests/e2e/upgrade-rehearsal-parallel.sh" in step and "upgrade_rehearsal_merge.py" in step
+    assert "sam-ruling-parallel-6e-2026-12-14" in step and "Either form is the gate; run one, not both" in step
+    # every part's wrapper outcome counts, and a dead part is a rerun only when it is infrastructure
+    assert "exit 1 or a FAILED line" in step and "fails the gate whatever the part's verdict file says" in step
+    assert "exit 98, 137, 255" in step and "rerun that part" in step
+    assert "commands.txt" in step and "keeps the run id" in step
+    # the void rule is checked by the merge, which is given the worktree
+    assert "the merge is given the worktree the script ran from" in step and "voids it" in step
+    # evidence stays on each part's host; the cut bead gets every part's lines
+    assert "stays on that part's host" in step and "read every `part-N.out`" in step
+    assert "per-part lines (host, lab-remote exit, starts, wheel digest)" in step
+    assert "`--host chas!`" in step and "--class chas=lab-m,qwent=lab-4c8g" in step
+    assert "AGENTS.md rule 12" in step and "is never rerun on chas to get a pass" in step
+
+
+def test_the_step_records_qwents_first_readings_of_the_ceiling() -> None:
+    step = _step()
+    assert "qwent's first readings of the 1200 s ceiling (2026-12-14, lab-m, one run each)" in step
+    for reading in ("13 s from 8.7.1", "378 s from 7.99.0", "786 s from 7.76.0", "406 s from 8.2.0", "434 s from 8.2.0+engine-first"):
+        assert reading in step, reading
+    assert "chas, 8.8.0 gate: 18, 492, 1018, 497 and 485 s" in step
+    assert "qwent has no reading" not in step
