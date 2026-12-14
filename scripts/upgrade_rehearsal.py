@@ -63,18 +63,13 @@ engine and the bundle, so the driver sets the version stamp first; it waits for 
 rule (``engine_busy_reason``, boot work included) because the bundle leg defers while it works; and right before
 ``nx upgrade`` it checks that the engine is the pin and the bundle still lacks pg_background (else the leg is vacuous).
 
-The ceilings are per start and come from the first real-store runs (chas lab-m, 2026-11-10, the develop
-wheel, conexus 8.1.0 with engine 0.1.186; the f3yqd.1 seeder's 86,000 rows, 2.4 GB, and for 7.76.0 140,000
-rows in five collections, 2.6 GB). ``nx upgrade`` is 120 s from the newest release below the candidate
-(12.7 s measured from 8.0.0, a real engine change, 0.1.184 to 0.1.186) and from the last 7.x (12.6-14.2 s
-from 7.99.0), and 420 s from 7.76.0: twice the 209-211 s measured on chas lab-m with the rung-scan fix
-(nexus-mjmjl, conexus 8.1.1; 209.1 s on develop after 8.1.1, 211 s at e979863a6) for 140,000 rows in five
-collections, 2.6 GB. The 420 s is calibrated on chas lab-m. Twice, because the same upgrade varied about
-1.45 times between hosts (365 s on qwent, 531 s on chas before the fix), and no more, so the 460-662 s it
-took before the fix still fails. The silence limit is 10 s against a longest silent gap of 4.0-5.1 s
-measured (about twice; doctor showed 5.7 s on an older build). doctor (60 s, 7.5 s measured), search (30 s,
-2.8 s) and both nx upgrade ceilings from the newer starts sit at about 8 to 11 times the slowest measured;
-only the package upgrade (120 s against 0.4 s) is a pure floor against a hang, not a margin. All of them bound
+The ``nx upgrade`` ceiling is 1200 s for every start (Sam 2026-12-14, T2
+nexus/sam-ruling-880-6e-ceilings-and-swap-race-2026-12-14). The earlier per-start values (120 s from the newest release below
+the candidate and from the last 7.x, 420 s and then 600 s from 7.76.0) and the measurements behind them (chas lab-m, 2026-11-10,
+conexus 8.1.0 with engine 0.1.186; the f3yqd.1 seeder's 86,000 rows, 2.4 GB, and for 7.76.0 140,000 rows in five collections,
+2.6 GB; 209-211 s from 7.76.0 after the rung-scan fix, nexus-mjmjl) are in docs/agents/release-gates-history.md. The silence
+limit is 10 s against a longest silent gap of 4.0-5.1 s measured (about twice). doctor (60 s, 7.5 s measured) and search (30 s,
+2.8 s) sit at about 8 to 11 times the slowest measured; only the package upgrade (120 s against 0.4 s) is a pure floor against a hang, not a margin. All of them bound
 THIS fixture; a much larger store needs its own measurement. The 7.76.0 start also reads its pre-PCI rung (``nx upgrade``'s "Run the upgrade ladder's data steps", from the
 summary ``nx upgrade`` prints) and records it in ``verdict.json`` and the table, REPORT ONLY: it adds no finding
 and fails nothing. Its 420 s line was set by Sam on 2026-12-10 (twice the whole-upgrade 209-211 s) and stays report only,

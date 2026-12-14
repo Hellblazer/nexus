@@ -53,13 +53,19 @@ def test_the_rehearsal_sits_after_the_release_commit_and_before_the_push() -> No
         < text.index("### 5a. The release commit")
         < at
         < text.index("### 7b. Push, open the release PR")
+        < text.index("Part 2. When the gates are green")
     )
-    assert re.search(r"6d, 6e, 6f, 8, 7b", text), "the order table names 6e (and 6f, the step after it) before the push"
+    # the run order is the Order table's: the cheap checks and the push that opens the PR come before 0c and 6e
+    table = text[text.index("## Order: one gated sha") : text.index("## What a change voids")]
+    assert table.index("| 8, 7b (push and open) |") < table.index("| 0c, 8b, 1 |") < table.index("| 6d, 6e, 6f |") < table.index(
+        "| 7b (merge), 8a, 9 |"
+    )
+    assert re.search(r"\| 6d, 6e, 6f \|", text), "the order table names 6e (and 6f, the step after it)"
 
 
 def test_the_step_states_the_five_starts_and_runs_them_serially() -> None:
     step = _step()
-    assert "The five starts" in step and "one after another" in step
+    assert "The five starts" in step and "serially" in step
     for start in ("the newest published version below the candidate", "the last published 7.x", "7.76.0",
                   "8.2.0, the last release whose PostgreSQL bundle has no pg_background", "`8.2.0+engine-first`"):
         assert start in step, start
@@ -286,13 +292,43 @@ def test_the_step_judges_the_pci_keep_check_from_the_stop_and_states_the_move_pa
     assert "sam-ruling-880-step6e-2026-12-14" in step
     assert "`NX_DATA_MOVE_SLEEP_MS`" in step and "sam-ruling-880-local-move-pacing-2026-12-14" in step
     assert "This gate is that measured run" in step and "WAL bytes and MB/s" in step
-    assert "stopped_t" in DRIVER.read_text(encoding="utf-8")
 
 
-def test_the_stamp_wait_exemption_is_recorded_as_sams_and_reconciled_with_never_waived() -> None:
+def _obs(ur, t: float):
+    return ur.PciObs(t=t, index="pci_demo", pid=4242, phase="building index", blocks_done=1, blocks_total=2,
+                     tuples_done=1, tuples_total=2)
+
+
+def _judge(ur, **kw) -> list[str]:
+    """One in-flight build, seen at t=50 (before the restart) and t=60 (after the stop finished at 55, before the
+    restart finished at 64); adopted, valid at the end, one pid, no failure events."""
+    base = dict(in_flight=[_obs(ur, 50.0)], history=[_obs(ur, 50.0), _obs(ur, 60.0)], valid={"pci_demo": True},
+                expected=1, still_building=[], failure_events={}, log_files=["storage_service_jar.log"],
+                adopted={"pci_demo"}, restart_t=64.0)
+    base.update(kw)
+    return ur.judge_pci(**base)
+
+
+def test_judge_pci_anchors_the_sighting_at_the_stop_and_falls_back_to_the_restart_end() -> None:
+    """The behaviour the skill states: a same-pid sighting after the stop step finished counts, even when it
+    falls before the whole restart finished. A mutation that anchors at restart_t always fails the first
+    assertion; one that ignores restart_t when stopped_t is absent fails the second."""
+    ur = _driver()
+    assert _judge(ur, stopped_t=55.0) == []
+    late = _judge(ur, stopped_t=None)  # no stop time recorded: the anchor is restart_t=64, the sighting at 60 is before it
+    assert any("was not seen building again after the restart" in w for w in late), late
+    before_stop = _judge(ur, stopped_t=61.0)  # a sighting before the stop finished proves nothing
+    assert any("was not seen building again after the restart" in w for w in before_stop), before_stop
+
+
+def test_the_stamp_wait_exemption_is_one_cut_and_not_a_live_rule() -> None:
+    """Sam 2026-12-14 (T2 nexus/sam-ruling-870-stamp-wait-exemption-scope-2026-12-14): the 12-07 exemption was
+    8.7.0's alone; from 8.8.0 on every FAILED blocks the tag."""
     step = _step()
-    assert "sam-ruling-870-step6e-2026-12-07" in step
-    assert "counts as passed" in step and "by Sam's ruling and not by the releaser's judgment" in step
-    assert "The driver does not implement the ruling, so that run still prints FAILED and exits 1" in step
-    assert "Ask Sam before applying it to a later cut" in step
+    assert "counts as passed" not in step and "sam-ruling-870-step6e-2026-12-07" not in step
     assert "A FAILED is a release blocker, never waived here" in step
+    assert "from 8.8.0 on every FAILED blocks the tag" in step
+    text = SKILL.read_text(encoding="utf-8")
+    row = next(line for line in text.splitlines() if "sam-ruling-870-step6e-2026-12-07" in line)
+    assert "sam-ruling-870-stamp-wait-exemption-scope-2026-12-14" in row and "one cut (8.7.0)" in row
+    assert "stamp-wait exemption" in _history()

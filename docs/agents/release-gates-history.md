@@ -223,6 +223,12 @@ a long run for this reason: PR #1597 (7.75.0) was opened before its pinned
 engine-service-v0.1.154 existed and all 12 test shards failed on the PG-bundle
 download.
 
+## Step 6e: two rules retired from the live text (2026-12-14)
+
+The PCI engine-version rule. The old Step 6e header read "engine 0.1.187 or later" and the text said the PCI keep check passes on engine 0.1.187 or later and fails on 0.1.186 (aspects-005-2), so a candidate had to pin 0.1.187 or later before the 7.76.0 start could pass, and that failure "cannot be waived". Retired: `REQUIRED_ENGINE_VERSION` is far above 0.1.187 (0.1.209 at this writing) and the driver itself judges the PCI check on every run, so the rule can no longer be the reason a gate fails. Nothing was loosened: a PCI failure is a FAILED like any other.
+
+The stamp-wait exemption. T2 `nexus/sam-ruling-870-step6e-2026-12-07` item 1 (Sam, 2026-12-07) let a 6e leg that failed only on the search or doctor ceilings, while the rdr229 stamp was still running and with no failed move, count as passed. The driver never implemented it, so the gate printed FAILED and the clearance was a note on the cut bead. On 2026-12-14 Sam ruled it applied to 8.7.0 only (T2 `nexus/sam-ruling-870-stamp-wait-exemption-scope-2026-12-14`: "only."). From 8.8.0 on, any FAILED blocks the tag. The old text is in the verbatim block below.
+
 ## Step 6e as it stood before the 2026-12-14 restructure, with its ceiling history and measurements
 
 The skill's Step 6e now states the five starts, the 1200 s ceilings and the PCI judgment. The block below is the previous text, kept for the measurements and the incident record. It names ceilings (120 s, 420 s, 600 s), margins and a 0.1.187 branch that no longer apply.
