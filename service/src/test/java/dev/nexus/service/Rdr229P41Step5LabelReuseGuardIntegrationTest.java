@@ -15,6 +15,7 @@ import dev.nexus.service.db.CatalogRepository;
 import dev.nexus.service.db.Chash;
 import dev.nexus.service.jooq.binding.Vector;
 import dev.nexus.service.db.LabelHeldByRetiredContentException;
+import dev.nexus.service.db.NoteUri;
 import dev.nexus.service.db.TupleRepository;
 import dev.nexus.service.reembed.TargetSelection;
 import dev.nexus.service.tuples.TemplateRegistry;
@@ -357,6 +358,51 @@ class Rdr229P41Step5LabelReuseGuardIntegrationTest {
             pool.shutdownNow();
         }
         assertThat(liveRowsOfLabel(label)).as("the hold ended, the emptied tombstone released the label").isEqualTo(1);
+    }
+
+    /**
+     * The plan's residual "nx-note:// source_uri across a label reuse" (design [53192], row 'others'; nexus-p2m1x.35). A note's identity is {@code nx-note://<label>/<title>}
+     * and the label is how a reader reaches its collection, so a live row that took over a retired holder's label would make that note's URI name the new collection.
+     * {@code LabelReuseGuard.heldBy} refuses the registration while the retired holder still has a catalog document under its id, and a note is one; so the URI
+     * keeps naming no live collection until the note is gone, and once it is gone no row carries the URI to the new holder.
+     */
+    @Test
+    void aNoteWhoseNxNoteUriNamesALabelARetiredRowHolds_isNotHandedToANewHolderOfTheLabel_theRegistrationIsRefusedWhileTheNoteStands() {
+        String label = label("b8");
+        long retiredId = retired(label, "b8-old");
+        String uri = "nx-note://" + label + "/a note that outlives the label's first holder";
+        env.su(ctx -> ctx.insertInto(CATALOG_DOCUMENTS).set(CATALOG_DOCUMENTS.TENANT_ID, TENANT).set(CATALOG_DOCUMENTS.TUMBLER, "1.1." + retiredId)
+            .set(CATALOG_DOCUMENTS.TITLE, "a note").set(CATALOG_DOCUMENTS.SOURCE_URI, uri).set(CATALOG_DOCUMENTS.PHYSICAL_COLLECTION_ID, retiredId).execute());
+        assertThat(noteDocumentsNaming(label)).as("non-vacuity: the note's URI names the label").isEqualTo(1);
+        assertThat(noteDocumentsNaming(label, retiredId)).as("non-vacuity: and the note sits under the retired holder").isEqualTo(1);
+
+        assertThatThrownBy(() -> repo.upsertCollection(TENANT, named(label, "b8-new"), true))
+            .isInstanceOf(LabelHeldByRetiredContentException.class)
+            .hasMessageContaining(label)
+            .satisfies(e -> {
+                var refused = (LabelHeldByRetiredContentException) e;
+                assertThat(refused.retiredCollectionIds()).containsExactly(retiredId);
+                assertThat(refused.contentTable()).as("the note is the content that holds the label").isEqualTo("catalog_documents");
+            });
+        assertThat(liveRowsOfLabel(label)).as("the note's URI resolves to no live collection").isZero();
+        assertThat(noteDocumentsNaming(label, retiredId)).as("the note stays with its retired holder").isEqualTo(1);
+
+        // the note goes (its retired holder is emptied): the label is free, and no document carries the URI to the new holder
+        env.su(ctx -> ctx.deleteFrom(CATALOG_DOCUMENTS).where(CATALOG_DOCUMENTS.TENANT_ID.eq(TENANT)).and(CATALOG_DOCUMENTS.SOURCE_URI.eq(uri)).execute());
+        repo.upsertCollection(TENANT, named(label, "b8-new"), true);
+        Long newId = liveIdOf(label);
+        assertThat(newId).as("the label went to a new live row").isNotNull().isNotEqualTo(retiredId);
+        assertThat(noteDocumentsNaming(label, newId)).as("no note of the old holder is reachable through the new one").isZero();
+        assertThat(noteDocumentsNaming(label)).isZero();
+    }
+
+    private int noteDocumentsNaming(String label) {
+        return env.su(ctx -> ctx.fetchCount(CATALOG_DOCUMENTS, CATALOG_DOCUMENTS.TENANT_ID.eq(TENANT).and(NoteUri.namesCollection(CATALOG_DOCUMENTS.SOURCE_URI, label))));
+    }
+
+    private int noteDocumentsNaming(String label, long underCollection) {
+        return env.su(ctx -> ctx.fetchCount(CATALOG_DOCUMENTS, CATALOG_DOCUMENTS.TENANT_ID.eq(TENANT)
+            .and(NoteUri.namesCollection(CATALOG_DOCUMENTS.SOURCE_URI, label)).and(CATALOG_DOCUMENTS.PHYSICAL_COLLECTION_ID.eq(underCollection))));
     }
 
     @Test
