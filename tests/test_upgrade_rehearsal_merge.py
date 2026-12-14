@@ -554,7 +554,7 @@ def test_the_merged_json_records_host_starts_exit_and_wheel_per_part(tmp_path: P
     assert [r["rc"] for r in rows] == [2, 2] and all(r["outcome"] == "clean" for r in rows)
     assert all(r["wheel_content_sha256"] == "w" * 64 for r in rows)
     assert res.combined["parallel"]["run_id"] == "RUN1"
-    assert "part part-1.json: host chas, lab-remote exit 2 (clean)" in res.text
+    assert f"part part-1.json: host chas, tree {SHA[:12]}, lab-remote exit 2 (clean)" in res.text
 
 
 def test_the_wheel_digest_ignores_zip_timestamps_and_compression_but_not_contents(tmp_path: Path) -> None:
@@ -585,3 +585,73 @@ def test_a_driver_run_on_a_wheel_records_the_wheel_digest_and_the_engine_pin(dri
     part = json.loads(out.read_text())["part"]
     assert rc == 2 and part["target_kind"] == "wheel" and part["engine_pin"] == "0.1.211"
     assert part["wheel_content_sha256"] == mg.wheel_content_sha256(wheel) and part["run_id"] == "RUN7"
+
+
+# --- the tree the parts ran must still be the worktree's (the void rule, checkable) -----------------
+
+
+def _git(repo: Path, *args: str) -> None:
+    subprocess.run(
+        ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@example.invalid", *args],
+        check=True, capture_output=True,
+    )
+
+
+@pytest.fixture
+def tree(tmp_path: Path) -> Path:
+    repo = tmp_path / "wt"
+    repo.mkdir()
+    _git(repo, "init", "-q")
+    (repo / "a.txt").write_text("one\n")
+    _git(repo, "add", "a.txt")
+    _git(repo, "commit", "-q", "-m", "one")
+    return repo
+
+
+def _ran(repo: Path) -> tuple[dict, dict]:
+    sha, diff = mg.git_identity(repo)
+    a, b = _split()
+    for part in (a, b):
+        part["part"].update(tree_sha=sha, tree_diff=diff)
+    return a, b
+
+
+def test_the_worktree_the_parts_ran_is_accepted_and_the_tree_is_printed(tmp_path: Path, tree: Path) -> None:
+    a, b = _ran(tree)
+    res = _merged_with(tmp_path, a, b, worktree=tree)
+    sha, _ = mg.git_identity(tree)
+    assert res.code == 0, res.text
+    assert f"tree {sha[:12]}" in res.text and "no uncommitted changes" in res.text
+    assert all(f"tree {sha[:12]}" in ln for ln in res.text.splitlines() if ln.startswith("part part-"))
+
+
+def test_a_commit_after_the_run_voids_it(tmp_path: Path, tree: Path) -> None:
+    a, b = _ran(tree)
+    (tree / "a.txt").write_text("two\n")
+    _git(tree, "commit", "-q", "-am", "two")
+    res = _merged_with(tmp_path, a, b, worktree=tree)
+    last = _last(res.text)
+    assert res.code == 2 and last.startswith(f"{GATE} NOT RUN") and "voids it" in last
+
+
+def test_an_edit_after_the_run_voids_it_even_when_never_committed(tmp_path: Path, tree: Path) -> None:
+    a, b = _ran(tree)
+    (tree / "a.txt").write_text("edited\n")
+    res = _merged_with(tmp_path, a, b, worktree=tree)
+    last = _last(res.text)
+    assert res.code == 2 and "voids it" in last and "uncommitted changes" in last
+
+
+def test_an_uncommitted_bump_that_has_not_moved_since_the_run_is_the_same_tree(tmp_path: Path, tree: Path) -> None:
+    (tree / "a.txt").write_text("bumped\n")  # Step 3's version bump is uncommitted when 6e runs
+    a, b = _ran(tree)
+    assert a["part"]["tree_diff"] != ""
+    assert _merged_with(tmp_path, a, b, worktree=tree).code == 0
+    (tree / "a.txt").write_text("bumped again\n")
+    assert _merged_with(tmp_path, a, b, worktree=tree).code == 2
+
+
+def test_a_worktree_git_cannot_read_is_not_run(tmp_path: Path) -> None:
+    a, b = _split()
+    res = _merged_with(tmp_path, a, b, worktree=tmp_path / "no-such-worktree")
+    assert res.code == 2 and "cannot read the tree" in _last(res.text)

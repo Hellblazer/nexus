@@ -80,6 +80,8 @@ def _script(lab: dict, *args: str) -> subprocess.CompletedProcess[str]:
 def _host(lab: dict, host: str, *, rc: int, verdict: bool = True, line: str | None = CLEAN, **part) -> None:
     d: Path = lab["dir"]
     if verdict:
+        sha, diff = mg.git_identity(REPO)  # the tree the script runs from: the merge ties the parts to it
+        part = {"tree": sha, "diff": diff, **part}
         data = _part(_hosts_parts()[host], host=host, run_id="__RUN_ID__", **part)
         (d / f"{host}.json").write_text(json.dumps(data))
     if line:
@@ -247,3 +249,24 @@ def test_an_interrupt_prints_not_run_interrupted_and_stops_the_parts(lab: dict, 
             proc.kill()
     assert proc.returncode == 2, text
     assert text.strip().splitlines()[-1] == f"{GATE} NOT RUN: interrupted"
+
+
+def test_parts_that_ran_another_tree_than_this_worktree_are_not_run(lab: dict) -> None:
+    """Both parts agree with each other, and not with the worktree the script ran from: a code change
+    after the run (or a run of another checkout) voids it."""
+    _host(lab, "chas", rc=2, tree="b" * 40)
+    _host(lab, "qwent", rc=2, tree="b" * 40)
+    cp = _script(lab)
+    last = _last(cp)
+    assert cp.returncode == 2 and last.startswith(f"{GATE} NOT RUN"), cp.stdout
+    assert "voids it" in last and "bbbbbbbbbbbb" in last
+
+
+def test_the_merge_prints_the_tree_on_its_summary_and_part_lines(lab: dict) -> None:
+    _host(lab, "chas", rc=2)
+    _host(lab, "qwent", rc=2)
+    cp = _script(lab)
+    sha, _ = mg.git_identity(REPO)
+    assert cp.returncode == 0, cp.stdout
+    assert sum(1 for ln in cp.stdout.splitlines() if ln.startswith("part part-") and f"tree {sha[:12]}" in ln) == 2
+    assert any(ln.startswith(f"tree {sha[:12]} (") for ln in cp.stdout.splitlines())

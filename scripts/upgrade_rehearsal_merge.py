@@ -14,7 +14,7 @@ because the serial wrapper fails a run (a surviving postmaster, a failed wheel b
 line) that its verdict.json does not show.
 
     upgrade_rehearsal_merge.py plan --parts 2 [--candidate X.Y.Z] [--published-versions CSV]
-    upgrade_rehearsal_merge.py merge [--run-id ID] [--expect-starts CSV] [--json-out FILE] part-1.json ...
+    upgrade_rehearsal_merge.py merge [--run-id ID] [--expect-starts CSV] [--worktree DIR] [--json-out FILE] part-1.json ...
 
 ``plan`` prints one comma list per part for ``--from-version``. ``merge`` prints every start's step
 table and the usual ``UPGRADE REHEARSAL GATE: <word> ...`` last line, and exits with its code. PASSED,
@@ -27,7 +27,9 @@ exit 0, only when all of these hold:
 * every part has the same tree sha, uncommitted changes, candidate, wheel content digest, engine pin and
   run id (and ``--run-id``, when given, is that run id);
 * no part used a non-default option other than ``--from-version`` (the same rule as the serial run);
-* every start's state is PASSED.
+* every start's state is PASSED;
+* with ``--worktree``, that worktree's tree (HEAD and uncommitted changes) is the tree every part ran: a
+  code change after the run voids it.
 
 FAILED (exit 1): a start FAILED, or a part ended with exit 1 or a FAILED gate line, whatever its
 verdict.json says (exit 1 with no verdict is FAILED). NOT RUN (exit 2): a missing, duplicated, unexpected
@@ -254,6 +256,10 @@ def _short(value: object) -> str:
     return str(value)[:12] if isinstance(value, str) and len(value) > 24 else json.dumps(value)
 
 
+def _changes(diff: object) -> str:
+    return "no uncommitted changes" if diff == "" else f"uncommitted changes {_short(diff)[:12]}"
+
+
 def _load_part(path: Path) -> tuple[dict | None, str | None]:
     if not path.is_file():
         return None, f"{path.name}: no verdict file"
@@ -276,6 +282,7 @@ def merge(
     *,
     run_id: str | None = None,
     expect_starts: Sequence[str] | None = None,
+    worktree: Path | None = None,
 ) -> Merged:
     """Combine the verdict files of the parts into one gate answer."""
     drv = _driver()
@@ -300,6 +307,7 @@ def merge(
         entry.update(
             host=data["part"].get("host"),
             starts=data["part"].get("starts"),
+            tree_sha=data["part"].get("tree_sha"),
             wheel_content_sha256=data["part"].get("wheel_content_sha256"),
         )
         parts.append((path.name, data, outcome))
@@ -327,6 +335,18 @@ def merge(
                 problems.append(
                     f"{label} belongs to run {_short(data['part'].get('run_id'))}, not {_short(run_id)} (a stale file)"
                 )
+
+    # the tree the parts ran must still be this worktree's: a code change after the run voids it
+    if worktree is not None and parts:
+        now = git_identity(worktree)
+        ran = (parts[0][1]["part"].get("tree_sha"), parts[0][1]["part"].get("tree_diff"))
+        if now == (None, None):
+            problems.append(f"cannot read the tree of {worktree}: the run cannot be tied to it")
+        elif now != ran:
+            problems.append(
+                f"the parts ran tree {_short(ran[0])} ({_changes(ran[1])}) and this worktree is now at "
+                f"{_short(now[0])} ({_changes(now[1])}): a code change after the run voids it"
+            )
 
     # which starts, each exactly once
     expected: list[str] = []
@@ -397,11 +417,15 @@ def merge(
     lines.extend(drv.verdict_line(r) for r in ordered)
     for e in summary:
         lines.append(
-            f"part {e['part']}: host {e.get('host')}, lab-remote exit {e['rc']} ({e['outcome']}), "
+            f"part {e['part']}: host {e.get('host')}, tree {_short(e.get('tree_sha'))}, "
+            f"lab-remote exit {e['rc']} ({e['outcome']}), "
             f"starts {', '.join(e.get('starts') or []) or 'none'}, wheel {_short(e.get('wheel_content_sha256'))}"
         )
-    lines.append(line)
     first = parts[0][1]["part"] if parts else {}
+    lines.append(
+        f"tree {_short(first.get('tree_sha'))} ({_changes(first.get('tree_diff'))}), run {_short(first.get('run_id'))}"
+    )
+    lines.append(line)
     combined = {
         "passed": word == "PASSED",
         "result": word,
@@ -449,7 +473,7 @@ def _plan(args: argparse.Namespace) -> int:
 
 def _merge(args: argparse.Namespace) -> int:
     expect = args.expect_starts.split(",") if args.expect_starts else None
-    result = merge(args.verdicts, run_id=args.run_id, expect_starts=expect)
+    result = merge(args.verdicts, run_id=args.run_id, expect_starts=expect, worktree=args.worktree)
     sys.stdout.write(result.text)
     if args.json_out:
         args.json_out.parent.mkdir(parents=True, exist_ok=True)
@@ -469,6 +493,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     mrg.add_argument("verdicts", nargs="+", type=Path, help="each part's --json-out file (part-N.rc and part-N.out beside it)")
     mrg.add_argument("--run-id", help="the run id every part was given; a part of another run is refused")
     mrg.add_argument("--expect-starts", help="comma list of the starts planned; the parts must name the same list")
+    mrg.add_argument(
+        "--worktree", type=Path, help="the worktree the run was started from; NOT RUN unless its tree "
+        "(HEAD and uncommitted changes) is the one every part ran"
+    )
     mrg.add_argument("--json-out", type=Path, help="write the combined verdict here")
     mrg.set_defaults(run=_merge)
     args = ap.parse_args(argv)

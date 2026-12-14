@@ -12,7 +12,8 @@
 #   3. when every part has ended, `upgrade_rehearsal_merge.py merge` over the fetched verdicts, the exit
 #      codes and the last gate lines prints each start's step table and the usual "UPGRADE REHEARSAL GATE:
 #      <word> ..." last line, and this script exits with its code (0 PASSED, 1 FAILED, 2 NOT RUN or NOT THE
-#      RELEASE GATE). A part counts as clean only with exit 2 and a last line of NOT THE RELEASE GATE; exit 1
+#      RELEASE GATE). The tree the parts ran (HEAD and uncommitted changes) must still be this worktree's:
+#      a code change after the run voids it (NOT RUN). A part counts as clean only with exit 2 and a last line of NOT THE RELEASE GATE; exit 1
 #      or a FAILED line (a surviving postmaster, a failed wheel build) fails the gate whatever its verdict
 #      file says. Exit 98, 137, 255 (an ssh drop or a failed fetch) or no verdict is NOT RUN.
 #
@@ -139,7 +140,7 @@ part_cmd() { # part index -> CMD (an array)
     CMD+=(--fetch "${FILES[$i]}" -- tests/e2e/upgrade-rehearsal.sh --from-version "${PLAN[$i]}" --json-out "${FILES[$i]}" --run-id "$RUN_ID")
     CMD+=("${EXTRA[@]+"${EXTRA[@]}"}")
 }
-MERGE_CMD=("$E2E_PYTHON" "$MERGE" merge --run-id "$RUN_ID" --expect-starts "$ALL_STARTS" --json-out "$OUT/merged.json" "${FILES[@]}")
+MERGE_CMD=("$E2E_PYTHON" "$MERGE" merge --run-id "$RUN_ID" --expect-starts "$ALL_STARTS" --worktree "$REPO_ROOT" --json-out "$OUT/merged.json" "${FILES[@]}")
 
 if [ "$DRY" = 1 ]; then
     for i in "${!PLAN[@]}"; do
