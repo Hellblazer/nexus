@@ -107,6 +107,7 @@ class Target(NamedTuple):
     directory: "str | None"  # None: cannot be named
     cls: str  # primary | worktree | repo | elsewhere
     label: str
+    bases: tuple = ()  # the lexical and the physical reading of where the command runs, when both can be named
 
 
 def _raw_path(base: "str | None", path: str, known: dict[str, str]) -> "str | None":
@@ -173,7 +174,8 @@ def targets_of(ctx: Ctx, cmd: P.Cmd, call: "P.GitCall | None") -> list[Target]:
             continue
         first = _classify(ctx, lex, gitdirs, trees, cmd, _join)
         second = first if (phys == lex and not gitdirs and not trees) else _classify(ctx, phys, gitdirs, trees, cmd, _join_physical)
-        out.append(first if _RANK[first.cls] <= _RANK[second.cls] else second)
+        chosen = first if _RANK[first.cls] <= _RANK[second.cls] else second
+        out.append(chosen._replace(bases=(lex, phys) if lex is not None and phys is not None else ()))
     return out
 
 
@@ -284,13 +286,13 @@ def _a_allows(ctx: Ctx, cmd: P.Cmd, call: P.GitCall, where: "str | None" = None)
     if verb == "fetch":
         ok, why = T.fetch_ok(args)
         return None if ok else why
-    if verb in T.NEW_REPO_VALUED:
-        ok, why, dest = T.new_repo_ok(verb, args)
-        if not ok:
-            return why
-        if ctx.makes_links or _place(ctx, where, dest, cmd.known) != "elsewhere":
-            return verb + " into a repository"
-        return None
+    if (new := T.new_repo_verb(verb)) is not None:
+        ok, why, dest = T.new_repo_ok(new, call.args)
+        if ok and (env := _git_env(ctx, call)) is not None:
+            ok, why = False, env
+        if ok and (ctx.makes_links or _place(ctx, where, dest, cmd.known) != "elsewhere" or _in_a_repo(where, dest, cmd.known)):
+            ok, why = False, new + " into a repository"
+        return None if ok else why + "; what passes here is " + T.NEW_REPO_SHAPE[new] + ", every word literal, the path outside every repository, no GIT_ variable set"
     ok, why = T.read_only_ok(verb, args)
     return None if ok else (why or verb)
 
@@ -307,19 +309,65 @@ def _place(ctx: Ctx, base: "str | None", path: str, known: dict[str, str]) -> st
     return next(c for c in ("primary", "worktree", "repo", "elsewhere") if c in classes)
 
 
-def _new_repo_in_primary(ctx: Ctx, cmd: P.Cmd, call: P.GitCall, where: "str | None") -> "str | None":
+def _in_a_repo(base: "str | None", path: str, known: dict[str, str]) -> bool:
+    """True when *path*, or a directory above it, holds a ``.git`` entry (either reading), or it cannot be read: a
+    repository that is not the session's is ``elsewhere`` to the resolver, and a new repository does not go inside one."""
+    if base is None:
+        return True
+    for cur in (_join(base, path, known), _join_physical(os.path.realpath(base), path, known)):
+        while cur is not None:
+            if os.path.lexists(os.path.join(cur, ".git")) or os.path.basename(cur).lower() == ".git":
+                return True
+            parent = os.path.dirname(cur)
+            if parent == cur:
+                break
+            cur = parent
+        else:
+            return True
+    return False
+
+
+def _git_env(ctx: Ctx, call: P.GitCall) -> "str | None":
+    """What sends a ``clone`` or ``init`` somewhere its destination does not say: ``--git-dir``, ``--work-tree``, or any
+    ``GIT_`` variable the command sets (a git dir, an index, an object store, a template, a program to run)."""
+    if call.git_dirs or call.work_trees:
+        return "--git-dir or --work-tree"
+    return next((name + "=" for name in sorted(ctx.assigned) if name.upper().startswith("GIT_")), None)
+
+
+def _new_repo_in_primary(ctx: Ctx, cmd: P.Cmd, call: P.GitCall, t: Target) -> "str | None":
     """For a ``clone`` or ``init`` that runs outside the primary: the word that aims it at the primary, else None. What
-    these two verbs write is the path they name (the destination, ``--separate-git-dir``, and ``--template`` when the
-    destination is the primary), not the directory git runs in."""
-    if call.verb not in T.NEW_REPO_VALUED or call.hidden_verb:
+    these two verbs write is the path they name (the destination and ``--separate-git-dir``), not the directory git
+    runs in. A clone's source is read, so naming the primary there passes."""
+    verb = T.new_repo_verb(call.verb)
+    aliased = any(pair.split("=", 1)[0].lower().startswith("alias.") for pair in call.c_pairs)
+    if call.hidden_verb or (verb is None and not aliased):
         return None
-    for word, must in T.new_repo_paths(call.verb, call.args):
+    bases = t.bases or (t.directory,)
+    if verb is None:  # an alias this command defines can be clone or init: any word that names the primary denies
+        words = [(w, False) for a in call.args for w in (a, a.partition("=")[2]) if w]
+    else:
+        if not all(T.unsplit_literal(a) or P.expand(a, cmd.known) not in (None, "") and " " not in P.expand(a, cmd.known)
+                   and not P.expand(a, cmd.known).startswith("-") for a in call.args):
+            return "a word the shell fills in"
+        for name in sorted(ctx.assigned):
+            if name.upper().startswith("GIT_") and any(
+                    P.expand(v, cmd.known) is None or _place(ctx, b, v, cmd.known) == "primary" for v in ctx.assigned[name] for b in bases):
+                return name + "= aimed at the main checkout"
+        words = T.new_repo_paths(verb, call.args)
+        words += [(w.partition("=")[2], False) for w, _ in words if "=" in w]  # -c core.worktree=<path>
+        if verb == "init" and (t.cls == "worktree" and not [w for w, must in words if must and not w.startswith("-")]):
+            return "init in a linked worktree rewrites the shared git directory"
+    for word, must in words:
         if P.expand(word, cmd.known) is None:
             if must:
                 return "a path the shell fills in"
             continue
-        if _place(ctx, where, word, cmd.known) == "primary" or (must and ctx.makes_links):
+        places = {_place(ctx, b, word, cmd.known) for b in bases}
+        if "primary" in places or (must and ctx.makes_links):
             return "into the main checkout"
+        if verb == "init" and must and "worktree" in places:
+            return "init in a linked worktree rewrites the shared git directory"
     return None
 
 
@@ -329,7 +377,7 @@ def _row_a(ctx: Ctx) -> "Verdict | None":
     for cmd, call in ctx.git_cmds:
         for t in targets_of(ctx, cmd, call):
             if t.cls != "primary":
-                bad = _new_repo_in_primary(ctx, cmd, call, t.directory)
+                bad = _new_repo_in_primary(ctx, cmd, call, t)
                 if bad is not None:
                     what = (call.verb or "command") + " (" + bad + ")"
                     return _deny("A", ctx.res.primary or t.label, what, _text("A", what=what, target=ctx.res.primary or t.label))

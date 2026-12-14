@@ -55,7 +55,7 @@ class World:
             "<primary>": sp(p), "<nested>": sp(layout.nested), "<sibling>": sp(layout.sibling), "<holder>": sp(layout.holder),
             "<other>": sp(layout.other), "<scratch>": sp(layout.scratch), "<link>": sp(layout.link), "<common>": sp(layout.common),
             "<linknested>": sp(layout.link_nested), "<bare>": sp(layout.bare),
-            "<primary-win>": str(p), "<primary-fwd>": p.as_posix(), "<primary-msys>": str(p),
+            "<primary-win>": str(p), "<primary-fwd>": p.as_posix(), "<primary-msys>": str(p), "<primary-name>": p.name,
         }
         self.cwds = {"primary": p, "nested": layout.nested, "sibling": layout.sibling, "holder": layout.holder, "other": layout.other,
                      "scratch": layout.scratch, "bare": layout.bare}

@@ -90,8 +90,42 @@ for cmd in (f"git -C <scratch> clone {_URL} repo", f"cd <scratch> && git clone -
             "git -C <scratch> init --template=<scratch>/t x", f"git -C <scratch> clone -c a.b=c {_URL}",
             'D=<scratch>/v && git -C <scratch> init "$D"'):
     A(cmd, "primary", "new-repo:elsewhere")
+for _verb, _spec_ in sorted(T._NEW_REPO.items()):
+    _tail = f"{_URL} <scratch>/f" if _verb == "clone" else "<scratch>/f"
+    for _flag in sorted(_spec_.long):
+        A(f"git {_verb} --{_flag}{'=1' if _flag in _spec_.valued else ''} {_tail}", "primary", f"new-repo:flag:{_verb}:{_flag}")
+# a repository that is not the session's is no place for a new one either; a linked worktree is not
+for cmd in (f"git clone {_URL} <other>/sub", "git init <other>/sub", "git init <other>", f"git clone {_URL} <sibling>/sub",
+            f"git clone {_URL} <common>/x", f"git clone {_URL} <scratch>/c*", f"ln -s <primary> <scratch>/l && git clone {_URL} <scratch>/l/sub",
+            f"git clone --shared <primary> <scratch>/c", f"git clone --dissociate {_URL} <scratch>/c"):
+    D("A", cmd, "primary", "new-repo:from-primary")
+# the clone source is read: naming the primary there, or a word the shell fills in, is not a write
+for cmd in ("git -C <scratch> clone <primary> x", "git -C <scratch> clone --mirror <primary> x", "git -C <scratch> clone --no-hardlinks <primary> x",
+            "git -C <scratch> init --template=<primary>/t x", "URL=https://example.invalid/o/r.git && git -C <scratch> clone \"$URL\" x",
+            "git clone <primary> <scratch>/self"):
+    A(cmd, "primary", "new-repo:source-read")
+D("A", "git -C <scratch> clone --mirror <other> <primary>/sub", "primary", "new-repo:into-primary")
+D("A", f"git -C <scratch> clone {_URL} <primary>/sub --progress", "primary", "new-repo:into-primary")
 A("git init <scratch>/n1", "nested", "new-repo:elsewhere")
-A("git init sub", "nested", "new-repo:elsewhere")
+# review round on 398f55c6ba: what sends the write somewhere the destination does not say
+for cmd in ("GIT_DIR=<common> git init <scratch>/x", "git --git-dir=<common> init <scratch>/x", "export GIT_DIR=<common>; git init <scratch>/x",
+            "env GIT_DIR=<common> git init <scratch>/x", f"GIT_INDEX_FILE=<common>/index git clone {_URL} <scratch>/x",
+            f"GIT_OBJECT_DIRECTORY=<common>/objects git clone {_URL} <scratch>/x", "GIT_COMMON_DIR=<common> git init <scratch>/x",
+            f"GIT_SSH_COMMAND=prog git clone {_URL} <scratch>/x", f"GIT_TEMPLATE_DIR=<scratch> git clone {_URL} <scratch>/x",
+            f"git clone {{{_URL},--upload-pack=prog}} <scratch>/c", f'git clone $(echo "--upload-pack=prog {_URL}") <scratch>/c',
+            f'X="{_URL} -u prog"; git clone $X <scratch>/c', f"git clone --depth 1 $U <scratch>/c", "git init-db <primary>/x"):
+    D("A", cmd, "primary", "new-repo:from-primary", "new-repo:redirected")
+for cmd in (f"git -C <scratch> clone {{{_URL},--separate-git-dir=<primary>/g}} <scratch>/c", 'git -C <scratch> clone --mirror "$URL" x',
+            f'X="{_URL} -u prog"; git -C <scratch> clone $X c', "git -C <scratch> init --shared $D",
+            'git -C <scratch> init --shared "$(echo x)"', "git -C <scratch> init-db <primary>/x",
+            "git -C <scratch> -c alias.ini=init ini <primary>/x", f"GIT_OBJECT_DIRECTORY=<common>/objects git -C <scratch> clone {_URL} x",
+            "GIT_COMMON_DIR=<common> git -C <scratch> init x", "git -C <nested> init", "git -C <nested> init --template=<scratch>",
+            "git -C <scratch> init <nested>", f"git -C <scratch> clone -c core.worktree=<primary> {_URL} y", "git -C <scratch> init --template=<scratch> <sibling>"):
+    D("A", cmd, "primary", "new-repo:into-primary", "new-repo:redirected")
+D("A", "git init", "nested", "new-repo:into-primary", "new-repo:redirected")
+D("A", "git init sub", "nested", "new-repo:into-primary", "new-repo:redirected")
+for cmd in (f"git -C <link>/.. clone {_URL} <primary-name>/x", "git -C <link>/.. init <primary-name>"):
+    D("A", cmd, "scratch", "new-repo:into-primary", "symlink")
 # exec-bearing flags, globals and prefixes on an allowlisted verb
 for cmd, tag in (
     ("git -c core.fsmonitor='touch x' status", "-c"), ("git log --output=f", "--output"), ("git grep -O x", "-O"),

@@ -520,6 +520,27 @@ or `--show-origin`, and two conditioned writes:
   `-b <new branch>` or `--detach` and nothing else from `-B`, `-f`/`--force`,
   `--lock` or `--orphan`.
 
+Added 2026-12-13 (nexus-h0krx.1), a third conditioned write, and the one
+place row A reads an operand instead of the directory git runs in. `clone`
+and `init` write the path they name, so they are judged by it:
+
+- From the primary, `clone <source> <path>` and `init <path>` pass when
+  every word is literal (no variable, substitution, brace or glob, in the
+  source too), the flags are on a short list that neither runs a program nor
+  names a second path, the command sets no `GIT_` variable and passes no
+  `--git-dir` or `--work-tree`, and the path is outside every repository (no
+  `.git` at it or above it).
+- From anywhere else, a `clone` or `init` (`init-db` and an alias the
+  command defines included) is denied when its destination,
+  `--separate-git-dir` or a `GIT_` variable it sets names the primary, when
+  one of those cannot be read, or when an `init` lands in a linked worktree,
+  whose git directory is the primary's. A clone's source is only read, so
+  naming the primary there passes. This is an exception to "everything
+  outside the primary is allowed" in the amendment above. Other verbs that
+  can write a file into the primary through a flag (`--output`,
+  `format-patch -o`, `worktree add <path in the primary>`) stay the accepted
+  gap they were.
+
 The final table is derived in Phase 1 from the replay fixture's read-only
 commands and the git documentation for each listed verb, and pinned by a test
 that prints it; this RDR's list is the seed, not the contract.
@@ -1547,3 +1568,7 @@ temporary log.
 - 2026-11-30: Sam's rulings on the Phase 1 review's two open items (T2 `nexus/sam-ruling-rdr260-escape-and-windows-ceiling-2026-11-30`) applied: no escape under `target` (Decided at accept, item 9, and the guard's escape branch is removed), and the Windows ceiling stays 1,000 ms with an idle-host re-measure before the soak (item 10, Phase 2 Step 1).
 - 2026-11-30: Scope shrinks to row A (T2 `nexus/sam-ruling-rdr260-row-a-only-2026-11-30`; basis T2 `nexus/analysis-subagent-git-guard-necessity-2026-11-30`, T2 `nexus/test-native-isolation-subagent-propagation-2026-11-30`, T2 `nexus/sam-ruling-retire-strict-guard-2026-11-30`): `target` = the seatbelt plus row A, rows G, W, E, B2 to B7 and C are not built and their code and cases are removed, and the escape and Windows-ceiling rulings (items 9 and 10) apply to row A. See "Amendment 2026-11-30: row A only".
 - 2026-11-30: Review round on the row-A build (T2 `nexus/review-c7b2a68421-nexus-h0krx.1-2026-11-30`, `nexus/critique-c7b2a68421-nexus-h0krx.1-2026-11-30`) applied: precedence sentence, accepted gaps and Phase 1 preconditions in the amendment, Gaps 3 and 4 marked accepted, Minimum Viable Validation, the Phase 1 non-vacuity list, the Phase 2 oracle trigger and done-when, and the Git row (Decision 4) match the built rule.
+- 2026-12-13: Row A judges `clone` and `init` by the path they write
+  (nexus-h0krx.1): a third conditioned write from the primary, and a deny
+  from elsewhere when the path is the primary. Wording added to match the
+  reviewed code.
