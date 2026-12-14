@@ -1359,6 +1359,8 @@ class RestartOutcome:
 
     error: str | None
     steps: list[dict] = dataclasses.field(default_factory=list)
+    #: The watcher clock when the stop step finished (before the start began); ``None`` when it was not recorded.
+    stopped_s: float | None = None
 
 
 @dataclasses.dataclass
@@ -1535,6 +1537,7 @@ def judge_pci(
     log_files: Sequence[str],
     adopted: AbstractSet[str] = frozenset(),
     restart_t: float = 0.0,
+    stopped_t: float | None = None,
     probe_errors: int = 0,
 ) -> list[str]:
     """The pass rule. By pid: a build is identified by (index, backend pid); a new pid for the same
@@ -1542,8 +1545,20 @@ def judge_pci(
     build kept: it leaves pg_stat_progress_create_index when it finishes AND when the next boot
     terminates it (0.1-3.4 s in), so a kept build also needs the same (index, pid) seen after the
     restart, the engine log's adoption line naming the index, and the index valid at the end.
-    ``restart_t`` is when the restart FINISHED (the watcher clock), so "after the restart" is the
-    sightings from then on, not the ones made while ``nx daemon service stop/start`` was still running."""
+    "Seen after the restart" is anchored at ``stopped_t``, when the STOP step finished (the watcher clock): a pid still
+    in the progress view after the stop survived it, which is what the stop could have killed. Anchored at ``restart_t``,
+    when the whole restart finished (the stop, then the 9 s ``nx daemon service start``), a build that completes during
+    the start can never be seen "after" and a kept build fails (qwent run B9R6FV: in flight at 53.6 s, last seen 61.4 s,
+    stop finished 55.0 s, restart finished 64.1 s, adopted, valid, one pid). ``scripts/upgrade_boot_writes.py``
+    ``resume_analysis`` counts a pid alive after the stop as kept for the same reason. Without ``stopped_t`` the anchor
+    falls back to ``restart_t`` (a restart that recorded no stop time). The single-pid, adoption-line and valid-at-end
+    rules are unchanged.
+
+    What the sighting proves: a pid still in the progress view after the stop finished survived the stop (a build the
+    stop killed leaves the view at once). It does not prove the build kept running to the end. A kill that a later
+    sighting could hide, or a rebuild, is caught by the other rules: the adoption line, a second pid for the index, the
+    failure events and the index being valid at the end."""
+    anchor = restart_t if stopped_t is None else stopped_t
     why: list[str] = []
     pids: dict[str, list[int]] = {}
     for o in history:
@@ -1560,7 +1575,7 @@ def judge_pci(
             )
     for o in in_flight:
         if not any(
-            h.index == o.index and h.pid == o.pid and h.t > restart_t for h in history
+            h.index == o.index and h.pid == o.pid and h.t > anchor for h in history
         ):
             why.append(
                 f"{o.index} (pid {o.pid}) was not seen building again after the restart: it left the "
@@ -1723,6 +1738,7 @@ def run_pci_check(
         log_files=files,
         adopted=adopted_indexes(lines),
         restart_t=record.restarted_s if record.restarted_s is not None else record.t_s,
+        stopped_t=record.outcome.stopped_s if record.outcome is not None else None,
         probe_errors=watcher.errors,
     )
     return done(why)
@@ -2537,6 +2553,7 @@ def rehearse(from_version: str, cfg: Config) -> dict:
     def restart_engine() -> RestartOutcome:
         """A second shell: nx daemon service stop, then start (no --with-pg), same HOME and env."""
         done: list[dict] = []
+        stopped_s: float | None = None
         for sub in ("stop", "start"):
             if sub == "start" and cfg.restart_gap_s > 0:
                 # diagnosis only: a user who waits before starting the engine again, long enough
@@ -2573,9 +2590,11 @@ def rehearse(from_version: str, cfg: Config) -> dict:
             )
             if not rr.ok:
                 return RestartOutcome(
-                    f"nx daemon service {sub} {rr.status}: {rr.reason}", done
+                    f"nx daemon service {sub} {rr.status}: {rr.reason}", done, stopped_s
                 )
-        return RestartOutcome(None, done)
+            if sub == "stop" and watcher is not None:
+                stopped_s = watcher.now()   # the anchor of "seen after the restart" (judge_pci)
+        return RestartOutcome(None, done, stopped_s)
 
     try:
         r = go(

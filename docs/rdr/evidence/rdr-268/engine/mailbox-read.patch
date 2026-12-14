@@ -1,0 +1,135 @@
+--- a/src/main/java/dev/nexus/service/db/IdentityFenceReads.java
++++ b/src/main/java/dev/nexus/service/db/IdentityFenceReads.java
+@@ -2,6 +2,7 @@
+ // Copyright (c) 2026 Hal Hildebrand. All rights reserved.
+ package dev.nexus.service.db;
+
++import org.jooq.impl.DSL;
+ import org.slf4j.Logger;
+ import org.slf4j.LoggerFactory;
+
+@@ -12,6 +13,7 @@
+ import static dev.nexus.service.jooq.nexus.Tables.IDENTITY_BINDINGS;
+ import static dev.nexus.service.jooq.nexus.Tables.IDENTITY_RECORDS;
+ import static dev.nexus.service.jooq.nexus.Tables.IDENTITY_SESSIONS;
++import static dev.nexus.service.jooq.nexus.Tables.IDENTITY_TOKENS;
+ import static dev.nexus.service.jooq.nexus.Tables.MEMORY;
+ import static dev.nexus.service.jooq.nexus.Tables.TUPLES;
+
+@@ -36,6 +38,25 @@
+      */
+     public record State(String state, int generation, String lease, boolean holderGone, String holderHost,
+                         Integer holderPid) {
++    }
++
++    /** Binding and token freshness from one tenant-scoped statement. */
++    public record MailboxReadBinding(String state, int generation, boolean tokenLive) {
++    }
++
++    /** Read token and binding in one fresh snapshot, without holding a row lock during the mailbox query. */
++    public Optional<MailboxReadBinding> mailboxReadBinding(
++            String tenant, String owner, int tokenGeneration, String tokenHash) {
++        return scope.withTenant(tenant, ctx -> Optional.ofNullable(ctx
++            .select(IDENTITY_RECORDS.STATE, IDENTITY_RECORDS.GENERATION, IDENTITY_TOKENS.TOKEN_HASH)
++            .from(IDENTITY_RECORDS)
++            .leftJoin(IDENTITY_TOKENS).on(IDENTITY_TOKENS.TOKEN_HASH.eq(tokenHash)
++                .and(IDENTITY_TOKENS.TENANT_ID.eq(tenant))
++                .and(IDENTITY_TOKENS.IDENTITY_ID.eq(owner))
++                .and(IDENTITY_TOKENS.GENERATION.eq(tokenGeneration))
++                .and(IDENTITY_TOKENS.EXPIRES_AT.gt(DSL.currentOffsetDateTime())))
++            .where(IDENTITY_RECORDS.TENANT_ID.eq(tenant).and(IDENTITY_RECORDS.ID.eq(owner)))
++            .fetchOne(row -> new MailboxReadBinding(row.value1(), row.value2(), row.value3() != null))));
+     }
+
+     /** A stored T2 row as the threads fence reads it. */
+--- a/src/main/java/dev/nexus/service/http/IdentityFence.java
++++ b/src/main/java/dev/nexus/service/http/IdentityFence.java
+@@ -6,6 +6,7 @@
+ import com.sun.net.httpserver.HttpExchange;
+ import dev.nexus.service.db.IdentityException;
+ import dev.nexus.service.db.IdentityFenceReads;
++import dev.nexus.service.db.TokenHashing;
+ import dev.nexus.service.db.IdentityFenceReads.MemoryRow;
+ import dev.nexus.service.db.IdentityLine;
+ import dev.nexus.service.db.IdentityRepository;
+@@ -187,6 +188,31 @@
+         return ID.matcher(address).matches() ? address : null;
+     }
+
++    /** A strict read fence. The optional expected owner is an assertion. */
++    public String requireMailboxReader(HttpExchange ex, String tenant, String expectedOwner) {
++        String owner = RequestContext.identity();
++        Integer generation = RequestContext.identityGeneration();
++        String token = ex.getRequestHeaders().getFirst(AuthFilter.IDENTITY_HEADER);
++        if (owner == null || generation == null || token == null) {
++            throw new IdentityException(403, "identity_token_required", "mailbox peek needs a live identity token");
++        }
++        if (expectedOwner != null && !owner.equals(expectedOwner)) {
++            throw new IdentityException(403, "not_owner", "the token does not name the expected mailbox owner");
++        }
++        var binding = reads.mailboxReadBinding(tenant, owner, generation, TokenHashing.sha256Hex(token))
++            .orElseThrow(() -> new IdentityException(401, "unauthorized", "the identity token is no longer valid"));
++        if (!binding.tokenLive()) {
++            throw new IdentityException(401, "unauthorized", "the identity token is no longer valid");
++        }
++        if (generation != binding.generation()) {
++            throw new IdentityException(409, "generation_superseded", "the mailbox binding changed");
++        }
++        if (!"live".equals(binding.state())) {
++            throw new IdentityException(409, "identity_not_held", "the mailbox has no live holder at this generation");
++        }
++        return owner;
++    }
++
+     /** {@code in} and {@code inp}: the owner's claim of mail in {@code subspace}. */
+     public void mailboxClaim(HttpExchange ex, String tenant, String subspace) {
+         String owner = mailboxOwner(subspace);
+--- a/src/main/java/dev/nexus/service/http/TupleHandler.java
++++ b/src/main/java/dev/nexus/service/http/TupleHandler.java
+@@ -32,6 +32,7 @@
+ import java.util.List;
+ import java.util.Locale;
+ import java.util.Map;
++import java.util.Set;
+ import java.util.Optional;
+
+ /**
+@@ -239,6 +240,7 @@
+             switch (op) {
+                 case "/out" -> handleOut(exchange, tenant, method);
+                 case "/rd" -> handleRd(exchange, tenant, method, boardReadKey);
++                case "/mailbox_peek" -> handleMailboxPeek(exchange, tenant, method);
+                 case "/rdp" -> handleRdp(exchange, tenant, method);
+                 case "/wait" -> handleWait(exchange, tenant, method, boardReadKey);
+                 case "/in" -> handleIn(exchange, tenant, method);
+@@ -400,6 +402,30 @@
+             return;
+         }
+         HttpUtil.send(ex, 200, renderTuples(rows, order, n));
++    }
++
++    private void handleMailboxPeek(HttpExchange ex, String tenant, String method) throws IOException {
++        if (!"POST".equals(method)) {
++            HttpUtil.send(ex, 405, "{\"error\":\"POST required\"}");
++            return;
++        }
++        if (fence == null) {
++            HttpUtil.send(ex, 503, "{\"error\":\"identity_fence_unavailable\"}");
++            return;
++        }
++        Map<String, Object> body = readBody(ex);
++        if (!Set.of("expected_owner").containsAll(body.keySet())) {
++            throw new IllegalArgumentException("mailbox peek accepts only expected_owner");
++        }
++        String expected = body.containsKey("expected_owner") ? requireString(body, "expected_owner") : null;
++        String owner = fence.requireMailboxReader(ex, tenant, expected);
++        var rows = repo.rdp(tenant, "mailbox/" + owner, Map.of("to", owner), 8, null);
++        String buffered = MAPPER.writeValueAsString(Map.of("message_ids",
++            rows.stream().map(row -> HEX.formatHex(row.id())).toList()));
++
++        // Re-evaluate after building the response, immediately before making it visible.
++        fence.requireMailboxReader(ex, tenant, owner);
++        HttpUtil.send(ex, 200, buffered);
+     }
+
+     /** RDR-264 Step 5: the 403 of a board-read credential, naming the scope. */

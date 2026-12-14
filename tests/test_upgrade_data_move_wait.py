@@ -1,0 +1,465 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""``nx upgrade`` waits for the engine's RDR-229 stamp moves before it walks the ladder (nexus-880-upgrade-floor-wait).
+
+A pre-8.7 store moved onto a current engine runs its stamp moves (without the pause between chunks on a local engine launched by
+8.8.0 or later) and the
+engine holds the boot floor (``/v1/status`` ``boot_floor.held`` false) until they finish. The process-wide floor window (60 s,
+nexus-p2m1x.35) is right for every other command; ``nx upgrade`` waits on the engine's own progress instead, and restarts the engine
+once when the stamp moves are done and it asks (the P3.5b changesets apply only at boot). The documented ladder, from the engine's
+``BootFloorTest`` and ``Rdr229P40BootFloorHalfStampedTest``:
+
+    [gate3_latch, name_key_drop_move]  stamp moves run
+    [gate3_latch, name_key_drop_move]  every stamp move complete, boot_work ``rdr229-restart``, still refusing
+    -- one restart --
+    [name_key_drop_move]               the worker has the drop move to do
+    held                               collection routes serve
+
+The clock, the sleep, the status read and the restart are injected, so a ten-minute wait runs in milliseconds and is exact.
+"""
+from __future__ import annotations
+
+import threading
+import time
+from collections.abc import Callable
+
+import pytest
+
+from nexus import upgrade_data_move_wait as wait_mod
+from nexus.collection_errors import _BOOT_FLOOR_ENGINE_BUILD
+from nexus.db.gateway_backoff import BOOT_FLOOR_PERMANENT_MISSING
+from nexus.upgrade_data_move_wait import DataMoveWaitError, wait_for_engine_data_moves
+
+CLOSED = {"held": False, "missing": ["gate3_latch", "name_key_drop_move"]}
+OPEN = {"held": True, "missing": []}
+MOVE = "rdr229-stamp-catalog_document_chunks"
+
+
+def _move(label: str, state: str, done: int | None = None, total: int | None = None, **extra) -> dict:
+    return {"id": f"data-move:{label}", "what": f"{state}: {label}", "done": done, "total": total, "unit": "chunks", **extra}
+
+
+class World:
+    """A fake clock; status answers are a function of the time and the world (so a restart can change them); every read costs
+    ``latency`` seconds; a restart blocks until the clock passes ``restart_s`` after it began."""
+
+    def __init__(self, status_at: Callable[["World", float], dict | None], *, latency: float = 0.0, restart_s: float = 60.0,
+                 restart_failure: str | None = None) -> None:
+        self.t = 0.0
+        self.status_at = status_at
+        self.latency = latency
+        self.lines: list[tuple[float, str]] = []
+        self.reads = 0
+        self.restart_s = restart_s
+        self.restart_failure = restart_failure
+        self.restart_calls = 0
+        self.restarted_at: float | None = None
+        self._restart_began: float | None = None
+        self._gate = threading.Event()
+
+    def clock(self) -> float:
+        return self.t
+
+    def sleep(self, s: float) -> None:
+        self.t += s
+        if self.restarted_at is None and self._restart_began is not None and self.t >= self._restart_began + self.restart_s:
+            self.restarted_at = self.t
+            self._gate.set()
+
+    def fetch(self) -> dict | None:
+        self.reads += 1
+        status = self.status_at(self, self.t)
+        self.t += self.latency
+        return status
+
+    def restart(self) -> str | None:
+        self.restart_calls += 1
+        self._restart_began = self.t
+        assert self._gate.wait(10.0), "the fake clock never reached the end of the restart"
+        return self.restart_failure
+
+    def echo(self, line: str) -> None:
+        self.lines.append((self.t, line))
+
+    def run(self, *, with_restart: bool = True, **kw: float) -> None:
+        wait_for_engine_data_moves(
+            fetch_status=self.fetch, restart=self.restart if with_restart else None, sleep=self.sleep, clock=self.clock,
+            echo=self.echo, **kw,
+        )
+
+    def max_gap(self) -> float:
+        stamps = [t for t, _ in self.lines]
+        return max((b - a for a, b in zip(stamps, stamps[1:])), default=0.0)
+
+
+def _progressing(duration_s: float, chunk_s: float = 4.0, total: int = 87) -> Callable[[World, float], dict | None]:
+    def at(_w: World, t: float) -> dict | None:
+        if t >= duration_s:
+            return {"boot_floor": OPEN, "boot_work": []}
+        return {
+            "boot_floor": CLOSED,
+            "boot_work": [_move(MOVE, "working", int(t // chunk_s), total), _move("rdr229-stamp-chunks", "queued")],
+        }
+    return at
+
+
+def _ladder(stamp_s: float = 600.0, boot_s: float = 40.0, drop_s: float = 30.0) -> Callable[[World, float], dict | None]:
+    """The engine's documented ladder for a store with rows, as a function of the time and of when the restart finished."""
+    def at(w: World, t: float) -> dict | None:
+        if w.restarted_at is None:
+            if t < stamp_s:
+                return {"boot_floor": CLOSED, "boot_work": [_move(MOVE, "working", int(t // 4), 150), _move("rdr229-stamp-chunks", "queued")]}
+            return {"boot_floor": CLOSED, "boot_work": [{"id": "rdr229-restart", "what": "restart the engine once: it applies the P3.5b changesets"}]}
+        since = t - w.restarted_at
+        if since < boot_s:
+            return None   # the new process is starting
+        if since < boot_s + drop_s:
+            return {"boot_floor": {"held": False, "missing": ["name_key_drop_move"]},
+                    "boot_work": [_move("rdr229-name-key-drop", "working", int(since), 99)]}
+        return {"boot_floor": OPEN, "boot_work": []}
+    return at
+
+
+def test_floor_already_open_returns_at_once_without_output() -> None:
+    w = World(lambda w, t: {"boot_floor": OPEN, "boot_work": []})
+    w.run()
+    assert w.reads == 1 and w.t == 0.0 and w.lines == []
+
+
+def test_engine_without_a_floor_returns_at_once() -> None:
+    w = World(lambda w, t: {"boot_work": []})
+    w.run()
+    assert w.reads == 1 and w.lines == []
+
+
+def test_a_first_read_that_gets_no_answer_is_retried_and_then_the_wait_goes_on() -> None:
+    def at(w: World, t: float) -> dict | None:
+        return None if t < 6.0 else {"boot_floor": CLOSED, "boot_work": [_move(MOVE, "working", int(t), 99)]} if t < 40.0 else {"boot_floor": OPEN, "boot_work": []}
+
+    w = World(at)
+    w.run()
+    assert w.t >= 40.0, "the wait did not give up on the engine that answered at 6 s"
+
+
+def test_an_engine_that_never_answers_is_not_waited_for_beyond_the_grace_and_says_so() -> None:
+    w = World(lambda w, t: None)
+    w.run(first_read_grace_s=20.0)
+    assert 20.0 <= w.t < 25.0 and w.lines, "a line while it retried"
+    assert w.max_gap() < 10.0
+    assert "no engine answered" in w.lines[-1][1] and "nothing to wait for" in w.lines[-1][1], "the return says why, not only the log"
+
+
+def test_the_documented_ladder_restarts_the_engine_once_and_returns_only_when_held() -> None:
+    w = World(_ladder(), latency=0.5, restart_s=70.0)
+    w.run()
+    assert w.restart_calls == 1
+    assert w.restarted_at is not None and w.restarted_at >= 670.0, "restarted when the stamp moves were done, not before"
+    final = w.status_at(w, w.t)
+    assert final is not None and final["boot_floor"]["held"] is True, "returned only with the floor held"
+    assert w.t >= w.restarted_at + 70.0, "waited past the restart: through the new process's start and the drop move"
+    texts = [line for _, line in w.lines]
+    assert any("Restarting it now" in x for x in texts) and any("restarting the engine (" in x for x in texts)
+    assert any("name_key_drop_move" in x or "rdr229-name-key-drop" in x for x in texts), "the post-restart wait is described"
+    assert "open" in texts[-1]
+
+
+def test_no_gap_between_lines_reaches_ten_seconds_through_the_stamp_the_restart_and_the_boot() -> None:
+    for latency in (0.0, 0.5, 2.9):
+        w = World(_ladder(), latency=latency, restart_s=70.0)
+        w.run()
+        assert w.max_gap() < 10.0, f"read latency {latency}: a gap of {w.max_gap():.1f} s"
+
+
+def test_a_read_latency_of_a_third_of_a_second_no_longer_costs_the_print_budget() -> None:
+    w = World(_progressing(duration_s=300.0), latency=0.34)
+    w.run()
+    assert w.max_gap() < 10.0
+
+
+def test_an_outage_prints_and_is_measured_from_the_first_failed_read() -> None:
+    def at(w: World, t: float) -> dict | None:
+        if t < 100.0:
+            return {"boot_floor": CLOSED, "boot_work": [_move(MOVE, "working", int(t // 4), 999)]}
+        if t < 130.0:
+            return {"boot_floor": CLOSED, "boot_work": [_move(MOVE, "working", 25, 999)]}   # flat for 30 s
+        return None
+
+    w = World(at)
+    with pytest.raises(DataMoveWaitError) as err:
+        w.run(stall_s=150.0)
+    assert "answer" in str(err.value) and "nx doctor" in str(err.value)
+    assert 280.0 <= w.t < 290.0, f"150 s after the first failed read at 130 s, not after the last advance (gave up at {w.t})"
+    assert w.max_gap() < 10.0, "lines through the outage"
+    assert any("has not answered" in line for _, line in w.lines)
+
+
+def test_waits_through_progressing_moves_until_the_floor_opens() -> None:
+    w = World(_progressing(duration_s=600.0))
+    w.run()
+    assert 600.0 <= w.t < 620.0, "returns at the first poll after the floor opens, not at a ceiling"
+    assert any(MOVE in line and "/87" in line for _, line in w.lines)
+    assert any("queued" in line for _, line in w.lines)
+    assert "open" in w.lines[-1][1]
+
+
+def test_a_wait_longer_than_the_stall_window_is_fine_while_a_count_advances() -> None:
+    w = World(_progressing(duration_s=1800.0, chunk_s=60.0, total=100))
+    w.run(stall_s=150.0)
+    assert w.t >= 1800.0
+
+
+def test_a_move_finishing_and_the_next_starting_counts_as_progress() -> None:
+    def at(w: World, t: float) -> dict | None:
+        if t >= 400.0:
+            return {"boot_floor": OPEN, "boot_work": []}
+        return {"boot_floor": CLOSED, "boot_work": [_move(f"move-{int(t // 100)}", "working", 5, 10)]}
+
+    w = World(at)
+    w.run(stall_s=150.0)
+    assert w.t >= 400.0
+
+
+def test_a_text_that_changes_is_progress_for_a_move_with_no_count() -> None:
+    """A validation CALL and a retry say how long in their text and have no count: a changing ``what`` is not a stall."""
+    def at(w: World, t: float) -> dict | None:
+        if t >= 1000.0:
+            return {"boot_floor": OPEN, "boot_work": []}
+        return {"boot_floor": CLOSED, "boot_work": [{"id": f"data-move:{MOVE}", "what": f"working: {MOVE}, validating for {int(t // 60)} min", "done": 5, "total": 10}]}
+
+    w = World(at)
+    w.run(stall_s=150.0)
+    assert w.t >= 1000.0
+
+
+def test_a_move_waiting_for_an_index_build_is_not_stalled() -> None:
+    def at(w: World, t: float) -> dict | None:
+        if t >= 900.0:
+            return {"boot_floor": OPEN, "boot_work": []}
+        return {"boot_floor": CLOSED, "boot_work": [_move("rdr229-name-key-drop", "blocked", reason_class="waiting_for_builds")]}
+
+    w = World(at)
+    w.run(stall_s=150.0)
+    assert w.t >= 900.0
+
+
+def test_a_stalled_wait_fails_naming_the_move_and_pointing_at_doctor() -> None:
+    def at(w: World, t: float) -> dict | None:
+        return {"boot_floor": CLOSED, "boot_work": [_move("rdr229-stamp-chunks", "working", min(int(t // 4), 20), 87)]}   # stops at 80 s
+
+    w = World(at)
+    with pytest.raises(DataMoveWaitError) as err:
+        w.run(stall_s=150.0)
+    text = str(err.value)
+    assert "rdr229-stamp-chunks" in text and "nx doctor" in text and "20/87" in text
+    assert 230.0 <= w.t < 250.0, "gives up one stall window after the last advance"
+
+
+def test_the_engines_own_stalled_state_fails_at_once() -> None:
+    w = World(lambda w, t: {"boot_floor": CLOSED, "boot_work": [_move("rdr229-stamp-chunks", "stalled", 3, 87)]})
+    with pytest.raises(DataMoveWaitError, match="rdr229-stamp-chunks stalled"):
+        w.run()
+    assert w.t == 0.0
+
+
+def test_a_failed_move_fails_at_once() -> None:
+    w = World(lambda w, t: {"boot_floor": CLOSED, "boot_work": [_move("rdr229-stamp-chunks", "failed", 3, 87), _move("p31-residue", "queued")]})
+    with pytest.raises(DataMoveWaitError) as err:
+        w.run()
+    assert "rdr229-stamp-chunks" in str(err.value) and "failed" in str(err.value) and "nx doctor" in str(err.value)
+    assert w.t == 0.0
+
+
+def test_a_move_that_needs_an_operator_fails_at_once() -> None:
+    w = World(lambda w, t: {
+        "boot_floor": CLOSED, "boot_work": [_move("rdr229-stamp-chunks", "blocked", 3, 87)],
+        "data_moves_need_operator_moves": [{"label": "rdr229-stamp-chunks", "retries": 20}],
+    })
+    with pytest.raises(DataMoveWaitError) as err:
+        w.run()
+    assert "rdr229-stamp-chunks" in str(err.value) and "nx doctor" in str(err.value) and w.t == 0.0
+
+
+def test_the_overall_ceiling_ends_a_wait_that_keeps_advancing() -> None:
+    w = World(_progressing(duration_s=10**9, chunk_s=4.0, total=10**9))
+    with pytest.raises(DataMoveWaitError) as err:
+        w.run(ceiling_s=900.0)
+    assert 900.0 <= w.t < 910.0 and "900" in str(err.value) and "nx doctor" in str(err.value)
+
+
+def test_a_failed_restart_fails_the_wait_with_its_text() -> None:
+    w = World(_ladder(), restart_s=20.0, restart_failure="The storage service did not restart after the upgrade: X.")
+    with pytest.raises(DataMoveWaitError) as err:
+        w.run()
+    assert "did not restart" in str(err.value) and "nx doctor" in str(err.value)
+    assert w.restart_calls == 1
+
+
+def test_a_restart_that_raises_is_a_failed_restart() -> None:
+    def boom() -> str | None:
+        raise OSError("no supervisor")
+
+    w = World(_ladder())
+    with pytest.raises(DataMoveWaitError, match="no supervisor"):
+        wait_for_engine_data_moves(fetch_status=w.fetch, restart=boom, sleep=w.sleep, clock=w.clock, echo=w.echo)
+
+
+def test_the_engine_is_not_restarted_while_a_stamp_move_still_runs() -> None:
+    """The engine publishes ``rdr229-restart`` only when every stamp move is complete; the client checks anyway."""
+    def at(w: World, t: float) -> dict | None:
+        if t >= 100.0:
+            return {"boot_floor": OPEN, "boot_work": []}
+        return {"boot_floor": CLOSED, "boot_work": [
+            {"id": "rdr229-restart", "what": "restart the engine once"}, _move("rdr229-stamp-chunks", "working", int(t), 999),
+        ]}
+
+    w = World(at)
+    w.run()
+    assert w.restart_calls == 0
+
+
+def test_a_second_request_for_a_restart_is_not_obeyed_and_ends_in_the_stall_failure() -> None:
+    def at(w: World, t: float) -> dict | None:
+        return {"boot_floor": CLOSED, "boot_work": [{"id": "rdr229-restart", "what": "restart the engine once"}]}
+
+    w = World(at, restart_s=10.0)
+    with pytest.raises(DataMoveWaitError, match="second restart"):
+        w.run(stall_s=150.0)
+    assert w.restart_calls == 1
+
+
+def test_restart_alone_in_missing_asks_for_the_restart_too() -> None:
+    def at(w: World, t: float) -> dict | None:
+        return {"boot_floor": OPEN, "boot_work": []} if w.restarted_at else {"boot_floor": {"held": False, "missing": ["restart"]}, "boot_work": []}
+
+    w = World(at, restart_s=10.0)
+    w.run()
+    assert w.restart_calls == 1
+
+
+def test_the_unattended_run_waits_for_the_moves_never_restarts_and_says_what_does() -> None:
+    """restart=None is the lockstep hook's detached run (P0, nexus-f3yqd: only a person's own `nx upgrade` restarts the service). It still
+    waits while the stamp moves run; when the engine asks for its one restart it says so and returns, and the ladder defers."""
+    w = World(_ladder(stamp_s=300.0), latency=0.5)
+    w.run(with_restart=False)
+    assert w.restart_calls == 0 and w.restarted_at is None
+    assert 300.0 <= w.t < 320.0, "waited through the stamp moves, returned when the engine asked"
+    assert any("waiting for the engine's data moves" in line for _, line in w.lines), "progress lines while it waited"
+    last = w.lines[-1][1]
+    assert "needs one restart" in last and "nx daemon service stop" in last and "interactive `nx upgrade`" in last, last
+
+
+@pytest.mark.parametrize("entry", ["leaf-index-pass", "id-unique-index-pass", "pci-reconcile"])
+def test_an_index_pass_after_the_restart_is_not_a_stall(entry: str) -> None:
+    """Critic S2: after the restart the floor stays closed with no move around it and an index pass whose count is flat for longer than
+    the stall window (one long CREATE INDEX). It is bounded by the ceiling, not by the stall rule."""
+    def at(w: World, t: float) -> dict | None:
+        if t >= 600.0:
+            return {"boot_floor": OPEN, "boot_work": []}
+        return {"boot_floor": CLOSED, "boot_work": [{"id": entry, "what": "building the leaf indexes", "done": 0, "total": 3}]}
+
+    w = World(at)
+    w.run(stall_s=150.0)
+    assert w.t >= 600.0
+
+
+def test_the_ceiling_still_bounds_an_index_pass_that_never_ends() -> None:
+    def at(w: World, t: float) -> dict | None:
+        return {"boot_floor": CLOSED, "boot_work": [{"id": "leaf-index-pass", "what": "building the leaf indexes", "done": 0, "total": 3}]}
+
+    w = World(at)
+    with pytest.raises(DataMoveWaitError, match="did not finish"):
+        w.run(stall_s=150.0, ceiling_s=900.0)
+
+
+def test_a_held_index_condition_is_not_work_and_still_stalls() -> None:
+    """``id-unique-index-held`` is a standing condition the engine reports, not an index build in progress."""
+    def at(w: World, t: float) -> dict | None:
+        return {"boot_floor": CLOSED, "boot_work": [{"id": "id-unique-index-held", "what": "held: a twin", "done": 0, "total": 1}]}
+
+    w = World(at)
+    with pytest.raises(DataMoveWaitError, match="stopped progressing"):
+        w.run(stall_s=150.0)
+
+
+def test_the_engine_gets_five_minutes_to_bind_after_the_restart_this_wait_ordered() -> None:
+    """Liquibase runs before the engine binds HTTP, so the silence after our restart is longer than one during the moves; the
+    150 s outage allowance applies elsewhere."""
+    w = World(_ladder(boot_s=200.0), latency=0.5, restart_s=70.0)
+    w.run()
+    final = w.status_at(w, w.t)
+    assert final is not None and final["boot_floor"]["held"] is True, "waited through a 200 s boot (over the 150 s allowance)"
+    assert w.max_gap() < 10.0
+
+    w = World(_ladder(boot_s=400.0), latency=0.5, restart_s=70.0)
+    with pytest.raises(DataMoveWaitError, match="stopped answering"):
+        w.run()
+    assert w.restarted_at is not None and 295.0 <= w.t - w.restarted_at < 320.0, "gave up 300 s after the restart returned"
+
+
+def test_without_a_restart_callable_the_wait_still_returns_the_floor_held() -> None:
+    w = World(_progressing(duration_s=60.0))
+    w.run(with_restart=False)
+    assert w.t >= 60.0
+
+
+def test_the_unwaitable_set_is_the_two_client_tables_and_not_restart() -> None:
+    assert wait_mod._UNWAITABLE == BOOT_FLOOR_PERMANENT_MISSING | _BOOT_FLOOR_ENGINE_BUILD
+    assert "restart" not in wait_mod._UNWAITABLE and "gate3_latch" not in wait_mod._UNWAITABLE
+
+
+@pytest.mark.parametrize("cause", sorted(wait_mod._UNWAITABLE))
+def test_a_floor_no_wait_lifts_returns_at_once_and_says_what_it_waits_for(cause: str) -> None:
+    w = World(lambda w, t: {"boot_floor": {"held": False, "missing": ["gate3_latch", cause]}, "boot_work": []})
+    w.run()
+    assert w.reads == 1 and w.t == 0.0 and w.restart_calls == 0
+    assert len(w.lines) == 1 and "no wait" in w.lines[0][1].lower()
+
+
+def test_a_floor_that_becomes_unliftable_mid_wait_returns_without_failing() -> None:
+    def at(w: World, t: float) -> dict | None:
+        if t < 20.0:
+            return {"boot_floor": CLOSED, "boot_work": [_move("m", "working", int(t), 99)]}
+        return {"boot_floor": {"held": False, "missing": ["pg_background"]}, "boot_work": []}
+
+    w = World(at)
+    w.run()
+    assert 20.0 <= w.t < 30.0
+
+
+def test_held_false_with_nothing_missing_is_not_an_open_floor() -> None:
+    def at(w: World, t: float) -> dict | None:
+        return {"boot_floor": OPEN if t >= 30.0 else {"held": False, "missing": []}, "boot_work": []}
+
+    w = World(at)
+    w.run()
+    assert w.t >= 30.0
+
+
+def test_entries_sharing_an_id_with_unlike_counts_do_not_break_the_signature() -> None:
+    status = {"boot_work": [{"id": "x", "what": "working: x", "done": None}, {"id": "x", "what": "working: x", "done": 3, "step": {"done": 1}}]}
+    assert wait_mod._signature(status, ["gate3_latch"])
+
+
+def test_the_bounded_read_gives_up_on_a_lookup_that_blocks(monkeypatch: pytest.MonkeyPatch) -> None:
+    release = threading.Event()
+
+    def blocked(**_kw):
+        release.wait(5.0)
+        return {"boot_floor": OPEN}
+
+    monkeypatch.setattr("nexus.db.http_engine_status.fetch_engine_status", blocked)
+    started = time.monotonic()
+    assert wait_mod.fetch_status_bounded(0.2) is None
+    assert time.monotonic() - started < 2.0
+    release.set()
+
+
+def test_the_bounded_read_returns_a_quick_answer_and_asks_with_a_three_second_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
+    asked: dict = {}
+
+    def quick(**kw):
+        asked.update(kw)
+        return {"boot_floor": OPEN}
+
+    monkeypatch.setattr("nexus.db.http_engine_status.fetch_engine_status", quick)
+    assert wait_mod.fetch_status_bounded(2.0) == {"boot_floor": OPEN}
+    assert asked == {"timeout": 3.0, "mint_deadline_s": 3.0}

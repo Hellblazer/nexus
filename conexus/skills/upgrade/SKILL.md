@@ -63,18 +63,23 @@ them choose; never answer on their behalf.
 
 ## The collection-id stamp moves and the one restart
 
-An engine at 0.1.202 or later does collection-id work in the background after it serves, and
-`nx upgrade` does not drive it. The engine registers one data move per collection-bearing
+An engine at 0.1.202 or later does collection-id work in the background after it serves. From 8.8.0
+`nx upgrade` on a local install waits for that work, printing the engine's progress, so a search works when
+it returns (a managed engine is not waited on). The engine registers one data move per collection-bearing
 table (`rdr229-stamp-<table>`); each fills the collection id on existing rows in resumable batches. They need the `pg_background` extension
 ([configuration, background data moves](https://github.com/Hellblazer/nexus/blob/main/docs/configuration.md)), and they show under `boot_work` on `/v1/status`
 and in `nx doctor` (the `RDR-229 completion` row, `Collection ids`, and a `data move needs an
 operator` row if one keeps failing). The chunks move is the long one: about 38 hours on a
-production-size store. Leave `NX_DATA_MOVE_SLEEP_MS` unset.
+production-size store at the pacing the engine registers (a pause of 20 seconds per 100 chunks), which is
+what the cloud engine keeps. From 8.8.0 the local supervisor starts a local engine with
+`NX_DATA_MOVE_SLEEP_MS=0`, so the moves run without the pause; a value the user already set
+for that variable is kept, and a blank one counts as unset. Do not set it for the user.
 
 When every stamp move is complete the engine lists one more `boot_work` entry, `rdr229-restart`
 ("restart the engine once"). Until it runs, a collection rename still works the old way and is not
 refused. After it, the engine refuses a rename (409) for as long as one background move runs, seconds
-on a small store, and then renames work. That restart is the one manual step and nothing is lost by
+on a small store, and then renames work. From 8.8.0 an interactive `nx upgrade` on a local install does that restart itself once
+the moves are done (the detached run of the lockstep hook never restarts the service), then waits for the engine to serve; otherwise it is the one manual step and nothing is lost by
 waiting: the user restarts the engine, never you. A rollback starts with the down-step
 ([runbook](https://github.com/Hellblazer/nexus/blob/main/docs/runbooks/rdr-229-p31-rollback.md)).
 

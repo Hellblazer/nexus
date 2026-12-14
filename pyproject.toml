@@ -409,6 +409,21 @@ dev = [
 ]
 
 [tool.uv]
+# nexus-880 (cold-cache relock): the lock records opencv-python 5.0.0.93 as an
+# sdist only (the override below excludes it on every platform, so no wheel is
+# kept). A relock against that existing lock (a version bump, `uv lock`, the
+# release's lock refresh) builds the locked sdist to read its metadata; a fresh
+# lock reads the wheels' metadata and builds nothing. The sdist's build backend
+# requires scikit-build with no upper bound, and scikit-build 1.0.0 (2026-12-02)
+# removed skbuild.cmaker.CMaker, so a cold cache failed in
+# get_requires_for_build_wheel. This bounds the build environment only; it
+# installs nothing. Drop it once no lock carries an sdist-only opencv-python.
+# mcpb/pyproject.toml carries the same bound for the lock the bundle persists.
+# Project settings never reach an installed wheel; a fresh user install
+# (`uv pip install` with the shipped overrides) resolves opencv-python from the
+# index's wheels and is not affected (measured 2026-12-14, nexus-880).
+build-constraint-dependencies = ["scikit-build<1"]
+
 # nexus-usppl: exclude PyAV. It is pulled transitively by MinerU's VLM backend
 # (mineru -> qwen-vl-utils -> av), which nexus never uses — nexus drives MinerU's
 # PIPELINE backend (`mineru.cli.common.do_parse`), which does not import `av`. PyAV vendors ffmpeg 62.x dylibs (libavdevice.62) that collide

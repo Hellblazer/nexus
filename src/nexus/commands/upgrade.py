@@ -186,6 +186,11 @@ def _upgrade_steps(
         # nexus-75w5d: `--auto` is UNATTENDED, whatever the deadline says.
         from nexus.upgrade_ladder.unattended import unattended_run  # noqa: PLC0415 — deferred to avoid import cost on cold CLI start
 
+        if not dry_run and not auto_mode and not skip_t3:
+            # nexus-880-upgrade-floor-wait: an engine still running RDR-229 stamp moves holds the boot floor until they finish and
+            # a rung that meets it defers. Wait here, on the engine's own move progress, so the rungs run with the floor open.
+            # Not under --skip-t3: it promises no engine work, so it neither waits for the engine nor restarts it.
+            _wait_for_engine_data_moves()
         with _standing_consent(assume_yes), unattended_run(auto_mode):
             _run_ladder(dry_run=dry_run, auto_mode=auto_mode, deadline=deadline)
         if dry_run:
@@ -235,6 +240,52 @@ def _upgrade_steps(
             lambda: _install_beads_prime_best_effort(no_beads_prime=no_beads_prime),
         ))
     return steps
+
+
+def _wait_for_engine_data_moves() -> None:
+    """Wait until the engine's boot floor is open (nexus-880-upgrade-floor-wait; the rules are in ``nexus.upgrade_data_move_wait``).
+
+    Only ``nx upgrade`` waits this long: every other command keeps the 8.7.1 one-window fail-fast (nexus-p2m1x.35). It runs on an
+    interactive upgrade and on the lockstep hook's detached one (``NX_UPGRADE_UNATTENDED``), which waits for the moves but NEVER
+    restarts the service (the P0 rule of ``_upgrade``: only a person's own ``nx upgrade`` does): when the engine asks for its one
+    restart there, the wait says so and returns, and the ladder defers as before. A managed (cloud) engine is not this client's to
+    move or restart. A move that failed, a stall, a failed restart or the ceiling fails the upgrade with the cause named."""
+    from nexus.upgrade_ladder.unattended import env_unattended  # noqa: PLC0415 — deferred, keeps the cold start light
+
+    from nexus import config as _config  # noqa: PLC0415 — deferred, keeps the CLI cold start light
+    from nexus.upgrade_data_move_wait import (  # noqa: PLC0415 — deferred, as above
+        DataMoveWaitError,
+        fetch_status_bounded,
+        wait_for_engine_data_moves,
+    )
+
+    try:
+        local = _config.is_local_mode()
+    except Exception:  # noqa: BLE001 — a config the client cannot read (a malformed config.yml) must not fail an upgrade that otherwise runs
+        _log.warning("upgrade_data_move_wait_skipped_unreadable_config", exc_info=True)
+        return
+    if not local:
+        return
+    try:
+        wait_for_engine_data_moves(
+            fetch_status=fetch_status_bounded,
+            restart=None if env_unattended() else _restart_engine_for_moves,
+            echo=click.echo,
+        )
+    except DataMoveWaitError as exc:
+        raise click.ClickException(str(exc)) from exc
+
+
+def _restart_engine_for_moves() -> str | None:
+    """Stop and start the local storage service, the way the version-skew cycle does (:func:`_restart`); the failure text or ``None``.
+    Quiet: the wait prints while this runs."""
+    from nexus import config as _config  # noqa: PLC0415 — deferred, keeps the CLI cold start light
+    from nexus.commands.daemon import _resolve_nx_bin  # noqa: PLC0415 — deferred, as above
+    from nexus.daemon.service_registry import ServiceRegistry, service_identity  # noqa: PLC0415 — deferred, as above
+
+    registry = ServiceRegistry(dir=_config.nexus_config_dir(), tier="storage_service")
+    scope = service_identity()
+    return _restart(_resolve_nx_bin(), run_bounded, lambda: registry.discover(scope), "", auto_mode=True)
 
 
 def _report_pending_pg_bundle() -> None:
