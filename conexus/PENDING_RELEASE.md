@@ -62,5 +62,6 @@ ONE PATH PER BULLET, on the bullet's FIRST line.
 - `conexus/hooks/scripts/stop_wake_guard.py`: when the closing text would block and the transcript shows a task notification this turn queued and nothing consumed yet, the block says a background task has finished and asks for its result to be read, instead of saying nothing is armed; the block log line ends in `queued=<n>` (wake-guard false alarm, colophon 2026-12-12)
 - `conexus/hooks/scripts/routing/_git_target.py`: row A judges a `clone` or `init` run outside the main checkout by the path it writes, and follows an alias the command defines through other aliases and quotes to the verb it runs; a body it cannot read denies (nexus-h0krx.1)
 - `conexus/hooks/scripts/routing/_git_target_tables.py`: the clone and init flag tables for that rule: the flags a clone or init may carry in the main checkout, the boolean flags that hide no path, and `--template` and abbreviated flags read by their value (nexus-h0krx.1)
+- `conexus/skills/rdr-close/SKILL.md`: the override record carries a `kind:` (`fixed-not-rerun`, `accepted-gap` or `critic-wrong`), the partial branch asks for it, and the 20% advisory-mode sentence is replaced by the audit's tuning flag on real overrides (Sam's ruling 2026-12-14)
 
 ## Deferred to the next client release

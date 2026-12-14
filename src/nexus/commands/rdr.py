@@ -37,6 +37,7 @@ from nexus.rdr_gate_key import (
     gated_key,
     has_uncommitted_edits,
 )
+from nexus.commands._rdr_close_overrides import close_override_lines as _close_override_lines
 from nexus.commands._rdr_gate_loop_health import gate_loop_health_lines
 from nexus.commands._rdr_t2_mirror import content_drift, file_mirror_fields, mirror_content
 from nexus.util.nx_argv import argv_off_cwd, nx_argv
@@ -2753,69 +2754,6 @@ def _terminated_reason_lines(rows: list[dict]) -> list[str]:
         lines.append("No machine-readable reason: " + ", ".join(missing) + ".")
     if off_field:
         lines.append("Reason under a field other than `close_reason`: " + ", ".join(off_field) + ".")
-    lines.append("")
-    return lines
-
-
-def _close_override_lines(rows: list[dict], today: str) -> list[str]:
-    """Audit row: closes and `*-close-override-*` records in the last 30 days
-    and their ratio against the 20% trigger the close skill names. Nothing
-    computed it before, and no override record had ever been written
-    (nexus-5r0ho item 3)."""
-    from datetime import date, timedelta  # noqa: PLC0415 — local to keep the module's date handling in one place
-
-    end = date.fromisoformat(today)
-    start = end - timedelta(days=30)
-
-    def _in_window(s: str) -> bool:
-        try:
-            return start <= date.fromisoformat(s[:10]) <= end
-        except ValueError:
-            return False
-
-    def _parses(s: str) -> bool:
-        try:
-            date.fromisoformat(s[:10])
-            return True
-        except ValueError:
-            return False
-
-    closes = 0
-    overrides = 0
-    undated: list[str] = []
-    for row in _audit_rows_one_per_rdr(rows):
-        if not isinstance(row, dict):
-            continue
-        title = str(row.get("title", ""))
-        content = str(row.get("content", ""))
-        if "-close-override-" in title:
-            if _in_window(title.rsplit("-close-override-", 1)[-1]):
-                overrides += 1
-            continue
-        num = _rdr_number_of_title(title)
-        if num is None:
-            continue
-        if (_preamble_parse_t2_field(content, "status") or "").strip().lower() != "closed":
-            continue
-        closed_on = (_preamble_parse_t2_field(content, "closed_date") or _preamble_parse_t2_field(content, "closed") or "").strip()
-        if not _parses(closed_on):
-            undated.append(f"RDR-{num}")
-        elif _in_window(closed_on):
-            closes += 1
-    pct = (100 * overrides / closes) if closes else 0.0
-    verdict = "above the 20% trigger" if closes and pct > 20 else "under the 20% trigger"
-    if not closes and overrides:
-        verdict = "overrides with no dated closes in the window; check `closed_date` fields"
-    lines = [
-        f"**Close overrides (last 30 days to {today})**: {overrides} override{'s' if overrides != 1 else ''} "
-        f"against {closes} close{'s' if closes != 1 else ''} ({pct:.0f}%), {verdict}.",
-    ]
-    if undated:
-        lines.append(
-            f"{len(undated)} closed record{'s' if len(undated) != 1 else ''} could not be dated "
-            f"(no ISO `closed_date`) and sit outside the count: {', '.join(undated[:12])}"
-            + (", ..." if len(undated) > 12 else "") + "."
-        )
     lines.append("")
     return lines
 

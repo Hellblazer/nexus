@@ -149,7 +149,7 @@ class TestAuditProcessRows:
             {"title": "201", "content": "id: RDR-201\nstatus: closed\nclosed_date: 2026-09-10\n"},
             {"title": "202", "content": "id: RDR-202\nstatus: closed\nclosed_date: 2026-09-12\n"},
             {"title": "203", "content": "id: RDR-203\nstatus: closed\nclosed_date: 2026-01-01\n"},
-            {"title": "201-close-override-2026-09-10", "content": "rdr_id: 201\n"},
+            {"title": "201-close-override-2026-09-10", "content": "rdr_id: 201\nkind: accepted-gap\n"},
         ]
         lines = rdr_mod._close_override_lines(rows, today="2026-09-17")
         text = "\n".join(lines)
