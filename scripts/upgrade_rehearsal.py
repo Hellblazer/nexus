@@ -182,10 +182,12 @@ DEFAULT_SILENCE_LIMIT_S: float = (
 #: nexus/sam-ruling-870-step6e-2026-12-07): every start's ceiling is 600 s. Since 8.8.0 nx upgrade waits for the
 #: RDR-229 moves (local pause 0) and the engine's one restart: qwent lab-m 7.99.0 395.5 s, 8.2.0 374.9 s, 7.76.0 over
 #: 600 s (killed while finishing gate 3). Sam (T2 nexus/sam-ruling-880-776-ceiling-2026-12-14): 7.76.0 gets 1200 s.
+#: Then 8.2.0 took 590 s against 375 s a run before (host load on the chunks stamp), and a lost on_complete lock race
+#: adds the engine's retry backoff. Sam (T2 nexus/sam-ruling-880-6e-ceilings-and-swap-race-2026-12-14): every start 1200 s.
 #: A None entry makes that start PENDING: never a PASS, only the hang guard bounding it.
 UPGRADE_CEILINGS_S: dict[str, float | None] = {
-    "newest-below": 600.0,
-    "last-7x": 600.0,
+    "newest-below": 1200.0,
+    "last-7x": 1200.0,
     "pre-pci": 1200.0,
 }
 #: The pre-PCI rung: how long the 7.76.0 start's ``nx upgrade`` spends in its own step "Run the upgrade
