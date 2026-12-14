@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """``nx upgrade`` waits for the engine's RDR-229 stamp moves before it walks the ladder (nexus-880-upgrade-floor-wait).
 
-A pre-8.7 store moved onto a current engine runs eight stamp moves at 4 s a chunk (7 to 10 minutes on a 100k-row store) and the
+A pre-8.7 store moved onto a current engine runs its stamp moves (without the pause between chunks on a local engine launched by
+8.8.0 or later) and the
 engine holds the boot floor (``/v1/status`` ``boot_floor.held`` false) until they finish. The process-wide floor window (60 s,
 nexus-p2m1x.35) is right for every other command; ``nx upgrade`` waits on the engine's own progress instead, and restarts the engine
 once when the stamp moves are done and it asks (the P3.5b changesets apply only at boot). The documented ladder, from the engine's

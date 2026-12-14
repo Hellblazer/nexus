@@ -2,8 +2,9 @@
 # Copyright (c) 2026 Hal Hildebrand. All rights reserved.
 """``nx upgrade`` waits out the engine's RDR-229 stamp moves before it walks the ladder (nexus-880-upgrade-floor-wait).
 
-A pre-8.7 store moved onto a current engine runs its collection-id stamp moves at the registered pace (4 s a chunk: 7 to 10
-minutes on a store of 100k rows) and the engine holds the boot floor until they finish: ``/v1/status`` says ``boot_floor.held``
+A pre-8.7 store moved onto a current engine runs its collection-id stamp moves (a local engine launched by conexus 8.8.0 or later
+without the pause between chunks, nexus-880-upgrade-floor-wait; the registered pace is 4 s a chunk and 20 s per 100 rows for the
+chunks move, hours) and the engine holds the boot floor until they finish: ``/v1/status`` says ``boot_floor.held``
 false with ``missing`` naming ``gate3_latch``, and every collection route answers 503. Since conexus 8.7.1 a process waits one 60 s
 floor window and then fails fast (nexus-p2m1x.35, so ``nx doctor`` and ordinary commands do not each sit a minute), which made
 ``nx upgrade`` defer its ladder rungs and exit ok while the moves still ran: the wait moved to the user's next ``nx search``.
@@ -45,7 +46,9 @@ _log = structlog.get_logger(__name__)
 
 #: How long nothing may advance before the wait gives up (the rule of ``scripts/upgrade_boot_writes.py`` ``PROGRESS_WINDOW_S``).
 STALL_S = 150.0
-#: The overall bound: eight moves at the registered pace take under an hour on the stores measured; hours would be a stuck store.
+#: The overall bound, a hang guard and not the expected time: the moves run without their pause on a local engine, so they take
+#: as long as the database work, well inside this. An engine an operator throttled (``NX_DATA_MOVE_SLEEP_MS``) can take longer
+#: and is stopped here with its progress intact. The real bound is the stall rule (:data:`STALL_S`).
 CEILING_S = 4 * 3600.0
 POLL_S = 2.0
 #: A line at least this often. The gap between two lines is under ``PRINT_S`` plus one pass (a read of at most
@@ -243,7 +246,7 @@ def wait_for_engine_data_moves(
                 raise DataMoveWaitError(f"{problem}; `nx doctor` shows the detail. Fix it, then run `nx upgrade` again.")
             if not engaged:
                 engaged = True
-                echo("  the engine is still moving collections to ids (RDR-229); waiting for it. This takes 7 to 10 minutes on a store of 100k rows.")
+                echo("  the engine is still moving collections to ids (RDR-229); waiting for it, then restarting it once. How long depends on the size of your store; the lines below show its progress.")
             last_desc = _describe(status, missing)
             if restarts == 0 and restart is not None and _restart_asked(status, missing):
                 _run_restart(restart, echo=echo, sleep=sleep, clock=clock, poll_s=poll_s, print_s=print_s)

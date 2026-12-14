@@ -187,7 +187,7 @@ def _upgrade_steps(
         from nexus.upgrade_ladder.unattended import unattended_run  # noqa: PLC0415 — deferred to avoid import cost on cold CLI start
 
         if not dry_run and not auto_mode:
-            # nexus-880-upgrade-floor-wait: an engine still running RDR-229 stamp moves holds the boot floor for minutes and
+            # nexus-880-upgrade-floor-wait: an engine still running RDR-229 stamp moves holds the boot floor until they finish and
             # a rung that meets it defers. Wait here, on the engine's own move progress, so the rungs run with the floor open.
             _wait_for_engine_data_moves()
         with _standing_consent(assume_yes), unattended_run(auto_mode):
