@@ -300,7 +300,7 @@ editions. This is what keeps the dual-license offer viable.
 
 ## Release Process
 
-The `release` skill (`.claude/skills/release/SKILL.md`, also `/conexus:release`) is the executable checklist and the authority for a client release; `.claude/rules/releases-and-engine.md` has the short rules and the engine-service cut has its own skill (`engine-release`). This page keeps what those do not: the pointer to the plugin-only fast lane, the schema/data-migration rationale, break-glass, the file quick reference and the one-time setup. A step-by-step copy used to live here and drifted from the skill, so it was removed; do not rebuild one.
+The `release` skill (`.claude/skills/release/SKILL.md`) is the executable checklist and the authority for a client release; `.claude/rules/releases-and-engine.md` has the short rules and the engine-service cut has its own skill (`engine-release`). This page keeps what those do not: the pointer to the plugin-only fast lane, the schema/data-migration rationale, break-glass, the file quick reference and the one-time setup. A step-by-step copy used to live here and drifted from the skill, so it was removed; do not rebuild one.
 
 Three rules hold for every release:
 

@@ -62,7 +62,8 @@ def test_the_step_lists_and_the_plugin_only_lane_name_the_curation_step() -> Non
     assert re.search(r"11c, 12, 12a\.", text), (
         "the Steps that remain enumeration names 12a"
     )
-    lane = _section(text, "## Plugin-only fast lane")
+    lane_doc = SKILL.parents[3] / "docs" / "agents" / "plugin-only-fast-lane.md"  # the lane moved out of the skill
+    lane = _section(lane_doc.read_text(encoding="utf-8"), "## Plugin-only fast lane")
     assert lane.index("claude-restart-sessions") < lane.index(
         "After the restart, run Step 12a"
     ), "the plugin-only lane runs 12a too, after its restart"

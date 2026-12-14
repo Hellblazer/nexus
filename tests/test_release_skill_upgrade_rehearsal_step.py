@@ -1,7 +1,9 @@
 """The release skill's blocking upgrade rehearsal from the user's seat (nexus-f3yqd.5).
 
-It runs after Step 3's version bump, so the gate's "both" starts resolve against the candidate,
-and before Step 7 commits the release branch; a failure is a blocker, never waived.
+It runs on the release commit (Step 5a, after the version bump, so the gate's "both" starts resolve
+against the candidate), before the PR is pushed (Step 7b); a failure is a blocker, never waived. Prose
+that explains a threshold's history lives in docs/agents/release-gates-history.md, and the pins that
+guard it read that file (nexus-release-skill-restructure).
 """
 
 from __future__ import annotations
@@ -12,6 +14,7 @@ import sys
 from pathlib import Path
 
 DRIVER = Path(__file__).resolve().parent.parent / "scripts" / "upgrade_rehearsal.py"
+HISTORY = Path(__file__).resolve().parent.parent / "docs" / "agents" / "release-gates-history.md"
 
 
 def _driver():
@@ -38,17 +41,31 @@ def _section(text: str, heading: str) -> str:
     return text[start : start + len(heading) + (nxt.start() if nxt else len(text))]
 
 
-def test_the_rehearsal_sits_after_the_version_bump_and_before_the_release_branch() -> (
-    None
-):
+def _history() -> str:
+    return " ".join(HISTORY.read_text(encoding="utf-8").split())
+
+
+def test_the_rehearsal_sits_after_the_release_commit_and_before_the_push() -> None:
     text = SKILL.read_text(encoding="utf-8")
     at = text.index("### 6e. Upgrade rehearsal from the user's seat")
     assert (
         text.index("### 3. Bump version")
+        < text.index("### 5a. The release commit")
         < at
-        < text.index("### 7. Commit on a release branch")
+        < text.index("### 7b. Push, open the release PR")
     )
-    assert re.search(r"6d, 6e, 6f, 7,", text), "the Steps that remain enumeration names 6e (and 6f, the step after it)"
+    assert re.search(r"6d, 6e, 6f, 8, 7b", text), "the order table names 6e (and 6f, the step after it) before the push"
+
+
+def test_the_step_states_the_five_starts_and_runs_them_serially() -> None:
+    step = _step()
+    assert "The five starts" in step and "one after another" in step
+    for start in ("the newest published version below the candidate", "the last published 7.x", "7.76.0",
+                  "8.2.0, the last release whose PostgreSQL bundle has no pg_background", "`8.2.0+engine-first`"):
+        assert start in step, start
+    assert "0.1.187" not in step, "the dead engine-version branch is gone"
+    ur = _driver()
+    assert ur.start_kind("8.2.0") == ur.start_kind("8.2.0+engine-first") == "newest-below"
 
 
 def _step() -> str:
@@ -61,9 +78,9 @@ def test_the_step_runs_the_gate_on_a_lab_host_in_the_background() -> None:
     step = _step()
     assert "lab-remote -c lab-m -- tests/e2e/upgrade-rehearsal.sh" in step
     assert "run_in_background" in step and "outruns a 10-minute foreground call" in step
-    assert "two or three previous releases" in step and "7.76.0" in step
-    assert "wall time" in step.lower() and "50 to 75 minutes" in step
+    assert "7.76.0" in step
     assert "about 13 minutes" in step and "about 20 minutes" in step
+    assert "50 to 75 minutes" not in step, "a total wall time nobody measured for the five starts is not claimed"
     assert "900 s" in step
 
 
@@ -81,12 +98,14 @@ def test_the_step_names_the_gate_line_and_the_exit_codes() -> None:
     assert "NOT RUN and NOT THE RELEASE GATE are not passes" in step
 
 
-def test_the_step_states_the_pre_pci_ceiling_and_what_it_rests_on() -> None:
+def test_the_step_states_the_1200_s_ceilings_and_the_history_keeps_the_old_ones() -> None:
     step = _step()
-    assert "`nx upgrade` from 7.76.0: 600 s" in step
-    assert "209 to 211 s" in step and "460 to 662 s" in step
-    assert "nexus-mjmjl" in step and "conexus 8.1.1" in step
-    assert "twice the measurement" in step and "still fails" in step
+    assert "`nx upgrade` from 7.76.0: 1200 s" in step
+    assert "sam-ruling-880-6e-ceilings-and-swap-race-2026-12-14" in step
+    assert "twice the measurement" not in step and "120 s margin" not in step and "12 to 14 s" not in step
+    history = _history()
+    assert "460 to 662 s" in history and "nexus-mjmjl" in history and "conexus 8.1.1" in history
+    assert "twice the measurement" in history and "209 to 211 s" in history
     # an unset ceiling is still a hold for Sam, never a pass
     assert "Sam decides" in step and "does not go past 6e" in step
 
@@ -96,13 +115,12 @@ def test_the_step_is_honest_about_the_limits_and_the_basis() -> None:
     assert "Sam's decision of record" in step and "(Sam 2026-11-10, halcyon)" in step
     assert "300 times its 0.4 s" in step and "a pure floor against a hang" in step
     assert "bound this fixture's size" in step
-    # the figures of record: 8.0.0 12.7 s, 7.99.0 12.6 to 14.2 s, 7.76.0 209 to 211 s
-    assert "12.7 s from 8.0.0" in step and "12.6 to 14.2 s from 7.99.0" in step
-    assert "12 to 14 s from the other starts and 209 to 211 s from 7.76.0" in step
-    assert "2.3 s" not in step and "660 s" not in step.replace("460 to 662 s", "")
-    # the silence margin and the calibration host
+    # the figures of record that were moved out with the old ceilings stay in the history file
+    history = _history()
+    assert "12.7 s from 8.0.0" in history and "12.6 to 14.2 s from 7.99.0" in history
+    assert "420 s, calibrated on chas lab-m" in history
+    # the silence margin
     assert "silence limit leaves a margin of about 2" in step and "4.0 to 5.1 s" in step
-    assert "420 s, calibrated on chas lab-m" in step
 
 
 def test_the_step_states_the_pre_pci_rung_line_as_sams_and_report_only() -> None:
@@ -121,10 +139,11 @@ def test_the_step_states_the_pre_pci_rung_line_as_sams_and_report_only() -> None
     assert "before any move out of report mode" in step
     assert "An engine data-move wait inside the ladder step shows up on the rung" in step
     assert "pre-PCI rung (report only): N s" in step
-    # the measurements it rests on, both on the same fixture
-    assert "103 s inside a 128 s `nx upgrade`" in step and "513 s inside" in step
-    assert "nexus-mjmjl" in step and "halcyon" in step
-    # every mention of the line is one of the three known ones: the two above and the old pre-pci ceiling
+    # the measurements it rests on, both on the same fixture, are in the history file
+    history = _history()
+    assert "103 s inside a 128 s `nx upgrade`" in history and "513 s inside" in history
+    assert "nexus-mjmjl" in history and "halcyon" in step
+    # every mention of the line is one of the three known ones: the two above and the earlier-values list
     assert step.count(line) == 3, [m for m in step.split("\n") if line in m]
 
 
@@ -136,14 +155,11 @@ def test_the_step_scopes_sams_decision_to_the_seven_limits_he_accepted() -> None
     assert "the ten probe errors" in step and "are the gate's own, not his" in step
 
 
-def test_the_step_is_blocking_only_from_an_engine_pin_that_passes_the_pci_check() -> (
-    None
-):
+def test_the_step_is_blocking_and_the_header_names_no_engine_version_branch() -> None:
     text = SKILL.read_text(encoding="utf-8")
     header = text[text.index("### 6e. ") :].splitlines()[0]
-    assert "engine 0.1.187 or later" in header
+    assert "(BLOCKING, nexus-f3yqd.5)" in header and "0.1.187" not in header
     step = _step()
-    assert "aspects-005-2" in step and "cannot be waived" in step
     assert "`--engine-jar PATH` is how to prove a fixed engine before its tag" in step
     # NEXUS_TARGET_RELEASE is the post-publish rerun, not a pre-tag gate
     assert "post-publish rerun, never the pre-tag gate" in step
@@ -181,12 +197,13 @@ def test_every_driver_limit_is_in_the_step_text_and_sams_values_are_pinned() -> 
     for name, (value, phrase) in limits.items():
         assert value is not None, name
         assert phrase.format(f"{value:g}") in step, (name, value, phrase)
-    # Sam's accepted values, 2026-11-10 (relayed by halcyon); nx upgrade ceilings 600 s, Sam 2026-12-07 (engine 0.1.208)
+    # Sam's accepted values, 2026-11-10 (relayed by halcyon); nx upgrade ceilings 1200 s, Sam 2026-12-14
+    # (T2 nexus/sam-ruling-880-6e-ceilings-and-swap-race-2026-12-14)
     assert {name: value for name, (value, _) in limits.items()} == {
         "silence": 10.0,
-        "newest-below": 600.0,
-        "last-7x": 600.0,
-        "pre-pci": 600.0,
+        "newest-below": 1200.0,
+        "last-7x": 1200.0,
+        "pre-pci": 1200.0,
         "doctor": 60.0,
         "search": 30.0,
         "package": 120.0,
@@ -244,14 +261,14 @@ def test_the_step_documents_the_seed_cache_as_preparation_only() -> None:
     assert "Seed cache (preparation only; no criterion, ceiling, limit, judgment or exit code" in step
     assert "`store restored from cache <key> (saved <date>)`" in step
     assert "describes a cache miss" in step, "the wall-time sentence is for a miss"
-    assert "What a hit shows the judged steps, against a seed" in step
-    assert "judged steps cannot tell a restore from a seed" not in step
-    assert "30 days" in step and "three starts a release" in step
-    assert "sees no dead catalog owner" in step
+    assert "30 days" in step
+    history = _history()  # the restore mechanics moved out with the old Step 6e text
+    assert "What a hit shows the judged steps, against a seed" in history
+    assert "three starts a release" in history and "sees no dead catalog owner" in history
+    assert "the 50,000-row floor and equals the manifest's" in history
     assert "`seeded (cache miss, saved <key>)`" in step
     assert "`--no-seed-cache`" in step and "makes a pass NOT THE RELEASE GATE" in step
     assert "`$NEXUS_UPGRADE_REHEARSAL_SEED_CACHE`" in step
-    assert "the 50,000-row floor and equals the manifest's" in step
     # the opt-out is a non-default option in the driver; the cache itself is not
     ur = _driver()
     ap = ur._build_parser()
@@ -259,3 +276,23 @@ def test_the_step_documents_the_seed_cache_as_preparation_only() -> None:
     assert ur.non_default_flags(ap, ap.parse_args(base)) == []
     assert ur.non_default_flags(ap, ap.parse_args([*base, "--no-seed-cache"])) == ["--no-seed-cache"]
     assert ur.seed_cache.CACHE_ENV == "NEXUS_UPGRADE_REHEARSAL_SEED_CACHE"
+
+
+def test_the_step_judges_the_pci_keep_check_from_the_stop_and_states_the_move_pace_ruling() -> None:
+    """Sam 2026-12-14: a same-pid sighting after the stop step finished counts (`judge_pci` anchors at
+    `stopped_t`), and the local data-move pace ruling makes this gate the measured run."""
+    step = _step()
+    assert "from the moment the `nx daemon service stop` step finished" in step and "`judge_pci`" in step
+    assert "sam-ruling-880-step6e-2026-12-14" in step
+    assert "`NX_DATA_MOVE_SLEEP_MS`" in step and "sam-ruling-880-local-move-pacing-2026-12-14" in step
+    assert "This gate is that measured run" in step and "WAL bytes and MB/s" in step
+    assert "stopped_t" in DRIVER.read_text(encoding="utf-8")
+
+
+def test_the_stamp_wait_exemption_is_recorded_as_sams_and_reconciled_with_never_waived() -> None:
+    step = _step()
+    assert "sam-ruling-870-step6e-2026-12-07" in step
+    assert "counts as passed" in step and "by Sam's ruling and not by the releaser's judgment" in step
+    assert "The driver does not implement the ruling, so that run still prints FAILED and exits 1" in step
+    assert "Ask Sam before applying it to a later cut" in step
+    assert "A FAILED is a release blocker, never waived here" in step
