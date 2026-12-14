@@ -62,6 +62,8 @@ The collection IDs were the first substantial test of this arrangement. Starting
 
 We update 100 chunks at a time and pause for 20 seconds between batches. That pause accounts for most of the 38 hours I mentioned earlier. Your chunk count will give you a better estimate for your own store. Allow about 12 hours for 215,000 chunks or 57 hours for a million. Leave `NX_DATA_MOVE_SLEEP_MS` unset, as it overrides the pause for every migration.
 
+Update, 2026-12-14: starting with 8.8.0 a local install no longer pauses. The supervisor starts the local engine with `NX_DATA_MOVE_SLEEP_MS=0` unless you have set that variable yourself, and `nx upgrade` waits for the moves and the one restart. The 20 seconds and the 38 hours above describe the pace on the cloud engine and on earlier versions.
+
 What you can do with the store in the meantime depends on the version of the engine. On 0.1.207, the one we shipped with 8.5.15, and earlier engines, you can keep searching, storing and indexing.
 
 Starting with 0.1.208, collection reads and writes return `503 boot_floor` until the IDs are in place and the engine has restarted. That includes search, store, the catalog and the MCP collection tools. Memory, plans and tuples still work.
