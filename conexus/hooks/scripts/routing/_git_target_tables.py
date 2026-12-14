@@ -351,8 +351,8 @@ def worktree_add_ok(args: list[str], exists) -> tuple[bool, str]:
 #: program (``--upload-pack``, ``-c``), copies hooks (``--template``), places the git dir elsewhere (``--separate-git-dir``) or
 #: reads a second repository's objects in place (``--reference``, ``--recurse-submodules``).
 _NEW_REPO = {
-    "clone": _spec(long="quiet verbose bare no-checkout single-branch no-single-branch no-tags", valued="depth branch origin",
-                   short="qvn", shortv="bo"),
+    "clone": _spec(long="""quiet verbose progress bare mirror no-checkout sparse single-branch no-single-branch no-tags local
+                   no-local no-hardlinks""", valued="depth branch origin filter", short="qvnl", shortv="bo"),
     "init": _spec(long="quiet bare", valued="initial-branch", short="q", shortv="b"),
 }
 #: Per verb, the long and short flags of ``clone`` and ``init`` that take a value, and those whose value is a path git writes
@@ -360,13 +360,30 @@ _NEW_REPO = {
 NEW_REPO_VALUED = {
     "clone": (frozenset("""template origin branch upload-pack reference reference-if-able separate-git-dir depth shallow-since
               shallow-exclude jobs config server-option filter bundle-uri revision ref-format""".split()), "obucj"),
-    "init": (frozenset("template separate-git-dir object-format ref-format initial-branch shared".split()), "b"),
+    "init": (frozenset("template separate-git-dir object-format ref-format initial-branch".split()), "b"),
 }
-NEW_REPO_PATH_FLAGS = frozenset(("template", "separate-git-dir"))
+#: ``--template`` is not here: it is copied from, and where the copy lands is the destination, which is judged anyway.
+NEW_REPO_PATH_FLAGS = frozenset(("separate-git-dir",))
+#: What a refused ``clone`` or ``init`` in the primary is told it may be.
+NEW_REPO_SHAPE = {
+    "clone": "git clone [-q -n -b <branch> --depth <n> --filter=<spec> --single-branch --no-tags --bare --mirror] <source> <path>",
+    "init": "git init [-q -b <branch> --bare] <path>",
+}
 
 
 def _literal_path(path: str) -> bool:
-    return not (any(c in path for c in "$`*?[") or "NXSUBST" in path or path.startswith("~"))
+    return not (any(c in path for c in "$`*?[{") or "NXSUBST" in path or path.startswith("~"))
+
+
+def new_repo_verb(verb: "str | None") -> "str | None":
+    """``clone`` or ``init`` (``init-db`` is init), else None."""
+    return "init" if verb == "init-db" else verb if verb in _NEW_REPO else None
+
+
+def unsplit_literal(word: str) -> bool:
+    """A word the shell passes on as exactly the one word written: no expansion, substitution, brace or glob in it. A
+    word that is anything else can turn into a flag, or several words, at run time."""
+    return not (any(c in word for c in "$`*?[{") or "NXSUBST" in word)
 
 
 def new_repo_ok(verb: str, args: list[str]) -> tuple[bool, str, str]:
@@ -377,6 +394,8 @@ def new_repo_ok(verb: str, args: list[str]) -> tuple[bool, str, str]:
     want = 2 if verb == "clone" else 1
     if len(pos) != want:
         return False, verb + " without one named destination", ""
+    if not all(unsplit_literal(a) for a in args):
+        return False, "a word the shell fills in", ""
     if verb == "clone" and "::" in pos[0]:
         return False, "a remote helper (" + pos[0].split("::", 1)[0] + "::)", ""
     if not _literal_path(pos[-1]):
@@ -385,14 +404,13 @@ def new_repo_ok(verb: str, args: list[str]) -> tuple[bool, str, str]:
 
 
 def new_repo_paths(verb: str, args: list[str]) -> list[tuple[str, bool]]:
-    """Every word of a ``clone`` or ``init`` that may name a place git writes: ``(word, must resolve)``. A flag this table
-    does not know makes every positional a candidate, the clone source included; a flag value that is not a path is
-    listed too, and need not resolve."""
+    """Every word of a ``clone`` or ``init`` that may name a place git writes: ``(word, must resolve)``. The first
+    positional of a clone is its source, which is read and never listed; every later positional is (after a flag this
+    table does not know, one of them may be that flag's value). ``--separate-git-dir`` must resolve; any other flag's
+    value is listed and need not."""
     valued, shortv = NEW_REPO_VALUED[verb]
     pos: list[str] = []
     out: list[tuple[str, bool]] = []
-    unknown = False
-    known = _NEW_REPO[verb].long | valued
     i = 0
     while i < len(args):
         a = args[i]
@@ -405,8 +423,9 @@ def new_repo_paths(verb: str, args: list[str]) -> list[tuple[str, bool]]:
             continue
         if a.startswith("--"):
             name, eq, val = a[2:].partition("=")
-            unknown = unknown or name not in known
-            if eq:
+            if name == "template":
+                i += 0 if eq or i >= len(args) else 1
+            elif eq:
                 out.append((val, name in NEW_REPO_PATH_FLAGS))
             elif name in valued and i < len(args):
                 out.append((args[i], name in NEW_REPO_PATH_FLAGS))
@@ -422,9 +441,7 @@ def new_repo_paths(verb: str, args: list[str]) -> list[tuple[str, bool]]:
                     out.append((args[i], False))
                     i += 1
                 break
-            unknown = unknown or ch not in "qvnlsj"
-    skip = 1 if verb == "clone" and not unknown else 0
-    out.extend((p, True) for p in pos[skip:])
+    out.extend((p, True) for p in pos[1 if verb == "clone" else 0:])
     return out
 
 
