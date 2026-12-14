@@ -146,6 +146,8 @@ SHA_ALLOWLIST: dict[str, str] = {
     "6cf0703": "rdr-066: feature-branch commit squashed away at merge (2026-04-11)",
     "44e9fe9": "rdr-066: feature-branch commit squashed away at merge (2026-04-11)",
     "86a5fa0ff1": "rdr-259: the nexus-5y47c guard branch tip its research read, before the 2026-11-26 rebase onto develop; the T2 confirmation record is keyed to it, so the citation keeps the read sha",
+    "04e052f": "rdr-269: a commit in the lamina repository (the tree the draft read lamina's ledger at), not a commit here",
+    "0374bdf82c": "rdr-269: a commit in the lamina repository (where the licence of the script under trial was read), not a commit here",
 }
 
 #: ``nexus-`` + five letters that are prose, not ids, and ids that are gone.
