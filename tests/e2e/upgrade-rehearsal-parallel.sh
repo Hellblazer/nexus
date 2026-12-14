@@ -39,7 +39,6 @@
 # $OUT/commands.txt holds each part's command and the merge command: a dead part is rerun by its line there
 # (output to part-N.out, its exit code to part-N.rc) and the merge line run again.
 # Run it in the background with its output in a file; it prints each part's own gate line as it ends.
-# shellcheck disable=SC2329  # stop_parts and interrupted are called through the trap
 set -euo pipefail
 
 die() {
@@ -162,12 +161,14 @@ mkdir "$OUT"
 } >"$OUT/commands.txt"
 
 PIDS=()
+# shellcheck disable=SC2329  # called through the trap below
 stop_parts() {
     local pid
     for pid in "${PIDS[@]+"${PIDS[@]}"}"; do
         kill -TERM "$pid" 2>/dev/null || true
     done
 }
+# shellcheck disable=SC2329  # the trap handler
 interrupted() {
     stop_parts
     echo "UPGRADE REHEARSAL GATE: NOT RUN: interrupted"

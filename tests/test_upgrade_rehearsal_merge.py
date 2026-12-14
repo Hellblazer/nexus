@@ -572,6 +572,18 @@ def test_the_wheel_digest_ignores_zip_timestamps_and_compression_but_not_content
     assert mg.wheel_content_sha256(one) != mg.wheel_content_sha256(three)
     assert mg.wheel_content_sha256(tmp_path / "missing.whl") is None
 
+    def named(path: Path, name: str, mode: int = 0o644) -> Path:
+        info = zipfile.ZipInfo(name, (2020, 2, 2, 0, 0, 0))
+        info.external_attr = mode << 16
+        with zipfile.ZipFile(path, "w") as z:
+            z.writestr(info, b"print(1)\n")
+        return path
+
+    base = mg.wheel_content_sha256(named(tmp_path / "n1.whl", "nexus/a.py"))
+    assert base == mg.wheel_content_sha256(named(tmp_path / "n2.whl", "nexus/a.py"))
+    assert base != mg.wheel_content_sha256(named(tmp_path / "n3.whl", "nexus/b.py")), "the same content under another name"
+    assert base != mg.wheel_content_sha256(named(tmp_path / "n4.whl", "nexus/a.py", 0o755)), "the same file with another mode"
+
 
 def test_a_driver_run_on_a_wheel_records_the_wheel_digest_and_the_engine_pin(driver, tmp_path: Path) -> None:
     wheel = tmp_path / "conexus-9.9.9-py3-none-any.whl"
@@ -655,3 +667,87 @@ def test_a_worktree_git_cannot_read_is_not_run(tmp_path: Path) -> None:
     a, b = _split()
     res = _merged_with(tmp_path, a, b, worktree=tmp_path / "no-such-worktree")
     assert res.code == 2 and "cannot read the tree" in _last(res.text)
+
+
+# --- a verdict the merge cannot read, a part that is not a part, and the combined file (round 4) ------------
+
+
+def _cli(tmp_path: Path, a: dict, b: dict, *extra: str) -> subprocess.CompletedProcess[str]:
+    files = [str(p) for p in _two(tmp_path, a, b)]
+    return subprocess.run(
+        [sys.executable, str(SCRIPTS / "upgrade_rehearsal_merge.py"), "merge", *extra, *files],
+        capture_output=True, text=True, check=False,
+    )
+
+
+@pytest.mark.parametrize(
+    "mutate",
+    [
+        lambda a: a["runs"].append("not a dict"),
+        lambda a: a["runs"][0].pop("from_version"),
+        lambda a: a["runs"][0].update(from_version=7),
+        lambda a: a["runs"][0].pop("state"),
+        lambda a: a["runs"][0].pop("steps"),
+        lambda a: a["part"].update(expected_starts=["8.7.1", 7, None]),
+        lambda a: a["part"].update(starts="7.76.0"),
+        lambda a: a.update(non_default_flags="--from-version"),
+        lambda a: a.update(non_default_flags=["--from-version", 3]),
+    ],
+)
+def test_a_malformed_verdict_is_a_not_run_line_never_a_traceback(tmp_path: Path, mutate) -> None:
+    a, b = _split()
+    mutate(a)
+    cp = _cli(tmp_path, a, b)
+    assert cp.returncode == 2 and "Traceback" not in cp.stdout + cp.stderr, cp.stdout + cp.stderr
+    assert _last(cp.stdout).startswith(f"{GATE} NOT RUN: malformed part part-1.json: ")
+
+
+def test_an_error_the_merge_did_not_foresee_is_still_a_not_run_line(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def boom(*args, **kwargs):
+        raise KeyError("surprise")
+
+    monkeypatch.setattr(mg, "merge", boom)
+    a, b = _split()
+    rc = mg.main(["merge", *[str(p) for p in _two(tmp_path, a, b)]])
+    out = capsys.readouterr().out
+    assert rc == 2 and _last(out).startswith(f"{GATE} NOT RUN: malformed part: KeyError")
+
+
+@pytest.mark.parametrize("flags", [None, [], ["--standin"]])
+def test_a_part_whose_flags_lack_from_version_is_not_a_part(tmp_path: Path, flags) -> None:
+    a, b = _split()
+    a["non_default_flags"] = flags
+    res = _merged_with(tmp_path, a, b)
+    last = _last(res.text)
+    assert res.code == 2 and last.startswith(f"{GATE} NOT RUN") and "lack --from-version" in last
+    assert "part-1.json" in last
+
+
+def test_the_combined_verdict_is_written_before_the_gate_line_is_printed(tmp_path: Path) -> None:
+    a, b = _split()
+    out = tmp_path / "sub" / "merged.json"
+    cp = _cli(tmp_path, a, b, "--json-out", str(out))
+    assert cp.returncode == 0 and _last(cp.stdout).startswith(f"{GATE} PASSED")
+    assert json.loads(out.read_text())["result"] == "PASSED"
+
+
+def test_a_combined_verdict_that_cannot_be_written_is_not_a_pass(tmp_path: Path) -> None:
+    a, b = _split()
+    blocker = tmp_path / "blocker"
+    blocker.write_text("a file where the directory should be")
+    cp = _cli(tmp_path, a, b, "--json-out", str(blocker / "merged.json"))
+    last = _last(cp.stdout)
+    assert cp.returncode == 2 and last.startswith(f"{GATE} NOT RUN") and "could not write" in last
+    assert "PASSED" not in last
+
+
+def test_a_failure_stays_failed_when_the_combined_verdict_cannot_be_written(tmp_path: Path) -> None:
+    a, b = _split()
+    a["runs"][0] = _run("7.76.0", "FAILED")
+    blocker = tmp_path / "blocker"
+    blocker.write_text("x")
+    cp = _cli(tmp_path, a, b, "--json-out", str(blocker / "merged.json"))
+    last = _last(cp.stdout)
+    assert cp.returncode == 1 and last.startswith(f"{GATE} FAILED") and "could not write" in last

@@ -122,14 +122,15 @@ def git_identity(repo: Path) -> tuple[str | None, str | None]:
 
 
 def wheel_content_sha256(wheel: Path) -> str | None:
-    """sha256 over the names and contents of the files in the wheel, in name order. Two builds of one
+    """sha256 over the names, mode bits and contents of the files in the wheel, in name order. Two builds of one
     tree on two hosts differ in zip timestamps and compression, so the bytes of the wheel itself are
     not compared; None when the wheel cannot be read."""
     try:
         with zipfile.ZipFile(wheel) as z:
             h = hashlib.sha256()
-            for name in sorted(z.namelist()):
-                h.update(name.encode() + b"\0" + hashlib.sha256(z.read(name)).digest())
+            for info in sorted(z.infolist(), key=lambda i: i.filename):
+                mode = (info.external_attr >> 16).to_bytes(4, "big")
+                h.update(info.filename.encode() + b"\0" + mode + hashlib.sha256(z.read(info)).digest())
             return h.hexdigest()
     except (OSError, zipfile.BadZipFile):
         return None
@@ -274,7 +275,35 @@ def _load_part(path: Path) -> tuple[dict | None, str | None]:
             f"{path.name}: no part record (written by a driver that predates the parallel form: "
             "rerun the part)"
         )
+    try:
+        _check_shape(data)
+    except Exception as exc:  # noqa: BLE001 - any shape the merge cannot read is a malformed part, never a traceback
+        return None, f"{MALFORMED}{path.name}: {type(exc).__name__}: {exc}"
     return data, None
+
+
+MALFORMED = "malformed part "
+
+
+def _check_shape(data: dict) -> None:
+    """Raise on a verdict file the merge cannot read: a run that is not a dict, with no from_version or
+    state, that the driver's own table and line cannot print, or a part record of the wrong types."""
+    drv = _driver()
+    for run in data["runs"]:
+        if not isinstance(run, dict) or not isinstance(run.get("from_version"), str) or not run["from_version"]:
+            raise ValueError("a run without a from_version")
+        if not isinstance(run.get("state"), str):
+            raise ValueError(f"run {run['from_version']} has no state")
+        drv.format_table(run)
+        drv.verdict_line(run)
+    part = data["part"]
+    for key in ("expected_starts", "starts"):
+        value = part.get(key)
+        if value is not None and not (isinstance(value, list) and all(isinstance(v, str) for v in value)):
+            raise ValueError(f"part.{key} is not a list of strings")
+    flags = data.get("non_default_flags")
+    if flags is not None and not (isinstance(flags, list) and all(isinstance(f, str) for f in flags)):
+        raise ValueError("non_default_flags is not a list of strings")
 
 
 def merge(
@@ -290,10 +319,13 @@ def merge(
     failures: list[str] = []  # FAILED reasons that are not a start's own
     parts: list[tuple[str, dict, Outcome]] = []
     summary: list[dict] = []
+    malformed: list[str] = []  # a verdict file the merge could not read
     for path in map(Path, paths):
         outcome = read_outcome(path)
         kind, why = classify(outcome, path.name)
         data, problem = _load_part(path)
+        if problem and problem.startswith(MALFORMED):
+            malformed.append(problem)
         entry = {"part": path.name, "rc": outcome.rc, "outcome": kind, "gate_line": outcome.line}
         summary.append(entry)
         if kind == "failed":
@@ -301,9 +333,16 @@ def merge(
         elif kind == "notrun":
             problems.append(why)
         if data is None:
-            if kind == "clean":  # the part ended well and its verdict never arrived: a failed fetch
+            if problem and problem.startswith(MALFORMED):
+                problems.append(problem)
+            elif kind == "clean":  # the part ended well and its verdict never arrived: a failed fetch
                 problems.append(f"{problem} (the part ended cleanly: its fetch failed)")
             continue
+        if SPLIT_FLAGS - set(data.get("non_default_flags") or []):
+            problems.append(
+                f"{path.name}: its non_default_flags lack --from-version (a part runs with it; "
+                "a full or hand-made run is not a part)"
+            )
         entry.update(
             host=data["part"].get("host"),
             starts=data["part"].get("starts"),
@@ -403,6 +442,9 @@ def merge(
     elif problems:
         word, code = "NOT RUN", drv.EXIT_NOT_RUN
         line = f"{drv.GATE_MARK} NOT RUN: the parts do not make one gate run: {'; '.join(problems)}"
+        if malformed:
+            others = [p for p in problems if p not in malformed]
+            line = f"{drv.GATE_MARK} NOT RUN: {malformed[0]}" + (f" (also: {'; '.join(others)})" if others else "")
     else:
         word, line, code = drv.gate_result(ordered, flags)
     if word == "PASSED" and any(r.get("state") != "PASSED" for r in every):  # cannot happen; never print it
@@ -472,12 +514,30 @@ def _plan(args: argparse.Namespace) -> int:
 
 
 def _merge(args: argparse.Namespace) -> int:
+    drv = _driver()
     expect = args.expect_starts.split(",") if args.expect_starts else None
-    result = merge(args.verdicts, run_id=args.run_id, expect_starts=expect, worktree=args.worktree)
-    sys.stdout.write(result.text)
+    try:
+        result = merge(args.verdicts, run_id=args.run_id, expect_starts=expect, worktree=args.worktree)
+    except Exception as exc:  # noqa: BLE001 - an input the merge did not foresee is a NOT RUN, never a traceback
+        sys.stdout.write(f"{drv.GATE_MARK} NOT RUN: malformed part: {type(exc).__name__}: {exc}\n")
+        return drv.EXIT_NOT_RUN
     if args.json_out:
-        args.json_out.parent.mkdir(parents=True, exist_ok=True)
-        args.json_out.write_text(json.dumps(result.combined, indent=2, sort_keys=True) + "\n")
+        # the combined verdict is written before the gate line is printed; a write that fails is not a pass
+        try:
+            args.json_out.parent.mkdir(parents=True, exist_ok=True)
+            args.json_out.write_text(json.dumps(result.combined, indent=2, sort_keys=True) + "\n")
+        except OSError as exc:
+            why = f"could not write the combined verdict {args.json_out}: {exc}"
+            body = result.text.rstrip("\n").splitlines()
+            if result.word == "FAILED":  # a failure is never softened by a write error
+                line = f"{body[-1]} (merge: {why})"
+                code = result.code
+            else:
+                line = f"{drv.GATE_MARK} NOT RUN: {why}"
+                code = drv.EXIT_NOT_RUN
+            sys.stdout.write("\n".join([*body[:-1], line]) + "\n")
+            return code
+    sys.stdout.write(result.text)
     return result.code
 
 

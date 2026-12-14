@@ -41,6 +41,7 @@ while [ $# -gt 0 ]; do
 done
 echo "$host $cls" >>"$FAKE_LAB_DIR/calls"
 d="$FAKE_LAB_DIR"
+echo $$ >"$d/$host.pid"
 [ -f "$d/$host.sleep" ] && exec sleep 60
 if [ -f "$d/$host.json" ]; then
     mkdir -p "$(dirname "$out")"
@@ -229,6 +230,14 @@ def test_the_script_starts_one_lab_remote_run_per_host_pinned_with_the_bang(lab:
     assert sorted(",".join(starts).split(",")) == sorted(STARTS)
 
 
+def _alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    return True
+
+
 @pytest.mark.parametrize("sig", [signal.SIGINT, signal.SIGTERM])
 def test_an_interrupt_prints_not_run_interrupted_and_stops_the_parts(lab: dict, sig: signal.Signals) -> None:
     for host in ("chas", "qwent"):
@@ -237,18 +246,34 @@ def test_an_interrupt_prints_not_run_interrupted_and_stops_the_parts(lab: dict, 
         ["bash", str(SCRIPT), *PLAN_ARGS, "--out", lab["out"]],
         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=lab["env"],
     )
+    pids: list[int] = []
     try:
-        calls = lab["dir"] / "calls"
+        pid_files = [lab["dir"] / "chas.pid", lab["dir"] / "qwent.pid"]
         deadline = time.monotonic() + 60
-        while time.monotonic() < deadline and not (calls.exists() and len(calls.read_text().split()) >= 4):
+        while time.monotonic() < deadline and not all(f.is_file() and f.read_text().strip() for f in pid_files):
             time.sleep(0.2)
+        pids = [int(f.read_text()) for f in pid_files]
+        assert all(_alive(pid) for pid in pids), "both parts are running before the signal"
         proc.send_signal(sig)
         text, _ = proc.communicate(timeout=60)
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline and any(_alive(pid) for pid in pids):
+            time.sleep(0.2)
+        survivors = [pid for pid in pids if _alive(pid)]
+        assert not survivors, f"the parts outlived the script: {survivors}"
     finally:
         if proc.poll() is None:
             proc.kill()
+        for pid in pids:
+            if _alive(pid):
+                os.kill(pid, signal.SIGKILL)
     assert proc.returncode == 2, text
     assert text.strip().splitlines()[-1] == f"{GATE} NOT RUN: interrupted"
+
+
+def test_the_help_text_is_the_header_without_lint_directives() -> None:
+    cp = subprocess.run(["bash", str(SCRIPT), "--help"], capture_output=True, text=True, check=False)
+    assert cp.returncode == 0 and "Usage:" in cp.stdout and "shellcheck" not in cp.stdout
 
 
 def test_parts_that_ran_another_tree_than_this_worktree_are_not_run(lab: dict) -> None:
