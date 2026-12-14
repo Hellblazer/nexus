@@ -259,21 +259,26 @@ final class Rdr229P40bRoutes {
     /** The facts of the world {@link Rdr229LatchedStore#seedWorld} seeded, read back from the store with the engine up or down. */
     static Facts facts(Rdr229LatchedStore store, Rdr229LatchedStore.World w) throws Exception {
         try (java.sql.Connection su = store.superuser()) {
-            var ctx = Rdr229LatchedStore.ctx(su);
-            byte[] manifestChash = ctx.select(CATALOG_DOCUMENT_CHUNKS.CHASH).from(CATALOG_DOCUMENT_CHUNKS)
-                .where(CATALOG_DOCUMENT_CHUNKS.TENANT_ID.eq(w.tenant())).and(CATALOG_DOCUMENT_CHUNKS.COLLECTION_ID.eq(w.liveId()))
-                .orderBy(CATALOG_DOCUMENT_CHUNKS.POSITION).limit(1).fetchOne(CATALOG_DOCUMENT_CHUNKS.CHASH);
-            byte[] assignedDoc = ctx.select(TOPIC_ASSIGNMENTS.DOC_ID).from(TOPIC_ASSIGNMENTS)
-                .where(TOPIC_ASSIGNMENTS.TENANT_ID.eq(w.tenant())).and(TOPIC_ASSIGNMENTS.SOURCE_COLLECTION_ID.eq(w.liveId()))
-                .orderBy(TOPIC_ASSIGNMENTS.DOC_ID).limit(1).fetchOne(TOPIC_ASSIGNMENTS.DOC_ID);
-            Long topic = ctx.select(TOPICS.ID).from(TOPICS)
-                .where(TOPICS.TENANT_ID.eq(w.tenant())).and(TOPICS.COLLECTION_ID.eq(w.liveId())).limit(1).fetchOne(TOPICS.ID);
-            if (manifestChash == null || assignedDoc == null || topic == null) {
-                throw new IllegalStateException("the seed lacks a manifest row, a topic assignment or a topic: " + w);
-            }
-            return new Facts(w.tenant(), w.live(), w.liveId(), w.tombstone(), w.tombstoneId(), "rn-doc-1",
-                java.util.HexFormat.of().formatHex(manifestChash), java.util.HexFormat.of().formatHex(assignedDoc), topic);
+            return facts(su, w);
         }
+    }
+
+    /** {@link #facts(Rdr229LatchedStore, Rdr229LatchedStore.World)} over a superuser connection of a store that is not an engine harness's (the post-drop route census). */
+    static Facts facts(java.sql.Connection su, Rdr229LatchedStore.World w) throws Exception {
+        var ctx = Rdr229LatchedStore.ctx(su);
+        byte[] manifestChash = ctx.select(CATALOG_DOCUMENT_CHUNKS.CHASH).from(CATALOG_DOCUMENT_CHUNKS)
+            .where(CATALOG_DOCUMENT_CHUNKS.TENANT_ID.eq(w.tenant())).and(CATALOG_DOCUMENT_CHUNKS.COLLECTION_ID.eq(w.liveId()))
+            .orderBy(CATALOG_DOCUMENT_CHUNKS.POSITION).limit(1).fetchOne(CATALOG_DOCUMENT_CHUNKS.CHASH);
+        byte[] assignedDoc = ctx.select(TOPIC_ASSIGNMENTS.DOC_ID).from(TOPIC_ASSIGNMENTS)
+            .where(TOPIC_ASSIGNMENTS.TENANT_ID.eq(w.tenant())).and(TOPIC_ASSIGNMENTS.SOURCE_COLLECTION_ID.eq(w.liveId()))
+            .orderBy(TOPIC_ASSIGNMENTS.DOC_ID).limit(1).fetchOne(TOPIC_ASSIGNMENTS.DOC_ID);
+        Long topic = ctx.select(TOPICS.ID).from(TOPICS)
+            .where(TOPICS.TENANT_ID.eq(w.tenant())).and(TOPICS.COLLECTION_ID.eq(w.liveId())).limit(1).fetchOne(TOPICS.ID);
+        if (manifestChash == null || assignedDoc == null || topic == null) {
+            throw new IllegalStateException("the seed lacks a manifest row, a topic assignment or a topic: " + w);
+        }
+        return new Facts(w.tenant(), w.live(), w.liveId(), w.tombstone(), w.tombstoneId(), "rn-doc-1",
+            java.util.HexFormat.of().formatHex(manifestChash), java.util.HexFormat.of().formatHex(assignedDoc), topic);
     }
 
     /**

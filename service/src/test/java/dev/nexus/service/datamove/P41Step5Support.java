@@ -46,7 +46,19 @@ public final class P41Step5Support {
 
     /** The store the real drop leaves at POST2, the drop move planted complete, nothing migrated since. */
     public static void bootRealPost2(Connection su) throws Exception {
+        bootRealPost2(su, c -> { });
+    }
+
+    /** What a test does to the stamped pre-drop store, before the drop move's on_complete runs: seeds rows by name and id, which the drop then carries forward. */
+    @FunctionalInterface
+    public interface PreDropSeed {
+        void seed(Connection su) throws Exception;
+    }
+
+    /** {@link #bootRealPost2(Connection)} with {@code seed} run on the stamped pre-drop store first, so the rows it writes go through the real drop, step 4 and step 5 as an install's rows do. */
+    public static void bootRealPost2(Connection su, PreDropSeed seed) throws Exception {
         Rdr229PostDropSchemaFixture.bootPreDropStore(su);
+        seed.seed(su);
         P41RealDrop.apply(su);   // the drop move's real on_complete (it redefines the functions into their id-only bodies) before the shape goes on top, as ImportTestEnv.startPostDrop
         Rdr229PostDropSchemaFixture.applyShapeOnly(Shape.POST2, su);
         plantTheCompletedDropMove(DSL.using(su, SQLDialect.POSTGRES));
