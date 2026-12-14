@@ -316,11 +316,12 @@ def test_the_engine_is_not_restarted_while_a_stamp_move_still_runs() -> None:
     assert w.restart_calls == 0
 
 
-@pytest.mark.parametrize("other_state", ["working", "queued", "blocked", "paused"])
-def test_the_engine_is_not_restarted_while_any_other_move_is_open(other_state: str) -> None:
+@pytest.mark.parametrize("swap_state", ["working", "queued", "blocked", "paused"])
+@pytest.mark.parametrize("swap", ["rdr229-swap-chunks", "rdr229-swap-taxonomy_centroids"])
+def test_the_engine_is_not_restarted_while_a_swap_move_is_open(swap: str, swap_state: str) -> None:
     """nexus-880-upgrade-floor-wait (swap race): the restart that fired while ``rdr229-swap-chunks`` was mid-run widened the gap after the
-    stamp move's ``on_complete`` and left the swap's own ``on_complete`` to fail on a new autovacuum. The guard covers every move, not only
-    the stamp moves; once the swap is done the one restart goes ahead."""
+    stamp move's ``on_complete`` and left the swap's own ``on_complete`` to fail on a new autovacuum. An open swap holds the restart in any
+    state; once it is done the one restart goes ahead."""
     swap_done_at = 100.0
 
     def at(w: World, t: float) -> dict | None:
@@ -328,13 +329,63 @@ def test_the_engine_is_not_restarted_while_any_other_move_is_open(other_state: s
             return {"boot_floor": OPEN, "boot_work": []}
         work: list[dict] = [{"id": "rdr229-restart", "what": "restart the engine once"}]
         if t < swap_done_at:
-            work.append(_move("rdr229-swap-chunks", other_state, 5, 10))
+            work.append(_move(swap, swap_state, 5, 10))
         return {"boot_floor": CLOSED, "boot_work": work}
 
     w = World(at, restart_s=10.0)
     w.run(stall_s=500.0)
     assert w.restart_calls == 1
     assert w._restart_began is not None and w._restart_began >= swap_done_at
+
+
+def test_the_engine_is_not_restarted_while_any_move_is_working() -> None:
+    def at(w: World, t: float) -> dict | None:
+        if w.restarted_at is not None:
+            return {"boot_floor": OPEN, "boot_work": []}
+        work: list[dict] = [{"id": "rdr229-restart", "what": "restart the engine once"}]
+        if t < 100.0:
+            work.append(_move("rdr229-p41-idnn-topic_assignments", "working", 5, 10))
+        return {"boot_floor": CLOSED, "boot_work": work}
+
+    w = World(at, restart_s=10.0)
+    w.run(stall_s=500.0)
+    assert w.restart_calls == 1 and w._restart_began is not None and w._restart_began >= 100.0
+
+
+#: The moves the status listed as ``queued`` (``the worker has not reached it yet``) when the floor asked for the restart in the 7.99.0
+#: start of upgrade rehearsal nmFw8F ("6 more queued"). The worker runs them in registration order after the stamp moves and none of them
+#: needs the restart, so a queue behind an idle worker must not hold it (it did not before this change either).
+_QUEUED_AT_RESTART = (
+    "rdr229-p31-residue-catalog-documents", "rdr229-quarantine-origin-id", "rdr229-p41-idnn-chunk_orphaned_at",
+    "rdr229-p41-idnn-catalog_document_chunks", "rdr229-p41-idnn-topic_assignments", "rdr229-reembed-source-model",
+)
+
+
+def test_the_restart_is_asked_with_moves_still_queued_and_it_happens() -> None:
+    """The real 7.99.0 sequence: ``rdr229-stamp-chunks`` runs with six moves queued behind it, then the stamp is done, the engine publishes
+    ``rdr229-restart`` while the six are still queued, and the wait restarts the engine at once instead of waiting for moves that run
+    after it (a stall failure on every start)."""
+    def queued() -> list[dict]:
+        return [_move(m, "queued", 0, 0) for m in _QUEUED_AT_RESTART]
+
+    def at(w: World, t: float) -> dict | None:
+        if w.restarted_at is not None:
+            since = t - w.restarted_at
+            if since < 10.0:
+                return None
+            if since < 70.0:
+                return {"boot_floor": {"held": False, "missing": ["name_key_drop_move"]},
+                        "boot_work": [_move("rdr229-p41-idnn-catalog_document_chunks", "working", int(since), 87), *queued()[:-1]]}
+            return {"boot_floor": OPEN, "boot_work": []}
+        if t < 60.0:
+            return {"boot_floor": CLOSED, "boot_work": [_move("rdr229-stamp-chunks", "working", int(t * 13), 861), *queued()]}
+        return {"boot_floor": CLOSED, "boot_work": [{"id": "rdr229-restart", "what": "restart the engine once"}, *queued()]}
+
+    w = World(at, restart_s=10.0)
+    w.run(stall_s=150.0)
+    assert w.restart_calls == 1
+    assert w._restart_began is not None and 60.0 <= w._restart_began < 70.0
+    assert any("collection routes are open" in line for _, line in w.lines)
 
 
 def test_a_completed_move_listed_as_runs_complete_does_not_hold_the_restart() -> None:

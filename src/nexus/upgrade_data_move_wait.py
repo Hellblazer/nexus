@@ -14,7 +14,7 @@ and the ``boot_work`` entries, the fields ``nx doctor``'s data-move rows read). 
 (``BootFloorTest``, ``Rdr229P40BootFloorHalfStampedTest``) is: ``[gate3_latch, name_key_drop_move]`` while the stamp moves run; then
 every stamp move is complete, the engine publishes ``rdr229-restart`` in ``boot_work`` and still refuses, because the P3.5b changesets
 apply only at boot; one restart; ``[name_key_drop_move]``; then ``held``. So the wait restarts the engine itself, once, when the stamp
-moves are done, no other data move is open (the chunks swap included) and the engine asks, and goes on waiting until ``held`` is true:
+moves are done, no move is working, no swap move is open and the engine asks, and goes on waiting until ``held`` is true:
 
 * floor open (``held`` true) or no floor reported: return, silently when nothing was waited for;
 * floor closed for a cause no wait lifts (a missing library, an engine build that needs upgrading): return and say so, as the
@@ -67,6 +67,9 @@ RESTART_BOOT_S = 300.0
 
 #: The engine's id prefix for a data move's ``boot_work`` entry (``MoveBootWork.ID_PREFIX``).
 _MOVE_PREFIX = "data-move:"
+_STAMP_PREFIX = _MOVE_PREFIX + "rdr229-stamp-"
+#: The chunks and centroids swap moves (``LeafIndexPass.swapLabel``); the engine registers them at run time once gate 1 holds.
+_SWAP_PREFIX = _MOVE_PREFIX + "rdr229-swap-"
 #: The ``boot_work`` entry that asks for the one restart (``CompletionBootWork.RESTART_ENTRY_ID``).
 _RESTART_ENTRY = "rdr229-restart"
 #: Floor conditions no wait and no restart lifts: a library the bundle lacks, an engine build that needs upgrading. Derived from the two
@@ -202,13 +205,25 @@ def _failure(status: dict[str, Any]) -> str | None:
 
 
 def _restart_asked(status: dict[str, Any], missing: list[str]) -> bool:
-    """The engine asks for its one restart (``rdr229-restart`` in ``boot_work``, or ``restart`` in the floor's ``missing``) and no
-    data move is still running, queued, blocked or paused (the engine publishes the entry only when every stamp move is complete; this
-    is the guard, and it covers every move: a restart while the chunks swap ran widened the gap in which an autovacuum took its lock,
-    nexus-880-upgrade-floor-wait)."""
+    """The engine asks for its one restart (``rdr229-restart`` in ``boot_work``, or ``restart`` in the floor's ``missing``) and the restart
+    would not land in the middle of a move: no stamp move is open, no move is working, and no chunks or centroids swap is open.
+
+    What the engine's signal means: ``CompletionCheck.Result.restartNeeded`` is gate 1 (every stamp and FK-twin validation move complete)
+    and a P3.5b changeset not yet applied, published by ``CompletionBootWork.publishRestartEntry``. It does not wait for the gate 2 moves
+    (the swaps, the child validations, the quarantine-origin backfill), the P4.1 not-null validations or the reembed backfill, and the
+    pre-restart engine runs all of those: the worker takes every registered move in order and nothing it runs needs the restart. So a move
+    that is only *queued* (the worker has not reached it) must not hold the restart: the status lists six of them when the restart is asked
+    (rehearsal nmFw8F, the 7.99.0 start), and they run after it. A swap that is open or any move that is working does hold it: a restart
+    in the middle of ``rdr229-swap-chunks`` widened the gap in which a new autovacuum took the lock its ``on_complete`` needs (55P03),
+    nexus-880-upgrade-floor-wait. The unregistered swap (``LeafIndexPass`` registers it after its index builds) cannot be waited for."""
     asked = "restart" in missing or any(e["id"] == _RESTART_ENTRY for e in _entries(status))
-    open_move = any(_state(m) != "runs complete" for m in _moves(status))
-    return asked and not open_move
+    held = any(
+        (e["id"].startswith(_STAMP_PREFIX) and _state(e) != "runs complete")
+        or (e["id"].startswith(_SWAP_PREFIX) and _state(e) != "runs complete")
+        or _state(e) == "working"
+        for e in _moves(status)
+    )
+    return asked and not held
 
 
 def _only_waiting_for_builds(status: dict[str, Any]) -> bool:
