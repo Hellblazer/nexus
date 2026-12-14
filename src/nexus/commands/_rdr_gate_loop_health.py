@@ -18,6 +18,8 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
+from nexus.commands._rdr_gate_ruling import rounds_since_ruling, ruling_refs
+
 #: The cap commit (aa8267eeb4, nexus-g7zgw.2), as a timestamp. Gate records
 #: carry a date, not a time, so the comparison is by day: a record dated on
 #: the cap's own day is placed BEFORE it (RDR-204 ran all ten rounds that
@@ -94,7 +96,17 @@ def gate_loop_health_lines(rows: list[dict]) -> list[str]:
             f"- RDR-{m.group(1)}: {gated.rounds} round{'s' if gated.rounds != 1 else ''}; "
             f"Criticals per round: {', '.join(series)}; residuals: {_residual_count(content)}"
         )
-        if gated.rounds > GATE_MAX_ANY_CRITICAL_ROUNDS + 1:
+        # A round that reviewed a design change Sam ruled restarts the count:
+        # listed here, and only the rounds since the last one can overrun the cap.
+        refs = ruling_refs(content)
+        since_ruling = rounds_since_ruling(content)
+        counted = since_ruling if since_ruling is not None else gated.rounds
+        if refs:
+            line += (
+                f"; ruling round{'s' if len(refs) != 1 else ''}: {', '.join(refs)} "
+                f"({counted} round{'s' if counted != 1 else ''} since the last, not counted toward the cap)"
+            )
+        if counted > GATE_MAX_ANY_CRITICAL_ROUNDS + 1:
             line += (
                 f"; the cap did not end the loop (more than {GATE_MAX_ANY_CRITICAL_ROUNDS + 1} rounds): "
                 "check whether findings per round fell while rounds kept coming"

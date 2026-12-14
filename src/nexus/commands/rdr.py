@@ -39,6 +39,7 @@ from nexus.rdr_gate_key import (
 )
 from nexus.commands._rdr_close_overrides import close_override_lines as _close_override_lines
 from nexus.commands._rdr_gate_loop_health import gate_loop_health_lines
+from nexus.commands._rdr_gate_ruling import chain_entry_mark, rounds_since_ruling
 from nexus.commands._rdr_t2_mirror import content_drift, file_mirror_fields, mirror_content
 from nexus.util.nx_argv import argv_off_cwd, nx_argv
 from nexus.plans.audit_rounds import (
@@ -2811,9 +2812,14 @@ def _gate_round_lines(gate_record: str, critique_count: int = 0) -> list[str]:
     n_prior = round_no - 1
     unlabelled = n_prior - blocked - passed
     source = "critique records" if critique_count > n_chain else "prior chain"
+    since_ruling = rounds_since_ruling(gate_record)
     lines = [
         f"**Gate round {round_no}** (prior rounds: {n_prior} ({blocked} BLOCKED, {passed} PASSED, "
-        f"{unlabelled} unlabelled; from the {source}); the count never resets for this RDR)."
+        f"{unlabelled} unlabelled; from the {source}); the count never resets for this RDR, except at a round "
+        "that reviewed a ruled design change)."
+        if since_ruling is None else
+        f"**Gate round {round_no}** (the count restarted at a round that reviewed a ruled design change: "
+        f"{since_ruling} round(s) so far since, that round and this record's included; earlier rounds do not count)."
     ]
     hand_typed = (_preamble_parse_t2_field(gate_record, "round") or "").strip()
     if hand_typed.isdigit() and int(hand_typed) != n_prior:
@@ -4005,6 +4011,9 @@ def _gate_round_number(gate_record: str, critique_count: int) -> int:
     """The round the NEXT gate is: gate records so far plus one."""
     if not gate_record:
         return max(1, critique_count + 1) if critique_count else 1
+    since_ruling = rounds_since_ruling(gate_record)
+    if since_ruling is not None:  # a round that reviewed a ruled design change restarted the count
+        return since_ruling + 1
     prior = _t2_field_block(gate_record, "prior")
     n_prior = max(1 + len(re.findall(r"\[\d+\]", prior)), critique_count)
     return n_prior + 1
@@ -4019,8 +4028,13 @@ def preamble_rdr_verdict(args: tuple[str, ...]) -> None:
     rdr_dir = _preamble_rdr_dir(repo_root)
     rdr_path = Path(repo_root) / rdr_dir
     tokens = [a for a in args if a.strip()]
-    if len(tokens) < 2 or not re.search(r"\d+", tokens[0]):
-        print("> **Usage**: `nx rdr preamble rdr-verdict <id> <critique-title>`")
+    ruling = ""  # --ruling <ref>: this round reviews a design change Sam ruled
+    if "--ruling" in tokens:
+        at = tokens.index("--ruling")
+        ruling = tokens[at + 1] if at + 1 < len(tokens) else ""
+        tokens = tokens[:at] + tokens[at + 2:]
+    if len(tokens) < 2 or not re.search(r"\d+", tokens[0]) or ("--ruling" in args and not ruling):
+        print("> **Usage**: `nx rdr preamble rdr-verdict <id> <critique-title> [--ruling <ref>]`")
         # nexus-sis0m.4: a malformed call is a usage error, not a result a
         # caller could read as a computed verdict.
         raise SystemExit(2)
@@ -4101,7 +4115,7 @@ def preamble_rdr_verdict(args: tuple[str, ...]) -> None:
                 "line or the other) and run this again."
             )
         return
-    round_no = _gate_round_number(latest_content, critique_count)
+    round_no = 1 if ruling else _gate_round_number(latest_content, critique_count)
     rule = rule_for("rdr-gate", round_no)
     already_gated = (
         critique_title in (_preamble_parse_t2_field(latest_content, "critique") or "")
@@ -4209,7 +4223,7 @@ def preamble_rdr_verdict(args: tuple[str, ...]) -> None:
     prev_chain = _t2_field_block(latest_content, "prior")
     prior_parts: list[str] = []
     if latest_content:
-        prior_parts.append(f"[{prev_round_id}] ({prev_outcome or '?'} {prev_c}C {prev_s}S)")
+        prior_parts.append(f"[{prev_round_id}] ({prev_outcome or '?'} {prev_c}C {prev_s}S{chain_entry_mark(latest_content)})")
     if prev_chain:
         prior_parts.append(prev_chain)
 
@@ -4250,6 +4264,8 @@ def preamble_rdr_verdict(args: tuple[str, ...]) -> None:
     print(f"significant_count: {significant_count}")
     print(f"ship_blockers: {ship_blockers}")
     print(f"round: {round_no}")
+    if ruling:
+        print(f"ruling: {ruling}")
     print("summary: <one sentence>")
     print(f"critique: {project}/{critique_title}")
     print(f"blob: {blob or '<git rev-parse --short=' + str(BLOB_ABBREV) + ' HEAD:' + rel + '>'}")
