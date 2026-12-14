@@ -127,7 +127,8 @@ class _StorageBackendGuardGroup(click.Group):
         except BlankModelVersionError as exc:
             # nexus-p2m1x.39 (RDR-229 P1.4): a catalog row with a blank model_version and a conformant name is refused. The message
             # names the engine's repair move, `nx upgrade` and the census; a traceback buried them. Raised by `nx catalog
-            # collection-name`, `nx index rdr` and the first `nx index repo` of a path (the registry's repo collection).
+            # collection-name` and `nx index rdr`, and by `nx index repo` only where it resolves a collection from the catalog:
+            # the rdr slot, a code or docs slot the registry holds empty or non-conformant, and the `--corpus knowledge` synthesis.
             raise click.ClickException(str(exc)) from exc
         except ChunkMetadataKeyRefusedError as exc:
             # nexus-6pfgb.66 (RDR-236 Phase 4): the engine refused chunk metadata keys. The message names

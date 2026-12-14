@@ -244,7 +244,7 @@ batches: in report mode the floor would let the U gate skip-pass.
 | `service/src/test/java/dev/nexus/service/nativeimage/JooqRecordReflectionFeatureTest.java` | U | engine | the native image registers every generated jOOQ record for reflection; a miss is an HTTP 500 in the shipped binary (no JVM test reproduces it) |
 | `service/src/test/java/dev/nexus/service/vectors/ManifestLessCensusSqlIdentityTest.java` | A | engine | the manifest-less census SQL in the route equals the operator's script `scripts/sql/manifest_less_census.sql`; a copy-drift pin, and the script does not ship; A (Sam 2026-12-12: an operator tool) |
 | `tests/_cc_validation_scenario_count.py` | A | test-harness | the cc-validation plugin-install check's scenario count verdict and report line (report mode, alarm line 36; Sam 2026-12-04) |
-| `tests/_collection_name_census_report.py` | A | client | the parse census's verdict, report line and non-vacuity guard (report mode, alarm line 217; Sam 2026-12-04) |
+| `tests/_collection_name_census_report.py` | A | client | the parse census's verdict, report line and non-vacuity guard (report mode, alarm line 202; Sam 2026-12-04, moved with the pin at nexus-p2m1x.39) |
 | `tests/_pipefail_or_true_report.py` | A | test-harness | the pipefail lint's or-true site count verdict and report line (report mode, alarm line 6; Sam 2026-12-04) |
 | `tests/_shard_collection.py` | A | ci | RDR-258 table: A, apparatus (shard partition) |
 | `tests/_storage_touch_fan_in.py` | A | ci | RDR-258 table: A, cost (storage-touch ratchet) |
@@ -342,8 +342,8 @@ batches: in report mode the floor would let the U gate skip-pass.
 | `tests/test_cli_runner_output_invariant.py` | A | test-harness | forbids a test anti-pattern (json.loads on CliRunner output); guards the tests, not a user |
 | `tests/test_collection_name_census_cross_roots.py` | A | client | code-shape census of raw collection-name parsing |
 | `tests/test_collection_name_census_shapes.py` | A | client | fixture tests of the collection-name census |
-| `tests/test_collection_name_parse_census.py` | A | client | code-shape census of raw collection-name parsing; report mode, fails only above 203 classed sites (Sam 2026-12-04); class_a report mode (batch 3, Sam 2026-12-12) |
-| `tests/test_collection_name_parse_census_report_mode.py` | A | client | tests of the parse census's report mode and its 203 alarm line |
+| `tests/test_collection_name_parse_census.py` | A | client | code-shape census of raw collection-name parsing; report mode, fails only above 202 classed sites (Sam 2026-12-04); class_a report mode (batch 3, Sam 2026-12-12) |
+| `tests/test_collection_name_parse_census_report_mode.py` | A | client | tests of the parse census's report mode and its 202 alarm line |
 | `tests/test_collection_upsert_harness_bodies.py` | A | test-harness | repo harnesses send model_version |
 | `tests/test_conexus_readme_counts.py` | A | plugin | README counts derived from what ships: repo hygiene |
 | `tests/test_conexus_serena_tool_names_lint.py` | U | plugin | plugin text names a Serena tool the user's session does not have |

@@ -2645,8 +2645,8 @@ has. The routing class is 24 sites plus the `taxonomy__` half of the 12
   label-pattern `fnmatch` (label-pattern 10 -> 11, fnmatch 14 -> 15), so the
   total is 212. P4.3's non-mint subset (nexus-p2m1x.37) then removed the 14 `fnmatch`
   calls that read no name, the five over file paths and nine over configured globs
-  (fnmatch 15 -> 1, label-pattern 11 -> 2, file-path 5 -> 0), so the total is 198,
-  the current `PARSE_SITE_PIN`.
+  (fnmatch 15 -> 1, label-pattern 11 -> 2, file-path 5 -> 0), so the total is 198 at P4.3,
+  and 197 since nexus-p2m1x.39 (the `PARSE_SITE_PIN`).
 - *The shipped default exclude pattern.* `config.py:1391`
   (`"local_exclude_collections": ["code__*"]`) excludes code collections
   from local-mode taxonomy by name. P2.9 replaces that default with a
@@ -4622,7 +4622,8 @@ its acceptance is that test green plus the census pin it lowers.
 - P4.3 Delete every parser that is neither in `legacy_names` nor in the mint class; both
   census gates fall to the migration-source and diagnostic floor plus the mint class, pinned
   at 129 (Sam, 2026-11-27 and 2026-12-04, ask `rdr229-p43-mint`, option 1), and the census
-  alarm line is 203, the pin of 198 plus 5. P4.3 closes on the non-mint cleanup plus its
+  alarm line is 202 since
+  nexus-p2m1x.39 (the pin of 197 plus 5; it was 203 at the pin of 198). P4.3 closes on the non-mint cleanup plus its
   engine items, which find the engine census at its floor. `COLLECTION_LITERAL_TOTAL_CEILING`
   stays 4 (`CollectionRegistration`'s version regex 1, `NoteUri`'s three file-routed prefixes
   of the fifth class). The `quarantine-` literal pin is 0 and its read pin stays 36: each read
