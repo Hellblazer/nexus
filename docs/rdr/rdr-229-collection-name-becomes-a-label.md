@@ -757,11 +757,13 @@ routing 36, diagnostic 30, migration-source 14), 244 with the one-off P1.2
 collections-census parse (a diagnostic, deleted before Phase 4), and 265 at the
 P1.R fix round (mint 111, holdover 45, routing 36, diagnostic 40,
 migration-source 17): the helper set now takes roots across modules
-(`tests/_collection_name_census_cross.py`), which added 21 sites. The pin is 198
-now (mint 129, diagnostic 43, migration-source 22, label-pattern 2,
+(`tests/_collection_name_census_cross.py`), which added 21 sites. The pin is 197
+now (mint 129, diagnostic 43, migration-source 21, label-pattern 2,
 uri-classifier 2): 212 at P3.8, 207 when P4.3's non-mint subset removed the five
-file-path `fnmatch` calls, 197 when it removed the configured-glob ones, and 198
-when `entity_keys`' rendered-name match went back on the ledger. RDR-204's
+file-path `fnmatch` calls, 197 when it removed the configured-glob ones, 198
+when `entity_keys`' rendered-name match went back on the ledger, and 197 when
+P1.4's conformant-name fallback was deleted (two sites out, the one name test
+that keeps the slug arm in). RDR-204's
 four dispositions (a) to (d) map onto the first three; its class (b),
 write-model resolution, becomes a row read and leaves the list.
 
@@ -3084,16 +3086,17 @@ its acceptance is that test green plus the census pin it lowers.
   `version_from_for_tuple_row` (`catalog/collection_name.py:147`) raises when
   the row's `(content_type, owner_id, embedding_model)` differ from the tuple
   asked for (`:171-175`) or its `model_version` is malformed, and for an empty
-  `model_version` falls back to the returned conformant name with a
-  `collection_for_row_model_version_empty` warning (`:177-188`). The fallback is
-  temporary, removed once P1.2's census counts zero empty rows; no bead owns
-  the removal, and D2's cloud run (below) is its trigger. P1.4 shipped the tie
+  `model_version` first fell back to the returned conformant name with a
+  `collection_for_row_model_version_empty` warning. That fallback is deleted
+  (revision 2026-12-13, below): an empty `model_version` under a conformant name
+  raises `BlankModelVersionError`, which names the repair. P1.4 shipped the tie
   as `created_at` ascending then name (P3.8 has since put the lowest
   `collection_id` first, `CatalogRepository.java:11016`), gated on
   P1.2's census, which read `created_at_winner_differs` 0 on both tenants. P1.4
-  lowered no census pin: the name parse it removed
-  (`http_catalog_client.py:3875`) was never a counted site, and the fallback adds
-  the counted caller `collection_name.py:180`. Test: a row whose
+  lowered no census pin when it shipped: the name parse it removed
+  (`http_catalog_client.py:3875`) was never a counted site, and the fallback added
+  two counted callers. Deleting the fallback removes both and adds one name test
+  (below). Test: a row whose
   `model_version` differs from its name's suffix; and a repo with a legacy
   slug collection and a conformant collection on one tuple resolves the same
   collection before and after P1.4 where no legacy slug is older than its
@@ -3102,6 +3105,18 @@ its acceptance is that test green plus the census pin it lowers.
   `CatalogRepositoryTest.java:2434`, pins the flip when one is); and again after
   D5's filter drop, which the lead ruling of 2026-11-20 moved from P3.8 to the
   Phase 2 engine cut, 0.1.200 (item 11).
+  Revision 2026-12-13 (nexus-p2m1x.39; Sam, T2
+  `nexus/sam-ruling-rdr229-p4g-gaps-2026-12-13` and
+  `nexus/sam-ruling-rdr229-p4g-gap1-scope-2026-12-13`): the conformant-name
+  fallback is deleted, since D2's cloud run read zero empty rows at the engine
+  0.1.200 deploy. A registry row with an empty `model_version` and a conformant
+  name is refused with `BlankModelVersionError`, whose message names the repair:
+  the engine's `repair-catalog-collection-model-version` move, `nx upgrade`, the
+  Data moves rows of `nx doctor` and `nx catalog collections-census`. A row with a
+  legacy slug name keeps the P2.8 arm: it is answered as it is, with no version,
+  and only a bump is refused. The one name test that tells the two apart is a
+  migration-source site; the census pin goes 198 to 197 (the fallback's two sites
+  out, that test in), and the alarm line, the pin plus 5, goes 203 to 202.
 - P1.R Review gate for Phase 1 (code-review-expert and substantive-critic;
   "Ship when the three gates are green at pins that match a fresh census").
 
@@ -5368,6 +5383,7 @@ large, and moved under a ratchet.
 - 2026-11-27: correction batch 2 (grant 3, nexus-p2m1x.48, .34, .28; fix check `229-fix-check-4a034623990a`): P4.0's bullet and the Versioning paragraph carry R7's remainder, its client-first pairing and the open acceptance (readable by no route; reads by id are refused already, a read by label is not), which goes to P4.0 undecided; the restart signal and the order sentence say `restart` is reached only when a listed changeset fails on its own, `vectors-078-4` under lock contention included; the `rdr229-restart` notice needs gate 1; the P3.7 lane tests are cited as corrected versions on the lane with develop's older versions named, and search is cited to its repository-level pins; `topic_assignments_collection_fk` is named where `that key` stood; the mint class's retirement is marked as inferred from P4.3; item 12's census arithmetic reaches 212, the current pin. No decision changed.
 - 2026-11-27: the test-location wording: the corrected fresh-install, refusal-window, restart-value and half-stamped tests are on develop, no longer on a separate lane (both lanes are stacked on one branch before the push; no decision changed).
 - 2026-12-04: P4.2 and P4.3's non-mint subset landed (grant 3, nexus-p2m1x.36 and .37; T2 `nexus/confirm-crit-8d5dbf5cbe-2026-12-04-r2`): P4.2's drop of `legacy_grandfathered` and its index is changeset `catalog-054-1`, held from release (item 11 and P4.2 say what shipped); P4.3's non-mint subset removes the 14 `fnmatch` calls that read no collection name from the client census (five over file paths, nine over configured globs; `file-path` retired), the pin is 198 (mint 129, diagnostic 43, migration-source 22, label-pattern 2, uri-classifier 2), and the pin history, the shape list and the label-pattern paragraph say so. The mint class stays at 129 through Phase 4, P4.3's floor line names it and the census alarm line is 203 (Sam, 2026-12-04, ask `rdr229-p43-mint`, option 1; T2 `nexus/sam-ruling-rdr229-p40-fresh-and-p43-mint-2026-12-04`), and `catalog-054-1`'s empty-registry arm is no longer provisional (ask `rdr229-p40-fresh`, option 2). The 2026-11-27 line above that says the mint class retires with the Phase 4 parsers is the record of that date.
+- 2026-12-13: P1.4's conformant-name fallback for an empty `model_version` is deleted (nexus-p2m1x.39; Sam, T2 `nexus/sam-ruling-rdr229-p4g-gaps-2026-12-13` and `nexus/sam-ruling-rdr229-p4g-gap1-scope-2026-12-13`): a conformant-named row with no version raises `BlankModelVersionError` naming the repair, the slug arm of P2.8 stays, the census pin goes 198 to 197 and the alarm line 203 to 202.
 - 2026-12-05: P4.3's two engine name reads are decided (Sam, ask `rdr229-p43-engine-reads`, choice 2, T2 `nexus/sam-ruling-rdr229-p40-p43-p41-asks-2026-12-05`; grant 3, nexus-p2m1x.37): the engine no longer reads a model from a name at run time, and reads a version only as the fallback for a client that predates the request's new optional `model_version`, which retires at Phase 4's P4.4 step. `modelOfConformantName` is deleted, replaced by `reembed_jobs.source_embedding_model` (filled at job start, backfilled once by the post-serve data move `rdr229-reembed-source-model` from the registry row or, for a gone row, the name; an unstamped job whose row is gone is never filled, which Sam accepted on the same day, ask `rdr229-p43-orphan-jobs`, option 1). The "open ruling" wording of 2026-12-04 is the record of that date. The version regex literal pin stays at 4.
 - 2026-12-04: P4.0 option C, the fresh-install chain (Sam's ruling, ask `rdr229-p40-fresh`, option 2, T2 `nexus/sam-ruling-rdr229-p40-fresh-and-p43-mint-2026-12-04`; reviewed code, bead nexus-p2m1x.34; RDR-246 records the exception and its rule 2 carve-out): the stamp moves complete in the walk over empty tables (`vectors-087-2`, scope the stamp moves only), so a fresh install applies P3.5b, latches gate 3, completes the drop move and lifts P4.0's floor in boot 1, with no `rdr229-restart` notice; the re-own move is outside the scope, so `catalog_collections_live_tuple_uq` still lands at boot 2 and the doctor row says so; the half-stamped chain and its one restart are unchanged, and the restart notice stays P3.7's (Sam, 2026-11-24). Item 6's order text, P3.5's and P3.7's tests, P4.0's bullet and test, the Test Plan's fresh-install scenarios and the downgrade window say so. Supersedes the 2026-11-27 "Accept for now" for fresh installs. No other decision changed.
 - 2026-12-05: P4.0's floor with no worker library (Sam's ruling, ask `rdr229-p40-noworker`, option 1, T2 `nexus/sam-ruling-rdr229-p40-p43-p41-asks-2026-12-05`; bead nexus-p2m1x.34): on an empty store a move on a closed allow-list (`DataMoveWorker.EMPTY_STORE_FINISHABLE`, the per-member table in P4.0) whose driving table is empty finishes in the worker through its verifying finisher with no run, so the floor lifts in boot 1 where `pg_background` is absent; on a store with rows the floor holds and names `pg_background` (client and `nx doctor`: refresh the bundle with `nx upgrade`, no waiting); the paired Phase 4 release requires `pg_background`. The mechanism is the worker's, not `vectors-087`'s function (which never runs a move's text, and the swaps' and the drop move's `on_complete` are DDL only the finisher runs). The walk's step is unchanged for the two-role install and gains the storage proof in the next entry. No other decision changed.
