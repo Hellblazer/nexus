@@ -122,6 +122,11 @@ for cmd in (f"git -C <scratch> clone {{{_URL},--separate-git-dir=<primary>/g}} <
             "GIT_COMMON_DIR=<common> git -C <scratch> init x", "git -C <nested> init", "git -C <nested> init --template=<scratch>",
             "git -C <scratch> init <nested>", f"git -C <scratch> clone -c core.worktree=<primary> {_URL} y", "git -C <scratch> init --template=<scratch> <sibling>"):
     D("A", cmd, "primary", "new-repo:into-primary", "new-repo:redirected")
+for cmd in (f"git -C <scratch> clone --separate <primary>/g {_URL} <scratch>/c", f"git -C <scratch> clone --sep <primary>/g {_URL} <scratch>/c"):
+    D("A", cmd, "primary", "new-repo:into-primary", "new-repo:redirected")
+# an alias for another verb, defined beside it, changes no verdict outside the primary
+A("git -C <scratch> -c alias.st=status st <primary>", "primary", "new-repo:elsewhere")
+A("git -C <scratch> -c alias.x=log log -- <primary>/README.md", "primary", "new-repo:elsewhere")
 D("A", "git init", "nested", "new-repo:into-primary", "new-repo:redirected")
 D("A", "git init sub", "nested", "new-repo:into-primary", "new-repo:redirected")
 for cmd in (f"git -C <link>/.. clone {_URL} <primary-name>/x", "git -C <link>/.. init <primary-name>"):
