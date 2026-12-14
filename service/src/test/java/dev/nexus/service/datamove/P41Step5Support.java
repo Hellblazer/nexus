@@ -35,8 +35,8 @@ public final class P41Step5Support {
 
     static final String DROP = "rdr229-p41-drop";
     static final String NAME_KEY_DROP = "rdr229-name-key-drop";
-    static final String STEP5_ID = "rdr229-p41-step5-catalog_collections";
-    static final String NAME_LOOKUP_ID = "rdr229-p41-step5-name-lookup-functions";
+    public static final String STEP5_ID = "rdr229-p41-step5-catalog_collections";
+    public static final String NAME_LOOKUP_ID = "rdr229-p41-step5-name-lookup-functions";
     static final String NAME_LOOKUP_FILE = "db/changelog/vectors-095-rdr229-p41-step5-name-lookup-functions.xml";
     static final String STEP5_FILE = "db/changelog/vectors-095-rdr229-p41-step5-registry.xml";
     static final String DROP_LIST = "/rdr229/p41-step5-drop-list.tsv";

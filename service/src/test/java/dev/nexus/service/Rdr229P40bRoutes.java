@@ -113,14 +113,36 @@ final class Rdr229P40bRoutes {
     }
 
     private static final Pattern CREATE_CONTEXT = Pattern.compile(
-        "createContext\\(\\s*(\"[^\"]+\"|[\\w.]+\\.PATH)\\s*,\\s*(?:new\\s+(?:[a-z0-9_]+\\.)*([A-Z][A-Za-z0-9_]*)|([\\w.]+))");
-    private static final Pattern CASE_ROUTE = Pattern.compile("case\\s+\"(/[^\"]*)\"\\s*->\\s*([A-Za-z0-9_.]+)\\s*\\(");
+        "createContext\\(\\s*(\"[^\"]+\"|[\\w.]+\\.PATH|\\w+\\.path\\(\\))\\s*,\\s*(?:new\\s+(?:[a-z0-9_]+\\.)*([A-Z][A-Za-z0-9_]*)|([\\w.]+))");
+    private static final Pattern CREATE_CONTEXT_ANY = Pattern.compile("\\bcreateContext\\(");
+    private static final Pattern CASE_LABELS = Pattern.compile("case\\s+(\"/[^\"]*\"(?:\\s*,\\s*\"/[^\"]*\")*)");
+    private static final Pattern CASE_ROUTE = Pattern.compile("case\\s+(\"/[^\"]*\"(?:\\s*,\\s*\"/[^\"]*\")*)\\s*->\\s*([A-Za-z0-9_.]+)\\s*\\(");
+    private static final Pattern LABEL = Pattern.compile("\"(/[^\"]*)\"");
     private static final Pattern EQUALS_ROUTE = Pattern.compile("op\\.equals\\(\"(/[^\"]+)\"\\)");
+    /** {@code Set.of("/census", "/add").contains(op)}: a handler that gates its routes by a literal set before it switches. */
+    private static final Pattern SET_ROUTES = Pattern.compile("Set\\.of\\(((?:\\s*\"/[^\"]*\"\\s*,?)+)\\s*\\)\\.contains\\(\\s*op\\s*\\)");
     private static final Pattern PATH_CONSTANT = Pattern.compile("\\bPATH\\s*=\\s*\"([^\"]+)\"");
+    private static final Pattern STRING_CONSTANT = Pattern.compile("static\\s+final\\s+String\\s+([A-Z][A-Z0-9_]*)\\s*=\\s*\"(/[^\"]*)\"");
+    private static final Pattern CONSTANT_EQUALS = Pattern.compile("\\.equals\\(\\s*(?:(\\w+)\\.)?([A-Z][A-Z0-9_]*)\\s*\\)");
+    private static final Pattern CONSTANT_STARTS = Pattern.compile("\\.startsWith\\(\\s*(?:(\\w+)\\.)?([A-Z][A-Z0-9_]*)\\s*\\)");
+    private static final Pattern CONSTANT_ENDS = Pattern.compile("\\.endsWith\\(\\s*(?:(\\w+)\\.)?([A-Z][A-Z0-9_]*)\\s*\\)");
+    private static final Pattern LOOP_OVER_VALUES = Pattern.compile("for\\s*\\(\\s*(?:final\\s+)?(\\w+)\\s+(\\w+)\\s*:\\s*\\1\\.values\\(\\)\\s*\\)");
+
+    /** The placeholder the router puts where a route takes a path variable (a job id, a request id): a request fills it with {@link Facts#expand}. */
+    static final String ID_PLACEHOLDER = "{id}";
 
     /** What the scan found: the dispatched paths, and how many contexts it read and could not resolve to a handler class. */
     record Router(Set<String> paths, int contexts, int factoryContexts, int caseRoutes) { }
 
+    /**
+     * The routes the engine's sources dispatch. The scan reads {@code createContext} (a literal, a {@code X.PATH} constant, or {@code v.path()} of an enum the
+     * enclosing {@code for} loop runs over, resolved by calling the enum), then of each handler its {@code case "/x" ->} labels (several to a case included),
+     * {@code op.equals("/x")}, and the constant dispatches: {@code path.equals(CONST)} is a route, {@code op.startsWith(PREFIX)} a route with a path variable
+     * (the placeholder {@link #ID_PLACEHOLDER}), and {@code endsWith(SUFFIX)} on the same handler one more below it.
+     *
+     * <p>It throws when it cannot account for what it reads: a {@code createContext(} occurrence no pattern takes, or a {@code case "/x"} label that is
+     * not a route of the {@code case "/x" -> name(...)} form (the form it reads), so a route the scan misses is a failure of the scan and not a gap in the census.
+     */
     static Router router() throws IOException {
         Map<String, String> sources = mainSources();
         Set<String> paths = new TreeSet<>();
@@ -128,39 +150,123 @@ final class Rdr229P40bRoutes {
         int factory = 0;
         int cases = 0;
         for (Map.Entry<String, String> file : sources.entrySet()) {
+            int occurrences = (int) CREATE_CONTEXT_ANY.matcher(file.getValue()).results().count();
+            int matched = 0;
             Matcher m = CREATE_CONTEXT.matcher(file.getValue());
             while (m.find()) {
-                String prefix = resolvePrefix(sources, m.group(1));
-                if (prefix == null) {
-                    throw new IllegalStateException("a createContext path the scan cannot resolve: " + m.group(1) + " in " + file.getKey());
-                }
+                matched++;
+                List<String> prefixes = resolvePrefixes(sources, file.getValue(), m.group(1));
                 String handler = m.group(2) != null ? m.group(2) : handlerOfVariable(file.getValue(), m.group(3));
                 String src = handler == null ? null : sourceOf(sources, handler);
-                if (!seen.add(prefix + " " + handler)) {
-                    continue;
-                }
-                int before = paths.size();
-                if (src != null) {
-                    Matcher c = CASE_ROUTE.matcher(src);
-                    while (c.find()) {
-                        paths.add(prefix + c.group(1));
-                        cases++;
+                for (String prefix : prefixes) {
+                    if (!seen.add(prefix + " " + handler)) {
+                        continue;
                     }
-                    Matcher e = EQUALS_ROUTE.matcher(src);
-                    while (e.find()) {
-                        paths.add(prefix + e.group(1));
-                        cases++;
+                    int before = paths.size();
+                    if (src != null) {
+                        Set<String> labels = new TreeSet<>();
+                        Matcher c = CASE_ROUTE.matcher(src);
+                        while (c.find()) {
+                            Matcher l = LABEL.matcher(c.group(1));
+                            while (l.find()) {
+                                paths.add(prefix + l.group(1));
+                                labels.add(l.group(1));
+                                cases++;
+                            }
+                        }
+                        Matcher e = EQUALS_ROUTE.matcher(src);
+                        while (e.find()) {
+                            paths.add(prefix + e.group(1));
+                            cases++;
+                        }
+                        Matcher set = SET_ROUTES.matcher(src);
+                        while (set.find()) {
+                            Matcher l = LABEL.matcher(set.group(1));
+                            while (l.find()) {
+                                paths.add(prefix + l.group(1));
+                                labels.add(l.group(1));
+                                cases++;
+                            }
+                        }
+                        Matcher any = CASE_LABELS.matcher(src);
+                        while (any.find()) {
+                            Matcher l = LABEL.matcher(any.group(1));
+                            while (l.find()) {
+                                if (!labels.contains(l.group(1))) {
+                                    throw new IllegalStateException("the router scan cannot read the case label " + l.group(1) + " of " + handler
+                                        + " as a route (the form it reads is case \"/x\" -> name(...)): a route it misses is not in the census");
+                                }
+                            }
+                        }
+                        cases += constantRoutes(sources, src, prefix, paths);
+                    }
+                    if (src == null) {
+                        factory++;
+                    }
+                    if (paths.size() == before) {
+                        paths.add(prefix);   // a handler that is one route, or a factory the scan does not follow
                     }
                 }
-                if (src == null) {
-                    factory++;
-                }
-                if (paths.size() == before) {
-                    paths.add(prefix);   // a handler that is one route, or a factory the scan does not follow
-                }
+            }
+            if (matched != occurrences) {
+                throw new IllegalStateException("the router scan reads " + matched + " of the " + occurrences + " createContext( calls of " + file.getKey()
+                    + ": a context it does not read is a route family missing from the census");
             }
         }
         return new Router(paths, seen.size(), factory, cases);
+    }
+
+    /**
+     * The routes a handler dispatches by constant: {@code X.equals(CONST)} whose constant is a path, {@code startsWith(PREFIX)} (a route with a path variable) and the
+     * {@code endsWith(SUFFIX)} that goes with it. A constant is a {@code static final String} of this handler or of the class a qualified use names. Returns how many it added.
+     */
+    private static int constantRoutes(Map<String, String> sources, String src, String contextPrefix, Set<String> paths) {
+        int added = 0;
+        List<String> prefixRoutes = new ArrayList<>();
+        Matcher eq = CONSTANT_EQUALS.matcher(src);
+        while (eq.find()) {
+            String literal = constantOf(sources, src, eq.group(1), eq.group(2));
+            if (literal != null && literal.startsWith("/v1/") && paths.add(literal)) {
+                added++;
+            }
+        }
+        Matcher st = CONSTANT_STARTS.matcher(src);
+        while (st.find()) {
+            String literal = constantOf(sources, src, st.group(1), st.group(2));
+            if (literal != null && literal.endsWith("/")) {
+                String route = (literal.startsWith("/v1/") ? literal : contextPrefix + literal) + ID_PLACEHOLDER;
+                if (paths.add(route)) {
+                    added++;
+                }
+                prefixRoutes.add(route);
+            }
+        }
+        Matcher en = CONSTANT_ENDS.matcher(src);
+        while (en.find()) {
+            String literal = constantOf(sources, src, en.group(1), en.group(2));
+            if (literal != null && literal.startsWith("/")) {
+                for (String route : prefixRoutes) {
+                    if (paths.add(route + literal)) {
+                        added++;
+                    }
+                }
+            }
+        }
+        return added;
+    }
+
+    private static String constantOf(Map<String, String> sources, String src, String owner, String name) {
+        String where = owner == null ? src : sourceOf(sources, owner);
+        if (where == null) {
+            return null;
+        }
+        Matcher m = STRING_CONSTANT.matcher(where);
+        while (m.find()) {
+            if (m.group(1).equals(name)) {
+                return m.group(2);
+            }
+        }
+        return null;
     }
 
     /** Every path the router dispatches (the case and op.equals routes of each handler, or the context prefix of one that dispatches none). */
@@ -177,18 +283,54 @@ final class Rdr229P40bRoutes {
         return null;   // a lambda, a factory result or a library class
     }
 
-    private static String resolvePrefix(Map<String, String> sources, String expr) {
+    /** The path prefix of a context: a literal, an {@code X.PATH} constant, or the {@code path()} of each value of the enum the enclosing loop runs over. */
+    private static List<String> resolvePrefixes(Map<String, String> sources, String fileSource, String expr) {
         if (expr.startsWith("\"")) {
-            return expr.substring(1, expr.length() - 1);
+            return List.of(expr.substring(1, expr.length() - 1));
+        }
+        if (expr.endsWith(".path()")) {
+            String variable = expr.substring(0, expr.length() - ".path()".length());
+            Matcher loop = LOOP_OVER_VALUES.matcher(fileSource);
+            while (loop.find()) {
+                if (loop.group(2).equals(variable)) {
+                    return enumPaths(sources, loop.group(1));
+                }
+            }
+            throw new IllegalStateException("a createContext path " + expr + " the scan cannot resolve: no enclosing for-loop over " + variable + "'s enum");
         }
         String owner = expr.substring(0, expr.length() - ".PATH".length());
         owner = owner.substring(owner.lastIndexOf('.') + 1);
         String src = sourceOf(sources, owner);
-        if (src == null) {
-            return null;
+        if (src != null) {
+            Matcher m = PATH_CONSTANT.matcher(src);
+            if (m.find()) {
+                return List.of(m.group(1));
+            }
         }
-        Matcher m = PATH_CONSTANT.matcher(src);
-        return m.find() ? m.group(1) : null;
+        throw new IllegalStateException("a createContext path the scan cannot resolve: " + expr);
+    }
+
+    /** {@code path()} of every constant of the enum {@code type}, which the test classpath holds beside the engine's other classes. */
+    private static List<String> enumPaths(Map<String, String> sources, String type) {
+        for (String file : sources.keySet()) {
+            if (file.equals(type + ".java") || file.endsWith("/" + type + ".java")) {
+                String pkg = "dev.nexus.service" + (file.contains("/") ? "." + file.substring(0, file.lastIndexOf('/')).replace('/', '.') : "");
+                try {
+                    Class<?> c = Class.forName(pkg + "." + type);
+                    List<String> out = new ArrayList<>();
+                    for (Object constant : c.getEnumConstants()) {
+                        out.add((String) c.getMethod("path").invoke(constant));
+                    }
+                    if (out.isEmpty()) {
+                        throw new IllegalStateException(type + " has no constants: the context loop mounts nothing");
+                    }
+                    return out;
+                } catch (ReflectiveOperationException e) {
+                    throw new IllegalStateException("the router scan cannot call " + type + ".values() and path(): " + e, e);
+                }
+            }
+        }
+        throw new IllegalStateException("the router scan finds no source of the enum " + type);
     }
 
     private static String handlerOfVariable(String src, String variable) {
@@ -252,6 +394,7 @@ final class Rdr229P40bRoutes {
                 .replace("{tomb}", tomb).replace("{tombId}", Long.toString(tombId))
                 .replace("{doc}", doc).replace("{chash}", chash).replace("{docHex}", docHex)
                 .replace("{topicId}", Long.toString(topicId))
+                .replace("{id}", PATH_VARIABLE)
                 .replace("{emb384}", EMB384);
         }
     }
@@ -366,6 +509,9 @@ final class Rdr229P40bRoutes {
         return out;
     }
 
+    /** What a route's path variable ({@link #ID_PLACEHOLDER}: a job id, a request id) is filled with: a well-formed id nothing holds. */
+    static final String PATH_VARIABLE = "00000000-0000-4000-8000-000000000001";
+
     private static final String EMB384 = "[" + String.join(",", java.util.Collections.nCopies(384, "0.1")) + "]";
 
     /** What a route answered: the status, the body, and the body in the comparable form. */
@@ -380,9 +526,10 @@ final class Rdr229P40bRoutes {
         String request = facts.expand(row.request());
         // the operator reads (/v1/admin/...) take the root token; every other row is the tenant's own
         token = row.path().startsWith("/v1/admin/") ? Rdr229RenameEngine.ROOT : token;
+        String path = facts.expand(row.path());
         HttpResponse<String> r = switch (row.method()) {
-            case "GET" -> engine.call("GET", row.path() + (request.isEmpty() ? "" : "?" + request), token, null);
-            case "POST" -> engine.call("POST", row.path(), token, request);
+            case "GET" -> engine.call("GET", path + (request.isEmpty() ? "" : "?" + request), token, null);
+            case "POST" -> engine.call("POST", path, token, request);
             default -> throw new IllegalArgumentException("not a single request: " + row.label());
         };
         return new Answer(r.statusCode(), r.body(), normalize(r.body()));

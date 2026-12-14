@@ -6,6 +6,7 @@ import static dev.nexus.service.jooq.nexus.Tables.CATALOG_COLLECTIONS;
 import static dev.nexus.service.jooq.nexus.Tables.CATALOG_DOCUMENT_CHUNKS;
 import static dev.nexus.service.jooq.nexus.Tables.CHUNKS;
 import static dev.nexus.service.jooq.nexus.Tables.CHUNK_ORPHANED_AT;
+import static dev.nexus.service.jooq.nexus.Tables.EMBEDDING_PROFILE;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import com.zaxxer.hikari.HikariConfig;
@@ -20,7 +21,11 @@ import dev.nexus.service.datamove.P41Step5Support;
 import dev.nexus.service.datamove.Rdr229PostDropSchemaFixture;
 import dev.nexus.service.datamove.Rdr229PostDropSchemaFixture.Shape;
 import dev.nexus.service.datamove.RenameReadiness;
+import dev.nexus.service.jooq.binding.Vector;
+import dev.nexus.service.vectors.Embedder;
+import dev.nexus.service.vectors.EmbedderRouter;
 import dev.nexus.service.db.CollectionIds;
+import dev.nexus.service.db.TenantExport;
 import dev.nexus.service.db.TenantConstants;
 import dev.nexus.service.db.TenantScope;
 import dev.nexus.service.db.TokenStore;
@@ -82,8 +87,15 @@ class Rdr229P41PostDropRouteCensusIntegrationTest {
     private static final String ROOT = "tok-root-p41-census-0123456789abcdefghijklm";
     private static final String TENANT_TOKEN = "tok-p40bgate-0-0123456789abcdefghijklmnopqrstuv";
 
-    /** The first run (chas lab-m, 2026-12-14) measured the counts the floors are set from; a lower floor is Sam's call (the class javadoc names the owner and the incident). */
-    /** Measured 387 enumerated, 121 GET rows, 138 GET paths (117 rows' and 21 bare probes'), 79 probed, 127 answering 2xx; with the POST rows and the export flow: 37 POST rows, 35 flow calls, 198 answering 2xx, 193 of 193 recorded rows as recorded. */
+    /** A 768-wide and a 1024-wide collection beside the 384-wide one, so the {@code _768} and {@code _1024} bodies of the search functions run as well as the {@code _384} ones. */
+    private static final String COLL768 = "knowledge__p40bgate__bge-base-en-v15-768__v1";
+    private static final String COLL1024 = "knowledge__p40bgate__voyage-context-3__v1";
+    private static final String MINI = "minilm-l6-v2-384";
+
+    /**
+     * Floors, set from the first run of this version (chas lab-m, 2026-12-14); a lower floor is Sam's call (the class javadoc names the owner and the incident).
+     * See the printed {@code P41-ROUTE-CENSUS post5:} line for what the run measured.
+     */
     static final int ENUMERATED_FLOOR = 380;
     static final int GET_ROWS_CALLED_FLOOR = 115;
     static final int GET_PATHS_CALLED_FLOOR = 130;
@@ -91,6 +103,23 @@ class Rdr229P41PostDropRouteCensusIntegrationTest {
     static final int EXPORT_FLOW_CALLS_FLOOR = 30;
     static final int PROBED_FLOOR = 70;
     static final int ANSWERED_2XX_FLOOR = 190;
+    static final int WIDTH_CALLS_FLOOR = 16;
+    static final int LOCAL_ENGINE_CALLS_FLOOR = 2;
+    static final int SKIPPED_CEILING = 2;
+
+    /** The only paths the census skips, each with the reason it names: a write, or a route no engine of this test serves. */
+    private static final Set<String> SKIP_ALLOWED = Set.of("/v1/admin/chunks-leaves", "/v1/vectors/reembed/jobs");
+
+    private record LocalRow(String method) { }
+
+    /** The re-embed reads the harness engine of the Stage B gate answers 503 (it has no local embedder), called here on an engine that has one. */
+    private static final Map<String, LocalRow> LOCAL_ENGINE_ROWS = Map.of(
+        "/v1/vectors/reembed/status", new LocalRow("GET"),
+        "/v1/vectors/reembed/plan", new LocalRow("POST"));
+
+    /** The search rows (POST) of the table that the census repeats against the 768 and the 1024 collection, each as the row's answer is recorded. */
+    private static final Set<String> SEARCH_PATHS = Set.of("/v1/vectors/query", "/v1/vectors/search", "/v1/vectors/search-per-collection", "/v1/vectors/hybrid-search",
+        "/v1/vectors/search-metadata-scoped", "/v1/vectors/search-topic-scoped", "/v1/vectors/search-graph-hop", "/v1/vectors/search-aspect-scoped");
 
     private static final Pattern SQLSTATE = Pattern.compile("\\b(42703|42883)\\b");
     private static final Pattern MISSING_NAME = Pattern.compile("(?i)(column|function)\\b[^\\n]{0,160}does not exist");
@@ -100,6 +129,29 @@ class Rdr229P41PostDropRouteCensusIntegrationTest {
     private NexusService service;
     private final HttpClient http = TestHttp.client();
     private Facts facts;
+    private final WidthEmbedder queryEmbedder = new WidthEmbedder(384);
+    private long id768;
+    private long id1024;
+
+    /** A query embedder whose vector width the test sets before a call, so one repository answers a collection of each width (the calls are sequential). */
+    private static final class WidthEmbedder implements Embedder {
+        private volatile int dim;
+
+        WidthEmbedder(int dim) { this.dim = dim; }
+
+        void width(int dim) { this.dim = dim; }
+
+        @Override
+        public List<float[]> embed(List<String> texts) {
+            List<float[]> out = new ArrayList<>(texts.size());
+            for (String ignored : texts) {
+                float[] v = new float[dim];
+                v[0] = 1.0f;
+                out.add(v);
+            }
+            return out;
+        }
+    }
 
     @BeforeAll
     void reachPost5AndServe() throws Exception {
@@ -117,7 +169,14 @@ class Rdr229P41PostDropRouteCensusIntegrationTest {
                 gone++;
             }
             assertThat(gone).as("non-vacuity: the dropped columns this check read").isGreaterThanOrEqualTo(17);
-            assertThat(ctx.fetchCount(CHUNKS, CHUNKS.TENANT_ID.eq(TENANT))).as("the seeded chunks survived the drop").isEqualTo(4);
+            assertThat(ctx.fetchCount(CHUNKS, CHUNKS.TENANT_ID.eq(TENANT))).as("the seeded chunks (4 of the world, one 768-wide, one 1024-wide) survived the drop").isEqualTo(6);
+            // "real changelogs", pinned: the step 4 table changesets, and the step 5 registry and name-lookup changesets, are recorded as applied
+            Set<String> expectedChangesets = new TreeSet<>(List.of(P41Step5Support.STEP5_ID, P41Step5Support.NAME_LOOKUP_ID));
+            TenantExport.RETIRED.stream().map(TenantExport.Retired::changeset).filter(c -> c.startsWith(TenantExport.P41_TABLE_CHANGESET_PREFIX)).forEach(expectedChangesets::add);
+            assertThat(expectedChangesets).as("non-vacuity: the step 4 table changesets (11) and the two step 5 changesets").hasSize(13);
+            var changesetId = DSL.field(DSL.name("id"), String.class);
+            assertThat(ctx.select(changesetId).from(DSL.table(DSL.name("public", "databasechangelog"))).where(changesetId.in(expectedChangesets)).fetch(changesetId))
+                .as("the step 4 and step 5 changesets are recorded in databasechangelog: this store was migrated by the real changelogs").containsExactlyInAnyOrderElementsOf(expectedChangesets);
             CompletionCheck.insertLatch(ctx, CompletionCheck.GATE3, "test-engine", false);   // an engine that reached step 5 has latched gate 3
             PgContainerHelper.seedServiceToken(ctx, ROOT, TenantConstants.DEFAULT_TENANT, TokenStore.ROOT_TOKEN_LABEL, TokenStore.SCOPE_ROOT, null, null);
             PgContainerHelper.seedServiceToken(ctx, TENANT_TOKEN, TENANT, "label-" + TENANT);
@@ -129,10 +188,11 @@ class Rdr229P41PostDropRouteCensusIntegrationTest {
         cfg.setMaximumPoolSize(14);
         cfg.setAutoCommit(true);
         ds = new HikariDataSource(cfg);
-        var vectors = new dev.nexus.service.vectors.PgVectorRepository(new TenantScope(ds), new PgVectorRepositoryContractTest.FakeEmbedder(384),
-            new PgVectorRepositoryContractTest.FakeEmbedder(384), () -> true);
+        var vectors = new dev.nexus.service.vectors.PgVectorRepository(new TenantScope(ds), queryEmbedder, queryEmbedder, () -> true);
         var templates = dev.nexus.service.tuples.TemplateRegistry.loadAtBoot(null, null, NexusService.SWEEP_INTERVAL_HOURS * 3600L);
-        service = new NexusService(0, ROOT, ds, null, vectors, null, null, templates, null, System::getenv,
+        // the local engine, as ReembedLocalGateTest builds it: NX_ENGINE_LOCAL=1 and a document embedder router, so the re-embed routes are mounted and not 503
+        var docRouter = new EmbedderRouter(new ReembedLocalGateTest.Fake(MINI, 384), "document");
+        service = new NexusService(0, ROOT, ds, docRouter, vectors, null, null, templates, null, name -> name.equals("NX_ENGINE_LOCAL") ? "1" : System.getenv(name),
             () -> dev.nexus.service.db.PgSession.startupPciSettings().enabled(), null, null, () -> true, RenameReadiness.ready());
         service.start();
         // the tenant's first catalog request runs its ghost sweep (RDR-204), which deletes a registry row that holds nothing: it runs here, before the empty tombstone is registered
@@ -149,6 +209,8 @@ class Rdr229P41PostDropRouteCensusIntegrationTest {
                 .set(CATALOG_COLLECTIONS.EMBEDDING_MODEL, "minilm-l6-v2-384").set(CATALOG_COLLECTIONS.MODEL_VERSION, "v1")
                 .set(CATALOG_COLLECTIONS.LIFECYCLE_STATE, "live").set(CATALOG_COLLECTIONS.SUPERSEDED_BY_ID, liveId)
                 .returning(CATALOG_COLLECTIONS.COLLECTION_ID).fetchOne().getCollectionId();
+            id768 = CollectionIds.require(ctx, TENANT, COLL768);
+            id1024 = CollectionIds.require(ctx, TENANT, COLL1024);
             facts = Rdr229P40bRoutes.facts(su, new Rdr229LatchedStore.World(TENANT, LIVE, liveId, TOMB, tombId));
         }
     }
@@ -170,6 +232,18 @@ class Rdr229P41PostDropRouteCensusIntegrationTest {
                 CHUNK_ORPHANED_AT.ORPHANED_AT, CHUNK_ORPHANED_AT.EMBEDDING_MODEL, CHUNK_ORPHANED_AT.COLLECTION_ID)
             .values(TENANT, LIVE, orphan, OffsetDateTime.now(), PgContainerHelper.collectionModel(ctx, TENANT, LIVE), liveId)
             .execute();
+        // a collection of each other width, each holding a chunk (an empty one is swept as a ghost on the tenant's first request)
+        float[] v768 = new float[768];
+        v768[0] = 1.0f;
+        float[] v1024 = new float[1024];
+        v1024[0] = 1.0f;
+        PgContainerHelper.insertCollection(ctx, TENANT, COLL768);
+        PgContainerHelper.insertChunk768(ctx, TENANT, COLL768, new byte[32], Vector.of(v768));
+        PgContainerHelper.insertCollection(ctx, TENANT, COLL1024);
+        PgContainerHelper.insertChunk1024(ctx, TENANT, COLL1024, new byte[] {1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1}, Vector.of(v1024));
+        // the re-embed routes resolve the tenant's profile for the content type
+        ctx.insertInto(EMBEDDING_PROFILE, EMBEDDING_PROFILE.TENANT_ID, EMBEDDING_PROFILE.CONTENT_TYPE, EMBEDDING_PROFILE.EMBEDDING_MODEL, EMBEDDING_PROFILE.DIMENSION)
+            .values(TENANT, "knowledge", MINI, 384).execute();
     }
 
     @AfterAll
@@ -228,14 +302,16 @@ class Rdr229P41PostDropRouteCensusIntegrationTest {
             Prefix family = table.prefixes().stream().filter(p -> path.equals(p.prefix()) || path.startsWith(p.prefix() + "/")).findFirst().orElse(null);
             if (getRows.containsKey(path) || readByPostOrFlow.contains(path)) {
                 continue;   // called: by GET, by POST, or by the export flow
+            } else if (LOCAL_ENGINE_ROWS.containsKey(path)) {
+                continue;   // called below, on this local engine, with the request the harness engine of the Stage B gate cannot take
             } else if (n != null && n.category().equals("gap")) {
                 skipped.put(path, n.reason());
-            } else if (n != null && (n.category().equals("write") || n.reason().toLowerCase().contains("write") || n.reason().toLowerCase().contains("a write"))) {
+            } else if (n != null && n.category().equals("write")) {
                 nonGet.put(path, "a write: " + n.reason());
             } else if (n != null) {
                 probed.add(path);   // admin or direct, and not a write: a read the table does not give a request for
             } else if (family != null) {
-                if (family.category().equals("write") || family.reason().toLowerCase().contains("write")) {
+                if (family.category().equals("write")) {
                     nonGet.put(path, "a write family: " + family.reason());
                 } else {
                     probed.add(path);
@@ -244,6 +320,9 @@ class Rdr229P41PostDropRouteCensusIntegrationTest {
                 unclassified.add(path);
             }
         }
+        assertThat(skipped.keySet()).as("every skip is one the census names, with a reason, and there are at most " + SKIPPED_CEILING + " (a new skip needs its reason named here)").isSubsetOf(SKIP_ALLOWED);
+        assertThat(skipped.values()).as("every skip has a reason").noneMatch(String::isBlank);
+        assertThat(skipped.size()).as("skipped paths").isLessThanOrEqualTo(SKIPPED_CEILING);
         assertThat(unclassified).as("every dispatched path is a GET row, a POST or flow read, a named write, a skip with a reason, or in a family of the table").isEmpty();
 
         PgContainerHelper.serverLog(pg);   // warm the reader; the offset below is taken after it
@@ -253,7 +332,7 @@ class Rdr229P41PostDropRouteCensusIntegrationTest {
             for (Read row : e.getValue()) {
                 String request = facts.expand(row.request());
                 String token = row.path().startsWith("/v1/admin/") ? ROOT : TENANT_TOKEN;
-                HttpResponse<String> r = call("GET", row.path() + (request.isEmpty() ? "" : "?" + request), token, null);
+                HttpResponse<String> r = call("GET", facts.expand(row.path()) + (request.isEmpty() ? "" : "?" + request), token, null);
                 called.add(new Called("GET " + row.path() + (request.isEmpty() ? "" : "?" + abbreviate(request)), "row", r.statusCode(), r.body(), row.expect()));
             }
         }
@@ -261,19 +340,44 @@ class Rdr229P41PostDropRouteCensusIntegrationTest {
         List<String> lacking = new ArrayList<>();
         for (Read row : postRows) {
             String request = facts.expand(row.request());
-            HttpResponse<String> r = call("POST", row.path(), TENANT_TOKEN, request);
+            HttpResponse<String> r = call("POST", facts.expand(row.path()), row.path().startsWith("/v1/admin/") ? ROOT : TENANT_TOKEN, request);
             called.add(new Called("POST " + row.path() + " " + abbreviate(request), "post", r.statusCode(), r.body(), row.expect()));
             if (row.check().startsWith("has:") && !r.body().contains(facts.expand(row.check().substring(4)))) {
                 lacking.add("POST " + row.path() + " lacks \"" + facts.expand(row.check().substring(4)) + "\": " + called.get(called.size() - 1).brief());
             }
         }
         int postRowsCalled = postRows.size();
+        int before = called.size();
         called.addAll(exportFlow());
-        int flowCalls = called.size() - getRowsCalled - postRowsCalled;
+        int flowCalls = called.size() - before;
+        // the search rows again against the 768-wide and the 1024-wide collection, with a query embedder of that width: the _768 and _1024 bodies of the functions
+        before = called.size();
+        for (var width : Map.of(768, id768, 1024, id1024).entrySet()) {
+            queryEmbedder.width(width.getKey());
+            try {
+                for (Read row : postRows) {
+                    if (!SEARCH_PATHS.contains(row.path())) continue;
+                    String request = facts.expand(row.request().replace("{liveId}", String.valueOf(width.getValue())));
+                    HttpResponse<String> r = call("POST", row.path(), TENANT_TOKEN, request);
+                    called.add(new Called("POST " + row.path() + " [" + width.getKey() + "] " + abbreviate(request), "width", r.statusCode(), r.body(), row.expect()));
+                }
+            } finally {
+                queryEmbedder.width(384);
+            }
+        }
+        int widthCalls = called.size() - before;
+        // the re-embed reads, on the local engine: status lists the jobs table, plan reads the registry and counts the source's rows
+        before = called.size();
+        for (var e : LOCAL_ENGINE_ROWS.entrySet()) {
+            String request = e.getValue().method().equals("POST") ? "{\"source_collection\":\"" + COLL768 + "\"}" : null;
+            HttpResponse<String> r = call(e.getValue().method(), e.getKey(), TENANT_TOKEN, request);
+            called.add(new Called(e.getValue().method() + " " + e.getKey() + (request == null ? "" : " " + request), "local-engine", r.statusCode(), r.body(), 200));
+        }
+        int localCalls = called.size() - before;
         List<Called> probes = new ArrayList<>();
         for (String path : probed) {
             String token = path.startsWith("/v1/admin/") || path.startsWith("/v1/tenants") || path.startsWith("/v1/service-tokens") ? ROOT : TENANT_TOKEN;
-            HttpResponse<String> r = call("GET", path, token, null);
+            HttpResponse<String> r = call("GET", facts.expand(path), token, null);
             if (r.statusCode() == 405) {
                 nonGet.put(path, "answered 405 to a bare GET");
             } else {
@@ -296,10 +400,11 @@ class Rdr229P41PostDropRouteCensusIntegrationTest {
         Set<String> postPathsCalled = new TreeSet<>();
         postRows.forEach(r -> postPathsCalled.add(r.path()));
 
-        System.err.printf("P41-ROUTE-CENSUS post5: enumerated=%d (contexts=%d factory_contexts=%d case_routes=%d) get_rows_called=%d get_paths_called=%d post_rows_called=%d post_paths_called=%d export_flow_calls=%d probed_bare=%d (of which 405 to non-GET=%d)"
+        System.err.printf("P41-ROUTE-CENSUS post5: enumerated=%d (contexts=%d factory_contexts=%d case_routes=%d) get_rows_called=%d get_paths_called=%d post_rows_called=%d post_paths_called=%d export_flow_calls=%d width_calls=%d local_engine_calls=%d probed_bare=%d (of which 405 to non-GET=%d)"
                 + " non_get_listed=%d skipped=%d answered_2xx=%d as_recorded=%d statuses=%s 5xx=%d body_names_missing=%d server_log_missing_names=%d%n",
-            enumerated.size(), router.contexts(), router.factoryContexts(), router.caseRoutes(), getRowsCalled, getPathsCalled.size(), postRowsCalled, postPathsCalled.size(), flowCalls, probed.size(), probed.size() - probes.size(),
+            enumerated.size(), router.contexts(), router.factoryContexts(), router.caseRoutes(), getRowsCalled, getPathsCalled.size(), postRowsCalled, postPathsCalled.size(), flowCalls, widthCalls, localCalls, probed.size(), probed.size() - probes.size(),
             nonGet.size(), skipped.size(), ok2xx, asRecorded, statuses, fivexx.size(), named.size(), missingNames.size());
+        System.err.println("P41-ROUTE-CENSUS local engine (re-embed reads): " + Rdr229P40bRoutes.join(called.stream().filter(c -> c.how().equals("local-engine")).map(Called::brief).toList()));
         System.err.println("P41-ROUTE-CENSUS not GET or the read table drives by POST, listed and not called (" + nonGet.size() + "): " + Rdr229P40bRoutes.join(nonGet.entrySet().stream().map(e -> e.getKey() + "  [" + e.getValue() + "]").toList()));
         System.err.println("P41-ROUTE-CENSUS skipped (" + skipped.size() + "): " + Rdr229P40bRoutes.join(skipped.entrySet().stream().map(e -> e.getKey() + "  [" + e.getValue() + "]").toList()));
         System.err.println("P41-ROUTE-CENSUS probed bare, not 405 (" + probes.size() + "): " + Rdr229P40bRoutes.join(probes.stream().map(Called::brief).toList()));
@@ -315,6 +420,8 @@ class Rdr229P41PostDropRouteCensusIntegrationTest {
         assertThat(getPathsCalled.size()).as("non-vacuity: distinct GET paths called (rows and bare probes)").isGreaterThanOrEqualTo(GET_PATHS_CALLED_FLOOR);
         assertThat(postRowsCalled).as("non-vacuity: POST read rows called").isGreaterThanOrEqualTo(POST_ROWS_CALLED_FLOOR);
         assertThat(flowCalls).as("non-vacuity: calls of the export flow (open, a page per table, close)").isGreaterThanOrEqualTo(EXPORT_FLOW_CALLS_FLOOR);
+        assertThat(widthCalls).as("non-vacuity: search rows called against the 768-wide and the 1024-wide collection").isGreaterThanOrEqualTo(WIDTH_CALLS_FLOOR);
+        assertThat(localCalls).as("non-vacuity: re-embed reads called on the local engine").isGreaterThanOrEqualTo(LOCAL_ENGINE_CALLS_FLOOR);
         assertThat(probed.size()).as("non-vacuity: paths probed with a bare GET").isGreaterThanOrEqualTo(PROBED_FLOOR);
         assertThat(ok2xx).as("non-vacuity: calls that answered 2xx (a world the seed does not reach answers 404 everywhere)").isGreaterThanOrEqualTo(ANSWERED_2XX_FLOOR);
     }
