@@ -275,19 +275,29 @@ def _render_details(report: dict) -> None:
 
 
 #: What to do about a collection the engine blocks for a reason a name alone explains. The engine's reason code is the
-#: key; a reason with no entry is printed as its code, as before.
-_BLOCKED_ADVICE: dict[str, str] = {
+#: key; a reason with no entry is printed as its code, as before. The retire-keys-sweep rung prints the same text.
+#: Nothing here offers ``nx store export``: the export reads the live-filtered chunks and a taxonomy collection has no
+#: catalog document, so it writes a header and no records (``tests/test_retire_keys_taxonomy_export.py``), and an import
+#: into a ``taxonomy__`` target is refused.
+BLOCKED_ADVICE: dict[str, str] = {
     "taxonomy_collection_retired": (
         "A retired taxonomy collection (a name from before the taxonomy moved to its own tables): the engine no longer "
-        "exempts it from the allow-list, and the sweep does not rewrite it. Nothing in nexus reads it. Export it first "
-        "if you want the rows (nx store export), then remove it with `nx collection delete`."
+        "exempts it from the allow-list, and the sweep does not rewrite it. Its rows cannot be exported or imported "
+        "again (the engine's live filter hides chunks that no catalog document owns, and no writer creates such a "
+        "collection), and nothing in nexus reads them. `nx collection delete <name>` removes the collection, asks for "
+        "confirmation, and clears this block."
     ),
 }
 
 
+def advice_for(reason: object) -> str | None:
+    """The advice for a blocked collection's engine reason, or ``None`` when the reason has none."""
+    return BLOCKED_ADVICE.get(str(reason))
+
+
 def _advise(reason: object) -> None:
     """One indented line of advice under a blocked collection whose reason has some."""
-    advice = _BLOCKED_ADVICE.get(str(reason))
+    advice = advice_for(reason)
     if advice:
         click.echo(f"    {advice}")
 

@@ -38,7 +38,9 @@ class TestNoAutomaticTrigger:
         "tests/test_retire_keys.py",
         # RDR-229 P4.3 (nexus-p2m1x.39): the retired-taxonomy-collection tests, split out of the two files above for their size ceilings
         "tests/test_retire_keys_taxonomy.py",
+        "tests/test_retire_keys_taxonomy_export.py",
         "service/src/test/java/dev/nexus/service/ChunkKeySweepTaxonomyIntegrationTest.java",
+        "service/src/test/java/dev/nexus/service/ChunkConstraintTaxonomyIntegrationTest.java",
         "tests/test_retire_keys_no_trigger.py",
         "service/src/main/java/dev/nexus/service/http/ChunkKeysSweepJobs.java",
         # RDR-229 P4.0 (nexus-p2m1x.34): the engine's boot floor lists /v1/admin/chunk-keys among the route families it refuses with 503 while

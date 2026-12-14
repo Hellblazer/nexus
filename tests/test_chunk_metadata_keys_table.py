@@ -18,6 +18,7 @@ from importlib import resources
 
 import pytest
 
+from nexus.db.rows.lifecycle import TAXONOMY_BYPASS_PREFIXES
 from nexus.db.t3 import _BYPASS_SCHEMA_PREFIXES
 from nexus.metadata_schema import ALLOWED_TOP_LEVEL, make_chunk_metadata, normalize
 from nexus.tables import chunk_metadata_keys as ckm
@@ -116,7 +117,11 @@ def test_bypass_prefixes_are_the_engines_exemption_and_the_write_path_exempts_th
     assert set(ckm.BYPASS_PREFIXES) <= set(_BYPASS_SCHEMA_PREFIXES)
     assert set(_BYPASS_SCHEMA_PREFIXES) - set(ckm.BYPASS_PREFIXES) == {"taxonomy__"}
     assert ckm.BYPASS_PREFIXES, "an empty prefix list would exempt nothing and pass"
-    assert "taxonomy__" not in ckm.engine_plan()["bypass_prefixes"], "an engine without the prefix refuses a plan that names it"
+    assert "taxonomy__" not in ckm.BYPASS_PREFIXES
+    # The plan still names it, for an engine that predates the removal (docs/wire-contract-pending.md); the current
+    # engine accepts and ignores it. The two lists agree with the client's own copy of the retired prefix.
+    assert ckm.SENT_FOR_OLD_ENGINES == TAXONOMY_BYPASS_PREFIXES == ("taxonomy__",)
+    assert ckm.engine_plan()["bypass_prefixes"] == ["quarantine-", "taxonomy__"]
 
 
 def test_row_keys_are_the_engine_written_quarantine_keys():

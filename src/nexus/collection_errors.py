@@ -158,7 +158,7 @@ class ChunkMetadataKeyRefusedError(RuntimeError):
     (422 ``chunk_metadata_key_refused``, RDR-236 Phase 4, nexus-6pfgb.66).
 
     Answered on ``upsert-chunks``, ``update-metadata`` and the combined manifest writes (``append``, ``append_many``,
-    ``write_many``) for a collection outside the ``quarantine-`` and ``taxonomy__`` prefixes. It is a defect in the
+    ``write_many``) for a collection outside the ``quarantine-`` prefix (a retired ``taxonomy__`` name is checked like any other). It is a defect in the
     writer, which put a document or position field (or an unknown one) on a chunk, so resending can only repeat it:
     never retried, never turned into a registration. Not a ``VectorServiceError`` on purpose, as with
     :class:`SupersededCollectionWriteError`, so no degrade path or retry ladder treats it as a transient engine failure.

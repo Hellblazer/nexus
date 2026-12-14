@@ -46,7 +46,7 @@ class TestPlan:
 
     def test_the_bypass_prefixes_are_the_tables_and_quarantine_is_one(self) -> None:
         plan = ckm.engine_plan()
-        assert plan["bypass_prefixes"] == list(ckm.BYPASS_PREFIXES)
+        assert plan["bypass_prefixes"] == [*ckm.BYPASS_PREFIXES, *ckm.SENT_FOR_OLD_ENGINES]
         assert "quarantine-" in plan["bypass_prefixes"]
 
     def test_the_quarantine_implication_names_two_row_keys(self) -> None:
@@ -65,7 +65,9 @@ class TestPlan:
         source = gen.OUTPUT.read_text(encoding="utf-8")
         assert f'ROW_KEYS_SHA256 =\n        "{gen.digest(rows)}"' in source
         assert f'QUARANTINE_IMPLIES_SHA256 =\n        "{gen.digest(plan["quarantine_implies"])}"' in source
-        assert plan["bypass_prefixes"] == ["quarantine-"], "RDR-229 P4.3: the taxonomy prefix is out of the engine's set"
+        # RDR-229 P4.3: the taxonomy prefix is out of the engine's set. The plan still names it so an engine from before
+        # the change accepts the plan; the current engine ignores it (tests/test_chunk_plan_wire_both_directions.py).
+        assert plan["bypass_prefixes"] == ["quarantine-", "taxonomy__"]
 
 
 # ── the wire ─────────────────────────────────────────────────────────────────

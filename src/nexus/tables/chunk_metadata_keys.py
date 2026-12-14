@@ -102,6 +102,14 @@ def _raw() -> dict:
 BYPASS_PREFIXES: Final[tuple[str, ...]] = tuple(_raw()["chunk_metadata"]["bypass_prefixes"])
 
 
+#: Prefixes the plan still SENDS so an engine that predates RDR-229 P4.3 (nexus-p2m1x.39) accepts it: that engine's rule
+#: is "the bypass set is exactly quarantine- and taxonomy__", so a plan without the second is a 400 there. The current
+#: engine accepts the entry and ignores it (it exempts nothing; the client's own table above does not list it either).
+#: Drop this, and the entry in ``docs/wire-contract-pending.md``, once ``REQUIRED_ENGINE_VERSION`` names the engine
+#: tag that carries the change.
+SENT_FOR_OLD_ENGINES: Final[tuple[str, ...]] = ("taxonomy__",)
+
+
 def keys_of(cls: str, *, kind: str = "metadata-key") -> frozenset[str]:
     """The keys of class *cls* that are metadata keys (or of *kind*)."""
     if cls not in CLASSES:
@@ -120,11 +128,12 @@ def engine_plan() -> dict[str, list[str]]:
     (nexus-6pfgb.43): ``allowed_keys`` (the CHUNK and ROW metadata keys, sorted), ``bypass_prefixes`` and
     ``quarantine_implies``. The engine cannot name the ROW keys, so it takes them from here, and it pins what it
     gets: the ROW keys must hash to the digest ``scripts/gen_chunk_metadata_keys_java.py`` renders from this table,
-    the bypass prefixes must be exactly the quarantine prefix (the taxonomy prefix left the set in RDR-229 P4.3), the implication must be this pair.
-    A list that differs (a dropped or unknown key, a missing or extra prefix) is a 400."""
+    the bypass prefixes must name the quarantine prefix and no unknown one (the engine takes the retired taxonomy prefix
+    and ignores it, see :data:`SENT_FOR_OLD_ENGINES`), the implication must be this pair.
+    A list that differs (a dropped or unknown key, a missing or unknown prefix) is a 400."""
     return {
         "allowed_keys": sorted(keys_of("CHUNK") | keys_of("ROW")),
-        "bypass_prefixes": list(BYPASS_PREFIXES),
+        "bypass_prefixes": [*BYPASS_PREFIXES, *SENT_FOR_OLD_ENGINES],
         "quarantine_implies": list(QUARANTINE_IMPLIES),
     }
 

@@ -198,9 +198,25 @@ def _is_engine_path(path: str) -> bool:
     return path.startswith(_ENGINE_PREFIX)
 
 
+#: Client files that put a request body on the wire without being named ``http_*``: the key table the chunk-key plan
+#: (``bypass_prefixes``, ``allowed_keys``) is rendered from, and the ``nx t3`` verbs that send it and read the engine's
+#: reasons back. Named, not a whole directory: ``src/nexus/tables/`` holds tables the engine never sees. Found by
+#: nexus-p2m1x.39, where a commit changing the engine's accepted plan and the client's rendered one was classified as
+#: engine-only and the ledger was never asked.
+_CLIENT_WIRE_FILES = (
+    "src/nexus/tables/chunk_metadata_keys.py",
+    "src/nexus/tables/chunk-metadata-keys.toml",
+)
+_CLIENT_WIRE_PREFIXES = ("src/nexus/commands/t3_cmds/",)
+
+
 def _is_client_module_path(path: str) -> bool:
+    if path in _CLIENT_WIRE_FILES:
+        return True
     if not (path.startswith("src/nexus/") and path.endswith(".py")):
         return False
+    if path.startswith(_CLIENT_WIRE_PREFIXES):
+        return True
     name = pathlib.PurePosixPath(path).name
     # ``http_*`` is the stable naming convention for every T1/T2/T3 wire
     # client in this tree (catalog, vector, pipeline, scratch, aspect queue,

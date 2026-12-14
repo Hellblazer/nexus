@@ -272,11 +272,25 @@ def _fingerprint(reading: Reading) -> str:
     return hashlib.sha256(key.encode()).hexdigest()[:16]
 
 
+def _advice_for_reasons(reasons: list[str]) -> str:
+    """The verb's advice for each distinct blocked reason that has some, as trailing sentences ('' when none do)."""
+    from nexus.commands.t3_cmds.retire_keys import advice_for  # noqa: PLC0415 — deferred: the verb's module is not the rung's import cost
+
+    seen: list[str] = []
+    for reason in reasons:
+        text = advice_for(reason)
+        if text and text not in seen:
+            seen.append(text)
+    return "".join(f" {t}" for t in seen)
+
+
 def _residue_detail(reading: Reading) -> str:
+    reasons = [n.rsplit("(", 1)[-1].rstrip(")") for n in reading.blocked_collections if n.endswith(")")]
     return (
         f"{reading.retired_key_rows} chunk row(s) hold retired keys that the sweep takes none of: "
         f"{reading.blocked_rows} in blocked collection(s) ({', '.join(reading.blocked_collections) or 'none named'}), "
         f"{reading.wrong_width_rows} with a wrong-width chash. {_operator(reading.tenant)} names them"
+        + _advice_for_reasons(reasons)
     )
 
 
@@ -554,9 +568,10 @@ class RetireKeysSweepRung:
         if body.get("done"):
             if blocked:
                 named = ", ".join(f"{c.get('collection')} ({c.get('blocked')})" for c in blocked if isinstance(c, dict))
+                advice = _advice_for_reasons([str(c.get("blocked")) for c in blocked if isinstance(c, dict)])
                 return ConvergeResult(
                     ConvergeOutcome.DEFERRED,
-                    detail=f"swept {self._swept} row(s); the sweep leaves these collections alone: {named}",
+                    detail=f"swept {self._swept} row(s); the sweep leaves these collections alone: {named}{advice}",
                 )
             return ConvergeResult(ConvergeOutcome.COMPLETED, detail=f"swept {self._swept} row(s)")
         stopped = body.get("stopped")
