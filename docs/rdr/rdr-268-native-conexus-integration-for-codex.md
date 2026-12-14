@@ -1,0 +1,1051 @@
+---
+title: "Native Conexus Integration for Codex"
+id: RDR-268
+type: Architecture
+status: accepted
+accepted_date: 2026-12-14
+priority: medium
+author: colophon
+reviewed-by: self
+created: 2026-12-13
+related_issues: ["nexus-hxa24", "nexus-didxm"]
+---
+
+# RDR-268: Native Conexus Integration for Codex
+
+## Problem Statement
+
+The Nexus marketplace preview for Codex ships Conexus skills, an MCP server
+that gives Codex access to Nexus, and a mailbox identity for each connected
+thread. The preview proves that Codex and Claude Code can exchange messages.
+A user still has to ask Codex to check its mail, restore project context, and
+follow the review workflow. Ten specialist roles ship as skills that describe
+their work. The Codex package provides no native agent profiles or hooks
+(programs called by the host at specific points in a session).
+
+#### Gap 1: Session continuity depends on the conversation
+
+A fresh or resumed Codex thread needs the current project instructions and
+threads-board entry for its work. The threads board is the shared record of
+what each session is doing and waiting for. Today the skills tell Codex how to
+find that context when invoked. The package has no event handler to load it or
+recover it after context compaction.
+
+#### Gap 2: Specialist procedures do not start independent reviews
+
+Reading a specialist skill in the main thread cannot satisfy the project's
+requirement for separate code and substantive reviews. Native Codex agents
+need scoped briefs, a known Git revision and linked checkout, and a way for
+the parent to collect and triage both verdicts. Repository safeguards must
+still apply when work is delegated. In the tested build the hook-delivered
+guards failed open, and under a full-access parent nothing else stopped the
+writes (268-research-20).
+
+#### Gap 3: An addressable mailbox still needs someone to check it
+
+The installed client can send and receive. It takes an explicit read to make
+the next incoming message visible in Codex. The integration needs a prompt-time
+check that finds the owning mailbox, preserves sender checks, and leaves a
+message available if delivery is interrupted. Waking an idle thread requires
+a separate host capability.
+
+## Relationship to Prior RDRs
+
+| Record | Relationship | Boundary |
+| --- | --- | --- |
+| [RDR-253](rdr-253-session-identity.md) | Origin | Reuse the engine's identity bindings, generations and write attribution. A Codex thread identifier determines session scope. It does not grant mailbox authority. |
+| [RDR-259](rdr-259-conexus-project-and-user-settings.md) | Precedent | Keep policy in the existing settings model. Nexus-specific worktree and review rules belong to the Nexus project configuration. |
+| [RDR-260](rdr-260-subagent-guard-by-resolved-target.md) and [RDR-261](rdr-261-trimming-subagent-start-up-context.md) | Precedent | Preserve resolved worktree targets and role-specific startup context. Codex dispatch has its own events and permission model. |
+| [RDR-264](rdr-264-board-write-notices-in-the-tuple-space.md) | Related | The engine's notices describe board changes. This RDR decides how Codex reads and presents Nexus context. |
+| [RDR-267](rdr-267-wake-on-write-in-the-tuple-park-loop.md) | Adjacent work | That design limits which subspaces a waiting query checks after a signal. The prompt-time check reads immediately and has no dependency on idle wake. |
+
+Nexus memory `nexus_rdr/266` records the abandoned proposal to serve MCP
+from the engine. This proposal uses the existing local MCP launcher.
+
+## Context
+
+### Background
+
+Current behavior: the Nexus marketplace preview for Codex lets Codex and
+Claude Code exchange messages, but a user still has to ask Codex to check its
+mail, restore project context, and follow the review workflow (Problem
+Statement; Gap 3). Ten specialist roles ship as skills that describe their
+work, and the Codex package provides no native agent profiles or hooks (the
+programs the host calls at specific points in a session).
+
+Impact: a fresh or resumed thread needs the current project instructions and
+its threads-board entry, and the package has no event handler to load them
+(Gap 1). A specialist skill read in the main thread cannot satisfy the
+requirement for separate reviews (Gap 2).
+
+Constraints: repository safeguards must still apply when work is delegated
+(Gap 2). The engine fences mail claims by mailbox owner and generation, so a
+generic read gives no owner-only guarantee (268-research-1).
+
+### Technical Environment
+
+- The tested build is Codex 0.177.4, reported by the binary bundled with
+  ChatGPT Desktop 26.1209.41427 (268-research-2). The same desktop-bundled
+  binary ran the compaction and timeout fixture (268-research-4).
+- Local Codex requires trust for non-managed plugin hook definitions, and it
+  loads custom agent profiles from project or user configuration
+  (Investigation).
+- On the Nexus side, the existing local MCP launcher is reused
+  (Relationship to Prior RDRs). The owner-only read route exists only in the
+  disposable engine build, and the stock engine returns 404 for it
+  (268-research-7, 268-research-9).
+- In the read-timing test, PostgreSQL fetched a message before the test
+  paused the read (268-research-8).
+- The research fixture configured the prompt hook with a three-second timeout
+  (`evidence/rdr-268/run.py:409`; `evidence/rdr-268/outage.md:32`). That is a
+  fixture setting, not a Codex limit. The shipped value is Open Question 8.
+- Related RDRs are listed under Relationship to Prior RDRs: RDR-253 supplies
+  identity bindings, generations and write attribution; RDR-259 the settings
+  model; RDR-260 and RDR-261 the subagent start-up context; RDR-264 the
+  board notices.
+
+Terms used below:
+
+- MCP (Model Context Protocol): the protocol a host uses to call tools served
+  by a separate process (inferred, not read).
+- App Server: the Codex process that serves threads to clients (inferred,
+  not read).
+- Identity: the mailbox identity a connection holds for its thread. RDR-253
+  defines three kinds: `seat`, `ephemeral` and `delegated`
+  (rdr-253-session-identity.md, the identity_records table).
+- Binding: a row the engine appends each time a session takes, keeps or loses
+  an identity (start, resume, clear, fork, end, lapse and others). It carries
+  a generation, which rises only when a different process takes the identity
+  (rdr-253-session-identity.md, "A binding log").
+- Lease: the renewal heartbeat of a binding. The MCP server renews it every 60
+  seconds, and the engine marks a seat `lapsed` after 300 seconds without
+  renewal (rdr-253-session-identity.md, "Renewal, refresh, lapse and sleep").
+  Separately, the identity token expires. A lease whose own clock passed its
+  token's expiry lapsed (268-research-22). A refresh the engine refuses with
+  403 `identity_token_required` stops refreshing (src/nexus/mcp/identity_lease.py,
+  `_lapse`).
+- Fork: a new thread that starts with an earlier thread's history. The fork
+  observed in research had its own mailbox, could not read the parent's, and
+  its model input kept a canary from the parent's prompt (268-research-3, -5).
+- Owner-only read: a read that returns only the messages owned by the
+  authenticated identity (268-research-7).
+
+## Research Findings
+
+### Investigation
+
+- **Verified in the local preview.** The installed Codex skills matched the
+  generated files at `f72b493549`. A freshly launched Codex MCP process and a
+  fresh process launched through the Claude plugin exchanged mail with
+  warning-free channel frames. Colophon's Claude prompt hook rendered the
+  Codex sender without a warning. Its already-running channel still held the
+  old sender code. These checks established the transport and the importance
+  of testing after reconnect. They did not exercise a Codex prompt hook.
+  [Packaging test](../../tests/test_codex_distribution.py) ·
+  [Codex launcher](../../scripts/codex/codex_session.py)
+- **Documented.** Local Codex discovers plugin hooks and requires trust for
+  non-managed definitions. Its hook payloads provide session and event fields.
+  Custom agent profiles are loaded from project or user configuration.
+  Subagents inherit the caller's sandbox, and `SubagentStart` can add context
+  without preventing a spawn. Supported `PreToolUse` calls can be denied, but
+  hook coverage varies by tool. [Plugin packaging](https://developers.openai.com/plugins/build/plugins) ·
+  [Hooks](https://learn.chatgpt.com/docs/hooks) ·
+  [Subagents](https://learn.chatgpt.com/docs/agent-configuration/subagents)
+
+The permanent research entries are in Nexus memory project `nexus_rdr`.
+Their titles below use the sequence assigned to record `268`. The catalog
+note `research-rdr-268-codex-integration` maps those entries to the test
+files. Run `nx catalog links research-rdr-268-codex-integration --resolve`
+to follow its links to the identity, worktree and role-context decisions.
+
+### Key Discoveries
+
+- **Documented by source search (268-research-1).** General tuple reads use
+  the tenant's scope, including identity mailboxes. The engine intentionally
+  fences claims by mailbox owner and generation. A generic read therefore
+  provides no owner-only guarantee. An owner-only read needs its own entry
+  point. [Research evidence](evidence/rdr-268/prompt-hook-research.md)
+- **Verified in a disposable profile (268-research-2).** The binary bundled
+  with ChatGPT Desktop 26.1209.41427 reports Codex 0.177.4. It discovered a
+  marketplace-installed `UserPromptSubmit` MCP hook when the portable manifest
+  explicitly named the hook file. Default discovery yielded no hook in that
+  fixture. Trusting the exact definition enabled it. Editing the definition
+  required new trust. [Research evidence](evidence/rdr-268/prompt-hook-research.md)
+- **Verified against an isolated Nexus engine (268-research-3).** Two Codex
+  threads on one App Server used separate Nexus MCP processes and mailboxes.
+  Each read and repeated the read of its own test message. Both cross-thread
+  probes were rejected before any tuple read. A fork got its own mailbox.
+  A resumed thread kept its Codex thread ID after the App Server restarted
+  and acquired a different Nexus address. A connection without an identity
+  returned no mail. `CODEX_THREAD_ID` was absent in this launcher setup.
+  [Research evidence](evidence/rdr-268/prompt-hook-research.md)
+- **Verified on the desktop-bundled binary (268-research-4).** After manual
+  compaction the prompt hook still used the same Nexus process and mailbox.
+  A five-second synthetic tool call hit the three-second hook timeout and
+  the prompt continued without its output. The fixture ran against a
+  loopback model stub. [Research evidence](evidence/rdr-268/prompt-hook-research.md)
+- **Verified on a fork (268-research-5).** The fork was refused fresh access
+  to the parent's mailbox. Its model input retained a canary that a previous
+  parent prompt had already seen. Hook output can travel with inherited
+  history. [Research evidence](evidence/rdr-268/prompt-hook-research.md)
+- **Verified through the marketplace (268-research-6).** An isolated portable
+  plugin bundled both the explicitly declared prompt hook and the real Nexus
+  MCP server. After trust, the bundle repeated the ownership and lifecycle
+  checks. The portable stdio declaration needs supported fields and a bare
+  executable name or plugin-relative command.
+  [Research evidence](evidence/rdr-268/prompt-hook-research.md)
+- **Verified in an experimental engine (268-research-7).** Direct HTTP
+  reads returned only the authenticated owner's message IDs. Both directions
+  of an owner mismatch failed. An ephemeral identity read eight of nine IDs.
+  Even an unleased identity needed a token. The new route exists only in the
+  disposable build. [Engine evidence](evidence/rdr-268/engine-mailbox-read.md)
+- **Verified during a read (268-research-8).** After PostgreSQL fetched a
+  message, the test paused the read and rebound the same identity. The new
+  holder read the same ID before the paused request resumed. The old request
+  and a retry both returned 409 without mail. Ending the binding without
+  changing its generation also returned 409. Expiry returned 401. A pause
+  without a state change returned 200.
+  [Ordering and limits](evidence/rdr-268/engine-mailbox-read.md#why-the-ordering-matters)
+- **Verified through the packaged hook (268-research-9).** On the stock
+  engine the missing route returned 404. The prompt completed without a
+  notice. After the experimental engine started on the same database, the
+  same MCP process delivered the queued ID on two prompts. No generic read
+  occurred. [Combined experiment](evidence/rdr-268/combined-hook-engine.md)
+- **Verified at the model boundary (268-research-10).** A rebind after
+  fetch yielded 409 on the paused prompt and the following one. Expiry
+  yielded four 401 responses on each affected prompt. Every observed
+  attempt carried an identity header. Neither denied ID nor any message
+  body reached the loopback model. The successor read the pending ID by
+  direct HTTP. [Turn results](evidence/rdr-268/combined-hook-engine.md#observed-results)
+- **Verified with native subagents (268-research-11).** Codex 0.177.4
+  loaded two abbreviated project profiles. Each child received its own
+  brief and profile markers. Both verified the same linked checkout, HEAD
+  and file digest. The scripted parent received both verdicts by agent ID
+  and held on a blocker. [Dispatch evidence](evidence/rdr-268/native-reviewers.md)
+- **Verified with a writable control (268-research-12).** Both reviewers
+  could write disposable markers with a writable parent. Neither could
+  write with a read-only parent. Both profiles requested read-only access
+  in both runs. [Permission results](evidence/rdr-268/native-reviewers.md)
+- **Verified by a separate live pair (268-research-13).** Two reviewers
+  checked the same fixture revision. One showed how a sibling path passed
+  the first comparison. The other requested the observed run record and
+  received unrelated context despite a fresh brief. The corrected test
+  rejects a sibling path and a different filename. Scope isolation claims
+  to the markers actually checked.
+  [Independent review](evidence/rdr-268/native-reviewers.md#independent-review)
+- **Verified within one App Server (268-research-14).** Manual compaction
+  and resume of a still-loaded thread kept the MCP process, mailbox and
+  binding generation. A fork was surfaced only its own mail. Parent
+  references reached it only through inherited history. The hook only
+  peeks, so an interrupted prompt leaves mail in place by design, and the
+  retry surfaced it again. An interrupt during the read left no hook output
+  in history. An interrupt after the hook kept it.
+  [Continuity evidence](evidence/rdr-268/continuity.md)
+- **Verified across an App Server clean exit (268-research-15).** The
+  resumed thread kept its ID and its client bound a new address. The hook
+  returned none of the seven messages pending at the old address. Five had
+  been surfaced before the restart and stayed in history as references the
+  new identity cannot claim. Two had never been shown. A reply to the new
+  address was surfaced. Immediately after the restart the old rows were
+  unconsumed, with a seven-day lifetime, and a tenant-bearer generic read
+  returned them. Expiry was not observed.
+  [Old address](evidence/rdr-268/continuity.md#what-happened-to-the-old-address)
+- **Verified at the read window (268-research-16).** The spike's owner-only
+  read returned the oldest eight references with no cursor. A claimed but
+  unacknowledged message held its place, so a ninth stayed hidden until the
+  acknowledgment. [Read window](evidence/rdr-268/continuity.md#read-window)
+- **Verified after a kill, a send and a rebind (268-research-17).** After
+  SIGKILL of the App Server its MCP children kept running. In the final run
+  their identities stayed live, held by those processes, then ended within
+  eight seconds. In the run before, they were already ended at the first
+  check. What ends them was not traced, and a kill of the MCP process
+  itself was not tested. A send to an ended ephemeral identity returned
+  success with no notice, and no bounce reached the sender. A resume
+  on the engine's bind route, with the tenant credential and synthetic
+  process evidence, made each ended identity live again. Its owner-only
+  read and claim then reached the old mail. The stranding comes from the
+  client binding a new ephemeral identity. A rebind from the MCP process's
+  own credential was not tested.
+  [Old address](evidence/rdr-268/continuity.md#what-happened-to-the-old-address)
+- **Verified with full generated profiles (268-research-18).** Codex
+  0.177.4 loaded complete code-review and critic profiles rendered from the
+  shared role sources and translated for Codex. Each child received its
+  whole profile and only its own brief. One Claude-only frontmatter key made
+  Codex drop the whole role, recorded only on App Server stderr. The model
+  was scripted, so no live reviewer judgment was tested.
+  [Profile evidence](evidence/rdr-268/reviewer-profiles.md)
+- **Verified for MCP authority (268-research-19).** A reviewer under a
+  read-only parent reached its own Nexus identity. The approval policy, not
+  the sandbox, decided whether its MCP writes landed. `disabled_tools` in
+  the role file was ignored. In the profile or thread configuration it
+  removed the tools from both the child and the parent. Codex 0.177.4 offers no
+  per-role Nexus write restriction.
+  [Profile evidence](evidence/rdr-268/reviewer-profiles.md)
+- **Verified for repository guards (268-research-20).** The shared routing
+  guards failed open under Codex because their deny carried a key Codex
+  rejects. Under full access a child's edit, commit and plain push to a
+  primary-like checkout landed. Removing that key made Codex honour the
+  deny. Under read-only and workspace-write only the sandbox stopped the
+  writes, and it also refused a commit in the child's own linked worktree.
+  The guards ran as user-level hooks, and the edit was a shell append;
+  `apply_patch` and a packaged plugin hook were not tested.
+  [Profile evidence](evidence/rdr-268/reviewer-profiles.md)
+- **Verified under cold start and engine faults (268-research-21).** Cold
+  starts delivered within the three-second hook budget. The shipped
+  launcher refused this branch's own runtime at its version floor. A copy
+  with only that comparison changed, and with the research helper standing
+  in for `nx-mcp`, left about one second to spare; the real server's
+  startup was not measured. A refused, hung or failing engine left the
+  prompt usable and the mail pending. A hang cost the whole budget. A 502
+  injected at the HTTP transport outlived the hook by 14 seconds because
+  the spike set no deadline. [Outage evidence](evidence/rdr-268/outage.md)
+- **Verified for token expiry (268-research-22).** A lease whose own clock
+  passed its token's expiry, simulated by stepping that clock as a sleep
+  would, lapsed under both credential scopes without trying a refresh. An
+  expiry seen only by the engine recovered at the next scheduled refresh
+  under the tenant credential, a local install's default, and lapsed under
+  a data credential. A lapsed lease made every later prompt silent, with
+  its notice only in a log. A reload with an unchanged configuration did
+  not restart the MCP process or recover delivery. An App Server restart
+  did, with a new address, and left the old mail at the old address.
+  [Outage evidence](evidence/rdr-268/outage.md)
+
+## Proposed Solution
+
+### Approach
+
+Keep the existing portable package and add a local Codex integration that can
+be activated through the Nexus marketplace. Share Nexus logic for identity,
+mail and policy across hosts. Translate each host's event payload and response
+format in its own adapter.
+
+### Technical Design
+
+#### Session context and mail
+
+Register trusted `SessionStart` and compaction handlers to load or restore
+small amounts of project and threads-board context. Treat cleanup hooks as
+best effort and retain the engine's expiry and recovery paths. Scope work
+and cached state to the current thread and binding generation. A fork must
+resolve independently. Thread scope relies on `CODEX_THREAD_ID`. That variable
+was absent in the tested launcher, which then uses a random `uuid4` session id
+(Key Discoveries, 268-research-3; `scripts/codex/codex_session.py:43-44`).
+Whether a desktop thread exposes an identity source is Open Question 2.
+
+Bundle a native `UserPromptSubmit` MCP hook and declare its path in the
+portable manifest's OpenAI extension. Call an argument-free `mailbox_peek`
+tool through the already-connected Nexus MCP server. No command hook or
+exported credential is needed for this path. The MCP process derives the
+recipient from its held binding. Codex thread identifiers and call metadata
+may help correlate an event, but carry no mailbox authority.
+
+Use a dedicated engine read for the prompt hook. Derive the mailbox and
+recipient from the authenticated identity. Check the token, live state
+and current binding generation before reading, including for identities
+without a renewable lease. Buffer the message references, then check again
+in a fresh database snapshot immediately before sending the response.
+Discard the result if the second check fails. A rebind after that snapshot
+can overlap the HTTP send. How the read moves past references already seen
+is Open Question 4.
+
+Keep generic tuple reads tenant-scoped. The combined experiment registered
+the dedicated operation with the preview client's identity checks inside
+the disposable MCP process. Register it with the production client's identity
+checks in the same way. Omit the notice when the route is unavailable and never fall back
+to a generic read.
+
+Return a bounded MCP text result containing the Codex hook response. Surface
+fixed, clearly attributed notices with message references. Keep message
+bodies out of automatic context because a fork can inherit previous hook
+output. Read, claim, release and acknowledge through
+the owning MCP server. An unavailable server, timed-out call or unbound
+connection leaves the prompt usable and the message in place
+(268-research-3, -4 and -21). The engine read runs inside a data-token
+deadline set below the hook timeout, so the gateway retry does not sleep
+past the hook. That follows from `_refreshable_client.py` and was not run;
+a hung read is not shown to be bounded by it. The deadline value is Open
+Question 8. A hung engine still costs each prompt up to the hook
+timeout. A lapsed identity delivers nothing and, in the preview, says
+nothing (268-research-22). When the tool finds no usable token it should
+return a fixed notice that mail could not be checked, without a network
+call. The common notice across paths is Open Question 9. An App Server
+restart binds a new address, and the old mail stays at the old address and
+is not forwarded (268-research-15, -17, -22). Rechecking the address after a
+reconnect routes replies to the active mailbox. It does not recover that
+mail. Restart continuity is Open Question 3.
+
+#### Agents and enforcement
+
+Generate project-scoped Codex agent profiles from the shared role sources.
+Give the code review expert and substantive critic separate briefs without
+forking conversation history. Each brief names the active task, exact
+worktree, revision, acceptance condition and expected verdict. Pin the file
+digest for any uncommitted inputs. Have each child check the target before
+review. Collect both verdicts by child ID and wait for any missing handback.
+The parent triages findings using the project's existing rules.
+
+Emit only the role-file keys Codex accepts. In the tested build one
+Claude-only key (`color`, `effort`, `version`, `memory`, `disallowedTools`
+or `omitClaudeMd`) made Codex drop the whole role, recorded only on App
+Server stderr (268-research-18). The generator needs a test that each
+generated role loads. It must also rewrite or trim Claude-form tool names
+and the protocol steps that a restricted reviewer cannot run.
+
+When filesystem writes must be prohibited, start the review pair from a
+read-only parent. A writable implementation session needs a separate
+read-only review session or an equivalent enforced policy. Treat the role
+definition as instructions only, since Codex ignores a role file's
+`mcp_servers` and `disabled_tools`. A partial `mcp_servers` table there was
+rejected and dropped the whole role. The sandbox does not govern MCP writes.
+Codex 0.177.4 offers no per-role Nexus write restriction. A profile or
+thread configuration that removes a tool removes it from both the child and
+the parent (268-research-19). The choice between the approval policy and an
+advisory rule is Open Question 6.
+
+Use Codex hooks for checks on supported operations and bounded continuation
+when a required review or validation is missing. Each hook response must
+pass through a Codex adapter that emits only fields in Codex's schema, and
+it must be tested against the real hook parser. Under Codex 0.177.4 the
+shared routing guards failed open: their deny carried a `reason` key Codex
+rejects, and the command ran (268-research-20). Until an adapter passes that
+test, the sandbox is the only enforcement of repository writes in read-only and workspace-write
+parents. A full-access parent has only the repository commands that a
+command actually invokes, and a plain `git push` bypasses
+`git-push-develop.sh`. No guard covers a plain file edit in the primary
+checkout. Server-side enforcement was not tested.
+
+#### Idle delivery
+
+The first release presents mail at the next user prompt while the identity
+is live. After a lapse, such as one whose lease clock passes the token's
+expiry as a sleep would, it presents no mail until the lapse is recovered
+(268-research-22). Investigate a
+documented host notification or a separate Nexus-owned Codex App Server client
+if idle delivery is needed. A client must prove it can target the intended
+thread and distinguish a notification from user input before it starts any
+turn. Automatic turn starts require an explicit opt-in.
+[Codex App Server](https://learn.chatgpt.com/docs/app-server)
+
+## Alternatives Considered
+
+### Alternative 1: Keep the skills and MCP package
+
+**Description**: Keep the marketplace package as the preview ships it: skills
+and the MCP server, without hooks or native agent profiles.
+
+**Pros**:
+
+- Easy to distribute and useful where hooks are unavailable.
+
+**Cons**:
+
+- Context, mail and review still depend on explicit actions by the model or
+  user.
+
+**Reason for rejection**: The Problem Statement says that without hooks a user
+still has to ask Codex to check mail, restore project context and follow the
+review workflow. The design adds hooks for those tasks. The skills and MCP
+package stays a supported mode where hooks are unavailable (Trade-offs).
+
+### Alternative 2: Copy the Claude hook manifest and agent definitions
+
+**Description**: Copy the Claude hook manifest and agent definitions into the
+Codex package.
+
+**Pros**:
+
+- Shares files.
+
+**Cons**:
+
+- Confusing event contracts, dispatch semantics and trust.
+
+**Reason for rejection**: Share the underlying operations and keep adapters for
+the two hosts.
+
+### Alternative 3: Start with a separate App Server client
+
+**Description**: Build a Nexus-owned client for the Codex App Server that
+manages its own threads.
+
+**Pros**:
+
+- Provides control over threads managed by that client.
+
+**Cons**:
+
+- Adds a process and lifecycle to operate.
+
+**Reason for rejection**: Idle delivery is outside the first release, which
+presents mail only at the next user prompt. The draft names two routes to
+investigate if idle delivery is needed: a documented host notification, or a
+separate Nexus-owned App Server client (Idle delivery). Revisit then.
+
+### Alternative 4: Command hook instead of a native MCP hook
+
+**Description**: A command hook reads the identity and calls Nexus itself,
+in place of a native `UserPromptSubmit` MCP hook that calls the owning Nexus
+MCP server.
+
+**Pros**:
+
+- The Claude distribution already runs its drain as a script hook
+  (rdr-245-structured-asks-on-the-threads-board.md, its glossary entry for the
+  drain hook).
+
+**Cons**:
+
+- The command hook would need a credential or the identity passed to it. The
+  design needs neither: "No command hook or exported credential is needed for
+  this path" (Technical Design, Session context and mail).
+
+**Reason for rejection**: The MCP process derives the recipient from its held
+binding, so the native route needs no command hook and no exported credential
+(Technical Design, Session context and mail).
+
+### Briefly Rejected
+
+- No minor alternatives are recorded in the draft.
+
+## Trade-offs
+
+### Consequences
+
+- Mail is presented at the next user prompt while the identity is live. The
+  user does not have to ask Codex to check it (Gap 3; Idle delivery).
+- A thread that gets no user prompt does not receive mail. Idle wake and
+  broader role coverage are separate decisions (Idle delivery; Step 18).
+- Nexus identity, mail and policy logic is shared across hosts, and each
+  host's event payload and response format is translated in its own adapter
+  (Approach).
+- A hung engine still costs each prompt up to the hook timeout (Session
+  context and mail; Open Question 8).
+- Until an adapter passes its test, the sandbox is the only enforcement of
+  repository writes in read-only and workspace-write parents (Agents and
+  enforcement).
+- The skills and MCP package stays a supported mode where hooks are
+  unavailable (Alternative 1).
+
+### Risks and Mitigations
+
+- **Risk**: Repository guards fail open under Codex, so a child's edit, commit
+  or plain push can land.
+  **Mitigation**: Start the review pair from a read-only parent when writes
+  must be prohibited. Test each hook response through the Codex adapter
+  against the real hook parser (Agents and enforcement; 268-research-20).
+- **Risk**: A lapsed lease delivers no mail, and its notice appears only in a
+  log.
+  **Mitigation**: When the tool finds no usable token, return a fixed notice
+  that mail could not be checked, without a network call (Session context and
+  mail). This is proposed and not tested. Lapse recovery is open (Open
+  Questions).
+- **Risk**: An App Server restart binds a new address and leaves mail at the
+  old one.
+  **Mitigation**: None for mail already stranded. Rechecking the address after
+  a reconnect routes replies only (Session context and mail). Restart
+  continuity is Open Question 3, which cites RDR-253's lapse recovery path as a
+  precedent.
+- **Risk**: A Claude-only key in a generated role makes Codex drop the whole
+  role.
+  **Mitigation**: Emit only the role-file keys Codex accepts, and test that
+  each generated role loads (Agents and enforcement; 268-research-18).
+- **Risk**: The sandbox does not govern MCP writes, and Codex 0.177.4 has no
+  per-role Nexus write restriction.
+  **Mitigation**: None adopted. A profile or thread configuration removes a
+  tool from the parent as well as the child, and the approval policy is the
+  other route. The choice is Open Question 6 (Agents and enforcement;
+  268-research-19).
+- **Risk**: A fork inherits earlier hook output.
+  **Mitigation**: Keep message bodies out of automatic context. A fork resolves
+  its own identity (Session context and mail; 268-research-5).
+- **Risk**: The gateway retry could sleep past the hook timeout.
+  **Mitigation**: Run the engine read inside a data-token deadline set below
+  the hook timeout. This follows from `_refreshable_client.py` and was not run
+  (Session context and mail). The deadline value is Open Question 8.
+
+### Failure Modes
+
+- A lapsed lease makes every later prompt silent, and its notice goes only to
+  a log. The only recovery observed was an App Server restart, which binds a
+  new address and leaves the old mail at the old address (268-research-22).
+- A refused, hung or failing engine leaves the prompt usable and the mail
+  pending. A hang costs the whole budget. A 502 injected at the HTTP transport
+  outlived the hook by 14 seconds, because the spike set no deadline
+  (268-research-21).
+- A rebind after the fetch returns 409 with no mail, and expiry returns 401.
+  Each affected prompt saw four 401 responses (268-research-8, 268-research-10).
+  A resume on the engine's bind route, with the tenant credential and
+  synthetic process evidence, made each ended identity live again. Its
+  owner-only read and claim then reached the old mail (268-research-17).
+- A missing route returns 404 on the stock engine, and the prompt completes
+  without a notice (268-research-9). The route exists only in the disposable
+  build, so an older engine is assumed to lack it too (inferred, not read).
+- A hook whose definition is edited needs new trust before it runs
+  (268-research-2).
+- A never-ready MCP server has no tested behaviour. Cold starts delivered
+  within the budget with a stand-in for `nx-mcp`, and the real server's startup
+  was not measured (268-research-21). Step 2 measures it.
+- A synthetic tool call that ran five seconds hit the three-second hook timeout,
+  and the prompt continued without its output (268-research-4).
+- A send to an ended ephemeral identity returns success with no notice, and no
+  bounce reaches the sender (268-research-17).
+- A deny that carries a key Codex rejects lets the command run
+  (268-research-20).
+- A generated role with a Claude-only key is dropped whole, and the reason is
+  recorded only on App Server stderr (268-research-18).
+- A running channel kept the old sender code after the change. The research
+  calls for testing after reconnect (Investigation, Verified in the local
+  preview).
+
+## Implementation Plan
+
+### Minimum Viable Validation
+
+Phase 1 is the Minimum Viable Validation (MVV). It is done when a fresh thread
+in the normal Codex desktop entry point, with the trusted native
+`UserPromptSubmit` hook and the production owner-only read, shows a Claude
+peer's message on the next prompt with no manual inbox poll, and the thread
+replies through its own mailbox. Reviewers (Step 13), guards (Steps 12 and 17)
+and restart continuity (Steps 8 and 15) are outside it. Steps 3 and 5 depend
+on Open Questions 4 and 8.
+
+### Phase 1: Prompt hook and owner-only mailbox read (MVV)
+
+#### Step 1: Install and verify trust
+
+In a clean Codex profile and linked test worktree, install through the local
+marketplace, verify trust behavior, and record the desktop and CLI versions
+tested. Repeat the research probe through the normal desktop install and trust
+flow with the production owner-only read.
+
+#### Step 2: Cold start through the shipped launcher and the real nx-mcp
+
+Measure cold start through the shipped launcher with the real `nx-mcp` server,
+on a loaded machine and against a remote engine. The research used a copy of
+the launcher with its version check changed and a stand-in for `nx-mcp`
+(268-research-21). The shipped launcher refuses this branch's runtime at its
+version floor (`scripts/codex/codex_session.py:33-34`), and the floor is
+tracked as nexus-ehyt4. The result feeds Open Questions 5 and 8.
+
+#### Step 3: Owner-only engine read
+
+Implement the dedicated owner-only engine read as specified under Session
+context and mail in Technical Design. This step depends on Open Question 4:
+the cursor, dedupe and age-out rules decide how the read moves past references
+already seen.
+
+#### Step 4: Production mailbox read tool and native UserPromptSubmit hook
+
+Add the argument-free `mailbox_peek` tool to the production Nexus MCP server,
+and bundle the native `UserPromptSubmit` MCP hook that calls it, declared in
+the portable manifest. The tool returns a bounded MCP text result with fixed,
+attributed notices and message references, and keeps message bodies out of
+automatic context. This step depends on Step 3.
+
+#### Step 5: Deadline below the hook timeout
+
+Run the engine read under a data-token deadline set below the hook timeout, so
+a hung engine does not hold the prompt past the budget. This step depends on
+Open Question 8, which sets the timeout value and decides whether a breaker is
+added.
+
+#### Step 6: No-token notice
+
+When the tool finds no usable token, return the fixed notice that mail could
+not be checked, without a network call. The fixed notice needs no decision. A
+common notice across the other failure paths depends on Open Question 9.
+
+### Phase 2: Session hooks, generated profiles and enforcement
+
+#### Step 7: Session and continuation hooks
+
+Register the trusted `SessionStart` and compaction handlers, and the bounded
+continuation hook for a missing required review. Scope their state to the
+current thread and binding generation, and resolve a fork's identity on its
+own. Test each handler through the real hook parser, and check that context
+loads on a new, resumed and compacted thread. The fixture registered no
+`SessionStart` or compaction handler (`evidence/rdr-268/continuity.md:86`), so
+the `compact` source and the identity a desktop thread supplies are unverified
+(API Verification; Open Question 2).
+
+#### Step 8: Address recheck after reconnect
+
+Recheck the address after a reconnect, so replies route to the active mailbox.
+This does not recover mail left at the old address. This step depends on Open
+Question 3 and is deferred until that question is decided.
+
+#### Step 9: Generate project-scoped profiles
+
+Generate the project-scoped Codex agent profiles from the shared role sources.
+Emit only role-file keys Codex accepts, rewrite Claude-form tool names and
+protocol steps that a restricted reviewer cannot run, and test that each
+generated role loads (268-research-18). Step 10 depends on this step.
+
+#### Step 10: The two named review agents
+
+Add the code review expert and the substantive critic as the two named agents.
+Each gets a brief with the active task, the exact worktree, the revision, the
+acceptance condition, the expected verdict and a pinned digest of any
+uncommitted input, and no forked conversation history. Each child checks its
+target before review. The parent collects both verdicts by child ID and waits
+for any missing handback. This step depends on Step 9.
+
+#### Step 11: Codex hook-response adapter
+
+Build the adapter that emits only fields in Codex's hook response schema, and
+test each response through the real hook parser. The guards that run through
+the adapter are checked in Step 17.
+
+#### Step 12: MCP-write restriction for reviewers
+
+Restrict the reviewers' Nexus writes by the route Open Question 6 chooses.
+Codex 0.177.4 offers no per-role restriction (268-research-19), so the choice
+is between the approval policy, which also applies to the parent, and an
+advisory rule. This step depends on Open Question 6 and is deferred until that
+question is decided.
+
+### Phase 3: Desktop acceptance and failure checks
+
+#### Step 13: End-to-end workflow in the desktop entry point
+
+Run one end-to-end workflow in the normal Codex desktop entry point. The
+peer-message part is the MVV: a new thread loads project context, receives a
+Claude peer's message on the next prompt, replies through its own mailbox, and
+shows both current hosts' sender labels, with no manual inbox poll. Parent
+mode: workspace-write, with the approval policy recorded for the run.
+268-research-19 shows that the approval policy, not the sandbox, decided
+whether MCP writes landed.
+
+The reviewer part is deferred until Open Question 6 is decided. A parent
+dispatches the code review expert and the substantive critic on the same
+revision and records both verdicts. Parent mode: read-only, which
+268-research-12 showed stops the reviewers' writes under a read-only parent.
+
+#### Step 14: MCP reload with unchanged configuration (must pass)
+
+Reload the Codex MCP server with an unchanged configuration while the identity
+is live, then send a peer message. Delivery must continue. Research-22 found
+that a reload with an unchanged configuration did not restart the MCP process
+or recover a lapsed identity, so this check covers only the live case. Parent
+mode: workspace-write, the mode of the Phase 1 thread. The sandbox does not
+gate the MCP identity for reads (268-research-19).
+
+#### Step 15: App Server restart (documented behaviour, deferred)
+
+Restart the App Server and assert the documented behaviour: the resumed thread
+gets a new address, and mail left at the old address is not delivered to it
+(268-research-15, -22). A pass records the stranding and does not fix it. This
+step depends on Open Question 3 and is deferred until that question is
+decided. Parent mode: workspace-write, as in Step 14.
+
+#### Step 16: Resume, compaction and fork checks
+
+Repeat the prompt check after resume and after compaction. A second thread and
+a fork must be denied fresh access through the owner-only read. A stale or
+revoked binding must yield no data, including when superseded before the final
+authorization check. An interrupted or repeated prompt must leave unread mail
+recoverable (268-research-14). Parent mode: read-only. 268-research-19 showed
+that a child under a read-only parent reached its own Nexus identity, so reads
+need no write mode.
+
+#### Step 17: Failure checks
+
+Test unavailable Nexus, cold start (the Step 2 result), an untrusted or
+modified hook (268-research-2), a lapsed lease (268-research-22), a timeout
+at the value Open Question 8 sets, a never-ready MCP server, a dropped role
+(268-research-18), and a rejected write against the primary checkout. Record
+hook latency. The timeout check depends on Open Question 8. The rejected-write
+check and the guards through the adapter are deferred until Open Question 6 is
+decided. Parent mode for the rejected write: read-only or workspace-write,
+never full access. Under full access a child's edit, commit and plain push
+landed. Under the other two modes only the sandbox stopped the writes
+(268-research-20).
+
+#### Step 18: Disable hooks and check the Claude distribution
+
+Verify that disabling the hooks leaves the existing skills and explicit MCP
+workflow usable, and that the Claude distribution continues to load its
+existing hooks. Record which guardrails are enforced and which are advisory on
+each tested surface. Broader role coverage and idle wake are separate
+decisions.
+
+## Open Questions
+
+- How does a lapsed lease recover, and how is the user told? A lease lapses
+  when its own clock passes its token's expiry, as a sleep would, under either
+  credential, and under a data credential on any expiry (268-research-22).
+  Delivery then goes silent, and the only notice is a log line
+  (`TOKEN_LAPSED_NOTICE` in `src/nexus/mcp/identity_lease.py`). A reload with an
+  unchanged configuration did not recover it. The only recovery observed was an
+  App Server restart, which binds a new address and strands the old mail.
+  RDR-253 has a lapse recovery path that this draft cites as a precedent and
+  does not adopt: a `startup` that names a seat whose holder is lapsed and still
+  running starts an ephemeral identity; a `clear` or `fork` revives a lapsed
+  seat in its own process; and after an expired token, a SessionStart bind
+  writes a fresh token into the file (rdr-253-session-identity.md, the startup
+  table and "Renewal, refresh, lapse and sleep"). Undecided: whether the Codex
+  hook or the MCP server may call `start` or `bind`, and whether the user is
+  told (Open Question 9). Step 17's lapsed-lease check depends on this
+  question.
+- Can users discover and trust the generated hook in the normal desktop UI?
+  The desktop-bundled binary and portable package were exercised in
+  disposable App Server profiles. Set the supported version floor after
+  the normal UI and CLI paths pass. The identity source a desktop thread
+  supplies is also open: `CODEX_THREAD_ID` was absent in the tested launcher
+  (268-research-3), and Step 7 depends on the answer.
+- How should a long-lived Codex thread keep its mail across an App Server
+  restart? After a clean exit and resume, the thread got a new ephemeral
+  address and its client claimed nothing from the old one
+  (268-research-15). RDR-253 provides named seats, a long-lived identity that
+  many sessions occupy in turn, and a seat's mailbox holds mail until the seat
+  binds (rdr-253-session-identity.md, the glossary). Its limit of five seats per
+  creating identity applies to seats created directly with the data credential.
+  A seat promoted from an ephemeral identity is not counted, and the tenant
+  credential has no limit. The options the draft has not decided are binding or
+  promoting a seat per thread, rebinding the old identity, and forwarding
+  pending mail to the successor. A resume on the engine's bind route with the
+  tenant credential reached the old mail (268-research-17). The client path, a
+  seat and forwarding have not run through the harness. A send to an ended
+  ephemeral address returned success with no notice (268-research-17). The
+  lapse recovery path cited in Open Question 1 is a precedent for these
+  options, and a restart is the only lapse recovery observed so far
+  (268-research-22). Step 8's address recheck routes replies only and does not
+  recover mail. Steps 8 and 15 depend on this question and are deferred until it
+  is decided.
+- How does a pending reference leave the owner-only read window: by a cursor
+  or offset, with per-thread dedupe, and with what age-out? The spike's read
+  returns the oldest eight with no cursor, although the underlying read accepts
+  one. A message seen but not acknowledged keeps its slot, and a claimed one
+  does too (268-research-16). RDR-208 describes the drain this read replaces: a
+  drain hook that "claims, acks and renders at each prompt"
+  (rdr-208-session-id-mail-addressing.md, Background). Its `rd` returns claimed
+  rows as well as unclaimed ones, oldest first (lines 110-113), and a refused
+  ack or a row still claimed under lease keeps the drain's record for the next
+  prompt (lines 271-276). RDR-245 gives the drain hook the same job: it "claims
+  a session's mail and renders each body"
+  (rdr-245-structured-asks-on-the-threads-board.md, its glossary entry for the
+  drain hook). The options are a cursor that moves past seen references, a claim
+  and acknowledgment, and the peek-only design the draft has now. Step 3 depends
+  on this question.
+- What latency is acceptable against the supported engine deployments?
+  On loopback a successful warm read took 7 to 40 ms. A cold hook ran 0.6
+  to 2.2 seconds by its own duration. The fixture's three-second timer starts at
+  `hook/started`, and the stand-in for the shipped launcher left about one
+  second of it (268-research-21). Step 2 measures the released launcher on
+  a loaded machine and against a remote engine before choosing a budget.
+- Can the desktop workflow hand a review from a writable implementation
+  session to a read-only parent with full generated reviewer profiles, and by
+  what route are the reviewers' MCP writes restricted? Full profiles load
+  (268-research-18). Codex 0.177.4 has no per-role Nexus write restriction: the
+  role file's `disabled_tools` is ignored, and a profile or thread configuration
+  removes a tool from the parent as well as the child (268-research-19). The
+  route is open between the approval policy, which decided whether the
+  reviewers' MCP writes landed (268-research-19), and an advisory rule in the
+  reviewer brief. Whether the approval policy also applies to the parent is
+  (inferred, not read). Live verdicts, the desktop UI, the guards through the
+  Codex adapter, and a layout that lets a workspace-write child commit in its
+  own worktree are also open (268-research-20). Steps 12, 13 (the reviewer
+  part) and 17 (the rejected write) depend on this question and are deferred
+  until it is decided.
+- Closed: which step is the Minimum Viable Validation? Phase 1 (Steps 1 to 6),
+  as stated under Minimum Viable Validation.
+- What timeout does the prompt hook get, and does it need a breaker? The three
+  seconds is the research fixture's configured hook timeout
+  (`evidence/rdr-268/run.py:409`; `evidence/rdr-268/outage.md:32`), not a Codex
+  limit. A hung engine costs every prompt the full budget, and the design has no
+  breaker or backoff. A 502 injected at the HTTP transport outlived the hook by
+  14 seconds because the spike set no deadline (268-research-21). The choices
+  include a value taken from Step 2's measurement, the fixture's value, and a
+  breaker or backoff after repeated failures. Steps 5 and 17 depend on this
+  question.
+- Which common notice, order and capability check apply to the paths that now
+  deliver nothing silently: an untrusted or modified hook, a missing route, a
+  lapsed lease, a timeout, a never-ready server and a dropped role (Failure
+  Modes)? The options are one "mail could not be checked" notice for all of
+  them, trying the engine before a notice, and a capability probe before the
+  first read. RDR-253 has a precedent for the probe: `/version` carries
+  `identity_self_seat_supported: true` on an engine that admits the data
+  credential's self-service calls, and a client detects an older engine from a
+  refusal's wording (rdr-253-session-identity.md, the data-credential
+  paragraph). The route exists only in the disposable build (268-research-7), so
+  the engine and client release order is undecided too. Step 6's common notice
+  and the failure rows depend on this question.
+- Which alternatives need a recorded comparison? The Alternatives section does
+  not compare peek-only with claim and acknowledgment (Open Question 4), or a
+  seat per thread with an ephemeral identity per thread (Open Question 3). Add
+  each one when its question is decided.
+
+## Test Plan
+
+- **Scenario**: Clean Codex profile and linked test worktree, install through
+  the local marketplace, and check trust. **Verify**: The trust behavior is
+  recorded, with the desktop and CLI versions tested (Step 1).
+- **Scenario**: Cold start through the shipped launcher and the real `nx-mcp`.
+  **Verify**: First-prompt latency is recorded on a loaded machine and against a
+  remote engine (Step 2).
+- **Scenario**: New thread in the desktop entry point, with a Claude peer
+  sending a message, and no manual poll. **Verify**: The thread loads project
+  context, receives the message on the next prompt, and replies through its own
+  mailbox. This is the MVV (Steps 3, 4 and 13).
+- **Scenario**: Session and continuation hooks. **Verify**: The context loads on
+  a new, resumed and compacted thread, the state is scoped to the thread and
+  generation, and each handler passes the real hook parser (Step 7).
+- **Scenario**: Each generated role loads. **Verify**: Every generated profile
+  loads, with no Claude-only key that makes Codex drop it (Step 9).
+- **Scenario**: Two independent reviewers on one revision. **Verify**: Both are
+  dispatched, both verdicts are recorded, and no manual inbox poll is used. The
+  parent is read-only. Deferred until Open Question 6 (Steps 10 and 13).
+- **Scenario**: Sender labels from both current hosts. **Verify**: Both labels
+  are correct, and a mismatched sender still warns (Steps 4 and 13).
+- **Scenario**: A second thread and a fork. **Verify**: Both are denied fresh
+  access through the owner-only read (Step 16).
+- **Scenario**: A stale or revoked binding, including one superseded before the
+  final authorization check. **Verify**: No data is returned (Step 16).
+- **Scenario**: An interrupted or repeated prompt. **Verify**: Unread mail stays
+  recoverable (Step 16).
+- **Scenario**: MCP reload with an unchanged configuration, while the identity
+  is live. **Verify**: Delivery continues. This check must pass (Step 14).
+- **Scenario**: App Server restart. **Verify**: The resumed thread has a new
+  address, and mail left at the old address is not delivered to it. Deferred
+  until Open Question 3 (Step 15).
+- **Scenario**: Resume and compaction. **Verify**: The prompt check passes after
+  each event (Step 16).
+- **Scenario**: Per-role MCP write restriction. **Verify**: A reviewer child's
+  Nexus write is refused by the route Open Question 6 chooses, and the parent's
+  write is checked under the same route. Deferred until Open Question 6 (Step 12).
+- **Scenario**: Unavailable Nexus, cold startup, an untrusted or modified hook,
+  a lapsed lease, a timeout, a never-ready MCP server, and a dropped role.
+  **Verify**: The prompt stays usable, the mail stays pending, and hook latency
+  and timeout behavior are recorded. The timeout value depends on Open Question
+  8 (Step 17).
+- **Scenario**: A rejected write against the primary checkout, in a read-only or
+  workspace-write parent. **Verify**: The sandbox refuses the write. Guard
+  behaviour through the Codex adapter is deferred until Open Question 6 (Step 17).
+- **Scenario**: Hooks disabled. **Verify**: The skills and explicit MCP workflow
+  remain usable, the Claude distribution still loads its hooks, and enforced and
+  advisory guardrails are recorded for each tested surface (Step 18).
+
+## Validation
+
+### Testing Strategy
+
+The loopback research covered the engine failure classes, cold start and expiry
+(268-research-21 and -22). Still to run: cold start through the released
+launcher on a loaded machine and against a remote engine, a 503 and the shared
+gateway hold, a real sleep, a managed credential through the desktop reconnect
+path, and the guards through the packaged plugin hook with the Codex adapter.
+The done condition for the first release is the Minimum Viable Validation
+(Phase 1).
+
+### Performance Expectations
+
+The fixture's hook timeout is three seconds (`evidence/rdr-268/run.py:409`);
+the shipped value is Open Question 8. The loopback latency
+figures and the open latency budget are under Open Questions. The draft sets
+no throughput target.
+
+## Finalization Gate
+
+> Complete each item with a written response before marking this RDR as
+> **Accepted**. Written responses prevent rubber-stamping and produce a review
+> record.
+
+### Contradiction Check
+
+Tension: the Proposed Solution relies on the engine's expiry and recovery paths
+(Session context and mail). The
+research saw recovery under the tenant credential at the next scheduled refresh,
+and a lapse under a data credential with no recovery observed (268-research-22).
+The draft does not say what a data-credential lapse does. See Open Question 1.
+
+### Assumption Verification
+
+The draft has no Critical Assumptions section, so no assumption is marked
+Verified or Unverified. The points the draft leaves unverified are open and
+listed under Open Questions: lapse recovery, restart continuity, the read
+window, the latency budget, discovery of the hook in the desktop UI, and live
+reviewer verdicts. Status: open.
+
+#### API Verification
+
+| API Call | Library | Verification |
+| --- | --- | --- |
+| `UserPromptSubmit` MCP hook declared in the portable manifest | Codex 0.177.4 | Spike (268-research-2, 268-research-6) |
+| Argument-free `mailbox_peek` tool on the Nexus MCP server | Nexus MCP server | Spike (268-research-9) |
+| Dedicated owner-only engine read | Nexus engine (disposable build) | Spike (268-research-7, 268-research-8) |
+| `SessionStart`, including source `compact` | Codex 0.177.4 hooks | Unverified. The fixture registered no `SessionStart` handler (`evidence/rdr-268/continuity.md:86`). The `compact` source value is (inferred, not read). Step 7 |
+| Thread identity from `CODEX_THREAD_ID` on a desktop thread | Codex 0.177.4 launcher | Unverified on desktop. Absent in the tested launcher (268-research-3), which then uses `uuid4` (`scripts/codex/codex_session.py:43-44`). Open Question 2 |
+| Continuation hook for a missing required review | Codex 0.177.4 hooks | Unverified. No research record. Step 7 |
+| `disabled_tools` in a role file | Codex 0.177.4 | Spike (268-research-19): ignored in the role file; effective in the profile or thread configuration |
+| Hook response with a `reason` key | Codex 0.177.4 | Spike (268-research-20): rejected by Codex |
+| Custom agent profiles from project configuration | Codex 0.177.4 | Spike (268-research-11) |
+
+### Scope Verification
+
+Phase 1 (Steps 1 to 6) is the Minimum Viable Validation, and its scope is the
+prompt-time mail path only. Reviewers, guards and restart continuity are
+outside it (Minimum Viable Validation; Open Question 7, closed).
+
+### Cross-Cutting Concerns
+
+- **Versioning**: The tested build is Codex 0.177.4 (268-research-2). The
+  version floor is set after the normal desktop UI and CLI paths pass (Open
+  Questions).
+- **Build tool compatibility**: Not addressed in the draft.
+- **Licensing**: Not addressed in the draft.
+- **Deployment model**: The package installs through the local marketplace and
+  the local MCP launcher (Step 1; Relationship to Prior RDRs). The owner-only
+  read route exists only in the disposable engine build (268-research-7), and
+  the stock engine returns 404 for it (268-research-9). The engine and client
+release order is Open Question 9.
+- **IDE compatibility**: The desktop-bundled binary and the portable package
+  were exercised in disposable App Server profiles. Discovery of the hook in the
+  normal desktop UI is open (Open Questions).
+- **Incremental adoption**: The skills and MCP package remain usable with hooks
+  disabled (Step 18; Alternative 1).
+- **Secret/credential lifecycle**: The prompt path exports no credential and
+  runs no command hook (Session context and mail). The engine checks a tenant
+  credential and a data credential, and tokens expire (268-research-17,
+  268-research-22). Lapse recovery is open (Open Questions). Generation, storage
+  and rotation are not addressed in the draft.
+- **Memory management**: Not addressed in the draft, beyond keeping message
+  bodies out of automatic context (Session context and mail).
+
+### Proportionality
+
+The draft has 22 Key Discoveries entries, several of them long. No
+entry was trimmed when the draft was restructured for the gate. Trimming is a
+later decision. The template sections this draft does not use are
+omitted: Dependency Source Verification, Critical Assumptions, Existing
+Infrastructure Audit, Decision Rationale, Prerequisites, Day 2 Operations and
+New Dependencies.
+
+## References
+
+- [Packaging test](../../tests/test_codex_distribution.py) and
+  [Codex launcher](../../scripts/codex/codex_session.py)
+- [Plugin packaging](https://developers.openai.com/plugins/build/plugins),
+  [Hooks](https://learn.chatgpt.com/docs/hooks),
+  [Subagents](https://learn.chatgpt.com/docs/agent-configuration/subagents),
+  [Codex App Server](https://learn.chatgpt.com/docs/app-server)
+- Evidence: `evidence/rdr-268/prompt-hook-research.md`,
+  `evidence/rdr-268/engine-mailbox-read.md`,
+  `evidence/rdr-268/combined-hook-engine.md`,
+  `evidence/rdr-268/native-reviewers.md`, `evidence/rdr-268/continuity.md`,
+  `evidence/rdr-268/reviewer-profiles.md`, `evidence/rdr-268/outage.md`
+- Nexus memory project `nexus_rdr`, records 268 and 268-research-1 to
+  268-research-22; catalog note `research-rdr-268-codex-integration`.
+
+## Revision History
+
+| Date | Change |
+| --- | --- |
+| 2026-12-13 | Initial draft covering local Codex hooks, native agents, and prompt-time mail. |
+| 2026-12-13 | Recorded the prompt-hook scope, portable packaging, trust, reconnect, compaction and timeout research. |
+| 2026-12-13 | Recorded the engine owner check, stale tokens, binding changes after fetch and the point at which the engine authorizes a response. |
+| 2026-12-13 | Connected the packaged prompt hook to the experimental read and recorded route recovery, rebind, expiry and retry behavior. |
+| 2026-12-13 | Recorded native reviewer dispatch, the parent permission comparison and the independent review of the fixture. |
+| 2026-12-13 | Recorded session continuity, mail left at the old address after a restart, the crash case, sends to an ended address, rebinding, interrupted prompts and the read window. |
+| 2026-12-13 | Recorded full generated reviewer profiles, MCP authority, repository guards failing open, cold start, engine faults, retries and token lapse, and revised the design sections to match. |
+| 2026-12-13 | Restructured into the RDR template for the gate; no change in findings or decisions. |
+| 2026-12-14 | Gate round 2 — PASSED (0 Critical, 6 Significant, 0 ship-blocker(s)); blob `c8ba36e6f9a1`; critique `nexus_rdr/268-gate-critique-2026-12-14-r2`. |
