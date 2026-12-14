@@ -234,6 +234,7 @@ def _nx_upgrade(world: _World, monkeypatch, *args: str, engine: str = "converged
             "_converge_plugins", "_refresh_generated_agents", "_migrate_repos_json_to_catalog",
             "_emit_name_vs_embed_dim_advisory", "_refresh_all_git_hooks", "_install_beads_prime_best_effort",
             "_cycle_supervised_daemons_to_current",
+            "_wait_for_engine_data_moves",  # nexus-880-upgrade-floor-wait: its own tests; here it would resolve an endpoint
         ):
             stack.enter_context(patch.object(up, name))
         result = CliRunner().invoke(main, ["upgrade", *args])
