@@ -184,6 +184,19 @@ def test_a_failed_check_after_the_write_restores_the_file(tmp_path: Path, monkey
     assert (home / "config.toml").read_bytes() == before
 
 
+def test_a_failed_check_keeps_the_backup_it_restores_from_even_when_older_backups_sort_after_it(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A clock that stepped back makes the new backup sort lowest; pruning before the check would delete the copy the
+    restore needs."""
+    home = make_home(tmp_path)
+    before = (home / "config.toml").read_bytes()
+    for n in range(servers.MAX_BACKUPS):
+        (home / f"config.toml.nexus-backup-2099010{n + 1}T000000Z").write_text("old\n", encoding="utf-8")
+    monkeypatch.setattr(servers, "render_block", lambda entries: servers.BEGIN + "\n[mcp_servers.nexus\n" + servers.END + "\n")
+    with pytest.raises(servers.CodexConfigError, match="restored"):
+        sync(home)
+    assert (home / "config.toml").read_bytes() == before
+
+
 def test_dry_run_writes_nothing(tmp_path: Path) -> None:
     home = make_home(tmp_path)
     before = (home / "config.toml").read_bytes()

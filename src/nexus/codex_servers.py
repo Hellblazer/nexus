@@ -236,7 +236,6 @@ def sync_servers(home: Path | None = None, *, which: Which | None = None, dry_ru
         backup = config.with_name(f"{config.name}.nexus-backup-{stamp}" + (f"-{max(taken) + 1}" if taken else ""))
         shutil.copy2(config, backup)
     _write(config, updated)
-    _prune_backups(config)
     try:
         written = tomllib.loads(_read(config))
         if missing := set(names) - set(written.get("mcp_servers", {})):
@@ -247,6 +246,7 @@ def sync_servers(home: Path | None = None, *, which: Which | None = None, dry_ru
         else:
             config.unlink(missing_ok=True)
         raise CodexConfigError(f"the written {config} failed its check ({exc}); the original was restored") from exc
+    _prune_backups(config)  # after the check: a failed one restores from the new backup
     return SyncResult("removed" if remove else "written", config, backup, names, notes)
 
 
