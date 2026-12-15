@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import subprocess
+import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
@@ -26,10 +27,11 @@ RELEASE_PREFIX = "release/"
 RELEASE_BASE = "main"
 #: Run statuses that hold a runner or wait for one (GitHub Actions ``status``; ``completed`` is the only other).
 IN_FLIGHT = frozenset({"queued", "in_progress", "waiting", "requested", "pending"})
-#: Seconds one ``gh`` call may take; the push script bounds the whole check at 20 s.
-GH_TIMEOUT_S = 6.0
+#: Seconds the whole probe may take, across its ``gh`` calls. The push script bounds all of ``nx ci check-hold`` at 20 s and
+#: the red-hold read runs first, so the report never spends the hold's budget.
+DEADLINE_S = 5.0
 
-Gh = Callable[[list[str]], str]
+Gh = Callable[[list[str], float], str]
 
 
 class ProbeError(Exception):
@@ -61,24 +63,28 @@ def evaluate(prs: Sequence[Mapping[str, Any]], runs_by_sha: Mapping[str, Sequenc
             continue
         for run in runs_by_sha.get(str(pr.get("headRefOid") or ""), ()):
             status = str(run.get("status") or "")
-            if status in IN_FLIGHT:
+            if status not in IN_FLIGHT:
+                continue
+            try:   # a malformed row is skipped, so it never costs the other rows their report
                 found.append(Running(int(pr["number"]), str(pr["headRefName"]), int(run["id"]), str(run.get("name") or "?"),
                                      status, str(run.get("html_url") or "")))
+            except (KeyError, TypeError, ValueError):
+                continue
     return found
 
 
 def report_lines(running: Sequence[Running]) -> list[str]:
     """One :data:`REPORT` line per run."""
-    return [f"{REPORT} release-pr-ci {r.run_id} PR #{r.pr} ({r.branch}) has CI run {r.workflow} {r.status} ({r.url}); this push "
-            "takes runners from it. Report mode, owner release: the push goes on; when you can, hold develop pushes until that "
-            "run finishes." for r in running]
+    return [f"{REPORT} release-pr-ci {r.run_id} PR #{r.pr} ({r.branch}) has CI run {r.workflow} {r.status} ({r.url}); develop "
+            "pushes take runners from it. Report mode, owner release: this push goes on; hold your next develop push until "
+            f"`gh run watch {r.run_id}` ends." for r in running]
 
 
-def _gh(args: list[str]) -> str:
+def _gh(args: list[str], timeout: float) -> str:
     from nexus.bounded_subprocess import run_bounded  # noqa: PLC0415 -- deferred: CLI startup cost
 
     try:
-        return run_bounded(["gh", *args], timeout=GH_TIMEOUT_S, check=True, stdin=subprocess.DEVNULL).stdout
+        return run_bounded(["gh", *args], timeout=timeout, check=True, stdin=subprocess.DEVNULL).stdout
     except subprocess.CalledProcessError as exc:
         seen = (str(exc.stderr or exc.stdout or "").strip().splitlines() or [f"exit {exc.returncode}"])[-1]
         raise ProbeError(f"gh {args[0]} {args[1] if len(args) > 1 else ''} failed: {seen[:200]}") from exc
@@ -96,15 +102,24 @@ def _json_list(text: str, what: str) -> list[Mapping[str, Any]]:
     return got
 
 
-def probe(gh: Gh = _gh) -> list[Running]:
-    """The in-flight runs of the open release PRs into main, read through *gh*. Raises :class:`ProbeError`."""
-    prs = _json_list(gh(["pr", "list", "--base", RELEASE_BASE, "--state", "open", "--limit", "50",
-                         "--json", "number,headRefName,headRefOid,baseRefName"]), "gh pr list")
+def probe(gh: Gh = _gh, deadline_s: float = DEADLINE_S, clock: Callable[[], float] = time.monotonic) -> list[Running]:
+    """The in-flight runs of the open release PRs into main, read through *gh* within *deadline_s* in all. Raises
+    :class:`ProbeError`."""
+    end = clock() + deadline_s
+
+    def call(args: list[str]) -> str:
+        left = end - clock()
+        if left <= 0:
+            raise ProbeError(f"the probe ran past its {deadline_s:g}s deadline")
+        return gh(args, left)
+
+    prs = _json_list(call(["pr", "list", "--base", RELEASE_BASE, "--state", "open", "--limit", "50",
+                           "--json", "number,headRefName,headRefOid,baseRefName"]), "gh pr list")
     runs_by_sha: dict[str, list[Mapping[str, Any]]] = {}
     for pr in prs:
         sha = str(pr.get("headRefOid") or "")
         if not _is_release_pr(pr) or not sha or sha in runs_by_sha:
             continue
-        runs_by_sha[sha] = _json_list(gh(["api", f"repos/{{owner}}/{{repo}}/actions/runs?head_sha={sha}&event=pull_request&per_page=50",
+        runs_by_sha[sha] = _json_list(call(["api", f"repos/{{owner}}/{{repo}}/actions/runs?head_sha={sha}&event=pull_request&per_page=50",
                                           "--jq", "[.workflow_runs[] | {id, name, status, html_url}]"]), "gh api actions/runs")
     return evaluate(prs, runs_by_sha)

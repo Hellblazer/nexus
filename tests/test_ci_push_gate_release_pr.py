@@ -9,12 +9,13 @@ on. A probe that fails is one ``PUSH_GATE_UNCHECKED`` line on standard error and
 from __future__ import annotations
 
 import json
+import subprocess
 from typing import Any
 
 import pytest
 from click.testing import CliRunner
 
-from nexus import ci_push_gate, ci_release_pr
+from nexus import bounded_subprocess, ci_push_gate, ci_release_pr
 from nexus.commands import ci_cmd
 
 SHA = "70c73ebde88fdccd4c1f60ed4a5087e52b54d3c2"
@@ -74,7 +75,8 @@ class _Gh:
     def __init__(self, prs: list[dict[str, Any]], runs: dict[str, list[dict[str, Any]]], fail: str | None = None) -> None:
         self.prs, self.runs, self.fail, self.calls = prs, runs, fail, []
 
-    def __call__(self, args: list[str]) -> str:
+    def __call__(self, args: list[str], timeout: float) -> str:
+        assert 0 < timeout <= ci_release_pr.DEADLINE_S
         self.calls.append(args)
         if self.fail and self.fail in args:
             raise ci_release_pr.ProbeError(f"gh failed on {self.fail}")
@@ -91,6 +93,39 @@ def test_the_probe_asks_runs_only_for_release_prs_into_main() -> None:
     assert gh.calls[0][:2] == ["pr", "list"] and "--base" in gh.calls[0] and "main" in gh.calls[0]
     assert [a for c in gh.calls[1:] for a in c if "head_sha=" in a] == [next(a for a in gh.calls[1] if "head_sha=" in a)]
     assert all(OTHER not in a for c in gh.calls for a in c)
+    assert "event=pull_request" in next(a for a in gh.calls[1] if "head_sha=" in a)
+
+
+def test_two_release_prs_on_one_head_cost_one_runs_call() -> None:
+    gh = _Gh([_pr(1, "release/v1", SHA), _pr(2, "release/v1-pin", SHA)], {SHA: []})
+    ci_release_pr.probe(gh)
+    assert len(gh.calls) == 2
+
+
+def test_the_probe_stops_at_its_overall_deadline() -> None:
+    """Review r1 S1: the probe's gh calls share one deadline, so a slow gh cannot spend the push script's 20 s bound."""
+    now = [0.0]
+
+    def slow(args: list[str], timeout: float) -> str:
+        now[0] += 4.0
+        return json.dumps([_pr(1, "release/v1", SHA), _pr(2, "release/v2", OTHER)]) if args[0] == "pr" else "[]"
+    with pytest.raises(ci_release_pr.ProbeError, match="deadline"):
+        ci_release_pr.probe(slow, deadline_s=5.0, clock=lambda: now[0])
+
+
+def test_a_malformed_run_row_is_skipped_and_the_others_are_reported() -> None:
+    found = ci_release_pr.evaluate([_pr(1, "release/v1", SHA)], {SHA: [{"id": "x", "status": "queued"}, _run(5, "CI", "queued")]})
+    assert [r.run_id for r in found] == [5]
+
+
+def test_the_real_gh_wrapper_turns_each_failure_into_a_probe_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    for exc in (FileNotFoundError("gh"), subprocess.CalledProcessError(4, ["gh"], "", "gh auth login"),
+                subprocess.TimeoutExpired(["gh"], 1.0)):
+        def raiser(*_a: Any, _exc: Exception = exc, **_k: Any) -> Any:
+            raise _exc
+        monkeypatch.setattr(bounded_subprocess, "run_bounded", raiser)
+        with pytest.raises(ci_release_pr.ProbeError):
+            ci_release_pr.probe()
 
 
 def test_a_gh_failure_is_a_probe_error() -> None:
@@ -100,7 +135,7 @@ def test_a_gh_failure_is_a_probe_error() -> None:
 
 def test_gh_output_that_is_not_the_expected_json_is_a_probe_error() -> None:
     with pytest.raises(ci_release_pr.ProbeError):
-        ci_release_pr.probe(lambda args: "not json")
+        ci_release_pr.probe(lambda args, timeout: "not json")
 
 
 # ── nx ci check-hold --release-pr-ci ────────────────────────────────────────────────────────────
@@ -140,6 +175,23 @@ def test_a_failed_probe_warns_on_stderr_and_the_push_goes_on(monkeypatch: pytest
     assert res.exit_code == 0, res.output
     assert "PUSH_HOLD_REPORT" not in res.stdout
     assert any(ln.startswith("PUSH_GATE_UNCHECKED release-pr-ci") and "not logged in" in ln for ln in res.stderr.splitlines()), res.stderr
+
+
+@pytest.mark.parametrize("exc", [KeyError("number"), ValueError("bad id"), RuntimeError("anything")])
+def test_any_probe_exception_warns_and_the_push_goes_on(monkeypatch: pytest.MonkeyPatch, exc: Exception) -> None:
+    def fail(*_a: Any, **_k: Any) -> Any:
+        raise exc
+    res = _invoke(monkeypatch, "--release-pr-ci", probe=fail)
+    assert res.exit_code == 0, res.output
+    assert res.stderr.startswith("PUSH_GATE_UNCHECKED release-pr-ci"), res.stderr
+
+
+def test_the_red_is_read_before_the_probe_runs(monkeypatch: pytest.MonkeyPatch) -> None:
+    order: list[str] = []
+    monkeypatch.setattr(ci_push_gate, "check", lambda *a, **k: order.append("red") or ci_push_gate.Verdict(detail="no open red"))
+    res = _invoke(monkeypatch, "--release-pr-ci", probe=lambda *a, **k: order.append("probe") or [])
+    assert res.exit_code == 0, res.output
+    assert order == ["red", "probe"]
 
 
 def test_the_report_is_printed_even_when_a_red_refuses_the_push(monkeypatch: pytest.MonkeyPatch) -> None:

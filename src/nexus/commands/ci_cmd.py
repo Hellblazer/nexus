@@ -528,8 +528,6 @@ def ci_check_hold_cmd(base: str | None, remote: str, branch: str | None, tips: t
     from nexus import ci_push_gate, ci_push_record  # noqa: PLC0415 -- deferred: CLI startup cost
 
     base = _push_base(base, remote, branch)
-    if release_pr_ci:
-        _report_release_pr_ci()
     # A reason that is blank once cleaned (empty, whitespace, control characters) is no reason: the flag then counts as not
     # given, so the push is held and told to give one, never overridden with nothing on the record.
     reason = ci_push_record.clean_reason(red_fix)
@@ -545,9 +543,15 @@ def ci_check_hold_cmd(base: str | None, remote: str, branch: str | None, tips: t
         verdict = ci_push_gate.check(_store(), base, identity)
     except Exception as exc:  # noqa: BLE001 -- CLI boundary: a read that failed holds nobody
         click.echo(f"PUSH_GATE_UNCHECKED could not read board/ci/{base}--owner: {type(exc).__name__}: {exc}", err=True)
+        if release_pr_ci:
+            _report_release_pr_ci()
         if red_fix is not None:
             click.echo(f"{ci_push_gate.RED_FIX_UNNEEDED} {reason} (not needed: the red could not be read)")
         return
+    # The report runs after the red read, so its gh calls never spend the hold's time bound, and before the verdict's lines,
+    # so a refused push still shows it.
+    if release_pr_ci:
+        _report_release_pr_ci()
     who = f"{verdict.owner or 'no owner'}" + (f" ({verdict.owner_alias})" if verdict.owner_alias else "")
     if verdict.refuse and identity_error is not None:
         seen = (f"{type(identity_error).__name__}: {identity_error}".splitlines() or [""])[0][:300]

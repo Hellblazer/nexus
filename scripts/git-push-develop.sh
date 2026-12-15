@@ -923,6 +923,7 @@ if [[ "$branch" == "develop" ]]; then
       _bounded "$_gate_limit" "$_gate_file" "$_gate_nx" "${_gate_args[@]}" --release-pr-ci || _gate_code=$?
       if (( _gate_code == 2 )) && grep -q -- "No such option: --release-pr-ci" "$_gate_file"; then
         _gate_code=0
+        echo "PUSH_GATE_UNCHECKED release-pr-ci the installed nx has no --release-pr-ci; the release-PR CI report was not made (the red hold is checked)" >&2
         _bounded "$_gate_limit" "$_gate_file" "$_gate_nx" "${_gate_args[@]}" || _gate_code=$?
       fi
       if (( _gate_code == 0 || _gate_code == 13 )); then
