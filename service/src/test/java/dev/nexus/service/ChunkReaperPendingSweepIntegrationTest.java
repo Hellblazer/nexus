@@ -356,6 +356,48 @@ class ChunkReaperPendingSweepIntegrationTest extends AtomicWriteTestBase {
         assertThat(pending(t)).isEmpty();
     }
 
+    /**
+     * The drain reads the registry row FOR KEY SHARE before it ages a clock. A delete or retire holds that row FOR UPDATE first, so a drain that
+     * meets one fails open at its lock bound: no throw, nothing aged, the record kept for the next pass. Once the holder is gone the same drain
+     * ages the chunk (the lock was what stopped it), and a whole reaper pass over a deleted collection completes.
+     */
+    @Test
+    void aDrainThatMeetsADeleteOrRetireHoldingTheRegistryRowFailsOpen_andThePassCompletes() throws Exception {
+        String t = newTenant();
+        String c = col();
+        String doc = "ps.note." + seq.incrementAndGet();
+        String oldHex = orphan(t, c, "old");
+        String newHex = orphan(t, c, "new");
+        registerNote(t, doc, c);
+        repo.writeManifestMany(t, List.of(manifestDoc(doc, oldHex)), c);
+        reManifestWithTheSweepBlocked(t, c, doc, newHex);
+        assertThat(pending(t)).as("non-vacuity").containsExactly(oldHex);
+        java.time.OffsetDateTime before = lastWritten(t, c, oldHex);
+
+        ReaperRepository.PendingDrain blocked;
+        try (Connection holder = pg.createConnection("")) {
+            holder.setAutoCommit(false);
+            int locked = DSL.using(holder, SQLDialect.POSTGRES).selectOne().from(dev.nexus.service.jooq.nexus.Tables.CATALOG_COLLECTIONS)
+                .where(dev.nexus.service.jooq.nexus.Tables.CATALOG_COLLECTIONS.TENANT_ID.eq(t))
+                .and(dev.nexus.service.jooq.nexus.Tables.CATALOG_COLLECTIONS.NAME.eq(c))
+                .forUpdate().fetch().size();
+            assertThat(locked).as("the registry row is held, as a delete or retire holds it").isEqualTo(1);
+            blocked = store.drainPendingSweepFailOpen(t, c, 10_000, 300);
+            holder.rollback();
+        }
+
+        assertThat(blocked).as("the drain failed open at its lock bound").isEqualTo(new ReaperRepository.PendingDrain(0, 0));
+        assertThat(lastWritten(t, c, oldHex)).as("and aged nothing").isEqualTo(before);
+        assertThat(pending(t)).as("the record waits for the next pass").containsExactly(oldHex);
+
+        assertThat(store.drainPendingSweepFailOpen(t, c, 10_000, 300).aged()).as("with the holder gone the same drain ages it").isEqualTo(1);
+
+        repo.deleteCollection(t, c);
+        RunResult run = reaper(t).run();
+        assertThat(run).as("a pass over the deleted collection completes").isNotNull();
+        assertThat(pending(t)).isEmpty();
+    }
+
     // ── tenant isolation ─────────────────────────────────────────────────────
 
     @Test
