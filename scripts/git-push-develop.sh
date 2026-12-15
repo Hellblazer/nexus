@@ -519,7 +519,9 @@ while [[ $# -gt 0 ]]; do
     --stage0)
       [[ "$_val" == "report" || "$_val" == "enforce" ]] || _usage_refuse "--stage0 takes report or enforce, got '$_val'"
       _STAGE0_MODE="$_val"; _echo_flags+=("$_name" "$_val") ;;
-    --skip-stage0) _STAGE0_SKIP="$_val" ;;
+    --skip-stage0)
+      [[ -n "${_val//[[:space:]]/}" ]] || _usage_refuse "--skip-stage0 needs a reason, not blank space: it goes on the push record"
+      _STAGE0_SKIP="$_val"; _echo_flags+=("$_name" "$_val") ;;
     --batch-minutes) NX_PUSH_BATCH_MINUTES="$_val" ;;
     --tenant-check)
       [[ "$_val" == "0" || "$_val" == "1" ]] || _usage_refuse "--tenant-check takes 0 or 1, got '$_val'"
@@ -648,6 +650,8 @@ fi
 # See "Stage 0" in the header. Placed before the scope audit, the scrub gate, the hold and the lock: the cheap checks come first and all of
 # their reds are listed once. Report mode (the default) never stops the push; --stage0 enforce refuses a red (exit 16). The Python helpers
 # and the two record arrays below are shared with the check gate further down.
+# It also runs on the print-only first step of --allowed-paths-from-range (exit 7, nothing pushed), on purpose: the pusher gets the report
+# while reading the file list, and the second step (the push) reuses the greens from the hand-over file instead of running them again.
 _check_skip_records=()   # "check=reason" for each check overridden by name; the push record carries them
 _check_proof_records=()  # "leg=tree12,started,seconds,host" for each proof accepted; the push record carries them
 _check_python_ok() {
@@ -687,9 +691,11 @@ if [[ "$branch" == "develop" ]]; then
     elif ! _check_workdir="$(mktemp -d "${TMPDIR:-/tmp}/push-check-gate.XXXXXX" 2>/dev/null)" || [[ ! -d "$_check_workdir" ]]; then
       _check_workdir=""; _s0_code=127; _s0_why="no temp directory (TMPDIR=${TMPDIR:-/tmp})"
     else
-      _stage0_results="${TMPDIR:-/tmp}/nx-stage0-$(id -u)/$(git rev-parse "$tip^{tree}").json"
-      _s0_args=(--repo "$_s0_root" --base "refs/remotes/$remote/$branch" --tip "$tip" --workdir "$_check_workdir" --python "$_s0_py"
-                --handover "$_stage0_results" --reuse-green)
+      # set -e: a failed rev-parse must not end the push here; with no tree id there is no hand-over file and stage 0 still runs.
+      _s0_tree="$(git rev-parse "$tip^{tree}" 2>/dev/null || true)"
+      [[ -z "$_s0_tree" ]] || _stage0_results="${TMPDIR:-/tmp}/nx-stage0-$(id -u 2>/dev/null || echo 0)/${_s0_tree}.json"
+      _s0_args=(--repo "$_s0_root" --base "refs/remotes/$remote/$branch" --tip "$tip" --workdir "$_check_workdir" --python "$_s0_py")
+      [[ -z "$_stage0_results" ]] || _s0_args+=(--handover "$_stage0_results" --reuse-green)
       [[ "$_s0_mode" != "enforce" ]] || _s0_args+=(--enforce)
       "$_s0_py" "$_script_dir/stage0_checks.py" "${_s0_args[@]}" >&2 || _s0_code=$?
       _check_cleanup

@@ -15,6 +15,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+import stat
 import shutil
 import subprocess
 import sys
@@ -214,6 +215,16 @@ def test_skip_stage0_skips_it_on_the_record(stubbed) -> None:
     assert _rec._opt(record, "--skip") == ["stage0=the runner is being replaced"]
 
 
+@pytest.mark.parametrize("blank", ["", "   ", "\t"])
+def test_a_blank_skip_reason_is_a_usage_refusal_before_the_push_not_a_failed_record_after_it(stubbed, blank: str) -> None:
+    kit, origin, work, fake = stubbed
+    sha = _commit(work, "a")
+    before = _git("rev-parse", "develop", cwd=origin)
+    proc = _run(kit, work, fake, "--skip-stage0", blank, sha)
+    assert proc.returncode == 64 and "PUSH_REFUSED_USAGE" in proc.stdout and "--skip-stage0" in proc.stdout, proc.stdout + proc.stderr
+    assert _git("rev-parse", "develop", cwd=origin) == before, "nothing was pushed"
+
+
 @pytest.mark.parametrize("bad", ["loud", "Enforce", "1"])
 def test_a_bad_stage0_mode_is_a_usage_refusal_before_anything_is_fetched(stubbed, bad: str) -> None:
     kit, origin, work, fake = stubbed
@@ -256,4 +267,6 @@ def test_one_push_runs_a_light_leg_once_not_in_stage_0_and_again_in_the_gate(arm
         assert f"{leg}(stage0)" in passed[0], f"{leg} ran in stage 0 and the gate must not run it again: {passed[0]}"
     assert "changelog-coverage(" in passed[0] and "changelog-coverage(stage0)" not in passed[0], "coverage is the gate's own leg"
     tree = _git("rev-parse", f"{sha}^{{tree}}", cwd=work)
-    assert json.loads((tmp / f"nx-stage0-{os.getuid()}" / f"{tree}.json").read_text())["tree"] == tree, "stage 0 left its hand-over file"
+    handover_dir = tmp / f"nx-stage0-{os.getuid()}"
+    assert json.loads((handover_dir / f"{tree}.json").read_text())["tree"] == tree, "stage 0 left its hand-over file"
+    assert stat.S_IMODE(handover_dir.stat().st_mode) == 0o700, "the hand-over directory is private"
