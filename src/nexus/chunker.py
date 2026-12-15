@@ -351,6 +351,12 @@ def _enforce_byte_cap(
             take = max(1, lo)
             sub_text = "\n".join(lines[pos : pos + take])
             line_no = base_ls + pos
+            if not sub_text.strip():
+                # Blank lines that landed in a window of their own (the next
+                # line fills the cap) would embed as "" or whitespace, which
+                # the embedder rejects. They carry nothing; skip them.
+                pos += take
+                continue
             if fits(sub_text):
                 result.append({
                     **chunk,

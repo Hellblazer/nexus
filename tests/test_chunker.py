@@ -308,3 +308,17 @@ def test_chunk_file_ast_edge_cases(tmp_path: Path, text, start_idx, expected_sta
     if expected_start is not None:
         assert chunks[0]["line_start"] == expected_start
     assert chunks[0]["line_start"] <= chunks[0]["line_end"]
+
+
+def test_enforce_byte_cap_emits_no_blank_pieces():
+    """A blank line ahead of a line that fills the cap fell into a window of
+    its own and was emitted as a "" chunk (a whitespace-only one when two
+    blank lines preceded it); the embedder rejects empty strings."""
+    full = "a" * 100
+    for lead in ("\n", "\n\n"):
+        chunk = {"text": lead + full, "line_start": 1, "line_end": 3}
+        result = _enforce_byte_cap([chunk], max_bytes=100)
+        assert [c["text"] for c in result] == [full], (lead, result)
+        assert [c["chunk_index"] for c in result] == [0]
+        assert [c["chunk_count"] for c in result] == [1]
+        assert result[0]["line_start"] == 1 + len(lead)

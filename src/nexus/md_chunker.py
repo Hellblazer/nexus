@@ -193,6 +193,8 @@ class SemanticMarkdownChunker:
             if len(c.text.encode()) <= SAFE_CHUNK_BYTES and (window is None or window.fits(c.text)):
                 out.append(c)
                 continue
+            # A run of whitespace longer than the cap cuts into whitespace-only
+            # pieces; the embedder rejects those, so they are not emitted.
             out.extend(
                 MarkdownChunk(
                     text=piece,
@@ -201,6 +203,7 @@ class SemanticMarkdownChunker:
                     header_path=c.header_path,
                 )
                 for piece in split_text_to_limits(c.text, SAFE_CHUNK_BYTES, window)
+                if piece.strip()
             )
         for i, c in enumerate(out):
             c.chunk_index = i
@@ -334,6 +337,12 @@ class SemanticMarkdownChunker:
         chunk_index = 0
         for section in sections:
             section_text = self._section_text(section)
+            if not section_text.strip():
+                # An empty heading (`### ` with no text or body) has nothing
+                # to embed; Voyage rejects "" with a 400 and the whole
+                # manifest write fails. Dropping it keeps indexes contiguous
+                # because chunk_index only advances on an emitted chunk.
+                continue
             if len(section_text) / _CHARS_PER_TOKEN <= self.chunk_size:
                 chunks.append(
                     self._make_chunk(
