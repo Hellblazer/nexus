@@ -106,6 +106,7 @@ CENSUS_TESTS: dict[str, tuple[str, ...]] = {
         "service/src/main/java/",
         "service/src/main/resources/",
         "scripts/rdr229_p31_writer_census.py",
+        "scripts/_census_rows.py",
         "scripts/rdr229_p31_move_template_census.py",
         "scripts/changelog_text.py",
         _CENSUS_OUT + "p31-writer-census.tsv",
@@ -113,6 +114,7 @@ CENSUS_TESTS: dict[str, tuple[str, ...]] = {
     "tests/test_rdr229_p35b_reader_census.py": (
         "service/src/main/resources/",
         "scripts/rdr229_p35b_reader_census.py",
+        "scripts/_census_rows.py",
         "scripts/changelog_text.py",
         _CENSUS_OUT + "p35b-reader-census.tsv",
     ),
@@ -120,8 +122,10 @@ CENSUS_TESTS: dict[str, tuple[str, ...]] = {
         "service/src/main/java/",
         "service/src/main/resources/db/rdr229/p31-checks.tsv",
         "scripts/rdr229_p35c_java_reader_census.py",
+        "scripts/_census_rows.py",
         _CENSUS_OUT + "p35c-java-reader-census.tsv",
         _CENSUS_OUT + "p35c-java-reader-census-excluded.tsv",
+        _CENSUS_OUT + "p35c-java-reader-census-anchors.tsv",
     ),
     # Derived from the committed writer census, so it drifts whenever that one does: the writer census's roots too
     # (a regenerated p31-writer-census.tsv failed it on develop 392ea5e528).
@@ -129,6 +133,7 @@ CENSUS_TESTS: dict[str, tuple[str, ...]] = {
         "service/src/main/java/",
         "service/src/main/resources/",
         "scripts/rdr229_p35c_i8_census.py",
+        "scripts/_census_rows.py",
         _CENSUS_OUT + "p31-writer-census.tsv",
         _CENSUS_OUT + "p35c-i8-stored-label-census.tsv",
     ),

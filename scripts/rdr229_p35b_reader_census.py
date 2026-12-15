@@ -47,7 +47,8 @@ signature an earlier definer gave, and a DROP must name the one signature the na
 
 Usage: rdr229_p35b_reader_census.py <tree-root> [--write] [--check] [--live]
   default: print totals; --write rewrites service/src/test/resources/rdr229/p35b-reader-census.tsv;
-  --check exits 1 when the committed file differs from a fresh run; --live prints the whole-tree census, writes nothing.
+  --check exits 1 when the committed file differs from a fresh run, the line fields (statement_at's line, create_line) aside: a row that only
+  moved prints CENSUS_LINES_STALE <n> and exits 0 (report only; --write refreshes the lines); --live prints the whole-tree census, writes nothing.
 """
 from __future__ import annotations
 
@@ -57,6 +58,8 @@ import re
 
 import changelog_text  # scripts/ is on sys.path when a script here is run or imported by the tests
 import sys
+
+import _census_rows
 
 ROOT = pathlib.Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else pathlib.Path(".").resolve()
 RES = ROOT / "service/src/main/resources"
@@ -497,6 +500,11 @@ for key in sorted(live):
             rows.append((kind, obj, f"{f}:{line}", str(cline), c, form, ",".join(parse) or "-",
                          ",".join(t for t in tables if not t.endswith("_fn")) or "-"))
 
+def normalize_row(r):
+    """A census row without its line fields: the line of ``statement_at`` (changelog:line) and ``create_line``."""
+    return tuple(_census_rows.blank_after_colon(c) if i == 2 else "" if i == 3 else c for i, c in enumerate(r))
+
+
 HEAD = ("kind", "object", "statement_at", "create_line", "name_column", "form", "parse", "tables_named")
 rows = sorted(set(rows))
 if BASELINE:
@@ -526,4 +534,4 @@ if __name__ == "__main__":
         OUT.parent.mkdir(parents=True, exist_ok=True)
         OUT.write_text(text)
     if "--check" in sys.argv:
-        sys.exit(0 if OUT.exists() and OUT.read_text() == text else 1)
+        sys.exit(_census_rows.check_exit([(OUT, text, normalize_row)]))
