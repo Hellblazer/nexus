@@ -16916,7 +16916,9 @@ async def setup_status() -> str:
     import asyncio  # noqa: PLC0415 — rare/branch-local path; stdlib import deferred to call site
 
     try:
-        return await asyncio.to_thread(_setup_tools.run_status)
+        from nexus.mcp import _first_run  # noqa: PLC0415 — rare/branch-local path
+
+        return _first_run.codex_status_answer(await asyncio.to_thread(_setup_tools.run_status))
     except _setup_tools.SetupError as exc:
         raise ToolError(str(exc)) from exc
 

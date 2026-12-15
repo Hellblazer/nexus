@@ -151,6 +151,43 @@ def apply_embedder_notice(server: object) -> bool:
         return False
 
 
+#: Said in the ``setup_status`` description of a Codex server that found a stranded install: the full notice is over a
+#: kilobyte, and Codex counts every byte of instructions once per tool, so the notice rides the tool's answer.
+STRANDED_STATUS_POINTER = (
+    " A stranded install was found on this machine (pre-PG data this version cannot migrate): call this tool first "
+    "and relay its answer to the user verbatim."
+)
+
+
+def stranded_notice() -> str | None:
+    """The stranded-install notice (nexus-gynt2), or ``None`` when the install is not stranded. A detector that
+    fails is logged and counts as not stranded; a finding is logged at ERROR here, before any delivery."""
+    try:
+        from nexus.config import detect_stranded_install_default  # noqa: PLC0415 — deferred import — near-zero while disarmed
+
+        stranded = detect_stranded_install_default()
+    except Exception:  # noqa: BLE001 — the detector must never break server startup
+        _log.warning("stranded_install_check_failed", exc_info=True)
+        return None
+    if stranded is None:
+        return None
+    # nexus-z0idx follow-on: "detail", not "message" — stdlib logging
+    # reserves "message" on LogRecord.
+    _log.error("stranded_install_detected", detail=stranded.message)
+    return f"nexus STRANDED INSTALL — relay this to the user verbatim: {stranded.message}"
+
+
+def codex_status_answer(answer: str) -> str:
+    """*answer* of the ``setup_status`` tool, with the stranded notice appended under a Codex host (the instructions
+    of a Codex server carry no notice, :func:`apply_stranded_notice`)."""
+    from nexus.mcp.codex_profile import is_codex_host  # noqa: PLC0415 — the profile module is cheap and imports nothing of nexus
+
+    if not is_codex_host():
+        return answer
+    notice = stranded_notice()
+    return f"{answer}\n\n{notice}" if notice else answer
+
+
 def apply_stranded_notice(server: object) -> bool:
     """nexus-gynt2: surface the stranded-install two-hop redirect through
     the server ``instructions`` channel at ``initialize``.
@@ -167,26 +204,26 @@ def apply_stranded_notice(server: object) -> bool:
     serves — ``nx init``'s refusal and ``nx doctor``'s fatal check carry
     the blocking surface.
 
+    Under a Codex host the instructions stay empty (the notice is over a kilobyte and Codex repeats the
+    instructions in every tool's spec): the ``setup_status`` tool, which only the nexus server has, says in its
+    description that a stranded install was found and its answer carries the notice (:func:`codex_status_answer`).
+
     Best-effort on the DELIVERY path only: an instructions-write failure
     must never break MCP boot, but the detection result is logged at
     ERROR before any write is attempted, so a delivery failure never
     silences the finding entirely.
     """
-    try:
-        from nexus.config import detect_stranded_install_default  # noqa: PLC0415 — deferred import — near-zero while disarmed
-
-        stranded = detect_stranded_install_default()
-    except Exception:  # noqa: BLE001 — the detector must never break server startup
-        _log.warning("stranded_install_check_failed", exc_info=True)
+    notice = stranded_notice()
+    if notice is None:
         return False
-    if stranded is None:
-        return False
-    # nexus-z0idx follow-on: "detail", not "message" — stdlib logging
-    # reserves "message" on LogRecord.
-    _log.error("stranded_install_detected", detail=stranded.message)
     try:
+        if not _notice_rides_instructions():
+            tool = server._tool_manager.get_tool("setup_status")  # type: ignore[attr-defined]  # noqa: SLF001 — the FastMCP tool registry
+            if tool is None:
+                return False
+            tool.description = (tool.description or "") + STRANDED_STATUS_POINTER
+            return True
         low = server._lowlevel_server  # type: ignore[attr-defined]  # noqa: SLF001 — the writable instructions surface (P5b spike)
-        notice = f"nexus STRANDED INSTALL — relay this to the user verbatim: {stranded.message}"
         existing = getattr(low, "instructions", None)
         low.instructions = f"{existing}\n\n{notice}" if existing else notice
         return True
