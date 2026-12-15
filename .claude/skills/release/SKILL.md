@@ -38,9 +38,8 @@ Why the release commit comes first. These are measured from the scripts, not gue
 
 - `wire-ledger-shipped` is NOT-APPLICABLE until `pyproject.toml` is newer than the newest `v*` tag, so before the bump it passes over nothing; it only checks Step 4b's work on the bumped tree.
 - `tests/test_engine_version.py::test_pinned_floor_is_current` reads the engine pairing from the newest released `CHANGELOG.md` section: a pin bump with no section yet is red at 0c.
-- `migration-rehearsal/run.sh --package-upgrade` (leg `pkgup`) picks its starting release by dropping the tag equal to the tree's own version. On an unbumped tree that drops the newest release and tests the hop from the one before it.
 - The cheap checks (Step 8's greps and the parity and constraints tests) and the PR's CI run on the release commit too, and they cost far less than a gate, so they go before the long gates: a red there is fixed like any gate red, under the table below, before 6e is started.
-- The `resolve` leg reads `src/nexus/_install/constraints.txt`, which Step 5 regenerates. 6e refuses a wheel whose version is already on PyPI (exit 2), so it needs the bump. 6f reads the `## Shipped` ledger entries Step 4b writes.
+- 6e refuses a wheel whose version is already on PyPI (exit 2), so it needs the bump. 6f reads the `## Shipped` ledger entries Step 4b writes.
 
 The tag lands on the merge commit of the PR. When `origin/main` has no commit the branch lacks, that merge commit's tree equals the gated tree; Step 9 refuses to tag otherwise. When main has moved, merge it into the branch again and treat what it brought as a change class below.
 
@@ -48,41 +47,42 @@ The tag lands on the merge commit of the PR. When `origin/main` has no commit th
 
 A commit made after a gate ran voids the gates its row marks. A voided gate reruns, whole, on the new `RELEASE_SHA` before the tag; the bead then names the new sha and the gates that reran. A commit that touches several classes voids the union. A partial run (`--only`, `--from-version`) is an iteration and voids nothing it did not judge, but it clears nothing either (see "Iterate, then gate").
 
+The battery's other legs left the table with the legs (nexus-zzbtl.15): `lsg` and `dual` run in the nightly local-service workflow, `pkgup` runs at Step 11c on the published package, and the constraints resolve is PR CI's `constraints-resolve-gate`. None of them is a gate of the cut, so no row voids them.
+
 `V` = rerun. `-` = the gate does not read that input. `?` = judgment: rerun unless you can name, on the cut bead, why the changed lines are outside what the gate exercises.
 
-| Change class | 0c | lsg | pkgup | mvv | dual | resolve | plugins | 6e | 6f |
-|---|---|---|---|---|---|---|---|---|---|
-| Engine pin (`src/nexus/engine_version.py`) | V | V | V | V | V | - | V | V | V |
-| Upgrade-path code (`src/nexus/upgrade*`, `upgrade_ladder`, `upgrade_data_move_wait`, daemon spawn env) | V | V | V | V | V | - | V | V | ?(1) |
-| Other wheel code (`src/nexus`, and the wheel-shipped `conexus/plans`, `conexus/daemon`, `dt/scripts`) | V | V | ?(2) | V | V | - | V | ?(2) | V |
-| `pyproject.toml` beyond the version lines, `uv.lock`, `constraints.txt`, `overrides.txt` | V | V | V | V | V | V | ?(6) | V | V |
-| `service/` (engine source) (3) | V | V | - | - | V | - | - | - | V |
-| `scripts/build-gate-jar.sh` | V | V | - | - | V | - | - | - | V |
-| `scripts/check_wire_contract_pairing.py` (0c's pairing check; `tests/e2e/lib/cloud_leg.py` imports it) | V | - | - | - | - | - | - | - | V |
-| `scripts/check_*.py` other than that one (the preflight's own checks; the row above is not covered by this glob) | V | - | - | - | - | - | - | - | - |
-| Plugin surface (`conexus/` except `plans/` and `daemon/`, `sn/`, `tool-spill/`, `prose-edit/`, `marketplace.json`) | V | - | - | - | - | - | V | - | - |
-| `tests/plugin-audience.yaml` | V | - | - | - | - | - | V | - | - |
-| `mcpb/` | V | - | - | ?(7) | - | - | - | - | - |
-| `.github/` (CI runs it on the PR) | V | - | - | - | - | - | - | - | - |
-| Docs or changelog only | V | - | - | - | - | - | - | - | ?(4) |
-| Tests only (other than the two rows above) | V | - | - | - | ?(5) | - | - | - | - |
+| Change class | 0c | mvv | plugins | 6e | 6f |
+|---|---|---|---|---|---|
+| Engine pin (`src/nexus/engine_version.py`) | V | V | V | V | V |
+| Upgrade-path code (`src/nexus/upgrade*`, `upgrade_ladder`, `upgrade_data_move_wait`, daemon spawn env) | V | V | V | V | ?(1) |
+| Other wheel code (`src/nexus`, and the wheel-shipped `conexus/plans`, `conexus/daemon`, `dt/scripts`) | V | V | V | ?(2) | V |
+| `pyproject.toml` beyond the version lines, `uv.lock`, `constraints.txt`, `overrides.txt` | V | V | ?(5) | V | V |
+| `service/` (engine source) (3) | V | - | - | - | V |
+| `scripts/build-gate-jar.sh` | V | - | - | - | V |
+| `scripts/check_wire_contract_pairing.py` (0c's pairing check; `tests/e2e/lib/cloud_leg.py` imports it) | V | - | - | - | V |
+| `scripts/check_*.py` other than that one (the preflight's own checks; the row above is not covered by this glob) | V | - | - | - | - |
+| Plugin surface (`conexus/` except `plans/` and `daemon/`, `sn/`, `tool-spill/`, `prose-edit/`, `marketplace.json`) | V | - | V | - | - |
+| `tests/plugin-audience.yaml` | V | - | V | - | - |
+| `mcpb/` | V | ?(6) | - | - | - |
+| `.github/` (CI runs it on the PR) | V | - | - | - | - |
+| Docs or changelog only | V | - | - | - | ?(4) |
+| Tests only (other than the two rows above) | V | - | - | - | - |
 
 A change class with no row here voids every gate. That includes any other file under `scripts/`, `tests/e2e/` aside from a gate's own files (below), and a new top-level directory.
 
-0c reruns on every new sha: its checks read the ledger, the changelog, the pin and the tests, and its marker is bound to `HEAD`. Reading each column from the scripts:
+0c reruns on every new sha: its checks read the ledger, the changelog, the pin and the tests. Reading each column from the scripts:
 
-- `lsg` and `dual` run `uv run nx` from the tree and boot the gate jar built from `service/`, stamped from the pin constants. `pkgup`, `mvv` and 6e install the tree's wheel and the pinned, published engine bytes, not the jar. `resolve` reads `pyproject.toml` dependencies, `constraints.txt` and `overrides.txt` and nothing else of the tree. `plugins` runs the four plugins' static checks and, for conexus, its hooks with the checkout's `nx` (`plugin-out-of-repo-gate.sh`'s behaviour pass), judged against `tests/plugin-audience.yaml`, so it reads the wheel's code as well as the plugin directories. 6f installs the candidate wheel, boots the gate jar for its local slot and reads `docs/wire-contract-pending.md`.
+- `mvv` and 6e install the tree's wheel and the pinned, published engine bytes, not the jar. `plugins` runs the four plugins' static checks and, for conexus, its hooks with the checkout's `nx` (`plugin-out-of-repo-gate.sh`'s behaviour pass), judged against `tests/plugin-audience.yaml`, so it reads the wheel's code as well as the plugin directories. 6f installs the candidate wheel, boots the gate jar for its local slot and reads `docs/wire-contract-pending.md`.
 - The plugin-surface row is the plugin-only battery's own rule (`release-battery.sh --plugin-only` skips `mvv` for a diff that leaves the plugin surface; the battery has only `mvv` and `plugins`, nexus-zzbtl.15).
 
 1. 6f installs the wheel and drives write paths and ledger routes; it does not run `nx upgrade`, but its local slot boots an engine through the daemon spawn path. Judgment.
-2. `pkgup` and 6e reach upgrade, init-convergence, doctor and search. `conexus/plans` and `conexus/daemon` are package data the wheel ships, not command modules (init seeds the plans; the daemon install reads its templates), so a change there is judgment on the same terms. A change to a command module they do not call is unlikely to change their verdict, but no script enforces that: name the module and the reason on the bead, or rerun.
+2. 6e reaches upgrade, init-convergence, doctor and search. `conexus/plans` and `conexus/daemon` are package data the wheel ships, not command modules (init seeds the plans; the daemon install reads its templates), so a change there is judgment on the same terms. A change to a command module they do not call is unlikely to change their verdict, but no script enforces that: name the module and the reason on the bead, or rerun.
 3. A release tree carries no engine source past the pinned tag (Step 7b), so on a release branch this class cannot stand: it means a new engine cut and the engine-pin row. The cells say what the gates read.
 4. A ledger edit (`docs/wire-contract-pending.md`) voids 6f, which selects its routes from the `## Shipped` entries; a changelog edit does not.
-5. `dual` runs the three `keyed_voyage` tests of `tests/test_integration.py`; a change to those voids it.
-6. The hooks run in the environment `uv run` resolves from `uv.lock`; a lock change that touches nothing the hooks import is judgment.
-7. `mvv` drives the wheel and its install shapes, not `mcpb/`, but a parity test pins `mcpb/src/bootstrap.py` against its retry signature; a change under `mcpb/src` is judgment, a version-line change is not.
+5. The hooks run in the environment `uv run` resolves from `uv.lock`; a lock change that touches nothing the hooks import is judgment.
+6. `mvv` drives the wheel and its install shapes, not `mcpb/`, but a parity test pins `mcpb/src/bootstrap.py` against its retry signature; a change under `mcpb/src` is judgment, a version-line change is not.
 
-A change to a gate's own script, library or fixture voids that gate whatever its row says: `tests/e2e/*` and `tests/e2e/lib/*` for the leg, `scripts/upgrade_rehearsal*.py` and `scripts/upgrade_boot_writes.py` (the seeder, which is also part of the seed-cache key) for 6e, `tests/fixtures/bft-to-smr.pdf` for `mvv`, `tests/e2e/plugin-out-of-repo-allowlist.txt` for `plugins`. The table covers commits. PyPI, package indexes and the Voyage key change with time too (`resolve`, `mvv`, `pkgup` and `dual` read them); a rerun for that reason is the releaser's call. The cells come from the scripts as of this commit: a gate that grows a new input changes its column, so update the row in the same change.
+A change to a gate's own script, library or fixture voids that gate whatever its row says: `tests/e2e/*` and `tests/e2e/lib/*` for the leg, `scripts/upgrade_rehearsal*.py` and `scripts/upgrade_boot_writes.py` (the seeder, which is also part of the seed-cache key) for 6e, `tests/fixtures/bft-to-smr.pdf` for `mvv`, `tests/e2e/plugin-out-of-repo-allowlist.txt` for `plugins`. The table covers commits. PyPI and package indexes change with time too (`mvv` reads them); a rerun for that reason is the releaser's call. The cells come from the scripts as of this commit: a gate that grows a new input changes its column, so update the row in the same change.
 
 ## Iterate, then gate
 
@@ -371,7 +371,7 @@ The check passes only on the two closed statuses, so a misspelt or new status bl
 
 ### 8b. Publish the MinerU weights assets (F35, nexus-7t3w1; BEFORE the tag, under the release's go)
 
-The preflight's `mineru-weights-published` leg (step 0c) fails on any tree that carries it until the tag serves every asset, because a client cut without the tag ships broken fresh installs. Run this step only when 0c's `mineru-weights-published` leg is red (dry run, then the upload under the release's go), then re-run the preflight. Otherwise the tag already carries every asset, the leg passes and this step is a no-op. A plugin-only lane runs the preflight its base tag carries, so a lane off a tag older than F35 has no such leg, and a lane off a later tag finds the weights already published.
+The preflight's `mineru-weights-published` leg (step 0c) fails on any tree that carries it until the tag serves every asset, because a client cut without the tag ships broken fresh installs. Run this step only when 0c's `mineru-weights-published` leg is red (dry run, then the upload under the release's go), then re-run the preflight. Otherwise the tag already carries every asset, the leg passes and this step is a no-op. A plugin-only lane runs no preflight (its battery has none); the `release-preflight-unique` job reports this leg on its PR into main, and a lane off a later tag finds the weights already published.
 
 A fresh install fetches MinerU's pipeline weights (about 1.2 GB) from the release assets of the immutable tag `mineru-pipeline-ed6b654c` (`WEIGHTS_ASSET_TAG` in `src/nexus/mineru_weights.py`), never from Hugging Face. The wheel Step 9 publishes needs those assets to exist, so they go up first. Run it from the release commit; the pinned files and their digests are `MANIFEST` in that module, the one source the client, the gate and this script share:
 
@@ -403,7 +403,7 @@ tests/e2e/hook-cli-skew/run.sh       # every hooks.json entry vs every published
 
 All must pass.
 
-**No hand unit suite, and no integration pytest family here** (nexus-jh1f2 cuts 4 and 5, Sam 2026-11-10). PR CI runs both on the release tree: the 12 unit shards (3.12 and 3.13) and, on a pull request into main, EVERY integration file (`pytest (integration, affected, shard k/3)`, about 1180 tests), with the same non-vacuity check as on develop. A hand unit suite on the same tree is the "never test the same tree twice" duplicate (nexus-fp7ez). The nightly local-service gate still runs the whole pytest family with lsg's floor, skip budget and carve-out counts. What the move gives up: a run on the laptop's platform (PR CI is Linux) with the operator's substrates, and the `NX_GATE_SERVICE_EXPECTED` pin that turns `test_mcp_server_round_trip`'s no-service skip into a failure. On a release PR whose `service/` is byte-identical to the pinned engine tag, service-ci skips the Java suite (cut 6), but only when it finds a green `Java tests + jOOQ codegen drift guard` run on a commit with that tree; otherwise the suite runs. A change to `service-ci.yml` on the release branch also runs it.
+**No hand unit suite, and no integration pytest family here** (nexus-jh1f2 cuts 4 and 5, Sam 2026-11-10). PR CI runs both on the release tree: the 12 unit shards (3.12 and 3.13) and, on a pull request into main, EVERY integration file (`pytest (integration, affected, shard k/3)`, about 1180 tests), with the same non-vacuity check as on develop. A hand unit suite on the same tree is the "never test the same tree twice" duplicate (nexus-fp7ez). The nightly local-service gate still runs the whole pytest family with the local-service gate's floor, skip budget and carve-out counts. What the move gives up: a run on the laptop's platform (PR CI is Linux) with the operator's substrates, and the `NX_GATE_SERVICE_EXPECTED` pin that turns `test_mcp_server_round_trip`'s no-service skip into a failure. On a release PR whose `service/` is byte-identical to the pinned engine tag, service-ci skips the Java suite (cut 6), but only when it finds a green `Java tests + jOOQ codegen drift guard` run on a commit with that tree; otherwise the suite runs. A change to `service-ci.yml` on the release branch also runs it.
 
 **Reading the battery's table, which is where a vacuous pass hides.** The driver's long pole is mvv. Reds never stop it and it prints one table at the end, so the verdict you act on is the table, not the exit. **A leg with no verdict line is MISSING, never passed** — implemented in `release-battery.sh` (`LEG_STATUS[$leg]="MISSING"`), and it is the rule that stops a silently-empty leg reading as green. Each leg builds its own wheel or jar (the gate jar is cached on `service/` content), so a dirtied tree rebuilds.
 
@@ -413,14 +413,14 @@ Count the advisories too. A gate that passed on a fallback prints one `GATE PASS
 
 This invocation is the LOCAL WHEEL layer only: dependencies resolve from this checkout's `uv.lock` and wheel metadata, so it cannot reproduce a defect in dependency RESOLUTION at a fresh `uv tool install` (nexus-l2ku5). `tests/e2e/fresh-install-mvv.sh --published [X.Y.Z]` (nexus-796zn) installs the real PyPI artifact in the identical scrubbed sandbox and belongs to Step 11c, after the publish (T2 `nexus/shakedown-playbook` §2 S1).
 
-**`--package-upgrade` — the fix-delivery gate (GH #1402, nexus-cfgo9).** Proves what 6.10.0 shipped without: that an EXISTING install upgrading the package actually receives this release's engine. It provisions a real previous-release box (PyPI + its own cold-acquired engine), upgrades ONLY the conexus package to the working tree, and asserts — with the harness forbidden from supplying or touching any engine binary (sha256-verified) — that the product converges the engine to `REQUIRED_ENGINE_VERSION`, the service boots, the chash probe answers via the view path, and T1 survives the cycle. Must end `PACKAGE-UPGRADE CONVERGENCE MVV PASSED`. `run.sh` derives the starting point from the git tags: `NEXUS_PREV_RELEASE` is the newest `vX.Y.Z` tag whose `REQUIRED_ENGINE_VERSION` is strictly older than this tree's (so a release that skipped an engine tag, or pinned the same engine as its predecessor, is walked past), and `NEXUS_PREV_ENGINE_TAG` is the engine that release pinned. There is no default to rotate. The staleness FATAL is reached through a hand-set override: when `NEXUS_PREV_RELEASE`/`NEXUS_PREV_ENGINE_TAG` names an engine equal to the current pin, unset it, or point it at a release that pinned an older engine. The scenario must always start from a genuinely older engine.
+**`--package-upgrade` — the fix-delivery gate (GH #1402, nexus-cfgo9).** Not a battery leg any more (nexus-zzbtl.15): Step 11c runs it on the published package, and it can be run by hand (`tests/e2e/migration-rehearsal/run.sh --package-upgrade`). Proves what 6.10.0 shipped without: that an EXISTING install upgrading the package actually receives this release's engine. It provisions a real previous-release box (PyPI + its own cold-acquired engine), upgrades ONLY the conexus package to the working tree, and asserts — with the harness forbidden from supplying or touching any engine binary (sha256-verified) — that the product converges the engine to `REQUIRED_ENGINE_VERSION`, the service boots, the chash probe answers via the view path, and T1 survives the cycle. Must end `PACKAGE-UPGRADE CONVERGENCE MVV PASSED`. `run.sh` derives the starting point from the git tags: `NEXUS_PREV_RELEASE` is the newest `vX.Y.Z` tag whose `REQUIRED_ENGINE_VERSION` is strictly older than this tree's (so a release that skipped an engine tag, or pinned the same engine as its predecessor, is walked past), and `NEXUS_PREV_ENGINE_TAG` is the engine that release pinned. There is no default to rotate. The staleness FATAL is reached through a hand-set override: when `NEXUS_PREV_RELEASE`/`NEXUS_PREV_ENGINE_TAG` names an engine equal to the current pin, unset it, or point it at a release that pinned an older engine. The scenario must always start from a genuinely older engine.
 
-**Local-service gate (leg lsg), self-provisioning** (nexus-edwlp, nexus-x81ks): `tests/e2e/local-service-gate.sh` provisions a throwaway PG and service (scratch NEXUS_CONFIG_DIR, isolated from ~/.config/nexus and prod) and rebuilds a stale dev jar. Its pytest family does not exercise that throwaway service: autouse conftest fixtures (`_isolate_service_endpoint_env`, `_isolate_config_dir`, `_pin_t2_substrate`) strip `NX_SERVICE_*` from every test body and route tests at substrates the suite provisions itself. Two proofs are kept separate:
+**Local-service gate (nightly; no longer a battery leg), self-provisioning** (nexus-edwlp, nexus-x81ks): `tests/e2e/local-service-gate.sh` provisions a throwaway PG and service (scratch NEXUS_CONFIG_DIR, isolated from ~/.config/nexus and prod) and rebuilds a stale dev jar. Its pytest family does not exercise that throwaway service: autouse conftest fixtures (`_isolate_service_endpoint_env`, `_isolate_config_dir`, `_pin_t2_substrate`) strip `NX_SERVICE_*` from every test body and route tests at substrates the suite provisions itself. Two proofs are kept separate:
 
 - The pytest FLOOR/BUDGET family is the functional surface of local mode. The battery no longer runs it (`NX_GATE_SMOKE_ONLY=1`); the nightly gate runs it with a vacuity guard that asserts pinned passed and skipped FLOOR/BUDGET counts, and a release PR runs the same files in PR CI.
 - The direct smoke leg (script-driven, outside pytest) proves the shipped-shape throwaway service boots and serves: health, version identity, catalog round-trip, the RUNFENCE index-run fence, one vector round trip, with exact-count non-vacuity (`SMOKE_EXPECTED`) and a fail on any mismatch or unreachable service.
 
-The gate runs the local service keyless (nexus-w6h2m): no `NX_VOYAGE_API_KEY` reaches it, so it embeds with bge-768 and `keyed_voyage` tests are deselected. Only the dual leg boots the local service keyed. Two markers carve tests out, each with an exact-count guard: `lived_in` (tests that dispatch real `claude -p` or need seeded lived-in corpora) and `keyed_voyage`. A guard trip or any new hard failure is real signal: compensate with live validation of the release's changed paths.
+The gate runs the local service keyless (nexus-w6h2m): no `NX_VOYAGE_API_KEY` reaches it, so it embeds with bge-768 and `keyed_voyage` tests are deselected. Only the dual-embedder gate (`tests/e2e/dual-embedder-gate.sh`, in the nightly local-service workflow and by hand, not in the battery) boots the local service keyed. Two markers carve tests out, each with an exact-count guard: `lived_in` (tests that dispatch real `claude -p` or need seeded lived-in corpora) and `keyed_voyage`. A guard trip or any new hard failure is real signal: compensate with live validation of the release's changed paths.
 
 If a PR CI unit shard on Py3.13 (the release runs no hand unit suite) surfaces a nexus-9eaz-family flake (`test_stop_claiming_on_running_worker_causes_exit` is the one that remains; the `@_skip_on_gha_flake` skip helper was retired in RDR-120 P3b, so nothing skips it on main): that is signal, not noise. Investigate before proceeding.
 
@@ -619,7 +619,7 @@ gh pr create --base main --title "release: pin sha for vX.Y.Z" --body-file <body
 
 Wait for CI green and merge by hand with `gh pr merge <N> --merge` (never `--auto`), as in Step 7b. Step 9 then tags the NEW merge commit on main, not `MERGE_SHA`. Record the pin PR's head as `PIN_SHA` on the cut bead (`git rev-parse HEAD` on the pin branch): Step 9 compares main's tree with `PIN_SHA`'s when this step ran, and `RELEASE_SHA` stays the gated sha.
 
-Tradeoff: an extra PR cycle and commit on main, and for that whole CI cycle main's marketplace.json already names a `vX.Y.Z` that is not tagged yet, so a plugin install in that window fails. It guards against someone force-pushing the `vX.Y.Z` tag. For solo / small-team projects the `ref` alone is usually fine; skip this step unless the force-push risk outweighs that window. This commit is plugin surface (`marketplace.json`) after the gates ran, so by "What a change voids" it voids 0c and the plugins leg: run `tests/e2e/release-battery.sh --only plugins` (it runs the preflight and that leg) after the check below, which stands in for the `RELEASE_SHA` check for this one rerun, and write `PIN_SHA` beside the result on the bead, or say on the cut bead why the `source.sha` field is outside what they read.
+Tradeoff: an extra PR cycle and commit on main, and for that whole CI cycle main's marketplace.json already names a `vX.Y.Z` that is not tagged yet, so a plugin install in that window fails. It guards against someone force-pushing the `vX.Y.Z` tag. For solo / small-team projects the `ref` alone is usually fine; skip this step unless the force-push risk outweighs that window. This commit is plugin surface (`marketplace.json`) after the gates ran, so by "What a change voids" it voids 0c and the plugins leg: run `tests/e2e/release-preflight.sh`, then `tests/e2e/release-battery.sh --only plugins`, after the check below, which stands in for the `RELEASE_SHA` check for this one rerun, and write `PIN_SHA` beside the result on the bead, or say on the cut bead why the `source.sha` field is outside what they read.
 
 ```bash
 : "${PIN_SHA:?set it from the cut bead}"
