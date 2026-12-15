@@ -307,7 +307,9 @@ def _servers(plugin: str, root: Path = ROOT) -> dict:
                          "${PLUGIN_ROOT}/" + path]}
 
     return {"nexus": script("launch/codex_session.py"),
-            "nexus-catalog": {"type": "stdio", "command": "nx-mcp-catalog", "args": []},
+            "nexus-catalog": {"type": "stdio", "command": "nx-mcp-catalog", "args": [],
+                              # Codex rejects other keys here; the catalog server reads its host profile from env.
+                              "env": {"NX_MCP_HOST": "codex"}},
             "sequential-thinking": script("mcp/sequential_thinking.py")}
 
 

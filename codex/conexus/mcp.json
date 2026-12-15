@@ -16,7 +16,10 @@
     "nexus-catalog": {
       "type": "stdio",
       "command": "nx-mcp-catalog",
-      "args": []
+      "args": [],
+      "env": {
+        "NX_MCP_HOST": "codex"
+      }
     },
     "sequential-thinking": {
       "type": "stdio",
