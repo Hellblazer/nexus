@@ -246,6 +246,9 @@ public class ReaperRepository {   // not final: ChunkReaperIntegrationTest raise
             Condition mine = CHUNK_PENDING_SWEEP.TENANT_ID.eq(tenant)
                 .and(IdOnly.collectionIs(tenant, CHUNK_PENDING_SWEEP.COLLECTION_ID, collection));
             if (!ctx.fetchExists(CHUNK_PENDING_SWEEP, mine)) return new PendingDrain(0, 0);
+            // The registry read of a write (RDR-229 P3.5a): the collection's row FOR KEY SHARE before the clock writes below, so a rename or
+            // retire waits for the drain. A label's retired row is returned, never refused.
+            dev.nexus.service.db.CollectionRegistry.requireForWrite(ctx, tenant, collection);
             int cleared = deleteMootPendingSweep(ctx, mine);
             // The chunks to age, selected in chash order (the reaper's own victim order) and updated in batches of that order. Postgres does not
             // promise the UPDATE's lock order within a batch; a deadlock aborts the drain, which fails open to the 30 day rule.
