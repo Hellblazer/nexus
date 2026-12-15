@@ -330,6 +330,11 @@ def _enforce_byte_cap(
     result: list[dict[str, Any]] = []
     for chunk in chunks:
         text: str = chunk["text"]
+        if not text.strip():
+            # A chunk that arrives blank (AST splitter, line chunker) would
+            # embed as "" or whitespace, which the embedder rejects. Drop it;
+            # the renumbering below keeps chunk_index contiguous.
+            continue
         if fits(text):
             result.append(chunk)
             continue
