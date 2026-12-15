@@ -155,8 +155,9 @@ def test_a_server_the_user_defined_outside_the_block_is_not_duplicated(tmp_path:
 def test_a_missing_entry_point_refuses_before_any_write(tmp_path: Path) -> None:
     home = make_home(tmp_path)
     before = (home / "config.toml").read_bytes()
-    with pytest.raises(servers.CodexConfigError, match="nx-mcp-codex"):
+    with pytest.raises(servers.CodexConfigError, match=r"nx-mcp-codex.*`nx self install`, then `nx upgrade`") as raised:
         servers.sync_servers(home, which=lambda name: None if name == "nx-mcp-codex" else which(name))
+    assert "uv tool install" not in str(raised.value), "the README says never to update with uv tool install"
     assert (home / "config.toml").read_bytes() == before
 
 
@@ -335,8 +336,9 @@ def test_an_entry_point_only_in_an_activated_venv_is_refused_before_any_write(tm
     monkeypatch.setenv("UV_TOOL_BIN_DIR", str(tmp_path / "no-such-dir"))
     home = make_home(tmp_path)
     before = (home / "config.toml").read_bytes()
-    with pytest.raises(servers.CodexConfigError, match="virtual environment"):
+    with pytest.raises(servers.CodexConfigError, match=r"virtual environment.*`nx self install`, then `nx upgrade`") as raised:
         servers.sync_servers(home, which=lambda name: str(venv / "bin" / name) if name.startswith("nx-mcp") else which(name))
+    assert "uv tool install" not in str(raised.value)
     assert (home / "config.toml").read_bytes() == before
 
 
