@@ -60,9 +60,30 @@ Source: Cursor docs, [MCP](https://cursor.com/docs/mcp) and [CLI MCP](https://cu
 ### Native Codex plugins
 
 Availability starts with the first client tag containing the Codex packages.
-The earlier v8.7.1 tag contains only the Claude packages. Install the CLI and
-set up the service first. Make sure Codex can find `uv`, `nx-mcp` and
-`nx-mcp-catalog` on its PATH. Use a clean profile for the first installation.
+The earlier v8.7.1 tag contains only the Claude packages.
+
+Install the conexus CLI first. The plugin starts the `nexus` server with the
+`nx-mcp-codex` command, a console script of the conexus wheel, so a machine
+with no CLI has no server: the plugin's skills load, but the `setup` skill
+needs that server to run and cannot install the CLI itself. In a terminal:
+
+```bash
+uv tool install conexus --python 3.12
+nx self install
+nx init
+nx doctor
+command -v nx-mcp-codex nx-mcp-catalog uv
+```
+
+`nx-mcp-codex` is `nx-mcp` with `NX_MCP_HOST=codex` set before it starts. It
+needs no `uv` run, no download at start and no version comparison: a wheel that
+predates Codex support has no such command, and the server then fails to start,
+which is the check. Codex hands a server its own `PATH`, and a desktop app
+started from an icon often lacks `~/.local/bin`, so it cannot find the
+command; `nx codex install-servers`, below, writes absolute paths. The `sequential-thinking` server is a stdlib-only
+script run with `uv run`; it has no dependencies to download.
+
+Then add the plugins. Use a clean profile for the first installation.
 
 ```bash
 codex plugin marketplace add https://github.com/Hellblazer/nexus.git
@@ -71,6 +92,7 @@ codex plugin add sn@nexus-plugins
 codex plugin add conexus-prose-edit@nexus-plugins
 codex plugin list --marketplace nexus-plugins
 codex mcp list
+nx codex install-servers
 ```
 
 Each plugin is optional. Conexus brings Nexus, Nexus Catalog and Sequential
@@ -82,6 +104,26 @@ dispatch, channel notifications and Tool Spill remain Claude-specific.
 Run `codex plugin marketplace upgrade nexus-plugins` to update the Git
 marketplace and installed copies. Start a new session after an upgrade.
 
+#### Servers in your own Codex config (`nx codex install-servers`)
+
+`nx codex install-servers` writes `[mcp_servers.nexus]`,
+`[mcp_servers."nexus-catalog"]` and `[mcp_servers."sequential-thinking"]`, and
+`[mcp_servers.serena]` when the sn plugin is enabled, into
+`$CODEX_HOME/config.toml` (default `~/.codex`) between two marker lines. They
+carry the plugin's server names, so each replaces the plugin's server and
+escapes the plugin tool budget described below. They use absolute paths to the
+installed commands, set `NX_MCP_HOST=codex`, and give `nexus` a 600 second tool
+timeout, because `nx_answer` can run close to Codex's 300 second default.
+
+The command never changes a line outside the markers. It copies the file to
+`config.toml.nexus-backup-<time>` before it writes, parses the result with
+`tomllib`, and puts the copy back if the check fails. A file that does not
+parse is refused. A server you already define yourself is left alone and named.
+`nx codex install-servers --dry-run` shows what would change and
+`--remove` takes the block out. `nx upgrade` refreshes an existing block, since
+the paths move when the tool is reinstalled; it never creates one. The `setup`
+skill offers the command after the CLI is installed.
+
 #### Tool budget and what a plugin cannot configure
 
 Codex gives the MCP tools of agent plugins a budget: 8,000 bytes for one tool
@@ -90,19 +132,20 @@ you enable (`mcp_tool_exposure.rs` in Codex 0.177.4; open issue
 [openai/codex#44308](https://github.com/openai/codex/issues/44308)). The
 conexus and sn plugins are agent plugins. A tool that falls outside the budget
 is registered but hidden: the model is not shown it and tool search does not
-find it. The full Nexus tool set is about 104 KB of specs, so on its own it
-exceeds the shared budget, and the Nexus Catalog, Sequential Thinking and Serena
-servers draw on the same 64,000 bytes. Check what the model can see with
-`codex exec` and a prompt that lists the `mcp__nexus__*` tools.
+find it. The full Nexus tool set is about 104 KB of specs, so `nx-mcp-codex`
+serves a smaller Codex profile (no Claude-only hook tools, no deprecated
+aliases, shorter descriptions): about 46 KB for Nexus, 10 KB for the catalog
+and 3 KB for Sequential Thinking, 58 KB for the conexus plugin against the
+64,000 shared limit. Serena has 29 tools and does not fit beside them, so
+enabling the sn plugin pushes some tools out of view. Check what the model can
+see with `codex exec` and a prompt that lists the `mcp__nexus__*` tools.
 
-A same-named entry in your own `~/.codex/config.toml` replaces the plugin's
-server and is not counted against the budget, so a `[mcp_servers.nexus]` table
-puts every Nexus tool in front of the model. Two costs come with it. The plugin
-launcher and `${PLUGIN_ROOT}` do not apply to a user entry, so it needs a command
-that resolves on its own, and the variables a standalone `nx-mcp` process needs
-are listed under "Reply addresses for standalone MCP sessions" below. Every
-exposed tool spec is also repeated in the prompt each turn, which costs tokens.
-`nx upgrade` never rewrites a user-level entry.
+A same-named entry in your own `config.toml` replaces the plugin's server and
+is not counted against the budget, so enabling sn is the case for
+`nx codex install-servers`: every tool stays in front of the model. The cost
+is that each exposed tool spec is repeated in the prompt every turn. The
+variables a standalone `nx-mcp` process needs are listed under "Reply
+addresses for standalone MCP sessions" below.
 
 A plugin's `mcp.json` accepts only `type`, `command`, `args`, `url`, `env` and
 `cwd`. A server entry that carries `startup_timeout_sec`, `tool_timeout_sec`,
@@ -112,9 +155,12 @@ dropped without a message, and the plugin still reads as installed. The
 tune a plugin's server without replacing it: `enabled`, `enabled_tools`,
 `disabled_tools` and approval modes. Timeouts are not among them, so a longer
 timeout needs a same-named user entry. Codex's defaults are 30 seconds to start
-a server and 300 seconds for one tool call. In non-interactive `codex exec`, an
-MCP call that needs approval is cancelled; set the approval mode in that table
-or run interactively.
+a server and 300 seconds for one tool call. Codex asks approval for a tool call
+unless the tool says it is read-only, or says it is neither destructive nor
+open-world; the local Nexus tools say so, and the deleting tools, `setup` and
+catalog `register` still prompt. In non-interactive `codex exec`, a call that
+needs approval is cancelled; set the approval mode in that table or run
+interactively.
 
 The [OpenAI plugin guide](https://developers.openai.com/plugins/build/plugins)
 covers the marketplace layout and portable manifests.
@@ -122,16 +168,21 @@ covers the marketplace layout and portable manifests.
 ### Reply addresses for standalone MCP sessions
 
 Hosts that start a dedicated `nx-mcp` process can set `NX_MCP_HOST` to a short
-host label and `NX_SESSION_ID` to a unique UUID. The Codex launcher supplies
-both. It derives the UUID from `CODEX_THREAD_ID` when the server receives it.
-Otherwise it generates a fresh UUID per server process. One server shared by
-several conversations has one identity and scratch scope. Use separate
-processes when conversations must be isolated.
+host label and `NX_SESSION_ID` to a unique UUID. Codex needs neither: the
+`nx-mcp-codex` command sets the host and leaves the session variable unset,
+because Codex sends the thread id as `_meta.threadId` on every tool call and
+never in the server's environment (`CODEX_THREAD_ID` does not reach an MCP
+child). The server binds one identity per thread, so one server that several
+threads share keeps their identities apart, and the same thread gets the same
+identity and mailbox again after the app restarts. A call with no
+`_meta.threadId` has no identity. A server for any other host label has one
+identity and scratch scope per process; use separate processes when
+conversations must be isolated.
 
 The server obtains an ephemeral identity from the engine, renews its lease
-and ends it at clean shutdown. A reconnect can change the reply address.
+and ends it at clean shutdown. A Codex thread resumes its identity after a restart; another host's reconnect can change the reply address.
 Only the server process holds the lease in memory. If its credentials
-expire during sleep, reconnect and check the new address before sending.
+expire during sleep, the next call starts the identity again, and a new one binds if the engine refuses. Check the address with `tuple_subscriptions` before sending.
 While binding is pending or expired, `mailbox_send` returns an error.
 Use only the bound identity as a sender override for `mailbox_send`.
 A `tuple_ack` mailbox reply with no sender also requires a bound identity.
@@ -156,28 +207,30 @@ Config lives in `~/.codex/config.toml`, or `.codex/config.toml` in a trusted pro
 
 ```toml
 [mcp_servers.nexus]
-command = "nx-mcp"
+command = "nx-mcp-codex"
+tool_timeout_sec = 600
 
 [mcp_servers.nexus-catalog]
 command = "nx-mcp-catalog"
+env = { NX_MCP_HOST = "codex" }
 ```
 
-Or add them from the command line:
+`nx codex install-servers` writes these with absolute paths. Or add them from the command line:
 
 ```bash
-codex mcp add nexus -- nx-mcp
-codex mcp add nexus-catalog -- nx-mcp-catalog
+codex mcp add nexus -- nx-mcp-codex
+codex mcp add nexus-catalog --env NX_MCP_HOST=codex -- nx-mcp-catalog
 ```
 
-Verify: `codex mcp list` shows configured servers; type `/mcp` in the Codex TUI to see the active ones. Codex limits how long it waits for a server to start; if `nexus` is marked failed at first launch, raise `startup_timeout_sec` on its table. The Codex default is 10 seconds, and `nx-mcp` imports a large Python package before it answers, so it may need more on a cold start; try 30:
+Verify: `codex mcp list` shows configured servers; type `/mcp` in the Codex TUI to see the active ones. Codex limits how long it waits for a server to start; if `nexus` is marked failed at first launch, raise `startup_timeout_sec` on its table. The Codex default is 30 seconds (10 in older documentation), and `nx-mcp` imports a large Python package before it answers, so it may need more on a cold start; try 60:
 
 ```toml
 [mcp_servers.nexus]
-command = "nx-mcp"
-startup_timeout_sec = 30
+command = "nx-mcp-codex"
+startup_timeout_sec = 60
 ```
 
-Source: OpenAI, [Connect Codex to an MCP server](https://learn.chatgpt.com/docs/extend/mcp?surface=cli), which gives `startup_timeout_sec` (default 10) and `tool_timeout_sec` (default 60). The 30 is a suggestion, not a measured value. Config per Codex docs, not run here.
+Source: OpenAI, [Connect Codex to an MCP server](https://learn.chatgpt.com/docs/extend/mcp?surface=cli), which gives `startup_timeout_sec` and `tool_timeout_sec`; the defaults in the Codex 0.177.4 source (`rmcp_client.rs`) are 30 and 300 seconds. The 60 is a suggestion, not a measured value. Config per Codex docs, not run here.
 
 ## Gemini CLI
 

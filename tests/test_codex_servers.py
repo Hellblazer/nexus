@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import tomllib
 from pathlib import Path
 
@@ -231,3 +232,20 @@ def test_the_command_writes_to_the_home_it_is_given_and_reports_the_servers(tmp_
     bad = make_home(tmp_path, "model = \n", name="bad")
     refused = CliRunner().invoke(main, ["codex", "install-servers", "--home", str(bad)])
     assert refused.exit_code != 0 and "does not parse" in refused.output
+
+
+def test_every_nx_codex_command_the_skills_and_docs_name_exists() -> None:
+    root = Path(__file__).resolve().parents[1]
+    files = [*(root / "codex").rglob("*.md"), root / "docs/mcp-hosts.md"]
+    named: dict[str, set[Path]] = {}
+    for path in files:
+        for sub in re.findall(r"\bnx codex ([a-z][a-z-]*)", path.read_text(encoding="utf-8")):
+            named.setdefault(sub, set()).add(path)
+    assert "install-servers" in named and root / "codex/conexus/skills/setup/SKILL.md" in named["install-servers"]
+    assert set(named) <= set(main.commands["codex"].commands), named
+
+
+def test_the_codex_setup_skill_tells_a_user_with_no_cli_to_install_it_first() -> None:
+    text = (Path(__file__).resolve().parents[1] / "codex/conexus/skills/setup/SKILL.md").read_text(encoding="utf-8")
+    assert "uv tool install conexus" in text and text.index("uv tool install conexus") < text.index("## Step 1")
+    assert "nx codex install-servers --dry-run" in text

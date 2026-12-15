@@ -296,6 +296,10 @@ def _skill(path: Path, name: str, role: bool, roles: dict[str, tuple[str, str]])
         start = body.index("3. `allow_rules.missing`")
         end = body.index("3b. The MarkupEditor check", start)
         body = body[:start] + "3. Use Codex permissions for temporary files. Skip the Claude permissions step.\n" + body[end:]
+    if name == "setup":
+        # The Claude text assumes a running server; Codex also needs the CLI first and writes user-level servers.
+        body = body.replace("# Set up Nexus\n", (ADAPTERS / "setup-prerequisite.md").read_text(encoding="utf-8") + "# Set up Nexus\n", 1)
+        body = body.rstrip() + "\n" + (ADAPTERS / "setup-servers.md").read_text(encoding="utf-8")
     header = _adapt(json.dumps(description, ensure_ascii=False), roles).strip()
     guidance = (ADAPTERS / "guidance.md").read_text(encoding="utf-8")
     if role:

@@ -30,6 +30,15 @@ with `mcp__nexus__tuple_subscriptions` before expecting a reply. Read the
 mailbox skill for two-way communication. Use only authorized destinations for messages,
 persistent notes and model calls.
 
+## Codex: the CLI has to exist before this skill can run
+
+The nexus server of the Codex plugin is the `nx-mcp-codex` command of the conexus CLI. With no CLI installed that server never starts, the tools below do not exist, and this skill cannot install the CLI for the user. When `mcp__nexus__setup_status` is not among your tools and the user has not installed Nexus, tell them to run this in a terminal, then start a new Codex session and run `$conexus:setup` again. Do not run it yourself.
+
+```
+uv tool install conexus --python 3.12
+nx self install
+```
+
 # Set up Nexus
 
 The way back after "not now" or "CLI only", the way to start a service that is down or repair a CLI that cannot start, and the way to follow a setup that is running. It uses the nexus server's two setup tools and nothing else: it runs no shell command, because it has to work on a machine where `nx` does not exist.
@@ -81,3 +90,11 @@ Call the `setup` tool with `mode` set to `local`, `cloud`, `cli-only` or `not-no
 The call returns at once and the work continues in the background for several minutes. Tell the user it has started, then follow it with `setup_status`, not in a loop and no sooner than the interval each answer names. When the answer says setup is done, the user reconnects the `nexus` server (in Codex: `/mcp`, the server, Reconnect) or starts a new session before the Nexus tools appear.
 
 "Not now" installs nothing and stops the session-start question. This command still works whenever the user changes their mind.
+
+## Step 4 (Codex): write the servers into the user's Codex config
+
+Codex shows the model an agent plugin's tools only up to a shared budget, and times a tool call out at 300 seconds. The Nexus servers in the user's own `~/.codex/config.toml` have neither limit. This is the one step that runs a shell command, because the nexus server cannot write that file. Run it only when `nx` is on the user's PATH and the nexus server answered above.
+
+1. Run `nx codex install-servers --dry-run` and show the user what it says.
+2. Ask the user whether to write it. The command writes only between two marker lines, backs the file up first, and refuses a file that does not parse. `nx upgrade` keeps the block current afterwards.
+3. On yes, run `nx codex install-servers`, then tell the user to start a new Codex session. On no, say that the plugin's own servers keep working and that `nx codex install-servers` does it later.
