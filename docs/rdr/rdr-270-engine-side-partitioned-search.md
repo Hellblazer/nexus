@@ -215,7 +215,7 @@ critique), 29624 (latency root cause 2026-10-08); the prod sizing CSVs; RDR-226 
 When a `/search` names two or more collections and the router would walk the shared index (router
 on, count over T), the engine splits the selection into **arms** (one statement per collection, run
 on the fan-out machinery) instead of running the one walking statement. Every collection of a leaf
-gets a PCI (the build threshold drops from 20,000 rows to 0), so each arm walks its own index:
+gets a PCI (the build threshold drops from 20,000 rows to 1, and the per-leaf cap rises to the leaf's collection count), so each arm walks its own index:
 
 1. Each collection with a valid PCI is its own arm, and the arm walks its own index whatever its row count. The arm skips the router probe (a new `forceHnsw` argument to `runPlainSearchStatement`). Today a one-collection statement goes exact when it has at most 20,000 rows (`PgVectorRepository.java:1787-1791`), so a small PCI would never be walked. A PCI the recall canary (a check of each index's recall against exact answers)
    holds red is still valid and is used, as the one-collection path uses it today (the search path
@@ -223,9 +223,9 @@ gets a PCI (the build threshold drops from 20,000 rows to 0), so each arm walks 
    lower recall. Production holds `code__1-87` (min recall 0.825) and `code__1-20` red (the canary's failing state) at m=16 (graph links per node),
    ef_construction=64 (the build-time search width; T2 `conexus/recall-canary-held-red-indexes-2026-12-15`). The rebuild that
    would fix them is a separate engine defect, outside this RDR.
-2. Each collection without a valid PCI is its own arm and walks the shared index filtered to it at
-   `ef_search` 1000 (today's rule, `R:1749`). Once every collection has an index this case should
-   be rare (inferred, not read).
+2. The partition runs only when every collection of the leaf has a valid PCI. Otherwise the search
+   takes today's single walk, unchanged. A PCI that turns invalid after planning is the one case
+   where an arm walks the shared index without its own (Risks).
 
 There are no exact bins. An exact scan costs each query every row it reads, and the measured warm
 cost of exact bins fails the warm criterion on the 15-collection group G-mid (research-7; see
@@ -243,11 +243,13 @@ already). The existing whole-selection probe decides whether the selection would
 T); only then does the planner run. Below T nothing changes.
 
 **Planner input.** PCI validity is read in memory (`pciIndexes.hasValidIdIndex`). No count statement
-is needed: every collection of the selection is one arm. Nothing is cached.
+is needed: every collection of the selection is one arm. Nothing is cached. **Leaf gate.** The partition
+runs only when every collection of the leaf (the tenant's collections of this model) has a valid PCI.
+Otherwise the search takes today's single walk, unchanged.
 
 **Arm count bound.** N collections in the selection, N at most 256 (`MAX_FANOUT_COLLECTIONS`,
-`R:2220`). Arms = N: P collections with a valid PCI walk their own index, and L collections without
-one walk the shared index filtered to them. Every partitioned search logs P, L and the arm count
+`R:2220`). Arms = N: P collections with a valid PCI walk their own index. L counts arms whose PCI went
+invalid after planning (Risks), which walk the shared index; the leaf gate makes L zero otherwise. Every partitioned search logs P, L and the arm count
 (`event=search_partitioned`).
 
 **Arms.** `ArmTask`s through the existing worker loop and arm gate (`R:3351-3420`), each calling
@@ -301,7 +303,7 @@ sealed interface Arm permits PciArm, LargeArm
 | Arm execution, permits, budgets | `searchPerCollectionUnlabelled` worker loop, `acquireArmSlot`, `armBound` | Reuse: extract the loop so both routes share it |
 | Merge | `FanoutMerger`, `MERGE_ORDER` (`R:2377-2497`) | Reuse with no thresholds and limit `n_results` |
 | Per-arm statement | `runPlainSearchStatement` (`R:1725`) | Reuse, with one new argument, `forceHnsw`, that skips the router probe |
-| Build threshold and per-leaf cap | `DEFAULT_SEARCH_PCI_BUILD_MIN_ROWS` (`S:872`), `DEFAULT_SEARCH_PCI_MAX_PER_LEAF` (`S:882`) | Change: threshold 0; cap raised to the leaf's collection count (39 for the code leaf) |
+| Build threshold and per-leaf cap | `DEFAULT_SEARCH_PCI_BUILD_MIN_ROWS` (`S:872`), `DEFAULT_SEARCH_PCI_MAX_PER_LEAF` (`S:882`) | Change: threshold 1; cap raised to the leaf's collection count (39 for the code leaf) |
 | Typed 503 | `SearchStatementTimeoutException` | Extend: name a set of failed collections |
 
 ### Decision Rationale
@@ -412,7 +414,7 @@ rejected it (option b, "walk first, partition as fallback; keeps warm recall at 
   does not arise, since every arm asks `n_results`.
 - **Risk**: Index build time and storage. research-8 measured 8,195 bytes a row and 41-44 s of serial
   build for 34 non-PCI collections (105,747 rows) under the 3,000 IOPS cap. **Mitigation**: the build
-  is one-off per collection; this RDR does not change when the existing PCI builder runs.
+  is one-off per collection and runs in the background sweep. This RDR changes what the sweep builds: a PCI for every collection of a leaf, at a build threshold of 1 (Day 2 Operations).
 - **Risk**: A PCI turns invalid between planning and its arm. **Mitigation**: the arm re-checks
   validity (`R:1745-1748`) and walks at `ef_search` 1000 if the index is gone: correct, slower.
 - **Risk**: Exact scans for selections at or under T still time out (A3). **Mitigation**: read the
@@ -470,6 +472,13 @@ the Test Plan.
 
 As in Technical Design; add the wire-contract entry for the new reason.
 
+#### Step 3b: Size the indexes, then set the knobs
+
+Across every tenant, for each collection without a PCI, measure its rows, its index bytes (research-8
+measured 8,195 bytes a row) and its build seconds. Then set `NX_SEARCH_PCI_BUILD_MIN_ROWS=1` and
+`NX_SEARCH_PCI_MAX_PER_LEAF` to the largest leaf's collection count. Both are engine-wide, resolved once
+at class init (`PgSession.java:928-930`), so each change is a restart.
+
 #### Step 4: After numbers and the gate
 
 Same harness and fixture. Ship only if every D4 line passes.
@@ -484,9 +493,12 @@ comparison.
 
 ### Day 2 Operations
 
-No persistent resource is created; the `search_partitioned` log line is the operational surface.
+Persistent resources: one PCI per collection of each leaf, built by the PCI sweep (`NX_SEARCH_PCI_SWEEP_SECONDS`,
+default 600 s, `PgSession.java:877`), at the bytes and build time sized in Step 3b. Operational surface: the
+`search_partitioned` log line, the count of valid PCIs per leaf against its collection count, and the index bytes.
 Day 2 settings, each a cloud change that waits for Sam's go: `NX_POOL_SIZE` of at least 12 with
-`NX_SEARCH_FANOUT_ARM_PERMITS=10`, and `NX_SEARCH_PARTITION=off` as the rollback.
+`NX_SEARCH_FANOUT_ARM_PERMITS=10`, `NX_SEARCH_PCI_BUILD_MIN_ROWS=1` and `NX_SEARCH_PCI_MAX_PER_LEAF` at least the largest leaf's collection count
+(39 on the code leaf), engine-wide and read at class init, so each is a restart; and `NX_SEARCH_PARTITION=off` as the rollback.
 
 ### New Dependencies
 
