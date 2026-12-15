@@ -79,6 +79,19 @@ def test_build_resolves_tagged_self_contained_plugins(tmp_path: Path) -> None:
     }
 
 
+def test_the_committed_codex_catalog_pins_the_release_version() -> None:
+    # The catalog is tracked on develop and has to land on main at release with the new pins: users add the
+    # marketplace from main's default branch. A release that bumps pyproject and forgets the render fails here.
+    catalog = json.loads((ROOT / CATALOG).read_text())["plugins"]
+    assert sorted(p["name"] for p in catalog) == ["conexus", "conexus-prose-edit", "sn"]
+    for plugin in catalog:
+        source = plugin["source"]
+        assert source["ref"] == f"v{VERSION}", plugin["name"]
+        assert source["path"] == f"./codex/{plugin['name']}"
+        manifest = json.loads((ROOT / source["path"] / "plugin.json").read_text())
+        assert manifest["version"] == VERSION, plugin["name"]
+
+
 def test_the_nexus_server_starts_through_the_wheel_entry_point_and_not_a_launcher() -> None:
     servers = json.loads((ROOT / "codex/conexus/mcp.json").read_text())["mcpServers"]
     assert servers["nexus"] == {"type": "stdio", "command": "nx-mcp-codex", "args": []}
