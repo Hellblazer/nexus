@@ -142,5 +142,16 @@ ONE PATH PER BULLET, on the bullet's FIRST line.
 - `conexus/skills/nexus/reference.md`: the tool count line says 50 agent tools plus 3 hook tools (nexus-c6t9v)
 - `conexus/skills/orchestration/SKILL.md`: round-2 confirmations are separate records per role (gh1706)
 - `conexus/skills/orchestration/reference.md`: a confirm record passes role (gh1706)
+- `codex/conexus/resources/agent-shared/CONTEXT_PROTOCOL.md`: the relative developer link resolves inside the Codex package (GH-1705)
+- `codex/conexus/resources/agent-shared/MAINTENANCE.md`: the relative developer link resolves inside the Codex package (GH-1705)
+- `codex/conexus/resources/agent-shared/README.md`: the relative developer link resolves inside the Codex package (GH-1705)
+- `codex/conexus/resources/agent-shared/RELAY_TEMPLATE.md`: the relative developer link resolves inside the Codex package (GH-1705)
+- `codex/conexus/skills/code-review-expert/SKILL.md`: Codex copy of the code-review-expert change (gh1706)
+- `codex/conexus/skills/developer/SKILL.md`: Codex copy of the developer change (gh1706)
+- `codex/conexus/skills/orchestration/SKILL.md`: Codex copy of the orchestration SKILL change (gh1706)
+- `codex/conexus/skills/orchestration/reference.md`: Codex copy of the orchestration reference change (gh1706)
+- `codex/conexus/skills/substantive-critic/SKILL.md`: Codex copy of the substantive-critic change (gh1706)
+- `codex/conexus/skills/substantive-critique/SKILL.md`: Codex copy of the substantive-critique change (gh1706)
+- `conexus/skills/substantive-critique/SKILL.md`: the write-back line passes role (gh1706)
 
 ## Deferred to the next client release

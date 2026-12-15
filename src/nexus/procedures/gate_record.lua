@@ -20,14 +20,17 @@
 --
 -- The one pair that must not share a title is the two reviewers' round-2 confirmations of
 -- one commit (gh1706): both write kind "confirm", and the gate needs both. A confirm
--- therefore carries the writer's role (its agent name: code-review-expert or
--- substantive-critic), which ends the title after the round and is a header field of the
--- record. The same role writing twice keeps one title, so a repeat stays idempotent.
--- A confirm from an older plugin names no role. It is not refused: its title ends in
--- b<8 hex>, a digest of the body, and its header says the role is unknown. Two writers'
--- different bodies get two titles, and an identical repeat keeps one. The digest is
--- 64-bit FNV-1a folded to 32 bits, written here because the sandbox offers no hash
--- (string, table, math and utf8 only); it separates records and guards nothing.
+-- therefore carries the writer's role (the value it passes as agent= to memory_put:
+-- code-review-expert or substantive-critic), which ends the title after the round and is a
+-- header field of the record. The same role writing twice keeps one title, so a repeat
+-- stays idempotent.
+-- A confirm with no role (an older plugin, or a writer that left it out) is not refused:
+-- its title ends in b<8 hex>, a digest of its body, and its header says "role: not given".
+-- Without a role, then: an identical repeat keeps one record; a reworded rewrite is a
+-- second record, not a replacement; and two writers whose text is identical share one
+-- record. So pass role. The digest is 64-bit FNV-1a folded to 32 bits, written here
+-- because the sandbox offers no hash (string, table, math and utf8 only); it separates
+-- records and guards nothing.
 -- Other kinds take a role when given and need none.
 
 local args = ...
@@ -71,9 +74,19 @@ end
 
 local role = args.role
 if role ~= nil then
-  -- One token, lower case: it ends the title, and "r<digits>" would read as a round.
-  if not string.match(role, "^[a-z][a-z0-9-]*$") or string.match(role, "^r%d+$") or #role > 40 then
+  -- One token, lower case: it ends the title. A segment that reads as a round (r2), a phase
+  -- (p3, phase-3) would be taken for one by the rollup's title readers (gate_ttl's round
+  -- reader, title_in_phase), so no such role is accepted.
+  if not string.match(role, "^[a-z][a-z0-9-]*$") or #role > 40 then
     error("role must be an agent name such as code-review-expert (lower case, up to 40 characters, no space or comma); got " .. role, 0)
+  end
+  for segment in string.gmatch(role, "[^-]+") do
+    if string.match(segment, "^r%d+$") or string.match(segment, "^p%d+[a-z]?$") or string.match(segment, "^phase%d") then
+      error("role must not read as a round or a phase (r2, p3, phase-3); got " .. role, 0)
+    end
+  end
+  if string.find(role, "phase%-%d") then
+    error("role must not read as a round or a phase (r2, p3, phase-3); got " .. role, 0)
   end
 end
 
@@ -118,7 +131,7 @@ if role ~= nil then
   fields = fields .. "role: " .. role .. "\n"
   suffix = role
 elseif args.kind == "confirm" then
-  fields = fields .. "role: unknown (older plugin)\n"
+  fields = fields .. "role: not given\n"
   suffix = body_digest(body)
 end
 fields = fields .. "sha: " .. sha .. "\n" .. "outcome: " .. args.outcome .. "\n" .. "date: " .. date .. "\n"

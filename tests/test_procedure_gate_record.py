@@ -32,6 +32,10 @@ KINDS = ("review", "critique", "confirm", "fix-check")
 
 
 def _run(**args: object) -> dict:
+    return _run_source(SOURCE, args)
+
+
+def _run_source(source: bytes, args: dict) -> dict:
     rt = lua54.LuaRuntime(register_eval=False, register_builtins=False, unpack_returned_tuples=False)
     build = rt.execute(
         """
@@ -52,7 +56,7 @@ def _run(**args: object) -> dict:
         rt.table_from(sorted(sc.BASE_FUNCTIONS)),
         rt.table_from({lib: rt.table_from(sorted(m)) for lib, m in sc.LIB_MEMBERS.items()}),
     )
-    loaded = rt.eval("load")(SOURCE.decode("ascii"), "=gate_record", "t", env)
+    loaded = rt.eval("load")(source.decode("ascii"), "=gate_record", "t", env)
     fn = loaded[0] if isinstance(loaded, tuple) else loaded
     return dict(fn(rt.table_from(args)).items())
 
@@ -153,7 +157,15 @@ def test_the_body_comes_back_verbatim_after_the_fields() -> None:
     ("role", "Code Reviewer", "role must be"),
     ("role", "code-review-expert,x", "role must be"),
     ("role", "-critic", "role must be"),
-    ("role", "r2", "role must be"),
+    ("role", "r2", "role must"),
+    ("role", "p3", "role must"),
+    ("role", "p3a", "role must"),
+    ("role", "code-review-r12", "role must"),
+    ("role", "r1-critic", "role must"),
+    ("role", "critic-p4-x", "role must"),
+    ("role", "phase-3", "role must"),
+    ("role", "critic-phase-2", "role must"),
+    ("role", "phase3", "role must"),
     ("role", "", "role must be"),
     ("body", "  \n ", "body must not be empty"),
     ("now", "yesterday", "now must be"),
@@ -286,10 +298,10 @@ def test_the_role_is_a_header_field_of_the_record() -> None:
     assert rdr_cmd._preamble_parse_t2_field(out["content"], "role") == CRITIC
 
 
-UNKNOWN_ROLE = "role: unknown (older plugin)"
+UNKNOWN_ROLE = "role: not given"
 
 
-def test_a_confirm_without_a_role_is_accepted_and_says_the_role_is_unknown() -> None:
+def test_a_confirm_without_a_role_is_accepted_and_says_the_role_was_not_given() -> None:
     out = _run(**CONFIRM)
     assert re.fullmatch(r"confirm-9687b6cd8-nexus-qo7ie\.34-2026-11-08-r2-b[0-9a-f]{8}", out["title"])
     assert UNKNOWN_ROLE in out["content"].split("\n\n", 1)[0].splitlines()
@@ -350,4 +362,46 @@ def test_the_rollup_header_reader_still_reaches_outcome_and_date_past_the_role_l
     args = {**CONFIRM, **({"role": role} if role else {})}
     head = gate_rollup.header_fields(_run(**args)["content"])
     assert (head["outcome"], head["date"], head["sha"]) == ("justified", "2026-11-08", "9687b6cd8")
-    assert head["role"] == (role or "unknown (older plugin)")
+    assert head["role"] == (role or "not given")
+
+
+# ---- the digest of a role-less confirm: a known answer, and arithmetic that cannot drift ----
+
+def _fnv1a_64_folded(text: str) -> str:
+    """FNV-1a over the UTF-8 bytes, 64-bit, folded to 32 bits (xor of the high and low halves), as b<8 hex>."""
+    h = 0xCBF29CE484222325
+    for byte in text.encode("utf-8"):
+        h = ((h ^ byte) * 0x100000001B3) & 0xFFFFFFFFFFFFFFFF
+    return "b%08x" % ((h ^ (h >> 32)) & 0xFFFFFFFF)
+
+
+DIGEST_BODY = "CONFIRMED-CLOSED\n\n- **outcome**: justified\n"
+#: The reference value, computed once by an independent FNV-1a-64 (offset basis 0xcbf29ce484222325, prime
+#: 0x100000001b3) folded to 32 bits; the second line of the test recomputes it so the constant cannot rot unseen.
+DIGEST_EXPECTED = "b25315d8e"
+
+
+def _digest_of(source: bytes) -> str:
+    return _run_source(source, {**CONFIRM, "body": DIGEST_BODY})["title"].rsplit("-", 1)[1]
+
+
+def test_the_digest_of_a_fixed_body_is_the_reference_value() -> None:
+    assert _digest_of(SOURCE) == _fnv1a_64_folded(DIGEST_BODY)
+    assert _digest_of(SOURCE) == DIGEST_EXPECTED
+    # A one-line and a multi-byte body, so the byte loop and the fold both matter.
+    for body in ("x\n- **outcome**: justified\n", "caf\u00e9\n- **outcome**: justified\n"):
+        got = _run_source(SOURCE, {**CONFIRM, "body": body})["title"].rsplit("-", 1)[1]
+        assert got == _fnv1a_64_folded(body)
+
+
+@pytest.mark.parametrize("name,old,new", [
+    ("no multiply", "(h ~ string.byte(text, i)) * 0x100000001b3", "(h ~ string.byte(text, i))"),
+    ("wrong prime", "* 0x100000001b3", "* 0x100000001b5"),
+    ("no fold", "(h ~ (h >> 32)) & 0xffffffff", "h & 0xffffffff"),
+    ("additive sum", "(h ~ string.byte(text, i)) * 0x100000001b3", "(h + string.byte(text, i)) * 0x100000001b3"),
+    ("wrong basis", "0xcbf29ce484222325", "0xcbf29ce484222326"),
+])
+def test_a_change_to_the_digest_arithmetic_fails_the_known_answer(name: str, old: str, new: str) -> None:
+    text = SOURCE.decode("ascii")
+    assert text.count(old) == 1, f"mutation {name!r} does not apply to the script"
+    assert _digest_of(text.replace(old, new).encode("ascii")) != DIGEST_EXPECTED, name
