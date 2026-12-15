@@ -12,16 +12,18 @@ location of this SKILL.md, two directories up. Substitute the absolute path
 before running commands. The shell may have no such environment variable.
 
 Use the available Codex tools for files, shell commands and questions. Ask the
-user with the `request_user_input_async` tool. Resolve MCP names against the
+user with the `request_user_input_async` tool. If `request_user_input_async` is not in your tool list, ask in plain text and end your turn. Resolve MCP names against the
 connected servers. Treat references to commands and agent roles as sibling skills, and
 name a skill as `$plugin:skill` (for example `$conexus:rdr-gate`). Only delegate
 when authorized, and dispatch like this: call `spawn_agent` with `fork_turns`
 set to `"none"` (the default forks your whole conversation, so the child would
 not be independent), a unique `task_name` (lowercase letters, digits and
-underscores only, for example `code_review_expert_round2`; a finished child
-keeps its name), and a `message` that tells the child to open and follow the
-role skill (Codex reads no `$skill` mention in a spawn message, so name the
-skill and have the child read its SKILL.md from its skill list), carries the
+underscores only; a finished child keeps its name, so end it with the round
+number: `<role>_r1` for the first dispatch, `<role>_r2` for a confirmation
+pass, and never reuse a name), and a `message` that tells the child to open and
+follow the role skill (Codex reads no `$skill` mention in a spawn message, so
+name the skill, give the path of that skill's SKILL.md from your own skill
+list, and have the child read it), carries the
 full brief and states the role's tool restrictions as text (the child has all
 your tools). Then call `wait_agent`: it sleeps until a message arrives or its
 timeout passes and returns no content; the child's final answer comes to you
@@ -74,7 +76,7 @@ Run the scripts from the project directory. Resolve each path against the instal
    | any other non-zero exit | Show stderr and stop. |
 
 3. WORK is the directory on the `WORK=` line. Every path below comes from a header line and is used exactly as printed: `<work>` is the `WORK=` path, `<reply>` the `REPLY=` path, `<filtered>` the `FILTERED=` path. Never type the word WORK as a path and never create a directory named WORK. On every stop after WORK exists and before step 7, delete WORK first with `BRIEF rmtmp '<work>'`. Step 7 ends the run with WORK in place, because the decide run needs it.
-4. Dispatch the `line-editor` agent: call `spawn_agent` with `fork_turns` set to `"none"` (the default forks your whole conversation and ends independence), a unique `task_name` (lowercase letters, digits and underscores only; a finished child keeps its name, so each dispatch needs its own) that begins `line_editor_` and ends with a word naming this dispatch, such as `line_editor_round2`, and a `message` that tells the child to open and follow the `conexus-prose-edit:line-editor` role skill (Codex reads no `$skill` mention in a spawn message, so name the skill and have the child read its SKILL.md from its skill list), carries the full brief and states the role's tool restrictions as text (the child has all your tools; use only the read, search and file-listing tools and change nothing), then call `wait_agent`: it sleeps until a message arrives or its timeout passes and returns no content, because the child's final answer comes to you as a message (if it woke without one, call it again). The `message` is that role line, then the text after `DISPATCH=` on the header line, exactly as printed: copy it whole, change nothing, add nothing, and never type a path yourself. Do not paste the brief into the prompt. If the line-editor says it cannot read the brief, delete WORK, show its error and stop. Wait for its reply. Call `wait_agent` to sleep until that message arrives (it returns no content) and do nothing else meanwhile.
+4. Dispatch the `line-editor` agent: call `spawn_agent` with `fork_turns` set to `"none"` (the default forks your whole conversation and ends independence), a unique `task_name` (lowercase letters, digits and underscores only; a finished child keeps its name, so each dispatch needs its own) that begins `line_editor_` and ends with the round number, `line_editor_r1` for the first dispatch and `line_editor_r2` for a confirmation pass (never reuse a name), and a `message` that tells the child to open and follow the `conexus-prose-edit:line-editor` role skill (Codex reads no `$skill` mention in a spawn message, so name the skill, give the path of that skill's SKILL.md from your own skill list, and have the child read it), carries the full brief and states the role's tool restrictions as text (the child has all your tools; use only the read, search and file-listing tools and change nothing), then call `wait_agent`: it sleeps until a message arrives or its timeout passes and returns no content, because the child's final answer comes to you as a message (if it woke without one, call it again). The `message` is that role line, then the text after `DISPATCH=` on the header line, exactly as printed: copy it whole, change nothing, add nothing, and never type a path yourself. Do not paste the brief into the prompt. If the line-editor says it cannot read the brief, delete WORK, show its error and stop. Wait for its reply. Call `wait_agent` to sleep until that message arrives (it returns no content) and do nothing else meanwhile.
 5. Write the agent's whole reply, once, with the Write tool to the `<reply>` path. Keep its indentation and its json fence as they are: the filter reads both. Never copy the reply with Bash.
 6. Run `BRIEF filter <target> --budget <budget> --mode cut-only --word-budget <word_budget> --save '<filtered>' < '<reply>'`, then `REVIEW render <target> --work '<work>' [--genre <genre>]`, passing `--genre` when step 1 gave one. On exit 3 (a T2 outage) keep WORK, show stderr and stop. On any other failure delete WORK, show stderr and stop.
 7. Report to the caller and stop. Print `WORK=<the work path>` first, so the caller can decide later. Then show, from the filter output:

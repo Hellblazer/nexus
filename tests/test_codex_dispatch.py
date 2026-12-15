@@ -74,7 +74,7 @@ def test_no_rendered_file_names_the_claude_agent_tool() -> None:
 
 
 TASK_NAME = re.compile(r"[a-z0-9_]+")
-EXAMPLE = re.compile(r"naming this dispatch, such as `([^`]+)`")
+EXAMPLE = re.compile(r"ends with the round number, `([^`]+)` for the first dispatch")
 
 
 @pytest.mark.parametrize("role", ["code-review-expert", "architect-planner", "developer", "line-editor"])
@@ -87,6 +87,10 @@ def test_the_task_name_a_dispatch_suggests_is_one_codex_accepts_and_is_not_the_r
     assert example, out
     assert TASK_NAME.fullmatch(example[1]), example[1]
     assert example[1] != role.replace("-", "_"), "the bare role name collides on the second dispatch"
+    # the first dispatch is round 1: a name that says round 2 collides with the confirmation pass
+    assert example[1].endswith("_r1"), example[1]
+    assert "_r2" in out and "never reuse" in out
+    assert "round2" not in out
 
 
 def test_every_rendered_task_name_example_is_valid() -> None:
@@ -111,6 +115,16 @@ def test_no_rendered_text_says_wait_agent_returns_the_reply() -> None:
 def test_the_child_is_told_to_open_the_role_skill_because_spawn_does_not_inject_it() -> None:
     text = _skill_text("conexus", "review-code")
     assert "role skill" in text and "reads no `$skill` mention" in text
+    # the parent passes the SKILL.md path from its own skill list instead of leaving the child to find it
+    assert "the path of that skill's SKILL.md from your own skill list" in text
+
+
+def test_no_rendered_text_names_round_two_as_the_example_for_a_first_dispatch() -> None:
+    scanned = 0
+    for path in list(TREE.rglob("*.md")) + [ROOT / "scripts" / "codex" / "guidance.md"]:
+        scanned += 1
+        assert "round2" not in path.read_text(encoding="utf-8"), path
+    assert scanned > 100
 
 
 def test_the_guidance_every_skill_carries_says_to_end_the_turn_after_asking_the_user() -> None:
@@ -119,3 +133,10 @@ def test_the_guidance_every_skill_carries_says_to_end_the_turn_after_asking_the_
     text = _skill_text("conexus", "review-code")
     assert '`request_user_input_async` returns `{"accepted":true}` at once' in text
     assert "end your turn and wait" in text
+
+
+def test_the_guidance_says_what_to_do_when_the_question_tool_is_not_listed() -> None:
+    """request_user_input_async is registered only when the model catalog lists it and the root is not capability
+    restricted (spec_plan.rs): without it the skill asks in plain text and ends the turn."""
+    text = _skill_text("conexus", "review-code")
+    assert "If `request_user_input_async` is not in your tool list, ask in plain text and end your turn" in text

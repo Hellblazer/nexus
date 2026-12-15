@@ -7,5 +7,5 @@ uv tool install conexus --python 3.12
 nx self install
 ```
 
-If `nx` already works in the user's terminal but the nexus tools are missing here, the cause is different: Codex starts the plugin's servers with its own `PATH`, and the Codex app's `PATH` does not include the directory `nx` lives in (`~/.local/bin` for a `uv tool` install). Do not tell that user to install the CLI. Tell them to run `nx codex install-servers` in a terminal, which writes the servers into `~/.codex/config.toml` with absolute paths, and then to start a new Codex session.
+If `nx` already works in the user's terminal but the nexus tools are missing here, the cause may be different: Codex starts the plugin's servers with its own `PATH`, and if the Codex app does not see your `PATH`, it will not find the directory `nx` lives in (`~/.local/bin` for a `uv tool` install). Do not tell that user to install the CLI. Tell them to run `nx codex install-servers` in a terminal, which writes the servers into `~/.codex/config.toml` with absolute paths, and then to start a new Codex session.
 

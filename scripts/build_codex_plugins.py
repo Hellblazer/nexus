@@ -92,10 +92,11 @@ def _spawn(role: str | None, roles: dict[str, tuple[str, str]]) -> str:
     plugin, restrict = roles[role]
     name = role.replace("-", "_")
     return (base + f", a unique `task_name` (lowercase letters, digits and underscores only; a finished child keeps its name, "
-            f"so each dispatch needs its own) that begins `{name}_` and ends with a word naming this dispatch, such as "
-            f"`{name}_round2`, and a `message` that tells the child to open and follow the `{plugin}:{role}` role skill "
-            f"(Codex reads no `$skill` mention in a spawn message, so name the skill and have the child read its SKILL.md "
-            f"from its skill list), carries the full brief and states the role's tool restrictions as text (the child has "
+            f"so each dispatch needs its own) that begins `{name}_` and ends with the round number, `{name}_r1` for the first "
+            f"dispatch and `{name}_r2` for a confirmation pass (never reuse a name), and a `message` that tells the child to "
+            f"open and follow the `{plugin}:{role}` role skill (Codex reads no `$skill` mention in a spawn message, so name "
+            f"the skill, give the path of that skill's SKILL.md from your own skill list, and have the child read it), "
+            f"carries the full brief and states the role's tool restrictions as text (the child has "
             f"all your tools; {restrict}), {_WAIT}")
 
 
