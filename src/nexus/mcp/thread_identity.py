@@ -272,6 +272,8 @@ class ThreadIdentities:
         else:
             run()
 
+    # A cheap pre-filter only: it runs before the cache lock is taken, so a thread can still return after it. The deciding
+    # check is :meth:`_came_back`, asked under the cache lock.
     def _gone(self, forgotten: list[str], dropped: list[str]) -> list[str]:
         """The threads of both lists that are still let go: one served again since the decision (a record in the served
         list, or a lease, that was not there when it was named) keeps the set its call is using."""

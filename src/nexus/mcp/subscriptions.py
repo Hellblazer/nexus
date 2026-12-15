@@ -564,7 +564,8 @@ def detach_cached(session_id: str, *, keep: Callable[[], bool] | None = None) ->
     ``reset_cache(session_id, only=<that set>)`` while a later call of the same session loads a set of its own.
     *keep* is asked with the cache lock held, and a true answer leaves the set where it is and returns None: the caller's
     decision to let the session go can be stale by the time it gets here, and a session that came back is using the set.
-    It may take a lock a loading set already holds the cache lock for, never one that is held while the cache is taken."""
+    It may take the identity registry's lock, as a loading set does inside the cache lock; the registry lock is never held
+    while the cache lock is taken."""
     with _CACHE_LOCK:
         if keep is not None and keep():
             return None
