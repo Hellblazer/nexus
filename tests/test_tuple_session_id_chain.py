@@ -301,7 +301,7 @@ class TestTheWaiterStartsWhenADeferredMintSucceeds:
         scheduled: list[object] = []
 
         class _Loop:
-            def call_soon_threadsafe(self, fn, *args):
+            def call_soon_threadsafe(self, fn, *args, context=None):
                 scheduled.append(fn)
 
         monkeypatch.setenv("NX_T1_SESSION", "placeholder")
@@ -321,7 +321,7 @@ class TestTheWaiterStartsWhenADeferredMintSucceeds:
         scheduled: list[object] = []
 
         class _Loop:
-            def call_soon_threadsafe(self, fn, *args):
+            def call_soon_threadsafe(self, fn, *args, context=None):
                 scheduled.append(fn)
 
         def _down(s, c):
