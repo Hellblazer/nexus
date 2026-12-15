@@ -114,17 +114,25 @@ public final class DataMoveFailureHandler implements FailureHandler {
             return Disposition.blocked(reason, verdict.sqlstate(), Disposition.NOT_COUNTED);
         }
         int count = retries.getAsInt();
+        // an on_complete lock timeout whose only holders were ordinary autovacuum workers is not a strike (swap-autovacuum): it keeps the
+        // backoff and the row's count, leaves the run of bounds as it was, and is held to MoveRetryPolicy.AUTOVACUUM_CEILING
+        var autovacuum = f.autovacuum() != null && f.stage() == Stage.ON_COMPLETE && "55P03".equals(verdict.sqlstate())
+            ? f.autovacuum() : null;
         var run = runs.record(f.move().label(), count, MoveRetryPolicy.isOnCompleteBound(f.stage(), verdict.sqlstate()),
-            DataMoveFailureClassifier.operatorObject(f.move().label(), f.stage(), verdict.sqlstate()));
+            DataMoveFailureClassifier.operatorObject(f.move().label(), f.stage(), verdict.sqlstate()), autovacuum != null, now);
+        if (autovacuum != null) {
+            MoveEvents.blockedByAutovacuum(f.move().label(), MoveRetryPolicy.step(f.stage()), autovacuum.pids(), autovacuum.relations());
+        }
         boolean needs = MoveRetryPolicy.needsOperator(count, run.latched());
         // exactly one failure enters the state (the count is bumped by one UPDATE and the run by one thread per move); the
         // worker logs the page on it, through the announce set it shares with the status sampler
         boolean entered = MoveRetryPolicy.entersNeedsOperator(count - 1, run.latchedBefore(), count, run.latched());
         // ended by the finisher, at the point it does (terminateOrThrow), not guessed from the stage or the run
         var page = new PageInfo(needs, entered, MoveRetryPolicy.step(f.stage()),
-            MoveRetryPolicy.boundMs(f.stage(), f.move(), verdict.sqlstate(), reason), f.indexBuildsEnded());
+            MoveRetryPolicy.boundMs(f.stage(), f.move(), verdict.sqlstate(), reason), f.indexBuildsEnded(),
+            run.ceiling() ? MoveRetryPolicy.BLOCKED_BY_AUTOVACUUM : null);
         return Disposition.blocked(MoveRetryPolicy.blockedReason(count, run.latched(), page.terminatesIndexBuilds(), now,
-            reason), verdict.sqlstate(), count, page);
+            reason, autovacuum), verdict.sqlstate(), count, page);
     }
 
     @Override

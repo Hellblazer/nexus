@@ -25,6 +25,10 @@ import org.slf4j.LoggerFactory;
  *       ({@code -} when no move setting bounds it), {@code terminates_index_builds} whether each retry ends in-flight index
  *       builds (an {@code on_complete} run of bounds on a chunk-family move). Not logged again for a later retry, and logged
  *       again only after the state has been left and is entered anew;</li>
+ *   <li>{@code data_move_blocked_by_autovacuum label= step= pids= relations=}: WARN, on each {@code on_complete} lock timeout (55P03)
+ *       whose only holders were ordinary autovacuum workers of {@code nexus.chunks} or a leaf ({@link AutovacuumBlockers}); it
+ *       is not counted toward {@value MoveRetryPolicy#NEEDS_OPERATOR_AT_ON_COMPLETE}, and the move needs an operator with the reason
+ *       {@value MoveRetryPolicy#BLOCKED_BY_AUTOVACUUM} after {@link MoveRetryPolicy#AUTOVACUUM_CEILING} of them in a row;</li>
  *   <li>{@code data_move_failed label= stage= tenant= sqlstate= error=}: the transition to failed, for good;</li>
  *   <li>{@code data_move_completed label= on_complete=}: the move is complete in the registry;</li>
  *   <li>{@code data_move_verification_failed label= found=}: a detail line, not a transition. Every verification ran and
@@ -85,6 +89,11 @@ final class MoveEvents {
         log.error("event=data_move_needs_operator label=\"{}\" step={} sqlstate={} bound_ms={} retries={} "
                 + "terminates_index_builds={} reason=\"{}\"", value(label), value(step), value(sqlstate),
             boundMs < 0 ? "-" : Integer.toString(boundMs), retries, terminatesIndexBuilds, value(reason));
+    }
+
+    static void blockedByAutovacuum(String label, String step, String pids, String relations) {
+        log.warn("event=data_move_blocked_by_autovacuum label=\"{}\" step={} pids=\"{}\" relations=\"{}\"", value(label),
+            value(step), value(pids), value(relations));
     }
 
     static void verificationFailed(String label, String found) {

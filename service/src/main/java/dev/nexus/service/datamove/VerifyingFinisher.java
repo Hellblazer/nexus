@@ -422,7 +422,7 @@ final class VerifyingFinisher implements MoveFinisher {
                 move.drivingSchema(), move.drivingTable(), null, 0, raised,
                 "on_complete of " + move.label() + " did not complete: "
                     + FailureHandler.oneLine(raised != null ? "sqlstate=" + raised.getSQLState() + " " + raised.getMessage()
-                        : e.getMessage()), admin, buildsEnded[0]));
+                        : e.getMessage()), admin, buildsEnded[0], autovacuumHolders(admin, raised)));
         }
         if (!completed) {
             Optional<DataMove> now = DataMoveRegistry.reload(admin, move.label());
@@ -539,10 +539,11 @@ final class VerifyingFinisher implements MoveFinisher {
                 Optional<DataMove> now = DataMoveRegistry.reload(admin, move.label());
                 return now.isPresent() && now.get().paused() ? Result.paused(now.get()) : now.isEmpty() ? Result.gone() : Result.leftOpen();
             }
-            return Result.report(failure(admin, move, FailureHandler.Stage.ON_COMPLETE, null, raised,
+            return Result.report(new FailureHandler.Failure(move, FailureHandler.Stage.ON_COMPLETE, null, move.drivingSchema(),
+                move.drivingTable(), null, 0, raised,
                 "on_complete of " + move.label() + " did not complete: "
                     + FailureHandler.oneLine(raised != null ? "sqlstate=" + raised.getSQLState() + " " + raised.getMessage()
-                        : e.getMessage())));
+                        : e.getMessage()), admin, false, autovacuumHolders(admin, raised)));
         } finally {
             if (watch[0] != null) {
                 watch[0].close();
@@ -784,6 +785,20 @@ final class VerifyingFinisher implements MoveFinisher {
     }
 
     // ── failures ───────────────────────────────────────────────────────────────────────────────────────────
+
+    /**
+     * After an {@code on_complete} that raised {@code raised}: for a lock timeout the server raised (55P03, not a refusal the move's own text raised),
+     * who held the lock, read on the pass's session after the transaction rolled back and cancelling nothing ({@link AutovacuumBlockers}). Non-null
+     * only when every holder is an ordinary autovacuum worker; any doubt (no holder, another holder, a wraparound vacuum, a failed read) is null, and
+     * the failure is counted as before.
+     */
+    private static AutovacuumBlockers.Hold autovacuumHolders(DSLContext admin, SQLException raised) {
+        if (raised == null || !LOCK_NOT_AVAILABLE.equals(raised.getSQLState())
+                || (raised.getMessage() != null && raised.getMessage().contains(MoveRetryPolicy.MOVE_REFUSAL_MARKER))) {
+            return null;
+        }
+        return AutovacuumBlockers.read(admin);
+    }
 
     private static FailureHandler.Failure failure(DSLContext admin, DataMove move, FailureHandler.Stage stage,
                                                   String tenant, SQLException raised, String detail) {

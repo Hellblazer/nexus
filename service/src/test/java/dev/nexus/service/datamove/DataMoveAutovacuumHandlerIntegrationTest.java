@@ -1,0 +1,195 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (c) 2026 Hal Hildebrand. All rights reserved.
+package dev.nexus.service.datamove;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
+import org.jooq.impl.DSL;
+import org.junit.jupiter.api.Test;
+import org.slf4j.LoggerFactory;
+
+import java.sql.SQLException;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.atomic.AtomicReference;
+
+/**
+ * swap-autovacuum, through the real worker, failure handler and registry rows on PostgreSQL, with a finisher the test writes that raises what
+ * {@code on_complete} would and says who held the lock (the real finisher's read is {@link Rdr229SwapMovesAutovacuumIntegrationTest}). A clock the
+ * test moves stands in for the backoff and for the 30 minutes of the ceiling.
+ */
+class DataMoveAutovacuumHandlerIntegrationTest extends DataMoveIntegrationBase {
+
+    private static final AutovacuumBlockers.Hold HOLD = new AutovacuumBlockers.Hold("4242", "chunks_bge_000");
+
+    private final DataMoveFailureIntegrationTest.MutableClock clock = new DataMoveFailureIntegrationTest.MutableClock();
+    /** The holder the finisher reports on its next pass: null is a lock timeout nobody was read behind (counted). */
+    private final AtomicReference<AutovacuumBlockers.Hold> holder = new AtomicReference<>(HOLD);
+    private final AtomicReference<String> sqlstate = new AtomicReference<>("55P03");
+
+    private MoveFinisher onComplete() {
+        return c -> MoveFinisher.Result.report(new FailureHandler.Failure(c.move(), FailureHandler.Stage.ON_COMPLETE, null, "dm_test",
+            "tenant_plain", null, 0, new SQLException("canceling statement due to lock timeout", sqlstate.get()),
+            "on_complete of " + c.move().label() + " did not complete: sqlstate=" + sqlstate.get() + " canceling statement due to lock timeout",
+            c.admin(), true, sqlstate.get().equals("55P03") ? holder.get() : null));
+    }
+
+    private DataMoveWorker workerOn(MoveFinisher finisher) throws Exception {
+        return worker(installed(), null, new DataMoveFailureHandler(adminConnection, WORKER_NAME, clock, Duration.ofMillis(50)), finisher,
+            true, clock);
+    }
+
+    /** The move the test works: {@link #cycle} waits out its backoff and no more, so the minutes that pass are those of a real run. */
+    private String current;
+
+    private void register(String label) {
+        current = label;
+        register(label, "tenant_plain", 50, 0, null, "stamp-template.sql", "verification-tenant-plain.sql", 1_000, "on-complete-chunks.sql");
+    }
+
+    private void cycle(DataMoveWorker w) {
+        clock.advance(MoveRetryPolicy.backoff(retries(current)).plusSeconds(1));
+        assertThat(w.runCycle()).as("the move is due and worked").isPositive();
+    }
+
+    private int retries(String label) {
+        return ctx().select(DSL.field(DSL.name("transient_retries"), Integer.class)).from(table("nexus", "data_moves"))
+            .where(LABEL.eq(label)).fetchOne(0, Integer.class);
+    }
+
+    /** The messages of the engine's {@code event=} lines that {@code body} logged, in order. */
+    private static List<String> events(Runnable body) {
+        Logger root = (Logger) LoggerFactory.getLogger(org.slf4j.Logger.ROOT_LOGGER_NAME);
+        ListAppender<ILoggingEvent> logs = new ListAppender<>();
+        logs.start();
+        root.addAppender(logs);
+        try {
+            body.run();
+            return new ArrayList<>(logs.list.stream().map(ILoggingEvent::getFormattedMessage).filter(m -> m.contains("event=data_move_")).toList());
+        } finally {
+            root.detachAppender(logs);
+            logs.stop();
+        }
+    }
+
+    private static long count(List<String> events, String name) {
+        return events.stream().filter(e -> e.contains("event=" + name + " ")).count();
+    }
+
+    @Test
+    void manyAutovacuumTimeouts_countNoStrike_andNameTheAutovacuumPid() throws Exception {
+        register("av-many");
+        var w = workerOn(onComplete());
+
+        List<String> events = events(() -> {
+            assertThat(w.runCycle()).isEqualTo(1);
+            for (int i = 0; i < 5; i++) {
+                cycle(w);   // 30 s, 1 min, 2, 4 and 8 minutes: 15.5 minutes in all, inside the ceiling
+            }
+        });
+
+        assertThat(retries("av-many")).as("the row's count still goes up: the backoff reads it").isEqualTo(6);
+        assertThat(count(events, "data_move_needs_operator")).as("six timeouts in a row, none a strike").isZero();
+        assertThat(count(events, "data_move_blocked_by_autovacuum")).isEqualTo(6);
+        assertThat(events).anyMatch(e -> e.contains("event=data_move_blocked_by_autovacuum label=\"av-many\" step=on_complete pids=\"4242\" relations=\"chunks_bge_000\""));
+        var state = w.states().state("av-many").orElseThrow();
+        assertThat(state.needsOperator()).isFalse();
+        assertThat(state.reason()).contains("blocked_by_autovacuum pids=4242").doesNotContain("needs an operator");
+    }
+
+    @Test
+    void theSameTimeoutsWithNoHolderRead_stillLatchAtThree() throws Exception {
+        register("av-control");
+        holder.set(null);
+        var w = workerOn(onComplete());
+
+        List<String> events = events(() -> {
+            assertThat(w.runCycle()).isEqualTo(1);
+            cycle(w);
+            cycle(w);
+        });
+
+        assertThat(count(events, "data_move_needs_operator")).as("no holder found: counted as today").isEqualTo(1);
+        assertThat(count(events, "data_move_blocked_by_autovacuum")).isZero();
+        assertThat(w.states().state("av-control").orElseThrow().needsOperator()).isTrue();
+    }
+
+    @Test
+    void twoStrikesThenAutovacuum_leavesTwo_andTheNextRealStrikeLatches() throws Exception {
+        register("av-two");
+        holder.set(null);
+        var w = workerOn(onComplete());
+        assertThat(w.runCycle()).isEqualTo(1);
+        cycle(w);   // two real strikes
+        holder.set(HOLD);
+        List<String> events = events(() -> {
+            cycle(w);
+            cycle(w);
+            cycle(w);
+        });
+        assertThat(count(events, "data_move_needs_operator")).as("autovacuum timeouts after two strikes do not make a third").isZero();
+        assertThat(w.states().state("av-two").orElseThrow().needsOperator()).isFalse();
+
+        holder.set(null);
+        List<String> after = events(() -> cycle(w));
+        assertThat(count(after, "data_move_needs_operator")).as("the third real strike").isEqualTo(1);
+    }
+
+    @Test
+    void aMixedHolderSetIsCountedLikeAnyOther() throws Exception {
+        register("av-mixed");
+        holder.set(null);   // the finisher reads a client session beside the autovacuum and reports no autovacuum-only hold
+        var w = workerOn(onComplete());
+        List<String> events = events(() -> {
+            assertThat(w.runCycle()).isEqualTo(1);
+            cycle(w);
+            cycle(w);
+        });
+        assertThat(count(events, "data_move_needs_operator")).isEqualTo(1);
+    }
+
+    @Test
+    void aStatementTimeoutIsNeverAnAutovacuumFailure() throws Exception {
+        register("av-57014");
+        sqlstate.set("57014");
+        var w = workerOn(onComplete());
+        List<String> events = events(() -> {
+            assertThat(w.runCycle()).isEqualTo(1);
+            cycle(w);
+            cycle(w);
+        });
+        assertThat(count(events, "data_move_needs_operator")).as("57014 counts, whatever the finisher carried").isEqualTo(1);
+        assertThat(count(events, "data_move_blocked_by_autovacuum")).isZero();
+    }
+
+    @Test
+    void thirtyMinutesOfAutovacuum_latchesTheMoveWithItsReason_andNotBefore() throws Exception {
+        register("av-ceiling");
+        var w = workerOn(onComplete());
+        List<String> events = events(() -> {
+            assertThat(w.runCycle()).isEqualTo(1);
+            clock.advance(Duration.ofMinutes(29));
+            assertThat(w.runCycle()).as("29 minutes after the first").isEqualTo(1);
+        });
+        assertThat(count(events, "data_move_needs_operator")).isZero();
+        assertThat(w.states().state("av-ceiling").orElseThrow().needsOperator()).isFalse();
+
+        List<String> latched = events(() -> {
+            clock.advance(Duration.ofMinutes(2));
+            assertThat(w.runCycle()).as("31 minutes after the first").isEqualTo(1);
+        });
+        assertThat(count(latched, "data_move_needs_operator")).isEqualTo(1);
+        assertThat(latched).anyMatch(e -> e.contains("event=data_move_needs_operator") && e.contains("reason=\"blocked_by_autovacuum: "));
+        var state = w.states().state("av-ceiling").orElseThrow();
+        assertThat(state.needsOperator()).isTrue();
+        assertThat(state.reason()).contains("blocked_by_autovacuum").endsWith("; needs an operator");
+
+        List<String> again = events(() -> cycle(w));
+        assertThat(count(again, "data_move_needs_operator")).as("once").isZero();
+        assertThat(w.states().state("av-ceiling").orElseThrow().needsOperator()).isTrue();
+    }
+}

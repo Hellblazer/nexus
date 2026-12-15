@@ -36,6 +36,16 @@ final class MoveRetryPolicy {
      * {@link #NEEDS_OPERATOR_AT} would keep killing builds for hours.
      */
     static final int NEEDS_OPERATOR_AT_ON_COMPLETE = 3;
+    /**
+     * How long on_complete may keep timing out behind autovacuum alone, from the first such attempt in an unbroken chain, before the move
+     * needs an operator with the reason {@link #BLOCKED_BY_AUTOVACUUM} (swap-autovacuum, Sam's ruling 2026-12-14). An autovacuum of one
+     * chunks leaf ends in minutes, and the window in which 6e met it was seconds to minutes around the restart of {@code nx upgrade}; past 30
+     * minutes something else is wrong (an autovacuum that never ends, one started again after each end), and the move must say so instead of
+     * looping silently. The failures in the chain are not counted toward {@link #NEEDS_OPERATOR_AT_ON_COMPLETE}.
+     */
+    static final Duration AUTOVACUUM_CEILING = Duration.ofMinutes(30);
+    /** The reason an on_complete that only autovacuum blocked gives, and the reason class of the page when {@link #AUTOVACUUM_CEILING} passes. */
+    static final String BLOCKED_BY_AUTOVACUUM = "blocked_by_autovacuum";
     /** The words a reason carries, before "needs an operator", when each retry ends in-flight index builds. */
     static final String INDEX_BUILDS_NOTE = "each retry ends in-flight index builds (PCI, leaf, id-unique)";
 
@@ -64,7 +74,16 @@ final class MoveRetryPolicy {
      * operator" last.
      */
     static String blockedReason(int retries, boolean latched, boolean indexBuilds, Instant last, String error) {
+        return blockedReason(retries, latched, indexBuilds, last, error, null);
+    }
+
+    /** As above; {@code autovacuum} (null: not blocked by autovacuum) adds {@code blocked_by_autovacuum pids= relations=} after the error. */
+    static String blockedReason(int retries, boolean latched, boolean indexBuilds, Instant last, String error,
+                                AutovacuumBlockers.Hold autovacuum) {
         String base = "retry " + retries + ", last " + last + ": " + error;
+        if (autovacuum != null) {
+            base += "; " + BLOCKED_BY_AUTOVACUUM + " pids=" + autovacuum.pids() + " relations=" + autovacuum.relations();
+        }
         boolean needs = needsOperator(retries, latched);
         if (needs && indexBuilds) {
             base += "; " + INDEX_BUILDS_NOTE;
@@ -74,6 +93,15 @@ final class MoveRetryPolicy {
 
     /** The reason the page's log event gives: what each retry costs when it ends index builds, else the count. */
     static String pageReason(int retries, boolean indexBuilds) {
+        return pageReason(retries, indexBuilds, null);
+    }
+
+    /** As above; {@code cause} {@link #BLOCKED_BY_AUTOVACUUM} says the page is the autovacuum ceiling's. */
+    static String pageReason(int retries, boolean indexBuilds, String cause) {
+        if (BLOCKED_BY_AUTOVACUUM.equals(cause)) {
+            return BLOCKED_BY_AUTOVACUUM + ": on_complete has timed out behind autovacuum alone for " + AUTOVACUUM_CEILING.toMinutes()
+                + " minutes and keeps retrying";
+        }
         return indexBuilds ? INDEX_BUILDS_NOTE
             : "the move has failed transiently " + retries + " times in a row and keeps retrying";
     }
@@ -114,26 +142,56 @@ final class MoveRetryPolicy {
      * {@link #NEEDS_OPERATOR_AT_ON_COMPLETE} the move is LATCHED, and stays so, whatever else fails, until continuity breaks
      * or the entry is dropped ({@link #forget}, {@link #retainOnly}) when the move completes or leaves the open set. So one
      * other transient after the page does not clear it, and three more timeouts do not page again. Held per label in memory
-     * only: a restart starts the run again (the 20 rule is read from the row and does not).
+     * only: a restart starts the run again (the 20 rule is read from the row and does not). The same holds for the clock of
+     * {@link #AUTOVACUUM_CEILING}.
      */
     static final class OnCompleteRuns {
-        private record Run(int retries, int count, boolean latched) { }
+        private record Run(int retries, int count, boolean latched, Instant autovacuumSince) { }
 
-        /** What one failure did: whether the move was latched before it, whether it is after, and the run's length now. */
-        record Step(boolean latchedBefore, boolean latched, int run) { }
+        /**
+         * What one failure did: whether the move was latched before it, whether it is after, and the run's length now.
+         * {@code ceiling} is true on the failure that latched it because {@link #AUTOVACUUM_CEILING} passed.
+         */
+        record Step(boolean latchedBefore, boolean latched, int run, boolean ceiling) {
+            Step(boolean latchedBefore, boolean latched, int run) {
+                this(latchedBefore, latched, run, false);
+            }
+        }
 
         private final Map<String, Run> byLabel = new ConcurrentHashMap<>();
 
         /** Records the transient that made the row's count {@code retries}; {@code bound} is whether it is a bound failure. */
         Step record(String label, int retries, boolean bound, boolean immediate) {
+            return record(label, retries, bound, immediate, false, Instant.EPOCH);
+        }
+
+        /**
+         * As above for a failure that may be autovacuum's alone ({@code autovacuum}, see {@link AutovacuumBlockers}, {@code now} the
+         * handler's injected clock). Such a failure counts nothing: it neither extends the run of bounds nor zeroes it (two real strikes
+         * then autovacuum still stand at two), and it keeps the latch as it was. The first of an unbroken chain of them starts the ceiling's
+         * clock; once {@link #AUTOVACUUM_CEILING} has passed since it, the move latches (same state as three bounds) and {@link Step#ceiling}
+         * says why. Any other chained failure ends the chain, so a later autovacuum starts the clock afresh.
+         *
+         * <p>The chain is held here in memory only, like the run: a restart of the engine starts the clock again, so a move that has
+         * waited behind autovacuum for 29 minutes when the engine restarts gets another 30.
+         */
+        Step record(String label, int retries, boolean bound, boolean immediate, boolean autovacuum, Instant now) {
             Step[] out = new Step[1];
             byLabel.compute(label, (k, prior) -> {
                 boolean chained = prior != null && prior.retries() == retries - 1;
-                int run = immediate ? NEEDS_OPERATOR_AT_ON_COMPLETE : bound ? (chained ? prior.count() : 0) + 1 : 0;
                 boolean before = chained && prior.latched();
+                if (autovacuum) {
+                    int run = chained ? prior.count() : 0;
+                    Instant since = chained && prior.autovacuumSince() != null ? prior.autovacuumSince() : now;
+                    boolean ceiling = !before && !now.isBefore(since.plus(AUTOVACUUM_CEILING));
+                    boolean latched = before || ceiling;
+                    out[0] = new Step(before, latched, run, ceiling);
+                    return new Run(retries, run, latched, since);
+                }
+                int run = immediate ? NEEDS_OPERATOR_AT_ON_COMPLETE : bound ? (chained ? prior.count() : 0) + 1 : 0;
                 boolean latched = before || run >= NEEDS_OPERATOR_AT_ON_COMPLETE;
                 out[0] = new Step(before, latched, run);
-                return new Run(retries, run, latched);
+                return new Run(retries, run, latched, null);
             });
             return out[0];
         }

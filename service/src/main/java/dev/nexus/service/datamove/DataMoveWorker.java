@@ -730,7 +730,7 @@ public final class DataMoveWorker implements AutoCloseable {
             states.blocked(move, d.reason(), page);
             if (page != null && page.entered() && states.announce(move.label())) {
                 MoveEvents.needsOperator(move.label(), page.step(), sqlstate, page.boundMs(), retries,
-                    page.terminatesIndexBuilds(), MoveRetryPolicy.pageReason(retries, page.terminatesIndexBuilds()));
+                    page.terminatesIndexBuilds(), MoveRetryPolicy.pageReason(retries, page.terminatesIndexBuilds(), page.cause()));
             }
         }
         return false;
