@@ -1,4 +1,4 @@
-# conexus-managed role file, generated from conexus/agents/deep-analyst.md by scripts/build_codex_plugins.py; nx codex install-servers keeps it current and replaces edits. Delete this line to keep your own copy.
+# conexus-managed role file, generated from conexus/agents/deep-analyst.md by scripts/build_codex_plugins.py; nx codex install-agents (run it again) and nx upgrade keep it current and replace edits. Delete this line to keep your own copy.
 name = "nexus-deep-analyst"
 description = "Provides thorough analysis of complex problems and intricate system relationships. Use when investigating performance mysteries, debugging multi-component interactions, or understanding system behavior."
 developer_instructions = """

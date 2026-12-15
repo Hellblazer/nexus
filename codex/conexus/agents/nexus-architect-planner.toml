@@ -1,4 +1,4 @@
-# conexus-managed role file, generated from conexus/agents/architect-planner.md by scripts/build_codex_plugins.py; nx codex install-servers keeps it current and replaces edits. Delete this line to keep your own copy.
+# conexus-managed role file, generated from conexus/agents/architect-planner.md by scripts/build_codex_plugins.py; nx codex install-agents (run it again) and nx upgrade keep it current and replace edits. Delete this line to keep your own copy.
 name = "nexus-architect-planner"
 description = "Designs comprehensive software architecture and creates phased execution plans for complex projects. Use when starting new features requiring architectural design or planning multi-phase implementations."
 developer_instructions = """

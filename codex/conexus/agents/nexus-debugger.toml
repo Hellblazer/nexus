@@ -1,4 +1,4 @@
-# conexus-managed role file, generated from conexus/agents/debugger.md by scripts/build_codex_plugins.py; nx codex install-servers keeps it current and replaces edits. Delete this line to keep your own copy.
+# conexus-managed role file, generated from conexus/agents/debugger.md by scripts/build_codex_plugins.py; nx codex install-agents (run it again) and nx upgrade keep it current and replace edits. Delete this line to keep your own copy.
 name = "nexus-debugger"
 description = "Systematically investigates bugs, test failures, and performance issues using hypothesis-driven debugging. Use when encountering bugs after 2-3 failed fix attempts or facing non-deterministic failures."
 developer_instructions = """

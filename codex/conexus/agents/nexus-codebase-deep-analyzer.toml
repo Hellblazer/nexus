@@ -1,4 +1,4 @@
-# conexus-managed role file, generated from conexus/agents/codebase-deep-analyzer.md by scripts/build_codex_plugins.py; nx codex install-servers keeps it current and replaces edits. Delete this line to keep your own copy.
+# conexus-managed role file, generated from conexus/agents/codebase-deep-analyzer.md by scripts/build_codex_plugins.py; nx codex install-agents (run it again) and nx upgrade keep it current and replace edits. Delete this line to keep your own copy.
 name = "nexus-codebase-deep-analyzer"
 description = "Performs comprehensive codebase analysis including architecture patterns, dependencies, and technical debt. Use when onboarding to projects, before major refactoring, or for system-wide understanding."
 developer_instructions = """

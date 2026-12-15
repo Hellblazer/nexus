@@ -1,4 +1,4 @@
-# conexus-managed role file, generated from conexus/agents/strategic-planner.md by scripts/build_codex_plugins.py; nx codex install-servers keeps it current and replaces edits. Delete this line to keep your own copy.
+# conexus-managed role file, generated from conexus/agents/strategic-planner.md by scripts/build_codex_plugins.py; nx codex install-agents (run it again) and nx upgrade keep it current and replace edits. Delete this line to keep your own copy.
 name = "nexus-strategic-planner"
 description = "Creates phased TDD-driven implementation plans and decomposes complex work into tracked beads. Use for multi-phase feature planning, dependency management, breaking vague requirements into executable tasks, or iterating on existing plans."
 developer_instructions = """

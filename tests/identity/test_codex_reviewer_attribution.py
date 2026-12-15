@@ -128,5 +128,5 @@ def test_the_build_and_the_probe_agree_on_the_tool_names_the_rule_forbids() -> N
     sys.path.insert(0, str(ROOT / "scripts"))
     import build_codex_plugins as builder  # noqa: PLC0415
 
-    forbidden = set(re.findall(r"`mcp__nexus__(\w+)`", builder.REVIEWER_RULE.split("The read tools", 1)[0]))
+    forbidden = set(re.findall(r"`mcp__nexus__(\w+)`", builder.reviewer_rule(builder.nexus_write_tools())))
     assert {"memory_put", "memory_delete", "store_put", "scratch_manage", "tuple_out", "mailbox_send"} <= forbidden

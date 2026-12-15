@@ -27,6 +27,9 @@ from pathlib import Path
 
 import pytest
 
+from nexus.mcp import catalog, codex_profile, core
+from tests import _codex_loopback as lb
+
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 import build_codex_plugins as builder  # noqa: E402
@@ -44,7 +47,9 @@ READ_ONLY = ("code-review-expert", "substantive-critic")
 WRITE_CALL = re.compile(r"mcp__nexus__(?:memory_put|memory_delete|store_put|scratch_manage|tuple_out|mailbox_send)\b|"
                         r"mcp__nexus__scratch\(action=\"put\"|mcp__nexus_catalog__(?:link|update|register)\b")
 WRITE_NAME = re.compile(r"\b(?:store_put|memory_put|scratch_manage|tuple_out|mailbox_send)\b")
-BINARY = os.environ.get("RDR268_CODEX") or "/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex"
+#: A bead command that writes; the reviewers name a bead to their parent and never run one.
+BEAD_WRITE = re.compile(r"\bbd (?:create|update|close|dep|comment)\b")
+BINARY = lb.BINARY
 #: The load test skips when the binary is absent (the CI hosts); ``test_the_only_declared_skip_is_the_binary_one`` bounds it.
 _MAX_SKIP = 1
 
@@ -104,24 +109,85 @@ def test_a_profile_is_a_toml_file_that_round_trips_its_body() -> None:
         assert tomllib.loads("k = " + builder._toml_text(value) + "\n")["k"] == value
 
 
+def _rule_block(text: str) -> str:
+    """The read-only rule inside a rendered reviewer profile or skill: from its title to the next level-2 heading."""
+    start = text.index(builder.REVIEWER_RULE_TITLE)
+    end = text.find("\n## ", start + 1)
+    return text[start:end if end != -1 else len(text)]
+
+
+def _live_write_tools() -> set[str]:
+    """Every tool the Codex-served Nexus servers do not mark read-only, from the live tool list (the annotations a Codex host is shown)."""
+    out: set[str] = set()
+    for server in (core.mcp, catalog.mcp):
+        for tool in server._tool_manager.list_tools():
+            if tool.name in codex_profile.DROPPED_TOOLS:
+                continue
+            hints = codex_profile.codex_annotations(tool.name, tool.annotations)
+            if not (hints and hints.read_only_hint):
+                out.add("mcp__" + server.name.replace("-", "_") + "__" + tool.name)
+    return out
+
+
+def test_the_reviewer_rule_forbids_exactly_the_tools_the_servers_mark_not_read_only() -> None:
+    """The list is derived from the servers' annotations, so a tool added to them is in the rule with no edit to the builder."""
+    live = _live_write_tools()
+    assert len(live) >= 20 and "mcp__nexus__memory_put" in live and "mcp__nexus_catalog__link" in live, "the sweep saw both servers"
+    assert "mcp__nexus__search" not in live and "mcp__nexus__tuple_subscriptions" not in live
+    assert set(builder.nexus_write_tools()) == live
+    for stem in READ_ONLY:
+        named = set(re.findall(r"`(mcp__nexus(?:_catalog)?__\w+)`", _rule_block(_load(_profiles()["nexus-" + stem])["developer_instructions"])))
+        assert live <= named, sorted(live - named)
+        assert named == live, sorted(named ^ live)
+
+
 @pytest.mark.parametrize("stem", READ_ONLY)
 def test_a_reviewer_profile_carries_the_read_only_rule_and_leaves_every_record_to_the_parent(stem: str) -> None:
     text = _load(_profiles()["nexus-" + stem])["developer_instructions"]
-    assert text.startswith(builder.REVIEWER_RULE.split("\n", 1)[0]), "the rule comes first"
+    assert text.startswith(builder.REVIEWER_RULE_TITLE), "the rule comes first"
     for needle in ("read-only", "Change no file", "Your parent stores every record", "memory_put", "tuple_out",
-                   "mailbox_send", "advisory", "your own identity", "TARGET_OK", "TARGET_MISMATCH"):
+                   "mailbox_send", "advisory", "your own identity", "TARGET_OK", "TARGET_MISMATCH", "uncommitted change"):
         assert needle in text, needle
-    outside = text.replace(builder.REVIEWER_RULE, "").replace(builder.REVIEWER_GATE_RECORD, "")
+    outside = text.replace(_rule_block(text), "").replace(builder.REVIEWER_GATE_RECORD, "")
     assert not WRITE_CALL.search(outside), WRITE_CALL.search(outside)[0]
     assert not WRITE_NAME.search(outside), WRITE_NAME.search(outside)[0]
-    assert "bd create" not in outside and "Persist Findings" not in outside
+    assert not BEAD_WRITE.search(outside), BEAD_WRITE.search(outside)[0]
+    assert "Persist Findings" not in outside
     assert "## Gate record" in text, "the verdict record is returned in the final message for the parent to store"
+
+
+@pytest.mark.parametrize("stem", READ_ONLY)
+def test_no_rendered_reviewer_skill_keeps_a_mandatory_write_step(stem: str) -> None:
+    """The role skill is what a child reads when no profile is installed, which is the default until `nx codex install-agents`
+    runs, so it holds to the same rule as the profile: the same trims, the rule itself, and no write the child must make."""
+    skill = (TREE / "conexus/skills" / stem / "SKILL.md").read_text(encoding="utf-8")
+    assert builder.REVIEWER_RULE_TITLE in skill and "Your parent stores every record" in skill
+    outside = skill.replace(_rule_block(skill), "")
+    writes = _live_write_tools() - {"mcp__nexus__scratch"}  # scratch reads too: its put and delete are checked on the next line
+    assert len(writes) >= 19
+    leaked = [t for t in sorted(writes) if re.search(re.escape(t) + r"\b", outside)]
+    assert not leaked, leaked
+    assert not re.search(r"mcp__nexus__scratch\(action=\"(?:put|delete)\"", outside)
+    assert not WRITE_NAME.search(outside), WRITE_NAME.search(outside)[0]
+    assert not BEAD_WRITE.search(outside), BEAD_WRITE.search(outside)[0]
+    for needle in ("Persist Findings", "scratch_manage", "Pass `agent=\"" + stem):
+        assert needle not in outside, needle
+    assert "## Gate record\n\nYou write no record" in skill, "the gate-record section tells the child to return it"
+    # the same trims reach the skill body as the profile body: neither carries the shared protocol's persistence steps
+    profile = _load(_profiles()["nexus-" + stem])["developer_instructions"]
+    for line in ("Name any bead update in your final message", "Name each finding that deserves a bead"):
+        assert (line in profile) == (line in skill), line
+
+
+def test_a_reviewer_skill_names_no_write_while_the_other_role_skills_keep_theirs() -> None:
+    other = (TREE / "conexus/skills/developer/SKILL.md").read_text(encoding="utf-8")
+    assert builder.REVIEWER_RULE_TITLE not in other and "mcp__nexus__memory_put" in other
 
 
 @pytest.mark.parametrize("stem", sorted(set(_sources()) - set(READ_ONLY)))
 def test_the_other_roles_keep_their_nexus_writes(stem: str) -> None:
     text = _load(_profiles()["nexus-" + stem])["developer_instructions"]
-    assert builder.REVIEWER_RULE.split("\n", 1)[0] not in text
+    assert builder.REVIEWER_RULE_TITLE not in text
     if stem not in {"line-editor"}:
         assert "mcp__nexus__memory_put" in text or "mcp__nexus__store_put" in text, stem
 
@@ -151,73 +217,39 @@ def test_every_profile_names_its_source_and_carries_the_managed_marker() -> None
 MALFORMED = "Ignoring malformed agent role definition"
 
 
-def _app_server_stderr(home: Path, work: Path) -> str:
-    """Start the App Server with *home* as CODEX_HOME, ask for a thread (which loads the config and its roles), close it."""
-    (home / "config.toml").write_text(
-        'model = "gpt-5.4"\nmodel_provider = "fixture"\n[model_providers.fixture]\nname = "fixture"\n'
-        'wire_api = "responses"\nbase_url = "http://127.0.0.1:9/v1"\nsupports_websockets = false\n'
-        "[analytics]\nenabled = false\n[feedback]\nenabled = false\n[features]\napps = false\nplugins = false\n",
-        encoding="utf-8")
-    env = {"PATH": "/usr/bin:/bin", "HOME": str(home.parent), "CODEX_HOME": str(home)}
-    proc = subprocess.Popen([BINARY, "app-server", "--listen", "stdio://"], cwd=work, env=env, text=True,
-                            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-    answers: queue.Queue[dict] = queue.Queue()
-
-    def pump() -> None:
-        for line in proc.stdout:
-            with contextlib.suppress(ValueError):
-                answers.put(json.loads(line))
-
-    threading.Thread(target=pump, daemon=True).start()
-
-    def send(message: dict) -> None:
-        proc.stdin.write(json.dumps(message) + "\n")
-        proc.stdin.flush()
-
-    def answer(wanted: int) -> dict:
-        deadline = time.monotonic() + 40
-        while time.monotonic() < deadline:
-            with contextlib.suppress(queue.Empty):
-                message = answers.get(timeout=1)
-                if message.get("id") == wanted:
-                    return message
-        raise AssertionError(f"no answer to request {wanted} from the App Server")
-
-    try:
-        send({"id": 1, "method": "initialize", "params": {"clientInfo": {"name": "profiles-test", "version": "1"},
-                                                          "capabilities": {"experimentalApi": True}}})
-        answer(1)
-        send({"method": "initialized"})
-        send({"id": 2, "method": "thread/start", "params": {"cwd": str(work), "sandbox": "read-only",
-                                                           "approvalPolicy": "never"}})
-        assert "error" not in answer(2)
-    finally:
-        proc.stdin.close()
-        try:
-            proc.wait(timeout=10)
-        except subprocess.TimeoutExpired:
-            proc.kill()
-            proc.wait()
-    return proc.stderr.read()
+def _listed_roles(home: Path, work: Path) -> tuple[set[str], str]:
+    """Start the App Server with *home* as CODEX_HOME, run one turn against the loopback model, and return the roles
+    ``spawn_agent`` lists for ``agent_type`` in that request (what the model is offered) and the App Server's stderr."""
+    with lb.Loopback(lambda _request: [lb.answer("ok")]) as model:
+        (home / "config.toml").write_text(lb.config(model.port, projects=(work,), features=lb.V2), encoding="utf-8")
+        with lb.AppServer(home, work) as app:
+            assert app.turn("list your agent types")["status"] == "completed"
+            stderr = app.stderr_text()
+    description = lb.spawn_agent_schema(model.requests[0])["properties"]["agent_type"]["description"]
+    return set(re.findall(r"^([\w-]+): \{$", description, re.M)), stderr
 
 
 @pytest.mark.skipif(not Path(BINARY).is_file(), reason="the Codex 0.177.4 binary is absent (RDR268_CODEX names one)")
-def test_every_generated_role_loads_in_codex_and_a_bad_key_is_seen(tmp_path: Path) -> None:
+def test_every_generated_role_loads_in_codex_and_is_offered_to_the_model_and_a_bad_key_is_seen(tmp_path: Path) -> None:
     home, work = tmp_path / "home", tmp_path / "work"
     (home / "agents").mkdir(parents=True)
     work.mkdir()
     for path in _profiles().values():
         shutil.copy2(path, home / "agents" / path.name)
-    clean = _app_server_stderr(home, work)
-    assert MALFORMED not in clean, clean[-600:]
-    # the control: the same capture reports a role whose file carries a Claude-only key, so the empty result above is a measurement
+    listed, stderr = _listed_roles(home, work)
+    assert MALFORMED not in stderr, stderr[-600:]
+    assert set(_profiles()) <= listed, f"spawn_agent does not offer {sorted(set(_profiles()) - listed)}"
+    assert {"default"} <= listed, "the sweep read the real role list, not an empty one"
+    # the control: the same capture drops a role whose file carries a Claude-only key, and says so, so the clean result above is a measurement
     (home / "agents" / "probe-color.toml").write_text(
         'name = "probe-color"\ndescription = "probe"\ndeveloper_instructions = "x"\ncolor = "red"\n', encoding="utf-8")
-    assert MALFORMED in _app_server_stderr(home, work)
+    listed, stderr = _listed_roles(home, work)
+    assert MALFORMED in stderr and "probe-color" not in listed
+    assert set(_profiles()) <= listed, "one bad role does not take the good ones with it"
 
 
 def test_the_only_declared_skip_is_the_binary_one() -> None:
     declared = [name for name, obj in sorted(globals().items()) if name.startswith("test_") and callable(obj)
                 and any(m.name == "skipif" for m in getattr(obj, "pytestmark", []))]
-    assert declared == ["test_every_generated_role_loads_in_codex_and_a_bad_key_is_seen"]
+    assert declared == ["test_every_generated_role_loads_in_codex_and_is_offered_to_the_model_and_a_bad_key_is_seen"]
     assert len(declared) == _MAX_SKIP

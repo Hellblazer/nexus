@@ -1,4 +1,4 @@
-# conexus-managed role file, generated from conexus/agents/deep-research-synthesizer.md by scripts/build_codex_plugins.py; nx codex install-servers keeps it current and replaces edits. Delete this line to keep your own copy.
+# conexus-managed role file, generated from conexus/agents/deep-research-synthesizer.md by scripts/build_codex_plugins.py; nx codex install-agents (run it again) and nx upgrade keep it current and replace edits. Delete this line to keep your own copy.
 name = "nexus-deep-research-synthesizer"
 description = "Conducts comprehensive research across the conexus knowledge store, memory, web resources, and code repositories. Use when needing multi-source research synthesis or building comprehensive understanding of new technologies."
 developer_instructions = """
