@@ -523,10 +523,10 @@ def find_immediate_claude_pid(start_pid: int | None = None) -> int:
 
 #: nexus-d76vc: command names the T1 handoff marker writer/watcher treat as
 #: an MCP server sibling. Matches the two ``[project.scripts]`` entry
-#: points in pyproject.toml (``nx-mcp`` / ``nx-mcp-catalog``) that Claude
+#: points in pyproject.toml (``nx-mcp`` / ``nx-mcp-catalog``, and ``nx-mcp-codex`` that Codex starts) that Claude
 #: Code's ``.mcp.json`` spawns under the claude process: as direct children
 #: until RDR-228, and behind ``uv`` and the plugin's launcher since.
-_MCP_SIBLING_COMMANDS = ("nx-mcp", "nx-mcp-catalog")
+_MCP_SIBLING_COMMANDS = ("nx-mcp", "nx-mcp-catalog", "nx-mcp-codex")
 
 #: RDR-228: what the plugin's server entries put between claude and the server,
 #: and the only processes :func:`find_mcp_sibling_pids` looks through. ``uv`` is

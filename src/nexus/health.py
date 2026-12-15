@@ -1531,12 +1531,14 @@ def _check_tools() -> list[HealthResult]:
     return results
 
 
-# nexus-l2ku5: the (binary, expected serverInfo.name) pairs for the two
-# published MCP entry points. Order matches ``[project.scripts]`` in
-# pyproject.toml.
+# nexus-l2ku5: the (binary, expected serverInfo.name) pairs for the published
+# MCP entry points. Order matches ``[project.scripts]`` in pyproject.toml.
+# ``nx-mcp-codex`` (nexus-hxa24) is ``nx-mcp`` with the Codex host chosen, so it
+# answers as the same ``nexus`` server.
 _MCP_ENTRY_POINTS: tuple[tuple[str, str], ...] = (
     ("nx-mcp", "nexus"),
     ("nx-mcp-catalog", "nexus-catalog"),
+    ("nx-mcp-codex", "nexus"),
 )
 
 # The exact JSON-RPC ``initialize`` request that found nexus-l2ku5 by hand:

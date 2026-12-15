@@ -85,11 +85,12 @@ class TestCheckMcpEntryPoints:
     def test_healthy_binaries_pass(self, tmp_path: Path, monkeypatch) -> None:
         _write_fake_binary(tmp_path / "nx-mcp", _HEALTHY_NEXUS_RESPONSE)
         _write_fake_binary(tmp_path / "nx-mcp-catalog", _HEALTHY_CATALOG_RESPONSE)
+        _write_fake_binary(tmp_path / "nx-mcp-codex", _HEALTHY_NEXUS_RESPONSE)
         monkeypatch.setenv("PATH", str(tmp_path))
 
         results = _check_mcp_entry_points()
 
-        assert len(results) == 2
+        assert len(results) == 3
         for r in results:
             assert r.ok is True
             assert r.warn is False
@@ -104,6 +105,7 @@ class TestCheckMcpEntryPoints:
         never a silent "could not check"."""
         _write_fake_binary(tmp_path / "nx-mcp", _CRASHING_MODULE_NOT_FOUND)
         _write_fake_binary(tmp_path / "nx-mcp-catalog", _HEALTHY_CATALOG_RESPONSE)
+        _write_fake_binary(tmp_path / "nx-mcp-codex", _HEALTHY_NEXUS_RESPONSE)
         monkeypatch.setenv("PATH", str(tmp_path))
 
         results = _check_mcp_entry_points()
@@ -128,7 +130,7 @@ class TestCheckMcpEntryPoints:
 
         results = _check_mcp_entry_points()
 
-        assert len(results) == 2
+        assert len(results) == 3
         for r in results:
             assert r.ok is False
             assert r.warn is True
@@ -146,6 +148,7 @@ class TestCheckMcpEntryPoints:
         )
         _write_fake_binary(tmp_path / "nx-mcp", wrong_name_script)
         _write_fake_binary(tmp_path / "nx-mcp-catalog", _HEALTHY_CATALOG_RESPONSE)
+        _write_fake_binary(tmp_path / "nx-mcp-codex", _HEALTHY_NEXUS_RESPONSE)
         monkeypatch.setenv("PATH", str(tmp_path))
 
         results = _check_mcp_entry_points()
@@ -172,6 +175,7 @@ class TestCheckMcpEntryPoints:
         check and crash `nx doctor` itself."""
         _write_fake_python_binary(tmp_path / "nx-mcp", _CRASHING_INVALID_UTF8)
         _write_fake_binary(tmp_path / "nx-mcp-catalog", _HEALTHY_CATALOG_RESPONSE)
+        _write_fake_binary(tmp_path / "nx-mcp-codex", _HEALTHY_NEXUS_RESPONSE)
         monkeypatch.setenv("PATH", str(tmp_path))
 
         results = _check_mcp_entry_points()
@@ -190,6 +194,7 @@ class TestCheckMcpEntryPoints:
         — at least as bad as a confirmed crash, never a soft ⚠."""
         _write_fake_binary(tmp_path / "nx-mcp", _HEALTHY_NEXUS_RESPONSE)
         _write_fake_binary(tmp_path / "nx-mcp-catalog", _HEALTHY_CATALOG_RESPONSE)
+        _write_fake_binary(tmp_path / "nx-mcp-codex", _HEALTHY_NEXUS_RESPONSE)
         monkeypatch.setenv("PATH", str(tmp_path))
 
         with patch(
@@ -449,6 +454,7 @@ class TestResolveMcpBinary:
         own_venv_dir.mkdir()
         _write_fake_binary(own_venv_dir / "nx-mcp", _HEALTHY_NEXUS_RESPONSE)
         _write_fake_binary(own_venv_dir / "nx-mcp-catalog", _HEALTHY_CATALOG_RESPONSE)
+        _write_fake_binary(own_venv_dir / "nx-mcp-codex", _HEALTHY_NEXUS_RESPONSE)
         monkeypatch.setenv("PATH", str(own_venv_dir))
         setattr_in(monkeypatch, "nexus.health", "sys.prefix", str(own_venv_dir))
 
@@ -493,6 +499,7 @@ class TestDoctorCliMcpEntryPointComposition:
         fake_dir.mkdir()
         _write_fake_binary(fake_dir / "nx-mcp", _CRASHING_MODULE_NOT_FOUND)
         _write_fake_binary(fake_dir / "nx-mcp-catalog", _HEALTHY_CATALOG_RESPONSE)
+        _write_fake_binary(fake_dir / "nx-mcp-codex", _HEALTHY_NEXUS_RESPONSE)
         # Prepend so real PATH resolution (not a stub) finds these first;
         # the rest of the real PATH stays intact for git/rg/bd/npx.
         monkeypatch.setenv(

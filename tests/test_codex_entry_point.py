@@ -121,3 +121,24 @@ def test_a_dispatched_claude_child_does_not_inherit_the_codex_host(monkeypatch, 
     monkeypatch.setenv("NX_MCP_HOST", "codex")
     assert os.environ["NX_MCP_HOST"] == "codex"  # non-vacuity: the variable is in the parent
     assert "NX_MCP_HOST" not in _build_dispatch_env(ephemeral=ephemeral)
+
+
+def _mcp_scripts() -> list[str]:
+    scripts = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]["scripts"]
+    return sorted(name for name in scripts if name.startswith("nx-mcp"))
+
+
+def test_every_mcp_console_script_is_known_to_the_process_census_the_doctor_probe_and_the_sibling_scan() -> None:
+    """A new MCP entry point missing from these three lists is left running after an upgrade (``_classify``), unprobed by
+    ``nx doctor`` and invisible to the T1 handoff scan. nx-mcp-codex was added without them (review, nexus-hxa24)."""
+    from nexus import health, session, upgrade_finish  # noqa: PLC0415
+
+    names = _mcp_scripts()
+    assert "nx-mcp-codex" in names and len(names) >= 3, names  # the census sees every server, or it passes on nothing
+    probed = {binary for binary, _ in health._MCP_ENTRY_POINTS}
+    for name in names:
+        assert upgrade_finish._classify(f"/home/u/.local/bin/{name}") == "mcp-host", name
+        assert upgrade_finish._classify(f"/usr/bin/python3 /home/u/.local/bin/{name}") == "mcp-host", name
+        assert name in probed, name
+        assert name in session._MCP_SIBLING_COMMANDS, name
+    assert dict(health._MCP_ENTRY_POINTS)["nx-mcp-codex"] == "nexus"  # it serves the nexus server under the same name

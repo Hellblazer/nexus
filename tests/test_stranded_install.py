@@ -369,7 +369,10 @@ class TestWiring:
     #: with ``doctor --help`` and print the banner to stderr; ``mcp`` entries are sent an ``initialize`` and carry it
     #: in the server ``instructions``. A console script added to pyproject without a row here (or an exemption
     #: above) fails the test, so a new entry point cannot ship unwired.
-    _DRIVERS = {"nexus.cli:main": "cli", "nexus.mcp.core:main": "mcp", "nexus.mcp.catalog:main": "mcp"}
+    #: ``mcp-codex``: the Codex server keeps its instructions empty (Codex repeats them in every tool's spec), so the
+    #: notice shows in the ``setup_status`` tool description and its answer (nexus-hxa24).
+    _DRIVERS = {"nexus.cli:main": "cli", "nexus.mcp.core:main": "mcp", "nexus.mcp.catalog:main": "mcp",
+                "nexus.codex_mcp:main": "mcp-codex"}
 
     #: Runs ``module:function`` with the detector armed (the release constant is None on this release).
     _DRIVER_SCRIPT = (
@@ -428,6 +431,18 @@ class TestWiring:
             "params": {"protocolVersion": "2025-06-18", "capabilities": {},
                        "clientInfo": {"name": "stranded-wiring-test", "version": "0"}},
         }) + "\n"
+        if self._DRIVERS[target] == "mcp-codex":
+            requests = initialize + json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"}) + "\n" + json.dumps(
+                {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}}) + "\n"
+            proc = subprocess.run([sys.executable, "-I", str(driver), target], input=requests,
+                                  capture_output=True, text=True, env=env, timeout=120, check=False)
+            replies = {r["id"]: r for r in (json.loads(line) for line in proc.stdout.splitlines() if line.startswith("{"))
+                       if "id" in r}
+            assert 2 in replies, (proc.stdout[-1000:], proc.stderr[-2000:])
+            assert not replies[1]["result"].get("instructions"), "Codex repeats the instructions in every tool spec"
+            status = next(t for t in replies[2]["result"]["tools"] if t["name"] == "setup_status")
+            assert "stranded install was found" in status["description"], status["description"]
+            return
         proc = subprocess.run([sys.executable, "-I", str(driver), target], input=initialize,
                               capture_output=True, text=True, env=env, timeout=120, check=False)
         replies = [json.loads(line) for line in proc.stdout.splitlines() if line.startswith("{")]

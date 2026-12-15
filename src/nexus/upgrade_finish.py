@@ -559,7 +559,7 @@ def _classify(command: str) -> str:
 
     if exe in ("mineru", "mineru-api"):
         return "mineru"
-    if exe in ("nx-mcp", "nx-mcp-catalog"):
+    if exe in ("nx-mcp", "nx-mcp-catalog", "nx-mcp-codex"):
         return "mcp-host"
     # The engine ships as a native binary and as a jar; both name themselves.
     if exe.startswith("nexus-service") or any(
