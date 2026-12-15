@@ -139,12 +139,32 @@ while [[ "${1:-}" == -* ]]; do case "$1" in -u) shift 2 ;; *) shift ;; esac; don
 exec "$@"
 """
 
+# Records the uid each call names, so a test can see which account's GUI session the host script
+# entered. FAKE_GUI_ABSENT makes the GUI domain of the uid in FAKE_GUI_ABSENT (or any uid, for "1") absent.
 _FAKE_LAUNCHCTL = """#!/bin/bash
+echo "$*" >>"$FAKE_ROOT/launchctl.log"
 case "$1" in
   asuser) shift 2; exec "$@" ;;
-  print) [[ -z "${FAKE_GUI_ABSENT:-}" ]] || exit 112; exit 0 ;;
+  print)
+    [[ -z "${FAKE_GUI_ABSENT:-}" ]] && exit 0
+    [[ "$FAKE_GUI_ABSENT" == 1 || "$2" == "gui/$FAKE_GUI_ABSENT" ]] && exit 112
+    exit 0 ;;
   *) exit 64 ;;
 esac
+"""
+
+# The two accounts of the host script, with uids that are neither the test user's nor each other's.
+# Every other id call is the real one.
+SESSION_ACCT, SESSION_ACCT_UID = "nx_session_acct", "4242"
+RUN_ACCT, RUN_ACCT_UID = "nx_run_acct", "4243"
+_FAKE_ID = f"""#!/bin/bash
+if [[ "${{1:-}}" == -u && $# -eq 2 ]]; then
+  case "$2" in
+    {SESSION_ACCT}) echo {SESSION_ACCT_UID}; exit 0 ;;
+    {RUN_ACCT}) echo {RUN_ACCT_UID}; exit 0 ;;
+  esac
+fi
+exec /usr/bin/id "$@"
 """
 
 # Only processes that name this test's directory are visible, so a parallel test's
@@ -294,7 +314,7 @@ class Harness:
         self.bin.mkdir()
         for name, body in (
             ("ssh", _FAKE_SSH), ("scp", _FAKE_SCP), ("sudo", _FAKE_SUDO),
-            ("launchctl", _FAKE_LAUNCHCTL), ("pgrep", _FAKE_PGREP),
+            ("launchctl", _FAKE_LAUNCHCTL), ("pgrep", _FAKE_PGREP), ("id", _FAKE_ID),
         ):
             _exe(self.bin / name, body)
         self.root.mkdir()
@@ -340,7 +360,8 @@ class Harness:
             "NX_MAC_GUEST_LEASE_ROOT": str(self.common),
             "NX_MAC_GUEST_LEASE_REPO": str(self.tree),
             "NX_MAC_GUEST_RUNNER_USERS": self.user,
-            "NX_MAC_GUEST_RUN_UID": str(max(os.getuid(), 1)),
+            "NX_MAC_GUEST_RUN_AS": RUN_ACCT,
+            "NX_MAC_GUEST_SESSION_AS": SESSION_ACCT,
             "NX_MAC_GUEST_LIFETIME_SECS": "300",
             "NX_MAC_GUEST_STOP_WAIT": "2",
             "NX_MAC_GUEST_RETRY_SLEEP": "0",
@@ -350,10 +371,10 @@ class Harness:
             **extra,
         }
         probe = subprocess.run(
-            [_bash(), "-c", "command -v ssh scp sudo launchctl pgrep"],
+            [_bash(), "-c", "command -v ssh scp sudo launchctl pgrep id"],
             env=env, capture_output=True, text=True, check=True,
         )
-        assert probe.stdout.split() == [str(self.bin / n) for n in ("ssh", "scp", "sudo", "launchctl", "pgrep")], (
+        assert probe.stdout.split() == [str(self.bin / n) for n in ("ssh", "scp", "sudo", "launchctl", "pgrep", "id")], (
             "the stand-ins must be what the scripts find, or this test would reach a real host"
         )
         return env
@@ -632,19 +653,42 @@ def test_preflight_passes_on_a_complete_host(h: Harness) -> None:
 
 
 @_POSIX_ONLY
-def test_a_signed_out_tart_account_exits_3_and_says_where_to_sign_in(h: Harness) -> None:
+def test_a_signed_out_session_account_exits_3_and_names_it(h: Harness) -> None:
     res = h.run_host("preflight", FAKE_GUI_ABSENT="1")
     assert res.returncode == 3
-    assert "is not signed in at the hellmini login window; sign it in once (Screen Sharing)" in res.stderr
-    assert f"(uid {max(os.getuid(), 1)})" in res.stderr
+    assert f"{SESSION_ACCT} (uid {SESSION_ACCT_UID}) is not signed in at the hellmini login window" in res.stderr
+    assert "signing in to unlock FileVault" in res.stderr
+    assert RUN_ACCT not in res.stderr, "the tart account needs no GUI session; the refusal must not name it"
+
+
+@_POSIX_ONLY
+def test_the_gui_session_entered_is_the_session_accounts_not_the_tart_accounts(h: Harness) -> None:
+    ok = h.run_host("preflight")
+    assert ok.returncode == 0, ok.stderr
+    assert f"as {RUN_ACCT} in {SESSION_ACCT}'s GUI session gui/{SESSION_ACCT_UID}" in ok.stdout
+    calls = (h.root / "launchctl.log").read_text().splitlines()
+    assert f"print gui/{SESSION_ACCT_UID}" in calls
+    assert any(c.startswith(f"asuser {SESSION_ACCT_UID} ") for c in calls), calls
+    assert not any(RUN_ACCT_UID in c for c in calls), "no launchctl call may name the tart account's uid"
+    # A signed-out tart account does not matter: only the session account's domain is probed.
+    other = h.run_host("preflight", FAKE_GUI_ABSENT=RUN_ACCT_UID)
+    assert other.returncode == 0, other.stderr
 
 
 @_POSIX_ONLY
 @pytest.mark.parametrize("uid", ["0", "abc", "-5"])
-def test_a_tart_account_uid_that_is_zero_or_not_a_number_is_refused(h: Harness, uid: str) -> None:
-    res = h.run_host("preflight", NX_MAC_GUEST_RUN_UID=uid)
+def test_a_session_uid_that_is_zero_or_not_a_number_is_refused(h: Harness, uid: str) -> None:
+    res = h.run_host("preflight", NX_MAC_GUEST_SESSION_UID=uid)
     assert res.returncode == 3
-    assert "no usable uid" in res.stderr
+    assert f"account {SESSION_ACCT} has no usable uid" in res.stderr
+
+
+@_POSIX_ONLY
+@pytest.mark.parametrize("acct", ["root", "nx_no_such_acct"])
+def test_a_tart_account_that_is_root_or_missing_is_refused(h: Harness, acct: str) -> None:
+    res = h.run_host("preflight", NX_MAC_GUEST_RUN_AS=acct)
+    assert res.returncode == 3
+    assert "has no usable uid" in res.stderr and "must exist and not be root" in res.stderr
 
 
 @_POSIX_ONLY
@@ -1199,10 +1243,10 @@ def test_the_guard_stops_a_run_before_the_hold_and_the_clone(h: Harness, what: s
 
 
 @_POSIX_ONLY
-def test_a_signed_out_tart_account_stops_the_run_with_3_before_the_lease_or_a_clone(h: Harness) -> None:
+def test_a_signed_out_session_account_stops_the_run_with_3_before_the_lease_or_a_clone(h: Harness) -> None:
     res = h.run_launch(FAKE_GUI_ABSENT="1")
     assert res.returncode == 3, res.stdout
-    assert "is not signed in at the hellmini login window" in res.stdout
+    assert f"{SESSION_ACCT} (uid {SESSION_ACCT_UID}) is not signed in at the hellmini login window" in res.stdout
     assert h.tart_calls("clone") == [] and h.leftovers()["lease"] == [] and h.leftovers()["run dirs"] == []
 
 

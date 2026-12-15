@@ -18,7 +18,7 @@ exits 75 when hellmini is busy (a suite or engine build holds the lease, a
 GitHub runner job is running, or a tart VM or `tart run` of ours exists), 3
 when a dependency is missing or untrusted (tart, the clean image, the guest
 key or its pinned host key, a file the scripts trust that someone else could
-write, the tart account's GUI session, or the automation token). The last
+write, hhildebrand's GUI session, or the automation token). The last
 line names the counts: `rows run 1, checks passed N, failed M`. Logs and the
 guest's `~/nxmvv/out` land in `DIR` (default `$TMPDIR/nx-mac-run-<time>-<pid>`).
 
@@ -118,24 +118,33 @@ with no VM, `tart run`, run directory, deadman or lease left.
        cp <labrun checkout>/host/hellmini/tart/tart.rb "$(brew --repository nexus/local)/Formula/tart.rb"
        brew install nexus/local/tart
 
-2. **The tart account.** `nxmvv`, a throwaway standard account, signed in once at
-   the login window (Screen Sharing) and kept signed in through fast user
-   switching. Virtualization.framework boots a macOS guest only from a process in
-   a GUI login session (outside one, `tart run` fails with `VZErrorDomain Code=-9
-   ... Failed to get current host key`; measured 2026-10-17, also as root), and
-   hellmini has FileVault on, so no account logs in by itself. `host.sh` runs every
-   tart command as it with `sudo -n launchctl asuser <uid> sudo -n -u nxmvv`, so
-   hhildebrand needs passwordless sudo. Create `TART_HOME` owned by `nxmvv`
-   (`sudo install -d -o nxmvv /Volumes/Bulk/tart/home`).
+2. **The tart account and the session account.** Two accounts play two roles.
+   Virtualization.framework boots a macOS guest only from a process in a GUI login
+   session (outside one, `tart run` fails with `VZErrorDomain Code=-9 ... Failed to
+   get current host key`; measured 2026-10-17, also as root), and hellmini has
+   FileVault on, so no account logs in by itself. The session account is
+   `hhildebrand`, signed in at hellmini's console (it has been since 2026-11-19).
+   The tart account is `nxmvv`, a throwaway standard account that owns `TART_HOME`
+   and the VM files. `host.sh` runs every tart command as `nxmvv` inside
+   hhildebrand's GUI session, with `sudo -n launchctl asuser <hhildebrand uid> sudo
+   -n -u nxmvv`, so hhildebrand needs passwordless sudo. `nxmvv` needs no GUI
+   session and no known password. Create `TART_HOME` owned by `nxmvv`
+   (`sudo install -d -o nxmvv /Volumes/Bulk/tart/home`). Until 2026-12-15 `host.sh`
+   needed `nxmvv` itself signed in; nobody knows its password, so it could not be
+   signed in again after a reboot.
 
 3. **What the session costs.** The standing Aqua session is 198 processes and
    about 1.6 GB of summed resident memory (an upper bound; shared pages count once
    per process), measured on 2026-10-17 (evening, local) with no VM running, of hellmini's 24 GB.
-   After a hellmini reboot someone must sign `nxmvv` in once again. Until then
-   `preflight` exits 3 with "nxmvv (uid N) is not signed in at the hellmini login
-   window; sign it in once (Screen Sharing)". It checks `launchctl print gui/<uid>`,
-   which exits 0 for a signed-in account and 112 for a uid with no GUI domain
-   (measured on hellmini, using an unused uid; `nxmvv` itself was not signed out).
+   The session is hhildebrand's, which is signed in at the console anyway, so the
+   guest adds no session of its own. After a hellmini reboot hhildebrand must be
+   signed in again; signing in to unlock FileVault does it. Until then `preflight`
+   exits 3 with "hhildebrand (uid N) is not signed in at the hellmini login
+   window; it must be (after a reboot, signing in to unlock FileVault does it)". It
+   checks `launchctl print gui/<uid>` for hhildebrand's uid, which exits 0 for a
+   signed-in account and 112 for a uid with no GUI domain (measured on hellmini,
+   using an unused uid). Booting a guest inside gui/501 as `nxmvv` was measured on
+   2026-12-15: tart 2.43.0, ssh up in 16 s.
 
 4. **Directory trust.** `preflight` stats `/Volumes/Bulk/tart/nexus`, its `ssh`
    directory, the key, the pin, the staged `host.sh` and the run directory, and
@@ -179,7 +188,7 @@ key and pins its host key through the Tart guest agent, runs `provision.sh`
 (uv and Claude Code by their own installers; new host keys; key-only sshd; checks
 FileVault off, auto-login, passwordless sudo, no nx), pins the new host key,
 powers it off and renames it to `nexus-mac-clean`, replacing the old one. It
-needs the `nxmvv` GUI session and an idle host (exit 75 otherwise; a leftover
+needs hhildebrand's GUI session and an idle host (exit 75 otherwise; a leftover
 `nexus-mac-build` also reads as busy: `host.sh destroy nexus-mac-build`). The
 build holds only the guard, not the lease. Rebuilt 2026-10-17 (evening, local) in about a minute.
 
