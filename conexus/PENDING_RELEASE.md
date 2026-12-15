@@ -50,6 +50,7 @@ ONE PATH PER BULLET, on the bullet's FIRST line.
 - `conexus/hooks/scripts/_tuple_sender.py`: check current engine bindings for senders without local files (nexus-didxm)
 - `conexus/hooks/scripts/mailbox_drain.py`: resolve standalone senders within the drain budget (nexus-didxm)
 - `.agents/plugins/marketplace.json`: nexus-hxa24
+- `codex/conexus-prose-edit/agents/nexus-line-editor.toml`: the Codex agent profile, installed by `nx codex install-agents` (nexus-c6t9v.2.6)
 - `codex/conexus-prose-edit/plugin.json`: nexus-hxa24
 - `codex/conexus-prose-edit/skills/line-editor/SKILL.md`: nexus-hxa24
 - `codex/conexus-prose-edit/skills/prose-cut/SKILL.md`: nexus-hxa24
@@ -59,6 +60,18 @@ ONE PATH PER BULLET, on the bullet's FIRST line.
 - `codex/conexus-prose-edit/skills/prose-edit/scripts/memory.py`: nexus-hxa24
 - `codex/conexus-prose-edit/skills/prose-edit/scripts/review.py`: nexus-hxa24
 - `codex/conexus-prose-edit/skills/prose-edit/scripts/suggest.py`: nexus-hxa24
+- `codex/conexus/agents/nexus-architect-planner.toml`: the Codex agent profile, installed by `nx codex install-agents` (nexus-c6t9v.2.6)
+- `codex/conexus/agents/nexus-code-review-expert.toml`: the Codex agent profile, installed by `nx codex install-agents` (nexus-c6t9v.2.6)
+- `codex/conexus/agents/nexus-codebase-deep-analyzer.toml`: the Codex agent profile, installed by `nx codex install-agents` (nexus-c6t9v.2.6)
+- `codex/conexus/agents/nexus-debugger.toml`: the Codex agent profile, installed by `nx codex install-agents` (nexus-c6t9v.2.6)
+- `codex/conexus/agents/nexus-deep-analyst.toml`: the Codex agent profile, installed by `nx codex install-agents` (nexus-c6t9v.2.6)
+- `codex/conexus/agents/nexus-deep-research-synthesizer.toml`: the Codex agent profile, installed by `nx codex install-agents` (nexus-c6t9v.2.6)
+- `codex/conexus/agents/nexus-developer.toml`: the Codex agent profile, installed by `nx codex install-agents` (nexus-c6t9v.2.6)
+- `codex/conexus/agents/nexus-strategic-planner.toml`: the Codex agent profile, installed by `nx codex install-agents` (nexus-c6t9v.2.6)
+- `codex/conexus/agents/nexus-substantive-critic.toml`: the Codex agent profile, installed by `nx codex install-agents` (nexus-c6t9v.2.6)
+- `codex/conexus/agents/nexus-test-validator.toml`: the Codex agent profile, installed by `nx codex install-agents` (nexus-c6t9v.2.6)
+- `codex/conexus/hooks/guidance.md`: the session guidance the Codex SessionStart hook adds (nexus-c6t9v.2.4)
+- `codex/conexus/hooks/hooks.json`: the five Codex hooks, including the UserPromptSubmit mcp_tool hook that calls mailbox_peek (nexus-c6t9v.2.4, nexus-c6t9v.1.9)
 - `codex/conexus/launch/_stdio_loop.py`: nexus-hxa24
 - `codex/conexus/mcp.json`: nexus-hxa24
 - `codex/conexus/mcp/sequential_thinking.py`: nexus-hxa24
