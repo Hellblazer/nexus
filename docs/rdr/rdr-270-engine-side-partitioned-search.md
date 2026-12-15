@@ -245,13 +245,37 @@ at `R:3372`). Each arm's bound is `runArm`'s three-way minimum; the wall budget 
 `DEFAULT_FANOUT_BUDGET_MS` (20 s, settable by `NX_SEARCH_FANOUT_BUDGET_MS`, `R:2235`).
 `ArmPhases` (permit wait, setup, probe, statement, route) are logged per arm.
 
-**Failure (D1).** Any arm failure fails the request; partial pages are never served. A statement
-timeout, or a fan-out or request budget spent before or during an arm, answers the typed 503
-`search_statement_timeout`, naming the failed collections, with `route` = `partitioned:<arms>`. Any
-other failure answers the error the single statement would have raised. Released clients up to 8.8.0
-resend any 503, so this rides the not-additive wire-contract entry of search-503
-(`docs/wire-contract-pending.md`, key `fb4297acd8`, on the engine branch), with its note extended to
-this route. The engine tag carrying this RDR waits on the same client release.
+**Failure (D1).** Any arm failure fails the request; partial pages are never served. Two causes get
+two typed 503s, because the client treats them differently.
+
+- An arm's own statement runs past its bound: `search_statement_timeout`, naming the failed
+  collections, with `route` = `partitioned:<arms>`. The client does not resend it: "The client does
+  not resend it (the same statement runs to the same bound)" (`vector_errors.py:56`).
+- The arm-permit wait or the fan-out budget (`DEFAULT_FANOUT_BUDGET_MS`, 20 s, settable by
+  `NX_SEARCH_FANOUT_BUDGET_MS`) runs out before an arm starts: a new reason, `search_fanout_exhausted`,
+  naming the collections not yet run, with the same `route`. It is retryable, because permits free up
+  as other requests finish. The client must learn to retry it, which is a client change.
+
+Any other failure answers the error the single statement would have raised. The new reason and the
+`route` value are not additive on the wire, so they need their own entry beside `fb4297acd8` in
+`docs/wire-contract-pending.md` (engine branch). The engine tag carrying this RDR waits on the client
+release that reads the new reason. The earlier draft said released clients resend any 503. The client
+source quoted above says it does not resend `search_statement_timeout`; how released clients handle
+the other reasons was not read (inferred, not read).
+
+**Arm gate (S3).** The default route now runs its arms through the arm gate that
+`/search-per-collection` uses. That gate was sized for the opt-in route: `max(1, pool / 2)` permits,
+5 at the default pool of 10 (research-10 E1). Criterion 2 on G-mid needed 10 permits (research-8),
+so the cloud sets `NX_SEARCH_FANOUT_ARM_PERMITS=10` and `NX_POOL_SIZE` to at least 12, because the
+permit ceiling is `max(1, pool - 2)` (research-10 E1; research-11 E11). Both are cloud settings that
+need Sam's separate go. A separate gate for the default route is not proposed here. RDR-247 names the
+pool and the arm-permit defaults as the lever (RDR-247:732-734).
+
+**Off-switch (S4).** `NX_SEARCH_PARTITION`, default `on`. `off` sends the default route back to
+today's single walking statement. Proposed: the switch is read on each request. The existing router
+knob, `NX_SEARCH_EXACT_MAX_ROWS`, is read once at class init (`PgSession.java:831`), so this one
+differs on purpose: an operator can turn the partition off without a restart. The operator of an
+engine flips it; in the cloud that is a settings change Sam approves.
 
 **Ring vector.** The recall canary's query-ring admission keeps today's several-collection rule: the
 collection of the nearest merged row (`R:1658-1660`).
@@ -331,17 +355,21 @@ rejection**: fails criterion 2 (within 2x and at most 150 ms slower) on G-mid at
 - Positive: a multi-collection search over a large leaf runs one statement per collection, each
   bounded by that collection's own index.
 - Positive: no client release for the success path.
-- Negative: a partitioned search takes several connections from the arm gate it shares with
-  `/search-per-collection`, plus one count statement (A4).
-- Negative: its wall budget is 20 s, not 30 s.
+- Negative: a partitioned search takes one arm permit per collection it names, from the gate it shares
+  with `/search-per-collection`. The count statement is gone (A4 retired).
+- Negative: its wall budget is 20 s, not 30 s. The budget is settable by `NX_SEARCH_FANOUT_BUDGET_MS`
+  (up to 600 s; research-10 E1).
 - Negative: index storage. research-8 measured 8,195 bytes a row. Applied to the code leaf's 419,521
   rows, a full set of per-collection indexes is about 3.44 GB (inferred, not read), on top of the
   shared index that stays for collections without a PCI.
 
 ### Risks and Mitigations
 
-- **Risk**: Permit contention: K parallel requests of about 7 arms queue behind the arm permits (5
-  at the default pool) and spend the 20 s budget. Arms also share `withTenant` admission and
+- **Risk**: Permit contention: K parallel requests of N arms each (N up to 21 in the measured groups)
+  queue behind the 10 arm permits (cloud pool of at least 12) and spend the 20 s budget. RDR-247
+  measured the fan-out at 2.4 to 2.5 times the leaf graph under five concurrent multi-collection
+  requests, and named the pool and arm-permit defaults as the lever (RDR-247:732-734). Arms also share
+  `withTenant` admission and
   connections with the re-queries of about 40 parked tuple waits (Technical Environment, T2 57703).
   The chas run uses the cloud's pool and arm-permit values (A6) and a parked-wait load of about 40
   waits. **Mitigation**: the pass bar measures K up to 6 cold; arm counts are bounded and
@@ -360,7 +388,9 @@ rejection**: fails criterion 2 (within 2x and at most 150 ms slower) on G-mid at
 ### Failure Modes
 
 A failed arm is a typed 503 naming its collections, with `route=partitioned:<n>` and per-arm phases
-in the log. No partial page is served. Diagnose from `event=search_partitioned` and the per-arm
+in the log: `search_statement_timeout` when the arm's own statement ran past its bound, and
+`search_fanout_exhausted` when a permit wait or the budget ran out first. No partial page is served.
+Diagnose from `event=search_partitioned` and the per-arm
 phase lines.
 
 ## Implementation Plan
@@ -422,6 +452,8 @@ comparison.
 ### Day 2 Operations
 
 No persistent resource is created; the `search_partitioned` log line is the operational surface.
+Day 2 settings, each a cloud change that waits for Sam's go: `NX_POOL_SIZE` of at least 12 with
+`NX_SEARCH_FANOUT_ARM_PERMITS=10`, and `NX_SEARCH_PARTITION=off` as the rollback.
 
 ### New Dependencies
 
@@ -435,8 +467,12 @@ None.
 - **Scenario**: a collection without a PCI — **Verify**: its own arm at `ef_search` 1000.
 - **Scenario**: every arm exact, in a test-only mode (a proposal; not in the engine today) —
   **Verify**: page identical, rows and order, to one exact statement over the union (A5).
-- **Scenario**: one arm times out, or permits run out until the budget ends — **Verify**: typed 503
+- **Scenario**: one arm's statement times out — **Verify**: typed 503 `search_statement_timeout`
   naming the collection; no rows served.
+- **Scenario**: permits run out, or the budget ends, before an arm starts — **Verify**: typed 503
+  `search_fanout_exhausted`, naming the collections not yet run; no rows served.
+- **Scenario**: `NX_SEARCH_PARTITION=off` — **Verify**: today's single statement, with no partition,
+  and the switch takes effect without a restart.
 - **Scenario**: a PCI dropped after planning — **Verify**: that arm walks wide; the request
   succeeds.
 - **Scenario**: the request thread while arms run — **Verify**: holds no pooled connection.
@@ -456,7 +492,8 @@ blocks read projected to 3,000 IOPS.
 
 Pass requires all of:
 
-1. Zero statement timeouts at K <= 6 cold.
+1. Zero failed requests at K <= 6 cold: no `search_statement_timeout` and no `search_fanout_exhausted`
+   503.
 2. Warm p50 within 2x of before at K <= 6 concurrent searches, and at most 150 ms slower absolute
    (Sam's ruling of 2026-12-15, T2 `nexus_rdr/270-criterion-2-ruling-2026-12-15`).
 3. recall@10 against brute-force exact at least before's.
@@ -586,7 +623,8 @@ The D4 measurement is Phase 1 Steps 1 and 4, in scope and blocking.
 - **Licensing**: N/A
 - **Deployment model**: engine only; same code locally and in the cloud.
 - **IDE compatibility**: N/A
-- **Incremental adoption**: automatic trigger; an env off-switch only if review asks for one.
+- **Incremental adoption**: automatic trigger; `NX_SEARCH_PARTITION=off` returns the single walk
+  (Technical Design, Off-switch).
 - **Secret/credential lifecycle**: N/A
 - **Memory management**: at most arms x `n_results` rows in flight per request.
 
