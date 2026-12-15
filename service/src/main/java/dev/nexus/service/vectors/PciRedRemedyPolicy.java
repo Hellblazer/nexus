@@ -26,8 +26,8 @@ import dev.nexus.service.db.PgSession;
  *       again is held as {@code red_unfixed} with the reason {@code rebuild_exhausted}, visible today only in the engine log
  *       ({@code pci_red_after_reindex} WARN) and in the anchor. Whether the rebuild cures the production ring is unmeasured. When the
  *       re-measure reads {@code unmeasured index_not_used} (the planner does not use the rebuilt graph, which depends on the
- *       pair, the collection's size and dimension and the share of the leaf the partial index covers, see
- *       {@code PciRedRemedyPlannerMeasurementTest}), the index is put back at the anchor's
+ *       pair; the whole-leaf runs also varied with size and dimension, and whether the share of the leaf the partial index covers
+ *       matters is not separated, see {@code PciRedRemedyPlannerMeasurementTest}), the index is put back at the anchor's
  *       earlier build or the build's own 16/64 and, unless it then reads green, held with the reason
  *       {@code rebuild_unused_rolled_back}. A green read after the rollback is most likely build variance (a fresh graph at the same
  *       numbers), not the earlier numbers curing it. That hold lifts on the collection's growth (10%) or a rebuild, not on a new red
@@ -60,7 +60,7 @@ import dev.nexus.service.db.PgSession;
  *   <li><b>Why 16/200 and not 32/200.</b> {@code PciRedRemedyPlannerMeasurementTest} with the measured index partial over a share of
  *       its leaf: 110,000 rows in a 455,000 row leaf (24%; two runs, which agreed) and 29,000 rows in a 374,000 row leaf (7.8%; one run), 1024
  *       dimensions, synthetic data, the canary's own EXPLAIN check at ef 600. (32,200) reads {@code index_not_used} in both cells; (24,200) reads
- *       it at 24% (one run) and is used at 7.8% (one run); the three m=16 pairs run (16/64, 16/100, 16/200) are used in both. The cells differ in target
+ *       it at 24% (one run) and is used at 7.8% (one run); the three m=16 pairs run (16/64, 16/100, 16/200) are used in both (16/100 in one run). The cells differ in target
  *       rows and leaf rows as well as in share, so the share is not separated as the cause, and the mechanism is not measured (that
  *       pgvector's cost model prices a higher m or a larger ef_search above a scan on a partial index is a hypothesis nothing here
  *       checked). At 24% 16/200 read recall min 1.0 and mean 1.0 in both runs against min 0.975 and 0.9625 and mean 0.9972 and 0.9959
