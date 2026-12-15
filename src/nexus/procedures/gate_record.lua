@@ -1,6 +1,6 @@
 -- procedure: gate_record
 -- summary: Build a review agent's T2 gate record; the caller writes it with memory_put.
--- args: kind:string, bead:string, rdr:integer?, sha:string, outcome:string, body:string, round:integer?, now:string, repo:string
+-- args: kind:string, bead:string, rdr:integer?, sha:string, outcome:string, body:string, round:integer?, role:string?, now:string, repo:string
 -- grants: none
 
 -- RDR-240 Technical Design 6 (nexus-qo7ie.34). The review agents' gate records in T2
@@ -17,6 +17,13 @@
 -- Two passes of one kind with the same sha, bead, day and round share a title, and the
 -- second memory_put replaces the first. Every kind leads the title, where the audit-tag
 -- table matches it.
+--
+-- The one pair that must not share a title is the two reviewers' round-2 confirmations of
+-- one commit (gh1706): both write kind "confirm", and the gate needs both. A confirm
+-- therefore carries the writer's role (its agent name: code-review-expert or
+-- substantive-critic), which ends the title after the round and is a header field of the
+-- record. The same role writing twice keeps one title, so a repeat stays idempotent.
+-- Other kinds take a role when given and need none.
 
 local args = ...
 
@@ -46,6 +53,16 @@ local bead = args.bead
 -- comma, since the id goes into a comma-separated tag list and the title.
 if not string.match(bead, "^[A-Za-z0-9][A-Za-z0-9._-]*$") then
   error("bead must be a bead id such as nexus-qo7ie.34, with no space or comma; got " .. bead, 0)
+end
+
+local role = args.role
+if role ~= nil then
+  -- One token, lower case: it ends the title, and "r<digits>" would read as a round.
+  if not string.match(role, "^[a-z][a-z0-9-]*$") or string.match(role, "^r%d+$") or #role > 40 then
+    error("role must be an agent name such as code-review-expert (lower case, up to 40 characters, no space or comma); got " .. role, 0)
+  end
+elseif args.kind == "confirm" then
+  error("role is required for kind confirm: two reviewers' confirmations of one commit would share a title, and the second would replace the first", 0)
 end
 
 if args.rdr ~= nil and (args.rdr < 1 or args.rdr > 9999) then
@@ -83,12 +100,16 @@ if args.rdr ~= nil then
   tags = tags .. ",rdr:" .. rdr
   fields = fields .. "rdr: " .. rdr .. "\n"
 end
+if role ~= nil then
+  fields = fields .. "role: " .. role .. "\n"
+end
 fields = fields .. "sha: " .. sha .. "\n" .. "outcome: " .. args.outcome .. "\n" .. "date: " .. date .. "\n"
 
 return {
   project = args.repo,
   title = args.kind .. "-" .. sha .. "-" .. bead .. "-" .. date
-    .. (args.round ~= nil and ("-r" .. string.format("%d", args.round)) or ""),
+    .. (args.round ~= nil and ("-r" .. string.format("%d", args.round)) or "")
+    .. (role ~= nil and ("-" .. role) or ""),
   tags = tags,
   -- The record's own fields first: the reader takes the first match, so a line in the
   -- body never stands in for one of them.

@@ -93,7 +93,8 @@ def test_a_small_rdr_number_is_padded_to_three_as_the_tag_convention_writes_it()
 @pytest.mark.parametrize("kind", KINDS)
 def test_each_kinds_title_is_matched_by_the_audit_tag_table(kind: str) -> None:
     patterns = tomllib.loads(AUDIT_TAGS.read_text(encoding="utf-8"))
-    found = [p for p in _title_patterns(patterns) if re.search(p, _run(**{**ARGS, "kind": kind})["title"])]
+    title = _run(**{**ARGS, "kind": kind, "role": "code-review-expert"})["title"]
+    found = [p for p in _title_patterns(patterns) if re.search(p, title)]
     assert found, kind
 
 
@@ -178,7 +179,7 @@ def test_the_scripts_vocabulary_is_the_review_agents() -> None:
 
 @pytest.mark.parametrize("kind", KINDS)
 def test_every_kind_is_accepted(kind: str) -> None:
-    assert _run(**{**ARGS, "kind": kind})["title"].startswith(f"{kind}-9687b6cd8-")
+    assert _run(**{**ARGS, "kind": kind, "role": "code-review-expert"})["title"].startswith(f"{kind}-9687b6cd8-")
 
 
 # ---- the reserved arguments, as run_script applies them (RDR-240 gate r2 Significant 1) ----
