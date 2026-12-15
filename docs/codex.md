@@ -223,9 +223,10 @@ yourself, call `tuple_rd` on `mailbox/i…`. The mailbox and peer-messaging
 skills walk through it.
 
 `mailbox_peek` needs engine-service v0.1.213 or later. On an older engine it says
-once that it cannot list mailbox references, and then adds nothing. Restart the
-nx-mcp server after an engine upgrade, because the capability answer is cached for
-the life of the server process; starting a new Codex session does that.
+once that it cannot list mailbox references, and then adds nothing. Restart Codex
+after an engine upgrade: the nx-mcp server caches the capability answer for the
+life of its process, and the threads of one Codex instance share that process, so
+a new thread does not reset it.
 
 Mail a Codex thread sends is labelled `[unverified]` on a receiver whose CLI
 and plugin are older than this release, because older receivers cannot look
@@ -315,7 +316,7 @@ and the rules in [MCP hosts](mcp-hosts.md#servers-in-your-own-codex-config-nx-co
 or changed since you trusted them (run `nx doctor`, then trust them in `/hooks`),
 `nx-hook` is not on the `PATH` Codex was started with, or the engine is older than
 v0.1.213 (the notice says it cannot list mailbox references). After an engine
-upgrade, restart the nx-mcp server by starting a new Codex session.
+upgrade, restart Codex.
 
 **A Nexus or Serena tool is missing.** The tool budget is full, and Codex has
 hidden the tool. Run `nx codex install-servers` and start a new session. To see

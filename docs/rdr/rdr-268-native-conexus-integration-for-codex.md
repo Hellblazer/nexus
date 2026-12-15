@@ -433,9 +433,12 @@ The hook declares a 3 s timeout (Codex timeouts are whole seconds,
 `timeout_sec: Option<u64>` at `protocol/src/hooks.rs:159`, so the 2.5 s design
 budget of nexus-c6t9v.1.2 cannot be declared; Sam approved 3 s on 2026-12-15 on
 nexus-c6t9v.1.2; commit 88524654ea declares it). Open Question 8 records the
-decision. A lapsed identity delivers nothing and, in the preview, says
-nothing (268-research-22). When the tool finds no usable token it should
-return a fixed notice that mail could not be checked, without a network
+decision. A lapsed identity delivered nothing and, in the preview, said
+nothing (268-research-22). Whether the tool says anything for a lapsed identity is
+inferred, not run: the likely path is a 401 on the read, which reaches the failed-read
+line below, and under `nx-mcp-codex` the next tool call recovers the lease. Both are
+unverified, and the Step 17 lapsed-lease run is owed. When the tool finds no usable
+token it returns a fixed notice that mail could not be checked, without a network
 call. The same line covers a failed read, a read past the deadline and an open
 breaker. A hook that is untrusted or edited, a server that never becomes ready and a
 hook that times out fail before the tool runs, so the tool has nothing to say for
@@ -793,8 +796,10 @@ binding, so the native route needs no command hook and no exported credential
 - A lapsed lease makes every later prompt silent, and its notice goes only to
   a log. The only recovery observed on the earlier launcher was an App Server
   restart, which bound a new address and left the old mail at the old address
-  (268-research-22). Under `nx-mcp-codex` the next tool call recovers the lease
-  (Idle delivery).
+  (268-research-22). Under `nx-mcp-codex` the next tool call is expected to recover
+  the lease (Idle delivery), and the likely result of a prompt on a lapsed identity is a
+  401 on the read, which the tool reports as the failed-read line. Both are inferred, not
+  run; the Step 17 lapsed-lease run is owed.
 - A refused, hung or failing engine leaves the prompt usable and the mail
   pending. A hang costs the whole budget. A 502 injected at the HTTP transport
   outlived the hook by 14 seconds, because the spike set no deadline
@@ -1063,8 +1068,9 @@ decisions.
   (`TOKEN_LAPSED_NOTICE` in `src/nexus/mcp/identity_lease.py`). A reload with an
   unchanged configuration did not recover it. The only recovery observed on the
   earlier launcher was an App Server restart, which bound a new address and
-  stranded the old mail. Under `nx-mcp-codex` the lease recovers at the next
-  tool call (Idle delivery); the notice is what stays open.
+  stranded the old mail. Under `nx-mcp-codex` the lease is expected to recover at the
+  next tool call (Idle delivery); that is inferred, not run, and the Step 17
+  lapsed-lease run is owed.
   RDR-253 has a lapse recovery path that this draft cites as a precedent and
   does not adopt: a `startup` that names a seat whose holder is lapsed and still
   running starts an ephemeral identity; a `clear` or `fork` revives a lapsed
@@ -1072,8 +1078,10 @@ decisions.
   writes a fresh token into the file (rdr-253-session-identity.md, the startup
   table and "Renewal, refresh, lapse and sleep"). Undecided: whether the Codex
   hook or the MCP server may call `start` or `bind`. Whether the user is told is
-  decided by Open Question 9: a lapsed identity has no usable token, so the tool
-  returns the fixed "mail could not be checked" line. Step 17's lapsed-lease check
+  decided by Open Question 9 for the read paths the tool sees. Inferred, not run: a
+  lapsed identity's read most likely fails with a 401, which comes back as the fixed
+  "mail could not be checked" line, though a lapse that leaves no usable token makes
+  the tool return that same line without a network call. Step 17's lapsed-lease check
   depends on the start-or-bind question.
 - Can users discover and trust the generated hook in the normal desktop UI?
   The desktop-bundled binary and portable package were exercised in
@@ -1325,7 +1333,7 @@ outside it (Minimum Viable Validation; Open Question 7, closed).
   read route, `POST /v1/tuples/mailbox_peek`, is in engine-service v0.1.213, the floor
   for the mail check; an older engine answers 404 and has no `mailbox_peek_supported`
   flag (268-research-9). The engine ships before the client (Open Question 9, closed).
-  conexus 8.9.0 carried the Codex package (skills, servers, `nx codex install-servers`).
+  conexus 8.9.0 carries the Codex package (skills, servers, `nx codex install-servers`).
   The release after it adds the five hooks, `mailbox_peek` with its engine route, and the
   agent profiles (`nx codex install-agents`).
 - **IDE compatibility**: The desktop-bundled binary and the portable package
@@ -1386,5 +1394,5 @@ New Dependencies.
 | 2026-12-15 | Amended to match the reviewed hooks code (status stays accepted): Codex hooks registered in the package manifest; SessionStart loads the board entry within 1.5 s and the checkpoint is keyed by thread and generation; hook timeout 3 s because Codex timeouts are whole seconds; the adapter passes the real parser and turns `ask` into a deny; the trust check recomputes Codex's hashes and never starts `codex app-server`; the `compact` source and the Stop continuation are verified live. Source: nexus-c6t9v.2.4, .2.5, .2.11, .2.12 and their review. |
 | 2026-12-15 | Amended to match reviewed code (status stays accepted): agent profiles are built and installed in the user layer by default (`--project` for one project; `nx upgrade` refreshes both), dispatch passes `agent_type` and `reasoning_effort` with a role-skill fallback, the reviewer rule is advisory and derived from tool annotations, `review-brief`, `review-check` and `review-collect` scope and collect the two reviewers, and a loopback test and one live run exercise the dispatch. Source: nexus-c6t9v.2.6, .2.7 and .2.18 and their review round. |
 | 2026-12-15 | Amended after the review of that round (status stays accepted): the advisory route carries its decision date and bead (2026-12-14, nexus-c6t9v.2.2) and its revisit condition; the approval policy's reach over the parent is marked inferred; a read-only parent filters filesystem writes only; live attribution of a child Nexus write is marked owed; the live dispatch is recorded as 268-research-24; the stateless `nx codex review-collect`, DELETED pins and conditional `reasoning_effort` are described in the sections above. Source: nexus-c6t9v.2.6, .2.7 and .2.18, round 3. |
-| 2026-12-15 | Amended after the merge review (status stays accepted): the shipped route and its probe-and-notice behaviour are described, Open Questions 4 and 9 are closed with Sam's 2026-12-14 decisions (nexus-c6t9v.1.1, nexus-c6t9v.1.3), Open Question 5 is decided with 8, engine-service v0.1.213 is named as the floor, and the text says what conexus 8.9.0 carried and what the next release adds. Owed live runs stay marked owed. Source: nexus-c6t9v.1.8, .1.9. |
+| 2026-12-15 | Amended after the merge review (status stays accepted): the shipped route and its probe-and-notice behaviour are described, Open Questions 4 and 9 are closed with Sam's 2026-12-14 decisions (nexus-c6t9v.1.1, nexus-c6t9v.1.3), Open Question 5 is decided with 8, engine-service v0.1.213 is named as the floor, and the text says that conexus 8.9.0 carries the package and the release after it adds the hooks, `mailbox_peek` and the profiles; the lapsed-identity claim is marked inferred, not run, with the Step 17 run owed. Owed live runs stay marked owed. Source: nexus-c6t9v.1.8, .1.9. |
 | 2026-12-15 | Amended to match the reviewed mailbox_peek code (status stays accepted): the prompt hook's read is 1.5 s with the probe included under a declared 3 s timeout (Sam approved 3 s on 2026-12-15), with a breaker after three consecutive failures that skips the engine for 60 s, so Open Question 8 is closed and the text no longer says the design has no breaker or that the bounded read was not run; the 2.5 s is named the design budget. Source: nexus-c6t9v.1.2 and .1.9, dd31f48a18, 88524654ea, 5bad8024ab. |

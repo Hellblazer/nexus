@@ -50,6 +50,7 @@ ONE PATH PER BULLET, on the bullet's FIRST line.
 - `conexus/hooks/scripts/_tuple_sender.py`: check current engine bindings for senders without local files (nexus-didxm)
 - `conexus/hooks/scripts/mailbox_drain.py`: resolve standalone senders within the drain budget (nexus-didxm)
 - `.agents/plugins/marketplace.json`: nexus-hxa24
+- `conexus/skills/nexus/reference.md`: the tool count line says 50 agent tools plus 3 hook tools (nexus-c6t9v)
 - `codex/conexus-prose-edit/agents/nexus-line-editor.toml`: the Codex agent profile, installed by `nx codex install-agents` (nexus-c6t9v.2.6)
 - `codex/conexus-prose-edit/plugin.json`: nexus-hxa24
 - `codex/conexus-prose-edit/skills/line-editor/SKILL.md`: nexus-hxa24
