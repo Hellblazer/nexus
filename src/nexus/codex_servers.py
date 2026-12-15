@@ -225,7 +225,8 @@ def _outside_venv(found: str, notes: list[str]) -> str:
         return str(tool)
     raise CodexConfigError(
         f"{exe} was found only in the activated virtual environment {venv}, which is not a place for a global Codex config "
-        f"to point. Install the tool (uv tool install conexus), or deactivate the environment and run this again")
+        f"to point. Install conexus as a tool (uv tool install conexus, then nx self install), or update it (nx self "
+        f"install, then nx upgrade), or deactivate the environment and run this again")
 
 
 def _entries(home: Path, settings: dict[str, Any], which: Which) -> tuple[list[dict[str, Any]], list[str]]:

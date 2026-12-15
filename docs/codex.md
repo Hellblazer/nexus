@@ -15,6 +15,13 @@ against: the Codex CLI bundled with ChatGPT Desktop 26.1209.41427
 budget, the timeouts and the approval rules described below were read from
 that version.
 
+The `codex` command comes either from the standalone Codex CLI install or from
+the ChatGPT desktop app, which bundles it at
+`/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex`. The bundled
+copy is not on your PATH by default, so call it by that path or add its
+directory to your PATH. Check the version with `codex --version`. It must be
+0.177.4 or newer.
+
 ## Install
 
 ### Install the nx command
@@ -33,7 +40,12 @@ macOS and Linux:
 curl -LsSf https://hellblazer.github.io/nexus/install.sh | sh
 ```
 
-The [README](../README.md#install) has the Windows command and the flags.
+If the script's directory for `nx` and `uv` is not on your PATH, it prints a
+note that says so. Open a new terminal, or add that directory to your PATH. The
+script may also say that Claude Code (`claude`) is not on the PATH, so it did
+not add the Claude plugin. That is fine for Codex, which gets its plugins in
+the next step. The [README](../README.md#install) has the Windows command and
+the flags.
 
 To install by hand instead, install `uv` first, then run:
 
@@ -47,14 +59,15 @@ nx doctor
 - `uv tool install` installs `nx`. Python 3.12 and 3.13 work.
 - `nx self install` moves `nx` to the layout Nexus manages.
 - `nx init` downloads and starts the local storage service. It asks whether
-  the service should start at each login.
+  the service should start at each login. For a managed (Cloud) service, run
+  `nx config init` instead, with the address, token and tenant you were given.
 - `nx doctor` checks the install. No line may show ✗, except "Vector service
   (/v1/vectors)" on a CLI-only install. Read every ⚠ line.
 
 If `nx` is not found after the first command, put `~/.local/bin` on your PATH.
 The command `uv tool update-shell` does that. Then open a new terminal.
 
-Check that the two server commands are there:
+Check that the server commands and `uv` are there:
 
 ```bash
 command -v nx-mcp-codex nx-mcp-catalog uv
