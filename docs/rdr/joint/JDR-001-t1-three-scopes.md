@@ -200,6 +200,32 @@ The gate cannot close that case; it is the cost of an env-based
 discriminator. Claude Desktop chat, which has no Claude Code session, now
 gets T1 unavailable instead of borrowing one. Cowork is measured too (2026-10-21, a Cowork/desktop session through the remote-devices bridge): T1 unavailable. Claude Desktop sets no session id for the server it spawns, but the conversation's cloud container carries `CLAUDE_CODE_SESSION_ID`, `CLAUDECODE=1` and `CLAUDE_CODE_ENTRYPOINT=remote_cowork` together with `CLAUDE_CODE_SKIP_PLUGIN_MCP_SERVERS=1`, so `nx-mcp` runs on the Mac, spawned by Desktop, and never sees them.
 
+## Amendment 2026-12-15: Codex scopes scratch per thread tree (nexus-hxa24, RDR-268)
+
+Added after the record above; nothing above is rewritten. Scope 1 assumes a long-lived MCP server that samples one session
+id at spawn. A Codex server has none (`NX_MCP_HOST=codex`, no `NX_SESSION_ID`, and `CODEX_THREAD_ID` never reaches a stdio
+child), so scope 1 has a Codex form, and `nx-mcp-codex` is the only server that has it.
+
+- **Scope.** Per thread tree. Codex sends `_meta.threadId` (the calling thread) and `_meta.sessionId` (the root thread's id,
+  shared by every `spawn_agent` descendant; equal to `threadId` for a root) on every `tools/call`
+  (`mcp_tool_call.rs`, `core/src/session/session.rs` at rust-v0.177.4). The server derives the T1 session id as
+  `uuid5(NAMESPACE, "codex:" + sessionId)`, the way `thread_identity.thread_session_id` derives a session id from a thread id.
+  A call that carries no `sessionId` (the hook-initiated path sends `threadId` only) uses its `threadId`. So a spawned child
+  shares its parent's scratch, the contract of the Agent-tool subagent in scope 1, and two unrelated conversations never do.
+- **Minting.** The server mints the session token on the tree's first call (`mint_t1_session_token`), one mint per tree
+  however many calls arrive together, re-mints when the engine refuses the token, and never writes `NX_T1_SESSION` into its
+  environment: the session is the tree's, not the process's. Two processes serving one tree mint over each other's token;
+  recovery is the store's own, bounded by its 60 s futile-recovery latch, not the process-level cooldown above.
+- **What stays per thread.** Identity, mailbox and the subscription set (RDR-268: a spawned child has its own identity). The
+  subscription set persists into the tree's T1 as one entry per thread session.
+- **Flag drain.** `scratch_manage flag` marks an entry for the flush to T2 that the owner makes at exit. Under Codex the
+  flush runs when a tree's store is let go (more than 16 trees held, and no call of the tree in flight) and when the server
+  shuts down, bounded like the owner's own (`core._flush_flagged_t1_entries`, op `t1_thread_flush`). A server that is killed
+  without shutting down loses the flag, and the engine's 24-hour idle sweep removes the rows. Anything needed beyond the
+  session is promoted (`scratch_manage promote`), which writes T2 at once.
+- **Authority.** Minting is authority-free by design (any holder of a data token can mint any session id), so the isolation
+  between trees is by convention, as it is between Claude sessions.
+
 ## Owners
 
 - RDR-105 (`rdr-105-t1-chroma-architecture-env-passdown.md`): the
@@ -254,3 +280,4 @@ gets T1 unavailable instead of borrowing one. Cowork is measured too (2026-10-21
   carry NULL); only operator dispatch keeps a raw file read, as its last
   tier. A bare CLI in a terminal still labels with the file's last writer.
 - 2026-11-18: RDR-253 Step 2 (nexus-hczdo.1.2) adds a fourth scope, identity scratch, and changes one check on scope 1 (drafted 2026-11-17; Sam approved it as drafted 2026-11-18, which also retitles this record from three scopes to four; the file name stays). (a) Scope: a request whose body `session_id` is `identity:<id>` (an `i<digits>` id; anything else after the prefix is 400 `bad_scope`) addresses the identity scope of that identity; it is the same table (`t1.scratch`), no new column. Its writes (`put`, `flag`, `unflag`, `delete`) need an identity token for that identity at its current generation (403 `not_owner`, 409 `generation_superseded`, 403 `identity_token_required`; an `unleased` owner accepts a tokenless write, marked `X-Nexus-Unattested`); its reads (`get`, `search`, `list`, `flagged`, `resolve_prefix`) are never checked, so a delegated child reads its parent's. (b) Lifetime: `session/close` on the scope deletes nothing and answers 0; the 24-hour idle sweep, the request sweep and the scheduled sweep exclude it (`session_id LIKE 'identity:%'`); the retention pass removes the scope of every identity that no longer exists (a tombstone's, or one a crash left), and an operator purge removes it right after the purge commits (it is in another schema under the `nexus.t1_tenant` setting, so it cannot share the identity's transaction; the audit row of a purge does not count it, the response does). (c) The session-scope check: ScratchHandler's refusal of a body `session_id` that differs from the minted session token is unchanged for a request with no identity token; for a request that carries an identity token it also accepts every session id that the session index (`identity_sessions`) maps to the token's identity and generation, so the first write after `/clear` (a new session id under the same generation) is not refused, and neither is a write from a Bash child that still holds the old id. A superseded generation's token does not pass this check for a session the new process has taken (the index maps it to the newer generation). (d) The extended handoff marker (client, Step 3): on `clear`, `resume` and `fork` the SessionStart hook also writes the identity, the generation, the session id and the token file's path (never the token) into `t1_handoff.<mcp pid>`; on `/clear` the generation is unchanged, so the MCP server keeps writing with the token it holds and the marker gives it the new session id; the engine side is what (c) provides. Scope 1 and the handoff mechanism otherwise stand.
+- 2026-12-15: Amendment (nexus-hxa24): Codex scopes scratch per thread tree by `_meta.sessionId`, minted by the server, with a flagged-entry drain when a store is dropped or the server shuts down. See "Amendment 2026-12-15" above; scopes 1 to 4 are unchanged.

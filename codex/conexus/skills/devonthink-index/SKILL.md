@@ -38,6 +38,9 @@ and report missing capabilities. Claude permissions, Claude model names,
 hook events, channels and automatic session cleanup do not apply here.
 
 Verify the Nexus service and scope before writes. T1 can reset on reconnect.
+A child you start with `spawn_agent` shares your T1 scratch: it can read the notes you put there, and you can read
+its. It has its own identity and mailbox. Scratch is for the session. Persist anything you need after it ends with
+`scratch_manage` `promote`; a `flag` is written to T2 only when the server stops or lets the store go.
 A scratch session ID alone cannot receive mail. Check for a bound identity
 with `mcp__nexus__tuple_subscriptions` before expecting a reply. Read the
 mailbox skill for two-way communication. Use only authorized destinations for messages,
