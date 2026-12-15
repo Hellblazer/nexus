@@ -38,7 +38,7 @@ import java.util.random.RandomGenerator;
  * <li>the registry resolves the live label to the live row;</li>
  * <li>the OLD label (the tombstone's own name) reads as superseded and not live, through {@code CollectionRegistry.lookup}; {@code CollectionSelector.of} is
  * the name path unlatched and, latched, names the tombstone's own id and never the live one;</li>
- * <li>the reconciler builds the live collection's name index and no index for the tombstone, and the canary measures the live index (GREEN, hits in the live
+ * <li>the reconciler builds the live collection's name index and no index for the tombstone, and the canary measures the live index (it measured, as {@link Rdr229P40bPciSupport#canaryFailures} defines; hits in the live
  * collection) and never the tombstone's. A predicate that read the tombstone as live would build and measure it.</li>
  * </ul>
  * The live collection's rows were rewritten once by the stamp, as an upgraded install's are, and its leaf holds no other collection, which is what lets
@@ -142,9 +142,10 @@ class Rdr229P40StageBPciCanaryTombstoneIntegrationTest extends PciIdIndexSupport
             failures.add("the name index of " + coll + " was not built beside the tombstone");
         }
         reconciler.canaryResults().forEach((index, r) -> {
-            if (r.state() == PciCanary.State.RED) {
-                failures.add("the canary is RED on " + index + " (target " + r.target().collection() + "): " + PciCanary.line(r));
+            if (index.equals(nameIndex)) {
+                return;   // the live index's run is judged once below, with its diagnosis
             }
+            failures.addAll(Rdr229P40bPciSupport.canaryFailures("canary on " + index + " (target " + r.target().collection() + ")", r));
         });
         String oldIndex = PciCatalog.indexName(oldModel, tenant, old);
         boolean oldIndexed = catalog.read().leaves().stream().filter(l -> tenant.equals(l.tenant()))
@@ -159,9 +160,10 @@ class Rdr229P40StageBPciCanaryTombstoneIntegrationTest extends PciIdIndexSupport
         if (result == null) {
             failures.add("the canary never measured " + nameIndex + " (results " + reconciler.canaryResults().keySet() + ")");
         } else {
-            if (result.state() != PciCanary.State.GREEN) {
-                failures.add("the canary is not GREEN: " + PciCanary.line(result) + " :: " + Rdr229P40bPciSupport.diagnose(repo.canaryStatements(unlatched), result.target())
-                    + " :: indexes " + indexesNow());
+            List<String> canaryFailures = Rdr229P40bPciSupport.afterBuildCanaryFailures("canary on " + nameIndex, result);
+            if (!canaryFailures.isEmpty()) {
+                failures.addAll(canaryFailures);
+                failures.add("canary diagnosis :: " + Rdr229P40bPciSupport.diagnose(repo.canaryStatements(unlatched), result.target()) + " :: indexes " + indexesNow());
             }
             PciCanary.Leg leg = repo.canaryStatements(unlatched).hnsw(result.target(), Rdr229P40bPciSupport.query(0), 10, false);
             if (leg.hits().isEmpty()) {

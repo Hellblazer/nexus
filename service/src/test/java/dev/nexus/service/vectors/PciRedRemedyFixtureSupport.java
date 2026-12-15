@@ -396,7 +396,7 @@ abstract class PciRedRemedyFixtureSupport extends PciIdIndexSupport {
 
     /**
      * What an index put back at (16,64) or (16,100) on this fixture reads: usually green, red in one run observed (the graph build
-     * varies, 2 queries of 10 read red in one run of several). Either way the planner uses it, so it is measured, and a red read is
+     * varies, 2 queries of 10 read red in one run of several; that run was at ef 40, in 22bd67a7de before the ef 120 pin of 30f3f98dfb). Either way the planner uses it, so it is measured, and a red read is
      * held with the rollback's reason; what a test must not see is {@code unmeasured}, the planner still skipping it.
      */
     static void assertRolledBackAndMeasured(Fixture fx) {
