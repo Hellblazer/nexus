@@ -46,6 +46,17 @@ KEEP_FULL_ARGUMENTS: dict[str, frozenset[str] | None] = {"setup": None, "tuple_a
 _SENTENCE_END = re.compile(r"(?<!e\.g)(?<!i\.e)(?<!etc)(?<!vs)\.(?=\s+[A-Z\"`(\[{])")
 
 
+#: How the host names the nexus server's search tools to the model: Claude Code prefixes a plugin's server
+#: ``mcp__plugin_<plugin>_<server>__``; Codex names it by the ``mcp.json`` key, ``mcp__<server>__``.
+CLAUDE_NEXUS_TOOL_PREFIX = "mcp__plugin_conexus_nexus__"
+CODEX_NEXUS_TOOL_PREFIX = "mcp__nexus__"
+
+
+def nexus_tool(name: str) -> str:
+    """The model-visible name of the nexus server's tool *name* under the running host."""
+    return f"{CODEX_NEXUS_TOOL_PREFIX if is_codex_host() else CLAUDE_NEXUS_TOOL_PREFIX}{name}"
+
+
 def is_codex_host() -> bool:
     return os.environ.get("NX_MCP_HOST", "").strip().lower() == CODEX_HOST
 

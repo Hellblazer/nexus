@@ -13,6 +13,7 @@ from pydantic import Field
 
 from nexus.mcp._server_version import server_version as _server_version
 from nexus.mcp._tool_failure import fail as _fail
+from nexus.mcp.codex_profile import nexus_tool as _nexus_tool
 from nexus.mcp_not_ready import mcp_error_text as _error_text
 from nexus.sensitive_output import DocumentRows, hidden_endpoints, present_entries, withheld_edges
 from nexus.mcp_infra import (
@@ -151,19 +152,28 @@ def _file_path_candidates(cat, wanted: str) -> list:
     )
 
 
-_QUERY_DESC = (
-    "Free-text query, full-text matched against document titles and "
-    "metadata only, never document content. A topical phrase that appears "
-    "only in document text matches nothing here; for content search use "
-    "the nexus server's mcp__plugin_conexus_nexus__search or "
-    "mcp__plugin_conexus_nexus__query."
-)
-_ZERO_MATCH_NOTE = (
-    "0 matches. This tool matches titles and metadata, not document "
-    "content; content search is the nexus server's "
-    "mcp__plugin_conexus_nexus__search and "
-    "mcp__plugin_conexus_nexus__query tools."
-)
+def _query_desc() -> str:
+    return (
+        "Free-text query, full-text matched against document titles and "
+        "metadata only, never document content. A topical phrase that appears "
+        "only in document text matches nothing here; for content search use "
+        f"the nexus server's {_nexus_tool('search')} or "
+        f"{_nexus_tool('query')}."
+    )
+
+
+def _zero_match_note() -> str:
+    """The 0-match note, naming the content-search tools as the running host calls them (Claude Code and Codex differ)."""
+    return (
+        "0 matches. This tool matches titles and metadata, not document "
+        "content; content search is the nexus server's "
+        f"{_nexus_tool('search')} and "
+        f"{_nexus_tool('query')} tools."
+    )
+
+
+_QUERY_DESC = _query_desc()
+_ZERO_MATCH_NOTE = _zero_match_note()
 
 
 def _author_alone_rows(cat, author: str, *, limit: int, offset: int, keep) -> list[dict]:
@@ -190,7 +200,7 @@ def _author_alone_rows(cat, author: str, *, limit: int, offset: int, keep) -> li
         # upper bound (its answer is a superset of keep, nexus-uwggq.2.6), so past offset 0 the note gives it as "at
         # most"; at offset 0 an empty page means no match.
         if offset == 0:
-            return [{"note": _ZERO_MATCH_NOTE}]
+            return [{"note": _zero_match_note()}]
         return [{"note": (
             f"No rows at offset {offset}: this search has at most {count} match{'' if count == 1 else 'es'}, "
             "all before that offset."
@@ -316,7 +326,7 @@ def catalog_search(
             # "0 matches" would be false there. len(matches) is exact here,
             # since entries is empty only when len(matches) <= offset.
             if offset == 0:
-                return [{"note": _ZERO_MATCH_NOTE}]
+                return [{"note": _zero_match_note()}]
             return [{"note": (
                 f"No rows at offset {offset}: this search has "
                 f"{len(matches)} match{'' if len(matches) == 1 else 'es'}, "
