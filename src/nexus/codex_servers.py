@@ -15,7 +15,10 @@ which adds a new table, such as a project's trust, just above the END comment; a
 block that is not one of the installer's and moves it after the block), a file that does not parse is
 refused, the file is backed up before a write (the newest :data:`MAX_BACKUPS` backups are kept) and checked with
 ``tomllib`` after it, and a failed check restores it. A ``config.toml`` that is a symlink is written through the link.
-A server the user already defines outside the block is left alone. An entry point found inside an activated virtual
+A server the user already defines outside the block is left alone. The block lists the servers this install wrote on a
+line of its own; a table inside it under any other name, a ``serena`` the user added while sn was disabled included, is the user's
+and is kept like Codex's. A block from an older install has no list: its tables count as ours only when they have the shape the
+installer writes, and the command refuses when one has not. An entry point found inside an activated virtual
 environment (a development checkout) is not written into a global config: the tool install's copy is used, or the
 command refuses.
 """
@@ -41,8 +44,12 @@ END = "# <<< conexus: Codex MCP servers <<<"
 #: Codex's default tool timeout is 300 s and nx_answer's tail runs to about 300 s.
 NEXUS_TOOL_TIMEOUT_S = 600
 HOST_ENV = {"NX_MCP_HOST": "codex"}
-#: The servers the installer writes; a table in the block under one of these names is the installer's, any other is not.
-MANAGED = frozenset({"nexus", "nexus-catalog", "serena"})
+#: The servers the installer can write. Which of them a given block holds is recorded in the block itself (:data:`MANAGED_MARK`):
+#: a table under one of these names that the line does not list, such as a ``serena`` the user added while sn was disabled,
+#: is the user's.
+KNOWN = frozenset({"nexus", "nexus-catalog", "serena"})
+MANAGED_MARK = "# conexus-managed servers:"
+_MARK = re.compile(r"^#\s*conexus-managed servers:\s*(.*?)\s*$")
 #: Backups of config.toml kept (``config.toml.nexus-backup-<stamp>``); a backup holds a copy of everything in the file.
 MAX_BACKUPS = 5
 
@@ -76,7 +83,7 @@ def _string(value: str) -> str:
 
 def render_block(entries: list[dict[str, Any]]) -> str:
     """The marked block for *entries* (name, command, args, optional tool_timeout_sec and env), ending in a newline."""
-    lines = [BEGIN]
+    lines = [BEGIN, f"{MANAGED_MARK} {', '.join(e['name'] for e in entries)}"]
     for entry in entries:
         lines += ["", f"[mcp_servers.{_key(entry['name'])}]", f"command = {_string(entry['command'])}",
                   "args = [" + ", ".join(_string(a) for a in entry["args"]) + "]"]
@@ -117,10 +124,11 @@ def _header_path(line: str) -> tuple[str, ...] | None:
     return tuple(path)
 
 
-def _foreign_tables(inside: list[str]) -> list[tuple[tuple[str, ...], list[str]]]:
+def _foreign_tables(inside: list[str], managed: frozenset[str]) -> list[tuple[tuple[str, ...], list[str]]]:
     """The tables of the block's lines that are not the installer's: Codex edits ``config.toml`` with ``toml_edit``, which
     adds a new table (a project's trust, a server of the user's) just above the trailing END comment, inside the block. Each
-    is returned as its key path and its own lines, with the comment lines directly above its header; the installer's own tables go.
+    is returned as its key path and its own lines, with the comment lines directly above its header; the installer's own tables
+    (those of the *managed* servers) go.
     A line before the first header that is not a comment is a key of no table of ours: the block cannot be told from a
     hand edit, so it is refused."""
     heads = [i for i, line in enumerate(inside) if _header_path(line.rstrip("\r\n")) is not None]
@@ -136,13 +144,46 @@ def _foreign_tables(inside: list[str]) -> list[tuple[tuple[str, ...], list[str]]
     foreign = []
     for n, head in enumerate(heads):
         path = _header_path(inside[head].rstrip("\r\n")) or ()
-        if len(path) >= 2 and path[0] == "mcp_servers" and path[1] in MANAGED:
+        if len(path) >= 2 and path[0] == "mcp_servers" and path[1] in managed:
             continue
         body = inside[starts[n]:(starts[n + 1] if n + 1 < len(starts) else len(inside))]
         while body and not body[-1].strip():
             body = body[:-1]
         foreign.append((path, body))
     return foreign
+
+
+def _looks_written_by_us(name: str, table: dict[str, Any]) -> bool:
+    """Whether *table* is what the installer writes for *name*, whatever path it was written with (a block that predates
+    :data:`MANAGED_MARK` has no list of its servers, and the entry points move when the tool is reinstalled)."""
+    command = Path(str(table.get("command", ""))).name
+    args = table.get("args", [])
+    if name in ("nexus", "nexus-catalog"):
+        exe, timeout = {"nexus": ("nx-mcp-codex", NEXUS_TOOL_TIMEOUT_S), "nexus-catalog": ("nx-mcp-catalog", None)}[name]
+        return (command == exe and args == [] and table.get("env") == HOST_ENV and table.get("tool_timeout_sec") == timeout
+                and set(table) <= {"command", "args", "env", "tool_timeout_sec"})
+    return (command in ("uvx", "uv") and isinstance(args, list) and "serena" in args and "--from" in args
+            and set(table) <= {"command", "args"})
+
+
+def _managed(inside: list[str]) -> frozenset[str]:
+    """The servers the block's installer wrote: the names its :data:`MANAGED_MARK` line lists. A block with no such line
+    was written by an older install; a table in it counts as the installer's only if it has the shape the installer
+    writes, and a table under a managed name that has not is refused rather than guessed at."""
+    for line in inside:
+        if found := _MARK.match(line.rstrip("\r\n")):
+            return frozenset(n.strip() for n in found[1].split(",") if n.strip()) & KNOWN
+    try:
+        tables = tomllib.loads("\n".join(inside)).get("mcp_servers", {})
+    except tomllib.TOMLDecodeError as exc:
+        raise CodexConfigError(f"the Nexus block in config.toml does not parse as TOML ({exc}); fix or delete the lines between "
+                               f"the markers by hand, then run the command again") from exc
+    ours = {name for name, table in tables.items() if name in KNOWN and isinstance(table, dict) and _looks_written_by_us(name, table)}
+    if unsure := sorted(n for n in tables if n in KNOWN and n not in ours):
+        raise CodexConfigError(
+            f"the Nexus block in config.toml has no list of the servers it wrote, and [mcp_servers.{unsure[0]}] in it is not "
+            f"the entry this installer writes, so it may be yours. Move it out of the block by hand, then run the command again")
+    return frozenset(ours)
 
 
 def _plugin_dir(home: Path, settings: dict[str, Any], plugin: str, wanted: str) -> Path | None:
@@ -264,7 +305,8 @@ def sync_servers(home: Path | None = None, *, which: Which | None = None, dry_ru
     text = _read(config)
     lines = text.splitlines()
     span = _span(lines)
-    foreign = _foreign_tables(lines[span[0] + 1:span[1]]) if span else []
+    inside = lines[span[0] + 1:span[1]] if span else []
+    foreign = _foreign_tables(inside, _managed(inside)) if span else []
     outside = "\n".join(lines[:span[0]] + lines[span[1] + 1:] + [line for _path, table in foreign for line in ["", *table]]) if span else text
     try:
         settings = tomllib.loads(outside)

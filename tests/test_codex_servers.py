@@ -461,3 +461,84 @@ def test_serena_launcher_found_only_inside_an_activated_venv_is_not_written(tmp_
     assert "serena" not in written and "nexus" in written, "the Nexus servers are still written"
     assert str(venv) not in (home / "config.toml").read_text(encoding="utf-8")
     assert any("serena was not written" in n and "virtual environment" in n for n in result.notes), result.notes
+
+
+# -- a server the user adds under a name the installer could write (the block records which it wrote) --------------------
+
+CUSTOM_SERENA = '[mcp_servers.serena]\ncommand = "/home/me/bin/my-serena"\nargs = ["--mine"]\n'
+
+
+def _sn_disabled_install(tmp_path: Path) -> Path:
+    home = make_home(tmp_path, plugins=("conexus",))
+    assert set(sync(home).servers) == {"nexus", "nexus-catalog"}
+    return home
+
+
+def test_the_block_records_the_servers_it_wrote(tmp_path: Path) -> None:
+    home = _sn_disabled_install(tmp_path)
+    assert f"{servers.MANAGED_MARK} nexus, nexus-catalog" in _block_text(home).splitlines()
+
+
+def test_a_serena_the_user_adds_while_sn_is_disabled_survives_a_refresh_and_is_reported(tmp_path: Path) -> None:
+    home = _sn_disabled_install(tmp_path)
+    _codex_inserts(home, CUSTOM_SERENA)
+    _stale(home)
+    dry = sync(home, dry_run=True)
+    assert any("mcp_servers.serena" in n and "kept" in n for n in dry.notes), dry.notes
+    assert "my-serena" in (home / "config.toml").read_text(encoding="utf-8")  # a dry run changed nothing
+    note = servers.refresh_servers(home, which=which)
+    assert note and "refreshed" in note
+    assert parsed(home)["mcp_servers"]["serena"] == {"command": "/home/me/bin/my-serena", "args": ["--mine"]}
+    assert "mcp_servers.serena" not in _block_text(home)
+    assert sync(home).status == "unchanged"
+
+
+def test_a_serena_the_user_adds_while_sn_is_disabled_survives_remove(tmp_path: Path) -> None:
+    home = _sn_disabled_install(tmp_path)
+    _codex_inserts(home, CUSTOM_SERENA)
+    assert sync(home, remove=True).status == "removed"
+    assert parsed(home)["mcp_servers"] == {"serena": {"command": "/home/me/bin/my-serena", "args": ["--mine"]}}
+
+
+def test_sn_enabled_later_does_not_replace_the_users_serena(tmp_path: Path) -> None:
+    home = _sn_disabled_install(tmp_path)
+    _codex_inserts(home, CUSTOM_SERENA)
+    (home / "config.toml").write_text((home / "config.toml").read_text(encoding="utf-8") + '[plugins."sn@nexus-plugins"]\nenabled = true\n')
+    (home / "plugins/cache/nexus-plugins/sn/8.8.0").mkdir(parents=True)
+    (home / "plugins/cache/nexus-plugins/sn/8.8.0/mcp.json").write_text(json.dumps({"mcpServers": {
+        "serena": {"type": "stdio", "command": "uvx", "args": SERENA_ARGS}}}))
+    result = sync(home)
+    assert "serena" not in result.servers and any("serena is defined outside the block" in n for n in result.notes)
+    assert parsed(home)["mcp_servers"]["serena"]["command"] == "/home/me/bin/my-serena"
+
+
+def _older_block(home: Path) -> None:
+    """A block as an install before the managed-servers line wrote it."""
+    text = (home / "config.toml").read_text(encoding="utf-8")
+    (home / "config.toml").write_text("\n".join(l for l in text.splitlines() if not l.startswith(servers.MANAGED_MARK)) + "\n",
+                                      encoding="utf-8")
+
+
+def test_an_older_block_is_refreshed_when_its_tables_are_the_ones_the_installer_writes(tmp_path: Path) -> None:
+    home = make_home(tmp_path)
+    sync(home)
+    _older_block(home)
+    _stale(home)
+    assert servers.MANAGED_MARK not in _block_text(home)
+    note = servers.refresh_servers(home, which=which)
+    assert note and "refreshed" in note
+    assert parsed(home)["mcp_servers"]["nexus"]["command"] == "/opt/nx/bin/nx-mcp-codex"
+    assert set(parsed(home)["mcp_servers"]) == {"nexus", "nexus-catalog", "serena"}
+    assert f"{servers.MANAGED_MARK} nexus, nexus-catalog, serena" in _block_text(home).splitlines()
+
+
+def test_an_older_block_with_a_table_that_is_not_the_installers_is_refused_and_left_alone(tmp_path: Path) -> None:
+    home = _sn_disabled_install(tmp_path)
+    _older_block(home)
+    _codex_inserts(home, CUSTOM_SERENA)
+    before = (home / "config.toml").read_bytes()
+    for kw in ({}, {"remove": True}):
+        with pytest.raises(servers.CodexConfigError, match=r"mcp_servers\.serena.*Move it out of the block"):
+            sync(home, **kw)
+    assert servers.refresh_servers(home, which=which).startswith("Codex servers in")  # reported, not raised
+    assert (home / "config.toml").read_bytes() == before
