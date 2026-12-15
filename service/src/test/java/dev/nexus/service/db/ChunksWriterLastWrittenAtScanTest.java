@@ -89,7 +89,14 @@ class ChunksWriterLastWrittenAtScanTest {
             "nexus-6pfgb.43 (RDR-236 Phase 4 Step 3): the operator retire-keys sweep removes retired metadata keys;"
                 + " maintenance, not a client re-write: last_written_at is the client-write clock (the reaper's grace"
                 + " window, the manifest triggers' one-hour guard), and stamping it would make every swept row look"
-                + " freshly written; ChunkKeySweepIntegrationTest pins that the sweep leaves it unchanged"))
+                + " freshly written; ChunkKeySweepIntegrationTest pins that the sweep leaves it unchanged")),
+        Map.entry("ReaperRepository#drainPendingSweep", new Decision(Kind.EXEMPT, 1,
+            "shakedown-880-c: the reaper's drain of nexus.chunk_pending_sweep sets last_written_at BACK to the epoch on"
+                + " a chunk a re-index dropped from every manifest (no manifest row, not rewritten since the drop was"
+                + " recorded), so the one reaper pass that follows takes it without the 30 day grace; an over-age is the"
+                + " direction this guard exists to prevent for a CLIENT re-write, but the drain re-checks under its own"
+                + " conditions and the move re-checks the predicate under the exclusive sweep gate, so a client write"
+                + " that lands after the drain wins (ChunkReaperPendingSweepIntegrationTest)"))
     ));
 
     // ── the real tree ────────────────────────────────────────────────────────

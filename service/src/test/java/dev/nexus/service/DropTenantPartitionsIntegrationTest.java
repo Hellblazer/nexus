@@ -40,6 +40,7 @@ import static dev.nexus.service.PartitionScratch.MINILM_384;
 import static dev.nexus.service.jooq.nexus.Tables.CATALOG_DOCUMENT_CHUNKS;
 import static dev.nexus.service.jooq.nexus.Tables.CHUNKS;
 import static dev.nexus.service.jooq.nexus.Tables.CHUNK_ORPHANED_AT;
+import static dev.nexus.service.jooq.nexus.Tables.CHUNK_PENDING_SWEEP;
 import static dev.nexus.service.jooq.nexus.Tables.IDENTITY_RECORDS;
 import static dev.nexus.service.jooq.nexus.Tables.IDENTITY_TOKENS;
 import static dev.nexus.service.jooq.nexus.Tables.SERVICE_TOKENS;
@@ -152,6 +153,9 @@ class DropTenantPartitionsIntegrationTest {
                 CHUNK_ORPHANED_AT.COLLECTION_ID, CHUNK_ORPHANED_AT.CHASH, CHUNK_ORPHANED_AT.ORPHANED_AT,
                 CHUNK_ORPHANED_AT.EMBEDDING_MODEL)
             .values(tenant, c2, CollectionIds.require(su, tenant, c2), x, OffsetDateTime.now().minusDays(2), MINILM_384).execute();
+        // shakedown-880-c: a reaper hint row (no foreign key), which the drop must delete with the tenant
+        su.insertInto(CHUNK_PENDING_SWEEP, CHUNK_PENDING_SWEEP.TENANT_ID, CHUNK_PENDING_SWEEP.COLLECTION_ID, CHUNK_PENDING_SWEEP.CHASH)
+            .values(tenant, CollectionIds.require(su, tenant, c1), b).execute();
         su.insertInto(TAXONOMY_CENTROIDS, TAXONOMY_CENTROIDS.TENANT_ID, TAXONOMY_CENTROIDS.COLLECTION,
                 TAXONOMY_CENTROIDS.COLLECTION_ID, TAXONOMY_CENTROIDS.TOPIC_ID, TAXONOMY_CENTROIDS.EMBEDDING_MODEL,
                 TAXONOMY_CENTROIDS.LABEL, TAXONOMY_CENTROIDS.EMBEDDING_1024)
@@ -240,6 +244,7 @@ class DropTenantPartitionsIntegrationTest {
             m.put("catalog_document_chunks", ctx.fetchCount(CATALOG_DOCUMENT_CHUNKS, CATALOG_DOCUMENT_CHUNKS.TENANT_ID.eq(tenant)));
             m.put("topic_assignments", ctx.fetchCount(TOPIC_ASSIGNMENTS, TOPIC_ASSIGNMENTS.TENANT_ID.eq(tenant)));
             m.put("chunk_orphaned_at", ctx.fetchCount(CHUNK_ORPHANED_AT, CHUNK_ORPHANED_AT.TENANT_ID.eq(tenant)));
+            m.put("chunk_pending_sweep", ctx.fetchCount(CHUNK_PENDING_SWEEP, CHUNK_PENDING_SWEEP.TENANT_ID.eq(tenant)));
             return m;
         }
     }
@@ -256,7 +261,7 @@ class DropTenantPartitionsIntegrationTest {
         Map<String, Integer> aBefore = rowCounts(TA);
         assertThat(aBefore).containsEntry("chunks", 4).containsEntry("taxonomy_centroids", 2)
             .containsEntry("catalog_document_chunks", 2).containsEntry("topic_assignments", 1)
-            .containsEntry("chunk_orphaned_at", 1);
+            .containsEntry("chunk_orphaned_at", 1).containsEntry("chunk_pending_sweep", 1);
         List<String> bLeaves;
         int expectedLeaves;
         try (Connection a = admin()) {

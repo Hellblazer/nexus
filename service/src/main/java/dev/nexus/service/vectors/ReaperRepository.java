@@ -22,7 +22,10 @@ import java.util.Map;
 
 import static dev.nexus.service.jooq.nexus.Routines.reaperOwnsQuarantinedRow;
 import static dev.nexus.service.jooq.nexus.Tables.CATALOG_COLLECTIONS;
+import static dev.nexus.service.jooq.nexus.Tables.CATALOG_DOCUMENT_CHUNKS;
 import static dev.nexus.service.jooq.nexus.Tables.CHUNKS;
+import static dev.nexus.service.jooq.nexus.Tables.CHUNK_ORPHANED_AT;
+import static dev.nexus.service.jooq.nexus.Tables.CHUNK_PENDING_SWEEP;
 import static dev.nexus.service.jooq.nexus.Tables.REAPER_EXPIRE_CLIENT_QUARANTINE;
 import static dev.nexus.service.jooq.nexus.Tables.REAPER_EXPIRE_QUARANTINE;
 import static dev.nexus.service.jooq.nexus.Tables.REAPER_QUARANTINE_CHUNKS;
@@ -214,6 +217,129 @@ public class ReaperRepository {   // not final: ChunkReaperIntegrationTest raise
                      int statementTimeoutMs, int lockTimeoutMs) {
         return call(tenant, collection, quarantineCollection, quarantinedAt, rowLimit, grace, floorFraction,
                     floorMinChunks, false, statementTimeoutMs, lockTimeoutMs);
+    }
+
+    /** Keys per aging UPDATE: well under the driver's 32767 parameter limit. */
+    private static final int AGE_BATCH = 1000;
+
+    /** What {@link #drainPendingSweep} did: pending rows deleted as moot, and chunks whose clocks it aged. */
+    public record PendingDrain(int cleared, int aged) {}
+
+    /**
+     * Shakedown 880-c: the reaper's drain of {@code nexus.chunk_pending_sweep} (vectors-097) for one collection, run before the pass's dry run.
+     * A pending row is a chunk a re-index dropped from a manifest whose post-commit sweep did not complete. The reaper takes such a chunk without
+     * the 30 day grace, by the one path it has: this method makes the chunk read as ownerless since the epoch ({@code chunks.last_written_at} and its
+     * {@code chunk_orphaned_at} record, the two clocks {@code nexus.chunk_is_reapable} takes the later of), and the pass's dry run, floor, census and
+     * move then judge it like any aged orphan, quarantine it and audit it. The move re-checks the predicate in its own DELETE under the exclusive
+     * sweep gate, so a client write or a manifest row that lands after this method wins as it does against any chunk.
+     *
+     * <p>A row is moot, and deleted, when its chunk is gone, when a manifest row of the collection names it (any owner state: another document took it, or
+     * the document got it back), when the chunk was written after the row was recorded, or when it lost an owner again after it. The chunk then keeps
+     * the ordinary 30 day rule. Only a chunk with none of those is aged, so a re-referenced chunk is never touched. A collection with no pending row
+     * costs one existence probe.
+     *
+     * <p>No fraction floor or census is skipped: aging a chunk moves nothing, and the pass that follows applies both.
+     */
+    public PendingDrain drainPendingSweep(String tenant, String collection, int statementTimeoutMs, int lockTimeoutMs) {
+        return tenantScope.withTenant(tenant, ctx -> {
+            PgSession.setStatementAndLockBounds(ctx, statementTimeoutMs, lockTimeoutMs);
+            Condition mine = CHUNK_PENDING_SWEEP.TENANT_ID.eq(tenant)
+                .and(IdOnly.collectionIs(tenant, CHUNK_PENDING_SWEEP.COLLECTION_ID, collection));
+            if (!ctx.fetchExists(CHUNK_PENDING_SWEEP, mine)) return new PendingDrain(0, 0);
+            int cleared = deleteMootPendingSweep(ctx, mine);
+            // The chunks to age, locked in chash order (the reaper's own victim order) so two drains, or a drain and a move, take row locks in one order.
+            Condition inCollection = CHUNKS.TENANT_ID.eq(tenant).and(IdOnly.collectionIs(tenant, CHUNKS.COLLECTION_ID, collection));
+            List<byte[]> aged = ctx.selectDistinct(CHUNKS.CHASH).from(CHUNKS).join(CHUNK_PENDING_SWEEP)
+                .on(CHUNKS.TENANT_ID.eq(CHUNK_PENDING_SWEEP.TENANT_ID))
+                .and(CHUNKS.COLLECTION_ID.eq(CHUNK_PENDING_SWEEP.COLLECTION_ID))
+                .and(CHUNKS.CHASH.eq(CHUNK_PENDING_SWEEP.CHASH))
+                .where(mine)
+                .and(CHUNKS.LAST_WRITTEN_AT.gt(dev.nexus.service.db.PendingSweep.AGED))
+                .and(CHUNKS.LAST_WRITTEN_AT.le(CHUNK_PENDING_SWEEP.RECORDED_AT))
+                .and(DSL.notExists(manifestRowOf(CHUNK_PENDING_SWEEP.TENANT_ID, CHUNK_PENDING_SWEEP.COLLECTION_ID, CHUNK_PENDING_SWEEP.CHASH)))
+                .and(DSL.notExists(orphanedAfter()))
+                .orderBy(CHUNKS.CHASH)
+                .fetch(CHUNKS.CHASH);
+            for (int from = 0; from < aged.size(); from += AGE_BATCH) {
+                List<byte[]> batch = aged.subList(from, Math.min(aged.size(), from + AGE_BATCH));
+                ctx.update(CHUNKS).set(CHUNKS.LAST_WRITTEN_AT, dev.nexus.service.db.PendingSweep.AGED)
+                    .where(inCollection).and(CHUNKS.CHASH.in(batch)).execute();
+                // The orphaning record is the other clock of the predicate (GREATEST of the two). A chunk with no record has nothing to age.
+                ctx.update(CHUNK_ORPHANED_AT).set(CHUNK_ORPHANED_AT.ORPHANED_AT, dev.nexus.service.db.PendingSweep.AGED)
+                    .where(CHUNK_ORPHANED_AT.TENANT_ID.eq(tenant))
+                    .and(IdOnly.collectionIs(tenant, CHUNK_ORPHANED_AT.COLLECTION_ID, collection))
+                    .and(CHUNK_ORPHANED_AT.CHASH.in(batch))
+                    .and(CHUNK_ORPHANED_AT.ORPHANED_AT.gt(dev.nexus.service.db.PendingSweep.AGED))
+                    .execute();
+            }
+            return new PendingDrain(cleared, aged.size());
+        });
+    }
+
+    /** {@link #drainPendingSweep}, failing open: a failure is logged and the pass goes on with the ordinary 30 day rule, never a refusal. */
+    public PendingDrain drainPendingSweepFailOpen(String tenant, String collection, int statementTimeoutMs, int lockTimeoutMs) {
+        try {
+            PendingDrain d = drainPendingSweep(tenant, collection, statementTimeoutMs, lockTimeoutMs);
+            if (d.cleared() > 0 || d.aged() > 0) {
+                log.info("event=reaper_pending_sweep_drain tenant={} collection={} cleared={} aged={}", tenant, collection, d.cleared(), d.aged());
+            }
+            return d;
+        } catch (RuntimeException e) {
+            log.warn("event=reaper_pending_sweep_drain_failed tenant={} collection={} error={}", tenant, collection, e.toString());
+            return new PendingDrain(0, 0);
+        }
+    }
+
+    /** {@link #clearMootPendingSweep}, failing open. */
+    public void clearMootPendingSweepFailOpen(String tenant, String collection, int statementTimeoutMs, int lockTimeoutMs) {
+        try {
+            clearMootPendingSweep(tenant, collection, statementTimeoutMs, lockTimeoutMs);
+        } catch (RuntimeException e) {
+            log.warn("event=reaper_pending_sweep_settle_failed tenant={} collection={} error={}", tenant, collection, e.toString());
+        }
+    }
+
+    /**
+     * The pending rows of {@code collection} that are moot now (see {@link #drainPendingSweep}): called after the pass's move, so the rows of the chunks it
+     * took (their chunk is gone) leave with them in the same pass.
+     */
+    public int clearMootPendingSweep(String tenant, String collection, int statementTimeoutMs, int lockTimeoutMs) {
+        return tenantScope.withTenant(tenant, ctx -> {
+            PgSession.setStatementAndLockBounds(ctx, statementTimeoutMs, lockTimeoutMs);
+            return deleteMootPendingSweep(ctx, CHUNK_PENDING_SWEEP.TENANT_ID.eq(tenant)
+                .and(IdOnly.collectionIs(tenant, CHUNK_PENDING_SWEEP.COLLECTION_ID, collection)));
+        });
+    }
+
+    private static int deleteMootPendingSweep(org.jooq.DSLContext ctx, Condition mine) {
+        var chunk = CHUNKS.as("pc");
+        Condition chunkOfRow = chunk.TENANT_ID.eq(CHUNK_PENDING_SWEEP.TENANT_ID)
+            .and(chunk.COLLECTION_ID.eq(CHUNK_PENDING_SWEEP.COLLECTION_ID))
+            .and(chunk.CHASH.eq(CHUNK_PENDING_SWEEP.CHASH));
+        return ctx.deleteFrom(CHUNK_PENDING_SWEEP)
+            .where(mine)
+            .and(DSL.notExists(DSL.selectOne().from(chunk).where(chunkOfRow))
+                .or(DSL.exists(DSL.selectOne().from(chunk).where(chunkOfRow).and(chunk.LAST_WRITTEN_AT.gt(CHUNK_PENDING_SWEEP.RECORDED_AT))))
+                .or(DSL.exists(manifestRowOf(CHUNK_PENDING_SWEEP.TENANT_ID, CHUNK_PENDING_SWEEP.COLLECTION_ID, CHUNK_PENDING_SWEEP.CHASH)))
+                .or(DSL.exists(orphanedAfter())))
+            .execute();
+    }
+
+    /** A manifest row (any owner state) of the key. */
+    private static org.jooq.Select<?> manifestRowOf(Field<String> tenant, Field<Long> collectionId, Field<byte[]> chash) {
+        return DSL.selectOne().from(CATALOG_DOCUMENT_CHUNKS)
+            .where(CATALOG_DOCUMENT_CHUNKS.TENANT_ID.eq(tenant))
+            .and(CATALOG_DOCUMENT_CHUNKS.COLLECTION_ID.eq(collectionId))
+            .and(CATALOG_DOCUMENT_CHUNKS.CHASH.eq(chash));
+    }
+
+    /** An orphaning record of the pending row's key stamped after the row was recorded: the chunk got an owner and lost it again since. */
+    private static org.jooq.Select<?> orphanedAfter() {
+        return DSL.selectOne().from(CHUNK_ORPHANED_AT)
+            .where(CHUNK_ORPHANED_AT.TENANT_ID.eq(CHUNK_PENDING_SWEEP.TENANT_ID))
+            .and(CHUNK_ORPHANED_AT.COLLECTION_ID.eq(CHUNK_PENDING_SWEEP.COLLECTION_ID))
+            .and(CHUNK_ORPHANED_AT.CHASH.eq(CHUNK_PENDING_SWEEP.CHASH))
+            .and(CHUNK_ORPHANED_AT.ORPHANED_AT.gt(CHUNK_PENDING_SWEEP.RECORDED_AT));
     }
 
     /**

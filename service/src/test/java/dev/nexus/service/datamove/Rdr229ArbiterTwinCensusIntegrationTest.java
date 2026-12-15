@@ -121,6 +121,7 @@ class Rdr229ArbiterTwinCensusIntegrationTest extends Rdr229SwapMovesFixtures {
         ID_UNGUARDED.put("reembed_jobs.target_collection_id", "the target name is nullable (vectors-037)");
         ID_UNGUARDED.put("catalog_documents.physical_collection_id", "the name column is nullable; its id indexes are IdUniqueIndexPass's");
         ID_UNGUARDED.put("catalog_collections.collection_id", "the registry's own id: NOT NULL by its column and its PK-to-be, not by a CHECK");
+        ID_UNGUARDED.put("chunk_pending_sweep.collection_id", "id-only from birth (vectors-097): no name column exists to keep a NULL id out against; the column is NOT NULL and in the primary key");
         ID_UNGUARDED.put("gc_audit.collection_id", "an audit log: a row without a collection is legitimate");
         ID_UNGUARDED.put("hook_failures.collection_id", "a failure log: a row without a collection is legitimate");
         ID_UNGUARDED.put("relevance_log.collection_id", "telemetry: a row without a collection is legitimate");

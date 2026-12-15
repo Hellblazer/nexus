@@ -7290,6 +7290,11 @@ public final class CatalogRepository {
                                 failedRead.put("reason", "before_read_failed");
                                 putSweptChashes(failedRead, List.of());
                                 sweepOutcome[0] = failedRead;
+                                // shakedown-880-c: no sweep runs for this document, so what it dropped would wait out the
+                                // reaper's 30 day grace; the triggers have stamped the dropped keys with this transaction's
+                                // time, and those are recorded as pending the reaper's drain
+                                withSavepointFailOpen(ctx, "write_manifest_many_pending_sweep_record_failed", tenant, docId,
+                                    () -> PendingSweep.recordFromOrphanClock(ctx, tenant, docCollection[0], docId), 0);
                             } else if (beforeRead != null) {
                                 // nexus-11gh6 rev 2 §2.3: capture `before` for the
                                 // POST-COMMIT dropped-chash computation below — this
@@ -7297,6 +7302,16 @@ public final class CatalogRepository {
                                 // sweep DELETE no longer runs in this transaction.
                                 // RDR-223 P1.2: captured with sweep off too.
                                 beforeHolder[0] = beforeRead;
+                                // shakedown-880-c: the post-commit sweep below runs in its own transaction and fails open;
+                                // the keys it is meant to drop are recorded HERE, in the manifest transaction, so a sweep
+                                // that fails leaves a record the reaper drains without the 30 day grace
+                                if (sweep) {
+                                    List<String> droppedNow = computeDroppedChashes(beforeRead, rows);
+                                    if (!droppedNow.isEmpty()) {
+                                        withSavepointFailOpen(ctx, "write_manifest_many_pending_sweep_record_failed", tenant, docId,
+                                            () -> PendingSweep.record(ctx, tenant, docCollection[0], docId, droppedNow), 0);
+                                    }
+                                }
                             }
                             if (completeHash != null) {
                                 stampCompleteIfVerified(ctx, tenant, docId, completeHash, rows.size(), docRefused, attemptSpansGate);
@@ -7882,6 +7897,7 @@ public final class CatalogRepository {
                 acquireSweepGateExclusive(ctx, tenant, gate);
                 final String coll = sweepLabel(ctx, tenant, collection, gate);
                 List<String> sweptChashes = sweepChunks(ctx, tenant, coll, dropped);
+                PendingSweep.clear(ctx, tenant, coll, dropped);   // shakedown-880-c: the sweep completed, in this transaction, so its record goes with it
                 int swept = sweptChashes.size();
                 int kept = dropped.size() - swept;
                 // nexus-wbfpw.13: unconditional — a run that keeps every
@@ -8262,7 +8278,7 @@ public final class CatalogRepository {
                                               List<String> sweepChashes) {
         List<String> toSweep = normalizeSweepChashes(sweepChashes);
         int chunksWritten = appendOneDocumentTx(tenant, docId, collection, rows, resolvedChunks,
-                writtenChashesOut, Set.of(), null, null, null);
+                writtenChashesOut, Set.of(), null, null, null, toSweep);
         // The append has COMMITTED (the transaction above returned). Only now does the deferred
         // sweep run, in its own transaction: it cannot share the append's, which holds the sweep
         // gate SHARED (see runSweepTransaction), and a rolled-back append must sweep nothing.
@@ -8288,6 +8304,9 @@ public final class CatalogRepository {
      * @param expectedRefusedOut where the rows refused by their {@code expected} guard are reported (nexus-tj0wu:
      *        {@code {doc_id, position, reason}}); {@code null} when the caller does not take the guard, in which
      *        case a row that carries {@code expected} is refused as a bad request instead of written unguarded
+     * @param sweepToRecord the chashes the caller will sweep after this commit (empty for none): recorded in this
+     *        transaction as pending the reaper's drain, so a post-commit sweep that fails leaves them recorded
+     *        (shakedown-880-c); only the final append of a multi-batch re-index carries any
      * @return the count of chunk rows written
      */
     private int appendOneDocumentTx(String tenant, String docId, String collection,
@@ -8297,7 +8316,8 @@ public final class CatalogRepository {
                                     Set<String> writtenThisRequest,
                                     Map<String, Object> complete,
                                     List<Map<String, Object>> completeRefusedOut,
-                                    List<Map<String, Object>> expectedRefusedOut) {
+                                    List<Map<String, Object>> expectedRefusedOut,
+                                    List<String> sweepToRecord) {
         if (expectedRefusedOut == null && rows.stream().anyMatch(r -> r.get("expected") != null)) {
             throw new IllegalArgumentException(
                 "'expected' is honoured by manifest/append_many only; this route would write the row unguarded");
@@ -8382,6 +8402,10 @@ public final class CatalogRepository {
                 insertManifestChunkRows(ctx, tenant, docId, coll, List.of(row), ManifestInsertMode.UPSERT_APPEND);
             }
             DepartedWriterSpans.clearDisplaced(ctx, tenant, docId, coll, priorAt, writtenAt, spansGate);
+            if (!sweepToRecord.isEmpty()) {   // shakedown-880-c: see sweepToRecord
+                withSavepointFailOpen(ctx, "append_pending_sweep_record_failed", tenant, docId,
+                    () -> PendingSweep.record(ctx, tenant, coll, docId, sweepToRecord), 0);
+            }
             // nexus-e4gel: fold documents.chunk_count in the SAME transaction,
             // exactly as writeManifestRows does (nexus-b6enc F5). The REPLACE
             // path folded and the APPEND path did not, so an append-grown
@@ -8596,7 +8620,7 @@ public final class CatalogRepository {
                 }
                 List<String> toSweep = normalizeSweepChashes(sweepChashes);
                 int chunksWritten = appendOneDocumentTx(tenant, docId, collection, rows,
-                        resolvedChunks, written, requestWrittenChashes, docComplete, docRefused, docExpectedRefused);
+                        resolvedChunks, written, requestWrittenChashes, docComplete, docRefused, docExpectedRefused, toSweep);
                 completeRefused.addAll(docRefused);
                 expectedRefused.addAll(docExpectedRefused);
                 int rowsWritten = rows.size() - docExpectedRefused.size();
@@ -10774,6 +10798,8 @@ public final class CatalogRepository {
             //     the gap for rows it would miss.
             counts.put("catalog_document_chunks",
                 ctx.deleteFrom(CATALOG_DOCUMENT_CHUNKS).where(scope.manifest()).execute());
+            // 1c. shakedown-880-c: the reaper's pending-sweep hints of this collection (no foreign key, so nothing cascades to them); not in `counts`, a wire key set
+            if (!scope.matchesNothing()) PendingSweep.removeForCollection(ctx, tenant, scope.id());
             // 2. (chash_index leg RETIRED — RDR-187/nexus-piwya.9: the router
             //    table is dropped; conexus's rdr164 cascade EXPLAIN probe
             //    retargets in lockstep with this removal.)

@@ -100,6 +100,10 @@ class ManifestWriteRetryGateTest {
             + " collection columns (conditions and select fields); it executes no statement and writes no row"),
         Map.entry("IdUniqueIndexPass", "RDR-229 P3.4: names catalog_document_chunks only as the table of a supporting index it builds"
             + " (CREATE INDEX CONCURRENTLY idx_catalog_chunks_collection_id); reads the catalog, writes no row"),
+        Map.entry("PendingSweep", "shakedown-880-c: reads the manifest (NOT EXISTS over it) to leave out a key a manifest row names again; writes"
+            + " only nexus.chunk_pending_sweep, never a manifest row"),
+        Map.entry("ReaperRepository", "shakedown-880-c: the pending-sweep drain reads the manifest (NOT EXISTS, any owner state) to spare a re-referenced"
+            + " chunk; the reaper's move is a stored function, and no statement here writes a manifest row"),
         Map.entry("LegacyChunkSurvey", "nexus-f3yqd: reads manifest rows to find a chunk's owners and to classify a manifest row by its chunk;"
             + " writes nothing"),
         Map.entry("CollectionRenameChecks", "RDR-229 P3.7: names catalog_document_chunks only in prose (the rename's sweep-gate comment);"

@@ -569,6 +569,7 @@ final class CollectionRouteCensus {
         java.util.Map.entry("db/LedgerLabels.java", new Resolving(1, "the ledger tables' (chash_remap, reembed_jobs) label-to-id predicate: a stand-in label matches by its id, any other label by CollectionIds.idOf")),
         java.util.Map.entry("db/LegacyChunkSurvey.java", new Resolving(2, "the chunk survey's per-collection predicates (the doctor's opt-in detail), label to id by CollectionIds.idOf; no collection route")),
         java.util.Map.entry("db/ManifestReplace.java", new Resolving(3, "the manifest write routes; an empty manifest reads the registry row too (requireForWriteIfPresent)")),
+        java.util.Map.entry("db/PendingSweep.java", new Resolving(1, "shakedown-880-c: the pending-sweep records' label-to-id read (CollectionIds.idOf) inside the manifest write that records, and the sweep that clears; a plain read of the label the caller already locked, no lock of its own")),
         java.util.Map.entry("db/PipelineRepository.java", new Resolving(1, "the /v1/pipeline create and delete_collection rows")),
         java.util.Map.entry("db/QuarantineOrigin.java", new Resolving(5, "the /v1/vectors/gc quarantine routes")),
         java.util.Map.entry("db/ReembedJobHold.java", new Resolving(2, "the /v1/vectors/reembed job-hold guard: a job end is held by the id the label resolves to (CollectionIds.idOf), never by a stored name")),
