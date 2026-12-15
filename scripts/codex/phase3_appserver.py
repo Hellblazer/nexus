@@ -54,14 +54,18 @@ class AppServer:
         return self._proc.pid
 
     def __enter__(self) -> AppServer:
-        self._stderr = self.stderr_path.open("a", encoding="utf-8")
-        self._proc = subprocess.Popen(
-            [str(self.codex), "app-server", *self.extra_args, "--listen", "stdio://"], cwd=self.cwd, env=self.env,
-            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self._stderr, text=True, encoding="utf-8", bufsize=1)
-        threading.Thread(target=self._pump, daemon=True).start()
-        self.rpc("initialize", {"clientInfo": {"name": "nexus-phase3-checks", "version": "1"},
-                                "capabilities": {"experimentalApi": True}})
-        self._send({"method": "initialized"})
+        try:
+            self._stderr = self.stderr_path.open("a", encoding="utf-8")
+            self._proc = subprocess.Popen(
+                [str(self.codex), "app-server", *self.extra_args, "--listen", "stdio://"], cwd=self.cwd, env=self.env,
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self._stderr, text=True, encoding="utf-8", bufsize=1)
+            threading.Thread(target=self._pump, daemon=True).start()
+            self.rpc("initialize", {"clientInfo": {"name": "nexus-phase3-checks", "version": "1"},
+                                    "capabilities": {"experimentalApi": True}})
+            self._send({"method": "initialized"})
+        except BaseException:
+            self.__exit__(None, None, None)  # a failed start or handshake must not leave the child or the stderr file open
+            raise
         return self
 
     def _pump(self) -> None:
@@ -98,7 +102,7 @@ class AppServer:
         ident = self._next
         self._send({"id": ident, "method": method, "params": dict(params or {})})
         try:
-            reply = self.until(lambda m: m.get("id") == ident, seconds)
+            reply = self.until(lambda m: m.get("id") == ident and "method" not in m, seconds)
         except AppServerError as exc:
             raise AppServerError(f"{method}: {exc}") from None
         if "error" in reply:

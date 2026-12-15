@@ -4,11 +4,16 @@
 
 Installs a branch build (a marketplace directory from ``build_codex_plugins.py --local``, or a wheel) into a throwaway
 ``CODEX_HOME`` and runs the Step 14 to 18 checks against real Codex. The user's ``~/.codex`` is never read, written or
-copied; no credential is copied unless ``--auth-file`` names one. A part that needs a model turn skips without it.
+copied. A part that needs a model turn runs it against a local fixture model (no credential, no network) unless
+``--dry-run``; ``--real-model`` with ``--auth-file`` sends turns to the real model instead, and the harness then reports
+whether Codex refreshed the copied credential (the real Codex may then need a fresh login).
 
-    uv run python scripts/codex/phase3_checks.py --build <marketplace-dir|wheel> [--auth-file PATH] [--dry-run] [--json PATH]
+    uv run python scripts/codex/phase3_checks.py --source <marketplace-dir|wheel> [--dry-run] [--json PATH]
 
-Exit status: 0 when at least one check passed and none failed, 1 otherwise (all skipped is a failure: it examined nothing).
+Every part has a tier (setup, control, partial, bead). The overall verdict is ``pass`` only when every bead has all its
+bead-tier parts passing; ``incomplete`` when nothing failed but some bead is unproven; ``fail`` on any failure.
+
+Exit status: 0 pass, 1 fail (also when nothing at all passed), 3 incomplete, 2 the harness could not set up.
 """
 from __future__ import annotations
 
@@ -16,19 +21,23 @@ import argparse
 import json
 import sys
 import time
+import traceback
 from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-import phase3_runs as runs  # noqa: E402
 import structlog  # noqa: E402
-from phase3_home import (HOOK_EVENTS, ROOT, BuildSource, Capabilities, HomeError, Sandbox,  # noqa: E402
-                         declared_hooks, detect_source, locate_codex)
+from phase3_catalog import ALL_CHECKS, BEADS, CATALOG, PART_TABLE  # noqa: E402
+from phase3_ctx import LEASE_LIFE_S, Ctx  # noqa: E402
+from phase3_engine import READ_ROUTE  # noqa: E402
+from phase3_home import (HOOK_EVENTS, ROOT, BuildSource, Capabilities, HomeError, Sandbox, declared_hooks,  # noqa: E402
+                         detect_source, locate_codex)
 from phase3_mcp import McpError  # noqa: E402
-from phase3_model import (BREAKER_FAILURES, BREAKER_SKIP_S, HOOK_TIMEOUT_S, READ_DEADLINE_S, Result, Status,  # noqa: E402
-                          exit_code, report, summarize)
+from phase3_model import (BREAKER_FAILURES, BREAKER_SKIP_S, DESIGN_BUDGET_S, HOOK_TIMEOUT_S, NOTICE_PATTERN, READ_DEADLINE_S,  # noqa: E402
+                          Result, Status, Tier, exit_code, report, summarize)
+from phase3_runs import STEP15  # noqa: E402
 
 log = structlog.get_logger(__name__)
 NO_CODEX = "codex binary not found"
@@ -36,9 +45,11 @@ NO_CODEX = "codex binary not found"
 
 def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("--build", required=True, type=Path, help="a marketplace directory or a wheel")
+    p.add_argument("--build", "--source", dest="build", required=True, type=Path, help="a marketplace directory or a wheel")
     p.add_argument("--codex-bin", help="the codex binary (default: the ChatGPT app's copy when it exists, else PATH)")
-    p.add_argument("--auth-file", type=Path, help="copied into the throwaway home as auth.json; never read")
+    p.add_argument("--auth-file", type=Path, help="copied (never symlinked) into the throwaway home as auth.json, only for --real-model; "
+                   "the harness records its digest and whether Codex refreshed the copy")
+    p.add_argument("--real-model", action="store_true", help="send turns to the real model with the copied auth, not the local fixture model")
     p.add_argument("--bin-dir", type=Path, action="append", default=[], help="a directory holding nx-mcp-codex (repeatable)")
     p.add_argument("--plugins", help="comma-separated plugins to install (default: conexus)")
     p.add_argument("--dry-run", action="store_true", help="install, probe and run the checks that need no model turn")
@@ -46,18 +57,17 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     p.add_argument("--work-dir", type=Path, help="parent of the throwaway directory (default: the system temp dir)")
     p.add_argument("--primary-parent", type=Path, help="where the rejected-write check puts its primary-like clone; must "
                    "sit outside /tmp and $TMPDIR (default: ./output)")
-    p.add_argument("--engine-pid", type=int, help="pid of a local engine the breaker check may stop and resume")
-    p.add_argument("--lease-life", type=float, default=runs.LEASE_LIFE_S,
+    p.add_argument("--lease-life", type=float, default=LEASE_LIFE_S,
                    help="seconds of life the stand-in engine gives a token in the lapsed-lease check (the run lasts about this long)")
     p.add_argument("--hook-timeout", type=float, default=HOOK_TIMEOUT_S)
     p.add_argument("--read-deadline", type=float, default=READ_DEADLINE_S)
     p.add_argument("--breaker-failures", type=int, default=BREAKER_FAILURES)
     p.add_argument("--breaker-skip-s", type=float, default=BREAKER_SKIP_S)
-    p.add_argument("--keep", action="store_true", help="keep the throwaway directory")
+    p.add_argument("--keep", action="store_true", help="keep the throwaway directory; the copied auth.json stays on disk in it (mode 0600) until you delete it")
     return p.parse_args(argv)
 
 
-def probe(sb: Sandbox, roots: dict[str, Path], ctx_factory: Callable[[], runs.Ctx]) -> Capabilities:
+def probe(sb: Sandbox, roots: dict[str, Path], ctx_factory: Callable[[], Ctx]) -> Capabilities:
     """Codex version, the hooks the build declares, the tools its server lists, and whether auth is in the home."""
     caps = Capabilities(auth=sb.has_auth)
     caps.codex_version = sb.run_codex("--version").stdout.strip()
@@ -90,14 +100,35 @@ def build_identity(source: BuildSource | None, caps: Capabilities | None, codex:
 
 
 def skipped_all(reason: str) -> list[Result]:
-    return [Result(c["id"], c["bead"], Status.SKIP, reason, 0.0) for c in runs.CATALOG]
+    return [Result(c["id"], c["bead"], Status.SKIP, reason, 0.0, Tier(c["tier"])) for c in CATALOG]
+
+
+def parameters(args: argparse.Namespace) -> dict[str, Any]:
+    """The decided values and settings the run used, so a record of it says what it checked against."""
+    return {"hook_timeout_declared_s": args.hook_timeout, "hook_design_budget_s": DESIGN_BUDGET_S, "read_deadline_s": args.read_deadline,
+            "breaker_failures": args.breaker_failures, "breaker_skip_s": args.breaker_skip_s, "lease_life_s": args.lease_life,
+            "notice_pattern": NOTICE_PATTERN, "decided_by": "nexus-c6t9v.1.2 (Sam 2026-12-15; declared 3 s approved the same day)",
+            "model": "real (copied auth)" if args.real_model else "local fixture (no credential)", "dry_run": args.dry_run,
+            "provisional_mailbox_read_route": READ_ROUTE.pattern}
+
+
+def auth_fields(sb: Sandbox) -> dict[str, Any]:
+    """The credential's fate, by digest only; ``auth_refreshed`` and a warning when Codex rewrote the copy's token."""
+    auth = sb.ledger.report()
+    warnings = []
+    if auth["refreshed"]:
+        warnings.append("Codex refreshed the copied credential during this run: a refresh token is single-use, so the real "
+                        "Codex may now need a fresh login (the original auth file was not changed by this harness)")
+    if auth["origin_changed"]:
+        warnings.append("the original auth file changed while the run was going (something else refreshed it)")
+    return {"auth": auth, "auth_refreshed": auth["refreshed"], "warnings": warnings}
 
 
 def run(args: argparse.Namespace, *, clock: Callable[[], float] = time.monotonic) -> tuple[dict[str, Any], int]:
     codex = locate_codex(args.codex_bin)
     if codex is None:
-        results = skipped_all(NO_CODEX)
-        out = report(results, build=build_identity(None, None, None), catalog=runs.CATALOG, dry_run=args.dry_run)
+        out = report(skipped_all(NO_CODEX), build=build_identity(None, None, None), catalog=CATALOG, dry_run=args.dry_run,
+                     beads=BEADS, extra={"parameters": parameters(args), "auth_refreshed": False, "warnings": []})
         return out, exit_code(out["summary"])
     source = detect_source(args.build)
     sb = Sandbox.create(codex, base=args.work_dir, bin_dirs=args.bin_dir)
@@ -108,24 +139,41 @@ def run(args: argparse.Namespace, *, clock: Callable[[], float] = time.monotonic
         primary = args.primary_parent or Path.cwd() / "output"
         primary.mkdir(parents=True, exist_ok=True)
 
-        def make_ctx() -> runs.Ctx:
-            return runs.Ctx(sb=sb, caps=Capabilities(), roots=roots, dry_run=args.dry_run, clock=clock,
-                            hook_timeout_s=args.hook_timeout, read_deadline_s=args.read_deadline,
-                            breaker_failures=args.breaker_failures, breaker_skip_s=args.breaker_skip_s,
-                            primary_parent=primary, engine_pid=args.engine_pid, repo_root=ROOT,
-                            lease_life_s=args.lease_life)
+        def make_ctx() -> Ctx:
+            return Ctx(sb=sb, caps=Capabilities(), roots=roots, source=source, dry_run=args.dry_run, real_model=args.real_model,
+                       clock=clock, hook_timeout_s=args.hook_timeout, read_deadline_s=args.read_deadline,
+                       breaker_failures=args.breaker_failures, breaker_skip_s=args.breaker_skip_s, primary_parent=primary,
+                       repo_root=ROOT, lease_life_s=args.lease_life, table=PART_TABLE)
 
         caps = probe(sb, roots, make_ctx)
         ctx = make_ctx()
         ctx.caps = caps
-        for check in runs.ALL_CHECKS:
+        for check in ALL_CHECKS:
             check(ctx)
-        out = report(ctx.results, build=build_identity(source, caps, codex), catalog=runs.CATALOG, dry_run=args.dry_run)
-        out["hook_events_probed"] = list(HOOK_EVENTS)
+        extra = {"parameters": parameters(args), "hook_events_probed": list(HOOK_EVENTS), "notes": [STEP15.strip()], **ctx.extras,
+                 **auth_fields(sb)}
+        out = report(ctx.results, build=build_identity(source, caps, codex), catalog=CATALOG, dry_run=args.dry_run, beads=BEADS,
+                     extra=extra)
         return out, exit_code(out["summary"])
     finally:
         if not args.keep:
             sb.cleanup()
+
+
+def emit(out: dict[str, Any], json_path: Path | None) -> None:
+    text = json.dumps(out, indent=2) + "\n"
+    if json_path:
+        json_path.parent.mkdir(parents=True, exist_ok=True)
+        json_path.write_text(text, encoding="utf-8")
+    else:
+        sys.stdout.write(text)
+
+
+def error_report(exc: BaseException, args: argparse.Namespace) -> dict[str, Any]:
+    """The JSON of a run that died before it could report: a fail, with the cause. Never a silent exit."""
+    return {"dry_run": args.dry_run, "build": {}, "catalog": [], "checks": [], "parameters": parameters(args), "auth_refreshed": False,
+            "warnings": [], "error": {"type": type(exc).__name__, "message": str(exc)[:400], "trace": traceback.format_exc()[-1200:]},
+            "summary": {"overall": "fail", "why": f"the harness stopped: {type(exc).__name__}: {str(exc)[:160]}", "total": 0}}
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -134,15 +182,19 @@ def main(argv: Sequence[str] | None = None) -> int:
         out, code = run(args)
     except HomeError as exc:
         sys.stderr.write(f"phase3_checks: {exc}\n")
+        emit(error_report(exc, args), args.json_path)
         return 2
-    text = json.dumps(out, indent=2) + "\n"
-    if args.json_path:
-        args.json_path.parent.mkdir(parents=True, exist_ok=True)
-        args.json_path.write_text(text, encoding="utf-8")
-    else:
-        sys.stdout.write(text)
-    s = summarize([Result(c["id"], c["bead"], Status(c["status"]), c["reason"], c["duration_s"]) for c in out["checks"]])
-    sys.stderr.write(f"phase3_checks: {s['overall']} ({s['why']}); pass {s['pass']}, fail {s['fail']}, skip {s['skip']}\n")
+    except Exception as exc:  # noqa: BLE001  (every exit leaves a JSON record)
+        sys.stderr.write(f"phase3_checks: {type(exc).__name__}: {exc}\n")
+        emit(error_report(exc, args), args.json_path)
+        return 1
+    emit(out, args.json_path)
+    s = summarize([Result(c["id"], c["bead"], Status(c["status"]), c["reason"], c["duration_s"], Tier(c["tier"]), c["implemented"])
+                   for c in out["checks"]], BEADS)
+    sys.stderr.write(f"phase3_checks: {s['overall']} ({s['why']}); pass {s['pass']}, fail {s['fail']}, skip {s['skip']} "
+                     f"({s['not_implemented']} not implemented)\n")
+    for line in out.get("warnings", []):
+        sys.stderr.write(f"phase3_checks: WARNING: {line}\n")
     return code
 
 

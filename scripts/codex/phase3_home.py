@@ -6,8 +6,10 @@ Rules this module enforces:
 * Every Codex process runs with a ``CODEX_HOME`` and ``HOME`` created for the run. ``assert_throwaway_home`` refuses a
   path that is, or sits under, the user's own ``~/.codex``; the environment is built from scratch, so an inherited
   ``CODEX_HOME`` is never used.
-* No credential is copied unless the caller names a file with ``--auth-file``. Its content is never read here: the file
-  is copied to ``auth.json`` with mode 0600 and only its existence is looked at afterwards.
+* No credential is copied unless the caller names a file with ``--auth-file``. The file is copied byte for byte to
+  ``auth.json`` in the throwaway home (created with mode 0600, never symlinked) and is never parsed or logged. A SHA-256 of
+  the copy is recorded at copy time, and at the end of the run the digests (never the contents) say whether Codex refreshed
+  the copy's token and whether the original changed; see :class:`AuthLedger`.
 * A build comes in as a marketplace directory (the output of ``build_codex_plugins.py --local``) or as a wheel. A
   marketplace is registered with ``codex plugin marketplace add`` and its plugins with ``codex plugin add``, which is how
   RDR-268 Step 1 installs the package. A wheel is installed with ``uv tool install`` into a throwaway tool directory and
@@ -15,8 +17,10 @@ Rules this module enforces:
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
+import pwd
 import shutil
 import subprocess
 import sys
@@ -48,13 +52,33 @@ class HomeError(Exception):
 # The home guard
 
 
+def _same(a: Path, b: Path) -> bool:
+    """The same file or directory, by identity when both exist (so a case-insensitive file system and a symlink both match)."""
+    try:
+        return a.samefile(b)
+    except OSError:
+        return str(a).casefold() == str(b).casefold()
+
+
+def user_codex_homes(real_home: Path | None = None) -> list[Path]:
+    """Every place the user's own Codex home can be: ``~/.codex`` by the password database (which no environment variable can
+    move), the same by ``$HOME``, and an inherited ``$CODEX_HOME``. With ``real_home`` (a test) only that one's ``.codex``."""
+    if real_home is not None:
+        return [real_home.expanduser() / ".codex"]
+    found = [Path(pwd.getpwuid(os.getuid()).pw_dir) / ".codex", Path.home() / ".codex"]
+    if os.environ.get("CODEX_HOME"):
+        found.append(Path(os.environ["CODEX_HOME"]).expanduser())
+    return found
+
+
 def assert_throwaway_home(path: Path, *, real_home: Path | None = None) -> Path:
-    """Return ``path`` resolved, or raise ``HomeError`` when it is, or is under, the user's ``~/.codex``."""
-    real = (real_home or Path.home()).expanduser()
+    """Return ``path`` resolved, or raise ``HomeError`` when it is, or is under, the user's Codex home. Each ancestor is
+    compared by file identity, so a symlink, a case-insensitive spelling or a not-yet-created leaf cannot slip by."""
     resolved = path.expanduser().resolve()
-    for forbidden in {real / ".codex", (real / ".codex").resolve()}:
-        if resolved == forbidden or forbidden in resolved.parents:
-            raise HomeError(f"{resolved} is under {forbidden}: this harness never touches the user's Codex home")
+    for forbidden in user_codex_homes(real_home):
+        for candidate in (resolved, *resolved.parents):
+            if _same(candidate, forbidden) or _same(candidate, forbidden.resolve()):
+                raise HomeError(f"{resolved} is under {forbidden}: this harness never touches the user's Codex home")
     return resolved
 
 
@@ -163,6 +187,52 @@ def skip_reason_for_hook(caps: Capabilities, event: str) -> str | None:
 # The sandbox
 
 
+def file_digest(path: Path) -> str:
+    """SHA-256 of a file's bytes. The bytes are hashed and dropped: never parsed, logged or returned."""
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for block in iter(lambda: handle.read(65536), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def write_private(source: Path, target: Path) -> str:
+    """Copy ``source`` to ``target`` created with mode 0600 from the first byte (no umask window), returning the SHA-256 of
+    what was written. ``target`` must not exist and is never a symlink."""
+    digest = hashlib.sha256()
+    fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600)
+    with os.fdopen(fd, "wb") as out, source.open("rb") as src:
+        for block in iter(lambda: src.read(65536), b""):
+            digest.update(block)
+            out.write(block)
+    return digest.hexdigest()
+
+
+@dataclass
+class AuthLedger:
+    """What happened to the copied credential, by digest only. Shared by a run's sandbox and its variants."""
+
+    origin: Path | None = None
+    origin_digest: str | None = None
+    copies: dict[Path, str] = field(default_factory=dict)  # copy path -> SHA-256 at copy time
+
+    def record(self, copy: Path, digest: str, origin: Path | None = None) -> None:
+        self.copies[copy] = digest
+        if origin is not None and self.origin is None:
+            self.origin, self.origin_digest = origin, digest
+
+    def report(self) -> dict[str, Any]:
+        """Whether any copy changed (Codex refreshed its token) and whether the original did. Hashes the files, nothing more."""
+        if not self.copies:
+            return {"used": False, "refreshed": False, "origin_changed": None, "copies": 0, "digest_at_copy": None, "refreshed_copies": []}
+        changed = sorted(p.parent.parent.name for p, d in self.copies.items() if p.is_file() and file_digest(p) != d)
+        origin_changed = None
+        if self.origin is not None and self.origin.is_file():
+            origin_changed = file_digest(self.origin) != self.origin_digest
+        return {"used": True, "refreshed": bool(changed), "origin_changed": origin_changed, "copies": len(self.copies),
+                "digest_at_copy": self.origin_digest, "refreshed_copies": changed}
+
+
 @dataclass
 class Sandbox:
     """The directories of one run. ``work`` holds the throwaway Codex home, a fake HOME, the project and the logs."""
@@ -173,6 +243,7 @@ class Sandbox:
     run: Run = field(default=subprocess.run, repr=False)
     market: Path | None = None
     market_name: str = ""
+    ledger: AuthLedger = field(default_factory=AuthLedger)
 
     def __post_init__(self) -> None:
         self.work = self.work.resolve()
@@ -190,6 +261,7 @@ class Sandbox:
 
     @classmethod
     def create(cls, codex: Path | None, *, base: Path | None = None, bin_dirs: Sequence[Path] = ()) -> Sandbox:
+        assert_throwaway_home(base if base is not None else Path(tempfile.gettempdir()))  # before anything is created
         work = Path(tempfile.mkdtemp(prefix="nx-phase3-", dir=base))
         assert_throwaway_home(work)
         return cls(work=work, codex=codex, bin_dirs=list(bin_dirs))
@@ -220,12 +292,12 @@ class Sandbox:
             raise HomeError(f"codex {' '.join(args[:3])} did not print JSON: {done.stdout[:200]!r}") from exc
 
     def copy_auth(self, auth_file: Path) -> None:
-        """Copy the named auth file into the throwaway home. Nothing is read from it."""
+        """Copy the named auth file into the throwaway home, byte for byte and private from its first byte. Its digest at copy
+        time goes in the ledger; its content is never parsed or logged."""
         if not auth_file.is_file():
             raise HomeError(f"--auth-file {auth_file} is not a file")
         target = self.codex_home / "auth.json"
-        shutil.copyfile(auth_file, target)
-        target.chmod(0o600)
+        self.ledger.record(target, write_private(auth_file, target), origin=auth_file)
 
     @property
     def has_auth(self) -> bool:
@@ -272,24 +344,36 @@ class Sandbox:
     def variant(self, name: str, *, empty: bool = False) -> Sandbox:
         """A second throwaway home under this run's work directory: a copy of this one (or an empty one), so a check
         that edits the config or the installed plugins cannot disturb the next check."""
-        box = Sandbox(work=self.work / "variants" / name, codex=self.codex, bin_dirs=list(self.bin_dirs), run=self.run)
+        box = Sandbox(work=self.work / "variants" / name, codex=self.codex, bin_dirs=list(self.bin_dirs), run=self.run,
+                      ledger=self.ledger)
         if not empty:
-            shutil.copytree(self.codex_home, box.codex_home, dirs_exist_ok=True)
+            shutil.copytree(self.codex_home, box.codex_home, dirs_exist_ok=True, ignore=shutil.ignore_patterns("auth.json"))
             box.market, box.market_name = self.market, self.market_name
-        if (self.codex_home / "auth.json").exists():
-            shutil.copyfile(self.codex_home / "auth.json", box.codex_home / "auth.json")
-            (box.codex_home / "auth.json").chmod(0o600)
+        auth = self.codex_home / "auth.json"
+        if auth.exists():
+            target = box.codex_home / "auth.json"
+            if target.exists():
+                target.unlink()
+            self.ledger.record(target, write_private(auth, target))
         return box
 
     def which(self, name: str) -> str | None:
         return shutil.which(name, path=self.path())
 
     def write_config(self, text: str) -> None:
-        """Append TOML to the throwaway config (refused if the result does not parse)."""
+        """Add TOML to the throwaway config (refused if the result does not parse). Top-level keys in ``text`` (the lines before
+        its first table header) go before the file's first table: appended after one they would land inside that table and
+        Codex would never see them (a ``model_provider`` written that way sent a turn to the real provider)."""
         config = self.codex_home / "config.toml"
         before = config.read_text(encoding="utf-8") if config.exists() else ""
-        tomllib.loads(before + text)
-        config.write_text(before + text, encoding="utf-8")
+        lines = text.splitlines(keepends=True)
+        cut = next((i for i, line in enumerate(lines) if line.lstrip().startswith("[")), len(lines))
+        top, tables = "".join(lines[:cut]), "".join(lines[cut:])
+        old = before.splitlines(keepends=True)
+        first = next((i for i, line in enumerate(old) if line.lstrip().startswith("[")), len(old))
+        merged = "".join(old[:first]) + top + "".join(old[first:]) + tables
+        tomllib.loads(merged)
+        config.write_text(merged, encoding="utf-8")
 
     def cleanup(self) -> None:
         shutil.rmtree(self.work, ignore_errors=True)

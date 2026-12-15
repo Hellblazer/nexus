@@ -2,11 +2,13 @@
 # owner: plugin
 # guards: nexus-c6t9v; scripts/codex/phase3_checks.py
 # class: U
-"""The RDR-268 Phase 3 failure-check harness: its logic as unit tests, with no Codex, no network and no engine.
+"""The RDR-268 Phase 3 failure-check harness: its logic as unit tests, with no model, no network and no engine.
 
 The harness itself (``scripts/codex/phase3_checks.py``) runs real Codex in a throwaway home; these tests cover the parts
-that decide what a run means: how results aggregate (all skipped is a failure), the guard on ``~/.codex``, how a build is
-recognised, which hooks a plugin declares, the breaker rule with a fake clock, and the shape of the JSON.
+that decide what a run means: how results aggregate (a bead is proven only by bead-tier parts, all skipped is a failure),
+the guard on ``~/.codex``, the copied credential and its digest, how a build is recognised, which hooks a plugin declares,
+and the shape of the JSON. The stand-in engines, the breaker and lapse oracles and the check parts are in
+``test_codex_phase3_runs.py``.
 """
 from __future__ import annotations
 
@@ -14,25 +16,25 @@ import json
 import os
 import stat
 import sys
-import time
-import urllib.request
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts" / "codex"))
+import phase3_catalog as catalog  # noqa: E402
 import phase3_checks as cli  # noqa: E402
+import phase3_ctx as ctxm  # noqa: E402
 import phase3_home as home  # noqa: E402
-import phase3_mcp as mcp  # noqa: E402
 import phase3_model as model  # noqa: E402
 import phase3_runs as runs  # noqa: E402
-from phase3_model import PromptObservation, Result, Skip, Status, ToolCall  # noqa: E402
+from phase3_model import NotImplementedPart, Result, Skip, Status, Tier  # noqa: E402
+
+BEAD = "nexus-c6t9v.3.5"
 
 
-def _result(status: Status, ident: str = "x") -> Result:
-    return Result(ident, "nexus-c6t9v.3.5", status, "r", 0.0)
+def _result(status: Status, ident: str = "x", tier: Tier = Tier.BEAD, bead: str = BEAD, implemented: bool = True) -> Result:
+    return Result(ident, bead, status, "r", 0.0, tier, implemented)
 
 
 class FakeClock:
@@ -50,48 +52,73 @@ class FakeClock:
 
 
 class TestAggregation:
-    def test_pass_with_skips_is_a_pass(self) -> None:
-        summary = model.summarize([_result(Status.PASS), _result(Status.SKIP), _result(Status.SKIP)])
-        assert summary["overall"] == "pass" and (summary["pass"], summary["skip"], summary["fail"]) == (1, 2, 0)
-        assert model.exit_code(summary) == 0
+    def test_a_bead_is_proven_only_by_passing_bead_tier_parts(self) -> None:
+        summary = model.summarize([_result(Status.PASS, "a"), _result(Status.PASS, "b", Tier.SETUP)], [BEAD])
+        assert summary["overall"] == "pass" and model.exit_code(summary) == 0
+        assert summary["per_bead"][BEAD]["verdict"] == "pass" and summary["per_bead"][BEAD]["bead_tier_pass"] == 1
+
+    def test_setup_control_and_partial_passes_do_not_prove_a_bead(self) -> None:
+        results = [_result(Status.PASS, "a", Tier.SETUP), _result(Status.PASS, "b", Tier.CONTROL), _result(Status.PASS, "c", Tier.PARTIAL)]
+        summary = model.summarize(results, [BEAD])
+        assert summary["overall"] == "incomplete" and model.exit_code(summary) == model.EXIT_INCOMPLETE != 0
+        assert summary["per_bead"][BEAD]["verdict"] == "incomplete" and "no bead-tier check ran" in json.dumps(summary["per_bead"])
+
+    def test_one_skipped_bead_part_leaves_the_bead_incomplete_even_with_another_passing(self) -> None:
+        results = [_result(Status.PASS, "a"), Result("b", BEAD, Status.SKIP, "needs a hook", 0.0, Tier.BEAD)]
+        summary = model.summarize(results, [BEAD])
+        assert summary["overall"] == "incomplete" and summary["per_bead"][BEAD]["open"][0]["id"] == "b"
+
+    def test_a_not_implemented_part_is_counted_and_named(self) -> None:
+        results = [_result(Status.PASS, "a"), _result(Status.SKIP, "b", implemented=False)]
+        summary = model.summarize(results, [BEAD])
+        assert summary["not_implemented"] == 1 and summary["per_bead"][BEAD]["open"] == [{"id": "b", "implemented": False, "reason": "r"}]
+
+    def test_a_bead_with_no_results_at_all_is_incomplete(self) -> None:
+        summary = model.summarize([_result(Status.PASS)], [BEAD, "nexus-c6t9v.3.6"])
+        assert summary["per_bead"]["nexus-c6t9v.3.6"]["verdict"] == "incomplete" and summary["overall"] == "incomplete"
 
     def test_any_failure_fails_the_run(self) -> None:
-        summary = model.summarize([_result(Status.PASS), _result(Status.FAIL)])
-        assert summary["overall"] == "fail" and model.exit_code(summary) == 1
+        summary = model.summarize([_result(Status.PASS), _result(Status.FAIL, "b", Tier.PARTIAL)], [BEAD])
+        assert summary["overall"] == "fail" and model.exit_code(summary) == 1 and summary["per_bead"][BEAD]["verdict"] == "fail"
 
     def test_every_check_skipped_is_a_failure(self) -> None:
         summary = model.summarize([_result(Status.SKIP), _result(Status.SKIP)])
-        assert summary["overall"] == "fail" and "every check skipped" in summary["why"]
-        assert model.exit_code(summary) == 1
+        assert summary["overall"] == "fail" and "every check skipped" in summary["why"] and model.exit_code(summary) == 1
 
     def test_no_check_at_all_is_a_failure(self) -> None:
         assert model.summarize([])["overall"] == "fail"
 
-    def test_beads_are_listed_once_each(self) -> None:
-        summary = model.summarize([_result(Status.PASS, "a"), _result(Status.SKIP, "b")])
-        assert summary["beads"] == ["nexus-c6t9v.3.5"]
+    def test_the_summary_counts_by_tier(self) -> None:
+        summary = model.summarize([_result(Status.PASS, "a", Tier.SETUP), _result(Status.SKIP, "b")], [BEAD])
+        assert summary["by_tier"]["setup"] == {"pass": 1, "fail": 0, "skip": 0} and summary["by_tier"]["bead"]["skip"] == 1
 
 
 # -- the part runner -----------------------------------------------------------------------------------------------------
 
 
-def _ctx(tmp_path: Path, **kwargs: object) -> runs.Ctx:
+def _ctx(tmp_path: Path, **kwargs: object) -> ctxm.Ctx:
     sb = home.Sandbox(work=tmp_path / "work", codex=None)
     clock = FakeClock()
-    return runs.Ctx(sb=sb, caps=home.Capabilities(), roots={}, clock=clock, **kwargs)  # type: ignore[arg-type]
+    return ctxm.Ctx(sb=sb, caps=home.Capabilities(), roots={}, clock=clock, sleep=clock.step, **kwargs)  # type: ignore[arg-type]
 
 
 class TestPartRunner:
     def test_skip_exception_skips_with_its_reason(self, tmp_path: Path) -> None:
         def part() -> tuple[Status, str]:
             raise Skip("build has no SessionStart hook")
-        result = _ctx(tmp_path).part("a", "b", part)
-        assert (result.status, result.reason) == (Status.SKIP, "build has no SessionStart hook")
+        result = _ctx(tmp_path).part("a", "b", Tier.BEAD, part)
+        assert (result.status, result.reason, result.implemented, result.tier) == (Status.SKIP, "build has no SessionStart hook", True, Tier.BEAD)
+
+    def test_not_implemented_skips_and_says_so(self, tmp_path: Path) -> None:
+        def part() -> tuple[Status, str]:
+            raise NotImplementedPart("no thread/resume script")
+        result = _ctx(tmp_path).part("a", "b", Tier.BEAD, part)
+        assert result.status == Status.SKIP and result.implemented is False
 
     def test_any_other_exception_is_a_failure_not_a_pass(self, tmp_path: Path) -> None:
         def part() -> tuple[Status, str]:
             raise KeyError("servers")
-        result = _ctx(tmp_path).part("a", "b", part)
+        result = _ctx(tmp_path).part("a", "b", Tier.PARTIAL, part)
         assert result.status == Status.FAIL and "KeyError" in result.reason
 
     def test_duration_comes_from_the_injected_clock(self, tmp_path: Path) -> None:
@@ -99,17 +126,28 @@ class TestPartRunner:
 
         def part() -> tuple[Status, str]:
             ctx.clock.step(2.5)  # type: ignore[attr-defined]
-            return runs.ok("fine")
-        assert ctx.part("a", "b", part).duration_s == 2.5
+            return ctxm.ok("fine")
+        assert ctx.part("a", "b", Tier.SETUP, part).duration_s == 2.5
 
-    def test_turn_gate_names_the_missing_hook_and_the_missing_auth(self, tmp_path: Path) -> None:
+    def test_a_part_outside_the_catalog_or_with_another_tier_is_a_harness_bug(self, tmp_path: Path) -> None:
+        ctx = _ctx(tmp_path, table={"a": ("b", Tier.BEAD)})
+        with pytest.raises(KeyError):
+            ctx.part("a", "b", Tier.PARTIAL, lambda: ctxm.ok("x"))
+        with pytest.raises(KeyError):
+            ctx.part("unknown", "b", Tier.BEAD, lambda: ctxm.ok("x"))
+        assert ctx.part("a", "b", Tier.BEAD, lambda: ctxm.ok("x")).status == Status.PASS
+
+    def test_turn_gate_names_the_missing_hook_and_peek_tool_and_needs_no_auth(self, tmp_path: Path) -> None:
         with pytest.raises(Skip) as info:
             _ctx(tmp_path).turn_gate()
         text = str(info.value)
-        assert "build has no UserPromptSubmit hook" in text and runs.NO_AUTH in text
-        assert runs.NO_AUTH == "no auth in throwaway CODEX_HOME (pass --auth-file)"
+        assert "build has no UserPromptSubmit hook" in text and "build has no mailbox_peek tool" in text and ctxm.NO_AUTH not in text
 
-    def test_turn_gate_in_a_dry_run_with_auth_still_refuses_a_turn(self, tmp_path: Path) -> None:
+    def test_turn_gate_asks_for_auth_only_with_the_real_model(self, tmp_path: Path) -> None:
+        with pytest.raises(Skip, match="no auth in throwaway CODEX_HOME"):
+            _ctx(tmp_path, real_model=True).turn_gate(hook=None, peek=False)
+
+    def test_turn_gate_in_a_dry_run_always_refuses_a_turn(self, tmp_path: Path) -> None:
         ctx = _ctx(tmp_path, dry_run=True)
         (ctx.sb.codex_home / "auth.json").write_text("{}")
         ctx.caps.hooks = {"UserPromptSubmit": [{"type": "mcp_tool", "server": "nexus", "tool": "mailbox_peek"}]}
@@ -143,12 +181,37 @@ class TestHomeGuard:
         other = user / ".codex-other"
         assert home.assert_throwaway_home(other, real_home=user) == other.resolve()
 
-    def test_a_sandbox_inside_the_users_codex_dir_cannot_be_made(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def test_a_differently_cased_spelling_of_it_is_refused_on_a_case_insensitive_file_system(self, tmp_path: Path) -> None:
+        user = tmp_path / "user"
+        (user / ".codex").mkdir(parents=True)
+        if not (user / ".CODEX").exists():
+            pytest.skip("this file system is case sensitive, so .CODEX is a different directory")
+        with pytest.raises(home.HomeError):
+            home.assert_throwaway_home(user / ".CODEX" / "x", real_home=user)
+
+    def test_the_password_database_home_counts_even_when_home_points_elsewhere(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        real = tmp_path / "real"
+        (real / ".codex").mkdir(parents=True)
+        monkeypatch.setattr(home.pwd, "getpwuid", lambda uid: type("P", (), {"pw_dir": str(real)})())
+        monkeypatch.setenv("HOME", str(tmp_path / "decoy"))
+        monkeypatch.delenv("CODEX_HOME", raising=False)
+        with pytest.raises(home.HomeError):
+            home.assert_throwaway_home(real / ".codex" / "run")
+
+    def test_an_inherited_codex_home_is_refused_too(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        elsewhere = tmp_path / "elsewhere"
+        elsewhere.mkdir()
+        monkeypatch.setenv("CODEX_HOME", str(elsewhere))
+        with pytest.raises(home.HomeError):
+            home.assert_throwaway_home(elsewhere / "inside")
+
+    def test_a_sandbox_inside_the_users_codex_dir_cannot_be_made_and_nothing_is_created(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         user = tmp_path / "user"
         (user / ".codex").mkdir(parents=True)
         monkeypatch.setattr(Path, "home", classmethod(lambda cls: user))
         with pytest.raises(home.HomeError):
             home.Sandbox.create(None, base=user / ".codex")
+        assert list((user / ".codex").iterdir()) == []  # the guard runs before mkdtemp
 
     def test_the_environment_never_inherits_codex_home(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setenv("CODEX_HOME", str(tmp_path / "elsewhere"))
@@ -161,26 +224,72 @@ class TestAuth:
     def test_no_auth_unless_a_file_is_passed(self, tmp_path: Path) -> None:
         sb = home.Sandbox(work=tmp_path / "work", codex=None)
         assert not sb.has_auth and not (sb.codex_home / "auth.json").exists()
+        assert sb.ledger.report()["used"] is False and sb.ledger.report()["refreshed"] is False
 
-    def test_the_named_auth_file_is_copied_private_and_unread(self, tmp_path: Path) -> None:
+    def test_the_named_auth_file_is_copied_private_from_the_first_byte_and_unparsed(self, tmp_path: Path) -> None:
         source = tmp_path / "somewhere" / "auth.json"
         source.parent.mkdir()
         source.write_bytes(b"\xff not json at all")  # a reader that parsed it would raise
         sb = home.Sandbox(work=tmp_path / "work", codex=None)
-        sb.copy_auth(source)
+        old = os.umask(0o000)  # a permissive umask: the mode must come from the open, not from a chmod afterwards
+        try:
+            sb.copy_auth(source)
+        finally:
+            os.umask(old)
         copied = sb.codex_home / "auth.json"
-        assert copied.read_bytes() == source.read_bytes() and sb.has_auth
+        assert copied.read_bytes() == source.read_bytes() and sb.has_auth and not copied.is_symlink()
         assert stat.S_IMODE(copied.stat().st_mode) == 0o600
 
     def test_a_missing_auth_file_is_refused(self, tmp_path: Path) -> None:
         with pytest.raises(home.HomeError):
             home.Sandbox(work=tmp_path / "work", codex=None).copy_auth(tmp_path / "nope.json")
 
-    def test_a_variant_inherits_the_auth_only_when_the_run_has_it(self, tmp_path: Path) -> None:
+    def test_a_variant_inherits_the_auth_only_when_the_run_has_it_and_its_copy_is_private(self, tmp_path: Path) -> None:
         sb = home.Sandbox(work=tmp_path / "work", codex=None)
         assert not sb.variant("a").has_auth
         (sb.codex_home / "auth.json").write_text("{}")
-        assert sb.variant("b", empty=True).has_auth
+        box = sb.variant("b", empty=True)
+        assert box.has_auth and stat.S_IMODE((box.codex_home / "auth.json").stat().st_mode) == 0o600
+        assert not (sb.variant("c").codex_home / "auth.json").is_symlink()
+
+    def test_an_unchanged_copy_reports_no_refresh_and_records_the_digest_at_copy_time(self, tmp_path: Path) -> None:
+        source = tmp_path / "auth.json"
+        source.write_bytes(b"token-1")
+        sb = home.Sandbox(work=tmp_path / "work", codex=None)
+        sb.copy_auth(source)
+        report = sb.ledger.report()
+        assert report["used"] and not report["refreshed"] and report["origin_changed"] is False
+        assert report["digest_at_copy"] == home.file_digest(source) and len(report["digest_at_copy"]) == 64
+
+    def test_a_rewritten_copy_is_a_refresh_and_the_original_is_untouched(self, tmp_path: Path) -> None:
+        source = tmp_path / "auth.json"
+        source.write_bytes(b"token-1")
+        sb = home.Sandbox(work=tmp_path / "work", codex=None)
+        sb.copy_auth(source)
+        (sb.codex_home / "auth.json").write_bytes(b"token-2")  # what a refresh does
+        report = sb.ledger.report()
+        assert report["refreshed"] is True and report["origin_changed"] is False and report["refreshed_copies"]
+
+    def test_a_refresh_in_a_variants_copy_counts_and_a_changed_original_is_reported(self, tmp_path: Path) -> None:
+        source = tmp_path / "auth.json"
+        source.write_bytes(b"token-1")
+        sb = home.Sandbox(work=tmp_path / "work", codex=None)
+        sb.copy_auth(source)
+        box = sb.variant("v")
+        (box.codex_home / "auth.json").write_bytes(b"token-2")
+        source.write_bytes(b"token-3")
+        report = sb.ledger.report()
+        assert report["refreshed"] and report["origin_changed"] is True and len(report["refreshed_copies"]) == 1
+
+    def test_the_run_flags_a_refresh_at_the_top_level_with_a_warning(self, tmp_path: Path) -> None:
+        source = tmp_path / "auth.json"
+        source.write_bytes(b"SECRET-AAA")
+        sb = home.Sandbox(work=tmp_path / "work", codex=None)
+        sb.copy_auth(source)
+        (sb.codex_home / "auth.json").write_bytes(b"SECRET-BBB")
+        fields = cli.auth_fields(sb)
+        assert fields["auth_refreshed"] is True and "fresh login" in fields["warnings"][0]
+        assert "SECRET" not in json.dumps(fields)  # digests only, never contents
 
 
 # -- build detection -----------------------------------------------------------------------------------------------------
@@ -291,117 +400,55 @@ class TestHookDetection:
         assert list(home.declared_hooks(market / "probe")) == ["UserPromptSubmit"]
 
 
-# -- the breaker, with a fake clock --------------------------------------------------------------------------------------
-
-
-class TestBreaker:
-    def test_three_failures_open_it_for_sixty_seconds(self) -> None:
-        clock = FakeClock()
-        breaker = model.Breaker(clock=clock)
-        for _ in range(2):
-            assert breaker.allow()
-            breaker.record(False)
-        assert breaker.allow()  # two failures: still closed
-        breaker.record(False)
-        assert not breaker.allow()
-        clock.step(59.9)
-        assert not breaker.allow()
-        clock.step(0.2)
-        assert breaker.allow()  # reads again after 60 s
-
-    def test_one_success_resets_the_count(self) -> None:
-        breaker = model.Breaker(clock=FakeClock())
-        for ok_read in (False, False, True, False, False):
-            breaker.record(ok_read)
-        assert breaker.allow()  # 2 consecutive failures after the reset, not 4
-
-    def test_timings_are_injectable(self) -> None:
-        clock = FakeClock()
-        breaker = model.Breaker(clock=clock, failures=1, skip_s=5.0)
-        breaker.record(False)
-        assert not breaker.allow()
-        clock.step(5.0)
-        assert breaker.allow()
-
-    def test_after_the_window_a_failure_count_starts_again(self) -> None:
-        clock = FakeClock()
-        breaker = model.Breaker(clock=clock)
-        for _ in range(3):
-            breaker.record(False)
-        clock.step(61)
-        assert breaker.allow()
-        breaker.record(False)
-        assert breaker.allow()  # one failure after reopening is not three
-
-
-def _trace(rows: list[tuple[float, float, str]]) -> list[PromptObservation]:
-    return [PromptObservation(*row) for row in rows]
-
-
-class TestBreakerTrace:
-    def test_a_trace_that_follows_the_rule_passes(self) -> None:
-        good = _trace([(0, 2.5, "failed"), (3, 2.5, "failed"), (6, 1.6, "completed"),  # 3 failures (the third at the deadline)
-                       (9, 0.02, "completed"), (20, 0.03, "completed"),  # skipped
-                       (70, 2.5, "failed")])  # window over: reads again
-        ok, why = model.verify_breaker_trace(good)
-        assert ok, why
-
-    def test_a_slow_prompt_while_the_breaker_is_open_fails(self) -> None:
-        bad = _trace([(0, 2.5, "failed"), (3, 2.5, "failed"), (6, 2.5, "failed"), (9, 2.4, "failed")])
-        ok, why = model.verify_breaker_trace(bad)
-        assert not ok and "breaker is open" in why
-
-    def test_a_breaker_that_never_opens_fails(self) -> None:
-        ok, why = model.verify_breaker_trace(_trace([(i * 3.0, 2.5, "failed") for i in range(6)]))
-        assert not ok  # prompt 3 should have been skipped
-
-    def test_a_hook_that_outlives_its_timeout_fails(self) -> None:
-        ok, why = model.verify_breaker_trace(_trace([(0, 14.0, "failed")]))
-        assert not ok and "past the 2.5 s hook timeout" in why
-
-    def test_a_trace_where_it_never_opened_in_few_prompts_is_not_a_pass(self) -> None:
-        ok, why = model.verify_breaker_trace(_trace([(0, 2.5, "failed"), (3, 2.5, "failed")]))
-        assert not ok and "never opened" in why
-
-    def test_a_healthy_read_in_the_first_prompts_of_a_hung_engine_fails(self) -> None:
-        ok, why = model.verify_breaker_trace(_trace([(0, 0.02, "completed")]))
-        assert not ok and "did not fail" in why
-
-    def test_the_timings_are_parameters(self) -> None:
-        trace = _trace([(0, 1.0, "failed"), (2, 0.01, "completed"), (4, 0.01, "completed"), (9, 1.0, "failed")])
-        ok, why = model.verify_breaker_trace(trace, hook_timeout_s=1.0, failures=1, skip_s=5.0)
-        assert ok, why
 
 
 # -- the JSON ------------------------------------------------------------------------------------------------------------
 
 
 class TestReportShape:
-    def test_report_has_per_check_fields_and_a_summary(self) -> None:
-        out = model.report([_result(Status.PASS, "a"), Result("b", "nexus-c6t9v.3.8", Status.SKIP, "build has no X hook", 0.12345)],
-                           build={"codex_version": "codex-cli 0.177.4"}, catalog=runs.CATALOG, dry_run=True)
+    def test_report_has_per_check_fields_tiers_and_a_per_bead_rollup(self) -> None:
+        out = model.report([_result(Status.PASS, "a"), Result("b", "nexus-c6t9v.3.8", Status.SKIP, "build has no X hook", 0.12345, Tier.PARTIAL, False)],
+                           build={"codex_version": "codex-cli 0.177.4"}, catalog=catalog.CATALOG, dry_run=True)
         assert json.loads(json.dumps(out)) == out  # serialisable as is
-        assert set(out) == {"dry_run", "build", "summary", "catalog", "checks"}
-        assert set(out["checks"][0]) == {"id", "bead", "status", "reason", "duration_s"}
-        assert out["checks"][1] == {"id": "b", "bead": "nexus-c6t9v.3.8", "status": "skip", "reason": "build has no X hook",
-                                    "duration_s": 0.123}
-        assert out["summary"]["total"] == 2 and out["build"]["codex_version"] == "codex-cli 0.177.4"
+        assert {"dry_run", "build", "summary", "catalog", "checks"} <= set(out)
+        assert set(out["checks"][0]) == {"id", "bead", "status", "reason", "duration_s", "tier", "implemented"}
+        assert out["checks"][1]["tier"] == "partial" and out["checks"][1]["implemented"] is False and out["checks"][1]["duration_s"] == 0.123
+        assert set(out["summary"]["per_bead"]) == {BEAD, "nexus-c6t9v.3.8"}
 
-    def test_the_catalog_covers_every_phase_3_bead_once_per_check(self) -> None:
-        beads = {c["bead"] for c in runs.CATALOG}
-        assert {"nexus-c6t9v.3.5", "nexus-c6t9v.3.7", "nexus-c6t9v.3.8", "nexus-c6t9v.3.9", "nexus-c6t9v.3.10",
-                "nexus-c6t9v.3.11", "nexus-c6t9v.3.12"} <= beads
-        assert len({c["id"] for c in runs.CATALOG}) == len(runs.CATALOG)
-        assert {"would_do", "title"} <= set(runs.CATALOG[0])
+    def test_the_catalog_covers_all_eight_phase_3_beads_including_the_restart_step(self) -> None:
+        beads = {c["bead"] for c in catalog.CATALOG}
+        assert set(catalog.BEADS) == {f"nexus-c6t9v.3.{n}" for n in range(5, 13)} and set(catalog.BEADS) <= beads
+        assert all(any(c["bead"] == b and c["tier"] == "bead" for c in catalog.CATALOG) for b in catalog.BEADS)
+
+    def test_the_catalog_ids_are_unique_and_every_row_has_a_tier_and_a_title(self) -> None:
+        assert len({c["id"] for c in catalog.CATALOG}) == len(catalog.CATALOG)
+        assert all(c["tier"] in {t.value for t in Tier} and c["title"] and c["would_do"] for c in catalog.CATALOG)
+
+    def test_running_every_check_produces_exactly_the_catalog_ids(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        """A context with no codex and no build still runs every check function: each part fails or skips for want of its
+        input, and the ids it emits must be the catalog's, with the catalog's bead and tier (the context refuses any other)."""
+        ctx = _ctx(tmp_path, table=catalog.PART_TABLE)
+        monkeypatch.setattr(ctx.sb, "which", lambda name: None)  # not the nx-mcp-codex that may be on this machine's PATH
+        for check in catalog.ALL_CHECKS:
+            check(ctx)
+        produced = [r.id for r in ctx.results]
+        assert sorted(produced) == sorted(c["id"] for c in catalog.CATALOG) and len(produced) == len(set(produced))
+        assert all(r.status in (Status.SKIP, Status.FAIL) for r in ctx.results if r.tier == Tier.BEAD)  # nothing passes by default
+
+    def test_the_restart_step_has_a_row_that_flags_the_bead_and_rdr_disagreement(self) -> None:
+        row = next(c for c in catalog.CATALOG if c["bead"] == "nexus-c6t9v.3.6")
+        assert row["tier"] == "bead" and "disagree" in row["would_do"]
+        assert "resumable lease" in runs.STEP15 and "RDR text governs" in runs.STEP15
 
     def test_without_codex_every_check_skips_and_the_run_fails(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
         monkeypatch.setattr(cli, "locate_codex", lambda explicit: None)
         args = cli.parse_args(["--build", str(tmp_path), "--dry-run"])
         out, code = cli.run(args)
         assert code == 1 and out["summary"]["overall"] == "fail" and "every check skipped" in out["summary"]["why"]
-        assert {c["status"] for c in out["checks"]} == {"skip"}
-        assert {c["reason"] for c in out["checks"]} == {"codex binary not found"}
-        assert [c["id"] for c in out["checks"]] == [c["id"] for c in runs.CATALOG]
+        assert {c["status"] for c in out["checks"]} == {"skip"} and {c["reason"] for c in out["checks"]} == {"codex binary not found"}
+        assert [c["id"] for c in out["checks"]] == [c["id"] for c in catalog.CATALOG]
+        assert out["parameters"]["hook_timeout_declared_s"] == 3.0 and out["parameters"]["read_deadline_s"] == 1.5
+        assert out["auth_refreshed"] is False
 
     def test_main_writes_the_json_file_and_returns_the_exit_code(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
         monkeypatch.setattr(cli, "locate_codex", lambda explicit: None)
@@ -409,207 +456,37 @@ class TestReportShape:
         code = cli.main(["--build", str(tmp_path), "--json", str(target)])
         assert code == 1 and json.loads(target.read_text())["summary"]["overall"] == "fail"
 
+    def test_an_unexpected_exception_still_emits_json_and_fails(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+        def boom(args: object, **kw: object) -> None:
+            raise RuntimeError("the install blew up")
+        monkeypatch.setattr(cli, "run", boom)
+        target = tmp_path / "r.json"
+        assert cli.main(["--build", str(tmp_path), "--json", str(target)]) == 1
+        out = json.loads(target.read_text())
+        assert out["error"]["type"] == "RuntimeError" and out["summary"]["overall"] == "fail" and "install blew up" in out["summary"]["why"]
 
-# -- the lapsed lease (nexus-c6t9v.3.10) -----------------------------------------------------------------------------------
+    def test_a_home_error_exits_2_and_also_emits_json(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+        def refuse(args: object, **kw: object) -> None:
+            raise home.HomeError("under ~/.codex")
+        monkeypatch.setattr(cli, "run", refuse)
+        target = tmp_path / "r.json"
+        assert cli.main(["--build", str(tmp_path), "--json", str(target)]) == 2
+        assert json.loads(target.read_text())["error"]["type"] == "HomeError"
 
-LIFE = 10.0
-LOG_LAPSED = "event='identity_token_lapsed' level='warning' identity='i101'\n"
-LOG_RECOVERED = LOG_LAPSED + "event='identity_lapse_recovered' level='info' identity='i101'\n"
-OK_CALL = ToolCall(True, '{"tuple_id": "t-1", "from": "i101"}')
-TYPED_ERROR = ToolCall(False, '{"error": "No active MCP session identity. Check tuple_subscriptions"}')
+    def test_source_is_an_alias_of_build_and_engine_pid_is_gone(self, tmp_path: Path) -> None:
+        assert cli.parse_args(["--source", "x"]).build == Path("x") and cli.parse_args(["--build", "x"]).build == Path("x")
+        with pytest.raises(SystemExit):
+            cli.parse_args(["--build", "x", "--engine-pid", "1"])
 
+    def test_keep_help_says_the_copied_auth_stays_on_disk(self, capsys: pytest.CaptureFixture[str]) -> None:
+        with pytest.raises(SystemExit):
+            cli.parse_args(["--help"])
+        assert "auth.json stays on disk" in " ".join(capsys.readouterr().out.split())
 
-def _bound(engine: mcp.StubIdentityEngine, clock: FakeClock) -> None:
-    """What the server does on its thread's first call: look the session up, mint an identity, send under its token."""
-    assert engine.handle("GET", "/v1/identity/sessions/s", None)[0] == 404
-    code, view = engine.handle("POST", "/v1/identity", None, {"bind": {}})
-    assert code == 200
-    clock.step(0.5)
-    assert engine.handle("POST", "/v1/tuples/out", view["identity_token"], {})[0] == 200
-
-
-def _lapse(engine: mcp.StubIdentityEngine, clock: FakeClock) -> float:
-    """Let the first token expire (the engine's clock, no sleep); the instant of the call that follows."""
-    clock.step(LIFE + 0.6)
-    return clock()
-
-
-def _lapse_trace(*, recover: bool = True, down: bool = False, stale: bool = False, token_less: bool = False, mint: bool = False,
-           early: bool = False, log: str | None = None, baseline: ToolCall = OK_CALL, outcome: ToolCall | None = None,
-           ) -> tuple[bool, str]:
-    clock = FakeClock()
-    engine = mcp.StubIdentityEngine(life_s=LIFE, clock=clock)
-    _bound(engine, clock)
-    old = engine.issued[0].token
-    if early:
-        clock.step(0.1)
-    call_at = clock() if early else _lapse(engine, clock)
-    engine.down = down
-    if mint:
-        engine.handle("POST", "/v1/identity", None, {"bind": {}})
-    if recover and not down:
-        _, view = engine.handle("POST", "/v1/identity/i101/bind", None, {"event": "start"})
-        engine.handle("POST", "/v1/tuples/out", old if stale else None if token_less else view["identity_token"], {})
-    elif down:
-        if stale:
-            engine.handle("POST", "/v1/tuples/out", old, {})
-    return model.verify_lapse_trace(
-        engine.requests, engine.issued, call_at_s=call_at, baseline=baseline, engine_down=down,
-        outcome=outcome or (TYPED_ERROR if down else OK_CALL),
-        log=log if log is not None else (LOG_LAPSED if down else LOG_RECOVERED))
-
-
-class TestStubIdentityEngine:
-    def test_a_bind_answers_a_token_with_the_set_life_and_the_same_identity(self) -> None:
-        clock = FakeClock()
-        engine = mcp.StubIdentityEngine(life_s=7.0, clock=clock)
-        _, first = engine.handle("POST", "/v1/identity", None, {})
-        _, again = engine.handle("POST", "/v1/identity/i101/bind", None, {"event": "start"})
-        assert first["identity_token_expires_in_seconds"] == 7.0 and first["id"] == again["id"] == "i101"
-        assert first["identity_token"] != again["identity_token"] and first["generation"] == again["generation"] == 1
-
-    def test_the_engine_refuses_an_expired_token_once_the_clock_passes_its_life(self) -> None:
-        clock = FakeClock()
-        engine = mcp.StubIdentityEngine(life_s=LIFE, clock=clock)
-        token = engine.handle("POST", "/v1/identity", None, {})[1]["identity_token"]
-        clock.step(LIFE - 0.1)
-        assert engine.handle("POST", "/v1/tuples/out", token, {})[0] == 200
-        clock.step(0.1)
-        assert engine.handle("POST", "/v1/tuples/out", token, {}) == (401, {"error": "identity_token_expired"})
-
-    def test_an_unknown_token_is_refused_too(self) -> None:
-        engine = mcp.StubIdentityEngine(life_s=LIFE, clock=FakeClock())
-        assert engine.handle("POST", "/v1/tuples/out", "never-issued", {}) == (401, {"error": "identity_token_unknown"})
-
-    def test_down_answers_503_on_the_identity_and_tuple_routes_and_still_records_the_request(self) -> None:
-        engine = mcp.StubIdentityEngine(life_s=LIFE, clock=FakeClock())
-        engine.down = True
-        assert engine.handle("POST", "/v1/tuples/out", None, {})[0] == 503
-        assert engine.handle("GET", "/v1/vectors/stats", None)[0] == 404
-        assert [r.is_send for r in engine.requests] == [True, False]
-
-    def test_requests_carry_the_bind_event_and_the_token(self) -> None:
-        engine = mcp.StubIdentityEngine(life_s=LIFE, clock=FakeClock())
-        engine.handle("POST", "/v1/identity/i101/bind", None, {"event": "start"})
-        assert engine.requests[0].event == "start" and engine.requests[0].binds("i101") and not engine.requests[0].is_create
-
-    def test_over_a_socket_the_header_reaches_the_engine_and_the_answer_is_json(self) -> None:
-        with mcp.StubIdentityEngine(life_s=LIFE) as engine:
-            req = urllib.request.Request(f"http://127.0.0.1:{engine.port}/v1/identity", data=b'{"bind": {}}', method="POST")
-            with urllib.request.urlopen(req, timeout=5) as resp:
-                token = json.load(resp)["identity_token"]
-            send = urllib.request.Request(f"http://127.0.0.1:{engine.port}/v1/tuples/out", data=b"{}", method="POST",
-                                          headers={model.IDENTITY_TOKEN_HEADER: token})
-            with urllib.request.urlopen(send, timeout=5) as resp:
-                assert resp.status == 200
-        assert [r.token for r in engine.requests] == [None, token]
-
-
-class TestLapseTrace:
-    def test_a_server_that_takes_the_identity_up_again_passes(self) -> None:
-        ok, why = _lapse_trace()
-        assert ok, why
-        assert "i101 taken up again" in why
-
-    def test_a_send_on_the_lapsed_token_fails(self) -> None:
-        ok, why = _lapse_trace(stale=True)
-        assert not ok and "stale token" in why
-
-    def test_a_send_with_no_token_after_the_lapse_fails(self) -> None:
-        ok, why = _lapse_trace(token_less=True)
-        assert not ok and "no token" in why
-
-    def test_no_start_bind_fails(self) -> None:
-        ok, why = _lapse_trace(recover=False)
-        assert not ok and "did not take i101 up again" in why
-
-    def test_a_second_identity_after_the_lapse_fails(self) -> None:
-        ok, why = _lapse_trace(mint=True)
-        assert not ok and "second identity" in why
-
-    def test_a_call_before_the_lapse_proves_nothing_and_fails(self) -> None:
-        ok, why = _lapse_trace(early=True)
-        assert not ok and "nothing was lapsed" in why
-
-    def test_a_failed_baseline_fails(self) -> None:
-        ok, why = _lapse_trace(baseline=TYPED_ERROR)
-        assert not ok and "before the lapse failed" in why
-
-    def test_a_silent_lapse_fails(self) -> None:
-        ok, why = _lapse_trace(log="event='mcp_tool_call'\n")
-        assert not ok and model.LAPSED_EVENT in why
-
-    def test_a_recovery_missing_from_the_log_fails(self) -> None:
-        ok, why = _lapse_trace(log=LOG_LAPSED)
-        assert not ok and model.RECOVERED_EVENT in why
-
-    def test_a_failed_call_after_a_recovery_fails(self) -> None:
-        ok, why = _lapse_trace(outcome=TYPED_ERROR)
-        assert not ok and "the call failed" in why
-
-    def test_no_identity_ever_bound_fails(self) -> None:
-        ok, why = model.verify_lapse_trace([], [], call_at_s=20.0, baseline=OK_CALL, outcome=OK_CALL, engine_down=False, log="")
-        assert not ok and "no lease to lapse" in why
-
-    def test_a_request_with_a_token_the_engine_never_issued_fails(self) -> None:
-        clock = FakeClock()
-        engine = mcp.StubIdentityEngine(life_s=LIFE, clock=clock)
-        _bound(engine, clock)
-        call_at = _lapse(engine, clock)
-        engine.handle("POST", "/v1/tuples/out", "forged", {})
-        ok, why = model.verify_lapse_trace(engine.requests, engine.issued, call_at_s=call_at, baseline=OK_CALL,
-                                           outcome=OK_CALL, engine_down=False, log=LOG_RECOVERED)
-        assert not ok and "never issued" in why
-
-    def test_engine_down_and_failed_closed_passes(self) -> None:
-        ok, why = _lapse_trace(down=True, recover=False)
-        assert ok, why
-        assert "failed closed" in why
-
-    def test_engine_down_but_a_send_still_went_out_fails(self) -> None:
-        ok, why = _lapse_trace(down=True, recover=False, stale=True)
-        assert not ok and ("stale" in why or "acted without a live identity" in why)
-
-    def test_engine_down_and_the_call_succeeds_fails(self) -> None:
-        ok, why = _lapse_trace(down=True, recover=False, outcome=OK_CALL)
-        assert not ok and "succeeded without a live identity" in why
-
-    def test_engine_down_with_an_untyped_error_fails(self) -> None:
-        ok, why = _lapse_trace(down=True, recover=False, outcome=ToolCall(False, "boom"))
-        assert not ok and "typed identity error" in why
-
-
-class TestLapsedLeaseCheck:
-    def test_without_nx_mcp_codex_the_check_fails_instead_of_skipping(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-        ctx = _ctx(tmp_path)
-        monkeypatch.setattr(ctx.sb, "which", lambda name: None)
-        runs.check_lapsed_lease(ctx)
-        by_id = {r.id: r for r in ctx.results}
-        assert by_id["lapsed-lease"].status == Status.FAIL and "examined nothing" in by_id["lapsed-lease"].reason
-        assert by_id["lapsed-lease:engine-down"].status == Status.FAIL
-        assert by_id["lapsed-lease:turn"].status == Status.SKIP and runs.NO_AUTH in by_id["lapsed-lease:turn"].reason
-
-    def test_the_catalog_names_the_lapsed_lease_check_with_its_bead(self) -> None:
-        entry = next(c for c in runs.CATALOG if c["id"] == "lapsed-lease")
-        assert entry["bead"] == "nexus-c6t9v.3.10" and "stand-in engine" in entry["would_do"]
-
-    def test_the_lease_life_defaults_to_ten_seconds_and_the_cli_sets_it(self) -> None:
-        assert cli.parse_args(["--build", "x"]).lease_life == runs.LEASE_LIFE_S == 10.0
-        assert cli.parse_args(["--build", "x", "--lease-life", "7"]).lease_life == 7.0
-
-    @pytest.mark.slow
-    @pytest.mark.skipif(os.name == "nt", reason="uses the POSIX console script of the installed server")
-    def test_the_real_server_lapses_and_recovers_and_fails_closed(self, tmp_path: Path) -> None:
-        """The real ``nx-mcp-codex`` of this tree against the stand-in engine, in real time (about 8 s a run)."""
-        exe = Path(sys.executable).parent / "nx-mcp-codex"
-        assert exe.exists(), f"{exe} missing: the check would examine nothing (uv sync)"
-        ctx = _ctx(tmp_path, lease_life_s=7.0)
-        ctx.clock = time.monotonic  # type: ignore[assignment]
-        ctx.sleep = time.sleep
-        ctx.sb.bin_dirs.append(exe.parent)
-        for down in (False, True):
-            ok, why = runs.lapse_run(ctx, engine_down=down)
-            assert ok, why
+    def test_the_decided_defaults_are_the_recorded_values(self) -> None:
+        args = cli.parse_args(["--build", "x"])
+        assert (args.hook_timeout, args.read_deadline, args.breaker_failures, args.breaker_skip_s) == (3.0, 1.5, 3, 60.0)
+        assert model.DESIGN_BUDGET_S == 2.5 and args.lease_life == ctxm.LEASE_LIFE_S == 10.0
 
 
 @pytest.mark.skipif(os.name == "nt", reason="uses a POSIX shell script as the fake codex")
@@ -617,3 +494,21 @@ def test_locate_prefers_the_app_copy_over_a_codex_on_path(tmp_path: Path) -> Non
     app = tmp_path / "ChatGPT-codex"
     app.write_text("#!/bin/sh\n")
     assert home.locate_codex(None, path_env=os.environ.get("PATH", ""), app=app) == app
+
+
+class TestWriteConfig:
+    def test_top_level_keys_land_before_the_first_table_so_codex_sees_them(self, tmp_path: Path) -> None:
+        import tomllib  # noqa: PLC0415
+        sb = home.Sandbox(work=tmp_path / "work", codex=None)
+        (sb.codex_home / "config.toml").write_text('[plugins."a@b"]\nenabled = true\n')
+        sb.write_config('model = "m"\nmodel_provider = "fixture"\n[model_providers.fixture]\nname = "x"\n')
+        parsed = tomllib.loads((sb.codex_home / "config.toml").read_text())
+        assert parsed["model_provider"] == "fixture" and parsed["model"] == "m"  # top level, not inside plugins."a@b"
+        assert parsed["plugins"]["a@b"] == {"enabled": True} and parsed["model_providers"]["fixture"]["name"] == "x"
+
+    def test_a_config_that_does_not_parse_is_refused_and_leaves_the_file_alone(self, tmp_path: Path) -> None:
+        sb = home.Sandbox(work=tmp_path / "work", codex=None)
+        (sb.codex_home / "config.toml").write_text("a = 1\n")
+        with pytest.raises(Exception):  # noqa: B017,PT011
+            sb.write_config("[x\n")
+        assert (sb.codex_home / "config.toml").read_text() == "a = 1\n"

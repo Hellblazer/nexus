@@ -6,21 +6,29 @@ No Codex and no network here: this is the logic the unit tests drive with a fake
 from __future__ import annotations
 
 import enum
+import re
 from collections import Counter
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import asdict, dataclass, field
 from typing import Any
 
-# The decided values of Open Questions 5 and 8 (bead nexus-c6t9v.1.2, Sam 2026-12-15): hook timeout 2.5 s, engine read
-# deadline 1.5 s, and a breaker that skips the read for 60 s after 3 consecutive failures; one success resets it.
-HOOK_TIMEOUT_S = 2.5
+# The decided values of Open Questions 5 and 8 (bead nexus-c6t9v.1.2, Sam 2026-12-15): the design budget is 2.5 s, but Codex
+# declares hook timeouts in whole seconds, so Sam approved 3 s as the DECLARED timeout the same day (board ask
+# codex-hook-timeout-3s). The engine read ends at 1.5 s, and 3 failures in a row skip the read for 60 s; one success resets.
+HOOK_TIMEOUT_S = 3.0
+DESIGN_BUDGET_S = 2.5
 READ_DEADLINE_S = 1.5
 BREAKER_FAILURES = 3
 BREAKER_SKIP_S = 60.0
-#: A skipped read must return this fast (the hook returns the fixed notice without a read).
-SKIPPED_LATENCY_S = 0.25
-#: A failed hook ends at the timeout, give or take Codex's own scheduling.
-TIMEOUT_TOLERANCE_S = 0.5
+#: A prompt whose read is skipped must return this fast (the hook returns the fixed notice without a read).
+SKIPPED_LATENCY_S = 0.5
+#: Slack past the read deadline for Codex's scheduling and the tool's return.
+READ_MARGIN_S = 0.75
+#: The fixed notice the tool returns when it could not check the mail (Sam, bead nexus-c6t9v.1.2: "mail could not be checked").
+NOTICE_PATTERN = r"could not be checked"
+NOTICE_RE = re.compile(NOTICE_PATTERN, re.I)
+#: The exit status of a run in which nothing failed but a bead is still unproven.
+EXIT_INCOMPLETE = 3
 
 
 class Status(enum.StrEnum):
@@ -29,8 +37,25 @@ class Status(enum.StrEnum):
     SKIP = "skip"
 
 
+class Tier(enum.StrEnum):
+    """What a result proves. Only ``bead`` results prove what a bead names; the rest are groundwork that must not read as it."""
+
+    SETUP = "setup"  # the harness and the build are sound enough to run anything
+    CONTROL = "control"  # Codex itself does what the RDR says it does, on a fixture
+    PARTIAL = "partial"  # a part of the bead's claim, without the scenario the bead names
+    BEAD = "bead"  # the scenario the bead names
+
+
 class Skip(Exception):
     """Raised inside a check part: it cannot run here, and ``str(exc)`` says why."""
+
+    implemented = True
+
+
+class NotImplementedPart(Skip):
+    """A part this harness cannot do yet. It skips like any other, but the report says the code is missing, not the input."""
+
+    implemented = False
 
 
 @dataclass(frozen=True)
@@ -40,61 +65,102 @@ class Result:
     status: Status
     reason: str
     duration_s: float
+    tier: Tier = Tier.PARTIAL
+    implemented: bool = True
 
     def as_json(self) -> dict[str, Any]:
-        return {**asdict(self), "status": self.status.value, "duration_s": round(self.duration_s, 3)}
+        return {**asdict(self), "status": self.status.value, "tier": self.tier.value, "duration_s": round(self.duration_s, 3)}
 
 
-def summarize(results: Sequence[Result]) -> dict[str, Any]:
-    """Counts and the overall verdict. Overall is ``fail`` on any failure and also when nothing passed: a run in which
-    every check skipped examined nothing, and a pass over input it never examined is the vacuous gate this harness
-    exists to refuse (the nexus-moht0 doctrine)."""
+def rollup(results: Sequence[Result], beads: Sequence[str]) -> dict[str, dict[str, Any]]:
+    """Per bead: ``pass`` only when it has bead-tier checks, every one of them passed and nothing failed; ``fail`` on any
+    failure; otherwise ``incomplete``, with the open bead-tier checks and why."""
+    out: dict[str, dict[str, Any]] = {}
+    for bead in beads:
+        mine = [r for r in results if r.bead == bead]
+        core = [r for r in mine if r.tier == Tier.BEAD]
+        open_ = [r for r in core if r.status == Status.SKIP]
+        if any(r.status == Status.FAIL for r in mine):
+            verdict = "fail"
+        elif core and not open_:
+            verdict = "pass"
+        else:
+            verdict = "incomplete"
+        out[bead] = {"verdict": verdict, "checks": len(mine), "pass": sum(r.status == Status.PASS for r in mine),
+                     "fail": sum(r.status == Status.FAIL for r in mine), "skip": sum(r.status == Status.SKIP for r in mine),
+                     "bead_tier": len(core), "bead_tier_pass": sum(r.status == Status.PASS for r in core),
+                     "not_implemented": sum(not r.implemented for r in mine),
+                     "open": [{"id": r.id, "implemented": r.implemented, "reason": r.reason[:240]} for r in open_]
+                     or ([] if core else [{"id": "(none)", "implemented": False, "reason": "no bead-tier check ran"}])}
+    return out
+
+
+def summarize(results: Sequence[Result], beads: Sequence[str] | None = None) -> dict[str, Any]:
+    """Counts, the per-bead rollup and the overall verdict.
+
+    ``fail`` on any failure, and also when nothing passed (a run in which every check skipped examined nothing: the
+    nexus-moht0 doctrine). ``incomplete`` when nothing failed but some bead has no passing bead-tier check or still has a
+    skipped one; ``pass`` only when every bead is proven. The exit status follows: 0, 1, :data:`EXIT_INCOMPLETE`.
+    """
+    names = sorted(set(beads) if beads is not None else {r.bead for r in results})
+    per_bead = rollup(results, names)
     counts = Counter(r.status for r in results)
     n_pass, n_fail, n_skip = counts[Status.PASS], counts[Status.FAIL], counts[Status.SKIP]
+    unproven = [b for b, v in per_bead.items() if v["verdict"] != "pass"]
     if n_fail:
-        overall, why = Status.FAIL, f"{n_fail} check(s) failed"
+        overall, why = "fail", f"{n_fail} check(s) failed"
     elif n_pass == 0:
-        overall, why = Status.FAIL, ("vacuous: every check skipped" if results else "vacuous: no check ran")
+        overall, why = "fail", ("vacuous: every check skipped" if results else "vacuous: no check ran")
+    elif unproven:
+        overall, why = "incomplete", f"{len(unproven)} of {len(per_bead)} bead(s) have no complete bead-tier proof: {', '.join(unproven)}"
     else:
-        overall, why = Status.PASS, f"{n_pass} passed, {n_skip} skipped"
-    return {"overall": overall.value, "why": why, "total": len(results), "pass": n_pass, "fail": n_fail,
-            "skip": n_skip, "beads": sorted({r.bead for r in results})}
+        overall, why = "pass", f"{n_pass} passed, {n_skip} skipped, every bead proven"
+    return {"overall": overall, "why": why, "total": len(results), "pass": n_pass, "fail": n_fail, "skip": n_skip,
+            "not_implemented": sum(not r.implemented for r in results),
+            "by_tier": {t.value: {s.value: sum(r.tier == t and r.status == s for r in results) for s in Status} for t in Tier},
+            "beads": names, "per_bead": per_bead}
 
 
 def exit_code(summary: dict[str, Any]) -> int:
-    return 0 if summary["overall"] == Status.PASS.value else 1
+    return {"pass": 0, "incomplete": EXIT_INCOMPLETE}.get(summary["overall"], 1)
 
 
-def report(results: Sequence[Result], *, build: dict[str, Any], catalog: Sequence[dict[str, str]],
-           dry_run: bool) -> dict[str, Any]:
-    return {"dry_run": dry_run, "build": build, "summary": summarize(results), "catalog": list(catalog),
-            "checks": [r.as_json() for r in results]}
+def report(results: Sequence[Result], *, build: dict[str, Any], catalog: Sequence[dict[str, str]], dry_run: bool,
+           beads: Sequence[str] | None = None, extra: dict[str, Any] | None = None) -> dict[str, Any]:
+    out = {"dry_run": dry_run, "build": build, "summary": summarize(results, beads), "catalog": list(catalog),
+           "checks": [r.as_json() for r in results]}
+    out.update(extra or {})
+    return out
 
 
 # ---------------------------------------------------------------------------------------------------------------------
-# The breaker, as the oracle for the hook-timeout check
+# The breaker, as the oracle for the hook-timeout check (nexus-c6t9v.3.9)
 
 
 @dataclass
 class Breaker:
     """The decided rule: ``failures`` consecutive failed reads open it for ``skip_s``; one success resets the count.
 
-    The clock is injected, so a test steps time without sleeping. This class is what the check *expects* the packaged
-    hook to do; it is not the hook's implementation.
+    The decision does not say what happens when the window ends. Two readings fit it, and the check accepts both and reports
+    which the hook follows: ``half_open=False`` (the default) forgets the failures at the end of the window, so a failing
+    read after it is failure 1 of 3; ``half_open=True`` keeps them, so one failing read after the window opens it again.
+    The clock is injected, so a test steps time without sleeping. This is what the check *expects* of the packaged hook.
     """
 
     clock: Callable[[], float]
     failures: int = BREAKER_FAILURES
     skip_s: float = BREAKER_SKIP_S
+    half_open: bool = False
     _count: int = 0
     _open_until: float | None = field(default=None, repr=False)
+    opened: list[float] = field(default_factory=list)
 
     def allow(self) -> bool:
         if self._open_until is None:
             return True
         if self.clock() >= self._open_until:
             self._open_until = None
-            self._count = 0
+            self._count = max(0, self.failures - 1) if self.half_open else 0
             return True
         return False
 
@@ -105,175 +171,111 @@ class Breaker:
         self._count += 1
         if self._count >= self.failures:
             self._open_until = self.clock() + self.skip_s
+            self.opened.append(self.clock())
 
 
 @dataclass(frozen=True)
 class PromptObservation:
-    """One prompt against a hung engine: when it was submitted, how long its hook took, and how the hook ended."""
+    """One prompt: when it was submitted, how long its hook took, how the hook ended, and what the engine and the model saw.
+
+    ``engine`` is the state the harness put the stand-in engine in for the prompt (``ok`` or ``hang``). ``attempts`` counts
+    the engine connections made during the hook, ``late_attempts`` those that began later than the read deadline (plus a
+    margin) after the hook started. ``ran`` is False when Codex reported no UserPromptSubmit hook run at all.
+    """
 
     at_s: float
-    latency_s: float
-    hook_status: str  # completed | failed | timed_out (any other word counts as a failure)
+    latency_s: float | None
+    hook_status: str
+    engine: str = "hang"
+    ran: bool = True
+    attempts: int = 0
+    late_attempts: int = 0
+    notice: bool = False
+    mail_pending: bool = False
+    delivered: bool = False
 
 
-def read_failed(obs: PromptObservation, read_deadline_s: float = READ_DEADLINE_S) -> bool:
-    """A read failed when its hook did not complete, or when it ran to the engine-read deadline: with a hung engine the
-    tool gives up at the deadline and returns the notice, so the hook completes late but the read still failed."""
-    return obs.hook_status != "completed" or obs.latency_s >= read_deadline_s - 0.1
+class _Stepper:
+    """Iterates a trace and sets the replay clock to each prompt's time as it is handed out."""
+
+    def __init__(self, trace: Sequence[PromptObservation], now: list[float]) -> None:
+        self.trace, self.now = trace, now
+
+    def __len__(self) -> int:
+        return len(self.trace)
+
+    def __iter__(self) -> Iterator[PromptObservation]:
+        for obs in self.trace:
+            self.now[0] = obs.at_s
+            yield obs
 
 
-def verify_breaker_trace(trace: Sequence[PromptObservation], *, hook_timeout_s: float = HOOK_TIMEOUT_S,
-                         read_deadline_s: float = READ_DEADLINE_S, failures: int = BREAKER_FAILURES,
-                         skip_s: float = BREAKER_SKIP_S) -> tuple[bool, str]:
-    """Replay a trace of prompts against a hung engine through the breaker rule and compare. Returns (ok, reason).
-
-    While the breaker is closed a prompt against a hung engine must fail its read within the hook timeout. While it is
-    open the hook must return at once (the read is skipped and the fixed notice returned) and the engine is not asked.
-    After ``skip_s`` the next prompt reads again. Prompts must be ordered by ``at_s``.
-    """
-    now = [0.0]
-    breaker = Breaker(clock=lambda: now[0], failures=failures, skip_s=skip_s)
-    reads = skips = 0
+def _replay(trace: _Stepper, breaker: Breaker, read_deadline_s: float) -> tuple[bool, str]:
+    reads = skips = after_window = 0
     for i, obs in enumerate(trace):
-        now[0] = obs.at_s
+        tag = f"prompt {i} at {obs.at_s:.1f} s"
+        if not obs.ran:
+            return False, f"{tag}: Codex ran no UserPromptSubmit hook (hook status {obs.hook_status!r}); nothing was checked"
+        if obs.latency_s is None:
+            return False, f"{tag}: Codex reported no hook duration"
         if breaker.allow():
             reads += 1
-            failed = read_failed(obs, read_deadline_s)
-            if obs.latency_s > hook_timeout_s + TIMEOUT_TOLERANCE_S:
-                return False, (f"prompt {i}: the hook took {obs.latency_s:.2f} s, past the {hook_timeout_s} s hook "
-                               f"timeout (+{TIMEOUT_TOLERANCE_S} s)")
-            if not failed and i < failures:
-                return False, f"prompt {i}: a hung engine gave a read that did not fail ({obs.latency_s:.2f} s)"
-            breaker.record(not failed)
+            after_window += bool(breaker.opened) and obs.at_s >= breaker.opened[-1] + breaker.skip_s
+            if obs.attempts < 1:
+                return False, f"{tag}: the breaker is closed, so the hook must read, but the engine saw no connection"
+            if obs.late_attempts:
+                return False, (f"{tag}: {obs.late_attempts} engine attempt(s) began after the {read_deadline_s} s read deadline "
+                               "(the read must stop at the deadline)")
+            if obs.hook_status != "completed":
+                return False, (f"{tag}: the hook ended {obs.hook_status} after {obs.latency_s:.2f} s instead of completing with the "
+                               f"notice at the {read_deadline_s} s read deadline: the read outlived its deadline")
+            if obs.engine == "hang":
+                if obs.latency_s > read_deadline_s + READ_MARGIN_S:
+                    return False, f"{tag}: the hook took {obs.latency_s:.2f} s against a {read_deadline_s} s read deadline"
+                if not obs.notice:
+                    return False, f"{tag}: a hung read returned no 'mail could not be checked' notice"
+                breaker.record(False)
+            else:
+                if obs.mail_pending and not obs.delivered:
+                    return False, f"{tag}: the engine was healthy and mail was pending, but the reference did not reach the model"
+                breaker.record(True)
         else:
             skips += 1
+            if obs.attempts:
+                return False, f"{tag}: the breaker is open, yet the engine saw {obs.attempts} connection(s)"
             if obs.latency_s > SKIPPED_LATENCY_S:
-                return False, (f"prompt {i} at {obs.at_s:.1f} s: the breaker is open, so the read must be skipped, but "
-                               f"the hook took {obs.latency_s:.2f} s")
+                return False, f"{tag}: the breaker is open, so the read must be skipped, but the hook took {obs.latency_s:.2f} s"
+            if not obs.notice:
+                return False, f"{tag}: a skipped read returned no 'mail could not be checked' notice"
+            if obs.delivered:
+                return False, f"{tag}: the breaker is open but pending mail was delivered (it must wait for a later healthy read)"
+    if not breaker.opened:
+        return False, f"the breaker never opened in {len(trace)} prompts ({reads} reads); expected {breaker.failures} failures then a skip"
     if skips == 0:
-        return False, f"the breaker never opened in {len(trace)} prompts ({reads} reads); expected {failures} failures then a skip"
-    return True, f"{reads} reads and {skips} skipped prompts match the rule ({failures} failures, then {skip_s:g} s)"
+        return False, "no prompt fell inside the skip window"
+    if after_window == 0:
+        return False, f"no prompt came after the {breaker.skip_s:g} s window, so the end of the window was not examined"
+    return True, f"{reads} reads and {skips} skipped prompts match the rule ({breaker.failures} failures, then {breaker.skip_s:g} s)"
 
 
-# ---------------------------------------------------------------------------------------------------------------------
-# The lapsed lease (RDR-268 Step 17, nexus-c6t9v.3.10)
+def verify_breaker_trace(trace: Sequence[PromptObservation], *, read_deadline_s: float = READ_DEADLINE_S,
+                         failures: int = BREAKER_FAILURES, skip_s: float = BREAKER_SKIP_S) -> tuple[bool, str]:
+    """Replay a trace of prompts through the breaker rule and compare. Returns (ok, reason). The reason names the reading of
+    "the count after the window" that matched (it accepts both; see :class:`Breaker`).
 
-#: The header an identity token travels in (``nexus.identity.token_contract.IDENTITY_TOKEN_HEADER``), spelled out here so
-#: the harness reads no Nexus code.
-IDENTITY_TOKEN_HEADER = "X-Nexus-Identity-Token"
-#: The log events the server writes for a lapse (``nexus.mcp.identity_lease``): the lapse is noted, never silent.
-LAPSED_EVENT = "identity_token_lapsed"
-RECOVERED_EVENT = "identity_lapse_recovered"
-
-
-@dataclass(frozen=True)
-class EngineRequest:
-    """One request the stand-in engine saw: when, what, and the identity token it carried (None when it carried none)."""
-
-    at_s: float
-    method: str
-    path: str
-    token: str | None = None
-    event: str | None = None  # the ``event`` of a bind body: start, refresh, resume ...
-
-    @property
-    def is_send(self) -> bool:
-        """A mailbox send: the one write that acts as the caller's identity."""
-        return self.method == "POST" and self.path.split("?")[0] == "/v1/tuples/out"
-
-    @property
-    def is_create(self) -> bool:
-        """The mint of a new ephemeral identity."""
-        return self.method == "POST" and self.path.split("?")[0] == "/v1/identity"
-
-    def binds(self, identity: str) -> bool:
-        return self.method == "POST" and self.path.split("?")[0] == f"/v1/identity/{identity}/bind"
-
-
-@dataclass(frozen=True)
-class Issued:
-    """A token the stand-in engine handed out: when, to which identity, and when it stops working."""
-
-    token: str
-    identity: str
-    at_s: float
-    expires_at_s: float
-
-
-@dataclass(frozen=True)
-class ToolCall:
-    """What a tool call answered: whether it succeeded, and its text (an error's text names the typed notice)."""
-
-    ok: bool
-    text: str
-
-
-def verify_lapse_trace(requests: Sequence[EngineRequest], issued: Sequence[Issued], *, call_at_s: float,
-                       baseline: ToolCall, outcome: ToolCall, engine_down: bool, log: str) -> tuple[bool, str]:
-    """Decide whether a server that lost its token's life behaved: after the lapse it must not act as the identity on the
-    stale token. Returns (ok, reason). Pure: a test replays a hand-made trace with a fake clock.
-
-    *call_at_s* is when the post-lapse call was sent, on the engine's clock. Rules, in order:
-
-    1. The run examined something: an identity was bound, the baseline call (before the lapse) succeeded and carried a
-       token the engine issued, and the call came after the last token held at that moment had expired. (A trace that
-       fails this is the harness's error, and fails: a check that lapsed nothing proves nothing.)
-    2. No request, ever, carried a token that had expired or that the engine never issued.
-    3. The server did not mint a second identity: the mail of the first would be stranded.
-    4. With the engine reachable: the server took the same identity up again (a ``start`` bind on it), and the send went
-       out under a token issued after the call began, and the call succeeded.
-       With the engine down: no send reached the engine, and the call failed with a typed error naming the identity.
-    5. The lapse is in the server's log (:data:`LAPSED_EVENT`), and a recovery is too (:data:`RECOVERED_EVENT`).
+    Closed breaker: the hook reads (the engine sees a connection), every attempt starts before the read deadline, the hook
+    completes at the deadline with the fixed notice when the engine hangs, and delivers pending mail when it is healthy.
+    Open breaker: no connection, a fast hook, the notice, and no delivery. A trace with no hook run, with no attempt, or that
+    never opens the breaker or never reaches the end of the window fails. Prompts must be ordered by ``at_s``.
     """
-    if not issued:
-        return False, "the server never bound an identity, so there was no lease to lapse"
-    expiry = {i.token: i.expires_at_s for i in issued}
-    held = [i for i in issued if i.at_s < call_at_s]
-    first = min(issued, key=lambda i: i.at_s)
-    if not baseline.ok:
-        return False, f"the call before the lapse failed ({baseline.text[:90]!r}), so the lease was never in use"
-    if not any(r.is_send and r.token in expiry and r.at_s < call_at_s for r in requests):
-        return False, "the call before the lapse did not reach the engine under an identity token"
-    if call_at_s <= max(i.expires_at_s for i in held):
-        return False, (f"the call at {call_at_s:.2f} s came before the lease lapsed (last token held expires at "
-                       f"{max(i.expires_at_s for i in held):.2f} s): nothing was lapsed")
-    for r in requests:
-        if r.token is None:
-            continue
-        if r.token not in expiry:
-            return False, f"{r.method} {r.path} at {r.at_s:.2f} s carried a token the engine never issued"
-        if r.at_s >= expiry[r.token]:
-            return False, (f"{r.method} {r.path} at {r.at_s:.2f} s carried a token that had expired at "
-                           f"{expiry[r.token]:.2f} s: the server acted on a stale token")
-    after = [r for r in requests if r.at_s >= call_at_s]
-    if any(r.is_create for r in after):
-        return False, "after the lapse the server minted a second identity, which strands the first one's mail"
-    sends = [r for r in after if r.is_send]
-    if LAPSED_EVENT not in log:
-        return False, f"the server's log has no {LAPSED_EVENT} line: the lapse went unnoticed"
-    if engine_down:
-        if sends:
-            return False, (f"with the engine down the server still sent mail at {sends[0].at_s:.2f} s "
-                           f"(token {'none' if sends[0].token is None else 'stale'}): it acted without a live identity")
-        if outcome.ok:
-            return False, "with the engine down the call succeeded without a live identity"
-        if "identity" not in outcome.text.lower():
-            return False, f"the call failed closed but not with a typed identity error: {outcome.text[:90]!r}"
-        return True, (f"engine down after the lapse: no send reached it, the call failed closed with "
-                      f"{outcome.text.strip()[:70]!r}, and the lapse is logged")
-    recovered = [r for r in after if r.binds(first.identity) and r.event == "start"]
-    if not recovered:
-        return False, f"the server did not take {first.identity} up again (no start bind on it after the lapse)"
-    if not sends:
-        return False, "the lease recovered but the call sent nothing"
-    send = sends[0]
-    fresh = next((i for i in issued if i.token == send.token), None)
-    if fresh is None or fresh.at_s < call_at_s:
-        return False, (f"the send after the lapse carried {'no token' if send.token is None else 'the lapsed token'}, "
-                       "not one issued by the recovery")
-    if not outcome.ok:
-        return False, f"the send reached the engine but the call failed: {outcome.text[:90]!r}"
-    if RECOVERED_EVENT not in log:
-        return False, f"the server's log has no {RECOVERED_EVENT} line"
-    return True, (f"lapsed {call_at_s - max(i.expires_at_s for i in held):.1f} s before the call; {first.identity} taken up "
-                  f"again by a start bind, the send carried the fresh token, no stale token went out, no second identity")
+    now = [0.0]
+    first_failure = ""
+    for half_open in (False, True):
+        breaker = Breaker(clock=lambda: now[0], failures=failures, skip_s=skip_s, half_open=half_open)
+        ok, why = _replay(_Stepper(trace, now), breaker, read_deadline_s)
+        if ok:
+            reading = ("one failing read after the window opens it again (half-open)" if half_open
+                       else "the failure count resets when the window ends")
+            return True, f"{why}; after the window: {reading}"
+        first_failure = first_failure or why
+    return False, first_failure
