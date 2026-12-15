@@ -19,28 +19,28 @@ related_issues: [RDR-226, RDR-227]
 > simplistic.
 
 Code citations are to the engine branch `feature/search-timeout-503-engine` at `1382ff040f`, which
-carries the typed 503 this RDR builds on and is not yet on `develop`. `R` is
+carries the typed 503 (an HTTP 503 response with a named error reason) this RDR builds on and is not yet on `develop`. `R` is
 `service/src/main/java/dev/nexus/service/vectors/PgVectorRepository.java`, `S` is
 `service/src/main/java/dev/nexus/service/db/PgSession.java`.
 
 ## Problem Statement
 
-Terms. A **leaf** is the partition of the chunks table holding one embedding model's rows for one
+Labels: A1 to A7 are assumptions, D1 to D4 are design decisions and the pass bar, and Gap 1 to Gap 4 name the problems. Terms. A **leaf** is the partition of the chunks table holding one embedding model's rows for one
 tenant (RDR-225). Every `code__*` collection of tenant `nexus` lives in one leaf, under one shared
 HNSW index (a graph index for approximate nearest-neighbour search). A **PCI** (per-collection
 index) is a partial HNSW index over one collection, built for a collection of at least 20,000 rows
-(RDR-227; `S:872`; at most 16 per leaf, `S:882`). The **router** chooses, per statement, between an
-exact scan (read every selected row, sort by distance) and an HNSW walk: it counts the selected rows
+(RDR-227; `S:872`; at most 16 per leaf, `S:882`). The **router** chooses, per statement (one SQL query), between an
+exact scan (read every selected row, sort by distance) and an HNSW walk (a search that follows links between graph nodes): it counts the selected rows
 up to T + 1, with T = 20,000 (`S:824`), and walks when the count exceeds T (`R:1788-1800`).
 `/v1/vectors/search` is the batched route the client uses by default: one request names several
-collections of one model and gets the nearest `n_results` rows across all of them.
+collections of one model and gets the nearest `n_results` rows (the number of rows the caller asks for) across all of them.
 
 ### Enumerated gaps to close
 
 #### Gap 1: A multi-collection search over a large leaf times out walking the shared index
 
-On 2026-12-14 production `/v1/vectors/search` hit the 30 s statement timeout (`S:204`) 29 times in
-24 hours: 23 answered 500, and 6 more ran out the clock after the client had gone (T2
+On 2026-12-14 production `/v1/vectors/search` hit the 30 s statement timeout (the limit on one SQL query, `S:204`) 29 times in
+24 hours: 23 answered 500, and 6 more ran out the clock after the client had gone (T2, the persistent memory store,
 `conexus/prod-log-read-engine-5xx-classification-2026-12-15`, entry 58117). Of the 23, 22 were tenant
 `nexus` and one was tenant `gate-xr789`; all were `code__*__voyage-code-3` searches over 5 to 21
 collections, in bursts of 2 to 6 a minute. 20 were route `hnsw@600` with `probed_rows=20001` (the
@@ -52,18 +52,18 @@ the rest recur on ordinary hours; T2 58117 calls this "a pre-existing slow-HNSW 
 Mechanism, from code and from the capped measurements. `searchWithTokensUnlabelled` (`R:1593-1666`)
 runs ONE statement with `collection_id = ANY(ids)`. A PCI is used only when a statement names exactly
 one collection (`R:1745-1749`), so a multi-collection statement over more than T rows walks the shared
-leaf index at `ef_search` 600 (`S:116`) under `hnsw.iterative_scan = relaxed_order`, which keeps walking
-until enough rows pass the collection filter, up to `hnsw.max_scan_tuples` 200,000 visited tuples
+leaf index at `ef_search` 600 (`S:116`; the size of the candidate list the search keeps) under `hnsw.iterative_scan = relaxed_order` (pgvector's setting to keep scanning until enough rows pass the filter), and it keeps walking
+until enough rows pass the collection filter, up to `hnsw.max_scan_tuples` 200,000 visited tuples (a tuple is one stored row version)
 (`S:142`). The code leaf holds 419,521 rows and its index is 3.44 GB (prod sizing CSVs of 2026-11-20,
 `nexus-wt/wren-p32/scripts/bench/rdr229_p32/prod_sizes/sizing_02_leaf_rows.csv`,
-`sizing_05_hnsw.csv`). The cloud database has 4 GB of `shared_buffers`, 10.8 GB of indexes and gp3
-storage at 3,000 IOPS (T1 `ba18218c`). The indexes do not fit in memory, so cold walks recur without
+`sizing_05_hnsw.csv`). The cloud database has 4 GB of `shared_buffers` (PostgreSQL's in-memory page cache), 10.8 GB of indexes and gp3
+storage (AWS's SSD volume type) at 3,000 IOPS (I/O operations per second, the device's read budget; T1, the session scratch store, `ba18218c`). The indexes do not fit in memory, so cold walks (walks over pages not in memory) recur without
 a restart.
 
 The timeout is a shared-budget effect. Concurrent cold walks share the disk's read budget, so one
-call does not have to read 90,000 pages to time out. A cold call on fixture 2 reads 16,000 to 37,000
+call does not have to read 90,000 pages to time out. A cold call on fixture 2 (a test store built to production's shape) reads 16,000 to 37,000
 pages (Validation). Research-11 E8 records the rule the measurements follow: the wall time of a burst is
-about K times one walk's device operations, divided by 3,000 read IOPS. At K=4 and K=6 the capped
+about K (the number of concurrent searches) times one walk's device operations, divided by 3,000 read IOPS. At K=4 and K=6 the capped
 fixture 2 timed out (112 timeouts in 300 cold calls; A7), so the timeout comes from the burst sharing
 one budget. A1 records this as verified for fixture 2.
 
@@ -82,7 +82,7 @@ The code leaf has five PCIs (`code__1-87` 110,847 rows, `code__1-1` 100,154, `co
 other collections ignores them (`R:1745-1749`) and walks the 3.44 GB shared index instead. The round-1
 critique counts 7 canary indexes on the leaf against these 5; that count was not re-read here.
 
-#### Gap 3: The only per-collection path is slower warm and needs a client opt-in
+#### Gap 3: The only per-collection path is slower warm (pages already in memory) and needs a client opt-in
 
 `/v1/vectors/search-per-collection` runs one arm per collection (`R:3173`, worker loop
 `R:3357-3420`). The client takes it only when `NX_SEARCH_PER_COLLECTION` is set
@@ -93,7 +93,7 @@ client release; released clients send batched `/search`.
 
 #### Gap 4: Recall is poor for queries from outside the group
 
-Today's walk returns recall@10 of 0.375 to 0.596 for queries from outside the group on fixture 2 (the
+Today's walk returns recall@10 (the share of the true 10 nearest rows that the search returns) of 0.375 to 0.596 for queries from outside the group on fixture 2 (the
 table in Validation), against 0.79 to 0.88 for queries inside it. The walk stops at its page limit
 or its 200,000-tuple cap before it finds the true neighbours; that mechanism is this RDR's reading
 and was not re-verified in this round. The partition measured 0.94 to 0.99 (research-7 and
@@ -102,7 +102,7 @@ criteria in Validation check this gap, not the timeout.
 
 ## Relationship to Prior RDRs
 
-Searched `docs/rdr/` and T3 for "per-collection", "one statement per leaf", "router threshold" and
+Searched `docs/rdr/` and T3 (the permanent knowledge store) for "per-collection", "one statement per leaf", "router threshold" and
 "fan-out".
 
 | Prior RDR | Relationship | What it means for this one |
@@ -122,20 +122,20 @@ one was a statement timeout on a multi-collection code search. The read-only ana
 
 ### Technical Environment
 
-Java engine, PG17 with pgvector, jOOQ. The fan-out machinery reused here: a cross-request arm gate
-(a semaphore of `pool/2` permits, never above `pool - 2`; `R:2700-2711`, used at `R:3351`),
-per-request parallelism `pool/2` (`R:2682-2684`), a 20 s fan-out wall budget (`R:2242`), a 256
+Java engine, PG17 (PostgreSQL 17) with pgvector (its vector-search extension), jOOQ (a Java library for writing SQL in code). The fan-out machinery (the code that runs one request's arms in parallel) reused here: a cross-request arm gate
+(a semaphore, a counter of permits each held by one running arm, of `pool/2` permits, never above `pool - 2`, where `pool` is the database connection pool; `R:2700-2711`, used at `R:3351`),
+per-request parallelism `pool/2` (`R:2682-2684`), a 20 s fan-out wall budget (the wall-clock limit for all arms of one request; `R:2242`), a 256
 collection cap (`R:2220`), per-arm bounds `min(search bound, fan-out remaining, request remaining)`
 (`runArm`, `R:3725-3748`), and a deterministic merge by (distance, id, collection) (`MERGE_ORDER`,
 `R:2377-2381`). The default database connection pool is 10 (`NX_POOL_SIZE`, `Main.java:144`;
 `TenantScope.java:103`), so 5 arm permits by default; `NX_SEARCH_FANOUT_ARM_PERMITS` overrides the
-count, and the cloud sets it from SSM (conexus `render-engine-runtime-knobs-block.sh:41`). The
+count, and the cloud sets it from SSM (AWS Systems Manager's parameter store; conexus `render-engine-runtime-knobs-block.sh:41`). The
 cloud values of both were read on 2026-12-15 (A6): both are the defaults, which gives 5 permits.
 
-Admission. Every statement, an arm's included, enters `TenantScope.withTenant`, whose admission
+Admission. Every statement, an arm's included, enters `TenantScope.withTenant` (the engine's entry point for one database statement), whose admission
 semaphore allows `2 x pool` callers at once per DataSource (`TenantScope.java:80-100, 137`), and
 then takes a pooled connection. The arm gate is a separate semaphore taken before `withTenant`
-(`TenantScope.java:164-185`). Parked tuple waits have their own gate: the engine-wide park cap
+(`TenantScope.java:164-185`). Parked tuple waits (a wait for a tuple from the tuple space, held without a database connection) have their own gate: the engine-wide park cap
 (`TupleWaitRegistry.java:141, 761`; `max_global`, seeded 64 in the cloud). A parked wait holds a
 park slot and no connection, but its re-query, once a second and on every signal, for each subspace
 in the wait, runs through the same `withTenant` admission and pool (`TupleRepository.java:1339`).
@@ -179,8 +179,8 @@ critique), 29624 (latency root cause 2026-10-08); the prod sizing CSVs; RDR-226 
   — **Status**: Verified (spike): fixture 2 reads 16,000 to 37,000 pages a cold call and times out at 3,000 read IOPS under K = 4 to 6 — **Method**: Spike (Phase 1 before run)
 - [ ] **A2** A PCI arm on a 28k-45k-row collection finishes cold far inside its bound (RDR-227
   measured a first touch of 86-189 ms with the OS cache intact; from disk is unmeasured).
-  — **Status**: Verified (spike, fixture 2 at 3,000 read IOPS). research-11 E6: G-small, 6 indexes,
-  0 of 55 cold calls failed, 0.5 pages per row. research-11 E8: G-mid and G-21, 0 failures in every
+  — **Status**: Verified (spike, fixture 2 at 3,000 read IOPS). research-11 E6: G-small (a 6-collection group, fixture 2), 6 indexes,
+  0 of 55 cold calls failed, 0.5 pages per row. research-11 E8: G-mid and G-21 (fixture 2's 15- and 21-collection groups), 0 failures in every
   variant, wall 15.5-23.6 s at K=6 — **Method**: Spike
 - [ ] **A3** A scan of at most T rows finishes inside its bound under a cold burst. 3 of the 23
   production timeouts were exact, cause unknown. The design no longer uses exact bins (Alternative 3).
@@ -204,9 +204,9 @@ critique), 29624 (latency root cause 2026-10-08); the prod sizing CSVs; RDR-226 
   12, a cloud setting change that waits for Sam's separate go. The running container's environment
   was not read.
   — **Status**: Verified by source search and a read-only SSM read; the running container's environment is unread — **Method**: Source Search and SSM read (2026-12-15)
-- [ ] **A7** The chas harness at production row counts reproduces the timeout cold.
+- [ ] **A7** The chas (the shared lab test host) harness at production row counts reproduces the timeout cold.
   — **Status**: Verified for fixture 2 at 3,000 read IOPS (112 timeouts in 300 cold calls); false for fixture 1
-  — **Method**: Spike (non-vacuity check in Validation)
+  — **Method**: Spike (non-vacuity, a check that the harness can show the failure at all; in Validation)
 
 ## Proposed Solution
 
@@ -217,11 +217,11 @@ on, count over T), the engine splits the selection into **arms** (one statement 
 on the fan-out machinery) instead of running the one walking statement. Every collection of a leaf
 gets a PCI (the build threshold drops from 20,000 rows to 0), so each arm walks its own index:
 
-1. Each collection with a valid PCI is its own arm and walks its own index. A PCI the recall canary
+1. Each collection with a valid PCI is its own arm and walks its own index. A PCI the recall canary (a check of each index's recall against exact answers)
    holds red is still valid and is used, as the one-collection path uses it today (the search path
    never reads `red_unfixed`, `PgVectorRepository.java:1736-1744`); its arm inherits that index's
-   lower recall. Production holds `code__1-87` (min recall 0.825) and `code__1-20` red at m=16,
-   ef_construction=64 (T2 `conexus/recall-canary-held-red-indexes-2026-12-15`). The rebuild that
+   lower recall. Production holds `code__1-87` (min recall 0.825) and `code__1-20` red (the canary's failing state) at m=16 (graph links per node),
+   ef_construction=64 (the build-time search width; T2 `conexus/recall-canary-held-red-indexes-2026-12-15`). The rebuild that
    would fix them is a separate engine defect, outside this RDR.
 2. Each collection without a valid PCI is its own arm and walks the shared index filtered to it at
    `ef_search` 1000 (today's rule, `R:1749`). Once every collection has an index this case should
@@ -268,7 +268,7 @@ two typed 503s, because the client treats them differently.
   as other requests finish. The client must learn to retry it, which is a client change.
 
 Any other failure answers the error the single statement would have raised. The new reason and the
-`route` value are not additive on the wire, so they need their own entry beside `fb4297acd8` in
+`route` value are not additive on the wire (an old client cannot take them unchanged), so they need their own entry beside `fb4297acd8` in
 `docs/wire-contract-pending.md` (engine branch). The engine tag carrying this RDR waits on the client
 release that reads the new reason. The earlier draft said released clients resend any 503. The client
 source quoted above says it does not resend `search_statement_timeout`; how released clients handle
@@ -316,9 +316,9 @@ route does, and needs no client release for the success path (Gap 3). Small sele
 statement RDR-226 could not beat.
 
 The measured warm cost chose the index-everything form (research-7, research-8). On the 15-collection
-group G-mid, with every collection indexed and 10 arm permits, warm p50 was 162 ms at K=4 and 234 ms at
+group G-mid (fixture 2's 15-collection group), with every collection indexed and 10 arm permits, warm p50 was 162 ms at K=4 and 234 ms at
 K=6, against 156 ms and 124 ms for the single walk (1.04x and 1.9x). Exact bins on G-mid ran 3.9x to 7.4x
-the walk at K=4 and K=6 (research-7). On G-21, with every collection indexed and 10 permits, warm p50
+the walk at K=4 and K=6 (research-7). On G-21 (fixture 2's 21-collection group with two PCIs), with every collection indexed and 10 permits, warm p50
 was 239 ms at K=4 and 321 ms at K=6, against 272 and 236 ms for the walk (0.9x and 1.4x; +85 ms at
 K=6), and recall@10 was 0.940 (research-13).
 
@@ -410,7 +410,7 @@ rejected it (option b, "walk first, partition as fallback; keeps warm recall at 
   ran with no parked-wait load; fixture 1 ran with about 40 parked waits and its figures moved under 10%. **Mitigation**: the pass bar measures K up to 6 cold; arm counts are bounded and
   logged.
 - **Risk**: Pages differ from today's (per-collection walks against one filtered walk).
-  **Mitigation**: recall@10 against brute-force exact must not drop. The 2026-11-10 row-count gap
+  **Mitigation**: recall@10 against brute-force exact (the true nearest rows, found by scanning every row) must not drop. The 2026-11-10 row-count gap
   does not arise, since every arm asks `n_results`.
 - **Risk**: Index build time and storage. research-8 measured 8,195 bytes a row and 41-44 s of serial
   build for 34 non-PCI collections (105,747 rows) under the 3,000 IOPS cap. **Mitigation**: the build
@@ -546,7 +546,7 @@ Bursts of K = 1, 2, 4, 6 parallel batched `/search` requests over the group, at 
 per K. Record p50, p95 and max wall, status, typed 503s, route, per-arm phases, `park_stats`, and
 blocks read projected to 3,000 IOPS.
 
-Pass requires all of:
+Pass requires all of (the criteria, numbered 1 to 4):
 
 1. Zero failed requests at K <= 6 cold: no `search_statement_timeout` and no `search_fanout_exhausted`
    503.
@@ -641,7 +641,7 @@ That branch is not pushed: its size files carry production collection names.
 
 Warm baseline for criterion 2 (fixture 2). The single walk, against which warm p50 is read: G-mid 212,
 156 and 124 ms at K = 1, 4 and 6; G-21 172, 272 and 236 ms; G-small 85 to 151 ms across K (research-8
-and research-7). The research-8 runs shared chas with CI (research-11 E7), so this baseline carries
+and research-7). The research-8 runs shared chas with CI (the continuous-integration test runs; research-11 E7), so this baseline carries
 that load. The partitioned figures are in research-11 E6 and E7, and the G-mid and G-21 figures at
 10 permits, with p95 and permit waits, are in research-13.
 
@@ -686,7 +686,7 @@ The D4 measurement is Phase 1 Steps 1 and 4, in scope and blocking.
 
 ### Cross-Cutting Concerns
 
-- **Versioning**: the search-503 not-additive ledger entry.
+- **Versioning**: the search-503 not-additive ledger entry (the list of wire changes that old clients cannot take unchanged).
 - **Build tool compatibility**: N/A
 - **Licensing**: N/A
 - **Deployment model**: engine only; same code locally and in the cloud.
