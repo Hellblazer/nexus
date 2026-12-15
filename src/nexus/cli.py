@@ -77,6 +77,7 @@ from nexus.commands.taxonomy_cmd import taxonomy
 from nexus.commands.tenant_cmd import tenant
 from nexus.commands.tuple_cmd import tuple_group
 from nexus.commands.ci_cmd import ci_group
+from nexus.commands.codex_cmd import codex_group
 from nexus.commands.tier_status import tier_status_cmd
 from nexus.commands.agents_cmd import agents_group
 from nexus.commands.answer_runs import answer_runs_cmd
@@ -368,6 +369,7 @@ main.add_command(backup)
 main.add_command(brief_cmd, name="brief")
 main.add_command(catalog)
 main.add_command(ci_group, name="ci")
+main.add_command(codex_group, name="codex")
 main.add_command(collection)
 main.add_command(command_context, name="command-context")
 main.add_command(console)

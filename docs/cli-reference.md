@@ -3247,6 +3247,22 @@ nx ci record-push [--base <repo>-<branch> | --remote origin --branch <branch>] -
 
 Writes the push record of a push that landed (RDR-252): one tuple on `board/ci/<base>--push`, key `topic=<base>--push`, nonce `push-<to-sha>`, dims `from=<your identity id, or unknown>`, `kind=push`, `sha=<to-sha>`, body `{"base": <from-sha>, "n": <count>, "proofs": {<leg>: {"tree", "at", "s", "host"}}, "skips": {<check>: <reason>}, "red_fix": <reason>}` (`n`, `proofs`, `skips` and `red_fix` only when given; `--proof-info LEG=TREE12,STARTED,SECONDS,HOST` is repeatable and names the heavy-leg proof (`--proof` of the push script) the push relied on: tree prefix, start (UTC ISO), seconds, host (cut to 40 characters); a malformed value exits 2; `--skip CHECK=REASON` is repeatable and names a push-time check of `scripts/git-push-develop.sh` the push overrode, nexus-igea9: a lower-case check name and a non-blank reason, else exit 2; the skips are fitted first, each reason cut and a name never, within about 400 bytes; the reason is cleaned to one line, control characters and newlines becoming spaces, and cut so the whole UTF-8 body fits the template's 1024 bytes, at most 500 characters). The owner stamper links `base` to the tip to order the branch's tips and maps the record's sender-session stamp to the pusher; it never reads `from`. A failed stamped write is retried once as a minimal record (base, tip, from; the same nonce) written without the T1 session header, so the chain keeps its link. Only that header is dropped: a process that holds an RDR-253 identity token still has the record stamped by it (the status line says `still stamped by the identity token`), and one that holds none writes it unstamped (`no identity token stamps it ... no pusher`). One status line on standard output: `PUSH_RECORD_OK ... stamped`, `PUSH_RECORD_UNSTAMPED` (written with no session token or identity token to stamp it, or resent without the token or tokens the engine rejected, a 401 resend of the session header or of the identity token, with none left: the chain keeps its link but the push names no pusher), `PUSH_RECORD_FALLBACK` or `PUSH_RECORD_FAILED`. The exit code is 0 whatever it says, because the push has landed and the record never fails it; only a base that cannot be derived (see `nx ci check-hold`) is refused, with exit 2.
 
+## nx codex
+
+Setup for the Codex CLI and app.
+
+### nx codex install-servers
+
+```
+nx codex install-servers [--home DIR] [--dry-run] [--remove]
+```
+
+Writes the Nexus MCP servers into Codex's user config, `$CODEX_HOME/config.toml` (default `~/.codex`; `--home` names another). Codex hides an agent plugin's MCP tools beyond a shared budget (8,000 bytes a tool spec, 64,000 bytes for all plugin servers) and times a tool call out at 300 s, and a plugin's `mcp.json` cannot change either. A `[mcp_servers.<name>]` table of the same name in `config.toml` replaces the plugin's server and has neither limit, so this command writes `nexus` (the `nx-mcp-codex` entry point, `NX_MCP_HOST=codex`, `tool_timeout_sec = 600`), `nexus-catalog` (`nx-mcp-catalog`, `NX_MCP_HOST=codex`), `sequential-thinking` (the conexus plugin's cached script, started with the absolute `uv`) and, when the sn plugin is enabled, `serena` (the sn plugin's cached arguments, started with the absolute `uvx`). Paths are absolute, so the servers start without a `PATH`.
+
+Everything is written between two marker lines (`# >>> conexus: Codex MCP servers ... >>>` and `# <<< conexus: Codex MCP servers <<<`). The rest of the file is never rewritten. The file is copied to `config.toml.nexus-backup-<UTC time>` before a write and parsed with `tomllib` after it; a failed check restores the copy. A file that does not parse, a damaged marker pair, or a missing `nx-mcp-codex` on `PATH` is refused with nothing written. A server the user already defines outside the block (`[mcp_servers.nexus]`, for instance) is left alone and named in a note, and `sequential-thinking` or `serena` is skipped with a note when `uv`, `uvx` or the plugin's cached copy is missing. A second run with nothing changed writes nothing and makes no backup. `--dry-run` reports and writes nothing; `--remove` takes the block out and leaves the rest of the file.
+
+`nx upgrade` refreshes the block when it exists (the paths change when the tool is reinstalled); it never creates one. Start a new Codex session after a change.
+
 ## nx collection
 
 Manage T3 collections (local or cloud).

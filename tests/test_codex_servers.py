@@ -1,0 +1,233 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: plugin
+# guards: nexus-hxa24; src/nexus/codex_servers.py, nx codex install-servers
+"""Setup writes the user-level Codex servers (RDR-268, review C1 and S6).
+
+Codex gives agent-plugin servers a shared budget and a 300 s tool timeout; a ``[mcp_servers.<name>]`` table of the same
+name in ``$CODEX_HOME/config.toml`` replaces the plugin's server and has neither limit. Every test writes into a
+temporary ``CODEX_HOME``; the operator's ``~/.codex`` is never read or written.
+"""
+from __future__ import annotations
+
+import json
+import os
+import tomllib
+from pathlib import Path
+
+import pytest
+from click.testing import CliRunner
+
+from nexus import codex_servers as servers
+from nexus.cli import main
+
+BIN = {"nx-mcp-codex": "/opt/nx/bin/nx-mcp-codex", "nx-mcp-catalog": "/opt/nx/bin/nx-mcp-catalog",
+       "uv": "/opt/uv/bin/uv", "uvx": "/opt/uv/bin/uvx"}
+SERENA_ARGS = ["--from", "git+https://example.org/serena@abc123", "serena", "start-mcp-server", "--context", "codex"]
+
+
+def which(name: str) -> str | None:
+    return BIN.get(name)
+
+
+def make_home(tmp_path: Path, config: str = "", *, plugins: tuple[str, ...] = ("conexus", "sn"), name: str = "codex-home") -> Path:
+    """A CODEX_HOME whose plugin cache holds the rendered plugins, as `codex plugin add` leaves it."""
+    home = tmp_path / name
+    home.mkdir()
+    for plugin in plugins:
+        root = home / "plugins/cache/nexus-plugins" / plugin / "8.8.0"
+        (root / "mcp").mkdir(parents=True)
+        if plugin == "conexus":
+            (root / "mcp/sequential_thinking.py").write_text("# stub\n")
+        if plugin == "sn":
+            (root / "mcp.json").write_text(json.dumps({"mcpServers": {
+                "serena": {"type": "stdio", "command": "uvx", "args": SERENA_ARGS},
+                "context7": {"type": "streamable-http", "url": "https://mcp.context7.com/mcp"}}}))
+    enabled = "".join(f'[plugins."{p}@nexus-plugins"]\nenabled = true\n' for p in plugins)
+    (home / "config.toml").write_text(config + ("\n" if config and not config.endswith("\n") else "") + enabled)
+    return home
+
+
+def parsed(home: Path) -> dict:
+    return tomllib.loads((home / "config.toml").read_text(encoding="utf-8"))
+
+
+def sync(home: Path, **kw):
+    return servers.sync_servers(home, which=which, **kw)
+
+
+def test_the_block_names_the_plugin_servers_and_points_at_absolute_entry_points(tmp_path: Path) -> None:
+    home = make_home(tmp_path)
+    result = sync(home)
+    assert result.status == "written" and result.path == home / "config.toml"
+    table = parsed(home)["mcp_servers"]
+    assert set(table) == {"nexus", "nexus-catalog", "sequential-thinking", "serena"}
+    assert table["nexus"] == {"command": "/opt/nx/bin/nx-mcp-codex", "args": [], "tool_timeout_sec": 600,
+                              "env": {"NX_MCP_HOST": "codex"}}
+    assert table["nexus-catalog"] == {"command": "/opt/nx/bin/nx-mcp-catalog", "args": [], "env": {"NX_MCP_HOST": "codex"}}
+    seq = home / "plugins/cache/nexus-plugins/conexus/8.8.0/mcp/sequential_thinking.py"
+    assert table["sequential-thinking"] == {"command": "/opt/uv/bin/uv", "args": [
+        "run", "--no-config", "--no-project", "--python", ">=3.12", str(seq)]}
+    assert table["serena"] == {"command": "/opt/uv/bin/uvx", "args": SERENA_ARGS}
+    # the plugin servers these replace are the same names, and the plugin settings are untouched
+    assert parsed(home)["plugins"]["conexus@nexus-plugins"] == {"enabled": True}
+
+
+def test_serena_is_written_only_when_the_sn_plugin_is_enabled(tmp_path: Path) -> None:
+    home = make_home(tmp_path, plugins=("conexus",))
+    sync(home)
+    assert "serena" not in parsed(home)["mcp_servers"]
+    disabled = make_home(tmp_path, plugins=("conexus", "sn"), name="disabled")
+    disabled.joinpath("config.toml").write_text(
+        '[plugins."conexus@nexus-plugins"]\nenabled = true\n[plugins."sn@nexus-plugins"]\nenabled = false\n')
+    sync(disabled)
+    assert "serena" not in parsed(disabled)["mcp_servers"]
+
+
+def test_content_outside_the_block_is_kept_byte_for_byte_and_a_backup_is_made(tmp_path: Path) -> None:
+    before = 'model = "gpt-5"\n\n[projects."/work/x"]\ntrust_level = "trusted"  # keep this comment\n'
+    home = make_home(tmp_path, before)
+    original = (home / "config.toml").read_bytes()
+    result = sync(home)
+    after = (home / "config.toml").read_text(encoding="utf-8")
+    assert after.startswith(original.decode())
+    assert result.backup is not None and result.backup.read_bytes() == original
+    assert parsed(home)["model"] == "gpt-5" and parsed(home)["projects"]["/work/x"] == {"trust_level": "trusted"}
+
+
+def test_a_second_run_changes_nothing_and_makes_no_backup(tmp_path: Path) -> None:
+    home = make_home(tmp_path)
+    sync(home)
+    written = (home / "config.toml").read_bytes()
+    backups = sorted(home.glob("config.toml.*"))
+    again = sync(home)
+    assert again.status == "unchanged" and again.backup is None
+    assert (home / "config.toml").read_bytes() == written
+    assert sorted(home.glob("config.toml.*")) == backups
+
+
+def test_a_stale_block_is_replaced_in_place_and_the_lines_around_it_stay(tmp_path: Path) -> None:
+    home = make_home(tmp_path, 'model = "gpt-5"\n')
+    sync(home)
+    text = (home / "config.toml").read_text(encoding="utf-8")
+    stale = text.replace("/opt/nx/bin/nx-mcp-codex", "/old/venv/bin/nx-mcp-codex") + '[after]\napproval_policy = "never"\n'
+    (home / "config.toml").write_text(stale, encoding="utf-8")
+    result = sync(home)
+    assert result.status == "written"
+    table = parsed(home)
+    assert table["mcp_servers"]["nexus"]["command"] == "/opt/nx/bin/nx-mcp-codex"
+    assert table["after"] == {"approval_policy": "never"} and table["model"] == "gpt-5"
+    assert (home / "config.toml").read_text(encoding="utf-8").count(servers.BEGIN) == 1
+
+
+def test_an_unparseable_config_is_refused_and_left_alone(tmp_path: Path) -> None:
+    home = make_home(tmp_path, "model = \n")
+    before = (home / "config.toml").read_bytes()
+    with pytest.raises(servers.CodexConfigError, match="does not parse"):
+        sync(home)
+    assert (home / "config.toml").read_bytes() == before
+    assert not list(home.glob("config.toml.*"))
+
+
+@pytest.mark.parametrize("damage", ["no-end", "end-first", "two-blocks"])
+def test_a_damaged_marker_pair_is_refused(tmp_path: Path, damage: str) -> None:
+    home = make_home(tmp_path)
+    sync(home)
+    text = (home / "config.toml").read_text(encoding="utf-8")
+    broken = {"no-end": text.replace(servers.END, "# end removed"),
+              "end-first": servers.END + "\n" + text,
+              "two-blocks": text + text}[damage]
+    (home / "config.toml").write_text(broken, encoding="utf-8")
+    with pytest.raises(servers.CodexConfigError, match="marker"):
+        sync(home)
+    assert (home / "config.toml").read_text(encoding="utf-8") == broken
+
+
+def test_a_server_the_user_defined_outside_the_block_is_not_duplicated(tmp_path: Path) -> None:
+    home = make_home(tmp_path, '[mcp_servers.nexus]\ncommand = "/mine/nx-mcp"\n')
+    result = sync(home)
+    table = parsed(home)["mcp_servers"]
+    assert table["nexus"] == {"command": "/mine/nx-mcp"}
+    assert set(table) == {"nexus", "nexus-catalog", "sequential-thinking", "serena"}
+    assert any("nexus" in note and "yours" in note for note in result.notes)
+
+
+def test_a_missing_entry_point_refuses_before_any_write(tmp_path: Path) -> None:
+    home = make_home(tmp_path)
+    before = (home / "config.toml").read_bytes()
+    with pytest.raises(servers.CodexConfigError, match="nx-mcp-codex"):
+        servers.sync_servers(home, which=lambda name: None if name == "nx-mcp-codex" else which(name))
+    assert (home / "config.toml").read_bytes() == before
+
+
+def test_servers_that_need_a_missing_piece_are_skipped_with_a_note(tmp_path: Path) -> None:
+    home = make_home(tmp_path)
+    result = servers.sync_servers(home, which=lambda name: None if name in {"uv", "uvx"} else which(name))
+    table = parsed(home)["mcp_servers"]
+    assert set(table) == {"nexus", "nexus-catalog"}
+    assert any("sequential-thinking" in n for n in result.notes) and any("serena" in n for n in result.notes)
+
+
+def test_no_config_file_is_created_with_the_block_alone(tmp_path: Path) -> None:
+    home = tmp_path / "fresh"
+    result = sync(home)
+    assert result.status == "written" and result.backup is None
+    assert set(parsed(home)["mcp_servers"]) == {"nexus", "nexus-catalog"}  # no plugin cache: only the entry-point servers
+
+
+def test_a_failed_check_after_the_write_restores_the_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    home = make_home(tmp_path)
+    before = (home / "config.toml").read_bytes()
+    monkeypatch.setattr(servers, "render_block", lambda entries: servers.BEGIN + "\n[mcp_servers.nexus\n" + servers.END + "\n")
+    with pytest.raises(servers.CodexConfigError, match="restored"):
+        sync(home)
+    assert (home / "config.toml").read_bytes() == before
+
+
+def test_dry_run_writes_nothing(tmp_path: Path) -> None:
+    home = make_home(tmp_path)
+    before = (home / "config.toml").read_bytes()
+    result = sync(home, dry_run=True)
+    assert result.status == "would-write"
+    assert (home / "config.toml").read_bytes() == before and not list(home.glob("config.toml.*"))
+
+
+def test_remove_takes_the_block_out_and_leaves_the_rest(tmp_path: Path) -> None:
+    home = make_home(tmp_path, 'model = "gpt-5"\n')
+    sync(home)
+    result = sync(home, remove=True)
+    assert result.status == "removed"
+    assert "mcp_servers" not in parsed(home) and parsed(home)["model"] == "gpt-5"
+    assert sync(home, remove=True).status == "unchanged"
+
+
+def test_refresh_acts_only_where_a_block_exists(tmp_path: Path) -> None:
+    home = make_home(tmp_path)
+    assert servers.refresh_servers(home, which=which) is None  # setup was never run here: nothing to refresh
+    assert "mcp_servers" not in parsed(home)
+    sync(home)
+    text = (home / "config.toml").read_text(encoding="utf-8")
+    (home / "config.toml").write_text(text.replace("/opt/nx/bin/nx-mcp-codex", "/gone/nx-mcp-codex"), encoding="utf-8")
+    note = servers.refresh_servers(home, which=which)
+    assert note and "refreshed" in note
+    assert parsed(home)["mcp_servers"]["nexus"]["command"] == "/opt/nx/bin/nx-mcp-codex"
+    assert servers.refresh_servers(home, which=which) is None  # up to date: silent
+
+
+def test_the_default_home_is_codex_home_then_dot_codex(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "elsewhere"))
+    assert servers.codex_home() == tmp_path / "elsewhere"
+    monkeypatch.delenv("CODEX_HOME")
+    monkeypatch.setenv("HOME", str(tmp_path))
+    assert servers.codex_home() == Path.home() / ".codex"
+
+
+def test_the_command_writes_to_the_home_it_is_given_and_reports_the_servers(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    home = make_home(tmp_path)
+    monkeypatch.setattr(servers, "which_off_cwd", which)
+    out = CliRunner().invoke(main, ["codex", "install-servers", "--home", str(home)])
+    assert out.exit_code == 0, out.output
+    assert "nexus" in out.output and "tool_timeout_sec" not in out.output
+    assert set(parsed(home)["mcp_servers"]) == {"nexus", "nexus-catalog", "sequential-thinking", "serena"}
+    bad = make_home(tmp_path, "model = \n", name="bad")
+    refused = CliRunner().invoke(main, ["codex", "install-servers", "--home", str(bad)])
+    assert refused.exit_code != 0 and "does not parse" in refused.output
