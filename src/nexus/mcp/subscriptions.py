@@ -559,13 +559,25 @@ def _valid_identity(identity: str | None) -> str | None:
     return identity if identity and re.fullmatch(r"i[0-9]+", identity) else None
 
 
-def reset_cache(session_id: str | None = None) -> None:
+def detach_cached(session_id: str) -> "SubscriptionSet | None":
+    """Take *session_id*'s set out of the cache now and return it, so the caller can tear it down later with
+    ``reset_cache(session_id, only=<that set>)`` while a later call of the same session loads a set of its own."""
+    with _CACHE_LOCK:
+        return _CACHE.pop(session_id, None)
+
+
+def reset_cache(session_id: str | None = None, *, only: "SubscriptionSet | None" = None) -> None:
     """Test/teardown hook: drop the process cache and each dropped set's identity listener. *session_id* drops just
-    that entry; omitted drops everything."""
+    that entry; omitted drops everything. With *only* (a set from :func:`detach_cached`), that exact set's listener goes and the
+    cache entry is dropped only if it is still that set: a set loaded since belongs to a later call and stays."""
     with _CACHE_LOCK:
         if session_id is None:
             targets = list(_CACHE.values())
             _CACHE.clear()
+        elif only is not None:
+            if _CACHE.get(session_id) is only:
+                del _CACHE[session_id]
+            targets = [only]
         else:
             obj = _CACHE.pop(session_id, None)
             targets = [obj] if obj is not None else []

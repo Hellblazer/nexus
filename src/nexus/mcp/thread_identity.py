@@ -40,6 +40,7 @@ import concurrent.futures
 import contextvars
 import os
 import re
+import sys
 import threading
 import time
 import uuid
@@ -179,8 +180,8 @@ class ThreadIdentities:
                         self._start_thread()
                 if lease is not None:
                     self._leases.move_to_end(thread_id)
-            forgotten, dropped = self._over_threads_locked()
-        self._release(forgotten, dropped)
+            forgotten, dropped, outgoing = self._over_threads_locked()
+        self._release(forgotten, dropped, outgoing)
         if lease is None:
             return None
         lease.ensure_live()
@@ -199,16 +200,19 @@ class ThreadIdentities:
             self._busy[thread_id] -= 1
             if self._busy[thread_id] <= 0:
                 del self._busy[thread_id]
-            forgotten, dropped = self._over_threads_locked() if not self._closed else ([], [])
-        self._release(forgotten, dropped, background=True)
+            forgotten, dropped, outgoing = self._over_threads_locked() if not self._closed else ([], [], [])
+        self._release(forgotten, dropped, outgoing, background=True)
 
-    def _over_threads_locked(self) -> tuple[list[str], list[tuple[str, Any]]]:
+    def _over_threads_locked(self) -> tuple[list[str], list[tuple[str, Any]], list[tuple[str, Any]]]:
         """The subscription sets and leases beyond :data:`MAX_THREADS`, least recently used first. Never the most recently
-        used one, and never a thread with a call in flight: it is let go when its last call ends."""
+        used one, and never a thread with a call in flight: it is let go when its last call ends. The third item is the
+        cached subscription set of each thread let go, taken out of the cache now: the release runs later, and a thread
+        that comes back in between must load a set of its own, which that release never touches."""
         forgotten = self._least_used(self._served)
         for thread_id in forgotten:
             del self._served[thread_id]
-        return forgotten, [(t, self._leases.pop(t)) for t in self._least_used(self._leases)]
+        dropped = [(t, self._leases.pop(t)) for t in self._least_used(self._leases)]
+        return forgotten, dropped, self._detach_subscription_sets(forgotten + [t for t, _old in dropped])
 
     def _least_used(self, held: OrderedDict[str, Any]) -> list[str]:
         victims: list[str] = []
@@ -219,16 +223,35 @@ class ThreadIdentities:
                 victims.append(candidate)
         return victims
 
-    def _release(self, forgotten: list[str], dropped: list[tuple[str, Any]], *, background: bool = False) -> None:
+    def _release(self, forgotten: list[str], dropped: list[tuple[str, Any]], outgoing: list[tuple[str, Any]], *,
+                 background: bool = False) -> None:
         def run() -> None:
             for _old_thread, old in dropped:
                 old.shutdown(wait_for_claude=False)
-            self._drop_subscription_sets(forgotten + [old_thread for old_thread, _old in dropped])
+            if outgoing:
+                from nexus.mcp import subscriptions  # noqa: PLC0415 — deferred, as in :meth:`_drop_subscription_sets`
+
+                for session_id, subs in outgoing:
+                    subscriptions.reset_cache(session_id, only=subs)
 
         if background and (forgotten or dropped):
             threading.Thread(target=run, name="nx-thread-lease-release", daemon=True).start()
         else:
             run()
+
+    @staticmethod
+    def _detach_subscription_sets(thread_ids: list[str]) -> list[tuple[str, Any]]:
+        """Take each thread's cached subscription set out of the cache and return it with its session id, for
+        :meth:`_release` to tear down. Nothing is cached before the subscription module has been used."""
+        subscriptions = sys.modules.get("nexus.mcp.subscriptions")
+        if subscriptions is None:
+            return []
+        out = []
+        for thread_id in dict.fromkeys(thread_ids):
+            session_id = thread_session_id(thread_id)
+            if (subs := subscriptions.detach_cached(session_id)) is not None:
+                out.append((session_id, subs))
+        return out
 
     @staticmethod
     def _drop_subscription_sets(thread_ids: list[str]) -> None:

@@ -554,26 +554,99 @@ def test_a_thread_with_a_call_in_flight_is_not_let_go_and_the_cap_holds_again_on
     assert len(thread_identity._IDENTITIES._leases) == thread_identity.MAX_THREADS  # noqa: SLF001
 
 
-def test_a_subscription_set_is_kept_while_its_thread_has_a_call_in_flight(monkeypatch: pytest.MonkeyPatch) -> None:
-    dropped: list[str | None] = []
-    gone = threading.Event()
-    monkeypatch.setattr(subscriptions, "reset_cache", lambda session_id=None: (dropped.append(session_id), gone.set()))
+class _T1:
+    """The part of a T1 store the subscription cache reads and writes."""
+
+    def __init__(self) -> None:
+        self.entries: list[dict] = []
+
+    def list_entries(self) -> list[dict]:
+        return list(self.entries)
+
+    def put(self, content: str, tags: str) -> None:
+        self.entries.append({"id": str(len(self.entries)), "content": content, "tags": tags})
+
+    def delete(self, entry_id: str) -> None:
+        self.entries = [e for e in self.entries if e["id"] != entry_id]
+
+
+@pytest.fixture
+def clean_subscription_cache():
+    subscriptions.reset_cache()
+    yield
+    subscriptions.reset_cache()
+
+
+def _cached(thread_id: str, t1: _T1 | None = None) -> subscriptions.SubscriptionSet:
+    return subscriptions.get_or_load(t1 or _T1(), thread_identity.thread_session_id(thread_id), store_factory=lambda: None)
+
+
+def _is_cached(thread_id: str) -> bool:
+    return thread_identity.thread_session_id(thread_id) in subscriptions._CACHE  # noqa: SLF001
+
+
+def test_a_subscription_set_is_kept_while_its_thread_has_a_call_in_flight(clean_subscription_cache) -> None:
     identities = thread_identity.ThreadIdentities(None, host="codex", build_scratch=FakeScratch, drain=lambda s, st: None)
     threads = [THREAD_A, *(_thread(n) for n in range(1, 17))]
     for thread_id in threads:
+        _cached(thread_id)
         identities.pin(thread_id)
         identities.ensure(thread_id)
-    assert dropped == [], "17 sets are held, every thread has a call in flight, and none was dropped"
+    assert all(_is_cached(t) for t in threads), "17 sets are held, every thread has a call in flight, and none was dropped"
     identities.unpin(THREAD_A)
-    assert gone.wait(5), "once A's call ends, the set the cap held back is dropped"
-    assert dropped == [thread_identity.thread_session_id(THREAD_A)]
+    assert not _is_cached(THREAD_A), "once A's call ends, the set the cap held back is dropped"
+    assert all(_is_cached(t) for t in threads[1:])
 
 
-def test_the_idle_thread_goes_first_when_the_oldest_has_a_call_in_flight(monkeypatch: pytest.MonkeyPatch) -> None:
-    dropped: list[str | None] = []
-    monkeypatch.setattr(subscriptions, "reset_cache", lambda session_id=None: dropped.append(session_id))
+def test_the_idle_thread_goes_first_when_the_oldest_has_a_call_in_flight(clean_subscription_cache) -> None:
     identities = thread_identity.ThreadIdentities(None, host="codex", build_scratch=FakeScratch, drain=lambda s, st: None)
     identities.pin(THREAD_A)
     for thread_id in [THREAD_A, *(_thread(n) for n in range(1, 17))]:
+        _cached(thread_id)
         identities.ensure(thread_id)
-    assert dropped == [thread_identity.thread_session_id(_thread(1))], "the oldest idle set went, not A's"
+    assert _is_cached(THREAD_A) and not _is_cached(_thread(1)), "the oldest idle set went, not A's"
+
+
+class _SlowLease(_FakeLease):
+    """A lease whose shutdown waits: the release of an evicted thread, paused part way."""
+
+    def __init__(self, thread_id: str, paused: threading.Event, go: threading.Event) -> None:
+        super().__init__(thread_id)
+        self._paused, self._go = paused, go
+
+    def shutdown(self, wait_for_claude: bool = True) -> None:
+        self._paused.set()
+        assert self._go.wait(10)
+        super().shutdown(wait_for_claude)
+
+
+def test_the_release_of_an_evicted_thread_never_drops_the_set_it_loaded_after_coming_back(
+        monkeypatch: pytest.MonkeyPatch, clean_subscription_cache) -> None:
+    """The reviewer's interleaving: idle thread A is let go and its lease shutdown pauses; A comes back and loads a
+    subscription set of its own, with a change T1 does not hold yet; the paused release then runs. It tears down the
+    set that went out, not the one A holds now, so the next call does not reload the old list from T1."""
+    monkeypatch.setattr(thread_identity, "MAX_THREADS", 2)
+    paused, go = threading.Event(), threading.Event()
+    built: list[str] = []
+
+    def build(thread_id: str) -> _FakeLease:
+        built.append(thread_id)
+        return _SlowLease(thread_id, paused, go) if thread_id == THREAD_A and built.count(THREAD_A) == 1 else _FakeLease(thread_id)
+
+    identities = thread_identity.ThreadIdentities(build, host="codex", build_scratch=FakeScratch, drain=lambda s, st: None)
+    t1 = _T1()
+    outgoing = _cached(THREAD_A, t1)
+    identities.ensure(THREAD_A)
+    identities.ensure(_thread(1))
+    evictor = threading.Thread(target=identities.ensure, args=(_thread(2),))  # A is the least recently used: it goes
+    evictor.start()
+    assert paused.wait(5), "A's lease shutdown is under way and has not finished"
+    returned = _cached(THREAD_A, t1)  # A comes back: a call loads its set again
+    assert returned is not outgoing
+    returned.subscribe("board/changed-since-t1", templates=[])
+    go.set()
+    evictor.join(5)
+    assert not evictor.is_alive()
+    assert subscriptions._CACHE.get(thread_identity.thread_session_id(THREAD_A)) is returned, "the paused release dropped A's new set"  # noqa: SLF001
+    assert outgoing._identity_listener is None  # noqa: SLF001 — the set that went out is torn down
+    assert returned.board_topics() == ["board/changed-since-t1"]
