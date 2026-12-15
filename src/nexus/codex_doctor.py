@@ -2,7 +2,9 @@
 # Copyright (c) 2026 Hal Hildebrand. All rights reserved.
 """What ``nx doctor`` and ``setup_status`` report about Codex (RDR-268 Step 4, nexus-c6t9v.1.9).
 
-Read-only, and it never starts Codex against the user's Codex home beyond ``codex --version``. Three rows:
+Read-only, and it never runs Codex against the user's Codex home: the one process it starts is ``codex --version``, and that runs with
+``CODEX_HOME`` set to a fresh empty temporary directory it removes afterwards, because the real 0.177.4 writes
+``tmp/arg0-<os>/codex-arg0XXXX/{.lock,applypatch,apply_patch}`` under whatever ``CODEX_HOME`` it is given. Three rows:
 
 * the Codex version against :data:`FLOOR`, the release the package was verified on (a lower one is a warning);
 * the trust of the conexus hooks. Codex runs a plugin hook only when the user has trusted it, and it distrusts a trusted hook whose
@@ -17,6 +19,11 @@ Read-only, and it never starts Codex against the user's Codex home beyond ``code
 * context7's login, which this report does not read: ``codex mcp list`` loads the plugin manager and the auth store, and nothing
   shows it leaves the home alone. The row names the command.
 
+Two limits, kept on purpose. When more than one version of the plugin is cached, Codex's active one is not told apart: the newest by
+modification time is judged. And ``setup_status`` runs inside the MCP server, which Codex starts without passing its own
+``CODEX_HOME``: a Codex run with a non-default home is read as ``$CODEX_HOME`` of the server's environment or ``~/.codex``, so that
+answer can describe another home than the one in use (``nx doctor`` runs in your shell, where the variable is the one you set).
+
 Nothing here trusts a hook, edits a Codex file or logs in. The whole check is bounded by :data:`TOTAL_DEADLINE_S`, and a step that
 fails is a warning row, never an exception. With no Codex on the machine the check says nothing.
 """
@@ -28,6 +35,7 @@ import os
 import re
 import shutil
 import subprocess
+import tempfile
 import time
 import tomllib
 from collections import Counter
@@ -48,6 +56,11 @@ MAC_APP_CODEX: tuple[Path, ...] = (
 PLUGIN = "conexus"
 HOOKS_DOC = "https://learn.chatgpt.com/docs/hooks"
 HOOKS_FILE = "hooks/hooks.json"
+#: The hook events of Codex 0.177.4: the ones that have a schema in ``tests/fixtures/codex_hooks`` (a test keeps the two equal). A state
+#: entry for any other event is never reported trusted: this check has no verified hash of what such a hook would do.
+KNOWN_EVENTS: frozenset[str] = frozenset({
+    "Interrupt", "ModelRequest", "PermissionRequest", "PostCompact", "PostToolUse", "PreCompact", "PreToolUse", "SessionEnd",
+    "SessionStart", "Stop", "SubagentStart", "SubagentStop", "UserPromptSubmit"})
 _VERSION = re.compile(r"(\d+)\.(\d+)\.(\d+)")
 _SKIPPED_NAMES = ("__pycache__", ".venv")
 _SKIPPED_SUFFIXES = (".pyc", ".egg-info")
@@ -85,11 +98,15 @@ def codex_home() -> Path:
 
 
 def _run(argv: list[str], timeout: float) -> str | None:
+    """Run *argv* with ``CODEX_HOME`` set to a fresh empty directory, removed afterwards (an absent path makes Codex warn on stderr)."""
+    scratch = tempfile.mkdtemp(prefix="nx-codex-version-")
     try:
         done = subprocess.run(argv, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout,
-                              stdin=subprocess.DEVNULL, check=False)
+                              stdin=subprocess.DEVNULL, check=False, env={**os.environ, "CODEX_HOME": scratch})
     except (OSError, subprocess.SubprocessError):
         return None
+    finally:
+        shutil.rmtree(scratch, ignore_errors=True)
     return done.stdout if done.returncode == 0 else None
 
 
@@ -166,7 +183,7 @@ def content_hash(root: Path, deadline: float) -> str:
 @dataclass(frozen=True)
 class HookTrust:
     event: str
-    status: str  # trusted, untrusted, modified, disabled or unverified
+    status: str  # trusted, untrusted, modified, disabled, unverified or unknown (an event this check has no verified hash for)
 
 
 def _installed_root(home: Path, plugin_id: str) -> Path | None:
@@ -190,16 +207,27 @@ def hook_trust(home: Path, deadline: float) -> tuple[str, list[HookTrust]] | Non
     root = _installed_root(home, plugin_id)
     if root is None or not (root / HOOKS_FILE).is_file():
         return plugin_id, []
-    declared = json.loads((root / HOOKS_FILE).read_text(encoding="utf-8")).get("hooks") or {}
-    state = (config.get("hooks") or {}).get("state") or {}
+    document = json.loads((root / HOOKS_FILE).read_text(encoding="utf-8"))
+    declared = document.get("hooks", {}) if isinstance(document, dict) else None
+    table = config.get("hooks") or {}
+    state = table.get("state") or {} if isinstance(table, dict) else None
+    if not isinstance(declared, dict) or not isinstance(state, dict) or not all(
+            isinstance(groups, list) and all(isinstance(g, dict) and isinstance(g.get("hooks") or [], list)
+                                             and all(isinstance(x, dict) for x in g.get("hooks") or []) for g in groups)
+            for groups in declared.values()):
+        raise ValueError("the hooks or the hook state have a shape Codex does not write")
     content: str | None = None
     out: list[HookTrust] = []
     for event, groups in declared.items():
         for g, group in enumerate(groups):
             for h, handler in enumerate(group.get("hooks") or []):
                 entry = state.get(hook_key(plugin_id, event, g, h)) or {}
+                if not isinstance(entry, dict):
+                    raise ValueError("a hook state entry is not a table")
                 declared_hash = declaration_hash(event, group, handler)
-                if entry.get("enabled") is False:
+                if event not in KNOWN_EVENTS:
+                    status = "unknown"
+                elif entry.get("enabled") is False:
                     status = "disabled"
                 elif not entry.get("trusted_hash"):
                     status = "untrusted"
@@ -217,13 +245,14 @@ def hook_trust(home: Path, deadline: float) -> tuple[str, list[HookTrust]] | Non
 def _hook_rows(home: Path, deadline: float) -> list[Row]:
     try:
         found = hook_trust(home, deadline)
-    except (OSError, ValueError, TimeoutError) as exc:
+    except (OSError, ValueError, TimeoutError, AttributeError, TypeError, KeyError) as exc:
         return [Row("warn", f"Codex hooks: could not read their trust from {home} ({type(exc).__name__}); check /hooks in Codex")]
     if found is None:
         return [Row("ok", "Codex hooks: the conexus plugin is not enabled in this Codex home")]
     plugin_id, hooks = found
     if not hooks:
-        return [Row("ok", f"Codex hooks: {plugin_id} is enabled but no installed copy with hooks is cached yet")]
+        return [Row("warn", f"Codex hooks: {plugin_id} is enabled but no installed copy with a hooks file is cached, so its trust cannot "
+                            f"be read; check /hooks in Codex")]
     by_status = Counter(h.status for h in hooks)
     events = lambda status: ", ".join(sorted(h.event for h in hooks if h.status == status))  # noqa: E731
     rows: list[Row] = []
@@ -238,6 +267,9 @@ def _hook_rows(home: Path, deadline: float) -> list[Row]:
     if by_status["unverified"]:
         rows.append(Row("warn", f"Codex hooks: {by_status['unverified']} approved by an older Codex, which this check cannot judge "
                                 f"({events('unverified')}); check /hooks in Codex"))
+    if by_status["unknown"]:
+        rows.append(Row("warn", f"Codex hooks: {by_status['unknown']} for an event this check does not know ({events('unknown')}); "
+                                f"it cannot judge their trust, so check /hooks in Codex"))
     if by_status["trusted"] and len(rows) == 0:
         rows.append(Row("ok", f"Codex hooks: {by_status['trusted']} conexus hooks trusted"))
     elif by_status["trusted"]:
@@ -272,7 +304,7 @@ def check(*, codex: Path | None, run: Run | None = None, home: Path | None = Non
         try:
             rows += step()
         except Exception as exc:  # noqa: BLE001 -- a diagnostic never fails the report it is part of
-            rows.append(Row("warn", f"Codex: a check failed ({type(exc).__name__})"))
+            rows.append(Row("warn", f"Codex: a check failed ({type(exc).__name__}); check /hooks in Codex"))
     return rows
 
 

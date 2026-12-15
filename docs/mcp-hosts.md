@@ -127,7 +127,7 @@ declaration changes or any file of the plugin changes, which includes every plug
 upgrade, so trust them again after one. `nx doctor` (a `codex` row) and the Codex
 `setup_status` report hooks that are untrusted or changed since trusted; they
 recompute that from `config.toml` in `$CODEX_HOME` (default `~/.codex`) and the
-installed plugin, run only `codex --version`, and never trust a hook or start
+installed plugin, run only `codex --version` (in an empty temporary `CODEX_HOME`, removed afterwards, because the real Codex writes there even for that), and never trust a hook or start
 `codex app-server`. A trust approval the check cannot judge (one an older Codex wrote) is reported as such, with a pointer
 to `/hooks`.
 

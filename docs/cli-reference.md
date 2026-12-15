@@ -4055,7 +4055,7 @@ own result, `nx doctor` additionally runs the cheap, read-only subset of the
 `codex` (RDR-268 Step 4, nexus-c6t9v.1.9) prints rows only when a Codex CLI is on the machine (`NX_CODEX_BIN`, `codex` on `PATH`, or the ChatGPT
 app's copy), and one line saying so otherwise: the Codex version against the verified floor (0.177.4) and whether the conexus hooks are
 trusted, untrusted or changed since trusted (Codex skips the last two without a message). The trust is recomputed from `config.toml` in
-`$CODEX_HOME` and the installed plugin; the only Codex process started is `codex --version`, and the whole row is bounded at 3 s. It warns
+`$CODEX_HOME` and the installed plugin; the only Codex process started is `codex --version`, run in an empty temporary `CODEX_HOME` that is removed afterwards (the real Codex writes under its home even for that), and the whole row is bounded at 3 s. It warns
 and never gates. The Codex `setup_status` answer carries the same rows.
 `docs-aspects-config` (nexus-l46pu round 2) warns when a local
 `aspects.docs_collections` glob matches a registered `docs__` collection

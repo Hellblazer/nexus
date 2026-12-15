@@ -15,6 +15,7 @@ import json
 import os
 import re
 import shutil
+import tempfile
 import stat
 from pathlib import Path
 
@@ -173,7 +174,10 @@ def test_a_plugin_that_is_not_enabled_or_not_cached_is_said_plainly(home: tuple[
     assert "not enabled" in _texts(_check(codex_home, tmp_path))
     _config(codex_home, installed)
     shutil.rmtree(codex_home / "plugins")
-    assert "no installed copy" in _texts(_check(codex_home, tmp_path))
+    assert "no installed copy" in _texts(_check(codex_home, tmp_path), "warn"), "enabled with nothing cached is a warning, not an ok"
+    installed = _install(codex_home)
+    (installed / "hooks" / "hooks.json").unlink()
+    assert "no installed copy with a hooks file" in _texts(_check(codex_home, tmp_path), "warn")
 
 
 def test_an_unreadable_config_is_a_warning_not_a_crash(home: tuple[Path, Path], tmp_path: Path) -> None:
@@ -189,6 +193,57 @@ def test_a_fingerprint_over_the_deadline_is_a_warning(home: tuple[Path, Path], t
     assert "could not read their trust" in _texts(_check(codex_home, tmp_path), "warn")
 
 
+def test_an_event_codex_did_not_ship_is_never_reported_trusted(home: tuple[Path, Path], tmp_path: Path) -> None:
+    """A state entry for an unknown event can carry the very hash this check computes; it is still not a claim of trusted."""
+    codex_home, installed = home
+    path = installed / "hooks" / "hooks.json"
+    document = json.loads(path.read_text(encoding="utf-8"))
+    document["hooks"]["FutureEvent"] = [{"hooks": [{"type": "command", "command": "x"}]}]
+    path.write_text(json.dumps(document), encoding="utf-8")
+    group = document["hooks"]["FutureEvent"][0]
+    _config(codex_home, installed, skip={"FutureEvent"}, extra=f'[hooks.state."{cd.hook_key(PLUGIN_ID, "FutureEvent", 0, 0)}"]\n'
+            f'trusted_hash = "{cd.declaration_hash("FutureEvent", group, group["hooks"][0])}"\n'
+            f'trusted_content_hash = "{cd.content_hash(installed, 1e18)}"\n')
+    rows = _check(codex_home, tmp_path)
+    assert "1 for an event this check does not know (FutureEvent)" in _texts(rows, "warn")
+    assert "/hooks" in _texts(rows, "warn")
+    assert "5 of 6 conexus hooks trusted" in _texts(rows, "ok"), "the unknown event is not among the trusted"
+
+
+def test_the_known_events_are_the_ones_the_schema_fixtures_cover() -> None:
+    names = {"".join(part.title() for part in f.name.split(".")[0].split("-"))
+             for f in (ROOT / "tests" / "fixtures" / "codex_hooks").glob("*.command.input.schema.json")}
+    assert names == set(cd.KNOWN_EVENTS)
+
+
+@pytest.mark.parametrize("config", ['hooks = "scalar"\n', 'hooks = ["a"]\n', '[hooks]\nstate = "x"\n',
+                                    f'[hooks.state]\n"{PLUGIN_ID}:hooks/hooks.json:stop:0:0" = "x"\n'])
+def test_a_config_shape_codex_does_not_write_is_a_named_warning_with_the_hooks_pointer(
+        home: tuple[Path, Path], tmp_path: Path, config: str) -> None:
+    codex_home, installed = home
+    plugin = f'[plugins."{PLUGIN_ID}"]\nenabled = true\n'
+    (codex_home / "config.toml").write_text(config + plugin if config.startswith("hooks =") else plugin + config, encoding="utf-8")
+    text = _texts(_check(codex_home, tmp_path), "warn")
+    assert "could not read their trust" in text and "check /hooks in Codex" in text
+
+
+@pytest.mark.parametrize("document", ['["not", "a", "table"]', '{"hooks": []}', '{"hooks": {"Stop": "x"}}', '{"hooks": {"Stop": ["x"]}}',
+                                      '{"hooks": {"Stop": [{"hooks": "x"}]}}'])
+def test_a_hooks_file_of_another_shape_is_a_named_warning_with_the_hooks_pointer(
+        home: tuple[Path, Path], tmp_path: Path, document: str) -> None:
+    codex_home, installed = home
+    _config(codex_home, installed)
+    (installed / "hooks" / "hooks.json").write_text(document, encoding="utf-8")
+    text = _texts(_check(codex_home, tmp_path), "warn")
+    assert "could not read their trust" in text and "check /hooks in Codex" in text
+
+
+def test_an_unforeseen_failure_still_points_at_the_hooks_screen(home: tuple[Path, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    codex_home, _ = home
+    monkeypatch.setattr(cd, "_hook_rows", lambda *_: (_ for _ in ()).throw(RuntimeError("x")))
+    assert "a check failed (RuntimeError); check /hooks in Codex" in _texts(_check(codex_home, tmp_path), "warn")
+
+
 def test_the_check_is_bounded_at_three_seconds() -> None:
     assert cd.TOTAL_DEADLINE_S <= 3.0
 
@@ -197,13 +252,17 @@ def test_the_check_is_bounded_at_three_seconds() -> None:
 
 
 def _fake_codex(tmp_path: Path) -> tuple[Path, Path]:
-    """A ``codex`` that logs its argv and, for anything but ``--version``, writes what app-server writes into ``$CODEX_HOME``."""
+    """A ``codex`` that logs its argv and writes under ``$CODEX_HOME`` as the real 0.177.4 does: any run creates
+    ``tmp/arg0-macos/codex-arg0XXXX/{.lock,applypatch,apply_patch}`` (measured), and anything but ``--version`` also what app-server writes."""
     log = tmp_path / "spawned.log"
     script = tmp_path / "bin" / "codex"
     script.parent.mkdir()
-    script.write_text(f'#!/bin/sh\necho "$@" >> "{log}"\n'
-                      'if [ "$1" = "--version" ]; then echo "codex-cli 0.177.4"; exit 0; fi\n'
-                      'mkdir -p "$CODEX_HOME/plugins/.tmp"; : > "$CODEX_HOME/state_5.sqlite"; echo "{}"\n', encoding="utf-8")
+    script.write_text(
+        f'#!/bin/sh\necho "$@" >> "{log}"\n'
+        'if [ -d "$CODEX_HOME" ]; then d="$CODEX_HOME/tmp/arg0-macos/codex-arg0$$"; mkdir -p "$d"; '
+        ': > "$d/.lock"; : > "$d/applypatch"; : > "$d/apply_patch"; fi\n'
+        'if [ "$1" = "--version" ]; then echo "codex-cli 0.177.4"; exit 0; fi\n'
+        'mkdir -p "$CODEX_HOME/plugins/.tmp"; : > "$CODEX_HOME/state_5.sqlite"; echo "{}"\n', encoding="utf-8")
     script.chmod(script.stat().st_mode | stat.S_IXUSR)
     return script, log
 
@@ -218,6 +277,9 @@ def test_no_code_path_runs_codex_beyond_version(home: tuple[Path, Path], tmp_pat
     _config(codex_home, installed)
     before = sorted(str(p.relative_to(codex_home)) for p in codex_home.rglob("*"))
     script, log = _fake_codex(tmp_path)
+    scratch_root = tmp_path / "scratch-root"
+    scratch_root.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(scratch_root))
     monkeypatch.setenv("CODEX_HOME", str(codex_home))
     monkeypatch.setenv(cd.CODEX_BIN_ENV, str(script))
     monkeypatch.setattr("nexus.mcp.codex_profile.is_codex_host", lambda: True)
@@ -228,6 +290,7 @@ def test_no_code_path_runs_codex_beyond_version(home: tuple[Path, Path], tmp_pat
     assert rows and "Codex 0.177.4" in answer and emitted
     assert log.read_text(encoding="utf-8").split("\n")[:-1] == ["--version"] * 3, "three callers, each a version read and nothing else"
     assert sorted(str(p.relative_to(codex_home)) for p in codex_home.rglob("*")) == before, "the real home is left as it was"
+    assert list(scratch_root.iterdir()) == [], "the throwaway home the version read ran in is removed"
 
 
 def test_the_shipped_module_has_no_way_to_start_app_server() -> None:
@@ -317,12 +380,18 @@ def _real_codex() -> Path | None:
 
 
 @pytest.mark.skipif(_real_codex() is None, reason="no Codex CLI")
-def test_the_real_codex_answers_its_version_row(tmp_path: Path) -> None:
+def test_the_real_codex_answers_its_version_row(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     codex = _real_codex()
     assert codex is not None
-    rows = cd.check(codex=codex, home=tmp_path / "empty-home")
+    throwaway, scratch_root = tmp_path / "throwaway-home", tmp_path / "scratch-root"
+    throwaway.mkdir()
+    scratch_root.mkdir()
+    monkeypatch.setenv("CODEX_HOME", str(throwaway))
+    monkeypatch.setattr(tempfile, "tempdir", str(scratch_root))
+    rows = cd.check(codex=codex)
     assert rows and rows[0].text.startswith("Codex ")
-    assert not (tmp_path / "empty-home").exists(), "reading a home that does not exist does not create it"
+    assert list(throwaway.iterdir()) == [], "the real binary, run through the doctor, writes nothing under the CODEX_HOME it inherited"
+    assert list(scratch_root.iterdir()) == [], "and the empty home it was given instead is removed"
 
 
 def test_the_declaration_hash_is_what_a_real_codex_reported() -> None:
