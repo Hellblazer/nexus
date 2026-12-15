@@ -47,5 +47,7 @@ from nexus._hook_runtime._io import read_payload
 result = importlib.import_module("nexus.hooks." + sys.argv[1]).run(read_payload(sys.stdin))
 if result.stdout:
     sys.stdout.write(result.stdout)
-sys.exit(result.exit_code)
+# Every hook verb exits 0 (HookResult carries no exit code). A crash that
+# never_fail swallowed is the one non-zero, so a smoke step still sees it.
+sys.exit(1 if result.crashed else 0)
 ' "$MODULE"
