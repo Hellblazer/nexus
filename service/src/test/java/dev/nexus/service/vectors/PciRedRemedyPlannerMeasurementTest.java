@@ -43,6 +43,14 @@ class PciRedRemedyPlannerMeasurementTest extends PciIdIndexSupport {
     static final String SIZES = System.getProperty("enew7.planner.sizes", "20000,50000,110000");
     static final String PARAMS = System.getProperty("enew7.planner.params", "16:64,32:200");
     static final String DIMS = System.getProperty("enew7.planner.dims", "768,1024");
+    /**
+     * Rows in the whole leaf, 0 for the harness's one collection per leaf. Above the largest size, other collections of the
+     * same tenant and model fill the leaf to this count first, so the measured index is partial over a share of the leaf, as
+     * production's {@code code__1-87} is (about 110,847 of about 455,000 rows, 24%; T2 {@code conexus/recall-canary-held-red-indexes-2026-12-15}).
+     */
+    static final int LEAF_ROWS = Integer.getInteger("enew7.planner.leaf.rows", 0);
+    /** Rows in one filler collection. */
+    static final int FILLER_ROWS = Integer.getInteger("enew7.planner.filler.rows", 115_000);
     static final PciSettings ON = new PciSettings(true, B, EF, 16);
 
     @Override
@@ -104,6 +112,21 @@ class PciRedRemedyPlannerMeasurementTest extends PciIdIndexSupport {
             new PciPlanCheck(Integer.MAX_VALUE, (ctx, q) -> ctx.explain(q).plan()));
         PgSession.overrideSearchExactMaxRowsForTests(100);
         PgSession.overrideEfSearchFloorForTests(EF);
+        int largest = Arrays.stream(SIZES.split(",")).mapToInt(x -> Integer.parseInt(x.trim())).max().orElse(0);
+        int filler = Math.max(0, LEAF_ROWS - largest);
+        if (filler > 0) {
+            long t0 = System.nanoTime();
+            int k = 2;
+            for (int left = filler; left > 0; left -= FILLER_ROWS, k++) {
+                String other = "code__" + tenant + "__" + model + "__v" + k;
+                asSuperuser(su -> {
+                    PgContainerHelper.insertCollection(su, tenant, other, model);
+                    return null;
+                });
+                insert(new PciRedFixtureData(dim, SEED + 100 + k), dim, tenant, other, model, 0, Math.min(FILLER_ROWS, left));
+            }
+            out("filler rows=%d collections=%d dim=%d insert=%.1fs", filler, k - 2, dim, secs(t0));
+        }
         int have = 0;
         for (String s : SIZES.split(",")) {
             int size = Integer.parseInt(s.trim());
@@ -116,7 +139,8 @@ class PciRedRemedyPlannerMeasurementTest extends PciIdIndexSupport {
                     PgContainerHelper.analyzeTable(su, DSL.table(DSL.name("nexus", table)));
                 }
             }
-            out("rows=%d dim=%d model=%s insert=%.1fs", size, dim, model, secs(t0));
+            out("rows=%d dim=%d model=%s leaf_rows=%d share=%.3f insert=%.1fs", size, dim, model, size + filler,
+                (double) size / (size + filler), secs(t0));
             for (String pair : PARAMS.split(",")) {
                 int m = Integer.parseInt(pair.split(":")[0]);
                 int efc = Integer.parseInt(pair.split(":")[1]);
