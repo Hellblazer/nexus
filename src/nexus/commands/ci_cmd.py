@@ -523,7 +523,7 @@ def ci_check_hold_cmd(base: str | None, remote: str, branch: str | None, tips: t
     could not be read, warns (PUSH_GATE_UNCHECKED on standard error) and exits 0.
 
     `--release-pr-ci` also prints a PUSH_HOLD_REPORT release-pr-ci line for each queued or running CI run of an open release/*
-    PR into main, whose runners this push would take (nexus-zzbtl.10). Report mode, owner release: it never refuses.
+    PR into main, whose runners this push would take. Report mode, owner release: it never refuses.
     """
     from nexus import ci_push_gate, ci_push_record  # noqa: PLC0415 -- deferred: CLI startup cost
 

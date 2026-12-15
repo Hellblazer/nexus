@@ -203,7 +203,7 @@ def test_an_nx_without_the_release_flag_is_asked_again_without_it(repos, fake_nx
     assert "--release-pr-ci" in first and "--release-pr-ci" not in second
     assert second == [a for a in first if a != "--release-pr-ci"]
     assert proc.returncode == 0, proc.stdout + proc.stderr
-    assert any(ln.startswith("PUSH_GATE_UNCHECKED release-pr-ci the installed nx has no --release-pr-ci")
+    assert any(ln.startswith("PUSH_GATE_UNCHECKED release-pr-ci the installed client predates --release-pr-ci")
                for ln in proc.stderr.splitlines()), proc.stderr
 
 
