@@ -47,15 +47,15 @@ it is until moved back deliberately.
 
 ONE PATH PER BULLET, on the bullet's FIRST line.
 
-- conexus/agents/architect-planner.md: the start-of-work T3 read names corpus="knowledge" (prior work; code: Read, Grep), so a dispatched agent no longer searches every code__ collection (search-503)
-- conexus/agents/code-review-expert.md: the start-of-work T3 read names corpus="knowledge" (prior work; code: Read, Grep), so a dispatched agent no longer searches every code__ collection (search-503)
-- conexus/agents/codebase-deep-analyzer.md: the start-of-work T3 read names corpus="knowledge" (prior work; code: Read, Grep), so a dispatched agent no longer searches every code__ collection (search-503)
-- conexus/agents/debugger.md: the start-of-work T3 read names corpus="knowledge" (prior work; code: Read, Grep), so a dispatched agent no longer searches every code__ collection (search-503)
-- conexus/agents/deep-analyst.md: the start-of-work T3 read names corpus="knowledge" (prior work; code: Read, Grep), so a dispatched agent no longer searches every code__ collection (search-503)
-- conexus/agents/deep-research-synthesizer.md: the start-of-work T3 read names corpus="knowledge" (prior work; code: Read, Grep), so a dispatched agent no longer searches every code__ collection (search-503)
-- conexus/agents/developer.md: the start-of-work T3 read names corpus="knowledge" (prior work; code: Read, Grep), so a dispatched agent no longer searches every code__ collection (search-503)
-- conexus/agents/strategic-planner.md: the start-of-work T3 read names corpus="knowledge" (prior work; code: Read, Grep), so a dispatched agent no longer searches every code__ collection (search-503)
-- conexus/agents/substantive-critic.md: the start-of-work T3 read names corpus="knowledge" (prior work; code: Read, Grep), so a dispatched agent no longer searches every code__ collection (search-503)
-- conexus/agents/test-validator.md: the start-of-work T3 read names corpus="knowledge" (prior work; code: Read, Grep), so a dispatched agent no longer searches every code__ collection (search-503)
+- `conexus/agents/architect-planner.md`: the start-of-work T3 read names corpus="knowledge" (prior work; code: Read, Grep), so a dispatched agent no longer searches every code__ collection (search-503)
+- `conexus/agents/code-review-expert.md`: the start-of-work T3 read names corpus="knowledge" (prior work; code: Read, Grep), so a dispatched agent no longer searches every code__ collection (search-503)
+- `conexus/agents/codebase-deep-analyzer.md`: the start-of-work T3 read names corpus="knowledge" (prior work; code: Read, Grep), so a dispatched agent no longer searches every code__ collection (search-503)
+- `conexus/agents/debugger.md`: the start-of-work T3 read names corpus="knowledge" (prior work; code: Read, Grep), so a dispatched agent no longer searches every code__ collection (search-503)
+- `conexus/agents/deep-analyst.md`: the start-of-work T3 read names corpus="knowledge" (prior work; code: Read, Grep), so a dispatched agent no longer searches every code__ collection (search-503)
+- `conexus/agents/deep-research-synthesizer.md`: the start-of-work T3 read names corpus="knowledge" (prior work; code: Read, Grep), so a dispatched agent no longer searches every code__ collection (search-503)
+- `conexus/agents/developer.md`: the start-of-work T3 read names corpus="knowledge" (prior work; code: Read, Grep), so a dispatched agent no longer searches every code__ collection (search-503)
+- `conexus/agents/strategic-planner.md`: the start-of-work T3 read names corpus="knowledge" (prior work; code: Read, Grep), so a dispatched agent no longer searches every code__ collection (search-503)
+- `conexus/agents/substantive-critic.md`: the start-of-work T3 read names corpus="knowledge" (prior work; code: Read, Grep), so a dispatched agent no longer searches every code__ collection (search-503)
+- `conexus/agents/test-validator.md`: the start-of-work T3 read names corpus="knowledge" (prior work; code: Read, Grep), so a dispatched agent no longer searches every code__ collection (search-503)
 
 ## Deferred to the next client release
