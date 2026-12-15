@@ -185,6 +185,14 @@ _DOCUMENTED_EXCLUSIONS: dict[tuple[str, str], str] = {
     ("chash_remap", "source_collection_id"): "The id twin of ('chash_remap', 'source_collection') above: same ledger, same ruling (nexus-4nll0).",
     ("chash_remap", "target_collection_id"): "The id twin of ('chash_remap', 'target_collection') above: same ledger, same ruling (nexus-4nll0).",
     ("chunk_orphaned_at", "collection_id"): "The id twin of ('chunk_orphaned_at', 'collection') above: same table, carried by nexus.chunks, which is registered.",
+    ("chunk_pending_sweep", "collection_id"): (
+        "Shakedown 880-c (vectors-097): the chunks a failed post-commit sweep left, keyed "
+        "(tenant_id, collection_id, chash) with no name column, so a rename or re-home "
+        "changes nothing here. Its rows go with their collection (deleteCollectionTxn calls "
+        "PendingSweep.removeForCollection; drop_tenant_partitions deletes the tenant's rows), "
+        "and a row for a chunk that is gone is cleared as moot by the reaper's drain. A "
+        "pending row is not content, so it must not make collectionIsEmpty false."
+    ),
     ("reembed_jobs", "source_collection_id"): "The id twin of ('reembed_jobs', 'source_collection') above: same record, same disposition (LEAVE).",
     ("reembed_jobs", "target_collection_id"): "The id twin of ('reembed_jobs', 'target_collection') above: same record, same disposition (LEAVE).",
     ("catalog_collections", "collection_id"): (
