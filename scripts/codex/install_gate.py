@@ -380,6 +380,12 @@ HOOK_SAMPLES: dict[str, dict[str, Any]] = {
     "SessionEnd": {"hook_event_name": "SessionEnd", "reason": "other"},
 }
 SAMPLE_THREAD = "019b7c2e-4a10-7c11-8d3e-5f6a7b8c9d01"
+SAMPLE_TURN = "019b7c2e-5000-7c11-8d3e-000000000001"
+#: A turn that edited a file and dispatched no review: the one input on which the Stop hook, with ``NX_CODEX_REQUIRE_REVIEWS=1``,
+#: prints something. Without both the sample's output check would be an empty string passing a schema it never met.
+SAMPLE_ROLLOUT_LINE = {"type": "response_item", "payload": {"type": "custom_tool_call", "name": "apply_patch", "call_id": "c",
+                                                           "input": "*** Begin Patch\n*** End Patch\n",
+                                                           "internal_chat_message_metadata_passthrough": {"turn_id": SAMPLE_TURN}}}
 OUTPUT_SCHEMAS = ROOT / "tests" / "fixtures" / "codex_hooks"
 _EVENT_SLUG = {"SessionStart": "session-start", "PreCompact": "pre-compact", "Stop": "stop", "UserPromptSubmit": "user-prompt-submit"}
 
@@ -680,9 +686,18 @@ class Gate:
                                  Path(exe).parent.resolve() == self.bin_dir.resolve(), str(exe)):
                         continue
                     payload = {"session_id": SAMPLE_THREAD, "transcript_path": None, "cwd": str(self.project), **HOOK_SAMPLES[event]}
-                    done = subprocess.run([exe, *words[1:]], input=json.dumps(payload), env=env, cwd=self.project, capture_output=True,
+                    hook_env = env
+                    if event == "Stop":
+                        rollout = self.work / "sample-rollout.jsonl"
+                        rollout.write_text(json.dumps(SAMPLE_ROLLOUT_LINE) + "\n", encoding="utf-8")
+                        payload.update(transcript_path=str(rollout), turn_id=SAMPLE_TURN)
+                        hook_env = {**env, "NX_CODEX_REQUIRE_REVIEWS": "1"}
+                    done = subprocess.run([exe, *words[1:]], input=json.dumps(payload), env=hook_env, cwd=self.project, capture_output=True,
                                           text=True, encoding="utf-8", timeout=float(handler["timeout"]) + 20, check=False)
                     problems = hook_output_problems(event, done.stdout)
+                    if event == "Stop" and not problems:
+                        problems += [] if (json.loads(done.stdout or "{}").get("decision") == "block") else [
+                            "the Stop hook did not continue an edit turn that dispatched no review, so its output was never checked"]
                     if event == "SessionStart":
                         context = (json.loads(done.stdout).get("hookSpecificOutput") or {}).get("additionalContext", "") if not problems else ""
                         problems += [] if "Running this workflow in Codex" in context and "location of this" not in context else [

@@ -245,3 +245,20 @@ def test_the_install_gate_passes_on_a_real_codex(tmp_path) -> None:
     assert report.counts["servers started"] >= 6  # three servers in the plugin's form, three again at user level
     assert report.counts["tools measured"] >= 100
     assert len(report.checks) >= 40
+
+
+def test_the_gates_stop_sample_is_an_input_the_hook_answers(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The gate runs the Stop hook on this rollout with the review switch on and expects a continuation, so its output check is
+    made on something the hook printed. A sample that stopped being an edit turn would make the check vacuous again."""
+    from nexus.hooks import codex_stop_review  # noqa: PLC0415 -- the tree under test
+
+    rollout = tmp_path / "rollout.jsonl"
+    rollout.write_text(json.dumps(gate.SAMPLE_ROLLOUT_LINE) + "\n", encoding="utf-8")
+    monkeypatch.setenv("NEXUS_CONFIG_DIR", str(tmp_path / "nx"))
+    monkeypatch.setenv("NX_CODEX_REQUIRE_REVIEWS", "1")
+    payload = {"session_id": gate.SAMPLE_THREAD, "turn_id": gate.SAMPLE_TURN, "transcript_path": str(rollout), "stop_hook_active": False}
+    out = codex_stop_review.run(payload).stdout
+    assert out is not None and json.loads(out)["decision"] == "block"
+    assert gate.hook_output_problems("Stop", out) == []
+    monkeypatch.delenv("NX_CODEX_REQUIRE_REVIEWS")
+    assert codex_stop_review.run(payload).stdout is None, "off by default: the sample is not an answer without the switch"

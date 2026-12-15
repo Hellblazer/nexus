@@ -374,6 +374,54 @@ registrations:
   target_state: neutral text for everyone; the CI command is a setting
   phase: '3'
   decision: D9
+codex_registrations:
+- key: SessionStart nx-hook codex-session-start --codex
+  event: SessionStart
+  modules:
+  - nexus.hooks.codex_session_start
+  - nexus.hooks.codex_binding
+  audience: EVERY-USER
+  gate: none
+  evidence: 'RDR-268 Step 7: the Codex guidance, the board entry of the thread and, after a compaction, its checkpoint; the Claude plugin does not read the Codex hooks file'
+  target_state: as is
+  phase: '-'
+- key: UserPromptSubmit mcp_tool nexus mailbox_peek
+  event: UserPromptSubmit
+  modules:
+  - nexus.mcp.core
+  audience: EVERY-USER
+  gate: none
+  evidence: 'RDR-268: the mail notice at each prompt, from the mailbox_peek tool'
+  target_state: as is
+  phase: '-'
+- key: PreCompact nx-hook codex-compact --codex
+  event: PreCompact
+  modules:
+  - nexus.hooks.codex_compact_verb
+  - nexus.hooks.codex_checkpoint
+  audience: EVERY-USER
+  gate: none
+  evidence: 'RDR-268 Step 7: the working-state checkpoint a compaction leaves for the next SessionStart'
+  target_state: as is
+  phase: '-'
+- key: Stop nx-hook codex-stop-review --codex
+  event: Stop
+  modules:
+  - nexus.hooks.codex_stop_review
+  audience: EVERY-USER
+  gate: none
+  evidence: 'RDR-268 Step 7: continues a turn that edited files without both reviews; off unless NX_CODEX_REQUIRE_REVIEWS=1'
+  target_state: as is
+  phase: '-'
+- key: SessionEnd nx-hook codex-session-end --codex
+  event: SessionEnd
+  modules:
+  - nexus.hooks.codex_session_end
+  audience: EVERY-USER
+  gate: none
+  evidence: 'RDR-268 Step 7: flushes the flagged T1 rows of the thread tree to T2 at session end'
+  target_state: as is
+  phase: '-'
 modules:
   hooks/scripts/nx_setup_notice.py:
     wrapper: none
@@ -587,6 +635,20 @@ modules:
     predicates: []
     not_injected:
       _PASSTHROUGH: a rollout field name the hook reads; never injected
+  nexus.hooks.codex_binding:
+    wrapper: none
+    predicates: []
+  nexus.hooks.codex_checkpoint:
+    wrapper: none
+    predicates: []
+  nexus.codex_doctor:
+    wrapper: none
+    predicates: []
+    not_injected:
+      MAC_APP_CODEX: a path where the ChatGPT app keeps the Codex CLI; never printed
+  nexus._hook_runtime.codex_adapter:
+    wrapper: none
+    predicates: []
 constants:
 - id: nexus.hooks.subagent_start:_RELAY
   audience: EVERY-USER
@@ -944,6 +1006,30 @@ constants:
   evidence: 'RDR-268 Step 7: the marker printed when the session context hit its size bound'
   target_state: as is
   phase: '3'
+- id: nexus.hooks.codex_binding:BOARD_CUT_MARKER
+  audience: EVERY-USER
+  gate: none
+  evidence: 'RDR-268 Step 7: the marker printed when a threads-board entry hit its size bound; the Codex package registers the hook, the Claude plugin does not'
+  target_state: as is
+  phase: '-'
+- id: nexus.hooks.codex_checkpoint:DEADLINE_NOTE
+  audience: EVERY-USER
+  gate: none
+  evidence: 'RDR-268 Step 7: a compaction checkpoint says where its write stopped at the deadline'
+  target_state: as is
+  phase: '-'
+- id: nexus._hook_runtime.codex_adapter:CONFIRM_REASON
+  audience: EVERY-USER
+  gate: none
+  evidence: 'RDR-268 Step 11: a policy ask is a deny on Codex, which cannot ask from a hook; the reason says the user has to confirm'
+  target_state: as is
+  phase: '-'
+- id: nexus.codex_doctor:CONTEXT7_ROW
+  audience: EVERY-USER
+  gate: data
+  evidence: 'RDR-268 Step 4: the doctor row about context7 shows only on a machine with a Codex CLI'
+  target_state: as is
+  phase: '-'
 rules:
 - id: U1a
   module: hooks/scripts/routing/subagent_git_write_requires_orchestrator.py

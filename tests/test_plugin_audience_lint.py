@@ -641,3 +641,41 @@ def test_a_reader_fallback_that_disagrees_with_the_failure_value_fails(manifest,
     monkeypatch.setitem(am.PREDICATES, "telemetry_enabled", "True")
     found = rules.settings_problems(_read(rules.AUDIENCE_COPIES[0]), manifest)
     assert any("telemetry_enabled" in p for p in found), found
+
+
+# --- the Codex package's hooks file ------------------------------------------------------------------------------------
+
+
+CODEX_HOOKS_JSON = ROOT / "codex" / "conexus" / "hooks" / "hooks.json"
+
+
+@pytest.fixture(scope="module")
+def codex_hooks_json() -> dict:
+    return json.loads(CODEX_HOOKS_JSON.read_text(encoding="utf-8"))
+
+
+def test_the_codex_hooks_file_is_in_the_manifest(manifest, codex_hooks_json) -> None:
+    """RDR-268 Step 4: the Codex package registers hooks the Claude plugin's lint never saw. Every registration of
+    ``codex/conexus/hooks/hooks.json`` names its audience and implementing module, and the manifest names no hook the file lacks."""
+    assert am.codex_problems(manifest, codex_hooks_json, ROOT) == []
+    assert len(am.codex_registrations(codex_hooks_json)) == len(manifest["codex_registrations"]) == 5
+
+
+def test_a_codex_registration_with_no_entry_or_a_stale_one_fails(manifest, codex_hooks_json) -> None:
+    extra = copy.deepcopy(codex_hooks_json)
+    extra["hooks"]["Stop"][0]["hooks"].append({"type": "command", "command": "nx-hook something-new --codex", "timeout": 3})
+    assert any("something-new" in p for p in am.codex_problems(manifest, extra, ROOT))
+    fewer = copy.deepcopy(codex_hooks_json)
+    del fewer["hooks"]["Stop"]
+    found = am.codex_problems(manifest, fewer, ROOT)
+    assert any("codex-stop-review" in p and "does not have" in p for p in found)
+    hollow = {"hooks": {}}
+    assert any("floor" in p for p in am.codex_problems(manifest, hollow, ROOT))
+
+
+def test_a_codex_entry_without_an_audience_or_module_fails(manifest, codex_hooks_json) -> None:
+    broken = copy.deepcopy(manifest)
+    del broken["codex_registrations"][0]["audience"]
+    broken["codex_registrations"][1]["modules"] = []
+    found = am.codex_problems(broken, codex_hooks_json, ROOT)
+    assert any("missing audience" in p for p in found) and any("names no implementing module" in p for p in found)

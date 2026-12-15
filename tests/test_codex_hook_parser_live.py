@@ -182,3 +182,28 @@ def test_the_live_cases_ran() -> None:
         assert os.environ.get("NX_CODEX_GATE_REQUIRED") != "1", "NX_CODEX_GATE_REQUIRED=1 and no Codex CLI was found"
         pytest.skip(f"no Codex CLI: skipped {len(expected)} live hook cases")
     assert set(_ran) == expected, f"cases that did not complete: {sorted(expected - set(_ran))}"
+
+
+def test_nx_hook_resolves_on_the_path_codex_gives_hooks(tmp_path: Path) -> None:
+    """The hooks are ``nx-hook ...`` commands. Codex runs a hook command through the user's login shell with the environment it
+    was started with, so the PATH of the hook is the PATH of Codex plus what the login profile adds. A fake ``nx-hook`` in a
+    directory only the Codex process was given must resolve from inside a hook that Codex itself runs."""
+    assert CODEX is not None
+    bin_dir = tmp_path / "only-codex-has-this" / "bin"
+    bin_dir.mkdir(parents=True)
+    fake = bin_dir / "nx-hook"
+    fake.write_text("#!/bin/sh\nexit 0\n")
+    fake.chmod(0o755)
+    seen = tmp_path / "seen"
+    seen.mkdir()
+    command = f'command -v nx-hook > "{seen}/which.txt"; printf %s "$PATH" > "{seen}/path.txt"'
+    lab = Lab(CODEX, tmp_path / "lab", path_prefix=bin_dir,
+              extra_hooks={"SessionStart": [{"hooks": [{"type": "command", "timeout": 10, "command": command}]}]})
+    try:
+        lab.start()
+        turn = lab.turn("go")
+    finally:
+        lab.close()
+    assert [h["status"] for h in turn.runs("sessionStart")] == ["completed"], turn.hooks
+    assert (seen / "which.txt").read_text().strip() == str(fake), "Codex's PATH reaches the hook"
+    assert str(bin_dir) in (seen / "path.txt").read_text().split(os.pathsep)

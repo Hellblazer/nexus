@@ -166,7 +166,8 @@ class Turn:
 class Lab:
     """A throwaway Codex profile with the six probe hooks installed and trusted, and a scripted model."""
 
-    def __init__(self, codex: Path, root: Path, *, extra_hooks: dict[str, Any] | None = None, config: str = "") -> None:
+    def __init__(self, codex: Path, root: Path, *, extra_hooks: dict[str, Any] | None = None, config: str = "",
+                 path_prefix: Path | None = None) -> None:
         self.codex = codex
         self.root = root
         self.home = root / "home"
@@ -181,7 +182,7 @@ class Lab:
         self.config = (f'model = "gpt-6.2-sol"\nmodel_provider = "fixture"\n[model_providers.fixture]\nname = "local fixture"\n'
                        f'wire_api = "responses"\nbase_url = "http://127.0.0.1:{port}/v1"\nsupports_websockets = false\n'
                        f"[analytics]\nenabled = false\n[feedback]\nenabled = false\n{config}")
-        self.env = {"HOME": str(self.home), "CODEX_HOME": str(self.home), "PATH": os.environ.get("PATH", ""),
+        self.env = {"HOME": str(self.home), "CODEX_HOME": str(self.home), "PATH": (f"{path_prefix}{os.pathsep}" if path_prefix else "") + os.environ.get("PATH", ""),
                     "NO_COLOR": "1", "TERM": "dumb"}
         hooks = {event: [{"hooks": [{"type": "command", "timeout": 10,
                                      "command": f'"{sys.executable}" "{PROBE}" {event} "{self.probe_dir}"'}]}]
