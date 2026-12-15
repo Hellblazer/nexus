@@ -151,7 +151,7 @@ critique), 29624 (latency root cause 2026-10-08); the prod sizing CSVs; RDR-226 
 ### Critical Assumptions
 
 - [ ] **A1** The `hnsw@600` timeouts are cold random reads of the shared walk.
-  — **Status**: Unverified; fixture 1 read about 5,000 pages a cold call, far short of a timeout — **Method**: Spike (Phase 1 before run)
+  — **Status**: Verified (spike): fixture 2 reads 16,000 to 37,000 pages a cold call and times out at 3,000 read IOPS under K = 4 to 6 — **Method**: Spike (Phase 1 before run)
 - [ ] **A2** A PCI arm on a 28k-45k-row collection finishes cold far inside its bound (RDR-227
   measured a first touch of 86-189 ms with the OS cache intact; from disk is unmeasured).
   — **Status**: Unverified — **Method**: Spike
@@ -172,7 +172,7 @@ critique), 29624 (latency root cause 2026-10-08); the prod sizing CSVs; RDR-226 
   2026-11-30), so the engine may run the default 10 (5 permits) unless the arm-permit knob is set.
   — **Status**: Unverified — **Method**: Source Search of the deployed engine environment
 - [ ] **A7** The chas harness at production row counts reproduces the timeout cold.
-  — **Status**: False for fixture 1 (no timeout in 1,170 calls; see Validation), fixture 2 running
+  — **Status**: Verified for fixture 2 at 3,000 read IOPS (112 timeouts in 300 cold calls); false for fixture 1
   — **Method**: Spike (non-vacuity check in Validation)
 
 ## Proposed Solution
@@ -466,7 +466,28 @@ measurement without changing the fixture. If chas cannot cap IOPS, reading non-v
 projection would change a pre-declared criterion, which is Sam's decision. Recall of the filtered
 walk is the larger finding: for queries from outside the group it is 0.375 to 0.596, because the
 walk stops at the 200,000-tuple cap or the page limit before it finds the true neighbours. Exact
-bins answer those collections with recall 1.0. Harness: `scripts/bench/rdr270/` on the local spike
+bins answer those collections with recall 1.0.
+
+**Before run, fixture 2 at 3,000 read IOPS (2026-12-15; meets non-vacuity).** The same store and
+cold method, with Postgres in a container capped at 3,000 read IOPS on the store's device
+(`--device-read-iops`; checked by the container's `io.max`, a direct-I/O read test at 3,030 IOPS,
+and 2,989 to 3,138 device reads a second during the run). Writes are not capped; the engine runs on
+the host. Background load 0, cold phase only, 5 cycles. This is the before baseline the pass bar is
+read against.
+
+| Group | K | calls | p50 | p95 | max | timeouts (share) |
+| --- | --- | --- | --- | --- | --- | --- |
+| G-small | 4 | 60 | 23.9 s | 32.3 s | 33.6 s | 22 (37%) |
+| G-small | 6 | 90 | 29.2 s | 33.2 s | 36.1 s | 44 (49%) |
+| G-21 | 4 | 60 | 14.4 s | 31.4 s | 32.1 s | 17 (28%) |
+| G-21 | 6 | 90 | 16.6 s | 32.1 s | 32.4 s | 29 (32%) |
+
+Every one of the 20 cold blocks had timeouts. All 112 are the production signature: route
+`hnsw@600`, `probed_rows=20001`, `completed=false`, PostgreSQL 57014, answered as a bare 500 (the
+bench jar predates the search-503 engine half). Reads per block equal 3,000 IOPS times the block's
+91 to 98 s, so the uncapped projection held. A7 holds for fixture 2 capped, and A1 is supported:
+the timeouts are cold random reads of the shared walk, at production storage speed, under bursts of
+4 to 6. Harness: `capped_pg.py` and `--read-iops` on the local spike branch. Harness: `scripts/bench/rdr270/` on the local spike
 branch (not pushed: its size files carry production collection names).
 
 ### Performance Expectations
