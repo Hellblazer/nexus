@@ -318,11 +318,11 @@ class TestTheWaiterStartsWhenADeferredMintSucceeds:
     def test_the_waiter_is_scheduled_in_an_empty_context_not_the_calling_threads(self, monkeypatch) -> None:
         """The first T1 call that completes the mint runs for one Codex thread. The waiter serves the process, and a task
         copies the context it starts in, so the loop must be handed an empty context, not the call's."""
-        import contextvars
+        import contextvars  # noqa: PLC0415
 
-        import nexus.db.t1 as t1_mod
-        from nexus import mcp_infra
-        from nexus.mcp import thread_identity
+        import nexus.db.t1 as t1_mod  # noqa: PLC0415
+        from nexus import mcp_infra  # noqa: PLC0415
+        from nexus.mcp import thread_identity  # noqa: PLC0415
 
         sid = str(uuid.uuid4())
         contexts: list[contextvars.Context | None] = []
@@ -375,9 +375,9 @@ class TestSubscribeUnderACodexThread:
     THREAD = "019e0000-0001-7000-8000-000000000001"
 
     def _run_subscribe(self, monkeypatch, thread: str | None) -> str:
-        import contextlib
+        import contextlib  # noqa: PLC0415
 
-        from nexus.mcp import thread_identity
+        from nexus.mcp import thread_identity  # noqa: PLC0415
 
         seen: dict[str, str] = {}
 
@@ -412,7 +412,7 @@ class TestSubscribeUnderACodexThread:
         return seen["session_id"]
 
     def test_the_set_is_keyed_by_the_threads_session_id(self, monkeypatch) -> None:
-        from nexus.mcp.thread_identity import thread_session_id
+        from nexus.mcp.thread_identity import thread_session_id  # noqa: PLC0415
 
         session_id = self._run_subscribe(monkeypatch, self.THREAD)
         assert session_id == thread_session_id(self.THREAD)
