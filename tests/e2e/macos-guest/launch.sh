@@ -3,7 +3,7 @@
 #
 # Run RDR-228 MVV row 1 (local, start at login, then a real reboot) in a fresh
 # macOS guest on hellmini, from the laptop, with no human step per run (nexus-ppuwc);
-# the one standing dependency is a signed-in nxmvv GUI session (exit 3 without it).
+# the one standing dependency is hhildebrand's GUI session at hellmini's console (exit 3 without it).
 #
 #   tests/e2e/macos-guest/launch.sh [--out DIR] [--wheel PATH] [--permission-mode MODE] [--keep-guest]
 #
@@ -11,7 +11,7 @@
 #   0 stage     a per-run directory on hellmini holds host.sh (removed at the end)
 #   1 preflight refuse (exit 3) when tart, the clean image, the guest key or its
 #               pinned host key is missing, the files host.sh trusts are writable
-#               by someone else, or the tart account (nxmvv) is not signed in
+#               by someone else, or hhildebrand (the GUI session account) is not signed in
 #   2 guard     refuse (exit 75) while a suite or engine build holds the lease in
 #               the hellmini clone's git common dir (an unreadable lease counts as
 #               held), a GitHub runner job runs, or a tart VM or tart run of ours
