@@ -29,8 +29,14 @@ has answered. After you ask a question with it, end your turn and wait: the answ
 arrives as the user's next message. Do not go on as if you had an answer.
 
 Codex allows four active agents in all, and the one you are counts as one, so at most three children run at once. Preserve independent review requirements
-and report missing capabilities. Claude permissions, Claude model names,
-hook events, channels and automatic session cleanup do not apply here.
+and report missing capabilities. Claude permissions, Claude model names, Claude
+hook events and channels do not apply here. This package registers five Codex hooks of its own: at the start of a thread
+(the Codex notes and your threads-board entry), at each prompt (the mail notice),
+before a compaction (a checkpoint that the next thread start restores), at stop (a
+review check, off unless `NX_CODEX_REQUIRE_REVIEWS=1`) and at session end (a flush
+of flagged scratch, best effort). Codex runs a hook only after the user trusts it
+in `/hooks`, and skips an untrusted one without a message; `nx doctor` reports
+that. This package registers no hook at the start of a dispatched agent (whether the thread-start hook runs in a spawned child was not tested), so such an agent gets what its brief says.
 
 Verify the Nexus service and scope before writes. T1 can reset on reconnect.
 A child you start with `spawn_agent` shares your T1 scratch: it can read the notes you put there, and you can read

@@ -1,0 +1,64 @@
+{
+  "description": "Conexus session hooks for Codex. The mail check at each prompt, the session guidance, the compaction checkpoint, the review continuation and the T1 flush at session end. Each fails open.",
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "nx-hook codex-session-start --codex",
+            "timeout": 10,
+            "statusMessage": "Loading conexus session notes",
+            "additionalContextLimit": 6000
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "mcp_tool",
+            "server": "nexus",
+            "tool": "mailbox_peek",
+            "input": {},
+            "timeout": 3
+          }
+        ]
+      }
+    ],
+    "PreCompact": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "nx-hook codex-compact --codex",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "nx-hook codex-stop-review --codex",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "SessionEnd": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "nx-hook codex-session-end --codex",
+            "timeout": 3
+          }
+        ]
+      }
+    ]
+  }
+}

@@ -13,6 +13,10 @@ Steps (each reports its checks):
 1. wheel   ``uv build`` this tree, ``uv tool install`` it into a temp UV_TOOL_DIR / UV_TOOL_BIN_DIR; the installed
            ``nexus`` files must equal this tree's, so ``nx-mcp-codex`` and ``nx-mcp-catalog`` come from here.
 2. install ``build_codex_plugins.py --local``, ``codex plugin marketplace add``, ``codex plugin add`` for every plugin.
+   hooks   the rendered manifest declares ``extensions["com.openai"].hooks``; Codex's own ``hooks/list`` (``codex app-server``) shows
+           the five conexus hooks loaded from the installed plugin, all untrusted in a fresh home and all trusted once each listed
+           hash is written to ``config.toml``; each command hook is run as Codex would (installed ``nx-hook`` on PATH, ``PLUGIN_ROOT``
+           set) on a sample input and its output held to the generated output schema of its event.
 3. prompt  ``codex debug prompt-input``: the conexus skills appear namespaced, the user-only skills do not, and no
            Claude-only construct shows.
 4. servers ``codex mcp list --json`` resolves the plugin servers; each is started with the entry's command, args, env
@@ -41,11 +45,13 @@ import json
 import os
 import queue
 import re
+import shlex
 import shutil
 import subprocess
 import sys
 import threading
 import time
+from collections import Counter
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -116,6 +122,53 @@ class Report:
         failed = [c for c in self.checks if not c.ok]
         lines.append(f"{len(self.checks)} checks, {len(failed)} failed: {'PASS' if self.ok else 'FAIL'}")
         return "\n".join(lines)
+
+
+
+def hooks_listing(codex: Path, cwd: Path, timeout: float, env: Mapping[str, str]) -> dict[str, Any] | None:
+    """The ``hooks/list`` answer of a short-lived ``codex app-server`` for *cwd*, or None when it did not come in time. It starts
+    app-server, which syncs plugins and creates databases in ``CODEX_HOME``: *env* must name a throwaway home. The shipped doctor
+    never does this; the gate uses it as the reference the doctor's own trust computation is checked against."""
+    proc = subprocess.Popen([str(codex), "app-server", "--listen", "stdio://"], cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                            stderr=subprocess.DEVNULL, text=True, encoding="utf-8", bufsize=1, env=dict(env))
+    lines: queue.Queue[str | None] = queue.Queue()
+
+    def pump() -> None:
+        assert proc.stdout is not None
+        for line in proc.stdout:
+            lines.put(line)
+        lines.put(None)
+
+    threading.Thread(target=pump, daemon=True).start()
+    try:
+        assert proc.stdin is not None
+        for message in ({"id": 1, "method": "initialize",
+                         "params": {"clientInfo": {"name": "nx-gate", "version": "1"}, "capabilities": {"experimentalApi": True}}},
+                        {"method": "initialized"},
+                        {"id": 2, "method": "hooks/list", "params": {"cwds": [str(cwd)]}}):
+            proc.stdin.write(json.dumps(message) + "\n")
+            proc.stdin.flush()
+        end = time.monotonic() + timeout
+        while True:
+            try:
+                line = lines.get(timeout=max(0.01, end - time.monotonic()))
+            except queue.Empty:
+                return None
+            if line is None:
+                return None
+            try:
+                reply = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(reply, dict) and reply.get("id") == 2:
+                result = reply.get("result")
+                return result if isinstance(result, dict) else None
+    finally:
+        try:
+            proc.stdin.close()  # type: ignore[union-attr]
+            proc.wait(timeout=3)
+        except (OSError, subprocess.SubprocessError):
+            proc.kill()
 
 
 class GateAbort(Exception):
@@ -316,6 +369,70 @@ class StdioServer:
 # The gate
 
 
+# ---------------------------------------------------------------------------------------------------------------------
+# Hooks (RDR-268 Steps 4 and 7)
+
+#: What the conexus hooks file declares: the event names of ``hooks/list`` and how many handlers each has.
+HOOK_EVENTS: dict[str, int] = {"sessionStart": 1, "userPromptSubmit": 1, "preCompact": 1, "stop": 1, "sessionEnd": 1}
+#: An input for each hook event, with the fields of the generated input schemas (codex-rs/hooks/schema/generated).
+HOOK_SAMPLES: dict[str, dict[str, Any]] = {
+    "SessionStart": {"hook_event_name": "SessionStart", "source": "startup", "model": "m", "permission_mode": "default"},
+    "PreCompact": {"hook_event_name": "PreCompact", "trigger": "manual", "turn_id": "t", "model": "m"},
+    "Stop": {"hook_event_name": "Stop", "turn_id": "t", "stop_hook_active": False, "last_assistant_message": "done", "model": "m",
+             "permission_mode": "default"},
+    "SessionEnd": {"hook_event_name": "SessionEnd", "reason": "other"},
+}
+SAMPLE_THREAD = "019b7c2e-4a10-7c11-8d3e-5f6a7b8c9d01"
+SAMPLE_TURN = "019b7c2e-5000-7c11-8d3e-000000000001"
+#: A turn that edited a file and dispatched no review: the one input on which the Stop hook, with ``NX_CODEX_REQUIRE_REVIEWS=1``,
+#: prints something. Without both the sample's output check would be an empty string passing a schema it never met.
+SAMPLE_ROLLOUT_LINE = {"type": "response_item", "payload": {"type": "custom_tool_call", "name": "apply_patch", "call_id": "c",
+                                                           "input": "*** Begin Patch\n*** End Patch\n",
+                                                           "internal_chat_message_metadata_passthrough": {"turn_id": SAMPLE_TURN}}}
+OUTPUT_SCHEMAS = ROOT / "tests" / "fixtures" / "codex_hooks"
+_EVENT_SLUG = {"SessionStart": "session-start", "PreCompact": "pre-compact", "Stop": "stop", "UserPromptSubmit": "user-prompt-submit"}
+
+
+def hook_problems(manifest: Mapping[str, Any], hooks_file: Mapping[str, Any], listed: list[dict[str, Any]], installed: Path) -> list[str]:
+    """What is wrong between the plugin manifest, its hooks file and what Codex listed for it; empty when nothing is."""
+    problems: list[str] = []
+    declared = ((manifest.get("extensions") or {}).get("com.openai") or {}).get("hooks")
+    if declared != "./hooks/hooks.json":
+        problems.append(f"the manifest declares hooks {declared!r}, not './hooks/hooks.json'")
+    elif not (installed / declared).is_file():
+        problems.append(f"the declared hooks file {declared} is not in the installed plugin")
+    file_events = {event for event, groups in (hooks_file.get("hooks") or {}).items() for group in groups for _ in group.get("hooks", [])}
+    if len(file_events) != len(HOOK_EVENTS):
+        problems.append(f"the hooks file names {len(file_events)} events, expected {len(HOOK_EVENTS)}")
+    counts = Counter(h.get("eventName") for h in listed)
+    if dict(counts) != HOOK_EVENTS:
+        problems.append(f"Codex lists {dict(counts)}, expected {HOOK_EVENTS}")
+    for hook in listed:
+        if hook.get("source") != "plugin" or not str(hook.get("pluginId", "")).startswith("conexus@"):
+            problems.append(f"{hook.get('key')}: not a conexus plugin hook")
+        source = Path(str(hook.get("sourcePath", "")))
+        if not source.resolve().is_relative_to(installed.resolve()):
+            problems.append(f"{hook.get('key')}: loaded from {source}, outside the installed plugin")
+    return problems
+
+
+def hook_output_problems(event: str, stdout: str) -> list[str]:
+    """Whether *stdout* is a response Codex accepts for *event*: nothing, or a JSON object that matches the event's output schema."""
+    if not stdout.strip():
+        return []
+    slug = _EVENT_SLUG.get(event)
+    if slug is None:
+        return [f"{event} takes no output, got {stdout[:80]!r}"]
+    try:
+        body = json.loads(stdout)
+    except json.JSONDecodeError:
+        return [f"{event}: output is not JSON: {stdout[:80]!r}"]
+    import jsonschema  # noqa: PLC0415 -- only a hooks check needs it
+
+    schema = json.loads((OUTPUT_SCHEMAS / f"{slug}.command.output.schema.json").read_text(encoding="utf-8"))
+    return [f"{event}: {e.message}" for e in jsonschema.Draft7Validator(schema).iter_errors(body)]
+
+
 def _load_residue_denylist() -> dict[str, tuple[str, str]]:
     """The Claude-only constructs the package tests refuse, read from tests/test_codex_residue.py (one list, not two)."""
     path = ROOT / "tests" / "test_codex_residue.py"
@@ -383,6 +500,7 @@ class Gate:
         self.project = self.work / "project"
         self.real_path = os.environ.get("PATH", "")
         self._uv_dirs: dict[str, str] = {}
+        self.installed: dict[str, Path] = {}
         for path in (self.home, self.fake_home, self.config_dir, self.tool_dir, self.bin_dir, self.market, self.project):
             path.mkdir(parents=True, exist_ok=True)
 
@@ -472,6 +590,7 @@ class Gate:
         for plugin in PLUGINS:
             done = self.codex_json("plugin", "add", f"{plugin}@{MARKETPLACE}", "--json")
             path = Path(done.get("installedPath", ""))
+            self.installed[plugin] = path
             r.add("install", f"codex plugin add {plugin}", done.get("pluginId") == f"{plugin}@{MARKETPLACE}"
                   and (path / "plugin.json").is_file() and path.resolve().is_relative_to(self.home.resolve()),
                   f"{done.get('pluginId')} {done.get('version')} at {path}")
@@ -479,6 +598,118 @@ class Gate:
         text = (self.home / "config.toml").read_text(encoding="utf-8")
         r.add("install", "config.toml enables all three plugins",
               all(f'[plugins."{p}@{MARKETPLACE}"]' in text for p in PLUGINS) and text.count("enabled = true") == 3)
+
+    # -- step 2b: the hooks ----------------------------------------------------------------------------------------
+
+    def step_hooks(self) -> None:
+        r = self.report
+        sys.path.insert(0, str(self.root / "src"))
+        from nexus import codex_doctor  # noqa: PLC0415 -- the tree under test, for its trust computation
+
+        installed = self.installed["conexus"]
+        manifest = json.loads((installed / "plugin.json").read_text(encoding="utf-8"))
+        hooks_file = json.loads((installed / "hooks" / "hooks.json").read_text(encoding="utf-8"))
+        answer = hooks_listing(self.codex, self.project, 30.0, self.env())
+        if not r.add("hooks", "codex app-server answers hooks/list", answer is not None):
+            raise GateAbort("no hooks/list answer")
+        group = answer["data"][0]
+        listed = [h for h in group["hooks"] if str(h.get("pluginId", "")).startswith("conexus@")]
+        problems = hook_problems(manifest, hooks_file, listed, installed)
+        r.add("hooks", "Codex loads exactly the hooks the manifest declares, from the installed plugin", not problems,
+              f"{len(listed)} hooks listed" + (f"; {problems}" if problems else ""))
+        r.add("hooks", "Codex reports no hook error or warning", not group.get("errors") and not group.get("warnings"),
+              f"errors {group.get('errors')}, warnings {group.get('warnings')}")
+        r.add("hooks", "a fresh home leaves every hook untrusted (Codex skips them until the user trusts)",
+              {h["trustStatus"] for h in listed} == {"untrusted"}, f"{Counter(h['trustStatus'] for h in listed)}")
+        r.count("hooks listed", len(listed))
+        self._doctor_vs_codex(codex_doctor, installed, listed, "untrusted")
+        self._trust(listed)
+        trusted = hooks_listing(self.codex, self.project, 30.0, self.env())
+        after = [h for h in (trusted or {"data": [{"hooks": []}]})["data"][0]["hooks"] if str(h.get("pluginId", "")).startswith("conexus@")]
+        r.add("hooks", "trusting each listed hash makes every hook trusted", len(after) == len(listed) and
+              {h["trustStatus"] for h in after} == {"trusted"}, f"{Counter(h['trustStatus'] for h in after)}")
+        self._doctor_vs_codex(codex_doctor, installed, after, "trusted")
+        rows = codex_doctor.check(codex=self.codex, home=self.home, run=lambda argv, t: self._run(argv, env=self.env(), check=False,
+                                                                                               timeout=t).stdout)
+        r.add("hooks", "the doctor row reads the same trust and the version floor", any("conexus hooks trusted" in x.text for x in rows)
+              and rows[0].level == "ok", "; ".join(x.text for x in rows)[:200])
+        guidance = installed / "hooks" / "guidance.md"
+        original = guidance.read_text(encoding="utf-8")
+        guidance.write_text(original + "\nchanged\n", encoding="utf-8")
+        try:
+            changed = hooks_listing(self.codex, self.project, 30.0, self.env())
+            moved = [h for h in (changed or {"data": [{"hooks": []}]})["data"][0]["hooks"] if str(h.get("pluginId", "")).startswith("conexus@")]
+            r.add("hooks", "a changed plugin file makes Codex call every trusted hook modified",
+                  len(moved) == len(listed) and {h["trustStatus"] for h in moved} == {"modified"}, f"{Counter(h['trustStatus'] for h in moved)}")
+            self._doctor_vs_codex(codex_doctor, installed, moved, "modified")
+        finally:
+            guidance.write_text(original, encoding="utf-8")
+        self._run_hook_scripts(hooks_file, installed)
+
+    def _doctor_vs_codex(self, codex_doctor: Any, installed: Path, listed: list[dict[str, Any]], expected: str) -> bool:
+        """The doctor's own computation (reads ``config.toml`` and the installed plugin, starts no Codex) against the ``trustStatus`` of
+        the real Codex listing, hook by hook: the one proof its re-implementation of Codex's two hashes is the same as Codex's."""
+        r = self.report
+        found = codex_doctor.hook_trust(self.home, time.monotonic() + 30.0)
+        mine = sorted((t.event, t.status) for t in (found[1] if found else []))
+        theirs = sorted((str(h["eventName"]), {"managed": "trusted"}.get(str(h["trustStatus"]), str(h["trustStatus"]))) for h in listed)
+        # Codex names events in camel case in the listing, the doctor in the hooks file's own spelling.
+        norm = lambda pairs: sorted((e[:1].lower() + e[1:], s) for e, s in pairs)  # noqa: E731
+        same = norm(mine) == norm(theirs) and {s for _, s in mine} == {expected}
+        r.add("hooks", f"the doctor's trust computation agrees with Codex's hooks/list ({expected})", same,
+              f"doctor {Counter(s for _, s in mine)}; codex {Counter(s for _, s in theirs)}")
+        r.count("doctor trust answers compared to codex", len(mine))
+        return same
+
+    def _trust(self, listed: list[dict[str, Any]]) -> None:
+        """What the user does when they trust the hooks: one ``hooks.state`` table per hook with its hashes (plugin hooks carry
+        a declaration hash and a content hash, joined by a slash in ``currentHash``)."""
+        text = ""
+        for hook in listed:
+            declaration, _, content = hook["currentHash"].partition("/")
+            text += f'\n[hooks.state.{json.dumps(hook["key"])}]\ntrusted_hash = {json.dumps(declaration)}\n'
+            if content:
+                text += f"trusted_content_hash = {json.dumps(content)}\n"
+        config = self.home / "config.toml"
+        config.write_text(config.read_text(encoding="utf-8") + text, encoding="utf-8")
+
+    def _run_hook_scripts(self, hooks_file: Mapping[str, Any], installed: Path) -> None:
+        """Run each command hook of the file as Codex would (the first word from PATH, ``PLUGIN_ROOT`` set) on a sample input."""
+        r = self.report
+        env = {**self.env(), "PLUGIN_ROOT": str(installed), "CLAUDE_PLUGIN_ROOT": str(installed)}
+        ran = 0
+        for event, groups in hooks_file["hooks"].items():
+            for group in groups:
+                for handler in group["hooks"]:
+                    if handler["type"] != "command":
+                        continue
+                    words = shlex.split(handler["command"])
+                    exe = shutil.which(words[0], path=env["PATH"])
+                    if not r.add("hooks", f"{event}: {words[0]} is on the hook's PATH", exe is not None and
+                                 Path(exe).parent.resolve() == self.bin_dir.resolve(), str(exe)):
+                        continue
+                    payload = {"session_id": SAMPLE_THREAD, "transcript_path": None, "cwd": str(self.project), **HOOK_SAMPLES[event]}
+                    hook_env = env
+                    if event == "Stop":
+                        rollout = self.work / "sample-rollout.jsonl"
+                        rollout.write_text(json.dumps(SAMPLE_ROLLOUT_LINE) + "\n", encoding="utf-8")
+                        payload.update(transcript_path=str(rollout), turn_id=SAMPLE_TURN)
+                        hook_env = {**env, "NX_CODEX_REQUIRE_REVIEWS": "1"}
+                    done = subprocess.run([exe, *words[1:]], input=json.dumps(payload), env=hook_env, cwd=self.project, capture_output=True,
+                                          text=True, encoding="utf-8", timeout=float(handler["timeout"]) + 20, check=False)
+                    problems = hook_output_problems(event, done.stdout)
+                    if event == "Stop" and not problems:
+                        problems += [] if (json.loads(done.stdout or "{}").get("decision") == "block") else [
+                            "the Stop hook did not continue an edit turn that dispatched no review, so its output was never checked"]
+                    if event == "SessionStart":
+                        context = (json.loads(done.stdout).get("hookSpecificOutput") or {}).get("additionalContext", "") if not problems else ""
+                        problems += [] if "Running this workflow in Codex" in context and "location of this" not in context else [
+                            "the session context lacks the Codex guidance or still carries the SKILL.md sentence"]
+                    r.add("hooks", f"{event}: `{handler['command']}` exits 0 and prints what Codex accepts",
+                          done.returncode == 0 and not problems, f"exit {done.returncode}; {problems or 'output ok'}; {done.stderr.strip()[-200:]}")
+                    ran += 1
+        r.count("hook scripts run", ran)
+        r.add("hooks", "every command hook of the file was run", ran == 4, f"{ran} of 4")
 
     # -- step 3: what the model sees -----------------------------------------------------------------------------
 
@@ -645,7 +876,7 @@ class Gate:
             r.codex_version = self.run_codex("--version").stdout.strip()
             r.add("setup", "the Codex CLI answers --version", bool(r.codex_version), r.codex_version)
             r.add("setup", "uv is on PATH", shutil.which("uv") is not None)
-            for step in (self.step_wheel, self.step_install, self.step_prompt, self.step_servers, self.step_user_level):
+            for step in (self.step_wheel, self.step_install, self.step_hooks, self.step_prompt, self.step_servers, self.step_user_level):
                 step()
         except GateAbort as exc:
             r.add("abort", "the gate could not go on", False, str(exc))
