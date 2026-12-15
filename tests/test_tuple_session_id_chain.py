@@ -366,3 +366,57 @@ class TestTheWaiterStartsWhenADeferredMintSucceeds:
         with pytest.raises(RuntimeError):
             mcp_core._retry_deferred_t1_mint()
         assert scheduled == []
+
+
+class TestSubscribeUnderACodexThread:
+    """Under Codex the server has no NX_SESSION_ID: a call's subscription set is the one of its thread's session
+    (``thread_session_id``), whatever the environment says, and a call of no thread falls back to the environment."""
+
+    THREAD = "019e0000-0001-7000-8000-000000000001"
+
+    def _run_subscribe(self, monkeypatch, thread: str | None) -> str:
+        import contextlib
+
+        from nexus.mcp import thread_identity
+
+        seen: dict[str, str] = {}
+
+        class _Db:
+            class tuples:  # noqa: N801
+                @staticmethod
+                def registry() -> dict:
+                    return {"templates": []}
+
+        class _Set:
+            def subscribe(self, subspace, *, templates):
+                seen["subspace"] = subspace
+
+        def get_or_load(t1, session_id, *, store_factory):
+            seen["session_id"] = session_id
+            return _Set()
+
+        monkeypatch.setattr(mcp_core, "_t2_ctx", lambda: contextlib.nullcontext(_Db()))
+        monkeypatch.setattr(mcp_core, "_get_t1", lambda: (object(), None))
+        monkeypatch.setattr(mcp_core._subscriptions, "get_or_load", get_or_load)
+        monkeypatch.setattr(mcp_core._subscriptions, "persist", lambda t1, subs: None)
+        monkeypatch.setattr(thread_identity, "_IDENTITIES", object())  # identities installed, as under Codex
+        monkeypatch.delenv("NX_T1_SESSION_ID", raising=False)
+        monkeypatch.setenv("NX_SESSION_ID", "11111111-2222-4333-8444-555555555555")
+        token = thread_identity._THREAD.set(thread) if thread else None  # noqa: SLF001
+        try:
+            assert mcp_core.tuple_subscribe("board/topic") == "Subscribed board/topic"
+        finally:
+            if token is not None:
+                thread_identity._THREAD.reset(token)  # noqa: SLF001
+        assert seen["subspace"] == "board/topic"
+        return seen["session_id"]
+
+    def test_the_set_is_keyed_by_the_threads_session_id(self, monkeypatch) -> None:
+        from nexus.mcp.thread_identity import thread_session_id
+
+        session_id = self._run_subscribe(monkeypatch, self.THREAD)
+        assert session_id == thread_session_id(self.THREAD)
+        assert session_id != "11111111-2222-4333-8444-555555555555"
+
+    def test_a_call_of_no_thread_keeps_the_environments_session(self, monkeypatch) -> None:
+        assert self._run_subscribe(monkeypatch, None) == "11111111-2222-4333-8444-555555555555"
