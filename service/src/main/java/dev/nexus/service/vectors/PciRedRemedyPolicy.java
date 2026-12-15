@@ -58,14 +58,14 @@ import dev.nexus.service.db.PgSession;
  *       fixture (a rollback to 16/64, which usually reads green there and was red in one of the runs observed; a red read is held, which
  *       the tests accept); the tests that assert a cure rebuild at 16/100.</li>
  *   <li><b>Why 16/200 and not 32/200.</b> {@code PciRedRemedyPlannerMeasurementTest} with the measured index partial over a share of
- *       its leaf: 110,000 rows in a 455,000 row leaf (24%) and 29,000 rows in a 374,000 row leaf (7.8%), 1024 dimensions, one run,
- *       synthetic data, the canary's own EXPLAIN check at ef 600. (32,200) reads {@code index_not_used} in both cells; (24,200) reads
- *       it at 24% and is used at 7.8%; the three m=16 pairs run (16/64, 16/100, 16/200) are used in both. The cells differ in target
+ *       its leaf: 110,000 rows in a 455,000 row leaf (24%; two runs, which agreed) and 29,000 rows in a 374,000 row leaf (7.8%; one run), 1024
+ *       dimensions, synthetic data, the canary's own EXPLAIN check at ef 600. (32,200) reads {@code index_not_used} in both cells; (24,200) reads
+ *       it at 24% (one run) and is used at 7.8% (one run); the three m=16 pairs run (16/64, 16/100, 16/200) are used in both. The cells differ in target
  *       rows and leaf rows as well as in share, so the share is not separated as the cause, and the mechanism is not measured (that
  *       pgvector's cost model prices a higher m or a larger ef_search above a scan on a partial index is a hypothesis nothing here
- *       checked). At 24% 16/200 read recall min 1.0 and mean 1.0 against min 0.975 and mean 0.9972 at 16/64, where 16/64 was already
- *       green: one observation, not evidence that 16/200 clears production's off-manifold ring, which is unmeasured at any pair. It
- *       built in 252.9 s against 157.3 s for 16/64. (T2 {@code nexus/pci-partial-index-planner-measurement-2026-12-15}.) The rollback
+ *       checked). At 24% 16/200 read recall min 1.0 and mean 1.0 in both runs against min 0.975 and 0.9625 and mean 0.9972 and 0.9959
+ *       at 16/64, where 16/64 was already green: synthetic data, not evidence that 16/200 clears production's off-manifold ring, which
+ *       is unmeasured at any pair. It built in 252.9 s and 250.2 s against 157.3 s and 157.1 s for 16/64. (T2 {@code nexus/pci-partial-index-planner-measurement-2026-12-15}.) The rollback
  *       can still fire at a size or share not measured; it is the safety for a pair the planner skips. A rebuild the planner uses
  *       that still reads red is held as {@code rebuild_exhausted}, below.</li>
  *   <li>History, for a pair no longer shipped: planner use at 32/200 with the index over the whole leaf (ef 600, synthetic data): used
@@ -99,7 +99,7 @@ final class PciRedRemedyPolicy {
      * {@code ef_construction}. The planner used every m=16 pair measured on a partial index (see the class comment) and skipped
      * (32,200) in both cells and (24,200) in one, so 16/200 is the strongest of the three m=16 pairs run (16/64, 16/100, 16/200),
      * not the strongest pair the planner could use. Whether a higher {@code ef_construction} helps production's ring is unmeasured:
-     * 16/64 already read green on the synthetic data. 16/200 built in 252.9 s on the 110,000 row partial index against 157.3 s for
+     * 16/64 already read green on the synthetic data. 16/200 built in 252.9 s and 250.2 s (two runs) on the 110,000 row partial index against 157.3 s and 157.1 s for
      * 16/64. Over a whole leaf of 110,000 rows at 1024 dimensions (history, {@code PciRedRemedyMeasurementTest}, qwent lab-m) (16,200)
      * built in 168.0 s and no pair cost index size (every pair is 859.4 MiB, one 8 KiB page per element at 1024 dimensions).
      */

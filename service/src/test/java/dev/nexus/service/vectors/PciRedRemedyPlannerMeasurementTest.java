@@ -30,7 +30,7 @@ import static dev.nexus.service.jooq.nexus.Tables.CHUNKS;
  * <p>With {@code enew7.planner.leaf.rows} above the largest size the index is partial over a share of the leaf, and at 1024
  * dimensions, where the two shares were measured (24% and 7.8%, nexus/pci-partial-index-planner-measurement-2026-12-15), the run
  * asserts planner use as the shipped remedy relies on it (pci-held-red): 32/200 reads {@code index_not_used}, and 16/64 and 16/200 are
- * used. Recall is printed, not asserted: it is one run of synthetic data. A whole-leaf run, or one at 768 dimensions, asserts nothing.
+ * used. Recall is printed, not asserted: two runs of synthetic data are no basis for an assertion. A whole-leaf run, or one at 768 dimensions, asserts nothing.
  */
 @Tag("measurement")
 class PciRedRemedyPlannerMeasurementTest extends PciIdIndexSupport {
