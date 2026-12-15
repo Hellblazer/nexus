@@ -1,20 +1,15 @@
 #!/usr/bin/env bash
 # Release battery driver (nexus-mfage fix B item 4, nexus-fp7ez item d).
 #
-#   tests/e2e/release-battery.sh [--max-parallel N] [--only a,b,c] [--skip-preflight] [--plan]
+#   tests/e2e/release-battery.sh [--max-parallel N] [--only a,b,c] [--plan]
 #                                [--plugin-only vX.Y.Z]
 #
-# Six legs and a preflight (cleanup step 11, nexus-0r1uz; dual nexus-oc2bk; resolve nexus-2k66t.4.4;
-# plugins nexus-z7ddd):
+# Two legs (nexus-zzbtl.15, the release deep cut; plugins nexus-z7ddd). They are the checks nothing else
+# repeats for the bytes about to ship:
 #   mvv    tests/e2e/fresh-install-mvv.sh                              the core install invariant, and the
 #                                                                     formula-PDF check through MinerU on the
 #                                                                     candidate wheel with an empty model cache
 #                                                                     (F34, nexus-7t3w1; its status is in the table)
-#   pkgup  tests/e2e/migration-rehearsal/run.sh --package-upgrade    package-upgrade convergence
-#   lsg    NX_GATE_SMOKE_ONLY=1 tests/e2e/local-service-gate.sh       the local-service gate, smoke leg only (nexus-jh1f2)
-#   dual   tests/e2e/dual-embedder-gate.sh                            the keyed bge + Voyage engine (needs a key)
-#   resolve tests/e2e/constraints-resolve-gate.sh                     the shipped lock resolves on every supported
-#                                                                     target (uv pip compile, off-host; network)
 #   plugins tests/e2e/plugin-out-of-repo-gate.sh --all                the four plugins (conexus, sn, tool-spill,
 #                                                                     prose-edit) run from a project outside any
 #                                                                     nexus checkout: the static pass over each plus
@@ -32,15 +27,19 @@
 #                                                                     the leg runs --static-only, its row reads
 #                                                                     "(static pass only)" and so does the CLOSING
 #                                                                     LINE. NX_BATTERY_PLUGIN_GATE_LIVE=0 asks for that
-#                                                                     on purpose. Unlike the five above it also runs in
+#                                                                     on purpose. Unlike mvv it also runs in
 #                                                                     --plugin-only mode: the plugin trees are what
 #                                                                     that mode changes.
 #
-# Serial first: tests/e2e/release-preflight.sh (the ci-evidence required-context
-# drift tests, the wire-contract ledger, the mandatory pins and the pin sweep).
-# Then the six legs in ONE parallel group, MAX_PARALLEL wide (default 4), each
-# leg in its own log, each verdict line captured verbatim with wall-clock
-# seconds. Reds never stop the battery; one table at the end; exit 1 on any
+# Where the legs it dropped went (nexus-zzbtl.14, .15): the hand preflight (tests/e2e/release-preflight.sh, its
+# HEAD-bound verdict marker and the battery flag that read it) is covered by stage-0 --release and PR CI, and its two
+# unique legs, wire-ledger-shipped and mineru-weights-published, by the release-preflight-unique job of ci.yml on PRs
+# into main (a report job, owner release). lsg and dual run in the nightly local-service gate workflow
+# (.github/workflows/local-service-gate-nightly.yml); pkgup's published form runs at Step 11c; the constraints
+# resolve is PR CI's constraints-resolve-gate. A leg name that left the table is a usage error for --only.
+#
+# The legs run in ONE parallel group, MAX_PARALLEL wide (default 4), each leg in its own log, each verdict
+# line captured verbatim with wall-clock seconds. Reds never stop the battery; one table at the end; exit 1 on any
 # red. A leg that exits 0 without its verdict line is MISSING, never passed
 # (nexus-f2g8u: a gate that fails with no text is the class a parallel group
 # makes worse).
@@ -53,17 +52,22 @@
 # --base vX.Y.Z runs first; anything but ELIGIBLE refuses the battery (exit 2)
 # before a leg starts. The tree must have no changes at all (git status --porcelain empty,
 # untracked files included): the eligibility gate reads the committed HEAD, so uncommitted edits
-# would run under a verdict about different bytes. --skip-preflight does not compose with it
-# (exit 2): the preflight is the only full-tree gate this mode keeps. lsg, pkgup, mvv, dual and
-# resolve are shown in the table as SKIPPED(plugin-only: wheel and engine identical to vX.Y.Z but
-# for the version), never omitted, and two legs defined only in this mode run in the group:
+# would run under a verdict about different bytes. mvv is shown in the table as SKIPPED(plugin-only: wheel
+# and engine identical to vX.Y.Z but for the version), never omitted, and two legs defined only in this mode
+# run in the group:
 #   skew      tests/e2e/hook-cli-skew/run.sh             the plugin against every CLI in the field
 #   lockstep  tests/e2e/plugin-lockstep-tests.sh         the plugin/CLI lockstep tests
+# FULL-TREE COVERAGE OF THIS LANE (nexus-zzbtl.15). The battery no longer runs a preflight, and the preflight was
+# this mode's only full-tree gate in it, so none is left here. The lane's full-tree coverage is PR CI on the
+# release PR into main (the unit suite on the release tree, the lint bucket, the ledger and pin tests,
+# constraints-resolve-gate) plus the release-preflight-unique job (wire-ledger-shipped,
+# mineru-weights-published). The lane opens its PR as a draft and marks it ready only after the battery
+# passes (docs/agents/plugin-only-fast-lane.md item 5), and merges only on that PR CI. The battery run does not
+# prove any of it, and its closing line does not claim to.
 # The closing line then names the mode, and a plugin-only run never prints a bare
 # "RELEASE BATTERY PASSED". The unit suite is not a leg here or in the full mode
 # (PR CI runs it on the release tree, in both modes; the plugin-only lane no longer
-# runs it by hand, Sam 2026-11-18); the pin tests are inside the preflight and the lint
-# bucket runs in PR CI's test-lint (nexus-jh1f2 cut 3). --only and --plan compose.
+# runs it by hand, Sam 2026-11-18). --only and --plan compose.
 set -uo pipefail
 (( BASH_VERSINFO[0] >= 4 )) || { echo "bash >= 4 required (found $BASH_VERSION)" >&2; exit 2; }
 export NO_COLOR=1
@@ -75,7 +79,6 @@ cd "$REPO_ROOT" || exit 2
 
 MAX_PARALLEL="${MAX_PARALLEL:-4}"
 ONLY=""
-SKIP_PREFLIGHT=0
 PLAN_ONLY=0
 PLUGIN_ONLY=0
 PLUGIN_ONLY_BASE=""
@@ -85,7 +88,6 @@ while [ $# -gt 0 ]; do
     --max-parallel=*) MAX_PARALLEL="${1#--max-parallel=}"; shift ;;
     --only) ONLY="$2"; shift 2 ;;
     --only=*) ONLY="${1#--only=}"; shift ;;
-    --skip-preflight) SKIP_PREFLIGHT=1; shift ;;
     --plan) PLAN_ONLY=1; shift ;;
     --plugin-only) [ $# -ge 2 ] || { echo "--plugin-only needs the last client tag (vX.Y.Z)" >&2; exit 2; }
                    PLUGIN_ONLY=1; PLUGIN_ONLY_BASE="$2"; shift 2 ;;
@@ -96,24 +98,8 @@ while [ $# -gt 0 ]; do
 done
 [[ "$MAX_PARALLEL" =~ ^[1-9][0-9]*$ ]] || { echo "--max-parallel must be a positive integer" >&2; exit 2; }
 if [ "$PLUGIN_ONLY" = 1 ]; then
-  [ "$SKIP_PREFLIGHT" = 0 ] \
-    || { echo "--skip-preflight does not compose with --plugin-only: the preflight is the only full-tree gate this mode keeps" >&2; exit 2; }
   [[ "$PLUGIN_ONLY_BASE" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] \
     || { echo "--plugin-only wants the last client tag as vX.Y.Z (got '$PLUGIN_ONLY_BASE')" >&2; exit 2; }
-fi
-# --skip-preflight trusts an earlier preflight only when it passed on THIS HEAD with a clean tree
-# (nexus-jh1f2 review r1): release-preflight.sh writes the marker; any commit after it, or an
-# uncommitted change, means the preflight runs again (about three minutes since cut 3).
-if [ "$SKIP_PREFLIGHT" = 1 ] && [ "$PLAN_ONLY" != 1 ]; then
-  marker="$(git -C "$REPO_ROOT" rev-parse --path-format=absolute --git-path release-preflight-verdict 2>/dev/null || true)"
-  head_now="$(git -C "$REPO_ROOT" rev-parse HEAD 2>/dev/null || true)"
-  dirty_now="$(git -C "$REPO_ROOT" status --porcelain --untracked-files=no 2>/dev/null || echo unknown)"
-  if [ -z "$marker" ] || [ ! -f "$marker" ] || ! grep -qx "head=$head_now" "$marker" \
-      || ! grep -qx "clean=yes" "$marker" || [ -n "$dirty_now" ]; then
-    echo "--skip-preflight: no passing preflight is recorded for HEAD ${head_now:-?} on a clean tree;" \
-      "run tests/e2e/release-preflight.sh on this commit first" >&2
-    exit 2
-  fi
 fi
 # >>> BEGIN moving-tree guard (nexus-57cvk) -- extracted verbatim by
 # tests/test_release_battery_refuses_moving_tree.py; keep both markers.
@@ -252,23 +238,9 @@ define_leg() {  # define_leg <name> <phase> <verdict-regex> <command...>
   LEG_CMD[$name]="$(printf '%q ' "$@")"; LEG_STATUS[$name]="PENDING"; LEG_START[$name]=""; LEG_END[$name]=""; LEG_LINE[$name]=""
 }
 
-[ "$SKIP_PREFLIGHT" = 1 ] || \
-define_leg preflight  serial "PREFLIGHT (PASSED|FAILED)"                 tests/e2e/release-preflight.sh
-# Group, longest first so the slots pack.
-# lsg runs smoke-only (nexus-jh1f2 cut 4): the integration pytest family runs in PR CI on the
-# release PR (every integration file, sharded x3) and in the nightly local-service gate.
-define_leg lsg        group  "LOCAL-SERVICE GATE (PASSED|FAILED)"       env NX_GATE_SMOKE_ONLY=1 tests/e2e/local-service-gate.sh
-define_leg pkgup      group  "PACKAGE-UPGRADE CONVERGENCE MVV (PASSED|FAILED)"   tests/e2e/migration-rehearsal/run.sh --package-upgrade
+# One group, longest first so the slots pack. Every leg is phase "group": the serial preflight phase left with the
+# preflight (nexus-zzbtl.15), and --plan still prints the phase column.
 define_leg mvv        group  "FRESH-INSTALL MVV (PASSED|FAILED)"        tests/e2e/fresh-install-mvv.sh
-# nexus-oc2bk (RDR-210 P5.2): keyed bge + Voyage engine, release battery and by hand only, never nightly (Sam, Q3).
-# Needs the operator's Voyage key; an absent key fails the leg, it does not skip it.
-define_leg dual       group  "DUAL-EMBEDDER GATE (PASSED|FAILED)"       tests/e2e/dual-embedder-gate.sh
-# nexus-2k66t.4.4: the shipped constraints.txt + overrides.txt must RESOLVE on every
-# supported target: 22 compiles (Linux x86_64/aarch64 py3.12/3.13 on cpu, [pdf] also on
-# cu130 and cu126 GPU backends, Windows x64, macOS 14 arm64; default and [pdf]) plus a
-# macOS 13 negative control. Network, no install; release battery and by hand only,
-# never the default suite. Offline self-test: tests/e2e/constraints_resolve_gate_test.sh.
-define_leg resolve    group  "CONSTRAINTS RESOLVE GATE (PASSED|FAILED)" tests/e2e/constraints-resolve-gate.sh
 # nexus-z7ddd: the plugins as a user runs them, from a project that is not a nexus checkout. Static pass
 # plus the canary (6 short claude runs against a fixture plugin); where claude is absent (chas, CI pool)
 # the static pass runs alone and says so in the row AND in the closing line rather than skipping. The same
@@ -281,15 +253,15 @@ if [ "${NX_BATTERY_PLUGIN_GATE_LIVE:-1}" = 0 ] || ! command -v "${NX_GATE_CLAUDE
 fi
 define_leg plugins    group  "PLUGIN OUT-OF-REPO GATE (PASSED|FAILED|UNVERIFIED|NOT-APPLICABLE)"  tests/e2e/plugin-out-of-repo-gate.sh "${PLUGINS_GATE_ARGS[@]}"
 
-# nexus-rbmja.3: the plugin-only fast lane. The five legs above (all but plugins) stay in the table and are marked
+# nexus-rbmja.3: the plugin-only fast lane. mvv (every leg above but plugins) stays in the table and is marked
 # SKIPPED, never omitted. What the eligibility gate above proved is that the diff from the last client
 # tag touches nothing the wheel or the engine are built from but the version strings, so the wheel and
 # engine are those of the tag; tests/ and the plugin trees DO differ, and the skipped legs are not pure
 # functions of the tree (PyPI, constraint resolution), so the status claims no more than that. The two
-# legs below exist only in this mode.
+# legs below exist only in this mode. Its full-tree coverage is PR CI plus the release-preflight-unique job (header).
 PLUGIN_SKIPPED=0
 if [ "$PLUGIN_ONLY" = 1 ]; then
-  for leg in lsg pkgup mvv dual resolve; do
+  for leg in mvv; do
     LEG_STATUS[$leg]="SKIPPED(plugin-only: wheel and engine identical to $PLUGIN_ONLY_BASE but for the version)"; PLUGIN_SKIPPED=$((PLUGIN_SKIPPED+1))
   done
   define_leg skew       group  "HOOK-CLI SKEW GATE (PASSED|FAILED)"       tests/e2e/hook-cli-skew/run.sh
@@ -306,7 +278,7 @@ if [ -n "$ONLY" ]; then
   done
   keep=",$ONLY,"
   for leg in "${ORDER[@]}"; do
-    [[ "$keep" == *",$leg,"* ]] || [ "${LEG_PHASE[$leg]}" = serial ] || [ "${LEG_STATUS[$leg]}" != PENDING ] || { LEG_STATUS[$leg]="SKIPPED(--only)"; ONLY_SKIPPED=$((ONLY_SKIPPED+1)); }
+    [[ "$keep" == *",$leg,"* ]] || [ "${LEG_STATUS[$leg]}" != PENDING ] || { LEG_STATUS[$leg]="SKIPPED(--only)"; ONLY_SKIPPED=$((ONLY_SKIPPED+1)); }
   done
 fi
 
@@ -389,10 +361,6 @@ finish_leg() {  # finish_leg <leg> <rc>
   LEG_LINE[$leg]="$line"
   echo "[$(date +%H:%M:%S)] END   $leg: ${LEG_STATUS[$leg]} rc=$rc wall=$(( LEG_END[$leg] - LEG_START[$leg] ))s — $line"
 }
-run_serial() {
-  local leg="$1"
-  start_leg "$leg"; wait "${LEG_PID[$leg]}"; finish_leg "$leg" $?
-}
 run_group() {  # run_group <leg...>: MAX_PARALLEL wide, reds do not stop the rest
   local queue=("$@") running=() leg pid rc
   while [ ${#queue[@]} -gt 0 ] || [ ${#running[@]} -gt 0 ]; do
@@ -411,19 +379,10 @@ run_group() {  # run_group <leg...>: MAX_PARALLEL wide, reds do not stop the res
   done
 }
 
-SERIAL_LEGS=(); GROUP_LEGS=()
+GROUP_LEGS=()
 for leg in "${ORDER[@]}"; do
   [ "${LEG_STATUS[$leg]}" = PENDING ] || continue
-  case "${LEG_PHASE[$leg]}" in
-    serial) SERIAL_LEGS+=("$leg") ;;
-    group)  GROUP_LEGS+=("$leg") ;;
-  esac
-done
-
-echo "== preflight (serial): ${SERIAL_LEGS[*]-}"
-# A preflight red is reported and the battery continues: every red reports.
-for leg in "${SERIAL_LEGS[@]+"${SERIAL_LEGS[@]}"}"; do
-  run_serial "$leg"
+  GROUP_LEGS+=("$leg")
 done
 
 echo "== gate group (parallel, ${MAX_PARALLEL} wide): ${GROUP_LEGS[*]}"
@@ -443,7 +402,7 @@ for leg in "${ORDER[@]}"; do
   wall=""
   if [ -n "${LEG_START[$leg]}" ] && [ -n "${LEG_END[$leg]}" ]; then
     wall=$(( LEG_END[$leg] - LEG_START[$leg] ))
-    [ "${LEG_PHASE[$leg]}" = group ] && SERIAL_SUM=$(( SERIAL_SUM + wall ))
+    SERIAL_SUM=$(( SERIAL_SUM + wall ))
   fi
   printf '%-11s %-*s %8s  %s\n' "$leg" "$STATUS_W" "${LEG_STATUS[$leg]}" "$wall" "${LEG_LINE[$leg]}"
   case "${LEG_STATUS[$leg]}" in PASSED|SKIPPED*|"NOT RUN"*) ;; *) RED=$((RED+1)) ;; esac

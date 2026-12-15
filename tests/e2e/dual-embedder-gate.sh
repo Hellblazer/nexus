@@ -63,8 +63,9 @@
 #   8. Tears everything down (engine, PG, scratch), even on failure.
 #
 # The Voyage collections make real Voyage API calls (a handful of embeddings, and the
-# re-embed moves about 20 chunks: under a thousand tokens a run, capped at 200,000), so the gate costs a fraction of a cent and needs the network. It is run on
-# demand and by the release battery leg (nexus-oc2bk), not on every push.
+# re-embed moves about 20 chunks: under a thousand tokens a run, capped at 200,000), so the gate costs a fraction of a cent and needs the network. It is run
+# on demand and by the nightly local-service workflow (nexus-zzbtl.15; the release battery's dual leg, nexus-oc2bk,
+# moved there), not on every push.
 #
 # Usage:
 #   tests/e2e/dual-embedder-gate.sh

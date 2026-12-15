@@ -138,7 +138,7 @@ def test_no_pytest_leg_of_the_preflight_can_queue_behind_another_run(tmp_path: P
     proc = subprocess.run(["bash", str(root / "tests" / "e2e" / "release-preflight.sh")],
                           capture_output=True, text=True, env=env, timeout=120, cwd=str(root))
     assert "PREFLIGHT PASSED" in proc.stdout, proc.stdout + proc.stderr
-    # nexus-zzbtl.15: the HEAD-bound verdict marker is gone with the battery's --skip-preflight; a PASS writes nothing.
+    # nexus-zzbtl.15: the HEAD-bound verdict marker is gone with the battery's preflight leg; a PASS writes nothing.
     marker = subprocess.run(["git", "rev-parse", "--path-format=absolute", "--git-path", "release-preflight-verdict"],
                             cwd=str(root), capture_output=True, text=True, check=True).stdout.strip()
     assert not Path(marker).exists(), "a preflight PASS must not leave a verdict marker"

@@ -47,4 +47,4 @@ def test_the_dual_step_is_a_blocking_step_of_the_nightly_not_a_swallowed_one() -
 
 
 def test_the_job_timeout_still_covers_the_extra_step() -> None:
-    assert JOB["timeout-minutes"] >= 90
+    assert JOB["timeout-minutes"] >= 100
