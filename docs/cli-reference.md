@@ -3273,6 +3273,22 @@ nx codex install-agents [--home DIR] [--project DIR] [--dry-run] [--remove]
 
 A Codex plugin cannot ship agents, so this copies the conexus plugin's cached `agents/nexus-<role>.toml` files (the ten conexus roles, and the prose-edit line editor when that plugin is enabled) into `$CODEX_HOME/agents`, or into `DIR/.codex/agents` with `--project` (Codex reads a project's agents only when it trusts the project). The plugin must be enabled in `config.toml`; without it the command stops and says so. Each file's first line is a marker (`# conexus-managed role file`). A marked file is refreshed when the plugin's copy changes, removed when a release drops the role, and removed by `--remove`. A file without the marker is the user's: it is never overwritten, pruned or removed, and a profile of the same name is not installed over it (a note names the file). A second run with nothing changed writes nothing. Pass a profile's name as `agent_type` to `spawn_agent` (`nexus-code-review-expert`, `nexus-substantive-critic`, `nexus-developer` and the rest); the rendered dispatch skills do this when `spawn_agent` lists the type. `nx upgrade` refreshes installed profiles and never creates them. Start a new Codex session after a change.
 
+### nx codex review-brief
+
+```
+nx codex review-brief --role code-review-expert|substantive-critic --task TEXT --ship-when TEXT [--worktree DIR] [--pin FILE]...
+```
+
+Prints the brief for one of the two named Codex reviewers, for the parent's `spawn_agent` message (dispatch with `fork_turns` set to `none`, so the child has no conversation to learn its scope from). The brief names the task, the physical worktree (`--worktree`, default the current directory, symlinks resolved), the full HEAD revision, the acceptance condition (`--ship-when`) and the SHA-256 of each pinned uncommitted file (`--pin FILE`, relative to the worktree, repeatable; HEAD alone does not say which bytes were reviewed). It also gives the child the `nx codex review-check` command to run before it reads code, tells it to review only that target, and names the handback: a `## Verdict` block and a `## Gate record` section in the final message, which the parent stores. A role other than the two reviewers, a pin outside the worktree and a pin that is not a file are refused.
+
+### nx codex review-check
+
+```
+nx codex review-check --worktree PATH --head REVISION [--pin PATH=SHA256]...
+```
+
+Run by the reviewer child from its own directory. Prints `TARGET_OK` and exits 0 only when the work tree it is in has exactly the brief's physical path and full HEAD, and every `--pin` file has the brief's name and SHA-256, compared whole: a sibling checkout that shares the path as a prefix, an abbreviated revision, and a different file name with the same digest all fail. Anything else prints `TARGET_MISMATCH` with each difference and exits 1, and so does a directory that is not in a git work tree. The reviewer's profile tells it to stop and return the output when it is not `TARGET_OK`.
+
 ## nx collection
 
 Manage T3 collections (local or cloud).

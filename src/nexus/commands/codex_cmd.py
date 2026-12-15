@@ -6,7 +6,7 @@ from pathlib import Path
 
 import click
 
-from nexus import codex_agents, codex_servers
+from nexus import codex_agents, codex_review, codex_servers
 
 _HOME = click.option("--home", type=click.Path(file_okay=False, path_type=Path), default=None,
                      help="Codex home (default: $CODEX_HOME, else ~/.codex).")
@@ -98,3 +98,53 @@ def install_agents_cmd(home: Path | None, project: Path | None, dry_run: bool, r
     if result.status == "written":
         click.echo("Start a new Codex session to load them."
                    + (" Codex reads a project's .codex/agents only when it trusts the project." if project else ""))
+
+
+@codex_group.command("review-brief")
+@click.option("--role", type=click.Choice(codex_review.ROLES), required=True, help="The reviewer to brief.")
+@click.option("--task", required=True, help="The active task, in a sentence or two.")
+@click.option("--ship-when", "ship_when", required=True, help="The acceptance condition.")
+@click.option("--worktree", type=click.Path(file_okay=False, exists=True, path_type=Path), default=".",
+              help="The work tree under review (default: the current directory).")
+@click.option("--pin", "pins", multiple=True, help="An uncommitted file, relative to the work tree, to pin by SHA-256 (repeatable).")
+def review_brief_cmd(role: str, task: str, ship_when: str, worktree: Path, pins: tuple[str, ...]) -> None:
+    """Print the brief for one named reviewer, for the parent's spawn_agent message.
+
+    The brief names the task, the physical worktree, the full revision and the SHA-256
+    of each pinned uncommitted file, and gives the reviewer the nx codex review-check
+    command to run before it reads code. Dispatch with fork_turns set to none.
+    """
+    try:
+        target = codex_review.make_target(worktree, list(pins))
+        click.echo(codex_review.build_brief(role, task=task, target=target, ship_when=ship_when), nl=False)
+    except codex_review.ReviewError as exc:
+        raise click.ClickException(str(exc)) from exc
+
+
+@codex_group.command("review-check")
+@click.option("--worktree", required=True, help="The physical worktree path the brief names.")
+@click.option("--head", "revision", required=True, help="The full revision the brief names.")
+@click.option("--pin", "pins", multiple=True, help="PATH=SHA256 of a pinned uncommitted file (repeatable).")
+def review_check_cmd(worktree: str, revision: str, pins: tuple[str, ...]) -> None:
+    """Check, from the current directory, that this is the target the brief names.
+
+    Prints TARGET_OK and exits 0 only when the work tree's physical path, its full
+    HEAD and every pinned file's name and SHA-256 equal the brief's, compared whole.
+    Anything else prints TARGET_MISMATCH with each difference and exits 1.
+    """
+    pinned = tuple(tuple(item.rsplit("=", 1)) for item in pins if "=" in item)
+    if len(pinned) != len(pins):
+        raise click.UsageError("--pin takes PATH=SHA256")
+    expected = codex_review.Target(worktree, revision, pinned)  # type: ignore[arg-type]
+    try:
+        seen = codex_review.observe(Path.cwd(), [name for name, _ in pinned])
+    except codex_review.ReviewError as exc:
+        click.echo(f"{codex_review.MISMATCH} worktree: {exc}")
+        raise SystemExit(1) from exc
+    problems = codex_review.check_target(expected, seen)
+    if problems:
+        click.echo(f"{codex_review.MISMATCH} {problems[0]}")
+        for line in problems[1:]:
+            click.echo(f"  {line}")
+        raise SystemExit(1)
+    click.echo(f"{codex_review.OK} worktree={seen.worktree} head={seen.revision} pins={len(pinned)}")

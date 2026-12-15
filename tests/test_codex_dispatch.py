@@ -140,3 +140,44 @@ def test_the_guidance_says_what_to_do_when_the_question_tool_is_not_listed() -> 
     restricted (spec_plan.rs): without it the skill asks in plain text and ends the turn."""
     text = _skill_text("conexus", "review-code")
     assert "If `request_user_input_async` is not in your tool list, ask in plain text and end your turn" in text
+
+
+# --- agent profiles (nexus-c6t9v.2.6, .2.7): spawn_agent's `agent_type` names the installed profile ------------------------
+
+AGENT_TYPE = re.compile(r"`agent_type` set to `(nexus-[\w-]+)`")
+
+
+def test_a_role_dispatch_names_the_profile_and_keeps_the_role_skill_as_the_fallback() -> None:
+    out = builder.translate("Dispatch the **developer** agent (Agent tool, `subagent_type: conexus:developer`) with the following relay.",
+                            ROLES)
+    assert "`agent_type` set to `nexus-developer` when `spawn_agent` lists that agent type" in out
+    assert "nx codex install-agents" in out and "tells the child to open and follow the `conexus:developer` role skill" in out
+    assert "review-brief" not in out, "only the two reviewers get a brief builder"
+
+
+def test_a_reviewer_dispatch_builds_its_brief_with_the_review_command_and_holds_for_every_verdict() -> None:
+    roles = {**ROLES, "code-review-expert": ("conexus", "read-only")}
+    out = builder.translate("Dispatch the **code-review-expert** agent (Agent tool, `subagent_type: conexus:code-review-expert`) with the following relay.",
+                            roles)
+    assert "`agent_type` set to `nexus-code-review-expert`" in out
+    assert "nx codex review-brief --role code-review-expert" in out and "hold until every verdict is in" in out
+
+
+def test_a_dispatch_with_no_role_names_no_profile() -> None:
+    out = builder.translate("Use the Agent tool with `subagent_type=\"general-purpose\"`. Go.", ROLES)
+    assert "agent_type" not in out
+
+
+def test_every_profile_a_rendered_skill_names_is_a_generated_profile() -> None:
+    named: set[str] = set()
+    for path in TREE.glob("*/skills/*/SKILL.md"):
+        named.update(AGENT_TYPE.findall(path.read_text(encoding="utf-8")))
+    generated = {p.stem for p in TREE.glob("*/agents/*.toml")}
+    assert len(named) >= 5, "the scan examined real dispatches"
+    assert named <= generated, named - generated
+
+
+def test_the_shared_guidance_tells_the_parent_to_pass_the_agent_type_when_it_is_listed() -> None:
+    text = (ROOT / "scripts/codex/guidance.md").read_text(encoding="utf-8")
+    assert "nexus-<role>" in text and "`agent_type`" in text and "role skill" in text
+    assert "nexus-<role>" in _skill_text("conexus", "implement")

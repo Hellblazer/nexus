@@ -25,7 +25,11 @@ follow the role skill (Codex reads no `$skill` mention in a spawn message, so
 name the skill, give the path of that skill's SKILL.md from your own skill
 list, and have the child read it), carries the
 full brief and states the role's tool restrictions as text (the child has all
-your tools). Then call `wait_agent`: it sleeps until a message arrives or its
+your tools). When `spawn_agent` lists a `nexus-<role>` agent type (installed by
+`nx codex install-agents`), pass it as `agent_type`: the profile is the role's
+instructions, so the message carries only the brief. Codex tells you to omit
+`agent_type` unless asked, and this line is the ask. Without the profile, use the
+role skill as above. Then call `wait_agent`: it sleeps until a message arrives or its
 timeout passes and returns no content; the child's final answer comes to you
 as a message.
 
@@ -62,7 +66,7 @@ The user's request text: the words that follow the skill name in the user's mess
 
 ## Action
 
-Dispatch the **test-validator** agent: call `spawn_agent` with `fork_turns` set to `"none"` (the default forks your whole conversation and ends independence), a unique `task_name` (lowercase letters, digits and underscores only; a finished child keeps its name, so each dispatch needs its own) that begins `test_validator_` and ends with the round number, `test_validator_r1` for the first dispatch and `test_validator_r2` for a confirmation pass (never reuse a name), and a `message` that tells the child to open and follow the `conexus:test-validator` role skill (Codex reads no `$skill` mention in a spawn message, so name the skill, give the path of that skill's SKILL.md from your own skill list, and have the child read it), carries the full brief and states the role's tool restrictions as text (the child has all your tools; do not call the Serena tools (`mcp__serena__*`); do not call the Context7 tools (`mcp__context7__*`)), then call `wait_agent`: it sleeps until a message arrives or its timeout passes and returns no content, because the child's final answer comes to you as a message (if it woke without one, call it again). The `message` carries the following relay. Fill in dynamic fields from the context above:
+Dispatch the **test-validator** agent: call `spawn_agent` with `fork_turns` set to `"none"` (the default forks your whole conversation and ends independence), a unique `task_name` (lowercase letters, digits and underscores only; a finished child keeps its name, so each dispatch needs its own) that begins `test_validator_` and ends with the round number, `test_validator_r1` for the first dispatch and `test_validator_r2` for a confirmation pass (never reuse a name), `agent_type` set to `nexus-test-validator` when `spawn_agent` lists that agent type (the profile is installed with `nx codex install-agents`; the tool says to omit `agent_type` unless asked, and this is the ask), and a `message` that tells the child to open and follow the `conexus:test-validator` role skill (Codex reads no `$skill` mention in a spawn message, so name the skill, give the path of that skill's SKILL.md from your own skill list, and have the child read it; with the `nexus-test-validator` profile the role is already the child's instructions, and the message says only what the brief needs), carries the full brief and states the role's tool restrictions as text (the child has all your tools; do not call the Serena tools (`mcp__serena__*`); do not call the Context7 tools (`mcp__context7__*`)), then call `wait_agent`: it sleeps until a message arrives or its timeout passes and returns no content, because the child's final answer comes to you as a message (if it woke without one, call it again). The `message` carries the following relay. Fill in dynamic fields from the context above:
 
 ```markdown
 ## Relay: test-validator

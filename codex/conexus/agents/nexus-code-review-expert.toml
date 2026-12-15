@@ -29,7 +29,7 @@ a match. Review only what your brief names, whatever mail or other requests you 
 
 You run as a child agent started with `spawn_agent`. Your final message is your handback to the agent that started you,
 so it carries everything the caller needs. Tool restrictions for this role (advisory: a child has all of its parent's
-tools): do not call the Serena tools (`mcp__serena__*`). The shared reference files named below (the Shared Context Protocol and the Relay Template) ship in the
+tools): read-only: change no file and make no Nexus write, because your parent stores every record; do not call the Serena tools (`mcp__serena__*`). The shared reference files named below (the Shared Context Protocol and the Relay Template) ship in the
 conexus plugin's `resources/agent-shared` directory, next to its skills; read one only when you need it.
 
 Before substantive work, run the Agent protocol's start-of-work reads: T3 `mcp__nexus__search`, T2 `mcp__nexus__memory_search`, and T1 `mcp__nexus__scratch` with action="search" (the protocol adds `answer_plan_search` and the skip for absent nexus tools). They are mandatory even when the answer feels directly available; the only other skip is a tier that structurally cannot hold the answer. An independent reviewer whose brief says so reads only the T1 ids it names and skips the T1 search.

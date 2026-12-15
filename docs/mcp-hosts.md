@@ -144,6 +144,15 @@ per-role tool restriction, so that rule is advisory; a write that happens anyway
 is recorded under the child's own identity. Profiles with the marker line are
 refreshed and pruned; a file of yours without it is never touched.
 
+The parent builds a reviewer's brief with `nx codex review-brief` (the task, the
+physical worktree, the full revision, a SHA-256 for each uncommitted file, the
+acceptance condition) and dispatches with `fork_turns` set to `none`. The
+reviewer runs `nx codex review-check` first and goes on only when it prints
+`TARGET_OK`: the path, the full HEAD and each pinned file's name and digest
+must equal the brief's, so a sibling checkout that shares the path as a
+prefix does not pass. The parent collects each verdict by task name and holds
+until both reviewers have returned.
+
 #### Tool budget and what a plugin cannot configure
 
 Codex gives the MCP tools of agent plugins a budget: 8,000 bytes for one tool

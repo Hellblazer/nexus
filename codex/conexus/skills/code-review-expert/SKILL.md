@@ -25,7 +25,11 @@ follow the role skill (Codex reads no `$skill` mention in a spawn message, so
 name the skill, give the path of that skill's SKILL.md from your own skill
 list, and have the child read it), carries the
 full brief and states the role's tool restrictions as text (the child has all
-your tools). Then call `wait_agent`: it sleeps until a message arrives or its
+your tools). When `spawn_agent` lists a `nexus-<role>` agent type (installed by
+`nx codex install-agents`), pass it as `agent_type`: the profile is the role's
+instructions, so the message carries only the brief. Codex tells you to omit
+`agent_type` unless asked, and this line is the ask. Without the profile, use the
+role skill as above. Then call `wait_agent`: it sleeps until a message arrives or its
 timeout passes and returns no content; the child's final answer comes to you
 as a message.
 
@@ -46,7 +50,7 @@ with `mcp__nexus__tuple_subscriptions` before expecting a reply. Read the
 mailbox skill for two-way communication. Use only authorized destinations for messages,
 persistent notes and model calls.
 
-**Tool restrictions for this role (advisory in Codex, so the dispatching message repeats them):** do not call the Serena tools (`mcp__serena__*`).
+**Tool restrictions for this role (advisory in Codex, so the dispatching message repeats them):** read-only: change no file and make no Nexus write, because your parent stores every record; do not call the Serena tools (`mcp__serena__*`).
 
 Before substantive work, run the Agent protocol's start-of-work reads: T3 `mcp__nexus__search`, T2 `mcp__nexus__memory_search`, and T1 `mcp__nexus__scratch` with action="search" (the protocol adds `answer_plan_search` and the skip for absent nexus tools). They are mandatory even when the answer feels directly available; the only other skip is a tier that structurally cannot hold the answer. An independent reviewer whose brief says so reads only the T1 ids it names and skips the T1 search.
 

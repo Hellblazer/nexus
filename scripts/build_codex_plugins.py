@@ -74,6 +74,8 @@ def _roles(root: Path) -> dict[str, tuple[str, str]]:
             rules = []
             if allowed:
                 rules.append("use only the read, search and file-listing tools and change nothing")
+            if path.stem in READ_ONLY_ROLES:
+                rules.append("read-only: change no file and make no Nexus write, because your parent stores every record")
             if denied:
                 rules.extend("do not call " + _DENIED[t.strip()] for t in denied[1].split(",") if t.strip() in _DENIED)
             roles[path.stem] = (plugin, "; ".join(rules) or "no tool restrictions")
@@ -85,19 +87,28 @@ _WAIT = ("then call `wait_agent`: it sleeps until a message arrives or its timeo
 
 
 def _spawn(role: str | None, roles: dict[str, tuple[str, str]]) -> str:
-    """The Codex form of dispatching a role: independent child, role skill, brief, restrictions, wait."""
+    """The Codex form of dispatching a role: independent child, agent profile or role skill, brief, restrictions, wait."""
     base = 'call `spawn_agent` with `fork_turns` set to `"none"` (the default forks your whole conversation and ends independence)'
     if role not in roles:
         return base + f", a `message` that carries the full brief, {_WAIT}"
     plugin, restrict = roles[role]
     name = role.replace("-", "_")
+    profile = ROLE_PREFIX + role
+    brief = ("; build its brief with `nx codex review-brief --role " + role + " --task <task> --ship-when <acceptance> "
+             "[--pin <uncommitted file>]...` (it names the worktree, the full revision and a digest of each pinned file, "
+             "and the child checks them before it reviews); when you dispatch both reviewers, call `wait_agent` again for any "
+             "child that has not returned and hold until every verdict is in"
+             if role in READ_ONLY_ROLES else "")
     return (base + f", a unique `task_name` (lowercase letters, digits and underscores only; a finished child keeps its name, "
             f"so each dispatch needs its own) that begins `{name}_` and ends with the round number, `{name}_r1` for the first "
-            f"dispatch and `{name}_r2` for a confirmation pass (never reuse a name), and a `message` that tells the child to "
-            f"open and follow the `{plugin}:{role}` role skill (Codex reads no `$skill` mention in a spawn message, so name "
-            f"the skill, give the path of that skill's SKILL.md from your own skill list, and have the child read it), "
-            f"carries the full brief and states the role's tool restrictions as text (the child has "
-            f"all your tools; {restrict}), {_WAIT}")
+            f"dispatch and `{name}_r2` for a confirmation pass (never reuse a name), "
+            f"`agent_type` set to `{profile}` when `spawn_agent` lists that agent type (the profile is installed with "
+            f"`nx codex install-agents`; the tool says to omit `agent_type` unless asked, and this is the ask), "
+            f"and a `message` that tells the child to open and follow the `{plugin}:{role}` role skill (Codex reads no `$skill` "
+            f"mention in a spawn message, so name the skill, give the path of that skill's SKILL.md from your own skill list, "
+            f"and have the child read it; with the `{profile}` profile the role is already the child's instructions, and the "
+            f"message says only what the brief needs), carries the full brief and states the role's tool restrictions as text "
+            f"(the child has all your tools; {restrict}){brief}, {_WAIT}")
 
 
 def _by_role(template: str):
