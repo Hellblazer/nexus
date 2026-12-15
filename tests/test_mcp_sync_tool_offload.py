@@ -232,6 +232,7 @@ SYNC_TOOL_WORST_CASE: dict[str, str] = {
         "tuple_stats", "tuple_subscribe", "tuple_subscriptions", "tuple_unsubscribe", "mailbox_send",
         "hook_auto_approve", "hook_subagent_start", "hook_subagent_rules", "daemon_uninstall", "memory_consolidate",
     )},
+    "mailbox_peek": "one engine read bounded at 1.5 s with its probe (mail_peek.READ_DEADLINE_S), plus at most 0.5 s of sender lookups",
     **{n: "a fan-out of bounded engine calls (about 30 s each), seconds to tens of seconds" for n in (
         "query", "search", "search_aspect_scoped", "search_graph_hop", "search_metadata_scoped",
         "search_topic_scoped", "traverse",

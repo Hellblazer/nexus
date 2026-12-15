@@ -78,9 +78,8 @@ JOURNEYS = (
     _journey(test_work_engine_rows, "wrk", precheck=test_work_engine_rows.step2_skip_reason,
              require_env=test_work_engine_rows.REQUIRE_ENV, cleanup=token_header.reset_for_tests),
     # RDR-268 Step 4 (nexus-c6t9v.1.9): the mailbox_peek tool against the engine's owner-only route. The rows send identity
-    # tokens, so the module needs Step 2 and resets the same caches.
-    _journey(test_mailbox_peek_engine, "mpk", precheck=test_mailbox_peek_engine.step2_skip_reason,
-             require_env=test_mailbox_peek_engine.REQUIRE_ENV, cleanup=token_header.reset_for_tests),
+    # tokens and reset the same caches; they assert the engine issued one, so an engine without Step 2 fails them.
+    _journey(test_mailbox_peek_engine, "mpk", cleanup=token_header.reset_for_tests),
 )
 
 

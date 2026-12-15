@@ -17,10 +17,9 @@ import pytest
 
 from nexus.db.t2.http_tuple_store import HttpTupleStore
 from nexus.identity import token_header
-from nexus.identity.token_file import token_path
+from nexus.identity.token_file import read_token_file, token_path
 from nexus.mcp import mail_peek as mp
 from tests.identity.conftest import World
-from tests.identity.test_identity_token_engine import REQUIRE_ENV, step2_skip_reason  # noqa: F401 -- the journey's precheck
 
 CANARY = "RDR268_BODY_CANARY_do_not_surface"
 
@@ -39,6 +38,9 @@ def row_a_peek_shows_the_owner_references_only_and_never_what_another_identity_h
             world.process(pid, name=name)
             world.hook(pid, "startup", session)
         paths = {alpha: token_path(world.identity_dir, 100, 100_000), beta: token_path(world.identity_dir, 200, 200_000)}
+        for identity, path in paths.items():
+            held = read_token_file(path)
+            assert held is not None and held.token, f"the engine issued {identity} no identity token (Step 2): a gate never passes vacuously"
         store = HttpTupleStore(base_url=world.base_url, tenant="default", _token=os.environ["NX_SERVICE_TOKEN"])
         calls: list[str] = []
         real_post = store._post
