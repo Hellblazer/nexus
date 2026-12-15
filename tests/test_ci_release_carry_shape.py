@@ -4,20 +4,30 @@
 The behaviour is scripts/release_pr_carry.py (tests/scripts/test_release_pr_carry.py). This pins the wiring around
 it: no job or required check is renamed, no matrix block holds a carry expression, a unit that can be carried looks itself up
 first and skips every later step (so it still ends ``success``), ``pytest-gate`` accepts a carried unit only on proof that the
-previous head's same unit concluded ``success``, and the carry is off unless the repository variable says ``on``.
+previous head's same unit concluded ``success`` and re-reads that check run by id, and the carry is off unless the repository
+variable says ``on``.
 """
 from __future__ import annotations
 
+import copy
+import importlib.util
 import json
 import os
 import re
+import stat
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
 import yaml
 
-CI_YML = Path(__file__).resolve().parents[1] / ".github" / "workflows" / "ci.yml"
+ROOT = Path(__file__).resolve().parents[1]
+CI_YML = ROOT / ".github" / "workflows" / "ci.yml"
+_spec = importlib.util.spec_from_file_location("release_pr_carry_shape_under_test", ROOT / "scripts" / "release_pr_carry.py")
+carry = importlib.util.module_from_spec(_spec)  # type: ignore[arg-type]
+sys.modules["release_pr_carry_shape_under_test"] = carry
+_spec.loader.exec_module(carry)  # type: ignore[union-attr]
 DOC = yaml.safe_load(CI_YML.read_text(encoding="utf-8"))
 JOBS: dict = DOC["jobs"]
 TEXT = CI_YML.read_text(encoding="utf-8")
@@ -51,10 +61,67 @@ GUARD = "steps.carry.outputs.carried != 'true'"
 #: job id -> the check-run name its first step looks itself up under in the ``carry_units`` output.
 CARRY_UNITS: dict[str, str] = {
     "test": "pytest (Python ${{ matrix.python-version }}, shard ${{ matrix.shard }}/6)",
-    "test-lint": "pytest (lint markers, group ${{ matrix.group }}/2)",
     "test-integration-affected": "pytest (integration, affected, shard ${{ matrix.shard }}/${{ strategy.job-total }})",
     "integration-release-floor": "integration release floor (all shards)",
 }
+
+
+def _split_top(expr: str, op: str) -> list[str]:
+    """Split a ``${{ }}`` expression at a top-level ``op`` (outside parentheses and single-quoted strings)."""
+    parts, depth, quoted, cur, i = [], 0, False, "", 0
+    while i < len(expr):
+        ch = expr[i]
+        if quoted:
+            cur += ch
+            if ch == "'":
+                if expr[i + 1:i + 2] == "'":
+                    cur += "'"
+                    i += 1
+                else:
+                    quoted = False
+        elif ch == "'":
+            quoted, cur = True, cur + ch
+        elif ch == "(":
+            depth, cur = depth + 1, cur + ch
+        elif ch == ")":
+            depth, cur = depth - 1, cur + ch
+        elif depth == 0 and expr.startswith(op, i):
+            parts.append(cur)
+            cur, i = "", i + len(op) - 1
+        else:
+            cur += ch
+        i += 1
+    parts.append(cur)
+    return parts
+
+
+def _guarded(cond: str, guard: str) -> bool:
+    """True when the step condition cannot be true on a carried unit: every top-level ``||`` branch has ``guard`` as a ``&&`` term."""
+    e = cond.strip()
+    if e.startswith("${{") and e.endswith("}}"):
+        e = e[3:-2].strip()
+    if not e:
+        return False
+    return all(any(term.strip() == guard for term in _split_top(branch, "&&")) for branch in _split_top(e, "||"))
+
+
+@pytest.mark.parametrize("cond,ok", [
+    ("steps.carry.outputs.carried != 'true'", True),
+    ("always() && steps.carry.outputs.carried != 'true'", True),
+    ("${{ !cancelled() && matrix.python-version == '3.12' && steps.carry.outputs.carried != 'true' }}", True),
+    ("(a || b) && steps.carry.outputs.carried != 'true'", True),
+    ("a || steps.carry.outputs.carried != 'true'", False),
+    ("a && steps.carry.outputs.carried != 'true' || b", False),
+    ("failure() || always() && steps.carry.outputs.carried != 'true'", False),
+    ("a && steps.carry.outputs.carried != 'true' || b && steps.carry.outputs.carried != 'true'", True),
+    ("a && (b || steps.carry.outputs.carried != 'true')", False),
+    ("a && 'x || y' == z", False),
+    ("", False),
+    ("always()", False),
+])
+def test_the_guard_parser_rejects_a_top_level_or_that_bypasses_the_guard(cond: str, ok: bool):
+    assert _guarded(cond, GUARD) is ok
+
 
 
 def _gate_step() -> dict:
@@ -101,13 +168,19 @@ def test_carry_is_off_unless_the_repository_variable_says_on():
     assert '--enabled "${{ vars.NX_RELEASE_PR_CARRY == \'on\' }}"' in run
 
 
+def test_no_unused_carry_rerun_output():
+    assert "carry_rerun" not in JOBS["changes"]["outputs"] and "carry_rerun" not in TEXT
+
+
 def test_the_carry_step_reads_before_and_head_and_the_event_shape():
     run = _carry_step()["run"]
-    for needle in ("github.event.before", "github.event.pull_request.head.sha", "github.event.action", "github.base_ref",
-                   "--event", "--action", "--base-ref", "--head", "--before", "--output"):
+    for needle in ("github.event.before", "github.event.pull_request.head.sha", "github.event.pull_request.base.sha",
+                   "github.event.action", "github.base_ref", "--event", "--action", "--base-ref", "--base-sha", "--head",
+                   "--before", "--output"):
         assert needle in run, needle
     assert _carry_step()["env"]["GH_TOKEN"] == "${{ github.token }}"
     assert JOBS["changes"]["permissions"]["checks"] == "read"
+    assert JOBS["changes"]["permissions"]["actions"] == "read", "the workflow-run lookup that names this workflow's check suites"
 
 
 def test_the_carry_step_runs_after_the_integration_selection_and_never_continues_on_error():
@@ -116,7 +189,7 @@ def test_the_carry_step_runs_after_the_integration_selection_and_never_continues
     assert not _carry_step().get("continue-on-error"), "a crashed carry must fail the job, never read as empty outputs"
 
 
-@pytest.mark.parametrize("output", ["carry", "carry_proof", "carry_units", "carry_rerun", "test_changed_files"])
+@pytest.mark.parametrize("output", ["carry", "carry_proof", "carry_units", "test_changed_files"])
 def test_every_carry_output_is_declared_on_the_changes_job(output: str):
     declared = JOBS["changes"]["outputs"]
     assert declared[output] == f"${{{{ steps.carry.outputs.{output} }}}}"
@@ -131,7 +204,7 @@ def test_a_carry_capable_job_looks_itself_up_first_and_guards_every_later_step(j
     assert first["id"] == "carry" and first["env"]["NX_UNIT"] == unit
     assert first["env"]["NX_CARRY_UNITS"] == "${{ needs.changes.outputs.carry_units }}"
     assert "changes" in JOBS[job]["needs"]
-    unguarded = [str(s.get("name") or s.get("uses")) for s in steps[1:] if GUARD not in str(s.get("if", ""))]
+    unguarded = [str(s.get("name") or s.get("uses")) for s in steps[1:] if not _guarded(str(s.get("if", "")), GUARD)]
     assert not unguarded, f"{job}: steps that would run on a carried unit: {unguarded}"
 
 
@@ -168,23 +241,135 @@ def test_the_whole_run_fan_in_and_its_download_are_skipped_when_shards_were_carr
     assert "needs.changes.outputs.carry != 'true'" in dl["if"]
 
 
-# --- the changed-test-files job -----------------------------------------------------------------------------
+# --- the check-run names the script's proof is keyed by ------------------------------------------------------
 
-def test_the_changed_files_job_runs_only_on_a_carry_with_files_and_is_not_a_required_name():
+def _render(template: str, **ctx: object) -> str:
+    """Fill ``${{ matrix.x }}`` and ``${{ strategy.job-total }}`` and the one ``format()`` the integration job name uses."""
+    def one(m: re.Match) -> str:
+        return str(ctx[m.group(1)])
+    out = re.sub(r"\$\{\{\s*([\w.\-]+)\s*\}\}", one, template)
+    m = re.fullmatch(r"\$\{\{ strategy\.job-total > 1 && format\('([^']*)', matrix\.shard, strategy\.job-total\) \|\| '([^']*)' \}\}", template)
+    if m:
+        return (m.group(1).format(ctx["matrix.shard"], ctx["strategy.job-total"]) if ctx["strategy.job-total"] > 1 else m.group(2))
+    return out
+
+
+def _literal_pythons(job: dict) -> list[str]:
+    raw = job["strategy"]["matrix"]["python-version"]
+    if isinstance(raw, list):
+        return raw
+    return json.loads(re.search(r"fromJSON\('(\[[^']*\])'\)", raw).group(1))  # the release-PR arm: the first fromJSON literal
+
+
+def test_the_job_names_ci_yml_renders_are_the_names_the_script_keys_its_proof_by():
+    test, lint = JOBS["test"], JOBS["test-lint"]
+    shards, groups = test["strategy"]["matrix"]["shard"], lint["strategy"]["matrix"]["group"]
+    assert len(shards) == carry.SHARDS and len(groups) == len(carry.LINT_NAMES)
+    pythons = _literal_pythons(test)
+    assert tuple(pythons) == carry.PYTHONS_MAIN, "the release-PR arm of the python matrix"
+    legs = {_render(test["name"], **{"matrix.python-version": py, "matrix.shard": s}) for py in pythons for s in shards}
+    assert legs == {carry.leg_name(py, s) for py in carry.PYTHONS_MAIN for s in range(1, carry.SHARDS + 1)}
+    assert {_render(lint["name"], **{"matrix.group": g}) for g in groups} == set(carry.LINT_NAMES)
+    n_int = len(carry.INTEGRATION_NAMES) - 1
+    integ = {_render(JOBS["test-integration-affected"]["name"], **{"matrix.shard": s, "strategy.job-total": n_int})
+             for s in range(1, n_int + 1)}
+    assert integ | {JOBS["integration-release-floor"]["name"]} == set(carry.INTEGRATION_NAMES)
+    assert JOBS["pytest-gate"]["name"] == carry.GATE_NAME
+    changed = {_render(JOBS["test-carry-changed"]["name"], **{"matrix.python-version": py})
+               for py in JOBS["test-carry-changed"]["strategy"]["matrix"]["python-version"]}
+    assert changed == set(carry.CHANGED_JOBS)
+
+
+@pytest.mark.parametrize("job,unit", sorted(CARRY_UNITS.items()))
+def test_each_carry_unit_name_a_job_looks_up_is_one_the_script_can_carry(job: str, unit: str):
+    names = set(carry.LINT_NAMES) | set(carry.INTEGRATION_NAMES) | {carry.leg_name(py, s) for py in carry.PYTHONS_MAIN for s in range(1, carry.SHARDS + 1)}
+    probe = {"matrix.python-version": "3.12", "matrix.shard": 1, "strategy.job-total": 3}
+    assert _render(unit, **probe) in names
+
+
+def test_the_lint_family_is_not_carried_so_its_job_has_no_lookup_and_no_guard():
+    """The changelog lints read the files a changelog push changes, so both lint groups always run."""
+    assert not [u for u in carry._units(carry.PYTHONS_MAIN) if set(u.names) & set(carry.LINT_NAMES)]
+    assert all(s.get("id") != "carry" and "steps.carry" not in str(s.get("if", "")) for s in JOBS["test-lint"]["steps"])
+
+
+# --- the changelog-readers job ------------------------------------------------------------------------------
+
+SETUP_FIRST, SETUP_LAST, SETUP_SKIPPED = "Host binaries present (labrun-owz)", "Install project + dev deps", "Bytecode to /dev/shm"
+NEW_GUARD = "needs.changes.outputs.test_changed_files != ''"
+
+
+def _swap_guard(step: dict) -> dict:
+    s = copy.deepcopy(step)
+    cond = str(s.get("if", ""))
+    if cond == GUARD:
+        s.pop("if")
+        s["if"] = NEW_GUARD
+    elif cond:
+        s["if"] = cond.replace(" && " + GUARD, " && " + NEW_GUARD)
+    return s
+
+
+def _test_job_setup_steps() -> list[dict]:
+    steps = JOBS["test"]["steps"]
+    names = [str(s.get("name")) for s in steps]
+    lo = next(i for i, n in enumerate(names) if n.startswith(SETUP_FIRST))
+    hi = next(i for i, n in enumerate(names) if n.startswith(SETUP_LAST))
+    return [s for s in steps[lo:hi + 1] if not str(s.get("name", "")).startswith(SETUP_SKIPPED)]
+
+
+def test_the_readers_job_starts_on_every_release_pr_run_while_carry_is_on_and_not_on_a_carry_alone():
     job = JOBS["test-carry-changed"]
     assert "test-carry-changed" not in PINNED_NAMES
-    assert job["name"] == "pytest (carry: changed test files)"
-    assert "needs.changes.outputs.carry == 'true'" in job["if"] and "needs.changes.outputs.test_changed_files != ''" in job["if"]
+    cond = job["if"]
+    for need in ("vars.NX_RELEASE_PR_CARRY == 'on'", "github.event_name == 'pull_request'", "github.base_ref == 'main'",
+                 "needs.changes.outputs.code == 'true'"):
+        assert need in cond, need
+    assert "needs.changes.outputs.carry" not in cond and "test_changed_files" not in cond, "a full run's push must leave a success too"
     assert set(job["needs"]) == {"changes", "service-jar"}
-    assert job["env"]["NX_CARRY_FILES"] == "${{ needs.changes.outputs.test_changed_files }}"
     assert job["env"]["NX_T2_SUBSTRATE_EXPECTED"] == "1"
-    steps = job["steps"]
-    assert any("download-artifact" in str(s.get("uses")) and s["with"]["name"] == "service-jar" for s in steps)
-    run = steps[-1]["run"]
-    assert "pytest $NX_CARRY_FILES" in run and '"$rc" -eq 5' in run
+
+
+def test_the_readers_job_matrix_is_a_literal_list_of_the_two_pythons():
+    assert JOBS["test-carry-changed"]["strategy"]["matrix"] == {"python-version": ["3.12", "3.13"]}
+    assert JOBS["test-carry-changed"]["strategy"]["fail-fast"] is False
+
+
+def test_the_readers_job_runs_on_the_shard_legs_runner_label():
+    assert JOBS["test-carry-changed"]["runs-on"] == JOBS["test"]["runs-on"]
+    assert "ubuntu-latest" in JOBS["test"]["runs-on"] and "lab-6c18g" in JOBS["test"]["runs-on"]
+
+
+def test_the_readers_job_setup_steps_are_the_test_jobs_with_only_the_guard_changed():
+    job_steps = JOBS["test-carry-changed"]["steps"]
+    expected = [_swap_guard(s) for s in _test_job_setup_steps()]
+    assert len(expected) >= 12, "the setup list went missing"
+    assert job_steps[:-1] == expected
+
+
+def test_every_readers_job_step_is_skipped_when_there_are_no_files_so_the_job_still_ends_success():
+    for s in JOBS["test-carry-changed"]["steps"]:
+        assert _guarded(str(s.get("if", "")), NEW_GUARD), s.get("name") or s.get("uses")
+
+
+def test_the_readers_run_step_passes_the_files_as_an_array_and_never_as_an_unquoted_word():
+    run_step = JOBS["test-carry-changed"]["steps"][-1]
+    run = run_step["run"]
+    assert 'read -r -a files <<< "$NX_CARRY_FILES"' in run
+    assert '"${files[@]}"' in run
+    assert "run-changed" in run and "scripts/release_pr_carry.py" in run
+    stray = [m for m in re.finditer(r"\$NX_CARRY_FILES|\$\{NX_CARRY_FILES", run) if run[max(0, m.start() - 1):m.start()] != '"']
+    assert not stray, "$NX_CARRY_FILES unquoted"
+    assert run_step["env"]["NX_CARRY_FILES"] == "${{ needs.changes.outputs.test_changed_files }}"
 
 
 # --- pytest-gate's non-vacuity on a carry -------------------------------------------------------------------
+
+def test_the_gate_can_read_check_runs_and_has_a_token():
+    perms = JOBS["pytest-gate"]["permissions"]
+    assert perms["checks"] == "read"
+    assert _gate_step()["env"]["GH_TOKEN"] == "${{ github.token }}"
+
 
 def test_the_gate_reads_the_carry_proof_and_demands_success_on_the_previous_head():
     env = _gate_step()["env"]
@@ -199,6 +384,7 @@ def test_the_gate_has_no_default_pass_for_a_carry():
     assert m, "the gate carries its proof check as an inline python3 snippet"
     body = m.group(1)
     assert "sys.exit(1)" in body and "NX_CARRY_UNITS" in body and "NX_CARRY_PROOF" in body
+    assert "check-runs/" in body and "head_sha" in body, "the proof is re-read by id from the API"
 
 
 def test_the_changes_job_header_names_the_owner_and_the_switch():
@@ -208,18 +394,34 @@ def test_the_changes_job_header_names_the_owner_and_the_switch():
 
 # --- the verdict step, executed -----------------------------------------------------------------------------
 
-UNITS = list(CARRY_UNITS.values())
-ALL_NAMES = ([f"pytest (Python {py}, shard {s}/6)" for py in ("3.12", "3.13") for s in range(1, 7)]
-             + [f"pytest (lint markers, group {g}/2)" for g in (1, 2)]
-             + [f"pytest (integration, affected, shard {s}/3)" for s in (1, 2, 3)] + ["integration release floor (all shards)"])
+CARRIED = ([f"pytest (Python {py}, shard {s}/6)" for py in ("3.12", "3.13") for s in range(1, 7)]
+           + [f"pytest (integration, affected, shard {s}/3)" for s in (1, 2, 3)] + ["integration release floor (all shards)"])
+SHA = "a" * 40
 
 
-def _run_gate(**over: str) -> tuple[int, str]:
-    """Run pytest-gate's verdict step under bash with its ``${{ }}`` references filled from ``vals``."""
-    proof = {n: {"sha": "a" * 40, "conclusion": "success", "id": 1} for n in ALL_NAMES}
+def _fake_gh(tmp_path: Path, rows: dict[int, str | None]) -> Path:
+    """A ``gh`` on PATH that answers ``gh api repos/R/check-runs/<id> --jq ...`` from files, or fails for a missing id."""
+    d = tmp_path / "bin"
+    d.mkdir(exist_ok=True)
+    data = tmp_path / "rows"
+    data.mkdir(exist_ok=True)
+    for rid, line in rows.items():
+        if line is not None:
+            (data / str(rid)).write_text(line + "\n")
+    gh = d / "gh"
+    gh.write_text(f'#!/bin/bash\nid="${{2##*/}}"\n[ -f "{data}/$id" ] && exec cat "{data}/$id"\necho "HTTP 404" >&2\nexit 1\n')
+    gh.chmod(gh.stat().st_mode | stat.S_IXUSR)
+    return d
+
+
+def _run_gate(tmp_path: Path, rows: dict[int, str | None] | None = None, proof: dict | None = None, **over: str) -> tuple[int, str]:
+    """Run pytest-gate's verdict step under bash with its ``${{ }}`` references filled from ``vals`` and a fake ``gh``."""
+    ids = {n: i + 100 for i, n in enumerate(CARRIED)}
+    proof = proof if proof is not None else {n: {"sha": SHA, "conclusion": "success", "id": ids[n]} for n in CARRIED}
+    rows = rows if rows is not None else {ids[n]: f"{n}\tsuccess\t{SHA}" for n in CARRIED}
     vals = {
         "needs.changes.result": "success", "needs.changes.outputs.code": "true", "needs.changes.outputs.carry": "true",
-        "needs.changes.outputs.test_changed_files": "tests/test_a.py", "needs.test-carry-changed.result": "success",
+        "needs.test-carry-changed.result": "success",
         "needs.changes.outputs.integration_any": "true", "needs.changes.outputs.integration_shards": "[1,2,3]",
         "needs.changes.outputs.plugin": "false", "needs.test.result": "success", "needs.test-lint.result": "success",
         "needs.test-docs-readers.result": "skipped", "needs.release-ledger-gate.result": "success",
@@ -229,47 +431,59 @@ def _run_gate(**over: str) -> tuple[int, str]:
     }
     vals.update({k.replace("__", "."): v for k, v in over.items() if not k.startswith("NX_")})
     script = re.sub(r"\$\{\{\s*([\w.\-]+)\s*\}\}", lambda m: vals[m.group(1)], _gate_script())
-    env = dict(os.environ, NX_CARRY_PROOF=json.dumps(proof), NX_CARRY_UNITS=json.dumps(ALL_NAMES))
+    env = dict(os.environ, NX_CARRY_PROOF=json.dumps(proof), NX_CARRY_UNITS=json.dumps(CARRIED), GITHUB_REPOSITORY="o/r",
+               PATH=f"{_fake_gh(tmp_path, rows)}:{os.environ['PATH']}")
     env.update({k: v for k, v in over.items() if k.startswith("NX_")})
     r = subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True)
     return r.returncode, r.stdout + r.stderr
 
 
-def test_the_gate_passes_a_carry_with_proof_and_a_green_changed_job():
-    rc, out = _run_gate()
+def test_the_gate_passes_a_carry_whose_proof_re_reads_as_success_and_whose_readers_passed(tmp_path: Path):
+    rc, out = _run_gate(tmp_path)
     assert rc == 0, out
-    assert "carry proven: 18 carried unit(s)" in out
+    assert "carry proven: 16 carried unit(s)" in out
 
 
-def test_the_gate_passes_a_carry_with_no_changed_files_when_the_changed_job_skipped():
-    rc, out = _run_gate(**{"needs__changes__outputs__test_changed_files": "", "needs__test-carry-changed__result": "skipped"})
-    assert rc == 0, out
+def test_the_gate_fails_a_carry_whose_check_run_no_longer_reads_as_success(tmp_path: Path):
+    ids = {n: i + 100 for i, n in enumerate(CARRIED)}
+    rows = {ids[n]: f"{n}\tsuccess\t{SHA}" for n in CARRIED}
+    rows[ids[CARRIED[3]]] = f"{CARRIED[3]}\tfailure\t{SHA}"
+    rc, out = _run_gate(tmp_path, rows=rows)
+    assert rc == 1 and CARRIED[3] in out
 
 
-def test_the_gate_fails_a_carry_whose_proof_is_missing_or_not_success():
-    rc, out = _run_gate(NX_CARRY_PROOF="{}")
+def test_the_gate_fails_a_carry_whose_check_run_is_for_another_head_or_another_name_or_is_gone(tmp_path: Path):
+    ids = {n: i + 100 for i, n in enumerate(CARRIED)}
+    good = {ids[n]: f"{n}\tsuccess\t{SHA}" for n in CARRIED}
+    for bad in (f"{CARRIED[0]}\tsuccess\t{'b' * 40}", f"some other job\tsuccess\t{SHA}", None):
+        rc, out = _run_gate(tmp_path, rows={**good, ids[CARRIED[0]]: bad})
+        assert rc == 1, bad
+
+
+def test_the_gate_fails_a_carry_whose_proof_is_missing_or_not_success(tmp_path: Path):
+    rc, out = _run_gate(tmp_path, proof={})
     assert rc == 1 and "carry claimed but not proven" in out
-    rc, out = _run_gate(NX_CARRY_PROOF=json.dumps({n: {"sha": "a", "conclusion": "failure"} for n in ALL_NAMES}))
+    rc, out = _run_gate(tmp_path, proof={n: {"sha": SHA, "conclusion": "failure", "id": 1} for n in CARRIED})
     assert rc == 1
-    rc, out = _run_gate(NX_CARRY_PROOF=json.dumps({n: {"sha": "a", "conclusion": "success"} for n in ALL_NAMES[1:]}))
-    assert rc == 1 and ALL_NAMES[0] in out, "a carried unit with no proof entry fails"
+    rc, out = _run_gate(tmp_path, proof={n: {"sha": SHA, "conclusion": "success", "id": 1} for n in CARRIED[1:]})
+    assert rc == 1 and CARRIED[0] in out, "a carried unit with no proof entry fails"
+    rc, out = _run_gate(tmp_path, proof={n: {"sha": SHA, "conclusion": "success"} for n in CARRIED})
+    assert rc == 1, "a proof row with no check-run id cannot be re-read"
 
 
 @pytest.mark.parametrize("result", ["skipped", "failure", "cancelled"])
-def test_the_gate_fails_a_carry_whose_changed_test_files_did_not_pass(result: str):
-    rc, out = _run_gate(**{"needs__test-carry-changed__result": result})
+def test_the_gate_fails_a_carry_whose_readers_job_was_not_a_success(tmp_path: Path, result: str):
+    rc, out = _run_gate(tmp_path, **{"needs__test-carry-changed__result": result})
     assert rc == 1 and "test-carry-changed" in out
 
 
-def test_the_gate_fails_a_changed_job_that_ran_when_nothing_was_carried():
-    rc, out = _run_gate(**{"needs__changes__outputs__carry": "false", "needs__test-carry-changed__result": "success"})
-    assert rc == 1
+@pytest.mark.parametrize("result,rc_expected", [("success", 0), ("skipped", 0), ("failure", 1), ("cancelled", 1)])
+def test_the_gate_with_no_carry_takes_a_readers_job_that_succeeded_or_skipped_only(tmp_path: Path, result: str, rc_expected: int):
+    rc, out = _run_gate(tmp_path, **{"needs__changes__outputs__carry": "false", "needs__test-carry-changed__result": result})
+    assert rc == rc_expected, out
 
 
-def test_the_gate_still_demands_success_when_nothing_is_carried():
-    rc, out = _run_gate(**{"needs__changes__outputs__carry": "false", "needs__changes__outputs__test_changed_files": "",
-                          "needs__test-carry-changed__result": "skipped"})
-    assert rc == 0, out
-    rc, out = _run_gate(**{"needs__changes__outputs__carry": "false", "needs__changes__outputs__test_changed_files": "",
-                          "needs__test-carry-changed__result": "skipped", "needs__test__result": "skipped"})
+def test_the_gate_still_demands_success_when_nothing_is_carried(tmp_path: Path):
+    rc, out = _run_gate(tmp_path, **{"needs__changes__outputs__carry": "false", "needs__test-carry-changed__result": "skipped",
+                                     "needs__test__result": "skipped"})
     assert rc == 1

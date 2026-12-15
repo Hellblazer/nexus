@@ -197,7 +197,6 @@ _BASE_VALUES = {
     "needs.changes.outputs.plugin": "false",
     # nexus-zzbtl.9: no release-PR carry, so the changed-files job is skipped.
     "needs.changes.outputs.carry": "false",
-    "needs.changes.outputs.test_changed_files": "",
     "needs.test-carry-changed.result": "skipped",
     "github.event_name": "push",
     "github.base_ref": "",
