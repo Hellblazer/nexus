@@ -1,0 +1,620 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: release
+# guards: nexus-zzbtl.1; scripts/git-push-develop.sh,scripts/push_check_gate.py
+# class: A
+# REPORT MODE (AGENTS.md hot rule, RDR-258 rule (h)): owner release. The incident it answers: the seconds-scale checks (the census
+# --check scripts, the push gate's light legs, the meta-tests, the Java source walkers) were run one at a time, late, after a long
+# run had started, so one develop push surfaced one red per 20 to 86 minute CI run (four on 2026-12-15) and Sam asked many times for
+# them to run first and together. Promotion to --enforce in the push script is the owner's decision, made after the first live runs;
+# the check has no numeric value, so it carries no alarm line.
+"""Stage 0: the fast pre-push checks, run first and together (nexus-zzbtl.1).
+
+One runner, usable by hand and as the first step of ``scripts/git-push-develop.sh``. It runs every leg whatever an earlier one
+found and lists every red in one ``PUSH_STAGE0_REPORT`` block. A leg whose script is missing is a red, never a skip.
+
+The legs, cheap first (the seconds-scale ones run together; the medium ones start when those are done; the heavy one last):
+
+* the five RDR-229 censuses in drift-check mode (``--check``): p31 writer, p31 move-template, p35b reader, p35c Java reader, p35c i8;
+* the light legs of ``scripts/push_check_gate.py`` the outbound range selects (file-size, changelog, context-budget, ruff,
+  wire-ledger), built from its ``select`` and ``SPECS`` and run by its ``run_check``, so the two cannot disagree;
+* ``scripts/meta_tests.py run --base <base>`` (the lint and census meta-tests the diff reaches);
+* when ``service/`` is in the range, the seven Java source-walker classes in one ``scripts/mvnw-leased.sh`` run;
+* with ``--release``: the release Step 0 floor check, Step 8's greps and pytest lines, the first-run triage gate and
+  ``plugin-out-of-repo-gate.sh --static-only`` (``.claude/skills/release/SKILL.md``).
+
+Report mode (the default) exits 0 whatever the legs found; ``--enforce`` exits 1 on any red. Exit 2 is stage 0's own failure to run.
+
+The pure legs judge the TIP's tree, materialised as a detached worktree as the push gate does. The others (the meta-tests, the Java
+run, the release legs) read this checkout, so they say the same thing as the tip only when the tip is HEAD and the checkout is clean.
+
+HAND-OVER (``--handover FILE``): stage 0 writes what each leg did, keyed by the tip's tree id and the base's commit id.
+``scripts/push_check_gate.py --stage0-results FILE`` then skips a light leg green there, so one push does not run it twice.
+``--reuse-green`` makes stage 0 itself skip a leg green in the same file (the two-step ``--allowed-paths-from-range`` push runs it
+twice); a leg that reads the checkout is reused only while the checkout was clean both times.
+
+Early abort, hand runs only: the Maven line carries ``-Dsurefire.skipAfterFailureCount=5`` unless ``GITHUB_ACTIONS`` is set.
+"""
+from __future__ import annotations
+
+import argparse
+import concurrent.futures
+import json
+import os
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import tomllib
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Callable
+
+import push_check_gate as gate
+import stage0_handover as handover
+
+EXIT_OK = 0
+EXIT_RED = 1
+EXIT_ERROR = 2
+
+CHEAP, MEDIUM, HEAVY = 0, 1, 2
+#: How long one leg may run, by cost; ``NX_STAGE0_TIMEOUT_S`` (a positive whole number) replaces all three.
+TIMEOUT_S = {CHEAP: 300, MEDIUM: 900, HEAVY: 1800}
+MAX_DETAIL_LINES = 20
+#: A leg that reports (green, with a finding the push gate lists) is shown in full by that leg's own command; the block keeps its first lines.
+MAX_REPORTED_LINES = 6
+MAX_DETAIL_CHARS = 300
+
+#: The RDR-229 censuses with a ``<tree-root> --check`` command. The move-template census is a library the writer census imports and has no
+#: command of its own, so its leg calls it (``_MOVE_TEMPLATE_SNIPPET``).
+CENSUSES = (
+    ("rdr229-p31-writer-census", "scripts/rdr229_p31_writer_census.py"),
+    ("rdr229-p35b-reader-census", "scripts/rdr229_p35b_reader_census.py"),
+    ("rdr229-p35c-java-reader-census", "scripts/rdr229_p35c_java_reader_census.py"),
+    ("rdr229-p35c-i8-census", "scripts/rdr229_p35c_i8_census.py"),
+)
+MOVE_TEMPLATE_SCRIPT = "scripts/rdr229_p31_move_template_census.py"
+MOVE_TEMPLATE_CHECKS = "service/src/main/resources/db/rdr229/p31-checks.tsv"
+_MOVE_TEMPLATE_SNIPPET = (
+    "import pathlib, sys\n"
+    "root = pathlib.Path(sys.argv[1])\n"
+    "sys.path.insert(0, str(root / 'scripts'))\n"
+    "import rdr229_p31_move_template_census as c\n"
+    f"guarded = c.read_guarded(root / {MOVE_TEMPLATE_CHECKS!r})\n"
+    "moves = c.parse_tree(root)\n"
+    "bad = c.violations(moves, guarded)\n"
+    "for m, why in bad:\n"
+    "    print(f'VIOLATION {m.label} [{m.file}:{m.template_line}]: {why}')\n"
+    "print(f'moves={len(moves)} guarded={len(guarded)} violations={len(bad)}')\n"
+    "sys.exit(1 if bad or not moves else 0)\n"
+)
+
+#: The Java classes that walk source trees and run in seconds (nexus-zzbtl.1), run as one Maven invocation.
+JAVA_WALKERS = ("TenantKeyedStateGateTest", "CollectionRouteCensusTest", "EgressGuardCensusTest", "RawSqlGateTest",
+                "SqlStringLiteralGateTest", "KeyedRoutesCensusTest", "ChildRowLockerCensusTest")
+JAVA_TEST_ROOT = "service/src/test/java"
+#: Hand Maven lines stop early after this many failures; never CI (no pom change).
+#: More meta-tests than this selected means a stale manifest, not a diff that reaches that many: the leg goes red without running them.
+META_RUN_LIMIT = 60
+SUREFIRE_SKIP_AFTER = 5
+_SUREFIRE_TOTAL = re.compile(r"Tests run: (\d+), Failures: (\d+), Errors: (\d+), Skipped: (\d+)\s*$", re.M)
+
+FIRST_RUN_TRIAGE_TITLE = "first-run-ux-triage"
+_TRIAGE_LINE = re.compile(r"^F\d+ \| ", re.M)
+_TRIAGE_CLOSED = re.compile(r"^F\d+ \| (fixed [0-9a-f]{7,}|accepted \(Sam \d{4}-\d{2}-\d{2}(, [^)]*)?\)) \|")
+
+STEP8_PLUGIN_JSONS = ("conexus/.claude-plugin/plugin.json", "sn/.claude-plugin/plugin.json", "tool-spill/.claude-plugin/plugin.json",
+                      "prose-edit/.claude-plugin/plugin.json")
+STEP8_PYTEST_LINES = (
+    ("tests/test_install_constraints_pin.py", "tests/test_engine_version.py", "-q"),
+    ("tests/test_plugin_structure.py", "-q", "-m", "", "-k", "TestMarketplaceVersion"),
+)
+
+
+@dataclass
+class LegResult:
+    ok: bool
+    detail: str = ""             # why it is red, or (reported) what it reported
+    seconds: float = 0.0
+    reported: bool = False       # green, and the leg reported a finding that does not block (the push gate's PUSH_CHECK_REPORT)
+    note: str = ""
+    reproduce: str = ""
+
+
+@dataclass(frozen=True)
+class Leg:
+    name: str
+    cost: int
+    run: Callable[["Ctx"], LegResult]
+    needs: tuple[str, ...] = ()  # files that must exist (in the tip's tree for a pure leg, else in this checkout), or the leg is red
+    pure: bool = True            # judges the tip's tree only; False reads this checkout
+    reproduce: str = ""
+
+
+@dataclass
+class Ctx:
+    repo: Path                   # the checkout
+    tree: Path                   # the tip's tree, a detached worktree
+    base: str                    # the ref the push replaces
+    tip: str
+    base_sha: str
+    tree_sha: str
+    paths: set[str]              # every path the outbound range touches
+    python: str
+    release: bool = False
+    enforce: bool = False
+    clean: bool = True           # the checkout holds nothing but the tip
+    head_is_tip: bool = True
+    hand: bool = True            # a hand run (not CI): Maven stops early
+    with_java: bool = False
+    paired_deploy: str = ""
+    require_windows: str = ""
+    java_lab_class: str = ""
+
+
+# ── running a command ───────────────────────────────────────────────────────
+
+def timeout_s(cost: int) -> int:
+    text = os.environ.get("NX_STAGE0_TIMEOUT_S", "")
+    return int(text) if text.isdigit() and int(text) > 0 else TIMEOUT_S[cost]
+
+
+def _exec(command: list[str], cwd: Path, cost: int, extra_env: dict[str, str] | None = None) -> tuple[int, str]:
+    """Run *command* in its own session (the gate's runner: a TERM to stage 0 stops it); (exit code, stdout + stderr).
+    ``subprocess.TimeoutExpired`` past the leg's time, after killing it and what it started."""
+    env = gate._env()
+    env.update(extra_env or {})
+    return gate._run_child(command, cwd, env, timeout_s(cost))
+
+
+def _clip(text: str) -> str:
+    lines = [ln.rstrip()[:MAX_DETAIL_CHARS] for ln in text.splitlines() if ln.strip()]
+    return "\n".join(lines[-MAX_DETAIL_LINES:])
+
+
+def _red(detail: str, reproduce: str = "") -> LegResult:
+    return LegResult(False, detail, reproduce=reproduce)
+
+
+# ── the legs ────────────────────────────────────────────────────────────────
+
+def _gate_leg(name: str, ruff_files: tuple[str, ...]) -> Leg:
+    spec = gate.SPECS[name]
+
+    def run(ctx: Ctx) -> LegResult:
+        out = gate.run_check(spec, ctx.tree, [ctx.python], [ctx.python], "", ctx.base, ctx.tip, ruff_files)
+        return LegResult(out.ok, out.detail, reported=out.reported, note=out.note, reproduce=spec.reproduce)
+
+    return Leg(name, CHEAP, run, reproduce=spec.reproduce)
+
+
+def _census_leg(name: str, script: str) -> Leg:
+    reproduce = f"python3 {script} <tree-root> --check"
+
+    def run(ctx: Ctx) -> LegResult:
+        code, out = _exec([ctx.python, script, str(ctx.tree), "--check"], ctx.tree, CHEAP)
+        if code == 0:
+            return LegResult(True, reproduce=reproduce)
+        return _red(f"{script} --check exited {code}: the committed census differs from a fresh run (regenerate it with --write).\n{_clip(out)}", reproduce)
+
+    return Leg(name, CHEAP, run, needs=(script,), reproduce=reproduce)
+
+
+def _move_template_leg() -> Leg:
+    reproduce = f"python3 -c '<the move-template violations check of {MOVE_TEMPLATE_SCRIPT}>' <tree-root>"
+
+    def run(ctx: Ctx) -> LegResult:
+        code, out = _exec([ctx.python, "-c", _MOVE_TEMPLATE_SNIPPET, str(ctx.tree)], ctx.tree, CHEAP)
+        if code == 0:
+            return LegResult(True, reproduce=reproduce)
+        return _red(f"{MOVE_TEMPLATE_SCRIPT} found a registered data move that violates the id rule, or no moves at all (exit {code}).\n{_clip(out)}", reproduce)
+
+    return Leg("rdr229-p31-move-template-census", CHEAP, run, needs=(MOVE_TEMPLATE_SCRIPT, MOVE_TEMPLATE_CHECKS), reproduce=reproduce)
+
+
+def _meta_leg() -> Leg:
+    reproduce = "uv run python scripts/meta_tests.py run --base <base>"
+
+    def run(ctx: Ctx) -> LegResult:
+        if not ctx.head_is_tip:
+            return _red("UNVERIFIED: scripts/meta_tests.py reads this checkout's HEAD and working tree, and the tip is not HEAD; run it from a "
+                        "checkout of the tip", reproduce)
+        # A manifest older than the tests runs every meta-test whatever the diff (a quarter of an hour): say so in seconds instead.
+        code, out = _exec([ctx.python, "scripts/meta_tests.py", "select", "--base", ctx.base, "--repo", str(ctx.repo), "--json"], ctx.repo, CHEAP)
+        if code == 0:
+            try:
+                picked = json.loads(out)
+                n = len(picked.get("always", {})) + len(picked.get("selected", {}))
+            except (ValueError, AttributeError):
+                n = 0
+            if n > META_RUN_LIMIT:
+                return _red(f"UNVERIFIED: {n} of {picked.get('known', '?')} meta-tests would run whatever the diff (absent from or newer than the "
+                            f"manifest): the manifest is stale. Rebuild it with scripts/meta_tests.py build (a lab run) and commit it, or run the set "
+                            f"from a lab host. Nothing was run.", reproduce)
+        code, out = _exec([ctx.python, "scripts/meta_tests.py", "run", "--base", ctx.base, "--repo", str(ctx.repo)], ctx.repo, MEDIUM)
+        if code != 0:
+            return _red(f"scripts/meta_tests.py run exited {code}.\n{_clip(out)}", reproduce)
+        if not re.search(r"^selection took ", out, re.M):
+            return _red(f"scripts/meta_tests.py run exited 0 without its selection line: a run that selected nothing is vacuous, not green.\n{_clip(out)}", reproduce)
+        return LegResult(True, reproduce=reproduce)
+
+    return Leg("meta-tests", MEDIUM, run, needs=("scripts/meta_tests.py",), pure=False, reproduce=reproduce)
+
+
+def java_walker_classes(root: Path) -> tuple[list[str], list[str]]:
+    """(missing, present): which of the seven walker classes the tree under *root* has a test source for."""
+    base = root / JAVA_TEST_ROOT
+    present = [c for c in JAVA_WALKERS if base.is_dir() and next(base.rglob(f"{c}.java"), None) is not None]
+    return [c for c in JAVA_WALKERS if c not in present], present
+
+
+def java_command(classes: list[str], *, hand: bool, lab_class: str) -> list[str]:
+    """The one Maven run: leased (one builder per box), the surefire selection of *classes*, and on a hand run an early stop."""
+    argv = ["scripts/mvnw-leased.sh"]
+    if lab_class:
+        argv += ["--lab-run", lab_class]
+    argv += ["test", "-Dnexus.ddl.suite=main", "-Dsurefire.failIfNoSpecifiedTests=false", f"-Dtest={','.join(classes)}"]
+    if hand:
+        argv.append(f"-Dsurefire.skipAfterFailureCount={SUREFIRE_SKIP_AFTER}")
+    return argv
+
+
+def _java_leg() -> Leg:
+    reproduce = "scripts/mvnw-leased.sh --lab-run lab-m test -Dnexus.ddl.suite=main -Dtest=<the seven walker classes>"
+
+    def run(ctx: Ctx) -> LegResult:
+        missing, present = java_walker_classes(ctx.repo)
+        problems = [f"walker class {c} has no source under {JAVA_TEST_ROOT} (a leg whose class is missing is a red, never a skip)" for c in missing]
+        if not present:
+            return _red("\n".join(problems), reproduce)
+        code, out = _exec(java_command(present, hand=ctx.hand, lab_class=ctx.java_lab_class), ctx.repo, HEAVY)
+        totals = _SUREFIRE_TOTAL.findall(out)
+        if code != 0:
+            problems.append(f"the Maven run exited {code}.\n{_clip(out)}")
+        elif not totals or int(totals[-1][0]) < len(present) or int(totals[-1][3]) > 0:
+            problems.append("exit 0 but surefire did not run a test for every class, or skipped one: a walker that did not walk is vacuous, not green.\n"
+                            + _clip(out))
+        return LegResult(not problems, "\n".join(problems), reproduce=reproduce)
+
+    return Leg("java-walkers", HEAVY, run, pure=False, reproduce=reproduce)
+
+
+def step8_version_problems(root: Path) -> list[str]:
+    """Release Step 8's greps: every version string the release carries equals pyproject's, every marketplace ref is ``v<version>``."""
+    try:
+        version = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
+    except (OSError, KeyError, ValueError) as exc:
+        return [f"pyproject.toml has no readable [project].version: {exc}"]
+    problems: list[str] = []
+
+    def read_json(rel: str) -> dict | None:
+        try:
+            return json.loads((root / rel).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            problems.append(f"{rel} is missing or not JSON")
+            return None
+
+    market = read_json(".claude-plugin/marketplace.json")
+    for plugin in (market or {}).get("plugins", []):
+        entry = plugin.get("name", "?")
+        if plugin.get("version") != version:
+            problems.append(f".claude-plugin/marketplace.json plugin {entry}: version {plugin.get('version')!r}, pyproject says {version}")
+        if (plugin.get("source") or {}).get("ref") != f"v{version}":
+            problems.append(f".claude-plugin/marketplace.json plugin {entry}: ref {(plugin.get('source') or {}).get('ref')!r}, expected v{version}")
+    for rel in (*STEP8_PLUGIN_JSONS, "mcpb/manifest.json"):
+        data = read_json(rel)
+        if data is not None and data.get("version") != version:
+            problems.append(f"{rel}: version {data.get('version')!r}, pyproject says {version}")
+    try:
+        mcpb = tomllib.loads((root / "mcpb/pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
+        if mcpb != version:
+            problems.append(f"mcpb/pyproject.toml: version {mcpb!r}, pyproject says {version}")
+    except (OSError, KeyError, ValueError) as exc:
+        problems.append(f"mcpb/pyproject.toml has no readable [project].version: {exc}")
+    return problems
+
+
+def first_run_triage_problem(text: str) -> str | None:
+    """Release Step 0c's first-run gate over the triage record's text: None when every finding line is closed (``fixed <sha>`` or
+    ``accepted (Sam <date>...)``), else why the cut is blocked. A record with no finding line is UNVERIFIED, which is red."""
+    lines = [ln for ln in text.splitlines() if _TRIAGE_LINE.match(ln)]
+    if not lines:
+        return "UNVERIFIED: no finding lines in the triage record"
+    open_ = [ln for ln in lines if not _TRIAGE_CLOSED.match(ln)]
+    return None if not open_ else "CUT BLOCKED, first-run findings not fixed or accepted:\n" + "\n".join(open_)
+
+
+def _release_floor_leg(name: str, flag: str, tag: str) -> Leg:
+    reproduce = f"uv run python scripts/check_engine_release_floor.py{f' {flag} {tag}' if flag else ''}"
+
+    def run(ctx: Ctx) -> LegResult:
+        code, out = _exec([ctx.python, "scripts/check_engine_release_floor.py", *([flag, tag] if flag else [])], ctx.repo, CHEAP)
+        return LegResult(True, reproduce=reproduce) if code == 0 else _red(f"the engine floor check exited {code}.\n{_clip(out)}", reproduce)
+
+    return Leg(name, CHEAP, run, needs=("scripts/check_engine_release_floor.py",), pure=False, reproduce=reproduce)
+
+
+def _step8_greps_leg() -> Leg:
+    def run(ctx: Ctx) -> LegResult:
+        problems = step8_version_problems(ctx.repo)
+        nx = shutil.which("nx")
+        if nx is None:
+            problems.append("UNVERIFIED: nx is not on PATH, so Step 8's `nx --version must not yet print X.Y.Z` could not be read")
+        else:
+            version = tomllib.loads((ctx.repo / "pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
+            code, out = _exec([nx, "--version"], ctx.repo, CHEAP)
+            if code == 0 and re.search(rf"\b{re.escape(version)}\b", out):
+                problems.append(f"nx --version already prints {version}: the reinstall happens after the tag (Step 8)")
+        return LegResult(not problems, "\n".join(problems), reproduce="the Step 8 greps of .claude/skills/release/SKILL.md")
+
+    return Leg("release-step8-greps", CHEAP, run, needs=("pyproject.toml",), pure=False, reproduce="the Step 8 greps of .claude/skills/release/SKILL.md")
+
+
+def _step8_pytest_leg() -> Leg:
+    reproduce = "NX_TEST_T2_SUBSTRATE=none uv run pytest tests/test_install_constraints_pin.py tests/test_engine_version.py -q   (and the TestMarketplaceVersion line)"
+
+    def run(ctx: Ctx) -> LegResult:
+        uv = shutil.which("uv")
+        if uv is None:
+            return _red("UNVERIFIED: uv is not on PATH", reproduce)
+        problems = []
+        for args in STEP8_PYTEST_LINES:
+            code, out = _exec([uv, "run", "pytest", *args], ctx.repo, MEDIUM, {"NX_TEST_T2_SUBSTRATE": "none"})
+            counts = gate.summary_counts(next((ln for ln in reversed(out.splitlines()) if gate._SUMMARY.search(ln)), ""))
+            if code != 0:
+                problems.append(f"pytest {' '.join(args)} exited {code}.\n{_clip(out)}")
+            elif not counts.get("passed"):
+                problems.append(f"pytest {' '.join(args)} exited 0 with no test passed: vacuous, not green.\n{_clip(out)}")
+        return LegResult(not problems, "\n".join(problems), reproduce=reproduce)
+
+    return Leg("release-step8-pytest", MEDIUM, run, pure=False, reproduce=reproduce)
+
+
+def _first_run_triage_leg() -> Leg:
+    reproduce = f"nx memory get -p nexus -t {FIRST_RUN_TRIAGE_TITLE}   (the Step 0c block of the release skill)"
+
+    def run(ctx: Ctx) -> LegResult:
+        nx = shutil.which("nx")
+        if nx is None:
+            return _red("UNVERIFIED: nx is not on PATH, so the triage record could not be read", reproduce)
+        code, out = _exec([nx, "memory", "get", "-p", "nexus", "-t", FIRST_RUN_TRIAGE_TITLE], ctx.repo, CHEAP)
+        if code != 0:
+            return _red(f"UNVERIFIED: the triage record could not be read (exit {code}).\n{_clip(out)}", reproduce)
+        problem = first_run_triage_problem(out)
+        return LegResult(True, reproduce=reproduce) if problem is None else _red(problem, reproduce)
+
+    return Leg("release-first-run-triage", CHEAP, run, pure=False, reproduce=reproduce)
+
+
+def _plugins_static_leg() -> Leg:
+    script = "tests/e2e/plugin-out-of-repo-gate.sh"
+    reproduce = f"{script} --static-only"
+
+    def run(ctx: Ctx) -> LegResult:
+        code, out = _exec(["bash", script, "--static-only"], ctx.repo, MEDIUM)
+        return LegResult(True, reproduce=reproduce) if code == 0 else _red(f"{script} --static-only exited {code}.\n{_clip(out)}", reproduce)
+
+    return Leg("release-plugins-static", MEDIUM, run, needs=(script,), pure=False, reproduce=reproduce)
+
+
+def build_legs(ctx: Ctx) -> tuple[list[Leg], dict[str, str]]:
+    """(the legs this range and mode call for, a reason for each leg that is not selected)."""
+    legs: list[Leg] = []
+    skipped: dict[str, str] = {}
+    try:
+        selected = gate.select(ctx.paths, gate._load_wire_predicates(ctx.tree, ctx.repo, ctx.tip), gate._load_context_predicate(ctx.tree))
+    except gate.GateError as exc:
+        selected = {}
+        legs.append(Leg("push-gate-selection", CHEAP, lambda _c: _red(f"the push gate's selection could not be read from the tip: {exc}")))
+    ruff_files = gate.ruff_targets(ctx.repo, ctx.tip, ctx.paths)
+    for name in handover.HANDOVER_LEGS:
+        if name in selected:
+            legs.append(_gate_leg(name, ruff_files))
+        elif selected or not any(leg.name == "push-gate-selection" for leg in legs):
+            skipped[name] = "no path of the outbound range selects it (scripts/push_check_gate.py select)"
+    legs.extend(_census_leg(name, script) for name, script in CENSUSES)
+    legs.append(_move_template_leg())
+    legs.append(_meta_leg())
+    if ctx.with_java or any(p.startswith("service/") for p in ctx.paths):
+        legs.append(_java_leg())
+    else:
+        skipped["java-walkers"] = "no service/ path in the outbound range (--with-java runs it anyway)"
+    if ctx.release:
+        legs.append(_release_floor_leg("release-floor", "--paired-deploy" if ctx.paired_deploy else "", ctx.paired_deploy))
+        if ctx.require_windows:
+            legs.append(_release_floor_leg("release-floor-windows", "--require-windows", ctx.require_windows))
+        legs += [_step8_greps_leg(), _step8_pytest_leg(), _first_run_triage_leg(), _plugins_static_leg()]
+    return legs, skipped
+
+
+# ── running the legs ────────────────────────────────────────────────────────
+
+def run_leg(leg: Leg, ctx: Ctx) -> LegResult:
+    """One leg's result, never an exception: a missing file, a timeout and a crash are reds."""
+    started = time.monotonic()
+    root = ctx.tree if leg.pure else ctx.repo
+    missing = [n for n in leg.needs if not (root / n).exists()]
+    if missing:
+        result = _red(f"missing from {'the tip tree' if leg.pure else 'this checkout'}: {', '.join(missing)}; a leg whose script is missing is a "
+                      "red, never a skip", leg.reproduce)
+    else:
+        try:
+            result = leg.run(ctx)
+        except subprocess.TimeoutExpired as exc:
+            result = _red(f"ran past {exc.timeout:.0f}s and was stopped (only this leg was stopped)", leg.reproduce)
+        except Exception as exc:  # noqa: BLE001 -- a leg that raises is a red; the other legs still run
+            result = _red(f"crashed: {type(exc).__name__}: {exc}", leg.reproduce)
+    result.seconds = time.monotonic() - started
+    result.reproduce = result.reproduce or leg.reproduce
+    return result
+
+
+def run_legs(legs: list[Leg], ctx: Ctx, *, reuse: dict[str, dict] | None = None, out=sys.stderr) -> dict[str, LegResult]:
+    """Run every leg, cheap first: each cost level starts when the one before it is done, and the legs of a level run together.
+    A leg named in *reuse* (a hand-over entry green for this tree) is not run. Results come back in cost order, then given order."""
+    reuse = reuse or {}
+    lock = threading.Lock()
+    results: dict[str, LegResult] = {}
+
+    def one(leg: Leg) -> LegResult:
+        result = run_leg(leg, ctx)
+        with lock:
+            print(f"PUSH_STAGE0_LEG {leg.name} {'green' if result.ok else 'RED'} ({result.seconds:.1f}s)", file=out, flush=True)
+        return result
+
+    for cost in sorted({leg.cost for leg in legs}):
+        level = [leg for leg in legs if leg.cost == cost]
+        todo = [leg for leg in level if leg.name not in reuse]
+        with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, len(todo))) as pool:
+            ran = dict(zip((leg.name for leg in todo), pool.map(one, todo)))
+        for leg in level:
+            if leg.name in reuse:
+                entry = reuse[leg.name]
+                results[leg.name] = LegResult(True, seconds=float(entry.get("seconds", 0.0)), reported=bool(entry.get("reported")),
+                                              note="reused", reproduce=leg.reproduce)
+            else:
+                results[leg.name] = ran[leg.name]
+    return results
+
+
+# ── the two spots other beads fill ──────────────────────────────────────────
+
+def staleness_line(ctx: Ctx) -> str | None:
+    """HOME of the meta-surface staleness line (nexus-zzbtl.3): ``scripts/meta_tests.py`` exposes a staleness function there, and whichever
+    of 1.1 and 1.3 merges second wires the call here. Return one line, or None while the manifest is fresh."""
+    return None
+
+
+def livelock_line(ctx: Ctx) -> str | None:
+    """HOME of the develop-CI livelock alarm (nexus-zzbtl.4): the no-verdict-for-4-hours line prints from stage 0, the one place a pusher
+    reads. Return one line, or None."""
+    return None
+
+
+ADVISORIES: tuple[Callable[[Ctx], str | None], ...] = (staleness_line, livelock_line)
+
+
+# ── the report ──────────────────────────────────────────────────────────────
+
+def verdict(results: dict[str, LegResult], enforce: bool) -> int:
+    return EXIT_RED if enforce and any(not r.ok for r in results.values()) else EXIT_OK
+
+
+def render_report(ctx: Ctx, results: dict[str, LegResult], skipped: dict[str, str], elapsed: float, mode: str) -> str:
+    """The one ``PUSH_STAGE0_REPORT`` block: its header counts, every red with its detail and how to reproduce it, what was reported, reused and
+    skipped, then the advisory lines other beads own."""
+    reds = {n: r for n, r in results.items() if not r.ok}
+    reused = [n for n, r in results.items() if r.note == "reused"]
+    lines = [f"PUSH_STAGE0_REPORT tree={ctx.tree_sha[:12]} base={ctx.base_sha[:12]} mode={mode} examined={len(results)} red={len(reds)} "
+             f"reused={len(reused)} skipped={len(skipped)} in {elapsed:.1f}s"]
+    for name, result in reds.items():
+        lines.append(f"PUSH_STAGE0_RED {name} ({result.seconds:.1f}s)")
+        lines += [f"  {ln}" for ln in result.detail.splitlines()] or ["  (no detail)"]
+        if result.reproduce:
+            lines.append(f"  reproduce: {result.reproduce}")
+    for name, result in results.items():
+        if result.ok and result.reported:
+            lines.append(f"PUSH_STAGE0_REPORTED {name} ({result.seconds:.1f}s): a finding the push gate reports and does not refuse")
+            shown = [ln.rstrip()[:MAX_DETAIL_CHARS] for ln in result.detail.splitlines() if ln.strip()]
+            lines += [f"  {ln}" for ln in shown[:MAX_REPORTED_LINES]]
+            if len(shown) > MAX_REPORTED_LINES:
+                lines.append(f"  +{len(shown) - MAX_REPORTED_LINES} more line(s); reproduce: {result.reproduce}")
+    greens = [f"{n}({r.seconds:.1f}s)" for n, r in results.items() if r.ok and r.note != "reused"]
+    if greens:
+        lines.append("PUSH_STAGE0_GREEN " + " ".join(greens))
+    lines += [f"PUSH_STAGE0_REUSED {n} (green earlier on this tree)" for n in reused]
+    lines += [f"PUSH_STAGE0_SKIPPED {n} reason={why}" for n, why in skipped.items()]
+    for advisory in ADVISORIES:
+        try:
+            line = advisory(ctx)
+        except Exception as exc:  # noqa: BLE001 -- an advisory never takes the report down
+            line = f"advisory {getattr(advisory, '__name__', 'hook')} crashed: {type(exc).__name__}: {exc}"
+        if line:
+            lines.append(f"PUSH_STAGE0_ADVISORY {line}")
+    lines.append("PUSH_STAGE0_REPORT_END")
+    return "\n".join(lines)
+
+
+# ── the command ─────────────────────────────────────────────────────────────
+
+def _build_ctx(args: argparse.Namespace, tree: Path) -> Ctx:
+    repo = args.repo.resolve()
+    tip = gate._git(repo, "rev-parse", f"{args.tip}^{{commit}}").strip()
+    return Ctx(
+        repo=repo, tree=tree, base=args.base, tip=tip, base_sha=gate._git(repo, "rev-parse", f"{args.base}^{{commit}}").strip(),
+        tree_sha=gate._git(repo, "rev-parse", f"{tip}^{{tree}}").strip(), paths=gate.outbound_paths(repo, args.base, tip),
+        python=args.python, release=args.release, enforce=args.enforce,
+        clean=not gate._git(repo, "status", "--porcelain").strip(), head_is_tip=gate._git(repo, "rev-parse", "HEAD").strip() == tip,
+        hand=not os.environ.get("GITHUB_ACTIONS"), with_java=args.with_java, paired_deploy=args.paired_deploy,
+        require_windows=args.require_windows, java_lab_class=args.java_lab_class)
+
+
+def _handover_entries(legs: list[Leg], results: dict[str, LegResult]) -> dict[str, dict]:
+    pure = {leg.name: leg.pure for leg in legs}
+    return {n: {"ok": r.ok, "reported": r.reported, "seconds": round(r.seconds, 2), "pure": pure.get(n, True)} for n, r in results.items()}
+
+
+def main(argv: list[str] | None = None, *, legs_factory: Callable[[Ctx], tuple[list[Leg], dict[str, str]]] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=(__doc__ or "").split("\n\n")[0])
+    parser.add_argument("--repo", type=Path, default=Path("."), help="the checkout (default: the current directory)")
+    parser.add_argument("--base", default="origin/develop", help="the ref the push replaces (default origin/develop)")
+    parser.add_argument("--tip", default="HEAD", help="the commit to judge (default HEAD)")
+    parser.add_argument("--release", action="store_true", help="add the release legs: floor check, Step 8 greps and pytest lines, first-run triage, plugins --static-only")
+    parser.add_argument("--enforce", action="store_true", help="exit 1 on any red (the default reports and exits 0)")
+    parser.add_argument("--paired-deploy", default="", metavar="TAG", help="--release: run the floor check as --paired-deploy TAG")
+    parser.add_argument("--require-windows", default="", metavar="TAG", help="--release: also run the floor check as --require-windows TAG")
+    parser.add_argument("--with-java", action="store_true", help="run the Java walker leg although no service/ path is in the range")
+    parser.add_argument("--java-lab-class", default="", metavar="CLASS", help="on a lab host: pass --lab-run CLASS to scripts/mvnw-leased.sh")
+    parser.add_argument("--only", action="append", default=[], metavar="LEG", help="run only the named leg (repeatable; no hand-over is written)")
+    parser.add_argument("--handover", type=Path, default=None, metavar="FILE", help="write what each leg did here, for the push gate (scripts/stage0_handover.py)")
+    parser.add_argument("--reuse-green", action="store_true", help="with --handover: skip a leg the file records green for this tree and base")
+    parser.add_argument("--workdir", type=Path, default=None, help="a directory for the tip's tree (default: a temp dir)")
+    parser.add_argument("--python", default=sys.executable, help="the interpreter the legs run under")
+    args = parser.parse_args(argv)
+
+    def _term(_signum: int, _frame: object) -> None:
+        gate.kill_children()
+        raise SystemExit(EXIT_ERROR)
+
+    signal.signal(signal.SIGTERM, _term)
+    own_workdir = args.workdir is None
+    started = time.monotonic()
+    try:
+        workdir = args.workdir or Path(tempfile.mkdtemp(prefix="stage0."))
+        try:
+            with gate.Tree(args.repo.resolve(), gate._git(args.repo.resolve(), "rev-parse", f"{args.tip}^{{commit}}").strip(), workdir) as tree:
+                ctx = _build_ctx(args, tree)
+                legs, skipped = (legs_factory or build_legs)(ctx)
+                if args.only:
+                    unknown = sorted(set(args.only) - {leg.name for leg in legs})
+                    if unknown:
+                        raise gate.GateError(f"--only names no leg of this range and mode: {', '.join(unknown)} (legs: {', '.join(leg.name for leg in legs)})")
+                    legs = [leg for leg in legs if leg.name in args.only]
+                reuse: dict[str, dict] = {}
+                if args.handover and args.reuse_green:
+                    by_name = {leg.name: leg for leg in legs}
+                    was_clean = handover.clean(args.handover, ctx.tree_sha, ctx.base_sha)
+                    reuse = {n: v for n, v in handover.green(args.handover, ctx.tree_sha, ctx.base_sha).items()
+                             if n in by_name and (by_name[n].pure or (was_clean and ctx.clean))}
+                results = run_legs(legs, ctx, reuse=reuse, out=sys.stderr)
+                if args.handover and not args.only:
+                    handover.write(args.handover, ctx.tree_sha, ctx.base_sha, _handover_entries(legs, results), clean=ctx.clean)
+        finally:
+            if own_workdir:
+                shutil.rmtree(workdir, ignore_errors=True)
+    except gate.GateError as exc:
+        sys.stdout.write(f"PUSH_STAGE0_ERROR stage 0 could not run: {exc}\n")
+        return EXIT_ERROR
+    except OSError as exc:
+        sys.stdout.write(f"PUSH_STAGE0_ERROR stage 0 could not run: {type(exc).__name__}: {exc}\n")
+        return EXIT_ERROR
+    sys.stdout.write(render_report(ctx, results, skipped, time.monotonic() - started, "enforce" if args.enforce else "report") + "\n")
+    return verdict(results, args.enforce)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

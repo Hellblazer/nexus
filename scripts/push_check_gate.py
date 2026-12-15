@@ -95,6 +95,11 @@ spec's ``default_mode`` (report for all four, since RDR-258 Phase 4 step 2) or, 
 demotes nothing. A check that reports, by either route above, is named on ``PUSH_CHECKS_PASSED`` as ``reported=NAME`` (one path,
 ``_print_report``).
 
+STAGE 0 (nexus-zzbtl.1): ``scripts/stage0_checks.py`` runs the light legs above (file-size, changelog, context-budget, ruff, wire-ledger)
+before the push script's scope audit, hold and lock, and hands what it did over in a file keyed by the tip's tree id and the base
+(``--stage0-results FILE``, ``scripts/stage0_handover.py``). A leg green in it for this tree and base is not run again: ``ran=`` names it as
+``NAME(stage0)``. Any other tree, base or file hands over nothing, and every leg runs as before.
+
 Exit codes: 0 every selected check passed (or was skipped by name, or reported), 14 a refusal (``PUSH_REFUSED_<CHECK>`` lines on standard
 output, each with the command to reproduce it), 15 the gate could not run (``PUSH_REFUSED_CHECK_GATE_ERROR``). Nothing
 here passes silently on a fault. A checkout whose remote branch has no ``scripts/file_size_ratchet.py`` is not armed:
@@ -124,6 +129,7 @@ from pathlib import Path
 from typing import Callable
 
 import ledger_mode
+import stage0_handover
 
 EXIT_OK = 0
 EXIT_REFUSED = 14
@@ -856,6 +862,15 @@ def _run_ruff(spec: Spec, tree: Path, files: list[str], started: float) -> Outco
                    note=f"ruff {pin} (ci.yml's pin) linted {len(targets)} changed src file(s), all clean: {listed}")
 
 
+def ruff_targets(repo: Path, tip: str, paths: set[str]) -> tuple[str, ...]:
+    """What ruff lints: the changed src .py files the tip still has (a deleted one is selected but has nothing to lint). A change to
+    the ruff config or the pin lints all of src/, as CI does, whatever else changed. Stage 0 (scripts/stage0_checks.py) asks the same."""
+    changed_config = tuple(c for c in RUFF_CONFIG_PATHS if c in paths)
+    if changed_config:
+        return (*RUFF_ALL_OF_SRC, *changed_config)
+    return tuple(sorted(p for p in paths if ruff_path(p) and has_in_tree(repo, tip, p)))
+
+
 def run_check(spec: Spec, tree: Path, python: list[str], pytest_cmd: list[str], ledger_reason: str = "", base: str = "",
               tip: str = "", files: tuple[str, ...] = ()) -> Outcome:
     """*files* are the paths a path-driven check examines (ruff's changed src files); the others ignore them."""
@@ -1149,7 +1164,8 @@ def _print_report(name: str, spec: Spec, outcome: Outcome, tip: str, selected_by
 
 
 def run_gate(repo: Path, base: str, tip: str, proofs: list[Path], skips: dict[str, str], workdir: Path, python: str,
-             out=sys.stdout, err=sys.stderr, repush: tuple[str, str] = ("", ""), ledger_report: str = "") -> int:
+             out=sys.stdout, err=sys.stderr, repush: tuple[str, str] = ("", ""), ledger_report: str = "",
+             stage0_results: Path | None = None) -> int:
     if "check-gate" in skips:
         print(f"PUSH_CHECK_SKIPPED check-gate reason={skips['check-gate']}", file=out)
         return EXIT_OK
@@ -1159,6 +1175,9 @@ def run_gate(repo: Path, base: str, tip: str, proofs: list[Path], skips: dict[st
         return EXIT_OK
     started = time.monotonic()
     tree_sha = _git(repo, "rev-parse", f"{tip}^{{tree}}").strip()
+    # Stage 0 (scripts/stage0_checks.py) ran the light legs first: one it ran green for this tree and this base is not run again.
+    handed = stage0_handover.green(stage0_results, tree_sha, _git(repo, "rev-parse", f"{base}^{{commit}}").strip(),
+                                   stage0_handover.HANDOVER_LEGS)
     refusals: list[str] = []
     skipped: list[str] = []
     reported: list[str] = []
@@ -1175,22 +1194,18 @@ def run_gate(repo: Path, base: str, tip: str, proofs: list[Path], skips: dict[st
         if any(SPECS[n].min_passed and n not in skips for n in runnable):
             pytest_cmd = pytest_python(repo, python, tree, err)
         specs = {n: SPECS[n] for n in selected}
-        # What ruff lints: the changed src .py files the tip still has (a deleted one is selected but has nothing to lint).
-        # A change to the ruff config or the pin lints all of src/, as CI does, whatever else changed.
-        changed_config = tuple(c for c in RUFF_CONFIG_PATHS if c in paths)
-        ruff_files = ((*RUFF_ALL_OF_SRC, *changed_config) if changed_config else
-                      tuple(sorted(p for p in paths if ruff_path(p) and has_in_tree(repo, tip, p))))
+        ruff_files = ruff_targets(repo, tip, paths)
 
         def one(name: str) -> Outcome:
             return run_check(specs[name], tree, [python], pytest_cmd, ledger_report, base, tip, ruff_files)
 
         outcomes: dict[str, Outcome] = {}
-        live = [n for n in runnable if n not in skips]
+        live = [n for n in runnable if n not in skips and n not in handed]
         if os.environ.get(ledger_mode.ENV, "").strip():
             print(f"PUSH_CHECK_NOTE {ledger_mode.ENV}={os.environ[ledger_mode.ENV]!r} in the environment is ignored here: the "
                   "ledger checks run in the mode their spec names, and --ledger-report '<reason>' is the override, on the record",
                   file=err)
-        for name in live:
+        for name in (n for n in runnable if n not in skips):          # handed-over legs too: the push record reads the mode line
             if SPECS[name].ledger:
                 mode, source = ledger_mode_for(SPECS[name], ledger_report)
                 # The line the push script records when the mode is an override (source=flag): "<check>-report=<reason>".
@@ -1203,6 +1218,13 @@ def run_gate(repo: Path, base: str, tip: str, proofs: list[Path], skips: dict[st
             if name in skips:
                 skipped.append(name)
                 print(f"PUSH_CHECK_SKIPPED {name} reason={skips[name]}", file=out)
+                continue
+            if name in handed:
+                ran.append(f"{name}(stage0)")
+                if handed[name].get("reported"):
+                    reported.append(name)
+                print(f"PUSH_CHECK_NOTE {name} was not run again: stage 0 ran it green on this tree ({float(handed[name].get('seconds', 0)):.1f}s)"
+                      f"{'; its report is in the stage 0 block above' if handed[name].get('reported') else ''}", file=err)
                 continue
             outcome = outcomes[name]
             spec = SPECS[name]
@@ -1295,6 +1317,8 @@ def main(argv: list[str] | None = None) -> int:
                              "refused), on the record; NX_LEDGER_MODE in the environment changes nothing here")
     parser.add_argument("--repush-prefix", default="", help="the push command up to its shas, for the re-push line of a refusal")
     parser.add_argument("--repush-suffix", default="", help="the shas of the push command, for the re-push line of a refusal")
+    parser.add_argument("--stage0-results", type=Path, default=None, metavar="FILE",
+                        help="the hand-over file scripts/stage0_checks.py wrote: a light leg green in it for this tree and base is not run again")
     parser.add_argument("--workdir", type=Path, default=None, help="a directory for the tip's tree (default: a temp dir)")
     parser.add_argument("--python", default=sys.executable, help="the interpreter the checks run under")
     args = parser.parse_args(argv)
@@ -1313,7 +1337,8 @@ def main(argv: list[str] | None = None) -> int:
             raise GateError(f"the work directory {workdir} does not exist")
         try:
             return run_gate(args.repo, args.base, args.tip, args.proof, dict(args.skip), workdir, args.python,
-                            repush=(args.repush_prefix, args.repush_suffix), ledger_report=" ".join((args.ledger_report or "").split()))
+                            repush=(args.repush_prefix, args.repush_suffix), ledger_report=" ".join((args.ledger_report or "").split()),
+                            stage0_results=args.stage0_results)
         finally:
             if own_workdir:
                 shutil.rmtree(workdir, ignore_errors=True)
