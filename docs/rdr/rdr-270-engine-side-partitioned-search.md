@@ -25,13 +25,13 @@ carries the typed 503 (an HTTP 503 response with a named error reason) this RDR 
 
 ## Problem Statement
 
-Labels: A1 to A7 are assumptions, D1 to D4 are design decisions and the pass bar, and Gap 1 to Gap 4 name the problems. Terms. A **leaf** is the partition of the chunks table holding one embedding model's rows for one
+Labels: A1 to A7 are assumptions, Gap 1 to Gap 4 name the problems, D1 is the failure rule, S3 and S4 are the arm gate and the off-switch (Technical Design), D3 is Sam's 2026-11-11 stop of the per-collection default (Alternative 1), and D4 is the pass bar (Validation). Terms. A **leaf** is the partition of the chunks table holding one embedding model's rows for one
 tenant (RDR-225). Every `code__*` collection of tenant `nexus` lives in one leaf, under one shared
 HNSW index (a graph index for approximate nearest-neighbour search). A **PCI** (per-collection
 index) is a partial HNSW index over one collection, built for a collection of at least 20,000 rows
 (RDR-227; `S:872`; at most 16 per leaf, `S:882`). The **router** chooses, per statement (one SQL query), between an
 exact scan (read every selected row, sort by distance) and an HNSW walk (a search that follows links between graph nodes): it counts the selected rows
-up to T + 1, with T = 20,000 (`S:824`), and walks when the count exceeds T (`R:1788-1800`).
+up to T + 1, with T = 20,000 (`S:824`), and walks when the count exceeds T (`R:1779-1791`).
 `/v1/vectors/search` is the batched route the client uses by default: one request names several
 collections of one model and gets the nearest `n_results` rows (the number of rows the caller asks for) across all of them.
 
@@ -49,9 +49,9 @@ the minutes after the 0.1.211 deploy restarted the engine; the other 10 were 2 a
 deploy), 6 at 21:57Z and 2 at 02:34Z. So the restart window holds more than half the failures, and
 the rest recur on ordinary hours; T2 58117 calls this "a pre-existing slow-HNSW class".
 
-Mechanism, from code and from the capped measurements. `searchWithTokensUnlabelled` (`R:1593-1666`)
+Mechanism, from code and from the capped measurements. `searchWithTokensUnlabelled` (`R:1593-1655`)
 runs ONE statement with `collection_id = ANY(ids)`. A PCI is used only when a statement names exactly
-one collection (`R:1745-1749`), so a multi-collection statement over more than T rows walks the shared
+one collection (`R:1737-1740`), so a multi-collection statement over more than T rows walks the shared
 leaf index at `ef_search` 600 (`S:116`; the size of the candidate list the search keeps) under `hnsw.iterative_scan = relaxed_order` (pgvector's setting to keep scanning until enough rows pass the filter), and it keeps walking
 until enough rows pass the collection filter, up to `hnsw.max_scan_tuples` 200,000 visited tuples (a tuple is one stored row version)
 (`S:142`). The code leaf holds 419,521 rows and its index is 3.44 GB (prod sizing CSVs of 2026-11-20,
@@ -79,13 +79,13 @@ reports the timeout. It does not prevent it.
 
 The code leaf has five PCIs (`code__1-87` 110,847 rows, `code__1-1` 100,154, `code__1-2` 45,525,
 `code__1-20` 29,355, `code__1-72` 27,893; same CSVs). A batched `/search` naming any of them beside
-other collections ignores them (`R:1745-1749`) and walks the 3.44 GB shared index instead. The round-1
+other collections ignores them (`R:1737-1740`) and walks the 3.44 GB shared index instead. The round-1
 critique counts 7 canary indexes on the leaf against these 5; that count was not re-read here.
 
 #### Gap 3: The only per-collection path is slower warm (pages already in memory) and needs a client opt-in
 
-`/v1/vectors/search-per-collection` runs one arm per collection (`R:3173`, worker loop
-`R:3357-3420`). The client takes it only when `NX_SEARCH_PER_COLLECTION` is set
+`/v1/vectors/search-per-collection` runs one arm per collection (`R:3205`, worker loop
+`R:3340-3391`). The client takes it only when `NX_SEARCH_PER_COLLECTION` is set
 (`src/nexus/db/http_vector_client.py:3499-3507`, `src/nexus/search_engine.py:2081-2084`). Sam
 stopped it as a default on 2026-11-11 (commit `9e738253ef`): 2.77 s against 1.42 s warm for batched,
 bound by 105 exact scans per request. For code it runs 62 exact arms. A fix there also needs a
@@ -123,14 +123,14 @@ one was a statement timeout on a multi-collection code search. The read-only ana
 ### Technical Environment
 
 Java engine, PG17 (PostgreSQL 17) with pgvector (its vector-search extension), jOOQ (a Java library for writing SQL in code). The fan-out machinery (the code that runs one request's arms in parallel) reused here: a cross-request arm gate
-(a semaphore, a counter of permits each held by one running arm, of `pool/2` permits, never above `pool - 2`, where `pool` is the database connection pool; `R:2700-2711`, used at `R:3351`),
-per-request parallelism `pool/2` (`R:2682-2684`), a 20 s fan-out wall budget (the wall-clock limit for all arms of one request; `R:2242`), a 256
-collection cap (`R:2220`), per-arm bounds `min(search bound, fan-out remaining, request remaining)`
-(`runArm`, `R:3725-3748`), and a deterministic merge by (distance, id, collection) (`MERGE_ORDER`,
-`R:2377-2381`). The default database connection pool is 10 (`NX_POOL_SIZE`, `Main.java:144`;
+(a semaphore, a counter of permits each held by one running arm, of `pool/2` permits, never above `pool - 2`, where `pool` is the database connection pool; `R:2675-2678`, created at `R:3319`),
+per-request parallelism `pool/2` (`R:2650-2651`), a 20 s fan-out wall budget (the wall-clock limit for all arms of one request; `R:2212`), a 256
+collection cap (`R:2190`), per-arm bounds `min(search bound, fan-out remaining, request remaining)`
+(`runArm`, `R:3693-3716`), and a deterministic merge by (distance, id, collection) (`MERGE_ORDER`,
+`R:2348-2351`). The default database connection pool is 10 (`NX_POOL_SIZE`, `Main.java:144`;
 `TenantScope.java:103`), so 5 arm permits by default; `NX_SEARCH_FANOUT_ARM_PERMITS` overrides the
 count, and the cloud sets it from SSM (AWS Systems Manager's parameter store; conexus `render-engine-runtime-knobs-block.sh:41`). The
-cloud values of both were read on 2026-12-15 (A6): both are the defaults, which gives 5 permits.
+SSM values of both were read on 2026-12-15 (A6): both are the defaults, which gives 5 permits. No deploy file sets `NX_POOL_SIZE`, so the pool is 10 by default; the running container's environment was not read.
 
 Admission. Every statement, an arm's included, enters `TenantScope.withTenant` (the engine's entry point for one database statement), whose admission
 semaphore allows `2 x pool` callers at once per DataSource (`TenantScope.java:80-100, 137`), and
@@ -164,9 +164,9 @@ critique), 29624 (latency root cause 2026-10-08); the prod sizing CSVs; RDR-226 
 ### Key Discoveries
 
 - **Documented** (source): multi-collection statements never use a PCI; the probe counts the whole
-  selection (`R:1920-1935`); past T it walks.
+  selection (`R:1885`); past T it walks.
 - **Documented** (source): a one-collection statement with no valid PCI walks at `ef_search` 1000
-  (`walkWide`, `R:1749`; `S:90`).
+  (`walkWide`, `R:1740`; `S:90`).
 - **Verified** (prod log and CSVs): the figures in Gaps 1 and 2.
 - **Documented** (math): the nearest `n` rows of a union of disjoint sets are the nearest `n` of the
   union of each set's nearest `n`. So arms that each ask `n_results`, merged and cut, return what
@@ -193,11 +193,11 @@ critique), 29624 (latency root cause 2026-10-08); the prod sizing CSVs; RDR-226 
   arm is exact (argument in Key Discoveries; `MERGE_ORDER` is a total order).
   — **Status**: Verified — **Method**: Source Search; a test pins it
 - [ ] **A6** The cloud engine's database pool (`NX_POOL_SIZE`) and arm permit count
-  (`NX_SEARCH_FANOUT_ARM_PERMITS`) are known before the pass bar is read. No record states them. The
+  (`NX_SEARCH_FANOUT_ARM_PERMITS`) are known before the pass bar is read. The 2026-12-15 read states them (research-9). The
   48 in T2 57239 section 6 (since 2026-12-13 14:18Z, conexus-oqed) is the conexus edge's long-poll
   admission pool, 16 is the edge's main pool and 64 is the engine park cap; none is the engine's
-  connection pool. The conexus deploy script has no `NX_POOL_SIZE` knob (checkout `bd20f4f0`,
-  2026-11-30), so the engine may run the default 10 (5 permits) unless the arm-permit knob is set.
+  connection pool. No conexus deploy file sets `NX_POOL_SIZE` (conexus `6459610e89`),
+  so the engine runs the default 10 (5 permits) unless its container environment says otherwise, which was not read.
   Read on 2026-12-15 (research-11 E11): the SSM values `search-fanout-arm-permits` and
   `search-fanout-concurrency` are both `default`, and no deploy file sets `NX_POOL_SIZE`, so the
   cloud engine runs pool 10 and 5 arm permits. The 10-permit form needs `NX_POOL_SIZE` of at least
@@ -219,7 +219,9 @@ gets a PCI (the build threshold drops from 20,000 rows to 1, and the per-leaf ca
 
 1. Each collection with a valid PCI is its own arm, and the arm walks its own index whatever its row count. The arm skips the router probe (a new `forceHnsw` argument to `runPlainSearchStatement`). Today a one-collection statement goes exact when it has at most 20,000 rows (`PgVectorRepository.java:1787-1791`), so a small PCI would never be walked. A PCI the recall canary (a check of each index's recall against exact answers)
    holds red is still valid and is used, as the one-collection path uses it today (the search path
-   never reads `red_unfixed`, `PgVectorRepository.java:1736-1744`); its arm inherits that index's
+   has no `red_unfixed` check (that name is absent from `PgVectorRepository.java`); a red index with an anchor takes an exact route up to its own bound,
+   `PgVectorRepository.java:1741-1744`). Whether a red arm forces the walk, which bypasses that exact route,
+   is open and is settled before Phase 1; its arm inherits that index's
    lower recall. Production holds `code__1-87` (min recall 0.825) and `code__1-20` red (the canary's failing state) at m=16 (graph links per node),
    ef_construction=64 (the build-time search width; T2 `conexus/recall-canary-held-red-indexes-2026-12-15`). The rebuild that
    would fix them is a separate engine defect, outside this RDR.
@@ -248,14 +250,14 @@ runs only when every collection of the leaf (the tenant's collections of this mo
 Otherwise the search takes today's single walk, unchanged.
 
 **Arm count bound.** N collections in the selection, at most 256 (`MAX_FANOUT_COLLECTIONS`,
-`R:2220`); above 256 the search runs today's single statement on every route, since the batched route has no cap of its own and the per-collection route rejects it (`R:3227`). Arms = N: P collections with a valid PCI walk their own index. L counts arms whose PCI went
+`R:2190`); above 256 the search runs today's single statement on every route, since the batched route has no cap of its own and the per-collection route rejects it (`R:3227`). Arms = N: P collections with a valid PCI walk their own index. L counts arms whose PCI went
 invalid after planning (Risks), which walk the shared index; the leaf gate makes L zero otherwise. Every partitioned search logs P, L and the arm count
 (`event=search_partitioned`).
 
-**Arms.** `ArmTask`s through the existing worker loop and arm gate (`R:3351-3420`), each calling
-`runPlainSearchStatement` with the selector restricted to its collection (`allSel.restrictedTo`, as
-at `R:3372`), and with `forceHnsw` set when the collection has a valid PCI, so the statement skips the router and walks that index. Each arm's bound is `runArm`'s three-way minimum; the wall budget is
-`DEFAULT_FANOUT_BUDGET_MS` (20 s, settable by `NX_SEARCH_FANOUT_BUDGET_MS`, `R:2235`). The proposed cloud value is 25,000 ms (Day 2 Operations), because cold arms at K=6 reach 23.6 s (research-13).
+**Arms.** `ArmTask`s through the existing worker loop and arm gate (`R:3340-3391`), each calling
+`runPlainSearchStatement` with the selector restricted to its collection (`allSel.only(col)`, as
+at `R:3377`), and with `forceHnsw` set when the collection has a valid PCI, so the statement skips the router and walks that index. Each arm's bound is `runArm`'s three-way minimum; the wall budget is
+`DEFAULT_FANOUT_BUDGET_MS` (20 s, settable by `NX_SEARCH_FANOUT_BUDGET_MS`, `R:2205`). The proposed cloud value is 25,000 ms (Day 2 Operations), because cold arms at K=6 reach 23.6 s (research-13).
 `ArmPhases` (permit wait, setup, probe, statement, route) are logged per arm.
 
 **Failure (D1).** Any arm failure fails the request; partial pages are never served. Two causes get
@@ -287,7 +289,7 @@ knob, `NX_SEARCH_EXACT_MAX_ROWS`, is read the same way (`PgSession.java:831`). T
 off or on therefore takes an engine restart. In the cloud that is a settings change Sam approves.
 
 **Ring vector.** The recall canary's query-ring admission keeps today's several-collection rule: the
-collection of the nearest merged row (`R:1658-1660`).
+collection of the nearest merged row (`R:1649-1651`).
 
 ```text
 // Illustrative, verify during implementation
@@ -300,8 +302,8 @@ sealed interface Arm permits PciArm, LargeArm
 | Proposed Component | Existing Module | Decision |
 | --- | --- | --- |
 | Arm execution, permits, budgets | `searchPerCollectionUnlabelled` worker loop, `acquireArmSlot`, `armBound` | Reuse: extract the loop so both routes share it |
-| Merge | `FanoutMerger`, `MERGE_ORDER` (`R:2377-2497`) | Reuse with no thresholds and limit `n_results` |
-| Per-arm statement | `runPlainSearchStatement` (`R:1725`) | Reuse, with one new argument, `forceHnsw`, that skips the router probe |
+| Merge | `FanoutMerger`, `MERGE_ORDER` (`R:2348`, `R:2360`) | Reuse with no thresholds and limit `n_results` |
+| Per-arm statement | `runPlainSearchStatement` (`R:1716`) | Reuse, with one new argument, `forceHnsw`, that skips the router probe |
 | Build threshold and per-leaf cap | `DEFAULT_SEARCH_PCI_BUILD_MIN_ROWS` (`S:872`), `DEFAULT_SEARCH_PCI_MAX_PER_LEAF` (`S:882`) | Change: threshold 1; cap raised to the leaf's collection count (39 for the code leaf) |
 | Typed 503 | `SearchStatementTimeoutException` | Extend: name a set of failed collections |
 
@@ -394,8 +396,9 @@ rejected it (option b, "walk first, partition as fallback; keeps warm recall at 
 - Negative: its wall budget is 20 s by default and 25 s in the cloud (proposed), not 30 s. The budget is settable by `NX_SEARCH_FANOUT_BUDGET_MS`
   (up to 600 s; research-10 E1).
 - Negative: index storage. research-8 measured 8,195 bytes a row. Applied to the code leaf's 419,521
-  rows, a full set of per-collection indexes is about 3.44 GB (inferred, not read), on top of the
-  shared index that stays for collections without a PCI.
+  rows, a full set of per-collection indexes is about 3.44 GB (inferred, not read). The five existing PCIs cover
+  313,774 rows, so the net new is about 0.87 GB for the 105,747 rows of the 34 collections without a PCI
+  (inferred, not read), on top of the shared index that stays for collections without a PCI.
 
 ### Risks and Mitigations
 
@@ -415,7 +418,7 @@ rejected it (option b, "walk first, partition as fallback; keeps warm recall at 
   build for 34 non-PCI collections (105,747 rows) under the 3,000 IOPS cap. **Mitigation**: the build
   is one-off per collection and runs in the background sweep. This RDR changes what the sweep builds: a PCI for every collection of a leaf, at a build threshold of 1 (Day 2 Operations).
 - **Risk**: A PCI turns invalid between planning and its arm. **Mitigation**: the arm re-checks
-  validity (`R:1745-1748`) and walks at `ef_search` 1000 if the index is gone: correct, slower.
+  validity (`R:1737-1740`) and walks at `ef_search` 1000 if the index is gone: correct, slower.
 - **Risk**: Exact scans for selections at or under T still time out (A3). **Mitigation**: read the
   three production exact-route log lines before Phase 1 closes; the pass bar counts every timeout.
 
@@ -480,12 +483,14 @@ at class init (`PgSession.java:928-930`), so each change is a restart.
 
 #### Step 4: After numbers and the gate
 
-Same harness and fixture. Ship only if every D4 line passes.
+Same harness and fixture, at the defaults (pool 10, 5 permits), which are production's values (A6). The
+research-13 criterion-2 figures are at 10 permits, which need Sam's separate go on `NX_POOL_SIZE`; they do not
+stand for the 5-permit config. Ship only if every D4 line passes.
 
 ### Phase 2: Operational Activation
 
 Engine deploy, after the client release named in Technical Design. Then
-compare 24 hours of `search_statement_timeout` and `search_partitioned` log lines with the 2026-12-14
+compare 24 hours of `search_statement_timeout` and `search_fanout_exhausted` 503s and `search_partitioned` log lines with the 2026-12-14
 steady-state timeouts (the 10 outside the restart window). Minutes after each engine restart are left
 out of both days, using a proposed 30-minute window, so the restart cohort does not decide the
 comparison.
@@ -550,9 +555,9 @@ arm (Validation, known gaps).
 ### Testing Strategy
 
 **Pass bar (D4, declared 2026-12-14, before fixture 1's result).** A local engine on chas at production
-row counts. Two amendments are dated 2026-12-15 and recorded in this section: the 3,000 read IOPS cap
-used for fixture 2 (added after fixture 1 failed, so it is not part of the original declaration), and
-criterion 2 (Sam's ruling).
+row counts. Three amendments are dated 2026-12-15 and recorded in this section: the 3,000 read IOPS cap
+used for fixture 2 (added after fixture 1 failed, so it is not part of the original declaration), criterion 2
+(Sam's ruling), and the 0.94 floor in criterion 3 (the same ruling).
 Fixture: a 15-collection code group (two PCI collections of about 45k and 28k rows, and 13
 collections of 16k down to 1.9k rows) plus filler collections in the same leaf so a walk can reach
 200,000 visits. Cold: CHECKPOINT, stop PG, `posix_fadvise(DONTNEED)` on the data files, start.
