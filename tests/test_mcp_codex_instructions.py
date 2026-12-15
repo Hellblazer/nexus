@@ -158,7 +158,6 @@ def test_the_claude_server_writes_every_notice_state_into_its_instructions(claud
     assert over > gate.MAX_TOTAL_BYTES
 
 
-@pytest.mark.expects_unresolvable_endpoint
 def test_a_codex_server_in_the_worst_notice_state_carries_no_instructions_and_fits(codex_worst) -> None:
     """Codex repeats the instructions in every tool's spec and counts them; the notices must not ride them."""
     sizes: dict[str, list] = {}
@@ -171,7 +170,6 @@ def test_a_codex_server_in_the_worst_notice_state_carries_no_instructions_and_fi
     assert sum(s.spec_bytes for tools in sizes.values() for s in tools) < 60_000 - 2_500
 
 
-@pytest.mark.expects_unresolvable_endpoint
 def test_a_codex_server_with_a_stranded_install_says_so_in_the_status_tool_only(codex_worst) -> None:
     status = next(t for t in codex_worst["nexus"]["tools"] if t["name"] == "setup_status")
     assert _first_run.STRANDED_STATUS_POINTER in status["description"]
