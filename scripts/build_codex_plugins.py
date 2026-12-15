@@ -400,6 +400,11 @@ def build(output: Path, *, root: Path = ROOT, local: bool = False, verify_ref: b
             if path.name == "SKILL.md" or path.parent.name in {"commands", "agents"}:
                 skill = path.parent.name if path.name == "SKILL.md" else path.stem
                 write(package / "skills" / skill / "SKILL.md", _skill(path, skill, path.parent.name == "agents", roles))
+                # Claude keeps a user-only skill out of the model's list; Codex does that through this policy file.
+                if re.search(r"^disable-model-invocation:\s*true\s*$",
+                             path.read_text(encoding="utf-8").split("---\n", 2)[1], re.M):
+                    write(package / "skills" / skill / "agents/openai.yaml",
+                          "policy:\n  allow_implicit_invocation: false\n")
                 continue
             data = path.read_text(encoding="utf-8")
             # The orchestration and RDR skills link to the pipeline order in registry.yaml.
