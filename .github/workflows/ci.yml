@@ -564,22 +564,51 @@ jobs:
             echo "integration_any=false" >> "$GITHUB_OUTPUT"
           fi
 
+      - name: Record the base this run tests (nexus-zzbtl.9; pull-request runs into main)
+        id: tested
+        if: github.event_name == 'pull_request' && github.base_ref == 'main'
+        # The checkout is refs/pull/N/merge, a merge commit whose FIRST PARENT is the base tip that merge was built on: the base
+        # this run's tests run against. origin/main as fetched could be newer than the merge, and check runs'
+        # pull_requests[].base.sha is the PR's CURRENT base (a 2026-12-08 run reports a 2026-12-15 base), so neither says what was
+        # tested. A checkout that is not a two-parent merge records nothing, and the next push then gets a full run.
+        run: |
+          set -euo pipefail
+          parents="$(git cat-file -p HEAD | awk '/^parent /{print $2}')"
+          if [ "$(printf '%s\n' "$parents" | wc -l | tr -d ' ')" = "2" ]; then
+            base="$(printf '%s\n' "$parents" | head -1)"
+            echo "base=$base" >> "$GITHUB_OUTPUT"
+            echo "$base" > carry-base.txt
+            echo "tested base: $base"
+          else
+            echo "::warning::HEAD is not a two-parent merge commit; no tested base recorded, the next push gets a full run"
+          fi
+
+      - name: Upload the tested base (artifact carry-base-<sha>; read by the next push's carry decision)
+        if: steps.tested.outputs.base != ''
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
+        with:
+          name: carry-base-${{ steps.tested.outputs.base }}
+          path: carry-base.txt
+          retention-days: 30
+          overwrite: true
+
       - name: Release-PR carry (nexus-zzbtl.9; owner release; off unless vars.NX_RELEASE_PR_CARRY is on)
         id: carry
         # A push to a release PR (into main) that changes only changelogs (changelog/unreleased/*.md, CHANGELOG.md, conexus/CHANGELOG.md)
-        # reruns the units that failed on the previous head and the lint family; the pytest legs and integration shards that passed
-        # there are carried (skipped inside their own job, which ends success). The changelog readers run in test-carry-changed. On
-        # 2026-12-15 a CHANGELOG-only commit restarted all 40 checks because the predicate above diffs against main. The script
-        # reads the previous head's check runs of this workflow (paginated) and answers a full run on any doubt: an API failure, a
-        # run still in progress, any path outside the three changelog paths (a tests/ file included), a base other than main at the
-        # same sha as the previous head's, an event other than synchronize. pytest-gate accepts the carried units only against the
-        # proof this writes, re-read by id. No continue-on-error: a crashed script must fail this job, never leave empty outputs.
+        # reruns the units that failed on the previous head; the pytest legs and integration shards that passed there are carried
+        # (skipped inside their own job, which ends success). The lint family and the changelog readers (test-carry-changed) always
+        # rerun. On 2026-12-15 a CHANGELOG-only commit restarted all 40 checks because the predicate above diffs against main. The
+        # script reads the previous head's check runs of this workflow (paginated) and answers a full run on any doubt: an API
+        # failure, a run still in progress, any path outside the three changelog paths (a tests/ file included), a previous head
+        # whose carry-base-<sha> artifact is missing or differs from this run's tested base, an event other than synchronize.
+        # pytest-gate accepts the carried units only against the proof this writes, re-read by id. No continue-on-error: a crashed
+        # script must fail this job, never leave empty outputs.
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           python3 scripts/release_pr_carry.py --repo . --event "${{ github.event_name }}" --action "${{ github.event.action }}" \
-            --base-ref "${{ github.base_ref }}" --base-sha "${{ github.event.pull_request.base.sha }}" \
+            --base-ref "${{ github.base_ref }}" --tested-base "${{ steps.tested.outputs.base }}" \
             --head "${{ github.event.pull_request.head.sha }}" \
             --before "${{ github.event.before }}" --enabled "${{ vars.NX_RELEASE_PR_CARRY == 'on' }}" \
             --output "$GITHUB_OUTPUT" --summary "$GITHUB_STEP_SUMMARY"
@@ -1373,10 +1402,12 @@ jobs:
   test-carry-changed:
     # nexus-zzbtl.9 (owner: release; not a required check): the changelog readers a changelog-only release-PR push owes. A carry skips
     # the shard legs, so the test files that read a changelog (scripts/release_pr_carry.py readers(): every tests/**/test_*.py whose
-    # text names "changelog") run here, once per Python, on the shard legs' own runner and setup (the steps below are the test job's
-    # setup steps, copied; tests/test_ci_release_carry_shape.py keeps them equal). The job starts on every pull request into main while
-    # vars.NX_RELEASE_PR_CARRY is on and ends success with every step skipped when there are no files, so a full run's push leaves the
-    # `success` that scripts/release_pr_carry.py requires of the previous head (skipped, absent or red there is a full run).
+    # text names "changelog", 180 files on 2026-12-15) run here, once per Python, on the shard legs' own runner and setup (the steps
+    # below are the test job's setup steps, copied; tests/test_ci_release_carry_shape.py keeps them equal). The job starts when
+    # needs.changes.outputs.code == 'true' on a pull request into main while vars.NX_RELEASE_PR_CARRY is on, and ends success with
+    # every step skipped when there are no files, so a full run's push leaves the `success` that scripts/release_pr_carry.py
+    # requires of the previous head (skipped, absent or red there is a full run). Each reader file must have run (a passing test, or
+    # wholly integration- or lint-marked); -n 4 on every runner keeps the ~1563 s census inside the 35-minute cap.
     name: "pytest (carry: changelog readers, Python ${{ matrix.python-version }})"
     runs-on: ${{ (vars.NX_CI_POOL == 'off' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository)) && 'ubuntu-latest' || (github.base_ref == 'main' && 'lab-6c18g-release' || 'lab-6c18g') }}
     needs: [changes, service-jar]
@@ -1527,12 +1558,13 @@ jobs:
           UV_NO_SYNC: ${{ steps.sharedvenv.outputs.used == 'true' && '1' || '0' }}
         run: |
           set -euo pipefail
-          workers=1
+          # -n 4 on the pool and on hosted alike: the census's recorded time is ~1563 s serial (x1.1-1.9 on runners), which
+          # does not fit the 35-minute cap on a 4-vCPU hosted runner (NX_CI_POOL=off, a fork PR).
+          workers=4
           if [ "${{ runner.environment }}" = "self-hosted" ]; then
             export TMPDIR="$RUNNER_TEMP/tmp"
             mkdir -p "$TMPDIR"
             export NX_ONNX_INTRA_OP_THREADS=2
-            workers=4
           fi
           read -r -a files <<< "$NX_CARRY_FILES"
           uv run python scripts/release_pr_carry.py run-changed --workers "$workers" "${files[@]}"
@@ -2436,6 +2468,15 @@ jobs:
           # still be `success`, on the recorded head sha, under the unit's name. A claimed carry with no proof, or a proof that does not
           # re-read as success, fails here and never falls through to a pass. The changelog readers run in test-carry-changed: it must
           # be `success` on a carry (skipped means it never ran); elsewhere success or skipped.
+          case "${NX_CARRY_UNITS:-[]}" in
+            "[]") ;;
+            *)
+              if [ "$carry" != "true" ]; then
+                echo "::error::carry units are named ($NX_CARRY_UNITS) but carry is '$carry': a half-written carry decision is not a non-carry run"
+                exit 1
+              fi
+              ;;
+          esac
           if [ "$carry" = "true" ]; then
             python3 - <<'PY'
           import json, os, subprocess, sys
