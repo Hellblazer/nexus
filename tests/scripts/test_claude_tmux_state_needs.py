@@ -140,6 +140,12 @@ def _spawns(rig: Rig, pane: str | None = None) -> int:
     return int(out or 0)
 
 
+def _all_posts(rig: Rig) -> list[dict]:
+    """Every helper record the hook has started for the rig's pane, waited for. The hook raises @cc_post before each detached
+    spawn, so the count is known when the hook returns and only the records' landing is waited on (bounded by wait_records)."""
+    return rig.wait_records(_spawns(rig))
+
+
 def _posted(rig: Rig, state: str, pane: str | None = None, timeout: float = 15.0) -> list[str]:
     """The argv of a helper record for `state` (and `pane`), waited for."""
     deadline = time.monotonic() + timeout
@@ -320,8 +326,13 @@ def test_an_answered_ask_turns_the_pane_back_within_one_read(rig: Rig) -> None:
     assert rig.get("@cc_state") == "waiting"
     assert rig.get("@cc_needby") == ""
     assert rig.tmux("show", "-gqv", _need_key(SESSION)) == ""
-    assert _posted(rig, "waiting")  # the first waiting post is the idle one; the second is the re-resolve
-    waiting = [r for r in rig.records() if r["argv"][0] == "waiting"]
+    # The first waiting post is the idle one; the second is the re-resolve. Each post is a detached helper that writes its record
+    # when it gets the CPU, so wait for every spawn the pane's counter shows before counting: waiting for "a waiting record" is
+    # met at once by the idle one and read the file before the re-resolve's record landed (develop CI, 78cc688510, where the
+    # one waiting record was post 2). One post per change, numbered by the counter: a spawn the hook skipped shows as a gap.
+    posts = _all_posts(rig)
+    assert sorted(int(r["argv"][4]) for r in posts) == [1, 2, 3, 4], "working, waiting, needs, waiting"
+    waiting = [r for r in posts if r["argv"][0] == "waiting"]
     assert len(waiting) == 2
     _later_turn(rig)
     assert rig.get("@cc_state") == "waiting"
