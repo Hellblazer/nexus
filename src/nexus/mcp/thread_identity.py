@@ -22,6 +22,9 @@ from it, on the first call of each thread:
   (``docs/agents/t1-sub-agent-contract.md``), and two unrelated conversations never share one. A call that carries no
   ``sessionId`` (the hook-initiated path sends ``threadId`` only) is scoped by its ``threadId``. Codex starts the server with
   no ``NX_SESSION_ID``, so the process itself has no T1 session to fall back to;
+* a thread's lease and subscription set are let go, least recently used first, when more than :data:`MAX_THREADS` are held;
+  never the thread just served, and never one with a call in flight (:meth:`ThreadIdentities.pin`), so a long call
+  keeps one identity from its first token lookup to its last;
 * a tree's store is let go when more than :data:`MAX_TREES` trees are held (and no call of the tree is in flight), and
   at shutdown. Its flagged rows are written to T2 first (:func:`_drain_store`), so ``scratch_manage flag`` is kept past
   the engine's idle sweep.
@@ -139,6 +142,8 @@ class ThreadIdentities:
         #: The threads whose subscription set this process holds, least recently used first: a thread has one whether or
         #: not it has a lease (identity binding off, or no lease could be made), so it is dropped on the same terms.
         self._served: OrderedDict[str, None] = OrderedDict()
+        #: thread id -> its calls in flight; a thread with one is let go by neither LRU above.
+        self._busy: Counter[str] = Counter()
         self._closed = False
         self._lock = threading.Lock()
         self._stop = threading.Event()
@@ -156,15 +161,15 @@ class ThreadIdentities:
 
     def ensure(self, thread_id: str) -> Any | None:
         """The lease of *thread_id*, made and bound on first use, and made ready again when its token lapsed. A thread
-        let go to keep the cap has its lease shut down and its subscription set dropped. Blocks on the engine, so a caller
-        on the event loop runs it in a thread."""
+        let go to keep the cap has its lease shut down and its subscription set dropped; never the thread just served and
+        never one with a call in flight (:meth:`pin`). Blocks on the engine, so a caller on the event loop runs it in a
+        thread."""
         with self._lock:
             if self._closed:
                 return None
             self._served[thread_id] = None
             self._served.move_to_end(thread_id)
-            forgotten = [self._served.popitem(last=False)[0] for _ in range(max(0, len(self._served) - MAX_THREADS))]
-            lease, dropped = None, []
+            lease = None
             if self._build is not None:
                 lease = self._leases.get(thread_id)
                 if lease is None:
@@ -174,14 +179,56 @@ class ThreadIdentities:
                         self._start_thread()
                 if lease is not None:
                     self._leases.move_to_end(thread_id)
-                    dropped = [self._leases.popitem(last=False) for _ in range(max(0, len(self._leases) - MAX_THREADS))]
-        for _old_thread, old in dropped:
-            old.shutdown(wait_for_claude=False)
-        self._drop_subscription_sets(forgotten + [old_thread for old_thread, _old in dropped])
+            forgotten, dropped = self._over_threads_locked()
+        self._release(forgotten, dropped)
         if lease is None:
             return None
         lease.ensure_live()
         return lease
+
+    def pin(self, thread_id: str) -> None:
+        """A call of *thread_id* starts: its lease and subscription set are not let go until :meth:`unpin`, so a token
+        lookup late in a long call finds the identity the call began with."""
+        with self._lock:
+            self._busy[thread_id] += 1
+
+    def unpin(self, thread_id: str) -> None:
+        """A call of *thread_id* ends; what the cap held back while it ran is let go now. Never blocks: the leases are
+        shut down on a thread of their own."""
+        with self._lock:
+            self._busy[thread_id] -= 1
+            if self._busy[thread_id] <= 0:
+                del self._busy[thread_id]
+            forgotten, dropped = self._over_threads_locked() if not self._closed else ([], [])
+        self._release(forgotten, dropped, background=True)
+
+    def _over_threads_locked(self) -> tuple[list[str], list[tuple[str, Any]]]:
+        """The subscription sets and leases beyond :data:`MAX_THREADS`, least recently used first. Never the most recently
+        used one, and never a thread with a call in flight: it is let go when its last call ends."""
+        forgotten = self._least_used(self._served)
+        for thread_id in forgotten:
+            del self._served[thread_id]
+        return forgotten, [(t, self._leases.pop(t)) for t in self._least_used(self._leases)]
+
+    def _least_used(self, held: OrderedDict[str, Any]) -> list[str]:
+        victims: list[str] = []
+        for candidate in list(held)[:-1]:
+            if len(held) - len(victims) <= MAX_THREADS:
+                break
+            if not self._busy.get(candidate):
+                victims.append(candidate)
+        return victims
+
+    def _release(self, forgotten: list[str], dropped: list[tuple[str, Any]], *, background: bool = False) -> None:
+        def run() -> None:
+            for _old_thread, old in dropped:
+                old.shutdown(wait_for_claude=False)
+            self._drop_subscription_sets(forgotten + [old_thread for old_thread, _old in dropped])
+
+        if background and (forgotten or dropped):
+            threading.Thread(target=run, name="nx-thread-lease-release", daemon=True).start()
+        else:
+            run()
 
     @staticmethod
     def _drop_subscription_sets(thread_ids: list[str]) -> None:
@@ -443,19 +490,22 @@ async def _bound_call(identities: ThreadIdentities, ctx: Any, call_next: Callabl
         finally:
             _NO_THREAD_CALL.reset(flag)
     tree_id = tree_of(ctx.params) or thread_id
+    identities.pin(thread_id)  # before the lease is made: nothing can let the thread go between its bind and its call
     try:
-        lease = await asyncio.to_thread(identities.ensure, thread_id)
-    except Exception as exc:  # noqa: BLE001 — identity is additive: a call goes on without one
-        _log.warning("thread_identity_bind_failed", error=f"{type(exc).__name__}: {exc}")
-        lease = None
-    token, tree_token = _THREAD.set(thread_id), _TREE.set(tree_id)
-    identities.enter(tree_id)
-    try:
-        return await call_next(ctx)
+        try:
+            await asyncio.to_thread(identities.ensure, thread_id)
+        except Exception as exc:  # noqa: BLE001 — identity is additive: a call goes on without one
+            _log.warning("thread_identity_bind_failed", error=f"{type(exc).__name__}: {exc}")
+        token, tree_token = _THREAD.set(thread_id), _TREE.set(tree_id)
+        identities.enter(tree_id)
+        try:
+            return await call_next(ctx)
+        finally:
+            identities.leave(tree_id)
+            _TREE.reset(tree_token)
+            _THREAD.reset(token)
     finally:
-        identities.leave(tree_id)
-        _TREE.reset(tree_token)
-        _THREAD.reset(token)
+        identities.unpin(thread_id)
 
 
 def install(server: Any, *, host: str, build: Callable[[str], Any] | None = None,

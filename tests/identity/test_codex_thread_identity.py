@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import threading
 from pathlib import Path
 
 import pytest
@@ -474,3 +475,105 @@ def test_calls_that_arrive_together_make_one_attempt_while_the_engine_is_down(tm
     for worker in workers:
         worker.join(5)
     assert attempts[0] == 1
+
+
+class _FakeLease:
+    """The part of a lease the registry touches."""
+
+    bound = True
+
+    def __init__(self, thread_id: str) -> None:
+        self.thread_id, self.closed = thread_id, False
+        self.identity = f"i-{thread_id}"
+
+    def ensure_live(self) -> None:
+        pass
+
+    def due(self) -> bool:
+        return False
+
+    def tick(self) -> None:
+        pass
+
+    def shutdown(self, wait_for_claude: bool = True) -> None:
+        self.closed = True
+
+
+def _thread(n: int) -> str:
+    return f"019e0000-{n:04x}-7000-8000-{n:012x}"
+
+
+def test_a_lease_asked_for_after_shutdown_is_never_built() -> None:
+    """A lease built after the registry was shut down would never be shut down: nothing holds the registry any more."""
+    built: list[str] = []
+
+    def build(thread_id: str) -> _FakeLease:
+        built.append(thread_id)
+        return _FakeLease(thread_id)
+
+    identities = thread_identity.ThreadIdentities(build, host="codex", build_scratch=FakeScratch, drain=lambda s, st: None)
+    identities.shutdown()
+    assert identities.ensure(THREAD_A) is None
+    assert built == [] and identities.lease(THREAD_A) is None
+
+
+def test_a_thread_with_a_call_in_flight_is_not_let_go_and_the_cap_holds_again_once_it_ends(machine: Machine) -> None:
+    """The reviewer's scenario on a shared server: thread A's call stays open while 16 other threads are served one after
+    another. A's lease record stays the same object throughout, and once A's call ends the cap holds."""
+    server = machine.process()
+    seen: dict[str, str] = {}
+
+    @server.tool()
+    async def hold() -> str:
+        seen["before"] = token_header.current().identity
+        started.set()
+        await release_gate.wait()
+        seen["after"] = token_header.current().identity
+        return "done"
+
+    async def scenario() -> None:
+        global started, release_gate  # noqa: PLW0603 — the tool above reads them
+        started, release_gate = asyncio.Event(), asyncio.Event()
+        identities = thread_identity._IDENTITIES  # noqa: SLF001
+        async with Client(server, mode="legacy") as client:
+            slow = asyncio.ensure_future(client.call_tool("hold", {}, meta={"threadId": THREAD_A, "sessionId": THREAD_A}))
+            await started.wait()
+            lease_a = identities.lease(THREAD_A)
+            assert lease_a is not None
+            for n in range(1, 17):
+                other = _thread(n)
+                assert not (await client.call_tool("whoami", {}, meta={"threadId": other, "sessionId": other})).is_error
+                assert identities.lease(THREAD_A) is lease_a, f"A was let go while its call was open (after {n} others)"
+            release_gate.set()
+            assert not (await slow).is_error
+            assert identities.lease(THREAD_A) is lease_a, "A's identity stayed with it, though it is the oldest of 17"
+            assert len(identities._leases) <= thread_identity.MAX_THREADS  # noqa: SLF001
+
+    asyncio.run(scenario())
+    assert seen["before"] == seen["after"], "a token lookup late in the call found another identity"
+    assert len(thread_identity._IDENTITIES._leases) == thread_identity.MAX_THREADS  # noqa: SLF001
+
+
+def test_a_subscription_set_is_kept_while_its_thread_has_a_call_in_flight(monkeypatch: pytest.MonkeyPatch) -> None:
+    dropped: list[str | None] = []
+    gone = threading.Event()
+    monkeypatch.setattr(subscriptions, "reset_cache", lambda session_id=None: (dropped.append(session_id), gone.set()))
+    identities = thread_identity.ThreadIdentities(None, host="codex", build_scratch=FakeScratch, drain=lambda s, st: None)
+    threads = [THREAD_A, *(_thread(n) for n in range(1, 17))]
+    for thread_id in threads:
+        identities.pin(thread_id)
+        identities.ensure(thread_id)
+    assert dropped == [], "17 sets are held, every thread has a call in flight, and none was dropped"
+    identities.unpin(THREAD_A)
+    assert gone.wait(5), "once A's call ends, the set the cap held back is dropped"
+    assert dropped == [thread_identity.thread_session_id(THREAD_A)]
+
+
+def test_the_idle_thread_goes_first_when_the_oldest_has_a_call_in_flight(monkeypatch: pytest.MonkeyPatch) -> None:
+    dropped: list[str | None] = []
+    monkeypatch.setattr(subscriptions, "reset_cache", lambda session_id=None: dropped.append(session_id))
+    identities = thread_identity.ThreadIdentities(None, host="codex", build_scratch=FakeScratch, drain=lambda s, st: None)
+    identities.pin(THREAD_A)
+    for thread_id in [THREAD_A, *(_thread(n) for n in range(1, 17))]:
+        identities.ensure(thread_id)
+    assert dropped == [thread_identity.thread_session_id(_thread(1))], "the oldest idle set went, not A's"

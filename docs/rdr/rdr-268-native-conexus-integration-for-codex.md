@@ -402,7 +402,7 @@ up again with its mailbox. A process exit leaves the identity open. It reads
 resume, and the sender gets no signal. The Claude SessionStart sweep records
 the server's process gone for all its thread identities, and runs only when a
 Claude session starts on that host. A closed thread inside a live server stays
-live while it is among the 16 most recent. One evicted and returning to the
+live while it is among the 16 most recent or has a call in flight. One evicted and returning to the
 same process binds a new identity, and two live processes for one thread mint a
 second. (`thread_identity.py` `MAX_THREADS`; `identity_lease.py:707-745`;
 IdentityRepository liveness; engine row `lease_wiring::`.) The new address and
