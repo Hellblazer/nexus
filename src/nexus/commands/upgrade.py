@@ -45,8 +45,18 @@ _log = structlog.get_logger()
     "Explicit decline always wins; for a standing "
     "opt-out use `nx config set beads_prime.manage false`.",
 )
+@click.option(
+    "--client-steps",
+    "client_steps",
+    is_flag=True,
+    default=False,
+    help="Run only this machine's local client steps and nothing that restarts or stops a service: refresh the nexus "
+    "git hooks in registered repos, check for retired plugin installs, refresh the generated agents, install the "
+    "beads PRIME file. No migrations, engine install, data steps, plugin fetch or service restart. For a coordinated "
+    "rollout that restarts the sessions itself. Not with --auto, --dry-run or --skip-t3.",
+)
 def upgrade(
-    dry_run: bool, auto_mode: bool, skip_t3: bool, assume_yes: bool, no_beads_prime: bool
+    dry_run: bool, auto_mode: bool, skip_t3: bool, assume_yes: bool, no_beads_prime: bool, client_steps: bool = False,
 ) -> None:
     """Run pending database migrations and upgrade steps.
     \f
@@ -58,6 +68,13 @@ def upgrade(
     a consent channel, making the cost gate actually fire traded a
     silent bill for a silent hang on a `click.confirm` no hook can answer.
     """
+    if client_steps:
+        # nexus-880 shakedown: the coordinated rollout's own steps, none of which restarts anything.
+        for flag, given in (("--auto", auto_mode), ("--dry-run", dry_run), ("--skip-t3", skip_t3)):
+            if given:
+                raise click.UsageError(f"--client-steps runs a fixed set of local steps and cannot be combined with {flag}")
+        _run_client_steps(no_beads_prime=no_beads_prime)
+        return
     _say_if_the_engine_is_migrating(auto_mode=auto_mode)
     # NO pre-migration daemon quiesce: RDR-128 P2 stopped the T2 daemon here so
     # it released its serving connections before the migration DDL ran. The
@@ -247,6 +264,46 @@ def _upgrade_steps(
             lambda: _install_beads_prime_best_effort(no_beads_prime=no_beads_prime),
         ))
     return steps
+
+
+def _client_steps(*, no_beads_prime: bool) -> list[tuple[str, str | None, Callable[[], None]]]:
+    """The steps of ``nx upgrade --client-steps``, as (what, detail, run): the local ones of an interactive
+    upgrade that restart nothing (8.8.0 shakedown). A coordinated rollout reinstalls nx, updates the plugins and
+    restarts the sessions itself and never runs a plain ``nx upgrade``, so these four were skipped.
+
+    Deliberately absent: the client migrations, the engine, PDF-stack and runtime convergence, the ladder, the
+    plugin marketplace fetch, and the storage-service restart. This list is the whole mode; nothing else is
+    reachable from it. The agent refresh runs as an unattended one (it never overwrites an agent file that is not
+    marked as generated), since nobody reads each step. The beads PRIME step is a person's step (nexus-sby49.4 D3)
+    and is left out of an ``NX_UPGRADE_UNATTENDED`` run; ``--no-beads-prime`` and ``beads_prime.manage: false``
+    are honoured inside it."""
+    from nexus.upgrade_ladder.unattended import env_unattended  # noqa: PLC0415 — deferred, keeps the cold start light
+
+    steps: list[tuple[str, str | None, Callable[[], None]]] = [
+        ("Refresh the nexus git hooks in registered repos", None, _refresh_all_git_hooks),
+        ("Check for retired plugin installs", None, _check_retired_plugins),
+        ("Refresh the generated agents", None, lambda: _refresh_generated_agents(dry_run=False, client_steps=True)),
+    ]
+    if not env_unattended():
+        steps.append((
+            "Install the beads PRIME file", None,
+            lambda: _install_beads_prime_best_effort(no_beads_prime=no_beads_prime),
+        ))
+    return steps
+
+
+def _run_client_steps(*, no_beads_prime: bool) -> None:
+    """Run :func:`_client_steps` in order. Each step is best-effort and never raises."""
+    from nexus.progress.step_report import StepReporter  # noqa: PLC0415 — deferred, keeps the CLI cold start light
+
+    steps = _client_steps(no_beads_prime=no_beads_prime)
+    reporter = StepReporter(len(steps), name="nx upgrade --client-steps")
+    try:
+        for what, detail, run in steps:
+            with reporter.step(what, detail, remedy="Run `nx upgrade --client-steps` again: every step is safe to repeat."):
+                run()
+    finally:
+        reporter.summary()
 
 
 def _wait_for_engine_data_moves() -> None:
@@ -1271,18 +1328,18 @@ def _install_beads_prime_best_effort(*, no_beads_prime: bool = False) -> None:
         click.echo(message)
 
 
-def _refresh_generated_agents(*, dry_run: bool, auto_mode: bool = False) -> None:
+def _refresh_generated_agents(*, dry_run: bool, auto_mode: bool = False, client_steps: bool = False) -> None:
     """Regenerate the opt-in generated agents that lag the plugins lockstep
     just converged (worktree-developer today). Best-effort, never raised:
     the plugin advance already happened and is the thing that matters.
 
     Under ``--auto`` (the SessionStart child, whose stdout is discarded) the lines go to stderr, where the child's log
-    keeps them. An unattended run (``--auto``) never overwrites an agent file that is not marked
+    keeps them. An unattended run (``--auto``, ``--client-steps``) never overwrites an agent file that is not marked
     as generated, so a hand-written or hand-edited agent is reported and left (8.8.0 shakedown)."""
     from nexus.commands.agents_cmd import refresh_worktree_developer  # noqa: PLC0415 — deferred, CLI cold start
 
     try:
-        line = refresh_worktree_developer(dry_run=dry_run, unattended=auto_mode)
+        line = refresh_worktree_developer(dry_run=dry_run, unattended=auto_mode or client_steps)
     except Exception:  # noqa: BLE001 — advisory step, same posture as _converge_plugins
         _log.warning("generated_agent_refresh_error", exc_info=True)
         click.echo(
@@ -1305,8 +1362,13 @@ def _converge_plugins(*, dry_run: bool) -> None:
     except Exception:  # noqa: BLE001 — advisory step; the data convergence above already happened
         _log.warning("plugin_lockstep_error", exc_info=True)
         click.echo("Plugin lockstep: could not check the installed plugins; run /plugin update in Claude Code")
-    # nexus-qocnk: nx upgrade is the path for old installs, exactly where a
-    # retired nx plugin (with its own live hooks) is likeliest to remain.
+    _check_retired_plugins()
+
+
+def _check_retired_plugins() -> None:
+    """Name a retired nx plugin that is still installed, with its live hooks (nexus-qocnk). Local registry read
+    only, so ``nx upgrade --client-steps`` runs it without the marketplace fetch of :func:`_converge_plugins`.
+    ``nx upgrade`` is the path for old installs, exactly where a retired plugin is likeliest to remain."""
     try:
         from nexus.plugin_lockstep import retired_plugin_installs  # noqa: PLC0415 — deferred, CLI cold start
 

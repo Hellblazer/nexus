@@ -364,6 +364,9 @@ def upgrade_invocation(argv: list[str] | None = None) -> UpgradeInvocation | Non
         return None
     if PREVIEW_ARGV_FLAG in args or "--help" in args or "-h" in args:
         return None
+    if "--client-steps" in args:
+        # The rollout's local steps: no rung is walked and no service is cycled, so the finish pass keeps its lines.
+        return UpgradeInvocation(walks_ladder=False, cycles_service=False)
     return UpgradeInvocation(
         walks_ladder=True,
         # P0 (nexus-f3yqd): --auto and the lockstep hook's unattended run never cycle it.

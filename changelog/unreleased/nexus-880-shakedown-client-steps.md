@@ -1,0 +1,3 @@
+### Added
+
+- **`nx upgrade --client-steps` runs the interactive upgrade's local steps and nothing that restarts a service.** It refreshes the nexus git hooks in registered repos, checks for retired plugin installs, refreshes the generated agents and installs the beads PRIME file, and runs no migration, engine install, data step, plugin fetch or service restart; `--no-beads-prime` and `beads_prime.manage: false` still apply, and it cannot be combined with `--auto`, `--dry-run` or `--skip-t3`. `scripts/claude-restart-sessions` runs it once after its plugin update, since a rollout never ran `nx upgrade` and so skipped those four steps (8.8.0 shakedown).
