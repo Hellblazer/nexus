@@ -15,7 +15,8 @@ The rules come from the generated schemas of Codex ``rust-v0.177.4`` (``codex-rs
 * ``PreToolUse`` and ``PermissionRequest`` refuse ``continue:false``, ``stopReason`` and ``suppressOutput``. A PreToolUse
   deny needs a non-empty reason (a deny without one is invalid and the call runs, so a missing reason becomes
   :data:`DEFAULT_DENY_REASON`), ``permissionDecision:allow`` is refused unless it carries ``updatedInput``, and ``ask`` is
-  refused outright. ``PermissionRequest`` refuses ``updatedInput``, ``updatedPermissions`` and ``interrupt:true``.
+  refused outright: a refused ``ask`` fails the hook and the call runs, so the adapter turns it into a deny whose reason says
+  the user has to confirm (:data:`CONFIRM_REASON`), and records the conversion in ``dropped``. ``PermissionRequest`` refuses ``updatedInput``, ``updatedPermissions`` and ``interrupt:true``.
 * ``PostToolUse`` refuses ``suppressOutput`` and ``updatedMCPToolOutput``, and a ``reason`` without ``decision:block``.
 * ``Stop`` and ``SubagentStop`` read ``decision:block`` with a non-empty ``reason`` as "continue the turn with this
   instruction". Stdout that is not a JSON object fails the hook, so plain text is never passed through there.
@@ -35,7 +36,7 @@ from dataclasses import dataclass
 from typing import Any
 
 __all__ = [
-    "ALLOWED_TOP_LEVEL", "DEFAULT_DENY_REASON", "EVENTS", "CodexResponse", "adapt", "adapt_stdout", "event_of",
+    "ALLOWED_TOP_LEVEL", "CONFIRM_REASON", "DEFAULT_DENY_REASON", "EVENTS", "CodexResponse", "adapt", "adapt_stdout", "event_of",
 ]
 
 #: Every event the adapter answers for. ``SessionEnd`` is in it so a caller can route all events one way: Codex reads no
@@ -47,6 +48,9 @@ EVENTS: frozenset[str] = frozenset({
 
 #: The reason a deny carries when the hook gave none: Codex treats a deny without a reason as invalid and runs the call.
 DEFAULT_DENY_REASON: str = "Blocked by a conexus policy check."
+#: A policy's ``ask`` as a deny: Codex has no confirmation prompt for hooks, and refuses ``ask``, which would let the call run.
+CONFIRM_REASON: str = ("Confirmation needed: {reason}. Codex cannot ask from a hook, so this call is blocked. Ask the user to confirm "
+                       "it in the conversation, then retry.")
 
 _UNIVERSAL: frozenset[str] = frozenset({"continue", "stopReason", "suppressOutput", "systemMessage"})
 #: Events whose universal block refuses everything but ``systemMessage`` (and ``continue:true``, which is the default).
@@ -105,6 +109,8 @@ def adapt_stdout(event: str, stdout: str | None) -> CodexResponse:
         return CodexResponse(None)
     try:
         parsed = json.loads(stdout.strip())
+    except RecursionError:
+        return CodexResponse(None, ("error:RecursionError",))
     except ValueError:
         return _plain_text(event, stdout.strip())
     return adapt(event, parsed) if isinstance(parsed, dict) else CodexResponse(None, ("non-object stdout",))
@@ -194,6 +200,11 @@ def _pre_tool_use(response: Mapping[str, Any], specific: Mapping[str, Any], out:
         body = out.setdefault("hookSpecificOutput", {"hookEventName": "PreToolUse"})
         body["permissionDecision"] = "allow"
         body["updatedInput"] = dict(specific["updatedInput"])
+    elif decision == "ask":
+        body = out.setdefault("hookSpecificOutput", {"hookEventName": "PreToolUse"})
+        body["permissionDecision"] = "deny"
+        body["permissionDecisionReason"] = CONFIRM_REASON.format(reason=reason or "this call needs confirmation")
+        dropped.append("permissionDecision:ask")
     elif decision is not None:
         dropped.append(f"permissionDecision:{decision}")
     if decision != "allow" and "updatedInput" in specific:

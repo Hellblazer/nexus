@@ -71,13 +71,25 @@ def test_io_permission_decision_deny_ask_and_allow() -> None:
     deny = adapt_stdout("PreToolUse", _io.permission_decision("PreToolUse", "deny", permission_decision_reason="no", reason="no"))
     _assert_accepted("PreToolUse", deny)
     assert json.loads(deny.stdout)["hookSpecificOutput"]["permissionDecision"] == "deny"
-    # Codex has no ask and no bare allow: either would fail the hook and so let the call run, which for allow is the same
-    # result and for ask is what the user would get without a hook. The response must still be parseable.
-    for decision in ("ask", "allow"):
-        response = adapt_stdout("PreToolUse", _io.permission_decision("PreToolUse", decision, permission_decision_reason="x"))
-        _assert_accepted("PreToolUse", response)
-        assert response.stdout is None or "permissionDecision" not in response.stdout
-        assert f"permissionDecision:{decision}" in response.dropped
+    # Codex has no bare allow: it fails the hook, and the call runs, which is what allow means.
+    allow = adapt_stdout("PreToolUse", _io.permission_decision("PreToolUse", "allow", permission_decision_reason="x"))
+    _assert_accepted("PreToolUse", allow)
+    assert allow.stdout is None and "permissionDecision:allow" in allow.dropped
+
+
+def test_ask_becomes_a_deny_that_says_confirmation_is_needed() -> None:
+    """Codex refuses ``ask`` (a failed hook, so the call would run). A policy that asked for confirmation must not become a silent
+    allow: the call is denied, with the policy's reason and a line saying the user has to confirm."""
+    response = adapt_stdout("PreToolUse", _io.permission_decision("PreToolUse", "ask", permission_decision_reason="git push to main"))
+    _assert_accepted("PreToolUse", response)
+    body = json.loads(response.stdout)["hookSpecificOutput"]
+    assert body["permissionDecision"] == "deny"
+    assert "git push to main" in body["permissionDecisionReason"]
+    assert "confirm" in body["permissionDecisionReason"].lower()
+    assert "permissionDecision:ask" in response.dropped, "the conversion is on the record"
+    bare = adapt_stdout("PreToolUse", _io.permission_decision("PreToolUse", "ask"))
+    _assert_accepted("PreToolUse", bare)
+    assert "confirm" in json.loads(bare.stdout)["hookSpecificOutput"]["permissionDecisionReason"].lower()
 
 
 def test_a_deny_with_no_reason_stays_a_deny_with_the_default_reason() -> None:
@@ -236,3 +248,45 @@ def test_the_adapter_module_is_stdlib_only() -> None:
     roots = {n.names[0].name.split(".")[0] for n in tree.body if isinstance(n, ast.Import)}
     roots |= {n.module.split(".")[0] for n in tree.body if isinstance(n, ast.ImportFrom) and n.module and n.level == 0}
     assert roots <= {"__future__", "json", "dataclasses", "collections", "typing"}, roots
+
+
+# --- the nx-hook seam ----------------------------------------------------------------------------------------------------------
+
+
+def test_dropped_fields_are_logged(monkeypatch: pytest.MonkeyPatch) -> None:
+    from nexus._hook_runtime import entry  # noqa: PLC0415 -- the seam under test
+
+    seen: list[tuple[str, dict[str, Any]]] = []
+    monkeypatch.setattr(_io, "_emit", lambda level, event, **fields: seen.append((event, fields)))
+    out = entry._codex_response({"hook_event_name": "PreToolUse"}, _io.permission_decision("PreToolUse", "ask", permission_decision_reason="r"))
+    assert json.loads(out)["hookSpecificOutput"]["permissionDecision"] == "deny"
+    assert seen == [("codex_hook_output_adapted", {"codex_event": "PreToolUse", "dropped": ["permissionDecision:ask"]})]
+    seen.clear()
+    entry._codex_response({"hook_event_name": "PreToolUse"}, json.dumps({"hookSpecificOutput": {
+        "hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": "r"}}))
+    assert seen == [], "nothing dropped, nothing logged"
+
+
+def test_a_response_that_cannot_be_adapted_prints_nothing_and_never_raises() -> None:
+    from nexus._hook_runtime import entry  # noqa: PLC0415 -- the seam under test
+
+    assert entry._codex_response({"hook_event_name": "Stop"}, "[" * 200_000) is None  # json.loads raises RecursionError, not ValueError
+    assert adapt_stdout("Stop", "[" * 200_000).stdout is None
+
+
+def test_main_exits_zero_when_the_response_step_raises(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    from nexus._hook_runtime import entry  # noqa: PLC0415 -- the seam under test
+
+    monkeypatch.setenv("NEXUS_CONFIG_DIR", str(tmp_path / "nx"))
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+
+    def boom(payload: object, stdout: str) -> str:
+        raise RecursionError
+
+    monkeypatch.setattr(entry, "_codex_response", boom)
+    monkeypatch.setitem(entry.VERB_TABLE, "codex-test-verb", "tests.hooks._codex_noop_verb")
+    monkeypatch.setattr("sys.argv", ["nx-hook", "codex-test-verb", "--codex"])
+    monkeypatch.setattr("sys.stdin", __import__("io").StringIO(json.dumps({"hook_event_name": "PreCompact", "session_id": "x"})))
+    with pytest.raises(SystemExit) as exit_info:
+        entry.main()
+    assert exit_info.value.code == 0
