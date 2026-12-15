@@ -44,9 +44,8 @@
 # --only <leg>[,<leg>]  (nexus-zzbtl.14): run exactly the named legs and nothing else. The CI job
 # release-preflight-unique runs `--only wire-ledger-shipped,mineru-weights-published` on PRs into main:
 # those two legs have no other home, the rest of this file is covered by stage-0 --release and PR CI.
-# An unknown name exits 64 before any leg runs and names the bad leg and the known ones. A partial
-# run is not the full preflight's verdict, so an --only run neither clears nor writes the verdict
-# marker below. Exit codes otherwise as for a full run: 0 passed, 1 a leg failed, 2 unverified.
+# An unknown name exits 64 before any leg runs and names the bad leg and the known ones. Exit codes otherwise
+# as for a full run: 0 passed, 1 a leg failed, 2 unverified.
 set -uo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/../.."
 
@@ -213,15 +212,8 @@ want () {
 # remedy is a whole new tag rather than a retry.
 git fetch --tags --force --quiet origin 2>/dev/null || echo "  [warn] could not fetch remote refs -- tag/branch checks may be stale"
 
-# The verdict marker (nexus-jh1f2 review r1): a PASS records the HEAD it judged and whether the
-# tree was clean, and the battery's --skip-preflight refuses unless that HEAD is the one it is
-# about to test on a clean tree. Cleared first, so a red or an interrupted run leaves no pass behind.
-# An --only run is a partial verdict and leaves the marker alone (nexus-zzbtl.14).
-VERDICT_MARKER=""
-if [ "${#ONLY[@]}" -eq 0 ]; then
-  VERDICT_MARKER="$(git rev-parse --path-format=absolute --git-path release-preflight-verdict 2>/dev/null || true)"
-  [ -z "$VERDICT_MARKER" ] || rm -f "$VERDICT_MARKER"
-fi
+# No verdict marker: the release battery used to trust a HEAD-bound pass written here, and both left with the
+# battery's preflight leg (nexus-zzbtl.15). This script is a hand check and the source of the CI job's two legs.
 
 if [ "${#ONLY[@]}" -gt 0 ]; then echo "== release preflight (only: ${ONLY[*]}) =="; else echo "== release preflight =="; fi
 
@@ -335,9 +327,5 @@ fi
 if [ "$SKIP" -gt 0 ]; then
   echo "PREFLIGHT UNVERIFIED -- a dependency was absent; 'could not check' is not 'fine'."
   exit 2
-fi
-if [ -n "$VERDICT_MARKER" ]; then
-  if [ -z "$(git status --porcelain --untracked-files=no 2>/dev/null)" ]; then clean=yes; else clean=no; fi
-  printf 'head=%s\nclean=%s\n' "$(git rev-parse HEAD)" "$clean" > "$VERDICT_MARKER"
 fi
 echo "PREFLIGHT PASSED"

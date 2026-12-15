@@ -130,7 +130,7 @@ def test_only_an_unverifiable_leg_is_unverified_not_passed(tmp_path: Path) -> No
 
 
 def test_the_script_keeps_no_verdict_marker(tmp_path: Path) -> None:
-    """The marker the battery's --skip-preflight read is gone (nexus-zzbtl.15); neither a full nor an --only run writes one."""
+    """The HEAD-bound marker the battery used to trust is gone (nexus-zzbtl.15); neither a full nor an --only run writes one."""
     from tests._release_preflight_run import SCRIPT  # noqa: PLC0415
 
     assert "release-preflight-verdict" not in SCRIPT.read_text(encoding="utf-8")

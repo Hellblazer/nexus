@@ -120,7 +120,7 @@ and 4 pass, run Step 8's pre-push greps (unchanged), push the branch and open th
 PR, so the PR's CI and the battery run at the same time. The branch from item 2
 already exists and is built off the tag, so skip Step 7's branch-creation and
 pre-merge lines. From the release worktree with a clean tree (the battery
-refuses uncommitted or untracked paths, and refuses `--skip-preflight`):
+refuses uncommitted or untracked paths):
 
 ```bash
 git push -u origin release/vX.Y.N
@@ -145,19 +145,31 @@ rule 13 says no tree gets two green full runs (Sam 2026-11-18, T2
 the gate jar first with `scripts/build-gate-jar.sh --lab-run <class>`, never inside
 a lab-run grant (AGENTS.md rule 13).
 
-The battery runs the eligibility gate again, then the preflight (the pin tests; the
-lint bucket left it, nexus-jh1f2 cut 3, and runs in PR CI's `test-lint`), the
-hook-CLI skew leg and the plugin-lockstep leg. `lsg`, `pkgup`, `mvv`, `dual` and
-`resolve` are shown as `SKIPPED(plugin-only: ...)`, never omitted, and the closing
+The battery runs the eligibility gate again, then the plugins leg, the
+hook-CLI skew leg and the plugin-lockstep leg. It runs no preflight.
+`mvv` is shown as
+`SKIPPED(plugin-only: ...)`, never omitted, and the closing
 line names the mode and the skipped count; a plain `RELEASE BATTERY PASSED` is
-not what this lane prints. **Accepted risk:** those five legs are skipped (the
+not what this lane prints.
+
+**Full-tree coverage of this lane.** The battery's preflight was the only full-tree gate the lane ran by hand, and it
+is gone, so the lane's full-tree coverage is the release PR's CI plus the
+`release-preflight-unique` job. PR CI runs on the head merged into main: the
+unit shards, the lint job, every integration file, the ledger and pin tests, and
+`constraints-resolve-gate`. `release-preflight-unique` (`ci.yml`, a report job, owner release,
+not a required check) runs the two preflight legs nothing else covers on every PR
+into main: `wire-ledger-shipped` and `mineru-weights-published`. Its red is a
+warning and a job summary and does not block the merge, so read it on the PR before
+`gh pr ready`; a red `wire-ledger-shipped` on this lane means an `## Unshipped`
+ledger entry ships in the tree. The battery proves none of this, which is why the PR stays a
+draft until both the battery and that CI are in. **Accepted risk:** `mvv` is skipped (the
 integration family is not: the lane's PR into main runs every integration file in
-three shards, cut 4); they are skipped because the wheel and the engine are identical to
-the base tag's but for the version, not because their inputs are identical:
-`resolve`, `mvv`, `pkgup` and `dual` also depend on package indexes and keys that
-change with time, so a dependency or index break since the base tag goes
-undetected by a plugin-only run. The evidence for skipping is one measured
-identical-code bump (2026-10-26, all six legs passed). Step 11c of the skill stays in the
+three shards, cut 4); it is skipped because the wheel and the engine are identical to
+the base tag's but for the version, not because its inputs are identical: `mvv`
+also depends on package indexes and keys that change with time, so a dependency or index break since the base tag
+goes undetected by a plugin-only run. The constraints resolve is covered, because
+PR CI's `constraints-resolve-gate` runs it when its inputs change. The evidence for skipping is one measured
+identical-code bump (2026-10-26, all six legs of the battery of that day passed). Step 11c of the skill stays in the
 lane as the post-publish control for exactly this risk.
 
 **6. Publish.** The merge waits for both: the PR's CI green on the exact head, and

@@ -69,7 +69,7 @@ export NX_ALLOW_PROD_WRITE="local-service-gate: self-provisioned throwaway servi
 # posture today. Tests that need the SERVICE to embed voyage-* collections
 # are cloud-mode tests, marked `keyed_voyage` and deselected here; the gate
 # needs no Voyage key for its own corpus. The keyed local engine has its own
-# gate, tests/e2e/dual-embedder-gate.sh (release battery and by hand), which
+# gate, tests/e2e/dual-embedder-gate.sh (the nightly workflow and by hand), which
 # also runs the keyed_voyage tests (nexus-8errq).
 #
 # It used to carry those tests and pass, because it was never actually running
