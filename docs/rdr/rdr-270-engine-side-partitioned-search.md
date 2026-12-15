@@ -105,7 +105,7 @@ collection cap (`R:2220`), per-arm bounds `min(search bound, fan-out remaining, 
 `R:2377-2381`). The default database connection pool is 10 (`NX_POOL_SIZE`, `Main.java:144`;
 `TenantScope.java:103`), so 5 arm permits by default; `NX_SEARCH_FANOUT_ARM_PERMITS` overrides the
 count, and the cloud sets it from SSM (conexus `render-engine-runtime-knobs-block.sh:41`). The
-cloud values of both are unread (A6).
+cloud values of both were read on 2026-12-15 (A6): both are the defaults, which gives 5 permits.
 
 Admission. Every statement, an arm's included, enters `TenantScope.withTenant`, whose admission
 semaphore allows `2 x pool` callers at once per DataSource (`TenantScope.java:80-100, 137`), and
@@ -154,13 +154,16 @@ critique), 29624 (latency root cause 2026-10-08); the prod sizing CSVs; RDR-226 
   — **Status**: Verified (spike): fixture 2 reads 16,000 to 37,000 pages a cold call and times out at 3,000 read IOPS under K = 4 to 6 — **Method**: Spike (Phase 1 before run)
 - [ ] **A2** A PCI arm on a 28k-45k-row collection finishes cold far inside its bound (RDR-227
   measured a first touch of 86-189 ms with the OS cache intact; from disk is unmeasured).
-  — **Status**: Unverified — **Method**: Spike
-- [ ] **A3** An exact bin of at most T rows finishes inside its bound under a cold burst. 3 of the 23
-  production timeouts were exact, cause unknown.
-  — **Status**: Unverified — **Method**: Spike, and a read of those 3 log lines
-- [ ] **A4** One bounded grouped count over the non-PCI collections is cheap (an index-only scan on
-  the (tenant, collection) key prefix of a vacuumed leaf, as the single probe is, `R:1907-1912`).
-  — **Status**: Unverified — **Method**: Spike (plan and time on chas)
+  — **Status**: Verified (spike, fixture 2 at 3,000 read IOPS). research-11 E6: G-small, 6 indexes,
+  0 of 55 cold calls failed, 0.5 pages per row. research-11 E8: G-mid and G-21, 0 failures in every
+  variant, wall 15.5-23.6 s at K=6 — **Method**: Spike
+- [ ] **A3** A scan of at most T rows finishes inside its bound under a cold burst. 3 of the 23
+  production timeouts were exact, cause unknown. The design no longer uses exact bins (Alternative 3).
+  — **Status**: Cold part verified (research-11 E5: 0 failed exact queries at K=1, 4 and 6 in every
+  group). Open: the 3 production exact log lines are not read — **Method**: Spike, and a read of those 3 log lines
+- [ ] **A4** Retired. The design needs no grouped count (Planner input, Technical Design). research-11
+  E5 records one at about 100 ms and 300-800 pages, for the record.
+  — **Status**: Not used — **Method**: none
 - [ ] **A5** Per-arm top-`n_results`, merged and cut, equals one exact statement's page when every
   arm is exact (argument in Key Discoveries; `MERGE_ORDER` is a total order).
   — **Status**: Verified — **Method**: Source Search; a test pins it
@@ -170,7 +173,12 @@ critique), 29624 (latency root cause 2026-10-08); the prod sizing CSVs; RDR-226 
   admission pool, 16 is the edge's main pool and 64 is the engine park cap; none is the engine's
   connection pool. The conexus deploy script has no `NX_POOL_SIZE` knob (checkout `bd20f4f0`,
   2026-11-30), so the engine may run the default 10 (5 permits) unless the arm-permit knob is set.
-  — **Status**: Unverified — **Method**: Source Search of the deployed engine environment
+  Read on 2026-12-15 (research-11 E11): the SSM values `search-fanout-arm-permits` and
+  `search-fanout-concurrency` are both `default`, and no deploy file sets `NX_POOL_SIZE`, so the
+  cloud engine runs pool 10 and 5 arm permits. The 10-permit form needs `NX_POOL_SIZE` of at least
+  12, a cloud setting change that waits for Sam's separate go. The running container's environment
+  was not read.
+  — **Status**: Verified by source search and a read-only SSM read; the running container's environment is unread — **Method**: Source Search and SSM read (2026-12-15)
 - [ ] **A7** The chas harness at production row counts reproduces the timeout cold.
   — **Status**: Verified for fixture 2 at 3,000 read IOPS (112 timeouts in 300 cold calls); false for fixture 1
   — **Method**: Spike (non-vacuity check in Validation)
@@ -349,9 +357,12 @@ them.
 
 ### Prerequisites
 
-- [ ] A6 read from the running cloud engine; A1, A3, A4, A7 checked by the Phase 1 measurements.
+- [x] A6 read (research-11 E11): cloud pool 10, 5 arm permits. Open: the running container's environment.
+- [x] A2 measured (research-11 E6, E8). A1 and A7 verified on fixture 2 at 3,000 read IOPS.
+- [ ] A3: read the three production exact log lines (open).
+- [ ] Cloud `NX_POOL_SIZE` of at least 12 before the 10-permit form is deployed (Day 2; a cloud setting change, Sam's separate go).
 - [ ] Built on the search-503 engine branch, or after it merges (D1 needs its typed 503).
-- [ ] wren's harness (`scripts/bench/rdr229_p32/load_store.py`, `local_store.py`), requested.
+- [ ] Harness: the Phase 1 harness (`scripts/bench/rdr270/`) is on the local spike branch and not pushed; its size files carry production collection names.
 
 ### Minimum Viable Validation
 
@@ -359,10 +370,19 @@ The D4 pass bar (Validation), before and after, on chas at production row counts
 
 ### Phase 1: Partition `/search`, behind a measurement gate
 
-#### Step 1: Before numbers
+#### Step 1: Before numbers (done 2026-12-15)
 
-Load the fixture, measure today's engine, fill the before table. Stop if it shows no timeout at any
-K (A7).
+Fixture 2 at 3,000 read IOPS, today's engine (table in Validation). Timeouts at K=4 and K=6 under
+cold bursts show the harness reproduces production, so the stop rule (no timeout at any K) does not
+apply (A7).
+
+#### Step 1b: Measure the arms before building (done 2026-12-15)
+
+Measured on the capped fixture 2 for G-small, G-mid and G-21 at K = 1, 4 and 6: exact bins
+(research-11 E5, from research-6), G-small PCI arms (research-11 E6, from research-7), and G-mid and
+G-21 PCI arms against the walk (research-11 E7, E8, from research-8). The ruled design drops exact
+bins, so the go/no-go on pages per row no longer decides anything; the measured 1.4-1.9 pages per row
+stays on record. The three production exact log lines are not read yet (A3).
 
 #### Step 2: Tests first
 
@@ -508,6 +528,11 @@ the timeouts are cold random reads of the shared walk, at production storage spe
 4 to 6. Harness: `capped_pg.py` and `--read-iops` on the local spike branch. Harness: `scripts/bench/rdr270/` on the local spike
 branch (not pushed: its size files carry production collection names).
 
+The arm and exact-bin costs behind the design are recorded in research-6 (exact bins, cold and warm),
+research-7 (G-small: PCI arms and exact bins) and research-8 (G-mid and G-21: PCI arms against the
+walk), at K = 1, 4 and 6. The psql caveat (about 7 ms an arm) and the shared chas host apply to them
+(research-11 E7).
+
 ### Performance Expectations
 
 None beyond the pass bar; criterion 2 checks the warm cost.
@@ -523,9 +548,9 @@ that ran exact (cause not yet read); exact scans still run for selections at or 
 
 ### Assumption Verification
 
-A5 is verified by argument and pinned by a test. Phase 1 Steps 1 and 4 verify A1-A4 and A7. A6 is a
-read of the running cloud engine's `NX_POOL_SIZE` and `NX_SEARCH_FANOUT_ARM_PERMITS` before Step 1,
-because the chas run must use them.
+A5 is verified by argument and pinned by a test. A1, A2 and A7 are verified on fixture 2 (Step 1 and
+Step 1b). A3 stays open until the three production exact log lines are read. A4 is retired. A6 is
+read (research-11 E11); the running container's environment is not.
 
 #### API Verification
 
