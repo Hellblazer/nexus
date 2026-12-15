@@ -23,7 +23,13 @@ from nexus.cli import main
 
 BIN = {"nx-mcp-codex": "/opt/nx/bin/nx-mcp-codex", "nx-mcp-catalog": "/opt/nx/bin/nx-mcp-catalog",
        "uv": "/opt/uv/bin/uv", "uvx": "/opt/uv/bin/uvx"}
-SERENA_ARGS = ["--from", "git+https://example.org/serena@abc123", "serena", "start-mcp-server", "--context", "codex"]
+#: serena's args as the plugin's mcp.json has them, with the plugin-root variable; the block holds them with the cache path.
+SERENA_PLUGIN_ARGS = ["--from", "git+https://example.org/serena@abc123", "serena", "start-mcp-server", "--context", "codex",
+                      "--config", "${PLUGIN_ROOT}/serena.yml"]
+
+
+def serena_args(home: Path, version: str = "8.8.0") -> list[str]:
+    return [a.replace("${PLUGIN_ROOT}", str(home / "plugins/cache/nexus-plugins/sn" / version)) for a in SERENA_PLUGIN_ARGS]
 
 
 def which(name: str) -> str | None:
@@ -41,7 +47,7 @@ def make_home(tmp_path: Path, config: str = "", *, plugins: tuple[str, ...] = ("
             (root / "mcp/sequential_thinking.py").write_text("# stub\n")
         if plugin == "sn":
             (root / "mcp.json").write_text(json.dumps({"mcpServers": {
-                "serena": {"type": "stdio", "command": "uvx", "args": SERENA_ARGS},
+                "serena": {"type": "stdio", "command": "uvx", "args": SERENA_PLUGIN_ARGS},
                 "context7": {"type": "streamable-http", "url": "https://mcp.context7.com/mcp"}}}))
     enabled = "".join(f'[plugins."{p}@nexus-plugins"]\nenabled = true\n' for p in plugins)
     (home / "config.toml").write_text(config + ("\n" if config and not config.endswith("\n") else "") + enabled)
@@ -68,7 +74,8 @@ def test_the_block_names_the_plugin_servers_and_points_at_absolute_entry_points(
     # sequential-thinking stays the plugin's: its cache path carries the plugin version, so a block entry would dangle
     # after Codex upgrades the plugin by itself, and its spec fits the plugin budget once nexus and the catalog leave it
     assert "sequential-thinking" not in table
-    assert table["serena"] == {"command": "/opt/uv/bin/uvx", "args": SERENA_ARGS}
+    assert table["serena"] == {"command": "/opt/uv/bin/uvx", "args": serena_args(home)}
+    assert "${PLUGIN_ROOT}" not in (home / "config.toml").read_text(encoding="utf-8").split(servers.BEGIN)[1]
     # the plugin servers these replace are the same names, and the plugin settings are untouched
     assert parsed(home)["plugins"]["conexus@nexus-plugins"] == {"enabled": True}
 
@@ -508,7 +515,7 @@ def test_sn_enabled_later_does_not_replace_the_users_serena(tmp_path: Path) -> N
     (home / "config.toml").write_text((home / "config.toml").read_text(encoding="utf-8") + '[plugins."sn@nexus-plugins"]\nenabled = true\n')
     (home / "plugins/cache/nexus-plugins/sn/8.8.0").mkdir(parents=True)
     (home / "plugins/cache/nexus-plugins/sn/8.8.0/mcp.json").write_text(json.dumps({"mcpServers": {
-        "serena": {"type": "stdio", "command": "uvx", "args": SERENA_ARGS}}}))
+        "serena": {"type": "stdio", "command": "uvx", "args": SERENA_PLUGIN_ARGS}}}))
     result = sync(home)
     assert "serena" not in result.servers and any("serena is defined outside the block" in n for n in result.notes)
     assert parsed(home)["mcp_servers"]["serena"]["command"] == "/home/me/bin/my-serena"
@@ -590,3 +597,136 @@ def test_a_table_with_a_multi_line_string_and_no_header_like_line_is_moved_uncha
     _codex_inserts(home, '[projects."/x/y"]\nnote = """\nfirst\n\nlast\n"""\ntrust_level = "trusted"\n')
     sync(home, remove=True)
     assert parsed(home)["projects"]["/x/y"] == {"note": "first\n\nlast\n", "trust_level": "trusted"}
+
+
+# -- the rest of the paths ---------------------------------------------------------------------------------------------
+
+
+def _cache_sn(home: Path, version: str) -> Path:
+    root = home / "plugins/cache/nexus-plugins/sn" / version
+    root.mkdir(parents=True)
+    (root / "mcp.json").write_text(json.dumps({"mcpServers": {
+        "serena": {"type": "stdio", "command": "uvx", "args": SERENA_PLUGIN_ARGS}}}))
+    return root
+
+
+def test_the_newest_cached_plugin_version_wins_by_number_not_by_text(tmp_path: Path) -> None:
+    home = make_home(tmp_path, plugins=("conexus", "sn"))
+    _cache_sn(home, "8.9.0")
+    _cache_sn(home, "8.10.0")  # "8.10.0" sorts before "8.9.0" as text and after it as a version
+    sync(home)
+    assert parsed(home)["mcp_servers"]["serena"]["args"] == serena_args(home, "8.10.0")
+
+
+def test_an_enabled_sn_with_no_cached_copy_is_skipped_with_a_note(tmp_path: Path) -> None:
+    home = make_home(tmp_path, plugins=("conexus",))
+    (home / "config.toml").write_text((home / "config.toml").read_text(encoding="utf-8") + SN_ENABLED, encoding="utf-8")
+    result = sync(home)
+    assert result.servers == ("nexus", "nexus-catalog")
+    assert any("sn plugin's cached copy was not found" in n for n in result.notes), result.notes
+
+
+def test_a_block_with_a_line_outside_any_table_is_refused(tmp_path: Path) -> None:
+    home = make_home(tmp_path)
+    sync(home)
+    text = (home / "config.toml").read_text(encoding="utf-8")
+    (home / "config.toml").write_text(text.replace(f"{servers.MANAGED_MARK} nexus, nexus-catalog, serena\n",
+                                                   f"{servers.MANAGED_MARK} nexus, nexus-catalog, serena\nstray = 1\n"),
+                                      encoding="utf-8")
+    with pytest.raises(servers.CodexConfigError, match=r"line outside any table \('stray = 1'\)"):
+        sync(home)
+
+
+def test_an_older_block_that_does_not_parse_is_refused_and_left_alone(tmp_path: Path) -> None:
+    home = make_home(tmp_path)
+    sync(home)
+    _older_block(home)
+    text = (home / "config.toml").read_text(encoding="utf-8")
+    (home / "config.toml").write_text(text.replace('args = []', 'args = [', 1), encoding="utf-8")
+    before = (home / "config.toml").read_bytes()
+    with pytest.raises(servers.CodexConfigError, match="does not parse as TOML"):
+        sync(home)
+    assert (home / "config.toml").read_bytes() == before
+
+
+def test_the_check_before_a_rewrite_refuses_a_block_that_does_not_parse() -> None:
+    with pytest.raises(servers.CodexConfigError, match="could not be rewritten safely"):
+        servers._check_foreign_kept(["[a", "b = 1"], frozenset(), "x = 1\n")  # noqa: SLF001
+
+
+def test_a_table_with_a_multi_line_array_and_an_array_of_tables_move_unchanged(tmp_path: Path) -> None:
+    home = make_home(tmp_path)
+    sync(home)
+    _codex_inserts(home, '[matrix]\nrows = [\n  [1, 2],\n  [3, 4],\n]\n', '[[tools]]\nname = "a"\n\n[[tools]]\nname = "b"\n')
+    sync(home, remove=True)
+    assert parsed(home)["matrix"] == {"rows": [[1, 2], [3, 4]]}
+    assert parsed(home)["tools"] == [{"name": "a"}, {"name": "b"}]
+
+
+def test_the_tool_install_is_looked_for_in_xdg_bin_home_then_dot_local_bin(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    venv = tmp_path / "work" / ".venv"
+    monkeypatch.setenv("VIRTUAL_ENV", str(venv))
+    monkeypatch.delenv("UV_TOOL_BIN_DIR", raising=False)
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    in_venv = {n: str(venv / "bin" / n) for n in ("nx-mcp-codex", "nx-mcp-catalog")}
+    for var, directory in (("XDG_BIN_HOME", tmp_path / "xdg-bin"), (None, tmp_path / "home" / ".local" / "bin")):
+        monkeypatch.delenv("XDG_BIN_HOME", raising=False)
+        if var:
+            monkeypatch.setenv(var, str(directory))
+        directory.mkdir(parents=True)
+        for exe in in_venv:
+            (directory / exe).write_text("#!/bin/sh\n")
+            (directory / exe).chmod(0o755)
+        home = make_home(tmp_path, plugins=("conexus",), name=f"home-{var}")
+        servers.sync_servers(home, which=lambda name: in_venv.get(name) or which(name))
+        assert parsed(home)["mcp_servers"]["nexus"]["command"] == str(directory / "nx-mcp-codex"), var
+
+
+def test_a_config_that_is_not_utf8_is_refused_untouched(tmp_path: Path) -> None:
+    home = make_home(tmp_path)
+    (home / "config.toml").write_bytes(b'model = "\xff\xfe"\n')
+    with pytest.raises(servers.CodexConfigError, match="not UTF-8"):
+        sync(home)
+    assert (home / "config.toml").read_bytes() == b'model = "\xff\xfe"\n'
+
+
+def test_a_valid_block_that_lacks_a_server_is_caught_and_the_file_restored(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    home = make_home(tmp_path)
+    before = (home / "config.toml").read_bytes()
+    monkeypatch.setattr(servers, "render_block", lambda entries: servers.BEGIN + '\n[mcp_servers.other]\ncommand = "x"\n' + servers.END + "\n")
+    with pytest.raises(servers.CodexConfigError, match=r"lacks \['nexus'.*restored"):
+        sync(home)
+    assert (home / "config.toml").read_bytes() == before
+
+
+def test_a_failed_check_with_no_file_before_leaves_no_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    home = tmp_path / "bare-home"
+    home.mkdir()
+    monkeypatch.setattr(servers, "render_block", lambda entries: servers.BEGIN + '\n[mcp_servers.other]\ncommand = "x"\n' + servers.END + "\n")
+    with pytest.raises(servers.CodexConfigError, match="restored"):
+        servers.sync_servers(home, which=which)
+    assert not (home / "config.toml").exists() and not list(home.glob("config.toml*"))
+
+
+def test_a_write_that_cannot_replace_the_file_leaves_it_and_no_temp_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    home = make_home(tmp_path)
+    before = (home / "config.toml").read_bytes()
+
+    def refuse(src, dst):
+        raise PermissionError("read-only")
+
+    monkeypatch.setattr(os, "replace", refuse)
+    with pytest.raises(PermissionError):
+        sync(home)
+    monkeypatch.undo()
+    assert (home / "config.toml").read_bytes() == before
+    assert not list(home.glob("config.toml.*.tmp"))
+
+
+def test_refresh_says_it_would_refresh_on_a_dry_run_and_what_it_kept_when_it_did(tmp_path: Path) -> None:
+    home = make_home(tmp_path)
+    sync(home)
+    _stale(home)
+    assert servers.refresh_servers(home, which=which, dry_run=True).endswith("would be refreshed.")
+    done = servers.refresh_servers(home, which=which)
+    assert "refreshed (previous file kept as config.toml.nexus-backup-" in done
