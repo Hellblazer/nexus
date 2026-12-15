@@ -237,3 +237,13 @@ def test_the_skill_keeps_a_pointer_section_to_the_lane_document() -> None:
     assert f"## {HEADING}" in text
     assert "docs/agents/plugin-only-fast-lane.md" in text
     assert "cherry-pick -x" not in text, "the lane's steps have crept back into the skill"
+
+
+def test_lane_states_its_full_tree_coverage_without_the_removed_battery_legs() -> None:
+    """nexus-zzbtl.15: the battery lost its preflight, which was this lane's only full-tree gate there. The lane
+    document says the coverage is PR CI plus the release-preflight-unique job, and names no flag or leg that is gone."""
+    flat = _flat(_section())
+    assert "release-preflight-unique" in flat and "full-tree" in flat
+    assert "--skip-preflight" not in flat
+    for gone in ("`lsg`", "`pkgup`", "`dual`", "`resolve`"):
+        assert gone not in flat, f"the lane names a battery leg that no longer exists: {gone}"

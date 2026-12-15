@@ -129,18 +129,16 @@ def test_only_an_unverifiable_leg_is_unverified_not_passed(tmp_path: Path) -> No
     assert "PREFLIGHT UNVERIFIED" in run.proc.stdout and "PREFLIGHT PASSED" not in run.proc.stdout
 
 
-def test_only_run_never_writes_or_clears_the_verdict_marker(tmp_path: Path) -> None:
-    """A partial run is not the full preflight's verdict: it must not leave a pass behind, nor erase one."""
+def test_the_script_keeps_no_verdict_marker(tmp_path: Path) -> None:
+    """The marker the battery's --skip-preflight read is gone (nexus-zzbtl.15); neither a full nor an --only run writes one."""
+    from tests._release_preflight_run import SCRIPT  # noqa: PLC0415
+
+    assert "release-preflight-verdict" not in SCRIPT.read_text(encoding="utf-8")
     marker = tmp_path / "verdict"
-    marker.write_text("head=old\nclean=yes\n")
-    git = (
-        "#!/bin/bash\n"
-        f'case "$*" in *--git-path*) echo "{marker}" ;; "rev-parse HEAD") echo newhead ;; esac\n'
-        "exit 0\n"
-    )
+    git = f'#!/bin/bash\ncase "$*" in *--git-path*) echo "{marker}" ;; esac\nexit 0\n'
     run = run_release_preflight(tmp_path, args=("--only", LEGS), git_stub=git)
     assert run.proc.returncode == 0, run.proc.stdout + run.proc.stderr
-    assert marker.read_text() == "head=old\nclean=yes\n"
+    assert not marker.exists()
 
 
 # --- (c) an unknown name fails loud -------------------------------------------------------------------------------

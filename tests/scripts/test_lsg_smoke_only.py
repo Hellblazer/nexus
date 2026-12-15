@@ -1,5 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""The release battery's lsg leg is smoke-only, and stops only after the smoke proof (nexus-jh1f2 cut 4)."""
+"""The local-service gate's smoke-only mode stops only after the smoke proof (nexus-jh1f2 cut 4).
+
+The release battery stopped running the lsg leg (nexus-zzbtl.15); the mode stays for hand runs."""
 
 from __future__ import annotations
 
@@ -24,6 +26,6 @@ def test_the_smoke_only_exit_comes_after_the_smoke_and_engine_log_proofs_and_bef
     assert smoke_count < smoke_only and engine_log < smoke_only < family
 
 
-def test_the_battery_runs_lsg_smoke_only() -> None:
-    assert ('define_leg lsg        group  "LOCAL-SERVICE GATE (PASSED|FAILED)"       '
-            "env NX_GATE_SMOKE_ONLY=1 tests/e2e/local-service-gate.sh") in BATTERY
+def test_the_battery_no_longer_defines_an_lsg_leg() -> None:
+    """nexus-zzbtl.15: the nightly local-service gate runs the full family; the battery's smoke-only leg is gone."""
+    assert "define_leg lsg" not in BATTERY and "NX_GATE_SMOKE_ONLY" not in BATTERY.split("set -uo pipefail", 1)[1]
