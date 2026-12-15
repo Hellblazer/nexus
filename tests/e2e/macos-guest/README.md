@@ -133,18 +133,24 @@ with no VM, `tart run`, run directory, deadman or lease left.
    needed `nxmvv` itself signed in; nobody knows its password, so it could not be
    signed in again after a reboot.
 
-3. **What the session costs.** The standing Aqua session is 198 processes and
-   about 1.6 GB of summed resident memory (an upper bound; shared pages count once
-   per process), measured on 2026-10-17 (evening, local) with no VM running, of hellmini's 24 GB.
-   The session is hhildebrand's, which is signed in at the console anyway, so the
-   guest adds no session of its own. After a hellmini reboot hhildebrand must be
-   signed in again; signing in to unlock FileVault does it. Until then `preflight`
-   exits 3 with "hhildebrand (uid N) is not signed in at the hellmini login
-   window; it must be (after a reboot, signing in to unlock FileVault does it)". It
-   checks `launchctl print gui/<uid>` for hhildebrand's uid, which exits 0 for a
-   signed-in account and 112 for a uid with no GUI domain (measured on hellmini,
-   using an unused uid). Booting a guest inside gui/501 as `nxmvv` was measured on
-   2026-12-15: tart 2.43.0, ssh up in 16 s.
+3. **The session and reboots.** The session is hhildebrand's, which is signed in
+   at the console anyway, so the guest adds no session of its own. (An earlier
+   measurement of 198 processes and about 1.6 GB resident, taken 2026-10-17, was
+   of nxmvv's own session, which is retired; no figure has been taken for
+   hhildebrand's.) `preflight` checks `launchctl print gui/<uid>` for hhildebrand's
+   uid, which exits 0 for a signed-in account and 112 for a uid with no GUI domain
+   (measured on hellmini, using an unused uid). Booting a guest as `nxmvv` inside
+   hhildebrand's session was measured on 2026-12-15: tart 2.43.0, ssh up in 16 s.
+
+   After a hellmini reboot, someone must unlock FileVault at the console as
+   hhildebrand, which also signs it in. Until then a run fails early: with
+   `launch.sh` "cannot create <run dir> on hellmini" if ssh is down, or with
+   `preflight` exit 3 if ssh is up but hhildebrand is not signed in. Which of the
+   two happens on hellmini has not been measured. When the host is up and
+   `preflight` exits 3, sign hhildebrand in at the console or through Screen
+   Sharing. hhildebrand must stay signed in for the whole run. If it logs out
+   mid-run, sign it back in and run `host.sh destroy <vm>`. Any `host.sh` call that
+   fails while hhildebrand has no GUI domain also prints that it is not signed in.
 
 4. **Directory trust.** `preflight` stats `/Volumes/Bulk/tart/nexus`, its `ssh`
    directory, the key, the pin, the staged `host.sh` and the run directory, and

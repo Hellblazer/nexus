@@ -46,7 +46,7 @@ die() { say "FAILED: $*"; exit 1; }
 r "mkdir -p $BASE/ssh $BASE/logs && chmod 700 $BASE/ssh" || die "cannot create $BASE on $HOST"
 scp "${SSH_OPTS[@]}" -q "$here/host.sh" "$here/provision.sh" "$HOST:$BASE/" </dev/null || die "cannot copy host.sh"
 r "chmod +x $BASE/host.sh" || die "chmod"
-r "$BASE/host.sh tart --version" >/dev/null || die "tart is not installed on $HOST, or its account has no GUI session (README: host setup)"
+r "$BASE/host.sh tart --version" >/dev/null || die "tart is not installed on $HOST, or hhildebrand (the GUI session account) is not signed in at the hellmini console (README: host setup)"
 r "$BASE/host.sh guard"; rc=$?
 [[ $rc -eq 75 ]] && { say "hellmini is busy (a suite, a CI job or a VM of ours, maybe a leftover nexus-mac-build: host.sh destroy nexus-mac-build); not building"; exit 75; }
 [[ $rc -eq 0 ]] || die "guard exit $rc"
