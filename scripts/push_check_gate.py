@@ -96,9 +96,10 @@ demotes nothing. A check that reports, by either route above, is named on ``PUSH
 ``_print_report``).
 
 STAGE 0 (nexus-zzbtl.1): ``scripts/stage0_checks.py`` runs the light legs above (file-size, changelog, context-budget, ruff, wire-ledger)
-before the push script's scope audit, hold and lock, and hands what it did over in a file keyed by the tip's tree id and the base
-(``--stage0-results FILE``, ``scripts/stage0_handover.py``). A leg green in it for this tree and base is not run again: ``ran=`` names it as
-``NAME(stage0)``. Any other tree, base or file hands over nothing, and every leg runs as before.
+before the push script's scope audit, hold and lock, and hands what it did over in a file keyed by the tip commit, its tree and the base
+(``--stage0-results FILE``, ``scripts/stage0_handover.py``). A leg green in it for this tip, tree and base is not run again: ``ran=`` names
+it as ``NAME(stage0)``. Any other key, an untrusted file (a link, another owner, group- or world-writable) or no file hands over nothing,
+and every leg runs as before.
 
 Exit codes: 0 every selected check passed (or was skipped by name, or reported), 14 a refusal (``PUSH_REFUSED_<CHECK>`` lines on standard
 output, each with the command to reproduce it), 15 the gate could not run (``PUSH_REFUSED_CHECK_GATE_ERROR``). Nothing
@@ -1177,7 +1178,7 @@ def run_gate(repo: Path, base: str, tip: str, proofs: list[Path], skips: dict[st
     tree_sha = _git(repo, "rev-parse", f"{tip}^{{tree}}").strip()
     # Stage 0 (scripts/stage0_checks.py) ran the light legs first: one it ran green for this tree and this base is not run again.
     handed = stage0_handover.green(stage0_results, tree_sha, _git(repo, "rev-parse", f"{base}^{{commit}}").strip(),
-                                   stage0_handover.HANDOVER_LEGS)
+                                   _git(repo, "rev-parse", f"{tip}^{{commit}}").strip(), stage0_handover.HANDOVER_LEGS)
     refusals: list[str] = []
     skipped: list[str] = []
     reported: list[str] = []

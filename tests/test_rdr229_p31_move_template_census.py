@@ -157,3 +157,47 @@ def test_the_committed_census_lists_every_registered_template_the_scan_finds(gua
             got.add(tuple(f[:2]) + (f[2].split(" [")[0],) + tuple(f[4:10]))
     assert want, "non-vacuity: the scan produced census rows"
     assert got == want, "regenerate: scripts/rdr229_p31_writer_census.py <root> --write"
+
+
+# ---------------------------------------------------------------- the --check command (nexus-zzbtl.1: stage 0 runs it)
+
+def _mini_tree(tmp_path: pathlib.Path, planted_sql: str | None) -> pathlib.Path:
+    """A tree with the real guarded-table list and one changelog file holding *planted_sql* (None: a master that includes nothing)."""
+    res = tmp_path / "service/src/main/resources"
+    (res / "db/changelog").mkdir(parents=True)
+    (res / "db/rdr229").mkdir(parents=True)
+    (res / "db/rdr229/p31-checks.tsv").write_text(CHECKS.read_text())
+    include = '<include file="db/changelog/planted.xml"/>' if planted_sql else ""
+    (res / "db/changelog/db.changelog-master.xml").write_text(f"<databaseChangeLog>{include}</databaseChangeLog>")
+    if planted_sql:
+        (res / "db/changelog/planted.xml").write_text(planted_sql)
+    return tmp_path
+
+
+def test_check_passes_on_the_real_tree_and_prints_how_many_moves_it_read(capsys):
+    assert census.main([str(ROOT), "--check"]) == 0
+    out = capsys.readouterr().out
+    assert "violations=0" in out
+    assert int(out.split("moves=")[1].split()[0]) >= 25, "non-vacuity: the command read the registered templates"
+
+
+def test_check_fails_and_names_a_planted_violation(tmp_path, capsys):
+    root = _mini_tree(tmp_path, _insert("planted-no-id", NO_ID, "document_aspects"))
+    assert census.main([str(root), "--check"]) == 1
+    out = capsys.readouterr().out
+    assert "VIOLATION planted-no-id" in out and "violations=1" in out
+
+
+def test_check_fails_when_the_tree_registers_no_move_at_all(tmp_path, capsys):
+    assert census.main([str(_mini_tree(tmp_path, None)), "--check"]) == 1
+    assert "moves=0" in capsys.readouterr().out, "a scan that found nothing is vacuous, not green"
+
+
+def test_check_exits_two_when_the_tree_cannot_be_read(tmp_path, capsys):
+    assert census.main([str(tmp_path), "--check"]) == 2
+    assert "cannot read" in capsys.readouterr().out
+
+
+def test_the_command_needs_check_to_do_anything(capsys):
+    assert census.main([str(ROOT)]) == 2
+    assert "--check" in capsys.readouterr().out

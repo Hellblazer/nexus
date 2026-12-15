@@ -6,8 +6,9 @@
 # REPORT MODE (AGENTS.md hot rule, RDR-258 rule (h)): owner release. The incident it answers: the seconds-scale checks (the census
 # --check scripts, the push gate's light legs, the meta-tests, the Java source walkers) were run one at a time, late, after a long
 # run had started, so one develop push surfaced one red per 20 to 86 minute CI run (four on 2026-12-15) and Sam asked many times for
-# them to run first and together. Promotion to --enforce in the push script is the owner's decision, made after the first live runs;
-# the check has no numeric value, so it carries no alarm line.
+# them to run first and together. Promotion to --enforce in the push script is the owner's decision, made after the first live runs.
+# It has no count or ratchet value to alarm on. Its only numbers are the per-leg time bounds in TIMEOUT_S, which stop a wedged leg from
+# holding a push; they are bounds, not alarm lines.
 """Stage 0: the fast pre-push checks, run first and together (nexus-zzbtl.1).
 
 One runner, usable by hand and as the first step of ``scripts/git-push-develop.sh``. It runs every leg whatever an earlier one
@@ -18,7 +19,9 @@ The legs, cheap first (the seconds-scale ones run together; the medium ones star
 * the five RDR-229 censuses in drift-check mode (``--check``): p31 writer, p31 move-template, p35b reader, p35c Java reader, p35c i8;
 * the light legs of ``scripts/push_check_gate.py`` the outbound range selects (file-size, changelog, context-budget, ruff,
   wire-ledger), built from its ``select`` and ``SPECS`` and run by its ``run_check``, so the two cannot disagree;
-* ``scripts/meta_tests.py run --base <base>`` (the lint and census meta-tests the diff reaches);
+* ``scripts/meta_tests.py run --base <base>`` (the lint and census meta-tests the diff reaches). While the meta-surface manifest is stale
+  (every meta-test is listed as "run whatever the diff") this leg reports UNVERIFIED and runs nothing, naming the cause; a rebuild
+  (``scripts/meta_tests.py build``, a lab run) clears it;
 * when ``service/`` is in the range, the seven Java source-walker classes in one ``scripts/mvnw-leased.sh`` run;
 * with ``--release``: the release Step 0 floor check, Step 8's greps and pytest lines, the first-run triage gate and
   ``plugin-out-of-repo-gate.sh --static-only`` (``.claude/skills/release/SKILL.md``).
@@ -26,12 +29,14 @@ The legs, cheap first (the seconds-scale ones run together; the medium ones star
 Report mode (the default) exits 0 whatever the legs found; ``--enforce`` exits 1 on any red. Exit 2 is stage 0's own failure to run.
 
 The pure legs judge the TIP's tree, materialised as a detached worktree as the push gate does. The others (the meta-tests, the Java
-run, the release legs) read this checkout, so they say the same thing as the tip only when the tip is HEAD and the checkout is clean.
+run, the release legs) read this checkout, so they say the same thing as the tip only when the tip is HEAD: when it is not, each is red
+(UNVERIFIED) and does not run.
 
-HAND-OVER (``--handover FILE``): stage 0 writes what each leg did, keyed by the tip's tree id and the base's commit id.
+HAND-OVER (``--handover FILE``): stage 0 writes what each leg did, keyed by the tip commit, its tree and the base commit
+(``scripts/stage0_handover.py``: the file is trusted only from a private directory this user owns).
 ``scripts/push_check_gate.py --stage0-results FILE`` then skips a light leg green there, so one push does not run it twice.
 ``--reuse-green`` makes stage 0 itself skip a leg green in the same file (the two-step ``--allowed-paths-from-range`` push runs it
-twice); a leg that reads the checkout is reused only while the checkout was clean both times.
+twice); a leg that reads the checkout is reused only while the checkout was clean and the tip was HEAD both times.
 
 Early abort, hand runs only: the Maven line carries ``-Dsurefire.skipAfterFailureCount=5`` unless ``GITHUB_ACTIONS`` is set.
 """
@@ -62,44 +67,30 @@ EXIT_RED = 1
 EXIT_ERROR = 2
 
 CHEAP, MEDIUM, HEAVY = 0, 1, 2
-#: How long one leg may run, by cost; ``NX_STAGE0_TIMEOUT_S`` (a positive whole number) replaces all three.
+#: How long one leg may run, by cost; ``NX_STAGE0_TIMEOUT_S`` (a positive whole number) replaces all three. These are bounds, not alarm lines:
+#: a seconds-scale leg that has run five minutes is wedged (the push gate's own bound is the same 300 s), the medium legs (the meta-tests,
+#: the release pytest lines) take minutes, and the one Maven run may need a cold build. A leg past its bound is stopped alone and is a red.
 TIMEOUT_S = {CHEAP: 300, MEDIUM: 900, HEAVY: 1800}
 MAX_DETAIL_LINES = 20
 #: A leg that reports (green, with a finding the push gate lists) is shown in full by that leg's own command; the block keeps its first lines.
 MAX_REPORTED_LINES = 6
 MAX_DETAIL_CHARS = 300
 
-#: The RDR-229 censuses with a ``<tree-root> --check`` command. The move-template census is a library the writer census imports and has no
-#: command of its own, so its leg calls it (``_MOVE_TEMPLATE_SNIPPET``).
+#: The RDR-229 censuses, each with a ``<tree-root> --check`` command. The move-template census's violations are also the writer census's
+#: ``template_violations`` red (the writer census imports it); both legs run, so a violation shows under each name.
 CENSUSES = (
     ("rdr229-p31-writer-census", "scripts/rdr229_p31_writer_census.py"),
+    ("rdr229-p31-move-template-census", "scripts/rdr229_p31_move_template_census.py"),
     ("rdr229-p35b-reader-census", "scripts/rdr229_p35b_reader_census.py"),
     ("rdr229-p35c-java-reader-census", "scripts/rdr229_p35c_java_reader_census.py"),
     ("rdr229-p35c-i8-census", "scripts/rdr229_p35c_i8_census.py"),
-)
-MOVE_TEMPLATE_SCRIPT = "scripts/rdr229_p31_move_template_census.py"
-MOVE_TEMPLATE_CHECKS = "service/src/main/resources/db/rdr229/p31-checks.tsv"
-_MOVE_TEMPLATE_SNIPPET = (
-    "import pathlib, sys\n"
-    "root = pathlib.Path(sys.argv[1])\n"
-    "sys.path.insert(0, str(root / 'scripts'))\n"
-    "import rdr229_p31_move_template_census as c\n"
-    f"guarded = c.read_guarded(root / {MOVE_TEMPLATE_CHECKS!r})\n"
-    "moves = c.parse_tree(root)\n"
-    "bad = c.violations(moves, guarded)\n"
-    "for m, why in bad:\n"
-    "    print(f'VIOLATION {m.label} [{m.file}:{m.template_line}]: {why}')\n"
-    "print(f'moves={len(moves)} guarded={len(guarded)} violations={len(bad)}')\n"
-    "sys.exit(1 if bad or not moves else 0)\n"
 )
 
 #: The Java classes that walk source trees and run in seconds (nexus-zzbtl.1), run as one Maven invocation.
 JAVA_WALKERS = ("TenantKeyedStateGateTest", "CollectionRouteCensusTest", "EgressGuardCensusTest", "RawSqlGateTest",
                 "SqlStringLiteralGateTest", "KeyedRoutesCensusTest", "ChildRowLockerCensusTest")
 JAVA_TEST_ROOT = "service/src/test/java"
-#: Hand Maven lines stop early after this many failures; never CI (no pom change).
-#: More meta-tests than this selected means a stale manifest, not a diff that reaches that many: the leg goes red without running them.
-META_RUN_LIMIT = 60
+#: Hand Maven lines stop scheduling after about this many failures (surefire's count is not exact across forks); never CI (no pom change).
 SUREFIRE_SKIP_AFTER = 5
 _SUREFIRE_TOTAL = re.compile(r"Tests run: (\d+), Failures: (\d+), Errors: (\d+), Skipped: (\d+)\s*$", re.M)
 
@@ -204,42 +195,46 @@ def _census_leg(name: str, script: str) -> Leg:
     return Leg(name, CHEAP, run, needs=(script,), reproduce=reproduce)
 
 
-def _move_template_leg() -> Leg:
-    reproduce = f"python3 -c '<the move-template violations check of {MOVE_TEMPLATE_SCRIPT}>' <tree-root>"
+_META_VERDICTS = ("no Python meta-test selected", "no meta-test collected from the picked files")
+_META_RAN = re.compile(r"^meta-tests ran in .*\(exit 0\)", re.M)
 
-    def run(ctx: Ctx) -> LegResult:
-        code, out = _exec([ctx.python, "-c", _MOVE_TEMPLATE_SNIPPET, str(ctx.tree)], ctx.tree, CHEAP)
-        if code == 0:
-            return LegResult(True, reproduce=reproduce)
-        return _red(f"{MOVE_TEMPLATE_SCRIPT} found a registered data move that violates the id rule, or no moves at all (exit {code}).\n{_clip(out)}", reproduce)
 
-    return Leg("rdr229-p31-move-template-census", CHEAP, run, needs=(MOVE_TEMPLATE_SCRIPT, MOVE_TEMPLATE_CHECKS), reproduce=reproduce)
+def _unusable_selection_detail(picked: dict) -> str | None:
+    """Why ``meta_tests.py select`` offers nothing to select by (every known meta-test is listed as "run whatever the diff"), else None.
+    meta_tests gives the same reason text for a stale build and for a changed shared helper or conftest, so the cause is named by what it
+    counted: tests absent from the manifest, and tests whose recorded surface no longer matches."""
+    known, always = picked.get("known"), picked.get("always")
+    if not isinstance(known, int) or not isinstance(always, dict) or known == 0 or len(always) < known:
+        return None
+    absent = sum(1 for why in always.values() if "not in the manifest" in str(why))
+    moved = sum(1 for why in always.values() if "surface may have moved" in str(why))
+    other = len(always) - absent - moved
+    return (f"UNVERIFIED: {len(always)} of {known} meta-tests would run whatever the diff, so nothing is selectable by it: "
+            f"{absent} absent from the manifest (new since it was built), {moved} whose recorded surface no longer matches "
+            f"(a stale build, or a changed shared helper or conftest), {other} for other reasons. Rebuild the manifest with "
+            f"scripts/meta_tests.py build (a lab run) and commit it. Nothing was run.")
 
 
 def _meta_leg() -> Leg:
     reproduce = "uv run python scripts/meta_tests.py run --base <base>"
 
     def run(ctx: Ctx) -> LegResult:
-        if not ctx.head_is_tip:
-            return _red("UNVERIFIED: scripts/meta_tests.py reads this checkout's HEAD and working tree, and the tip is not HEAD; run it from a "
-                        "checkout of the tip", reproduce)
-        # A manifest older than the tests runs every meta-test whatever the diff (a quarter of an hour): say so in seconds instead.
         code, out = _exec([ctx.python, "scripts/meta_tests.py", "select", "--base", ctx.base, "--repo", str(ctx.repo), "--json"], ctx.repo, CHEAP)
-        if code == 0:
-            try:
-                picked = json.loads(out)
-                n = len(picked.get("always", {})) + len(picked.get("selected", {}))
-            except (ValueError, AttributeError):
-                n = 0
-            if n > META_RUN_LIMIT:
-                return _red(f"UNVERIFIED: {n} of {picked.get('known', '?')} meta-tests would run whatever the diff (absent from or newer than the "
-                            f"manifest): the manifest is stale. Rebuild it with scripts/meta_tests.py build (a lab run) and commit it, or run the set "
-                            f"from a lab host. Nothing was run.", reproduce)
+        try:
+            picked = json.loads(out) if code == 0 else None
+        except ValueError:
+            picked = None
+        if not isinstance(picked, dict):
+            return _red(f"UNVERIFIED: scripts/meta_tests.py select gave no readable selection (exit {code}).\n{_clip(out)}", reproduce)
+        unusable = _unusable_selection_detail(picked)
+        if unusable:
+            return _red(unusable, reproduce)
         code, out = _exec([ctx.python, "scripts/meta_tests.py", "run", "--base", ctx.base, "--repo", str(ctx.repo)], ctx.repo, MEDIUM)
         if code != 0:
             return _red(f"scripts/meta_tests.py run exited {code}.\n{_clip(out)}", reproduce)
-        if not re.search(r"^selection took ", out, re.M):
-            return _red(f"scripts/meta_tests.py run exited 0 without its selection line: a run that selected nothing is vacuous, not green.\n{_clip(out)}", reproduce)
+        if not (_META_RAN.search(out) or any(line in out for line in _META_VERDICTS)):
+            return _red(f"scripts/meta_tests.py run exited 0 without a verdict line (it ran the meta-tests, or said none was selected or collected).\n"
+                        f"{_clip(out)}", reproduce)
         return LegResult(True, reproduce=reproduce)
 
     return Leg("meta-tests", MEDIUM, run, needs=("scripts/meta_tests.py",), pure=False, reproduce=reproduce)
@@ -417,7 +412,6 @@ def build_legs(ctx: Ctx) -> tuple[list[Leg], dict[str, str]]:
         elif selected or not any(leg.name == "push-gate-selection" for leg in legs):
             skipped[name] = "no path of the outbound range selects it (scripts/push_check_gate.py select)"
     legs.extend(_census_leg(name, script) for name, script in CENSUSES)
-    legs.append(_move_template_leg())
     legs.append(_meta_leg())
     if ctx.with_java or any(p.startswith("service/") for p in ctx.paths):
         legs.append(_java_leg())
@@ -438,7 +432,12 @@ def run_leg(leg: Leg, ctx: Ctx) -> LegResult:
     started = time.monotonic()
     root = ctx.tree if leg.pure else ctx.repo
     missing = [n for n in leg.needs if not (root / n).exists()]
-    if missing:
+    if not leg.pure and not ctx.head_is_tip:
+        # A leg that reads this checkout judges HEAD and the working tree. When the tip is some other commit that is the wrong tree, and a
+        # green from it would be recorded in the hand-over as the tip's.
+        result = _red("UNVERIFIED: this leg reads this checkout's HEAD and working tree, and the tip is not HEAD; run it from a checkout of the tip",
+                      leg.reproduce)
+    elif missing:
         result = _red(f"missing from {'the tip tree' if leg.pure else 'this checkout'}: {', '.join(missing)}; a leg whose script is missing is a "
                       "red, never a skip", leg.reproduce)
     else:
@@ -576,11 +575,21 @@ def main(argv: list[str] | None = None, *, legs_factory: Callable[[Ctx], tuple[l
     parser.add_argument("--python", default=sys.executable, help="the interpreter the legs run under")
     args = parser.parse_args(argv)
 
-    def _term(_signum: int, _frame: object) -> None:
+    def _stop(_signum: int, _frame: object) -> None:
         gate.kill_children()
         raise SystemExit(EXIT_ERROR)
 
-    signal.signal(signal.SIGTERM, _term)
+    # Ctrl-C and a TERM both end the run the same way: the legs' children (each in its own session, so the terminal's INT never reaches
+    # them) are killed first, then stage 0 exits. The previous handlers come back when main returns, so a caller keeps its own.
+    previous = {sig: signal.signal(sig, _stop) for sig in (signal.SIGINT, signal.SIGTERM)}
+    try:
+        return _run_main(args, legs_factory)
+    finally:
+        for sig, handler in previous.items():
+            signal.signal(sig, handler)
+
+
+def _run_main(args: argparse.Namespace, legs_factory: Callable[[Ctx], tuple[list[Leg], dict[str, str]]] | None) -> int:
     own_workdir = args.workdir is None
     started = time.monotonic()
     try:
@@ -597,19 +606,22 @@ def main(argv: list[str] | None = None, *, legs_factory: Callable[[Ctx], tuple[l
                 reuse: dict[str, dict] = {}
                 if args.handover and args.reuse_green:
                     by_name = {leg.name: leg for leg in legs}
-                    was_clean = handover.clean(args.handover, ctx.tree_sha, ctx.base_sha)
-                    reuse = {n: v for n, v in handover.green(args.handover, ctx.tree_sha, ctx.base_sha).items()
-                             if n in by_name and (by_name[n].pure or (was_clean and ctx.clean))}
+                    key = (ctx.tree_sha, ctx.base_sha, ctx.tip)
+                    # A leg that reads the checkout is reused only when the checkout was clean with HEAD at the tip both times.
+                    checkout_same = ctx.clean and ctx.head_is_tip and handover.checkout_matched(args.handover, *key)
+                    reuse = {n: v for n, v in handover.green(args.handover, *key).items()
+                             if n in by_name and (by_name[n].pure or checkout_same)}
                 results = run_legs(legs, ctx, reuse=reuse, out=sys.stderr)
                 if args.handover and not args.only:
-                    handover.write(args.handover, ctx.tree_sha, ctx.base_sha, _handover_entries(legs, results), clean=ctx.clean)
+                    handover.write(args.handover, ctx.tree_sha, ctx.base_sha, ctx.tip, _handover_entries(legs, results),
+                                   clean=ctx.clean, head_is_tip=ctx.head_is_tip)
         finally:
             if own_workdir:
                 shutil.rmtree(workdir, ignore_errors=True)
     except gate.GateError as exc:
         sys.stdout.write(f"PUSH_STAGE0_ERROR stage 0 could not run: {exc}\n")
         return EXIT_ERROR
-    except OSError as exc:
+    except Exception as exc:  # noqa: BLE001 -- stage 0's own failure is exit 2 with a line, never a traceback and exit 1 (which --enforce reads as a red)
         sys.stdout.write(f"PUSH_STAGE0_ERROR stage 0 could not run: {type(exc).__name__}: {exc}\n")
         return EXIT_ERROR
     sys.stdout.write(render_report(ctx, results, skipped, time.monotonic() - started, "enforce" if args.enforce else "report") + "\n")

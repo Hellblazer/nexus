@@ -8,8 +8,10 @@ light leg that stage 0 already ran green on the same tree (the push script half 
 """
 from __future__ import annotations
 
+import dataclasses
 import io
 import json
+import signal
 import subprocess
 import threading
 from pathlib import Path
@@ -90,32 +92,67 @@ def test_a_leg_that_reports_shows_its_first_lines_not_all_of_them(tmp_path: Path
     assert "+24 more line(s)" in text and "red=0" in text
 
 
-def test_meta_tests_leg_goes_red_at_once_when_a_stale_manifest_would_run_the_whole_set(tmp_path: Path, monkeypatch) -> None:
-    calls: list[list[str]] = []
+# ── the meta-tests leg ───────────────────────────────────────────────────────
 
-    def fake_exec(argv, cwd, cost):
-        calls.append(list(argv))
-        return 0, json.dumps({"always": [f"t{i}" for i in range(267)], "selected": {}, "known": 267, "changed": ["x"]})
+def _meta_leg(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, select: tuple[int, str], run: tuple[int, str] = (0, "")) -> tuple[s0.LegResult, list[str]]:
+    """The real meta-tests leg with ``scripts/meta_tests.py`` faked: (its result, which verbs ran)."""
+    verbs: list[str] = []
 
-    monkeypatch.setattr(s0, "_exec", fake_exec)
-    leg = next(leg for leg in s0.build_legs(_ctx(tmp_path))[0] if leg.name == "meta-tests")
-    result = leg.run(_ctx(tmp_path))
-    assert not result.ok and "stale" in result.detail and "267" in result.detail and "meta_tests.py build" in result.detail
-    assert all("run" not in c[2:3] for c in calls), "the full run must not start"
-
-
-def test_meta_tests_leg_runs_when_the_selection_is_small(tmp_path: Path, monkeypatch) -> None:
-    seen: list[str] = []
-
-    def fake_exec(argv, cwd, cost):
-        seen.append(argv[2])
-        if argv[2] == "select":
-            return 0, json.dumps({"always": [], "selected": {"tests/a.py": "x"}, "known": 267, "changed": ["x"]})
-        return 0, "selection took 0.1s\n3 passed"
+    def fake_exec(argv, cwd, cost):  # noqa: ANN001
+        verbs.append(argv[2])
+        return select if argv[2] == "select" else run
 
     monkeypatch.setattr(s0, "_exec", fake_exec)
-    leg = next(leg for leg in s0.build_legs(_ctx(tmp_path))[0] if leg.name == "meta-tests")
-    assert leg.run(_ctx(tmp_path)).ok and seen == ["select", "run"]
+    ctx = _ctx(tmp_path)
+    leg = next(leg for leg in s0.build_legs(ctx)[0] if leg.name == "meta-tests")
+    return s0.run_leg(dataclasses.replace(leg, needs=()), ctx), verbs
+
+
+def _picked(*, always: dict[str, str] | None = None, selected: dict[str, str] | None = None, known: int = 5) -> tuple[int, str]:
+    return 0, json.dumps({"always": always or {}, "selected": selected or {}, "known": known, "changed": ["x"], "java": {}, "java_known": 0})
+
+
+NEW = "not in the manifest (new since the build): surface unknown"
+MOVED = "it, a tests/ module it imports or a conftest above it changed since the manifest was built: surface may have moved"
+
+
+def test_meta_tests_leg_is_unverified_and_runs_nothing_when_no_meta_test_is_selectable(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    always = {f"tests/t{i}.py": (NEW if i < 2 else MOVED) for i in range(5)}
+    result, verbs = _meta_leg(tmp_path, monkeypatch, _picked(always=always, known=5))
+    assert not result.ok and verbs == ["select"], "the run never starts"
+    assert result.detail.startswith("UNVERIFIED") and "5 of 5" in result.detail
+    assert "2 absent from the manifest" in result.detail and "3 whose recorded surface no longer matches" in result.detail
+    assert "meta_tests.py build" in result.detail and "shared helper or conftest" in result.detail
+
+
+def test_meta_tests_leg_runs_a_large_selection_that_is_not_the_whole_set(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """There is no threshold: only a selection of every known test is unusable. 100 of 267 runs, under the leg's time bound."""
+    always = {f"tests/t{i}.py": MOVED for i in range(100)}
+    result, verbs = _meta_leg(tmp_path, monkeypatch, _picked(always=always, known=267), (0, "selection took 1s\nmeta-tests ran in 5.0s (exit 0)\n"))
+    assert result.ok and verbs == ["select", "run"]
+
+
+def test_meta_tests_leg_is_green_when_the_diff_reaches_none_and_the_tool_says_so(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    result, verbs = _meta_leg(tmp_path, monkeypatch, _picked(known=267), (0, "selection took 1s\nno Python meta-test selected\n"))
+    assert result.ok and verbs == ["select", "run"]
+
+
+def test_meta_tests_leg_is_red_when_the_run_ends_without_a_verdict_line(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    result, _verbs = _meta_leg(tmp_path, monkeypatch, _picked(selected={"tests/a.py": "x"}), (0, "selection took 1s\n"))
+    assert not result.ok and "verdict" in result.detail
+
+
+def test_meta_tests_leg_is_red_when_the_run_exits_nonzero(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    result, _verbs = _meta_leg(tmp_path, monkeypatch, _picked(selected={"tests/a.py": "x"}), (1, "selection took 1s\n1 failed\n"))
+    assert not result.ok and "exited 1" in result.detail
+
+
+@pytest.mark.parametrize("select", [(2, "boom"), (0, "not json"), (0, "[1, 2]")])
+def test_meta_tests_leg_is_unverified_when_the_selection_cannot_be_read(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, select: tuple[int, str]) -> None:
+    result, verbs = _meta_leg(tmp_path, monkeypatch, select)
+    assert not result.ok and result.detail.startswith("UNVERIFIED") and verbs == ["select"]
+
+
 
 
 def test_a_clean_run_says_so(tmp_path: Path) -> None:
@@ -270,6 +307,16 @@ def test_a_census_leg_runs_the_script_against_the_tree_with_check_and_reads_its_
     assert f"'{ctx.tree}', '--check'" in red.detail, "the tree root and --check reach the script"
 
 
+def test_the_move_template_leg_runs_the_census_script_with_check_like_the_other_four(tmp_path: Path) -> None:
+    ctx = _ctx(tmp_path)
+    _stub_census(ctx.tree, "rdr229_p31_move_template_census.py", 1)
+    leg = {leg.name: leg for leg in s0.build_legs(ctx)[0]}["rdr229-p31-move-template-census"]
+    red = s0.run_leg(leg, ctx)
+    assert not red.ok and f"'{ctx.tree}', '--check'" in red.detail
+    _stub_census(ctx.tree, "rdr229_p31_move_template_census.py", 0)
+    assert s0.run_leg(leg, ctx).ok
+
+
 # ── selection: the Java walkers and the release legs ─────────────────────────
 
 WALKERS = ("TenantKeyedStateGateTest", "CollectionRouteCensusTest", "EgressGuardCensusTest", "RawSqlGateTest",
@@ -348,17 +395,6 @@ def test_an_advisory_line_prints_inside_the_one_report_block(tmp_path: Path, mon
 
 # ── the hand-over to push_check_gate ─────────────────────────────────────────
 
-def test_a_green_leg_is_handed_over_for_the_same_tree_and_base_and_not_for_another(tmp_path: Path) -> None:
-    path = tmp_path / "ho" / "tree.json"
-    ho.write(path, "T1", "B1", {"file-size": {"ok": True, "reported": False, "seconds": 0.4},
-                                "ruff": {"ok": False, "reported": False, "seconds": 1.0}}, clean=True)
-    assert set(ho.green(path, "T1", "B1")) == {"file-size"}, "a red leg is never handed over"
-    assert ho.green(path, "T2", "B1") == {} and ho.green(path, "T1", "B2") == {}
-    assert ho.green(tmp_path / "absent.json", "T1", "B1") == {}
-    path.write_text("not json")
-    assert ho.green(path, "T1", "B1") == {}, "an unreadable file hands over nothing"
-
-
 def test_main_writes_the_handover_with_the_gate_legs_it_ran_green(clone, capsys, tmp_path: Path) -> None:
     work, tip = clone
     log: list[str] = []
@@ -366,7 +402,9 @@ def test_main_writes_the_handover_with_the_gate_legs_it_ran_green(clone, capsys,
     _main(clone, [_fake("file-size", s0.CHEAP, True, log), _fake("ruff", s0.CHEAP, False, log)], "--handover", str(path), capsys=capsys)
     tree = _git("rev-parse", f"{tip}^{{tree}}", cwd=work)
     base = _git("rev-parse", "refs/remotes/origin/develop", cwd=work)
-    assert set(ho.green(path, tree, base)) == {"file-size"}
+    assert set(ho.green(path, tree, base, tip)) == {"file-size"}
+    body = json.loads(path.read_text())
+    assert body["tip"] == tip and body["head_is_tip"] is True and body["clean"] is True
 
 
 def test_reuse_green_skips_a_pure_leg_green_on_this_tree_and_reruns_the_reds(clone, capsys, tmp_path: Path) -> None:
@@ -421,6 +459,9 @@ def gate_repo(tmp_path: Path) -> tuple[Path, str, str, str]:
     return repo, base, tip, _git("rev-parse", f"{tip}^{{tree}}", cwd=repo)
 
 
+_GREEN_LEGS = {n: {"ok": True, "reported": False, "seconds": 0.2} for n in ("file-size", "changelog", "context-budget", "changelog-coverage")}
+
+
 def _gate_run(repo: Path, base: str, tip: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, results: Path | None) -> tuple[list[str], str]:
     ran: list[str] = []
 
@@ -440,10 +481,7 @@ def _gate_run(repo: Path, base: str, tip: str, tmp_path: Path, monkeypatch: pyte
 def test_the_gate_skips_a_light_leg_stage_0_ran_green_on_this_tree(gate_repo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     repo, base, tip, tree = gate_repo
     results = tmp_path / "h.json"
-    ho.write(results, tree, base, {"file-size": {"ok": True, "reported": False, "seconds": 0.2},
-                                   "changelog": {"ok": True, "reported": False, "seconds": 0.2},
-                                   "context-budget": {"ok": True, "reported": False, "seconds": 0.2},
-                                   "changelog-coverage": {"ok": True, "reported": False, "seconds": 0.2}}, clean=True)
+    ho.write(results, tree, base, tip, _GREEN_LEGS, clean=True, head_is_tip=True)
     ran, err = _gate_run(repo, base, tip, tmp_path, monkeypatch, results)
     assert ran == ["changelog-coverage"], "only a leg stage 0 does not own runs again (coverage is not a stage-0 leg)"
     assert "file-size(stage0)" in err and "changelog(stage0)" in err and "context-budget(stage0)" in err
@@ -452,7 +490,34 @@ def test_the_gate_skips_a_light_leg_stage_0_ran_green_on_this_tree(gate_repo, tm
 def test_the_gate_runs_every_leg_when_the_handover_is_for_another_tree(gate_repo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     repo, base, tip, _tree = gate_repo
     results = tmp_path / "h.json"
-    ho.write(results, "0" * 40, base, {"file-size": {"ok": True, "reported": False, "seconds": 0.2}}, clean=True)
+    ho.write(results, "0" * 40, base, tip, _GREEN_LEGS, clean=True, head_is_tip=True)
+    ran, err = _gate_run(repo, base, tip, tmp_path, monkeypatch, results)
+    assert sorted(ran) == ["changelog", "changelog-coverage", "context-budget", "file-size"] and "(stage0)" not in err
+
+
+def test_the_gate_runs_every_leg_when_the_handover_is_for_another_base(gate_repo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    repo, base, tip, tree = gate_repo
+    results = tmp_path / "h.json"
+    ho.write(results, tree, "1" * 40, tip, _GREEN_LEGS, clean=True, head_is_tip=True)
+    ran, err = _gate_run(repo, base, tip, tmp_path, monkeypatch, results)
+    assert sorted(ran) == ["changelog", "changelog-coverage", "context-budget", "file-size"] and "(stage0)" not in err
+
+
+def test_the_gate_runs_every_leg_when_the_handover_is_for_another_tip_with_the_same_tree(gate_repo, tmp_path: Path,
+                                                                                         monkeypatch: pytest.MonkeyPatch) -> None:
+    """The wire ledger reads commit history, so a rewritten tip whose tree is unchanged must not inherit its greens."""
+    repo, base, tip, tree = gate_repo
+    results = tmp_path / "h.json"
+    ho.write(results, tree, base, "2" * 40, _GREEN_LEGS, clean=True, head_is_tip=True)
+    ran, err = _gate_run(repo, base, tip, tmp_path, monkeypatch, results)
+    assert sorted(ran) == ["changelog", "changelog-coverage", "context-budget", "file-size"] and "(stage0)" not in err
+
+
+def test_the_gate_ignores_a_handover_file_in_a_directory_others_can_write(gate_repo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    repo, base, tip, tree = gate_repo
+    results = tmp_path / "ho" / "h.json"
+    ho.write(results, tree, base, tip, _GREEN_LEGS, clean=True, head_is_tip=True)
+    results.parent.chmod(0o777)
     ran, err = _gate_run(repo, base, tip, tmp_path, monkeypatch, results)
     assert sorted(ran) == ["changelog", "changelog-coverage", "context-budget", "file-size"] and "(stage0)" not in err
 
@@ -461,3 +526,95 @@ def test_the_gate_runs_every_leg_with_no_handover_file(gate_repo, tmp_path: Path
     repo, base, tip, _tree = gate_repo
     ran, _err = _gate_run(repo, base, tip, tmp_path, monkeypatch, None)
     assert sorted(ran) == ["changelog", "changelog-coverage", "context-budget", "file-size"]
+
+# ── a leg that reads the checkout must not judge another tree ────────────────
+
+def _checkout_legs(ctx: s0.Ctx) -> dict[str, s0.Leg]:
+    return {leg.name: leg for leg in s0.build_legs(ctx)[0] if not leg.pure}
+
+
+CHECKOUT_LEGS = ["meta-tests", "java-walkers", "release-floor", "release-step8-greps", "release-step8-pytest", "release-first-run-triage",
+                 "release-plugins-static"]
+
+
+@pytest.mark.parametrize("name", CHECKOUT_LEGS)
+def test_a_leg_that_reads_the_checkout_is_unverified_when_the_tip_is_not_head(tmp_path: Path, name: str) -> None:
+    ctx = _ctx(tmp_path, head_is_tip=False, release=True, with_java=True)
+    ran: list[str] = []
+    leg = dataclasses.replace(_checkout_legs(ctx)[name], run=lambda _c: ran.append(name) or s0.LegResult(True))
+    result = s0.run_leg(leg, ctx)
+    assert not result.ok and result.detail.startswith("UNVERIFIED") and "tip is not HEAD" in result.detail
+    assert ran == [], "the leg body never ran against the wrong tree"
+
+
+@pytest.mark.parametrize("name", CHECKOUT_LEGS)
+def test_the_same_leg_runs_when_the_tip_is_head(tmp_path: Path, name: str) -> None:
+    ctx = _ctx(tmp_path, head_is_tip=True, release=True, with_java=True)
+    ran: list[str] = []
+    leg = dataclasses.replace(_checkout_legs(ctx)[name], needs=(), run=lambda _c: ran.append(name) or s0.LegResult(True))
+    assert s0.run_leg(leg, ctx).ok and ran == [name]
+
+
+def test_every_non_pure_leg_is_one_of_the_guarded_kinds(tmp_path: Path) -> None:
+    """A new checkout-reading leg must join CHECKOUT_LEGS (and so get a guard test), not slip in unguarded."""
+    assert sorted(_checkout_legs(_ctx(tmp_path, release=True, with_java=True))) == sorted(CHECKOUT_LEGS)
+
+
+def test_a_pure_leg_does_not_care_where_head_is(tmp_path: Path) -> None:
+    log: list[str] = []
+    assert s0.run_leg(_fake("pure", s0.CHEAP, True, log), _ctx(tmp_path, head_is_tip=False)).ok and log == ["pure"]
+
+
+def test_a_green_checkout_leg_is_not_reused_when_the_tip_is_no_longer_head(clone, capsys, tmp_path: Path) -> None:
+    work, tip = clone
+    path = tmp_path / "handover.json"
+    log: list[str] = []
+
+    def legs() -> list[s0.Leg]:
+        return [_fake("walks-the-checkout", s0.MEDIUM, True, log, pure=False)]
+
+    _main(clone, legs(), "--handover", str(path), "--reuse-green", capsys=capsys)
+    log.clear()
+    (work / "later.txt").write_text("a later commit moves HEAD past the tip")
+    _git("add", "later.txt", cwd=work)
+    _git("commit", "-q", "-m", "later", cwd=work)
+    _code, out, _err = _main(clone, legs(), "--handover", str(path), "--reuse-green", capsys=capsys)
+    assert log == [] and "PUSH_STAGE0_REUSED" not in out, "not reused as green"
+    assert "PUSH_STAGE0_RED walks-the-checkout" in out and "UNVERIFIED" in out, "and not run against the wrong tree either"
+    assert json.loads(path.read_text())["head_is_tip"] is False, "the file records that HEAD was not the tip"
+
+
+# ── signals and crashes ──────────────────────────────────────────────────────
+
+@pytest.mark.parametrize("sig", [signal.SIGINT, signal.SIGTERM])
+def test_an_interrupt_kills_the_children_exits_and_gives_the_handlers_back(clone, capsys, monkeypatch: pytest.MonkeyPatch, sig: signal.Signals) -> None:
+    killed: list[int] = []
+    monkeypatch.setattr(gate, "kill_children", lambda: killed.append(1))
+    before = (signal.getsignal(signal.SIGINT), signal.getsignal(signal.SIGTERM))
+
+    def interrupted(_ctx: s0.Ctx) -> s0.LegResult:
+        signal.raise_signal(sig)
+        threading.Event().wait(5)
+        return s0.LegResult(True)
+
+    with pytest.raises(SystemExit) as stop:
+        _main(clone, [s0.Leg("slow", s0.CHEAP, interrupted)], capsys=capsys)
+    assert stop.value.code == s0.EXIT_ERROR and killed == [1]
+    assert (signal.getsignal(signal.SIGINT), signal.getsignal(signal.SIGTERM)) == before
+
+
+def test_the_handlers_come_back_after_a_normal_run_too(clone, capsys) -> None:
+    before = (signal.getsignal(signal.SIGINT), signal.getsignal(signal.SIGTERM))
+    _main(clone, [_fake("a", s0.CHEAP, True, [])], capsys=capsys)
+    assert (signal.getsignal(signal.SIGINT), signal.getsignal(signal.SIGTERM)) == before
+
+
+def test_an_unexpected_exception_is_stage_0s_own_error_not_a_traceback_exit(clone, capsys) -> None:
+    work, tip = clone
+
+    def boom(_ctx: s0.Ctx) -> tuple[list[s0.Leg], dict[str, str]]:
+        raise ValueError("the leg table broke")
+
+    code = s0.main(["--repo", str(work), "--tip", tip, "--base", "refs/remotes/origin/develop", "--enforce"], legs_factory=boom)
+    out = capsys.readouterr().out
+    assert code == s0.EXIT_ERROR and "PUSH_STAGE0_ERROR" in out and "ValueError" in out and "the leg table broke" in out

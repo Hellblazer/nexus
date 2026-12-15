@@ -21,10 +21,12 @@ from __future__ import annotations
 
 import pathlib
 import re
+import sys
 
 import changelog_text  # scripts/ is on sys.path when a script here is run or imported by the tests
 from dataclasses import dataclass
 
+CHECKS = "service/src/main/resources/db/rdr229/p31-checks.tsv"
 CHANGELOG_DIR = "service/src/main/resources/db/changelog"
 MASTER = "db.changelog-master.xml"
 KIND = "data_move"
@@ -312,3 +314,33 @@ FAMILY = {
     "chash_remap": "ops", "pdf_pipeline": "ops", "reembed_jobs": "ops",
     "relevance_log": "ops", "search_telemetry": "ops", "hook_failures": "ops", "gc_audit": "ops",
 }
+
+
+# ---------------------------------------------------------------- the command
+
+def main(argv: list[str]) -> int:
+    """``rdr229_p31_move_template_census.py [<tree-root>] --check`` (nexus-zzbtl.1; stage 0 runs it with the tip's tree).
+
+    Exit 0: every registered template passes and at least one was read. 1: a violation, or no registered move at all (a scan that found
+    nothing is vacuous). 2: no ``--check``, or the tree cannot be read. This repeats the ``template_violations`` red of
+    rdr229_p31_writer_census.py --check (that census imports this module); stage 0 runs both, so a violation shows under each name."""
+    args = [a for a in argv if a != "--check"]
+    if len(args) == len(argv):
+        sys.stdout.write("usage: rdr229_p31_move_template_census.py [<tree-root>] --check\n")
+        return 2
+    root = pathlib.Path(args[0]) if args else pathlib.Path(__file__).resolve().parents[1]
+    try:
+        guarded = read_guarded(root / CHECKS)
+        moves = parse_tree(root)
+    except OSError as exc:
+        sys.stdout.write(f"cannot read the tree {root}: {type(exc).__name__}: {exc}\n")
+        return 2
+    bad = violations(moves, guarded)
+    for m, why in bad:
+        sys.stdout.write(f"VIOLATION {m.label} [{m.file}:{m.template_line}]: {why}\n")
+    sys.stdout.write(f"moves={len(moves)} guarded={len(guarded)} violations={len(bad)}\n")
+    return 1 if bad or not moves else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
