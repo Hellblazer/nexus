@@ -40,23 +40,37 @@ collections of one model and gets the nearest `n_results` rows across all of the
 #### Gap 1: A multi-collection search over a large leaf times out walking the shared index
 
 On 2026-12-14 production `/v1/vectors/search` hit the 30 s statement timeout (`S:204`) 29 times in
-24 hours: 23 answered 500, and 6 ran out the clock after the client had gone (T2
-`conexus/prod-log-read-engine-5xx-classification-2026-12-15`). All were tenant `nexus`,
-`code__*__voyage-code-3` searches over 5 to 21 collections, in bursts of 2 to 6 a minute, spread
-over the day. Of the 23, 20 were route `hnsw@600` with `probed_rows=20001` (the count stopped at
-T + 1) and 3 were exact.
+24 hours: 23 answered 500, and 6 more ran out the clock after the client had gone (T2
+`conexus/prod-log-read-engine-5xx-classification-2026-12-15`, entry 58117). Of the 23, 22 were tenant
+`nexus` and one was tenant `gate-xr789`; all were `code__*__voyage-code-3` searches over 5 to 21
+collections, in bursts of 2 to 6 a minute. 20 were route `hnsw@600` with `probed_rows=20001` (the
+count stopped at T + 1) and 3 were exact. Time spread: 13 of the 23 fell between 15:26 and 15:33Z,
+the minutes after the 0.1.211 deploy restarted the engine; the other 10 were 2 at 05:57Z (before the
+deploy), 6 at 21:57Z and 2 at 02:34Z. So the restart window holds more than half the failures, and
+the rest recur on ordinary hours; T2 58117 calls this "a pre-existing slow-HNSW class".
 
-Mechanism, from code. `searchWithTokensUnlabelled` (`R:1593-1666`) runs ONE statement with
-`collection_id = ANY(ids)`. A PCI is used only when a statement names exactly one collection
-(`R:1745-1749`), so a multi-collection statement over more than T rows walks the shared leaf index
-at `ef_search` 600 (`S:116`) under `hnsw.iterative_scan = relaxed_order`, which keeps walking until
-enough rows pass the collection filter, up to `hnsw.max_scan_tuples` 200,000 visited tuples
-(`S:142`). The code leaf holds 419,521 rows and its index is 3.44 GB (prod sizing CSVs of
-2026-11-20, `nexus-wt/wren-p32/scripts/bench/rdr229_p32/prod_sizes/sizing_02_leaf_rows.csv`,
+Mechanism, from code and from the capped measurements. `searchWithTokensUnlabelled` (`R:1593-1666`)
+runs ONE statement with `collection_id = ANY(ids)`. A PCI is used only when a statement names exactly
+one collection (`R:1745-1749`), so a multi-collection statement over more than T rows walks the shared
+leaf index at `ef_search` 600 (`S:116`) under `hnsw.iterative_scan = relaxed_order`, which keeps walking
+until enough rows pass the collection filter, up to `hnsw.max_scan_tuples` 200,000 visited tuples
+(`S:142`). The code leaf holds 419,521 rows and its index is 3.44 GB (prod sizing CSVs of 2026-11-20,
+`nexus-wt/wren-p32/scripts/bench/rdr229_p32/prod_sizes/sizing_02_leaf_rows.csv`,
 `sizing_05_hnsw.csv`). The cloud database has 4 GB of `shared_buffers`, 10.8 GB of indexes and gp3
-storage at 3,000 IOPS (T1 `ba18218c`). At about one random page per visited tuple, 30 s covers about
-90,000 uncached reads, so a walk that must visit more than that from disk cannot finish (inferred:
-A1). The indexes do not fit in memory, so a cold walk recurs without any restart.
+storage at 3,000 IOPS (T1 `ba18218c`). The indexes do not fit in memory, so cold walks recur without
+a restart.
+
+The timeout is a shared-budget effect. Concurrent cold walks share the disk's read budget, so one
+call does not have to read 90,000 pages to time out. A cold call on fixture 2 reads 16,000 to 37,000
+pages (Validation). Research-11 E8 records the rule the measurements follow: the wall time of a burst is
+about K times one walk's device operations, divided by 3,000 read IOPS. At K=4 and K=6 the capped
+fixture 2 timed out (112 timeouts in 300 cold calls; A7), so the timeout comes from the burst sharing
+one budget. A1 records this as verified for fixture 2.
+
+Two cohorts are kept apart. The restart cohort is the 13 of 23 that fell in the 15:26-15:33Z window
+right after the restart, when the caches were cold. The steady-state cohort is the other 10. Production
+K is inferred, not read: the log shows bursts of 2 to 6 a minute, which this RDR takes as K of at most
+6 (inferred, not read).
 
 The typed 503 `search_statement_timeout` (bead search-503; client half `fb4297acd8` on `develop`)
 reports the timeout. It does not prevent it.
@@ -400,8 +414,10 @@ Same harness and fixture. Ship only if every D4 line passes.
 ### Phase 2: Operational Activation
 
 Engine deploy, after the client release carrying `fb4297acd8` (the ledger's ack condition). Then
-compare 24 hours of `search_statement_timeout` and `search_partitioned` log lines with the 29
-timeouts of 2026-12-14.
+compare 24 hours of `search_statement_timeout` and `search_partitioned` log lines with the 2026-12-14
+steady-state timeouts (the 10 outside the restart window). Minutes after each engine restart are left
+out of both days, using a proposed 30-minute window, so the restart cohort does not decide the
+comparison.
 
 ### Day 2 Operations
 
@@ -466,7 +482,7 @@ per round of K calls divided by 3,000. Warm is warm_fresh (same neighbourhoods, 
 | 6 | 1,430 ms | 1,840 ms | 1,868 ms | 0 | 27,983 (9.3) | 158 ms | |
 
 No timeout, even projected to gp3, so fixture 1 does not reproduce production and A7 is false for
-it. A cold call reads about 5,000 pages, not the 90,000 that Gap 1 infers a timeout needs. The
+it. A cold call reads about 5,000 pages, below the 16,000 to 37,000 that fixture 2 reads. The
 fixture is too easy for the walk: every collection shares the same centroids and the group is 40% of
 the leaf, so rows passing the filter turn up within a few hundred visits. Recall@10 against brute
 force is 0.897 for queries inside the group and 0.976 outside; one query scores 0.0 on all 42 calls
@@ -523,7 +539,7 @@ read against.
 Every one of the 20 cold blocks had timeouts. All 112 are the production signature: route
 `hnsw@600`, `probed_rows=20001`, `completed=false`, PostgreSQL 57014, answered as a bare 500 (the
 bench jar predates the search-503 engine half). Reads per block equal 3,000 IOPS times the block's
-91 to 98 s, so the uncapped projection held. A7 holds for fixture 2 capped, and A1 is supported:
+91 to 98 s, so the uncapped projection held. A7 holds for fixture 2 capped, and A1 is verified for it:
 the timeouts are cold random reads of the shared walk, at production storage speed, under bursts of
 4 to 6. Harness: `capped_pg.py` and `--read-iops` on the local spike branch. Harness: `scripts/bench/rdr270/` on the local spike
 branch (not pushed: its size files carry production collection names).
