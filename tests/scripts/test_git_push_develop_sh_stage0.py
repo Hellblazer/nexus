@@ -23,6 +23,8 @@ from pathlib import Path
 
 import pytest
 
+from tests._tmp_root import child_env_with_tmpdir
+
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
@@ -76,11 +78,13 @@ def _arm_remote(work: Path) -> None:
     _git("push", "-q", "origin", "develop", cwd=work)
 
 
-def _run(kit: Path, work: Path, fake: tuple[Path, Path], *argv: str, env: dict | None = None) -> subprocess.CompletedProcess:
+def _run(kit: Path, work: Path, fake: tuple[Path, Path], *argv: str, env: dict | None = None, tmpdir: Path | None = None) -> subprocess.CompletedProcess:
     nx_dir, log = fake
     merged = {"NX_PUSH_CHECK_PYTHON": sys.executable, "NX_PUSH_SKIP_SCOPE_AUDIT": "stage 0 test, scope not under test", **(env or {})}
-    return subprocess.run([str(kit / "scripts" / "git-push-develop.sh"), *argv], cwd=work, env=_rec._env(work, nx_dir, log, merged),
-                          capture_output=True, text=True, timeout=120)
+    child_env = _rec._env(work, nx_dir, log, merged)
+    if tmpdir is not None:  # the push script runs the real stage 0 and gate: its TMPDIR goes through the one helper
+        child_env = child_env_with_tmpdir(child_env, tmpdir)
+    return subprocess.run([str(kit / "scripts" / "git-push-develop.sh"), *argv], cwd=work, env=child_env, capture_output=True, text=True, timeout=120)
 
 
 @pytest.fixture()
@@ -239,7 +243,7 @@ def test_stage_0_leaves_no_worktree_or_temp_directory_behind(stubbed, tmp_path: 
     tmp.mkdir()
     sha = _commit(work, "a")
     before = _git("worktree", "list", "--porcelain", cwd=work)
-    proc = _run(kit, work, fake, sha, env={"TMPDIR": str(tmp)})
+    proc = _run(kit, work, fake, sha, tmpdir=tmp)
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert _git("worktree", "list", "--porcelain", cwd=work) == before
     assert [p.name for p in tmp.iterdir() if p.name.startswith("push-check-gate")] == []
@@ -258,7 +262,7 @@ def test_one_push_runs_a_light_leg_once_not_in_stage_0_and_again_in_the_gate(arm
     nx_dir, log = fake_nx
     tmp = tmp_path / "e2e-tmp"
     tmp.mkdir()
-    proc = _run(kit, work, fake_nx, sha, env={"TMPDIR": str(tmp), "PATH": _chk._path_with_uvx(work, nx_dir)})
+    proc = _run(kit, work, fake_nx, sha, env={"PATH": _chk._path_with_uvx(work, nx_dir)}, tmpdir=tmp)
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert proc.stderr.count("PUSH_STAGE0_REPORT ") == 1 and "PUSH_STAGE0_REPORT_END" in proc.stderr
     passed = [ln for ln in proc.stderr.splitlines() if ln.startswith("PUSH_CHECKS_PASSED")]

@@ -15,6 +15,7 @@ from pathlib import Path
 import pytest
 
 import stage0_handover as ho
+from tests._module_seam import setattr_in
 
 pytestmark = pytest.mark.skipif(not hasattr(os, "geteuid"), reason="owner and mode checks are POSIX")
 
@@ -103,7 +104,7 @@ def test_a_directory_or_file_owned_by_someone_else_is_refused(tmp_path: Path, mo
     path = tmp_path / "d" / "t.json"
     _write(path)
     assert ho.green(path, "T1", "B1", "P1")
-    monkeypatch.setattr(os, "geteuid", lambda: os.getuid() + 1)
+    setattr_in(monkeypatch, ho, "os.geteuid", lambda: os.getuid() + 1)
     assert ho.green(path, "T1", "B1", "P1") == {}, "the owner is not the effective user"
     ho.write(path.parent / "new.json", "T1", "B1", "P1", LEGS, clean=True, head_is_tip=True)
     assert not (path.parent / "new.json").exists()
@@ -116,7 +117,7 @@ def test_the_temp_file_is_created_exclusively_without_following_a_planted_link(t
     _write(path)
     victim = tmp_path / "victim.txt"
     victim.write_text("keep me")
-    monkeypatch.setattr(ho.secrets, "token_hex", lambda _n=8: "aaaa")
+    setattr_in(monkeypatch, ho, "secrets.token_hex", lambda _n=8: "aaaa")
     (path.parent / ".t.json.aaaa.tmp").symlink_to(victim)
     ho.write(path, "T2", "B1", "P1", LEGS, clean=True, head_is_tip=True)
     assert victim.read_text() == "keep me", "O_EXCL | O_NOFOLLOW: the planted link is not written through"
@@ -131,7 +132,7 @@ def test_temp_names_are_random(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
         seen.append(Path(src).name)
         real(src, dst)
 
-    monkeypatch.setattr(os, "replace", spy)
+    setattr_in(monkeypatch, ho, "os.replace", spy)
     for _ in range(3):
         _write(tmp_path / "d" / "t.json")
     assert len(set(seen)) == 3 and all(n.startswith(".t.json.") and n.endswith(".tmp") for n in seen)

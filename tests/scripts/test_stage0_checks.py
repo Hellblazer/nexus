@@ -587,20 +587,82 @@ def test_a_green_checkout_leg_is_not_reused_when_the_tip_is_no_longer_head(clone
 # ── signals and crashes ──────────────────────────────────────────────────────
 
 @pytest.mark.parametrize("sig", [signal.SIGINT, signal.SIGTERM])
-def test_an_interrupt_kills_the_children_exits_and_gives_the_handlers_back(clone, capsys, monkeypatch: pytest.MonkeyPatch, sig: signal.Signals) -> None:
+def test_while_a_run_is_live_the_signal_handler_is_stage_0s_and_it_kills_the_children_then_exits(clone, capsys, monkeypatch: pytest.MonkeyPatch,
+                                                                                               sig: signal.Signals) -> None:
+    """Deterministic: no signal is sent. The leg reads the handler installed for *sig* while main waits, and the test calls it from the main
+    thread; the handler must kill the children, then exit with stage 0's error code. The old handlers are back once main returns."""
     killed: list[int] = []
     monkeypatch.setattr(gate, "kill_children", lambda: killed.append(1))
     before = (signal.getsignal(signal.SIGINT), signal.getsignal(signal.SIGTERM))
+    seen: list[object] = []
+
+    def look(_ctx: s0.Ctx) -> s0.LegResult:
+        seen.append(signal.getsignal(sig))
+        return s0.LegResult(True)
+
+    _main(clone, [s0.Leg("look", s0.CHEAP, look)], capsys=capsys)
+    (handler,) = seen
+    assert callable(handler) and handler not in before, "stage 0's own handler is installed while the legs run"
+    assert (signal.getsignal(signal.SIGINT), signal.getsignal(signal.SIGTERM)) == before, "and the old ones are back after main returns"
+    assert killed == []
+    with pytest.raises(SystemExit) as stop:
+        handler(sig, None)
+    assert stop.value.code == s0.EXIT_ERROR and killed == [1]
+
+
+@pytest.mark.parametrize("sig", [signal.SIGINT, signal.SIGTERM])
+def test_a_signal_that_lands_on_a_leg_thread_still_stops_the_run_before_the_leg_ends(clone, capsys, monkeypatch: pytest.MonkeyPatch,
+                                                                                    sig: signal.Signals) -> None:
+    """A real Ctrl-C can be delivered to any thread, and a main thread blocked in an untimed wait is not woken by a signal another thread
+    took: the handler would run only when the leg ended (up to half an hour). The run waits in short slices, so the main thread runs the
+    handler within one slice. Not a timing test: the leg waits for the handler's kill_children, which only the handler calls."""
+    handler_ran = threading.Event()
+
+    def kill() -> None:
+        handler_ran.set()
+
+    monkeypatch.setattr(gate, "kill_children", kill)
+    before = (signal.getsignal(signal.SIGINT), signal.getsignal(signal.SIGTERM))
+    left_before_the_handler: list[bool] = []
 
     def interrupted(_ctx: s0.Ctx) -> s0.LegResult:
-        signal.raise_signal(sig)
-        threading.Event().wait(5)
+        signal.raise_signal(sig)               # taken by this worker thread, not main
+        left_before_the_handler.append(not handler_ran.wait(60))
         return s0.LegResult(True)
 
     with pytest.raises(SystemExit) as stop:
         _main(clone, [s0.Leg("slow", s0.CHEAP, interrupted)], capsys=capsys)
-    assert stop.value.code == s0.EXIT_ERROR and killed == [1]
+    assert stop.value.code == s0.EXIT_ERROR
+    assert left_before_the_handler == [False], "main ran the handler while the leg was still running"
     assert (signal.getsignal(signal.SIGINT), signal.getsignal(signal.SIGTERM)) == before
+
+
+def test_a_signal_that_lands_inside_the_pools_own_code_is_recorded_and_acted_on_at_a_safe_point(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A SystemExit raised from a handler while the main thread is in ThreadPoolExecutor's submit or join can leave a lock half-taken
+    ("release unlocked lock", seen at about one run in twenty under load). There the handler kills the children and only records the
+    signal; run_legs raises at a point where it holds nothing."""
+    killed: list[int] = []
+    monkeypatch.setattr(gate, "kill_children", lambda: killed.append(1))
+    monkeypatch.setattr(s0, "_DEFER", [True])
+    monkeypatch.setattr(s0, "_PENDING", [])
+    s0._stop(signal.SIGINT, None)
+    assert killed == [1] and s0._PENDING == [signal.SIGINT], "recorded, children killed, nothing raised"
+    log: list[str] = []
+    with pytest.raises(SystemExit) as stop:
+        _run([_fake("a", s0.CHEAP, True, log)], _ctx(tmp_path))
+    assert stop.value.code == s0.EXIT_ERROR and log == [], "no leg starts once a signal is recorded"
+
+
+def test_a_signal_recorded_while_the_last_leg_ends_still_ends_the_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(s0, "_PENDING", [])
+
+    def last(_ctx: s0.Ctx) -> s0.LegResult:
+        s0._PENDING.append(signal.SIGINT)      # what the handler leaves when it fires inside the pool's code
+        return s0.LegResult(True)
+
+    with pytest.raises(SystemExit) as stop:
+        _run([s0.Leg("last", s0.CHEAP, last)], _ctx(tmp_path))
+    assert stop.value.code == s0.EXIT_ERROR
 
 
 def test_the_handlers_come_back_after_a_normal_run_too(clone, capsys) -> None:

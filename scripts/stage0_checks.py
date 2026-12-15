@@ -72,6 +72,8 @@ CHEAP, MEDIUM, HEAVY = 0, 1, 2
 #: the release pytest lines) take minutes, and the one Maven run may need a cold build. A leg past its bound is stopped alone and is a red.
 TIMEOUT_S = {CHEAP: 300, MEDIUM: 900, HEAVY: 1800}
 MAX_DETAIL_LINES = 20
+#: How long the main thread waits for the legs before it looks at pending signals again (see run_legs).
+SIGNAL_SLICE_S = 0.05
 #: A leg that reports (green, with a finding the push gate lists) is shown in full by that leg's own command; the block keeps its first lines.
 MAX_REPORTED_LINES = 6
 MAX_DETAIL_CHARS = 300
@@ -452,6 +454,27 @@ def run_leg(leg: Leg, ctx: Ctx) -> LegResult:
     return result
 
 
+#: Set while the main thread is inside the pool's own code, where an exception raised by a signal handler is unsafe; the handler then only
+#: records the signal in _PENDING and run_legs raises at its next safe point. A one-element list so the handler reads it without a lock.
+_DEFER = [False]
+_PENDING: list[int] = []
+
+
+def _stop(signum: int, _frame: object) -> None:
+    """The SIGINT and SIGTERM handler (it runs in the main thread): kill what the legs started, then exit, or, while the main thread is in
+    the pool's code, leave the exit to run_legs (``_check_interrupt``), which does it at a point where no lock is held."""
+    gate.kill_children()
+    if _DEFER[0]:
+        _PENDING.append(signum)
+        return
+    raise SystemExit(EXIT_ERROR)
+
+
+def _check_interrupt() -> None:
+    if _PENDING:
+        raise SystemExit(EXIT_ERROR)
+
+
 def run_legs(legs: list[Leg], ctx: Ctx, *, reuse: dict[str, dict] | None = None, out=sys.stderr) -> dict[str, LegResult]:
     """Run every leg, cheap first: each cost level starts when the one before it is done, and the legs of a level run together.
     A leg named in *reuse* (a hand-over entry green for this tree) is not run. Results come back in cost order, then given order."""
@@ -459,17 +482,42 @@ def run_legs(legs: list[Leg], ctx: Ctx, *, reuse: dict[str, dict] | None = None,
     lock = threading.Lock()
     results: dict[str, LegResult] = {}
 
-    def one(leg: Leg) -> LegResult:
-        result = run_leg(leg, ctx)
-        with lock:
-            print(f"PUSH_STAGE0_LEG {leg.name} {'green' if result.ok else 'RED'} ({result.seconds:.1f}s)", file=out, flush=True)
-        return result
-
     for cost in sorted({leg.cost for leg in legs}):
         level = [leg for leg in legs if leg.cost == cost]
         todo = [leg for leg in level if leg.name not in reuse]
-        with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, len(todo))) as pool:
-            ran = dict(zip((leg.name for leg in todo), pool.map(one, todo)))
+        # The legs' threads record that they are done in `finished`, and the main thread waits by sleeping in short slices (a list append
+        # takes no lock and time.sleep holds none). Both are about the signal handler, which runs in the main thread (see _stop):
+        # (1) a Ctrl-C can be delivered to a leg's thread, and a main thread blocked in an untimed lock wait is not woken by a signal
+        # another thread took, so the handler, which kills the children, would run only when the leg ended, up to half an hour later;
+        # (2) a SystemExit raised from inside the pool's own code (submit, start, join: they take locks) can leave one half-taken ("release
+        # unlocked lock", or a join that never ends), so there the handler only records the signal and this loop raises at its own safe point.
+        finished: list[str] = []
+
+        def one(leg: Leg, finished: list[str] = finished) -> LegResult:
+            try:
+                result = run_leg(leg, ctx)
+                with lock:
+                    print(f"PUSH_STAGE0_LEG {leg.name} {'green' if result.ok else 'RED'} ({result.seconds:.1f}s)", file=out, flush=True)
+                return result
+            finally:
+                finished.append(leg.name)
+
+        _check_interrupt()
+        pool = concurrent.futures.ThreadPoolExecutor(max_workers=max(1, len(todo)))
+        _DEFER[0] = True
+        try:
+            futures = {leg.name: pool.submit(one, leg) for leg in todo}
+            while len(finished) < len(todo):
+                _DEFER[0] = False
+                time.sleep(SIGNAL_SLICE_S)       # a handler that fires here raises at once: nothing is held
+                _DEFER[0] = True
+                _check_interrupt()
+            _check_interrupt()
+            ran = {name: future.result() for name, future in futures.items()}
+        finally:
+            _DEFER[0] = True                     # the join below runs with signals deferred; the children are already killed
+            pool.shutdown(wait=True)
+            _DEFER[0] = False
         for leg in level:
             if leg.name in reuse:
                 entry = reuse[leg.name]
@@ -477,6 +525,7 @@ def run_legs(legs: list[Leg], ctx: Ctx, *, reuse: dict[str, dict] | None = None,
                                               note="reused", reproduce=leg.reproduce)
             else:
                 results[leg.name] = ran[leg.name]
+    _check_interrupt()
     return results
 
 
@@ -575,18 +624,18 @@ def main(argv: list[str] | None = None, *, legs_factory: Callable[[Ctx], tuple[l
     parser.add_argument("--python", default=sys.executable, help="the interpreter the legs run under")
     args = parser.parse_args(argv)
 
-    def _stop(_signum: int, _frame: object) -> None:
-        gate.kill_children()
-        raise SystemExit(EXIT_ERROR)
-
     # Ctrl-C and a TERM both end the run the same way: the legs' children (each in its own session, so the terminal's INT never reaches
     # them) are killed first, then stage 0 exits. The previous handlers come back when main returns, so a caller keeps its own.
+    _PENDING.clear()
+    _DEFER[0] = False
     previous = {sig: signal.signal(sig, _stop) for sig in (signal.SIGINT, signal.SIGTERM)}
     try:
         return _run_main(args, legs_factory)
     finally:
         for sig, handler in previous.items():
             signal.signal(sig, handler)
+        _DEFER[0] = False
+        _PENDING.clear()
 
 
 def _run_main(args: argparse.Namespace, legs_factory: Callable[[Ctx], tuple[list[Leg], dict[str, str]]] | None) -> int:
