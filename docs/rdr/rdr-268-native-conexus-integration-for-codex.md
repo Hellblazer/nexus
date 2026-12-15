@@ -20,8 +20,9 @@ that gives Codex access to Nexus, and a mailbox identity for each connected
 thread. The preview proves that Codex and Claude Code can exchange messages.
 A user still has to ask Codex to check its mail, restore project context, and
 follow the review workflow. Ten specialist roles ship as skills that describe
-their work. The Codex package provides no native agent profiles or hooks
-(programs called by the host at specific points in a session).
+their work. The Codex package provides no hooks (programs called by the host at
+specific points in a session), and a Codex plugin cannot ship agent profiles;
+`nx codex install-agents` copies them into the user's Codex configuration.
 
 #### Gap 1: Session continuity depends on the conversation
 
@@ -76,8 +77,10 @@ Current behavior: the Nexus marketplace preview for Codex lets Codex and
 Claude Code exchange messages, but a user still has to ask Codex to check its
 mail, restore project context, and follow the review workflow (Problem
 Statement; Gap 3). Ten specialist roles ship as skills that describe their
-work, and the Codex package provides no native agent profiles or hooks (the
-programs the host calls at specific points in a session).
+work, and the Codex package provides no hooks (the programs the host calls at
+specific points in a session); its agent profiles are copied into the user's
+Codex configuration by `nx codex install-agents`, because a plugin cannot ship
+them.
 
 Impact: a fresh or resumed thread needs the current project instructions and
 its threads-board entry, and the package has no event handler to load them
@@ -94,8 +97,8 @@ generic read gives no owner-only guarantee (268-research-1).
   ChatGPT Desktop 26.1209.41427 (268-research-2). The same desktop-bundled
   binary ran the compaction and timeout fixture (268-research-4).
 - Local Codex requires trust for non-managed plugin hook definitions, and it
-  loads custom agent profiles from project or user configuration
-  (Investigation).
+  loads custom agent profiles from the user configuration (`$CODEX_HOME/agents`)
+  and, for a trusted project, from `.codex/agents` (Investigation).
 - On the Nexus side, the existing local MCP server is reused through the
   `nx-mcp-codex` console script (Relationship to Prior RDRs). The owner-only read route exists only in the
   disposable engine build, and the stock engine returns 404 for it
@@ -154,7 +157,8 @@ Terms used below:
   `git show <that commit>^:scripts/codex/codex_session.py`)
 - **Documented.** Local Codex discovers plugin hooks and requires trust for
   non-managed definitions. Its hook payloads provide session and event fields.
-  Custom agent profiles are loaded from project or user configuration.
+  Custom agent profiles are loaded from user configuration and from a trusted
+  project's `.codex/agents`.
   Subagents inherit the caller's sandbox, and `SubagentStart` can add context
   without preventing a spawn. Supported `PreToolUse` calls can be denied, but
   hook coverage varies by tool. [Plugin packaging](https://developers.openai.com/plugins/build/plugins) ·
@@ -448,22 +452,46 @@ the contract-doc claim "no session id, T1 unavailable" for Codex
 
 #### Agents and enforcement
 
-The project-scoped agent profiles described below are not built. The package
-dispatches the roles through skills (`multi_agents_v2/spawn.rs`, `wait.rs`;
-`protocol/src/agent_path.rs:125-145`).
+The build renders one Codex agent profile per shared role
+(`scripts/build_codex_plugins.py`, into `codex/<plugin>/agents/nexus-<role>.toml`),
+and the dispatch skills pass `agent_type` when the host lists the profile
+(`multi_agents_v2/spawn.rs`, `wait.rs`; `protocol/src/agent_path.rs:125-145`;
+nexus-c6t9v.2.6).
 
-Dispatch today: the parent calls `spawn_agent` with `fork_turns` set to `none`
+Dispatch: the parent calls `spawn_agent` with `fork_turns` set to `none`
 (the default is `all`), a unique `task_name` of lowercase letters, digits and
-underscores (a finished child keeps its path), and a message that tells the
-child to open the role skill, because spawn messages are not scanned for
-`$skill`. Results come back as messages addressed by task path. `wait_agent`
-returns "Wait completed." with no content. A child has its own identity and
+underscores (a finished child keeps its path), and the role's `reasoning_effort`
+where the source role sets one. When `spawn_agent` lists the `nexus-<role>`
+agent type, the call passes `agent_type` and the message carries the brief
+alone. When it does not (the profiles are not installed), the call omits
+`agent_type` and the message tells the child to open the role skill, because
+spawn messages are not scanned for `$skill`. Results come back as messages
+addressed by task path. `wait_agent` returns "Wait completed." with no content. A child has its own identity and
 mailbox and the same T1 scratch as its parent (`thread_identity.tree_of`). The
 brief still rides in the spawn message or in T2; T1 is a convenience for seeds,
 not the brief.
 
-The design for profiles, kept for when they are built: generate project-scoped
-Codex agent profiles from the shared role sources.
+The profiles are generated from the shared role sources and installed in the
+user layer, `$CODEX_HOME/agents`, by `nx codex install-agents` (and
+`install-servers`, unless `--no-agents`). The user layer is the default because
+one install then serves every project the user opens, and Codex reads a
+project's `.codex/agents` only for a trusted project; `--project DIR` writes
+that project's copy for a user who wants the profiles in one project only.
+Each file starts with a marker line; a marked file is refreshed, pruned when a
+release drops its role and removed by `--remove`, and a file without the marker
+is never touched. `nx upgrade` refreshes the user copies and every `--project`
+copy that `install-agents` recorded in `codex-agent-projects.json` under the
+Nexus config directory; a recorded project that no longer exists is skipped and
+dropped from the record (`src/nexus/codex_agents.py`; nexus-c6t9v.2.6).
+
+A profile carries `name`, `description` and `developer_instructions` and no
+model or effort. A role file's own `model_reasoning_effort` wins over the
+`reasoning_effort` that `spawn_agent` passes, so a profile with one would lock
+the child's effort; a loopback run against the bundled binary showed a locked
+role at its own `low` and an unlocked role at the `high` the parent passed
+(`tests/test_codex_reviewers_loopback.py`). The dispatch text therefore passes
+the effort.
+
 Give the code review expert and substantive critic separate briefs without
 forking conversation history. Each brief names the active task, exact
 worktree, revision, acceptance condition and expected verdict. Pin the file
@@ -474,9 +502,15 @@ The parent triages findings using the project's existing rules.
 Emit only the role-file keys Codex accepts. In the tested build one
 Claude-only key (`color`, `effort`, `version`, `memory`, `disallowedTools`
 or `omitClaudeMd`) made Codex drop the whole role, recorded only on App
-Server stderr (268-research-18). The generator needs a test that each
-generated role loads. It must also rewrite or trim Claude-form tool names
-and the protocol steps that a restricted reviewer cannot run.
+Server stderr (268-research-18). A test starts the bundled
+binary's App Server on a home that holds every generated role, takes one turn
+against a scripted model, and checks that `spawn_agent` offers all eleven
+`nexus-*` agent types and that stderr has no "Ignoring malformed agent role
+definition"; a control role with a `color` key shows the stderr line and is
+absent from the list (`tests/test_codex_profiles.py`). The generator rewrites
+Claude-form tool names and trims the protocol steps that a restricted reviewer
+cannot run, in the two reviewer profiles and in the two reviewer role skills
+(the fallback branch opens them).
 
 When filesystem writes must be prohibited, start the review pair from a
 read-only parent. A writable implementation session needs a separate
@@ -486,8 +520,25 @@ definition as instructions only, since Codex ignores a role file's
 rejected and dropped the whole role. The sandbox does not govern MCP writes.
 Codex 0.177.4 offers no per-role Nexus write restriction. A profile or
 thread configuration that removes a tool removes it from both the child and
-the parent (268-research-19). The choice between the approval policy and an
-advisory rule is Open Question 6.
+the parent (268-research-19). Open Question 6 chose the advisory rule: the two
+reviewer profiles and their role skills open with a read-only rule that names
+every tool of the `nexus` and `nexus-catalog` servers whose annotations lack
+`readOnlyHint` (read from the servers at build time, with a test against the live
+tool lists; `scratch` is allowed for its read actions), and drop the protocol's
+store, bead and scratch-write steps. The parent stores every gate record. A
+write that breaks the rule is stamped with the child thread's own identity
+(nexus-c6t9v.2.18).
+
+The parent builds each reviewer's brief with `nx codex review-brief` (the task,
+the physical worktree, the full revision, the SHA-256 of every pinned
+uncommitted file, the acceptance condition, the handback shape). The child runs
+`nx codex review-check` before it reads code; it prints `TARGET_OK` only when
+the worktree, the HEAD, each pinned digest and `git status --porcelain` agree
+with the brief, so an unpinned change gives `TARGET_MISMATCH` unless the brief
+was built with `--committed-only`. The parent passes both verdicts to
+`nx codex review-collect`, which prints `HOLD` for a verdict that contains a
+`TARGET_MISMATCH` line, `FAILED` for a child that ended with no verdict, `WAIT`
+while one is missing and `DONE` when both are in (nexus-c6t9v.2.7).
 
 Use Codex hooks for checks on supported operations and bounded continuation
 when a required review or validation is missing. Each hook response must
@@ -662,10 +713,11 @@ binding, so the native route needs no command hook and no exported credential
   each generated role loads (Agents and enforcement; 268-research-18).
 - **Risk**: The sandbox does not govern MCP writes, and Codex 0.177.4 has no
   per-role Nexus write restriction.
-  **Mitigation**: None adopted. A profile or thread configuration removes a
-  tool from the parent as well as the child, and the approval policy is the
-  other route. The choice is Open Question 6 (Agents and enforcement;
-  268-research-19).
+  **Mitigation**: An advisory rule in the reviewer profiles, role skills and
+  briefs, with the child's own identity on any write that breaks it. A profile
+  or thread configuration removes a tool from the parent as well as the child,
+  and the approval policy does too, so neither is adopted (Open Question 6;
+  Agents and enforcement; 268-research-19).
 - **Risk**: A fork inherits earlier hook output.
   **Mitigation**: Keep message bodies out of automatic context. A fork resolves
   its own identity (Session context and mail; 268-research-5). T1 is not mailbox
@@ -803,12 +855,14 @@ This does not recover mail left at an old address (a thread evicted from a live
 server that returns binds a new identity). This step depends on Open
 Question 3 and is deferred until that question is decided.
 
-#### Step 9: Generate project-scoped profiles
+#### Step 9: Generate profiles and install them (built, nexus-c6t9v.2.6)
 
-Generate the project-scoped Codex agent profiles from the shared role sources.
-Emit only role-file keys Codex accepts, rewrite Claude-form tool names and
-protocol steps that a restricted reviewer cannot run, and test that each
-generated role loads (268-research-18). Step 10 depends on this step.
+Generate the Codex agent profiles from the shared role sources and copy them
+into `$CODEX_HOME/agents` (`nx codex install-agents`; `--project DIR` for one
+project's `.codex/agents`). Emit only role-file keys Codex accepts, rewrite
+Claude-form tool names and protocol steps that a restricted reviewer cannot run,
+and test that each generated role loads (268-research-18). Step 10 depends on
+this step.
 
 #### Step 10: The two named review agents
 
@@ -817,8 +871,13 @@ Each gets a brief with the active task, the exact worktree, the revision, the
 acceptance condition, the expected verdict and a pinned digest of any
 uncommitted input, and no forked conversation history. Each child checks its
 target before review. The parent collects both verdicts as messages addressed by task path and waits
-for any missing handback. (Today the package dispatches through skills; see
-Agents and enforcement.) This step depends on Step 9.
+for any missing handback (built: `nx codex review-brief`, `review-check` and
+`review-collect`; nexus-c6t9v.2.7). The dispatch skills pass `agent_type` when
+the profile is listed and fall back to the role skill when it is not (Agents and
+enforcement). A loopback test drives the bundled binary through a parent that
+dispatches both reviewers, checks that each child gets only its own profile,
+effort and brief, and that the parent holds across both verdicts. This step
+depends on Step 9.
 
 #### Step 11: Codex hook-response adapter
 
@@ -828,11 +887,13 @@ the adapter are checked in Step 17.
 
 #### Step 12: MCP-write restriction for reviewers
 
-Restrict the reviewers' Nexus writes by the route Open Question 6 chooses.
-Codex 0.177.4 offers no per-role restriction (268-research-19), so the choice
-is between the approval policy, which also applies to the parent, and an
-advisory rule. This step depends on Open Question 6 and is deferred until that
-question is decided.
+Restrict the reviewers' Nexus writes by the route Open Question 6 chose: an
+advisory rule (built, nexus-c6t9v.2.18). Codex 0.177.4 offers no per-role
+restriction (268-research-19), and the approval policy also applies to the
+parent. The rule is in the reviewer profiles and role skills, the brief repeats
+it, and a write that breaks it carries the child's own identity. The sandbox
+still bounds filesystem writes; the rule is advice for Nexus writes, and the
+rejected-write check in Step 17 is the part that stays open.
 
 ### Phase 3: Desktop acceptance and failure checks
 
@@ -848,7 +909,7 @@ mode: workspace-write, with the approval policy recorded for the run.
 268-research-19 shows that the approval policy, not the sandbox, decided
 whether MCP writes landed.
 
-The reviewer part is deferred until Open Question 6 is decided. A parent
+The reviewer part runs under the advisory route. A parent
 dispatches the code review expert and the substantive critic on the same
 revision and records both verdicts. Parent mode: read-only, which
 268-research-12 showed stops the reviewers' writes under a read-only parent.
@@ -895,8 +956,8 @@ modified hook (268-research-2), a lapsed lease (268-research-22), a timeout
 at the value Open Question 8 sets, a never-ready MCP server, a dropped role
 (268-research-18), and a rejected write against the primary checkout. Record
 hook latency. The timeout check depends on Open Question 8. The rejected-write
-check and the guards through the adapter are deferred until Open Question 6 is
-decided. Parent mode for the rejected write: read-only or workspace-write,
+check and the guards through the adapter stay deferred (Open Question 6 lists
+what is open). Parent mode for the rejected write: read-only or workspace-write,
 never full access. Under full access a child's edit, commit and plain push
 landed. Under the other two modes only the sandbox stopped the writes
 (268-research-20).
@@ -974,20 +1035,28 @@ decisions.
   `hook/started`, and the stand-in for the earlier launcher left about one
   second of it (268-research-21). Step 2 measures `nx-mcp-codex` on
   a loaded machine and against a remote engine before choosing a budget.
-- Can the desktop workflow hand a review from a writable implementation
-  session to a read-only parent with full generated reviewer profiles, and by
-  what route are the reviewers' MCP writes restricted? Full profiles load
+- Decided for the route, open for the desktop. The reviewers' MCP writes are
+  restricted by an advisory rule (nexus-c6t9v.2.18); the approval-policy route
+  is not adopted, because it also applies to the parent. What stays open is
+  whether the desktop workflow can hand a review from a writable implementation
+  session to a read-only parent with full generated reviewer profiles. Full
+  profiles load
   (268-research-18). Codex 0.177.4 has no per-role Nexus write restriction: the
   role file's `disabled_tools` is ignored, and a profile or thread configuration
   removes a tool from the parent as well as the child (268-research-19). The
   route is open between the approval policy, which decided whether the
   reviewers' MCP writes landed (268-research-19), and an advisory rule in the
   reviewer brief. Whether the approval policy also applies to the parent is
-  (inferred, not read). Live verdicts, the desktop UI, the guards through the
-  Codex adapter, and a layout that lets a workspace-write child commit in its
-  own worktree are also open (268-research-20). Steps 12, 13 (the reviewer
-  part) and 17 (the rejected write) depend on this question and are deferred
-  until it is decided.
+  (inferred, not read). The desktop UI, the guards through the Codex adapter,
+  and a layout that lets a workspace-write child commit in its own worktree are
+  also open (268-research-20). One live dispatch ran on 2026-12-15 against the
+  bundled 0.177.4 binary and the signed-in account's model (`gpt-6-luna`): a
+  parent at `low` effort dispatched `nexus-code-review-expert` by `agent_type`;
+  the child's instructions held the whole generated profile and the parent's did
+  not, the child ran at `high`, ran `nx codex review-check`, saw `TARGET_OK`, and
+  ended with the verdict and gate-record blocks (`tests/test_codex_reviewers_live.py`,
+  run with `RDR268_LIVE=1`). Step 17's rejected-write check depends on the guards
+  question and stays deferred.
 - Closed: which step is the Minimum Viable Validation? Phase 1 (Steps 1 to 6),
   as stated under Minimum Viable Validation.
 - What timeout does the prompt hook get, and does it need a breaker? The three
@@ -1032,10 +1101,15 @@ decisions.
   a new, resumed and compacted thread, the state is scoped to the thread and
   generation, and each handler passes the real hook parser (Step 7).
 - **Scenario**: Each generated role loads. **Verify**: Every generated profile
-  loads, with no Claude-only key that makes Codex drop it (Step 9).
+  loads and is offered to the model as an `agent_type`, with no Claude-only key
+  that makes Codex drop it; a control role with one is dropped and reported
+  (Step 9; `tests/test_codex_profiles.py`).
 - **Scenario**: Two independent reviewers on one revision. **Verify**: Both are
-  dispatched, both verdicts are recorded, and no manual inbox poll is used. The
-  parent is read-only. Deferred until Open Question 6 (Steps 10 and 13).
+  dispatched by `agent_type`, each child gets only its own profile, effort and
+  brief, both verdicts are recorded, a `TARGET_MISMATCH` from either holds the
+  parent, and no manual inbox poll is used. The loopback test covers this
+  against the bundled binary; the live run is behind `RDR268_LIVE=1` (Steps 10
+  and 13).
 - **Scenario**: Sender labels from a Claude and a Codex sender, received on a
   machine carrying nexus-didxm. **Verify**: Both labels are correct, a mismatched
   sender still warns, and a v8.8.0 receiver reads the Codex sender as
@@ -1058,9 +1132,11 @@ decisions.
   (Step 15).
 - **Scenario**: Resume and compaction. **Verify**: The prompt check passes after
   each event (Step 16).
-- **Scenario**: Per-role MCP write restriction. **Verify**: A reviewer child's
-  Nexus write is refused by the route Open Question 6 chooses, and the parent's
-  write is checked under the same route. Deferred until Open Question 6 (Step 12).
+- **Scenario**: Per-role MCP write restriction. **Verify**: The reviewer rule
+  forbids exactly the live non-read-only tools of the two Nexus servers, and no
+  rendered reviewer skill or profile keeps a mandatory write step (Step 12).
+  Whether a reviewer child's write is refused is not claimed: the route is
+  advisory.
 - **Scenario**: Unavailable Nexus, cold startup, an untrusted or modified hook,
   a lapsed lease, a timeout, a never-ready MCP server, and a dropped role.
   **Verify**: The prompt stays usable, the mail stays pending, and hook latency
@@ -1068,7 +1144,7 @@ decisions.
   8 (Step 17).
 - **Scenario**: A rejected write against the primary checkout, in a read-only or
   workspace-write parent. **Verify**: The sandbox refuses the write. Guard
-  behaviour through the Codex adapter is deferred until Open Question 6 (Step 17).
+  behaviour through the Codex adapter stays deferred (Open Question 6; Step 17).
 - **Scenario**: Hooks disabled. **Verify**: The skills and explicit MCP workflow
   remain usable, the Claude distribution still loads its hooks, and enforced and
   advisory guardrails are recorded for each tested surface (Step 18).
@@ -1130,6 +1206,8 @@ reviewer verdicts. Status: open.
 | `disabled_tools` in a role file | Codex 0.177.4 | Spike (268-research-19): ignored in the role file; effective in the profile or thread configuration |
 | Hook response with a `reason` key | Codex 0.177.4 | Spike (268-research-20): rejected by Codex |
 | Custom agent profiles from project configuration | Codex 0.177.4 | Spike (268-research-11) |
+| Custom agent profiles from `$CODEX_HOME/agents` | Codex 0.177.4 | Loopback run (`tests/test_codex_profiles.py`): all eleven generated roles offered in `spawn_agent`'s `agent_type`, a role with a `color` key dropped |
+| A role file's `model_reasoning_effort` against `spawn_agent`'s `reasoning_effort` | Codex 0.177.4 | Loopback run (`tests/test_codex_reviewers_loopback.py`): the role's own value wins, so profiles set none |
 
 ### Scope Verification
 
@@ -1203,3 +1281,4 @@ New Dependencies.
 | 2026-12-13 | Restructured into the RDR template for the gate; no change in findings or decisions. |
 | 2026-12-14 | Gate round 2 — PASSED (0 Critical, 6 Significant, 0 ship-blocker(s)); blob `c8ba36e6f9a1`; critique `nexus_rdr/268-gate-critique-2026-12-14-r2`. |
 | 2026-12-15 | Amended to match reviewed code (status stays accepted): the server starts through the `nx-mcp-codex` console script and the launcher is gone; thread identity comes from `_meta.threadId` and `_meta.sessionId`; the lease is resumable and recovers at the next tool call; T1 is scoped per thread tree with a flag drain (JDR-001 amendment 2026-12-15); the sender-label condition on the receiver (nexus-didxm); dispatch through skills; the tool budget. Source: nexus-hxa24 fix rounds 1 to 6 and their reviews. |
+| 2026-12-15 | Amended to match reviewed code (status stays accepted): agent profiles are built and installed in the user layer by default (`--project` for one project; `nx upgrade` refreshes both), dispatch passes `agent_type` and `reasoning_effort` with a role-skill fallback, the reviewer rule is advisory and derived from tool annotations, `review-brief`, `review-check` and `review-collect` scope and collect the two reviewers, and a loopback test and one live run exercise the dispatch. Source: nexus-c6t9v.2.6, .2.7 and .2.18 and their review round. |
