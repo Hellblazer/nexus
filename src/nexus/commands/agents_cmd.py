@@ -182,12 +182,16 @@ def worktree_developer_drift(*, dest: Path = AGENTS_DIR / "worktree-developer.md
 def _write_atomically(dest: Path, text: str) -> None:
     """Write *text* to *dest* through a temp file in the same directory and ``os.replace``, so a reader (a session
     loading its agents) sees the old file or the new one, never half of it. The file keeps its mode. A failure
-    leaves the old file as it was and removes the temp file."""
+    leaves the old file as it was and removes the temp file. A *dest* that is a symlink (a dotfiles checkout
+    linked into ``~/.claude/agents``) is written through: the file it points at is replaced and the link stays."""
+    dest = Path(os.path.realpath(dest))
     fd, tmp_name = tempfile.mkstemp(dir=dest.parent, prefix=f".{dest.name}.", suffix=".tmp")
     tmp = Path(tmp_name)
     try:
         with os.fdopen(fd, "w", encoding="utf-8", newline="") as handle:
             handle.write(text)
+            handle.flush()
+            os.fsync(handle.fileno())
         if dest.exists():
             shutil.copymode(dest, tmp)
         else:
@@ -211,7 +215,7 @@ def refresh_worktree_developer(*, dest: Path | None = None,
     the agent's SOURCE, so every plugin advance left the generated file
     stale until someone read the doctor warning and ran
     ``nx agents install`` by hand (7.49.0: the drift was found by the
-    post-release shakeout, not by the upgrade that caused it). Never
+    post-release shakedown, not by the upgrade that caused it). Never
     raises for a missing plugin or a failed write: both are reported, not thrown.
 
     *unattended* (``nx upgrade --auto``, the rollout's client steps): nobody reads each step, so a file without the

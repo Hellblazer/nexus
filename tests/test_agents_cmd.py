@@ -353,6 +353,35 @@ class TestTheWriteIsAtomicAndItsFailureIsNamed:
         assert dest.read_text(encoding="utf-8") == current
         assert [p.name for p in dest.parent.iterdir()] == [dest.name], "no temp file is left behind"
 
+    @pytest.mark.skipif(sys.platform == "win32", reason="symlinks need privileges on Windows")
+    def test_a_symlinked_agent_is_written_through_and_the_link_stays(self, tmp_path: Path) -> None:
+        """A dotfiles checkout linked into ~/.claude/agents: replacing the link with a file would detach it."""
+        repo = tmp_path / "dotfiles"
+        repo.mkdir()
+        real = repo / "worktree-developer.md"
+        current = compose_worktree_developer(sn_dir=SN_DIR, conexus_dir=CONEXUS_DIR)
+        real.write_text(current + "\nstale\n", encoding="utf-8")
+        agents = tmp_path / "agents"
+        agents.mkdir()
+        link = agents / "worktree-developer.md"
+        link.symlink_to(real)
+        line = refresh_worktree_developer(dest=link, sn_dir=SN_DIR, conexus_dir=CONEXUS_DIR)
+        assert line and "regenerated" in line
+        assert link.is_symlink() and link.resolve() == real.resolve(), "the link was replaced by a file"
+        assert real.read_text(encoding="utf-8") == current
+        assert sorted(p.name for p in repo.iterdir()) == ["worktree-developer.md"], "no temp file in the target directory"
+        assert [p.name for p in agents.iterdir()] == ["worktree-developer.md"]
+
+    def test_the_content_is_synced_before_the_rename(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        order: list[str] = []
+        real_fsync, real_replace = os.fsync, os.replace
+        monkeypatch.setattr(os, "fsync", lambda fd: (order.append("fsync"), real_fsync(fd))[1])
+        monkeypatch.setattr(os, "replace", lambda a, b: (order.append("replace"), real_replace(a, b))[1])
+        dest = tmp_path / "worktree-developer.md"
+        dest.write_text(compose_worktree_developer(sn_dir=SN_DIR, conexus_dir=CONEXUS_DIR) + "\nstale\n", encoding="utf-8")
+        refresh_worktree_developer(dest=dest, sn_dir=SN_DIR, conexus_dir=CONEXUS_DIR)
+        assert order == ["fsync", "replace"]
+
     def test_a_failed_rename_leaves_the_old_file_whole_and_no_temp_file(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
 
         dest = tmp_path / "worktree-developer.md"
