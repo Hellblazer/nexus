@@ -501,8 +501,8 @@ for key in sorted(live):
                          ",".join(t for t in tables if not t.endswith("_fn")) or "-"))
 
 def normalize_row(r):
-    """A census row without its line fields: the line of ``statement_at`` (changelog:line) and ``create_line``."""
-    return tuple(_census_rows.blank_after_colon(c) if i == 2 else "" if i == 3 else c for i, c in enumerate(r))
+    """A census row without its line numbers: the trailing ``:line`` of ``statement_at`` and the whole ``create_line`` (a bare number)."""
+    return tuple(_census_rows.blank_after_colon(c) if i == 2 else _census_rows.blank_number(c) if i == 3 else c for i, c in enumerate(r))
 
 
 HEAD = ("kind", "object", "statement_at", "create_line", "name_column", "form", "parse", "tables_named")

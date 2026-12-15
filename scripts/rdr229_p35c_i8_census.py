@@ -110,8 +110,9 @@ print(f"i8 rows {len(rows)} holds {holds} n/a {len(rows) - holds}")
 if "--write" in sys.argv:
     OUT.write_text(text)
 def normalize_row(r):
-    """A census row without its ``sites`` column (the lines of the writer's sites in the writer census)."""
-    return tuple("" if i == 2 else c for i, c in enumerate(r))
+    """A census row without the numbers of its ``sites`` column (the lines of the writer's sites in the writer census; the commas stay, so the
+    count of sites does)."""
+    return tuple(_census_rows.blank_number_list(c) if i == 2 else c for i, c in enumerate(r))
 
 
 sys.exit(_census_rows.check_exit([(OUT, text, normalize_row)]))

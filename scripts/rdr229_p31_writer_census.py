@@ -315,8 +315,9 @@ rows.extend(tuple(r) + ("move", "") for r in MT.census_rows(MOVES, GUARDED))
 template_violations = MT.violations(MOVES, GUARDED)
 
 def normalize_row(r):
-    """A census row without its line fields: the ``line`` column and the changelog line a function or data-move row names in brackets."""
-    return tuple("" if i == 3 else _census_rows.blank_bracket_line(c) for i, c in enumerate(r))
+    """A census row without its line numbers: the ``line`` column (a bare number) and the changelog line a function or data-move row names in
+    brackets in its ``file_or_function`` column."""
+    return tuple(_census_rows.blank_number(c) if i == 3 else _census_rows.blank_bracket_line(c) if i == 2 else c for i, c in enumerate(r))
 
 
 HEAD = ("family", "table", "file_or_function", "line", "op", "kind", "name_columns_written", "id_columns", "has_check", "note", "registry", "method")

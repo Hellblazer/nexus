@@ -69,6 +69,34 @@ def test_a_changed_header_or_comment_is_different():
     assert census_rows.compare(_HEAD + "a\t1\tx\n", "# a comment\nkind\tline\tlabel\na\t1\tx\n", _strip_line)[0] is False
 
 
+def test_blanking_takes_only_the_digits_of_a_line_number():
+    assert census_rows.blank_after_colon("vectors-069.xml:5376") == "vectors-069.xml:"
+    assert census_rows.blank_after_colon("a:b:12") == "a:b:"
+    assert census_rows.blank_after_colon("a:b") == "a:b" and census_rows.blank_after_colon("a:12x") == "a:12x"
+    assert census_rows.blank_number("123") == "" and census_rows.blank_number("12x") == "12x" and census_rows.blank_number("-") == "-"
+    assert census_rows.blank_number_list("10,20,30") == ",," and census_rows.blank_number_list("10,x") == "10,x"
+    assert census_rows.blank_bracket_line("nexus.f [a.xml:98]") == "nexus.f [a.xml:]"
+    assert census_rows.blank_bracket_line("nexus.f [a.xml:98x]") == "nexus.f [a.xml:98x]"
+
+
+def test_a_cell_that_is_not_a_line_number_is_never_blanked_by_a_line_normaliser():
+    # a line column holding text is a changed row, not a moved one
+    norm = lambda r: (census_rows.blank_number(r[0]), r[1])
+    assert census_rows.compare("k\tv\n12\tx\n", "k\tv\n12\tx\n", norm) == (True, 0)
+    assert census_rows.compare("k\tv\n12\tx\n", "k\tv\nTWELVE\tx\n", norm)[0] is False
+
+
+def test_only_the_primary_files_count_in_the_lines_stale_report(tmp_path, capsys):
+    primary, sidecar = tmp_path / "p.tsv", tmp_path / "s.tsv"
+    primary.write_text(_HEAD + "a\t1\tx\n")
+    sidecar.write_text(_HEAD + "a\t1\tx\nb\t2\ty\n")
+    rc = census_rows.check_exit([(primary, _HEAD + "a\t9\tx\n", _strip_line)],
+                                [(sidecar, _HEAD + "a\t7\tx\nb\t8\ty\n", _strip_line)])
+    assert rc == 0
+    assert capsys.readouterr().out.splitlines() == ["CENSUS_LINES_STALE 1", "CENSUS_SIDECAR_STALE 2"]
+    assert census_rows.check_exit([(primary, _HEAD + "a\t1\tx\n", _strip_line)], [(sidecar, _HEAD + "a\t7\tx\n", _strip_line)]) == 1
+
+
 # ---- rdr229_p31_writer_census.py -----------------------------------------------------------------------------------------------
 
 _TWO_IN_ONE_METHOD = '''package dev.nexus.service.db;
@@ -226,6 +254,9 @@ class Reader {
     void two(DSLContext ctx, String o) {
         ctx.selectOne().from(CHUNKS).where(CHUNKS.COLLECTION.eq(o)).fetch();
     }
+    void keyed(DSLContext ctx, String key) {
+        DSL.jsonbGetAttributeAsText(CHUNKS.METADATA, key);
+    }
 }
 '''
 
@@ -240,23 +271,26 @@ def _p35c_written(root: Path, text: str = _READERS) -> Path:
     return java / "Reader.java"
 
 
-def test_p35c_a_shifted_reader_is_stale_and_exits_zero(tmp_path):
+def test_p35c_a_shifted_reader_is_stale_by_exactly_the_rows_that_moved_and_exits_zero(tmp_path):
     reader = _p35c_written(tmp_path)
     reader.write_text(reader.read_text().replace("    void two(", "\n    void two(", 1))
     proc = _run("rdr229_p35c_java_reader_census.py", tmp_path, "--check")
-    assert proc.returncode == 0 and f"{_STALE} " in proc.stdout, proc.stdout
-    n = [ln for ln in proc.stdout.splitlines() if ln.startswith(_STALE)]
-    assert n and int(n[0].split()[1]) >= 1, proc.stdout
+    # one census row (two's) and the excluded row (keyed's) are below the blank line: the report counts the census row alone, and the sidecars
+    # (two's anchor and keyed's excluded row) on their own line
+    assert proc.returncode == 0, proc.stdout
+    lines = proc.stdout.splitlines()
+    assert f"{_STALE} 1" in lines and "CENSUS_SIDECAR_STALE 2" in lines, proc.stdout
 
 
 def test_p35c_a_reader_added_removed_or_changed_exits_one(tmp_path):
     reader = _p35c_written(tmp_path)
     original = reader.read_text()
-    reader.write_text(original.replace("    void two(", "    void three(DSLContext ctx, String o) {\n        ctx.selectOne().from(CHUNKS).where(CHUNKS.COLLECTION.eq(o)).fetch();\n    }\n    void two(", 1))
+    read = "        ctx.selectOne().from(CHUNKS).where(CHUNKS.COLLECTION.eq(o)).fetch();\n    }\n    void keyed("
+    reader.write_text(original.replace("    void two(", "    void three(DSLContext ctx, String o) {\n" + read.split("    void keyed(")[0] + "    void two(", 1))
     assert _run("rdr229_p35c_java_reader_census.py", tmp_path, "--check").returncode == 1
-    reader.write_text(original.replace('        ctx.selectOne().from(CHUNKS).where(CHUNKS.COLLECTION.eq(o)).fetch();\n    }\n}', "    }\n}", 1))
+    reader.write_text(original.replace(read, "    }\n    void keyed(", 1))
     assert _run("rdr229_p35c_java_reader_census.py", tmp_path, "--check").returncode == 1
-    reader.write_text(original.replace("CHUNKS.COLLECTION.eq(o)).fetch();\n    }\n}", "CHUNKS.COLLECTION.eq(o)).orderBy(CHUNKS.COLLECTION).fetch();\n    }\n}", 1))
+    reader.write_text(original.replace(read, read.replace(".eq(o)).fetch();", ".eq(o)).orderBy(CHUNKS.COLLECTION).fetch();"), 1))
     assert _run("rdr229_p35c_java_reader_census.py", tmp_path, "--check").returncode == 1
 
 
@@ -265,7 +299,8 @@ def test_p35c_the_census_has_two_rows_equal_but_for_their_line_and_dropping_one_
     census = tmp_path / (_RES + "p35c-java-reader-census.tsv")
     rows = [ln.split("\t") for ln in census.read_text().splitlines() if ln.startswith("service/")]
     assert len(rows) == 2 and rows[0][2:] == rows[1][2:] and rows[0][1] != rows[1][1], rows
-    reader.write_text(reader.read_text().replace('        ctx.selectOne().from(CHUNKS).where(CHUNKS.COLLECTION.eq(o)).fetch();\n    }\n}', "    }\n}", 1))
+    read = "        ctx.selectOne().from(CHUNKS).where(CHUNKS.COLLECTION.eq(o)).fetch();\n    }\n    void keyed("
+    reader.write_text(reader.read_text().replace(read, "    }\n    void keyed(", 1))
     assert _run("rdr229_p35c_java_reader_census.py", tmp_path, "--check").returncode == 1
 
 
@@ -275,6 +310,60 @@ def test_p35c_the_anchors_name_each_row_by_its_source_text(tmp_path):
     rows = [ln.split("\t") for ln in anchors.read_text().splitlines() if ln.startswith("service/")]
     assert len(rows) == 2
     assert {r[5] for r in rows} == {"ctx.selectOne().from(CHUNKS).where(CHUNKS.COLLECTION.eq(o)).fetch();"}
+
+
+def _drop_row(path: Path, needle: str) -> None:
+    lines = path.read_text().splitlines(keepends=True)
+    keep = [ln for ln in lines if not (not ln.startswith("#") and needle in ln)]
+    assert len(keep) == len(lines) - 1, f"{needle!r} must match exactly one row of {path.name}"
+    path.write_text("".join(keep))
+
+
+def test_p35c_a_removed_anchors_row_exits_one(tmp_path):
+    _p35c_written(tmp_path)
+    _drop_row(tmp_path / (_RES + "p35c-java-reader-census-anchors.tsv"), "\t7\tchunks\t")
+    assert _run("rdr229_p35c_java_reader_census.py", tmp_path, "--check").returncode == 1
+
+
+def test_p35c_a_removed_excluded_row_exits_one(tmp_path):
+    _p35c_written(tmp_path)
+    _drop_row(tmp_path / (_RES + "p35c-java-reader-census-excluded.tsv"), "jsonbGetAttribute")
+    assert _run("rdr229_p35c_java_reader_census.py", tmp_path, "--check").returncode == 1
+
+
+def test_p35c_a_changed_anchor_text_alone_is_a_sidecar_report_and_exits_zero(tmp_path):
+    _p35c_written(tmp_path)
+    anchors = tmp_path / (_RES + "p35c-java-reader-census-anchors.tsv")
+    text = anchors.read_text()
+    assert text.count("CHUNKS.COLLECTION.eq(o)") == 2
+    anchors.write_text(text.replace("CHUNKS.COLLECTION.eq(o)", "CHUNKS.COLLECTION.eq(old)", 1))
+    proc = _run("rdr229_p35c_java_reader_census.py", tmp_path, "--check")
+    assert proc.returncode == 0, proc.stdout
+    assert "CENSUS_SIDECAR_STALE 1" in proc.stdout.splitlines() and _STALE + " " not in proc.stdout, proc.stdout
+
+
+def test_p35c_a_line_drift_with_a_real_row_change_together_exits_one(tmp_path):
+    reader = _p35c_written(tmp_path)
+    text = reader.read_text().replace("    void two(", "\n    void two(", 1)   # a drift ...
+    text = text.replace("    void keyed(", "    void three(DSLContext ctx, String o) {\n        ctx.selectOne().from(CHUNKS).where(CHUNKS.COLLECTION.eq(o)).fetch();\n    }\n    void keyed(", 1)   # ... and a new reader
+    reader.write_text(text)
+    assert _run("rdr229_p35c_java_reader_census.py", tmp_path, "--check").returncode == 1
+
+
+def test_p35c_an_anchors_file_and_a_census_that_disagree_on_a_key_exit_one(tmp_path):
+    _p35c_written(tmp_path)
+    census = tmp_path / (_RES + "p35c-java-reader-census.tsv")
+    anchors = tmp_path / (_RES + "p35c-java-reader-census-anchors.tsv")
+    # both files, read on their own, are fresh runs once lines are blanked; only the pair's agreement tells them apart
+    lines = census.read_text().splitlines(keepends=True)
+    row = next(i for i, ln in enumerate(lines) if ln.startswith("service/"))
+    cells = lines[row].split("\t")
+    cells[1] = str(int(cells[1]) + 40)
+    lines[row] = "\t".join(cells)
+    census.write_text("".join(lines))
+    proc = _run("rdr229_p35c_java_reader_census.py", tmp_path, "--check")
+    assert proc.returncode == 1 and "CENSUS_ANCHORS_DISAGREE" in proc.stdout, proc.stdout
+    assert anchors.exists()
 
 
 # ---- rdr229_p35b_reader_census.py ----------------------------------------------------------------------------------------------

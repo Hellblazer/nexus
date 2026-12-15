@@ -748,13 +748,14 @@ for k in body:
 
 
 def normalize_census(r):
-    """A census row without its line (column 1)."""
-    return tuple("" if i == 1 else c for i, c in enumerate(r))
+    """A census or excluded row without its line (column 1, a bare number)."""
+    return tuple(_census_rows.blank_number(c) if i == 1 else c for i, c in enumerate(r))
 
 
 def normalize_anchor(r):
-    """An anchor row without its line (column 1) and its text (column 5)."""
-    return tuple("" if i in (1, 5) else c for i, c in enumerate(r))
+    """An anchors row without its line (column 1) and its text (column 5). The whole text column is blanked: the text is the positional field
+    itself (it follows the source), and nothing else lives in that column."""
+    return tuple(_census_rows.blank_number(c) if i == 1 else "" if i == 5 else c for i, c in enumerate(r))
 
 
 if __name__ == "__main__":
@@ -785,5 +786,9 @@ if __name__ == "__main__":
         OUT_EXCLUDED.write_text(ex_text)
         OUT_ANCHORS.write_text(an_text)
     if "--check" in sys.argv:
-        sys.exit(_census_rows.check_exit([(OUT, text, normalize_census), (OUT_EXCLUDED, ex_text, normalize_census),
-                                          (OUT_ANCHORS, an_text, normalize_anchor)]))
+        rc = _census_rows.check_exit([(OUT, text, normalize_census)], [(OUT_EXCLUDED, ex_text, normalize_census), (OUT_ANCHORS, an_text, normalize_anchor)])
+        # --write writes the census and its anchors together, so the committed pair agrees on every (file, line, table, column, op) key, lines included
+        if rc == 0 and not _census_rows.keys_agree(OUT.read_text(), OUT_ANCHORS.read_text()):
+            sys.stdout.write("CENSUS_ANCHORS_DISAGREE the committed anchors and census name different (file, line, table, name_column, op) keys; run --write\n")
+            rc = 1
+        sys.exit(rc)

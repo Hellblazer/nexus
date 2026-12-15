@@ -187,6 +187,7 @@ batches: in report mode the floor would let the U gate skip-pass.
 
 | Module | Class | Owner | Why |
 | --- | --- | --- | --- |
+| `scripts/_census_rows.py` | A | release | the report-only comparison behind the RDR-229 census `--check` modes: a moved line number is reported as `CENSUS_LINES_STALE`, never red; reports for owner release while the census scripts that call it stay engine |
 | `scripts/agent-worktree-preflight.sh` | A | release | stops a worktree agent on a stale or missing worktree: process |
 | `scripts/assert_bge_gates_ran.py` | A | ci | vacuity floor (RDR-258 table: A, apparatus); the Java gates it floors are product tests |
 | `scripts/assert_ca3_ran.py` | A | ci | vacuity floor (RDR-258 table: A, apparatus) for the PG bundle CA-3 jobs |
@@ -494,6 +495,7 @@ batches: in report mode the floor would let the U gate skip-pass.
 | `tests/test_rdr192_pins_not_integration_marked_lint.py` | A | test-harness | pins must run in a routine gate |
 | `tests/test_rdr223_ownerless_route_literals_lint.py` | A | test-harness | tests reach ownerless routes only with a reason |
 | `tests/test_rdr223_p33_dead_chunk_write_paths_gone.py` | A | client | deleted code stays deleted |
+| `tests/test_rdr229_census_line_free.py` | A | release | the census `--check` modes ignore line numbers and still fail on an added, removed or changed row; tests of the comparison, on small trees |
 | `tests/test_rdr229_gate_latch_never_deleted_lint.py` | U | engine | nothing in the product may update or delete the gate latch of a user's database |
 | `tests/test_rdr229_non_stranding_inventory.py` | A | test-harness | the non-stranding guard tests all still exist |
 | `tests/test_rdr229_p22_census.py` | A | client | census after parsers moved |
