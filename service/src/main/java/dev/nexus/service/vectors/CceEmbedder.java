@@ -203,17 +203,9 @@ public final class CceEmbedder implements Embedder {
 
     /** Thrown for a non-2xx CCE status the retry loop gives up on, so the batch path can
      *  tell a 400 (fall back to one call per text) from anything else. */
-    public static final class CceStatusException extends RuntimeException {
-        final int status;
-
+    public static final class CceStatusException extends UpstreamStatusException {
         public CceStatusException(int status, String message) {
-            super(message);
-            this.status = status;
-        }
-
-        /** The upstream HTTP status the retry loop gave up on (public so a handler can map it). */
-        public int status() {
-            return status;
+            super(status, message);
         }
     }
 
@@ -833,7 +825,7 @@ public final class CceEmbedder implements Embedder {
         try {
             return callAndParse(texts, deadlineNanos);
         } catch (CceStatusException e) {
-            if (e.status != 400 || texts.size() == 1) {
+            if (e.status() != 400 || texts.size() == 1) {
                 throw e;
             }
             String msg = String.valueOf(e.getMessage());

@@ -600,29 +600,21 @@ public final class CatalogHandler implements HttpHandler {
             // Voyage rejected OUR credentials during write_many's server-side embed: an operator/config
             // problem, not a bug in the request. Mirror VectorHandler's arm: 502 with the actionable
             // detail, never the opaque 500 below.
-            String detail = clipUpstream(e.getMessage());
+            String detail = dev.nexus.service.vectors.UpstreamStatusException.clip(e.getMessage());
             log.error("event=catalog_upstream_auth_failed op={} tenant={} error={}", op, tenant, detail);
             HttpUtil.send(exchange, 502, MAPPER.writeValueAsString(Map.of("error", detail)));
-        } catch (dev.nexus.service.vectors.CceEmbedder.CceStatusException e) {
-            int upstream = e.status();
-            String detail = clipUpstream(e.getMessage());
-            if (upstream == 400 || upstream == 413 || upstream == 422) {
-                // Voyage refused this request's content (400 "Input cannot contain empty strings" was the
-                // case seen; 413 and 422 are the same class). Well-formed as far as this service could tell,
-                // unprocessable upstream: 422 carrying Voyage's message so the client sees why. Not in the
-                // client's gateway retry codes: resending the same body fails the same way.
-                log.warn("event=catalog_upstream_rejected op={} tenant={} upstream_status={} error={}",
-                         op, tenant, upstream, detail);
-                HttpUtil.send(exchange, 422, MAPPER.writeValueAsString(Map.of(
-                    "error", detail, "upstream_status", upstream)));
-            } else if (upstream >= 400 && upstream < 500) {
-                // Any other upstream 4xx (402 billing, 404 route or model, ...) is not about this request: an
-                // operator-side failure, answered 502 like an auth failure. 401/403 and 429 normally never
-                // arrive here (UpstreamAuthException and UpstreamRateLimitedException above).
-                log.error("event=catalog_upstream_operator_failure op={} tenant={} upstream_status={} error={}",
-                          op, tenant, upstream, detail);
-                HttpUtil.send(exchange, 502, MAPPER.writeValueAsString(Map.of(
-                    "error", detail, "upstream_status", upstream)));
+        } catch (dev.nexus.service.vectors.UpstreamStatusException e) {
+            // An embedder (CceEmbedder or VoyageEmbedder) gave up on a non-2xx upstream status. The rule is
+            // UpstreamStatusException#mappedHttpStatus: 422 when Voyage refused this request's content (the
+            // 400 "Input cannot contain empty strings" was the case seen), 502 for any other 4xx (an
+            // operator-side failure), and a 5xx stays the opaque 500. Neither 4xx answer is in the client's
+            // gateway retry codes that would resend an identical failing body.
+            int mapped = e.mappedHttpStatus();
+            if (mapped != 0) {
+                log.warn("event=catalog_upstream_rejected op={} tenant={} upstream_status={} answered={} error={}",
+                         op, tenant, e.status(), mapped, e.detail());
+                HttpUtil.send(exchange, mapped, MAPPER.writeValueAsString(Map.of(
+                    "error", e.detail(), "upstream_status", e.status())));
             } else {
                 sendUnhandled(exchange, e, op, tenant);
             }
@@ -631,15 +623,6 @@ public final class CatalogHandler implements HttpHandler {
         } finally {
             coverage.finish(exchange, tenant, armed);
         }
-    }
-
-    private static final int UPSTREAM_DETAIL_MAX = 500;
-
-    /** An upstream message for a response or log line: null-safe, and cut at {@link #UPSTREAM_DETAIL_MAX}. */
-    static String clipUpstream(String message) {
-        if (message == null || message.isBlank()) return "upstream error (no message)";
-        return message.length() <= UPSTREAM_DETAIL_MAX ? message
-            : message.substring(0, UPSTREAM_DETAIL_MAX) + "...";
     }
 
     /** The ladder's last arm: the shared typed-DB-error mapping, else an opaque 500 (the cause is logged). */
