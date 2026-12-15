@@ -17,6 +17,7 @@ from nexus.cli import main
 from nexus import orphan_trackers
 from nexus.commands import doctor as doctor_cmd
 from nexus.daemon import service_registry
+from nexus.util import nx_argv
 
 _PS_HEADER = "  PID  PPID   UID     ELAPSED COMMAND\n"
 # The canned `ps` rows are POSIX output, so the caller's uid is pinned rather than read: on Windows the identity is a
@@ -27,8 +28,10 @@ _OTHER = _ME + 1
 
 @pytest.fixture(autouse=True)
 def _posix_caller(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The census runs its POSIX branch as uid `_ME` on every host, Windows included."""
+    """The census runs its POSIX branch as uid `_ME` on every host, Windows included (where `argv_off_cwd` would
+    otherwise resolve `ps` on PATH and, finding none, end the census)."""
     monkeypatch.setattr(service_registry, "service_identity", lambda *a, **kw: str(_ME))
+    monkeypatch.setattr(nx_argv, "argv_off_cwd", lambda argv, **kw: list(argv))
     real = orphan_trackers.orphan_tracker_pids
     monkeypatch.setattr(orphan_trackers, "orphan_tracker_pids", lambda *, platform=None: real(platform=platform or "linux"))
 

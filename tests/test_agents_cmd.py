@@ -347,7 +347,10 @@ class TestTheWriteIsAtomicAndItsFailureIsNamed:
         real_replace = os.replace
         monkeypatch.setattr(os, "replace", lambda a, b: (replaced.append((str(a), str(b))), real_replace(a, b))[1])
         refresh_worktree_developer(dest=dest, sn_dir=SN_DIR, conexus_dir=CONEXUS_DIR)
-        assert replaced and replaced[0][1] == str(dest) and Path(replaced[0][0]).parent == dest.parent
+        # Compared resolved: the write resolves the destination, and Windows resolve() can change the case of a
+        # path segment (pytest-of-sam -> pytest-of-Sam) on a case-insensitive filesystem.
+        assert replaced and Path(replaced[0][1]).resolve() == dest.resolve()
+        assert Path(replaced[0][0]).resolve().parent == dest.resolve().parent
         assert dest.stat().st_ino != inode_before
         assert dest.stat().st_mode & 0o777 == 0o640, "the replacement keeps the file's mode"
         assert dest.read_text(encoding="utf-8") == current
