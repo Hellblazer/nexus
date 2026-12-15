@@ -314,3 +314,65 @@ def test_the_gates_stop_sample_is_an_input_the_hook_answers(tmp_path: Path, monk
     assert gate.hook_output_problems("Stop", out) == []
     monkeypatch.delenv("NX_CODEX_REQUIRE_REVIEWS")
     assert codex_stop_review.run(payload).stdout is None, "off by default: the sample is not an answer without the switch"
+
+
+# -- the mail hook step (RDR-268 Step 4, nexus-c6t9v.1.9) ------------------------------------------------------------------
+
+
+def test_the_mail_step_is_skipped_in_plain_sight_when_the_model_turns_are_not_asked_for(tmp_path: Path) -> None:
+    report = gate.Report()
+    work = tmp_path / "work"
+    gate.Gate(work, Path("codex"), report).step_mail_hook()
+    assert [c for c in report.checks if c.step == "mail"] == []
+    assert len(report.skipped) == 1 and "mail hook" in report.skipped[0] and gate.LIVE_MAIL_ENV in report.skipped[0]
+    assert not (work / "live-home").exists(), "no home, and so no credentials link, is made without the flag"
+
+
+def test_the_hook_messages_of_a_thread_are_the_ones_codex_added_from_a_hook(tmp_path: Path) -> None:
+    home = tmp_path / "home"
+    day = home / "sessions" / "2026" / "12" / "15"
+    day.mkdir(parents=True)
+
+    def message(role: str, text: str, kind: str) -> dict:
+        return {"type": "response_item", "payload": {"type": "message", "role": role, "content": [{"type": "input_text", "text": text}],
+                                                     "internal_chat_message_metadata_passthrough": {"content_item_kinds": [kind]}}}
+
+    lines = [message("user", "the prompt", "user.text"), message("developer", "Nexus mailbox reference " + "ab" * 32, "hooks.additional_context"),
+             {"type": "turn_context", "payload": {"model": "gpt-x"}}]
+    (day / "rollout-2026-12-15T00-00-00-thread-1.jsonl").write_text("\n".join(json.dumps(x) for x in lines), encoding="utf-8")
+    (day / "rollout-2026-12-15T00-00-01-thread-2.jsonl").write_text(json.dumps(message("developer", "other", "hooks.additional_context")), encoding="utf-8")
+    texts, model = gate.Gate._hook_messages(home, "thread-1")
+    assert texts == ["Nexus mailbox reference " + "ab" * 32] and model == "gpt-x"
+    assert gate.Gate._hook_messages(home, "thread-none") == ([], ""), "a thread with no rollout is no messages, not another thread's"
+
+
+def test_the_launcher_answers_mailbox_peek_from_its_file_and_logs_each_read(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import mail_hook_launcher as launcher  # noqa: PLC0415 -- scripts/codex is on the path above
+
+    from nexus.mcp import mail_peek  # noqa: PLC0415
+
+    refs, calls = tmp_path / "refs.json", tmp_path / "calls.log"
+    monkeypatch.setenv("NX_GATE_MAIL_REFS", str(refs))
+    monkeypatch.setenv("NX_GATE_MAIL_CALLS", str(calls))
+    mail_peek.reset_for_tests()
+    refs.write_text(json.dumps(gate.NO_MAIL), encoding="utf-8")
+    assert mail_peek.peek(launcher.synthetic_deps()) == "", "no mail is empty tool text, which Codex takes as a no-op"
+    refs.write_text(json.dumps(gate.SYNTHETIC_MAIL), encoding="utf-8")
+    mail_peek.reset_for_tests()
+    text = json.loads(mail_peek.peek(launcher.synthetic_deps()))["hookSpecificOutput"]["additionalContext"]
+    assert f"Nexus mailbox reference {gate.SYNTHETIC_REF}" in text
+    assert len(calls.read_text(encoding="utf-8").splitlines()) == 2, "each read is logged, which is how the gate knows the hook called"
+    mail_peek.reset_for_tests()
+
+
+@pytest.mark.integration
+@pytest.mark.skipif(os.environ.get("RDR268_LIVE") != "1", reason="spends two real model turns: set RDR268_LIVE=1")
+def test_the_install_gate_mail_step_on_a_real_codex_and_a_real_model(tmp_path: Path) -> None:
+    codex = gate.locate_codex()
+    if codex is None:
+        pytest.skip("no Codex CLI")
+    report = gate.run_gate(tmp_path / "work", codex, live_mail=True)
+    assert report.ok, report.render()
+    assert report.counts["model turns"] == 2 and report.counts["mailbox_peek calls made by Codex's hook"] >= 2
+    assert len([c for c in report.checks if c.step == "mail"]) >= 12 and not [s for s in report.skipped if "mail hook" in s]
+

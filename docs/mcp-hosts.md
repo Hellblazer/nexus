@@ -229,7 +229,10 @@ come to about 44 KB for Nexus, 9 KB for the catalog and 2 KB for Sequential
 Thinking, 56 KB for the conexus plugin against the 64,000 shared limit. Serena
 has 23 tools in its Codex context (26 KB) and does not fit beside them, so
 enabling the sn plugin pushes some tools out of view.
-`scripts/codex/install_gate.py` measures these numbers against a real Codex CLI.
+`scripts/codex/install_gate.py` measures these numbers against a real Codex CLI. With `--live-mail` it also takes two model turns in a
+second throwaway home with the prompt hook trusted alone: with an empty mailbox the turn gets no hook message, and with one synthetic
+reference Codex adds one message carrying the reference line (the engine's mailbox read is a file there; the credentials are linked
+in, not copied, and the link is removed).
 Check what the model can see with `codex exec` and a prompt that lists the
 `mcp__nexus__*` tools.
 

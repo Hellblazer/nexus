@@ -4,9 +4,9 @@
 
 The gate builds this tree's wheel into a throwaway tool environment, renders the Codex packages into a throwaway
 marketplace, installs them into a throwaway ``CODEX_HOME`` with the Codex CLI, and checks what Codex then shows the
-model and starts. It calls no model. Every Codex process gets a fresh ``CODEX_HOME`` and ``HOME`` under the work
-directory and a minimal environment built from scratch, so the user's own Codex config, skills and credentials are
-never read or written.
+model and starts. It calls no model unless step 6 is asked for. Every Codex process gets a fresh ``CODEX_HOME`` and ``HOME``
+under the work directory and a minimal environment built from scratch, so the user's own Codex config and skills are
+never read or written, and the user's credentials only in step 6, where they are linked and not copied.
 
 Steps (each reports its checks):
 
@@ -31,9 +31,16 @@ Steps (each reports its checks):
            run changes nothing, and ``--remove`` brings the plugin's entries back. The same command copies the
            plugin's agent profiles into ``CODEX_HOME/agents`` and ``--remove`` takes them out.
 
-What it cannot check: anything that needs a model (that the model calls a tool, that a skill is followed), a running
-engine (``tools/call``), and a server that needs the network to start (context7 is HTTP; serena starts only when uv
-has it cached, and the gate runs uv offline).
+6. mail    only with ``--live-mail`` (or ``NX_CODEX_GATE_LIVE_MAIL=1``), because it spends two model turns. A second throwaway
+           home holds the installed conexus plugin with only its ``UserPromptSubmit`` hook trusted (the ``mcp_tool`` hook that
+           calls ``mailbox_peek``), a user-level ``nexus`` server that is the real ``nx-mcp-codex`` with the engine's mailbox
+           read replaced by a file of synthetic references (``mail_hook_launcher.py``), and the signed-in credentials
+           *linked* in, never copied. Turn one has an empty mailbox and the turn must carry no mail message; turn two has one
+           synthetic reference and the model must be shown its line. The link is checked afterwards and removed.
+
+What it cannot check: a running engine (``tools/call``) and the engine's own mailbox route (the identity tests cover it),
+that a skill is followed, and a server that needs the network to start (context7 is HTTP; serena starts only when uv has it
+cached, and the gate runs uv offline). It calls no model unless ``--live-mail`` asks for the two turns of step 6.
 
 Exit status: 0 passed, 1 failed, 3 no Codex CLI (1 instead when ``--require`` or ``NX_CODEX_GATE_REQUIRED=1``).
 """
@@ -44,6 +51,7 @@ import hashlib
 import importlib.util
 import json
 import os
+import pwd
 import queue
 import re
 import shlex
@@ -63,6 +71,15 @@ import yaml
 ROOT = Path(__file__).resolve().parents[2]
 CODEX_BIN_ENV = "NX_CODEX_BIN"
 REQUIRED_ENV = "NX_CODEX_GATE_REQUIRED"
+LIVE_MAIL_ENV = "NX_CODEX_GATE_LIVE_MAIL"
+LIVE_MODEL_ENV = "NX_CODEX_GATE_MODEL"
+#: Fast and cheap; the reviewer live test uses the same default.
+LIVE_MODEL = "gpt-6-luna"
+LAUNCHER = Path(__file__).with_name("mail_hook_launcher.py")
+#: One synthetic reference, in the shape of the engine's ``mailbox_peek`` answer; the sender is not a real session.
+SYNTHETIC_REF = "ab" * 32
+SYNTHETIC_MAIL = {"messages": [{"id": SYNTHETIC_REF, "created_at": "2026-12-15T00:00:00Z", "from": "a0123456789abcdef", "sender_session": None}]}
+NO_MAIL = {"messages": []}
 #: Where the ChatGPT app keeps the Codex CLI on macOS; used only when ``NX_CODEX_BIN`` is unset and PATH has no codex.
 MAC_APP_CODEX = Path("/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex")
 EXIT_NO_CODEX = 3
@@ -489,7 +506,8 @@ def prompt_skills(prompt_input: list[dict[str, Any]]) -> tuple[str, list[str]]:
 
 
 class Gate:
-    def __init__(self, workdir: Path, codex: Path, report: Report, *, root: Path = ROOT) -> None:
+    def __init__(self, workdir: Path, codex: Path, report: Report, *, root: Path = ROOT, live_mail: bool = False) -> None:
+        self.live_mail = live_mail
         self.work = workdir.resolve()
         self.codex = codex
         self.root = root
@@ -625,6 +643,10 @@ class Gate:
         r.add("hooks", "a fresh home leaves every hook untrusted (Codex skips them until the user trusts)",
               {h["trustStatus"] for h in listed} == {"untrusted"}, f"{Counter(h['trustStatus'] for h in listed)}")
         r.count("hooks listed", len(listed))
+        mail = [h for h in listed if h.get("eventName") == "userPromptSubmit"]
+        r.add("hooks", "the prompt hook is an mcp_tool hook that calls the nexus server's mailbox_peek within 3 s",
+              len(mail) == 1 and (mail[0].get("handlerType"), mail[0].get("server"), mail[0].get("tool"), mail[0].get("timeoutSec"))
+              == ("mcpTool", "nexus", "mailbox_peek", 3), json.dumps([{k: h.get(k) for k in ("handlerType", "server", "tool", "timeoutSec")} for h in mail]))
         self._doctor_vs_codex(codex_doctor, installed, listed, "untrusted")
         self._trust(listed)
         trusted = hooks_listing(self.codex, self.project, 30.0, self.env())
@@ -664,7 +686,7 @@ class Gate:
         r.count("doctor trust answers compared to codex", len(mine))
         return same
 
-    def _trust(self, listed: list[dict[str, Any]]) -> None:
+    def _trust(self, listed: list[dict[str, Any]], home: Path | None = None) -> None:
         """What the user does when they trust the hooks: one ``hooks.state`` table per hook with its hashes (plugin hooks carry
         a declaration hash and a content hash, joined by a slash in ``currentHash``)."""
         text = ""
@@ -673,8 +695,8 @@ class Gate:
             text += f'\n[hooks.state.{json.dumps(hook["key"])}]\ntrusted_hash = {json.dumps(declaration)}\n'
             if content:
                 text += f"trusted_content_hash = {json.dumps(content)}\n"
-        config = self.home / "config.toml"
-        config.write_text(config.read_text(encoding="utf-8") + text, encoding="utf-8")
+        config = (home or self.home) / "config.toml"
+        config.write_text((config.read_text(encoding="utf-8") if config.exists() else "") + text, encoding="utf-8")
 
     def _run_hook_scripts(self, hooks_file: Mapping[str, Any], installed: Path) -> None:
         """Run each command hook of the file as Codex would (the first word from PATH, ``PLUGIN_ROOT`` set) on a sample input."""
@@ -876,6 +898,126 @@ class Gate:
               and all("PLUGIN_ROOT" in (back.get(n, {}).get("transport", {}).get("env") or {}) for n in CORE_SERVERS),
               removed.stdout.strip()[:120])
 
+    # -- step 6: the mail hook, with a model ---------------------------------------------------------------------
+
+    def _model_turn(self, env: Mapping[str, str], prompt: str) -> tuple[subprocess.CompletedProcess[str], str, str]:
+        """One ``codex exec`` turn with the model: the process, its thread id and its final answer. Stdin is closed, because
+        Codex otherwise waits to read more of the prompt from it."""
+        done = subprocess.run([str(self.codex), "exec", "--json", "--skip-git-repo-check", "-C", str(self.project), "-s", "read-only", prompt],
+                              env=dict(env), cwd=self.project, capture_output=True, text=True, encoding="utf-8",
+                              stdin=subprocess.DEVNULL, timeout=300, check=False)
+        thread, answer = "", ""
+        for line in done.stdout.splitlines():
+            try:
+                event = json.loads(line)
+            except ValueError:
+                continue
+            if event.get("type") == "thread.started":
+                thread = str(event.get("thread_id", ""))
+            elif event.get("type") == "item.completed" and (event.get("item") or {}).get("type") == "agent_message":
+                answer = str((event["item"]).get("text", "")).strip()
+        return done, thread, answer
+
+    @staticmethod
+    def _hook_messages(home: Path, thread: str) -> tuple[list[str], str]:
+        """The messages Codex added to the thread from a hook (``hooks.additional_context``), and the model the thread ran."""
+        rollouts = sorted((home / "sessions").rglob(f"rollout-*{thread}.jsonl")) if thread else []
+        texts: list[str] = []
+        model = ""
+        for rollout in rollouts:
+            for line in rollout.read_text(encoding="utf-8", errors="replace").splitlines():
+                record = json.loads(line)
+                payload = record.get("payload") or {}
+                meta = payload.get("internal_chat_message_metadata_passthrough") or {}
+                if "hooks.additional_context" in (meta.get("content_item_kinds") or []):
+                    texts += [str(part.get("text", "")) for part in payload.get("content", [])]
+                if record.get("type") == "turn_context":
+                    model = str(payload.get("model", model))
+        return texts, model
+
+    def step_mail_hook(self) -> None:
+        """Step 6: Codex's own ``mcp_tool`` hook, installed from the plugin and trusted alone, calls ``mailbox_peek`` on the real
+        ``nx-mcp-codex`` (its engine side replaced by a file) before each prompt, and a model turn shows what that adds."""
+        r = self.report
+        if not self.live_mail:
+            r.skipped.append(f"mail hook: two model turns not asked for (--live-mail or {LIVE_MAIL_ENV}=1)")
+            return
+        auth = Path(pwd.getpwuid(os.getuid()).pw_dir) / ".codex" / "auth.json"
+        if not r.add("mail", "the signed-in credentials exist, to be linked and never copied", auth.is_file(), str(auth)):
+            return
+        model = os.environ.get(LIVE_MODEL_ENV) or LIVE_MODEL
+        home = self.work / "live-home"
+        home.mkdir()
+        link = home / "auth.json"
+        link.symlink_to(auth)  # a link only: the credentials are never copied
+        env = {**self.env(), "CODEX_HOME": str(home)}
+        refs, calls = self.work / "mail-refs.json", self.work / "mail-calls.log"
+        try:
+            self._run([str(self.codex), "plugin", "marketplace", "add", str(self.market), "--json"], env=env, cwd=self.project)
+            self._run([str(self.codex), "plugin", "add", f"conexus@{MARKETPLACE}", "--json"], env=env, cwd=self.project)
+            listing = hooks_listing(self.codex, self.project, 30.0, env)
+            hooks = [h for h in ((listing or {"data": [{"hooks": []}]})["data"][0]["hooks"]) if str(h.get("pluginId", "")).startswith("conexus@")]
+            mail = [h for h in hooks if h.get("eventName") == "userPromptSubmit"]
+            if not r.add("mail", "the live home lists the conexus hooks, one of them the prompt hook", len(hooks) == len(HOOK_EVENTS) and len(mail) == 1,
+                         f"{len(hooks)} hooks"):
+                raise GateAbort("no mail hook in the live home")
+            self._trust(mail, home)
+            config = home / "config.toml"
+            python = self.tool_dir / "conexus" / "bin" / "python"
+            server_env = {"NX_GATE_MAIL_REFS": str(refs), "NX_GATE_MAIL_CALLS": str(calls), "NX_SERVICE_HOST": "127.0.0.1", "NX_SERVICE_PORT": "1",
+                          "NX_SERVICE_TOKEN": "install-gate-token", "NEXUS_CONFIG_DIR": str(self.config_dir), "HOME": str(self.fake_home)}
+            config.write_text(
+                f'model = {json.dumps(model)}\nmodel_reasoning_effort = "low"\n' + config.read_text(encoding="utf-8")
+                + f'\n[analytics]\nenabled = false\n[feedback]\nenabled = false\n[projects.{json.dumps(str(self.project))}]\ntrust_level = "trusted"\n'
+                + f'[mcp_servers.nexus]\ncommand = {json.dumps(str(python))}\nargs = [{json.dumps(str(LAUNCHER))}]\n[mcp_servers.nexus.env]\n'
+                + "".join(f"{k} = {json.dumps(v)}\n" for k, v in server_env.items()), encoding="utf-8")
+            after = hooks_listing(self.codex, self.project, 30.0, env)
+            status = {h["eventName"]: h["trustStatus"] for h in ((after or {"data": [{"hooks": []}]})["data"][0]["hooks"])
+                      if str(h.get("pluginId", "")).startswith("conexus@")}
+            r.add("mail", "only the prompt hook is trusted (the other four are skipped, so they add nothing to the turn)",
+                  status.get("userPromptSubmit") == "trusted" and sorted(set(status.values())) == ["trusted", "untrusted"]
+                  and sum(v == "trusted" for v in status.values()) == 1, f"{status}")
+            nexus = self.codex_json_env(env, "mcp", "list", "--json")
+            entry = next((e for e in nexus if e["name"] == "nexus"), {})
+            r.add("mail", "the user-level nexus entry (the real nx-mcp-codex behind the launcher) replaces the plugin's",
+                  (entry.get("transport") or {}).get("command") == str(python) and "PLUGIN_ROOT" not in ((entry.get("transport") or {}).get("env") or {}),
+                  json.dumps((entry.get("transport") or {}).get("args")))
+            ask = ("Answer in one line. This turn you may have been given a notice that says Nexus mailbox reference followed by a 64-character "
+                   "hex id. If you were, reply with exactly that hex id and nothing else. If you were given no such notice, reply exactly NONE. "
+                   "Do not use any tool.")
+            for label, body in (("no mail", NO_MAIL), ("one reference", SYNTHETIC_MAIL)):
+                refs.write_text(json.dumps(body), encoding="utf-8")
+                calls.write_text("", encoding="utf-8")
+                done, thread, answer = self._model_turn(env, ask)
+                added, ran = self._hook_messages(home, thread)
+                made = len([line for line in calls.read_text(encoding="utf-8").splitlines() if line.strip()])
+                r.count("model turns", 1)
+                r.count("mailbox_peek calls made by Codex's hook", made)
+                r.add("mail", f"{label}: the turn completes on the model asked for", done.returncode == 0 and bool(thread) and ran == model,
+                      f"exit {done.returncode}; thread {thread or 'none'}; model {ran or 'unknown'}" + (f"; {done.stderr.strip()[-300:]}" if done.returncode else ""))
+                r.add("mail", f"{label}: Codex's hook called mailbox_peek on the server before the prompt (not a vacuous pass)", made >= 1, f"{made} call(s)")
+                if body is NO_MAIL:
+                    r.add("mail", "no mail: the turn gets no added message, and the model says it was given no notice",
+                          added == [] and answer == "NONE", f"{len(added)} hook message(s); answer {answer!r}")
+                else:
+                    line = f"Nexus mailbox reference {SYNTHETIC_REF}"
+                    r.add("mail", "one reference: Codex adds one hook message carrying the reference line, and the model reports its id",
+                          len(added) == 1 and line in added[0] and answer == SYNTHETIC_REF, f"{len(added)} hook message(s); answer {answer!r}")
+        finally:
+            kept = link.is_symlink() and os.readlink(link) == str(auth)
+            r.add("mail", "the credentials link in the throwaway home is still a link to the real file (Codex did not replace it)", kept,
+                  "a refreshed token went to a copy if this fails: the account may need to sign in again")
+            if link.is_symlink() or link.exists():
+                link.unlink()  # removes the link, never its target
+            r.add("mail", "the link is removed from the throwaway home", not link.exists() and not link.is_symlink())
+
+    def codex_json_env(self, env: Mapping[str, str], *args: str) -> Any:
+        done = self._run([str(self.codex), *args], env=env, cwd=self.project)
+        try:
+            return json.loads(done.stdout)
+        except json.JSONDecodeError as exc:
+            raise GateAbort(f"codex {' '.join(args)} did not print JSON: {done.stdout[:300]!r}") from exc
+
     # -- the run -------------------------------------------------------------------------------------------------
 
     def run(self) -> Report:
@@ -884,7 +1026,8 @@ class Gate:
             r.codex_version = self.run_codex("--version").stdout.strip()
             r.add("setup", "the Codex CLI answers --version", bool(r.codex_version), r.codex_version)
             r.add("setup", "uv is on PATH", shutil.which("uv") is not None)
-            for step in (self.step_wheel, self.step_install, self.step_hooks, self.step_prompt, self.step_servers, self.step_user_level):
+            for step in (self.step_wheel, self.step_install, self.step_hooks, self.step_prompt, self.step_servers, self.step_user_level,
+                         self.step_mail_hook):
                 step()
         except GateAbort as exc:
             r.add("abort", "the gate could not go on", False, str(exc))
@@ -893,9 +1036,9 @@ class Gate:
         return r
 
 
-def run_gate(workdir: Path, codex: Path, *, root: Path = ROOT) -> Report:
+def run_gate(workdir: Path, codex: Path, *, root: Path = ROOT, live_mail: bool = False) -> Report:
     """Run every step in *workdir* (created empty by the caller) with *codex*; the report says what passed."""
-    return Gate(workdir, codex, Report(), root=root).run()
+    return Gate(workdir, codex, Report(), root=root, live_mail=live_mail).run()
 
 
 def main(argv: list[str] | None = None, *, stdout: Callable[[str], Any] = print) -> int:
@@ -904,6 +1047,8 @@ def main(argv: list[str] | None = None, *, stdout: Callable[[str], Any] = print)
                         help="work directory (default: .codex-gate/run-<pid> under the repository, which is gitignored)")
     parser.add_argument("--keep", action="store_true", help="keep the work directory after a pass")
     parser.add_argument("--require", action="store_true", help=f"fail, not skip, when no Codex CLI is found ({REQUIRED_ENV}=1 does too)")
+    parser.add_argument("--live-mail", action="store_true",
+                        help=f"also run step 6, two model turns with the signed-in credentials linked in ({LIVE_MAIL_ENV}=1 does too)")
     parser.add_argument("--json", type=Path, default=None, help="also write the report here as JSON")
     args = parser.parse_args(argv)
     required = args.require or os.environ.get(REQUIRED_ENV) == "1"
@@ -919,7 +1064,7 @@ def main(argv: list[str] | None = None, *, stdout: Callable[[str], Any] = print)
     if work.exists() and any(work.iterdir()):
         stdout(f"codex install gate: {work} is not empty")
         return 1
-    report = run_gate(work, codex)
+    report = run_gate(work, codex, live_mail=args.live_mail or os.environ.get(LIVE_MAIL_ENV) == "1")
     stdout(report.render())
     if args.json:
         args.json.write_text(json.dumps({"ok": report.ok, "version": report.codex_version, "counts": report.counts,
