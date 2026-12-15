@@ -192,12 +192,15 @@ def test_the_script_asks_for_the_release_pr_report_and_passes_its_line_into_the_
     assert "--release-pr-ci" in gate
 
 
-def test_an_nx_without_the_release_flag_is_asked_again_without_it(repos, fake_nx) -> None:
-    """An installed nx older than --release-pr-ci exits 2 "No such option"; the script asks again without the flag, so the
-    red hold is still checked by that nx."""
+@pytest.mark.parametrize("refusal", ["Error: No such option: --release-pr-ci",
+                                     # the installed client's own words, 2026-12-15 (develop push e22e9cfc1d)
+                                     "Error: No such option '--release-pr-ci'."])
+def test_an_nx_without_the_release_flag_is_asked_again_without_it(repos, fake_nx, refusal: str) -> None:
+    """An installed nx older than --release-pr-ci exits 2 "No such option" (worded either way by click version); the script
+    asks again without the flag, so the red hold is still checked by that nx."""
     _origin, work = repos
     nx_dir, log = fake_nx
-    old = "Usage: nx ci check-hold [OPTIONS]\nTry 'nx ci check-hold --help' for help.\n\nError: No such option: --release-pr-ci"
+    old = f"Usage: nx ci check-hold [OPTIONS]\nTry 'nx ci check-hold --help' for help.\n\n{refusal}"
     proc = _run(work, _commit(work, "a"), nx_dir=nx_dir, log=log, env={"FAKE_NX_GATE_OUT": old, "FAKE_NX_GATE_EXIT": "2"})
     first, second = _gate_calls(log)
     assert "--release-pr-ci" in first and "--release-pr-ci" not in second

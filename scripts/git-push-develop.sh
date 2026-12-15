@@ -921,7 +921,8 @@ if [[ "$branch" == "develop" ]]; then
       # installed nx older than the flag exits 2 "No such option"; the check is then run again without it, so the red hold
       # is still checked.
       _bounded "$_gate_limit" "$_gate_file" "$_gate_nx" "${_gate_args[@]}" --release-pr-ci || _gate_code=$?
-      if (( _gate_code == 2 )) && grep -q -- "No such option: --release-pr-ci" "$_gate_file"; then
+      # Click words it "No such option: --release-pr-ci" or "No such option '--release-pr-ci'." by version.
+      if (( _gate_code == 2 )) && grep -Eq -- "No such option:? '?--release-pr-ci" "$_gate_file"; then
         _gate_code=0
         echo "PUSH_GATE_UNCHECKED release-pr-ci the installed client predates --release-pr-ci; the release-PR CI report was not made (the red hold is checked)" >&2
         _bounded "$_gate_limit" "$_gate_file" "$_gate_nx" "${_gate_args[@]}" || _gate_code=$?
