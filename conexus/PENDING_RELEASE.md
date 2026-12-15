@@ -47,6 +47,8 @@ it is until moved back deliberately.
 
 ONE PATH PER BULLET, on the bullet's FIRST line.
 
+- `conexus/hooks/scripts/_tuple_sender.py`: check current engine bindings for senders without local files (nexus-didxm)
+- `conexus/hooks/scripts/mailbox_drain.py`: resolve standalone senders within the drain budget (nexus-didxm)
 - `.agents/plugins/marketplace.json`: nexus-hxa24
 - `codex/conexus-prose-edit/plugin.json`: nexus-hxa24
 - `codex/conexus-prose-edit/skills/line-editor/SKILL.md`: nexus-hxa24
