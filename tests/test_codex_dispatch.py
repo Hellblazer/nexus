@@ -181,7 +181,12 @@ def test_a_reviewer_dispatch_builds_its_brief_with_the_review_command_and_holds_
     assert "nx codex review-brief --role code-review-expert" in out
     assert "--worktree <the checkout under review>" in out, "the brief builder is told which checkout, not left to the current directory"
     assert "--committed-only" in out and "uncommitted changes you did not pin" in out
-    assert "nx codex review-collect --state" in out and "HOLD" in out and "FAILED" in out and "WAIT" in out and "DONE" in out
+    assert "nx codex review-collect --child" in out and "--state" not in out, "the skill's form is the stateless one"
+    assert "=== verdict <task_name> ===" in out and "=== failed <task_name> ===" in out
+    assert "printf %s" in out and "no here document" in out, "a read-only parent's zsh cannot create a here document's temporary file"
+    assert "writes no file, so it runs in a read-only parent" in out
+    assert "HOLD" in out and "FAILED" in out and "WAIT" in out and "DONE" in out
+    assert "pinned with `--pin` as DELETED" in out and "leave nothing in it while they run" in out
     assert "Hold on every verdict until it prints DONE" in out
 
 
@@ -190,7 +195,8 @@ def test_a_dispatch_passes_the_source_agents_effort_and_the_two_reviewers_pass_h
     real = builder._roles(ROOT)
     for reviewer in ("code-review-expert", "substantive-critic"):
         out = builder.translate(f"Dispatch the **{reviewer}** agent (Agent tool, `subagent_type: conexus:{reviewer}`) with the following relay.", real)
-        assert "`reasoning_effort` set to `high`" in out, reviewer
+        assert "`reasoning_effort` set to `high` when the tool lists that property" in out, reviewer
+        assert "does not list it keeps the child on your effort, so omit it there" in out, reviewer
     for stem, (plugin, _restrict, *rest) in real.items():
         source = ROOT / ("prose-edit" if plugin == "conexus-prose-edit" else "conexus") / "agents" / f"{stem}.md"
         declared = re.search(r"^effort: (\w+)$", source.read_text(encoding="utf-8").split("---\n", 2)[1], re.M)

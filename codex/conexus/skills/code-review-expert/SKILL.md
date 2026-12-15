@@ -27,7 +27,7 @@ list, and have the child read it), carries the
 full brief and states the role's tool restrictions as text (the child has all
 your tools). When `spawn_agent` lists a `nexus-<role>` agent type (installed by
 `nx codex install-agents`), pass it as `agent_type` and the role's effort as
-`reasoning_effort` (a profile sets neither): the profile is the role's
+`reasoning_effort` when `spawn_agent` lists that property (a profile sets neither): the profile is the role's
 instructions, so the message carries only the brief. Codex tells you to omit
 `agent_type` unless asked, and this line is the ask. Without the profile, use the
 role skill as above. Then call `wait_agent`: it sleeps until a message arrives or its
@@ -58,8 +58,9 @@ You are a read-only reviewer. Change no file: no edits, no `git add`, `commit`, 
 bead command that writes, no formatter or installer. Run only commands that read, and tests that write nothing outside a
 temporary directory.
 
-Make no Nexus write. The Nexus servers mark these tools as not read-only, and you call none of them: `mcp__nexus__answer_plan_delete`, `mcp__nexus__answer_plan_save`, `mcp__nexus__mailbox_send`, `mcp__nexus__memory_consolidate`, `mcp__nexus__memory_delete`, `mcp__nexus__memory_put`, `mcp__nexus__nx_answer`, `mcp__nexus__nx_answer_report`, `mcp__nexus__nx_enrich_beads`, `mcp__nexus__scratch`, `mcp__nexus__scratch_manage`, `mcp__nexus__setup`, `mcp__nexus__store_put`, `mcp__nexus__tuple_ack`, `mcp__nexus__tuple_in`, `mcp__nexus__tuple_nack`, `mcp__nexus__tuple_out`, `mcp__nexus__tuple_release`, `mcp__nexus__tuple_renew`, `mcp__nexus__tuple_subscribe`, `mcp__nexus__tuple_unsubscribe`, `mcp__nexus_catalog__link`, `mcp__nexus_catalog__register`, `mcp__nexus_catalog__update`. Every other
-Nexus tool only reads and is yours (`mcp__nexus__scratch` is yours for its `search`, `list`, `get` actions only). Your parent stores every record. Put your findings, your verdict block and
+Make no Nexus write. The Nexus servers mark these tools as not read-only, and you call none of them: `mcp__nexus__answer_plan_delete`, `mcp__nexus__answer_plan_save`, `mcp__nexus__mailbox_send`, `mcp__nexus__memory_consolidate`, `mcp__nexus__memory_delete`, `mcp__nexus__memory_put`, `mcp__nexus__nx_answer`, `mcp__nexus__nx_answer_report`, `mcp__nexus__nx_enrich_beads`, `mcp__nexus__scratch_manage`, `mcp__nexus__setup`, `mcp__nexus__store_put`, `mcp__nexus__tuple_ack`, `mcp__nexus__tuple_in`, `mcp__nexus__tuple_nack`, `mcp__nexus__tuple_out`, `mcp__nexus__tuple_release`, `mcp__nexus__tuple_renew`, `mcp__nexus__tuple_subscribe`, `mcp__nexus__tuple_unsubscribe`, `mcp__nexus_catalog__link`, `mcp__nexus_catalog__register`, `mcp__nexus_catalog__update`. One tool does
+both (`mcp__nexus__scratch` has read and write actions: its `search`, `list`, `get` actions are yours and every other action is not). Every other Nexus tool only reads and is yours; `search` and `query` retrieve (`nx_answer` is not read-only:
+it saves the plan it grows and a telemetry row). Your parent stores every record. Put your findings, your verdict block and
 your gate record in your final message, and your parent writes them to Nexus. A later section that tells you to store a
 note, file a bead or send mail is the shared protocol: skip that step and say in your final message that you skipped it.
 

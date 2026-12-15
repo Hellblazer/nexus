@@ -142,6 +142,26 @@ def test_the_reviewer_rule_forbids_exactly_the_tools_the_servers_mark_not_read_o
 
 
 @pytest.mark.parametrize("stem", READ_ONLY)
+def test_the_rule_states_scratch_as_a_read_and_write_tool_not_as_a_forbidden_one(stem: str) -> None:
+    """``scratch`` is one tool with read and write actions: it is not in the forbidden list, and its read actions are named as the reviewer's."""
+    block = " ".join(_rule_block(_load(_profiles()["nexus-" + stem])["developer_instructions"]).split())
+    forbidden = block.split("and you call none of them:", 1)[1].split("One tool does both", 1)[0]
+    assert "mcp__nexus__scratch`" not in forbidden and "mcp__nexus__memory_put" in forbidden
+    assert ("`mcp__nexus__scratch` has read and write actions: its `search`, `list`, `get` actions are yours and every other "
+            "action is not") in block
+
+
+def test_nx_answer_is_forbidden_because_it_writes_not_because_it_lacks_an_annotation() -> None:
+    """``nx_answer`` saves the plan it grows and a telemetry row, and ``nx_answer_report`` writes one: both are correctly not read-only,
+    so the rule names them and tells the reviewer to retrieve with ``search`` and ``query``."""
+    tools = {t.name: t for t in core.mcp._tool_manager.list_tools()}
+    for name in ("nx_answer", "nx_answer_report"):
+        assert tools[name].annotations is not None and tools[name].annotations.read_only_hint is False, name
+        assert f"mcp__nexus__{name}" in builder.nexus_write_tools()
+    assert "`search` and `query` retrieve" in builder.reviewer_rule(builder.nexus_write_tools())
+
+
+@pytest.mark.parametrize("stem", READ_ONLY)
 def test_a_reviewer_profile_carries_the_read_only_rule_and_leaves_every_record_to_the_parent(stem: str) -> None:
     text = _load(_profiles()["nexus-" + stem])["developer_instructions"]
     assert text.startswith(builder.REVIEWER_RULE_TITLE), "the rule comes first"

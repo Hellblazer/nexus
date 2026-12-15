@@ -98,16 +98,22 @@ def _spawn(role: str | None, roles: dict[str, tuple[str, ...]]) -> str:
     name = role.replace("-", "_")
     profile = ROLE_PREFIX + role
     # A profile sets no effort (a role's own would lock the child's), so the effort the source agent states is passed here.
-    effort = (f", `reasoning_effort` set to `{rest[0]}` (the role's effort; the profile leaves it to this call)" if rest else "")
+    effort = (f", `reasoning_effort` set to `{rest[0]}` when the tool lists that property (the role's effort; the profile leaves it to "
+              f"this call; a `spawn_agent` that does not list it keeps the child on your effort, so omit it there)" if rest else "")
     brief = (f"Build the brief with `nx codex review-brief --role {role} --worktree <the checkout under review> --task <task> "
              f"--ship-when <acceptance> [--pin <uncommitted file>]... [--committed-only]` (it names the worktree, the full "
              f"revision and a digest of each pinned file, it refuses a tree with uncommitted changes you did not pin unless you "
              f"pass `--committed-only` for a review of the committed tree alone, and the child checks all of it before it "
-             f"reviews). When you dispatch both reviewers, record each child's final message with `nx codex review-collect "
-             f"--state <a file outside the worktree> --child <task_name> --child <task_name> --record <task_name>` (the message "
-             f"on standard input; `--failed <task_name>` for a child that closed or errored with no verdict) and act on the "
-             f"first word it prints: HOLD (a target mismatch), FAILED, WAIT (call `wait_agent` again) or DONE. Hold on every "
-             f"verdict until it prints DONE. " if role in READ_ONLY_ROLES else "")
+             f"reviews; a tracked file you deleted is pinned with `--pin` as DELETED). The reviewers may share the worktree, "
+             f"so leave nothing in it while they run. When you dispatch both reviewers, pass what has come back to `nx codex "
+             f"review-collect --child <task_name> --child <task_name>` with every final message on standard input, each after "
+             f"a header line `=== verdict <task_name> ===` (`=== failed <task_name> ===` for a child that closed or errored with no "
+             f"verdict), piped in with `printf %s '<text>' | nx codex review-collect ...` (write each `'` inside the text as "
+             f"`'\\''`; use no here document, because a read-only parent's shell cannot create the temporary file it needs). It "
+             f"writes no file, so it runs in a read-only parent; call "
+             f"it again with all the messages known each time. Act on the first word it prints: HOLD (a target mismatch), "
+             f"FAILED (no verdict, or no `## Verdict` block), WAIT (call `wait_agent` again) or DONE. Hold on every verdict "
+             f"until it prints DONE. " if role in READ_ONLY_ROLES else "")
     return (base + f", a unique `task_name` (lowercase letters, digits and underscores only; a finished child keeps its name, "
             f"so each dispatch needs its own) that begins `{name}_` and ends with the round number, `{name}_r1` for the first "
             f"dispatch and `{name}_r2` for a confirmation pass (never reuse a name){effort}, and a `message` as follows. "
@@ -399,17 +405,19 @@ def nexus_write_tools(root: Path = ROOT) -> tuple[str, ...]:
 
 def reviewer_rule(write_tools: tuple[str, ...]) -> str:
     """The read-only rule of the two reviewer profiles; the tools it forbids are the servers' non-read-only ones."""
-    listed = ", ".join(f"`{t}`" for t in write_tools)
-    mixed = "; ".join(f"`mcp__nexus__{name}` is yours for its {', '.join(f'`{a}`' for a in actions)} actions only"
-                      for name, actions in READ_ACTIONS.items())
+    mixed_names = {f"mcp__nexus__{name}" for name in READ_ACTIONS}
+    listed = ", ".join(f"`{t}`" for t in write_tools if t not in mixed_names)
+    mixed = "; ".join(f"`mcp__nexus__{name}` has read and write actions: its {', '.join(f'`{a}`' for a in actions)} actions are yours "
+                      f"and every other action is not" for name, actions in READ_ACTIONS.items())
     return f"""{REVIEWER_RULE_TITLE}
 
 You are a read-only reviewer. Change no file: no edits, no `git add`, `commit`, `push`, `stash`, `checkout` or `reset`, no
 bead command that writes, no formatter or installer. Run only commands that read, and tests that write nothing outside a
 temporary directory.
 
-Make no Nexus write. The Nexus servers mark these tools as not read-only, and you call none of them: {listed}. Every other
-Nexus tool only reads and is yours ({mixed}). Your parent stores every record. Put your findings, your verdict block and
+Make no Nexus write. The Nexus servers mark these tools as not read-only, and you call none of them: {listed}. One tool does
+both ({mixed}). Every other Nexus tool only reads and is yours; `search` and `query` retrieve (`nx_answer` is not read-only:
+it saves the plan it grows and a telemetry row). Your parent stores every record. Put your findings, your verdict block and
 your gate record in your final message, and your parent writes them to Nexus. A later section that tells you to store a
 note, file a bead or send mail is the shared protocol: skip that step and say in your final message that you skipped it.
 
