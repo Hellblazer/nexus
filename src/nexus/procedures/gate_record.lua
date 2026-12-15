@@ -23,6 +23,11 @@
 -- therefore carries the writer's role (its agent name: code-review-expert or
 -- substantive-critic), which ends the title after the round and is a header field of the
 -- record. The same role writing twice keeps one title, so a repeat stays idempotent.
+-- A confirm from an older plugin names no role. It is not refused: its title ends in
+-- b<8 hex>, a digest of the body, and its header says the role is unknown. Two writers'
+-- different bodies get two titles, and an identical repeat keeps one. The digest is
+-- 64-bit FNV-1a folded to 32 bits, written here because the sandbox offers no hash
+-- (string, table, math and utf8 only); it separates records and guards nothing.
 -- Other kinds take a role when given and need none.
 
 local args = ...
@@ -38,6 +43,15 @@ local function one_of(name, value, allowed)
     end
   end
   error(name .. " must be one of " .. table.concat(allowed, ", ") .. "; got " .. value, 0)
+end
+
+-- b<8 hex> of the body: FNV-1a over the bytes, 64-bit (Lua integers wrap), folded to 32 bits.
+local function body_digest(text)
+  local h = 0xcbf29ce484222325
+  for i = 1, #text do
+    h = (h ~ string.byte(text, i)) * 0x100000001b3
+  end
+  return "b" .. string.format("%08x", (h ~ (h >> 32)) & 0xffffffff)
 end
 
 one_of("kind", args.kind, KINDS)
@@ -61,8 +75,6 @@ if role ~= nil then
   if not string.match(role, "^[a-z][a-z0-9-]*$") or string.match(role, "^r%d+$") or #role > 40 then
     error("role must be an agent name such as code-review-expert (lower case, up to 40 characters, no space or comma); got " .. role, 0)
   end
-elseif args.kind == "confirm" then
-  error("role is required for kind confirm: two reviewers' confirmations of one commit would share a title, and the second would replace the first", 0)
 end
 
 if args.rdr ~= nil and (args.rdr < 1 or args.rdr > 9999) then
@@ -100,8 +112,14 @@ if args.rdr ~= nil then
   tags = tags .. ",rdr:" .. rdr
   fields = fields .. "rdr: " .. rdr .. "\n"
 end
+-- The suffix that keeps one confirm of a commit from replacing another's.
+local suffix = nil
 if role ~= nil then
   fields = fields .. "role: " .. role .. "\n"
+  suffix = role
+elseif args.kind == "confirm" then
+  fields = fields .. "role: unknown (older plugin)\n"
+  suffix = body_digest(body)
 end
 fields = fields .. "sha: " .. sha .. "\n" .. "outcome: " .. args.outcome .. "\n" .. "date: " .. date .. "\n"
 
@@ -109,7 +127,7 @@ return {
   project = args.repo,
   title = args.kind .. "-" .. sha .. "-" .. bead .. "-" .. date
     .. (args.round ~= nil and ("-r" .. string.format("%d", args.round)) or "")
-    .. (role ~= nil and ("-" .. role) or ""),
+    .. (suffix ~= nil and ("-" .. suffix) or ""),
   tags = tags,
   -- The record's own fields first: the reader takes the first match, so a line in the
   -- body never stands in for one of them.

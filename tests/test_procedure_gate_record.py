@@ -286,10 +286,43 @@ def test_the_role_is_a_header_field_of_the_record() -> None:
     assert rdr_cmd._preamble_parse_t2_field(out["content"], "role") == CRITIC
 
 
-def test_a_confirm_without_a_role_is_refused_since_it_would_share_a_title() -> None:
-    with pytest.raises(lua54.LuaError) as e:
-        _run(**CONFIRM)
-    assert "role is required for kind confirm" in str(e.value)
+UNKNOWN_ROLE = "role: unknown (older plugin)"
+
+
+def test_a_confirm_without_a_role_is_accepted_and_says_the_role_is_unknown() -> None:
+    out = _run(**CONFIRM)
+    assert re.fullmatch(r"confirm-9687b6cd8-nexus-qo7ie\.34-2026-11-08-r2-b[0-9a-f]{8}", out["title"])
+    assert UNKNOWN_ROLE in out["content"].split("\n\n", 1)[0].splitlines()
+    assert out["tags"] == "kind:gate,bead:nexus-qo7ie.34,rdr:240"
+
+
+def test_two_role_less_confirms_with_different_bodies_get_two_titles() -> None:
+    reviewer = _run(**CONFIRM)
+    critic = _run(**{**CONFIRM, "body": "CONFIRMED-CLOSED, per the critic\n\n- **outcome**: justified\n"})
+    assert reviewer["title"] != critic["title"]
+
+
+def test_an_identical_role_less_repeat_keeps_one_title() -> None:
+    assert _run(**CONFIRM)["title"] == _run(**dict(CONFIRM))["title"]
+
+
+def test_the_digest_suffix_is_never_a_round_or_a_role() -> None:
+    title = _run(**CONFIRM)["title"]
+    assert re.search(r"-r(\d+)(?=-|$)", title).group(1) == "2"
+    assert re.fullmatch(r"b[0-9a-f]{8}", title.rsplit("-", 1)[1])
+    # No round: the digest still ends the title and is no round.
+    bare = _run(**{k: v for k, v in CONFIRM.items() if k != "round"})["title"]
+    assert re.fullmatch(r"confirm-9687b6cd8-nexus-qo7ie\.34-2026-11-08-b[0-9a-f]{8}", bare)
+
+
+def test_the_digest_follows_the_whole_body() -> None:
+    long_a = "x" * 20000 + "\n- **outcome**: justified\n"
+    long_b = "x" * 19999 + "y\n- **outcome**: justified\n"
+    assert _run(**{**CONFIRM, "body": long_a})["title"] != _run(**{**CONFIRM, "body": long_b})["title"]
+
+
+def test_a_given_role_wins_over_the_digest() -> None:
+    assert _run(**{**CONFIRM, "role": CRITIC})["title"].endswith(f"-r2-{CRITIC}")
 
 
 @pytest.mark.parametrize("kind", ["review", "critique", "fix-check"])
@@ -301,8 +334,20 @@ def test_the_rollup_reads_the_round_and_both_confirmations_from_the_role_titles(
     from nexus.memory_curate import gate_ttl
 
     recs = [_run(**{**CONFIRM, "role": r}) for r in (REVIEWER, CRITIC)]
+    recs.append(_run(**CONFIRM))
     entries = [{"title": r["title"], "bead": "nexus-qo7ie.34", "verdict": "justified", "id": i}
                for i, r in enumerate(recs, 1)]
-    assert [gate_ttl._explicit_round(e) for e in entries] == [2, 2]
+    assert [gate_ttl._explicit_round(e) for e in entries] == [2, 2, 2]
     _, newest = gate_ttl.chain(entries, {r["title"]: r["content"] for r in recs})
     assert sorted(e["title"] for e in newest) == sorted(r["title"] for r in recs)
+    assert len({r["title"] for r in recs}) == 3
+
+
+@pytest.mark.parametrize("role", [CRITIC, None])
+def test_the_rollup_header_reader_still_reaches_outcome_and_date_past_the_role_line(role: str | None) -> None:
+    from nexus.memory_curate import gate_rollup
+
+    args = {**CONFIRM, **({"role": role} if role else {})}
+    head = gate_rollup.header_fields(_run(**args)["content"])
+    assert (head["outcome"], head["date"], head["sha"]) == ("justified", "2026-11-08", "9687b6cd8")
+    assert head["role"] == (role or "unknown (older plugin)")
