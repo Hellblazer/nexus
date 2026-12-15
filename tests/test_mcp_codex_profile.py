@@ -104,17 +104,60 @@ def test_the_tools_a_codex_user_needs_are_still_served(codex) -> None:
             "answer_plan_search", "procedure_run", "setup", "setup_status", "traverse"} <= served
 
 
+_STRUCTURE = ("type", "enum", "default", "const", "items", "anyOf", "oneOf", "allOf", "additionalProperties", "minimum", "maximum",
+              "minItems", "maxItems", "format", "$ref")
+
+
+def _words(text: str) -> str:
+    return " ".join(text.split())
+
+
 def test_a_codex_tool_keeps_its_arguments_and_the_start_of_its_description(codex, claude) -> None:
+    """Every argument of every tool: the same names and the same shape (type, enum, default, items, the unions), a description
+    that still starts as the original did, and a description cut only to the argument limit, unless the profile keeps it whole."""
+    arguments = cut = whole = 0
     for server in ("nexus", "nexus-catalog"):
         full = _by_name(claude[server])
         for tool in codex[server]:
             original = full[tool["name"]]
             where = f"{server}/{tool['name']}"
-            assert set(tool["inputSchema"].get("properties", {})) == set(original["inputSchema"].get("properties", {})), where
+            kept_whole = codex_profile.KEEP_FULL_ARGUMENTS.get(tool["name"], frozenset())
             assert tool["inputSchema"].get("required") == original["inputSchema"].get("required"), where
-            assert (tool["description"].split("\n\n")[0][:60]
-                    == codex_profile.codex_text(original["description"]).split("\n\n")[0][:60]), where
-            assert tool["description"].strip(), where
+            new_props, old_props = tool["inputSchema"].get("properties", {}), original["inputSchema"].get("properties", {})
+            assert new_props.keys() == old_props.keys(), where
+            for name, prop in old_props.items():
+                got = new_props[name]
+                for key in _STRUCTURE:
+                    assert got.get(key) == prop.get(key), f"{where}.{name}.{key}"
+                arguments += 1
+                old_text, new_text = _words(prop.get("description", "")), got.get("description", "")
+                assert bool(old_text) == bool(new_text), f"{where}.{name} lost or gained a description"
+                if kept_whole is None or name in kept_whole:
+                    assert new_text == old_text, f"{where}.{name} is kept whole"
+                    whole += 1
+                else:
+                    assert len(new_text) <= codex_profile.ARGUMENT_LIMIT + 3, f"{where}.{name} ({len(new_text)})"
+                    assert old_text.startswith(new_text.removesuffix("...").rstrip()), f"{where}.{name} starts otherwise"
+                    cut += new_text != old_text
+            description = tool["description"]
+            assert description.strip(), where
+            first = _words(codex_profile.codex_text(original["description"]).split("\n\n")[0])
+            assert _words(description).startswith(first[:60]), where
+            assert len(description) <= max(codex_profile.DESCRIPTION_LIMIT + 3, len(codex_profile.codex_text(
+                original["description"].strip().split("\n\n")[0]))), where
+    assert arguments > 150 and cut > 20 and whole >= 2, (arguments, cut, whole)  # a pass over nothing is not a pass
+
+
+def test_setups_mode_description_stays_whole_and_another_long_argument_is_cut(codex, claude) -> None:
+    served, original = _by_name(codex["nexus"]), _by_name(claude["nexus"])
+    mode_old = _words(original["setup"]["inputSchema"]["properties"]["mode"]["description"])
+    assert len(mode_old) > codex_profile.ARGUMENT_LIMIT + 3, "non-vacuous: setup's mode is longer than the argument limit"
+    assert served["setup"]["inputSchema"]["properties"]["mode"]["description"] == mode_old
+    scope_old = _words(original["nx_answer"]["inputSchema"]["properties"]["scope"]["description"])
+    scope_new = served["nx_answer"]["inputSchema"]["properties"]["scope"]["description"]
+    assert len(scope_old) > 500 and len(scope_new) <= codex_profile.ARGUMENT_LIMIT + 3 and scope_old.startswith(scope_new.rstrip("."))
+    reply = _words(original["tuple_ack"]["inputSchema"]["properties"]["reply"]["description"])
+    assert served["tuple_ack"]["inputSchema"]["properties"]["reply"]["description"] == reply
 
 
 def test_the_claude_profile_is_unchanged(claude) -> None:
@@ -149,6 +192,31 @@ def test_compaction_keeps_whole_paragraphs_and_cuts_arguments_at_a_sentence() ->
     assert "title" in out["properties"] and "title" not in out and "title" not in out["properties"]["title"]
     assert out["properties"]["title"]["description"] == "The note title (e.g. 'a')."
     assert out["properties"]["title"]["default"] == "keep" and out["required"] == ["a"]
+
+
+def test_shortening_cuts_at_a_sentence_end_else_at_a_word_and_never_at_an_abbreviation() -> None:
+    cut = codex_profile._shorten  # noqa: SLF001
+    assert cut("Short text.") == "Short text."
+    assert cut("A full first sentence is here. Then " + "tail " * 60, 60) == "A full first sentence is here."
+    early = cut("Hi. Then " + "word " * 60, 60)  # a full stop under 12 characters in is no place to cut
+    assert early.endswith("...") and early.startswith("Hi. Then word")
+    for abbreviation in ("e.g.", "i.e.", "etc.", "vs."):
+        text = f"Use this form of it, {abbreviation} A thing here and then more words " + "w " * 80
+        cut_text = cut(text, 70)
+        assert cut_text.endswith("..."), (abbreviation, cut_text)
+    assert cut("x" * 300, 50) == "x" * 49 + "..."  # one long word still gets cut
+
+
+def test_an_empty_description_stays_empty_and_a_title_argument_is_not_a_schema_title() -> None:
+    assert codex_profile.compact_description("") == "" and codex_profile.compact_description("  \n\n ") == ""
+    out = codex_profile.compact_schema({"properties": {"enum_like": {"enum": ["a" * 200], "description": "d " * 100,
+                                                                     "examples": ["e" * 200]}}})
+    prop = out["properties"]["enum_like"]
+    assert prop["enum"] == ["a" * 200] and prop["examples"] == ["e" * 200], "data values are never touched"
+    assert len(prop["description"]) <= codex_profile.ARGUMENT_LIMIT + 3
+    data = {"title": "a value, not a schema title", "description": "d " * 200}
+    kept = codex_profile.compact_schema({"properties": {"p": {"type": "object", "default": data, "examples": [data]}}})
+    assert kept["properties"]["p"]["default"] == data and kept["properties"]["p"]["examples"] == [data]
 
 
 def test_only_a_codex_host_is_told_the_setup_tools_hints(codex, claude) -> None:
