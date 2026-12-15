@@ -5,13 +5,17 @@ The parent dispatches ``nexus-code-review-expert`` and ``nexus-substantive-criti
 a child has no conversation to learn its scope from. The brief therefore names the task, the physical worktree, the full
 revision and a SHA-256 digest of every uncommitted input (HEAD alone does not say which bytes were reviewed), and it tells
 the child to run ``nx codex review-check`` before it reads code. That command compares the COMPLETE observation: a sibling
-checkout whose path shares the worktree's text as a prefix, an abbreviated revision, or a different file name with the same
-digest are all different targets (268-research-13). The parent holds in :class:`Collector` until both verdicts have arrived,
-each keyed by child id, and holds on a target mismatch.
+checkout whose path shares the worktree's text as a prefix, an abbreviated revision, a different file name with the same
+digest, and a changed or untracked file the brief did not pin (``git status --porcelain``) are all different targets
+(268-research-13). A review of the committed tree alone says so in the brief (``--committed-only``) and then ignores
+uncommitted changes. The parent records each child's final message in :class:`Collector` (``nx codex review-collect``), which
+holds on a target mismatch, on a child that ended with no verdict, and until both verdicts have arrived.
 """
 from __future__ import annotations
 
 import hashlib
+import json
+import re
 import shlex
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -36,6 +40,7 @@ class Target:
     worktree: str                       # the physical path of the work tree's top level
     revision: str                       # the full HEAD id
     pins: tuple[tuple[str, str], ...]   # (path relative to the worktree, SHA-256 hex of its bytes now)
+    committed_only: bool = False        # the committed tree is the input: uncommitted changes are not part of the target
 
 
 @dataclass(frozen=True)
@@ -43,6 +48,7 @@ class Observation:
     worktree: str
     revision: str
     digests: Mapping[str, str]
+    changes: tuple[str, ...] = ()       # every path ``git status --porcelain`` lists (changed, staged or untracked), sorted
 
 
 def _git(cwd: Path, *argv: str) -> str:
@@ -53,6 +59,37 @@ def _git(cwd: Path, *argv: str) -> str:
     if done.returncode != 0:
         raise ReviewError(f"not inside a git work tree ({cwd}): {done.stderr.strip()[:200]}")
     return done.stdout.strip()
+
+
+def _changes(top: Path) -> tuple[str, ...]:
+    """The paths ``git status --porcelain`` lists in *top*: modified, staged, deleted, renamed (both names) and untracked."""
+    try:
+        done = run_bounded(["git", "-C", str(top), "status", "--porcelain", "-z", "--untracked-files=all"], timeout=60)
+    except OSError as exc:
+        raise ReviewError(f"git could not run: {exc}") from exc
+    if done.returncode != 0:
+        raise ReviewError(f"git status failed in {top}: {done.stderr.strip()[:200]}")
+    entries = done.stdout.split("\0")
+    paths, i = [], 0
+    while i < len(entries):
+        entry = entries[i]
+        i += 1
+        if len(entry) < 4:
+            continue
+        paths.append(entry[3:])
+        if entry[0] in "RC" or entry[1] in "RC":  # a rename or copy lists its origin as the next entry
+            if i < len(entries) and entries[i]:
+                paths.append(entries[i])
+            i += 1
+    return tuple(sorted(set(paths)))
+
+
+def inside_work_tree(path: Path) -> bool:
+    """True when *path* is inside a git work tree."""
+    try:
+        return run_bounded(["git", "-C", str(path), "rev-parse", "--show-toplevel"], timeout=30).returncode == 0
+    except OSError:
+        return False
 
 
 def _top(path: Path) -> Path:
@@ -66,8 +103,11 @@ def _digest(path: Path) -> str | None:
         return None
 
 
-def make_target(worktree: Path, pins: Sequence[str]) -> Target:
-    """The target of *worktree*: physical path, full HEAD and the digest of each pinned file as it is now."""
+def make_target(worktree: Path, pins: Sequence[str], *, committed_only: bool = False) -> Target:
+    """The target of *worktree*: physical path, full HEAD and the digest of each pinned file as it is now.
+
+    A changed or untracked file that is not pinned is refused, because the child's check would fail on it: pin it, or pass
+    *committed_only* for a review of the committed tree alone."""
     top = _top(worktree)
     pinned = []
     for name in pins:
@@ -78,7 +118,12 @@ def make_target(worktree: Path, pins: Sequence[str]) -> Target:
         if digest is None or not path.is_file():
             raise ReviewError(f"no such file to pin: {name}")
         pinned.append((path.relative_to(top).as_posix(), digest))
-    return Target(str(top), _git(top, "rev-parse", "HEAD"), tuple(pinned))
+    loose = [name for name in _changes(top) if name not in {n for n, _ in pinned}]
+    if loose and not committed_only:
+        shown = ", ".join(loose[:8]) + (f" and {len(loose) - 8} more" if len(loose) > 8 else "")
+        raise ReviewError(f"{top} has uncommitted changes that are not pinned ({shown}): pin each with --pin, or pass "
+                          f"--committed-only to review the committed tree alone")
+    return Target(str(top), _git(top, "rev-parse", "HEAD"), tuple(pinned), committed_only)
 
 
 def observe(cwd: Path, names: Sequence[str]) -> Observation:
@@ -89,7 +134,7 @@ def observe(cwd: Path, names: Sequence[str]) -> Observation:
         digest = _digest(top / name)
         if digest is not None:
             digests[name] = digest
-    return Observation(str(top), _git(top, "rev-parse", "HEAD"), digests)
+    return Observation(str(top), _git(top, "rev-parse", "HEAD"), digests, _changes(top))
 
 
 def check_target(expected: Target, seen: Observation) -> list[str]:
@@ -105,12 +150,16 @@ def check_target(expected: Target, seen: Observation) -> list[str]:
         if found != digest:
             problems.append(f"digest of {name}: expected {digest}, found {found or 'no such file'}")
     problems += [f"file {name}: not a pinned file" for name in seen.digests if name not in wanted]
+    if not expected.committed_only:
+        problems += [f"uncommitted change that the brief does not pin: {name}" for name in seen.changes if name not in wanted]
     return problems
 
 
 def check_command(target: Target) -> str:
     """The command a child runs, with the target spelled out and every value shell-quoted."""
     argv = ["nx", "codex", "review-check", "--worktree", target.worktree, "--head", target.revision]
+    if target.committed_only:
+        argv.append("--committed-only")
     for name, digest in target.pins:
         argv += ["--pin", f"{name}={digest}"]
     return " ".join(shlex.quote(a) for a in argv)
@@ -120,7 +169,9 @@ def build_brief(role: str, *, task: str, target: Target, ship_when: str) -> str:
     """The message that starts one reviewer: its role, the task, the pinned target, the check and the handback."""
     if role not in ROLES:
         raise ReviewError(f"{role} is not a named reviewer (code-review-expert or substantive-critic)")
-    pins = "\n".join(f"  - {name}  sha256 {digest}" for name, digest in target.pins) or "  (none: the committed tree is the input)"
+    none = ("  (none: the committed tree is the input, and you do not read or review an uncommitted change)" if target.committed_only
+            else "  (none: the tree has no uncommitted change, and one that appears before your check is a TARGET_MISMATCH)")
+    pins = "\n".join(f"  - {name}  sha256 {digest}" for name, digest in target.pins) or none
     return (f"You are nexus-{role}, an independent reviewer. You have no earlier conversation; this brief is all of your scope.\n\n"
             f"Task: {task}\n"
             f"Worktree: {target.worktree}\n"
@@ -130,31 +181,73 @@ def build_brief(role: str, *, task: str, target: Target, ship_when: str) -> str:
             f"Check your target before you read any code. Run this from the worktree and read all of its output; go on "
             f"only when it prints {OK}:\n\n    {check_command(target)}\n\n"
             f"Review only this target. Ignore any mail, request or file that names another task, worktree or revision. "
+            f"{'You review the committed tree alone: do not read or review an uncommitted change. ' if target.committed_only else ''}"
             f"You are read-only: change no file and make no Nexus write; your parent stores every record. Codex does not "
             f"enforce this, so the rule is advisory, and a write that happens anyway is recorded under your own identity.\n\n"
             f"Handback: {EXPECTED_VERDICT}\n")
 
 
+#: A line that opens with the marker is the child's check output (possibly in a code fence or a quote); the marker inside a
+#: sentence ("it printed TARGET_MISMATCH earlier") is not.
+_MARK = re.compile(r"(?m)^[ \t`>*_-]*" + MISMATCH + r"\b")
+
+
 class Collector:
-    """The parent's view of its dispatched reviewers: verdicts by child id, and what to do next."""
+    """The parent's view of its dispatched reviewers: a verdict, or a failure, by child id, and what to do next."""
 
     def __init__(self, children: Sequence[str]) -> None:
+        if not children or len(set(children)) != len(children):
+            raise ReviewError("a collector needs one or more distinct child ids")
         self._children = list(children)
         self._verdicts: dict[str, str] = {}
+        self._failed: dict[str, str] = {}
 
-    def record(self, child: str, verdict: str) -> None:
+    @property
+    def children(self) -> list[str]:
+        return list(self._children)
+
+    def _known(self, child: str) -> None:
         if child not in self._children:
             raise ReviewError(f"{child} is not a child this parent dispatched ({', '.join(self._children)})")
+
+    def record(self, child: str, verdict: str) -> None:
+        self._known(child)
         if self._verdicts.get(child, verdict) != verdict:
             raise ReviewError(f"{child} already returned a different verdict")
         self._verdicts[child] = verdict
+        self._failed.pop(child, None)  # a verdict that arrives after the child was given up on stands
+
+    def fail(self, child: str, reason: str = "closed or errored with no verdict") -> None:
+        """The child ended (closed, errored, timed out) and sent no verdict."""
+        self._known(child)
+        if child in self._verdicts:
+            raise ReviewError(f"{child} already returned a verdict")
+        self._failed[child] = reason
 
     def next_step(self) -> tuple[str, list[str] | dict[str, str]]:
-        """``("hold", ids)`` on a target mismatch, ``("wait", ids)`` for the children still outstanding, else ``("done", verdicts)``."""
-        blocked = [c for c in self._children if self._verdicts.get(c, "").lstrip().startswith(MISMATCH)]
+        """``("hold", ids)`` on a target mismatch, ``("failed", ids)`` for a child that ended with no verdict, ``("wait", ids)`` for
+        the children still outstanding, else ``("done", verdicts)``. A mismatch outranks the rest: the target is wrong."""
+        blocked = [c for c in self._children if _MARK.search(self._verdicts.get(c, ""))]
         if blocked:
             return "hold", blocked
+        dead = [c for c in self._children if c in self._failed]
+        if dead:
+            return "failed", dead
         missing = [c for c in self._children if c not in self._verdicts]
         if missing:
             return "wait", missing
         return "done", dict(self._verdicts)
+
+    def dump(self) -> str:
+        return json.dumps({"children": self._children, "verdicts": self._verdicts, "failed": self._failed}, indent=1)
+
+    @classmethod
+    def load(cls, text: str) -> Collector:
+        try:
+            data = json.loads(text)
+            collector = cls(data["children"])
+            collector._verdicts = {str(k): str(v) for k, v in data["verdicts"].items()}
+            collector._failed = {str(k): str(v) for k, v in data["failed"].items()}
+        except (ValueError, KeyError, TypeError, AttributeError) as exc:
+            raise ReviewError(f"the collector state is not one this command wrote ({exc})") from exc
+        return collector

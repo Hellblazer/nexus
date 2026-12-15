@@ -104,18 +104,21 @@ def install_agents_cmd(home: Path | None, project: Path | None, dry_run: bool, r
 @click.option("--role", type=click.Choice(codex_review.ROLES), required=True, help="The reviewer to brief.")
 @click.option("--task", required=True, help="The active task, in a sentence or two.")
 @click.option("--ship-when", "ship_when", required=True, help="The acceptance condition.")
-@click.option("--worktree", type=click.Path(file_okay=False, exists=True, path_type=Path), default=".",
-              help="The work tree under review (default: the current directory).")
+@click.option("--worktree", required=True, type=click.Path(file_okay=False, exists=True, path_type=Path),
+              help="The work tree under review. Required: the current directory is the parent's own and may be another checkout.")
 @click.option("--pin", "pins", multiple=True, help="An uncommitted file, relative to the work tree, to pin by SHA-256 (repeatable).")
-def review_brief_cmd(role: str, task: str, ship_when: str, worktree: Path, pins: tuple[str, ...]) -> None:
+@click.option("--committed-only", is_flag=True,
+              help="Review the committed tree alone: uncommitted changes in the work tree are not part of the target.")
+def review_brief_cmd(role: str, task: str, ship_when: str, worktree: Path, pins: tuple[str, ...], committed_only: bool) -> None:
     """Print the brief for one named reviewer, for the parent's spawn_agent message.
 
     The brief names the task, the physical worktree, the full revision and the SHA-256
     of each pinned uncommitted file, and gives the reviewer the nx codex review-check
-    command to run before it reads code. Dispatch with fork_turns set to none.
+    command to run before it reads code. A changed or untracked file that is not pinned
+    is refused (pin it, or pass --committed-only). Dispatch with fork_turns set to none.
     """
     try:
-        target = codex_review.make_target(worktree, list(pins))
+        target = codex_review.make_target(worktree, list(pins), committed_only=committed_only)
         click.echo(codex_review.build_brief(role, task=task, target=target, ship_when=ship_when), nl=False)
     except codex_review.ReviewError as exc:
         raise click.ClickException(str(exc)) from exc
@@ -125,17 +128,19 @@ def review_brief_cmd(role: str, task: str, ship_when: str, worktree: Path, pins:
 @click.option("--worktree", required=True, help="The physical worktree path the brief names.")
 @click.option("--head", "revision", required=True, help="The full revision the brief names.")
 @click.option("--pin", "pins", multiple=True, help="PATH=SHA256 of a pinned uncommitted file (repeatable).")
-def review_check_cmd(worktree: str, revision: str, pins: tuple[str, ...]) -> None:
+@click.option("--committed-only", is_flag=True, help="The brief reviews the committed tree alone: ignore uncommitted changes.")
+def review_check_cmd(worktree: str, revision: str, pins: tuple[str, ...], committed_only: bool) -> None:
     """Check, from the current directory, that this is the target the brief names.
 
     Prints TARGET_OK and exits 0 only when the work tree's physical path, its full
-    HEAD and every pinned file's name and SHA-256 equal the brief's, compared whole.
+    HEAD and every pinned file's name and SHA-256 equal the brief's, compared whole,
+    and no changed or untracked file is left unpinned (unless --committed-only).
     Anything else prints TARGET_MISMATCH with each difference and exits 1.
     """
     pinned = tuple(tuple(item.rsplit("=", 1)) for item in pins if "=" in item)
     if len(pinned) != len(pins):
         raise click.UsageError("--pin takes PATH=SHA256")
-    expected = codex_review.Target(worktree, revision, pinned)  # type: ignore[arg-type]
+    expected = codex_review.Target(worktree, revision, pinned, committed_only)  # type: ignore[arg-type]
     try:
         seen = codex_review.observe(Path.cwd(), [name for name, _ in pinned])
     except codex_review.ReviewError as exc:
@@ -148,3 +153,49 @@ def review_check_cmd(worktree: str, revision: str, pins: tuple[str, ...]) -> Non
             click.echo(f"  {line}")
         raise SystemExit(1)
     click.echo(f"{codex_review.OK} worktree={seen.worktree} head={seen.revision} pins={len(pinned)}")
+
+
+@codex_group.command("review-collect")
+@click.option("--state", required=True, type=click.Path(dir_okay=False, path_type=Path),
+              help="A JSON file this command keeps between calls. Put it outside the reviewed work tree.")
+@click.option("--child", "children", multiple=True, help="A dispatched child's task name (repeat; needed on the first call).")
+@click.option("--record", default=None, help="The child whose final message is on standard input.")
+@click.option("--failed", default=None, help="A child that closed or errored with no verdict.")
+def review_collect_cmd(state: Path, children: tuple[str, ...], record: str | None, failed: str | None) -> None:
+    """Record a reviewer's final message and say what the parent does next.
+
+    The first word printed is the instruction: HOLD (a child printed TARGET_MISMATCH:
+    triage nothing, fix the target and dispatch again), FAILED (a child ended with no
+    verdict), WAIT (call wait_agent again for the children named) or DONE (every
+    verdict is in; they follow). Exit status 0 is DONE and 1 is anything else.
+    """
+    try:
+        if state.exists():
+            collector = codex_review.Collector.load(state.read_text(encoding="utf-8"))
+            if children and sorted(children) != sorted(collector.children):
+                raise click.UsageError(f"{state} already tracks {', '.join(collector.children)}")
+        elif children:
+            collector = codex_review.Collector(list(children))
+        else:
+            raise click.UsageError("the first call needs the --child options")
+        if record is not None:
+            collector.record(record, click.get_text_stream("stdin").read())
+        if failed is not None:
+            collector.fail(failed)
+        state.parent.mkdir(parents=True, exist_ok=True)
+        if codex_review.inside_work_tree(state.parent):
+            click.echo(f"Note: {state} is inside a git work tree; a reviewer's check reports it as an uncommitted change "
+                       f"unless it is ignored. Keep the state file outside the reviewed work tree.", err=True)
+        scratch = state.with_name(state.name + ".tmp")
+        scratch.write_text(collector.dump(), encoding="utf-8")
+        scratch.replace(state)
+        kind, detail = collector.next_step()
+    except codex_review.ReviewError as exc:
+        raise click.ClickException(str(exc)) from exc
+    if kind == "done":
+        click.echo("DONE")
+        for child, verdict in detail.items():  # type: ignore[union-attr]
+            click.echo(f"{child}: {next((line.strip() for line in verdict.splitlines() if line.strip()), '(empty)')[:160]}")
+        return
+    click.echo(f"{kind.upper()} {' '.join(detail)}")  # type: ignore[arg-type]
+    raise SystemExit(1)
