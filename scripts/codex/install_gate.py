@@ -17,8 +17,11 @@ Steps (each reports its checks):
            Claude-only construct shows.
 4. servers ``codex mcp list --json`` resolves the plugin servers; each is started with the entry's command, args, env
            and cwd and driven through initialize and tools/list. Tool specs are measured the way Codex 0.177.4 does
-           (``mcp_tool_exposure.rs``, ``tools/src/mcp_tool.rs``, ``responses_api.rs``): 8,000 bytes a tool, 64,000 for
-           every agent-plugin tool together.
+           (``mcp_tool_exposure.rs``, ``tools/src/mcp_tool.rs``, ``responses_api.rs``): a tool is counted as the spec the
+           model gets, the function declaration inside a namespace named for the server whose description is the server's
+           instructions (Codex's ``model_spec_bytes``), and that wrapped spec may be at most 8,000 bytes; every
+           agent-plugin tool together may be under 64,000. A declaration that alone passes 8,000 bytes loses its
+           parameters in Codex, so the gate also fails it as collapsed.
 5. user    ``nx codex install-servers --home <CODEX_HOME>``; ``codex mcp list --json`` then shows the user-level
            entries in place of the plugin's (``tool_timeout_sec`` 600 on nexus), the servers start from them, a second
            run changes nothing, and ``--remove`` brings the plugin's entries back.
@@ -180,8 +183,8 @@ def _compact(value: Any) -> str:
 @dataclass(frozen=True)
 class ToolSize:
     name: str
-    declaration_bytes: int  # the function declaration before Codex's per-tool cap (the 8,000-byte test)
-    spec_bytes: int  # the namespace-wrapped spec that is counted against the 64,000-byte total
+    declaration_bytes: int  # the function declaration alone; over 8,000 it collapses (below)
+    spec_bytes: int  # the namespace-wrapped spec: the number the 8,000-byte per-tool cap and the 64,000-byte total are tested on
     collapsed: bool  # over 8,000: Codex replaces the parameters with an empty object schema
 
 

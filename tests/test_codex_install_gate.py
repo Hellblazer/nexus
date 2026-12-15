@@ -35,11 +35,15 @@ def _tool(name: str, description: str = "d", properties: dict | None = None, **e
 
 
 def test_a_tool_spec_is_counted_inside_its_namespace_with_the_server_instructions() -> None:
+    # The expected spec is written out, not rebuilt from the module's own helpers: Codex wraps a tool in a namespace
+    # named for the server, with the server's instructions as its description, and counts the compact JSON.
+    expected = ('{"type":"namespace","name":"mcp__nexus__","description":"","tools":[{"type":"function","name":"t",'
+                '"description":"d","strict":false,"parameters":{"type":"object","properties":{}}}]}')
+    assert len(expected.encode()) == 180
     bare = gate.tool_size("nexus", "", _tool("t")).spec_bytes
-    assert bare == len(json.dumps({"type": "namespace", "name": "mcp__nexus__", "description": "", "tools": [
-        {"type": "function", "name": "t", "description": "d", "strict": False,
-         "parameters": {"type": "object", "properties": {}}}]}, separators=(",", ":")))
-    assert gate.tool_size("nexus", "x" * 300, _tool("t")).spec_bytes == bare + 300
+    assert bare == 180
+    assert gate.tool_size("nexus", "x" * 300, _tool("t")).spec_bytes == 180 + 300
+    assert gate.tool_size("nexus-catalog", "", _tool("t")).spec_bytes == 180 + len("-catalog")  # the name is sanitised
 
 
 def test_instructions_and_descriptions_are_cut_at_1000_bytes_on_a_character_boundary() -> None:
@@ -64,6 +68,17 @@ def test_a_tool_declaration_over_8000_bytes_loses_its_parameters_and_is_reported
     assert big.collapsed and big.declaration_bytes > gate.MAX_SPEC_BYTES and big.spec_bytes < gate.MAX_SPEC_BYTES
     ok, detail = gate.budget_verdict({"s": [big]})
     assert not ok and "big" in detail
+
+
+def test_the_per_tool_cap_counts_the_namespace_wrapped_spec_not_the_declaration() -> None:
+    # Codex caps model_spec_bytes, the spec as the model gets it (mcp_tool_exposure.rs, rust-v0.177.4): a declaration
+    # that fits 8,000 bytes still goes over once the server's instructions ride in its namespace.
+    props = {f"p{i}": {"type": "string", "description": "x" * 60} for i in range(73)}
+    tool = gate.tool_size("s", "i" * 2000, _tool("fat", properties=props))
+    assert tool.declaration_bytes <= gate.MAX_SPEC_BYTES < tool.spec_bytes and not tool.collapsed
+    ok, detail = gate.budget_verdict({"s": [tool]})
+    assert not ok and "over the per-tool limit: ['fat']" in detail
+    assert gate.budget_verdict({"s": [gate.ToolSize("fine", 100, gate.MAX_SPEC_BYTES, False)]})[0]  # 8,000 is allowed
 
 
 def test_the_budget_verdict_fails_a_total_at_64000_and_passes_one_below_it() -> None:
@@ -113,6 +128,8 @@ def test_the_codex_cli_is_found_by_the_environment_then_the_path(tmp_path, monke
     assert gate.locate_codex({gate.CODEX_BIN_ENV: str(fake)}) == fake
     assert gate.locate_codex({"PATH": str(tmp_path)}) == fake
     assert gate.locate_codex({"PATH": str(tmp_path / "empty")}) is None
+    monkeypatch.setattr(gate, "MAC_APP_CODEX", fake)  # the ChatGPT app's copy is the last resort, after PATH has none
+    assert gate.locate_codex({"PATH": str(tmp_path / "empty")}) == fake
     with pytest.raises(gate.GateAbort):  # a name that does not exist is an error, never a quiet fall-through
         gate.locate_codex({gate.CODEX_BIN_ENV: str(tmp_path / "missing"), "PATH": str(tmp_path)})
 
@@ -172,6 +189,41 @@ def test_a_server_that_exits_before_answering_is_an_error_with_its_stderr(tmp_pa
             server.list_tools()
     finally:
         server.close()
+
+
+_ERROR_SERVER = textwrap.dedent("""
+    import json, sys
+    for line in sys.stdin:
+        msg = json.loads(line)
+        if "id" in msg:
+            print(json.dumps({"jsonrpc": "2.0", "id": msg["id"], "error": {"code": -32601, "message": "no such method"}}),
+                  flush=True)
+""")
+
+
+def test_a_json_rpc_error_reply_is_a_failure_that_names_the_method_and_the_error(tmp_path) -> None:
+    script = tmp_path / "errors.py"
+    script.write_text(_ERROR_SERVER)
+    server = gate.StdioServer([sys.executable, str(script)], {"PATH": os.environ["PATH"]}, str(tmp_path), timeout=30)
+    try:
+        with pytest.raises(gate.GateAbort, match=r"initialize returned .*no such method"):
+            server.list_tools()
+    finally:
+        server.close()
+
+
+def test_the_gate_environment_carries_no_user_credentials_or_config(tmp_path, monkeypatch) -> None:
+    for name, value in {"OPENAI_API_KEY": "sk-leak", "ANTHROPIC_API_KEY": "leak", "NX_VOYAGE_API_KEY": "leak",
+                        "CODEX_HOME": "/Users/someone/.codex", "NEXUS_CONFIG_DIR": "/Users/someone/.config/nexus",
+                        "GITHUB_TOKEN": "leak", "HOME": "/Users/someone"}.items():
+        monkeypatch.setenv(name, value)
+    work = tmp_path / "work"
+    env = gate.Gate(work, Path("codex"), gate.Report()).env()
+    for key in ("CODEX_HOME", "HOME", "NEXUS_CONFIG_DIR", "TMPDIR"):
+        assert Path(env[key]).resolve().is_relative_to(work.resolve()), (key, env[key])
+    assert env["UV_OFFLINE"] == "1" and env["UV_NO_CONFIG"] == "1"
+    assert not {"OPENAI_API_KEY", "ANTHROPIC_API_KEY", "NX_VOYAGE_API_KEY", "GITHUB_TOKEN"} & env.keys()
+    assert "leak" not in " ".join(env.values()) and "/Users/someone" not in " ".join(env.values())
 
 
 # -- the gate on a real Codex ------------------------------------------------------------------------------------------
