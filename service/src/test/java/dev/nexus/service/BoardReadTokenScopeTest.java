@@ -568,7 +568,7 @@ class BoardReadTokenScopeTest {
     void everyOtherTuplesRoute_is403_andRdAndWaitOnlyWithPostAndNoQueryString() throws Exception {
         Map<String, Object> rd = Map.of("subspace", "notice/memory/threads");
         for (String op : new String[] {"rdp", "out", "in", "inp", "ack", "nack", "renew", "release", "registry",
-                                       "subspace_list", "subspace_stats", "park_stats", "x"}) {
+                                       "subspace_list", "subspace_stats", "park_stats", "mailbox_peek", "x"}) {
             for (String method : new String[] {"POST", "GET"}) {
                 var resp = "GET".equals(method) ? get(boardReadA, "/v1/tuples/" + op)
                     : sendAs(boardReadA, method, "/v1/tuples/" + op, rd);

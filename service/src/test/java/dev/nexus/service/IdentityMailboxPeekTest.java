@@ -5,12 +5,23 @@ package dev.nexus.service;
 import com.fasterxml.jackson.databind.JsonNode;
 import org.junit.jupiter.api.Test;
 
+import dev.nexus.service.db.TokenHashing;
+import dev.nexus.service.http.TupleHandler;
+import org.jooq.SQLDialect;
+import org.jooq.impl.DSL;
+
+import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
+import static dev.nexus.service.jooq.nexus.Tables.IDENTITY_BINDINGS;
+import static dev.nexus.service.jooq.nexus.Tables.IDENTITY_RECORDS;
+import static dev.nexus.service.jooq.nexus.Tables.IDENTITY_SESSIONS;
+import static dev.nexus.service.jooq.nexus.Tables.IDENTITY_TOKENS;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
@@ -186,5 +197,85 @@ class IdentityMailboxPeekTest extends IdentityFenceHarness {
         Seat second = resumeInNewProcess(owner, 316, false);
         assertThat(post(owner.token(), "/v1/tuples/rd", read).status()).as("a superseded token's rd is still unchecked").isEqualTo(200);
         assertThat(second.generation()).isEqualTo(2);
+    }
+
+    // ── the second check, the token's life, the identity's existence, the capability flag ──
+
+    @Test
+    void aSeatRebindAfterTheReadDiscardsTheReferencesAndTheNewHolderStillReadsThem() {
+        Seat old = bindSeat("peek-race-rebind", 320);
+        send(old, "r-" + UUID.randomUUID());
+        List<String> pending = idsInBox(old);
+        Seat[] second = new Seat[1];
+        TupleHandler.setTestOnlyMailboxPeekAfterRead(() -> {
+            TupleHandler.setTestOnlyMailboxPeekAfterRead(null);
+            second[0] = resumeInNewProcess(old, 321, false);
+        });
+        try {
+            Resp r = post(old.token(), PEEK, Map.of());
+            assertThat(r.status()).as(r.raw()).isEqualTo(409);
+            assertThat(r.error()).isEqualTo("generation_superseded");
+            assertThat(r.raw()).as("no reference in a refusal").doesNotContain(pending.get(0)).doesNotContain("messages");
+        } finally {
+            TupleHandler.setTestOnlyMailboxPeekAfterRead(null);
+        }
+        assertThat(ids(post(second[0].token(), PEEK, Map.of()))).isEqualTo(pending);
+    }
+
+    @Test
+    void aSeatEndedAfterTheReadDiscardsTheReferences() {
+        Seat seat = bindSeat("peek-race-end", 322);
+        send(seat, "e-" + UUID.randomUUID());
+        List<String> pending = idsInBox(seat);
+        TupleHandler.setTestOnlyMailboxPeekAfterRead(() -> {
+            TupleHandler.setTestOnlyMailboxPeekAfterRead(null);
+            assertThat(seatEvent(seat, "end").status()).isEqualTo(200);
+        });
+        try {
+            Resp r = post(seat.token(), PEEK, Map.of());
+            assertThat(r.status()).as(r.raw()).isEqualTo(409);
+            assertThat(r.error()).isEqualTo("identity_not_held");
+            assertThat(r.raw()).doesNotContain(pending.get(0)).doesNotContain("messages");
+        } finally {
+            TupleHandler.setTestOnlyMailboxPeekAfterRead(null);
+        }
+    }
+
+    @Test
+    void anExpiredIdentityTokenIsA401WithNoMail() {
+        Seat seat = bindSeat("peek-expired", 323);
+        send(seat, "x-" + UUID.randomUUID());
+        assertThat(ids(post(seat.token(), PEEK, Map.of()))).hasSize(1);
+        scope.withTenant(TENANT, ctx -> ctx.update(IDENTITY_TOKENS)
+            .set(IDENTITY_TOKENS.EXPIRES_AT, OffsetDateTime.now(ZoneOffset.UTC).minusMinutes(1))
+            .where(IDENTITY_TOKENS.TOKEN_HASH.eq(TokenHashing.sha256Hex(seat.token()))).execute());
+        Resp r = post(seat.token(), PEEK, Map.of());
+        assertThat(r.status()).as(r.raw()).isEqualTo(401);
+        assertThat(r.raw()).doesNotContain("messages");
+    }
+
+    @Test
+    void aTokenWhoseIdentityIsGoneIsRefusedWithNoMail() {
+        Seat seat = bindEphemeral(324);
+        send(seat, "g-" + UUID.randomUUID());
+        scope.withTenant(TENANT, ctx -> {
+            ctx.deleteFrom(IDENTITY_SESSIONS).where(IDENTITY_SESSIONS.IDENTITY_ID.eq(seat.id())).execute();
+            ctx.deleteFrom(IDENTITY_BINDINGS).where(IDENTITY_BINDINGS.IDENTITY_ID.eq(seat.id())).execute();
+            return ctx.deleteFrom(IDENTITY_RECORDS).where(IDENTITY_RECORDS.TENANT_ID.eq(TENANT))
+                .and(IDENTITY_RECORDS.ID.eq(seat.id())).execute();
+        });
+        Resp r = post(seat.token(), PEEK, Map.of());
+        // The filter resolves the token through the identity's record, so a gone identity is a 401 before the handler runs;
+        // the fence's own 404 unknown_identity covers only a record that vanishes between the filter and the check.
+        assertThat(r.status()).as(r.raw()).isEqualTo(401);
+        assertThat(r.error()).isEqualTo("unauthorized");
+        assertThat(r.raw()).doesNotContain("messages");
+    }
+
+    @Test
+    void theVersionBodyAdvertisesTheMailboxPeekRoute() {
+        Resp v = call(TENANT_TOKEN, null, null, "GET", "/version", null);
+        assertThat(v.status()).isEqualTo(200);
+        assertThat(v.json().path("mailbox_peek_supported").asBoolean(false)).isTrue();
     }
 }

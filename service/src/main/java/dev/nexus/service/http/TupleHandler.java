@@ -440,6 +440,13 @@ public final class TupleHandler implements HttpHandler {
     /** The most references one peek returns: one read window. */
     static final int MAILBOX_PEEK_WINDOW = 8;
 
+    /** Test seam: runs between the read and the second owner check of {@code mailbox_peek}, so a test can rebind or end the seat there. */
+    private static volatile Runnable testOnlyMailboxPeekAfterRead;
+
+    public static void setTestOnlyMailboxPeekAfterRead(Runnable hook) {
+        testOnlyMailboxPeekAfterRead = hook;
+    }
+
     /**
      * {@code POST /v1/tuples/mailbox_peek}: the caller's own mailbox, read without claiming anything. The mailbox
      * and the recipient come from the identity token, never from the body: the only field the body may carry is
@@ -477,6 +484,10 @@ public final class TupleHandler implements HttpHandler {
             refs.add(ref);
         }
         String buffered = MAPPER.writeValueAsString(Map.of("messages", refs));
+        Runnable afterRead = testOnlyMailboxPeekAfterRead;
+        if (afterRead != null) {
+            afterRead.run();
+        }
         fence.requireMailboxReader(ex, tenant);   // a fresh snapshot, immediately before the response is made visible
         HttpUtil.send(ex, 200, buffered);
     }
