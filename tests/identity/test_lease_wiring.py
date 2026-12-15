@@ -260,7 +260,7 @@ def row_codex_thread_with_no_launcher_session_has_its_own_scratch_subscriptions_
     from nexus.mcp import push_notices  # noqa: PLC0415
     from nexus.mcp.thread_identity import thread_session_id  # noqa: PLC0415
 
-    thread_a, thread_b = str(uuid.uuid4()), str(uuid.uuid4())
+    thread_a, thread_b, child = str(uuid.uuid4()), str(uuid.uuid4()), str(uuid.uuid4())
     env = {key: value for key, value in os.environ.items() if key.startswith(("NX_", "NEXUS_"))}
     for key in ("NX_T1_SESSION", "NX_T1_SESSION_ID", "NX_SESSION_ID", "NX_IDENTITY_TOKEN", "NX_IDENTITY_LEASE",
                 "NX_IDENTITY_BIND"):
@@ -274,9 +274,10 @@ def row_codex_thread_with_no_launcher_session_has_its_own_scratch_subscriptions_
     params = StdioServerParameters(command=sys.executable, args=["-c", "from nexus.mcp.core import main; main()"], env=env)
     topic = f"board/{world.q('codex-thread-topic')}"
     note = f"codex thread note {uuid.uuid4().hex}"
+    flagged = f"codex child flagged note {uuid.uuid4().hex}"
 
-    async def call(client: ClientSession, thread: str, tool: str, args: dict) -> list[str]:
-        result = await client.call_tool(tool, args, meta={"threadId": thread, "sessionId": thread})
+    async def call(client: ClientSession, thread: str, tool: str, args: dict, session: str | None = None) -> list[str]:
+        result = await client.call_tool(tool, args, meta={"threadId": thread, "sessionId": session or thread})
         texts = [block.text for block in result.content]
         assert not result.is_error and not any("no resolvable session id" in t or "T1 unavailable" in t for t in texts), (
             tool, texts)
@@ -294,6 +295,12 @@ def row_codex_thread_with_no_launcher_session_has_its_own_scratch_subscriptions_
             seen["put_a"] = await call(client, thread_a, "scratch", {"action": "put", "content": note})
             seen["search_a"] = await call(client, thread_a, "scratch", {"action": "search", "query": note})
             seen["search_b"] = await call(client, thread_b, "scratch", {"action": "search", "query": note})
+            # a spawn_agent child: its own threadId, the root's sessionId
+            seen["search_child"] = await call(client, child, "scratch", {"action": "search", "query": note}, session=thread_a)
+            seen["put_child"] = await call(client, child, "scratch", {"action": "put", "content": flagged, "persist": True},
+                                           session=thread_a)
+            seen["subs_child"] = await call(client, child, "tuple_subscriptions", {}, session=thread_a)
+            seen["search_root_for_child"] = await call(client, thread_a, "scratch", {"action": "search", "query": flagged})
             me_b = json.loads(seen["subs_b"][0])["subspace"].removeprefix("mailbox/")
             seen["sent"] = await call(client, thread_a, "mailbox_send", {"to": me_b, "body": "thread mail"})
             return seen
@@ -306,6 +313,20 @@ def row_codex_thread_with_no_launcher_session_has_its_own_scratch_subscriptions_
     assert topic in "".join(seen["subs_a2"]) and topic not in "".join(seen["subs_b2"]), "one thread's subscription set"
     assert note in "".join(seen["search_a"]) and note not in "".join(seen["search_b"]), "one thread's scratch"
     assert json.loads(seen["sent"][0])["from"] == me_a
+    assert note in "".join(seen["search_child"]), "a spawned child reads its root's scratch"
+    assert flagged in "".join(seen["search_root_for_child"]), "and the root reads the child's"
+    me_child = world.client.session(thread_session_id(child))["identity"]
+    assert me_child not in (me_a, me_b) and json.loads(seen["subs_child"][0])["subspace"] == f"mailbox/{me_child}", (
+        "the child keeps its own identity and mailbox")
+    memory = HttpMemoryStore(base_url=world.base_url, tenant="default", _token=os.environ["NX_SERVICE_TOKEN"])
+    deadline = time.monotonic() + 15
+    drained: list[str] = []
+    while not drained and time.monotonic() < deadline:       # the server drains its tree's flagged rows as it exits
+        titles = [row["title"] for row in memory.list_entries("scratch_sessions")
+                  if row["title"].startswith(thread_session_id(thread_a))]
+        drained = [t for t in titles if flagged in (memory.get("scratch_sessions", t) or {}).get("content", "")]
+        time.sleep(0.5)
+    assert drained, "the flagged note of the tree reached T2 when the server shut down"
     store = HttpTupleStore(base_url=world.base_url, tenant="default", _token=os.environ["NX_SERVICE_TOKEN"])
     mail = store.rd(f"mailbox/{me_b}", {"to": me_b}, n=1)[0]
     assert mail.body == "thread mail" and mail.sender_session == thread_session_id(thread_a)
