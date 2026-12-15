@@ -84,3 +84,6 @@ scripts/spikes/s04-build/.settings/
 # watched_pytest status files, and lab-out/ for anything else fetched.
 /*status*.json
 /lab-out/
+
+# nexus-hxa24: the Codex install gate's throwaway work directories
+.codex-gate/
