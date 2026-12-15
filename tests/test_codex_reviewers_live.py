@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # owner: plugin
-# guards: nexus-c6t9v.2.6, nexus-c6t9v.2.7; codex/conexus/agents, scripts/build_codex_plugins.py reviewer dispatch
+# guards: nexus-c6t9v.2.6, nexus-c6t9v.2.7; codex/conexus/agents, scripts/build_codex_plugins.py
 # class: A
 """A real model turn: a parent dispatches ``nexus-code-review-expert`` by ``agent_type`` and the child gets the profile (RDR-268 Step 13).
 

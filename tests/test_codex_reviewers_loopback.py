@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # owner: plugin
-# guards: nexus-c6t9v.2.7, nexus-c6t9v.2.6; src/nexus/codex_review.py, scripts/build_codex_plugins.py reviewer dispatch
+# guards: nexus-c6t9v.2.7, nexus-c6t9v.2.6; src/nexus/codex_review.py, scripts/build_codex_plugins.py
 # class: U
 """The real Codex binary dispatches the two named reviewers from the user layer and holds across both verdicts (RDR-268 Step 10).
 
