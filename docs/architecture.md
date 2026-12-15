@@ -1489,8 +1489,11 @@ only on a bare invocation. The session id comes from
 then the process's own identity token file); the machine-wide
 `~/.config/nexus/current_session` file, last-writer-wins and never a
 per-conversation value, is retired (RDR-253 Phase 2) and nothing reads it. An
-MCP server that Claude Code did not start (Cursor, Codex, Gemini) has none of
-the three, so it has no T1 scope (nexus-xs7fp). T2 attribution resolves
+MCP server that Claude Code did not start (Cursor, Gemini) has none of
+the three, so it has no T1 scope (nexus-xs7fp). `nx-mcp-codex` is the exception:
+Codex sends `_meta.sessionId` with every call, and the server mints a T1 session
+per thread tree from it, with no `NX_SESSION_ID` needed (JDR-001 amendment
+2026-12-15). T2 attribution resolves
 through `resolve_session_id` too, so such a server's rows carry a NULL session
 label, and operator dispatch resolves its parent session the same way
 (nexus-d8yul). Consequences: durable
