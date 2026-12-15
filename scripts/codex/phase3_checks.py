@@ -47,6 +47,8 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     p.add_argument("--primary-parent", type=Path, help="where the rejected-write check puts its primary-like clone; must "
                    "sit outside /tmp and $TMPDIR (default: ./output)")
     p.add_argument("--engine-pid", type=int, help="pid of a local engine the breaker check may stop and resume")
+    p.add_argument("--lease-life", type=float, default=runs.LEASE_LIFE_S,
+                   help="seconds of life the stand-in engine gives a token in the lapsed-lease check (the run lasts about this long)")
     p.add_argument("--hook-timeout", type=float, default=HOOK_TIMEOUT_S)
     p.add_argument("--read-deadline", type=float, default=READ_DEADLINE_S)
     p.add_argument("--breaker-failures", type=int, default=BREAKER_FAILURES)
@@ -110,7 +112,8 @@ def run(args: argparse.Namespace, *, clock: Callable[[], float] = time.monotonic
             return runs.Ctx(sb=sb, caps=Capabilities(), roots=roots, dry_run=args.dry_run, clock=clock,
                             hook_timeout_s=args.hook_timeout, read_deadline_s=args.read_deadline,
                             breaker_failures=args.breaker_failures, breaker_skip_s=args.breaker_skip_s,
-                            primary_parent=primary, engine_pid=args.engine_pid, repo_root=ROOT)
+                            primary_parent=primary, engine_pid=args.engine_pid, repo_root=ROOT,
+                            lease_life_s=args.lease_life)
 
         caps = probe(sb, roots, make_ctx)
         ctx = make_ctx()

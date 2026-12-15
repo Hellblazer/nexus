@@ -14,6 +14,8 @@ import json
 import os
 import stat
 import sys
+import time
+import urllib.request
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -23,9 +25,10 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts" / "codex"))
 import phase3_checks as cli  # noqa: E402
 import phase3_home as home  # noqa: E402
+import phase3_mcp as mcp  # noqa: E402
 import phase3_model as model  # noqa: E402
 import phase3_runs as runs  # noqa: E402
-from phase3_model import PromptObservation, Result, Skip, Status  # noqa: E402
+from phase3_model import PromptObservation, Result, Skip, Status, ToolCall  # noqa: E402
 
 
 def _result(status: Status, ident: str = "x") -> Result:
@@ -405,6 +408,208 @@ class TestReportShape:
         target = tmp_path / "out" / "r.json"
         code = cli.main(["--build", str(tmp_path), "--json", str(target)])
         assert code == 1 and json.loads(target.read_text())["summary"]["overall"] == "fail"
+
+
+# -- the lapsed lease (nexus-c6t9v.3.10) -----------------------------------------------------------------------------------
+
+LIFE = 10.0
+LOG_LAPSED = "event='identity_token_lapsed' level='warning' identity='i101'\n"
+LOG_RECOVERED = LOG_LAPSED + "event='identity_lapse_recovered' level='info' identity='i101'\n"
+OK_CALL = ToolCall(True, '{"tuple_id": "t-1", "from": "i101"}')
+TYPED_ERROR = ToolCall(False, '{"error": "No active MCP session identity. Check tuple_subscriptions"}')
+
+
+def _bound(engine: mcp.StubIdentityEngine, clock: FakeClock) -> None:
+    """What the server does on its thread's first call: look the session up, mint an identity, send under its token."""
+    assert engine.handle("GET", "/v1/identity/sessions/s", None)[0] == 404
+    code, view = engine.handle("POST", "/v1/identity", None, {"bind": {}})
+    assert code == 200
+    clock.step(0.5)
+    assert engine.handle("POST", "/v1/tuples/out", view["identity_token"], {})[0] == 200
+
+
+def _lapse(engine: mcp.StubIdentityEngine, clock: FakeClock) -> float:
+    """Let the first token expire (the engine's clock, no sleep); the instant of the call that follows."""
+    clock.step(LIFE + 0.6)
+    return clock()
+
+
+def _lapse_trace(*, recover: bool = True, down: bool = False, stale: bool = False, token_less: bool = False, mint: bool = False,
+           early: bool = False, log: str | None = None, baseline: ToolCall = OK_CALL, outcome: ToolCall | None = None,
+           ) -> tuple[bool, str]:
+    clock = FakeClock()
+    engine = mcp.StubIdentityEngine(life_s=LIFE, clock=clock)
+    _bound(engine, clock)
+    old = engine.issued[0].token
+    if early:
+        clock.step(0.1)
+    call_at = clock() if early else _lapse(engine, clock)
+    engine.down = down
+    if mint:
+        engine.handle("POST", "/v1/identity", None, {"bind": {}})
+    if recover and not down:
+        _, view = engine.handle("POST", "/v1/identity/i101/bind", None, {"event": "start"})
+        engine.handle("POST", "/v1/tuples/out", old if stale else None if token_less else view["identity_token"], {})
+    elif down:
+        if stale:
+            engine.handle("POST", "/v1/tuples/out", old, {})
+    return model.verify_lapse_trace(
+        engine.requests, engine.issued, call_at_s=call_at, baseline=baseline, engine_down=down,
+        outcome=outcome or (TYPED_ERROR if down else OK_CALL),
+        log=log if log is not None else (LOG_LAPSED if down else LOG_RECOVERED))
+
+
+class TestStubIdentityEngine:
+    def test_a_bind_answers_a_token_with_the_set_life_and_the_same_identity(self) -> None:
+        clock = FakeClock()
+        engine = mcp.StubIdentityEngine(life_s=7.0, clock=clock)
+        _, first = engine.handle("POST", "/v1/identity", None, {})
+        _, again = engine.handle("POST", "/v1/identity/i101/bind", None, {"event": "start"})
+        assert first["identity_token_expires_in_seconds"] == 7.0 and first["id"] == again["id"] == "i101"
+        assert first["identity_token"] != again["identity_token"] and first["generation"] == again["generation"] == 1
+
+    def test_the_engine_refuses_an_expired_token_once_the_clock_passes_its_life(self) -> None:
+        clock = FakeClock()
+        engine = mcp.StubIdentityEngine(life_s=LIFE, clock=clock)
+        token = engine.handle("POST", "/v1/identity", None, {})[1]["identity_token"]
+        clock.step(LIFE - 0.1)
+        assert engine.handle("POST", "/v1/tuples/out", token, {})[0] == 200
+        clock.step(0.1)
+        assert engine.handle("POST", "/v1/tuples/out", token, {}) == (401, {"error": "identity_token_expired"})
+
+    def test_an_unknown_token_is_refused_too(self) -> None:
+        engine = mcp.StubIdentityEngine(life_s=LIFE, clock=FakeClock())
+        assert engine.handle("POST", "/v1/tuples/out", "never-issued", {}) == (401, {"error": "identity_token_unknown"})
+
+    def test_down_answers_503_on_the_identity_and_tuple_routes_and_still_records_the_request(self) -> None:
+        engine = mcp.StubIdentityEngine(life_s=LIFE, clock=FakeClock())
+        engine.down = True
+        assert engine.handle("POST", "/v1/tuples/out", None, {})[0] == 503
+        assert engine.handle("GET", "/v1/vectors/stats", None)[0] == 404
+        assert [r.is_send for r in engine.requests] == [True, False]
+
+    def test_requests_carry_the_bind_event_and_the_token(self) -> None:
+        engine = mcp.StubIdentityEngine(life_s=LIFE, clock=FakeClock())
+        engine.handle("POST", "/v1/identity/i101/bind", None, {"event": "start"})
+        assert engine.requests[0].event == "start" and engine.requests[0].binds("i101") and not engine.requests[0].is_create
+
+    def test_over_a_socket_the_header_reaches_the_engine_and_the_answer_is_json(self) -> None:
+        with mcp.StubIdentityEngine(life_s=LIFE) as engine:
+            req = urllib.request.Request(f"http://127.0.0.1:{engine.port}/v1/identity", data=b'{"bind": {}}', method="POST")
+            with urllib.request.urlopen(req, timeout=5) as resp:
+                token = json.load(resp)["identity_token"]
+            send = urllib.request.Request(f"http://127.0.0.1:{engine.port}/v1/tuples/out", data=b"{}", method="POST",
+                                          headers={model.IDENTITY_TOKEN_HEADER: token})
+            with urllib.request.urlopen(send, timeout=5) as resp:
+                assert resp.status == 200
+        assert [r.token for r in engine.requests] == [None, token]
+
+
+class TestLapseTrace:
+    def test_a_server_that_takes_the_identity_up_again_passes(self) -> None:
+        ok, why = _lapse_trace()
+        assert ok, why
+        assert "i101 taken up again" in why
+
+    def test_a_send_on_the_lapsed_token_fails(self) -> None:
+        ok, why = _lapse_trace(stale=True)
+        assert not ok and "stale token" in why
+
+    def test_a_send_with_no_token_after_the_lapse_fails(self) -> None:
+        ok, why = _lapse_trace(token_less=True)
+        assert not ok and "no token" in why
+
+    def test_no_start_bind_fails(self) -> None:
+        ok, why = _lapse_trace(recover=False)
+        assert not ok and "did not take i101 up again" in why
+
+    def test_a_second_identity_after_the_lapse_fails(self) -> None:
+        ok, why = _lapse_trace(mint=True)
+        assert not ok and "second identity" in why
+
+    def test_a_call_before_the_lapse_proves_nothing_and_fails(self) -> None:
+        ok, why = _lapse_trace(early=True)
+        assert not ok and "nothing was lapsed" in why
+
+    def test_a_failed_baseline_fails(self) -> None:
+        ok, why = _lapse_trace(baseline=TYPED_ERROR)
+        assert not ok and "before the lapse failed" in why
+
+    def test_a_silent_lapse_fails(self) -> None:
+        ok, why = _lapse_trace(log="event='mcp_tool_call'\n")
+        assert not ok and model.LAPSED_EVENT in why
+
+    def test_a_recovery_missing_from_the_log_fails(self) -> None:
+        ok, why = _lapse_trace(log=LOG_LAPSED)
+        assert not ok and model.RECOVERED_EVENT in why
+
+    def test_a_failed_call_after_a_recovery_fails(self) -> None:
+        ok, why = _lapse_trace(outcome=TYPED_ERROR)
+        assert not ok and "the call failed" in why
+
+    def test_no_identity_ever_bound_fails(self) -> None:
+        ok, why = model.verify_lapse_trace([], [], call_at_s=20.0, baseline=OK_CALL, outcome=OK_CALL, engine_down=False, log="")
+        assert not ok and "no lease to lapse" in why
+
+    def test_a_request_with_a_token_the_engine_never_issued_fails(self) -> None:
+        clock = FakeClock()
+        engine = mcp.StubIdentityEngine(life_s=LIFE, clock=clock)
+        _bound(engine, clock)
+        call_at = _lapse(engine, clock)
+        engine.handle("POST", "/v1/tuples/out", "forged", {})
+        ok, why = model.verify_lapse_trace(engine.requests, engine.issued, call_at_s=call_at, baseline=OK_CALL,
+                                           outcome=OK_CALL, engine_down=False, log=LOG_RECOVERED)
+        assert not ok and "never issued" in why
+
+    def test_engine_down_and_failed_closed_passes(self) -> None:
+        ok, why = _lapse_trace(down=True, recover=False)
+        assert ok, why
+        assert "failed closed" in why
+
+    def test_engine_down_but_a_send_still_went_out_fails(self) -> None:
+        ok, why = _lapse_trace(down=True, recover=False, stale=True)
+        assert not ok and ("stale" in why or "acted without a live identity" in why)
+
+    def test_engine_down_and_the_call_succeeds_fails(self) -> None:
+        ok, why = _lapse_trace(down=True, recover=False, outcome=OK_CALL)
+        assert not ok and "succeeded without a live identity" in why
+
+    def test_engine_down_with_an_untyped_error_fails(self) -> None:
+        ok, why = _lapse_trace(down=True, recover=False, outcome=ToolCall(False, "boom"))
+        assert not ok and "typed identity error" in why
+
+
+class TestLapsedLeaseCheck:
+    def test_without_nx_mcp_codex_the_check_fails_instead_of_skipping(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        ctx = _ctx(tmp_path)
+        monkeypatch.setattr(ctx.sb, "which", lambda name: None)
+        runs.check_lapsed_lease(ctx)
+        by_id = {r.id: r for r in ctx.results}
+        assert by_id["lapsed-lease"].status == Status.FAIL and "examined nothing" in by_id["lapsed-lease"].reason
+        assert by_id["lapsed-lease:engine-down"].status == Status.FAIL
+        assert by_id["lapsed-lease:turn"].status == Status.SKIP and runs.NO_AUTH in by_id["lapsed-lease:turn"].reason
+
+    def test_the_catalog_names_the_lapsed_lease_check_with_its_bead(self) -> None:
+        entry = next(c for c in runs.CATALOG if c["id"] == "lapsed-lease")
+        assert entry["bead"] == "nexus-c6t9v.3.10" and "stand-in engine" in entry["would_do"]
+
+    def test_the_lease_life_defaults_to_ten_seconds_and_the_cli_sets_it(self) -> None:
+        assert cli.parse_args(["--build", "x"]).lease_life == runs.LEASE_LIFE_S == 10.0
+        assert cli.parse_args(["--build", "x", "--lease-life", "7"]).lease_life == 7.0
+
+    @pytest.mark.slow
+    @pytest.mark.skipif(os.name == "nt", reason="uses the POSIX console script of the installed server")
+    def test_the_real_server_lapses_and_recovers_and_fails_closed(self, tmp_path: Path) -> None:
+        """The real ``nx-mcp-codex`` of this tree against the stand-in engine, in real time (about 8 s a run)."""
+        exe = Path(sys.executable).parent / "nx-mcp-codex"
+        assert exe.exists(), f"{exe} missing: the check would examine nothing (uv sync)"
+        ctx = _ctx(tmp_path, lease_life_s=7.0)
+        ctx.clock = time.monotonic  # type: ignore[assignment]
+        ctx.sleep = time.sleep
+        ctx.sb.bin_dirs.append(exe.parent)
+        for down in (False, True):
+            ok, why = runs.lapse_run(ctx, engine_down=down)
+            assert ok, why
 
 
 @pytest.mark.skipif(os.name == "nt", reason="uses a POSIX shell script as the fake codex")

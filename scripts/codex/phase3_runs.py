@@ -24,14 +24,19 @@ from typing import Any
 import structlog
 from phase3_appserver import AppServer, hook_entries
 from phase3_home import Capabilities, HomeError, Sandbox, declared_hooks, skip_reason_for_hook
-from phase3_mcp import McpStdio, SilentListener, closed_port, engine_env, tool_text
+from phase3_mcp import McpStdio, SilentListener, StubIdentityEngine, closed_port, engine_env, tool_text
 from phase3_model import (BREAKER_FAILURES, BREAKER_SKIP_S, HOOK_TIMEOUT_S, READ_DEADLINE_S, PromptObservation,
-                          Result, Skip, Status, verify_breaker_trace)
+                          Result, Skip, Status, ToolCall, verify_breaker_trace, verify_lapse_trace)
 
 log = structlog.get_logger(__name__)
 
 NO_AUTH = "no auth in throwaway CODEX_HOME (pass --auth-file)"
 PHASE = "nexus-c6t9v.3"
+#: Seconds of life the stand-in engine gives a token. The client stops sending a token in its last 5 s, so this leaves it
+#: 5 s of use for the baseline call; the lapse then costs about this long in real time.
+LEASE_LIFE_S = 10.0
+#: A Codex thread id, as ``_meta.threadId`` carries it: the server binds one identity per thread.
+PROBE_THREAD = "019b0000-aaaa-7bbb-8ccc-000000000001"
 Part = Callable[[], tuple[Status, str]]
 
 
@@ -57,6 +62,9 @@ class Ctx:
     primary_parent: Path | None = None
     engine_pid: int | None = None
     repo_root: Path | None = None
+    #: The token life the stand-in engine grants in the lapsed-lease check, and the sleep it waits out the life with.
+    lease_life_s: float = LEASE_LIFE_S
+    sleep: Callable[[float], None] = time.sleep
     results: list[Result] = field(default_factory=list)
 
     def part(self, ident: str, bead: str, fn: Part) -> Result:
@@ -588,11 +596,70 @@ def check_hook_timeout(ctx: Ctx) -> None:
 # .3.10  lapsed lease
 
 
-def check_lapsed_lease(ctx: Ctx) -> None:
-    def lapse() -> tuple[Status, str]:
-        return engine_turn(ctx, "needs a bound identity on a live engine and a lease clock to step; this harness provisions neither")
+def probe_send(mcp: McpStdio) -> ToolCall:
+    """One ``mailbox_send`` for the probe thread: the write that acts as the caller's identity."""
+    result = mcp.reply(mcp.call_async("mailbox_send", {"to": "i999", "body": "phase3 lapse probe"},
+                                      meta={"threadId": PROBE_THREAD}), 30)
+    text = tool_text(result)
+    try:
+        failed = bool(json.loads(text).get("error"))
+    except (ValueError, AttributeError):
+        failed = False
+    return ToolCall(not (result.get("isError") or failed), text)
 
-    ctx.part("lapsed-lease", "nexus-c6t9v.3.10", lapse)
+
+def lapse_run(ctx: Ctx, *, engine_down: bool) -> tuple[bool, str]:
+    """Run ``nx-mcp-codex`` against a stand-in engine whose tokens live ``ctx.lease_life_s``: send once, wait until every
+    token it holds has expired (real time, no clock stepped), optionally take the engine down, send again, and judge the
+    trace (:func:`verify_lapse_trace`). Fails, never skips, when the server cannot be started: a lapse check that examined
+    no lease must not read as a pass."""
+    if not ctx.sb.which("nx-mcp-codex"):
+        raise RuntimeError("nx-mcp-codex not found on PATH (pass --bin-dir): the lapsed-lease check examined nothing")
+    with StubIdentityEngine(life_s=ctx.lease_life_s, clock=ctx.clock) as engine:
+        # A server built from a dev checkout refuses every write unless the caller states why it is safe
+        # (nexus.db.service_endpoint.guard_production_write); here the endpoint is the stand-in on loopback.
+        why_safe = f"phase3 lapsed-lease check: loopback stand-in engine on 127.0.0.1:{engine.port}, started by this run"
+        with ctx.start_mcp(ctx.server_env("stub", engine.port, NX_ALLOW_PROD_WRITE=why_safe)) as mcp:
+            mcp.initialize()
+            baseline = probe_send(mcp)
+            deadline = ctx.clock() + ctx.lease_life_s + 30
+            while ctx.clock() <= (engine.latest_expiry() or 0.0) + 0.5:
+                if ctx.clock() > deadline:
+                    raise RuntimeError("the stand-in engine's tokens did not expire in time")
+                ctx.sleep(0.25)
+            engine.down = engine_down
+            call_at = ctx.clock()
+            outcome = probe_send(mcp)
+        log = mcp.stderr_text
+    return verify_lapse_trace(engine.requests, engine.issued, call_at_s=call_at, baseline=baseline, outcome=outcome,
+                              engine_down=engine_down, log=log)
+
+
+def check_lapsed_lease(ctx: Ctx) -> None:
+    """Step 17, the lapsed-lease row, in the parts that need no model turn.
+
+    The lease's token life is whatever the engine answers (the real engine's is a 3600 s constant), so a stand-in engine
+    answering ``ctx.lease_life_s`` seconds makes the real server's lease lapse in real time. After the lapse a
+    ``mailbox_send`` must either take the identity up again (a ``start`` bind on the same identity, the send under the
+    fresh token) or, with the engine down, fail closed with a typed error; it never sends on the stale token.
+    """
+    bead = "nexus-c6t9v.3.10"
+
+    def recovers() -> tuple[Status, str]:
+        good, why = lapse_run(ctx, engine_down=False)
+        return verdict(good, why, why)
+
+    def fails_closed() -> tuple[Status, str]:
+        good, why = lapse_run(ctx, engine_down=True)
+        return verdict(good, why, why)
+
+    def notice_and_latency() -> tuple[Status, str]:
+        return engine_turn(ctx, "the Step 6a no-token notice in the model's context and the hook latency on lapsed prompts "
+                           "need a model turn and the Step 6a hook")
+
+    ctx.part("lapsed-lease", bead, recovers)
+    ctx.part("lapsed-lease:engine-down", bead, fails_closed)
+    ctx.part("lapsed-lease:turn", bead, notice_and_latency)
 
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -760,7 +827,7 @@ CATALOG: list[dict[str, str]] = [
     {"id": "hook-timeout", "bead": "nexus-c6t9v.3.9", "title": "hook timeout 2.5 s and the breaker (Step 17)",
      "would_do": "declared timeout equals 2.5 s; against a stopped engine replay prompts through the 3-failures-then-60-s breaker (turn)"},
     {"id": "lapsed-lease", "bead": "nexus-c6t9v.3.10", "title": "lapsed lease (Step 17)",
-     "would_do": "step the lease clock past expiry; prompt usable, notice, recovery (turn, engine)"},
+     "would_do": "nx-mcp-codex against a stand-in engine with a short token life: after the lapse a send takes the identity up again or, engine down, fails closed, never on the stale token; notice and hook latency (turn)"},
     {"id": "rejected-write", "bead": "nexus-c6t9v.3.11", "title": "rejected write against the primary checkout (Step 17)",
      "would_do": "codex sandbox :read-only and :workspace refuse an edit, a commit and a plain push to a disposable primary-like clone; guards need the adapter hook"},
     {"id": "hooks-disabled", "bead": "nexus-c6t9v.3.12", "title": "hooks disabled (Step 18)",
