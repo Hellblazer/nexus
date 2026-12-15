@@ -16884,8 +16884,7 @@ def daemon_uninstall(
 @mcp.tool(
     title=_setup_tools.SETUP_TITLE,
     description=_setup_tools.SETUP_DESCRIPTION,
-    annotations={"readOnlyHint": False, "destructiveHint": False, "openWorldHint": True},  # installs from the network
-    structured_output=False,
+    structured_output=False,  # no annotations on any host but Codex (codex_profile.CODEX_ANNOTATIONS)
 )
 async def setup(
     mode: Annotated[str, Field(description=_setup_tools.MODE_DESCRIPTION)],
@@ -16909,7 +16908,6 @@ async def setup(
 @mcp.tool(
     title=_setup_tools.SETUP_STATUS_TITLE,
     description=_setup_tools.SETUP_STATUS_DESCRIPTION,
-    annotations={"readOnlyHint": True},
     structured_output=False,
 )
 async def setup_status() -> str:

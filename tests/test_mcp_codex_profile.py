@@ -149,3 +149,11 @@ def test_compaction_keeps_whole_paragraphs_and_cuts_arguments_at_a_sentence() ->
     assert "title" in out["properties"] and "title" not in out and "title" not in out["properties"]["title"]
     assert out["properties"]["title"]["description"] == "The note title (e.g. 'a')."
     assert out["properties"]["title"]["default"] == "keep" and out["required"] == ["a"]
+
+
+def test_only_a_codex_host_is_told_the_setup_tools_hints(codex, claude) -> None:
+    """RDR-228 gave the setup tools no annotations; Codex needs them so the status read does not prompt."""
+    served, kept = _by_name(codex["nexus"]), _by_name(claude["nexus"])
+    assert served["setup_status"]["annotations"] == {"readOnlyHint": True}
+    assert served["setup"]["annotations"] == {"readOnlyHint": False, "destructiveHint": False, "openWorldHint": True}
+    assert "annotations" not in kept["setup"] and "annotations" not in kept["setup_status"]

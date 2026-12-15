@@ -17,6 +17,8 @@ import os
 import re
 from typing import Any
 
+from mcp.types import ToolAnnotations
+
 #: The host value a Codex launcher sets (``NX_MCP_HOST``).
 CODEX_HOST: str = "codex"
 
@@ -35,6 +37,21 @@ MAX_TOTAL_SPEC_BYTES: int = 64_000
 #: The tests hold the three servers of the conexus plugin (nexus, nexus-catalog, sequential-thinking) to this, so that
 #: Context7 and the other plugins keep room under the 64,000.
 PLAN_TOTAL_SPEC_BYTES: int = 60_000
+
+#: The hints only a Codex host is told. RDR-228 gave ``setup`` and ``setup_status`` no annotations on purpose (a Claude
+#: application that remembered the stand-in's tool must see the same hints on the real one, and ``setup_status`` is held
+#: to the application's prompt, Sam's decision), so a Claude host keeps none. Under Codex ``setup`` says it reaches the
+#: network, so it still prompts, and the status read says it reads, so it does not.
+CODEX_ANNOTATIONS: dict[str, ToolAnnotations] = {
+    "setup": ToolAnnotations(readOnlyHint=False, destructiveHint=False, openWorldHint=True),
+    "setup_status": ToolAnnotations(readOnlyHint=True),
+}
+
+
+def codex_annotations(name: str, current: ToolAnnotations | None) -> ToolAnnotations | None:
+    """The annotations Codex is shown for tool *name*: its own where :data:`CODEX_ANNOTATIONS` has them, else *current*."""
+    return CODEX_ANNOTATIONS.get(name, current)
+
 
 #: A tool description keeps whole paragraphs, in order, while they fit; the first paragraph is always kept.
 DESCRIPTION_LIMIT: int = 320
@@ -148,6 +165,7 @@ def apply_codex_profile(server: Any) -> None:
     for tool in manager.list_tools():
         tool.description = codex_text(compact_description(tool.description or ""))
         tool.parameters = compact_schema(tool.parameters, KEEP_FULL_ARGUMENTS.get(tool.name, frozenset()))
+        tool.annotations = codex_annotations(tool.name, tool.annotations)
 
 
 def apply_if_codex(server: Any) -> bool:

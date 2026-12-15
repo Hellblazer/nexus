@@ -14,7 +14,7 @@ from __future__ import annotations
 import pytest
 from mcp.types import ToolAnnotations
 
-from nexus.mcp import catalog, core
+from nexus.mcp import catalog, codex_profile, core
 
 #: Tools Codex should still ask about: a delete, a merge that deletes, an install, an outbound request. ``tuple_ack`` is
 #: not one: acknowledging a claimed mail is the normal consume step of reading mail, so a prompt on each ack would stop
@@ -40,7 +40,13 @@ def _needs_approval(annotations) -> bool:
 
 @pytest.fixture(scope="module")
 def tools() -> dict[str, dict[str, object]]:
-    return {server.name: {t.name: t for t in server._tool_manager.list_tools()} for server in (core.mcp, catalog.mcp)}
+    """Each tool with the annotations a Codex host is shown (the profile adds two; a Claude host keeps what is declared)."""
+    out: dict[str, dict[str, object]] = {}
+    for server in (core.mcp, catalog.mcp):
+        out[server.name] = {}
+        for t in server._tool_manager.list_tools():
+            out[server.name][t.name] = t.model_copy(update={"annotations": codex_profile.codex_annotations(t.name, t.annotations)})
+    return out
 
 
 def test_the_tools_that_prompt_are_exactly_the_named_ones(tools) -> None:
@@ -75,6 +81,12 @@ def test_setup_status_is_read_only_and_setup_reaches_the_network(tools) -> None:
     assert tools["nexus"]["setup_status"].annotations.read_only_hint is True
     assert tools["nexus"]["setup"].annotations.open_world_hint is True
     assert tools["nexus-catalog"]["register"].annotations.open_world_hint is True
+
+
+def test_a_claude_host_keeps_the_setup_tools_without_annotations() -> None:
+    """RDR-228: the stand-in and the real server give no hints, so an application that remembered one sees the same."""
+    declared = {t.name: t for t in core.mcp._tool_manager.list_tools()}
+    assert declared["setup"].annotations is None and declared["setup_status"].annotations is None
 
 
 def test_the_rule_flags_a_tool_that_leaves_the_open_world_hint_out() -> None:
