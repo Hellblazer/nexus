@@ -247,15 +247,15 @@ is needed: every collection of the selection is one arm. Nothing is cached. **Le
 runs only when every collection of the leaf (the tenant's collections of this model) has a valid PCI.
 Otherwise the search takes today's single walk, unchanged.
 
-**Arm count bound.** N collections in the selection, N at most 256 (`MAX_FANOUT_COLLECTIONS`,
-`R:2220`). Arms = N: P collections with a valid PCI walk their own index. L counts arms whose PCI went
+**Arm count bound.** N collections in the selection, at most 256 (`MAX_FANOUT_COLLECTIONS`,
+`R:2220`); above 256 the search runs today's single statement on every route, since the batched route has no cap of its own and the per-collection route rejects it (`R:3227`). Arms = N: P collections with a valid PCI walk their own index. L counts arms whose PCI went
 invalid after planning (Risks), which walk the shared index; the leaf gate makes L zero otherwise. Every partitioned search logs P, L and the arm count
 (`event=search_partitioned`).
 
 **Arms.** `ArmTask`s through the existing worker loop and arm gate (`R:3351-3420`), each calling
 `runPlainSearchStatement` with the selector restricted to its collection (`allSel.restrictedTo`, as
 at `R:3372`), and with `forceHnsw` set when the collection has a valid PCI, so the statement skips the router and walks that index. Each arm's bound is `runArm`'s three-way minimum; the wall budget is
-`DEFAULT_FANOUT_BUDGET_MS` (20 s, settable by `NX_SEARCH_FANOUT_BUDGET_MS`, `R:2235`).
+`DEFAULT_FANOUT_BUDGET_MS` (20 s, settable by `NX_SEARCH_FANOUT_BUDGET_MS`, `R:2235`). The proposed cloud value is 25,000 ms (Day 2 Operations), because cold arms at K=6 reach 23.6 s (research-13).
 `ArmPhases` (permit wait, setup, probe, statement, route) are logged per arm.
 
 **Failure (D1).** Any arm failure fails the request; partial pages are never served. Two causes get
@@ -265,8 +265,8 @@ two typed 503s, because the client treats them differently.
   collections, with `route` = `partitioned:<arms>`. The client does not resend it: "The client does
   not resend it (the same statement runs to the same bound)" (`vector_errors.py:56`).
 - The arm-permit wait or the fan-out budget (`DEFAULT_FANOUT_BUDGET_MS`, 20 s, settable by
-  `NX_SEARCH_FANOUT_BUDGET_MS`) runs out before an arm starts: a new reason, `search_fanout_exhausted`,
-  naming the collections not yet run, with the same `route`. It is retryable, because permits free up
+  `NX_SEARCH_FANOUT_BUDGET_MS`) runs out before an arm starts, or cuts an arm while it runs: a new reason, `search_fanout_exhausted`,
+  naming the collections not yet finished, the running one included, with the same `route`. A request-budget cut while an arm runs gets the same reason here; today's per-collection route raises `RequestDeadlineExceededException` for it (`PgVectorRepository.java:3664-3666`), and this RDR changes that for the partitioned search only. It is retryable, because permits free up
   as other requests finish. The released client already resends a 503 of this kind (`http_vector_client.py:1686-1687`), but it records a shared gateway hold for a reason it does not know (`gateway_hold.py:440-441`). Adding the reason to `ENGINE_BUSY_REASONS` removes that hold; the change is part of the client release below.
 
 Any other failure answers the error the single statement would have raised. The new reason is not
@@ -282,10 +282,9 @@ need Sam's separate go. A separate gate for the default route is not proposed he
 pool and the arm-permit defaults as the lever (RDR-247:732-734).
 
 **Off-switch (S4).** `NX_SEARCH_PARTITION`, default `on`. `off` sends the default route back to
-today's single walking statement. Proposed: the switch is read on each request. The existing router
-knob, `NX_SEARCH_EXACT_MAX_ROWS`, is read once at class init (`PgSession.java:831`), so this one
-differs on purpose: an operator can turn the partition off without a restart. The operator of an
-engine flips it; in the cloud that is a settings change Sam approves.
+today's single walking statement. The switch is an environment variable, read once at class init. The existing router
+knob, `NX_SEARCH_EXACT_MAX_ROWS`, is read the same way (`PgSession.java:831`). Turning the partition
+off or on therefore takes an engine restart. In the cloud that is a settings change Sam approves.
 
 **Ring vector.** The recall canary's query-ring admission keeps today's several-collection rule: the
 collection of the nearest merged row (`R:1658-1660`).
@@ -392,7 +391,7 @@ rejected it (option b, "walk first, partition as fallback; keeps warm recall at 
 - Negative: a partitioned search takes one arm permit per collection it names, from the gate it shares
   with `/search-per-collection`. No count statement runs per arm (A4 retired): a PCI arm skips the router.
   The whole-selection probe that decides the trigger stays.
-- Negative: its wall budget is 20 s, not 30 s. The budget is settable by `NX_SEARCH_FANOUT_BUDGET_MS`
+- Negative: its wall budget is 20 s by default and 25 s in the cloud (proposed), not 30 s. The budget is settable by `NX_SEARCH_FANOUT_BUDGET_MS`
   (up to 600 s; research-10 E1).
 - Negative: index storage. research-8 measured 8,195 bytes a row. Applied to the code leaf's 419,521
   rows, a full set of per-collection indexes is about 3.44 GB (inferred, not read), on top of the
@@ -424,7 +423,7 @@ rejected it (option b, "walk first, partition as fallback; keeps warm recall at 
 
 A failed arm is a typed 503 naming its collections, with `route=partitioned:<n>` and per-arm phases
 in the log: `search_statement_timeout` when the arm's own statement ran past its bound, and
-`search_fanout_exhausted` when a permit wait or the budget ran out first. No partial page is served.
+`search_fanout_exhausted` when a permit wait or a budget ran out first, or a budget cut an arm while it ran. No partial page is served.
 Diagnose from `event=search_partitioned` and the per-arm
 phase lines.
 
@@ -496,7 +495,7 @@ comparison.
 Persistent resources: one PCI per collection of each leaf, built by the PCI sweep (`NX_SEARCH_PCI_SWEEP_SECONDS`,
 default 600 s, `PgSession.java:877`), at the bytes and build time sized in Step 3b. Operational surface: the
 `search_partitioned` log line, the count of valid PCIs per leaf against its collection count, and the index bytes.
-Day 2 settings, each a cloud change that waits for Sam's go: `NX_POOL_SIZE` of at least 12 with
+Day 2 settings, each a cloud change that waits for Sam's go: `NX_SEARCH_FANOUT_BUDGET_MS=25000` (the edge's 30 s bound minus a 5 s margin; cold K=6 walls reach 23.6 s, research-13), `NX_POOL_SIZE` of at least 12 with
 `NX_SEARCH_FANOUT_ARM_PERMITS=10`, `NX_SEARCH_PCI_BUILD_MIN_ROWS=1` and `NX_SEARCH_PCI_MAX_PER_LEAF` at least the largest leaf's collection count
 (39 on the code leaf), engine-wide and read at class init, so each is a restart; and `NX_SEARCH_PARTITION=off` as the rollback.
 
@@ -518,12 +517,15 @@ None.
   naming the collection; no rows served.
 - **Scenario**: permits run out, or the budget ends, before an arm starts — **Verify**: typed 503
   `search_fanout_exhausted`, naming the collections not yet run; no rows served.
+- **Scenario**: a budget ends while an arm's statement runs — **Verify**: typed 503
+  `search_fanout_exhausted` naming that collection, not `search_statement_timeout`; no rows served.
 - **Scenario**: `NX_SEARCH_PARTITION=off` — **Verify**: today's single statement, with no partition,
-  and the switch takes effect without a restart.
+  after a restart with the variable set to `off`.
 - **Scenario**: a PCI dropped after planning — **Verify**: that arm walks wide; the request
   succeeds.
 - **Scenario**: the request thread while arms run — **Verify**: holds no pooled connection.
 - **Scenario**: `chash_allow` or one collection — **Verify**: unchanged path.
+- **Scenario**: a selection of more than 256 collections — **Verify**: today's single statement, no partition, on every route.
 
 After-run scenarios, not measured in Phase 1. The fixture has no PCI over 100,000 rows and no large
 arm (Validation, known gaps).
