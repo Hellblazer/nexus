@@ -27,7 +27,7 @@ from nexus._hook_runtime._io import HookResult, additional_context_utf8
 SESSION_CONTEXT_MAX_BYTES: int = 16_000
 TRUNCATION_MARKER: str = "\n[conexus: session context cut at the size bound]"
 
-_SKILL_SENTENCE = re.compile(r"Resolve `\$\{PLUGIN_ROOT\}` from the location of this SKILL\.md.*?no such environment variable\.\s*",
+_SKILL_SENTENCE = re.compile(r"Resolve\s+`\$\{PLUGIN_ROOT\}`\s+from\s+the\s+location\s+of\s+this\s+SKILL\.md.*?no\s+such\s+environment\s+variable\.\s*",
                              re.DOTALL)
 
 _FIXED_LINES: str = """

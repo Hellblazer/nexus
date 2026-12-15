@@ -144,7 +144,7 @@ def test_session_start_carries_the_codex_guidance_without_the_skill_file_sentenc
     monkeypatch.setenv("PLUGIN_ROOT", str(_plugin(tmp_path)))
     text = _context(start.run({"session_id": THREAD, "source": "startup", "hook_event_name": "SessionStart"}))
     assert "## Running this workflow in Codex" in text and "spawn_agent" in text
-    assert "from the location of this SKILL.md" not in text
+    assert "location of this" not in text and "PLUGIN_ROOT" not in text, "the sentence about where a SKILL.md sits means nothing in a hook"
     assert "mailbox_peek" in text or "mail notice" in text, "the hook says where mail notices come from"
     assert "claude -p" not in text and "SubagentStart" not in text
 
