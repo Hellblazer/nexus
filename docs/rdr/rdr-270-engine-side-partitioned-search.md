@@ -735,3 +735,4 @@ Short by request. Hybrid and scoped routes, and prewarm, get their own record if
 ## Revision History
 
 - 2026-12-14: drafted.
+- 2026-12-15: Gate round 1 — PASSED (0 Critical, 6 Significant, 0 ship-blocker(s)); blob `e4b191ecdd59`; critique `nexus_rdr/270-gate-critique-2026-12-15-r2`.
