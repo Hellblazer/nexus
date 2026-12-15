@@ -615,3 +615,92 @@ def test_a_mint_that_finishes_after_shutdown_is_drained_and_not_kept() -> None:
     assert len(errors) == 1, "the call that was waiting on the mint is refused"
     assert drained == [sid(THREAD_A)] and made[0].closed, "the store it made is drained, not left behind"
     assert not identities._scratch  # noqa: SLF001 — nothing is held after shutdown
+
+
+# ── the drain of a tree's store, with no engine ────────────────────────────────────────────────────────────────────────
+
+
+class _Flagged:
+    """A T1 store of one tree with some flagged rows."""
+
+    def __init__(self, rows: list[dict] | None = None, *, fail_reading: bool = False) -> None:
+        self.rows, self.fail_reading, self.closed = rows or [], fail_reading, 0
+
+    def flagged_entries(self) -> list[dict]:
+        if self.fail_reading:
+            raise ConnectionError("the T1 service is gone")
+        return self.rows
+
+    def close(self) -> None:
+        self.closed += 1
+
+
+@pytest.fixture
+def t2_writes(monkeypatch):
+    """What the drain hands to T2: each (op, rows), with the write itself stood in for."""
+    from types import SimpleNamespace  # noqa: PLC0415
+
+    from nexus import mcp_infra  # noqa: PLC0415
+
+    written: list[tuple[str, list[dict]]] = []
+
+    def t2_index_write(write_fn, *, op="t2_write"):
+        return write_fn(object())
+
+    def flush_rows_to_t2(db, entries, *, op, log):
+        written.append((op, list(entries)))
+        return SimpleNamespace(flushed=len(entries), kept=0)
+
+    monkeypatch.setattr(mcp_infra, "t2_index_write", t2_index_write)
+    monkeypatch.setattr(mcp_infra, "flush_rows_to_t2", flush_rows_to_t2)
+    return written
+
+
+def test_the_drain_writes_the_trees_flagged_rows_to_t2_and_closes_its_store(t2_writes) -> None:
+    rows = [{"id": "a", "tags": "keep", "content": "one"}, {"id": "b", "tags": "keep", "content": "two"}]
+    store = _Flagged(rows)
+    thread_identity._drain_store(sid(THREAD_A), store)  # noqa: SLF001
+    assert t2_writes == [("t1_thread_flush", rows)]
+    assert store.closed >= 1  # the flush closes it and so does the drain: a second close is harmless
+
+
+def test_a_drain_with_no_flagged_rows_writes_nothing_and_still_closes(t2_writes) -> None:
+    store = _Flagged([])
+    thread_identity._drain_store(sid(THREAD_A), store)  # noqa: SLF001
+    assert t2_writes == [] and store.closed >= 1
+
+
+def test_a_drain_that_cannot_read_or_write_never_raises_and_closes_the_store_once(t2_writes, monkeypatch) -> None:
+    unreadable = _Flagged(fail_reading=True)
+    thread_identity._drain_store(sid(THREAD_A), unreadable)  # noqa: SLF001
+    assert unreadable.closed >= 1 and t2_writes == []
+
+    from nexus import mcp_infra  # noqa: PLC0415
+
+    def refuse(write_fn, *, op="t2_write"):
+        raise ConnectionError("T2 is down")
+
+    monkeypatch.setattr(mcp_infra, "t2_index_write", refuse)
+    unwritable = _Flagged([{"id": "a", "tags": "keep", "content": "x"}])
+    thread_identity._drain_store(sid(THREAD_A), unwritable)  # noqa: SLF001
+    assert unwritable.closed >= 1
+
+
+def test_a_tree_let_go_is_drained_through_the_default_drain_and_read_once(t2_writes) -> None:
+    store = _Flagged([{"id": "a", "tags": "keep", "content": "x"}])
+    identities = thread_identity.ThreadIdentities(None, host="codex", build_scratch=lambda session_id: store)
+    assert identities.scratch(THREAD_A) is store
+    identities.shutdown()
+    assert t2_writes == [("t1_thread_flush", store.rows)] and store.closed >= 1
+
+
+def test_a_flush_that_raises_still_closes_the_store_and_never_reaches_the_caller(monkeypatch) -> None:
+    from nexus.mcp import core  # noqa: PLC0415
+
+    def explode(*args, **kwargs):
+        raise RuntimeError("the flush itself failed")
+
+    monkeypatch.setattr(core, "_flush_flagged_t1_entries", explode)
+    store = _Flagged([{"id": "a", "tags": "keep", "content": "x"}])
+    thread_identity._drain_store(sid(THREAD_A), store)  # noqa: SLF001
+    assert store.closed == 1
