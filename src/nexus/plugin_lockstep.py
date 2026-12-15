@@ -297,16 +297,27 @@ Runner = Callable[..., subprocess.CompletedProcess[str]]
 
 
 def converge_codex(*, dry_run: bool, home: Path | None = None, run: Runner = run_bounded,
-                   codex_path: str | None = None) -> str | None:
-    """Refresh an installed Nexus Git marketplace once, then verify every lagging Codex package."""
-    import tomllib  # noqa: PLC0415
-
-    from nexus.plugin_registry import MARKETPLACE_NAME  # noqa: PLC0415
-
+                   codex_path: str | None = None, which: Callable[[str], str | None] | None = None) -> str | None:
+    """Refresh an installed Nexus Git marketplace once and verify every lagging Codex package, then bring the
+    user-level server block that ``nx codex install-servers`` wrote up to date (its paths move when the tool is
+    reinstalled, and its plugin script path moves when the plugin updates). Two notices at most, joined by a newline."""
     if home is None:
         if os.environ.get(REGISTRY_ENV):  # isolated Claude registry, never reach the operator's Codex profile
             return None
         home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
+    from nexus.codex_servers import refresh_servers  # noqa: PLC0415 — deferred, CLI cold start
+
+    notices = [_converge_codex_plugins(dry_run=dry_run, home=home, run=run, codex_path=codex_path),
+               refresh_servers(home, which=which, dry_run=dry_run)]
+    return "\n".join(n for n in notices if n) or None
+
+
+def _converge_codex_plugins(*, dry_run: bool, home: Path, run: Runner, codex_path: str | None) -> str | None:
+    """The marketplace half of :func:`converge_codex`."""
+    import tomllib  # noqa: PLC0415
+
+    from nexus.plugin_registry import MARKETPLACE_NAME  # noqa: PLC0415
+
     config = home / "config.toml"
     if not config.is_file():
         return None
