@@ -215,6 +215,17 @@ The host label is for display only. No existing seat is claimed. Set
 4. If no mailbox appears, use an agreed `board/<topic>` for replies.
    Never use a session UUID as a mailbox address.
 
+### mailbox_peek contract
+
+`mailbox_peek` (RDR-268 Step 4) is the prompt-time look at pending mail, written for a Codex `UserPromptSubmit` hook to call with the `threadId` only. The name, the empty argument list and the text shape below are the contract; a hook must not depend on more.
+
+- **Call.** `mailbox_peek` takes no arguments. Under Codex the calling thread's `_meta.threadId` picks the identity and the cursor; under Claude the session does. The tool is read-only (`readOnlyHint`, not destructive, not open-world), so it never prompts.
+- **Result.** One JSON text: `{"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": "<text>"}}`. `<text>` is empty when no mail is pending. Otherwise it is a header (`Nexus mailbox: N message reference(s) pending. ...`) and one line per message, `Nexus mailbox reference <64 hex> <sender label>`, at most eight lines and 2,000 characters. It holds references and fixed words only, never a message body. The model reads a message with `tuple_in` and `tuple_ack`; reading it there is what takes it off the list.
+- **Sender label.** The line says who the message claims to be from: `from i12` (the engine backs the claim), `unverified: the claimed name does not match the session the engine recorded` (a mismatch), `unverified: the engine could not be asked about the sender's binding` (unresolved), `unattested` (the engine has no session on record for the writer), or `agent mail`.
+- **Cursor.** Each thread (Codex) or session (Claude) is shown a reference once. The cursor lives in the server's memory, so after a restart pending mail is shown again once.
+- **Unchecked.** With no usable identity token (no network call is made), a refused or failed read, a read past the 1.5 s deadline, or an open breaker, the text is the one fixed line `Nexus: mail could not be checked.` and the message stays where it is. After three failures in a row the engine is not asked for 60 seconds; one success resets the count. An engine without the route (`mailbox_peek_supported` absent from `GET /version`) gets `Nexus: this engine cannot list mailbox references, so mail could not be checked.` once, then an empty text; a 404 is never read as "too old".
+- **Budget.** The engine read has 1.5 s, the probe of `/version` included, inside the hook's 2.5 s timeout.
+
 ### Direct MCP configuration
 
 Config lives in `~/.codex/config.toml`, or `.codex/config.toml` in a trusted project. The ChatGPT desktop app, Codex CLI and IDE extension share it, per the Codex docs.
