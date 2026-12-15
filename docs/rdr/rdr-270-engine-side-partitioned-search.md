@@ -1,5 +1,5 @@
 ---
-title: "Engine-side partitioned search: split a multi-collection /v1/vectors/search into per-collection-index arms and bounded exact bins"
+title: "Engine-side partitioned search: split a multi-collection /v1/vectors/search into per-collection-index arms"
 id: RDR-270
 type: Architecture
 status: draft
@@ -85,7 +85,7 @@ Searched `docs/rdr/` and T3 for "per-collection", "one statement per leaf", "rou
 | --- | --- | --- |
 | RDR-225 | Origin | One leaf and one HNSW graph per (model, tenant). That shared graph is what a multi-collection walk crosses. Its rationale (breadth is cheap) holds for small selections, which this RDR leaves alone. |
 | RDR-226 | Precedent, abandoned | Tried to collapse the per-collection fan-out into one statement per leaf (grouped exact, `LATERAL`). Abandoned 2026-10-09: grouping did no less database work and was slower in SQL than separate statements. This RDR goes the other way: it splits one walking statement into several bounded ones. |
-| RDR-227 | Origin of PCIs | Built PCIs and set T = 20,000. Its Gap 2 (large exact arms held permits so long that a request waited 6.5-7.2 s) is why no collection over T goes into an exact bin here. Its Gap 3 (cold first touch) is open; prewarm stays out of scope (T2 `nexus_rdr/227-prewarm-decision`, deferred by Sam 2026-10-09). |
+| RDR-227 | Origin of PCIs | Built PCIs and set T = 20,000. Its Gap 2 (large exact arms held permits so long that a request waited 6.5-7.2 s) is why no collection goes into an exact bin here. Its Gap 3 (cold first touch) is open; prewarm stays out of scope (T2 `nexus_rdr/227-prewarm-decision`, deferred by Sam 2026-10-09). |
 
 ## Context
 
@@ -180,8 +180,9 @@ critique), 29624 (latency root cause 2026-10-08); the prod sizing CSVs; RDR-226 
 ### Approach
 
 When a `/search` names two or more collections and the router would walk the shared index (router
-on, count over T), the engine splits the selection into **arms** (statements over subsets of the
-collections, run on the fan-out machinery) instead of running the one walking statement:
+on, count over T), the engine splits the selection into **arms** (one statement per collection, run
+on the fan-out machinery) instead of running the one walking statement. Every collection of a leaf
+gets a PCI (the build threshold drops from 20,000 rows to 0), so each arm walks its own index:
 
 1. Each collection with a valid PCI is its own arm and walks its own index. A PCI the recall canary
    holds red is still valid and is used, as the one-collection path uses it today (the search path
@@ -189,10 +190,13 @@ collections, run on the fan-out machinery) instead of running the one walking st
    lower recall. Production holds `code__1-87` (min recall 0.825) and `code__1-20` red at m=16,
    ef_construction=64 (T2 `conexus/recall-canary-held-red-indexes-2026-12-15`). The rebuild that
    would fix them is a separate engine defect, outside this RDR.
-2. Each collection without a PCI and over T rows is its own arm and walks the shared index filtered
-   to it at `ef_search` 1000 (today's rule, `R:1749`).
-3. The rest (no PCI, at most T rows each) are packed first-fit decreasing into **exact bins** of at
-   most T rows; each bin runs exact.
+2. Each collection without a valid PCI is its own arm and walks the shared index filtered to it at
+   `ef_search` 1000 (today's rule, `R:1749`). Once every collection has an index this case should
+   be rare (inferred, not read).
+
+There are no exact bins. An exact scan costs each query every row it reads, and the measured warm
+cost of exact bins fails the warm criterion on the 15-collection group G-mid (research-7; see
+Alternative 3).
 
 Every arm asks `n_results`. Rows merge by (distance, id, collection), are cut to `n_results` and
 enriched once. The request thread holds no connection while arms run. A success has the same wire
@@ -202,28 +206,22 @@ shape as today. Below the trigger nothing changes.
 
 **Trigger.** In `searchWithTokensUnlabelled`, after the registry and dimension checks: two or more
 collections, router on (`searchExactMaxRows() > 0`), and not a `chash_allow` search (those run exact
-already). The planner replaces the whole-selection probe for such requests.
+already). The existing whole-selection probe decides whether the selection would walk (count over
+T); only then does the planner run. Below T nothing changes.
 
-**Planner input (D2).** PCI validity is read in memory (`pciIndexes.hasValidIdIndex`). One statement
-in its own tenant transaction counts rows of the non-PCI collections only, each capped at T + 1,
-returning (collection_id, count). If there is no PCI collection and the total is at most T, the
-request runs today's single exact statement. Nothing is cached in Phase 1; a cache comes only if the
-count is measured as a cost (A4). The count keeps the COUPLING rule of the single probe
-(`R:1881-1886`).
+**Planner input.** PCI validity is read in memory (`pciIndexes.hasValidIdIndex`). No count statement
+is needed: every collection of the selection is one arm. Nothing is cached.
 
-**Arm count bound.** P PCI collections, L non-PCI collections over T, m small collections holding S
-rows. First-fit decreasing uses B bins with ceil(S/T) <= B <= min(m, 2*ceil(S/T) - 1): in first fit
-any two bins together hold more than T rows, or the later bin's first item would have fitted in the
-earlier one. So arms <= min(N, P + L + min(m, 2*ceil(S/T) - 1)), N being the collection count,
-itself capped at 256. Every partitioned search logs P, L, m, S, B and the arm count
+**Arm count bound.** N collections in the selection, N at most 256 (`MAX_FANOUT_COLLECTIONS`,
+`R:2220`). Arms = N: P collections with a valid PCI walk their own index, and L collections without
+one walk the shared index filtered to them. Every partitioned search logs P, L and the arm count
 (`event=search_partitioned`).
 
 **Arms.** `ArmTask`s through the existing worker loop and arm gate (`R:3351-3420`), each calling
-`runPlainSearchStatement` with the selector restricted to its collections (`allSel.restrictedTo`, as
-at `R:3372`). Bins pass `forceExact = true` so they do not count again; PCI and large arms keep
-their probe. Each arm's bound is `runArm`'s three-way minimum; the wall budget is
-`DEFAULT_FANOUT_BUDGET_MS` (20 s). `ArmPhases` (permit wait, setup, probe, statement, route) are
-logged per arm.
+`runPlainSearchStatement` with the selector restricted to its collection (`allSel.restrictedTo`, as
+at `R:3372`). Each arm's bound is `runArm`'s three-way minimum; the wall budget is
+`DEFAULT_FANOUT_BUDGET_MS` (20 s, settable by `NX_SEARCH_FANOUT_BUDGET_MS`, `R:2235`).
+`ArmPhases` (permit wait, setup, probe, statement, route) are logged per arm.
 
 **Failure (D1).** Any arm failure fails the request; partial pages are never served. A statement
 timeout, or a fan-out or request budget spent before or during an arm, answers the typed 503
@@ -238,8 +236,8 @@ collection of the nearest merged row (`R:1658-1660`).
 
 ```text
 // Illustrative, verify during implementation
-record PartitionPlan(List<Arm> arms, int pci, int largeNoPci, int small, long smallRows)
-sealed interface Arm permits PciArm, LargeArm, ExactBin
+record PartitionPlan(List<Arm> arms, int pci, int largeNoPci)
+sealed interface Arm permits PciArm, LargeArm
 ```
 
 ### Existing Infrastructure Audit
@@ -249,15 +247,22 @@ sealed interface Arm permits PciArm, LargeArm, ExactBin
 | Arm execution, permits, budgets | `searchPerCollectionUnlabelled` worker loop, `acquireArmSlot`, `armBound` | Reuse: extract the loop so both routes share it |
 | Merge | `FanoutMerger`, `MERGE_ORDER` (`R:2377-2497`) | Reuse with no thresholds and limit `n_results` |
 | Per-arm statement | `runPlainSearchStatement` (`R:1725`) | Reuse unchanged |
-| Grouped count | `probeSelectedRowsQuery` (`R:1920`) | Extend: a per-collection bounded variant beside it |
+| Build threshold and per-leaf cap | `DEFAULT_SEARCH_PCI_BUILD_MIN_ROWS` (`S:872`), `DEFAULT_SEARCH_PCI_MAX_PER_LEAF` (`S:882`) | Change: threshold 0; cap raised to the leaf's collection count (39 for the code leaf) |
 | Typed 503 | `SearchStatementTimeoutException` | Extend: name a set of failed collections |
 
 ### Decision Rationale
 
-It replaces the walk that times out (Gap 1) with statements of bounded cost: PCI walks over one
-collection's graph and exact scans of at most T rows. It uses the PCIs that exist (Gap 2). It runs a
-handful of arms where the client route runs one per collection, and needs no client release for the
-success path (Gap 3). Small selections keep the one statement RDR-226 could not beat.
+It replaces the walk that times out (Gap 1) with one walk per collection, over that collection's own
+index, so no arm walks the shared leaf index for a collection that has its own. It uses the PCIs that
+exist and adds one for every other collection (Gap 2). It runs one arm per collection, as the client
+route does, and needs no client release for the success path (Gap 3). Small selections keep the one
+statement RDR-226 could not beat.
+
+The measured warm cost chose the index-everything form (research-7, research-8). On the 15-collection
+group G-mid, with every collection indexed and 10 arm permits, warm p50 was 162 ms at K=4 and 234 ms at
+K=6, against 156 ms and 124 ms for the single walk (1.04x and 1.9x). Exact bins on G-mid ran 3.9x to 7.4x
+the walk at K=4 and K=6 (research-7). The G-21 every-collection figures are not in the record yet
+(research-11, E7).
 
 ## Alternatives Considered
 
@@ -272,6 +277,16 @@ stopped it 2026-11-11 for the warm cost (D3).
 **Description**: `unnest(ids) CROSS JOIN LATERAL (top-n per collection)`. **Cons**: RDR-226 measured
 grouping as no cheaper; HNSW inside a `LATERAL` needs planner pins; its inner walks run serially in
 one backend under one 30 s bound. **Reason for rejection**: Same cost, one bound, no parallelism.
+
+### Alternative 3: Exact bins for collections without a PCI
+
+**Description**: collections without a PCI, packed first-fit decreasing into bins of at most T rows,
+each bin run as one exact scan. **Pros**: no index build; exact recall. **Cons**: each query reads
+every row of its bin, so warm cost grows with rows: about 6 microseconds a row at K=1 and 16 at K=6
+(research-7). Warm p50 on G-mid was 3.9x to 7.4x the walk at K=4 and K=6 (research-7). Hybrids that
+index the larger collections and bin the rest reached 319 ms at K=6 on G-mid against 124 ms for the
+walk, 2.6x (at least 2k rows), and 465 ms, 3.8x (at least 5k rows) (research-8). **Reason for
+rejection**: fails criterion 2 (within 2x and at most 150 ms slower) on G-mid at K=4 and K=6.
 
 ### Briefly Rejected
 
@@ -291,12 +306,15 @@ one backend under one 30 s bound. **Reason for rejection**: Same cost, one bound
 
 ### Consequences
 
-- Positive: a multi-collection search over a large leaf runs statements whose cost is bounded by T
-  or by one collection's index.
+- Positive: a multi-collection search over a large leaf runs one statement per collection, each
+  bounded by that collection's own index.
 - Positive: no client release for the success path.
 - Negative: a partitioned search takes several connections from the arm gate it shares with
   `/search-per-collection`, plus one count statement (A4).
 - Negative: its wall budget is 20 s, not 30 s.
+- Negative: index storage. research-8 measured 8,195 bytes a row. Applied to the code leaf's 419,521
+  rows, a full set of per-collection indexes is about 3.44 GB (inferred, not read), on top of the
+  shared index that stays for collections without a PCI.
 
 ### Risks and Mitigations
 
@@ -306,12 +324,12 @@ one backend under one 30 s bound. **Reason for rejection**: Same cost, one bound
   The chas run uses the cloud's pool and arm-permit values (A6) and a parked-wait load of about 40
   waits. **Mitigation**: the pass bar measures K up to 6 cold; arm counts are bounded and
   logged.
-- **Risk**: Pages differ from today's (PCI walks and exact bins against one filtered walk).
+- **Risk**: Pages differ from today's (per-collection walks against one filtered walk).
   **Mitigation**: recall@10 against brute-force exact must not drop. The 2026-11-10 row-count gap
   does not arise, since every arm asks `n_results`.
-- **Risk**: The grouped count is slow on an unvacuumed leaf (the single probe takes a Seq Scan
-  there, `R:1907-1912`). **Mitigation**: measured in Phase 1 (A4); the runbook's VACUUM step
-  applies.
+- **Risk**: Index build time and storage. research-8 measured 8,195 bytes a row and 41-44 s of serial
+  build for 34 non-PCI collections (105,747 rows) under the 3,000 IOPS cap. **Mitigation**: the build
+  is one-off per collection; this RDR does not change when the existing PCI builder runs.
 - **Risk**: A PCI turns invalid between planning and its arm. **Mitigation**: the arm re-checks
   validity (`R:1745-1748`) and walks at `ef_search` 1000 if the index is gone: correct, slower.
 - **Risk**: Exact bins time out too (A3). **Mitigation**: read the three exact-route log lines
@@ -348,7 +366,7 @@ K (A7).
 
 #### Step 2: Tests first
 
-Planner unit tests (classification, packing, the arm bound); engine-substrate integration tests from
+Planner unit tests (classification, the arm count bound); engine-substrate integration tests from
 the Test Plan.
 
 #### Step 3: Planner, arms, merge, typed 503
@@ -376,12 +394,11 @@ None.
 ## Test Plan
 
 - **Scenario**: two collections, at most T rows — **Verify**: one exact statement, no partition.
-- **Scenario**: two PCI collections and five small ones over T in total — **Verify**: two PCI arms,
-  bins each at most T rows, arm count within the bound and logged.
-- **Scenario**: small collections of 11,000 rows each — **Verify**: one bin each; the bound holds.
-- **Scenario**: a non-PCI collection over T — **Verify**: its own arm at `ef_search` 1000.
-- **Scenario**: every arm exact — **Verify**: page identical, rows and order, to one exact statement
-  over the union (A5).
+- **Scenario**: a selection of several collections with PCIs, over T in total — **Verify**: one PCI
+  arm per collection, arm count equal to N and logged.
+- **Scenario**: a collection without a PCI — **Verify**: its own arm at `ef_search` 1000.
+- **Scenario**: every arm exact, in a test-only mode (a proposal; not in the engine today) —
+  **Verify**: page identical, rows and order, to one exact statement over the union (A5).
 - **Scenario**: one arm times out, or permits run out until the budget ends — **Verify**: typed 503
   naming the collection; no rows served.
 - **Scenario**: a PCI dropped after planning — **Verify**: that arm walks wide; the request
@@ -404,7 +421,8 @@ blocks read projected to 3,000 IOPS.
 Pass requires all of:
 
 1. Zero statement timeouts at K <= 6 cold.
-2. Warm p50 within +20% of before.
+2. Warm p50 within 2x of before at K <= 6 concurrent searches, and at most 150 ms slower absolute
+   (Sam's ruling of 2026-12-15, T2 `nexus_rdr/270-criterion-2-ruling-2026-12-15`).
 3. recall@10 against brute-force exact at least before's.
 4. Every partitioned search's arm count within the Technical Design bound, and logged.
 
@@ -500,8 +518,8 @@ None beyond the pass bar; criterion 2 checks the warm cost.
 
 Two tensions. "An engine deploy alone fixes released clients" holds for the success path, but D1's
 503 is not additive, so the deploy waits on the client release carrying `fb4297acd8`; released
-clients then see fewer timeouts, each a 503 they resend. And A3 assumes exact bins of at most T rows
-are safe while 3 of 23 production timeouts were exact; the gate measures this.
+clients then see fewer timeouts, each a 503 they resend. A3 concerns the 3 of 23 production timeouts
+that ran exact (cause not yet read); exact scans still run for selections at or under T.
 
 ### Assumption Verification
 
