@@ -9,8 +9,8 @@
 #                                 GitHub runner job runs, or a tart VM or tart
 #                                 run process of ours exists
 #   host.sh preflight             exit 3 when tart, the clean image, the guest key
-#                                 or its pinned host key is missing, the tart
-#                                 account is not signed in, or the files this
+#                                 or its pinned host key is missing, the GUI
+#                                 session account is not signed in, or the files this
 #                                 script trusts are writable by someone else
 #   host.sh hold VM [keep]        acquire the hellmini `suite` lease and keep it
 #                                 until stdin closes (or the lifetime cap); the
@@ -38,12 +38,12 @@
 #   host.sh build-finish          (build-image.sh) after the build VM powers off,
 #                                 replace the clean image with it
 #
-# Every tart call runs as $RUN_AS inside its GUI login session (see t below).
+# Every tart call runs as $RUN_AS inside $SESSION_AS's GUI login session (see t below).
 # Never reads or prints a credential. The guest key lives in $KEYDIR on the
 # Bulk volume and only authenticates to throwaway guests on tart's NAT network.
 #
 # Overrides of paths, commands and timings (NX_MAC_GUEST_DIR, _TART, _LEASE_ROOT,
-# _LEASE_REPO, _RUNNER_USERS, _RUN_UID, _TEST_ROOT, _LIFETIME_SECS, _STOP_WAIT, _PKILL)
+# _LEASE_REPO, _RUNNER_USERS, _RUN_AS, _SESSION_AS, _SESSION_UID, _IMAGE, _CPUS, _MEMORY_MB, _TEST_ROOT, _LIFETIME_SECS, _STOP_WAIT, _PKILL)
 # are read only when NX_MAC_GUEST_TEST=1, so an environment variable alone never
 # redirects the guard, the lease or the files this script trusts.
 set -uo pipefail
@@ -60,7 +60,12 @@ if [[ $TESTING -eq 1 ]]; then
     STOP_WAIT="${NX_MAC_GUEST_STOP_WAIT:-60}"
     RETRY_SLEEP="${NX_MAC_GUEST_RETRY_SLEEP:-3}"
     TEST_ROOT="${NX_MAC_GUEST_TEST_ROOT:-}"
-    RUN_UID_OVERRIDE="${NX_MAC_GUEST_RUN_UID:-}"
+    CLEAN="${NX_MAC_GUEST_IMAGE:-nexus-mac-clean}"
+    CPUS="${NX_MAC_GUEST_CPUS:-4}"
+    MEMORY_MB="${NX_MAC_GUEST_MEMORY_MB:-6144}"
+    RUN_AS="${NX_MAC_GUEST_RUN_AS:-nxmvv}"
+    SESSION_AS="${NX_MAC_GUEST_SESSION_AS:-hhildebrand}"
+    SESSION_UID_OVERRIDE="${NX_MAC_GUEST_SESSION_UID:-}"
     # pkill -f matches every process on the box: a test's stand-in keeps a kill to its own tart run.
     PKILL="${NX_MAC_GUEST_PKILL:-/usr/bin/pkill}"
     export TART_HOME="${TART_HOME:-/Volumes/Bulk/tart/home}"
@@ -79,22 +84,25 @@ else
     STOP_WAIT=60
     RETRY_SLEEP=3
     TEST_ROOT=''
-    RUN_UID_OVERRIDE=''
+    CLEAN=nexus-mac-clean
+    CPUS=4
+    MEMORY_MB=6144
+    RUN_AS=nxmvv
+    SESSION_AS=hhildebrand
+    SESSION_UID_OVERRIDE=''
     PKILL=/usr/bin/pkill
     export TART_HOME=/Volumes/Bulk/tart/home
 fi
 KEYDIR="$BASE/ssh"
-CLEAN="${NX_MAC_GUEST_IMAGE:-nexus-mac-clean}"
 # 6 GB. Measured in the guest on 2026-10-17 (memory_pressure): 81% free before
 # setup, 54% free with the local stack up and a Claude Code session running
 # (about 2.8 GB in use), so 4 GB would leave little headroom and 8 (Cirrus's
 # default) is a third of hellmini. hellmini has 24 GB and a full suite needs
 # ~23, which is why a run holds the suite lease for its whole duration.
-CPUS="${NX_MAC_GUEST_CPUS:-4}"
-MEMORY_MB="${NX_MAC_GUEST_MEMORY_MB:-6144}"
-RUN_AS="${NX_MAC_GUEST_RUN_AS:-nxmvv}"
 [[ "$RUN_AS" =~ ^[a-z0-9_]+$ ]] || { echo "host.sh: NX_MAC_GUEST_RUN_AS must be a plain account name" >&2; exit 2; }
-RUN_UID="${RUN_UID_OVERRIDE:-$(id -u "$RUN_AS" 2>/dev/null || true)}"
+[[ "$SESSION_AS" =~ ^[a-z0-9_]+$ ]] || { echo "host.sh: NX_MAC_GUEST_SESSION_AS must be a plain account name" >&2; exit 2; }
+RUN_UID="$(id -u "$RUN_AS" 2>/dev/null || true)"
+SESSION_UID="${SESSION_UID_OVERRIDE:-$(id -u "$SESSION_AS" 2>/dev/null || true)}"
 # The guest's host key is pinned in known_hosts at image build, so the guest hop
 # is StrictHostKeyChecking=yes against that file and nothing else.
 SSH_OPTS=(-i "$KEYDIR/id_ed25519" -o IdentitiesOnly=yes -o BatchMode=yes -o PasswordAuthentication=no
@@ -107,20 +115,40 @@ valid_vm() {
     [[ "$1" =~ ^[A-Za-z0-9._-]+$ ]] || die 2 "bad VM name: $1"
 }
 
-# tart runs as an account with a uid we can name; uid 0 or no uid at all would
-# turn `launchctl asuser` into a call that means something else.
+# Both accounts need a uid we can name. For the session account, uid 0 or no uid at
+# all would turn `launchctl asuser` into a call that means something else; the
+# run-as account is passed to sudo -u by name, but root or a missing account is
+# refused all the same.
 need_run_uid() {
     [[ "$RUN_UID" =~ ^[0-9]+$ ]] && [[ "$RUN_UID" -gt 0 ]] \
         || die 3 "account $RUN_AS has no usable uid (got '${RUN_UID:-none}'); it must exist and not be root"
+    [[ "$SESSION_UID" =~ ^[0-9]+$ ]] && [[ "$SESSION_UID" -gt 0 ]] \
+        || die 3 "account $SESSION_AS has no usable uid (got '${SESSION_UID:-none}'); it must exist and not be root"
 }
 
 # Virtualization.framework boots a macOS guest only from a process in a GUI
 # login session (outside one, tart run fails with VZErrorDomain Code=-9,
 # "Failed to get current host key"; measured 2026-10-17, also as root).
-# hellmini has FileVault, so no account logs in by itself; tart runs as the
-# throwaway account that stays signed in there (nxmvv), inside its session.
-# TART_HOME belongs to that account.
-as_run() { sudo -n launchctl asuser "$RUN_UID" sudo -n -u "$RUN_AS" "$@"; }
+# hellmini has FileVault, so no account logs in by itself. Two accounts play
+# two roles: $SESSION_AS (hhildebrand, signed in at the console) lends its GUI
+# bootstrap namespace, which `launchctl asuser` enters, and the command then
+# runs as $RUN_AS (nxmvv), which owns TART_HOME and the VM files. nxmvv needs
+# no GUI session of its own and no known password.
+# AS_RUN is the one copy of that argument list; launch_tart_run uses it too.
+AS_RUN=(sudo -n launchctl asuser "$SESSION_UID" sudo -n -u "$RUN_AS")
+# The refusal preflight prints and every failed as_run repeats when the session
+# account has no GUI domain, so a run that dies there names hhildebrand, not nxmvv.
+session_refusal() {
+    echo "$SESSION_AS (uid $SESSION_UID) is not signed in at the hellmini console; sign it in at the console or through Screen Sharing"
+}
+as_run() {
+    "${AS_RUN[@]}" "$@"
+    local rc=$?
+    if [[ $rc -ne 0 ]] && ! sudo -n launchctl print "gui/$SESSION_UID" >/dev/null 2>&1; then
+        echo "host.sh: $(session_refusal)" >&2
+    fi
+    return $rc
+}
 t() { as_run env TART_HOME="$TART_HOME" "$TART" "$@"; }
 
 # tart's NAT is vmnet shared mode: 192.168.64.0/24, the host at .1. An address
@@ -292,10 +320,10 @@ cmd_preflight() {
     check_chain "$KEYDIR/known_hosts"
     lease_lib_checked >/dev/null
     need_run_uid
-    sudo -n launchctl print "gui/$RUN_UID" >/dev/null 2>&1 \
-        || die 3 "$RUN_AS (uid $RUN_UID) is not signed in at the hellmini login window; sign it in once (Screen Sharing)"
+    sudo -n launchctl print "gui/$SESSION_UID" >/dev/null 2>&1 \
+        || die 3 "$(session_refusal)"
     t get "$CLEAN" >/dev/null 2>&1 || die 3 "no clean image $CLEAN in $TART_HOME (run build-image.sh)"
-    echo "preflight: tart $(t --version) as $RUN_AS (GUI session gui/$RUN_UID), image $CLEAN, key and pinned host key present, files owner-checked"
+    echo "preflight: tart $(t --version) as $RUN_AS in ${SESSION_AS}'s GUI session gui/$SESSION_UID, image $CLEAN, key and pinned host key present, files owner-checked"
 }
 
 run_alive() { pgrep -f "tart run --no-graphics $1\$" >/dev/null 2>&1; }
@@ -343,7 +371,7 @@ start_deadman() {
 }
 
 launch_tart_run() {  # launch_tart_run VM LOG
-    nohup sudo -n launchctl asuser "$RUN_UID" sudo -n -u "$RUN_AS" env TART_HOME="$TART_HOME" "$TART" run --no-graphics "$1" >"$2" 2>&1 </dev/null &
+    nohup "${AS_RUN[@]}" env TART_HOME="$TART_HOME" "$TART" run --no-graphics "$1" >"$2" 2>&1 </dev/null &
 }
 
 cmd_start() {

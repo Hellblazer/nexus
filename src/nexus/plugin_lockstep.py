@@ -296,6 +296,78 @@ class LockstepReport:
 Runner = Callable[..., subprocess.CompletedProcess[str]]
 
 
+def converge_codex(*, dry_run: bool, home: Path | None = None, run: Runner = run_bounded,
+                   codex_path: str | None = None, which: Callable[[str], str | None] | None = None) -> str | None:
+    """Refresh an installed Nexus Git marketplace once and verify every lagging Codex package, then bring the
+    user-level server block that ``nx codex install-servers`` wrote up to date (its paths move when the tool is
+    reinstalled, and its plugin script path moves when the plugin updates). Two notices at most, joined by a newline."""
+    if home is None:
+        if os.environ.get(REGISTRY_ENV):  # isolated Claude registry, never reach the operator's Codex profile
+            return None
+        home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
+    from nexus.codex_servers import refresh_servers  # noqa: PLC0415 — deferred, CLI cold start
+
+    notices = [_converge_codex_plugins(dry_run=dry_run, home=home, run=run, codex_path=codex_path),
+               refresh_servers(home, which=which, dry_run=dry_run)]
+    return "\n".join(n for n in notices if n) or None
+
+
+def _converge_codex_plugins(*, dry_run: bool, home: Path, run: Runner, codex_path: str | None) -> str | None:
+    """The marketplace half of :func:`converge_codex`."""
+    import tomllib  # noqa: PLC0415
+
+    from nexus.plugin_registry import MARKETPLACE_NAME  # noqa: PLC0415
+
+    config = home / "config.toml"
+    if not config.is_file():
+        return None
+    settings = tomllib.loads(config.read_text(encoding="utf-8"))
+    market = settings.get("marketplaces", {}).get(MARKETPLACE_NAME, {})
+    if market.get("source_type") != "git" or market.get("ref"):
+        return None  # respect local snapshots and explicitly pinned marketplace revisions
+    source = str(market.get("source", "")).lower().removesuffix(".git")
+    if source not in {"hellblazer/nexus", "https://github.com/hellblazer/nexus", "git@github.com:hellblazer/nexus"}:
+        return None
+    enabled = {key for key, item in settings.get("plugins", {}).items()
+               if key.endswith("@" + MARKETPLACE_NAME) and item.get("enabled")}
+    if not enabled:
+        return None
+    if dry_run:
+        return "Codex would check installed Nexus plugins and upgrade the Git marketplace if behind."
+    codex = codex_path or which_off_cwd("codex", allow_batch=True)
+    manual = f"codex plugin marketplace upgrade {MARKETPLACE_NAME}"
+    if not codex:
+        return f"Codex CLI unavailable. Check plugin updates with {manual}"
+    target = parse_version(wheel_version())
+    if not target:
+        return None
+
+    def invoke(*args: str) -> str:
+        return run([codex, "plugin", *args], stdin=subprocess.DEVNULL, cwd=home, check=True,
+                   env={**os.environ, "CODEX_HOME": str(home.resolve())},
+                   timeout=UPDATE_TIMEOUT_S).stdout
+
+    def installed() -> dict[str, tuple[int, int, int]]:
+        rows = json.loads(invoke("list", "--marketplace", MARKETPLACE_NAME, "--json"))["installed"]
+        return {p["pluginId"]: v for p in rows if p["pluginId"] in enabled and (v := parse_version(p["version"]))}
+
+    try:
+        before = installed()
+        if unknown := sorted(enabled - before.keys()):
+            return f"Codex could not match enabled plugins to installed versions ({', '.join(unknown)}). Check with {manual}"
+        behind = {key for key, version in before.items() if version < target}
+        if not behind:
+            return None
+        invoke("marketplace", "upgrade", MARKETPLACE_NAME)
+        after = installed()
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError):
+        return f"Codex plugin update could not be verified. Check with {manual}"
+    missing = sorted(key for key in enabled if after.get(key, (0, 0, 0)) < target)
+    if missing:
+        return f"Codex plugins still behind or missing after refresh: {', '.join(missing)}. Check with {manual}"
+    return "Codex plugins updated. Start a new Codex session to load them."
+
+
 def converge_plugins(
     *,
     dry_run: bool = False,

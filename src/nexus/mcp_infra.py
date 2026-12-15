@@ -850,8 +850,23 @@ def set_t1_session_recovery_hook(hook) -> None:
         instance.session_recovery = hook
 
 
+#: The per-call T1 store provider (nexus-hxa24): returns the store a tool call must use in place of the process's, or
+#: None to use the process's. Registered by ``nexus.mcp.thread_identity`` under the Codex host, where each client
+#: thread has its own session and the process has none. It may raise: that call fails, and the next one asks again.
+_t1_call_provider = None
+
+
+def set_t1_call_provider(provider) -> None:
+    """Register (or clear, with None) the per-call T1 store provider."""
+    global _t1_call_provider
+    _t1_call_provider = provider
+
+
 def get_t1():
     """Return (T1Database, is_isolated), lazy init on first call.
+
+    A tool call that a per-call provider answers (:func:`set_t1_call_provider`: a Codex thread's own session) gets
+    that store instead, and the process's store is neither built nor consulted for it.
 
     Post-RDR-105 P4 the FastMCP lifespan owns chroma's lifecycle in
     full (spawn, addr-file publish, ``_t1_state.T1_ADDR``, cleanup);
@@ -875,6 +890,9 @@ def get_t1():
     regression the lifespan's own comments treat as security-relevant.
     """
     global _t1_instance, _t1_isolated
+    provider = _t1_call_provider
+    if provider is not None and (call_store := provider()) is not None:
+        return call_store, False
     if _t1_instance is None:
         with _t1_lock:
             if _t1_instance is None:

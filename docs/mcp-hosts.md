@@ -2,7 +2,7 @@
 
 `nx-mcp` is a plain stdio MCP server, so any host that can launch a local command can use it. This page gives the setup for Cursor, OpenAI Codex CLI, Gemini CLI, and VS Code with GitHub Copilot agent mode, then the generic case. Claude Code and Claude Desktop are covered in [Desktop Deployment](desktop-deployment.md).
 
-**Nothing on this page was run here.** Each host's config format below comes from that host's own documentation, fetched on 2026-10-17 and cited under its heading. We have not started these hosts against Nexus. If a snippet fails, the host's documentation is the authority on its own format; the command and arguments are the part that is ours.
+The manual Cursor, Gemini, Copilot and Codex TOML examples below have not been tested against Nexus. The native Codex packages also have a [two-client delivery test](../tests/e2e/dual_host_delivery.py).
 
 ## Before you configure any host
 
@@ -57,32 +57,194 @@ Source: Cursor docs, [MCP](https://cursor.com/docs/mcp) and [CLI MCP](https://cu
 
 ## OpenAI Codex CLI
 
+### Native Codex plugins
+
+Availability starts with the first client tag containing the Codex packages.
+The earlier v8.7.1 tag contains only the Claude packages.
+
+Install the conexus CLI first. The plugin starts the `nexus` server with the
+`nx-mcp-codex` command, a console script of the conexus wheel, so a machine
+with no CLI has no server: the plugin's skills load, but the `setup` skill
+needs that server to run and cannot install the CLI itself. In a terminal:
+
+```bash
+uv tool install conexus --python 3.12
+nx self install
+nx init
+nx doctor
+command -v nx-mcp-codex nx-mcp-catalog uv
+```
+
+`nx-mcp-codex` is `nx-mcp` with `NX_MCP_HOST=codex` set before it starts. It
+needs no `uv` run, no download at start and no version comparison: a wheel that
+predates Codex support has no such command, and the server then fails to start,
+which is the check. Codex hands a server its own `PATH`, and a desktop app
+started from an icon may lack `~/.local/bin`, in which case it cannot find the
+command; `nx codex install-servers`, below, writes absolute paths. The `sequential-thinking` server is a stdlib-only
+script run with `uv run`; it has no dependencies to download.
+
+Then add the plugins. Use a clean profile for the first installation.
+
+```bash
+codex plugin marketplace add https://github.com/Hellblazer/nexus.git
+codex plugin add conexus@nexus-plugins
+codex plugin add sn@nexus-plugins
+codex plugin add conexus-prose-edit@nexus-plugins
+codex plugin list --marketplace nexus-plugins
+codex mcp list
+nx codex install-servers
+```
+
+Each plugin is optional. Conexus brings Nexus, Nexus Catalog and Sequential
+Thinking. SN brings Serena in Codex mode and Context7. Activate your project
+explicitly in Serena. Prose Edit uses Python and Nexus, with MarkupEditor for
+file review. Commands and roles appear as skills. Claude hooks, automatic
+dispatch, channel notifications and Tool Spill remain Claude-specific.
+
+Run `codex plugin marketplace upgrade nexus-plugins` to update the Git
+marketplace and installed copies. Start a new session after an upgrade.
+
+#### Servers in your own Codex config (`nx codex install-servers`)
+
+`nx codex install-servers` writes `[mcp_servers.nexus]` and
+`[mcp_servers."nexus-catalog"]`, and `[mcp_servers.serena]` when the sn plugin is
+enabled, into
+`$CODEX_HOME/config.toml` (default `~/.codex`) between two marker lines. They
+carry the plugin's server names, so each replaces the plugin's server and
+escapes the plugin tool budget described below. They use absolute paths to the
+installed commands, set `NX_MCP_HOST=codex`, and give `nexus` a 600 second tool
+timeout, because `nx_answer` can run close to Codex's 300 second default.
+
+The command never changes a line outside the markers. It copies the file to
+`config.toml.nexus-backup-<time>` before it writes (the newest five backups are
+kept; each holds a copy of the whole file), parses the result with `tomllib`,
+and puts the copy back if the check fails. A file that does not parse is
+refused. A `config.toml` that is a symlink is written through the link. An
+entry point found inside an activated virtual environment, such as a
+development checkout's, is not written into your global config: the tool
+install's copy under `~/.local/bin` is used, or the command stops and says so.
+`sequential-thinking` stays the plugin's own server, because its path inside the
+plugin cache carries the plugin version and would dangle when Codex upgrades
+the plugin. A server you already define yourself is left alone and named.
+`nx codex install-servers --dry-run` shows what would change and
+`--remove` takes the block out. `nx upgrade` refreshes an existing block, since
+the paths move when the tool is reinstalled; it never creates one. The `setup`
+skill offers the command after the CLI is installed.
+
+#### Tool budget and what a plugin cannot configure
+
+Codex gives the MCP tools of agent plugins a budget: 8,000 bytes for one tool
+spec and 64,000 bytes for all of them together, shared by every agent plugin
+you enable (`mcp_tool_exposure.rs` in Codex 0.177.4; open issue
+[openai/codex#44308](https://github.com/openai/codex/issues/44308)). The
+conexus and sn plugins are agent plugins. A tool that falls outside the budget
+is registered but hidden: the model is not shown it and tool search does not
+find it. The full Nexus tool set is about 104 KB of specs, so `nx-mcp-codex`
+serves a smaller Codex profile (no Claude-only hook tools, no deprecated
+aliases, shorter descriptions). Codex counts each spec inside its own namespace,
+which repeats the server's `instructions` for every tool, so the profile also
+leaves the setup and embedder notices out of the instructions (the `setup` and
+`setup_status` descriptions say the same thing). The stranded-install notice
+also stays out; it is returned by `setup_status`, whose description points to it. Counted that way the servers
+come to about 44 KB for Nexus, 9 KB for the catalog and 2 KB for Sequential
+Thinking, 56 KB for the conexus plugin against the 64,000 shared limit. Serena
+has 23 tools in its Codex context (26 KB) and does not fit beside them, so
+enabling the sn plugin pushes some tools out of view.
+`scripts/codex/install_gate.py` measures these numbers against a real Codex CLI.
+Check what the model can see with `codex exec` and a prompt that lists the
+`mcp__nexus__*` tools.
+
+A same-named entry in your own `config.toml` replaces the plugin's server and
+is not counted against the budget, so enabling sn is the case for
+`nx codex install-servers`: every tool stays in front of the model. The cost
+is that each exposed tool spec is repeated in the prompt every turn. The
+variables a standalone `nx-mcp` process needs are listed under "Reply
+addresses for standalone MCP sessions" below.
+
+A plugin's `mcp.json` accepts only `type`, `command`, `args`, `url`, `env` and
+`cwd`. A server entry that carries `startup_timeout_sec`, `tool_timeout_sec`,
+`required`, `default_tools_approval_mode` or a per-tool `approval_mode` is
+dropped without a message, and the plugin still reads as installed. The
+`[plugins."conexus@nexus-plugins".mcp_servers.<server>]` tables in `config.toml`
+tune a plugin's server without replacing it: `enabled`, `enabled_tools`,
+`disabled_tools` and approval modes. Timeouts are not among them, so a longer
+timeout needs a same-named user entry. Codex's defaults are 30 seconds to start
+a server and 300 seconds for one tool call. Codex asks approval for a tool call
+unless the tool says it is read-only, or says it is neither destructive nor
+open-world; the local Nexus tools say so, and the deleting tools, `setup` and
+catalog `register` still prompt. In non-interactive `codex exec`, a call that
+needs approval is cancelled; set the approval mode in that table or run
+interactively.
+
+The [OpenAI plugin guide](https://developers.openai.com/plugins/build/plugins)
+covers the marketplace layout and portable manifests.
+
+### Reply addresses for standalone MCP sessions
+
+Hosts that start a dedicated `nx-mcp` process can set `NX_MCP_HOST` to a short
+host label and `NX_SESSION_ID` to a unique UUID. Codex needs neither: the
+`nx-mcp-codex` command sets the host and leaves the session variable unset,
+because Codex sends the thread id as `_meta.threadId` on every tool call and
+never in the server's environment (`CODEX_THREAD_ID` does not reach an MCP
+child). The server binds one identity per thread, so one server that several
+threads share keeps their identities apart, and the same thread gets the same
+identity and mailbox again after the app restarts. A call with no
+`_meta.threadId` has no identity. A server for any other host label has one
+identity and scratch scope per process; use separate processes when
+conversations must be isolated.
+
+The server obtains an ephemeral identity from the engine, renews its lease
+and ends it at clean shutdown. A Codex thread resumes its identity after a restart; another host's reconnect can change the reply address.
+Only the server process holds the lease in memory. If its credentials
+expire during sleep, the next call starts the identity again, and a new one binds if the engine refuses. Check the address with `tuple_subscriptions` before sending.
+While binding is pending or expired, `mailbox_send` returns an error.
+Use only the bound identity as a sender override for `mailbox_send`.
+A `tuple_ack` mailbox reply with no sender also requires a bound identity.
+The host label is for display only. No existing seat is claimed. Set
+`NX_IDENTITY_BIND=0` to disable binding.
+
+1. Use the Nexus MCP tool `tuple_subscriptions` after startup. The
+   `mailbox/i…` entry gives this server's reply address. A separate shell
+   running `nx identity show` can have a different process context.
+2. Send authorized messages with `mailbox_send`. Use the peer's seat name
+   or identity and omit the sender override. The recipient can reply to
+   the identity in `from`. Check your mailbox explicitly with `tuple_rd`
+   for a non-consuming read. A subscription alone does not wake Codex.
+3. For a shared threads board, put `identity: i…` on the first line of
+   your own entry. Use the bound MCP server for these writes.
+4. If no mailbox appears, use an agreed `board/<topic>` for replies.
+   Never use a session UUID as a mailbox address.
+
+### Direct MCP configuration
+
 Config lives in `~/.codex/config.toml`, or `.codex/config.toml` in a trusted project. The ChatGPT desktop app, Codex CLI and IDE extension share it, per the Codex docs.
 
 ```toml
 [mcp_servers.nexus]
-command = "nx-mcp"
+command = "nx-mcp-codex"
+tool_timeout_sec = 600
 
 [mcp_servers.nexus-catalog]
 command = "nx-mcp-catalog"
+env = { NX_MCP_HOST = "codex" }
 ```
 
-Or add them from the command line:
+`nx codex install-servers` writes these with absolute paths. Or add them from the command line:
 
 ```bash
-codex mcp add nexus -- nx-mcp
-codex mcp add nexus-catalog -- nx-mcp-catalog
+codex mcp add nexus -- nx-mcp-codex
+codex mcp add nexus-catalog --env NX_MCP_HOST=codex -- nx-mcp-catalog
 ```
 
-Verify: `codex mcp list` shows configured servers; type `/mcp` in the Codex TUI to see the active ones. Codex limits how long it waits for a server to start; if `nexus` is marked failed at first launch, raise `startup_timeout_sec` on its table. The Codex default is 10 seconds, and `nx-mcp` imports a large Python package before it answers, so it may need more on a cold start; try 30:
+Verify: `codex mcp list` shows configured servers; type `/mcp` in the Codex TUI to see the active ones. Codex limits how long it waits for a server to start; if `nexus` is marked failed at first launch, raise `startup_timeout_sec` on its table. The Codex default is 30 seconds (10 in older documentation), and `nx-mcp` imports a large Python package before it answers, so it may need more on a cold start; try 60:
 
 ```toml
 [mcp_servers.nexus]
-command = "nx-mcp"
-startup_timeout_sec = 30
+command = "nx-mcp-codex"
+startup_timeout_sec = 60
 ```
 
-Source: OpenAI, [Connect Codex to an MCP server](https://learn.chatgpt.com/docs/extend/mcp?surface=cli), which gives `startup_timeout_sec` (default 10) and `tool_timeout_sec` (default 60). The 30 is a suggestion, not a measured value. Config per Codex docs, not run here.
+Source: OpenAI, [Connect Codex to an MCP server](https://learn.chatgpt.com/docs/extend/mcp?surface=cli), which gives `startup_timeout_sec` and `tool_timeout_sec`; the defaults in the Codex 0.177.4 source (`rmcp_client.rs`) are 30 and 300 seconds. The 60 is a suggestion, not a measured value. Config per Codex docs, not run here.
 
 ## Gemini CLI
 
@@ -152,9 +314,9 @@ The MCP specification describes the [stdio transport](https://modelcontextprotoc
 You get the MCP tools and the storage behind them. These Claude Code features are not part of the server, so they do not exist on the other hosts:
 
 - **Hooks.** The session-start preflight and `nx upgrade --auto`, the subagent-start guidance injection, and the session-end cleanup are Claude Code hooks. After you update the CLI, run `nx upgrade` yourself.
-- **Skills, agents and slash commands.** The `/conexus:*` commands, the conexus skills and the `developer` and reviewer agents ship in the Claude plugin. Nothing on these hosts calls them.
+- **Skills, agents and slash commands.** The `/conexus:*` commands, the conexus skills and the `developer` and reviewer agents ship in the Claude plugin. Direct MCP configuration supplies no skills. The native Codex packages supply their own skill versions.
 - **The setup stand-in.** When the CLI is missing, the Claude plugin starts a stand-in server with two `setup` tools. A host running `nx-mcp` directly just fails to start if `nx-mcp` is not installed. The `setup` tool on a real `nx-mcp` installs nothing without the plugin's setup script and answers with the install commands.
-- **Session scratch (T1).** T1 needs a session id. Claude Code starts the server with a session id, and the server uses it. On other hosts the server has no session id, so the `scratch` tools report that T1 is unavailable for the process and every other tool is unaffected. The server finds a session id in its environment or in the identity token file of a Claude ancestor; a host that gives it neither has none. Set `NX_SESSION_ID` in a host's server entry to give it a scratch scope; that value names the scope, so use a different value per host to keep their scratch separate. A host with no session id can still send mail by passing a session id as `mailbox_send`'s `from_address`; the engine records no session for that write, so a recipient sees the message marked `unattested` (see [Tuple Space](tuple-space.md)).
+- **Session scratch (T1).** T1 needs a session id. Claude Code starts the server with a session id, and the server uses it. On other hosts without a launcher or explicit session ID the server has no session id, so the `scratch` tools report that T1 is unavailable for the process and every other tool is unaffected. The server finds a session id in its environment or in the identity token file of a Claude ancestor; a host that gives it neither has none. Set `NX_SESSION_ID` in a host's server entry to give it a scratch scope; that value names the scope, so use a different value per host to keep their scratch separate. See [reply addresses](#reply-addresses-for-standalone-mcp-sessions). Codex is the exception that needs no setting: it starts the server with no session id, but sends `_meta.threadId` and `_meta.sessionId` (the root thread's id, shared by every `spawn_agent` child) with each call, and `nx-mcp-codex` mints a T1 session from the `sessionId`, one per conversation tree. A child reads and writes its parent's scratch, and two unrelated Codex conversations never share one. A call that carries only a `threadId` (a hook-initiated one) is scoped by it, so inside a spawned child it reaches the child's own scratch, not its parent's. Each thread keeps its own identity, mailbox and subscription set; a server holds 16 threads' at once, let go least recently used first, and a thread with a call in flight is never let go. A tree's flagged entries (`scratch_manage` `flag`) are written to T2 when its store is let go (more than 16 trees held) and when the server exits; use `scratch_manage` `promote` for anything you need after the conversation ends.
 - **`nx_answer`, `nx_tidy`, `nx_plan_audit`, `nx_enrich_beads` and the operator plan steps (summarize, rank, generate and the others in [MCP Servers](mcp-servers.md)).** The operator steps and `nx_answer` run through the LLM backend: the Claude CLI when it is installed and signed in on the same machine, otherwise an Anthropic API key (or an `openai_compat` endpoint such as Ollama), which a host without the CLI needs. A host does not see your shell's exports, so persist the key with `nx config set anthropic_api_key --stdin`; `nx doctor` warns when it lives in shell env only and names the backend in use. `nx_plan_audit` and `nx_enrich_beads` use tools and need the CLI whatever the setting. Search, query, store, memory, catalog and tuple tools need neither. See [Configuration](configuration.md#llm-backend).
 - **Working directory.** The Claude plugin's launcher starts `nx-mcp` in your project directory. Other hosts start it in their own working directory, which matters because `nx_answer` names the plans it saves after the directory it runs in. Launch the host from the project directory, or set `cwd` where the host's config allows it.
 - **The other plugin servers.** The `sequential-thinking` entry and the `sn` plugin's Serena and Context7 servers are separate and are not part of Nexus.

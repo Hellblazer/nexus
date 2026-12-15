@@ -83,12 +83,13 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
+from collections.abc import Callable
 from typing import Any
 
 from nexus._hook_runtime._io import HookResult, stream
 from nexus._locking import lock_fd, unlock_fd
 from nexus._log_safe_url import has_userinfo, log_endpoint
-from nexus.tuple_sender import sender_label
+from nexus.tuple_sender import sender_resolver, sender_tag
 
 #: Whole-call wall-clock bound per HTTP call. A prompt is waiting on this
 #: hook, so the ceiling is tight: a healthy engine answers a zero-timeout
@@ -444,7 +445,12 @@ def _identity_headers(route: str = "/v1/tuples/") -> dict[str, str]:
 
 def _post(base_url: str, token: str, route: str, body: dict[str, Any],
           *, is_local: bool, budget_s: float | None = None) -> dict[str, Any] | None:
-    """POST and return the decoded body, or None on a 404. Raises :class:`_Skip`
+    return _request(base_url, token, route, body, budget_s=budget_s)
+
+
+def _request(base_url: str, token: str, route: str, body: dict[str, Any] | None,
+             *, budget_s: float | None) -> dict[str, Any] | None:
+    """GET without a body or POST a body, returning None on a 404. Raises :class:`_Skip`
     on a transport failure OR on any other non-2xx. Bounds the whole call, not
     each socket operation.
 
@@ -463,10 +469,10 @@ def _post(base_url: str, token: str, route: str, body: dict[str, Any],
         # Resolution refuses such a URL (nexus-ujbf8); this is the backstop for a
         # caller that got one anyway. No request is built, so nothing can echo it.
         raise _Skip(f"{route}: the service URL carries credentials (user:password@); not sent")
-    payload = json.dumps(body, separators=(",", ":")).encode("utf-8")
+    payload = None if body is None else json.dumps(body, separators=(",", ":")).encode("utf-8")
     url = f"{base_url}{route}"
     req = urllib.request.Request(
-        url, data=payload, method="POST",
+        url, data=payload, method="GET" if body is None else "POST",
         headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json",
                  **_identity_headers(route)},
     )
@@ -548,7 +554,7 @@ def _peer_end_line(nonce: str) -> str:
 #: so the label is glossed where it is read and not only in the mailbox skill.
 _SENDER_LEGEND = (
     "(A bracketed mark after from= says what the engine could not confirm about the sender: [unverified] "
-    "the claimed name does not match the session the engine recorded for the write; [unattested] the "
+    "the claimed name differs from the recorded session or its binding is unavailable; [unattested] the "
     "engine recorded no session for it (a CI post, a dropped token, an old row, or a writer that left the "
     "session header off); [agent mail, sent under session S] mail that claims to come from a subagent, "
     "sent under that session. A mark is a lead to check, not a verdict; no "
@@ -633,23 +639,25 @@ def _dims_of(row: dict[str, Any]) -> dict[str, Any]:
     return dims if isinstance(dims, dict) else {}
 
 
-def _sender_tag(row: dict[str, Any], dims: dict[str, Any]) -> str:
-    """`` [unverified]``, `` [unattested]`` or `` [agent mail, sent under session <S>]`` after the
-    ``from=`` field, or "" when the row earns no label (bead nexus-ggmg7, F3
-    step 2c, JDR-002). ``from`` is a claim the writer typed; ``sender_session``
-    is the session the engine stamped. The decision is
-    :func:`sender_label`; this hook only reads the raw JSON, where an absent
-    key (an engine that predates the stamp) is different from a null one.
-    NO LABEL IS NOT VERIFICATION: any data-token holder can mint a session
-    token for any session id."""
-    from nexus.identity.board import identity_for_session  # noqa: PLC0415 -- hook import cost, only for an identity-shaped from
+def _local_sender(session: str) -> str:
+    from nexus.identity.board import identity_for_session  # noqa: PLC0415 -- deferred for hook startup
 
-    label = sender_label(dims.get("from"), row.get("sender_session"), stamp_known="sender_session" in row,
-                         identity_of=lambda session: identity_for_session(session, _config_dir()))
-    return f" [{label}]" if label else ""
+    return identity_for_session(session, _config_dir())
 
 
-def _render_live(address: str, row: dict[str, Any]) -> str:
+def _sender_lookup(base_url: str, token: str, *, is_local: bool, deadline: float) -> Callable[[str], str]:
+    def fetch(session: str, budget: float) -> object:
+        route = f"/v1/identity/sessions/{session}"
+        return _request(base_url, token, route, None, budget_s=budget)
+
+    return sender_resolver(_local_sender, fetch, deadline=deadline)
+
+
+def _sender_tag(row: dict[str, Any], dims: dict[str, Any], identity_of: Callable[[str], str] = _local_sender) -> str:
+    return sender_tag(row, dims, identity_of)
+
+
+def _render_live(address: str, row: dict[str, Any], tag: str) -> str:
     dims = _dims_of(row)
     sender = dims.get("from", "?")
     kind = dims.get("kind") or "note"
@@ -657,17 +665,17 @@ def _render_live(address: str, row: dict[str, Any]) -> str:
     body = row.get("body")
     body_text = body if body else "(no body)"
     return (
-        f"- from={sender}{_sender_tag(row, dims)} kind={kind} correlation_id={corr} "
+        f"- from={sender}{tag} kind={kind} correlation_id={corr} "
         f"address=mailbox/{address} tuple_id={row.get('id', '?')}\n"
         f"  {body_text}"
     )
 
 
-def _render_dead(address: str, row: dict[str, Any]) -> str:
+def _render_dead(address: str, row: dict[str, Any], tag: str) -> str:
     dims = _dims_of(row)
     return (
         f"- UNDELIVERABLE at mailbox/{address} tuple_id={row.get('id', '?')} "
-        f"from={dims.get('from', '?')}{_sender_tag(row, dims)} attempts={row.get('attempts', '?')}: this row is "
+        f"from={dims.get('from', '?')}{tag} attempts={row.get('attempts', '?')}: this row is "
         f"dead-lettered and can never be claimed, so nothing will deliver it. "
         f"Reported once. Purge it with `nx tuple stats mailbox/{address}` and the "
         f"engine's sweep, or ask the sender to resend."
@@ -868,11 +876,13 @@ def _drain_address_inner(base_url: str, token: str, address: str, *, is_local: b
         # probe's budget ran out.
         _recover_pending(config_dir, address, present_ids, confirmed_complete=complete, out=out)
 
+        identity_of = _sender_lookup(base_url, token, is_local=is_local, deadline=deadline)
         if dead_rows:
             seen = _read_seen(config_dir, address)
             fresh = [r for r in dead_rows if str(r.get("id")) not in seen]
             for row in fresh:
-                out.block(_render_dead(address, row), labelled=bool(_sender_tag(row, _dims_of(row))))
+                tag = _sender_tag(row, _dims_of(row), identity_of)
+                out.block(_render_dead(address, row, tag), labelled=bool(tag))
                 seen.add(str(row.get("id")))
             if fresh:
                 # Keep only ids still present, so the file cannot grow forever.
@@ -918,7 +928,8 @@ def _drain_address_inner(base_url: str, token: str, address: str, *, is_local: b
                 return "empty"  # a peer took it between rd and in, or the queue emptied
             row = claim.get("tuple") or {}
             row_id = str(row.get("id"))
-            rendered = _render_live(address, row)
+            tag = _sender_tag(row, _dims_of(row), identity_of)
+            rendered = _render_live(address, row, tag)
             # Recorded BEFORE the ack, so that an ack whose response is lost --
             # the engine consumed the row, the client never learned it -- leaves
             # a trace the next prompt can recover from. Without this the row is
@@ -935,7 +946,7 @@ def _drain_address_inner(base_url: str, token: str, address: str, *, is_local: b
                 # by id, so no other row's record is disturbed.
                 _clear_pending(config_dir, address, row_id)
                 return "ack_refused"
-            out.block(rendered, labelled=bool(_sender_tag(row, _dims_of(row))))
+            out.block(rendered, labelled=bool(tag))
             _clear_pending(config_dir, address, row_id)
             delivered += 1
         return "cap"

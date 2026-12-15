@@ -4,7 +4,8 @@ catalog manifest write.
 
 Leaf module — no other nexus.* imports beyond ``nexus.rate_brake``, which
 is itself a leaf module (stdlib + structlog only, no imports back into
-this module or anything heavier). Otherwise: stdlib + httpx + structlog +
+this module or anything heavier), and the engine-reason constants in
+``nexus.db.engine_reasons`` (no imports of its own). Otherwise: stdlib + httpx + structlog +
 soft voyageai.error.
 """
 from __future__ import annotations
@@ -21,6 +22,7 @@ from typing import Any
 import httpx
 import structlog
 
+from nexus.db.engine_reasons import SEARCH_STATEMENT_TIMEOUT_REASON
 from nexus.rate_brake import get_brake, is_deadline_abort, parse_retry_after, reset_brake
 
 _log = structlog.get_logger(__name__)
@@ -301,6 +303,10 @@ def _is_retryable_vector_error(exc: BaseException) -> bool:
     #     chained-status walk classed it non-retryable on the first attempt.
     if isinstance(exc, (urllib.error.URLError, TimeoutError, ConnectionError)):
         return True
+    # 2c. The engine's search statement timeout is a 503 that a resend cannot help: the same statement runs to the same
+    #     bound. It is the one 503 with a typed reason that says so (search-503).
+    if getattr(exc, "reason", None) == SEARCH_STATEMENT_TIMEOUT_REASON:
+        return False
     # 3. Authoritative status-code check across both HTTP-error families.
     found = _extract_status_and_retry_after(exc)
     if found is not None:

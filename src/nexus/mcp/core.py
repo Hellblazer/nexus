@@ -130,6 +130,7 @@ from nexus.ttl import parse_ttl
 from nexus.tuple_directory import (
     DirectoryResolutionError,
     check_from_address_is_own,
+    default_reply_from,
     no_session_id_message,
     resolve_default_sender,
     resolve_env_session_id,
@@ -905,7 +906,7 @@ def _retry_deferred_t1_mint() -> None:
     # after the T1 call that completed the mint has returned. Without this a
     # session that started with the service down never gets channel push.
     try:
-        state["loop"].call_soon_threadsafe(_start_channel_waiter)
+        _schedule_channel_waiter(state["loop"])
     except Exception as exc:  # noqa: BLE001 — the waiter is best-effort delivery; the drain hook is the floor
         _log.warning("channel_waiter_not_scheduled_after_deferred_mint", error=str(exc))
 
@@ -1223,6 +1224,13 @@ def _aura_loader(waiter: Any, subs: Any) -> Callable[[str | None], None] | None:
     except Exception as e:  # noqa: BLE001 -- auras are optional; the waiter starts without them
         _log.warning("auras_loader_failed", session_id=subs.session_id, error=str(e))
         return None
+
+
+def _schedule_channel_waiter(loop: Any) -> None:
+    """Start the channel waiter on *loop* from another thread, in an empty context. The caller is a tool worker whose
+    context carries its call (under Codex, the client thread); the waiter task copies the context it starts in, and the
+    waiter serves the process, so it must not inherit one thread's identity."""
+    loop.call_soon_threadsafe(_start_channel_waiter, context=contextvars.Context())
 
 
 def _start_channel_waiter() -> None:
@@ -2660,12 +2668,15 @@ def _open_t1_for_flush(session_id: str, session_token: str | None = None) -> Any
 
 def _flush_flagged_t1_entries(
     session_id: str, *, session_token: str | None = None, op: str = "t1_teardown_flush",
+    open_store: Callable[[], Any] | None = None,
 ) -> int:
     """Write the flagged T1 scratch entries of session *session_id* to T2;
     return how many are in T2 as a result. Never raises: a teardown step must
     not stop the lease clear and token revoke that follow it (nexus-mgu1k).
     *op* names the caller's write in the T2 write log: the teardown by default,
-    ``t1_handoff_flush`` for the session handoff (nexus-mtheb.1).
+    ``t1_handoff_flush`` for the session handoff (nexus-mtheb.1). *open_store*
+    hands over the store to read instead of opening one (a Codex thread tree's
+    own, nexus-hxa24): it is read and closed here like an opened one.
 
     Reads the session it is given, never the T1 singleton (nexus-mtheb.9): a
     store is built for *session_id* with *session_token* (see
@@ -2699,7 +2710,7 @@ def _flush_flagged_t1_entries(
         try:
             from nexus.mcp_infra import flush_rows_to_t2, t2_index_write  # noqa: PLC0415 — deferred for startup cost (heavy nexus submodule, rare/branch-local)
 
-            store = _open_t1_for_flush(session_id, session_token)
+            store = open_store() if open_store is not None else _open_t1_for_flush(session_id, session_token)
             try:
                 entries = list(store.flagged_entries())
             finally:
@@ -3180,7 +3191,9 @@ def _record_tier_write(
         from nexus.mcp_infra import t2_ctx  # noqa: PLC0415 — circular-dep avoidance (mcp package import deferred)
         from nexus.session import resolve_session_id  # noqa: PLC0415 — circular-dep avoidance (lifecycle module imports mcp at top)
 
-        session_id = resolve_session_id() or "unknown"
+        from nexus.mcp.thread_identity import call_tree_session_id  # noqa: PLC0415 — a Codex thread tree's session
+
+        session_id = call_tree_session_id() or resolve_session_id() or "unknown"
         ts = datetime.now(timezone.utc).isoformat()
         with t2_ctx() as t2:
             # nexus-pyzk7: route through the telemetry store, which persists
@@ -6266,7 +6279,7 @@ def _annotation_line_for_entry(entry) -> str:
 # non-empty `source_agent` values.
 @mcp.tool(
     title="Store Knowledge Document",
-    annotations={"readOnlyHint": False, "destructiveHint": False},
+    annotations={"readOnlyHint": False, "destructiveHint": False, "openWorldHint": False},
     structured_output=False,
 )
 def store_put(
@@ -7964,7 +7977,7 @@ def _verify_t2_write_landed(
 # of this bead's scope — this docstring is the corrected source of truth.
 @mcp.tool(
     title="Store Memory Entry",
-    annotations={"readOnlyHint": False, "destructiveHint": False},
+    annotations={"readOnlyHint": False, "destructiveHint": False, "openWorldHint": False},
     structured_output=False,
 )
 def memory_put(
@@ -8388,7 +8401,7 @@ def memory_consolidate(
 
 @mcp.tool(
     title="Session Scratch Pad",
-    annotations={"readOnlyHint": False, "destructiveHint": False},
+    annotations={"readOnlyHint": False, "destructiveHint": False, "openWorldHint": False},
     structured_output=False,
 )
 def scratch(
@@ -8531,7 +8544,7 @@ def scratch(
 
 @mcp.tool(
     title="Manage Scratch Entry",
-    annotations={"readOnlyHint": False, "destructiveHint": False},
+    annotations={"readOnlyHint": False, "destructiveHint": False, "openWorldHint": False},
     structured_output=False,
 )
 def scratch_manage(
@@ -8634,7 +8647,7 @@ def collection_list() -> str:
 # unknown tool).
 @mcp.tool(
     title="Save Answer Plan",
-    annotations={"readOnlyHint": False, "destructiveHint": False},
+    annotations={"readOnlyHint": False, "destructiveHint": False, "openWorldHint": False},
     structured_output=False,
 )
 def answer_plan_save(
@@ -8974,7 +8987,7 @@ def _deprecated_plan_alias(old: str, target: Callable[..., str]) -> Callable[...
 
 plan_save = mcp.tool(
     title="Save Answer Plan (deprecated name)",
-    annotations={"readOnlyHint": False, "destructiveHint": False},
+    annotations={"readOnlyHint": False, "destructiveHint": False, "openWorldHint": False},
     structured_output=False,
 )(_deprecated_plan_alias("plan_save", answer_plan_save))
 plan_search = mcp.tool(
@@ -9138,7 +9151,7 @@ def _tuple_census_to_dict(c: Any) -> dict[str, Any]:
 
 @mcp.tool(
     title="Write Tuple",
-    annotations={"readOnlyHint": False, "destructiveHint": False},
+    annotations={"readOnlyHint": False, "destructiveHint": False, "openWorldHint": False},
     structured_output=False,
 )
 def tuple_out(
@@ -9324,7 +9337,7 @@ def tuple_rd(
 
 @mcp.tool(
     title="Claim Tuple",
-    annotations={"readOnlyHint": False, "destructiveHint": True},
+    annotations={"readOnlyHint": False, "destructiveHint": False, "openWorldHint": False},
     structured_output=False,
 )
 def tuple_in(
@@ -9373,23 +9386,7 @@ _REPLY_FIELDS: frozenset[str] = frozenset(ReplySpec.__dataclass_fields__)
 
 
 def _default_reply_from(reply: dict[str, Any] | None) -> dict[str, Any] | None:
-    """A mailbox reply whose dims omit ``from`` is sent as this sender
-    (nexus-g2ckl): the same address ``mailbox_send`` defaults to (the bound
-    identity, else the session the engine stamps the reply with), so a
-    genuine reply reads unlabelled. Returns a copy; any other reply, or no resolvable session,
-    passes through untouched and the engine judges it as before."""
-    if not isinstance(reply, dict) or not str(reply.get("subspace", "")).startswith("mailbox/"):
-        return reply
-    dims = reply.get("dims")
-    if dims is not None and not isinstance(dims, dict):
-        return reply
-    if dims and dims.get("from"):
-        return reply
-    try:
-        own = resolve_default_sender()
-    except DirectoryResolutionError:
-        return reply
-    return {**reply, "dims": {**(dims or {}), "from": own}}
+    return default_reply_from(reply, resolve_default_sender)
 
 
 def _reply_spec_from_tool_arg(reply: dict[str, Any] | None) -> ReplySpec | None:
@@ -9425,7 +9422,8 @@ def _reply_spec_from_tool_arg(reply: dict[str, Any] | None) -> ReplySpec | None:
 
 @mcp.tool(
     title="Ack Tuple Claim",
-    annotations={"readOnlyHint": False, "destructiveHint": True},
+    # Acknowledging a claim is the normal end of reading mail; Codex prompts for a destructive hint and cancels the call in exec.
+    annotations={"readOnlyHint": False, "destructiveHint": False, "openWorldHint": False},
     structured_output=False,
 )
 def tuple_ack(
@@ -9438,7 +9436,7 @@ def tuple_ack(
             "\"dims\": {\"kind\": \"ack\"}, \"body\": \"...\"}. Fields: subspace "
             "and keys (required), dims/body/ttl_seconds (optional). No nonce — "
             "the engine sets it to the request's tuple id. A mailbox reply with no "
-            "dims.from is sent as this session's own id."
+            "dims.from uses the bound identity when available. Standalone hosts require it."
         ),
     )] = None,
 ) -> str:
@@ -9476,7 +9474,7 @@ def tuple_ack(
 
 @mcp.tool(
     title="Nack Tuple Claim",
-    annotations={"readOnlyHint": False, "destructiveHint": True},
+    annotations={"readOnlyHint": False, "destructiveHint": False, "openWorldHint": False},
     structured_output=False,
 )
 def tuple_nack(
@@ -9512,7 +9510,7 @@ def tuple_nack(
 
 @mcp.tool(
     title="Renew Tuple Claim",
-    annotations={"readOnlyHint": False, "destructiveHint": False},
+    annotations={"readOnlyHint": False, "destructiveHint": False, "openWorldHint": False},
     structured_output=False,
 )
 def tuple_renew(
@@ -9545,7 +9543,7 @@ def tuple_renew(
 
 @mcp.tool(
     title="Release Tuple Claim",
-    annotations={"readOnlyHint": False, "destructiveHint": False},
+    annotations={"readOnlyHint": False, "destructiveHint": False, "openWorldHint": False},
     structured_output=False,
 )
 def tuple_release(
@@ -9672,7 +9670,7 @@ def tuple_stats(
 
 @mcp.tool(
     title="Send Mailbox Message",
-    annotations={"readOnlyHint": False, "destructiveHint": False},
+    annotations={"readOnlyHint": False, "destructiveHint": False, "openWorldHint": False},
     structured_output=False,
 )
 def mailbox_send(
@@ -9777,13 +9775,17 @@ def _current_subscription_session_id() -> str:
     wins whenever T1 came up. Raises `DirectoryResolutionError` for an
     `NX_SESSION_ID` that is not a UUID; the three tools surface it as their
     error, and the lifespan's waiter goes through `_waiter_session_id`.
+    Under Codex a thread's call is scoped by that thread's session id
+    (`thread_identity.call_session_id`; the server has no `NX_SESSION_ID`).
     """
-    return resolve_env_session_id()
+    from nexus.mcp.thread_identity import call_session_id  # noqa: PLC0415 — deferred, matches the tools' lazy imports
+
+    return call_session_id() or resolve_env_session_id()
 
 
 @mcp.tool(
     title="Subscribe To Tuple Subspace",
-    annotations={"readOnlyHint": False, "destructiveHint": False},
+    annotations={"readOnlyHint": False, "destructiveHint": False, "openWorldHint": False},
     structured_output=False,
 )
 def tuple_subscribe(
@@ -9836,7 +9838,7 @@ def tuple_subscribe(
 
 @mcp.tool(
     title="Unsubscribe From Tuple Subspace",
-    annotations={"readOnlyHint": False, "destructiveHint": True},
+    annotations={"readOnlyHint": False, "destructiveHint": False, "openWorldHint": False},
     structured_output=False,
 )
 def tuple_unsubscribe(
@@ -12269,10 +12271,10 @@ def _nx_answer_session_project() -> str:
     project directory (``nexus.plans.active_project``), so under Claude Code this is the project's name; a host that
     starts it elsewhere gets that directory's name, and a saved plan then serves nothing there (it fails closed).
     """
-    from pathlib import Path as _Path  # noqa: PLC0415 — stdlib, branch-local
+    from nexus.mcp.client_workspace import project_dir as _project_dir  # noqa: PLC0415 — deferred; the thread's root under Codex
 
     try:
-        return _Path.cwd().name
+        return _project_dir().name
     except OSError:
         return ""
 
@@ -12288,7 +12290,9 @@ def _nx_answer_session_project_aliases() -> tuple[str, ...]:
     from nexus.plans.active_project import primary_checkout_name  # noqa: PLC0415 — deferred; matches this module's convention
 
     try:
-        name = primary_checkout_name(_os.getcwd())
+        from nexus.mcp.client_workspace import project_dir as _project_dir  # noqa: PLC0415 — deferred; the thread's root under Codex
+
+        name = primary_checkout_name(str(_project_dir()))
     except OSError:
         return ()
     return (name,) if name else ()
@@ -13643,7 +13647,7 @@ NX_ANSWER_CONTINUATION_REPORT_MARKER_PREFIX: str = "[continuation completed"
 # is budget-bound at Step 4.
 @mcp.tool(
     title="Multi-Step Knowledge Answer",
-    annotations={"readOnlyHint": False, "destructiveHint": False},
+    annotations={"readOnlyHint": False, "destructiveHint": False, "openWorldHint": False},
     structured_output=False,
 )
 @degrade_loud_when_migrating
@@ -16425,7 +16429,7 @@ async def nx_answer(
 # through the same telemetry route nx_answer itself uses — no schema change.
 @mcp.tool(
     title="Report Continuation Completion",
-    annotations={"readOnlyHint": False, "destructiveHint": False},
+    annotations={"readOnlyHint": False, "destructiveHint": False, "openWorldHint": False},
     structured_output=False,
 )
 async def nx_answer_report(
@@ -16623,7 +16627,7 @@ async def nx_tidy(
 # emitted when clamping occurs.
 @mcp.tool(
     title="Enrich Bead Context",
-    annotations={"readOnlyHint": False, "destructiveHint": False},
+    annotations={"readOnlyHint": False, "destructiveHint": False, "openWorldHint": False},
     structured_output=False,
 )
 @bound_to("nx_enrich_beads")
@@ -16896,7 +16900,7 @@ def daemon_uninstall(
 @mcp.tool(
     title=_setup_tools.SETUP_TITLE,
     description=_setup_tools.SETUP_DESCRIPTION,
-    structured_output=False,
+    structured_output=False,  # no annotations on any host but Codex (codex_profile.CODEX_ANNOTATIONS)
 )
 async def setup(
     mode: Annotated[str, Field(description=_setup_tools.MODE_DESCRIPTION)],
@@ -16926,7 +16930,9 @@ async def setup_status() -> str:
     import asyncio  # noqa: PLC0415 — rare/branch-local path; stdlib import deferred to call site
 
     try:
-        return await asyncio.to_thread(_setup_tools.run_status)
+        from nexus.mcp import _first_run  # noqa: PLC0415 — rare/branch-local path
+
+        return _first_run.codex_status_answer(await asyncio.to_thread(_setup_tools.run_status))
     except _setup_tools.SetupError as exc:
         raise ToolError(str(exc)) from exc
 
@@ -17069,6 +17075,9 @@ def _apply_always_load(server: MCPServer, names: frozenset[str]) -> None:
 
 
 _apply_always_load(mcp, ALWAYS_LOAD_TOOLS)
+from nexus.mcp.codex_profile import apply_if_codex as _apply_codex_profile  # noqa: E402 — after every tool is registered
+
+_apply_codex_profile(mcp)  # NX_MCP_HOST=codex: the tool set and spec sizes Codex's agent-plugin budget allows
 
 
 def main():
@@ -17194,6 +17203,13 @@ def main():
     from nexus.mcp._sensitivity_posture import install_sensitivity_posture_hook  # noqa: PLC0415 — entry-point only
 
     install_sensitivity_posture_hook(mcp)
+    # RDR-268: under NX_MCP_HOST=codex each tools/call is served under the identity of its client thread (_meta.threadId).
+    from nexus.mcp.thread_identity import install_if_codex as _install_thread_identity  # noqa: PLC0415 — entry-point only
+
+    _install_thread_identity(mcp)
+    from nexus.mcp.client_workspace import install_if_codex as _install_client_workspace  # noqa: PLC0415 — entry-point only
+
+    _install_client_workspace(mcp)
     # RDR-144 P5b: surface the embedder advisory to plugin/Desktop/Cowork-first
     # users who never run the Claude Code SessionStart hook. The MCP server
     # cannot print (stdout is JSON-RPC), so the notice rides the server

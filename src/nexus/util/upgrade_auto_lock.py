@@ -71,6 +71,11 @@ def argv_is_auto_upgrade(argv: list[str]) -> bool:
     return _is_upgrade_run(argv) and "--auto" in argv
 
 
+def argv_is_client_steps_upgrade(argv: list[str]) -> bool:
+    """True when *argv* is a real ``nx upgrade --client-steps`` run: the local steps that restart nothing."""
+    return _is_upgrade_run(argv) and "--client-steps" in argv
+
+
 def argv_is_unattended_upgrade(argv: list[str], environ: Mapping[str, str] | None = None) -> bool:
     """True for ``nx upgrade --auto`` and for any ``nx upgrade`` run with ``NX_UPGRADE_UNATTENDED``
     set (the lockstep action's detached child). These take the lock; an interactive one does not."""

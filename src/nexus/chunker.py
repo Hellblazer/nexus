@@ -330,6 +330,11 @@ def _enforce_byte_cap(
     result: list[dict[str, Any]] = []
     for chunk in chunks:
         text: str = chunk["text"]
+        if not text.strip():
+            # A chunk that arrives blank (AST splitter, line chunker) would
+            # embed as "" or whitespace, which the embedder rejects. Drop it;
+            # the renumbering below keeps chunk_index contiguous.
+            continue
         if fits(text):
             result.append(chunk)
             continue
@@ -351,6 +356,12 @@ def _enforce_byte_cap(
             take = max(1, lo)
             sub_text = "\n".join(lines[pos : pos + take])
             line_no = base_ls + pos
+            if not sub_text.strip():
+                # Blank lines that landed in a window of their own (the next
+                # line fills the cap) would embed as "" or whitespace, which
+                # the embedder rejects. They carry nothing; skip them.
+                pos += take
+                continue
             if fits(sub_text):
                 result.append({
                     **chunk,
@@ -492,6 +503,6 @@ def chunk_file(
             }
         )
     result = _merge_short_chunks(result)
-    if token_window is not None:
-        return _enforce_byte_cap(result, token_window=token_window)
-    return result
+    # Unconditional: besides the token window, this pass drops blank chunks and renumbers, and a
+    # run of blank lines can chunk to whitespace whether or not a window is set.
+    return _enforce_byte_cap(result, token_window=token_window)

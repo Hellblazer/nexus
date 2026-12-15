@@ -69,7 +69,7 @@ def apply_harness_oauth_grant(base: Mapping[str, str]) -> dict[str, str]:
     tool-granting dispatch whose nested nx-mcp dispatches again still has
     it to map). Neither value is ever logged -- at most one log line
     records, once per process, that a grant was applied, naming neither.
-    ``NX_LLM_OPENAI_API_KEY`` is always removed from the result.
+    ``NX_LLM_OPENAI_API_KEY`` is always removed from the result, and so is ``NX_MCP_HOST`` when it names Codex.
     """
     result = dict(base)
     # The openai_compat API key is nexus's own credential and no claude child
@@ -77,6 +77,11 @@ def apply_harness_oauth_grant(base: Mapping[str, str]) -> dict[str, str]:
     # (dispatch's _build_dispatch_env and the aspect extractor's isolated
     # runner), so a new launch site cannot forget it (nexus-2k66t.3).
     result.pop("NX_LLM_OPENAI_API_KEY", None)
+    # nexus-hxa24: nx-mcp-codex keeps NX_MCP_HOST=codex in its environment for its whole life. A claude child is not
+    # Codex, and a nested nx-mcp it starts would take the Codex tool profile (no hook tools, shortened descriptions)
+    # from it. Another host label is the child's to keep.
+    if result.get("NX_MCP_HOST", "").strip().lower() == "codex":
+        result.pop("NX_MCP_HOST")
     # RDR-253 Step 4: a child never inherits its parent's identity token (the path of a delegated parent's token
     # file); a delegated child gets its own, set by apply_delegated_identity.
     result.pop(IDENTITY_TOKEN_ENV_VAR, None)

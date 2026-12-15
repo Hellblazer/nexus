@@ -24,14 +24,13 @@ from nexus.identity.bind_client import (
 )
 from nexus.identity.ops import CallerFacts, IdentityEnv
 from nexus.identity.token_file import TokenFile, read_token_file, token_path, write_token_file
-from nexus.mcp.identity_lease import HEARTBEAT_S, WAKE_RETRY_S, IdentityLease
+from nexus.mcp.identity_lease import HEARTBEAT_S, TOKEN_LAPSED_NOTICE, WAKE_RETRY_S, IdentityLease
 from nexus.operators.delegated_identity import DelegatedIdentity
 from tests.identity.fake_engine import FakeEngine
 from tests.identity.fakes import HOST, FakeProcesses
 
 HEADER = token_contract.IDENTITY_TOKEN_HEADER
 T0 = "2026-11-17T08:00:00Z"
-LAPSED_LINE = "the identity token expired while the session slept; it rebinds on the next start"
 
 
 # ── the client: refresh and fork carry the token, nothing else does ─────────
@@ -283,7 +282,7 @@ def test_a_refresh_answered_identity_token_required_lapses_the_token_logs_once_a
             assert report.renewed and not report.refreshed and report.error is None, "the heartbeat goes on; only refresh stops"
     assert first.error is None and not first.refreshed
     assert engine.count("refresh") == 1, "no refresh after the refusal, until a SessionStart bind writes a fresh token"
-    said = [e for e in logs if LAPSED_LINE in str(e.get("consequence", "")) or LAPSED_LINE in str(e.get("event", ""))]
+    said = [e for e in logs if e.get("consequence") == TOKEN_LAPSED_NOTICE]
     assert len(said) == 1, "logged once, not once a minute"
     assert not any(e.get("event") == "identity_lease_refused" for e in logs), "not the generic per-tick refusal warning"
     assert _path(tmp_path).read_bytes() == on_disk, "the token file is left as the next SessionStart bind will find it"
@@ -304,7 +303,7 @@ def test_a_fork_refused_identity_token_required_lapses_it_too_and_never_blocks_t
         lease.tick()
     assert report.renewed and report.error is None, "the seat keeps its lease"
     assert engine.count("fork") == 1
-    assert len([e for e in logs if LAPSED_LINE in str(e.get("consequence", ""))]) == 1
+    assert len([e for e in logs if e.get("consequence") == TOKEN_LAPSED_NOTICE]) == 1
 
 
 @pytest.mark.parametrize("refusal", [
@@ -357,7 +356,7 @@ def test_another_403_or_a_stale_generation_is_not_a_lapse(tmp_path: Path) -> Non
         clocks.advance(HEARTBEAT_S)
         lease.tick()
     assert engine.count("refresh") == 2, "a refusal that is not a lapse is retried as before"
-    assert not any(LAPSED_LINE in str(e.get("consequence", "")) for e in logs)
+    assert not any(e.get("consequence") == TOKEN_LAPSED_NOTICE for e in logs)
 
 
 def test_a_new_live_token_in_the_file_ends_the_lapse(tmp_path: Path) -> None:
@@ -425,7 +424,7 @@ def test_a_wake_past_the_token_life_is_the_lapse_not_a_refresh_with_a_dead_token
     with capture_logs() as logs:
         lease.tick()
     assert engine.tokens[-1] == ("refresh", None), "an expired token is not sent"
-    assert len([e for e in logs if LAPSED_LINE in str(e.get("consequence", ""))]) == 1
+    assert len([e for e in logs if e.get("consequence") == TOKEN_LAPSED_NOTICE]) == 1
 
 
 def test_a_wake_while_the_engine_is_still_unreachable_retries_soon_then_refreshes(tmp_path: Path) -> None:
@@ -644,7 +643,7 @@ def test_no_token_value_reaches_a_lease_log_line(tmp_path: Path) -> None:
             clocks.advance(HEARTBEAT_S)
         engine.unreachable = True
         lease.tick()
-    assert any(LAPSED_LINE in str(e.get("consequence", "")) for e in logs), "the scenario reached the lapse line"
+    assert any(e.get("consequence") == TOKEN_LAPSED_NOTICE for e in logs), "the scenario reached the lapse line"
     assert "tok-secret" not in repr(logs) and "tok-" not in repr(logs)
 
 

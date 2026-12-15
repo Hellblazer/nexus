@@ -54,6 +54,7 @@ def test_all_command_modules_registered():
         "aura_cmd": "aura",
         "backup_cmd": "backup",
         "ci_cmd": "ci",
+        "codex_cmd": "codex",
         "command_context": "command-context",
         "config_cmd": "config",
         "context_cmd": "context",

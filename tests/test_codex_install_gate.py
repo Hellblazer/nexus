@@ -1,0 +1,312 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: plugin
+# guards: nexus-hxa24; scripts/codex/install_gate.py
+# class: U
+"""The Codex install gate (RDR-268): its measures as unit tests, and the gate itself against a real Codex CLI.
+
+``scripts/codex/install_gate.py`` installs this tree's wheel and the rendered Codex packages into a throwaway
+``CODEX_HOME`` with the Codex CLI, then checks what Codex shows the model and starts. The unit tests need no Codex. The
+integration test runs the whole gate and is the only test that needs the CLI: it runs whenever the CLI is found
+(``NX_CODEX_BIN``, ``codex`` on PATH, or the ChatGPT app's copy) and is skipped only where there is none. A leg that
+expects Codex sets ``NX_CODEX_GATE_REQUIRED=1``, and the same absence then fails the test. Run it with
+``uv run pytest tests/test_codex_install_gate.py -m integration``.
+"""
+from __future__ import annotations
+
+import json
+import os
+import signal
+import sys
+import textwrap
+import time
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "scripts" / "codex"))
+import install_gate as gate  # noqa: E402
+
+
+def _tool(name: str, description: str = "d", properties: dict | None = None, **extra) -> dict:
+    return {"name": name, "description": description,
+            "inputSchema": {"type": "object", "properties": properties if properties is not None else {}, **extra}}
+
+
+# -- the measure --------------------------------------------------------------------------------------------------------
+
+
+def test_a_tool_spec_is_counted_inside_its_namespace_with_the_server_instructions() -> None:
+    # The expected spec is written out, not rebuilt from the module's own helpers: Codex wraps a tool in a namespace
+    # named for the server, with the server's instructions as its description, and counts the compact JSON.
+    expected = ('{"type":"namespace","name":"mcp__nexus__","description":"","tools":[{"type":"function","name":"t",'
+                '"description":"d","strict":false,"parameters":{"type":"object","properties":{}}}]}')
+    assert len(expected.encode()) == 180
+    bare = gate.tool_size("nexus", "", _tool("t")).spec_bytes
+    assert bare == 180
+    assert gate.tool_size("nexus", "x" * 300, _tool("t")).spec_bytes == 180 + 300
+    assert gate.tool_size("nexus-catalog", "", _tool("t")).spec_bytes == 180 + len("-catalog")  # the name is sanitised
+
+
+def test_instructions_and_descriptions_are_cut_at_1000_bytes_on_a_character_boundary() -> None:
+    long = gate.tool_size("s", "é" * 2000, _tool("t", description="é" * 2000)).spec_bytes
+    short = gate.tool_size("s", "é" * 500, _tool("t", description="é" * 500)).spec_bytes
+    assert long == short  # both are cut to 1,000 bytes: 500 two-byte characters
+    assert gate._truncate("é" * 3, 5) == "éé"
+
+
+def test_only_the_schema_keys_codex_models_are_counted_and_properties_are_sorted() -> None:
+    schema = {"type": "object", "title": "T", "default": 1, "properties": {
+        "b": {"type": "string", "title": "B", "default": "x", "maxLength": 5, "description": "d"},
+        "a": {"type": "array", "items": {"type": "integer", "minimum": 0}, "minItems": 1}}, "required": ["b"]}
+    assert json.dumps(gate.project_schema(schema)) == json.dumps({
+        "type": "object", "properties": {"a": {"type": "array", "items": {"type": "integer"}, "minItems": 1},
+                                         "b": {"type": "string", "description": "d"}}, "required": ["b"]})
+
+
+def test_a_tool_declaration_over_8000_bytes_loses_its_parameters_and_is_reported() -> None:
+    wide = {f"p{i}": {"type": "string", "description": "x" * 100} for i in range(100)}
+    big = gate.tool_size("s", "", _tool("big", properties=wide))
+    assert big.collapsed and big.declaration_bytes > gate.MAX_SPEC_BYTES and big.spec_bytes < gate.MAX_SPEC_BYTES
+    ok, detail = gate.budget_verdict({"s": [big]})
+    assert not ok and "big" in detail
+
+
+def test_the_per_tool_cap_counts_the_namespace_wrapped_spec_not_the_declaration() -> None:
+    # Codex caps model_spec_bytes, the spec as the model gets it (mcp_tool_exposure.rs, rust-v0.177.4): a declaration
+    # that fits 8,000 bytes still goes over once the server's instructions ride in its namespace.
+    props = {f"p{i}": {"type": "string", "description": "x" * 60} for i in range(73)}
+    tool = gate.tool_size("s", "i" * 2000, _tool("fat", properties=props))
+    assert tool.declaration_bytes <= gate.MAX_SPEC_BYTES < tool.spec_bytes and not tool.collapsed
+    ok, detail = gate.budget_verdict({"s": [tool]})
+    assert not ok and "over the per-tool limit: ['fat']" in detail
+    assert gate.budget_verdict({"s": [gate.ToolSize("fine", 100, gate.MAX_SPEC_BYTES, False)]})[0]  # 8,000 is allowed
+
+
+def test_the_budget_verdict_fails_a_total_at_64000_and_passes_one_below_it() -> None:
+    def tools(n: int) -> dict[str, list[gate.ToolSize]]:
+        return {"s": [gate.ToolSize(f"t{i}", 100, 1000, False) for i in range(n)]}
+
+    assert gate.budget_verdict(tools(63))[0]
+    assert not gate.budget_verdict(tools(64))[0]  # 64,000 is not under 64,000
+    assert not gate.budget_verdict({})[0]  # an empty sweep is not a measurement
+
+
+# -- the checks that read what Codex printed ----------------------------------------------------------------------------
+
+
+def test_the_residue_scan_finds_a_claude_only_line_and_names_it() -> None:
+    denylist = gate._load_residue_denylist()
+    assert len(denylist) >= 15
+    hits = gate.residue_hits("fine line\nrun /conexus:setup now\nuse the Agent tool", denylist)
+    assert {name for name, _ in hits} == {"slash-invocation", "agent-tool"}
+    assert gate.residue_hits("conexus:setup skill\nnothing here", denylist) == []
+
+
+def test_the_rendered_tree_has_eleven_user_only_skills_and_the_rest_visible() -> None:
+    visible, hidden = gate.skill_inventory(ROOT)
+    assert len(hidden) == 11 and "conexus:debug" in hidden and "conexus-prose-edit:prose-edit" in hidden
+    assert sum(len(v) for v in visible.values()) >= 50 and not hidden & {n for v in visible.values() for n in v}
+    assert "sn:symbol-and-docs" in visible["sn"]
+
+
+def test_the_skills_block_is_found_in_the_prompt_input_and_its_names_are_read() -> None:
+    block = ("<skills_instructions>\n### Available skills\n- imagegen: (file: r0/imagegen/SKILL.md)\n"
+             "- conexus:analyze: (file: r1/analyze/SKILL.md)\n- sn:symbol-and-docs: desc (file: r3/x/SKILL.md)\n</skills_instructions>")
+    _, names = gate.prompt_skills([{"type": "message", "content": [{"text": "other"}, {"text": block}]}])
+    assert names == ["imagegen", "conexus:analyze", "sn:symbol-and-docs"]
+    with pytest.raises(gate.GateAbort):
+        gate.prompt_skills([{"type": "message", "content": [{"text": "no skills here"}]}])
+
+
+# -- finding Codex and the exit codes ---------------------------------------------------------------------------------
+
+
+def test_the_codex_cli_is_found_by_the_environment_then_the_path(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(gate, "MAC_APP_CODEX", tmp_path / "no-such-app")
+    fake = tmp_path / "codex"
+    fake.write_text("#!/bin/sh\n")
+    fake.chmod(0o755)
+    assert gate.locate_codex({gate.CODEX_BIN_ENV: str(fake)}) == fake
+    assert gate.locate_codex({"PATH": str(tmp_path)}) == fake
+    assert gate.locate_codex({"PATH": str(tmp_path / "empty")}) is None
+    monkeypatch.setattr(gate, "MAC_APP_CODEX", fake)  # the ChatGPT app's copy is the last resort, after PATH has none
+    assert gate.locate_codex({"PATH": str(tmp_path / "empty")}) == fake
+    with pytest.raises(gate.GateAbort):  # a name that does not exist is an error, never a quiet fall-through
+        gate.locate_codex({gate.CODEX_BIN_ENV: str(tmp_path / "missing"), "PATH": str(tmp_path)})
+
+
+def test_no_codex_skips_with_status_3_and_fails_where_a_leg_requires_it(monkeypatch) -> None:
+    monkeypatch.setattr(gate, "locate_codex", lambda env=None: None)
+    lines: list[str] = []
+    monkeypatch.delenv(gate.REQUIRED_ENV, raising=False)
+    assert gate.main([], stdout=lines.append) == gate.EXIT_NO_CODEX
+    assert gate.main(["--require"], stdout=lines.append) == 1
+    monkeypatch.setenv(gate.REQUIRED_ENV, "1")
+    assert gate.main([], stdout=lines.append) == 1
+    assert any("required" in line for line in lines)
+
+
+def test_an_empty_report_is_not_a_pass() -> None:
+    assert not gate.Report().ok
+
+
+# -- the stdio client -------------------------------------------------------------------------------------------------
+
+
+_PAGED_SERVER = textwrap.dedent("""
+    import json, sys
+    pages = {None: ([{"name": "a"}, {"name": "b"}], "next"), "next": ([{"name": "c"}], None)}
+    for line in sys.stdin:
+        msg = json.loads(line)
+        if "id" not in msg:
+            continue
+        if msg["method"] == "initialize":
+            result = {"serverInfo": {"name": "paged"}, "instructions": "hello", "capabilities": {}}
+        else:
+            tools, cursor = pages[msg["params"].get("cursor")]
+            result = {"tools": tools, **({"nextCursor": cursor} if cursor else {})}
+        print("stray line that is not json", flush=True)
+        print(json.dumps({"jsonrpc": "2.0", "id": msg["id"], "result": result}), flush=True)
+""")
+
+
+def test_the_client_follows_tool_pages_and_ignores_stray_stdout(tmp_path) -> None:
+    script = tmp_path / "server.py"
+    script.write_text(_PAGED_SERVER)
+    server = gate.StdioServer([sys.executable, str(script)], {"PATH": os.environ["PATH"]}, str(tmp_path), timeout=30)
+    try:
+        init, tools = server.list_tools()
+    finally:
+        server.close()
+    assert init["instructions"] == "hello" and [t["name"] for t in tools] == ["a", "b", "c"]
+
+
+def test_a_server_that_exits_before_answering_is_an_error_with_its_stderr(tmp_path) -> None:
+    script = tmp_path / "dies.py"
+    script.write_text("import sys\nsys.stderr.write('boom: no engine')\n")
+    server = gate.StdioServer([sys.executable, str(script)], {"PATH": os.environ["PATH"]}, str(tmp_path), timeout=30)
+    try:
+        with pytest.raises(gate.GateAbort, match="boom: no engine"):
+            server.list_tools()
+    finally:
+        server.close()
+
+
+def test_stderr_written_after_stdout_closes_still_reaches_the_error(tmp_path) -> None:
+    # The server closes stdout first and writes its reason to stderr a moment later,
+    # so request() sees end of stdout before the stderr reader has the text.
+    script = tmp_path / "late.py"
+    script.write_text(
+        "import os, sys, time\n"
+        "os.close(1)\n"
+        "time.sleep(0.3)\n"
+        "sys.stderr.write('boom: written late')\n"
+        "sys.stderr.flush()\n"
+    )
+    server = gate.StdioServer([sys.executable, str(script)], {"PATH": os.environ["PATH"]}, str(tmp_path), timeout=30)
+    try:
+        with pytest.raises(gate.GateAbort, match="boom: written late"):
+            server.list_tools()
+    finally:
+        server.close()
+
+
+def test_a_server_gone_before_the_first_write_is_an_error_with_its_stderr(tmp_path) -> None:
+    # The server has exited before the client writes initialize, so the write meets a
+    # closed pipe; that is the same failure as an exit before the answer.
+    script = tmp_path / "gone.py"
+    script.write_text("import sys\nsys.stderr.write('boom: gone first')\n")
+    server = gate.StdioServer([sys.executable, str(script)], {"PATH": os.environ["PATH"]}, str(tmp_path), timeout=30)
+    try:
+        server.proc.wait(timeout=30)
+        with pytest.raises(gate.GateAbort, match="exited before it answered initialize; stderr: boom: gone first"):
+            server.list_tools()
+    finally:
+        server.close()
+
+
+def test_a_grandchild_holding_stderr_open_does_not_hang_the_error(tmp_path) -> None:
+    # The server starts a child that inherits its stderr, writes its reason and exits.
+    # The pipe stays open while the grandchild lives, so the drain wait must be bounded.
+    pid_file = tmp_path / "grandchild.pid"
+    script = tmp_path / "orphan.py"
+    script.write_text(
+        "import subprocess, sys\n"
+        # The basetemp path in its argv marks the orphaned grandchild as this session's for the signal fence.
+        f"p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)', {str(tmp_path)!r}],"
+        " stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)\n"
+        f"open({str(pid_file)!r}, 'w').write(str(p.pid))\n"
+        "sys.stderr.write('boom: parent gone\\n')\n"
+        "sys.stderr.flush()\n"
+    )
+    server = gate.StdioServer([sys.executable, str(script)], {"PATH": os.environ["PATH"]}, str(tmp_path), timeout=30)
+    started = time.monotonic()
+    try:
+        with pytest.raises(gate.GateAbort, match="exited before it answered initialize; stderr: boom: parent gone"):
+            server.list_tools()
+        server.close()
+        assert time.monotonic() - started < 2 * gate.STDERR_DRAIN_S + 10
+    finally:
+        server.close()
+        if pid_file.exists():
+            try:
+                os.kill(int(pid_file.read_text()), signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+
+
+_ERROR_SERVER = textwrap.dedent("""
+    import json, sys
+    for line in sys.stdin:
+        msg = json.loads(line)
+        if "id" in msg:
+            print(json.dumps({"jsonrpc": "2.0", "id": msg["id"], "error": {"code": -32601, "message": "no such method"}}),
+                  flush=True)
+""")
+
+
+def test_a_json_rpc_error_reply_is_a_failure_that_names_the_method_and_the_error(tmp_path) -> None:
+    script = tmp_path / "errors.py"
+    script.write_text(_ERROR_SERVER)
+    server = gate.StdioServer([sys.executable, str(script)], {"PATH": os.environ["PATH"]}, str(tmp_path), timeout=30)
+    try:
+        with pytest.raises(gate.GateAbort, match=r"initialize returned .*no such method"):
+            server.list_tools()
+    finally:
+        server.close()
+
+
+def test_the_gate_environment_carries_no_user_credentials_or_config(tmp_path, monkeypatch) -> None:
+    for name, value in {"OPENAI_API_KEY": "sk-leak", "ANTHROPIC_API_KEY": "leak", "NX_VOYAGE_API_KEY": "leak",
+                        "CODEX_HOME": "/Users/someone/.codex", "NEXUS_CONFIG_DIR": "/Users/someone/.config/nexus",
+                        "GITHUB_TOKEN": "leak", "HOME": "/Users/someone"}.items():
+        monkeypatch.setenv(name, value)
+    work = tmp_path / "work"
+    env = gate.Gate(work, Path("codex"), gate.Report()).env()
+    for key in ("CODEX_HOME", "HOME", "NEXUS_CONFIG_DIR", "TMPDIR"):
+        assert Path(env[key]).resolve().is_relative_to(work.resolve()), (key, env[key])
+    assert env["UV_OFFLINE"] == "1" and env["UV_NO_CONFIG"] == "1"
+    assert not {"OPENAI_API_KEY", "ANTHROPIC_API_KEY", "NX_VOYAGE_API_KEY", "GITHUB_TOKEN"} & env.keys()
+    assert "leak" not in " ".join(env.values()) and "/Users/someone" not in " ".join(env.values())
+
+
+# -- the gate on a real Codex ------------------------------------------------------------------------------------------
+
+
+@pytest.mark.integration
+def test_the_install_gate_passes_on_a_real_codex(tmp_path) -> None:
+    codex = gate.locate_codex()
+    if codex is None:
+        message = f"no Codex CLI (set {gate.CODEX_BIN_ENV}, or put codex on PATH)"
+        if os.environ.get(gate.REQUIRED_ENV) == "1":
+            pytest.fail(f"{message}; {gate.REQUIRED_ENV}=1 says this leg expects one")
+        pytest.skip(message)
+    report = gate.run_gate(tmp_path / "work", codex)
+    assert report.ok, report.render()
+    # a gate that examined nothing passes on nothing: every count below is what a full run looks at
+    assert report.counts["plugins installed"] == 3
+    assert report.counts["skills listed"] >= 50 and report.counts["user-only skills checked"] == 11
+    assert report.counts["servers started"] >= 6  # three servers in the plugin's form, three again at user level
+    assert report.counts["tools measured"] >= 100
+    assert len(report.checks) >= 40

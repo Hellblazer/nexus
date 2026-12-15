@@ -16,6 +16,7 @@ Storage-free on purpose: the python_unit tenant ceiling is a hard ratchet.
 """
 from __future__ import annotations
 
+import contextlib
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock
@@ -23,6 +24,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from nexus.doc_indexer import _index_document, index_pdf
+from nexus.errors import UnchunkableContentError
 from nexus.indexer_utils import (
     StalenessCache,
     apply_catalog_content_hashes,
@@ -122,10 +124,13 @@ def _run_gate(gate: str, monkeypatch, tmp_path: Path, cat: _Cat, col: _SharedCol
     monkeypatch.setattr("nexus.doc_indexer._pdf_chunks", pdf_chunks)
     pdf = tmp_path / "doc.pdf"
     pdf.write_bytes(b"%PDF-1.4 fixture for the nexus-3ajpd staleness gate\n")
-    index_pdf(
-        pdf, "testowner", t3, collection_name=COLLECTION, embed_fn=_embed,
-        force=False, streaming="never",
-    )
+    # The mocked chunker returns nothing, which index_pdf now refuses with UnchunkableContentError
+    # (it used to return 0); reaching it is how this gate shows it did not skip.
+    with contextlib.suppress(UnchunkableContentError):
+        index_pdf(
+            pdf, "testowner", t3, collection_name=COLLECTION, embed_fn=_embed,
+            force=False, streaming="never",
+        )
     return pdf_chunks.call_count == 1
 
 

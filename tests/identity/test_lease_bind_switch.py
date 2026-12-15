@@ -7,7 +7,9 @@ from __future__ import annotations
 
 import pytest
 
-from nexus.mcp import identity_lease
+from nexus import tuple_directory
+from nexus.identity import token_header
+from nexus.mcp import core, identity_lease
 
 
 @pytest.fixture
@@ -39,3 +41,43 @@ def test_without_the_bind_switch_the_lease_goes_on_to_look_for_its_process(probe
         monkeypatch.setenv("NX_IDENTITY_BIND", value)
     assert identity_lease.start() is None            # no claude ancestor in this test
     assert probe == ["looked for a claude ancestor"], "behaviour is unchanged"
+
+
+@pytest.mark.parametrize("host, sid", [("codex", ""), ("codex", "chat"), ("bad host", "f" * 32)])
+def test_invalid_explicit_host_session_cannot_fall_back_to_claude(probe, monkeypatch, host, sid) -> None:
+    monkeypatch.setenv("NX_MCP_HOST", host)
+    monkeypatch.setenv("NX_SESSION_ID", sid)
+    assert identity_lease.start() is None
+    assert probe == []
+
+
+def test_delegated_host_cannot_mint_a_second_identity(probe, monkeypatch) -> None:
+    monkeypatch.setenv("NX_MCP_HOST", "other-host")
+    monkeypatch.setenv("NX_SESSION_ID", "16303603-01a6-4d9b-81ca-984bdd1d350a")
+    monkeypatch.setenv("NX_IDENTITY_TOKEN", "delegated")
+    assert identity_lease.start() is None
+    assert probe == []
+
+
+def test_standalone_mail_waits_for_a_reply_address(probe, monkeypatch) -> None:
+    sid = "16303603-01a6-4d9b-81ca-984bdd1d350a"
+    monkeypatch.setenv("NX_MCP_HOST", "another-host")
+    monkeypatch.setenv("NX_SESSION_ID", sid)
+    monkeypatch.delenv("NX_T1_SESSION_ID", raising=False)
+    monkeypatch.delenv("NX_IDENTITY_TOKEN", raising=False)
+    monkeypatch.setattr(token_header, "_ancestor", lambda: pytest.fail("consulted a Claude ancestor"))
+    assert tuple_directory.resolve_default_from() == sid
+    with pytest.raises(tuple_directory.DirectoryResolutionError, match="reply address"):
+        tuple_directory.check_from_address_is_own(sid)
+    with pytest.raises(tuple_directory.DirectoryResolutionError, match="tuple_subscriptions"):
+        tuple_directory.resolve_default_sender()
+    with pytest.raises(tuple_directory.DirectoryResolutionError):
+        tuple_directory.check_from_address_is_own("i12")
+    assert probe == []
+
+
+def test_standalone_ack_waits_for_a_bound_reply_address(monkeypatch) -> None:
+    monkeypatch.setenv("NX_MCP_HOST", "example")
+    monkeypatch.delenv("NX_IDENTITY_TOKEN", raising=False)
+    with pytest.raises(tuple_directory.DirectoryResolutionError, match="tuple_subscriptions"):
+        core._default_reply_from({"subspace": "mailbox/i37", "keys": {"to": "i37"}})

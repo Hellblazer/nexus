@@ -180,6 +180,22 @@ def _take_enabled(templates: list[dict[str, Any]], subspace: str) -> bool:
     return bool(template.get("take", {}).get("enabled", True))
 
 
+#: What a call-identity provider returns for a call that carries no identity of its own (outside a request, or a request
+#: with no client thread): the set's own identity then stands.
+NO_CALL: Any = object()
+#: The provider of the call's identity, or None. Under Codex one server process serves several client threads, each
+#: with its own identity and mailbox, and the lease notifications that move :attr:`SubscriptionSet.identity` are
+#: process-wide: two overlapping calls would read each other's mailbox. The provider reads a context variable, so each
+#: call sees its own thread's identity (nexus-hxa24).
+_CALL_IDENTITY: Callable[[], str | None | Any] | None = None
+
+
+def set_call_identity(provider: Callable[[], str | None | Any] | None) -> None:
+    """Install (or, with None, remove) the per-call identity provider."""
+    global _CALL_IDENTITY
+    _CALL_IDENTITY = provider
+
+
 @dataclass
 class SubscriptionSet:
     """One session's subscription list.
@@ -219,7 +235,14 @@ class SubscriptionSet:
 
     @property
     def identity_mailbox(self) -> str | None:
-        return f"mailbox/{self.identity}" if self.identity else None
+        """``mailbox/<identity>`` of the call being served when the host serves several identities at once (Codex: one per
+        client thread, :func:`set_call_identity`), else of this session's own identity."""
+        identity = self.identity
+        if _CALL_IDENTITY is not None:
+            scoped = _CALL_IDENTITY()
+            if scoped is not NO_CALL:
+                identity = _valid_identity(scoped)
+        return f"mailbox/{identity}" if identity else None
 
     def set_identity(self, identity: str | None) -> None:
         """Deliver ``mailbox/<identity>`` (or stop, with None); the waiter re-reads :meth:`entries` on the bump."""
@@ -437,8 +460,10 @@ class SubscriptionSet:
 
 #: Marks the one T1 entry per session that holds the serialized
 #: subscription set. T1 has no upsert-by-title (unlike T2's memory_put),
-#: so :func:`persist` deletes any prior tagged entry before writing a
-#: fresh one -- at most one such row per session at any time.
+#: so :func:`persist` deletes the prior tagged entry of its session before
+#: writing a fresh one -- at most one such row per session at any time. Sessions
+#: that share a T1 (a Codex thread and the threads it spawned, nexus-hxa24) each
+#: keep their own entry: a write never removes another session's.
 _TAG = "rdr211-subscriptions"
 
 
@@ -483,7 +508,13 @@ def persist(t1: Any, subs: "SubscriptionSet") -> None:
     for its session (delete-then-put — T1 has no upsert-by-title)."""
     for entry in t1.list_entries():
         tags = (entry.get("tags") or "").split(",")
-        if _TAG in tags:
+        if _TAG not in tags:
+            continue
+        try:
+            owner = json.loads(entry["content"]).get("session_id")
+        except (TypeError, ValueError, KeyError, AttributeError):
+            owner = None  # unreadable: nobody's entry, replaced as before
+        if owner in (None, subs.session_id):
             t1.delete(entry["id"])
     t1.put(content=json.dumps(subs.to_json()), tags=_TAG)
 
@@ -519,7 +550,7 @@ def _follow_identity(subs: SubscriptionSet) -> None:
             subs.set_identity(_valid_identity(identity))
 
         subs._identity_listener = follow  # noqa: SLF001 -- the set owns its listener, reset_cache removes it
-        add_identity_listener(follow)
+        add_identity_listener(follow, scope=subs.session_id)
     except Exception as exc:  # noqa: BLE001 -- no lease module path: no identity mailbox follows
         _log.debug("identity_follow_unavailable", error=str(exc))
 
@@ -528,13 +559,25 @@ def _valid_identity(identity: str | None) -> str | None:
     return identity if identity and re.fullmatch(r"i[0-9]+", identity) else None
 
 
-def reset_cache(session_id: str | None = None) -> None:
+def detach_cached(session_id: str) -> "SubscriptionSet | None":
+    """Take *session_id*'s set out of the cache now and return it, so the caller can tear it down later with
+    ``reset_cache(session_id, only=<that set>)`` while a later call of the same session loads a set of its own."""
+    with _CACHE_LOCK:
+        return _CACHE.pop(session_id, None)
+
+
+def reset_cache(session_id: str | None = None, *, only: "SubscriptionSet | None" = None) -> None:
     """Test/teardown hook: drop the process cache and each dropped set's identity listener. *session_id* drops just
-    that entry; omitted drops everything."""
+    that entry; omitted drops everything. With *only* (a set from :func:`detach_cached`), that exact set's listener goes and the
+    cache entry is dropped only if it is still that set: a set loaded since belongs to a later call and stays."""
     with _CACHE_LOCK:
         if session_id is None:
             targets = list(_CACHE.values())
             _CACHE.clear()
+        elif only is not None:
+            if _CACHE.get(session_id) is only:
+                del _CACHE[session_id]
+            targets = [only]
         else:
             obj = _CACHE.pop(session_id, None)
             targets = [obj] if obj is not None else []

@@ -139,6 +139,7 @@ from nexus.db.t2.records import Announce, TupleRow, WaitResult, WaitSpec
 from nexus.mcp.push_notices import (  # noqa: F401 -- re-exported: tuple_wait and the tests read these off `channel`
     _BOARD_BATCH_READ_ROWS,
     _SHARED_STATE_CLAUSE,
+    _batch_labels,
     _board_batch_notification_content,
     _board_exact_read,
     _board_notification_content,
@@ -146,8 +147,9 @@ from nexus.mcp.push_notices import (  # noqa: F401 -- re-exported: tuple_wait an
     _label_sentence,
     _mailbox_notification_content,
     _row_case,
+    _sender_lookup,
 )
-from nexus.tuple_sender import canonical_session, case_word
+from nexus.tuple_sender import canonical_session
 
 if TYPE_CHECKING:
     from mcp.server.mcpserver import MCPServer
@@ -1177,6 +1179,7 @@ class ChannelWaiter:
         mailbox, never raising past `run()`'s start -- exactly the same
         posture `tick()`'s own per-round-trip failures take, just before
         there is a loop to back off inside yet."""
+        identity_of = _sender_lookup()
         cutoff_s = self.wait_timeout_s + DEFAULT_CATCHUP_MARGIN_S
         now = datetime.now(UTC)
         for entry in self.subs.entries():
@@ -1201,7 +1204,7 @@ class ChannelWaiter:
                 # Symmetric: an engine clock far ahead of this host would
                 # otherwise make every old row's age negative, "recent" forever.
                 if abs(age_s) <= cutoff_s:
-                    await self._reference_mailbox_row(subspace, row)
+                    await self._reference_mailbox_row(subspace, row, identity_of)
 
     def _call(self, fn: Callable[[Any], Any]) -> Any:
         """Run *fn* against a freshly opened tuples store, closing it
@@ -1522,7 +1525,7 @@ class ChannelWaiter:
             sha = ci_done_sha(subspace, row)
             if sha:
                 meta["sha"] = sha
-            case = _row_case(row)
+            case = await asyncio.to_thread(_row_case, row)
             _label_meta(meta, row, case)
             content = _board_notification_content(
                 subspace, row.id, created_at=row.created_at,
@@ -1554,18 +1557,7 @@ class ChannelWaiter:
                 meta["kinds"] = ",".join(f"{k}={n}" for k, n in sorted(kinds.items()))
             if senders:
                 meta["from"] = ",".join(sorted(senders))
-            unverified = [
-                (row.id, case, canonical_session(row.sender_session))
-                for row in kept if (case := _row_case(row)) is not None
-            ]
-            if unverified:
-                meta["labelled_tuple_ids"] = ",".join(tid for tid, _c, _s in unverified)
-                # the bare batch-wide word only when every post in it carries the
-                # same label; on a partial or mixed batch it would read as the
-                # whole batch, and the ids and the text already say which
-                words = {case_word(c) for _t, c, _s in unverified}
-                if len(unverified) == len(kept) and len(words) == 1:
-                    meta["sender"] = words.pop()
+            unverified = await asyncio.to_thread(_batch_labels, kept, meta)
             content = _board_batch_notification_content(
                 subspace, len(kept), first.id, last.id, first.created_at, last.created_at,
                 unverified=unverified,
@@ -1574,7 +1566,9 @@ class ChannelWaiter:
                 return
         delivered()
 
-    async def _reference_mailbox_row(self, subspace: str, row: TupleRow) -> None:
+    async def _reference_mailbox_row(
+        self, subspace: str, row: TupleRow, identity_of: Callable[[str], str] | None = None,
+    ) -> None:
         """Send ONE reference for *row* (claimed or not -- the
         notification text already covers an empty `tuple_in`). The engine
         has already decided this row is due and stamped it (bead
@@ -1588,7 +1582,7 @@ class ChannelWaiter:
         for key in ("from", "kind", "correlation_id"):
             if row.dims.get(key):
                 meta[key] = row.dims[key]
-        case = _row_case(row)
+        case = await asyncio.to_thread(_row_case, row, identity_of)
         _label_meta(meta, row, case)
         content = _mailbox_notification_content(
             subspace, row.id, to_address, case=case,

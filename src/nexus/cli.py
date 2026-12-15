@@ -77,6 +77,7 @@ from nexus.commands.taxonomy_cmd import taxonomy
 from nexus.commands.tenant_cmd import tenant
 from nexus.commands.tuple_cmd import tuple_group
 from nexus.commands.ci_cmd import ci_group
+from nexus.commands.codex_cmd import codex_group
 from nexus.commands.tier_status import tier_status_cmd
 from nexus.commands.agents_cmd import agents_group
 from nexus.commands.answer_runs import answer_runs_cmd
@@ -331,12 +332,14 @@ def main(ctx: click.Context, verbose: bool) -> None:
         from nexus.config import nexus_config_dir  # noqa: PLC0415 — deferred import
         from nexus.upgrade_finish import check_version_transition  # noqa: PLC0415 — deferred import
 
-        from nexus.util.upgrade_auto_lock import argv_is_auto_upgrade  # noqa: PLC0415 — stdlib-only, deferred
+        from nexus.util.upgrade_auto_lock import argv_is_auto_upgrade, argv_is_client_steps_upgrade  # noqa: PLC0415 — stdlib-only, deferred
 
         # P0 (nexus-f3yqd): the SessionStart hook's `nx upgrade --auto` reaches this
         # trigger first; it reports a stale engine and never installs or restarts it.
+        # `nx upgrade --client-steps` (the rollout's local steps) promises the same.
         _summary = check_version_transition(
-            nexus_config_dir(), engine_report_only=argv_is_auto_upgrade(sys.argv[1:]),
+            nexus_config_dir(),
+            engine_report_only=argv_is_auto_upgrade(sys.argv[1:]) or argv_is_client_steps_upgrade(sys.argv[1:]),
         )
         if _summary:
             click.echo(f"[upgrade-finish] {_summary}", err=True)
@@ -368,6 +371,7 @@ main.add_command(backup)
 main.add_command(brief_cmd, name="brief")
 main.add_command(catalog)
 main.add_command(ci_group, name="ci")
+main.add_command(codex_group, name="codex")
 main.add_command(collection)
 main.add_command(command_context, name="command-context")
 main.add_command(console)

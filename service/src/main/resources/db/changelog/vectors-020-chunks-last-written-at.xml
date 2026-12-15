@@ -23,6 +23,12 @@
     and which is not a client write, is recorded in its own table,
     nexus.chunk_orphaned_at (vectors-021), by triggers on the manifest, and never
     by an UPDATE of nexus.chunks (that rewrote the row into every vector index).
+    ONE MAINTENANCE EXCEPTION, shakedown 880-c (vectors-097): the reaper's drain of
+    nexus.chunk_pending_sweep (ReaperRepository#drainPendingSweep) sets the column
+    BACK to the epoch on a chunk a re-index dropped from every manifest and nothing
+    has written since, so the same pass takes it without the 30 day grace. It moves
+    the clock earlier, never later, so it cannot keep a chunk alive; the cost is the
+    row rewrite (a non-HOT update into the vector indexes) for those chunks, once.
     created_at stays write-once. ChunksWriterLastWrittenAtScanTest lists every chunks writer in
     service/src/main and fails on one that is neither refreshing nor named
     there with a reason.

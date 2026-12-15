@@ -301,7 +301,7 @@ class TestTheWaiterStartsWhenADeferredMintSucceeds:
         scheduled: list[object] = []
 
         class _Loop:
-            def call_soon_threadsafe(self, fn, *args):
+            def call_soon_threadsafe(self, fn, *args, context=None):
                 scheduled.append(fn)
 
         monkeypatch.setenv("NX_T1_SESSION", "placeholder")
@@ -315,13 +315,45 @@ class TestTheWaiterStartsWhenADeferredMintSucceeds:
         mcp_core._retry_deferred_t1_mint()
         assert mcp_core._start_channel_waiter in scheduled
 
+    def test_the_waiter_is_scheduled_in_an_empty_context_not_the_calling_threads(self, monkeypatch) -> None:
+        """The first T1 call that completes the mint runs for one Codex thread. The waiter serves the process, and a task
+        copies the context it starts in, so the loop must be handed an empty context, not the call's."""
+        import contextvars  # noqa: PLC0415
+
+        import nexus.db.t1 as t1_mod  # noqa: PLC0415
+        from nexus import mcp_infra  # noqa: PLC0415
+        from nexus.mcp import thread_identity  # noqa: PLC0415
+
+        sid = str(uuid.uuid4())
+        contexts: list[contextvars.Context | None] = []
+
+        class _Loop:
+            def call_soon_threadsafe(self, fn, *args, context=None):
+                if fn is mcp_core._start_channel_waiter:
+                    contexts.append(context)
+
+        monkeypatch.setenv("NX_T1_SESSION", "placeholder")
+        monkeypatch.setenv("NX_T1_SESSION_ID", sid)
+        monkeypatch.setattr(t1_mod, "_lock_guarded_mint_or_borrow", lambda s, c: ("token", False, None))
+        monkeypatch.setattr(mcp_core, "_note_t1_borrowed", lambda *a, **k: None)
+        monkeypatch.setattr(mcp_infra, "set_t1_pre_init_hook", lambda hook: None)
+        monkeypatch.setattr(mcp_core, "_DEFERRED_T1_MINT", {"session_id": sid, "config_dir": None, "loop": _Loop()})
+        token = thread_identity._THREAD.set("019e0000-0001-7000-8000-000000000001")  # noqa: SLF001
+        try:
+            assert thread_identity.current_thread() is not None  # the call's thread is set, as under a Codex call
+            mcp_core._retry_deferred_t1_mint()
+        finally:
+            thread_identity._THREAD.reset(token)  # noqa: SLF001
+        assert len(contexts) == 1 and isinstance(contexts[0], contextvars.Context)
+        assert len(contexts[0]) == 0, "the waiter would inherit the thread's variables"
+
     def test_a_failed_deferred_mint_schedules_nothing(self, monkeypatch) -> None:
         import nexus.db.t1 as t1_mod
 
         scheduled: list[object] = []
 
         class _Loop:
-            def call_soon_threadsafe(self, fn, *args):
+            def call_soon_threadsafe(self, fn, *args, context=None):
                 scheduled.append(fn)
 
         def _down(s, c):
@@ -334,3 +366,57 @@ class TestTheWaiterStartsWhenADeferredMintSucceeds:
         with pytest.raises(RuntimeError):
             mcp_core._retry_deferred_t1_mint()
         assert scheduled == []
+
+
+class TestSubscribeUnderACodexThread:
+    """Under Codex the server has no NX_SESSION_ID: a call's subscription set is the one of its thread's session
+    (``thread_session_id``), whatever the environment says, and a call of no thread falls back to the environment."""
+
+    THREAD = "019e0000-0001-7000-8000-000000000001"
+
+    def _run_subscribe(self, monkeypatch, thread: str | None) -> str:
+        import contextlib  # noqa: PLC0415
+
+        from nexus.mcp import thread_identity  # noqa: PLC0415
+
+        seen: dict[str, str] = {}
+
+        class _Db:
+            class tuples:  # noqa: N801
+                @staticmethod
+                def registry() -> dict:
+                    return {"templates": []}
+
+        class _Set:
+            def subscribe(self, subspace, *, templates):
+                seen["subspace"] = subspace
+
+        def get_or_load(t1, session_id, *, store_factory):
+            seen["session_id"] = session_id
+            return _Set()
+
+        monkeypatch.setattr(mcp_core, "_t2_ctx", lambda: contextlib.nullcontext(_Db()))
+        monkeypatch.setattr(mcp_core, "_get_t1", lambda: (object(), None))
+        monkeypatch.setattr(mcp_core._subscriptions, "get_or_load", get_or_load)
+        monkeypatch.setattr(mcp_core._subscriptions, "persist", lambda t1, subs: None)
+        monkeypatch.setattr(thread_identity, "_IDENTITIES", object())  # identities installed, as under Codex
+        monkeypatch.delenv("NX_T1_SESSION_ID", raising=False)
+        monkeypatch.setenv("NX_SESSION_ID", "11111111-2222-4333-8444-555555555555")
+        token = thread_identity._THREAD.set(thread) if thread else None  # noqa: SLF001
+        try:
+            assert mcp_core.tuple_subscribe("board/topic") == "Subscribed board/topic"
+        finally:
+            if token is not None:
+                thread_identity._THREAD.reset(token)  # noqa: SLF001
+        assert seen["subspace"] == "board/topic"
+        return seen["session_id"]
+
+    def test_the_set_is_keyed_by_the_threads_session_id(self, monkeypatch) -> None:
+        from nexus.mcp.thread_identity import thread_session_id  # noqa: PLC0415
+
+        session_id = self._run_subscribe(monkeypatch, self.THREAD)
+        assert session_id == thread_session_id(self.THREAD)
+        assert session_id != "11111111-2222-4333-8444-555555555555"
+
+    def test_a_call_of_no_thread_keeps_the_environments_session(self, monkeypatch) -> None:
+        assert self._run_subscribe(monkeypatch, None) == "11111111-2222-4333-8444-555555555555"

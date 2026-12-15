@@ -888,7 +888,7 @@ def test_a_missing_proof_refusal_prints_the_whole_repush_line_and_the_jar_build_
     proc = _push(work, fake_nx, "--source", "HEAD", sha)
     assert proc.returncode == 14, proc.stdout + proc.stderr
     assert "scripts/build-gate-jar.sh --lab-run lab-m" in proc.stdout and "ssh nxtest@chas" in proc.stdout
-    assert "lab-remote --host chas -c lab-s -- true" in proc.stdout
+    assert "lab-remote --host chas! -c lab-s -- true" in proc.stdout
     assert "lab-run -c" not in proc.stdout.replace("--lab-run", "")
     assert f"then re-push: scripts/git-push-develop.sh --source HEAD --proof docs.json --proof seam.json {sha}" in proc.stdout
 

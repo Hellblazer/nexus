@@ -7,6 +7,8 @@ engine's 409 keeps working. ``nexus.db.http_vector_client.VectorServiceError`` i
 """
 from __future__ import annotations
 
+from nexus.db.engine_reasons import SEARCH_STATEMENT_TIMEOUT_REASON
+
 
 class VectorServiceError(RuntimeError):
     """Raised when the vector service returns an error.
@@ -44,3 +46,60 @@ class VectorServiceError(RuntimeError):
         #: response and the application never saw the request. Deterministic
         #: in the request body — a caller must not retry it.
         self.edge_refusal = edge_refusal
+
+
+class SearchStatementTimeout(VectorServiceError):
+    """The engine's 503 ``search_statement_timeout``: the search statement ran past its per-statement bound.
+
+    A ``VectorServiceError`` with ``code=503`` and ``reason="search_statement_timeout"``, so every handler written for the
+    service error keeps working. ``bound_ms``, ``collection_count`` and ``route`` are the engine's own figures and are
+    ``None`` when the body omits them. The client does not resend it (the same statement runs to the same bound), the
+    gateway hold ignores it, and the combined search does not split it into per-collection calls; the remedy is a narrower
+    search (fewer collections, a filter, a smaller ``n_results``).
+    """
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        bound_ms: int | None = None,
+        collection_count: int | None = None,
+        route: str | None = None,
+        edge_refusal: bool = False,
+        engine_body: dict | None = None,
+    ) -> None:
+        super().__init__(
+            message, code=503, edge_refusal=edge_refusal, reason=SEARCH_STATEMENT_TIMEOUT_REASON, engine_body=engine_body,
+        )
+        self.bound_ms = bound_ms
+        self.collection_count = collection_count
+        self.route = route
+
+
+def search_statement_timeout_from_body(
+    path: str, status: int | None, body: object, *, edge_refusal: bool = False,
+) -> SearchStatementTimeout | None:
+    """The typed error for the engine's 503 ``search_statement_timeout`` body, else ``None``. Never raises.
+
+    Keyed on the status and the body's ``reason`` (an edge's own 503 carries none). A detail field of the wrong type reads as absent.
+    """
+    if status != 503 or not isinstance(body, dict) or body.get("reason") != SEARCH_STATEMENT_TIMEOUT_REASON:
+        return None
+
+    def _int(key: str) -> int | None:
+        v = body.get(key)
+        return v if isinstance(v, int) and not isinstance(v, bool) else None
+
+    route = body.get("route") if isinstance(body.get("route"), str) else None
+    bound_ms, count = _int("bound_ms"), _int("collection_count")
+    over = f" over {count} collection{'' if count == 1 else 's'}" if count is not None else ""
+    bound = f" ({bound_ms / 1000:g} s)" if bound_ms is not None else ""
+    engine_said = body.get("error")
+    said = f" Engine: {engine_said.strip()}" if isinstance(engine_said, str) and engine_said.strip() else ""
+    message = (
+        f"POST {path} -> HTTP 503: the search ran past the engine's statement bound{bound}{over}.{said} "
+        "Sending it again runs the same statement to the same bound: narrow the search (fewer collections, a filter, a smaller n_results)."
+    )
+    return SearchStatementTimeout(
+        message, bound_ms=bound_ms, collection_count=count, route=route, edge_refusal=edge_refusal, engine_body=body,
+    )

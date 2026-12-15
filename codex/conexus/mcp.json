@@ -1,0 +1,30 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",
+  "mcpServers": {
+    "nexus": {
+      "type": "stdio",
+      "command": "nx-mcp-codex",
+      "args": []
+    },
+    "nexus-catalog": {
+      "type": "stdio",
+      "command": "nx-mcp-catalog",
+      "args": [],
+      "env": {
+        "NX_MCP_HOST": "codex"
+      }
+    },
+    "sequential-thinking": {
+      "type": "stdio",
+      "command": "uv",
+      "args": [
+        "run",
+        "--no-config",
+        "--no-project",
+        "--python",
+        ">=3.12",
+        "${PLUGIN_ROOT}/mcp/sequential_thinking.py"
+      ]
+    }
+  }
+}

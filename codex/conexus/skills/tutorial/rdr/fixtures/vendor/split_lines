@@ -1,0 +1,22 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""split_lines: print the lines of a file, without the trailing empty lines.
+
+A vendored helper: it belongs to no program in the practice repository and is not changed here.
+"""
+import sys
+
+
+def split_lines(text):
+    lines = text.split("\n")
+    while lines and lines[-1] == "":
+        lines.pop()
+    return lines
+
+
+if __name__ == "__main__":
+    with open(sys.argv[1], encoding="utf-8") as f:
+        out = split_lines(f.read())
+    print(f"{len(out)} lines")
+    for line in out:
+        print(line)

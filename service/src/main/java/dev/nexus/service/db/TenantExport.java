@@ -762,6 +762,9 @@ public final class TenantExport {
             .importComputed("source_collection_id")
             .importComputed("target_collection_id")
             .build(),
+        excluded("chunk_pending_sweep", "reaper hint: the chunks a re-index dropped whose post-commit sweep has not completed; moot after a restore")
+            .pk("tenant_id text", "collection_id bigint", "chash bytea")
+            .build(),
         excluded("gc_audit", OPERATIONAL).pk("id bigint").reassigned("id")
             
             .importComputed("collection_id")

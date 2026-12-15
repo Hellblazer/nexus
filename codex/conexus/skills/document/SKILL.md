@@ -1,0 +1,113 @@
+---
+name: document
+description: "Use when authoring or auditing documentation against existing coverage — tries the document plan library first (search prose/code → documentation-for traversal → compare), inline-plans on a miss."
+---
+
+## Running this workflow in Codex
+
+Use the current project's instructions and the user's authorization. The mailbox
+and peer-messaging skills use a Codex-specific workflow. In other skills,
+treat Claude instructions as reference material. Resolve `${PLUGIN_ROOT}` from the
+location of this SKILL.md, two directories up. Substitute the absolute path
+before running commands. The shell may have no such environment variable.
+
+Use the available Codex tools for files, shell commands and questions. Ask the
+user with the `request_user_input_async` tool. If `request_user_input_async` is not in your tool list, ask in plain text and end your turn. Resolve MCP names against the
+connected servers. Treat references to commands and agent roles as sibling skills, and
+name a skill as `$plugin:skill` (for example `$conexus:rdr-gate`). Only delegate
+when authorized, and dispatch like this: call `spawn_agent` with `fork_turns`
+set to `"none"` (the default forks your whole conversation, so the child would
+not be independent), a unique `task_name` (lowercase letters, digits and
+underscores only; a finished child keeps its name, so end it with the round
+number: `<role>_r1` for the first dispatch, `<role>_r2` for a confirmation
+pass, and never reuse a name), and a `message` that tells the child to open and
+follow the role skill (Codex reads no `$skill` mention in a spawn message, so
+name the skill, give the path of that skill's SKILL.md from your own skill
+list, and have the child read it), carries the
+full brief and states the role's tool restrictions as text (the child has all
+your tools). Then call `wait_agent`: it sleeps until a message arrives or its
+timeout passes and returns no content; the child's final answer comes to you
+as a message.
+
+`request_user_input_async` returns `{"accepted":true}` at once, before the user
+has answered. After you ask a question with it, end your turn and wait: the answer
+arrives as the user's next message. Do not go on as if you had an answer.
+
+Codex allows four active agents in all, and the one you are counts as one, so at most three children run at once. Preserve independent review requirements
+and report missing capabilities. Claude permissions, Claude model names,
+hook events, channels and automatic session cleanup do not apply here.
+
+Verify the Nexus service and scope before writes. T1 can reset on reconnect.
+A child you start with `spawn_agent` shares your T1 scratch: it can read the notes you put there, and you can read
+its. It has its own identity and mailbox. Scratch is for the session. Persist anything you need after it ends with
+`scratch_manage` `promote`; a `flag` is written to T2 only when the server stops or lets the store go.
+A scratch session ID alone cannot receive mail. Check for a bound identity
+with `mcp__nexus__tuple_subscriptions` before expecting a reply. Read the
+mailbox skill for two-way communication. Use only authorized destinations for messages,
+persistent notes and model calls.
+
+**Tier-aware discipline** — before starting, check T3 (`search`), T2 (`memory_search`), and T1 (`scratch` search) widest to narrowest so you don't duplicate work already done; check `answer_plan_search` for a saved retrieval plan (never an implementation plan) before a multi-source search. Before returning, write findings back at the tier matching their audience (`scratch` for siblings this session, `memory_put` for this project, `store_put` for permanent cross-project knowledge). Full checklist: [${PLUGIN_ROOT}/resources/tier-discipline.md](../../resources/tier-discipline.md) (shared across every skill that prescribes it).
+
+# document
+
+**Call `nx_answer` for documentation-coverage questions that need the
+cross-reference traversal** (docs linking to code, code linking to
+RDRs) to surface gaps. A single "where is X documented" lookup is a
+`search` call — see "When direct `search` is fine" below.
+
+## The call
+
+```
+mcp__nexus__nx_answer(
+    question=<caller's phrasing>,
+    dimensions={"verb": "document"},
+    context=<area + limit — as JSON string if needed>,
+)
+```
+
+One tool call. `nx_answer` handles match → run → record. Operator chains
+inside plans bundle into a single headless LLM subprocess — substantially
+faster than per-step isolation (the document plan ends in a `compare`).
+Plan-miss falls through to an inline headless LLM planner.
+
+## Required bindings
+
+- `area` — the subject area being documented or audited for
+  doc-coverage gaps.
+
+## Optional bindings
+
+- `limit` — per-corpus result cap (`default_bindings` → 10).
+
+## Typical intent shapes
+
+- "audit doc coverage for the taxonomy pipeline"
+- "what existing RDRs should I cite when documenting X?"
+- "find doc-coverage gaps in the auth module"
+
+## When direct `search` is fine
+
+A simple "where is X documented" lookup — one corpus, one keyword
+query — is fine via `mcp__nexus__search`. This skill earns
+its cost when the question requires a cites-graph walk (finding
+undocumented areas) or multi-corpus alignment (code + docs coverage
+comparison).
+
+## Anti-patterns (do not do any of these)
+
+- **Calling `search` directly for a coverage-gap question.** Coverage
+  questions need the cites-graph traversal (docs linking to code,
+  code linking to RDRs). `search` returns top-K chunks; it doesn't
+  walk the graph. For coverage, you need `nx_answer`.
+- **Calling `plan_match` directly instead of `nx_answer`.** You lose
+  the record step, the miss-path inline-planner fallback, and the
+  use_count telemetry on the matched plan.
+- **Using `document` for new writing.** The plan surveys existing
+  coverage and flags gaps; actually authoring new prose belongs to
+  the user + the caller's downstream tool.
+- **Confusing with `research`.** `research` walks from a concept
+  to implementing modules (design-first); `document` walks from
+  an area to its documentation coverage (coverage-first). Different
+  traversal purposes.
+
+See `$conexus:plan-first` and the plan authoring guide (https://github.com/Hellblazer/nexus/blob/main/docs/plan-authoring-guide.md).

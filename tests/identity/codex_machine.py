@@ -1,0 +1,110 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: client
+# guards: nexus-hxa24
+"""The in-memory Codex server of ``test_codex_thread_identity.py`` and ``test_codex_tree_scratch.py``: one fake engine, one
+process table, a probe server that ``thread_identity.install`` wires, and a fake T1 store. Tenant-free."""
+from __future__ import annotations
+
+import json
+import time
+from pathlib import Path
+
+from mcp.server.mcpserver import MCPServer
+
+from nexus.identity import token_header
+from nexus.mcp import thread_identity
+from nexus.mcp.identity_lease import IdentityLease, ProcessSession
+from tests.identity.fake_engine import FakeEngine
+from tests.identity.fakes import HOST, FakeProcesses
+
+T0 = "2026-11-17T08:00:00Z"
+THREAD_A = "019e0000-aaaa-7000-8000-000000000001"
+THREAD_B = "019e0000-bbbb-7000-8000-000000000002"
+THREAD_C = "019e0000-cccc-7000-8000-000000000003"
+
+
+class FakeScratch:
+    """A T1 store of one session: the session id it scopes by, its flagged rows, and whether it was closed."""
+
+    def __init__(self, session_id: str) -> None:
+        self.session_id = session_id
+        self.closed = False
+        self.flagged: list[str] = []
+
+    def flagged_entries(self) -> list[dict]:
+        return []
+
+    def close(self) -> None:
+        self.closed = True
+
+
+class Machine:
+    """One engine and one process table; each ``process()`` is a server process with its own pid and its own lease table."""
+
+    scratch_fails = False
+
+    def __init__(self, tmp_path: Path) -> None:
+        self.tmp = tmp_path
+        self.engine = FakeEngine()
+        self.procs = FakeProcesses(tmp_path / "sessions")
+        self.now = [time.time()]
+        self._pid = 4000
+        self.scratch_built: list[FakeScratch] = []
+        self.drained: list[tuple[str, list[str]]] = []
+        self.no_lease: set[str] = set()
+
+    def process(self) -> MCPServer:
+        self._pid += 1
+        pid = self._pid
+        self.procs.start(pid, T0, started_at=pid * 1000, registry=False)
+        started = iter(range(pid * 1000, pid * 1000 + 100))
+
+        def build(thread_id: str) -> IdentityLease | None:
+            if thread_id in self.no_lease:
+                return None  # the engine cannot hold this thread's identity
+            facts = ProcessSession(session_id=thread_identity.thread_session_id(thread_id), name=f"codex-{thread_id[:8]}",
+                                   host=HOST, pid=pid, started_at=next(started), proc_start=T0, resumable=True)
+            return IdentityLease(client_factory=lambda: self.engine, config_dir=self.tmp / "config", process_session=facts,
+                                 procs=self.procs, clock=lambda: self.now[0], client_version="1", sleep=lambda s: None)
+
+        server = MCPServer("probe")
+
+        @server.tool()
+        def whoami() -> str:
+            record = token_header.current()
+            return json.dumps({"identity": record.identity, "generation": record.generation, "token": record.token}
+                              if record else {"identity": None})
+
+        @server.tool()
+        def scratch_scope() -> str:
+            from nexus import mcp_infra  # noqa: PLC0415
+
+            store, _ = mcp_infra.get_t1()
+            return json.dumps({"session": thread_identity.call_session_id(), "tree": thread_identity.call_tree_session_id(),
+                               "scratch": store.session_id, "store": id(store)})
+
+        thread_identity.install(server, host="codex", build=build, build_scratch=self.scratch, drain=self.drain)
+        return server
+
+    def scratch(self, session_id: str) -> FakeScratch:
+        if self.scratch_fails:
+            raise RuntimeError("T1 Codex thread session token mint failed: engine down")
+        store = FakeScratch(session_id)
+        self.scratch_built.append(store)
+        return store
+
+    def drain(self, session_id: str, store: FakeScratch) -> None:
+        """What the real drain does with a store it lets go: write its flagged rows to T2, then close it."""
+        self.drained.append((session_id, list(store.flagged)))
+        store.close()
+
+    def exit(self, pid: int | None = None) -> None:
+        """The process ends. A resumable lease leaves its identity open; the process table no longer has the pid."""
+        thread_identity.shutdown()
+        self.procs.stop(pid or self._pid)
+
+
+def release(machine: Machine) -> None:
+    """The fixture teardown of a ``Machine``."""
+    thread_identity.shutdown()
+    token_header.reset_for_tests()

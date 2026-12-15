@@ -293,18 +293,71 @@ def test_chunk_file_ast_line_ranges(tmp_path: Path):
     assert (chunks[1]["line_start"], chunks[1]["line_end"]) == (6, 8)
 
 
-@pytest.mark.parametrize("text,start_idx,expected_start", [
-    ("", 0, None),             # empty text: line_start <= line_end
-    ("def foo():\n    pass", None, 1),  # None start_char_idx: fallback to 1
-])
-def test_chunk_file_ast_edge_cases(tmp_path: Path, text, start_idx, expected_start):
+def test_chunk_file_ast_none_start_char_falls_back_to_line_one(tmp_path: Path):
     f = tmp_path / "edge.py"
-    content = "def foo():\n    pass\n" if text else "x = 1\n"
+    content = "def foo():\n    pass\n"
     f.write_text(content)
-    node = _make_ast_node(text, start_idx)
+    node = _make_ast_node("def foo():\n    pass", None)
     with patch("nexus.chunker._make_code_splitter", return_value=[node]):
         chunks = chunk_file(f, content)
     assert len(chunks) == 1
-    if expected_start is not None:
-        assert chunks[0]["line_start"] == expected_start
+    assert chunks[0]["line_start"] == 1
     assert chunks[0]["line_start"] <= chunks[0]["line_end"]
+
+
+@pytest.mark.parametrize("text", ["", "  \n\t"])
+def test_chunk_file_ast_blank_node_is_dropped(tmp_path: Path, text):
+    """A blank AST node used to come out as a chunk of its own (a "" one for
+    empty text); the embedder rejects those, so the chunker emits none."""
+    f = tmp_path / "edge.py"
+    content = "x = 1\n"
+    f.write_text(content)
+    node = _make_ast_node(text, 0)
+    with patch("nexus.chunker._make_code_splitter", return_value=[node]):
+        chunks = chunk_file(f, content)
+    assert chunks == []
+
+
+def test_enforce_byte_cap_emits_no_blank_pieces():
+    """A blank line ahead of a line that fills the cap fell into a window of
+    its own and was emitted as a "" chunk (a whitespace-only one when two
+    blank lines preceded it); the embedder rejects empty strings."""
+    full = "a" * 100
+    for lead in ("\n", "\n\n"):
+        chunk = {"text": lead + full, "line_start": 1, "line_end": 3}
+        result = _enforce_byte_cap([chunk], max_bytes=100)
+        assert [c["text"] for c in result] == [full], (lead, result)
+        assert [c["chunk_index"] for c in result] == [0]
+        assert [c["chunk_count"] for c in result] == [1]
+        assert result[0]["line_start"] == 1 + len(lead)
+
+
+def test_enforce_byte_cap_drops_blank_passthrough_chunks():
+    """A chunk that fits and arrives blank used to pass through; the code
+    chunker must never emit one, whatever the splitter produced. Survivors
+    keep their own line spans and are renumbered contiguously."""
+    chunks = [
+        {"text": "a", "line_start": 1, "line_end": 1, "chunk_index": 0, "chunk_count": 4},
+        {"text": "", "line_start": 2, "line_end": 2, "chunk_index": 1, "chunk_count": 4},
+        {"text": "  \n\t ", "line_start": 3, "line_end": 4, "chunk_index": 2, "chunk_count": 4},
+        {"text": "b", "line_start": 5, "line_end": 5, "chunk_index": 3, "chunk_count": 4},
+    ]
+    result = _enforce_byte_cap(chunks, max_bytes=_CHUNK_MAX_BYTES)
+    assert [c["text"] for c in result] == ["a", "b"]
+    assert [(c["line_start"], c["line_end"]) for c in result] == [(1, 1), (5, 5)]
+    assert [c["chunk_index"] for c in result] == [0, 1]
+    assert [c["chunk_count"] for c in result] == [2, 2]
+
+
+def test_chunk_file_line_fallback_emits_no_blank_chunk_without_a_token_window(tmp_path: Path):
+    """With no token window the line fallback skipped the cap pass, so a run of
+    blank lines longer than a chunk came out as a whitespace-only chunk."""
+    f = tmp_path / "x.txt"
+    content = "a\n" + "\n" * 400 + "b\n"
+    f.write_text(content)
+    chunks = chunk_file(f, content)
+    assert chunks, "expected the a and b chunks"
+    assert all(c["text"].strip() for c in chunks), [c["text"][:10] for c in chunks]
+    assert "a" in chunks[0]["text"] and "b" in chunks[-1]["text"]
+    assert [c["chunk_index"] for c in chunks] == list(range(len(chunks)))
+    assert {c["chunk_count"] for c in chunks} == {len(chunks)}

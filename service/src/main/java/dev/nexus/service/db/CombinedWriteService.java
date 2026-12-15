@@ -252,7 +252,7 @@ public final class CombinedWriteService {
         // resetting last_written_at on a chunk no committed row of this request lists.
         Set<String> referenced = chashesReferencedByRegisteredDocs(tenant, docs, false);
         ChunkSplit split = splitReferenced(chunks, referenced);
-        ResolvedBatch batch = resolveChunks(tenant, collection, split.relevant(), forceReEmbed, metadataMode);
+        ResolvedBatch batch = resolveChunks(tenant, collection, split.relevant(), split.srcIdx(), forceReEmbed, metadataMode, true);
 
         // Phase 3: dispatch — every actual WRITE happens inside this call,
         // one per-doc transaction at a time.
@@ -335,7 +335,9 @@ public final class CombinedWriteService {
             new CatalogRepository.DocumentMove(sourceCollection, expectedChashes, jobId);
         // a caller bug is refused before anything is embedded or written
         move.requireRowsMatchExpected(docs);
-        ResolvedBatch batch = resolveChunks(tenant, targetCollection, chunks, false, MetadataMode.REPLACE);
+        // refuseBlank=false: a re-embed move carries chunks stored by older writes, and a stored blank chunk
+        // must not fail a whole batch; it keeps the behaviour it had before the blank-text refusal.
+        ResolvedBatch batch = resolveChunks(tenant, targetCollection, chunks, null, false, MetadataMode.REPLACE, false);
         Map<String, Object> response = catalogRepo.writeManifestMany(tenant, docs, targetCollection, null, false,
             batch.resolved(), move);
         response.put("chunks_deduped", batch.deduped());
@@ -459,7 +461,7 @@ public final class CombinedWriteService {
         ChunkSplit split = splitReferenced(chunks, referenced);
         List<Map<String, Object>> relevant = split.relevant();
 
-        ResolvedBatch batch = resolveChunks(tenant, collection, relevant, forceReEmbed, metadataMode);
+        ResolvedBatch batch = resolveChunks(tenant, collection, relevant, split.srcIdx(), forceReEmbed, metadataMode, true);
         CatalogRepository.AppendOutcome outcome = catalogRepo.appendManifestChunks(
             tenant, docId, collection, rows, batch.resolved(), null, sweepChashes);
         // The append returned, so its transaction committed: every mismatch counts.
@@ -537,7 +539,7 @@ public final class CombinedWriteService {
         }
         ChunkSplit split = splitReferenced(chunks, chashesReferencedByRegisteredDocs(tenant, docs, true));
         List<Map<String, Object>> relevant = split.relevant();
-        ResolvedBatch batch = resolveChunks(tenant, collection, relevant, forceReEmbed, metadataMode);
+        ResolvedBatch batch = resolveChunks(tenant, collection, relevant, split.srcIdx(), forceReEmbed, metadataMode, true);
         Map<String, Object> response =
             catalogRepo.appendManifestMany(tenant, collection, docs, batch.resolved());
         int mismatchesCounted = recordMismatches(collection, batch, docs, response.get("failed_doc_ids"));
@@ -613,8 +615,12 @@ public final class CombinedWriteService {
         }
     }
 
-    /** {@code chunks} split into the ones to resolve and the count of distinct chashes left out. */
-    private record ChunkSplit(List<Map<String, Object>> relevant, int unreferenced) {}
+    /**
+     * {@code chunks} split into the ones to resolve and the count of distinct chashes left out. {@code srcIdx}
+     * is aligned with {@code relevant}: each chunk's position in the request's own {@code chunks} array, which
+     * the refusals that name a chunk must report (the relevant list drops unreferenced chunks).
+     */
+    private record ChunkSplit(List<Map<String, Object>> relevant, List<Integer> srcIdx, int unreferenced) {}
 
     /**
      * The chunks of a request whose chash some row references, in order. A chunk with a non-string chash
@@ -622,12 +628,19 @@ public final class CombinedWriteService {
      */
     private static ChunkSplit splitReferenced(List<Map<String, Object>> chunks, Set<String> referenced) {
         List<Map<String, Object>> relevant = new ArrayList<>();
+        List<Integer> srcIdx = new ArrayList<>();
         Set<String> unreferenced = new HashSet<>();
-        for (Map<String, Object> c : chunks != null ? chunks : List.<Map<String, Object>>of()) {
-            if (!(c.get("chash") instanceof String s) || referenced.contains(s)) relevant.add(c);
-            else unreferenced.add(s);
+        List<Map<String, Object>> all = chunks != null ? chunks : List.<Map<String, Object>>of();
+        for (int i = 0; i < all.size(); i++) {
+            Map<String, Object> c = all.get(i);
+            if (!(c.get("chash") instanceof String s) || referenced.contains(s)) {
+                relevant.add(c);
+                srcIdx.add(i);
+            } else {
+                unreferenced.add(s);
+            }
         }
-        return new ChunkSplit(relevant, unreferenced.size());
+        return new ChunkSplit(relevant, srcIdx, unreferenced.size());
     }
 
     /** Output of the dedupe / existence-partition / embed phases. */
@@ -750,7 +763,8 @@ public final class CombinedWriteService {
      * embed the rest, all OUTSIDE any manifest transaction.
      */
     private ResolvedBatch resolveChunks(String tenant, String collection,
-            List<Map<String, Object>> chunks, boolean forceReEmbed, MetadataMode metadataMode) {
+            List<Map<String, Object>> chunks, List<Integer> srcIdx, boolean forceReEmbed,
+            MetadataMode metadataMode, boolean refuseBlank) {
         if (collection == null || collection.isBlank()) {
             throw new IllegalArgumentException("'collection' is required and must be non-blank");
         }
@@ -773,13 +787,18 @@ public final class CombinedWriteService {
 
         // Phase 1: dedupe by chash, first occurrence wins.
         LinkedHashMap<String, Map<String, Object>> dedup = new LinkedHashMap<>();
+        // Every request position of each chash, for BlankChunkTextException. srcIdx (null: none dropped) maps a
+        // position in `chunks` back to the request's own chunks array.
+        Map<String, List<Integer>> requestIdx = new HashMap<>();
         for (int i = 0; i < src.size(); i++) {
             Map<String, Object> c = src.get(i);
+            int reqIdx = srcIdx != null ? srcIdx.get(i) : i;
             Object rawChash = c.get("chash");
             if (!(rawChash instanceof String chash) || chash.isBlank()) {
-                throw new IllegalArgumentException("chunks[" + i + "].chash required (string)");
+                throw new IllegalArgumentException("chunks[" + reqIdx + "].chash required (string)");
             }
             dedup.putIfAbsent(chash, c);
+            requestIdx.computeIfAbsent(chash, k -> new ArrayList<>()).add(reqIdx);
         }
 
         List<String> dedupChashes = new ArrayList<>(dedup.keySet());
@@ -987,12 +1006,28 @@ public final class CombinedWriteService {
         // overwrite); for a chash that already exists it never replaces the stored vector.
         List<String> textsToEmbed = new ArrayList<>(needEmbedIdx.size());
         int suppliedCount = 0;
+        List<BlankChunkTextException.Blank> blanks = new ArrayList<>();
         for (int idx : needEmbedIdx) {
             if (dedupVectors.get(idx) != null) {
                 suppliedCount++;
             } else {
-                textsToEmbed.add(dedupTexts.get(idx));
+                String text = dedupTexts.get(idx);
+                // Voyage answers an empty input with a 400 that used to reach the client as a bare 500.
+                // Refused here, before the embedder is called; only chunks that would be embedded are
+                // checked, so a stored blank chunk whose text is unchanged still takes the metadata refresh.
+                // All of them are collected, so one 400 names every blank chunk of the request.
+                if (refuseBlank && text.isBlank()) {
+                    String chash = dedupChashes.get(idx);
+                    for (int reqIdx : requestIdx.get(chash)) {
+                        blanks.add(new BlankChunkTextException.Blank(reqIdx, chash));
+                    }
+                }
+                textsToEmbed.add(text);
             }
+        }
+        if (!blanks.isEmpty()) {
+            blanks.sort(java.util.Comparator.comparingInt(BlankChunkTextException.Blank::index));
+            throw new BlankChunkTextException(blanks);
         }
 
         // nexus-acvi7: the existence-partition above is otherwise completely

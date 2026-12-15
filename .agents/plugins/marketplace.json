@@ -1,0 +1,50 @@
+{
+  "name": "nexus-plugins",
+  "interface": {
+    "displayName": "Nexus Plugins"
+  },
+  "plugins": [
+    {
+      "name": "conexus",
+      "source": {
+        "source": "git-subdir",
+        "url": "https://github.com/Hellblazer/nexus.git",
+        "ref": "v8.9.0",
+        "path": "./codex/conexus"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_INSTALL"
+      },
+      "category": "Productivity"
+    },
+    {
+      "name": "sn",
+      "source": {
+        "source": "git-subdir",
+        "url": "https://github.com/Hellblazer/nexus.git",
+        "ref": "v8.9.0",
+        "path": "./codex/sn"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_INSTALL"
+      },
+      "category": "Productivity"
+    },
+    {
+      "name": "conexus-prose-edit",
+      "source": {
+        "source": "git-subdir",
+        "url": "https://github.com/Hellblazer/nexus.git",
+        "ref": "v8.9.0",
+        "path": "./codex/conexus-prose-edit"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_INSTALL"
+      },
+      "category": "Productivity"
+    }
+  ]
+}

@@ -52,7 +52,13 @@ foreground, and restarts nothing unless every step holds:
      session's MCP server holds, 2026-11-19); `nx --version` must say X.Y.Z;
   3. plugins: marketplace and plugin update; installed_plugins.json must show
      conexus, sn and every other installed @nexus-plugins plugin (the opt-in
-     conexus-tool-spill) at X.Y.Z.
+     conexus-tool-spill) at X.Y.Z. Each update is followed by one
+     `nx upgrade --client-steps`: the git-hook refresh in registered repos, the
+     retired-plugin check, the regeneration of the generated agents
+     (~/.claude/agents/worktree-developer.md, composed from those plugins; an
+     agent never installed stays absent) and the beads PRIME file. That mode
+     never installs the engine, runs a data step or restarts a service; a
+     failure or timeout is logged and the roll goes on.
 Then every session restarts, so all of them come back on the same version.
 
 With --fresh each session first writes a continuation handoff to a path this
@@ -253,6 +259,9 @@ ENDPOINT = "https://api.conexus-nexus.com"
 PLUGINS = ("conexus@nexus-plugins", "sn@nexus-plugins")  # required: must be installed
 MARKETPLACE = "nexus-plugins"
 INSTALLED = Path.home() / ".claude" / "plugins" / "installed_plugins.json"
+#: Seconds ``nx upgrade --client-steps`` (git hooks across the registered repos, the retired-plugin check, the
+#: generated agents, the beads PRIME file) may take before the roll goes on without it.
+CLIENT_STEPS_TIMEOUT_S = 300
 #: Where Claude Code keeps each added marketplace's catalogue (<name>/.claude-plugin/marketplace.json);
 #: KNOWN_MARKETPLACES' installLocation names it instead for one added from a local directory.
 MARKETPLACES = Path.home() / ".claude" / "plugins" / "marketplaces"
@@ -729,6 +738,29 @@ def update_plugins() -> None:
                 *([CLAUDE, "plugin", "update", p] for p in nexus_plugins())):
         r = subprocess.run(cmd, capture_output=True, text=True)
         log(f"{' '.join(cmd[1:])}: exit {r.returncode} {(r.stdout + r.stderr).strip().splitlines()[-1:]}")
+    run_client_steps()
+
+
+def run_client_steps() -> None:
+    """Run the local steps of an interactive upgrade that restart nothing: ``nx upgrade --client-steps``.
+
+    A rollout reinstalls nx, updates the plugins and restarts the sessions in its own order and never runs a plain
+    ``nx upgrade`` (which can install the engine, run data steps and restart the storage service), so it skipped
+    the git-hook refresh in registered repos, the beads PRIME install, the retired-plugin check and the refresh of
+    the generated agents, which are composed from the plugins just updated (8.8.0 shakedown: the worktree-developer
+    agent lagged three releases in a row). This is the one place the script runs ``nx upgrade``, and only in that
+    mode. A failure or a timeout is logged and never stops the roll."""
+    # The script has no session identity of its own: strip the variables that would make this nx act as the
+    # session that launched the script, as every other nx call here does (:data:`_SESSION_ENV`).
+    env = {k: v for k, v in os.environ.items() if k not in _SESSION_ENV}
+    try:
+        cmd = [_nx_binary(), "upgrade", "--client-steps"]
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=CLIENT_STEPS_TIMEOUT_S, env=env)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        log(f"client steps: could not run `nx upgrade --client-steps` ({exc}); run it by hand")
+        return
+    tail = (r.stdout + r.stderr).strip().splitlines()[-1:]
+    log(f"client steps (nx upgrade --client-steps): {'done' if r.returncode == 0 else 'failed'}, exit {r.returncode} {tail}")
 
 
 def converge(version: str, repo: Path, endpoint: str, gate: bool, dry: bool, engine_wait: int = 0,
@@ -3337,7 +3369,7 @@ def main() -> int:
     ap.add_argument("--only", action="append", default=[], help="restart only this session name (repeatable)")
     ap.add_argument("--skip", action="append", default=[],
                     help="leave this session alone, by name or by the first 8+ characters of its session id (repeatable)")
-    ap.add_argument("--no-update", action="store_true", help="do not update marketplaces and plugins first")
+    ap.add_argument("--no-update", action="store_true", help="do not update marketplaces and plugins first (nor run the client steps that follow the update)")
     ap.add_argument("--wait", type=int, default=600, help="seconds to wait for a busy session to go idle (default 600)")
     ap.add_argument("--force", action="store_true",
                     help="also restart a session whose status is 'shell' (a stale or running shell command); "

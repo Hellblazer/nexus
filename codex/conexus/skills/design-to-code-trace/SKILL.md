@@ -1,0 +1,117 @@
+---
+name: design-to-code-trace
+description: "Use when doing design / architecture / planning work that walks from prose (RDRs, docs, knowledge) into the modules implementing a concept — not for open-ended topic research, that's $conexus:research-synthesis"
+---
+
+## Running this workflow in Codex
+
+Use the current project's instructions and the user's authorization. The mailbox
+and peer-messaging skills use a Codex-specific workflow. In other skills,
+treat Claude instructions as reference material. Resolve `${PLUGIN_ROOT}` from the
+location of this SKILL.md, two directories up. Substitute the absolute path
+before running commands. The shell may have no such environment variable.
+
+Use the available Codex tools for files, shell commands and questions. Ask the
+user with the `request_user_input_async` tool. If `request_user_input_async` is not in your tool list, ask in plain text and end your turn. Resolve MCP names against the
+connected servers. Treat references to commands and agent roles as sibling skills, and
+name a skill as `$plugin:skill` (for example `$conexus:rdr-gate`). Only delegate
+when authorized, and dispatch like this: call `spawn_agent` with `fork_turns`
+set to `"none"` (the default forks your whole conversation, so the child would
+not be independent), a unique `task_name` (lowercase letters, digits and
+underscores only; a finished child keeps its name, so end it with the round
+number: `<role>_r1` for the first dispatch, `<role>_r2` for a confirmation
+pass, and never reuse a name), and a `message` that tells the child to open and
+follow the role skill (Codex reads no `$skill` mention in a spawn message, so
+name the skill, give the path of that skill's SKILL.md from your own skill
+list, and have the child read it), carries the
+full brief and states the role's tool restrictions as text (the child has all
+your tools). Then call `wait_agent`: it sleeps until a message arrives or its
+timeout passes and returns no content; the child's final answer comes to you
+as a message.
+
+`request_user_input_async` returns `{"accepted":true}` at once, before the user
+has answered. After you ask a question with it, end your turn and wait: the answer
+arrives as the user's next message. Do not go on as if you had an answer.
+
+Codex allows four active agents in all, and the one you are counts as one, so at most three children run at once. Preserve independent review requirements
+and report missing capabilities. Claude permissions, Claude model names,
+hook events, channels and automatic session cleanup do not apply here.
+
+Verify the Nexus service and scope before writes. T1 can reset on reconnect.
+A child you start with `spawn_agent` shares your T1 scratch: it can read the notes you put there, and you can read
+its. It has its own identity and mailbox. Scratch is for the session. Persist anything you need after it ends with
+`scratch_manage` `promote`; a `flag` is written to T2 only when the server stops or lets the store go.
+A scratch session ID alone cannot receive mail. Check for a bound identity
+with `mcp__nexus__tuple_subscriptions` before expecting a reply. Read the
+mailbox skill for two-way communication. Use only authorized destinations for messages,
+persistent notes and model calls.
+
+**Tier-aware discipline** — before starting, check T3 (`search`), T2 (`memory_search`), and T1 (`scratch` search) widest to narrowest so you don't duplicate work already done; check `answer_plan_search` for a saved retrieval plan (never an implementation plan) before a multi-source search. Before returning, write findings back at the tier matching their audience (`scratch` for siblings this session, `memory_put` for this project, `store_put` for permanent cross-project knowledge). Full checklist: [${PLUGIN_ROOT}/resources/tier-discipline.md](../../resources/tier-discipline.md) (shared across every skill that prescribes it).
+
+# design-to-code-trace
+
+**Call `nx_answer` for research questions whose answer must be reduced
+from many documents** (design context spanning multiple RDRs/docs,
+cross-project comparison). The plan library contains research-shape
+templates that compose retrieval + extract + synthesis. For a single-
+source lookup, use `search`/`query` directly — see "When direct
+`search` is fine" below.
+
+## The call
+
+```
+mcp__nexus__nx_answer(
+    question=<caller's phrasing>,
+    dimensions={"verb": "research"},
+    scope=<optional corpus / subtree filter>,
+)
+```
+
+That's it. One tool call. `nx_answer` internally:
+
+1. Matches the question against the plan library, narrowed to
+   research-verb templates via the dimensional filter.
+2. On hit: executes the matched template. Contiguous operator chains
+   (extract → summarize, extract → rank → summarize) collapse into a
+   single headless LLM subprocess — 55-72% faster than the old per-step
+   isolation while preserving or improving output quality.
+3. On miss: inline headless LLM planner decomposes the question into a DAG,
+   then `plan_run` executes it.
+4. Records the run to `nx_answer_runs` for observability and bumps
+   `plans.use_count`/`success_count`/`failure_count` on matched plans.
+
+## Typical intent shapes
+
+- "how does X work"
+- "design context for Y"
+- "trace Z from spec to code"
+- cross-project comparisons ("how does X in project A compare to X in project B")
+
+## When direct `search` is fine
+
+If the question is a single-corpus keyword lookup and you only need the
+raw chunks — e.g. "find the RDR that defines the Voyage quota limits" —
+`mcp__nexus__search` is the right tool. It returns in ~1s;
+`nx_answer` would pay a plan-match + execution tax for no added
+composition value.
+
+Use this skill when: the question needs *composition* across steps
+(retrieve + extract + synthesize), multi-corpus alignment, or decision-
+history walking through typed catalog links.
+
+## Anti-patterns (do not do any of these)
+
+- **Calling `search` directly for a composition-requiring research
+  question.** If the answer needs extract-then-synthesize or multi-corpus
+  alignment, you need `nx_answer`. (For simple single-corpus lookups,
+  see "When direct `search` is fine" above — that's not an anti-pattern.)
+- **Calling `plan_match` directly instead of `nx_answer`.** You lose the
+  run recording, the plan-miss inline-planner fallback, and the use_count
+  telemetry that tells us whether plans are actually useful.
+- **Passing a narrower `dimensions` filter than `{verb: "research"}`.**
+  Research plans are `scope:global` and don't pin a domain; narrowing
+  further will miss.
+
+See [`$conexus:plan-first`](../plan-first/SKILL.md) for the gate discipline
+across all retrieval, and the plan authoring guide (https://github.com/Hellblazer/nexus/blob/main/docs/plan-authoring-guide.md) for how the
+research plan template is authored.

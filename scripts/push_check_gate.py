@@ -132,8 +132,8 @@ EXIT_GATE_ERROR = 15
 #: The check a branch must carry for the gate to be armed on it.
 ARMING_SCRIPT = "scripts/file_size_ratchet.py"
 LEDGER_PATH = "docs/wire-contract-pending.md"
-PLUGIN_ROOTS = ("conexus/", "sn/", "tool-spill/", "prose-edit/")
-PLUGIN_FILES = (".claude-plugin/marketplace.json",)
+PLUGIN_ROOTS = ("conexus/", "sn/", "tool-spill/", "prose-edit/", "codex/")
+PLUGIN_FILES = (".claude-plugin/marketplace.json", ".agents/plugins/marketplace.json")
 
 #: ci.yml's write-seam-gate ``seam`` path filter (the dorny/paths-filter list). tests/scripts/test_push_check_gate.py parses
 #: ci.yml and fails when this drifts from it.
@@ -1042,10 +1042,10 @@ def proof_commands(leg: str, files: list[str], tip: str) -> str:
     else:
         status, env, pytest = "seam.json", "env NX_REQUIRE_SERVICE_JAR=1 ", f"-o addopts= -m integration {' '.join(WRITE_SEAM_TESTS)}"
     return (f"three steps on chas (AGENTS.md rule 13: only the engine build runs unwrapped; the pytest run goes through lab-remote). "
-            f"(a) from a clean worktree at {tip[:12]}: lab-remote --host chas -c lab-s -- true   (it warms the copy; it prints the "
+            f"(a) from a clean worktree at {tip[:12]}: lab-remote --host chas! -c lab-s -- true   (it warms the copy; it prints the "
             "copy's path as `lab-remote: chas lab-s in <path>`, under nxtest's home)   "
             "(b) ssh nxtest@chas, cd into that copy (the path (a) printed), then: scripts/build-gate-jar.sh --lab-run lab-m   "
-            f"(c) from the laptop, in the same worktree: lab-remote --host chas -c lab-m --fetch {status} -- {env}python3 "
+            f"(c) from the laptop, in the same worktree: lab-remote --host chas! -c lab-m --fetch {status} -- {env}python3 "
             f"scripts/watched_pytest.py --status {status} -- uv run pytest {pytest}")
 
 

@@ -1,0 +1,142 @@
+---
+name: substantive-critique
+description: "Use when architectural decisions, implementations, or documentation need deep constructive critique against specs or evidence"
+---
+
+## Running this workflow in Codex
+
+Use the current project's instructions and the user's authorization. The mailbox
+and peer-messaging skills use a Codex-specific workflow. In other skills,
+treat Claude instructions as reference material. Resolve `${PLUGIN_ROOT}` from the
+location of this SKILL.md, two directories up. Substitute the absolute path
+before running commands. The shell may have no such environment variable.
+
+Use the available Codex tools for files, shell commands and questions. Ask the
+user with the `request_user_input_async` tool. If `request_user_input_async` is not in your tool list, ask in plain text and end your turn. Resolve MCP names against the
+connected servers. Treat references to commands and agent roles as sibling skills, and
+name a skill as `$plugin:skill` (for example `$conexus:rdr-gate`). Only delegate
+when authorized, and dispatch like this: call `spawn_agent` with `fork_turns`
+set to `"none"` (the default forks your whole conversation, so the child would
+not be independent), a unique `task_name` (lowercase letters, digits and
+underscores only; a finished child keeps its name, so end it with the round
+number: `<role>_r1` for the first dispatch, `<role>_r2` for a confirmation
+pass, and never reuse a name), and a `message` that tells the child to open and
+follow the role skill (Codex reads no `$skill` mention in a spawn message, so
+name the skill, give the path of that skill's SKILL.md from your own skill
+list, and have the child read it), carries the
+full brief and states the role's tool restrictions as text (the child has all
+your tools). Then call `wait_agent`: it sleeps until a message arrives or its
+timeout passes and returns no content; the child's final answer comes to you
+as a message.
+
+`request_user_input_async` returns `{"accepted":true}` at once, before the user
+has answered. After you ask a question with it, end your turn and wait: the answer
+arrives as the user's next message. Do not go on as if you had an answer.
+
+Codex allows four active agents in all, and the one you are counts as one, so at most three children run at once. Preserve independent review requirements
+and report missing capabilities. Claude permissions, Claude model names,
+hook events, channels and automatic session cleanup do not apply here.
+
+Verify the Nexus service and scope before writes. T1 can reset on reconnect.
+A child you start with `spawn_agent` shares your T1 scratch: it can read the notes you put there, and you can read
+its. It has its own identity and mailbox. Scratch is for the session. Persist anything you need after it ends with
+`scratch_manage` `promote`; a `flag` is written to T2 only when the server stops or lets the store go.
+A scratch session ID alone cannot receive mail. Check for a bound identity
+with `mcp__nexus__tuple_subscriptions` before expecting a reply. Read the
+mailbox skill for two-way communication. Use only authorized destinations for messages,
+persistent notes and model calls.
+
+# Deep Critique Skill
+
+Delegates to the **substantive-critic** agent. See [${PLUGIN_ROOT}/registry.yaml](../../registry.yaml) for details.
+
+## When This Skill Activates
+
+- After completing a design document or specification
+- When reviewing architectural decisions
+- After `mcp__nexus__nx_plan_audit` for additional depth
+- When validating implementation against specification
+- When cross-referencing documentation for consistency
+- When verifying claims against evidence
+- Before major milestones or releases
+
+## Pre-Dispatch: Seed Link Context (optional)
+
+If the critique targets an RDR or architectural artifact, seed link-context so critique findings stored to T3 auto-link. See `$conexus:catalog` for details.
+
+## Effort Selection
+
+The substantive-critic agent defaults to **medium** reasoning effort (pass `reasoning_effort: "medium"`). Escalate at dispatch time with `spawn_agent`'s `reasoning_effort` parameter:
+
+| Task Shape | Effort | When |
+|-----------|-------|------|
+| Focused or multi-file critique | medium (default) | Docs, plans, implementation vs spec |
+| Cycle-level or architectural | high | Multi-RDR assessment, system-wide design review |
+
+Pass `reasoning_effort: "high"` on the `spawn_agent` call to escalate. Briefing rigour beats model choice — see the `orchestration` skill's Review Gate (first-pass reviewer brief).
+
+## Rounds (bounded — same gate as code-review-expert)
+
+This skill shares ONE bounded review loop with `code-review-expert`: acceptance
+bar stated before dispatch, round 1 full critique (report everything — recall is
+the critic's job, triage is the orchestrator's), orchestrator triage (ship-blocker
+or bead, never both), at most one confirmation pass on a fixed ship-blocker, round
+3+ requires an explicit human ask. See [orchestration/SKILL.md § Review Gate](../orchestration/SKILL.md)
+for the full flow and the confirmation-brief template — it
+applies here verbatim, substituting substantive-critic for code-review-expert.
+
+## Agent Invocation
+
+Invoke **substantive-critic**: call `spawn_agent` with `fork_turns` set to `"none"` (the default forks your whole conversation and ends independence), a unique `task_name` (lowercase letters, digits and underscores only; a finished child keeps its name, so each dispatch needs its own) that begins `substantive_critic_` and ends with the round number, `substantive_critic_r1` for the first dispatch and `substantive_critic_r2` for a confirmation pass (never reuse a name), and a `message` that tells the child to open and follow the `conexus:substantive-critic` role skill (Codex reads no `$skill` mention in a spawn message, so name the skill, give the path of that skill's SKILL.md from your own skill list, and have the child read it), carries the full brief and states the role's tool restrictions as text (the child has all your tools; do not call the Serena tools (`mcp__serena__*`)), then call `wait_agent`: it sleeps until a message arrives or its timeout passes and returns no content, because the child's final answer comes to you as a message (if it woke without one, call it again):
+
+```markdown
+## Relay: substantive-critic
+
+**Task**: [what needs to be done]
+**Bead**: [ID] or 'none'
+
+### Input Artifacts
+- Files: [relevant files]
+
+### Deliverable
+Critique report with prioritized findings
+
+### Quality Criteria
+- [ ] All major dimensions analyzed (structure, logic, completeness)
+- [ ] Findings prioritized by impact
+- [ ] Recommendations are specific and actionable
+```
+
+For full relay structure and optional fields, see [${PLUGIN_ROOT}/resources/agent-shared/RELAY_TEMPLATE.md](../../resources/agent-shared/RELAY_TEMPLATE.md).
+
+## Critique Methodology
+
+The agent's method:
+1. Establish context and purpose of artifact
+2. Identify criteria/specifications it should conform to
+3. Gather evidence from nx store (search tool: corpus="knowledge") and related artifacts
+4. Analyze structural integrity
+5. Analyze logical consistency
+6. Assess completeness
+7. Synthesize findings by priority (Critical/Significant/Minor)
+8. Formulate actionable recommendations
+
+## Success Criteria
+
+- [ ] Context and purpose established
+- [ ] Evidence gathered from relevant sources
+- [ ] All major dimensions analyzed (structure, logic, completeness)
+- [ ] Findings prioritized by impact
+- [ ] Recommendations are specific and actionable
+- [ ] No surface-level issues dominate over substantive ones
+- [ ] T2 memory updated with session findings (if multi-session work)
+
+## Agent-Specific PRODUCE
+
+Outputs generated by the substantive-critic agent:
+
+- **T3 knowledge**: Critique findings via store_put tool: content="# Critique: {artifact}\n{findings}", collection="<subject>", title="critique-{component}-{date}", tags="critique,review"
+- **T2 memory**: The gate record via `mcp__nexus__procedure_run(name="gate_record", args={...})` (kind `critique`, the bead, `rdr` when the bead serves one, the sha, the outcome, the critique as `body`, `round` after the first pass), then `mcp__nexus__memory_put` passing the returned `project`, `title`, `tags` and `content` unchanged and no `ttl`; never compose the tag string yourself. The phase-close rollup sets its TTL
+- **T1 scratch**: Critique notes during analysis via scratch tool: action="put", content="Critique note: {finding}", tags="critique,review" (promoted to T2 on completion)
+
+**Session Scratch (T1)**: Agent uses scratch tool for ephemeral working notes during the session. Flagged items auto-promote to T2 at session end.

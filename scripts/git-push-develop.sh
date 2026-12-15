@@ -181,9 +181,9 @@
 # for the tip's own tree sha, from a checkout with no tracked change and no untracked file but a run's own *.json / *.log, passed,
 # with the leg's own command (every selected file, exactly one -m with CI's expression, -o addopts= and nothing else that changes
 # the configuration: no -c, --rootdir, -p or other -o, and no -k, --ignore, --deselect, --lf, -x, --co and the like). The refusal
-# prints how to make one: three steps on chas, (a) `lab-remote --host chas -c lab-s -- true` from a clean worktree at the tip
+# prints how to make one: three steps on chas, (a) `lab-remote --host chas! -c lab-s -- true` from a clean worktree at the tip
 # (it warms the copy and prints its path), (b) `ssh nxtest@chas`, cd into that copy, `scripts/build-gate-jar.sh --lab-run lab-m`
-# (the engine build, unwrapped: AGENTS.md rule 13), (c) `lab-remote --host chas -c lab-m --fetch <docs|seam>.json -- python3
+# (the engine build, unwrapped: AGENTS.md rule 13), (c) `lab-remote --host chas! -c lab-m --fetch <docs|seam>.json -- python3
 # scripts/watched_pytest.py --status <file> -- uv run pytest ...`; and the whole re-push line with --proof. An accepted proof is
 # printed (PUSH_PROOF_ACCEPTED: tree, start, duration, host) and its particulars go into the push record body. A red or a missing
 # proof refuses the push (PUSH_REFUSED_<CHECK>, exit 14) with the command to reproduce it; --skip-<check> '<reason>' (flags only)

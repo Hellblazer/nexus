@@ -1,0 +1,11 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "sn",
+  "version": "8.9.0",
+  "description": "Navigate symbols with Serena and look up current library documentation with Context7.",
+  "author": {
+    "name": "Hal Hildebrand",
+    "url": "https://github.com/Hellblazer"
+  },
+  "license": "AGPL-3.0-or-later"
+}

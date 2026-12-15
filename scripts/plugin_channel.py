@@ -42,16 +42,17 @@ class TagVisibilityError(RuntimeError):
 
 
 #: The channel allowlist — a strict SUPERSET of the loader-visible
-#: SURFACE_BY_PLUGIN in tests/test_plugin_release_drift_ledger.py: it
+#: SURFACE_BY_PLUGIN in scripts/plugin_surface.py: it
 #: also admits conexus/CHANGELOG.md, conexus/registry.yaml,
 #: conexus/evals/, conexus/PENDING_RELEASE.md and every path under sn/,
 #: tool-spill/ (the opt-in conexus-tool-spill mod, its README and tests
 #: included) and prose-edit/ (the opt-in conexus-prose-edit skill).
 #: Do not narrow this to SURFACE_BY_PLUGIN and do not widen
 #: SURFACE_BY_PLUGIN to this.
-ALLOWED_PREFIXES: tuple[str, ...] = ("conexus/", "sn/", "tool-spill/", "prose-edit/")
+ALLOWED_PREFIXES: tuple[str, ...] = ("conexus/", "sn/", "tool-spill/", "prose-edit/",
+                                    "codex/conexus/", "codex/sn/", "codex/conexus-prose-edit/")
 
-ALLOWED_EXACT: tuple[str, ...] = (".claude-plugin/marketplace.json",)
+ALLOWED_EXACT: tuple[str, ...] = (".claude-plugin/marketplace.json", ".agents/plugins/marketplace.json")
 
 #: Wheel content living inside the plugin trees (hatch force-include
 #: ships them as package data), carved OUT of the channel: a plugin cut
@@ -62,7 +63,7 @@ DENIED_PREFIXES: tuple[str, ...] = ("conexus/plans/", "conexus/daemon/")
 #: moves refs by it any more; tests/test_plugin_channel.py pins it against
 #: marketplace.json so a new plugin directory must be added to
 #: ALLOWED_PREFIXES and here together (docs/agents/plugin-release-channel.md).
-#: .claude-plugin/marketplace.json belongs to no plugin.
+#: Each host catalog belongs to the marketplace as a whole.
 PLUGIN_BY_ALLOWLIST_PREFIX: dict[str, str] = {
     "conexus/": "conexus",
     "sn/": "sn",
@@ -70,6 +71,9 @@ PLUGIN_BY_ALLOWLIST_PREFIX: dict[str, str] = {
     # opt-in mod as conexus-tool-spill, installed from path tool-spill.
     "tool-spill/": "conexus-tool-spill",
     "prose-edit/": "conexus-prose-edit",
+    "codex/conexus/": "conexus",
+    "codex/sn/": "sn",
+    "codex/conexus-prose-edit/": "conexus-prose-edit",
 }
 
 _CLIENT_TAG_RE = re.compile(r"^v(\d+\.\d+\.\d+)\Z")

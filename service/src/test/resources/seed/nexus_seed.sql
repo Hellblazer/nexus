@@ -9,7 +9,9 @@
 --
 -- RDR-229 P4.1 step 5, Phase F (nexus-p2m1x.35): rdr229-p41-step5-name-lookup-functions (vectors-095, before the registry changeset below) rewrites 22 registry-by-label functions live-first, behind a CONTINUE precondition on the drop move, so on the head
 -- schema this file is loaded against it is skipped as well and the functions keep the bodies the drop move left; a label here is held by one row, which both bodies resolve to the same row.
--- Follows the schema through changeset vectors-096-1 (the last changeset before the grants blocks of db.changelog-master.xml; it adds
+-- Follows the schema through changeset vectors-097-3 (the last changeset before the grants blocks of db.changelog-master.xml; with vectors-097-1 it adds the
+-- table nexus.chunk_pending_sweep, shakedown 880-c, which nothing here names: it has no foreign key to a table this file writes, and a chunk, a manifest row or an
+-- orphaning record seeded here is neither recorded in it nor read from it; before them, vectors-096-1 adds
 -- nexus.reembed_jobs.source_label, a nullable display column of a table this file names no column of, nexus-p2m1x.35; before it, changeset
 -- rdr229-p41-step5-catalog_collections, vectors-095's one
 -- step-5 changeset, RDR-229 P4.1 Phase F, nexus-p2m1x.35: it re-creates the registry's live-label and live-tuple indexes over superseded_by_id IS NULL, drops superseded_by, the

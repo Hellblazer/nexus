@@ -1,0 +1,273 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: client
+# guards: nexus-hxa24
+"""A process-owned (Codex thread) identity lease at its edges: who may take an identity over, a refusal in the heartbeat, a
+token that runs out, and the construction that refuses a lease with two owners. Tenant-free: a fake engine, a fake process
+table, no network."""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+from mcp.server.mcpserver import MCPServer
+
+from nexus.identity import token_contract, token_header
+from nexus.identity.bind_client import IdentityApiError
+from nexus.mcp import identity_lease
+from nexus.mcp.identity_lease import IdentityLease, ProcessSession
+from tests._mcp_inproc import call_tool
+from tests.identity.codex_machine import THREAD_A, Machine, T0, release
+from tests.identity.fakes import HOST
+
+SESSION = "16303603-01a6-4d9b-81ca-984bdd1d350a"
+
+
+@pytest.fixture
+def machine(tmp_path: Path):
+    machine = Machine(tmp_path)
+    yield machine
+    release(machine)
+
+
+def _who(server: MCPServer, thread: str) -> dict:
+    result = call_tool(server, "whoami", meta={"threadId": thread, "sessionId": thread})
+    assert not result.is_error, result.content
+    return json.loads(result.content[0].text)
+
+
+def _lease(machine: Machine, tmp_path: Path, *, resumable: bool = False, pid: int = 4001) -> IdentityLease:
+    machine.procs.start(pid, T0, registry=False)
+    facts = ProcessSession(session_id=SESSION, name="example", host=HOST, pid=pid, started_at=pid * 1000, proc_start=T0,
+                           resumable=resumable)
+    return IdentityLease(client_factory=lambda: machine.engine, config_dir=tmp_path / "config", process_session=facts,
+                         procs=machine.procs, clock=lambda: machine.now[0], client_version="1")
+
+
+def _other_holder(pid: int, session_id: str) -> dict:
+    return {"host": HOST, "pid": pid, "started_at": pid * 1000, "proc_start": T0, "session_id": session_id, "pane": None}
+
+
+def _held_by_a_gone_process(machine: Machine) -> dict:
+    """An identity of SESSION that a process which no longer runs (pid 9001) holds."""
+    evidence = {"session_id": SESSION, "lease": "leased", **_other_holder(9001, SESSION)}
+    view = machine.engine.create_ephemeral(display_name="example", created_by="session", evidence=evidence)
+    machine.engine.bind(view["id"], "start", view["generation"], evidence)
+    return machine.engine.show(view["id"])
+
+
+# ── taking a thread's identity over: only from a holder that is gone ─────────────────────────────────────────────────────
+
+
+def test_a_lapsed_thread_whose_identity_another_process_took_over_resumes_it_only_when_that_process_is_gone(
+        machine: Machine) -> None:
+    server = machine.process()
+    before = _who(server, THREAD_A)
+    machine.now[0] += 4000
+    record = machine.engine.records[before["identity"]]
+    record["generation"] += 1  # another process started this identity meanwhile
+    record["holder"] = _other_holder(9001, record["holder"]["session_id"])  # and it is not running
+    after = _who(server, THREAD_A)
+    assert after["identity"] == before["identity"], "a holder the check finds gone is taken over"
+    resumes = [c for c in machine.engine.ids_called("bind") if c[1] == "resume"]
+    assert len(resumes) == 1 and resumes[0][3]["holder_gone"]["pid"] == 9001, "with its verdict, as the SessionStart hook does"
+    assert len(machine.engine.ids_called("create_ephemeral")) == 1
+
+
+def test_a_lapsed_thread_whose_identity_a_running_process_took_over_gets_an_identity_of_its_own(machine: Machine) -> None:
+    server = machine.process()
+    before = _who(server, THREAD_A)
+    machine.now[0] += 4000
+    record = machine.engine.records[before["identity"]]
+    record["generation"] += 1
+    record["holder"] = _other_holder(9001, record["holder"]["session_id"])
+    machine.procs.start(9001, T0, registry=False)  # the other process runs
+    after = _who(server, THREAD_A)
+    assert after["identity"] not in (None, before["identity"]), "a running holder keeps what it holds"
+    assert record["holder"]["pid"] == 9001 and record["state"] == "live"
+    assert not [c for c in machine.engine.ids_called("bind") if c[1] == "resume" and c[3].get("holder_gone")]
+    assert len(machine.engine.ids_called("create_ephemeral")) == 2
+
+
+def test_a_resume_that_loses_a_generation_race_is_tried_once_more_with_the_new_generation(machine: Machine, tmp_path: Path) -> None:
+    lease = _lease(machine, tmp_path, resumable=True)
+    first = _held_by_a_gone_process(machine)
+    real, raced = machine.engine.bind, []
+
+    def race(identity, event, generation, evidence=None, **kwargs):
+        if event == "resume" and not raced:
+            raced.append(generation)
+            machine.engine.records[identity]["generation"] += 1  # someone else bound it between show and bind
+        return real(identity, event, generation, evidence, **kwargs)
+
+    machine.engine.bind = race  # type: ignore[method-assign]
+    assert lease.tick().pending_bound and lease.identity == first["id"]
+    assert len(raced) == 1 and lease.generation == raced[0] + 2, "bound at the generation that the race left"
+
+
+def test_a_resume_the_engine_refuses_for_another_reason_is_an_error_not_a_new_identity(machine: Machine, tmp_path: Path) -> None:
+    lease = _lease(machine, tmp_path, resumable=True)
+    first = _held_by_a_gone_process(machine)
+    real = machine.engine.bind
+
+    def broken(identity, event, generation, evidence=None, **kwargs):
+        if event == "resume":
+            raise IdentityApiError(500, "boom", "engine error", {})
+        return real(identity, event, generation, evidence, **kwargs)
+
+    machine.engine.bind = broken  # type: ignore[method-assign]
+    report = lease.tick()
+    assert not report.pending_bound and not lease.bound and report.error and "boom" in report.error
+    assert len(machine.engine.ids_called("create_ephemeral")) == 1, "no second identity beside the one that could not be taken"
+
+
+def test_a_session_lookup_that_fails_is_not_read_as_an_unknown_session(machine: Machine, tmp_path: Path) -> None:
+    lease = _lease(machine, tmp_path, resumable=True)
+
+    def broken(session_id: str):
+        raise IdentityApiError(500, "boom", "engine error", {})
+
+    machine.engine.session = broken  # type: ignore[method-assign]
+    lease.tick()
+    assert not lease.bound and not machine.engine.ids_called("create_ephemeral")
+
+
+# ── the heartbeat ──────────────────────────────────────────────────────────────────────────────────────────────────────
+
+
+def test_a_seat_nobody_holds_any_more_ends_a_process_owned_lease_and_tells_its_listeners(machine: Machine, tmp_path: Path) -> None:
+    lease = _lease(machine, tmp_path)
+    heard: list[str | None] = []
+    identity_lease.add_identity_listener(heard.append)
+    try:
+        lease.tick()
+        identity = lease.identity
+        machine.engine.refuse["renew"] = IdentityApiError(409, "not_held", "the identity is lapsed", {"state": "lapsed"})
+        machine.now[0] += identity_lease.HEARTBEAT_S + 1
+        assert lease.tick().superseded
+        assert lease.superseded and heard == [identity, None]
+    finally:
+        identity_lease.remove_identity_listener(heard.append)
+
+
+def test_a_refresh_the_engine_refuses_for_want_of_a_token_lapses_the_lease_once_and_tells_its_listeners(
+        machine: Machine, tmp_path: Path) -> None:
+    lease = _lease(machine, tmp_path)
+    heard: list[str | None] = []
+    identity_lease.add_identity_listener(heard.append)
+    try:
+        lease.tick()
+        identity = lease.identity
+        real = machine.engine.bind
+        refused: list[str] = []
+
+        def refuse_refresh(identity_, event, generation, evidence=None, **kwargs):
+            if event == "refresh":
+                refused.append(event)
+                raise IdentityApiError(403, token_contract.TOKEN_REQUIRED_CODE, "a live identity token is required", {})
+            return real(identity_, event, generation, evidence, **kwargs)
+
+        machine.engine.bind = refuse_refresh  # type: ignore[method-assign]
+        machine.now[0] += 3500  # the token is still usable but due for a refresh
+        lease.tick()
+        assert refused == ["refresh"] and heard[:2] == [identity, None], "told at the lapse (and again once it is restarted)"
+        machine.engine.bind = real  # type: ignore[method-assign]
+        machine.now[0] += 1
+        lease.tick()
+        assert heard.count(None) == 1, "told once, not on every heartbeat"
+    finally:
+        identity_lease.remove_identity_listener(heard.append)
+
+
+def test_a_token_the_engine_hands_out_already_expired_is_held_as_lapsed(machine: Machine, tmp_path: Path) -> None:
+    lease = _lease(machine, tmp_path)
+    real = machine.engine.create_ephemeral
+
+    def stale(**kwargs):
+        view = real(**kwargs)
+        view["identity_token_expires_in_seconds"] = 0
+        view["identity_token"] = "x"
+        return view
+
+    machine.engine.create_ephemeral = stale  # type: ignore[method-assign]
+    lease.tick()
+    assert lease.identity is not None and lease._token_lapsed  # noqa: SLF001
+    assert not machine.engine.ids_called("refresh"), "no refresh is sent with a token the engine would read as none"
+
+
+def test_a_holder_that_is_not_a_live_binding_is_never_judged_gone(machine: Machine, tmp_path: Path) -> None:
+    lease = _lease(machine, tmp_path)
+    facts = lease._process_session  # noqa: SLF001
+    assert lease._holder_gone({"holder": None, "state": "live"}, facts) is None  # noqa: SLF001
+    assert lease._holder_gone({"holder": _other_holder(9002, SESSION), "state": "ended"}, facts) is None  # noqa: SLF001
+    assert lease._holder_gone({"holder": _other_holder(9002, SESSION), "state": "live"}, facts)["pid"] == 9002  # noqa: SLF001
+
+
+def test_a_lapse_the_engine_will_not_restart_with_another_error_is_raised_not_swallowed(machine: Machine, tmp_path: Path) -> None:
+    lease = _lease(machine, tmp_path)
+    lease.tick()
+    machine.now[0] += 4000
+    real = machine.engine.bind
+
+    def refuse_start(identity, event, generation, evidence=None, **kwargs):
+        if event == "start":
+            raise IdentityApiError(500, "boom", "engine error", {})
+        return real(identity, event, generation, evidence, **kwargs)
+
+    machine.engine.bind = refuse_start  # type: ignore[method-assign]
+    report = lease.tick()
+    assert report.error and "boom" in report.error and lease.identity is not None
+
+
+def test_a_lapse_before_any_identity_was_bound_has_nothing_to_restart(machine: Machine, tmp_path: Path) -> None:
+    lease = _lease(machine, tmp_path)
+    assert lease._recover_lapse() is False  # noqa: SLF001
+
+
+# ── construction, listeners and the process facts ──────────────────────────────────────────────────────────────────────
+
+
+def test_a_lease_has_exactly_one_owner() -> None:
+    facts = ProcessSession(session_id=SESSION, name="x", host=HOST, pid=1, started_at=2, proc_start=T0)
+    common = {"client_factory": lambda: None, "config_dir": Path("."), "client_version": "1"}
+    with pytest.raises(ValueError, match="exactly one"):
+        IdentityLease(**common)
+    with pytest.raises(ValueError, match="exactly one"):
+        IdentityLease(claude_pid=5, process_session=facts, **common)
+
+
+def test_a_listener_added_while_a_lease_is_bound_hears_of_its_identity_at_once(machine: Machine, tmp_path: Path, monkeypatch) -> None:
+    lease = _lease(machine, tmp_path)
+    lease.tick()
+    monkeypatch.setattr(identity_lease, "_LEASE", lease)
+    heard: list[str | None] = []
+    identity_lease.add_identity_listener(heard.append)
+    identity_lease.remove_identity_listener(heard.append)
+    assert heard == [lease.identity]
+    monkeypatch.setattr(identity_lease, "_LEASE", None)
+    identity_lease.add_identity_listener(heard.append)
+    identity_lease.remove_identity_listener(heard.append)
+    assert heard == [lease.identity], "with no lease there is nothing to hear"
+
+
+def test_a_process_whose_os_start_time_is_unreadable_has_no_session(monkeypatch) -> None:
+    class _Procs:
+        host = HOST
+
+        def os_start(self, pid: int) -> None:
+            return None
+
+    monkeypatch.setattr(identity_lease, "Processes", _Procs)
+    assert identity_lease.process_session("codex", SESSION, name="x") is None
+
+
+def test_the_standalone_start_makes_no_lease_when_the_process_start_is_unreadable(monkeypatch) -> None:
+    monkeypatch.setattr(identity_lease, "_LEASE", None)
+    monkeypatch.setattr(identity_lease, "_THREAD", None)
+    monkeypatch.setattr(identity_lease, "process_session", lambda *a, **k: None)
+    monkeypatch.setenv("NX_MCP_HOST", "example")
+    monkeypatch.setenv("NX_SESSION_ID", SESSION)
+    monkeypatch.delenv("NX_IDENTITY_LEASE", raising=False)
+    monkeypatch.delenv("NX_IDENTITY_BIND", raising=False)
+    assert identity_lease.start() is None and identity_lease._LEASE is None  # noqa: SLF001
+    token_header.reset_for_tests()

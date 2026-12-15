@@ -15,7 +15,8 @@
 #   the newest published version below the candidate (8.0.0 while 8.1.0 is the candidate), the
 #   last published 7.x release, and 7.76.0 (before per-collection indexes: its upgrade boot builds
 #   every pci_ index, and the PCI keep check restarts the engine mid-build, during nx upgrade, and judges by pid).
-#   `--from-version X.Y.Z` runs one of them alone (and is then not the release gate). Around
+#   `--from-version X.Y.Z[,X.Y.Z...]` runs some of them alone (and is then not the release gate; with --json-out it
+#   is one part of the parallel form, tests/e2e/upgrade-rehearsal-parallel.sh, whose merge is the gate). Around
 #   `nx upgrade` the driver also records the WAL bytes and MB/s PG wrote (see the driver's docstring
 #   for the extrapolation). A start whose nx upgrade ceiling is unset (a None entry in the driver's
 #   UPGRADE_CEILINGS_S) cannot pass, and the gate ends NOT RUN (exit 2).
@@ -26,7 +27,7 @@
 # step runs under an allowlisted environment built by the driver.
 #
 # Usage: tests/e2e/upgrade-rehearsal.sh [driver flags]
-#   --from-version X.Y.Z|both   (default both)
+#   --from-version X.Y.Z[,X.Y.Z...]|both   (default both)
 #   --standin                   small stand-in prepare instead of the real seeder (development)
 #   --rows-floor N, --silence-limit S, --upgrade-ceiling S, ...   see scripts/upgrade_rehearsal.py --help
 #   --engine-jar PATH           run the new client's engine from a built jar (also NEXUS_SERVICE_JAR),

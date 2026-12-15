@@ -12,7 +12,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "conexus"
-version = "8.8.0"
+version = "8.9.0"
 description = "Self-hosted semantic search and knowledge management for LLM-driven development"
 readme = { file = "README.md", content-type = "text/markdown" }
 requires-python = ">=3.12,<3.14"
@@ -272,6 +272,7 @@ Documentation = "https://github.com/Hellblazer/nexus/tree/main/docs"
 [project.scripts]
 nx = "nexus.cli:main"
 nx-mcp = "nexus.mcp.core:main"
+nx-mcp-codex = "nexus.codex_mcp:main"
 nx-mcp-catalog = "nexus.mcp.catalog:main"
 nx-session-end-launcher = "nexus._session_end_launcher:main"
 nx-hook = "nexus._hook_runtime.entry:main"

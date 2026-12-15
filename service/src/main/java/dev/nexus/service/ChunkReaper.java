@@ -58,8 +58,12 @@ import java.util.function.Supplier;
  * back ({@code gc_restore_rereferenced}), and for a {@code knowledge__} collection (where a re-put embeds a fresh
  * origin chunk) nothing does and the quarantine copy stays, protected (storage only; the copy is redundant because
  * the manifest row requires the origin chunk). <b>It covers every collection prefix</b> ({@code knowledge__}, {@code docs__}, {@code code__}, {@code rdr__}): after
- * RDR-223's ownerless-write refusal the only producer of ownerless chunks is a crashed multi-request run, and those
- * are mostly {@code docs__} and {@code code__}.
+ * RDR-223's ownerless-write refusal there are two known producers of ownerless chunks, and their shares have not been measured. One is a crashed
+ * multi-request run, mostly {@code docs__} and {@code code__}, which waits out the 30 day grace. The other is the post-commit sweep of a re-index that
+ * failed open (a gate timeout, a statement timeout, a failed read of the previous manifest): the dropped chunks stay behind with no owner. That one is
+ * drained without the grace: the re-index records what it dropped in {@code nexus.chunk_pending_sweep} (vectors-097) inside its manifest transaction, a
+ * sweep that completes deletes the record, and the drain ({@link ReaperRepository#drainPendingSweep}) ages whatever is still manifest-less and unwritten
+ * since, so the pass takes it through its own dry run, floor, census and move.
  *
  * <p>The gates, in the order a pass meets them. A refusal is counted, logged at WARN, and written once to
  * {@code gc_audit} per state change (operation {@value #AUDIT_REFUSED}); a cloud operator has no engine log:
@@ -955,6 +959,7 @@ final class ChunkReaper {
         if (resting > 0) {
             return skipStatementBackoff(tenant, name, resting);
         }
+        store.drainPendingSweepFailOpen(tenant, name, STATEMENT_TIMEOUT_MS, LOCK_TIMEOUT_MS);   // shakedown-880-c
         String stage = PROBE_STAGE;
         try {
             ReaperRepository.Pass probe = store.probe(tenant, name, grace, STATEMENT_TIMEOUT_MS);
@@ -1052,6 +1057,7 @@ final class ChunkReaper {
                 quarantinedAt(), settings.batchSize(), grace, fraction,
                 settings.floorMinChunks(), STATEMENT_TIMEOUT_MS, LOCK_TIMEOUT_MS);
             timeoutStreaks.remove(base + MOVE_STAGE);   // the move completed (a floor refusal is still a completed statement)
+            if (move.moved() > 0) store.clearMootPendingSweepFailOpen(tenant, name, STATEMENT_TIMEOUT_MS, LOCK_TIMEOUT_MS);
             if (move.refused()) {
                 return refuse(tenant, name, Refusal.FLOOR_EXCEEDED, move.reapable(), move.total(), floorDetail(),
                     sampleReapable(tenant, name, grace));

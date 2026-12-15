@@ -5,7 +5,7 @@ Moved from AGENTS.md on 2026-10-14 (nexus-2ziaz); the short rules-only form is [
 ### Cutting a release (version bump + tag-push to PyPI)
 
 **The `release` skill is the authority and the executable checklist.** Invoke it
-(`/conexus:release`, or `Skill` on `release`); this section is a pointer, not a
+(`Skill` on `release`); this section is a pointer, not a
 parallel copy. `docs/contributing.md#release-process` is the long form for
 rollback and one-time setup.
 

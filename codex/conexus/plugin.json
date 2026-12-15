@@ -1,0 +1,11 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "conexus",
+  "version": "8.9.0",
+  "description": "Search Nexus, use session and project memory, and run research, planning and review workflows.",
+  "author": {
+    "name": "Hal Hildebrand",
+    "url": "https://github.com/Hellblazer"
+  },
+  "license": "AGPL-3.0-or-later"
+}

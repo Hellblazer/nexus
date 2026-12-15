@@ -331,7 +331,9 @@ class JooqRecordReflectionFeatureTest {
     // twin as it has no engine caller, and chunk_live_owners_by_id), each RETURNS TABLE or SETOF bytea, one generated record type each, +38.
     // 189 -> 190: nexus-p2m1x.35 (RDR-229 P4.1 Phase B), vectors-093-rdr229-p41-arming.xml added the table nexus.irreversible_move_arms, one generated
     // record type (IrreversibleMoveArmsRecord), +1.
-    private static final int EXPECTED_RECORD_TYPES = 190;
+    // 190 -> 191: shakedown-880-c, vectors-097-chunk-pending-sweep.xml added the table nexus.chunk_pending_sweep, one generated record type
+    // (ChunkPendingSweepRecord), +1.
+    private static final int EXPECTED_RECORD_TYPES = 191;
 
     @Test
     void enumeratesEveryGeneratedRecordTypeViaTheSchemaModel() {

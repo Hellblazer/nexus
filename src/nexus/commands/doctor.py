@@ -948,10 +948,12 @@ def _run_check_plan_library() -> None:
     # line must say so: printing an unqualified "All checks passed." next
     # to a WARN emitted two lines above is a self-contradiction within the
     # same block, not two independent facts.
+    # The line names its own scope: the default sweep prints this block among its supplementary checks, and an
+    # unscoped "All checks passed" there sat inside a sweep that exited 1 (8.8.0 shakedown, group A finding 5).
     if warnings:
-        click.echo(f"All checks passed, with {warnings} warning(s).")
+        click.echo(f"Plan library: passed, with {warnings} warning(s).")
     else:
-        click.echo("All checks passed.")
+        click.echo("Plan library: passed.")
 
 
 def _run_trim_telemetry(days: int, dry_run: bool = False) -> None:
@@ -4007,39 +4009,18 @@ def _probe_semaphore_namespace() -> tuple[bool, str]:
     return True, "POSIX named-semaphore namespace has headroom"
 
 
+def _orphan_tracker_pids(*, platform: str | None = None) -> list[int] | None:
+    """The PPID=1 multiprocessing tracker orphans' pids, or ``None`` when they cannot be read (see
+    :mod:`nexus.orphan_trackers`; bead nexus-9h1s)."""
+    from nexus.orphan_trackers import orphan_tracker_pids  # noqa: PLC0415 — deferred to keep CLI startup fast
+
+    return orphan_tracker_pids(platform=platform)
+
+
 def _count_orphan_trackers(*, platform: str | None = None) -> int | None:
-    """Return the number of PPID=1 multiprocessing tracker orphans
-    visible to this user, or ``None`` if the count cannot be
-    obtained. Pure read; no side effects.
-
-    ``None`` on Windows (RDR-224, nexus-f9bgu.21): there is no POSIX
-    semaphore namespace for an orphan to leak from and no reparenting to
-    pid 1, so the count has no meaning and no ``ps`` is run.
-
-    Bead nexus-9h1s. Each orphan tracker holds POSIX semaphores
-    until killed; the namespace is bounded
-    (``kern.posix.sem.max=10000`` on macOS). A high count predicts
-    imminent SemLock failure even when the live probe still passes.
-    """
-    import sys as _sys  # noqa: PLC0415 — deferred to keep CLI startup fast
-
-    if (platform if platform is not None else _sys.platform) == "win32":
-        return None
-    try:
-        import subprocess  # noqa: PLC0415 — deferred to keep CLI startup fast
-
-        from nexus.session import _parse_orphan_tracker_candidates  # noqa: PLC0415 — deferred local import — avoids import-time cost / circular deps
-        from nexus.util.nx_argv import argv_off_cwd  # noqa: PLC0415 — deferred with subprocess, for the same reason
-
-        ps_output = subprocess.check_output(
-            argv_off_cwd(["ps", "-ww", "-eo", "pid,ppid,etime,command"]),
-            text=True,
-            encoding="utf-8",  # POSIX-only branch (win32 returned above); ps writes the locale's UTF-8
-            stderr=subprocess.DEVNULL,
-        )
-        return len(_parse_orphan_tracker_candidates(ps_output))
-    except Exception:  # noqa: BLE001 — best-effort helper; returns None on any failure
-        return None
+    """The number of orphan trackers, or ``None`` if it cannot be obtained."""
+    pids = _orphan_tracker_pids(platform=platform)
+    return None if pids is None else len(pids)
 
 
 def _run_check_resources() -> None:
@@ -4049,50 +4030,31 @@ def _run_check_resources() -> None:
 
     * ``_probe_semaphore_namespace`` -- direct SemLock allocation;
       fails with Errno 28 when the namespace is exhausted.
-    * Orphan multiprocessing tracker count via
-      :func:`_count_orphan_trackers`. Warns above 100 (advisory)
-      and 1000 (urgent). Bead nexus-9h1s.
+    * Orphan multiprocessing tracker pids via
+      :func:`_orphan_tracker_pids`. Any orphan is a warning that names
+      the pids and a kill line for the caller's own; 1000 and up is urgent. Bead
+      nexus-9h1s.
     """
     import sys as _sys  # noqa: PLC0415 — deferred to keep CLI startup fast
 
+    from nexus.orphan_trackers import row_lines  # noqa: PLC0415 — deferred to keep CLI startup fast
+
     ok, msg = _probe_semaphore_namespace()
-    orphan_count = _count_orphan_trackers()
+    orphan_pids = _orphan_tracker_pids()
+    orphan_count = None if orphan_pids is None else len(orphan_pids)
     if ok:
         click.echo(f"[\u2713] resources: {msg}")
-        if orphan_count is None:
+        if orphan_pids is None:
             return
-        if orphan_count >= 1000:
-            click.echo(
-                f"[!] orphan multiprocessing trackers: {orphan_count} "
-                f"(URGENT - reap soon to avoid Errno 28; each leaks "
-                f"POSIX semaphores until killed)",
-                err=True,
-            )
-            click.echo(
-                "    Reap inline: python -c 'from nexus.session import "
-                "sweep_orphan_resource_trackers; "
-                "print(sweep_orphan_resource_trackers())'\n"
-                "    Or: ps -eo pid,ppid,command | "
-                "awk '$2==1 && /multiprocessing/ {print $1}' | "
-                "xargs kill -TERM",
-                err=True,
-            )
-        elif orphan_count >= 100:
-            click.echo(
-                f"[!] orphan multiprocessing trackers: {orphan_count} "
-                f"(advisory - accumulating)"
-            )
-        else:
-            click.echo(
-                f"[\u2713] orphan multiprocessing trackers: {orphan_count}"
-            )
+        for text, to_stderr in row_lines(orphan_pids):
+            click.echo(text, err=to_stderr)
         return
     click.echo(f"[\u2717] resources: SemLock probe FAILED — {msg}", err=True)
-    if orphan_count is not None:
-        click.echo(
-            f"    orphan multiprocessing trackers: {orphan_count}",
-            err=True,
-        )
+    if orphan_pids:
+        for text, _to_stderr in row_lines(orphan_pids):
+            click.echo(text.replace("[!] ", "    ", 1), err=True)
+    elif orphan_count is not None:
+        click.echo(f"    orphan multiprocessing trackers: {orphan_count}", err=True)
     click.echo(
         "Known sources of POSIX semaphore exhaustion on this project:\n"
         "  - MinerU workers leak semaphores.\n"
@@ -4100,16 +4062,11 @@ def _run_check_resources() -> None:
         "    spares its multiprocessing resource tracker, which unlinks the\n"
         "    group's semaphores as it exits; a tracker that survives is reported,\n"
         "    never SIGKILLed, because killing it leaks them).\n"
-        "  - Orphan chroma children from earlier nexus sessions.\n"
-        "    Workaround: kill orphan chromas (`ps aux | grep 'chroma run'`).\n"
         "  - Multiprocessing.resource_tracker subprocesses\n"
         "    re-parented to init (PPID=1) after ungraceful MCP shutdowns.\n"
         "    A tracker ignores SIGTERM by design and exits once the workers\n"
-        "    holding its pipe are gone; the sweep kills the workers, waits,\n"
-        "    and never SIGKILLs a tracker.\n"
-        "    Reap with: python -c 'from nexus.session import "
-        "sweep_orphan_resource_trackers; "
-        "print(sweep_orphan_resource_trackers())'\n"
+        "    holding its pipe are gone; never SIGKILLs a tracker. Any orphans of\n"
+        "    yours are listed above with the kill -TERM line for their pids.\n"
         + (
             "On Linux the leaked names are files: `ls /dev/shm/sem.*`; remove\n"
             "the ones no running process holds open (`lsof /dev/shm/sem.*`)."

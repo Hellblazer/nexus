@@ -110,8 +110,8 @@ Claude ancestor) resolves nothing, and its T1 metadata says `unknown`.
 Concurrent independent Claude Code windows stay isolated because each has
 its own session-id.
 
-An MCP server that Claude Code did not start (`nx-mcp` under Cursor, Codex
-CLI, Gemini CLI, or a Claude Desktop chat) has no session id to take its T1
+An MCP server that Claude Code did not start (`nx-mcp` under Cursor, Gemini
+CLI, or a Claude Desktop chat) has no session id to take its T1
 scope from (nexus-xs7fp): it has neither env variable, and no Claude
 ancestor's token file names a session. "Started by Claude Code" means the
 process environment carries `CLAUDECODE` or `CLAUDE_CODE_ENTRYPOINT`, which
@@ -120,7 +120,10 @@ the remedy text of the error below. Such a server's `scratch` tools report
 that T1 is unavailable for the process and every other tool is unaffected.
 Set `NX_SESSION_ID` in the server's environment to give it a scratch scope.
 No host-local id is minted in its place: nexus-4lkmz decision 2 is "never a
-shared identity, never a silent private store".
+shared identity, never a silent private store". Codex is the exception that needs
+no setting: `nx-mcp-codex` mints a T1 session per thread tree from the
+`_meta.sessionId` each Codex call carries, so a `spawn_agent` child shares its
+parent's scratch (JDR-001 amendment 2026-12-15; [MCP hosts](mcp-hosts.md)).
 
 T2 attribution (the `session` label on `memory_put` rows) resolves through
 `resolve_session_id` and so inherits the same chain: a server with no session
