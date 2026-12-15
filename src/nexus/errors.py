@@ -495,18 +495,26 @@ class DryRunStoreError(NexusError):
 
 class UnchunkableContentError(NexusError):
     """A file passed directly to the doc_indexer family (``nx index
-    md``/``pdf``/``rdr``) is zero-byte or decodes as binary content, so
-    it can never produce a chunk.
+    md``/``pdf``/``rdr``) can never produce a chunk: it is zero-byte,
+    whitespace-only, decodes as binary content, or (markdown and PDF) has
+    content but chunks to nothing, such as a markdown file of only empty
+    headings or frontmatter.
 
     nexus-rqsh1 round 2 (Hal directive 2026-08-15 + substantive-critic
-    2026-08-17): the indexer must not register a catalog document for a
+    2026-08-17): the indexer must not leave a catalog document for a
     file it will not chunk. ``nx index repo``'s bulk discovery walk
     skips such files silently (a debug log, folded into a summary line)
     because that walk is an unbounded population where an unchunkable
     file is expected noise. The doc_indexer family is different: the
     operator named this exact file, so registering nothing while
-    reporting plain success would be misleading. Raised BEFORE any
-    catalog write (``_register_or_lookup_doc_id``), never after.
+    reporting plain success would be misleading.
+
+    The zero-byte, whitespace-only and binary checks run BEFORE any
+    catalog write (``_register_or_lookup_doc_id``). Only the chunker can
+    tell that content chunks to nothing, so that case is raised AFTER
+    registration, and a document this call just minted is rolled back
+    (``rollback_minted_catalog_entry``) before the raise; a document an
+    earlier run registered is kept.
 
     A per-record-raisable member of :data:`PER_RECORD_SURVIVABLE_
     EXCEPTIONS`; like :class:`ExtractionQualityError`, ``__init__``
@@ -971,10 +979,12 @@ class UploadStalledError(NexusError):
 #: ``.pdf``-suffixed record. One PDF tripping the post-extraction quality
 #: gate must fail THAT record, never abort the rest of the batch.
 #: UnchunkableContentError fires from index_markdown/index_pdf's
-#: pre-registration chunkability guard (nexus-rqsh1/nexus-1sd0f) — a
-#: zero-byte, whitespace-only or binary-content file in a batch must fail THAT record
-#: only; single-file commands translate it to ClickException at the
-#: wrapper boundary before any loop sees it.
+#: chunkability guard (nexus-rqsh1/nexus-1sd0f): a zero-byte, whitespace-only
+#: or binary-content file is refused before registration, and content that
+#: chunks to nothing (only empty headings, frontmatter alone) is raised after
+#: registration, with a document this call just minted rolled back. One such
+#: file in a batch must fail THAT record only; single-file commands translate
+#: it to ClickException at the wrapper boundary before any loop sees it.
 #: SourceUriNotFoundError / SourceUriCollectionMismatchError join on exactly
 #: the UnchunkableContentError precedent above, for the same reason. Both fire
 #: from index_pdf/index_markdown's source_uri-keyed identity resolution

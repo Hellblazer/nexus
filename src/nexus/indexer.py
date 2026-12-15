@@ -3149,8 +3149,18 @@ def _index_pdf_file(
             **({"sensitive": True} if _sensitive_pdf else {}),
         )
     if not prepared:
+        # A PDF the walk registered that produced no chunk is not a staleness skip: returning 0
+        # would leave a chunk_count=0 document reported as success. Fence-fail it and raise the
+        # type run_file_loop skips per file (UnextractableContentError, as prose_indexer does), so
+        # the run summary names the file and the walk goes on. The document was registered by the
+        # walk's batched pass, not minted here, so there is nothing to roll back.
         _log.debug("skipped PDF with no chunks", path=str(file))
-        return 0
+        _no_chunks_reason = "no chunks produced from PDF content"
+        if catalog_doc_id:
+            from nexus.doc_indexer import _fence_fail  # noqa: PLC0415 — deferred import; test patch target
+            _fence_fail(catalog_doc_id, _no_chunks_reason)
+        from nexus.errors import UnextractableContentError  # noqa: PLC0415 — circular-dep avoidance: nexus.errors
+        raise UnextractableContentError(f"{file}: {_no_chunks_reason}")
 
     ids = [p[0] for p in prepared]
     documents = [p[1] for p in prepared]

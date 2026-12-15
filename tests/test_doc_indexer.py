@@ -512,6 +512,25 @@ class TestIndexMarkdownUnchunkableGuard:
             chunker_cls.return_value.chunk.return_value = _chunks(["", " "])
             assert _markdown_chunks(p, "h", "voyage-context-3", "now", "c") == []
 
+    def test_pdf_chunks_drops_a_blank_chunk_before_embedding(self, tmp_path):
+        """Boundary filter for the PDF path: a blank chunk from the chunker never
+        reaches the embedder."""
+        from nexus.doc_indexer import _pdf_chunks
+        from nexus.pdf_chunker import TextChunk
+
+        p = tmp_path / "doc.pdf"
+        p.write_bytes(b"fake pdf bytes")
+        with patch("nexus.doc_indexer.PDFExtractor") as ext_cls, \
+                patch("nexus.doc_indexer.PDFChunker") as chunker_cls:
+            ext_cls.return_value.extract.return_value = MagicMock(
+                text="real text", metadata={"page_count": 1, "extraction_method": "pymupdf"},
+            )
+            chunker_cls.return_value.chunk.return_value = [
+                TextChunk("real", 0, {}), TextChunk(" ", 1, {}),
+            ]
+            prepared = _pdf_chunks(p, "h", "voyage-context-3", "now", "c")
+        assert [row[1] for row in prepared] == ["real"]
+
     @pytest.mark.t2_tenant
     def test_zero_byte_file_never_registers_a_catalog_document(
         self, tmp_path,

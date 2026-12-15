@@ -545,8 +545,8 @@ def test_document_of_only_blank_headings_chunks_to_nothing(text):
 def test_no_blank_chunk_for_any_seeded_blank_heavy_document():
     """Seeded fuzz over blank headings, empty list items and quotes, whitespace
     runs and fences at tiny chunk sizes, so the section splitter's flush is
-    reached too. The unfiltered chunker emits a blank chunk for hundreds of
-    these seeds."""
+    reached too. The one filter is ``_split_oversized_chunks``; without it the
+    chunker emits a blank chunk for hundreds of these seeds."""
     import random  # noqa: PLC0415 — test-local import, same idiom as this file's siblings
 
     frags = ["#", "##", "### ", "> ", "- ", "   ", "\n", "\n\n", "x", "word ", "```\n", "1. ", "| ", " \t"]

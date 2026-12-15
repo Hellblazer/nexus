@@ -179,23 +179,14 @@ class SemanticMarkdownChunker:
                 chunks = self._naive_chunking(text, metadata)
         else:
             chunks = self._naive_chunking(text, metadata)
-        return self._drop_blank(self._split_oversized_chunks(chunks))
-
-    @staticmethod
-    def _drop_blank(chunks: list[MarkdownChunk]) -> list[MarkdownChunk]:
-        """The one exit filter: the embedder rejects "" and whitespace, so no blank
-        chunk leaves ``chunk()``, whichever path produced it (an empty heading,
-        ``_split_large_section``'s flush, a split piece). Renumbers
-        ``chunk_index`` and its metadata twin so indexes stay contiguous."""
-        kept = [c for c in chunks if c.text.strip()]
-        for i, c in enumerate(kept):
-            c.chunk_index = i
-            c.metadata["chunk_index"] = i
-        return kept
+        return self._split_oversized_chunks(chunks)
 
     def _split_oversized_chunks(self, chunks: list[MarkdownChunk]) -> list[MarkdownChunk]:
-        """Post-pass: split any chunk over the storage byte cap or the
-        embedding model's token window, then renumber. It used to truncate,
+        """Post-pass, and the one place blank chunks are dropped: the embedder
+        rejects "" and whitespace, so a blank chunk (or split piece) never leaves
+        ``chunk()`` whichever path produced it. Splits any chunk over the storage
+        byte cap or the embedding model's token window, then renumbers
+        ``chunk_index`` and its metadata twin. It used to truncate,
         which dropped the end of a code block the section splitter had
         deliberately kept whole (nexus-2s91y); the window keeps every chunk
         inside what the embedder reads (nexus-spujb)."""
