@@ -181,12 +181,16 @@ jobs:
     # ## Unshipped wire-ledger entry to ## Shipped) and mineru-weights-published (the pinned MinerU weights tag serves
     # the client's MANIFEST.tsv and every asset; one GET and a HEAD per asset against the public download URL).
     #
-    # REPORT MODE, owner: release (AGENTS.md hot rule on a new check). It is not a required check: it is not in
-    # pytest-gate's `needs:` and not in REQUIRED_CHECK_CONTEXTS, so a red cannot block the merge. Two mechanisms say so:
-    # the report step turns a red or unverified leg into a ::warning:: and a job summary and exits 0, and the job
-    # carries `continue-on-error: true` so that even a broken step (the step does exit 1 when it examined fewer than the
-    # two legs, the "report over nothing" case) leaves the run green. Promotion to a required check is a later release-owner
-    # decision, made after it has run clean over several release PRs.
+    # ANSWERS: the 0c hand preflight, deleted by Sam's 2026-12-15 ruling (T2 nexus/sam-ruling-release-deep-cut-approve-all-2026-12-15).
+    # It reran on every release sha and caught nothing since 7.98.0 (a lint red since moved to PR CI); these two legs are
+    # the part with no other home. Owner: release.
+    #
+    # REPORT MODE (AGENTS.md hot rule on a new check), the shape test-class-a-report uses. It is non-blocking because the
+    # job is outside pytest-gate's `needs:` and outside REQUIRED_CHECK_CONTEXTS, not because a flag hides a red. The
+    # report step turns a red or unverified leg into a ::warning:: and a job summary and exits 0, and exits 1 only on an
+    # empty run (fewer than the two legs printed a verdict), so a report over nothing cannot render green. There is no
+    # job-level continue-on-error: it would turn that failure green. Promotion to a required check is a later
+    # release-owner decision, made after it has run clean over several release PRs.
     #
     # Same trigger as release-ledger-gate: a job-level `if` on a PR whose base is main, so every other PR skips with
     # no checkout cost and no job runs on a develop push. Hosted ubuntu-latest, no matrix, and the workflow-level
@@ -194,7 +198,6 @@ jobs:
     name: release preflight, unique legs (report, nexus-zzbtl.14)
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    continue-on-error: true
     permissions:
       contents: read
     if: github.event_name == 'pull_request' && github.base_ref == 'main'
