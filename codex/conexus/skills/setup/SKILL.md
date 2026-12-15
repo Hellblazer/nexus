@@ -50,6 +50,8 @@ uv tool install conexus --python 3.12
 nx self install
 ```
 
+If `nx` already works in the user's terminal but the nexus tools are missing here, the cause is different: Codex starts the plugin's servers with its own `PATH`, and the Codex app's `PATH` does not include the directory `nx` lives in (`~/.local/bin` for a `uv tool` install). Do not tell that user to install the CLI. Tell them to run `nx codex install-servers` in a terminal, which writes the servers into `~/.codex/config.toml` with absolute paths, and then to start a new Codex session.
+
 # Set up Nexus
 
 The way back after "not now" or "CLI only", the way to start a service that is down or repair a CLI that cannot start, and the way to follow a setup that is running. It uses the nexus server's two setup tools and nothing else: it runs no shell command, because it has to work on a machine where `nx` does not exist.
@@ -104,7 +106,7 @@ The call returns at once and the work continues in the background for several mi
 
 ## Step 4 (Codex): write the servers into the user's Codex config
 
-Codex shows the model an agent plugin's tools only up to a shared budget, and times a tool call out at 300 seconds. The Nexus servers in the user's own `~/.codex/config.toml` have neither limit. This is the one step that runs a shell command, because the nexus server cannot write that file. Run it only when `nx` is on the user's PATH and the nexus server answered above.
+Codex shows the model an agent plugin's tools only up to a shared budget, and times a tool call out at 300 seconds. The Nexus servers in the user's own `~/.codex/config.toml` have neither limit. This is the one step that runs a shell command, because the nexus server cannot write that file. The command writes `~/.codex/config.toml`, which is outside the project, so Codex will ask the user for approval to run it: say so before you run it. Run it only when `nx` is on the user's PATH and the nexus server answered above.
 
 1. Run `nx codex install-servers --dry-run` and show the user what it says.
 2. Ask the user whether to write it. The command writes only between two marker lines, backs the file up first, and refuses a file that does not parse. `nx upgrade` keeps the block current afterwards.

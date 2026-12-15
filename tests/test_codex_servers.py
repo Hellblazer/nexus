@@ -249,3 +249,20 @@ def test_the_codex_setup_skill_tells_a_user_with_no_cli_to_install_it_first() ->
     text = (Path(__file__).resolve().parents[1] / "codex/conexus/skills/setup/SKILL.md").read_text(encoding="utf-8")
     assert "uv tool install conexus" in text and text.index("uv tool install conexus") < text.index("## Step 1")
     assert "nx codex install-servers --dry-run" in text
+
+
+def _setup_skill() -> str:
+    return (Path(__file__).resolve().parents[1] / "codex/conexus/skills/setup/SKILL.md").read_text(encoding="utf-8")
+
+
+def test_the_setup_skill_names_the_install_servers_fix_for_a_cli_that_works_in_a_terminal_but_is_missing_in_codex() -> None:
+    """The plugin's mcp.json starts nx-mcp-codex from Codex's own PATH; an app without ~/.local/bin starts no server, and
+    `install the CLI` is then the wrong advice. install-servers writes absolute paths."""
+    text = _setup_skill()
+    head = text[: text.index("## Step 1")]
+    assert "works in the user's terminal" in head and "PATH" in head and "nx codex install-servers" in head
+
+
+def test_the_setup_skill_says_the_step_writes_the_codex_config_and_codex_asks_for_approval() -> None:
+    step = _setup_skill()[_setup_skill().index("## Step 4 (Codex)"):]
+    assert "~/.codex/config.toml" in step and "approval" in step
