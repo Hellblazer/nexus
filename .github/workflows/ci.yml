@@ -328,12 +328,12 @@ jobs:
       carry: ${{ steps.carry.outputs.carry }}
       carry_proof: ${{ steps.carry.outputs.carry_proof }}
       carry_units: ${{ steps.carry.outputs.carry_units }}
-      carry_rerun: ${{ steps.carry.outputs.carry_rerun }}
       test_changed_files: ${{ steps.carry.outputs.test_changed_files }}
     # The svc step reads the base commit's trip-wire check run (checks: read).
     permissions:
       contents: read
       checks: read
+      actions: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v5
         with:
@@ -566,19 +566,21 @@ jobs:
 
       - name: Release-PR carry (nexus-zzbtl.9; owner release; off unless vars.NX_RELEASE_PR_CARRY is on)
         id: carry
-        # A push to a release PR (into main) that touches only test files and changelogs reruns the units that failed on the previous
-        # head and the changed test files; the units that passed there are carried (skipped inside their own job, which ends success).
-        # On 2026-12-15 a CHANGELOG-only commit restarted all 40 checks because the predicate above diffs against main. The script
-        # reads the previous head's check runs (paginated) and answers a full run on any doubt: an API failure, a run still in
-        # progress, a path outside the allowlist (conftest.py, tests/_*.py, src/, workflows), a base other than main, an event
-        # other than synchronize. pytest-gate accepts the carried units only against the proof this writes (the same unit's `success`
-        # on the previous head). No continue-on-error: a crashed script must fail this job, never leave empty outputs.
+        # A push to a release PR (into main) that changes only changelogs (changelog/unreleased/*.md, CHANGELOG.md, conexus/CHANGELOG.md)
+        # reruns the units that failed on the previous head and the lint family; the pytest legs and integration shards that passed
+        # there are carried (skipped inside their own job, which ends success). The changelog readers run in test-carry-changed. On
+        # 2026-12-15 a CHANGELOG-only commit restarted all 40 checks because the predicate above diffs against main. The script
+        # reads the previous head's check runs of this workflow (paginated) and answers a full run on any doubt: an API failure, a
+        # run still in progress, any path outside the three changelog paths (a tests/ file included), a base other than main at the
+        # same sha as the previous head's, an event other than synchronize. pytest-gate accepts the carried units only against the
+        # proof this writes, re-read by id. No continue-on-error: a crashed script must fail this job, never leave empty outputs.
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           python3 scripts/release_pr_carry.py --repo . --event "${{ github.event_name }}" --action "${{ github.event.action }}" \
-            --base-ref "${{ github.base_ref }}" --head "${{ github.event.pull_request.head.sha }}" \
+            --base-ref "${{ github.base_ref }}" --base-sha "${{ github.event.pull_request.base.sha }}" \
+            --head "${{ github.event.pull_request.head.sha }}" \
             --before "${{ github.event.before }}" --enabled "${{ vars.NX_RELEASE_PR_CARRY == 'on' }}" \
             --output "$GITHUB_OUTPUT" --summary "$GITHUB_STEP_SUMMARY"
 
@@ -1369,91 +1371,171 @@ jobs:
           esac
 
   test-carry-changed:
-    # nexus-zzbtl.9 (owner: release; not a required check): the test files a carried push changed. A carry skips the shard legs, so
-    # the files the push touched run here instead, once, on a hosted runner with the shard job's substrate (jar, PG bundle, bge-768).
-    # Runs only when the `changes` job carried something and found changed test files; pytest-gate requires `success` then and
-    # `skipped` otherwise. Exit 5 (every file deselected by addopts: they are integration, slow, lint or quarantine marked) is not a
-    # failure; the jobs that own those marks run them (the lint family reruns whenever a test file changed).
-    name: "pytest (carry: changed test files)"
-    runs-on: ubuntu-latest
+    # nexus-zzbtl.9 (owner: release; not a required check): the changelog readers a changelog-only release-PR push owes. A carry skips
+    # the shard legs, so the test files that read a changelog (scripts/release_pr_carry.py readers(): every tests/**/test_*.py whose
+    # text names "changelog") run here, once per Python, on the shard legs' own runner and setup (the steps below are the test job's
+    # setup steps, copied; tests/test_ci_release_carry_shape.py keeps them equal). The job starts on every pull request into main while
+    # vars.NX_RELEASE_PR_CARRY is on and ends success with every step skipped when there are no files, so a full run's push leaves the
+    # `success` that scripts/release_pr_carry.py requires of the previous head (skipped, absent or red there is a full run).
+    name: "pytest (carry: changelog readers, Python ${{ matrix.python-version }})"
+    runs-on: ${{ (vars.NX_CI_POOL == 'off' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository)) && 'ubuntu-latest' || (github.base_ref == 'main' && 'lab-6c18g-release' || 'lab-6c18g') }}
     needs: [changes, service-jar]
-    if: success() && needs.changes.outputs.carry == 'true' && needs.changes.outputs.test_changed_files != ''
-    timeout-minutes: 30
+    if: success() && needs.changes.outputs.code == 'true' && vars.NX_RELEASE_PR_CARRY == 'on' && github.event_name == 'pull_request' && github.base_ref == 'main'
+    timeout-minutes: 35
     permissions:
       contents: read
     env:
       NX_T2_SUBSTRATE_EXPECTED: "1"
-      NX_CARRY_FILES: ${{ needs.changes.outputs.test_changed_files }}
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.12", "3.13"]
     steps:
+      - name: Host binaries present (labrun-owz)
+        if: runner.environment == 'self-hosted' && needs.changes.outputs.test_changed_files != ''
+        shell: bash
+        env:
+          NX_CI_HOST_BINARIES: bash git curl tar gzip xz unzip python3 rg ps pgrep setsid flock timeout ipcs uuidgen shellcheck sha256sum
+        run: |
+          set -u
+          [ -n "${NX_CI_HOST_BINARIES// /}" ] || { echo "host probe: empty binary list"; exit 1; }
+          missing=0
+          for b in $NX_CI_HOST_BINARIES; do
+            command -v "$b" >/dev/null 2>&1 || { echo "host missing: $b"; missing=1; }
+          done
+          exit "$missing"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v5
+        if: needs.changes.outputs.test_changed_files != ''
 
       - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78  # v7
+        if: needs.changes.outputs.test_changed_files != ''
         with:
-          python-version: "3.12"
+          python-version: ${{ matrix.python-version }}
+          # nexus-2ivn: setup-uv's bundled enable-cache only restored
+          # ~1 MB of metadata in practice; the actual wheel cache was
+          # missing and torch (~847 MB) re-downloaded on every run.
+          # Disable the bundled cache and target the directory setup-uv
+          # actually uses (UV_CACHE_DIR = ${{ runner.temp }}/setup-uv-
+          # cache, not ~/.cache/uv) with an explicit actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v5
+          # step below.
           enable-cache: false
 
       - name: Cache uv wheel cache
+        if: needs.changes.outputs.test_changed_files != ''
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v5
         with:
           path: ${{ runner.temp }}/setup-uv-cache
-          key: uv-${{ runner.os }}-3.12-${{ hashFiles('uv.lock') }}
+          # Key on uv.lock so a dep change rebuilds; restore-keys
+          # falls back to the last cache for the same python so a
+          # uv.lock bump still seeds most of the wheels and only
+          # the changed packages re-download.
+          key: uv-${{ runner.os }}-${{ matrix.python-version }}-${{ hashFiles('uv.lock') }}
           restore-keys: |
-            uv-${{ runner.os }}-3.12-
+            uv-${{ runner.os }}-${{ matrix.python-version }}-
+
+      - name: Shared dependencies venv (pool only; nexus-dvk18)
+        id: sharedvenv
+        if: runner.environment == 'self-hosted' && runner.os == 'Linux' && needs.changes.outputs.test_changed_files != ''
+        run: scripts/ci_shared_venv.sh --group dev --smoke-import nexus
 
       - name: Cache MiniLM ONNX model
+        if: runner.environment == 'github-hosted' && needs.changes.outputs.test_changed_files != ''
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v5
         with:
           path: ~/.cache/chroma
+          # RDR-155 P4b P3: the ~/.cache/chroma PATH survives chromadb's removal
+          # by design — nexus.db.minilm_direct (the P0b tier-0 EF) keeps its
+          # artifact there and fetches it straight from chroma's S3, with no
+          # chromadb code involved. The cache KEY still says "chromadb-onnx" on
+          # purpose: renaming it would force a cold re-download on every runner
+          # for zero behaviour change (CI-cost discipline). The uv.lock hash no
+          # longer tracks a chromadb bump (it is not in the lock) but still
+          # invalidates on onnxruntime/tokenizers moves, which is the live
+          # coupling.
           key: chromadb-onnx-${{ runner.os }}-${{ hashFiles('uv.lock') }}
+          # nexus-c7gnx: fall back to the last ONNX cache for this OS so a
+          # routine uv.lock bump (which rarely changes the bundled ONNX model)
+          # re-seeds it instead of re-downloading from scratch every time.
           restore-keys: |
             chromadb-onnx-${{ runner.os }}-
 
       - name: Cache HuggingFace models (cross-encoder, MinerU)
+        if: runner.environment == 'github-hosted' && needs.changes.outputs.test_changed_files != ''
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v5
         with:
+          # Holds the HF-backed models that resolve through the hub: the cross-encoder
+          # reranker and (under -m slow) MinerU's weights. Anonymous HuggingFace fetches
+          # failed often enough (nexus-cxsbs) that the bge-768 ONNX is self-hosted as
+          # ci-assets-bge-768-v1; these two remain on the hub.
           path: ~/.cache/huggingface
+          # Key on uv.lock so a mineru/transformers bump (new model) busts it;
+          # restore-keys seeds from the last cache so unchanged models persist.
           key: huggingface-models-${{ runner.os }}-${{ hashFiles('uv.lock') }}
           restore-keys: |
             huggingface-models-${{ runner.os }}-
 
       - name: Fetch the service jar
+        if: needs.changes.outputs.test_changed_files != ''
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c  # v8.0.1
         with:
           name: service-jar
           path: service/target
 
       - name: Re-stamp the jar mtime
+        if: needs.changes.outputs.test_changed_files != ''
         run: touch service/target/nexus-service-1.0-SNAPSHOT.jar
 
       - name: Set up Java (to launch the service jar)
+        if: needs.changes.outputs.test_changed_files != ''
         uses: graalvm/setup-graalvm@5298d94fb55a4f185c602eeac5de1b553882abe2  # v1
         with:
           java-version: '25.0.3'
           distribution: 'graalvm'
 
       - name: Cache the pinned PG bundle
+        if: runner.environment == 'github-hosted' && needs.changes.outputs.test_changed_files != ''
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v5
         with:
+          # tests/db/_service_fixture.py::_self_provision_pg_bundle downloads
+          # OUR pinned, sigstore-verified PG bundle into this per-tag dir. Cache
+          # it so the engine substrate does not re-download it on every run;
+          # keyed on the file that PINS the tag, so a floor bump re-fetches.
           path: ~/.cache/nexus-test-substrate
           key: pg-bundle-${{ runner.os }}-${{ hashFiles('src/nexus/engine_version.py') }}
 
       - name: Install ripgrep
+        if: needs.changes.outputs.test_changed_files != ''
         run: scripts/ci_install_ripgrep.sh
 
       - name: Prime bge-768 ONNX (cache or self-hosted asset)
+        if: needs.changes.outputs.test_changed_files != ''
         uses: ./.github/actions/prime-bge-onnx
+        with:
+          persistent-home: ${{ runner.environment == 'self-hosted' }}
 
       - name: Install project + dev deps
+        if: steps.sharedvenv.outputs.used != 'true' && needs.changes.outputs.test_changed_files != ''
+        env:
+          UV_PROJECT_ENVIRONMENT: ${{ steps.sharedvenv.outputs.venv || format('{0}/.venv', github.workspace) }}
         run: uv sync --group dev
 
-      - name: Run the changed test files
+      - name: Run the changelog readers (executed floor inside)
+        if: needs.changes.outputs.test_changed_files != ''
+        env:
+          NX_CARRY_FILES: ${{ needs.changes.outputs.test_changed_files }}
+          UV_PROJECT_ENVIRONMENT: ${{ steps.sharedvenv.outputs.venv || format('{0}/.venv', github.workspace) }}
+          UV_NO_SYNC: ${{ steps.sharedvenv.outputs.used == 'true' && '1' || '0' }}
         run: |
           set -euo pipefail
-          rc=0
-          # shellcheck disable=SC2086  # a space-separated list of repo paths with no whitespace in them (the script refuses any)
-          uv run pytest $NX_CARRY_FILES -q --durations=25 | tee carry-output.txt || rc=$?
-          [ "$rc" -eq 5 ] && rc=0
-          exit "$rc"
+          workers=1
+          if [ "${{ runner.environment }}" = "self-hosted" ]; then
+            export TMPDIR="$RUNNER_TEMP/tmp"
+            mkdir -p "$TMPDIR"
+            export NX_ONNX_INTRA_OP_THREADS=2
+            workers=4
+          fi
+          read -r -a files <<< "$NX_CARRY_FILES"
+          uv run python scripts/release_pr_carry.py run-changed --workers "$workers" "${files[@]}"
 
   test-lint:
     # test-suite-compression P0 (nexus-test-cleanup, 2026-08-05): the `lint`
@@ -1536,18 +1618,7 @@ jobs:
       # branch turns it off.
       NX_WIRE_PAIRING_MODE: ${{ github.event_name == 'pull_request' && github.base_ref == 'main' && 'block' || 'report' }}
     steps:
-      # nexus-zzbtl.9 (owner: release): a release-PR carry names the units whose result stands from the previous head
-      # (scripts/release_pr_carry.py, the `changes` job's carry_units). A carried lint group still starts, finds its own name
-      # here, skips every later step and ends success, so its check run stands as proof for the next push.
-      - name: Carried from the previous head? (nexus-zzbtl.9)
-        id: carry
-        env:
-          NX_CARRY_UNITS: ${{ needs.changes.outputs.carry_units }}
-          NX_UNIT: pytest (lint markers, group ${{ matrix.group }}/2)
-        run: |
-          python3 -c 'import json,os; print("carried=" + ("true" if os.environ["NX_UNIT"] in json.loads(os.environ.get("NX_CARRY_UNITS") or "[]") else "false"))' | tee -a "$GITHUB_OUTPUT"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v5
-        if: steps.carry.outputs.carried != 'true'
         with:
           # The wire-contract pairing lint (tests/test_wire_contract_pairing_lint.py)
           # walks real release tags and historical commits (git log vX.Y.Z..HEAD,
@@ -1560,7 +1631,6 @@ jobs:
           fetch-depth: 0
 
       - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78  # v7
-        if: steps.carry.outputs.carried != 'true'
         with:
           python-version: "3.12"
           # See the `test` matrix's identical comment: the bundled cache
@@ -1568,7 +1638,6 @@ jobs:
           enable-cache: false
 
       - name: Cache uv wheel cache
-        if: steps.carry.outputs.carried != 'true'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v5
         with:
           path: ${{ runner.temp }}/setup-uv-cache
@@ -1577,7 +1646,6 @@ jobs:
             uv-${{ runner.os }}-3.12-
 
       - name: Cache the pinned PG bundle
-        if: steps.carry.outputs.carried != 'true'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v5
         with:
           # nexus-v460j critique finding: several test modules still resolve
@@ -1592,11 +1660,9 @@ jobs:
           key: pg-bundle-${{ runner.os }}-${{ hashFiles('src/nexus/engine_version.py') }}
 
       - name: Install project + dev deps
-        if: steps.carry.outputs.carried != 'true'
         run: uv sync --group dev
 
       - name: Run lint-marked tests
-        if: steps.carry.outputs.carried != 'true'
         # `set -euo pipefail` is load-bearing, not decoration. GitHub's
         # default shell here is `bash -e {0}`, which does NOT set pipefail
         # (only an explicit `shell: bash` does). Without it this step exits
@@ -1621,7 +1687,6 @@ jobs:
             --splitting-algorithm least_duration --durations=20 | tee lint-output.txt
 
       - name: Enforce lint-leg non-vacuity floor
-        if: steps.carry.outputs.carried != 'true'
         # nexus-wixar: a 938-skipped/0-executed run exits 0 (skip is not a
         # pytest failure) and reported SUCCESS on real CI -- the exact
         # vacuous-gate class this step exists to make structurally
@@ -1640,7 +1705,7 @@ jobs:
       - name: Ledger findings (report mode)
         # RDR-258 Phase 4 step 2: the changelog and cloud-leg route ledger tests ran under -n 4, so their LEDGER-FINDING lines
         # and ::warning:: annotations are in this file, not in the pytest log. Empty or absent means block mode or no finding.
-        if: always() && steps.carry.outputs.carried != 'true'
+        if: always()
         run: |
           if [ -s "${{ github.workspace }}/ledger-report.txt" ]; then
             echo "ledger report (group ${{ matrix.group }}):"
@@ -1659,7 +1724,7 @@ jobs:
       # The restore is always() too: the value-line step and the save run after a red lint step, so without it they would write a
       # one-row history over the trend.
       - name: Restore the ratchet histories
-        if: always() && matrix.group == 1 && steps.carry.outputs.carried != 'true'
+        if: always() && matrix.group == 1
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v5
         with:
           path: ratchet-history
@@ -1668,7 +1733,7 @@ jobs:
             ratchet-history-
 
       - name: Ratchet value lines (report mode)
-        if: always() && matrix.group == 1 && steps.carry.outputs.carried != 'true'
+        if: always() && matrix.group == 1
         run: |
           set -uo pipefail
           status=0
@@ -1678,7 +1743,7 @@ jobs:
           exit "$status"
 
       - name: Save the ratchet histories
-        if: always() && matrix.group == 1 && github.event_name == 'push' && hashFiles('ratchet-history/*.json') != '' && steps.carry.outputs.carried != 'true'
+        if: always() && matrix.group == 1 && github.event_name == 'push' && hashFiles('ratchet-history/*.json') != ''
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v5
         with:
           path: ratchet-history
@@ -2317,6 +2382,10 @@ jobs:
     # condition for the exact same reason.
     name: pytest-gate
     if: always()
+    # nexus-zzbtl.9: re-reads each carried unit's check run by id.
+    permissions:
+      contents: read
+      checks: read
     needs: [changes, test, test-carry-changed, test-lint, test-docs-readers, release-ledger-gate, test-integration-affected, integration-release-floor, mcpb-resolve-gate, constraints-resolve-gate, plugin-ledger-gate]
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -2328,12 +2397,12 @@ jobs:
           # previous head (scripts/release_pr_carry.py). A carried unit reports success, so only this proves it was earned.
           NX_CARRY_PROOF: ${{ needs.changes.outputs.carry_proof }}
           NX_CARRY_UNITS: ${{ needs.changes.outputs.carry_units }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           changes_result="${{ needs.changes.result }}"
           code="${{ needs.changes.outputs.code }}"
           carry="${{ needs.changes.outputs.carry }}"
-          carry_files="${{ needs.changes.outputs.test_changed_files }}"
           carry_changed_result="${{ needs.test-carry-changed.result }}"
           test_result="${{ needs.test.result }}"
           test_lint_result="${{ needs.test-lint.result }}"
@@ -2363,31 +2432,42 @@ jobs:
           fi
 
           # nexus-zzbtl.9 NON-VACUITY: a carried unit reports success without running its tests, so the gate takes each one only against
-          # the proof scripts/release_pr_carry.py wrote: that unit's check run concluded `success` on the previous head. A claimed carry
-          # with no proof, or a proof that is not `success`, fails here and never falls through to a pass. The changed test files
-          # run in test-carry-changed: success when there are any to run, skipped otherwise, and skipped whenever nothing was carried.
+          # the proof scripts/release_pr_carry.py wrote, and re-reads that proof from the API: the recorded check run, by id, must
+          # still be `success`, on the recorded head sha, under the unit's name. A claimed carry with no proof, or a proof that does not
+          # re-read as success, fails here and never falls through to a pass. The changelog readers run in test-carry-changed: it must
+          # be `success` on a carry (skipped means it never ran); elsewhere success or skipped.
           if [ "$carry" = "true" ]; then
             python3 - <<'PY'
-          import json, os, sys
+          import json, os, subprocess, sys
           proof = json.loads(os.environ.get("NX_CARRY_PROOF") or "{}")
           units = json.loads(os.environ.get("NX_CARRY_UNITS") or "[]")
-          bad = [n for n in units if proof.get(n, {}).get("conclusion") != "success" or not proof.get(n, {}).get("sha")]
+          bad = [n for n in units if proof.get(n, {}).get("conclusion") != "success" or not proof.get(n, {}).get("sha") or not proof.get(n, {}).get("id")]
           if not proof or not units or bad:
               print(f"::error::carry claimed but not proven green on the previous head: {bad or 'no carried unit named'} (proof has {len(proof)} entries)")
               sys.exit(1)
-          print(f"carry proven: {len(units)} carried unit(s), each concluded success on the previous head")
+          repo = os.environ["GITHUB_REPOSITORY"]
+          for n in units:
+              p = proof[n]
+              r = subprocess.run(["gh", "api", f"repos/{repo}/check-runs/{p['id']}", "--jq", "[.name, .conclusion, .head_sha] | @tsv"],
+                                 capture_output=True, text=True)
+              got = r.stdout.strip().split("\t") if r.returncode == 0 else []
+              if got != [n, "success", p["sha"]]:
+                  print(f"::error::carried unit {n!r}: check run {p['id']} re-read as {got or r.stderr.strip() or 'nothing'}, expected [{n!r}, 'success', {p['sha'][:12]!r}]")
+                  sys.exit(1)
+          print(f"carry proven: {len(units)} carried unit(s), each re-read by id as success on the previous head")
           PY
-            if [ -n "$carry_files" ] && [ "$carry_changed_result" != "success" ]; then
-              echo "::error::a carry's changed test files ($carry_files) must pass in test-carry-changed, which reported '$carry_changed_result'"
+            if [ "$carry_changed_result" != "success" ]; then
+              echo "::error::a carry's changelog readers must pass in test-carry-changed, which reported '$carry_changed_result'"
               exit 1
             fi
-            if [ -z "$carry_files" ] && [ "$carry_changed_result" != "skipped" ] && [ "$carry_changed_result" != "success" ]; then
-              echo "::error::test-carry-changed reported '$carry_changed_result' with no changed test files"
-              exit 1
-            fi
-          elif [ "$carry_changed_result" != "skipped" ]; then
-            echo "::error::no carry, but test-carry-changed reported '$carry_changed_result' instead of skipped"
-            exit 1
+          else
+            case "$carry_changed_result" in
+              success|skipped) ;;
+              *)
+                echo "::error::no carry, but test-carry-changed reported '$carry_changed_result' instead of skipped/success"
+                exit 1
+                ;;
+            esac
           fi
 
           case "$code" in

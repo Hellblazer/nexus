@@ -102,7 +102,6 @@ def test_changes_job_outputs_contract_unchanged() -> None:
         "carry": "${{ steps.carry.outputs.carry }}",
         "carry_proof": "${{ steps.carry.outputs.carry_proof }}",
         "carry_units": "${{ steps.carry.outputs.carry_units }}",
-        "carry_rerun": "${{ steps.carry.outputs.carry_rerun }}",
         "test_changed_files": "${{ steps.carry.outputs.test_changed_files }}",
     }
 

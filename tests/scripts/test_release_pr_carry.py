@@ -1,9 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Release-PR carry (scripts/release_pr_carry.py, nexus-zzbtl.9; owner: release).
 
-A commit pushed to a release pull request (into main) that touches only test files and changelog files reruns the
-jobs that failed on the previous head plus the changed test files; jobs that passed there are carried. Every doubt
-answers a full run. The pure decision is driven here from check-run fixtures: no network, no git.
+A commit pushed to a release pull request (into main) that changes only changelog files reruns the jobs that failed on the
+previous head, the lint family and the changelog readers; jobs that passed there are carried. A tests/ path, or any other path,
+is a full run. Every doubt answers a full run. The pure decision is driven here from check-run fixtures: no network, no git.
 """
 from __future__ import annotations
 
@@ -24,28 +24,31 @@ sys.modules["release_pr_carry"] = carry
 _spec.loader.exec_module(carry)  # type: ignore[union-attr]
 
 HEAD, B0, B1 = "h" * 40, "b" * 40, "c" * 40
+BASE = "a" * 40
 PYS = ("3.12", "3.13")
 LEGS = [carry.leg_name(py, s) for py in PYS for s in range(1, 7)]
 LINT = [f"pytest (lint markers, group {g}/2)" for g in (1, 2)]
 INTEG = [f"pytest (integration, affected, shard {s}/3)" for s in (1, 2, 3)] + ["integration release floor (all shards)"]
-EVERYTHING = LEGS + LINT + INTEG
-CHANGED = carry.CHANGED_JOB
+CHANGED = list(carry.CHANGED_JOBS)
+CARRIED_ALL = LEGS + INTEG
+READERS = ("tests/test_engine_version.py", "tests/test_changelog_rls_lint.py")
+CL = ["changelog/unreleased/nexus-1.md", "CHANGELOG.md"]
 _ids = iter(range(1, 10**6))
 
 
-def row(name: str, conclusion: str | None = "success", status: str = "completed") -> dict:
-    return {"id": next(_ids), "name": name, "status": status, "conclusion": conclusion}
+def row(name: str, conclusion: str | None = "success", status: str = "completed", base: str | None = BASE, ref: str = "main",
+        rid: int | None = None) -> dict:
+    prs = [] if base is None else [{"number": 7, "base": {"ref": ref, "sha": base}, "head": {"ref": "release", "sha": B0}}]
+    return {"id": rid if rid is not None else next(_ids), "name": name, "status": status, "conclusion": conclusion,
+            "pull_requests": prs}
 
 
-def full_run(changed_job: str | None = "skipped", **overrides: str | None) -> list[dict]:
-    """A finished run: every carry unit as given (green by default), the jobs that always run, the gate green.
-
-    A carried unit and a real one look the same here, as on GitHub: a check run that concluded success.
-    """
-    rows = [row(n, overrides.get(n, "success")) for n in EVERYTHING]
+def full_run(changed: str | None = "success", **overrides: str | None) -> list[dict]:
+    """A finished run: every unit as given (green by default), the lint family, the changed jobs, the jobs that always run."""
+    rows = [row(n, overrides.get(n, "success")) for n in CARRIED_ALL + LINT]
     rows += [row("doc-only fast lane predicate"), row("service jar (pytest substrate)"), row("pytest-gate")]
-    if changed_job is not None:
-        rows.append(row(CHANGED, changed_job))
+    if changed is not None:
+        rows += [row(n, changed) for n in CHANGED]
     return rows
 
 
@@ -67,11 +70,11 @@ class World:
         return self.integration
 
 
-def decide(world: World, **kw):
-    args = dict(event="pull_request", action="synchronize", base_ref="main", enabled=True, head=HEAD, before=B0)
+def decide(world: World, readers=lambda: list(READERS), **kw):
+    args = dict(event="pull_request", action="synchronize", base_ref="main", base_sha=BASE, enabled=True, head=HEAD, before=B0)
     args.update(kw)
     return carry.decide(rows_for=world.rows_for, changed_between=world.changed_between,
-                        integration_affected=world.integration_affected, **args)
+                        integration_affected=world.integration_affected, readers_for=readers, **args)
 
 
 def simple(paths: list[str], runs: list[dict] | None = None, **kw):
@@ -79,7 +82,7 @@ def simple(paths: list[str], runs: list[dict] | None = None, **kw):
     return decide(w), w
 
 
-# --- pagination ---------------------------------------------------------------------------------------------
+# --- pagination and the workflow filter --------------------------------------------------------------------
 
 def _pager(rows: list[dict], page_size: int, total: int | None = None):
     def fetch(page: int) -> dict:
@@ -105,21 +108,64 @@ def test_a_pass_on_row_31_or_later_still_counts():
     assert decide(w).carry is True
 
 
+def _suite_row(name: str, suite: int, slug: str = "github-actions", conclusion: str = "success") -> dict:
+    r = row(name, conclusion)
+    r["app"] = {"slug": slug}
+    r["check_suite"] = {"id": suite}
+    return r
+
+
+def test_only_check_runs_of_this_workflows_suites_count():
+    mine = _suite_row("pytest (lint markers, group 1/2)", 100)
+    other_workflow = _suite_row("pytest (lint markers, group 2/2)", 200)
+    other_app = _suite_row("pytest-gate", 100, slug="some-other-app")
+    kept = carry.filter_check_runs([mine, other_workflow, other_app], [100])
+    assert kept == [mine]
+
+
+def test_a_same_named_green_run_from_another_workflow_does_not_prove_a_unit():
+    """The leg is red in this workflow; a green run of the same name from elsewhere must not hide that."""
+    leg = LEGS[0]
+    red_here = _suite_row(leg, 100, conclusion="failure")
+    green_there = _suite_row(leg, 200)
+    green_there["id"] = red_here["id"] + 50  # the newer id would win a name-only `_latest`
+    runs = [r for r in full_run() if r["name"] != leg]
+    kept = carry.filter_check_runs([red_here, green_there] + runs, [100])
+    assert [r["conclusion"] for r in kept if r["name"] == leg] == ["failure"]
+
+
+def test_the_api_side_asks_for_this_workflow_run_suites_only():
+    calls: list[str] = []
+
+    def fake_get(api: str, token: str, path: str) -> dict:
+        calls.append(path)
+        if "/actions/workflows/" in path:
+            return {"workflow_runs": [{"head_sha": B0, "check_suite_id": 100}, {"head_sha": B0, "check_suite_id": 101}]}
+        return {"total_count": 2, "check_runs": [_suite_row("a", 100), _suite_row("b", 999)]}
+
+    orig = carry._get
+    carry._get = fake_get
+    try:
+        rows = carry.api_rows_for("o/r", "tok")(B0)
+    finally:
+        carry._get = orig
+    assert [r["name"] for r in rows] == ["a"]
+    assert "event=pull_request" in calls[0] and f"head_sha={B0}" in calls[0] and "ci.yml" in calls[0]
+
+
 # --- the path allowlist -------------------------------------------------------------------------------------
 
-@pytest.mark.parametrize("path", [
-    "tests/test_a.py", "tests/scripts/test_a.py", "tests/db/test_deep.py",
-    "changelog/unreleased/nexus-1.md", "CHANGELOG.md", "conexus/CHANGELOG.md",
-])
+@pytest.mark.parametrize("path", ["changelog/unreleased/nexus-1.md", "CHANGELOG.md", "conexus/CHANGELOG.md"])
 def test_allowlisted_paths(path: str):
     assert carry.is_carry_path(path)
 
 
 @pytest.mark.parametrize("path", [
+    "tests/test_a.py", "tests/scripts/test_a.py", "tests/db/test_deep.py",
     "tests/conftest.py", "tests/scripts/conftest.py", "tests/_helper.py", "tests/db/_substrate.py",
     "tests/data.json", "tests/test_a.txt", "tests/test_dir/fixture.py", "changelog/unreleased/sub/x.md",
-    "changelog/unreleased/x.txt", "docs/a.md", "src/nexus/a.py", ".github/workflows/ci.yml", "pyproject.toml",
-    "conexus/PENDING_RELEASE.md", "scripts/x.py", "service/pom.xml",
+    "changelog/unreleased/x.txt", "changelog/unreleased/.md", "docs/a.md", "src/nexus/a.py", ".github/workflows/ci.yml",
+    "pyproject.toml", "conexus/PENDING_RELEASE.md", "scripts/x.py", "service/pom.xml", "README.md", "docs/CHANGELOG.md",
 ])
 def test_everything_else_is_not_allowlisted(path: str):
     assert not carry.is_carry_path(path)
@@ -127,30 +173,39 @@ def test_everything_else_is_not_allowlisted(path: str):
 
 # --- the decision -------------------------------------------------------------------------------------------
 
-def test_a_changelog_only_commit_carries_every_unit():
-    d, _ = simple(["changelog/unreleased/nexus-1.md", "CHANGELOG.md"])
+def test_a_changelog_only_commit_carries_every_leg_and_the_integration_family_and_reruns_lint():
+    d, _ = simple(CL)
     assert d.carry is True
-    assert d.rerun == ()
-    assert set(d.carried) == set(EVERYTHING) and len(d.carried) == 18
-    assert d.changed_files == ()
-    assert set(d.proof) == set(EVERYTHING)
-    assert all(v["conclusion"] == "success" and v["sha"] == B0 for v in d.proof.values())
+    assert set(d.carried) == set(CARRIED_ALL) and len(d.carried) == 16
+    assert d.rerun == (), "lint is not a carried unit; it simply runs (it is never named in carry_units)"
+    assert not set(LINT) & set(d.carried) and not set(LINT) & set(d.proof)
+    assert d.changed_files == READERS
+    assert set(d.proof) == set(CARRIED_ALL)
+    assert all(v["conclusion"] == "success" and v["sha"] == B0 and v["id"] for v in d.proof.values())
 
 
-@pytest.mark.parametrize("path", ["tests/conftest.py", "tests/_helper.py", "src/nexus/cli.py", ".github/workflows/ci.yml",
-                                  "service/pom.xml", "docs/a.md", "scripts/x.py", "pyproject.toml"])
-def test_a_path_outside_the_allowlist_forces_a_full_run(path: str):
-    d, _ = simple(["tests/test_a.py", path])
+@pytest.mark.parametrize("path", ["tests/test_a.py", "tests/scripts/test_b.py", "tests/conftest.py", "tests/_helper.py",
+                                  "src/nexus/cli.py", ".github/workflows/ci.yml", "service/pom.xml", "docs/a.md",
+                                  "scripts/x.py", "pyproject.toml"])
+def test_a_path_outside_the_changelog_allowlist_forces_a_full_run(path: str):
+    """A tests/ file included: a changed test file moves pytest-split's partition, so a failed leg's tests can land in a carried shard."""
+    d, w = simple(["CHANGELOG.md", path])
     assert d.carry is False and d.carried == () and d.proof == {} and d.changed_files == ()
+    assert "outside the changelog allowlist" in d.reason
+
+
+def test_a_tests_only_push_is_a_full_run():
+    d, _ = simple(["tests/test_a.py"])
+    assert d.carry is False and d.proof == {}
 
 
 def test_a_failed_shard_reruns_and_only_it():
     bad = carry.leg_name("3.12", 4)
-    d, _ = simple(["changelog/unreleased/nexus-1.md"], full_run(**{bad: "failure"}))
+    d, _ = simple(CL, full_run(**{bad: "failure"}))
     assert d.carry is True
     assert d.rerun == (bad,)
     assert bad not in d.carried and bad not in d.proof
-    assert len(d.carried) == 17
+    assert len(d.carried) == 15
 
 
 @pytest.mark.parametrize("conclusion", ["failure", "cancelled", "timed_out", "skipped", "neutral", "action_required"])
@@ -160,18 +215,22 @@ def test_only_success_carries(conclusion: str):
     assert bad in d.rerun and bad not in d.proof
 
 
-def test_a_failed_lint_group_reruns_the_whole_lint_family():
+def test_a_red_lint_group_does_not_block_a_carry_because_lint_always_reruns():
     d, _ = simple(["CHANGELOG.md"], full_run(**{LINT[1]: "failure"}))
-    assert set(d.rerun) == set(LINT)
-    assert not set(LINT) & set(d.carried)
-    assert set(INTEG) <= set(d.carried) and len(d.carried) == 16
+    assert d.carry is True and set(CARRIED_ALL) == set(d.carried)
+    assert any("lint" in n for n in d.notes)
 
 
 @pytest.mark.parametrize("bad", [INTEG[2], INTEG[3]], ids=["a shard", "the floor"])
 def test_a_failed_integration_shard_or_floor_reruns_the_family(bad: str):
     d, _ = simple(["CHANGELOG.md"], full_run(**{bad: "failure"}))
     assert set(d.rerun) == set(INTEG)
-    assert set(LINT) <= set(d.carried)
+    assert set(LEGS) <= set(d.carried)
+
+
+def test_integration_reruns_when_the_selector_finds_an_affected_integration_file():
+    d, _ = simple(["CHANGELOG.md"], integration=True)
+    assert d.carry is True and set(d.rerun) == set(INTEG) and set(LEGS) == set(d.carried)
 
 
 def test_the_previous_run_still_in_progress_forces_a_full_run():
@@ -214,82 +273,158 @@ def test_the_latest_check_run_of_a_name_wins():
     assert d.rerun == ()
 
 
-def test_changed_test_files_run_in_the_changed_job_and_make_lint_rerun_but_not_the_legs():
-    d, _ = simple(["tests/test_a.py", "tests/scripts/test_b.py", "CHANGELOG.md"])
-    assert d.carry is True
-    assert d.changed_files == ("tests/scripts/test_b.py", "tests/test_a.py")
-    assert set(LEGS) <= set(d.carried)
-    assert set(d.rerun) == set(LINT)
-    assert set(INTEG) <= set(d.carried)
+# --- the changelog readers ---------------------------------------------------------------------------------
+
+def test_the_readers_run_when_a_leg_is_carried_and_not_when_every_leg_reruns():
+    d, _ = simple(["CHANGELOG.md"])
+    assert d.changed_files == READERS
+    d, _ = simple(["CHANGELOG.md"], full_run(**{n: "failure" for n in LEGS}))
+    assert d.changed_files == (), "the legs that rerun run the readers themselves"
 
 
-def test_integration_reruns_when_the_selector_finds_an_affected_integration_file():
-    d, _ = simple(["tests/test_a.py"], integration=True)
-    assert d.carry is True and set(d.rerun) == set(LINT) | set(INTEG)
+def test_an_empty_reader_census_is_a_full_run_not_a_vacuous_carry():
+    d = decide(World({B0: full_run()}, {(B0, HEAD): ["CHANGELOG.md"]}), readers=lambda: [])
+    assert d.carry is False and "census found no file" in d.reason
 
 
-def test_a_deleted_test_file_is_allowed_but_is_not_run():
-    w = World({B0: full_run()}, {(B0, HEAD): ["tests/test_gone.py"]})
-    d = decide(w, exists=lambda p: False)
-    assert d.carry is True and d.changed_files == ()
-
-
-def test_no_changed_job_run_when_every_leg_reruns_anyway():
-    runs = full_run(**{n: "failure" for n in LEGS})
-    d, _ = simple(["tests/test_a.py"], runs)
-    assert d.changed_files == (), "the legs that rerun run the changed files themselves"
-
-
-def test_a_test_path_with_whitespace_forces_a_full_run():
-    d, _ = simple(["tests/test a.py"])
+def test_a_reader_with_a_shell_metacharacter_is_a_full_run():
+    d = decide(World({B0: full_run()}, {(B0, HEAD): ["CHANGELOG.md"]}), readers=lambda: ["tests/test_a b.py"])
+    assert d.carry is False
+    d = decide(World({B0: full_run()}, {(B0, HEAD): ["CHANGELOG.md"]}), readers=lambda: ["tests/test_[a].py"])
     assert d.carry is False
 
 
-# --- the previous push's changed-test run ------------------------------------------------------------------
+@pytest.mark.parametrize("ch", list(" '\"`$\\;&|<>*?()[]{}!~#%\t\n"))
+def test_the_unsafe_path_set_covers_every_shell_and_glob_metacharacter(ch: str):
+    assert carry._UNSAFE_PATH.search(f"tests/test_a{ch}b.py")
 
-@pytest.mark.parametrize("conclusion", ["success", "skipped"])
-def test_a_green_or_skipped_changed_job_on_the_previous_head_allows_a_carry(conclusion: str):
-    d, _ = simple(["CHANGELOG.md"], full_run(changed_job=conclusion))
+
+def _grep_census() -> list[str]:
+    out = subprocess.run(["grep", "-rli", "changelog", "tests", "--include=test_*.py"], cwd=REPO_ROOT, capture_output=True,
+                         text=True).stdout
+    return sorted(out.split())
+
+
+def test_the_reader_census_is_the_fixed_grep_and_holds_the_known_readers():
+    got = carry.readers(REPO_ROOT)
+    assert got == _grep_census(), "readers() and `grep -rli changelog tests --include='test_*.py'` are one census"
+    assert len(got) >= 150, f"the census found {len(got)} files; a sweep that finds almost nothing is a failure"
+    for known in ("tests/test_engine_version.py", "tests/test_bivz3_15_changelog_and_docs.py"):
+        assert known in got
+    assert [p for p in got if p.startswith("tests/test_changelog_") and p.endswith("_lint.py")], "the changelog lint tests"
+    assert all(Path(REPO_ROOT / p).is_file() for p in got)
+
+
+def test_the_reader_census_catches_a_path_built_indirectly(tmp_path: Path):
+    t = tmp_path / "tests"
+    t.mkdir()
+    (t / "test_direct.py").write_text('p = "CHANGELOG.md"\n')
+    (t / "test_split.py").write_text('root = Path(".")\nfragments = root / "changelog" / "unreleased"\n')
+    (t / "test_upper.py").write_text('q = "ChangeLog"\n')
+    (t / "test_helper.py").write_text("from tests._changelog import fragments\n")
+    (t / "test_unrelated.py").write_text("def test_x():\n    assert 1\n")
+    (t / "_changelog.py").write_text("# a helper, not collected\n")
+    sub = t / "deep"
+    sub.mkdir()
+    (sub / "test_deep.py").write_text("name = 'conexus/CHANGELOG.md'\n")
+    got = carry.readers(tmp_path)
+    assert got == ["tests/deep/test_deep.py", "tests/test_direct.py", "tests/test_helper.py", "tests/test_split.py",
+                   "tests/test_upper.py"]
+
+
+# --- the previous push's changelog-readers run -------------------------------------------------------------
+
+def test_a_green_changed_job_on_the_previous_head_allows_a_carry():
+    d, _ = simple(["CHANGELOG.md"], full_run(changed="success"))
     assert d.carry is True
 
 
-@pytest.mark.parametrize("conclusion", ["failure", "cancelled", "timed_out"])
-def test_a_red_changed_job_on_the_previous_head_forces_a_full_run(conclusion: str):
-    """Its files were never proven, and the next push's diff does not include them: carrying past it would lose the failure."""
-    d, _ = simple(["CHANGELOG.md"], full_run(changed_job=conclusion))
+@pytest.mark.parametrize("conclusion", ["failure", "cancelled", "timed_out", "skipped", "neutral", "action_required", None])
+def test_anything_but_success_on_the_previous_head_forces_a_full_run(conclusion: str | None):
+    """Skipped is a cancel race too: only a recorded success proves the readers ran."""
+    d, _ = simple(["CHANGELOG.md"], full_run(changed=conclusion))
     assert d.carry is False and "not proven" in d.reason
 
 
-def test_a_previous_head_without_a_changed_job_forces_a_full_run():
-    d, _ = simple(["CHANGELOG.md"], full_run(changed_job=None))
+@pytest.mark.parametrize("which", [0, 1])
+def test_each_python_of_the_changed_job_must_be_green(which: int):
+    runs = [r for r in full_run() if r["name"] != CHANGED[which]] + [row(CHANGED[which], "failure")]
+    d, _ = simple(["CHANGELOG.md"], runs)
     assert d.carry is False
+
+
+def test_a_previous_head_without_a_changed_job_forces_a_full_run():
+    d, _ = simple(["CHANGELOG.md"], full_run(changed=None))
+    assert d.carry is False and "absent" in d.reason
+
+
+# --- the base --------------------------------------------------------------------------------------------
+
+def test_a_moved_base_is_a_full_run():
+    w = World({B0: full_run()}, {(B0, HEAD): ["CHANGELOG.md"]})
+    d = decide(w, base_sha="9" * 40)
+    assert d.carry is False and "base" in d.reason
+
+
+@pytest.mark.parametrize("base_kw", [{"base": "9" * 40}, {"ref": "develop"}, {"base": None}], ids=["other sha", "other ref", "no pull request"])
+def test_a_unit_whose_check_run_names_another_base_is_a_full_run(base_kw: dict):
+    leg = LEGS[0]
+    runs = [r for r in full_run() if r["name"] != leg] + [row(leg, **base_kw)]
+    d, _ = simple(["CHANGELOG.md"], runs)
+    assert d.carry is False and "base" in d.reason
+
+
+@pytest.mark.parametrize("base_kw", [{"base": "9" * 40}, {"ref": "develop"}, {"base": None}], ids=["other sha", "other ref", "no pull request"])
+def test_a_changed_job_run_on_another_base_is_a_full_run(base_kw: dict):
+    runs = [r for r in full_run() if r["name"] != CHANGED[0]] + [row(CHANGED[0], **base_kw)]
+    d, _ = simple(["CHANGELOG.md"], runs)
+    assert d.carry is False and "base" in d.reason
+
+
+def test_a_missing_base_sha_on_the_event_is_a_full_run():
+    for sha in ("", carry.ZERO_SHA):
+        w = World({B0: full_run()}, {(B0, HEAD): ["CHANGELOG.md"]})
+        d = decide(w, base_sha=sha)
+        assert d.carry is False and w.api_calls == 0
+
+
+def test_a_failed_unit_with_another_base_just_reruns():
+    """It reruns anyway: the base only matters for a unit that is carried."""
+    bad = LEGS[0]
+    runs = [r for r in full_run() if r["name"] != bad] + [row(bad, "failure", base="9" * 40)]
+    d, _ = simple(["CHANGELOG.md"], runs)
+    assert d.carry is True and d.rerun == (bad,)
 
 
 # --- a chain of carries: induction, no walk back -----------------------------------------------------------
 
-def test_two_carries_in_a_row_stand_on_the_previous_carried_success():
-    """H0 ran everything. H1 carried it all and ran its changed test file. H2's before is H1: H1's carried successes are the proof."""
+def test_two_changelog_pushes_in_a_row_stand_on_the_previous_carried_success():
+    """H0 ran everything. H1 carried it (changelog) and ran the readers. H2 (changelog) stands on H1's carried successes."""
     h0, h1, h2 = "0" * 40, "1" * 40, "2" * 40
-    w = World({h1: full_run(changed_job="success")}, {(h1, h2): ["CHANGELOG.md", "tests/test_b.py"]})
-    d = carry.decide(event="pull_request", action="synchronize", base_ref="main", enabled=True, head=h2, before=h1,
-                     rows_for=w.rows_for, changed_between=w.changed_between, integration_affected=w.integration_affected)
-    assert d.carry is True and set(d.carried) >= set(LEGS)
+    w = World({h1: full_run(changed="success")}, {(h1, h2): ["CHANGELOG.md", "changelog/unreleased/x.md"]})
+    d = carry.decide(event="pull_request", action="synchronize", base_ref="main", base_sha=BASE, enabled=True, head=h2, before=h1,
+                     rows_for=w.rows_for, changed_between=w.changed_between, integration_affected=w.integration_affected,
+                     readers_for=lambda: list(READERS))
+    assert d.carry is True and set(d.carried) == set(CARRIED_ALL)
     assert {v["sha"] for v in d.proof.values()} == {h1}
-    assert d.changed_files == ("tests/test_b.py",), "only the files of the last push: H1's own ran, and passed, in H1's run"
+    assert d.changed_files == READERS
     assert w.api_calls == 1, "one read: the previous head, never an ancestor"
     assert h0 not in w.runs
 
 
-def test_a_leg_rerun_on_the_previous_carry_and_green_is_carried_again():
+def test_a_leg_that_failed_and_was_rerun_green_is_carried_on_the_rerun():
+    """The previous head holds two check runs of one leg: an older red and a newer green. The newer one is the proof, by id."""
     leg = carry.leg_name("3.12", 2)
-    w = World({B0: full_run(changed_job="success")}, {(B0, HEAD): ["CHANGELOG.md"]})
-    d = decide(w)
-    assert leg in d.carried and d.rerun == ()
+    older, newer = 5_000_001, 5_000_009
+    runs = [r for r in full_run() if r["name"] != leg] + [row(leg, "success", rid=newer), row(leg, "failure", rid=older)]
+    d, _ = simple(["CHANGELOG.md"], runs)
+    assert d.carry is True and leg in d.carried and d.rerun == ()
+    assert d.proof[leg]["id"] == newer and d.proof[leg]["sha"] == B0
 
 
 def test_a_chain_where_the_previous_carry_left_a_leg_red_reruns_it():
     bad = carry.leg_name("3.12", 6)
-    d, _ = simple(["CHANGELOG.md"], full_run(changed_job="success", **{bad: "failure"}))
+    d, _ = simple(["CHANGELOG.md"], full_run(changed="success", **{bad: "failure"}))
     assert d.rerun == (bad,) and bad not in d.carried
 
 
@@ -326,7 +461,7 @@ def test_an_api_failure_is_a_full_run():
     def boom(sha: str):
         raise OSError("HTTP 502")
     w = World({}, {(B0, HEAD): ["CHANGELOG.md"]})
-    d = carry.decide(event="pull_request", action="synchronize", base_ref="main", enabled=True, head=HEAD, before=B0,
+    d = carry.decide(event="pull_request", action="synchronize", base_ref="main", base_sha=BASE, enabled=True, head=HEAD, before=B0,
                      rows_for=boom, changed_between=w.changed_between, integration_affected=w.integration_affected)
     _full(d)
     assert "OSError" in d.reason
@@ -345,29 +480,31 @@ def test_an_empty_diff_is_a_full_run():
 def test_a_full_run_writes_the_neutral_outputs():
     out = carry.render_outputs(carry.Decision.full("because"))
     assert out["carry"] == "false"
-    assert json.loads(out["carry_units"]) == [] and json.loads(out["carry_proof"]) == {} and json.loads(out["carry_rerun"]) == []
+    assert json.loads(out["carry_units"]) == [] and json.loads(out["carry_proof"]) == {}
     assert out["test_changed_files"] == ""
+    assert "carry_rerun" not in out
 
 
 def test_a_carry_writes_what_each_unit_and_the_gate_read():
     leg1 = carry.leg_name("3.12", 1)
-    d, _ = simple(["tests/test_a.py"], full_run(**{leg1: "failure"}))
+    d, _ = simple(["CHANGELOG.md"], full_run(**{leg1: "failure"}))
     out = carry.render_outputs(d)
     assert out["carry"] == "true"
     units = json.loads(out["carry_units"])
     assert carry.leg_name("3.13", 6) in units and leg1 not in units
-    assert out["test_changed_files"] == "tests/test_a.py"
+    assert out["test_changed_files"] == " ".join(READERS)
     proof = json.loads(out["carry_proof"])
     assert proof[carry.leg_name("3.13", 6)]["conclusion"] == "success"
     assert all(set(v) >= {"sha", "conclusion", "id"} for v in proof.values())
     assert set(units) == set(proof)
+    assert set(out) == {"carry", "carry_reason", "carry_proof", "carry_units", "test_changed_files"}
     assert not any("\n" in v for v in out.values()), "a GITHUB_OUTPUT value must be one line"
 
 
 def test_the_cli_is_off_by_default(tmp_path: Path):
     out = tmp_path / "out"
     rc = carry.main(["--repo", str(tmp_path), "--event", "pull_request", "--action", "synchronize", "--base-ref", "main",
-                     "--head", HEAD, "--before", B0, "--output", str(out)])
+                     "--base-sha", BASE, "--head", HEAD, "--before", B0, "--output", str(out)])
     assert rc == 0
     assert "carry=false" in out.read_text().splitlines()
 
@@ -375,7 +512,8 @@ def test_the_cli_is_off_by_default(tmp_path: Path):
 def test_the_cli_writes_a_full_run_when_off_and_a_report(tmp_path: Path):
     out, summary = tmp_path / "out", tmp_path / "summary"
     rc = carry.main(["--repo", str(tmp_path), "--event", "pull_request", "--action", "synchronize", "--base-ref", "main",
-                     "--head", HEAD, "--before", B0, "--enabled", "false", "--output", str(out), "--summary", str(summary)])
+                     "--base-sha", BASE, "--head", HEAD, "--before", B0, "--enabled", "false", "--output", str(out),
+                     "--summary", str(summary)])
     assert rc == 0
     lines = dict(line.split("=", 1) for line in out.read_text().splitlines())
     assert lines["carry"] == "false" and lines["carry_units"] == "[]"
@@ -387,7 +525,7 @@ def test_the_cli_with_no_token_is_a_full_run_not_a_crash(tmp_path: Path, monkeyp
     monkeypatch.delenv("GITHUB_REPOSITORY", raising=False)
     out = tmp_path / "out"
     rc = carry.main(["--repo", str(tmp_path), "--event", "pull_request", "--action", "synchronize", "--base-ref", "main",
-                     "--head", HEAD, "--before", B0, "--enabled", "true", "--output", str(out)])
+                     "--base-sha", BASE, "--head", HEAD, "--before", B0, "--enabled", "true", "--output", str(out)])
     assert rc == 0
     assert "carry=false" in out.read_text().splitlines()
 
@@ -414,3 +552,55 @@ def test_git_helper_reads_the_range_and_refuses_an_unknown_sha(tmp_path: Path):
     assert changed(shas[0], shas[2]) == ["CHANGELOG.md", "tests/test_a.py"]
     assert changed(shas[0], "f" * 40) is None
     assert changed(carry.ZERO_SHA, shas[2]) is None
+
+
+# --- the executed floor of the changelog-readers run -------------------------------------------------------
+
+def _project(tmp_path: Path, files: dict[str, str]) -> Path:
+    (tmp_path / "pyproject.toml").write_text(
+        '[tool.pytest.ini_options]\naddopts = "-m \'not integration\'"\nmarkers = ["integration: x"]\n')
+    for rel, body in files.items():
+        p = tmp_path / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(body)
+    return tmp_path
+
+
+def test_the_floor_passes_a_file_whose_tests_pass(tmp_path: Path):
+    root = _project(tmp_path, {"tests/test_ok.py": "def test_a():\n    assert True\n"})
+    assert carry.run_changed(["tests/test_ok.py"], root) == 0
+
+
+def test_the_floor_fails_when_every_test_skips(tmp_path: Path):
+    body = "import pytest\n\n@pytest.mark.skip(reason='x')\ndef test_a():\n    pass\n"
+    root = _project(tmp_path, {"tests/test_skip.py": body})
+    assert carry.run_changed(["tests/test_skip.py"], root) == 1
+
+
+def test_the_floor_fails_a_file_that_collects_no_test(tmp_path: Path):
+    root = _project(tmp_path, {"tests/test_none.py": "x = 1\n"})
+    assert carry.run_changed(["tests/test_none.py"], root) == 1
+
+
+def test_a_red_test_fails_whatever_else_passes(tmp_path: Path):
+    root = _project(tmp_path, {"tests/test_ok.py": "def test_a():\n    assert True\n",
+                               "tests/test_bad.py": "def test_b():\n    assert False\n"})
+    assert carry.run_changed(["tests/test_ok.py", "tests/test_bad.py"], root) != 0
+
+
+def test_a_file_whose_tests_all_belong_to_another_marks_job_is_not_a_failure(tmp_path: Path):
+    body = "import pytest\n\n@pytest.mark.integration\ndef test_a():\n    assert True\n"
+    root = _project(tmp_path, {"tests/test_integ.py": body})
+    assert carry.run_changed(["tests/test_integ.py"], root) == 0
+
+
+def test_a_deleted_file_is_not_run_and_only_deleted_files_pass(tmp_path: Path):
+    root = _project(tmp_path, {"tests/test_ok.py": "def test_a():\n    assert True\n"})
+    assert carry.run_changed(["tests/test_gone.py"], root) == 0
+    assert carry.run_changed(["tests/test_gone.py", "tests/test_ok.py"], root) == 0
+
+
+def test_the_run_changed_subcommand_is_wired(tmp_path: Path):
+    root = _project(tmp_path, {"tests/test_ok.py": "def test_a():\n    assert True\n"})
+    assert carry.main(["run-changed", "--repo", str(root), "tests/test_ok.py"]) == 0
+    assert carry.main(["run-changed", "--repo", str(root), "tests/test_ok.py", "tests/test_missing.py"]) == 0
