@@ -123,6 +123,17 @@ def test_a_dispatched_claude_child_does_not_inherit_the_codex_host(monkeypatch, 
     assert "NX_MCP_HOST" not in _build_dispatch_env(ephemeral=ephemeral)
 
 
+def test_the_shared_child_env_helper_drops_only_the_codex_host() -> None:
+    """Every claude launch site goes through apply_harness_oauth_grant, so the strip lives there; another host label
+    (NX_MCP_HOST is open to any host) stays for the child."""
+    from nexus.claude_child_env import apply_harness_oauth_grant  # noqa: PLC0415
+
+    assert "NX_MCP_HOST" not in apply_harness_oauth_grant({"NX_MCP_HOST": "codex", "PATH": "/bin"})
+    assert "NX_MCP_HOST" not in apply_harness_oauth_grant({"NX_MCP_HOST": " Codex "})
+    assert apply_harness_oauth_grant({"NX_MCP_HOST": "claude-desktop"})["NX_MCP_HOST"] == "claude-desktop"
+    assert apply_harness_oauth_grant({"PATH": "/bin"}) == {"PATH": "/bin"}
+
+
 def _mcp_scripts() -> list[str]:
     scripts = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]["scripts"]
     return sorted(name for name in scripts if name.startswith("nx-mcp"))
