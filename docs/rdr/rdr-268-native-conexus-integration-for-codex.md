@@ -28,8 +28,8 @@ their work. The Codex package provides no native agent profiles or hooks
 A fresh or resumed Codex thread needs the current project instructions and
 threads-board entry for its work. The threads board is the shared record of
 what each session is doing and waiting for. Today the skills tell Codex how to
-find that context when invoked. The package has no event handler to load it or
-recover it after context compaction.
+find that context when invoked. The package had no event handler to load it or
+recover it after context compaction; Step 7 adds them.
 
 #### Gap 2: Specialist procedures do not start independent reviews
 
@@ -76,12 +76,13 @@ Current behavior: the Nexus marketplace preview for Codex lets Codex and
 Claude Code exchange messages, but a user still has to ask Codex to check its
 mail, restore project context, and follow the review workflow (Problem
 Statement; Gap 3). Ten specialist roles ship as skills that describe their
-work, and the Codex package provides no native agent profiles or hooks (the
-programs the host calls at specific points in a session).
+work, and the Codex package provides no native agent profiles. It registers hooks
+(the programs the host calls at specific points in a session) for session context,
+mail, compaction, review continuation and session end (Steps 4 and 7).
 
 Impact: a fresh or resumed thread needs the current project instructions and
-its threads-board entry, and the package has no event handler to load them
-(Gap 1). A specialist skill read in the main thread cannot satisfy the
+its threads-board entry, and the package had no event handler to load them
+(Gap 1; Step 7 adds them). A specialist skill read in the main thread cannot satisfy the
 requirement for separate reviews (Gap 2).
 
 Constraints: repository safeguards must still apply when work is delegated
@@ -93,7 +94,8 @@ generic read gives no owner-only guarantee (268-research-1).
 - The tested build is Codex 0.177.4, reported by the binary bundled with
   ChatGPT Desktop 26.1209.41427 (268-research-2). The same desktop-bundled
   binary ran the compaction and timeout fixture (268-research-4).
-- Local Codex requires trust for non-managed plugin hook definitions, and it
+- Local Codex requires trust for non-managed plugin hook definitions and skips an
+  untrusted or changed hook without a message (live, 0.177.4), and it
   loads custom agent profiles from project or user configuration
   (Investigation).
 - On the Nexus side, the existing local MCP server is reused through the
@@ -340,7 +342,12 @@ format in its own adapter.
 Register trusted `SessionStart` and compaction handlers to load or restore
 small amounts of project and threads-board context. Treat cleanup hooks as
 best effort and retain the engine's expiry and recovery paths. Scope work
-and cached state to the current thread and binding generation. A fork must
+and cached state to the current thread and binding generation. SessionStart
+loads the thread's threads-board entry from the identity the engine indexes under
+the thread's session id (one read, 1.5 s, failing open to a line that says it could
+not be loaded); project instructions are Codex's own `AGENTS.md` load, which a
+hook does not repeat. The compaction checkpoint is keyed by thread and generation
+and written under one 6 s deadline. A fork must
 resolve independently. `CODEX_THREAD_ID` is a shell-tool variable and is not in
 an MCP child's environment (the tested launcher saw it absent, 268-research-3).
 What Codex does send on every MCP `tools/call` is `_meta.threadId` (the calling
@@ -392,7 +399,8 @@ deadline set below the hook timeout, so the gateway retry does not sleep
 past the hook. That follows from `_refreshable_client.py` and was not run;
 a hung read is not shown to be bounded by it. The deadline value is Open
 Question 8. A hung engine still costs each prompt up to the hook
-timeout. A lapsed identity delivers nothing and, in the preview, says
+timeout, declared as 3 s (Codex timeouts are whole seconds; Sam's 2.5 s cannot
+be declared). A lapsed identity delivers nothing and, in the preview, says
 nothing (268-research-22). When the tool finds no usable token it should
 return a fixed notice that mail could not be checked, without a network
 call. The common notice across paths is Open Question 9. Under `nx-mcp-codex`
@@ -494,9 +502,11 @@ when a required review or validation is missing. Each hook response must
 pass through a Codex adapter that emits only fields in Codex's schema, and
 it must be tested against the real hook parser. Under Codex 0.177.4 the
 shared routing guards failed open: their deny carried a `reason` key Codex
-rejects, and the command ran (268-research-20). Until an adapter passes that
-test, the sandbox is the only enforcement of repository writes in read-only and workspace-write
-parents. A full-access parent has only the repository commands that a
+rejects, and the command ran (268-research-20). The Step 11 adapter passes that
+test against the real parser (a policy deny stops the command; a policy `ask`
+becomes a deny that says confirmation is needed, because Codex refuses `ask`), but
+the Codex package registers no repository-write guard yet, so the sandbox is the only
+enforcement of repository writes in read-only and workspace-write parents. A full-access parent has only the repository commands that a
 command actually invokes, and a plain `git push` bypasses
 `git-push-develop.sh`. No guard covers a plain file edit in the primary
 checkout. Server-side enforcement was not tested.
@@ -630,9 +640,9 @@ binding, so the native route needs no command hook and no exported credential
   (Approach).
 - A hung engine still costs each prompt up to the hook timeout (Session
   context and mail; Open Question 8).
-- Until an adapter passes its test, the sandbox is the only enforcement of
-  repository writes in read-only and workspace-write parents (Agents and
-  enforcement).
+- The adapter passes its test, but no repository-write guard is registered in the
+  Codex package yet, so the sandbox is the only enforcement of repository writes in
+  read-only and workspace-write parents (Agents and enforcement).
 - The skills and MCP package stays a supported mode where hooks are
   unavailable, under the conditions in Tool budget (Alternative 1).
 
@@ -787,12 +797,17 @@ common notice across the other failure paths depends on Open Question 9.
 #### Step 7: Session and continuation hooks
 
 Register the trusted `SessionStart` and compaction handlers, and the bounded
-continuation hook for a missing required review. Scope their state to the
-current thread and binding generation, and resolve a fork's identity on its
-own. Test each handler through the real hook parser, and check that context
-loads on a new, resumed and compacted thread. The fixture registered no
-`SessionStart` or compaction handler (`evidence/rdr-268/continuity.md:86`), so
-the `compact` source is unverified, and the identity a desktop thread supplies
+continuation hook for a missing required review. Built (nexus-c6t9v.2.11, .2.12):
+SessionStart adds the Codex guidance and the thread's threads-board entry and, after
+a compaction, restores the checkpoint PreCompact wrote (Codex lets PreCompact add
+no context); Stop continues a turn that edited files without both reviews, at most
+twice per thread and turn, when `NX_CODEX_REQUIRE_REVIEWS=1` (an environment
+switch for now); SessionEnd flushes flagged T1 rows to T2 within 1.5 s. Their state
+is scoped to the current thread and binding generation, and a fork resolves its
+identity on its own. Test each handler through the real hook parser, and check that context
+loads on a new, resumed and compacted thread. The `compact` source is verified
+live at 0.177.4 (SessionStart runs again on the first turn after a compaction with
+`source` `compact`; `tests/test_codex_hook_parser_live.py`), and the identity a desktop thread supplies
 is verified by source and a live run but not on a desktop thread (API
 Verification; Open Question 2).
 
@@ -993,7 +1008,8 @@ decisions.
 - What timeout does the prompt hook get, and does it need a breaker? The three
   seconds is the research fixture's configured hook timeout
   (`evidence/rdr-268/run.py:409`; `evidence/rdr-268/outage.md:32`), not a Codex
-  limit. A hung engine costs every prompt the full budget, and the design has no
+  limit. The package declares hook timeout 3 s (Codex timeouts are whole seconds;
+  Sam's 2.5 s cannot be declared). A hung engine costs every prompt the full budget, and the design has no
   breaker or backoff. A 502 injected at the HTTP transport outlived the hook by
   14 seconds because the spike set no deadline (268-research-21). The choices
   include a value taken from Step 2's measurement, the fixture's value, and a
@@ -1002,7 +1018,8 @@ decisions.
 - Which common notice, order and capability check apply to the paths that now
   deliver nothing silently: an untrusted or modified hook, a missing route, a
   lapsed lease, a timeout, a never-ready server and a dropped role (Failure
-  Modes)? The options are one "mail could not be checked" notice for all of
+  Modes)? An untrusted or modified hook is reported by `nx doctor` and the Codex
+  `setup_status`; Codex shows no in-thread notice for it. The options are one "mail could not be checked" notice for all of
   them, trying the engine before a notice, and a capability probe before the
   first read. RDR-253 has a precedent for the probe: `/version` carries
   `identity_self_seat_supported: true` on an engine that admits the data
@@ -1030,7 +1047,9 @@ decisions.
   mailbox. This is the MVV (Steps 3, 4 and 13).
 - **Scenario**: Session and continuation hooks. **Verify**: The context loads on
   a new, resumed and compacted thread, the state is scoped to the thread and
-  generation, and each handler passes the real hook parser (Step 7).
+  generation, a hung engine costs a start at most 1.5 s, and each handler passes the
+  real hook parser; the install gate loads the hooks in a real Codex and compares
+  the doctor's trust answer with Codex's (Step 7).
 - **Scenario**: Each generated role loads. **Verify**: Every generated profile
   loads, with no Claude-only key that makes Codex drop it (Step 9).
 - **Scenario**: Two independent reviewers on one revision. **Verify**: Both are
@@ -1121,14 +1140,14 @@ reviewer verdicts. Status: open.
 | `UserPromptSubmit` MCP hook declared in the portable manifest | Codex 0.177.4 | Spike (268-research-2, 268-research-6) |
 | Argument-free `mailbox_peek` tool on the Nexus MCP server | Nexus MCP server | Spike (268-research-9). Not in the source yet. In the Codex profile it joins the plugin-counted specs (8,000 bytes each, 64,000 shared) unless the user-level block is installed, and needs a `readOnlyHint` entry in `CODEX_ANNOTATIONS` (`codex_profile.py`) or Codex prompts for it |
 | Dedicated owner-only engine read | Nexus engine (disposable build) | Spike (268-research-7, 268-research-8) |
-| `SessionStart`, including source `compact` | Codex 0.177.4 hooks | Unverified. The fixture registered no `SessionStart` handler (`evidence/rdr-268/continuity.md:86`). The `compact` source value is (inferred, not read). Step 7 |
+| `SessionStart`, including source `compact` | Codex 0.177.4 hooks | Verified live at 0.177.4: `SessionStart` runs on the first turn after a compaction with `source` `compact` (`tests/test_codex_hook_parser_live.py`). Step 7 |
 | `_meta.threadId` on an MCP `tools/call` (the calling thread) | Codex 0.177.4 | Verified by source and the live Codex run of round 5 (`mcp_tool_call.rs:1544-1546,1725-1740`). Not run on a desktop thread. `CODEX_THREAD_ID` is not in an MCP child's environment (268-research-3). Open Question 2 |
 | `_meta.sessionId` on a `tools/call` (the root thread's id, shared by every descendant) | Codex 0.177.4 | Verified by source at rust-v0.177.4 and the live Codex run of round 5 (`session.rs:729,1107`) |
 | `_meta.sessionId` on a hook-initiated call | Codex 0.177.4 | Absent, by source (`hook_mcp_executor.rs:41-44`); only `threadId` is sent |
 | `sessionId` of a thread that Codex starts as a new root (a user-level fork) | Codex 0.177.4 | Unverified |
-| Continuation hook for a missing required review | Codex 0.177.4 hooks | Unverified. No research record. Step 7 |
+| Continuation hook for a missing required review | Codex 0.177.4 hooks | Verified live at 0.177.4: a Stop `decision: block` with a reason continues the same turn, and `stop_hook_active` is true on the next Stop (`tests/hooks/test_codex_stop_review.py`). Step 7 |
 | `disabled_tools` in a role file | Codex 0.177.4 | Spike (268-research-19): ignored in the role file; effective in the profile or thread configuration |
-| Hook response with a `reason` key | Codex 0.177.4 | Spike (268-research-20): rejected by Codex |
+| Hook response with a `reason` key | Codex 0.177.4 | Spike (268-research-20): rejected by Codex. The adapter drops it; the live parser tests run the adapted and the raw response |
 | Custom agent profiles from project configuration | Codex 0.177.4 | Spike (268-research-11) |
 
 ### Scope Verification
@@ -1155,7 +1174,8 @@ release order is Open Question 9.
 - **Incremental adoption**: The skills and MCP package remain usable with hooks
   disabled, under the conditions in Tool budget (Step 18; Alternative 1).
 - **Secret/credential lifecycle**: The prompt path exports no credential and
-  runs no command hook (Session context and mail). The engine checks a tenant
+  runs no command hook; the other hooks run `nx-hook` commands that mint a data
+  token the way `nx` does (Session context and mail). The engine checks a tenant
   credential and a data credential, and tokens expire (268-research-17,
   268-research-22). Lapse recovery is open (Open Questions). Generation, storage
   and rotation are not addressed in the draft.
@@ -1203,3 +1223,4 @@ New Dependencies.
 | 2026-12-13 | Restructured into the RDR template for the gate; no change in findings or decisions. |
 | 2026-12-14 | Gate round 2 — PASSED (0 Critical, 6 Significant, 0 ship-blocker(s)); blob `c8ba36e6f9a1`; critique `nexus_rdr/268-gate-critique-2026-12-14-r2`. |
 | 2026-12-15 | Amended to match reviewed code (status stays accepted): the server starts through the `nx-mcp-codex` console script and the launcher is gone; thread identity comes from `_meta.threadId` and `_meta.sessionId`; the lease is resumable and recovers at the next tool call; T1 is scoped per thread tree with a flag drain (JDR-001 amendment 2026-12-15); the sender-label condition on the receiver (nexus-didxm); dispatch through skills; the tool budget. Source: nexus-hxa24 fix rounds 1 to 6 and their reviews. |
+| 2026-12-15 | Amended to match the reviewed hooks code (status stays accepted): Codex hooks registered in the package manifest; SessionStart loads the board entry within 1.5 s and the checkpoint is keyed by thread and generation; hook timeout 3 s because Codex timeouts are whole seconds; the adapter passes the real parser and turns `ask` into a deny; the trust check recomputes Codex's hashes and never starts `codex app-server`; the `compact` source and the Stop continuation are verified live. Source: nexus-c6t9v.2.4, .2.5, .2.11, .2.12 and their review. |

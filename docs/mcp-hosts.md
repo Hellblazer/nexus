@@ -104,6 +104,42 @@ dispatch, channel notifications and Tool Spill remain Claude-specific.
 Run `codex plugin marketplace upgrade nexus-plugins` to update the Git
 marketplace and installed copies. Start a new session after an upgrade.
 
+#### Hooks, and trusting them
+
+The conexus plugin registers five Codex hooks. Each fails open: a hook that
+errors, times out or is skipped leaves the thread running without it.
+
+| Hook | What it does | Timeout |
+|---|---|---|
+| SessionStart | Adds the Codex guidance and a few session notes. On a resumed, cleared, forked or compacted thread it also loads the thread's threads-board entry from the engine (one read, 1.5 s, a line saying so when the engine does not answer). After a compaction it restores the checkpoint PreCompact wrote. A new thread has no identity yet and makes no engine read. | 10 s |
+| UserPromptSubmit | Calls the `mailbox_peek` tool of the `nexus` server and adds a notice naming the sender and message reference when mail waits. It never carries a body. | 3 s |
+| PreCompact | Writes a working-state checkpoint (branch, changed files, recent commits, beads in progress) for the thread and its binding generation, under one 6 s deadline. Codex lets PreCompact add no context, so SessionStart restores it. | 10 s |
+| Stop | With `NX_CODEX_REQUIRE_REVIEWS=1`, continues a turn that edited files and has not dispatched both a `code_review_expert_` and a `substantive_critic_` agent, at most twice per thread and turn. Off by default. | 10 s |
+| SessionEnd | Flushes the flagged T1 scratch rows of the thread's tree to T2 within 1.5 s. Best effort: the engine's own expiry still applies. | 3 s |
+
+Codex timeouts are whole seconds, so the 2.5 s the mail check would like is declared as 3 s. Project instructions are not
+loaded by a hook: Codex reads `AGENTS.md` itself.
+
+Codex runs a plugin hook only after you trust it, and it skips an untrusted
+hook without a message. A fresh install has every hook untrusted. Open `/hooks`
+in Codex and trust the conexus hooks once. Codex distrusts them again when a hook's
+declaration changes or any file of the plugin changes, which includes every plugin
+upgrade, so trust them again after one. `nx doctor` (a `codex` row) and the Codex
+`setup_status` report hooks that are untrusted or changed since trusted; they
+recompute that from `config.toml` in `$CODEX_HOME` (default `~/.codex`) and the
+installed plugin, run only `codex --version`, and never trust a hook or start
+`codex app-server`. A trust approval the check cannot judge (one an older Codex wrote) is reported as such, with a pointer
+to `/hooks`.
+
+The hooks are `nx-hook` commands, which Codex runs through your login shell with the
+`PATH` Codex was started with. A desktop app started from an icon may not have
+`~/.local/bin` on that `PATH`; if `nx-hook` is not found, the hooks do nothing, and `nx doctor` does not see that.
+Check with `command -v nx-hook` in a login shell.
+
+`NX_CODEX_REQUIRE_REVIEWS` is read from the environment Codex runs in; there is no
+project setting for it yet. The Stop check looks for the two dispatches, not for a
+verdict, and does not see edits made through a shell command.
+
 #### Servers in your own Codex config (`nx codex install-servers`)
 
 `nx codex install-servers` writes `[mcp_servers.nexus]` and
