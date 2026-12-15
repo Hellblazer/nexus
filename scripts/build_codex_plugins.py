@@ -354,8 +354,8 @@ def _verify_ref(root: Path, ref: str, names: list[str]) -> None:
         return subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True)
 
     if git("rev-parse", "-q", "--verify", f"{ref}^{{commit}}").returncode != 0:
-        print(f"note: ref {ref} was not found in this clone, so the check that it holds the Codex packages was skipped "
-              f"(expected before the release is cut; fetch the tags to run it)", file=sys.stderr)
+        sys.stderr.write(f"note: ref {ref} was not found in this clone, so the check that it holds the Codex packages was "
+                         f"skipped (expected before the release is cut; fetch the tags to run it)\n")
         return
     missing = [f"codex/{name}/plugin.json" for name in names
                if git("cat-file", "-e", f"{ref}:codex/{name}/plugin.json").returncode != 0]
