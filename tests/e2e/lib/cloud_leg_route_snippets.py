@@ -21,22 +21,28 @@ print(store.ack(claimed[1], "@identity@"))
 """
 
 MAILBOX_PEEK = r"""
-import httpx
+import os
+from pathlib import Path
 from nexus.db.t2.http_tuple_store import HttpTupleStore
+from nexus.identity import token_contract
+from nexus.identity.token_file import read_token_file
 # RDR-268 Step 3 (nexus-c6t9v.1.8): the owner-only read of the caller's own mailbox, with the identity token the leg's
-# seat holds. The owner sees its own references (and never a body); a body that names a mailbox, the only way a caller
-# could aim the read at another identity, is refused 400 (the route reads the token's own mailbox and takes only `since`).
+# seat holds. The probe sends X-Nexus-Identity-Token itself, so it runs on a tree whose client does not send it on this
+# route yet. The owner sees its own references (never a body); a body that names a mailbox, the only way a caller could
+# aim the read at another identity, is refused 400 (the route reads the token's own mailbox and takes only `since`).
 store = HttpTupleStore()
 store.out("mailbox/@identity@", {"to": "@identity@"}, {"from": "@identity@", "kind": "cloudleg"}, "@label@ peek probe",
           nonce="@label@-peek")
-got = store._post("/mailbox_peek", {}, mutates=False)
-refs = got["messages"]
-assert refs and all(set(r) == {"id", "created_at", "from", "sender_session"} for r in refs), got
-try:
-    store._post("/mailbox_peek", {"subspace": "mailbox/i1"}, mutates=False)
-    raise SystemExit("a subspace in the body was accepted")
-except httpx.HTTPStatusError as exc:
-    assert exc.response.status_code == 400, exc.response.status_code
+record = read_token_file(Path(os.environ["NX_IDENTITY_TOKEN"]))
+assert record is not None and record.token, "the leg's seat holds no identity token"
+headers = {**store._auth_headers(), **token_contract.headers(record.token)}
+url = store._base_url + "/v1/tuples/mailbox_peek"
+read = store._client.request("POST", url, headers=headers, json={})
+assert read.status_code == 200, (read.status_code, read.text[:200])
+refs = read.json()["messages"]
+assert refs and all(set(r) == {"id", "created_at", "from", "sender_session"} for r in refs), refs
+aimed = store._client.request("POST", url, headers=headers, json={"subspace": "mailbox/i1"})
+assert aimed.status_code == 400, aimed.status_code
 print("peek", len(refs), "own references; subspace in the body refused 400")
 """
 
