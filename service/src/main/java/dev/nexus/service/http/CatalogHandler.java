@@ -607,8 +607,8 @@ public final class CatalogHandler implements HttpHandler {
             // An embedder (CceEmbedder or VoyageEmbedder) gave up on a non-2xx upstream status. The rule is
             // UpstreamStatusException#mappedHttpStatus: 422 when Voyage refused this request's content (the
             // 400 "Input cannot contain empty strings" was the case seen), 502 for any other 4xx (an
-            // operator-side failure), and a 5xx stays the opaque 500. Neither 4xx answer is in the client's
-            // gateway retry codes that would resend an identical failing body.
+            // operator-side failure), and a 5xx stays the opaque 500. The 422 is outside the client's gateway
+            // retry codes, so an identical failing body is not resent; the 502 is retried like the auth arm's.
             int mapped = e.mappedHttpStatus();
             if (mapped != 0) {
                 log.warn("event=catalog_upstream_rejected op={} tenant={} upstream_status={} answered={} error={}",
