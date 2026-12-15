@@ -12,8 +12,10 @@ bounded below that and the hook never prints.
 """
 from __future__ import annotations
 
+import os
 import time
 import uuid
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -106,9 +108,32 @@ def test_the_default_deadline_fits_inside_codexs_cap() -> None:
 # --- the real engine ---------------------------------------------------------------------------------------------------------
 
 
+#: The tests of this file that need an engine and skip when the run provisions none (``NX_TEST_T2_SUBSTRATE=none``). A run that
+#: expects an engine (``NX_T2_SUBSTRATE_EXPECTED``) fails instead of skipping, and the count is checked below, so a second
+#: engine-backed test cannot join the skips unannounced.
+ENGINE_SKIP_BUDGET = 1
+
+
+def _engine_gate() -> None:
+    if os.environ.get("NX_TEST_T2_SUBSTRATE") == "none":
+        if os.environ.get("NX_T2_SUBSTRATE_EXPECTED"):
+            pytest.fail("NX_T2_SUBSTRATE_EXPECTED is set but this run provisions no engine (NX_TEST_T2_SUBSTRATE=none)")
+        pytest.skip("this run provisions no engine (NX_TEST_T2_SUBSTRATE=none); the flush needs one")
+
+
+def test_the_engine_backed_tests_are_the_declared_skips() -> None:
+    import ast  # noqa: PLC0415 -- one test's tool
+
+    tree = ast.parse(Path(__file__).read_text(encoding="utf-8"))
+    marked = [n.name for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)
+              and any("t2_tenant" in ast.unparse(d) for d in n.decorator_list)]
+    assert len(marked) == ENGINE_SKIP_BUDGET, marked
+
+
 @pytest.mark.t2_tenant
 def test_flagged_rows_of_the_thread_session_reach_t2_through_the_default_path() -> None:
     """No injection: the hook mints its own token for the derived session, lists the flagged rows and writes them."""
+    _engine_gate()
     thread = f"019b7c2e-{uuid.uuid4().hex[:4]}-7c11-8d3e-{uuid.uuid4().hex[:12]}"
     title = f"codex-end-{uuid.uuid4().hex[:8]}"
     seeded = _build_scratch(thread_session_id(thread))
