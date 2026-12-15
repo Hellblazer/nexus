@@ -1,0 +1,3 @@
+### Fixed
+
+- **The red-canary remedy now rebuilds an index at m 16, ef_construction 200, which the planner keeps using on a partial index.** At 32/200 the planner skipped the rebuilt index on a leaf the collection shares with others (measured at 24% and 7.8% of a 455,000 and 374,000 row leaf, 1024 dimensions), so the engine rolled it back and held the index red for good; two production code indexes were held this way. A hold recorded for a rebuild at another pair than the remedy would now try is stale and the index is retried once at the new pair, so those holds lift on the next reindex pass without a hand rebuild. An index left at an older remedy pair by a rollback that did not land still has its rollback retried (pci-held-red).
