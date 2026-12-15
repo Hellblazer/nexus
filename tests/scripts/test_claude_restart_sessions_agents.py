@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import importlib.machinery
 import importlib.util
-import os
 import sys
 from pathlib import Path
 
@@ -55,12 +54,12 @@ def crs(tmp_path, monkeypatch):
         exe = bin_dir / name
         exe.write_text(body.format(python=sys.executable, calls=str(calls), agents=str(agents)), encoding="utf-8")
         exe.chmod(0o755)
-    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setenv("NX_RESTART_NX", str(bin_dir / "nx"))   # the script's own nx resolution, pinned to the fake
     monkeypatch.setattr(module, "CLAUDE", str(bin_dir / "claude"))
     monkeypatch.setattr(module, "nexus_plugins", lambda: ("conexus", "sn"))
     monkeypatch.setattr(module, "LOG", tmp_path / "restart.log")
     monkeypatch.setattr(module, "GENERATED_AGENTS_DIR", agents)
-    module.test_paths = {"agents": agents, "calls": calls, "log": tmp_path / "restart.log"}
+    module.test_paths = {"agents": agents, "calls": calls, "log": tmp_path / "restart.log", "bin": bin_dir}
     return module
 
 
@@ -97,7 +96,35 @@ def test_an_agent_never_installed_stays_absent(crs):
 
 def test_an_nx_that_cannot_run_is_logged_and_the_roll_goes_on(crs, monkeypatch):
     (crs.test_paths["agents"] / "worktree-developer.md").write_text("old")
-    monkeypatch.setenv("PATH", "/nonexistent")
-    monkeypatch.setattr(crs, "CLAUDE", sys.executable)   # the plugin commands still run; nx is not on PATH
+    monkeypatch.setenv("NX_RESTART_NX", str(crs.test_paths["bin"] / "no-such-nx"))
     crs.update_plugins()
     assert "agent worktree-developer: could not refresh" in crs.test_paths["log"].read_text()
+
+
+def test_a_failed_regeneration_is_logged_and_leaves_the_file(crs):
+    """The plugins are missing or broken: `--check` and the install both exit 1 and the real install writes nothing."""
+    agent = crs.test_paths["agents"] / "worktree-developer.md"
+    agent.write_text("old")
+    fake = crs.test_paths["bin"] / "nx"
+    fake.write_text(f"#!{sys.executable}\nimport sys\nprint('Error: conexus is not installed')\nsys.exit(1)\n")
+    crs.update_plugins()
+    assert agent.read_text() == "old"
+    assert "agent worktree-developer: refresh failed, exit 1" in crs.test_paths["log"].read_text()
+
+
+def test_a_hung_nx_times_out_and_the_roll_goes_on(crs, monkeypatch):
+    (crs.test_paths["agents"] / "worktree-developer.md").write_text("old")
+    fake = crs.test_paths["bin"] / "nx"
+    fake.write_text(f"#!{sys.executable}\nimport time\ntime.sleep(30)\n")
+    monkeypatch.setattr(crs, "AGENT_REFRESH_TIMEOUT_S", 0.5)
+    crs.update_plugins()
+    assert "agent worktree-developer: could not refresh" in crs.test_paths["log"].read_text()
+
+
+def test_the_script_refreshes_every_agent_the_cli_can_generate(crs):
+    """The script cannot import nexus, so its agent list is a copy: it must name exactly the agents
+    `nx agents install` accepts, or a new generated agent goes stale after every rollout."""
+    from nexus.commands.agents_cmd import install_cmd
+
+    name_param = next(p for p in install_cmd.params if p.name == "name")
+    assert set(crs.GENERATED_AGENTS) == set(name_param.type.choices)

@@ -4225,10 +4225,12 @@ than silently under-reporting.
 
 A WARN (orphaned rows, or non-dimensional legacy rows) never flips the exit
 code on its own — only the FAIL-class conditions above do that. But the
-verdict line now names any WARN emitted in the same run (`All checks
-passed, with N warning(s).`) instead of printing an unqualified `All checks
-passed.` next to a WARN two lines above, which read as the block
-contradicting itself (nexus-eg5tw).
+verdict line names any WARN emitted in the same run (`Plan library: passed,
+with N warning(s).`) instead of an unqualified pass next to a WARN two lines
+above, which read as the block contradicting itself (nexus-eg5tw). It names
+the plan library because the default sweep prints this block among its
+supplementary checks, where a bare "All checks passed" read as the verdict of
+a sweep that had exited 1.
 
 `--check-t3-legacy-metadata` / `--strict-legacy-metadata` (nexus-1714) were
 DELETED at nexus-lgdel.l2: the check surveyed local Chroma T3 collections

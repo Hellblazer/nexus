@@ -227,8 +227,11 @@ def _upgrade_steps(
             "Update the plugins", "fetches the plugin marketplace",
             lambda: _converge_plugins(dry_run=dry_run),
         ))
-        # Generated agents are composed FROM the installed plugins.
-        steps.append(("Refresh the generated agents", None, lambda: _refresh_generated_agents(dry_run=dry_run)))
+    # Generated agents are composed FROM the installed plugins, so they run after the plugin step. --auto runs it too:
+    # it is a local compare and a write of a file the user opted into, no network, and a plugin Claude Code updated by
+    # itself (CLI already current, so no lockstep upgrade) left the agent one release behind until an interactive
+    # upgrade (8.8.0 shakedown).
+    steps.append(("Refresh the generated agents", None, lambda: _refresh_generated_agents(dry_run=dry_run)))
     # nexus-cnzei.8: the user-level beads PRIME.md when beads is detected. A file under the user's home is a person's
     # step: the detached plain `nx upgrade` the lockstep hook starts on a version drift (NX_UPGRADE_UNATTENDED) never
     # writes it; `nx init` and an interactive `nx upgrade` still do (nexus-sby49.4, S2-9, D3).

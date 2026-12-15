@@ -52,7 +52,9 @@ foreground, and restarts nothing unless every step holds:
      session's MCP server holds, 2026-11-19); `nx --version` must say X.Y.Z;
   3. plugins: marketplace and plugin update; installed_plugins.json must show
      conexus, sn and every other installed @nexus-plugins plugin (the opt-in
-     conexus-tool-spill) at X.Y.Z.
+     conexus-tool-spill) at X.Y.Z. Each update also regenerates the generated
+     agents the box has (~/.claude/agents/worktree-developer.md), which are
+     composed from those plugins; an agent never installed stays absent.
 Then every session restarts, so all of them come back on the same version.
 
 With --fresh each session first writes a continuation handoff to a path this
@@ -256,6 +258,8 @@ INSTALLED = Path.home() / ".claude" / "plugins" / "installed_plugins.json"
 #: The opt-in agents ``nx agents install`` composes from the installed plugins, refreshed after each plugin update.
 GENERATED_AGENTS = ("worktree-developer",)
 GENERATED_AGENTS_DIR = Path.home() / ".claude" / "agents"
+#: Seconds each ``nx agents install`` call of the refresh may take before the roll goes on without it.
+AGENT_REFRESH_TIMEOUT_S = 120
 #: Where Claude Code keeps each added marketplace's catalogue (<name>/.claude-plugin/marketplace.json);
 #: KNOWN_MARKETPLACES' installLocation names it instead for one added from a local directory.
 MARKETPLACES = Path.home() / ".claude" / "plugins" / "marketplaces"
@@ -747,12 +751,14 @@ def refresh_generated_agents() -> None:
         if not (GENERATED_AGENTS_DIR / f"{name}.md").is_file():
             continue
         try:
-            check = subprocess.run(["nx", "agents", "install", name, "--check"], capture_output=True, text=True,
-                                   timeout=120)
+            nx = _nx_binary()
+            check = subprocess.run([nx, "agents", "install", name, "--check"], capture_output=True, text=True,
+                                   timeout=AGENT_REFRESH_TIMEOUT_S)
             if check.returncode == 0:
                 log(f"agent {name}: current")
                 continue
-            r = subprocess.run(["nx", "agents", "install", name], capture_output=True, text=True, timeout=120)
+            r = subprocess.run([nx, "agents", "install", name], capture_output=True, text=True,
+                               timeout=AGENT_REFRESH_TIMEOUT_S)
         except (OSError, subprocess.TimeoutExpired) as exc:
             log(f"agent {name}: could not refresh ({exc}); run nx agents install {name}")
             continue

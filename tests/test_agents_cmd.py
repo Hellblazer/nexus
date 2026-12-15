@@ -231,3 +231,23 @@ class TestInstallHelp:
         assert "allow mcp__serena-wt__*" not in text
         assert "Name the mcp__serena-wt__ tools the agent needs individually" in text
         assert "jet_brains_debug" in text
+
+
+def test_the_session_start_auto_upgrade_regenerates_a_lagging_agent(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """8.8.0 shakedown: a plugin Claude Code updated by itself (the CLI already current, so no lockstep upgrade) left
+    the agent composed from the previous release, because only an interactive `nx upgrade` refreshed it. The
+    session-start `nx upgrade --auto` now runs the refresh step too."""
+    from functools import partial
+
+    from nexus.commands import upgrade as up
+
+    dest = tmp_path / "agents" / "worktree-developer.md"
+    dest.parent.mkdir()
+    dest.write_text("composed from the previous release's plugins\n", encoding="utf-8")
+    monkeypatch.setattr(agents_cmd, "refresh_worktree_developer",
+                        partial(refresh_worktree_developer, dest=dest, sn_dir=SN_DIR, conexus_dir=CONEXUS_DIR))
+    steps = up._upgrade_steps(dry_run=False, auto_mode=True, skip_t3=True, assume_yes=True, no_beads_prime=False)
+    refresh = [run for name, _detail, run in steps if name == "Refresh the generated agents"]
+    assert len(refresh) == 1, [name for name, _d, _r in steps]
+    refresh[0]()
+    assert dest.read_text(encoding="utf-8") == compose_worktree_developer(sn_dir=SN_DIR, conexus_dir=CONEXUS_DIR)
