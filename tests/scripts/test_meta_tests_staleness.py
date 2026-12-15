@@ -15,6 +15,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
+from tests._module_seam import setattr_in
 
 import meta_tests as mt
 
@@ -39,7 +40,7 @@ def _make_repo(tmp_path: Path, n: int = 3) -> Path:
     return r
 
 
-def _write_manifest(repo: Path, *, built_at: datetime | None, built_from: str = "abc1234", skip: int = 0,
+def _write_manifest(repo: Path, *, built_at: datetime | str | int | None, built_from: str = "abc1234", skip: int = 0,
                     incomplete: bool = False) -> None:
     """A manifest that records every meta-test's current hash, less the first ``skip`` tests."""
     tests = {}
@@ -49,9 +50,9 @@ def _write_manifest(repo: Path, *, built_at: datetime | None, built_from: str = 
         tests[test] = {"sha256": mt.surface_hash(repo, test), "opened": ["pyproject.toml"], "statted": [],
                        "listed": [], "prefixes": [], "opaque": [],
                        **({"incomplete": "a skip, so part of it never ran"} if incomplete else {})}
-    manifest: dict = {"built_from": built_from, "tests": tests}
+    manifest: dict = {"built_from": built_from, "trace_version": mt.trace_version(repo), "tests": tests}
     if built_at is not None:
-        manifest["built_at"] = built_at.isoformat()
+        manifest["built_at"] = built_at.isoformat() if isinstance(built_at, datetime) else built_at
     mt.write_manifest(repo / mt.MANIFEST, manifest)
 
 
@@ -97,16 +98,53 @@ def test_run_all_count_alarms_on_its_own_when_the_manifest_is_young(tmp_path: Pa
     assert s.over_run_all and not s.over_age and s.alarm
 
 
-def test_tests_that_run_whatever_the_diff_by_design_are_reported_but_are_not_staleness(tmp_path: Path) -> None:
-    """A fresh manifest still has tests an incomplete trace or an opaque subprocess sends to run-all;
-    a rebuild cannot clear them, so they must not raise the alarm."""
+def test_tests_that_run_whatever_the_diff_by_design_count_toward_the_alarm_and_are_named_apart(tmp_path: Path) -> None:
+    """The alarm is the total that fall to run-all, as the bead says; the line splits stale from by-design so a
+    reader sees whether a rebuild would help."""
     repo = _make_repo(tmp_path, n=mt.STALE_RUN_ALL_LINE + 1)
     _write_manifest(repo, built_at=NOW - timedelta(days=1), incomplete=True)
     s = mt.staleness(repo, now=NOW)
     assert s.run_all == mt.STALE_RUN_ALL_LINE + 1
     assert s.stale == 0
-    assert not s.alarm
+    assert s.over_run_all and not s.over_age and s.alarm
     assert "0 stale or missing from the manifest, 31 by design" in s.line()
+    assert "ALARM (31 tests fall to run-all)" in s.line()
+
+
+def test_by_design_run_all_at_the_line_raises_no_alarm(tmp_path: Path) -> None:
+    repo = _make_repo(tmp_path, n=mt.STALE_RUN_ALL_LINE)
+    _write_manifest(repo, built_at=NOW - timedelta(days=1), incomplete=True)
+    assert not mt.staleness(repo, now=NOW).alarm
+
+
+def test_a_manifest_traced_by_another_recipe_counts_every_test_as_stale(repo: Path) -> None:
+    _write_manifest(repo, built_at=NOW - timedelta(days=1))
+    manifest = mt.load_manifest(repo / mt.MANIFEST)
+    manifest["trace_version"] = "0" * 64
+    s = mt.staleness(repo, manifest=manifest, now=NOW)
+    assert s.run_all == s.stale == 3
+    assert "trace recipe" in next(iter(s.run_all_tests.values()))
+
+
+@pytest.mark.parametrize("stamp", [(NOW + timedelta(days=30)).isoformat(), (NOW + timedelta(days=2)).isoformat()])
+def test_a_built_at_from_the_future_dates_nothing_and_alarms_as_unknown(repo: Path, stamp: str) -> None:
+    _write_manifest(repo, built_at=stamp)
+    s = mt.staleness(repo, now=NOW)
+    assert s.age_days is None and s.over_age
+    assert "age unknown" in s.line()
+
+
+def test_a_built_at_a_few_hours_ahead_of_the_clock_is_a_fresh_manifest(repo: Path) -> None:
+    _write_manifest(repo, built_at=NOW + timedelta(hours=3))
+    s = mt.staleness(repo, now=NOW)
+    assert s.age_days == 0.0 and not s.alarm
+
+
+@pytest.mark.parametrize("stamp", [12345, ["2026-12-01"], {"at": 1}, "yesterday", True])
+def test_a_built_at_that_is_not_a_time_is_undatable_and_never_raises(repo: Path, stamp: object) -> None:
+    _write_manifest(repo, built_at=stamp)  # type: ignore[arg-type]
+    s = mt.staleness(repo, now=NOW)
+    assert s.age_days is None and s.over_age
 
 
 def test_alarm_lines_are_above_not_at(tmp_path: Path) -> None:
@@ -154,7 +192,7 @@ def test_the_staleness_command_reports_and_exits_zero_even_when_alarmed(
 ) -> None:
     _write_manifest(repo, built_at=NOW - timedelta(days=40))
     (repo / "tests" / "test_m1.py").write_text(LINT + "# edited\n")
-    assert mt.main(["staleness", "--repo", str(repo)]) == 0
+    assert mt.main(["staleness", "--repo", str(repo), "--now", NOW.isoformat()]) == 0
     out = capsys.readouterr().out
     assert "ALARM" in out and "owner release" in out and "report mode" in out
     assert "1 of 3 meta-tests fall to run-all" in out
@@ -163,10 +201,11 @@ def test_the_staleness_command_reports_and_exits_zero_even_when_alarmed(
 def test_the_staleness_command_json_carries_the_fields_a_runner_reads(
     repo: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    _write_manifest(repo, built_at=datetime.now(timezone.utc) - timedelta(days=1))
-    assert mt.main(["staleness", "--repo", str(repo), "--json"]) == 0
+    _write_manifest(repo, built_at=NOW - timedelta(days=1))
+    assert mt.main(["staleness", "--repo", str(repo), "--json", "--now", NOW.isoformat()]) == 0
     data = json.loads(capsys.readouterr().out)
     assert data["run_all"] == 0 and data["alarm"] is False and data["known"] == 3
+    assert data["age_days"] == pytest.approx(1.0)
     assert data["alarm_lines"] == {"run_all": mt.STALE_RUN_ALL_LINE, "age_days": mt.STALE_AGE_DAYS_LINE}
 
 
@@ -179,14 +218,62 @@ def test_select_prints_the_staleness_line(
     assert "meta-surfaces staleness" in capsys.readouterr().out
 
 
+def test_select_computes_the_selection_once_and_the_report_reuses_it(
+    repo: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _write_manifest(repo, built_at=NOW - timedelta(days=1))
+    calls: list[int] = []
+    real = mt.select
+
+    def counting(*a, **k):  # noqa: ANN002, ANN003
+        calls.append(1)
+        return real(*a, **k)
+
+    monkeypatch.setattr(mt, "select", counting)
+    monkeypatch.setattr("sys.stdin", io.StringIO(""))
+    assert mt.main(["select", "--repo", str(repo), "--names-from-stdin"]) == 0
+    assert calls == [1]
+    assert "meta-surfaces staleness" in capsys.readouterr().out
+
+
+def test_run_computes_the_selection_once_and_prints_the_line(
+    repo: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _write_manifest(repo, built_at=NOW - timedelta(days=1))
+    calls: list[int] = []
+    real = mt.select
+
+    def counting(*a, **k):  # noqa: ANN002, ANN003
+        calls.append(1)
+        return real(*a, **k)
+
+    monkeypatch.setattr(mt, "select", counting)
+    assert mt.main(["run", "--repo", str(repo), "--base", "main"]) == 0
+    assert calls == [1]
+    assert "meta-surfaces staleness" in capsys.readouterr().out
+
+
 def test_build_stamps_the_time_it_ran() -> None:
     stamp = mt.built_at_now()
     assert datetime.fromisoformat(stamp).tzinfo is not None
 
 
-def test_the_tracing_run_keeps_report_mode_class_a_tests_in_so_their_surface_is_recorded() -> None:
+def test_the_tracing_run_keeps_report_mode_class_a_tests_in_so_their_surface_is_recorded(
+    repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Without it, a file whose repo scan is class_a is traced with the scan deselected, shows as a complete
     trace with a tiny surface, and a diff that reaches what it scans never selects it."""
     assert "not class_a" in mt.META_RUN
-    assert "class_a" not in mt.TRACE_RUN
-    assert "(lint or census)" in mt.TRACE_RUN and "not integration and not slow" in mt.TRACE_RUN
+    seen: list[list[str]] = []
+
+    def fake_run(argv, **kwargs):  # noqa: ANN001, ANN003
+        seen.append(list(argv))
+        return subprocess.CompletedProcess(argv, 0, stdout="1 passed in 0.01s\n", stderr="")
+
+    setattr_in(monkeypatch, mt, "subprocess.run", fake_run)
+    mt._trace_one(repo, "tests/test_scan.py", tmp_path / "out", [])
+    assert len(seen) == 1
+    argv = " ".join(seen[0])
+    assert "class_a" not in argv
+    assert "(lint or census)" in argv and "not integration and not slow" in argv
+    assert "tests._surface_trace" in argv and seen[0][-1] == "tests/test_scan.py"

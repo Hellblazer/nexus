@@ -69,7 +69,7 @@ def _manifest(repo: Path, **surfaces: dict) -> dict:
         test = f"tests/{name}.py"
         tests[test] = {"sha256": mt.surface_hash(repo, test), "opened": [], "statted": [], "listed": [],
                        "prefixes": [], "opaque": [], **entry}
-    return {"tests": tests}
+    return {"trace_version": mt.trace_version(repo), "tests": tests}
 
 
 def test_discovery_finds_lint_and_census_files_and_no_plain_test(repo: Path) -> None:
@@ -273,6 +273,42 @@ def test_a_changed_conftest_or_imported_tests_helper_makes_the_surface_stale(rep
     _write(repo, {"tests/_helper.py": "ROOT = 'docs'\n"})
     (repo / "tests/conftest.py").write_text(CONFTEST + "# edited\n")
     assert "changed since the manifest" in mt.select(repo, ["src/nexus/pkg/a.py"], "base", manifest).always["tests/test_scan.py"]
+
+
+def test_a_manifest_traced_by_another_recipe_is_stale_for_every_entry(repo: Path) -> None:
+    """The tracing command, its environment and tests/_surface_trace.py decide what a trace records; none of them
+    is in a test file's hash, so the manifest carries a version of them and a mismatch moves every entry."""
+    manifest = _manifest(repo, test_scan={"opened": ["docs/a.md"]}, test_census={"opened": ["docs/a.md"]})
+    assert "tests/test_scan.py" not in mt.select(repo, ["src/nexus/pkg/a.py"], "base", manifest).always
+    for moved in ({**manifest, "trace_version": "0" * 64}, {k: v for k, v in manifest.items() if k != "trace_version"}):
+        sel = mt.select(repo, ["src/nexus/pkg/a.py"], "base", moved)
+        assert set(sel.always) >= {"tests/test_scan.py", "tests/test_census.py"}
+        assert sel.stale >= {"tests/test_scan.py", "tests/test_census.py"}
+        assert "trace recipe" in sel.always["tests/test_scan.py"]
+
+
+def test_the_trace_version_moves_with_the_tracer_the_command_and_the_environment(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    base = mt.trace_version(repo)
+    _write(repo, {"tests/_surface_trace.py": "# tracer\n"})
+    with_tracer = mt.trace_version(repo)
+    assert with_tracer != base
+    _write(repo, {"tests/_surface_trace.py": "# tracer, edited\n"})
+    assert mt.trace_version(repo) != with_tracer
+    before_command = mt.trace_version(repo)
+    monkeypatch.setattr(mt, "TRACE_RUN", mt.TRACE_RUN + " -x")
+    edited = mt.trace_version(repo)
+    assert edited != before_command
+    monkeypatch.setattr(mt, "ENV", {**mt.ENV, "X": "1"})
+    assert mt.trace_version(repo) != edited
+
+
+def test_opaque_reasons_carry_no_host_path(repo: Path) -> None:
+    real = os.path.realpath(repo)
+    text = f"{real}/.venv/bin/python {real}/scripts/x.py /dev/shm/nexus-tmp-1002/r57/p/pytest-0/t/bin/ -o /tmp/pytest-of-u/a"
+    assert mt.scrub_opaque(repo, text) == "<repo>/.venv/bin/python <repo>/scripts/x.py <tmp> -o <tmp>"
+    assert mt.scrub_opaque(repo, "bash -c true") == "bash -c true"
 
 
 @pytest.fixture

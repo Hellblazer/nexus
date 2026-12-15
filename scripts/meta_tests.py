@@ -53,7 +53,7 @@ import tempfile
 import time
 import warnings
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 #: Gzipped: a binary file, so the repo-wide text censuses it records (route names, retired
@@ -90,12 +90,26 @@ NOT_COVERED = (
 #: Manifest staleness (nexus-zzbtl.3), a report-mode check owned by release. The incident it answers: the manifest
 #: went unbuilt from 2026-11-18 for four weeks and selection degraded to run-all for 267 tests, so a push ran far
 #: more meta-tests than its diff reached and nobody saw why. It never fails a run. Alarm lines (RDR-258 rule (h)):
-#: more than this many tests falling to run-all because the manifest is stale or lacks them, or a manifest older
-#: than this many days. Only Sam's alarm
+#: more than this many tests falling to run-all (for any reason; the line splits stale from by-design), or a
+#: manifest older than this many days. Only Sam's alarm
 #: lines move; promotion out of report mode is a later owner decision.
 STALE_RUN_ALL_LINE = 30
 STALE_AGE_DAYS_LINE = 14
 STALENESS_OWNER = "release"
+#: A ``built_at`` this many days ahead of the clock is not a build time.
+FUTURE_SKEW_DAYS = 1
+
+
+def trace_version(repo: Path) -> str:
+    """A hash of everything that decides what a trace records: the tracing command, its environment and the
+    tracer module. ``build`` stamps it into the manifest; a manifest whose stamp differs was traced by another
+    recipe, so every entry is stale (a recipe change moves surfaces without moving any test file's hash)."""
+    h = hashlib.sha256()
+    h.update(TRACE_RUN.encode() + b"\0")
+    h.update(json.dumps(ENV, sort_keys=True).encode() + b"\0")
+    tracer = repo / "tests/_surface_trace.py"
+    h.update(sha256(tracer).encode() if tracer.is_file() else b"absent")
+    return h.hexdigest()
 
 
 def git(repo: Path, *args: str) -> str:
@@ -382,10 +396,16 @@ def select(repo: Path, changed: list[str], base: str, manifest: dict | None = No
     known = python_meta_tests(repo)
     sel = Selection(known=known, java_known=java_meta_tests(repo), changed=changed)
     existing = tree or (base_tree(repo, base) if changed else BaseTree(dirs={""}, files=set()))
+    recipe_moved = bool(surfaces) and manifest.get("trace_version") != trace_version(repo)
 
     for test in known:
         entry = surfaces.get(test)
         path = repo / test
+        if entry is not None and recipe_moved:
+            sel.always[test] = ("the trace recipe (tracing command, environment or tests/_surface_trace.py) changed"
+                                " since the manifest was built: surfaces may have moved")
+            sel.stale.add(test)
+            continue
         if entry is None:
             sel.always[test] = "not in the manifest (new since the build): surface unknown"
             sel.stale.add(test)
@@ -526,7 +546,7 @@ class Staleness:
             return f"{head}{body}; {lines}; ok"
         why = []
         if self.over_run_all:
-            why.append(f"{self.stale} tests stale or missing from the manifest")
+            why.append(f"{self.run_all} tests fall to run-all")
         if self.over_age:
             why.append("age unknown" if self.age_days is None else f"{self.age_days:.1f} days old")
         return (f"{head}{body}; {lines}; ALARM ({', '.join(why)}): rebuild with"
@@ -567,24 +587,30 @@ def _built_at(repo: Path, manifest: dict) -> datetime | None:
             raw = ""
     try:
         when = datetime.fromisoformat(raw or "")
-    except ValueError:
+    except (ValueError, TypeError):
         return None
     return when if when.tzinfo else when.replace(tzinfo=timezone.utc)
 
 
-def staleness(repo: Path, manifest: dict | None = None, now: datetime | None = None) -> Staleness:
-    """Manifest age and the tests that fall to run-all, against the alarm lines. The run-all alarm counts
-    the tests the manifest's age caused (stale hash or absent); a test that runs whatever the diff by design
-    (an incomplete trace, a subprocess the trace cannot see) is reported but is not staleness. Public so the
+def staleness(repo: Path, manifest: dict | None = None, now: datetime | None = None,
+              sel: Selection | None = None) -> Staleness:
+    """Manifest age and the tests that fall to run-all, against the alarm lines. The run-all alarm counts every
+    test selection runs whatever the diff; the report splits those the manifest's age caused (stale hash, absent,
+    or another trace recipe) from those that run by design (an incomplete trace, a subprocess the trace cannot
+    see). ``sel`` is a Selection the caller already computed over this manifest (an empty diff reaches no
+    test, so ``sel.always`` is what runs whatever the diff regardless); without it one is computed. Public so the
     stage-0 runner (nexus-zzbtl.1) prints it. ``now`` is injectable; the age is None for a missing
     manifest or one that cannot be dated, which counts as over the age line."""
     if manifest is None:
         mpath = repo / MANIFEST
         manifest = load_manifest(mpath) if mpath.is_file() else {}
     now = now or datetime.now(timezone.utc)
-    # An empty diff reaches no test, so what remains in ``always`` is every test that runs whatever the diff.
-    sel = select(repo, [], "", manifest)
+    if sel is None:
+        # An empty diff reaches no test, so what remains in ``always`` is every test that runs whatever the diff.
+        sel = select(repo, [], "", manifest)
     built_at = _built_at(repo, manifest) if manifest else None
+    if built_at is not None and built_at > now + timedelta(days=FUTURE_SKEW_DAYS):
+        built_at = None  # a stamp from the future (a skewed clock, a wrong value) dates nothing
     age = max((now - built_at).total_seconds() / 86400, 0.0) if built_at else None
     return Staleness(
         built_from=manifest.get("built_from"),
@@ -593,13 +619,13 @@ def staleness(repo: Path, manifest: dict | None = None, now: datetime | None = N
         known=len(sel.known),
         run_all_tests=dict(sel.always),
         stale_tests=frozenset(sel.stale),
-        over_run_all=len(sel.stale) > STALE_RUN_ALL_LINE,
+        over_run_all=len(sel.always) > STALE_RUN_ALL_LINE,
         over_age=age is None or age > STALE_AGE_DAYS_LINE,
     )
 
 
 def cmd_staleness(args: argparse.Namespace) -> int:
-    s = staleness(Path(args.repo).resolve())
+    s = staleness(Path(args.repo).resolve(), now=datetime.fromisoformat(args.now) if args.now else None)
     if args.json:
         json.dump(s.as_json(), sys.stdout, indent=1, sort_keys=True)
         print()
@@ -630,7 +656,7 @@ def cmd_select(args: argparse.Namespace) -> int:
     else:
         report(sel)
         print(f"selection took {time.monotonic() - t0:.1f}s")
-        print(staleness(repo).line())
+        print(staleness(repo, sel=sel).line())
         cmd = java_command(sel)
         if cmd:
             print(cmd)
@@ -647,7 +673,7 @@ def cmd_run(args: argparse.Namespace) -> int:
     picked = sorted(set(sel.selected) | set(sel.always))
     files = [f for f in picked if (repo / f).is_file()]
     print(f"selection took {t_select:.1f}s")
-    print(staleness(repo).line())
+    print(staleness(repo, sel=sel).line())
     rc = 0
     runs = []
     if files:
@@ -744,6 +770,7 @@ def cmd_build(args: argparse.Namespace) -> int:
     for test in files:
         reads, why = results[test]
         entry = {"sha256": surface_hash(repo, test), **compact(reads)}
+        entry["opaque"] = sorted({scrub_opaque(repo, o) for o in entry["opaque"]})
         if why:
             entry["incomplete"] = why
         tests[test] = entry
@@ -751,6 +778,7 @@ def cmd_build(args: argparse.Namespace) -> int:
         "about": "Generated by scripts/meta_tests.py build; do not edit. What each meta-test read, per file.",
         "built_from": git(repo, "rev-parse", "HEAD").strip(),
         "built_at": built_at_now(),
+        "trace_version": trace_version(repo),
         "tests": tests,
     }
     write_manifest(repo / MANIFEST, manifest)
@@ -760,6 +788,17 @@ def cmd_build(args: argparse.Namespace) -> int:
     for test in incomplete:
         print(f"  {test}: {tests[test]['incomplete']}")
     return 0
+
+
+_TMP_PATH = re.compile(r"/(?:dev/shm|tmp|private/var|var/folders)/[^\s'\"]*")
+
+
+def scrub_opaque(repo: Path, text: str) -> str:
+    """A reason string without the host it was recorded on: the repo root becomes ``<repo>`` and a
+    temporary path ``<tmp>``, so a rebuild on another host or copy does not rewrite the manifest."""
+    for root in sorted({str(repo), os.path.realpath(repo)}, key=len, reverse=True):
+        text = text.replace(root, "<repo>")
+    return _TMP_PATH.sub("<tmp>", text)
 
 
 def compact(kinds: dict) -> dict[str, list[str]]:
@@ -807,6 +846,7 @@ def main(argv: list[str] | None = None) -> int:
     st = sub.add_parser("staleness", help="manifest age and the run-all count against the alarm lines (report mode)")
     st.add_argument("--repo", default=".")
     st.add_argument("--json", action="store_true")
+    st.add_argument("--now", help="the clock as an aware ISO-8601 time (a replay or a test); default: now")
     args = parser.parse_args(argv)
     return {"select": cmd_select, "run": cmd_run, "build": cmd_build, "staleness": cmd_staleness}[args.cmd](args)
 

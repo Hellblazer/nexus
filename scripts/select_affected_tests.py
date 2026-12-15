@@ -1127,7 +1127,7 @@ def _meta(repo: Path, changed: list[str], base: str | None, sel: Selection, incl
         cmd = mt.java_command(ms)
         sel.notes.append(f"{len(ms.java)} Java meta-test(s) selected (engine source walkers): {cmd}")
     sel.notes.append(
-        f"{len(ms.always)} lint/census test(s) run whatever the diff (the meta_tests manifest is stale for them) and "
+        f"{len(ms.always)} lint/census test(s) run whatever the diff (a stale or missing manifest entry, an incomplete trace, or a subprocess the trace cannot see) and "
         f"carry marks pytest's default -m deselects: run `scripts/meta_tests.py run --base {base}` beside the list"
     )
 
