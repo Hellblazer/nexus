@@ -81,8 +81,10 @@ def _string(value: str) -> str:
     return json.dumps(value, ensure_ascii=False)
 
 
-def render_block(entries: list[dict[str, Any]]) -> str:
-    """The marked block for *entries* (name, command, args, optional tool_timeout_sec and env), ending in a newline."""
+def render_block(entries: list[dict[str, Any]], subtables: dict[str, list[list[str]]] | None = None) -> str:
+    """The marked block for *entries* (name, command, args, optional tool_timeout_sec and env), ending in a newline. A
+    server's *subtables* (its name -> the lines of each table under it, as :func:`_server_subtables` returns them) follow
+    its own table."""
     lines = [BEGIN, f"{MANAGED_MARK} {', '.join(e['name'] for e in entries)}"]
     for entry in entries:
         lines += ["", f"[mcp_servers.{_key(entry['name'])}]", f"command = {_string(entry['command'])}",
@@ -91,6 +93,8 @@ def render_block(entries: list[dict[str, Any]]) -> str:
             lines.append(f"tool_timeout_sec = {int(entry['tool_timeout_sec'])}")
         if entry.get("env"):
             lines.append("env = { " + ", ".join(f"{_key(k)} = {_string(v)}" for k, v in entry["env"].items()) + " }")
+        for table in (subtables or {}).get(entry["name"], []):
+            lines += ["", *table]
     return "\n".join([*lines, "", END]) + "\n"
 
 
@@ -124,11 +128,10 @@ def _header_path(line: str) -> tuple[str, ...] | None:
     return tuple(path)
 
 
-def _foreign_tables(inside: list[str], managed: frozenset[str]) -> list[tuple[tuple[str, ...], list[str]]]:
-    """The tables of the block's lines that are not the installer's: Codex edits ``config.toml`` with ``toml_edit``, which
-    adds a new table (a project's trust, a server of the user's) just above the trailing END comment, inside the block. Each
-    is returned as its key path and its own lines, with the comment lines directly above its header; the installer's own tables
-    (those of the *managed* servers) go.
+def _tables(inside: list[str]) -> list[tuple[tuple[str, ...], list[str]]]:
+    """Each table of the block's lines as its key path and its own lines, with the comment lines directly above its header.
+    Codex edits ``config.toml`` with ``toml_edit``, which adds a new table (a project's trust, a server of the user's, a
+    setting of one of our servers) just above the trailing END comment, inside the block.
     A line before the first header that is not a comment is a key of no table of ours: the block cannot be told from a
     hand edit, so it is refused."""
     heads = [i for i, line in enumerate(inside) if _header_path(line.rstrip("\r\n")) is not None]
@@ -141,16 +144,36 @@ def _foreign_tables(inside: list[str], managed: frozenset[str]) -> list[tuple[tu
         while i > 0 and inside[i - 1].lstrip().startswith("#"):
             i -= 1
         starts.append(i)
-    foreign = []
+    tables = []
     for n, head in enumerate(heads):
         path = _header_path(inside[head].rstrip("\r\n")) or ()
-        if len(path) >= 2 and path[0] == "mcp_servers" and path[1] in managed:
-            continue
         body = inside[starts[n]:(starts[n + 1] if n + 1 < len(starts) else len(inside))]
         while body and not body[-1].strip():
             body = body[:-1]
-        foreign.append((path, body))
-    return foreign
+        tables.append((path, body))
+    return tables
+
+
+def _under(path: tuple[str, ...], managed: frozenset[str]) -> bool:
+    """Whether *path* is the table of a managed server or one below it."""
+    return len(path) >= 2 and path[0] == "mcp_servers" and path[1] in managed
+
+
+def _foreign_tables(inside: list[str], managed: frozenset[str]) -> list[tuple[tuple[str, ...], list[str]]]:
+    """The tables of the block that are not the installer's, which are kept and moved after the block. The installer owns
+    the table of each *managed* server (exactly ``mcp_servers.<name>``) and nothing below it: a table Codex or the user
+    adds under one of them is the user's (:func:`_server_subtables`)."""
+    return [(path, body) for path, body in _tables(inside) if not _under(path, managed)]
+
+
+def _server_subtables(inside: list[str], managed: frozenset[str]) -> dict[str, list[list[str]]]:
+    """The tables below a managed server's own (``mcp_servers.<name>.tools.x``), by server name. They are the user's and stay
+    with their server, inside the block, for as long as the server is written."""
+    found: dict[str, list[list[str]]] = {}
+    for path, body in _tables(inside):
+        if len(path) > 2 and _under(path, managed):
+            found.setdefault(path[1], []).append(body)
+    return found
 
 
 def _looks_written_by_us(name: str, table: dict[str, Any]) -> bool:
@@ -164,6 +187,9 @@ def _looks_written_by_us(name: str, table: dict[str, Any]) -> bool:
                 and set(table) <= {"command", "args", "env", "tool_timeout_sec"})
     return (command in ("uvx", "uv") and isinstance(args, list) and "serena" in args and "--from" in args
             and set(table) <= {"command", "args"})
+
+
+_OWN_KEYS = frozenset({"command", "args", "env", "tool_timeout_sec"})
 
 
 def _managed(inside: list[str]) -> frozenset[str]:
@@ -195,10 +221,11 @@ def _holds(actual: Any, expected: Any) -> bool:
     return actual == expected
 
 
-def _check_foreign_kept(inside: list[str], managed: frozenset[str], updated: str) -> None:
+def _check_foreign_kept(inside: list[str], managed: frozenset[str], updated: str, kept: frozenset[str] = frozenset()) -> None:
     """Refuse a rewrite that changed what is in the block and is not the installer's. The tables are told apart by their
     header lines, and a line that looks like a header inside a multi-line string or array is not one; so the tables the
-    block held, parsed as TOML, must all be in the file about to be written, or nothing is written."""
+    block held, parsed as TOML, must all be in the file about to be written, or nothing is written. The tables under a
+    managed server are held to the same, for each server in *kept*."""
     try:
         held = tomllib.loads("\n".join(inside))
         written = tomllib.loads(updated)
@@ -206,6 +233,11 @@ def _check_foreign_kept(inside: list[str], managed: frozenset[str], updated: str
         raise CodexConfigError(f"the Nexus block in config.toml could not be rewritten safely ({exc}); nothing was changed. Move "
                                f"what is not ours out of the block by hand, then run the command again") from exc
     servers = {k: v for k, v in held.get("mcp_servers", {}).items() if k not in managed}
+    for name in kept & managed:  # what is under a server we write: its own keys are regenerated, the tables below stay
+        below = {k: v for k, v in held.get("mcp_servers", {}).get(name, {}).items()
+                 if isinstance(v, (dict, list)) and k not in _OWN_KEYS}
+        if below:
+            servers[name] = below
     expected = {k: v for k, v in held.items() if k != "mcp_servers"} | ({"mcp_servers": servers} if servers else {})
     if not _holds(written, expected):
         raise CodexConfigError(
@@ -338,6 +370,7 @@ def sync_servers(home: Path | None = None, *, which: Which | None = None, dry_ru
     inside = lines[span[0] + 1:span[1]] if span else []
     managed = _managed(inside)
     foreign = _foreign_tables(inside, managed) if span else []
+    subtables = _server_subtables(inside, managed) if span else {}
     outside = "\n".join(lines[:span[0]] + lines[span[1] + 1:] + [line for _path, table in foreign for line in ["", *table]]) if span else text
     try:
         settings = tomllib.loads(outside)
@@ -356,10 +389,14 @@ def sync_servers(home: Path | None = None, *, which: Which | None = None, dry_ru
                   if e["name"] in yours]
         entries = [e for e in entries if e["name"] not in yours]
         names = tuple(e["name"] for e in entries)
-        block = render_block(entries) if entries else None
+        kept_below = {n: tables for n, tables in subtables.items() if n in names}
+        block = (render_block(entries, kept_below) if kept_below else render_block(entries)) if entries else None
+    kept = frozenset(n for n in subtables if n in names)
+    notes += [f"{len(tables)} table(s) under [mcp_servers.{_key(n)}] were removed with the server they configure"
+              for n, tables in subtables.items() if n not in kept]
     updated = _splice(text, block, foreign)
     if span:
-        _check_foreign_kept(inside, managed, updated)
+        _check_foreign_kept(inside, managed, updated, kept)
     if updated == text:
         return SyncResult("unchanged", config, None, names, notes)
     if dry_run:

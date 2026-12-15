@@ -405,6 +405,34 @@ def test_a_table_codex_added_inside_the_block_survives_remove(tmp_path: Path) ->
     assert servers.BEGIN not in (home / "config.toml").read_text(encoding="utf-8")
 
 
+TOOL_APPROVAL = '[mcp_servers.nexus.tools.nx_answer]\napproval_mode = "approve"\n'
+
+
+def test_a_table_under_a_managed_server_survives_sync_and_refresh_and_stays_with_its_server(tmp_path: Path) -> None:
+    home = make_home(tmp_path, 'model = "gpt-5"\n')
+    sync(home)
+    _codex_inserts(home, TOOL_APPROVAL)
+    result = sync(home)
+    assert parsed(home)["mcp_servers"]["nexus"]["tools"] == {"nx_answer": {"approval_mode": "approve"}}, result.notes
+    assert parsed(home)["mcp_servers"]["nexus"]["command"] == "/opt/nx/bin/nx-mcp-codex"
+    block = _block_text(home)
+    assert block.index("[mcp_servers.nexus]") < block.index("[mcp_servers.nexus.tools.nx_answer]") < block.index('[mcp_servers."nexus-catalog"]')
+    _stale(home)
+    assert servers.refresh_servers(home, which=which)
+    assert parsed(home)["mcp_servers"]["nexus"]["tools"]["nx_answer"] == {"approval_mode": "approve"}
+    assert sync(home).status == "unchanged"
+
+
+def test_remove_takes_the_tables_under_a_managed_server_with_it_and_says_so(tmp_path: Path) -> None:
+    """A table left under a server that is gone would name a server with no command, which Codex does not load."""
+    home = make_home(tmp_path)
+    sync(home)
+    _codex_inserts(home, TOOL_APPROVAL + "\n" + EXAMPLE)
+    result = sync(home, remove=True)
+    assert parsed(home)["mcp_servers"] == {"example": {"command": "/usr/bin/example", "args": ["--flag"]}}
+    assert any("nexus" in n and "removed with the server" in n for n in result.notes), result.notes
+
+
 def test_dry_run_names_the_tables_it_would_move_and_changes_nothing(tmp_path: Path) -> None:
     home = make_home(tmp_path)
     sync(home)
