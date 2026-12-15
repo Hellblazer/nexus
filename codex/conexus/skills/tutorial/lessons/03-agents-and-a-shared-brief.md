@@ -17,7 +17,7 @@ After the yes:
    no T2, no T3, no files. Return the id that put gave you.
    ```
 
-3. Start the agent: call `spawn_agent` with `fork_turns` set to `"none"` (the default forks your whole conversation and ends independence), a `message` that carries the full brief, then `wait_agent` for the result; the prompt is:
+3. Start the agent: call `spawn_agent` with `fork_turns` set to `"none"` (the default forks your whole conversation and ends independence), a `message` that carries the full brief, then call `wait_agent`: it sleeps until a message arrives or its timeout passes and returns no content, because the child's final answer comes to you as a message (if it woke without one, call it again); the prompt is:
 
    ```text
    ## Relay: general-purpose

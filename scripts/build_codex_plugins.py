@@ -79,15 +79,23 @@ def _roles(root: Path) -> dict[str, tuple[str, str]]:
     return roles
 
 
+_WAIT = ("then call `wait_agent`: it sleeps until a message arrives or its timeout passes and returns no content, "
+         "because the child's final answer comes to you as a message (if it woke without one, call it again)")
+
+
 def _spawn(role: str | None, roles: dict[str, tuple[str, str]]) -> str:
     """The Codex form of dispatching a role: independent child, role skill, brief, restrictions, wait."""
     base = 'call `spawn_agent` with `fork_turns` set to `"none"` (the default forks your whole conversation and ends independence)'
     if role not in roles:
-        return base + ", a `message` that carries the full brief, then `wait_agent` for the result"
+        return base + f", a `message` that carries the full brief, {_WAIT}"
     plugin, restrict = roles[role]
-    return (base + f", a `task_name` of `{role}` and a `message` that begins `${plugin}:{role}` (so the child reads that "
-            f"role skill), carries the full brief and states the role's tool restrictions as text (the child has all "
-            f"your tools; {restrict}), then `wait_agent` for the result")
+    name = role.replace("-", "_")
+    return (base + f", a unique `task_name` (lowercase letters, digits and underscores only; a finished child keeps its name, "
+            f"so each dispatch needs its own) that begins `{name}_` and ends with a word naming this dispatch, such as "
+            f"`{name}_round2`, and a `message` that tells the child to open and follow the `{plugin}:{role}` role skill "
+            f"(Codex reads no `$skill` mention in a spawn message, so name the skill and have the child read its SKILL.md "
+            f"from its skill list), carries the full brief and states the role's tool restrictions as text (the child has "
+            f"all your tools; {restrict}), {_WAIT}")
 
 
 def _by_role(template: str):
@@ -201,7 +209,7 @@ RULES: list[tuple[str, str, object]] = [
     ("harness-background",
      r"The harness may run the agent in the background even so: then the tool result only says the agent started, and the "
      r"reply comes later as a message from the agent\. Wait for that message and do nothing else meanwhile\.",
-     "`wait_agent` returns its reply; do nothing else meanwhile."),
+     "Call `wait_agent` to sleep until that message arrives (it returns no content) and do nothing else meanwhile."),
     ("section-resume",
      r"(?s)^## Resuming a Worktree Agent After a `/clear`\n.*?(?=^## )",
      "## Resuming a Worktree Agent\n\nAfter the session is cleared or restarted, prefer a fresh child over resuming the old one: "

@@ -25,7 +25,7 @@ def test_role_dispatch_becomes_an_independent_spawn_with_the_role_skill_and_rest
     out = builder.translate(text, ROLES)
     assert "Agent tool" not in out and "subagent_type" not in out
     assert "`spawn_agent`" in out and '`fork_turns` set to `"none"`' in out
-    assert "begins `$conexus:developer`" in out and "`wait_agent`" in out
+    assert "tells the child to open and follow the `conexus:developer` role skill" in out and "`wait_agent`" in out
     assert ROLES["developer"][1] in out
     assert out.endswith("carries the following relay. Go.")
 
@@ -34,7 +34,7 @@ def test_a_prose_edit_role_names_its_own_plugin_and_read_only_restriction() -> N
     text = ("4. Dispatch the `line-editor` agent with the Agent tool (`subagent_type` `conexus-prose-edit:line-editor`, "
             "`run_in_background` false). The prompt is the text after `DISPATCH=`.")
     out = builder.translate(text, ROLES)
-    assert "`$conexus-prose-edit:line-editor`" in out and ROLES["line-editor"][1] in out
+    assert "`conexus-prose-edit:line-editor` role skill" in out and ROLES["line-editor"][1] in out
     assert "The `message` is that role line, then the text after" in out
 
 
@@ -53,7 +53,7 @@ def _skill_text(plugin: str, skill: str) -> str:
 ])
 def test_command_skills_dispatch_their_role_through_spawn_agent(skill: str, role: str) -> None:
     text = _skill_text("conexus", skill)
-    assert f"begins `$conexus:{role}`" in text
+    assert f"open and follow the `conexus:{role}` role skill" in text
     assert '`fork_turns` set to `"none"`' in text and "`wait_agent`" in text
 
 
@@ -71,3 +71,43 @@ def test_no_rendered_file_names_the_claude_agent_tool() -> None:
             scanned += 1
             assert not re.search(r"\bAgent tool\b|subagent_type", text), path
     assert scanned > 100
+
+
+TASK_NAME = re.compile(r"[a-z0-9_]+")
+EXAMPLE = re.compile(r"naming this dispatch, such as `([^`]+)`")
+
+
+@pytest.mark.parametrize("role", ["code-review-expert", "architect-planner", "developer", "line-editor"])
+def test_the_task_name_a_dispatch_suggests_is_one_codex_accepts_and_is_not_the_role_alone(role: str) -> None:
+    """Codex takes a task_name of lowercase letters, digits and underscores (protocol/src/agent_path.rs) and
+    refuses a name an earlier child still holds, so the text asks for a per-dispatch suffix."""
+    roles = {role: ("conexus", "no tool restrictions")}
+    out = builder.translate(f"Dispatch the **{role}** agent (Agent tool, `subagent_type: conexus:{role}`) with the following relay. Go.", roles)
+    example = EXAMPLE.search(out)
+    assert example, out
+    assert TASK_NAME.fullmatch(example[1]), example[1]
+    assert example[1] != role.replace("-", "_"), "the bare role name collides on the second dispatch"
+
+
+def test_every_rendered_task_name_example_is_valid() -> None:
+    found = 0
+    for path in TREE.rglob("SKILL.md"):
+        for example in EXAMPLE.findall(path.read_text(encoding="utf-8")):
+            found += 1
+            assert TASK_NAME.fullmatch(example), (path, example)
+    assert found >= 11
+
+
+def test_no_rendered_text_says_wait_agent_returns_the_reply() -> None:
+    """wait_agent wakes on a message, user input or its timeout and returns no content (multi_agents_v2/wait.rs)."""
+    scanned = 0
+    for path in list(TREE.rglob("*.md")) + [ROOT / "scripts" / "codex" / "guidance.md"]:
+        text = path.read_text(encoding="utf-8")
+        scanned += 1
+        assert not re.search(r"wait_agent`? (for the result|returns its reply)", text), path
+    assert scanned > 100
+
+
+def test_the_child_is_told_to_open_the_role_skill_because_spawn_does_not_inject_it() -> None:
+    text = _skill_text("conexus", "review-code")
+    assert "role skill" in text and "reads no `$skill` mention" in text

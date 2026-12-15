@@ -17,9 +17,15 @@ connected servers. Treat references to commands and agent roles as sibling skill
 name a skill as `$plugin:skill` (for example `$conexus:rdr-gate`). Only delegate
 when authorized, and dispatch like this: call `spawn_agent` with `fork_turns`
 set to `"none"` (the default forks your whole conversation, so the child would
-not be independent), a `task_name`, and a `message` that begins with the role
-skill (`$conexus:<role>`), carries the full brief and states the role's tool
-restrictions as text (the child has all your tools), then call `wait_agent`.
+not be independent), a unique `task_name` (lowercase letters, digits and
+underscores only, for example `code_review_expert_round2`; a finished child
+keeps its name), and a `message` that tells the child to open and follow the
+role skill (Codex reads no `$skill` mention in a spawn message, so name the
+skill and have the child read its SKILL.md from its skill list), carries the
+full brief and states the role's tool restrictions as text (the child has all
+your tools). Then call `wait_agent`: it sleeps until a message arrives or its
+timeout passes and returns no content; the child's final answer comes to you
+as a message.
 At most four children run at once. Preserve independent review requirements
 and report missing capabilities. Claude permissions, Claude model names,
 hook events, channels and automatic session cleanup do not apply here.
