@@ -74,6 +74,8 @@ from nexus.daemon.service_registry import (
 #: not exercise this behavior).
 from nexus.daemon.service_registry import pid_alive as _pid_alive
 from nexus.engine_version import REQUIRED_ENGINE_VERSION, parse_engine_version
+from nexus.upgrade_finish_heartbeat import FinishHeartbeat as _FinishHeartbeat
+from nexus.upgrade_finish_heartbeat import announce_finish_pass as _announce_finish_pass
 from nexus.util.nx_argv import nx_argv
 
 if TYPE_CHECKING:
@@ -329,6 +331,7 @@ class UpgradeInvocation:
     walks_ladder: bool  # this command runs every pending data rung next (a rung may still defer)
     cycles_service: bool  # the stale storage service is cycled by this command
     auto: bool = False  # the unattended `--auto` run: the finish pass must not detect() a rung (nexus-75w5d)
+    client_steps: bool = False  # `--client-steps`: the finish pass reports and restarts nothing, detects no rung
 
 
 def _env_unattended() -> bool:
@@ -364,9 +367,8 @@ def upgrade_invocation(argv: list[str] | None = None) -> UpgradeInvocation | Non
         return None
     if PREVIEW_ARGV_FLAG in args or "--help" in args or "-h" in args:
         return None
-    if "--client-steps" in args:
-        # The rollout's local steps: no rung is walked and no service is cycled, so the finish pass keeps its lines.
-        return UpgradeInvocation(walks_ladder=False, cycles_service=False)
+    if "--client-steps" in args:  # the rollout's local steps: no rung is walked, no service is cycled
+        return UpgradeInvocation(walks_ladder=False, cycles_service=False, client_steps=True)
     return UpgradeInvocation(
         walks_ladder=True,
         # P0 (nexus-f3yqd): --auto and the lockstep hook's unattended run never cycle it.
@@ -934,7 +936,7 @@ def _registered_mineru_outside_generation(
 
 
 def restart_stale(
-    report: SkewReport, *, dry_run: bool = False, upgrade_cycles_service: bool = False,
+    report: SkewReport, *, dry_run: bool = False, upgrade_cycles_service: bool = False, report_only: bool = False,
 ) -> list[str]:
     """Cycle the restartable classes; return human-readable action lines.
 
@@ -949,11 +951,17 @@ def restart_stale(
     reported as that, not as ``NEEDS HUMAN`` for a step this very invocation performs
     next. Without it (the default, and every other caller) the service stays a
     human's to cycle.
+
+    *report_only* (``nx upgrade --client-steps``, a rollout's local steps): signal, stop and start nothing; name each
+    stale process and the command that cycles it. Unlike *dry_run* this is a real pass, not a preview.
     """
     actions: list[str] = []
     for proc in report.restartable:
         if dry_run:
             actions.append(f"would restart {proc.kind} (pid {proc.pid})")
+            continue
+        if report_only:
+            actions.append(f"{proc.kind} (pid {proc.pid}) is stale and was left running; `nx daemon restart-stale` cycles it")
             continue
         if proc.kind == "aspect-worker":
             try:
@@ -3536,25 +3544,6 @@ def pending_data_rung_callout(*, upgrade_walks_ladder: bool = False) -> list[str
     return lines
 
 
-def _announce_finish_pass(seen: str, version: str) -> None:
-    """nexus-mjmjl: the finish pass below can stop and start services and
-    install an engine before the command itself runs, and it used to do that
-    without a word (the user-seat upgrade rehearsal measured 6+ s of silence
-    after a 2.5 s engine boot). Say what is happening first, on stderr so a
-    command's stdout stays its own. Never raises."""
-    try:
-        import click  # noqa: PLC0415 — deferred, keeps the module import light
-
-        click.echo(
-            f"conexus changed from {seen} to {version}: finishing the switch first (processes still "
-            "running the old version are restarted and a local engine is brought to this release's pin; "
-            "this can take a minute or two) ...",
-            err=True,
-        )
-    except Exception:  # noqa: BLE001 — advisory output must never break CLI startup
-        pass
-
-
 def check_version_transition(
     config_dir: Path, *, preview: bool | None = None, engine_report_only: bool = False,
 ) -> str | None:
@@ -3571,51 +3560,6 @@ def check_version_transition(
         return result
     finally:
         beat.stop(ok=ok)
-
-
-class _FinishHeartbeat:
-    """``... still finishing the switch: N s`` on stderr every few seconds,
-    from a daemon thread, between :meth:`start` and :meth:`stop`. Never raises."""
-
-    EVERY_S: float = 4.0
-
-    def __init__(self) -> None:
-        import threading  # noqa: PLC0415 — stdlib
-
-        self._stop = threading.Event()
-        self._thread: threading.Thread | None = None
-        self._started: float | None = None
-
-    def start(self, seen: str, version: str) -> None:
-        import threading  # noqa: PLC0415 — stdlib
-
-        _announce_finish_pass(seen, version)
-        self._started = time.monotonic()
-        self._thread = threading.Thread(target=self._run, name="finish-pass-heartbeat", daemon=True)
-        try:
-            self._thread.start()
-        except RuntimeError:
-            self._thread = None
-
-    def _run(self) -> None:
-        while not self._stop.wait(self.EVERY_S):
-            _echo_err(f"  ... still finishing the switch: {int(time.monotonic() - (self._started or 0))} s")
-
-    def stop(self, *, ok: bool = True) -> None:
-        self._stop.set()
-        if self._thread is not None:
-            self._thread.join(timeout=2)
-            took = int(time.monotonic() - (self._started or 0))
-            _echo_err(f"  finished the switch in {took} s" if ok else f"  the switch stopped after {took} s")
-
-
-def _echo_err(text: str) -> None:
-    try:
-        import click  # noqa: PLC0415 — deferred
-
-        click.echo(text, err=True)
-    except Exception:  # noqa: BLE001 — advisory output must never break CLI startup
-        pass
 
 
 def _check_version_transition(
@@ -3824,6 +3768,7 @@ def _check_version_transition(
         actions = restart_stale(
             report, dry_run=preview,
             upgrade_cycles_service=bool(running_upgrade and running_upgrade.cycles_service),
+            report_only=bool(running_upgrade and running_upgrade.client_steps),
         )
     except Exception:  # noqa: BLE001 — the finish pass must never break CLI startup
         # nexus-p78a0 rehearsal catch: this leg used to `return None`,
@@ -3905,9 +3850,9 @@ def _check_version_transition(
     # root group, before the command (and its single-instance lock) has run any of its own work, and for
     # a walking `nx upgrade` its only line is "this nx upgrade runs it next". The unattended run reads
     # nothing it will not read again in the ladder, where the --auto deadline and the managed-service
-    # rule bound it.
+    # rule bound it. `--client-steps` skips it too: it walks no ladder, and the rollout around it has a timeout.
     try:
-        if not (running_upgrade and running_upgrade.auto):
+        if not (running_upgrade and (running_upgrade.auto or running_upgrade.client_steps)):
             actions = actions + pending_data_rung_callout(
                 upgrade_walks_ladder=bool(running_upgrade and running_upgrade.walks_ladder),
             )

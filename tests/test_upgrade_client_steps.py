@@ -18,11 +18,12 @@ import pytest
 from click.testing import CliRunner
 
 import nexus.beads_prime as bp
+import nexus.commands.agents_cmd as agents_cmd
 import nexus.commands.upgrade as up
 import nexus.plugin_lockstep as pl
 import nexus.upgrade_finish as uf
 from nexus.cli import main
-from nexus.upgrade_finish import upgrade_invocation
+from nexus.upgrade_finish import SkewReport, StaleProcess, check_version_transition, upgrade_invocation
 from nexus.daemon.service_registry import ServiceRegistry, service_identity, mint_owner_token
 
 #: Everything `nx upgrade` can do that restarts, stops or installs the service, runs a data step, or fetches plugins.
@@ -50,6 +51,11 @@ def box(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict:
     monkeypatch.setenv("NEXUS_CONFIG_DIR", str(cfg))
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.delenv("NX_UPGRADE_UNATTENDED", raising=False)
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+    # `agents_cmd` reads its two paths from HOME when it is imported: point them at the temp home, or the agent step
+    # of every test below would compare and rewrite the real ~/.claude/agents/worktree-developer.md.
+    monkeypatch.setattr(agents_cmd, "AGENTS_DIR", home / ".claude" / "agents")
+    monkeypatch.setattr(agents_cmd, "INSTALLED_PLUGINS", home / ".claude" / "plugins" / "installed_plugins.json")
     return {"cfg": cfg, "home": home}
 
 
@@ -234,13 +240,18 @@ def test_client_steps_leave_a_running_stale_service_untouched(box, service, monk
 
 
 def test_a_real_client_steps_process_leaves_the_registered_service_running(box, service, tmp_path) -> None:
-    """The same, end to end: a fresh `nx upgrade --client-steps` process (root group, finish pass and all), with the
-    lease on disk where the CLI reads it, and the service's lease record byte-for-byte as it was."""
+    """The same, end to end: a fresh `nx upgrade --client-steps` process with the lease on disk where the CLI reads
+    it, and the service's lease record byte-for-byte as it was. (The root group's finish pass returns early in a
+    development checkout, so what it would do on an installed box is `test_the_finish_pass_...` below.)"""
     pid = service["proc"].pid
     lease_files = sorted(p for p in box["cfg"].iterdir() if p.is_file())
     before = {p.name: p.read_bytes() for p in lease_files}
     assert before, "the registry wrote no lease file under the config dir"
-    env = {k: v for k, v in os.environ.items() if not k.startswith("NX_") or k == "NX_TEST_T2_SUBSTRATE"}
+    keep = {"NX_TEST_T2_SUBSTRATE"}
+    env = {
+        k: v for k, v in os.environ.items()
+        if not (k.startswith(("NX_", "NEXUS_")) or k == "CLAUDE_CONFIG_DIR") or k in keep
+    }
     env.update(NEXUS_CONFIG_DIR=str(box["cfg"]), HOME=str(box["home"]), NX_TEST_T2_SUBSTRATE="none")
     proc = subprocess.run(
         [sys.executable, "-c", "from nexus.cli import main; main()", "upgrade", "--client-steps"],
@@ -278,3 +289,123 @@ def test_the_finish_pass_does_not_promise_work_this_mode_does_not_do() -> None:
     assert plain is not None and plain.walks_ladder and plain.cycles_service
     mode = upgrade_invocation(["upgrade", "--client-steps"])
     assert mode is not None and not mode.walks_ladder and not mode.cycles_service
+
+
+def _finish_pass(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, argv: list[str]):
+    """Run the root group's version-transition pass for *argv* on a box that has just changed version and holds a
+    stale aspect-worker and a stale MinerU, with every signalling or spawning seam replaced by a recorder.
+    Returns ``(summary line, what was touched, rung-detect calls)``."""
+    from types import SimpleNamespace
+
+    touched: list[str] = []
+    callouts: list[bool] = []
+    (tmp_path / "last_seen_version").write_text("8.7.0\n")
+    report = SkewReport(installed_version="8.8.0")
+    report.stale = [
+        StaleProcess(pid=4242, kind="aspect-worker", command="nx aspect-worker", age_s=900),
+        StaleProcess(pid=4343, kind="mineru", command="mineru-api", age_s=900),
+    ]
+    monkeypatch.setattr(sys, "argv", argv)
+    monkeypatch.setattr(uf, "install_mtime_and_version", lambda: (0.0, "8.8.0"))
+    monkeypatch.setattr(uf, "running_from_tool_install", lambda: True)
+    monkeypatch.setattr(uf, "detect_stale_processes", lambda: report)
+    monkeypatch.setattr(uf, "converge_engine", lambda *a, **kw: [])
+    monkeypatch.setattr(uf, "converge_service_autostart_unit", lambda *a, **kw: [])
+    monkeypatch.setattr(uf, "heal_diag_view", lambda *a, **kw: [])
+    monkeypatch.setattr(uf, "unload_stale_t2_launchagent", lambda *a, **kw: [])
+    monkeypatch.setattr(uf, "unload_stale_service_launchagent", lambda *a, **kw: [])
+    monkeypatch.setattr(uf, "process_command", lambda pid: "nexus aspect-worker")
+    monkeypatch.setattr(uf, "_process_markers", lambda: ("nexus",))
+    monkeypatch.setattr(uf, "_pid_alive", lambda pid: False)
+    monkeypatch.setattr(uf, "_classify_pid", lambda pid, command: "mineru")
+    monkeypatch.setattr(uf, "_pdf_stack_available_for_restart", lambda: True)
+    monkeypatch.setattr("nexus.daemon.mineru_lifecycle.spawn_policy_allows", lambda: True)
+
+    def stop(pid):
+        touched.append(f"request_graceful_stop({pid})")
+        return SimpleNamespace(refused=False, gone=False, sent=True, error=None)
+
+    def ensure(**kw):
+        touched.append("ensure_aspect_worker_daemon")
+        return True
+
+    def spawn(argv, *a, **kw):
+        touched.append("spawn " + " ".join(map(str, argv)))
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(uf, "request_graceful_stop", stop)
+    monkeypatch.setattr("nexus.daemon.aspect_worker_daemon.ensure_aspect_worker_daemon", ensure)
+    monkeypatch.setattr(uf, "run_bounded", spawn)
+    monkeypatch.setattr(uf, "pending_data_rung_callout", lambda **kw: callouts.append(True) or [])
+    line = check_version_transition(tmp_path)
+    return line, touched, callouts
+
+
+def test_the_finish_pass_of_a_client_steps_run_restarts_and_signals_nothing(monkeypatch, tmp_path) -> None:
+    """The root group runs this pass before the subcommand, on the first nx call after a version change. For a
+    plain `nx upgrade` it cycles a stale aspect-worker and MinerU. For `--client-steps` it names them and touches
+    neither, and it detects no data rung (the rollout around it has a timeout)."""
+    line, touched, callouts = _finish_pass(monkeypatch, tmp_path, ["nx", "upgrade", "--client-steps"])
+    assert touched == [], touched
+    assert callouts == [], "no rung's detect() runs in the root group"
+    assert line is not None
+    assert "aspect-worker (pid 4242) is stale and was left running" in line
+    assert "mineru (pid 4343) is stale and was left running" in line
+    assert "would restart" not in line, "this is a real pass, not a preview"
+    assert (tmp_path / "last_seen_version").read_text().strip() == "8.8.0", "the stamp is consumed as for any pass"
+
+
+def test_the_same_finish_pass_without_the_flag_does_cycle_them(monkeypatch, tmp_path) -> None:
+    """The non-vacuity half: with the flag dropped, the same stale processes are signalled, respawned and cycled,
+    so the test above fails if the flag stops reaching `restart_stale`."""
+    line, touched, callouts = _finish_pass(monkeypatch, tmp_path, ["nx", "upgrade"])
+    assert "request_graceful_stop(4242)" in touched
+    assert "ensure_aspect_worker_daemon" in touched
+    assert any(t.startswith("spawn ") and "mineru" in t for t in touched), touched
+    assert callouts == [True]
+
+
+# -- an unattended agent refresh keeps a hand-written agent -------------------------------------------------------
+
+_REPO = Path(__file__).resolve().parent.parent
+_HAND_WRITTEN = "---\nname: worktree-developer\n---\nMy own agent; the refresh must not replace it.\n"
+
+
+def _hand_written_agent(box, monkeypatch: pytest.MonkeyPatch) -> Path:
+    from functools import partial
+
+    dest = agents_cmd.AGENTS_DIR / "worktree-developer.md"
+    dest.parent.mkdir(parents=True)
+    dest.write_text(_HAND_WRITTEN, encoding="utf-8")
+    monkeypatch.setattr(
+        agents_cmd, "refresh_worktree_developer",
+        partial(agents_cmd.refresh_worktree_developer, sn_dir=_REPO / "sn", conexus_dir=_REPO / "conexus"),
+    )
+    return dest
+
+
+def test_the_client_steps_agent_step_leaves_an_unmarked_agent_alone(box, monkeypatch) -> None:
+    """The real agent step of the real mode, with the real refresh, on a file without the generated marker."""
+    dest = _hand_written_agent(box, monkeypatch)
+    monkeypatch.setattr(up, "_refresh_all_git_hooks", lambda: None)
+    monkeypatch.setattr(up, "_install_beads_prime_best_effort", lambda **kw: None)
+    result = CliRunner().invoke(main, ["upgrade", "--client-steps"])
+    assert result.exit_code == 0, result.output
+    assert dest.read_text(encoding="utf-8") == _HAND_WRITTEN
+    assert "not marked as generated" in result.output and str(dest) in result.output
+
+
+def test_the_lockstep_childs_plain_upgrade_agent_step_leaves_an_unmarked_agent_alone(box, monkeypatch) -> None:
+    """The detached plain `nx upgrade` the lockstep hook starts sets NX_UPGRADE_UNATTENDED and is not `--auto`."""
+    dest = _hand_written_agent(box, monkeypatch)
+    monkeypatch.setenv("NX_UPGRADE_UNATTENDED", "1")
+    steps = up._upgrade_steps(dry_run=False, auto_mode=False, skip_t3=True, assume_yes=False, no_beads_prime=True)
+    next(run for what, _d, run in steps if what == "Refresh the generated agents")()
+    assert dest.read_text(encoding="utf-8") == _HAND_WRITTEN
+
+
+def test_an_attended_plain_upgrade_still_replaces_it(box, monkeypatch) -> None:
+    dest = _hand_written_agent(box, monkeypatch)
+    steps = up._upgrade_steps(dry_run=False, auto_mode=False, skip_t3=True, assume_yes=False, no_beads_prime=True)
+    next(run for what, _d, run in steps if what == "Refresh the generated agents")()
+    assert dest.read_text(encoding="utf-8") != _HAND_WRITTEN

@@ -1334,12 +1334,15 @@ def _refresh_generated_agents(*, dry_run: bool, auto_mode: bool = False, client_
     the plugin advance already happened and is the thing that matters.
 
     Under ``--auto`` (the SessionStart child, whose stdout is discarded) the lines go to stderr, where the child's log
-    keeps them. An unattended run (``--auto``, ``--client-steps``) never overwrites an agent file that is not marked
-    as generated, so a hand-written or hand-edited agent is reported and left (8.8.0 shakedown)."""
+    keeps them. An unattended run (``--auto``, ``--client-steps``, or the lockstep hook's detached plain
+    ``nx upgrade``, which sets ``NX_UPGRADE_UNATTENDED``) never overwrites an agent file that lacks the generated
+    marker, so a hand-written agent, or one whose edit removed the marker, is reported and left. A file that kept
+    the marker is still regenerated (8.8.0 shakedown)."""
     from nexus.commands.agents_cmd import refresh_worktree_developer  # noqa: PLC0415 — deferred, CLI cold start
+    from nexus.upgrade_ladder.unattended import env_unattended  # noqa: PLC0415 — deferred, keeps the cold start light
 
     try:
-        line = refresh_worktree_developer(dry_run=dry_run, unattended=auto_mode or client_steps)
+        line = refresh_worktree_developer(dry_run=dry_run, unattended=auto_mode or client_steps or env_unattended())
     except Exception:  # noqa: BLE001 — advisory step, same posture as _converge_plugins
         _log.warning("generated_agent_refresh_error", exc_info=True)
         click.echo(
