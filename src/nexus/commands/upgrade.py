@@ -109,9 +109,10 @@ def upgrade(
             with reporter.step(what, detail, remedy="Run `nx upgrade` again: every step is safe to repeat."):
                 run()
         # nexus-emiky: a lockstep child that lost the upgrade lock left the retry sentinel in the lockstep
-        # marker, saying this work (plugin convergence, agents and hooks refresh, the engine install, the
-        # advisory) is owed. A run that did it settles the marker; `--auto` skips that work, `--skip-t3`
-        # skips the engine install and the advisory, and `--dry-run` does none.
+        # marker, saying this work (plugin convergence, the hooks refresh, the engine install, the
+        # advisory) is owed. A run that did it settles the marker; `--auto` skips that work (it does run the
+        # generated-agent refresh, a local compare and write), `--skip-t3` skips the engine install and the
+        # advisory, and `--dry-run` does none.
         if not auto_mode and not dry_run and not skip_t3:
             from nexus.lockstep_marker import running_version, settle_upgrade_retry  # noqa: PLC0415 — deferred, keeps the cold start light
 
@@ -231,7 +232,10 @@ def _upgrade_steps(
     # it is a local compare and a write of a file the user opted into, no network, and a plugin Claude Code updated by
     # itself (CLI already current, so no lockstep upgrade) left the agent one release behind until an interactive
     # upgrade (8.8.0 shakedown).
-    steps.append(("Refresh the generated agents", None, lambda: _refresh_generated_agents(dry_run=dry_run)))
+    steps.append((
+        "Refresh the generated agents", None,
+        lambda: _refresh_generated_agents(dry_run=dry_run, auto_mode=auto_mode),
+    ))
     # nexus-cnzei.8: the user-level beads PRIME.md when beads is detected. A file under the user's home is a person's
     # step: the detached plain `nx upgrade` the lockstep hook starts on a version drift (NX_UPGRADE_UNATTENDED) never
     # writes it; `nx init` and an interactive `nx upgrade` still do (nexus-sby49.4, S2-9, D3).
@@ -1267,20 +1271,27 @@ def _install_beads_prime_best_effort(*, no_beads_prime: bool = False) -> None:
         click.echo(message)
 
 
-def _refresh_generated_agents(*, dry_run: bool) -> None:
+def _refresh_generated_agents(*, dry_run: bool, auto_mode: bool = False) -> None:
     """Regenerate the opt-in generated agents that lag the plugins lockstep
     just converged (worktree-developer today). Best-effort, never raised:
-    the plugin advance already happened and is the thing that matters."""
+    the plugin advance already happened and is the thing that matters.
+
+    Under ``--auto`` (the SessionStart child, whose stdout is discarded) the lines go to stderr, where the child's log
+    keeps them. An unattended run (``--auto``) never overwrites an agent file that is not marked
+    as generated, so a hand-written or hand-edited agent is reported and left (8.8.0 shakedown)."""
     from nexus.commands.agents_cmd import refresh_worktree_developer  # noqa: PLC0415 — deferred, CLI cold start
 
     try:
-        line = refresh_worktree_developer(dry_run=dry_run)
+        line = refresh_worktree_developer(dry_run=dry_run, unattended=auto_mode)
     except Exception:  # noqa: BLE001 — advisory step, same posture as _converge_plugins
         _log.warning("generated_agent_refresh_error", exc_info=True)
-        click.echo("Generated agents: could not check worktree-developer; run nx agents install worktree-developer")
+        click.echo(
+            "Generated agents: could not check worktree-developer; run nx agents install worktree-developer",
+            err=auto_mode,
+        )
         return
     if line:
-        click.echo(line)
+        click.echo(line, err=auto_mode)
 
 
 def _converge_plugins(*, dry_run: bool) -> None:

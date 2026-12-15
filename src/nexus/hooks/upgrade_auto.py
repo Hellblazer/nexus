@@ -238,10 +238,12 @@ def run(payload: dict | None) -> HookResult:
     Every ``click.echo`` on this command's path is guarded by
     ``not auto_mode`` (``nexus.commands.upgrade``: the precondition lines, the
     per-rung convergence lines, the empty-registry line, the deferred-rung
-    notices), and the two unguarded ones sit inside ``if dry_run:``, which no
-    hook invocation reaches. Under ``--auto`` and without ``--dry-run`` the
-    command is silent on stdout by construction, so the shell form was
-    forwarding an empty stream to the decision channel.
+    notices), or sends its line to stderr under ``--auto`` (the generated-agent
+    refresh, the one step that runs on this path without that guard, so the
+    child log keeps what it says), and the two unguarded ones sit inside
+    ``if dry_run:``, which no hook invocation reaches. Under ``--auto`` and
+    without ``--dry-run`` the command is silent on stdout by construction, so
+    the shell form was forwarding an empty stream to the decision channel.
 
     No timeout kills the child, deliberately: a kill partway through a ladder
     rung is worse than letting it finish unattended (the child stops
