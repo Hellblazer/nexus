@@ -134,11 +134,17 @@ conexus and sn plugins are agent plugins. A tool that falls outside the budget
 is registered but hidden: the model is not shown it and tool search does not
 find it. The full Nexus tool set is about 104 KB of specs, so `nx-mcp-codex`
 serves a smaller Codex profile (no Claude-only hook tools, no deprecated
-aliases, shorter descriptions): about 46 KB for Nexus, 10 KB for the catalog
-and 3 KB for Sequential Thinking, 58 KB for the conexus plugin against the
-64,000 shared limit. Serena has 29 tools and does not fit beside them, so
-enabling the sn plugin pushes some tools out of view. Check what the model can
-see with `codex exec` and a prompt that lists the `mcp__nexus__*` tools.
+aliases, shorter descriptions). Codex counts each spec inside its own namespace,
+which repeats the server's `instructions` for every tool, so the profile also
+leaves the setup and embedder notices out of the instructions (the `setup` and
+`setup_status` descriptions say the same thing). Counted that way the servers
+come to about 44 KB for Nexus, 9 KB for the catalog and 2 KB for Sequential
+Thinking, 56 KB for the conexus plugin against the 64,000 shared limit. Serena
+has 23 tools in its Codex context (26 KB) and does not fit beside them, so
+enabling the sn plugin pushes some tools out of view.
+`scripts/codex/install_gate.py` measures these numbers against a real Codex CLI.
+Check what the model can see with `codex exec` and a prompt that lists the
+`mcp__nexus__*` tools.
 
 A same-named entry in your own `config.toml` replaces the plugin's server and
 is not counted against the budget, so enabling sn is the case for
