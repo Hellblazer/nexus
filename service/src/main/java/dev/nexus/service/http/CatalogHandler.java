@@ -600,19 +600,29 @@ public final class CatalogHandler implements HttpHandler {
             // Voyage rejected OUR credentials during write_many's server-side embed: an operator/config
             // problem, not a bug in the request. Mirror VectorHandler's arm: 502 with the actionable
             // detail, never the opaque 500 below.
-            log.error("event=catalog_upstream_auth_failed op={} tenant={} error={}", op, tenant, e.getMessage());
-            HttpUtil.send(exchange, 502, "{\"error\":" + MAPPER.writeValueAsString(e.getMessage()) + "}");
+            String detail = clipUpstream(e.getMessage());
+            log.error("event=catalog_upstream_auth_failed op={} tenant={} error={}", op, tenant, detail);
+            HttpUtil.send(exchange, 502, MAPPER.writeValueAsString(Map.of("error", detail)));
         } catch (dev.nexus.service.vectors.CceEmbedder.CceStatusException e) {
-            if (e.status() >= 400 && e.status() < 500) {
-                // Voyage refused the request itself (e.g. 400 "Input cannot contain empty strings"). Well-formed
-                // as far as this service could tell, unprocessable upstream: 422 carrying Voyage's message so
-                // the client sees why. 401/403 and 429 never get here (UpstreamAuthException and
-                // UpstreamRateLimitedException above). Not in the client's gateway retry codes: resending the
-                // same body fails the same way.
+            int upstream = e.status();
+            String detail = clipUpstream(e.getMessage());
+            if (upstream == 400 || upstream == 413 || upstream == 422) {
+                // Voyage refused this request's content (400 "Input cannot contain empty strings" was the
+                // case seen; 413 and 422 are the same class). Well-formed as far as this service could tell,
+                // unprocessable upstream: 422 carrying Voyage's message so the client sees why. Not in the
+                // client's gateway retry codes: resending the same body fails the same way.
                 log.warn("event=catalog_upstream_rejected op={} tenant={} upstream_status={} error={}",
-                         op, tenant, e.status(), e.getMessage());
+                         op, tenant, upstream, detail);
                 HttpUtil.send(exchange, 422, MAPPER.writeValueAsString(Map.of(
-                    "error", e.getMessage(), "upstream_status", e.status())));
+                    "error", detail, "upstream_status", upstream)));
+            } else if (upstream >= 400 && upstream < 500) {
+                // Any other upstream 4xx (402 billing, 404 route or model, ...) is not about this request: an
+                // operator-side failure, answered 502 like an auth failure. 401/403 and 429 normally never
+                // arrive here (UpstreamAuthException and UpstreamRateLimitedException above).
+                log.error("event=catalog_upstream_operator_failure op={} tenant={} upstream_status={} error={}",
+                          op, tenant, upstream, detail);
+                HttpUtil.send(exchange, 502, MAPPER.writeValueAsString(Map.of(
+                    "error", detail, "upstream_status", upstream)));
             } else {
                 sendUnhandled(exchange, e, op, tenant);
             }
@@ -621,6 +631,15 @@ public final class CatalogHandler implements HttpHandler {
         } finally {
             coverage.finish(exchange, tenant, armed);
         }
+    }
+
+    private static final int UPSTREAM_DETAIL_MAX = 500;
+
+    /** An upstream message for a response or log line: null-safe, and cut at {@link #UPSTREAM_DETAIL_MAX}. */
+    static String clipUpstream(String message) {
+        if (message == null || message.isBlank()) return "upstream error (no message)";
+        return message.length() <= UPSTREAM_DETAIL_MAX ? message
+            : message.substring(0, UPSTREAM_DETAIL_MAX) + "...";
     }
 
     /** The ladder's last arm: the shared typed-DB-error mapping, else an opaque 500 (the cause is logged). */
