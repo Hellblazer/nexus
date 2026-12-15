@@ -118,6 +118,6 @@ def test_letting_a_thread_go_before_the_subscription_module_exists_detaches_noth
     monkeypatch.delitem(sys.modules, "nexus.mcp.subscriptions", raising=False)
     assert thread_identity.ThreadIdentities._detach_subscription_sets([THREAD_A, THREAD_B]) == []  # noqa: SLF001
     monkeypatch.setitem(sys.modules, "nexus.mcp.subscriptions",
-                        SimpleNamespace(detach_cached=lambda session_id: object() if session_id == SID_A else None))
+                        SimpleNamespace(detach_cached=lambda session_id, keep=None: object() if session_id == SID_A else None))
     out = thread_identity.ThreadIdentities._detach_subscription_sets([THREAD_A, THREAD_A, THREAD_B])  # noqa: SLF001
     assert [session_id for session_id, _ in out] == [SID_A], "once per thread, and only the thread that had a set"

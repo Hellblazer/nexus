@@ -256,7 +256,9 @@ class ThreadIdentities:
         which the teardown at the end never touches. A *background* release (:meth:`unpin`, on the event loop) does all
         of it on a thread of its own: taking the cache lock can wait for a set's T1 round trip."""
         def run() -> None:
-            outgoing = self._detach_subscription_sets(self._gone(forgotten, [t for t, _old in dropped]))
+            let_go = [t for t, _old in dropped]
+            outgoing = self._detach_subscription_sets(self._gone(forgotten, let_go),
+                                                      keep=lambda t: self._came_back(t, forgotten, let_go))
             for _old_thread, old in dropped:
                 old.shutdown(wait_for_claude=False)
             if outgoing:
@@ -277,17 +279,28 @@ class ThreadIdentities:
             return [t for t in dict.fromkeys(forgotten + dropped)
                     if not (t in forgotten and t in self._served) and not (t in dropped and t in self._leases)]
 
+    def _came_back(self, thread_id: str, forgotten: list[str], dropped: list[str]) -> bool:
+        """Whether *thread_id*, named for release, has a call in flight or has been served again since: :meth:`_gone` decided
+        earlier, and the thread can return before the detach. The detach asks this with the cache lock held, so it takes
+        the registry lock inside the cache lock, the order a loading set already takes them in (never the reverse)."""
+        with self._lock:
+            return bool(self._busy.get(thread_id)) or (thread_id in forgotten and thread_id in self._served) \
+                or (thread_id in dropped and thread_id in self._leases)
+
     @staticmethod
-    def _detach_subscription_sets(thread_ids: list[str]) -> list[tuple[str, Any]]:
+    def _detach_subscription_sets(thread_ids: list[str], *,
+                                  keep: Callable[[str], bool] | None = None) -> list[tuple[str, Any]]:
         """Take each thread's cached subscription set out of the cache and return it with its session id, for
-        :meth:`_release` to tear down. Nothing is cached before the subscription module has been used."""
+        :meth:`_release` to tear down. Nothing is cached before the subscription module has been used. A thread that
+        *keep* says is wanted again, asked under the cache lock, keeps its set."""
         subscriptions = sys.modules.get("nexus.mcp.subscriptions")
         if subscriptions is None:
             return []
         out = []
         for thread_id in dict.fromkeys(thread_ids):
             session_id = thread_session_id(thread_id)
-            if (subs := subscriptions.detach_cached(session_id)) is not None:
+            held = None if keep is None else (lambda t=thread_id: keep(t))
+            if (subs := subscriptions.detach_cached(session_id, keep=held)) is not None:
                 out.append((session_id, subs))
         return out
 
