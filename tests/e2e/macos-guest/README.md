@@ -149,8 +149,10 @@ with no VM, `tart run`, run directory, deadman or lease left.
    two happens on hellmini has not been measured. When the host is up and
    `preflight` exits 3, sign hhildebrand in at the console or through Screen
    Sharing. hhildebrand must stay signed in for the whole run. If it logs out
-   mid-run, sign it back in and run `host.sh destroy <vm>`. Any `host.sh` call that
-   fails while hhildebrand has no GUI domain also prints that it is not signed in.
+   mid-run, sign it back in and run `host.sh destroy <vm>`. A tart call that
+   fails while hhildebrand has no GUI domain also prints that it is not signed in;
+   the background `tart run` that starts a guest writes its failure only to the
+   VM's log under `logs/`.
 
 4. **Directory trust.** `preflight` stats `/Volumes/Bulk/tart/nexus`, its `ssh`
    directory, the key, the pin, the staged `host.sh` and the run directory, and
