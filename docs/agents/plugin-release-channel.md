@@ -40,6 +40,14 @@ uv run python scripts/build_codex_plugins.py
 uv run pytest tests/test_codex_distribution.py tests/test_codex_upgrade.py
 ```
 
+The build also checks the ref its marketplace names. When the client tag
+already exists locally and holds no `codex/` packages, the build refuses: such
+a marketplace cannot install, so bump the version first (`--local` renders a
+preview marketplace, `--skip-ref-check` renders without the check). A ref that
+does not exist yet is the normal state before a release is cut, and a clone
+without the tags (a shallow CI checkout) cannot see an existing one: both skip
+the check and say so on stderr, so read the build's output before cutting.
+
 Review the generated paths and stage them explicitly. Declare each changed
 package file in `conexus/PENDING_RELEASE.md` while the prior tag is pinned.
 The Codex catalog is counted once under Conexus. A release cut clears shipped

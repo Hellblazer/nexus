@@ -93,11 +93,25 @@ def test_a_tag_cut_from_the_rendered_tree_builds(tmp_path: Path) -> None:
     assert {e["source"]["source"] for e in entries} == {"git-subdir"}
 
 
-def test_a_tag_not_yet_cut_is_allowed_because_the_release_makes_it_from_this_tree(tmp_path: Path) -> None:
+def test_a_tag_not_yet_cut_is_allowed_because_the_release_makes_it_from_this_tree(tmp_path: Path, capsys) -> None:
     repo = tmp_path / "repo"
     _fixture(repo)
     _build(repo, tmp_path / "out")
     assert (tmp_path / "out/codex/conexus/plugin.json").is_file()
+    # a clone without the tags skips the check the same way: the skip is said, never a silent pass
+    assert "ref v1.0.0 was not found in this clone" in capsys.readouterr().err
+
+
+def test_a_ref_that_is_found_is_checked_without_the_skip_note(tmp_path: Path, capsys) -> None:
+    repo = tmp_path / "repo"
+    _fixture(repo)
+    _build(repo, repo)
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "render")
+    _git(repo, "tag", "v1.0.0")
+    capsys.readouterr()  # the first render ran before the tag existed
+    _build(repo, tmp_path / "out")
+    assert "was not found in this clone" not in capsys.readouterr().err
 
 
 def test_the_check_can_be_skipped_for_rendering_before_the_version_bump(tmp_path: Path) -> None:

@@ -447,7 +447,8 @@ def resolve_default_sender(*, state_dir: Path | None = None, claude_pid: int | N
             return sender
         raise DirectoryResolutionError(
             "No active MCP session identity. Check tuple_subscriptions for mailbox/i… and retry. "
-            "Reconnect the server if the lease has expired.")
+            "The server binds one on a tool call and takes it up again after a sleep by itself; if none appears, "
+            "the Nexus service is not answering, and setup_status says why.")
     pid = claude_pid if claude_pid is not None else find_immediate_claude_pid()
     try:
         identity = _own_identity(sd, pid)

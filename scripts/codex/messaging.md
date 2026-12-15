@@ -2,8 +2,9 @@
 
 1. Check `mcp__nexus__tuple_subscriptions` for your own `mailbox/i…` entry.
    Copy the identity after the slash. A shell can have a different identity.
-   Check again after a reconnect. If the mailbox is missing, wait for binding
-   or use an agreed board topic. Never use a session UUID for replies.
+   Check again after the app restarts: the same Codex thread binds the same
+   identity again. If the mailbox is missing, wait for binding or use an agreed
+   board topic. Never use a session UUID for replies.
 2. Read the relevant project threads with Nexus memory tools to check who
    owns the work. Confirm recipients and authorization before sending.
 3. Use `mcp__nexus__mailbox_send` with the peer's identity ID or seat name
@@ -21,5 +22,7 @@
 
 For a threads board entry, use your project's naming rules, put
 `identity: i…` on the first line and write through this same server with
-`mcp__nexus__memory_put`. Update only your own entry. An ephemeral identity
-lasts for this MCP connection. Never replace another identity's board entry.
+`mcp__nexus__memory_put`. Update only your own entry. Your identity belongs to
+this Codex thread: it stays the same across calls, across a server restart and
+after the app restarts, and another thread has its own. Never replace another
+identity's board entry.

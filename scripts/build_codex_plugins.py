@@ -12,6 +12,7 @@ import json
 from pathlib import Path
 import re
 import subprocess
+import sys
 import tomllib
 
 ROOT: Path = Path(__file__).resolve().parents[1]
@@ -346,12 +347,15 @@ def _verify_ref(root: Path, ref: str, names: list[str]) -> None:
     """Refuse a marketplace whose ref exists but holds no Codex package.
 
     A ref that does not exist yet is the normal state while preparing a release:
-    the tag is cut from the tree this build renders. Only local refs are read.
+    the tag is cut from the tree this build renders. Only local refs are read, so a clone without the tags (a shallow CI
+    checkout) skips the check too: it says so on stderr and never reads as a pass.
     """
     def git(*args: str) -> subprocess.CompletedProcess[str]:
         return subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True)
 
     if git("rev-parse", "-q", "--verify", f"{ref}^{{commit}}").returncode != 0:
+        print(f"note: ref {ref} was not found in this clone, so the check that it holds the Codex packages was skipped "
+              f"(expected before the release is cut; fetch the tags to run it)", file=sys.stderr)
         return
     missing = [f"codex/{name}/plugin.json" for name in names
                if git("cat-file", "-e", f"{ref}:codex/{name}/plugin.json").returncode != 0]
