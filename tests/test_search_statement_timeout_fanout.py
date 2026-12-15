@@ -110,7 +110,7 @@ def test_every_collection_timing_out_raises_one_typed_error_with_the_sentence_on
     exc = caught.value
     assert isinstance(exc, hvc.VectorServiceError), "a caller that catches VectorServiceError still catches it"
     assert (exc.code, exc.reason, exc.bound_ms, exc.route) == (503, "search_statement_timeout", 30000, "plain_search")
-    assert exc.collection_count == 3, "the engine's own figure for its one statement"
+    assert exc.collection_count == 41, "the call's count of failed collections, not one statement's figure"
     assert str(exc).startswith("all 41 collections failed: ")
     assert str(exc).count("narrow the search") == 1, "the sentence is stated once, not once per collection"
     assert len(str(exc)) < 600

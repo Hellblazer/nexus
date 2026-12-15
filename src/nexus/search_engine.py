@@ -2629,7 +2629,7 @@ def search_cross_corpus(
             raise SearchStatementTimeout(
                 f"all {len(failed_collections)} collections failed: " + "; ".join(said),
                 bound_ms=first.bound_ms,
-                collection_count=first.collection_count if len(said) == 1 else len(failed_collections),
+                collection_count=len(failed_collections),
                 route=first.route,
                 edge_refusal=first.edge_refusal,
                 engine_body=first.engine_body,
