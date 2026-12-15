@@ -532,50 +532,83 @@ def _write_private(path: Path, data: bytes) -> None:
         os.fsync(out.fileno())
 
 
+def _write_private_new(directory: Path, names: Callable[[int], str], data: bytes) -> Path:
+    """Write *data* to the first of ``names(0)``, ``names(1)``... in *directory* that does not exist yet (a collision picks the next name)."""
+    for n in range(1000):
+        path = directory / names(n)
+        try:
+            _write_private(path, data)
+        except FileExistsError:
+            continue
+        return path
+    raise FileExistsError(f"no free name in {directory} after 1000 tries")
+
+
+def _drop_link(link: Path) -> str:
+    """Remove *link* if it is a symlink (a link only, never its target). The reason it could not be removed, else an empty string."""
+    try:
+        if link.is_symlink():
+            link.unlink()
+    except OSError as exc:
+        return f"the link {link} could not be removed: {exc}"
+    return ""
+
+
 def settle_credentials(link: Path, real: Path, before: AuthSnapshot, *, linked: bool) -> tuple[bool, str]:
     """After step 6: whether the real credentials file came through untouched, and what was done when it did not.
 
-    It passes only when the real file's digest is the recorded one and, if the link was made, the link is still a link to
-    the real file (the link is then removed, never its target). Codex may rotate a token while the home is linked. When it
-    replaces the link with a regular file, that file is never deleted, since it may hold the only copy of the new token:
-    if the real file still has the recorded digest the new file's bytes are moved over it (mode 600, atomically, in the real
-    file's own directory) so the sign-in survives, otherwise they are written to a 600 file beside the real one. A write
-    through the link changes the real file in place; that is reported and left as Codex wrote it. Each case fails the step."""
+    It never raises: it runs in a ``finally``, and an error here must not hide the turns' own result. It passes only when the
+    real file's digest and mode are the recorded ones and, if the link was made, the link is still a link to the real file (the
+    link is then removed, never its target; it is removed even when the real file is gone). The mtime is recorded in the report
+    line and not compared. Codex may rotate a token while the home is linked. When it replaces the link with a regular file,
+    that file is never deleted, since it may hold the only copy of the new token: if the real file still has the recorded
+    digest the new file's bytes are moved over it (mode 600, atomically, in the real file's own directory) so the sign-in
+    survives, otherwise they are written to a 600 file beside the real one. A write through the link changes the real file in
+    place; that is reported and left as Codex wrote it. Each case fails the step."""
     notes: list[str] = []
     ok = True
-    now = snapshot_auth(real) if real.is_file() else None
-    if now is None:
-        return False, f"the real credentials file {real} is gone; the throwaway home's {link.name} was not touched"
-    if linked:
-        if link.is_symlink():
-            target = os.readlink(link)
-            if target != str(real):
+    try:
+        was_link = linked and link.is_symlink()
+        if was_link and (target := os.readlink(link)) != str(real):
+            ok = False
+            notes.append(f"the link now points to {target}, not to {real}")
+        if linked and (reason := _drop_link(link)):
+            ok = False
+            notes.append(reason)
+        now = snapshot_auth(real) if real.is_file() else None
+        if now is None:
+            return False, "; ".join([f"the real credentials file {real} is gone", *notes])
+        if linked and not was_link:
+            if link.exists():
                 ok = False
-                notes.append(f"the link now points to {target}, not to {real}")
-            link.unlink()  # a link only, never its target
-        elif link.exists():
+                data = link.read_bytes()
+                if now.digest == before.digest:
+                    scratch = _write_private_new(real.parent, lambda n: f".{real.name}.nx-gate-{os.getpid()}-{n}", data)
+                    os.replace(scratch, real)
+                    notes.append(f"Codex replaced the link with a regular file; its bytes were moved over {real} (mode 600) so the sign-in survives, "
+                                 f"and the file is left in place at {link}")
+                    now = snapshot_auth(real)
+                else:
+                    stamp = time.strftime("%Y%m%dT%H%M%S")
+                    beside = _write_private_new(real.parent, lambda n: f"{real.name}.nx-gate-{stamp}" + (f"-{n}" if n else ""), data)
+                    notes.append(f"Codex replaced the link with a regular file and the real file changed as well; the new bytes are in {beside} (mode 600) "
+                                 f"and the file is left in place at {link}; nothing was moved over the real file")
+            elif not any("could not be removed" in n for n in notes):
+                ok = False
+                notes.append(f"the link {link} is gone and nothing replaced it")
+        moved = any("moved over" in n for n in notes)
+        if now.digest != before.digest and not moved:
             ok = False
-            data = link.read_bytes()
-            if now.digest == before.digest:
-                scratch = real.with_name(f".{real.name}.nx-gate-{os.getpid()}")
-                _write_private(scratch, data)
-                os.replace(scratch, real)
-                notes.append(f"Codex replaced the link with a regular file; its bytes were moved over {real} (mode 600) so the sign-in survives, "
-                             f"and the file is left in place at {link}")
-                now = snapshot_auth(real)
-            else:
-                beside = real.with_name(f"{real.name}.nx-gate-{time.strftime('%Y%m%dT%H%M%S')}")
-                _write_private(beside, data)
-                notes.append(f"Codex replaced the link with a regular file and the real file changed as well; the new bytes are in {beside} (mode 600) "
-                             f"and the file is left in place at {link}; nothing was moved over the real file")
-        else:
+            notes.append(f"the real file's digest changed ({before.digest[:12]} to {now.digest[:12]}): Codex wrote through the link, so it holds "
+                         "Codex's refreshed bytes and was not reverted")
+        if now.mode != before.mode and not moved:
             ok = False
-            notes.append(f"the link {link} is gone and nothing replaced it")
-    if now.digest != before.digest and not any("moved over" in n for n in notes):
+            notes.append(f"the real file's mode changed from {oct(before.mode)} to {oct(now.mode)}")
+    except OSError as exc:
         ok = False
-        notes.append(f"the real file's digest changed ({before.digest[:12]} to {now.digest[:12]}): Codex wrote through the link, so it holds "
-                     "Codex's refreshed bytes and was not reverted")
-    detail = f"digest {before.digest[:12]}, mtime {before.mtime_ns}, mode {oct(before.mode)}" + ("; " + "; ".join(notes) if notes else "")
+        notes.append(f"settling the credentials failed: {exc}")
+    detail = (f"digest {before.digest[:12]}, mode {oct(before.mode)}, mtime {before.mtime_ns} (recorded, not compared)"
+              + ("; " + "; ".join(notes) if notes else ""))
     return ok, detail
 
 
@@ -1054,8 +1087,9 @@ class Gate:
                 + f'\n[analytics]\nenabled = false\n[feedback]\nenabled = false\n[projects.{json.dumps(str(self.project))}]\ntrust_level = "trusted"\n'
                 + f'[mcp_servers.nexus]\ncommand = {json.dumps(str(python))}\nargs = [{json.dumps(str(LAUNCHER))}]\n[mcp_servers.nexus.env]\n'
                 + "".join(f"{k} = {json.dumps(v)}\n" for k, v in server_env.items()), encoding="utf-8")
-            r.add("mail", 'the throwaway config pins cli_auth_credentials_store = "file", so the sign-in is the linked auth.json',
-                  'cli_auth_credentials_store = "file"' in config.read_text(encoding="utf-8"))
+            if not r.add("mail", 'the throwaway config pins cli_auth_credentials_store = "file", so the sign-in is the linked auth.json',
+                         'cli_auth_credentials_store = "file"' in config.read_text(encoding="utf-8")):
+                raise GateAbort("the throwaway config lost its credentials-store pin, so no credentials are linked and no turn runs")
             after = hooks_listing(self.codex, self.project, 30.0, env)
             status = {h["eventName"]: h["trustStatus"] for h in ((after or {"data": [{"hooks": []}]})["data"][0]["hooks"])
                       if str(h.get("pluginId", "")).startswith("conexus@")}

@@ -390,13 +390,24 @@ if args[:1] == ["app-server"]:
                               "trustStatus": "trusted" if json.dumps(key) in config else "untrusted"}})
             print(json.dumps({{"id": msg["id"], "result": {{"data": [{{"hooks": hooks}}]}}}}), flush=True)
     sys.exit(0)
+if args[:2] == ["plugin", "add"] and (here / "mode").read_text().strip() == "droppin":
+    (home / "config.toml").write_text('model = "x"')
 if args[:1] == ["exec"]:
     mode = (here / "mode").read_text().strip()
     link = home / "auth.json"
+    with open(here / "execs", "a") as log:
+        log.write("exec")
     if mode == "exit1":
         sys.exit(1)
     if mode == "through":
         link.write_text("refreshed-token")
+    if mode == "chmod":
+        os.chmod(os.readlink(link), 0o644)
+    if mode == "retarget":
+        link.unlink()
+        link.symlink_to(here / "elsewhere.json")
+    if mode == "gone":
+        Path(os.readlink(link)).unlink()
     if mode in ("swap", "swap_and_change_real"):
         if mode == "swap_and_change_real":
             Path(os.readlink(link)).write_text("other-token")
@@ -473,6 +484,75 @@ def test_a_write_through_the_link_fails_the_step_and_is_not_reverted(tmp_path: P
     assert real.read_text(encoding="utf-8") == "refreshed-token", "what Codex wrote is kept: it may be the only valid token"
     assert not link.is_symlink() and not link.exists(), "the link itself is removed"
     assert not report.ok
+
+
+def test_a_link_that_now_points_elsewhere_fails_the_step_and_is_removed_without_touching_either_file(tmp_path: Path) -> None:
+    g, report, real, link = _stub_gate(tmp_path, "retarget")
+    other = tmp_path / "bin" / "elsewhere.json"
+    other.write_text("other-sign-in", encoding="utf-8")
+    g.step_mail_hook()
+    check = _credentials_check(report)
+    assert not check.ok and "now points to" in check.detail and str(other) in check.detail, check.detail
+    assert real.read_text(encoding="utf-8") == "original-token" and other.read_text(encoding="utf-8") == "other-sign-in"
+    assert not link.is_symlink() and not link.exists(), "the link is removed"
+
+
+def test_a_changed_mode_fails_the_step_and_the_mtime_is_only_reported(tmp_path: Path) -> None:
+    g, report, real, link = _stub_gate(tmp_path, "chmod")
+    g.step_mail_hook()
+    check = _credentials_check(report)
+    assert not check.ok and "mode changed from 0o600 to 0o644" in check.detail and "recorded, not compared" in check.detail, check.detail
+    (tmp_path / "again").mkdir()
+    g2, report2, real2, _ = _stub_gate(tmp_path / "again", "exit1")
+    os.utime(real2, (1, 1))  # an mtime moved with the same bytes and mode is not a failure
+    g2.step_mail_hook()
+    assert _credentials_check(report2).ok
+
+
+def test_a_real_file_that_vanished_still_has_its_link_removed(tmp_path: Path) -> None:
+    g, report, real, link = _stub_gate(tmp_path, "gone")
+    g.step_mail_hook()
+    check = _credentials_check(report)
+    assert not check.ok and "is gone" in check.detail, check.detail
+    assert not link.is_symlink() and not link.exists()
+
+
+def test_a_name_collision_beside_the_real_file_picks_a_new_name_and_never_raises(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    real = tmp_path / "auth.json"
+    real.write_text("changed", encoding="utf-8")
+    real.chmod(0o600)
+    link = tmp_path / "home" / "auth.json"
+    link.parent.mkdir()
+    link.write_text("new-token", encoding="utf-8")
+    before = gate.AuthSnapshot(digest="0" * 64, mtime_ns=1, mode=0o600)
+    monkeypatch.setattr(gate.time, "strftime", lambda fmt: "T")
+    (tmp_path / "auth.json.nx-gate-T").write_text("squatter", encoding="utf-8")
+    ok, detail = gate.settle_credentials(link, real, before, linked=True)
+    assert not ok and "auth.json.nx-gate-T-1" in detail, detail
+    assert (tmp_path / "auth.json.nx-gate-T").read_text(encoding="utf-8") == "squatter"
+    assert (tmp_path / "auth.json.nx-gate-T-1").read_text(encoding="utf-8") == "new-token"
+    assert link.read_text(encoding="utf-8") == "new-token"
+
+
+def test_an_os_error_while_settling_is_reported_and_not_raised(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    real = tmp_path / "auth.json"
+    real.write_text("x", encoding="utf-8")
+    real.chmod(0o600)
+    before = gate.snapshot_auth(real)
+    link = tmp_path / "link.json"
+    link.symlink_to(real)
+    monkeypatch.setattr(gate, "snapshot_auth", lambda path: (_ for _ in ()).throw(PermissionError("denied")))
+    ok, detail = gate.settle_credentials(link, real, before, linked=True)
+    assert not ok and "denied" in detail and not link.is_symlink()
+
+
+def test_a_lost_pin_aborts_before_any_link_or_turn(tmp_path: Path) -> None:
+    g, report, real, link = _stub_gate(tmp_path, "droppin")
+    with pytest.raises(gate.GateAbort, match="pin"):
+        g.step_mail_hook()
+    assert not (tmp_path / "bin" / "execs").exists(), "no model turn ran"
+    assert not link.is_symlink() and not link.exists()
+    assert real.read_text(encoding="utf-8") == "original-token"
 
 
 def test_the_mail_step_does_not_link_credentials_when_an_earlier_check_failed(tmp_path: Path) -> None:
