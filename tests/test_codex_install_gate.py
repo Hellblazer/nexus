@@ -233,7 +233,8 @@ def test_a_grandchild_holding_stderr_open_does_not_hang_the_error(tmp_path) -> N
     script = tmp_path / "orphan.py"
     script.write_text(
         "import subprocess, sys\n"
-        "p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'],"
+        # The basetemp path in its argv marks the orphaned grandchild as this session's for the signal fence.
+        f"p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)', {str(tmp_path)!r}],"
         " stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)\n"
         f"open({str(pid_file)!r}, 'w').write(str(p.pid))\n"
         "sys.stderr.write('boom: parent gone\\n')\n"
