@@ -14,12 +14,23 @@ import pytest
 from click.testing import CliRunner
 
 from nexus.cli import main
+from nexus import orphan_trackers
 from nexus.commands import doctor as doctor_cmd
-from nexus.daemon.service_registry import service_identity
+from nexus.daemon import service_registry
 
 _PS_HEADER = "  PID  PPID   UID     ELAPSED COMMAND\n"
-_ME = int(service_identity())
+# The canned `ps` rows are POSIX output, so the caller's uid is pinned rather than read: on Windows the identity is a
+# SID, not a number, and the census there returns before any `ps` (see the last test).
+_ME = 501
 _OTHER = _ME + 1
+
+
+@pytest.fixture(autouse=True)
+def _posix_caller(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The census runs its POSIX branch as uid `_ME` on every host, Windows included."""
+    monkeypatch.setattr(service_registry, "service_identity", lambda *a, **kw: str(_ME))
+    real = orphan_trackers.orphan_tracker_pids
+    monkeypatch.setattr(orphan_trackers, "orphan_tracker_pids", lambda *, platform=None: real(platform=platform or "linux"))
 
 
 def _ps(rows: list[tuple]) -> str:
@@ -158,3 +169,11 @@ def test_a_count_that_cannot_be_read_prints_no_orphan_row(monkeypatch: pytest.Mo
     monkeypatch.setattr(doctor_cmd, "_orphan_tracker_pids", lambda **kw: None)
     result = CliRunner().invoke(main, ["doctor", "--check-resources"])
     assert result.exit_code == 0 and not _row(result.output)
+
+
+def test_windows_has_no_census_and_runs_no_ps(monkeypatch: pytest.MonkeyPatch) -> None:
+    def check_output(argv, *a, **kw):
+        raise AssertionError(f"ran {argv!r} on Windows")
+
+    monkeypatch.setattr(subprocess, "check_output", check_output)
+    assert doctor_cmd._orphan_tracker_pids(platform="win32") is None
