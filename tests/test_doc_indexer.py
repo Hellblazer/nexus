@@ -477,7 +477,8 @@ class TestIndexMarkdownUnchunkableGuard:
         self, tmp_path, mock_t3, monkeypatch, owner_write,
     ):
         """The same file against a document registered by an earlier run still
-        raises, but never deletes someone else's registration."""
+        raises, but never deletes someone else's registration. ``force=True``
+        skips the staleness read, which would otherwise reach the catalog."""
         from nexus.errors import UnchunkableContentError
 
         p = tmp_path / "blank-headings.md"
@@ -491,7 +492,7 @@ class TestIndexMarkdownUnchunkableGuard:
             "nexus.doc_indexer._register_or_lookup_doc_id", return_value=("1.1.old", False),
         ), patch("nexus.doc_indexer._register_before_read"):
             with pytest.raises(UnchunkableContentError):
-                index_markdown(p, corpus="blank-headings", t3=mock_t3, embed_fn=_fake_embed)
+                index_markdown(p, corpus="blank-headings", t3=mock_t3, embed_fn=_fake_embed, force=True)
         assert rollbacks == []
 
     def test_markdown_chunks_drops_a_blank_chunk_before_embedding(self, tmp_path):
@@ -2707,6 +2708,10 @@ def test_index_pdf_return_metadata_true_skipped_returns_empty_dict(sample_pdf, m
     # process-wide ``mcp_infra._t3_instance`` — a shield that the
     # ``_restore_t3_singleton`` guard (nexus-jovc9) correctly removed.
     set_credentials(monkeypatch)
+    # A Document the call itself mints is never skipped (nexus-o19i0), so register it first, as the
+    # sibling skip tests do. Without this the run reached the chunker, which this test mocks, and
+    # only returned the empty dict because an empty chunk list used to be a silent 0.
+    _registered_before(sample_pdf, "test", "paper", monkeypatch)
     content_hash = hashlib.sha256(sample_pdf.read_bytes()).hexdigest()
     mock_col = MagicMock()
     mock_col.get.return_value = {
@@ -3107,6 +3112,8 @@ def test_index_pdf_incremental_without_catalog_identity_writes_nothing(incr_setu
 @pytest.mark.t2_tenant
 class TestStreamingRouting:
     def test_streaming_never_forces_batch_path(self, tmp_path):
+        from nexus.errors import UnchunkableContentError
+
         pdf = tmp_path / "small.pdf"
         pdf.write_bytes(b"dummy")
         with (
@@ -3119,8 +3126,11 @@ class TestStreamingRouting:
             patch("nexus.doc_indexer._vector_with_retry", return_value={"metadatas": []}),
             patch("nexus.doc_indexer._pdf_chunks", return_value=[]) as mock_chunks,
         ):
-            result = index_pdf(pdf, "test", streaming="never")
-        assert result == 0
+            # A PDF that chunks to nothing raises (and rolls back a fresh registration) instead
+            # of returning the 0 an unchanged document returns. The point of this test, that
+            # streaming="never" still reaches the batch chunker, is the call count.
+            with pytest.raises(UnchunkableContentError, match="no chunkable text"):
+                index_pdf(pdf, "test", streaming="never")
         mock_chunks.assert_called_once()
 
     @pytest.mark.parametrize("streaming,page_count,expected", [
