@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # owner: plugin
-# guards: nexus-c6t9v.2.7; src/nexus/codex_review.py, nx codex review-brief, nx codex review-check
+# guards: nexus-c6t9v.2.7; src/nexus/codex_review.py, src/nexus/commands/codex_cmd.py
+# class: U
 """The two named Codex reviewers get scoped briefs and check their target (RDR-268 Step 10).
 
 268-research-13 saw a critic pick up an unrelated mailbox request, and a sibling checkout with the same path prefix pass a

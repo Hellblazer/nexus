@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # owner: plugin
-# guards: nexus-c6t9v.2.6, nexus-c6t9v.2.7, nexus-c6t9v.2.18; scripts/build_codex_plugins.py agent profiles, codex/*/agents
+# guards: nexus-c6t9v.2.6, nexus-c6t9v.2.7; scripts/build_codex_plugins.py, codex/conexus/agents
+# class: U
 """The generated Codex agent profiles (RDR-268 Steps 9, 10 and 12).
 
 Codex 0.177.4 reads a role file through ``codex-rs/agent-roles/src/agent_role_config.rs``: a key it does not know drops

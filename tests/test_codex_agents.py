@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # owner: plugin
-# guards: nexus-c6t9v.2.6; src/nexus/codex_agents.py, nx codex install-servers, nx codex install-agents
+# guards: nexus-c6t9v.2.6; src/nexus/codex_agents.py, src/nexus/commands/codex_cmd.py
+# class: U
 """Setup installs the generated Codex agent profiles (RDR-268 Step 9).
 
 A Codex plugin cannot ship agents (the plugin loader reads skills, hooks and servers; the roles come from
