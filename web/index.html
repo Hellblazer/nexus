@@ -45,6 +45,7 @@
     <div class="choose" role="group" aria-label="How you use Nexus">
       <span>Use Nexus with</span>
       <button data-surface="code" aria-pressed="true">Claude Code</button>
+      <button data-surface="codex" aria-pressed="false">Codex</button>
       <button data-surface="cli" aria-pressed="false">nx CLI</button>
       <button data-surface="desktop" aria-pressed="false">Claude Desktop</button>
     </div>
@@ -62,6 +63,7 @@
       <div class="cmd" data-os-block="mac linux"><pre>curl -LsSf https://hellblazer.github.io/nexus/install.sh | sh</pre><button class="copy" type="button" hidden>Copy</button></div>
       <div class="cmd hidden" data-os-block="windows"><pre>irm https://hellblazer.github.io/nexus/install.ps1 | iex</pre><button class="copy" type="button" hidden>Copy</button></div>
       <p class="note" data-for="code">Choose <strong>1) local</strong> at the prompt to search on this machine. Then <a href="#plugin">connect Claude Code</a>.</p>
+      <p class="note hidden" data-for="codex">Choose <strong>1) local</strong> at the prompt to search on this machine. Then <a href="#plugin">connect Codex</a>.</p>
       <p class="note hidden" data-for="cli">Choose <strong>1) local</strong> to <a href="#after">search from the terminal</a>. If the installer finds <code>claude</code> on your PATH it also adds the Claude Code plugin.</p>
       <p class="note hidden" data-for="desktop">Choose <strong>1) local</strong> for search on this machine. After the command finishes, <a href="#plugin">add the plugin in Claude Desktop</a>.</p>
     </div>
@@ -69,7 +71,7 @@
 </section>
 
 <h3 id="before">Requirements and options</h3>
-<p>You’ll need <a href="#prereqs">Git</a> to index a repository. The choice of Claude Code, Claude Desktop or a terminal determines how you’ll use Nexus. The installer asks a separate question about <a href="#question">where to run the service</a>. You’ll find the <a href="#sizes">download and disk sizes</a> for each option below.</p>
+<p>You’ll need <a href="#prereqs">Git</a> to index a repository. The choice of Claude Code, Codex, Claude Desktop or a terminal determines how you’ll use Nexus. The installer asks a separate question about <a href="#question">where to run the service</a>. You’ll find the <a href="#sizes">download and disk sizes</a> for each option below.</p>
 <details id="prereqs"><summary>Install uv or Git yourself</summary>
 <p>Install uv before you add the plugin on its own, because the plugin starts its tools through uv. To install uv:</p>
 <div class="cmd" data-os-block="mac"><pre>brew install uv</pre><button class="copy" type="button" hidden>Copy</button></div>
@@ -138,14 +140,21 @@ if ($entries -notcontains $git -and $entries -notcontains '%LOCALAPPDATA%\Progra
 <div class="cmd hidden" data-os-block="windows"><pre>&amp; ([scriptblock]::Create((irm https://hellblazer.github.io/nexus/install.ps1))) --local --no-autostart</pre><button class="copy" type="button" hidden>Copy</button></div>
 </details>
 
-<section id="plugin" data-for="code desktop">
-<h2>Connect <span data-for="code">Claude Code</span><span class="hidden" data-for="desktop">Claude Desktop</span></h2>
+<section id="plugin" data-for="code codex desktop">
+<h2>Connect <span data-for="code">Claude Code</span><span class="hidden" data-for="codex">Codex</span><span class="hidden" data-for="desktop">Claude Desktop</span></h2>
 <div data-for="code">
 <p>The installer adds the plugin if it finds <code>claude</code> on your PATH. If Nexus appears in <code>/mcp</code>, <a href="#after">try your first search</a>. Otherwise, run these two commands in Claude Code.</p>
 <div class="cmd"><pre>/plugin marketplace add Hellblazer/nexus
 /plugin install conexus@nexus-plugins</pre><button class="copy" type="button" hidden>Copy</button></div>
 <p>If you installed the plugin before <code>nx</code>, make sure uv is installed and run <code>/reload-plugins</code> or start a new session. When Claude asks where to run Nexus, you can choose <em>Not now</em>. Claude will remind you once per session that you can finish with <code>/conexus:setup</code>.</p>
 <p>When setup finishes, type <code>/mcp</code>, select <code>nexus</code> and choose Reconnect. You can also start a new session.</p>
+</div>
+<div class="hidden" data-for="codex">
+<p>You need Codex 0.177.4 or newer, in the CLI or the Codex app. Run these commands in a terminal.</p>
+<div class="cmd"><pre>codex plugin marketplace add https://github.com/Hellblazer/nexus.git
+codex plugin add conexus@nexus-plugins
+nx codex install-servers</pre><button class="copy" type="button" hidden>Copy</button></div>
+<p>The last command writes the Nexus servers into your Codex config, so every tool stays in view and long calls don’t time out. Start a new Codex chat afterwards. <a href="getting-started.html#codex">Use Nexus from Codex</a> adds the optional plugins and a check that it works.</p>
 </div>
 <div class="hidden" data-for="desktop">
 <p>In Customize → Plugins, add the <code>Hellblazer/nexus</code> marketplace and install <code>conexus</code> for Chat and Cowork. If you added the marketplace earlier, remove it and add it again to get the setup tool.</p>
@@ -184,6 +193,7 @@ if ($entries -notcontains $git -and $entries -notcontains '%LOCALAPPDATA%\Progra
 </ol>
 <div class="callout rule">
   <p data-for="code"><a href="getting-started.html">Follow the lessons</a> in Claude Code or <a href="tutorial.html">start the interactive tutorial</a>.</p>
+  <p class="hidden" data-for="codex">Ask Codex “Where does this project retry a failed request? Use Nexus to show me the code.” <a href="getting-started.html#codex">Use Nexus from Codex</a> has the rest.</p>
   <p class="hidden" data-for="cli">To search just the code, try <code>nx search "retry" --corpus code</code>. The <a href="https://github.com/Hellblazer/nexus/blob/main/docs/querying-guide.md">querying guide</a> covers more filters.</p>
   <p class="hidden" data-for="desktop">Open a chat in Claude Desktop and ask “Where does this project retry a failed request? Use Nexus to show me the code.”</p>
 </div>
@@ -194,6 +204,7 @@ if ($entries -notcontains $git -and $entries -notcontains '%LOCALAPPDATA%\Progra
 nx upgrade        <span class="c"># update the service, the data, and the plugins</span></pre><button class="copy" type="button" hidden>Copy</button></div>
 <div class="callout"><p><strong>Do not</strong> update with <code>uv tool install conexus</code>. It builds a second copy that Nexus does not use, and with <code>--force</code> it takes over the <code>nx</code> shims. <code>nx self install</code> puts them back.</p></div>
 <p data-for="code" class="note">After <code>/plugin update</code>, the next Claude Code session runs both commands for you. It does not restart a running service, so run <code>nx upgrade</code> yourself once.</p>
+<p data-for="codex" class="hidden">In Codex, run <code>codex plugin marketplace upgrade nexus-plugins</code> and start a new chat.</p>
 <p data-for="desktop" class="hidden">In Claude Desktop, remove the <code>Hellblazer/nexus</code> marketplace and add it again. A marketplace stays at the release it was added at.</p>
 <details><summary>If the update fails</summary>
 <p>If <code>nx self install</code> says there is no such command, run <code>uv tool upgrade conexus</code> once, then both commands. If Nexus names <code>chroma.sqlite3</code>, <code>t2.db</code>, <code>memory.db</code> or <code>.catalog.db</code>, follow the <a href="https://github.com/Hellblazer/nexus/blob/main/docs/migration-runbook.md">migration runbook</a>. If <code>nx upgrade</code> says to run <code>nx backup</code>, see <a href="#problems">Problems</a>.</p>
@@ -322,7 +333,7 @@ nx doctor</pre><button class="copy" type="button" hidden>Copy</button></div>
 <script>
 (function(){
   var state={surface:"code",os:"mac"};
-  try{var s=JSON.parse(localStorage.getItem("nx-guide")||"{}");if(["code","cli","desktop"].includes(s.surface))state.surface=s.surface;if(["mac","linux","windows"].indexOf(s.os)>=0)state.os=s.os;}catch(e){}
+  try{var s=JSON.parse(localStorage.getItem("nx-guide")||"{}");if(["code","codex","cli","desktop"].includes(s.surface))state.surface=s.surface;if(["mac","linux","windows"].indexOf(s.os)>=0)state.os=s.os;}catch(e){}
   function save(){try{localStorage.setItem("nx-guide",JSON.stringify(state));}catch(e){}}
   function apply(){
     document.querySelectorAll("[data-for]").forEach(function(el){
