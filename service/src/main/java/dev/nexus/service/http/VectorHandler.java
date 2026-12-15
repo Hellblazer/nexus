@@ -351,8 +351,9 @@ public final class VectorHandler implements HttpHandler {
             // operator/config problem on every embedding-bearing route
             // (search, query, hybrid, upsert-chunks). 502 Bad Gateway with the
             // actionable detail, never an opaque 500.
-            log.error("event=vector_upstream_auth_failed op={} error={}", op, e.getMessage());
-            HttpUtil.send(exchange, 502, json(Map.of("error", e.getMessage())));
+            String authDetail = dev.nexus.service.vectors.UpstreamStatusException.clip(e.getMessage());
+            log.error("event=vector_upstream_auth_failed op={} error={}", op, authDetail);
+            HttpUtil.send(exchange, 502, json(Map.of("error", authDetail)));
         } catch (dev.nexus.service.vectors.UpstreamRateLimitedException e) {
             // nexus-99r7y: Voyage is rate limiting and the embedder's bounded
             // budget could not absorb it. An HONEST 429 + Retry-After of our
@@ -366,6 +367,21 @@ public final class VectorHandler implements HttpHandler {
             HttpUtil.send(exchange, 429, json(Map.of(
                 "error", e.getMessage(),
                 "retry_after_seconds", e.retryAfterSeconds())));
+        } catch (dev.nexus.service.vectors.UpstreamStatusException e) {
+            // The embedder (CceEmbedder or VoyageEmbedder) gave up on a non-2xx Voyage status, on every
+            // embedding-bearing route. UpstreamStatusException#mappedHttpStatus is the one rule shared with
+            // CatalogHandler: 422 when Voyage refused this request's content, 502 for any other 4xx (an
+            // operator-side failure), and a 5xx answers the opaque 500 as the generic arm below does. The
+            // message is clipped so an upstream body is never echoed whole.
+            int mapped = e.mappedHttpStatus();
+            if (mapped != 0) {
+                log.warn("event=vector_upstream_rejected op={} upstream_status={} answered={} error={}",
+                         op, e.status(), mapped, e.detail());
+                HttpUtil.send(exchange, mapped, json(Map.of("error", e.detail(), "upstream_status", e.status())));
+            } else {
+                log.error("event=vector_handler_error op={}", op, e);
+                HttpUtil.send(exchange, 500, json(Map.of("error", "internal server error")));
+            }
         } catch (EmbeddingModelUnavailableException e) {
             // nexus-pebfx.2: well-formed request, unservable in this embedding
             // mode (e.g. voyage-* collection while the service has no Voyage
