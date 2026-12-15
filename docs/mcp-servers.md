@@ -17,7 +17,7 @@ The `nexus` and `nexus-catalog` servers register automatically when you install 
 
 ## `nexus` — retrieval + storage (53 tools)
 
-Of the 53 registered tools, 50 are for agents; 3 are internal `hook_*` tools the plugin's own hooks call. Three of the 49 are the deprecated `plan_*` aliases.
+Of the 53 registered tools, 50 are for agents; 3 are internal `hook_*` tools the plugin's own hooks call. Three of the 50 are the deprecated `plan_*` aliases.
 
 Full tool names follow `mcp__plugin_conexus_nexus__<tool>`.
 
@@ -188,7 +188,7 @@ and divergence-language hook tools (`hook_pre_close_verification`,
 snapshot moved with them. There is no reason to call any remaining tool by
 hand, and their own tool descriptions say so ("not meant to be invoked
 directly"). Listed here only so the 53-tool count reconciles with the tables
-above, which cover the 49 tools an agent calls directly:
+above, which cover the 50 tools an agent calls directly:
 
 | Tool | Fires on |
 |---|---|

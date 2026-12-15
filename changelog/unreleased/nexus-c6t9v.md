@@ -1,0 +1,3 @@
+### Docs
+
+- **The Codex guide describes the hooks, the prompt-time mail check and the agent profiles.** `docs/codex.md` no longer says the mail check is missing from this release. It adds a "Trust the hooks" step (the hooks need trusting in `/hooks` and again after each plugin upgrade, `nx doctor` shows their trust, and Codex skips an untrusted hook without a message), an account of `mailbox_peek` with its engine-service v0.1.213 floor and the restart of the nx-mcp server after an engine upgrade, and `nx codex install-agents` with the reviewer profiles and the `review-brief`, `review-check` and `review-collect` steps. The tool counts in `docs/mcp-servers.md` and the nexus skill reference are 50 agent tools plus 3 hook tools (nexus-c6t9v).
