@@ -111,6 +111,7 @@ EXCLUDED_TABLE_PHRASES: dict[str, str] = {
     "catalog_reconcile_runs": "catalog reconcile run logs",
     "catalog_reconcile_rows": "catalog reconcile run logs",
     "chash_remap": "the chash remap log",
+    "chunk_pending_sweep": "the reaper's list of chunks a re-index dropped",
     "gc_audit": "the garbage-collection audit",
     "hook_failures": "hook failure records",
     "index_failures": "index failure records",
