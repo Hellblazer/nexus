@@ -41,7 +41,8 @@ import java.util.regex.Pattern;
  * holds no token): that is accepted, labelled with the response header {@link #UNATTESTED_HEADER}, and logged.
  * The exception is keyed on the target and is for a write with no token; a token that names another identity is
  * still refused, since a caller that can prove who it is has no claim on a fence it cannot satisfy. A send to a
- * mailbox is not a fenced operation at all. Reads are never checked.
+ * mailbox is not a fenced operation at all. Reads are never checked, with one exception: the owner-only mailbox peek
+ * ({@link #requireMailboxReader}, RDR-268 Step 3), whose result only the owner may read.
  *
  * <p>The checks read the identity with {@link IdentityFenceReads} (no lock, no write) in their own statement
  * before the write: a process that takes the seat between the check and the write is refused on its next one,
@@ -185,6 +186,23 @@ public final class IdentityFence {
         }
         String address = subspace.substring(MAILBOX.length());
         return ID.matcher(address).matches() ? address : null;
+    }
+
+    /**
+     * RDR-268 Step 3, the owner-only mailbox peek: the identity the request's token names, after the checks of a
+     * write to that identity's own family (live state, current generation, not ended or released). Unlike
+     * {@link #mailboxClaim} there is no tokenless path: an {@code unleased} seat reads with its token or not at all.
+     * The mailbox is the caller's own, derived from the token and never from the request. Run it before the read and
+     * again after it, before the response is sent; a refusal the second time discards what was read.
+     */
+    public String requireMailboxReader(HttpExchange ex, String tenant) {
+        String caller = RequestContext.identity();
+        if (caller == null) {
+            throw new IdentityException(403, "identity_token_required",
+                "reading a mailbox needs the identity token of its owner");
+        }
+        owner(ex, tenant, caller, new HashSet<>());
+        return caller;
     }
 
     /** {@code in} and {@code inp}: the owner's claim of mail in {@code subspace}. */

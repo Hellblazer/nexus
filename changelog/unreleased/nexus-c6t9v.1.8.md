@@ -1,0 +1,3 @@
+### Added
+
+- **The engine has an owner-only read of the caller's own mailbox, `POST /v1/tuples/mailbox_peek`.** It takes the mailbox and the recipient from the identity token and takes only an optional `since` cursor; a subspace or any other field is a 400, and a call with no token, a stale generation or an ended seat is refused (403 `identity_token_required`, 409 `generation_superseded`, 409 `identity_not_held`) with no mail in the body. It returns at most eight references (`id`, `created_at`, the claimed `from`, `sender_session`), never a body, consumes nothing and never parks. The owner checks run before the read and again before the response. Generic `rd`, `rdp` and `wait` stay tenant-scoped and unchanged (nexus-c6t9v.1.8, RDR-268 Step 3).

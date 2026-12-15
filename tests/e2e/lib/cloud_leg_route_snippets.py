@@ -20,6 +20,26 @@ assert claimed is not None, "the probe row was not claimable"
 print(store.ack(claimed[1], "@identity@"))
 """
 
+MAILBOX_PEEK = r"""
+import httpx
+from nexus.db.t2.http_tuple_store import HttpTupleStore
+# RDR-268 Step 3 (nexus-c6t9v.1.8): the owner-only read of the caller's own mailbox, with the identity token the leg's
+# seat holds. The owner sees its own references (and never a body); a body that names a mailbox, the only way a caller
+# could aim the read at another identity, is refused 400 (the route reads the token's own mailbox and takes only `since`).
+store = HttpTupleStore()
+store.out("mailbox/@identity@", {"to": "@identity@"}, {"from": "@identity@", "kind": "cloudleg"}, "@label@ peek probe",
+          nonce="@label@-peek")
+got = store._post("/mailbox_peek", {}, mutates=False)
+refs = got["messages"]
+assert refs and all(set(r) == {"id", "created_at", "from", "sender_session"} for r in refs), got
+try:
+    store._post("/mailbox_peek", {"subspace": "mailbox/i1"}, mutates=False)
+    raise SystemExit("a subspace in the body was accepted")
+except httpx.HTTPStatusError as exc:
+    assert exc.response.status_code == 400, exc.response.status_code
+print("peek", len(refs), "own references; subspace in the body refused 400")
+"""
+
 FOR_TUPLE = r"""
 from nexus.commands.catalog import _get_catalog
 # RDR-229 P1.4: collection_for reads the next version from the for_tuple row. Its owner is a tumbler (the client
