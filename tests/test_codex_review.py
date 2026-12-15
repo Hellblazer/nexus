@@ -359,3 +359,10 @@ def test_review_collect_refuses_a_stranger_a_second_roster_and_a_first_call_with
     assert code != 0 and "already tracks" in out
     state.write_text("not json", encoding="utf-8")
     assert _collect(state, "--child", "a_r1")[0] != 0
+
+
+def test_review_collect_names_an_unwritable_state_file_and_does_not_crash(tmp_path: Path) -> None:
+    blocker = tmp_path / "file"
+    blocker.write_text("x", encoding="utf-8")
+    code, out = _collect(blocker / "sub" / "round.json", "--child", "a_r1")
+    assert code != 0 and "Traceback" not in out and "state" in out

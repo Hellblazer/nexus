@@ -134,24 +134,33 @@ skill offers the command after the CLI is installed.
 The same command installs the agent profiles. A Codex plugin cannot ship
 agents, so `nx codex install-servers` (or `nx codex install-agents`, which can
 also write a project's `.codex/agents`) copies the plugin's
-`agents/nexus-<role>.toml` files into `$CODEX_HOME/agents`. A profile carries
-the role's whole instructions in Codex's tool names, with only the three role-file
-keys Codex 0.177.4 applies; any other key makes Codex drop the role. The
-parent names a profile in `spawn_agent`'s `agent_type`. The two review
-profiles, `nexus-code-review-expert` and `nexus-substantive-critic`, start with
-a read-only rule and leave every Nexus write to the parent. Codex 0.177.4 has no
-per-role tool restriction, so that rule is advisory; a write that happens anyway
-is recorded under the child's own identity. Profiles with the marker line are
-refreshed and pruned; a file of yours without it is never touched.
+`agents/nexus-<role>.toml` files into `$CODEX_HOME/agents`. The user directory is
+the default because it works in every project; `--project` is for one project.
+A profile carries the role's whole instructions in Codex's tool names, with only
+the three role-file keys Codex 0.177.4 applies; any other key makes Codex drop
+the role. The parent names a profile in `spawn_agent`'s `agent_type` and passes the
+role's effort in `reasoning_effort` (a profile sets neither model nor effort). The
+two review profiles, `nexus-code-review-expert` and `nexus-substantive-critic`,
+start with a read-only rule that names every Nexus tool the servers mark not
+read-only, and leave every Nexus write to the parent. The same rule and trims are
+in the two reviewers' role skills, which a child reads when no profile is
+installed. Codex 0.177.4 has no per-role tool restriction, so that rule is
+advisory; a write that happens anyway is recorded under the child's own identity.
+Profiles with the marker line are refreshed and pruned; a file of yours without it
+is never touched. `nx upgrade` refreshes them in the user directory and in each
+project directory `install-agents --project` recorded.
 
 The parent builds a reviewer's brief with `nx codex review-brief` (the task, the
 physical worktree, the full revision, a SHA-256 for each uncommitted file, the
 acceptance condition) and dispatches with `fork_turns` set to `none`. The
 reviewer runs `nx codex review-check` first and goes on only when it prints
 `TARGET_OK`: the path, the full HEAD and each pinned file's name and digest
-must equal the brief's, so a sibling checkout that shares the path as a
-prefix does not pass. The parent collects each verdict by task name and holds
-until both reviewers have returned.
+must equal the brief's and no changed or untracked file may be left unpinned
+(`--committed-only` reviews the committed tree alone), so a sibling checkout that
+shares the path as a prefix does not pass. The parent records each reviewer's
+final message, addressed by its `task_name` (the child id the parent holds), with
+`nx codex review-collect`, which says WAIT until both are in, HOLD on a
+`TARGET_MISMATCH` line, and FAILED for a child that ended with no verdict.
 
 #### Tool budget and what a plugin cannot configure
 

@@ -2,6 +2,7 @@
 """``nx codex``: the Codex side of setup (RDR-268, nexus-hxa24)."""
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 
 import click
@@ -179,16 +180,19 @@ def review_collect_cmd(state: Path, children: tuple[str, ...], record: str | Non
         else:
             raise click.UsageError("the first call needs the --child options")
         if record is not None:
-            collector.record(record, click.get_text_stream("stdin").read())
+            collector.record(record, sys.stdin.read())
         if failed is not None:
             collector.fail(failed)
-        state.parent.mkdir(parents=True, exist_ok=True)
-        if codex_review.inside_work_tree(state.parent):
-            click.echo(f"Note: {state} is inside a git work tree; a reviewer's check reports it as an uncommitted change "
-                       f"unless it is ignored. Keep the state file outside the reviewed work tree.", err=True)
         scratch = state.with_name(state.name + ".tmp")
-        scratch.write_text(collector.dump(), encoding="utf-8")
-        scratch.replace(state)
+        try:
+            state.parent.mkdir(parents=True, exist_ok=True)
+            if codex_review.inside_work_tree(state.parent):
+                click.echo(f"Note: {state} is inside a git work tree; a reviewer's check reports it as an uncommitted change "
+                           f"unless it is ignored. Keep the state file outside the reviewed work tree.", err=True)
+            scratch.write_text(collector.dump(), encoding="utf-8")
+            scratch.replace(state)
+        except OSError as exc:
+            raise click.ClickException(f"cannot write the state file {state}: {exc.strerror or exc} (use a path your sandbox lets you write)") from exc
         kind, detail = collector.next_step()
     except codex_review.ReviewError as exc:
         raise click.ClickException(str(exc)) from exc
