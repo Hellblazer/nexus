@@ -68,6 +68,11 @@ JAVA_SURFACE = "service/src/"
 #: Phase 1) does not refuse here where it no longer fails develop; CI's advisory test-class-a-report job lists it, and
 #: ``uv run pytest -m class_a`` runs it by hand.
 META_RUN = "uv run pytest -q -rfEs -p no:randomly --color=no -o addopts= -m '(lint or census) and not class_a and not integration and not slow'"
+#: The tracing run keeps class_a tests in: a class-A check in report mode is deselected from META_RUN, but its surface
+#: must still be recorded, or selection never picks its file for a diff that reaches what it scans (the manifest then
+#: shows a test as complete that never ran its repo scan; nexus-zzbtl.3). A report-mode check that fails when traced
+#: makes its file's trace incomplete, so the file runs whatever the diff.
+TRACE_RUN = META_RUN.replace(" and not class_a", "")
 #: Meta-tests read files; none needs the engine, so no gate jar is built or checked for them, and
 #: no suite lease is taken (tests/conftest.py takes one only for a substrate that boots the engine).
 #: NX_WIRE_PAIRING_MODE=report (RDR-258 Phase 2, nexus-2jomg.3): this is the pre-push sweep of a develop push, so the wire-pairing
@@ -85,7 +90,8 @@ NOT_COVERED = (
 #: Manifest staleness (nexus-zzbtl.3), a report-mode check owned by release. The incident it answers: the manifest
 #: went unbuilt from 2026-11-18 for four weeks and selection degraded to run-all for 267 tests, so a push ran far
 #: more meta-tests than its diff reached and nobody saw why. It never fails a run. Alarm lines (RDR-258 rule (h)):
-#: more than this many tests falling to run-all, or a manifest older than this many days. Only Sam's alarm
+#: more than this many tests falling to run-all because the manifest is stale or lacks them, or a manifest older
+#: than this many days. Only Sam's alarm
 #: lines move; promotion out of report mode is a later owner decision.
 STALE_RUN_ALL_LINE = 30
 STALE_AGE_DAYS_LINE = 14
@@ -306,6 +312,9 @@ class Selection:
     java_known: list[str]
     selected: dict[str, str] = field(default_factory=dict)  # test file -> reason
     always: dict[str, str] = field(default_factory=dict)  # test file -> why it runs whatever the diff
+    #: The subset of ``always`` the manifest's age caused: not in it, or its hash moved since the build.
+    #: A rebuild clears these; the rest (an incomplete trace, an opaque subprocess) run whatever the diff by design.
+    stale: set[str] = field(default_factory=set)
     java: dict[str, str] = field(default_factory=dict)
     changed: list[str] = field(default_factory=list)
 
@@ -379,10 +388,12 @@ def select(repo: Path, changed: list[str], base: str, manifest: dict | None = No
         path = repo / test
         if entry is None:
             sel.always[test] = "not in the manifest (new since the build): surface unknown"
+            sel.stale.add(test)
             continue
         if not path.is_file() or entry.get("sha256") != surface_hash(repo, test):
             sel.always[test] = ("it, a tests/ module it imports or a conftest above it changed since the manifest"
                                 " was built: surface may have moved")
+            sel.stale.add(test)
             continue
         if entry.get("incomplete"):
             sel.always[test] = "its traced run did not complete cleanly: " + entry["incomplete"]
@@ -484,12 +495,17 @@ class Staleness:
     age_days: float | None  # None: no manifest, or no way to date it
     known: int
     run_all_tests: dict[str, str]  # test file -> why it runs whatever the diff
+    stale_tests: frozenset[str]  # the part of run_all_tests a rebuild would clear
     over_run_all: bool
     over_age: bool
 
     @property
     def run_all(self) -> int:
         return len(self.run_all_tests)
+
+    @property
+    def stale(self) -> int:
+        return len(self.stale_tests)
 
     @property
     def alarm(self) -> bool:
@@ -504,12 +520,13 @@ class Staleness:
             age += f", from {self.built_from[:10]})" if self.built_from else ")"
         head = f"meta-surfaces staleness (report mode, owner {STALENESS_OWNER}): "
         body = f"manifest {age}; {self.run_all} of {self.known} meta-tests fall to run-all"
+        body += f" ({self.stale} stale or missing from the manifest, {self.run_all - self.stale} by design)"
         lines = f"alarm lines: more than {STALE_RUN_ALL_LINE} tests or {STALE_AGE_DAYS_LINE} days"
         if not self.alarm:
             return f"{head}{body}; {lines}; ok"
         why = []
         if self.over_run_all:
-            why.append(f"{self.run_all} tests fall to run-all")
+            why.append(f"{self.stale} tests stale or missing from the manifest")
         if self.over_age:
             why.append("age unknown" if self.age_days is None else f"{self.age_days:.1f} days old")
         return (f"{head}{body}; {lines}; ALARM ({', '.join(why)}): rebuild with"
@@ -522,6 +539,7 @@ class Staleness:
             "age_days": self.age_days,
             "known": self.known,
             "run_all": self.run_all,
+            "stale": self.stale,
             "run_all_tests": self.run_all_tests,
             "over_run_all": self.over_run_all,
             "over_age": self.over_age,
@@ -555,7 +573,9 @@ def _built_at(repo: Path, manifest: dict) -> datetime | None:
 
 
 def staleness(repo: Path, manifest: dict | None = None, now: datetime | None = None) -> Staleness:
-    """Manifest age and the tests that fall to run-all, against the alarm lines. Public so the
+    """Manifest age and the tests that fall to run-all, against the alarm lines. The run-all alarm counts
+    the tests the manifest's age caused (stale hash or absent); a test that runs whatever the diff by design
+    (an incomplete trace, a subprocess the trace cannot see) is reported but is not staleness. Public so the
     stage-0 runner (nexus-zzbtl.1) prints it. ``now`` is injectable; the age is None for a missing
     manifest or one that cannot be dated, which counts as over the age line."""
     if manifest is None:
@@ -572,7 +592,8 @@ def staleness(repo: Path, manifest: dict | None = None, now: datetime | None = N
         age_days=age,
         known=len(sel.known),
         run_all_tests=dict(sel.always),
-        over_run_all=len(sel.always) > STALE_RUN_ALL_LINE,
+        stale_tests=frozenset(sel.stale),
+        over_run_all=len(sel.stale) > STALE_RUN_ALL_LINE,
         over_age=age is None or age > STALE_AGE_DAYS_LINE,
     )
 
@@ -672,7 +693,7 @@ def _trace_one(repo: Path, test: str, out: Path, extra: list[str]) -> tuple[dict
     # -p loads the plugin before pytest puts the rootdir on sys.path.
     path = os.pathsep.join(p for p in (str(repo), os.environ.get("PYTHONPATH", "")) if p)
     env = dict(os.environ, **ENV, NX_SURFACE_TRACE_OUT=str(out), PYTHONPATH=path, TMPDIR=str(out.parent))
-    argv = [*shlex.split(META_RUN), "-p", "tests._surface_trace", *extra, test]
+    argv = [*shlex.split(TRACE_RUN), "-p", "tests._surface_trace", *extra, test]
     proc = subprocess.run(argv, cwd=repo, env=env, capture_output=True, text=True, errors="replace")
     merged: dict[str, set[str]] = {}
     for frag in out.glob("trace-*.json"):
