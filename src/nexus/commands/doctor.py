@@ -2742,8 +2742,17 @@ _SUPPLEMENTARY_CHECK_NAMES: tuple[str, ...] = (
     "resources", "plan-library", "taxonomy", "aspect-queue", "t1", "engine-activity",
     "index-failures", "fanout-floor", "ghost-sweep", "harness-grant",
     "docs-aspects-config", "sensitive-in-aspect-eligible", "sensitive-with-aspects",
-    "sensitive-in-external-embedder", "sensitivity-mcp-output", "uri-residue",
+    "sensitive-in-external-embedder", "sensitivity-mcp-output", "uri-residue", "codex",
 )
+
+
+def _run_check_codex() -> None:
+    """RDR-268 Step 4: Codex's version against the floor, the conexus hooks' trust and context7's login, when Codex is on this
+    machine; says nothing otherwise. Read-only (:mod:`nexus.codex_doctor`); never gates."""
+    from nexus import codex_doctor as cd  # noqa: PLC0415 — deferred, keeps CLI startup fast
+
+    rows = cd.check(codex=cd.find_codex())
+    click.echo(cd.render(rows) if rows else "  no Codex CLI on this machine; nothing to check")
 
 
 def _run_check_sensitive_in_aspect_eligible() -> None:
@@ -2904,6 +2913,7 @@ def _run_supplementary_checks(engine_status: object = _ENGINE_STATUS_UNSET, *, p
         "sensitive-in-external-embedder": _run_check_sensitive_in_external_embedder,
         "sensitivity-mcp-output": _run_check_sensitivity_mcp_output,
         "uri-residue": _run_check_uri_residue,
+        "codex": _run_check_codex,
     }
     click.echo(
         "\nSupplementary checks (cheap/read-only subset of the opt-in "

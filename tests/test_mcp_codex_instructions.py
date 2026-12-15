@@ -187,6 +187,7 @@ class _Stranded:
 
 @pytest.mark.parametrize(("host", "carried"), [("codex", True), (None, False)])
 def test_the_status_answer_carries_the_stranded_notice_only_under_codex(monkeypatch, host, carried) -> None:
+    monkeypatch.setattr("nexus.codex_doctor.find_codex", lambda: None)
     monkeypatch.setattr("nexus.config.detect_stranded_install_default", lambda: _Stranded())
     if host:
         monkeypatch.setenv("NX_MCP_HOST", host)
@@ -198,6 +199,22 @@ def test_the_status_answer_carries_the_stranded_notice_only_under_codex(monkeypa
 
 
 def test_the_status_answer_is_unchanged_when_nothing_is_stranded(monkeypatch) -> None:
+    monkeypatch.setattr("nexus.codex_doctor.find_codex", lambda: None)
     monkeypatch.setattr("nexus.config.detect_stranded_install_default", lambda: None)
     monkeypatch.setenv("NX_MCP_HOST", "codex")
+    assert _first_run.codex_status_answer("Nothing is missing.") == "Nothing is missing."
+
+
+def test_the_status_answer_under_codex_adds_the_codex_rows_and_elsewhere_adds_none(monkeypatch, tmp_path) -> None:
+    """RDR-268 Step 4: Codex's version, the conexus hooks' trust and context7's login ride on setup_status under a Codex host."""
+    from nexus import codex_doctor
+
+    monkeypatch.setattr("nexus.config.detect_stranded_install_default", lambda: None)
+    monkeypatch.setattr(codex_doctor, "find_codex", lambda: tmp_path / "codex")
+    monkeypatch.setattr(codex_doctor, "check", lambda **_: [codex_doctor.Row("ok", "Codex 0.177.4 (floor 0.177.4)"),
+                                                             codex_doctor.Row("warn", "Codex hooks: 5 untrusted (stop)")])
+    monkeypatch.setenv("NX_MCP_HOST", "codex")
+    out = _first_run.codex_status_answer("Nothing is missing.")
+    assert out.startswith("Nothing is missing.") and "[!] Codex hooks: 5 untrusted (stop)" in out
+    monkeypatch.delenv("NX_MCP_HOST")
     assert _first_run.codex_status_answer("Nothing is missing.") == "Nothing is missing."

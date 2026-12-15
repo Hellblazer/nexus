@@ -42,7 +42,7 @@ def test_build_resolves_tagged_self_contained_plugins(tmp_path: Path) -> None:
         assert package.is_relative_to(tmp_path)
         manifest = json.loads((package / "plugin.json").read_text())
         assert (manifest["name"], manifest["version"]) == (plugin["name"], VERSION)
-        assert not (package / "hooks").exists()
+        assert (package / "hooks").exists() == (plugin["name"] == "conexus"), "only conexus ships hooks"
         skills = list(package.glob("skills/*/SKILL.md"))
         assert skills
         for skill in skills:

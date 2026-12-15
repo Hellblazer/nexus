@@ -102,6 +102,57 @@ def test_the_skills_block_is_found_in_the_prompt_input_and_its_names_are_read() 
         gate.prompt_skills([{"type": "message", "content": [{"text": "no skills here"}]}])
 
 
+# -- the hooks checks --------------------------------------------------------------------------------------------------
+
+
+def _listed(plugin_dir: Path, events: dict[str, int] | None = None) -> list[dict]:
+    return [{"key": f"conexus@nexus-local:hooks/hooks.json:{e}:0:{i}", "eventName": e, "source": "plugin", "pluginId": "conexus@nexus-local",
+             "sourcePath": str(plugin_dir / "hooks/hooks.json"), "trustStatus": "untrusted"}
+            for e, n in (events or gate.HOOK_EVENTS).items() for i in range(n)]
+
+
+def _plugin(tmp_path: Path) -> tuple[Path, dict, dict]:
+    (tmp_path / "hooks").mkdir()
+    (tmp_path / "hooks/hooks.json").write_text("{}")
+    manifest = {"extensions": {"com.openai": {"hooks": "./hooks/hooks.json"}}}
+    hooks_file = {"hooks": {e: [{"hooks": [{}]}] for e in ("SessionStart", "UserPromptSubmit", "PreCompact", "Stop", "SessionEnd")}}
+    return tmp_path, manifest, hooks_file
+
+
+def test_a_consistent_manifest_file_and_listing_have_no_hook_problem(tmp_path) -> None:
+    plugin, manifest, hooks_file = _plugin(tmp_path)
+    assert gate.hook_problems(manifest, hooks_file, _listed(plugin), plugin) == []
+
+
+@pytest.mark.parametrize("defect", ["no-declaration", "missing-file", "missing-event", "extra-event", "foreign-source", "outside"])
+def test_each_hook_defect_is_named(tmp_path, defect) -> None:
+    plugin, manifest, hooks_file = _plugin(tmp_path)
+    listed = _listed(plugin)
+    if defect == "no-declaration":
+        manifest = {}
+    elif defect == "missing-file":
+        (plugin / "hooks/hooks.json").unlink()
+    elif defect == "missing-event":
+        listed = [h for h in listed if h["eventName"] != "stop"]
+    elif defect == "extra-event":
+        listed += _listed(plugin, {"stop": 1})
+    elif defect == "foreign-source":
+        listed[0]["pluginId"] = "other@market"
+    elif defect == "outside":
+        listed[0]["sourcePath"] = "/elsewhere/hooks.json"
+    assert gate.hook_problems(manifest, hooks_file, listed, plugin), defect
+
+
+def test_a_hook_output_is_held_to_the_event_schema() -> None:
+    ok = json.dumps({"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": "x"}})
+    assert gate.hook_output_problems("SessionStart", ok) == []
+    assert gate.hook_output_problems("SessionStart", "") == []
+    bad = json.dumps({"reason": "x", "hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": "x"}})
+    assert gate.hook_output_problems("SessionStart", bad), "the Claude envelope with a reason key is the failure Codex reports"
+    assert gate.hook_output_problems("Stop", "not json")
+    assert gate.hook_output_problems("SessionEnd", "{}"), "SessionEnd takes no output"
+
+
 # -- finding Codex and the exit codes ---------------------------------------------------------------------------------
 
 
@@ -189,6 +240,7 @@ def test_the_install_gate_passes_on_a_real_codex(tmp_path) -> None:
     assert report.ok, report.render()
     # a gate that examined nothing passes on nothing: every count below is what a full run looks at
     assert report.counts["plugins installed"] == 3
+    assert report.counts["hooks listed"] == 5 and report.counts["hook scripts run"] == 4
     assert report.counts["skills listed"] >= 50 and report.counts["user-only skills checked"] == 11
     assert report.counts["servers started"] >= 6  # three servers in the plugin's form, three again at user level
     assert report.counts["tools measured"] >= 100

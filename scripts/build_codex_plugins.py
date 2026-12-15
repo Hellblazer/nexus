@@ -23,6 +23,8 @@ DESCRIPTIONS: dict[str, str] = {
     "sn": "Navigate symbols with Serena and look up current library documentation with Context7.",
     "conexus-prose-edit": "Propose and review line edits with Nexus memory and MarkupEditor.",
 }
+#: The packages that declare hooks (RDR-268 Steps 4 and 7); the hooks live in scripts/codex/hooks.json.
+HOOK_PACKAGES: frozenset[str] = frozenset({"conexus"})
 
 
 def _json(value: object) -> str:
@@ -406,11 +408,18 @@ def build(output: Path, *, root: Path = ROOT, local: bool = False, verify_ref: b
         entries.append({"name": name, "source": where,
                         "policy": {"installation": "AVAILABLE", "authentication": "ON_INSTALL"},
                         "category": "Productivity"})
-        write(package / "plugin.json", _json({
+        manifest = {
             "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
             "name": name, "version": version, "description": DESCRIPTIONS[name],
             "author": market["owner"], "license": "AGPL-3.0-or-later",
-        }))
+        }
+        if name in HOOK_PACKAGES:
+            # An Agent Plugins package has no default hooks/hooks.json: Codex reads hooks only from this declaration
+            # (codex-rs/core-plugins/src/agent_plugin_manifest.rs, RDR-268 H1).
+            manifest["extensions"] = {"com.openai": {"hooks": "./hooks/hooks.json"}}
+            write(package / "hooks/hooks.json", _json(json.loads((ADAPTERS / "hooks.json").read_text(encoding="utf-8"))))
+            write(package / "hooks/guidance.md", (ADAPTERS / "guidance.md").read_text(encoding="utf-8"))
+        write(package / "plugin.json", _json(manifest))
         if name in {"conexus", "sn"}:
             write(package / "mcp.json", _json({
                 "$schema": "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",

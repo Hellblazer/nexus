@@ -185,7 +185,11 @@ def codex_status_answer(answer: str) -> str:
     if not is_codex_host():
         return answer
     notice = stranded_notice()
-    return f"{answer}\n\n{notice}" if notice else answer
+    answer = f"{answer}\n\n{notice}" if notice else answer
+    from nexus import codex_doctor  # noqa: PLC0415 — only a Codex host's setup_status reads Codex's own state
+
+    rows = codex_doctor.check(codex=codex_doctor.find_codex())
+    return f"{answer}\n\n{codex_doctor.render(rows)}" if rows else answer
 
 
 def apply_stranded_notice(server: object) -> bool:
