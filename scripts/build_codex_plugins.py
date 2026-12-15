@@ -44,6 +44,10 @@ def _adapt(text: str, roles: dict[str, tuple[str, ...]] | None = None) -> str:
                   lambda m: "mcp__" + m[1].replace("-", "_"), text)
     text = re.sub(r"\$\{?CLAUDE_PLUGIN_ROOT\}?/agents/([\w-]+)\.md",
                   r"${PLUGIN_ROOT}/skills/\1/SKILL.md", text)
+    # A relative link to an agent file lands on the role skill: Codex has no agents/ directory.
+    text = re.sub(r"\[agents/([\w-]+)\.md\]\(((?:\.\./)+)agents/\1\.md\)",
+                  r"[skills/\1/SKILL.md](\2skills/\1/SKILL.md)", text)
+    text = re.sub(r"\]\(((?:\.\./)+)agents/([\w-]+)\.md(#[^)]*)?\)", r"](\1skills/\2/SKILL.md\3)", text)
     text = re.sub(r"\$\{?CLAUDE_PLUGIN_ROOT\}?", "${PLUGIN_ROOT}", text)
     text = re.sub(r"^!(`nx [^`]+`)$", r"Run \1 to gather context.", text, flags=re.M)
     # A Codex skill takes no arguments: the model reads what follows the skill name in the user's message.
