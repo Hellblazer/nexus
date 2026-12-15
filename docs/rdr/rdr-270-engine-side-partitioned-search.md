@@ -444,7 +444,29 @@ the causal claim of Gap 1 (the walk alone times out) is unproven, and Phase 1 is
 timeouts. The Problem Statement is rewritten around recall (the filtered leaf-wide walk misses the
 true neighbours; the partition makes small-collection arms exact). Timeouts become an open question
 for A6 and the read of the post-deploy burst, with pool or permit starvation and a cold start after
-restart as the candidates. The fixture is not tuned further to force a reproduction. Harness: `scripts/bench/rdr270/` on the local spike
+restart as the candidates. The fixture is not tuned further to force a reproduction.
+
+**Before run, fixture 2 (2026-12-15, chas, same jar and defaults, `shared_buffers` 4 GB).** Every
+collection has its own 2 to 4 centroids; two thirds of the queries come from outside the group.
+3,510 calls over three groups, all 200: no timeout and no typed 503 on NVMe. By the rule above
+this is not a miss: a cold call reads 16,000 to 37,000 pages, and G-small reads 32,114 a call
+without background load (19,717 with it), around and above the 20,000 line.
+
+| Group | rows (share of leaf) | cold reads/call, K=1 | cold p95 / max | gp3 s/round, K=4 / K=6 | recall@10 inside / outside |
+| --- | --- | --- | --- | --- | --- |
+| G-small, 6 collections, no PCI | 20,977 (5.0%) | 32,114 | 11.1 s / 17.0 s | 29.8 / 33.6 | 0.876 / 0.375 |
+| G-mid, 15 collections, no PCI | 55,591 (13.3%) | 22,553 | 12.3 s / 14.0 s | 25.7 / 33.2 | 0.790 / 0.596 |
+| G-21, with both PCI collections | 94,983 (22.6%) | 27,727 | 17.4 s / 25.4 s | 35.7 / 39.8 | 0.835 / 0.536 |
+
+Projected to gp3 at 3,000 IOPS shared by the K calls of a round, cold rounds of K = 4 to 6 reach
+26 to 40 s, past the 30 s bound; K = 1 projects to 7 to 13 s. That is arithmetic, not a measured
+timeout, so non-vacuity (a timeout observed at some K <= 6 cold) is not yet met. Next: the same
+cold phase with Postgres reads capped at 3,000 IOPS on chas, which turns the projection into a
+measurement without changing the fixture. If chas cannot cap IOPS, reading non-vacuity from the
+projection would change a pre-declared criterion, which is Sam's decision. Recall of the filtered
+walk is the larger finding: for queries from outside the group it is 0.375 to 0.596, because the
+walk stops at the 200,000-tuple cap or the page limit before it finds the true neighbours. Exact
+bins answer those collections with recall 1.0. Harness: `scripts/bench/rdr270/` on the local spike
 branch (not pushed: its size files carry production collection names).
 
 ### Performance Expectations
