@@ -16,10 +16,12 @@ from mcp.types import ToolAnnotations
 
 from nexus.mcp import catalog, core
 
-#: Tools Codex should still ask about: a delete, a merge that deletes, a consumed claim, an install, an outbound request.
+#: Tools Codex should still ask about: a delete, a merge that deletes, an install, an outbound request. ``tuple_ack`` is
+#: not one: acknowledging a claimed mail is the normal consume step of reading mail, so a prompt on each ack would stop
+#: the mailbox loop, and ``codex exec`` cancels the call.
 STILL_PROMPT: dict[str, set[str]] = {
     "nexus": {
-        "memory_delete", "memory_consolidate", "answer_plan_delete", "plan_delete", "tuple_ack",
+        "memory_delete", "memory_consolidate", "answer_plan_delete", "plan_delete",
         "setup", "daemon_uninstall",
         "hook_auto_approve", "hook_subagent_rules", "hook_subagent_start",
     },
@@ -50,7 +52,7 @@ def test_the_tools_that_prompt_are_exactly_the_named_ones(tools) -> None:
 
 @pytest.mark.parametrize("server, name", [
     ("nexus", "scratch"), ("nexus", "scratch_manage"), ("nexus", "memory_put"), ("nexus", "store_put"),
-    ("nexus", "mailbox_send"), ("nexus", "tuple_out"), ("nexus", "tuple_in"), ("nexus", "tuple_nack"),
+    ("nexus", "mailbox_send"), ("nexus", "tuple_out"), ("nexus", "tuple_in"), ("nexus", "tuple_ack"), ("nexus", "tuple_nack"),
     ("nexus", "tuple_renew"), ("nexus", "tuple_release"), ("nexus", "tuple_subscribe"),
     ("nexus", "tuple_unsubscribe"), ("nexus", "nx_answer"), ("nexus", "answer_plan_save"),
     ("nexus-catalog", "update"), ("nexus-catalog", "link"),
@@ -63,7 +65,7 @@ def test_a_local_non_destructive_write_states_both_hints(tools, server, name) ->
 
 @pytest.mark.parametrize("server, name", [
     ("nexus", "memory_delete"), ("nexus", "memory_consolidate"), ("nexus", "answer_plan_delete"),
-    ("nexus", "tuple_ack"), ("nexus", "daemon_uninstall"),
+    ("nexus", "daemon_uninstall"),
 ])
 def test_a_deleting_tool_stays_destructive(tools, server, name) -> None:
     assert tools[server][name].annotations.destructive_hint is True

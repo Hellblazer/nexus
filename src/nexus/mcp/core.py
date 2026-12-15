@@ -9410,7 +9410,8 @@ def _reply_spec_from_tool_arg(reply: dict[str, Any] | None) -> ReplySpec | None:
 
 @mcp.tool(
     title="Ack Tuple Claim",
-    annotations={"readOnlyHint": False, "destructiveHint": True},
+    # Acknowledging a claim is the normal end of reading mail; Codex prompts for a destructive hint and cancels the call in exec.
+    annotations={"readOnlyHint": False, "destructiveHint": False, "openWorldHint": False},
     structured_output=False,
 )
 def tuple_ack(
