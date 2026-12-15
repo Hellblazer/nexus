@@ -417,8 +417,8 @@ rejected it (option b, "walk first, partition as fallback; keeps warm recall at 
   is one-off per collection; this RDR does not change when the existing PCI builder runs.
 - **Risk**: A PCI turns invalid between planning and its arm. **Mitigation**: the arm re-checks
   validity (`R:1745-1748`) and walks at `ef_search` 1000 if the index is gone: correct, slower.
-- **Risk**: Exact bins time out too (A3). **Mitigation**: read the three exact-route log lines
-  before Phase 1 closes; the pass bar counts every timeout.
+- **Risk**: Exact scans for selections at or under T still time out (A3). **Mitigation**: read the
+  three production exact-route log lines before Phase 1 closes; the pass bar counts every timeout.
 
 ### Failure Modes
 
