@@ -253,6 +253,9 @@ ENDPOINT = "https://api.conexus-nexus.com"
 PLUGINS = ("conexus@nexus-plugins", "sn@nexus-plugins")  # required: must be installed
 MARKETPLACE = "nexus-plugins"
 INSTALLED = Path.home() / ".claude" / "plugins" / "installed_plugins.json"
+#: The opt-in agents ``nx agents install`` composes from the installed plugins, refreshed after each plugin update.
+GENERATED_AGENTS = ("worktree-developer",)
+GENERATED_AGENTS_DIR = Path.home() / ".claude" / "agents"
 #: Where Claude Code keeps each added marketplace's catalogue (<name>/.claude-plugin/marketplace.json);
 #: KNOWN_MARKETPLACES' installLocation names it instead for one added from a local directory.
 MARKETPLACES = Path.home() / ".claude" / "plugins" / "marketplaces"
@@ -729,6 +732,32 @@ def update_plugins() -> None:
                 *([CLAUDE, "plugin", "update", p] for p in nexus_plugins())):
         r = subprocess.run(cmd, capture_output=True, text=True)
         log(f"{' '.join(cmd[1:])}: exit {r.returncode} {(r.stdout + r.stderr).strip().splitlines()[-1:]}")
+    refresh_generated_agents()
+
+
+def refresh_generated_agents() -> None:
+    """Regenerate each opt-in generated agent the box has, from the plugins just updated.
+
+    The agents are composed from the installed plugins, so a plugin update leaves them one release behind until
+    something re-runs ``nx agents install``. ``nx upgrade`` does that, but a rollout through this script never runs
+    ``nx upgrade``, and the session-start ``nx upgrade --auto`` skips the plugin and agent steps, so the
+    worktree-developer agent lagged every release (8.8.0 shakedown, the third in a row). An agent that is absent was
+    never opted into and is left absent. A failure is logged and never stops the roll."""
+    for name in GENERATED_AGENTS:
+        if not (GENERATED_AGENTS_DIR / f"{name}.md").is_file():
+            continue
+        try:
+            check = subprocess.run(["nx", "agents", "install", name, "--check"], capture_output=True, text=True,
+                                   timeout=120)
+            if check.returncode == 0:
+                log(f"agent {name}: current")
+                continue
+            r = subprocess.run(["nx", "agents", "install", name], capture_output=True, text=True, timeout=120)
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            log(f"agent {name}: could not refresh ({exc}); run nx agents install {name}")
+            continue
+        tail = (r.stdout + r.stderr).strip().splitlines()[-1:]
+        log(f"agent {name}: {'regenerated' if r.returncode == 0 else 'refresh failed'}, exit {r.returncode} {tail}")
 
 
 def converge(version: str, repo: Path, endpoint: str, gate: bool, dry: bool, engine_wait: int = 0,
