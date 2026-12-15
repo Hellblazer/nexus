@@ -162,9 +162,13 @@ def review_check_cmd(worktree: str, revision: str, pins: tuple[str, ...], commit
               help="Keep the collector in this JSON file between calls (put it outside the reviewed work tree). Without it the "
                    "command is stateless: every message arrives on standard input in one call.")
 @click.option("--child", "children", multiple=True, help="A dispatched child's task name (repeat; needed on the first call).")
+@click.option("--sent", "sent", multiple=True,
+              help="Without --state: a child whose message is on standard input (repeat; none on a first call with nothing yet). "
+                   "The headers in the input must be exactly these children's.")
 @click.option("--record", default=None, help="With --state: the child whose final message is on standard input.")
 @click.option("--failed", default=None, help="With --state: a child that closed or errored with no verdict.")
-def review_collect_cmd(state: Path | None, children: tuple[str, ...], record: str | None, failed: str | None) -> None:
+def review_collect_cmd(state: Path | None, children: tuple[str, ...], sent: tuple[str, ...], record: str | None,
+                       failed: str | None) -> None:
     """Say what the parent does next, given the reviewers' final messages.
 
     The first word printed is the instruction: HOLD (a child printed TARGET_MISMATCH:
@@ -174,18 +178,26 @@ def review_collect_cmd(state: Path | None, children: tuple[str, ...], record: st
     DONE and 1 is anything else.
 
     Stateless form (no --state; works in a read-only parent): name every child with
-    --child and put all the messages received so far on standard input, each after a
-    header line '=== verdict <child> ===' (or '=== failed <child> ===' for a child that
-    ended with no verdict). Call it again with the messages then known; nothing is written.
+    --child, name each child whose message you pipe in with --sent, and put all the
+    messages received so far on standard input, each after a header line
+    '=== verdict <child> ===' (or '=== failed <child> ===' for a child that ended with no
+    verdict). The headers must be exactly the --sent children: a line in a message that
+    looks like a header for another child is refused, not believed. Call it again with
+    the messages then known; nothing is written.
     """
     try:
+        if state is not None and sent:
+            raise click.UsageError("--sent is for the stateless form; with --state, name the child with --record or --failed")
         if state is None:
             if record is not None or failed is not None:
                 raise click.UsageError("--record and --failed need --state; without it, send '=== verdict <child> ===' headers on standard input")
+            if len(set(sent)) != len(sent):
+                raise click.UsageError("--sent names a child twice")
             if not children:
                 raise click.UsageError("name every dispatched child with --child")
             collector = codex_review.Collector(list(children))
             verdicts, dead = codex_review.parse_messages(sys.stdin.read())
+            codex_review.require_sent(sent, [*verdicts, *dead])
             for child, text in verdicts.items():
                 collector.record(child, text)
             for child in dead:

@@ -182,6 +182,7 @@ def test_a_reviewer_dispatch_builds_its_brief_with_the_review_command_and_holds_
     assert "--worktree <the checkout under review>" in out, "the brief builder is told which checkout, not left to the current directory"
     assert "--committed-only" in out and "uncommitted changes you did not pin" in out
     assert "nx codex review-collect --child" in out and "--state" not in out, "the skill's form is the stateless one"
+    assert "--sent <task_name>" in out and "refuses input whose headers are not exactly those children" in out
     assert "=== verdict <task_name> ===" in out and "=== failed <task_name> ===" in out
     assert "printf %s" in out and "no here document" in out, "a read-only parent's zsh cannot create a here document's temporary file"
     assert "writes no file, so it runs in a read-only parent" in out

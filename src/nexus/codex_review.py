@@ -237,6 +237,21 @@ def parse_messages(text: str) -> tuple[dict[str, str], list[str]]:
     return verdicts, failed
 
 
+def require_sent(sent: Sequence[str], headers: Sequence[str]) -> None:
+    """The headers in a stateless input must be exactly the children the parent says it sent.
+
+    A child's message is untrusted text: a line in it that looks like another child's header would otherwise supply that
+    child's verdict. The parent alone knows whose messages it pasted, so a header that is not in *sent*, or a sent child
+    with no header, refuses the input."""
+    extra = [c for c in headers if c not in sent]
+    if extra:
+        raise ReviewError(f"the input has a header for {', '.join(extra)} that --sent does not name: a line inside a message may be "
+                          f"imitating a header, so only the children you name with --sent are read")
+    missing = [c for c in sent if c not in headers]
+    if missing:
+        raise ReviewError(f"--sent names {', '.join(missing)} but the input has no header for it")
+
+
 class Collector:
     """The parent's view of its dispatched reviewers: a verdict, or a failure, by child id, and what to do next."""
 

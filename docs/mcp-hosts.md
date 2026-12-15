@@ -164,7 +164,9 @@ final message, addressed by its `task_name` (the child id the parent holds), wit
 `TARGET_MISMATCH` line, and FAILED for a child that ended with no verdict or whose
 message has no `## Verdict` block. The parent passes every message in one call on
 standard input and the command writes no file, so a read-only parent can run it
-(`--state FILE` keeps the collector in a file instead). A tracked file deleted in
+(`--state FILE` keeps the collector in a file instead). The parent names each
+child whose message it pipes in with `--sent`, and the command refuses a header
+that is not one of them, because a reviewer's own text may imitate a sibling's. A tracked file deleted in
 the work tree is pinned as `DELETED`. Two reviewers may share one work tree, so
 neither writes into it (test caches included): the other's check would report the
 new file as an uncommitted change. The reviewer rule lists `nx_answer` and

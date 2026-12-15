@@ -542,7 +542,10 @@ pinned as `DELETED`. The reviewers write nothing into a worktree they may share,
 because a new file would show to the other's check as an uncommitted change. The
 parent passes every message it holds, in one call on standard input, to
 `nx codex review-collect` (it writes no file, so a read-only parent can run it;
-`--state FILE` keeps a collector between calls instead). It prints `HOLD` for a
+`--state FILE` keeps a collector between calls instead). The parent names each
+child whose message it pipes in with `--sent`, and the headers in the input must
+be exactly those children, since a reviewer's own text may imitate a sibling's
+header line. It prints `HOLD` for a
 verdict that contains a `TARGET_MISMATCH` line, `FAILED` for a child that ended
 with no verdict or whose final message has no `## Verdict` block, `WAIT` while
 one is missing and `DONE` when both are in (nexus-c6t9v.2.7). The dispatch text
