@@ -4050,11 +4050,11 @@ def _run_check_resources() -> None:
             click.echo(text, err=to_stderr)
         return
     click.echo(f"[\u2717] resources: SemLock probe FAILED — {msg}", err=True)
-    if orphan_count is not None:
-        click.echo(
-            f"    orphan multiprocessing trackers: {orphan_count}",
-            err=True,
-        )
+    if orphan_pids:
+        for text, _to_stderr in row_lines(orphan_pids):
+            click.echo(text.replace("[!] ", "    ", 1), err=True)
+    elif orphan_count is not None:
+        click.echo(f"    orphan multiprocessing trackers: {orphan_count}", err=True)
     click.echo(
         "Known sources of POSIX semaphore exhaustion on this project:\n"
         "  - MinerU workers leak semaphores.\n"
@@ -4062,16 +4062,11 @@ def _run_check_resources() -> None:
         "    spares its multiprocessing resource tracker, which unlinks the\n"
         "    group's semaphores as it exits; a tracker that survives is reported,\n"
         "    never SIGKILLed, because killing it leaks them).\n"
-        "  - Orphan chroma children from earlier nexus sessions.\n"
-        "    Workaround: kill orphan chromas (`ps aux | grep 'chroma run'`).\n"
         "  - Multiprocessing.resource_tracker subprocesses\n"
         "    re-parented to init (PPID=1) after ungraceful MCP shutdowns.\n"
         "    A tracker ignores SIGTERM by design and exits once the workers\n"
-        "    holding its pipe are gone; the sweep kills the workers, waits,\n"
-        "    and never SIGKILLs a tracker.\n"
-        "    Reap with: python -c 'from nexus.session import "
-        "sweep_orphan_resource_trackers; "
-        "print(sweep_orphan_resource_trackers())'\n"
+        "    holding its pipe are gone; never SIGKILLs a tracker. Any orphans of\n"
+        "    yours are listed above with the kill -TERM line for their pids.\n"
         + (
             "On Linux the leaked names are files: `ls /dev/shm/sem.*`; remove\n"
             "the ones no running process holds open (`lsof /dev/shm/sem.*`)."

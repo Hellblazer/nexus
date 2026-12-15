@@ -1,8 +1,10 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """`nx doctor --check-resources`: the orphan multiprocessing tracker row (8.8.0 shakedown).
 
-The row printed a green check for any count under 100, so two leaked processes (ppid 1, six days old) read as
-healthy. Any orphan is a warning that names the pids and the reap command; zero stays green; 1000 and up stays urgent.
+The row printed a green check for any count under 100, so two leaked processes (ppid 1, six days old) read as healthy.
+Any orphan is a warning that names the owner, the pids and a `kill -TERM` for them; zero stays green; 1000 and up stays
+urgent. The census is the caller's own processes: another user's pid is neither counted nor named, and no row prints a
+pattern-matching kill.
 """
 from __future__ import annotations
 
@@ -13,12 +15,20 @@ from click.testing import CliRunner
 
 from nexus.cli import main
 from nexus.commands import doctor as doctor_cmd
+from nexus.daemon.service_registry import service_identity
 
-_PS_HEADER = "  PID  PPID     ELAPSED COMMAND\n"
+_PS_HEADER = "  PID  PPID   UID     ELAPSED COMMAND\n"
+_ME = int(service_identity())
+_OTHER = _ME + 1
 
 
-def _ps(rows: list[tuple[int, int, str, str]]) -> str:
-    return _PS_HEADER + "".join(f"{pid:>5} {ppid:>5} {etime:>11} {cmd}\n" for pid, ppid, etime, cmd in rows)
+def _ps(rows: list[tuple]) -> str:
+    """Rows are (pid, ppid, etime, command) of the caller's, or (pid, ppid, etime, command, uid)."""
+    out = _PS_HEADER
+    for row in rows:
+        pid, ppid, etime, cmd, *uid = row
+        out += f"{pid:>5} {ppid:>5} {(uid[0] if uid else _ME):>5} {etime:>11} {cmd}\n"
+    return out
 
 
 _TRACKER = "/usr/bin/python3 -c from multiprocessing.resource_tracker import main;main(7)"
@@ -27,14 +37,14 @@ _SPAWN = "/usr/bin/python3 -c from multiprocessing.spawn import spawn_main; spaw
 
 @pytest.fixture
 def run(monkeypatch: pytest.MonkeyPatch):
-    """`nx doctor --check-resources` with the semaphore probe healthy and `ps` replaced by canned output."""
+    """`nx doctor --check-resources` with `ps` replaced by canned output; the SemLock probe says `probe`."""
 
-    def go(ps_text: str):
-        monkeypatch.setattr(doctor_cmd, "_probe_semaphore_namespace", lambda: (True, "POSIX named-semaphore namespace has headroom"))
+    def go(ps_text: str, probe: tuple[bool, str] = (True, "POSIX named-semaphore namespace has headroom")):
+        monkeypatch.setattr(doctor_cmd, "_probe_semaphore_namespace", lambda: probe)
         real = subprocess.check_output
 
         def check_output(argv, *a, **kw):
-            if list(argv)[:1] == ["ps"] or (isinstance(argv, (list, tuple)) and "ps" in list(argv)[:3]):
+            if isinstance(argv, (list, tuple)) and "ps" in list(argv)[:3]:
                 return ps_text
             return real(argv, *a, **kw)
 
@@ -48,7 +58,12 @@ def _row(output: str) -> list[str]:
     return [line for line in output.splitlines() if "orphan multiprocessing trackers" in line]
 
 
-def test_two_old_orphans_are_a_warning_that_names_the_pids(run) -> None:
+def _no_pattern_kill(output: str) -> None:
+    for banned in ("xargs kill", "awk", "pkill", "killall", "sweep_orphan_resource_trackers", "grep 'chroma"):
+        assert banned not in output, f"{banned!r} in:\n{output}"
+
+
+def test_two_old_orphans_are_a_warning_that_names_the_owner_the_pids_and_a_kill(run) -> None:
     result = run(_ps([
         (4101, 1, "6-02:11:09", _TRACKER),
         (4102, 1, "6-02:11:08", _SPAWN),
@@ -57,12 +72,29 @@ def test_two_old_orphans_are_a_warning_that_names_the_pids(run) -> None:
     assert result.exit_code == 0, result.output
     rows = _row(result.output)
     assert len(rows) == 1, result.output
-    row = rows[0]
-    assert row.startswith("[!]"), row
+    assert rows[0].startswith("[!]") and ": 2" in rows[0], rows[0]
     assert "[✓] orphan" not in result.output
-    assert ": 2" in row
+    assert "owner" in rows[0]
     assert "4101" in result.output and "4102" in result.output and "4200" not in result.output
-    assert "sweep_orphan_resource_trackers" in result.output, "the reap command is printed"
+    assert "kill -TERM 4101 4102" in result.output, "a copy-ready command for the listed pids"
+    _no_pattern_kill(result.output)
+
+
+def test_another_users_orphan_is_not_counted_or_named(run) -> None:
+    result = run(_ps([
+        (4101, 1, "6-02:11:09", _TRACKER),
+        (4900, 1, "6-02:11:09", _TRACKER, _OTHER),
+        (4901, 1, "6-02:11:08", _SPAWN, 0),
+    ]))
+    assert ": 1" in _row(result.output)[0]
+    assert "4101" in result.output and "4900" not in result.output and "4901" not in result.output
+    assert "kill -TERM 4101" in result.output
+
+
+def test_only_another_users_orphans_read_as_none(run) -> None:
+    result = run(_ps([(4900, 1, "6-02:11:09", _TRACKER, _OTHER)]))
+    assert _row(result.output) == ["[✓] orphan multiprocessing trackers: 0"]
+    assert "kill" not in result.output
 
 
 def test_zero_orphans_stay_green(run) -> None:
@@ -77,22 +109,48 @@ def test_a_tracker_younger_than_the_parse_floor_is_not_counted(run) -> None:
     assert _row(result.output) == ["[✓] orphan multiprocessing trackers: 0"]
 
 
-def test_the_pid_list_is_capped_and_says_how_many_more(run) -> None:
-    rows = [(5000 + i, 1, "2-00:00:00", _SPAWN) for i in range(13)]
-    result = run(_ps(rows))
+def test_the_pid_list_and_the_kill_are_capped_at_ten(run) -> None:
+    result = run(_ps([(5000 + i, 1, "2-00:00:00", _SPAWN) for i in range(13)]))
     row = _row(result.output)[0]
     assert row.startswith("[!]") and ": 13" in row
     listed = [pid for pid in range(5000, 5013) if str(pid) in result.output]
-    assert len(listed) == 10 and listed == list(range(5000, 5010)), listed
+    assert listed == list(range(5000, 5010)), listed
     assert "+3 more" in result.output
+    assert "kill -TERM " + " ".join(str(p) for p in range(5000, 5010)) in result.output
+    _no_pattern_kill(result.output)
 
 
-def test_a_thousand_stays_urgent_and_names_the_reap_command(run) -> None:
-    rows = [(10000 + i, 1, "2-00:00:00", _SPAWN) for i in range(1000)]
-    result = run(_ps(rows))
+def test_a_thousand_stays_urgent(run) -> None:
+    result = run(_ps([(10000 + i, 1, "2-00:00:00", _SPAWN) for i in range(1000)]))
     assert result.exit_code == 0
-    assert "URGENT" in result.output and "sweep_orphan_resource_trackers" in result.output
-    assert "+990 more" in result.output
+    assert "URGENT" in result.output and "+990 more" in result.output
+    assert "kill -TERM 10000 10001" in result.output
+    _no_pattern_kill(result.output)
+
+
+def test_a_failed_semlock_probe_names_the_pids_and_prints_no_pattern_kill(run) -> None:
+    result = run(
+        _ps([(4101, 1, "6-02:11:09", _TRACKER)]),
+        probe=(False, "[Errno 28] No space left on device"),
+    )
+    assert result.exit_code == 2, result.output
+    assert "4101" in result.output and "kill -TERM 4101" in result.output
+    _no_pattern_kill(result.output)
+
+
+def test_the_census_asks_for_the_uid_column(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: list[list[str]] = []
+    real = subprocess.check_output
+
+    def check_output(argv, *a, **kw):
+        if isinstance(argv, (list, tuple)) and "ps" in list(argv)[:3]:
+            seen.append(list(argv))
+            return _PS_HEADER
+        return real(argv, *a, **kw)
+
+    monkeypatch.setattr(subprocess, "check_output", check_output)
+    assert doctor_cmd._orphan_tracker_pids(platform="linux") == []
+    assert seen and "pid,ppid,uid,etime,command" in seen[0]
 
 
 def test_a_count_that_cannot_be_read_prints_no_orphan_row(monkeypatch: pytest.MonkeyPatch) -> None:
