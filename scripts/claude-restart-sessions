@@ -750,9 +750,12 @@ def run_client_steps() -> None:
     the generated agents, which are composed from the plugins just updated (8.8.0 shakedown: the worktree-developer
     agent lagged three releases in a row). This is the one place the script runs ``nx upgrade``, and only in that
     mode. A failure or a timeout is logged and never stops the roll."""
-    cmd = [_nx_binary(), "upgrade", "--client-steps"]
+    # The script has no session identity of its own: strip the variables that would make this nx act as the
+    # session that launched the script, as every other nx call here does (:data:`_SESSION_ENV`).
+    env = {k: v for k, v in os.environ.items() if k not in _SESSION_ENV}
     try:
-        r = subprocess.run(cmd, capture_output=True, text=True, timeout=CLIENT_STEPS_TIMEOUT_S)
+        cmd = [_nx_binary(), "upgrade", "--client-steps"]
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=CLIENT_STEPS_TIMEOUT_S, env=env)
     except (OSError, subprocess.TimeoutExpired) as exc:
         log(f"client steps: could not run `nx upgrade --client-steps` ({exc}); run it by hand")
         return

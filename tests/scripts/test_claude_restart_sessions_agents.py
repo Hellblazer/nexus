@@ -28,7 +28,9 @@ open({calls!r}, "a").write("claude " + " ".join(sys.argv[1:]) + "\\n")
 
 FAKE_NX = """#!{python}
 import sys
+import os
 open({calls!r}, "a").write("nx " + " ".join(sys.argv[1:]) + "\\n")
+open({calls!r} + ".env", "a").write(repr(sorted(k for k in os.environ if k in ("NX_IDENTITY_TOKEN", "CLAUDE_CODE_SESSION_ID", "KEEP_ME"))) + "\\n")
 print("Summary: 4 step(s) in 0.1 s")
 """
 
@@ -115,3 +117,23 @@ def test_a_hung_nx_times_out_and_the_roll_goes_on(crs, monkeypatch):
     crs.update_plugins()
     assert "client steps: could not run `nx upgrade --client-steps`" in _log(crs)
     assert "timed out" in _log(crs)
+
+
+def test_the_session_identity_is_not_passed_to_nx(crs, monkeypatch):
+    """The script has no identity of its own: the token and the launching session's id are stripped, as for every
+    other nx call in the script. Other variables go through."""
+    monkeypatch.setenv("NX_IDENTITY_TOKEN", "secret-token")
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "a-session")
+    monkeypatch.setenv("KEEP_ME", "1")
+    crs.update_plugins()
+    seen = Path(str(crs.test_paths["calls"]) + ".env").read_text().splitlines()
+    assert seen == ["['KEEP_ME']"], seen
+
+
+def test_an_nx_that_cannot_even_be_resolved_is_logged_and_the_roll_goes_on(crs, monkeypatch):
+    def broken() -> str:
+        raise OSError("no home directory")
+
+    monkeypatch.setattr(crs, "_nx_binary", broken)
+    crs.update_plugins()
+    assert "client steps: could not run `nx upgrade --client-steps` (no home directory)" in _log(crs)

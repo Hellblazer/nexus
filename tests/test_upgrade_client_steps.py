@@ -12,7 +12,9 @@ import os
 import subprocess
 import sys
 import time
+from functools import partial
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from click.testing import CliRunner
@@ -295,8 +297,6 @@ def _finish_pass(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, argv: list[str
     """Run the root group's version-transition pass for *argv* on a box that has just changed version and holds a
     stale aspect-worker and a stale MinerU, with every signalling or spawning seam replaced by a recorder.
     Returns ``(summary line, what was touched, rung-detect calls)``."""
-    from types import SimpleNamespace
-
     touched: list[str] = []
     callouts: list[bool] = []
     (tmp_path / "last_seen_version").write_text("8.7.0\n")
@@ -372,8 +372,6 @@ _HAND_WRITTEN = "---\nname: worktree-developer\n---\nMy own agent; the refresh m
 
 
 def _hand_written_agent(box, monkeypatch: pytest.MonkeyPatch) -> Path:
-    from functools import partial
-
     dest = agents_cmd.AGENTS_DIR / "worktree-developer.md"
     dest.parent.mkdir(parents=True)
     dest.write_text(_HAND_WRITTEN, encoding="utf-8")
