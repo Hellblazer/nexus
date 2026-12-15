@@ -588,7 +588,7 @@ final class CollectionRouteCensus {
         java.util.Map.entry("vectors/CollectionSelector.java", new Resolving(2, "the vector routes' id-keyed predicates: the id the request named, else the live row's")),
         java.util.Map.entry("vectors/EmbedderRouter.java", new Resolving(1, "the embed route and the vector writes' model dispatch")),
         java.util.Map.entry("vectors/PgVectorRepository.java", new Resolving(18, "the /v1/vectors rows; resolveNeedEmbedIdx's metadata transaction reads the registry row (requireWritable) after the sweep gate")),
-        java.util.Map.entry("vectors/ReaperRepository.java", new Resolving(1, "the quarantine reaper's expiry listing: the origin by the id its label resolves to (CollectionIds.idOf), the live holder and not any row of the label (RDR-229 P4.1 A5); no collection route")),
+        java.util.Map.entry("vectors/ReaperRepository.java", new Resolving(2, "the quarantine reaper's expiry listing: the origin by the id its label resolves to (CollectionIds.idOf), the live holder and not any row of the label (RDR-229 P4.1 A5); and the pending-sweep drain's registry read FOR KEY SHARE before it ages a clock (shakedown-880-c, CollectionRegistry.requireForWrite); no collection route")),
         java.util.Map.entry("vectors/RestoreOriginMarker.java", new Resolving(1, "the /v1/vectors/gc restore routes' marker check (RDR-229 P3.7): the named quarantine siblings' chunks by CollectionSelector.collectionIn, a read that refuses (409 restore_origin_unregistered) and moves nothing")),
         java.util.Map.entry("vectors/TaxonomyCentroidRepository.java", new Resolving(2, "the /v1/taxonomy centroid rows; the centroid upsert stamps the row's own id and current label")));
 
