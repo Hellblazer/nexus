@@ -67,6 +67,8 @@ def test_core_registered_tools():
         # RDR-208 Phase 2 Step 2 (bead nexus-galkv.10): send-time name
         # resolution over the RDR-208 session directory.
         "mailbox_send",
+        # RDR-268 Step 4 (bead nexus-c6t9v.1.9): the prompt-time look at this thread's own mail.
+        "mailbox_peek",
         # RDR-215 Phase 2: the tool-tier hook ports, registered via
         # nexus.mcp.hooks.HOOK_TOOLS. A new one lands in SEVEN hand-kept
         # places -- HOOK_TOOLS, auto_approve's _ALLOWED_HOOK_TOOLS, the
@@ -308,7 +310,7 @@ def test_init_reexports_all():
         "tuple_renew", "tuple_release", "tuple_registry", "tuple_list", "tuple_stats",
         "tuple_subscribe", "tuple_unsubscribe", "tuple_subscriptions",
         # RDR-208 Phase 2 Step 2 (bead nexus-galkv.10)
-        "mailbox_send",
+        "mailbox_send", "mailbox_peek",
         # demoted
         "store_delete", "collection_info", "collection_verify",
     ]:

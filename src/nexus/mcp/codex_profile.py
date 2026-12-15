@@ -45,6 +45,8 @@ PLAN_TOTAL_SPEC_BYTES: int = 60_000
 CODEX_ANNOTATIONS: dict[str, ToolAnnotations] = {
     "setup": ToolAnnotations(readOnlyHint=False, destructiveHint=False, openWorldHint=True),
     "setup_status": ToolAnnotations(readOnlyHint=True),
+    # RDR-268 Step 4: the hook's mail look reads this thread's own mailbox and writes nothing, so it never prompts.
+    "mailbox_peek": ToolAnnotations(readOnlyHint=True, destructiveHint=False, openWorldHint=False),
 }
 
 

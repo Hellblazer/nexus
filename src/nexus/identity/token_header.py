@@ -199,6 +199,9 @@ def has_claude_ancestor() -> bool:
 
 _MEMORY_WRITES = frozenset({"put", "put_or_merge", "merge", "import", "import_batch", "delete", "summaries", "restore"})
 _MAILBOX_CLAIMS = frozenset({"in", "inp", "ack", "nack", "renew", "release"})
+#: The owner-only read of the caller's own mailbox (RDR-268 Step 3): a read, but one the engine answers only for the token's
+#: own identity, so it carries the token like a claim does.
+_MAILBOX_OWNER_READS = frozenset({"mailbox_peek"})
 
 
 def is_fenced(method: str, path: str) -> bool:
@@ -212,7 +215,7 @@ def is_fenced(method: str, path: str) -> bool:
     if parts[1] == "memory":
         return parts[-1] in _MEMORY_WRITES
     if parts[1] == "tuples":
-        return parts[-1] in _MAILBOX_CLAIMS
+        return parts[-1] in _MAILBOX_CLAIMS or parts[-1] in _MAILBOX_OWNER_READS
     return False
 
 

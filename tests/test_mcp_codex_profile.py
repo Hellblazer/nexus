@@ -100,7 +100,7 @@ def test_codex_drops_only_the_claude_only_and_deprecated_tools(codex, claude) ->
 def test_the_tools_a_codex_user_needs_are_still_served(codex) -> None:
     served = set(_by_name(codex["nexus"]))
     assert {"search", "query", "store_put", "store_get", "memory_put", "memory_get", "scratch", "scratch_manage",
-            "nx_answer", "mailbox_send", "tuple_in", "tuple_out", "tuple_ack", "tuple_subscriptions",
+            "nx_answer", "mailbox_send", "mailbox_peek", "tuple_in", "tuple_out", "tuple_ack", "tuple_subscriptions",
             "answer_plan_search", "procedure_run", "setup", "setup_status", "traverse"} <= served
 
 
@@ -162,7 +162,7 @@ def test_setups_mode_description_stays_whole_and_another_long_argument_is_cut(co
 
 def test_the_claude_profile_is_unchanged(claude) -> None:
     nexus = _by_name(claude["nexus"])
-    assert len(claude["nexus"]) == 52 and len(claude["nexus-catalog"]) == 10
+    assert len(claude["nexus"]) == 53 and len(claude["nexus-catalog"]) == 10
     assert {"hook_auto_approve", "hook_subagent_start", "daemon_uninstall", "plan_save"} <= nexus.keys()
     answer = nexus["nx_answer"]
     assert len(answer["description"]) > 1500 and "Constraints:" in answer["description"]
