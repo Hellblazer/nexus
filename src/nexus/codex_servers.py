@@ -237,8 +237,9 @@ def _entries(home: Path, settings: dict[str, Any], which: Which) -> tuple[list[d
     server, catalog = find("nx-mcp-codex"), find("nx-mcp-catalog")
     for exe, found in (("nx-mcp-codex", server), ("nx-mcp-catalog", catalog)):
         if not found:
-            raise CodexConfigError(f"{exe} was not found on PATH. Install or upgrade conexus (uv tool install conexus, "
-                                   f"then nx upgrade) so the servers have a command to start, then run this again")
+            raise CodexConfigError(f"{exe} was not found on PATH. Install conexus (uv tool install conexus, then nx self "
+                                   f"install), or update it (nx self install, then nx upgrade), so the servers have a "
+                                   f"command to start, then run this again")
     assert server and catalog
     server, catalog = _outside_venv(server, notes), _outside_venv(catalog, notes)
     entries: list[dict[str, Any]] = [
