@@ -10,7 +10,8 @@ profiles, and removes that home afterwards. The parent is told the exact ``spawn
 asks for, so the test measures what Codex did with them: the child's own rollout carries the reviewer profile and the brief
 (and the parent's does not carry the profile), the child asked for the effort the dispatch passed, it ran
 ``nx codex review-check`` from its shell and saw ``TARGET_OK``, and it ended with a ``## Verdict`` block. Two model turns, one
-child. The credentials are only linked: nothing here reads, prints or logs them.
+child. The credentials are only linked: nothing here reads, prints or logs them, and after the run the link is checked to be
+still a link to the real file (Codex may rewrite it by rename when it refreshes a token; that fails the test loudly).
 """
 from __future__ import annotations
 
@@ -69,6 +70,10 @@ def test_a_real_parent_dispatches_the_code_reviewer_by_agent_type_and_the_child_
         with lb.AppServer(home, work, path=f"{Path(sys.executable).parent}:/usr/bin:/bin", extra_env=env) as app:
             turn = app.turn(prompt, sandbox="workspace-write", seconds=420)
             stderr = app.stderr_text()
+        link = home / "auth.json"
+        assert link.is_symlink() and os.readlink(link) == str(AUTH), (
+            "Codex replaced the auth.json link in the throwaway home (by rename or rewrite): a refreshed token went to that "
+            "copy, not to the real file, so the account may need to sign in again. Run this test only where that is acceptable.")
         assert turn["status"] == "completed", turn
         assert "Ignoring malformed agent role" not in stderr
         rollouts = {p.name: [json.loads(line) for line in p.read_text(encoding="utf-8", errors="replace").splitlines()]

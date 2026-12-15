@@ -264,14 +264,17 @@ def test_the_parent_holds_until_both_verdicts_have_arrived_by_child_id() -> None
     assert verdicts["code_review_expert_r1"].endswith("partial")
 
 
+VERDICT = "## Verdict\n- **outcome**: justified\n"
+
+
 def test_a_verdict_from_a_child_that_was_not_dispatched_is_refused_and_a_repeat_must_agree() -> None:
     c = review.Collector(["a_r1", "b_r1"])
     with pytest.raises(review.ReviewError, match="stranger_r1"):
         c.record("stranger_r1", "x")
-    c.record("a_r1", "same")
-    c.record("a_r1", "same")
+    c.record("a_r1", VERDICT)
+    c.record("a_r1", VERDICT)
     with pytest.raises(review.ReviewError, match="a_r1"):
-        c.record("a_r1", "different")
+        c.record("a_r1", VERDICT + "different")
 
 
 @pytest.mark.parametrize("verdict", [
@@ -304,6 +307,24 @@ def test_a_child_that_ends_with_no_verdict_is_reported_not_waited_for() -> None:
         c.fail("b_r1")
     c.record("a_r1", "## Verdict\n- **outcome**: partial")  # a verdict that arrives late stands
     assert c.next_step()[0] == "done"
+
+
+@pytest.mark.parametrize("message", ["", "   \n", "nx: command not found", "I could not run the check, so I stopped.",
+                                     "The verdict is justified.", "see the Verdict below"])
+def test_a_final_message_with_no_verdict_block_is_a_failed_child_not_a_verdict(message: str) -> None:
+    c = review.Collector(["a_r1", "b_r1"])
+    c.record("b_r1", VERDICT)
+    c.record("a_r1", message)
+    assert c.next_step() == ("failed", ["a_r1"])
+    c.record("a_r1", VERDICT)  # the verdict that does arrive later stands
+    assert c.next_step()[0] == "done"
+
+
+def test_a_message_with_no_verdict_cannot_replace_a_verdict_already_in() -> None:
+    c = review.Collector(["a_r1"])
+    c.record("a_r1", VERDICT)
+    with pytest.raises(review.ReviewError, match="a_r1"):
+        c.record("a_r1", "")
 
 
 def test_a_mismatch_outranks_a_failed_child() -> None:
@@ -366,3 +387,74 @@ def test_review_collect_names_an_unwritable_state_file_and_does_not_crash(tmp_pa
     blocker.write_text("x", encoding="utf-8")
     code, out = _collect(blocker / "sub" / "round.json", "--child", "a_r1")
     assert code != 0 and "Traceback" not in out and "state" in out
+
+
+# --- the stateless form: one call, every message on standard input, nothing written ----------------------------------------
+
+
+def _stateless(*argv: str, stdin: str = "") -> tuple[int, str]:
+    out = CliRunner().invoke(main, ["codex", "review-collect", *argv], input=stdin)
+    return out.exit_code, out.output
+
+
+KIDS = ("--child", "code_review_expert_r1", "--child", "substantive_critic_r1")
+
+
+def test_the_stateless_form_walks_to_done_in_calls_that_each_carry_every_message_so_far(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    assert _stateless(*KIDS) == (1, "WAIT code_review_expert_r1 substantive_critic_r1\n")
+    one = f"=== verdict substantive_critic_r1 ===\n{VERDICT}"
+    assert _stateless(*KIDS, stdin=one) == (1, "WAIT code_review_expert_r1\n")
+    both = f"=== verdict code_review_expert_r1 ===\n## Verdict\n- **outcome**: partial\n{one}"
+    code, out = _stateless(*KIDS, stdin=both)
+    assert code == 0 and out.splitlines()[0] == "DONE" and "code_review_expert_r1: ## Verdict" in out
+    assert list(tmp_path.iterdir()) == [], "it writes no file, so a read-only parent can call it"
+
+
+def test_the_stateless_form_holds_on_a_mismatch_and_reports_failed_and_verdictless_children() -> None:
+    mismatch = "=== verdict a_r1 ===\nTARGET_MISMATCH worktree: expected /x, found /y\n=== verdict b_r1 ===\n" + VERDICT
+    assert _stateless("--child", "a_r1", "--child", "b_r1", stdin=mismatch) == (1, "HOLD a_r1\n")
+    assert _stateless("--child", "a_r1", "--child", "b_r1", stdin="=== failed a_r1 ===\n=== verdict b_r1 ===\n" + VERDICT) == (1, "FAILED a_r1\n")
+    assert _stateless("--child", "a_r1", "--child", "b_r1", stdin="=== verdict a_r1 ===\nnx: command not found\n=== verdict b_r1 ===\n" + VERDICT) == (
+        1, "FAILED a_r1\n")
+
+
+def test_the_stateless_form_keeps_a_verdict_text_whole_even_when_it_quotes_a_header_like_line_mid_line() -> None:
+    text = "=== verdict a_r1 ===\n## Verdict\nthe brief said === verdict b_r1 === inline\n- **outcome**: justified\n"
+    code, out = _stateless("--child", "a_r1", stdin=text)
+    assert code == 0 and out.startswith("DONE")
+
+
+@pytest.mark.parametrize("argv, stdin, fragment", [
+    ((), "", "--child"),
+    (("--child", "a_r1", "--record", "a_r1"), "", "--state"),
+    (("--child", "a_r1"), "stray text\n=== verdict a_r1 ===\n", "must open with"),
+    (("--child", "a_r1"), f"=== verdict a_r1 ===\n{VERDICT}=== verdict a_r1 ===\n{VERDICT}", "twice"),
+    (("--child", "a_r1"), f"=== verdict stranger_r1 ===\n{VERDICT}", "stranger_r1"),
+])
+def test_the_stateless_form_refuses_malformed_input_with_a_message(argv: tuple[str, ...], stdin: str, fragment: str) -> None:
+    code, out = _stateless(*argv, stdin=stdin)
+    assert code != 0 and fragment in out and "Traceback" not in out
+
+
+# --- a deleted tracked file ------------------------------------------------------------------------------------------------
+
+
+def test_a_deleted_tracked_file_can_be_pinned_and_the_check_sees_the_deletion(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    (repo / "b.py").unlink()
+    with pytest.raises(review.ReviewError, match="b.py"):
+        review.make_target(repo, ["a.py"])  # the unpinned deletion is refused like any other change
+    t = review.make_target(repo, ["a.py", "b.py"])
+    assert dict(t.pins)["b.py"] == review.DELETED
+    brief = review.build_brief("code-review-expert", task="t", target=t, ship_when="s")
+    assert "b.py  DELETED" in brief and "review the removal" in brief
+    code, out = _check(repo, t, monkeypatch)
+    assert code == 0 and out.startswith("TARGET_OK"), out
+    (repo / "b.py").write_text("print('b')\n", encoding="utf-8")  # restored before the child looks: a different target
+    code, out = _check(repo, t, monkeypatch)
+    assert code == 1 and "b.py" in out
+
+
+def test_a_name_that_was_never_tracked_is_not_a_deletion(repo: Path) -> None:
+    with pytest.raises(review.ReviewError, match="no such file"):
+        review.make_target(repo, ["a.py", "never.py"])

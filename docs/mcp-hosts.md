@@ -139,7 +139,8 @@ the default because it works in every project; `--project` is for one project.
 A profile carries the role's whole instructions in Codex's tool names, with only
 the three role-file keys Codex 0.177.4 applies; any other key makes Codex drop
 the role. The parent names a profile in `spawn_agent`'s `agent_type` and passes the
-role's effort in `reasoning_effort` (a profile sets neither model nor effort). The
+role's effort in `reasoning_effort` when `spawn_agent` lists that property (a profile
+sets neither model nor effort). The
 two review profiles, `nexus-code-review-expert` and `nexus-substantive-critic`,
 start with a read-only rule that names every Nexus tool the servers mark not
 read-only, and leave every Nexus write to the parent. The same rule and trims are
@@ -160,7 +161,16 @@ must equal the brief's and no changed or untracked file may be left unpinned
 shares the path as a prefix does not pass. The parent records each reviewer's
 final message, addressed by its `task_name` (the child id the parent holds), with
 `nx codex review-collect`, which says WAIT until both are in, HOLD on a
-`TARGET_MISMATCH` line, and FAILED for a child that ended with no verdict.
+`TARGET_MISMATCH` line, and FAILED for a child that ended with no verdict or whose
+message has no `## Verdict` block. The parent passes every message in one call on
+standard input and the command writes no file, so a read-only parent can run it
+(`--state FILE` keeps the collector in a file instead). A tracked file deleted in
+the work tree is pinned as `DELETED`. Two reviewers may share one work tree, so
+neither writes into it (test caches included): the other's check would report the
+new file as an uncommitted change. The reviewer rule lists `nx_answer` and
+`nx_answer_report` as writes (they save a grown plan and a telemetry row); a
+reviewer retrieves with `search` and `query`, and `scratch` is its own for the
+`search`, `list` and `get` actions.
 
 #### Tool budget and what a plugin cannot configure
 

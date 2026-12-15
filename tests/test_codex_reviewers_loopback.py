@@ -74,7 +74,6 @@ class Fixture:
         self.key = uuid.uuid4().hex[:10]
         self.briefs = {role: review.build_brief(role, task=f"Review a.py ({self.key}-{role})", target=self.target,
                                                 ship_when="no Critical finding is open") for role in ROLES}
-        self.state = self.work / "collect.json"  # outside the reviewed repository, inside the parent's writable directory
         self.path = f"{Path(sys.executable).parent}:/usr/bin:/bin"
         self.env = {"NEXUS_CONFIG_DIR": str(tmp / "nx"), "NX_TEST_T2_SUBSTRATE": "none"}
 
@@ -102,7 +101,7 @@ def spawn_args(role: str, brief: str) -> dict[str, str]:
     return {"task_name": TASK_NAME.search(text)[1], **dispatch_of(role), "fork_turns": "none", "message": brief}
 
 
-def run_pair(fx: Fixture, *, before_children: object = None) -> tuple[lb.Loopback, dict, list[str]]:
+def run_pair(fx: Fixture, *, before_children: object = None, sandbox: str = "read-only") -> tuple[lb.Loopback, dict, list[str]]:
     """Drive one parent turn that dispatches both reviewers; return the model's record, the child facts and the parent's outputs."""
     seen: dict[str, dict] = {}
     spawned = [spawn_args(role, fx.briefs[role]) for role in ROLES]
@@ -123,11 +122,11 @@ def run_pair(fx: Fixture, *, before_children: object = None) -> tuple[lb.Loopbac
             assert sum(c["name"] == "wait_agent" for c in calls) < 12, "a verdict never arrived"
             return [lb.call("wait_agent", {"timeout_ms": 20000}, "collaboration")]
         ids = sorted(finals)
-        lines = ["nx codex review-collect --state " + str(fx.state) + "".join(f" --child {i}" for i in ids) + " >/dev/null; true"]
-        for agent in ids[:-1]:
-            lines.append(f"printf %s {shlex.quote(finals[agent])} | nx codex review-collect --state {fx.state} --record {agent} >/dev/null; true")
-        lines.append(f"printf %s {shlex.quote(finals[ids[-1]])} | nx codex review-collect --state {fx.state} --record {ids[-1]}")
-        return [lb.call("exec_command", {"cmd": "\n".join(lines), "workdir": str(fx.work), "login": False, "yield_time_ms": 20000}, None)]
+        # the stateless form the rendered skills use: every message in one call, piped with printf (zsh makes a temporary file
+        # for a here document, and a read-only sandbox refuses it), no file written
+        body = "".join(f"=== verdict {agent} ===\n{finals[agent].strip()}\n" for agent in ids)
+        cmd = f"printf %s {shlex.quote(body)} | nx codex review-collect{''.join(f' --child {i}' for i in ids)}"
+        return [lb.call("exec_command", {"cmd": cmd, "workdir": str(fx.work), "login": False, "yield_time_ms": 20000}, None)]
 
     def child(role: str, request: dict) -> list[dict]:
         outputs = [x["output"] for x in request["input"] if x.get("type") == "function_call_output"]
@@ -150,7 +149,7 @@ def run_pair(fx: Fixture, *, before_children: object = None) -> tuple[lb.Loopbac
     with lb.Loopback(script) as model:
         (fx.home / "config.toml").write_text(lb.config(model.port, projects=(fx.work, fx.repo), features=lb.V2), encoding="utf-8")
         with lb.AppServer(fx.home, fx.work, path=fx.path, extra_env=fx.env) as app:
-            result = app.turn(PARENT + " Dispatch both independent reviewers.", sandbox="workspace-write", seconds=150)
+            result = app.turn(PARENT + " Dispatch both independent reviewers.", sandbox=sandbox, seconds=150)
             stderr = app.stderr_text()
     assert not model.errors, model.errors
     assert result["status"] == "completed", result
@@ -193,7 +192,7 @@ def test_each_child_gets_its_own_profile_effort_and_brief_and_the_parent_holds_a
     assert all(f"nexus-{r}: {{" in descriptions for r in ROLES), "the user layer's roles are the ones spawn_agent lists"
     # the parent's last command saw both verdicts come in and the collector said DONE
     assert collected and collected[-1].split("Output:\n", 1)[-1].startswith("DONE"), collected
-    assert fx.state.is_file() and len(json.loads(fx.state.read_text(encoding="utf-8"))["verdicts"]) == 2
+    assert "DONE" in collected[-1] and not list(fx.work.iterdir()), "a read-only parent collected both verdicts and wrote nothing"
 
 
 def test_a_change_that_appears_before_the_children_check_makes_both_report_a_mismatch_and_the_parent_hold(fx: Fixture) -> None:

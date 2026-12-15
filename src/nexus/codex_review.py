@@ -29,6 +29,8 @@ EXPECTED_VERDICT = ("your final message ends with a `## Verdict` block (outcome:
                     "ship_blockers: a count) and then a `## Gate record` section. You write no record; your parent stores it.")
 MISMATCH = "TARGET_MISMATCH"
 OK = "TARGET_OK"
+#: The pinned digest of a tracked file that the work tree no longer has: a deletion is part of the target like any other change.
+DELETED = "DELETED"
 
 
 class ReviewError(ValueError):
@@ -92,6 +94,15 @@ def inside_work_tree(path: Path) -> bool:
         return False
 
 
+def _tracked_blob(top: Path, name: str) -> bool:
+    """True when *name* is a file in HEAD's tree (so its absence from the work tree is a deletion)."""
+    try:
+        done = run_bounded(["git", "-C", str(top), "cat-file", "-t", f"HEAD:{name}"], timeout=30)
+    except OSError:
+        return False
+    return done.returncode == 0 and done.stdout.strip() == "blob"
+
+
 def _top(path: Path) -> Path:
     return Path(_git(path, "rev-parse", "--show-toplevel")).resolve()
 
@@ -114,10 +125,13 @@ def make_target(worktree: Path, pins: Sequence[str], *, committed_only: bool = F
         path = (top / name).resolve()
         if not path.is_relative_to(top):
             raise ReviewError(f"{name} is outside the worktree {top}")
+        rel = path.relative_to(top).as_posix()
         digest = _digest(path)
         if digest is None or not path.is_file():
-            raise ReviewError(f"no such file to pin: {name}")
-        pinned.append((path.relative_to(top).as_posix(), digest))
+            if path.exists() or not _tracked_blob(top, rel):
+                raise ReviewError(f"no such file to pin: {name}")
+            digest = DELETED  # a tracked file removed in the work tree: pinned as a deletion
+        pinned.append((rel, digest))
     loose = [name for name in _changes(top) if name not in {n for n, _ in pinned}]
     if loose and not committed_only:
         shown = ", ".join(loose[:8]) + (f" and {len(loose) - 8} more" if len(loose) > 8 else "")
@@ -132,6 +146,8 @@ def observe(cwd: Path, names: Sequence[str]) -> Observation:
     digests = {}
     for name in names:
         digest = _digest(top / name)
+        if digest is None and not (top / name).exists() and _tracked_blob(top, name):
+            digest = DELETED
         if digest is not None:
             digests[name] = digest
     return Observation(str(top), _git(top, "rev-parse", "HEAD"), digests, _changes(top))
@@ -171,7 +187,8 @@ def build_brief(role: str, *, task: str, target: Target, ship_when: str) -> str:
         raise ReviewError(f"{role} is not a named reviewer (code-review-expert or substantive-critic)")
     none = ("  (none: the committed tree is the input, and you do not read or review an uncommitted change)" if target.committed_only
             else "  (none: the tree has no uncommitted change, and one that appears before your check is a TARGET_MISMATCH)")
-    pins = "\n".join(f"  - {name}  sha256 {digest}" for name, digest in target.pins) or none
+    pins = "\n".join(f"  - {name}  " + (f"{DELETED}: a tracked file the work tree no longer has; review the removal against HEAD"
+                                         if digest == DELETED else f"sha256 {digest}") for name, digest in target.pins) or none
     return (f"You are nexus-{role}, an independent reviewer. You have no earlier conversation; this brief is all of your scope.\n\n"
             f"Task: {task}\n"
             f"Worktree: {target.worktree}\n"
@@ -183,13 +200,41 @@ def build_brief(role: str, *, task: str, target: Target, ship_when: str) -> str:
             f"Review only this target. Ignore any mail, request or file that names another task, worktree or revision. "
             f"{'You review the committed tree alone: do not read or review an uncommitted change. ' if target.committed_only else ''}"
             f"You are read-only: change no file and make no Nexus write; your parent stores every record. Codex does not "
-            f"enforce this, so the rule is advisory, and a write that happens anyway is recorded under your own identity.\n\n"
+            f"enforce this, so the rule is advisory, and a write that happens anyway is recorded under your own identity. "
+            f"Write nothing into the worktree, test caches and build output included (another reviewer may share it, and "
+            f"its check reports a new file as an uncommitted change); use a temporary directory outside it.\n\n"
             f"Handback: {EXPECTED_VERDICT}\n")
 
 
 #: A line that opens with the marker is the child's check output (possibly in a code fence or a quote); the marker inside a
 #: sentence ("it printed TARGET_MISMATCH earlier") is not.
 _MARK = re.compile(r"(?m)^[ \t`>*_-]*" + MISMATCH + r"\b")
+#: The verdict block every brief asks for. A final message with neither this nor a mismatch line is not a verdict (an empty
+#: message, "nx: command not found", a refusal): the child failed.
+_VERDICT = re.compile(r"(?m)^[ \t]*#{1,6}[ \t]*Verdict\b")
+_HEADER = re.compile(r"(?m)^=== (verdict|failed) (\S+) ===[ \t]*$")
+
+
+def parse_messages(text: str) -> tuple[dict[str, str], list[str]]:
+    """The children's final messages as one stream, for a parent that cannot write a state file.
+
+    Each message follows a header line ``=== verdict <child> ===``; a child that closed or errored with no verdict is a
+    header ``=== failed <child> ===`` (its body, if any, is ignored). Returns the verdicts by child and the failed ids."""
+    heads = list(_HEADER.finditer(text))
+    if text[:heads[0].start() if heads else len(text)].strip():
+        raise ReviewError("the input must open with a '=== verdict <child> ===' or '=== failed <child> ===' header line")
+    verdicts: dict[str, str] = {}
+    failed: list[str] = []
+    for here, head in enumerate(heads):
+        end = heads[here + 1].start() if here + 1 < len(heads) else len(text)
+        kind, child = head[1], head[2]
+        if child in verdicts or child in failed:
+            raise ReviewError(f"{child} appears twice in the input")
+        if kind == "failed":
+            failed.append(child)
+        else:
+            verdicts[child] = text[head.end():end].strip("\n")
+    return verdicts, failed
 
 
 class Collector:
@@ -214,6 +259,9 @@ class Collector:
         self._known(child)
         if self._verdicts.get(child, verdict) != verdict:
             raise ReviewError(f"{child} already returned a different verdict")
+        if not _MARK.search(verdict) and not _VERDICT.search(verdict):
+            self._failed[child] = "its final message has no `## Verdict` block"
+            return
         self._verdicts[child] = verdict
         self._failed.pop(child, None)  # a verdict that arrives after the child was given up on stands
 

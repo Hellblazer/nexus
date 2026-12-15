@@ -107,7 +107,8 @@ def install_agents_cmd(home: Path | None, project: Path | None, dry_run: bool, r
 @click.option("--ship-when", "ship_when", required=True, help="The acceptance condition.")
 @click.option("--worktree", required=True, type=click.Path(file_okay=False, exists=True, path_type=Path),
               help="The work tree under review. Required: the current directory is the parent's own and may be another checkout.")
-@click.option("--pin", "pins", multiple=True, help="An uncommitted file, relative to the work tree, to pin by SHA-256 (repeatable).")
+@click.option("--pin", "pins", multiple=True, help="An uncommitted file, relative to the work tree, to pin by SHA-256 (repeatable). A tracked file deleted in the work tree "
+                   "is pinned as DELETED.")
 @click.option("--committed-only", is_flag=True,
               help="Review the committed tree alone: uncommitted changes in the work tree are not part of the target.")
 def review_brief_cmd(role: str, task: str, ship_when: str, worktree: Path, pins: tuple[str, ...], committed_only: bool) -> None:
@@ -157,42 +158,45 @@ def review_check_cmd(worktree: str, revision: str, pins: tuple[str, ...], commit
 
 
 @codex_group.command("review-collect")
-@click.option("--state", required=True, type=click.Path(dir_okay=False, path_type=Path),
-              help="A JSON file this command keeps between calls. Put it outside the reviewed work tree.")
+@click.option("--state", default=None, type=click.Path(dir_okay=False, path_type=Path),
+              help="Keep the collector in this JSON file between calls (put it outside the reviewed work tree). Without it the "
+                   "command is stateless: every message arrives on standard input in one call.")
 @click.option("--child", "children", multiple=True, help="A dispatched child's task name (repeat; needed on the first call).")
-@click.option("--record", default=None, help="The child whose final message is on standard input.")
-@click.option("--failed", default=None, help="A child that closed or errored with no verdict.")
-def review_collect_cmd(state: Path, children: tuple[str, ...], record: str | None, failed: str | None) -> None:
-    """Record a reviewer's final message and say what the parent does next.
+@click.option("--record", default=None, help="With --state: the child whose final message is on standard input.")
+@click.option("--failed", default=None, help="With --state: a child that closed or errored with no verdict.")
+def review_collect_cmd(state: Path | None, children: tuple[str, ...], record: str | None, failed: str | None) -> None:
+    """Say what the parent does next, given the reviewers' final messages.
 
     The first word printed is the instruction: HOLD (a child printed TARGET_MISMATCH:
     triage nothing, fix the target and dispatch again), FAILED (a child ended with no
-    verdict), WAIT (call wait_agent again for the children named) or DONE (every
-    verdict is in; they follow). Exit status 0 is DONE and 1 is anything else.
+    verdict, or its message has no '## Verdict' block), WAIT (call wait_agent again for
+    the children named) or DONE (every verdict is in; they follow). Exit status 0 is
+    DONE and 1 is anything else.
+
+    Stateless form (no --state; works in a read-only parent): name every child with
+    --child and put all the messages received so far on standard input, each after a
+    header line '=== verdict <child> ===' (or '=== failed <child> ===' for a child that
+    ended with no verdict). Call it again with the messages then known; nothing is written.
     """
     try:
-        if state.exists():
-            collector = codex_review.Collector.load(state.read_text(encoding="utf-8"))
-            if children and sorted(children) != sorted(collector.children):
-                raise click.UsageError(f"{state} already tracks {', '.join(collector.children)}")
-        elif children:
+        if state is None:
+            if record is not None or failed is not None:
+                raise click.UsageError("--record and --failed need --state; without it, send '=== verdict <child> ===' headers on standard input")
+            if not children:
+                raise click.UsageError("name every dispatched child with --child")
             collector = codex_review.Collector(list(children))
+            verdicts, dead = codex_review.parse_messages(sys.stdin.read())
+            for child, text in verdicts.items():
+                collector.record(child, text)
+            for child in dead:
+                collector.fail(child)
         else:
-            raise click.UsageError("the first call needs the --child options")
-        if record is not None:
-            collector.record(record, sys.stdin.read())
-        if failed is not None:
-            collector.fail(failed)
-        scratch = state.with_name(state.name + ".tmp")
-        try:
-            state.parent.mkdir(parents=True, exist_ok=True)
-            if codex_review.inside_work_tree(state.parent):
-                click.echo(f"Note: {state} is inside a git work tree; a reviewer's check reports it as an uncommitted change "
-                           f"unless it is ignored. Keep the state file outside the reviewed work tree.", err=True)
-            scratch.write_text(collector.dump(), encoding="utf-8")
-            scratch.replace(state)
-        except OSError as exc:
-            raise click.ClickException(f"cannot write the state file {state}: {exc.strerror or exc} (use a path your sandbox lets you write)") from exc
+            collector = _load_or_start(state, children)
+            if record is not None:
+                collector.record(record, sys.stdin.read())
+            if failed is not None:
+                collector.fail(failed)
+            _save(state, collector)
         kind, detail = collector.next_step()
     except codex_review.ReviewError as exc:
         raise click.ClickException(str(exc)) from exc
@@ -203,3 +207,28 @@ def review_collect_cmd(state: Path, children: tuple[str, ...], record: str | Non
         return
     click.echo(f"{kind.upper()} {' '.join(detail)}")  # type: ignore[arg-type]
     raise SystemExit(1)
+
+
+def _load_or_start(state: Path, children: tuple[str, ...]) -> codex_review.Collector:
+    if state.exists():
+        collector = codex_review.Collector.load(state.read_text(encoding="utf-8"))
+        if children and sorted(children) != sorted(collector.children):
+            raise click.UsageError(f"{state} already tracks {', '.join(collector.children)}")
+        return collector
+    if not children:
+        raise click.UsageError("the first call needs the --child options")
+    return codex_review.Collector(list(children))
+
+
+def _save(state: Path, collector: codex_review.Collector) -> None:
+    scratch = state.with_name(state.name + ".tmp")
+    try:
+        state.parent.mkdir(parents=True, exist_ok=True)
+        if codex_review.inside_work_tree(state.parent):
+            click.echo(f"Note: {state} is inside a git work tree; a reviewer's check reports it as an uncommitted change "
+                       f"unless it is ignored. Keep the state file outside the reviewed work tree.", err=True)
+        scratch.write_text(collector.dump(), encoding="utf-8")
+        scratch.replace(state)
+    except OSError as exc:
+        raise click.ClickException(f"cannot write the state file {state}: {exc.strerror or exc} (use a path your sandbox lets you write, "
+                                   f"or call without --state and send every message on standard input)") from exc
