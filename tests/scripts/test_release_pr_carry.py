@@ -23,12 +23,13 @@ carry = importlib.util.module_from_spec(_spec)  # type: ignore[arg-type]
 sys.modules["release_pr_carry"] = carry
 _spec.loader.exec_module(carry)  # type: ignore[union-attr]
 
-HEAD, B0, B1, B2 = "h" * 40, "b" * 40, "c" * 40, "d" * 40
+HEAD, B0, B1 = "h" * 40, "b" * 40, "c" * 40
 PYS = ("3.12", "3.13")
 LEGS = [carry.leg_name(py, s) for py in PYS for s in range(1, 7)]
 LINT = [f"pytest (lint markers, group {g}/2)" for g in (1, 2)]
 INTEG = [f"pytest (integration, affected, shard {s}/3)" for s in (1, 2, 3)] + ["integration release floor (all shards)"]
 EVERYTHING = LEGS + LINT + INTEG
+CHANGED = carry.CHANGED_JOB
 _ids = iter(range(1, 10**6))
 
 
@@ -36,19 +37,23 @@ def row(name: str, conclusion: str | None = "success", status: str = "completed"
     return {"id": next(_ids), "name": name, "status": status, "conclusion": conclusion}
 
 
-def full_run(**overrides: str | None) -> list[dict]:
-    """A finished full run: every carry unit green, plus the jobs that always run, the gate green."""
+def full_run(changed_job: str | None = "skipped", **overrides: str | None) -> list[dict]:
+    """A finished run: every carry unit as given (green by default), the jobs that always run, the gate green.
+
+    A carried unit and a real one look the same here, as on GitHub: a check run that concluded success.
+    """
     rows = [row(n, overrides.get(n, "success")) for n in EVERYTHING]
     rows += [row("doc-only fast lane predicate"), row("service jar (pytest substrate)"), row("pytest-gate")]
+    if changed_job is not None:
+        rows.append(row(CHANGED, changed_job))
     return rows
 
 
 class World:
-    """Check-runs per sha, a first-parent chain, and the paths each range changed."""
+    """Check-runs per sha and the paths each range changed."""
 
-    def __init__(self, runs: dict[str, list[dict]], chain: list[str], changed: dict[tuple[str, str], list[str] | None],
-                 integration: bool = False):
-        self.runs, self.chain, self.changed, self.integration = runs, chain, changed, integration
+    def __init__(self, runs: dict[str, list[dict]], changed: dict[tuple[str, str], list[str] | None], integration: bool = False):
+        self.runs, self.changed, self.integration = runs, changed, integration
         self.api_calls = 0
 
     def rows_for(self, sha: str) -> list[dict]:
@@ -58,10 +63,6 @@ class World:
     def changed_between(self, a: str, b: str) -> list[str] | None:
         return self.changed.get((a, b))
 
-    def parent_of(self, sha: str) -> str | None:
-        i = self.chain.index(sha) if sha in self.chain else -1
-        return self.chain[i + 1] if 0 <= i < len(self.chain) - 1 else None
-
     def integration_affected(self, files: list[str]) -> bool:
         return self.integration
 
@@ -69,12 +70,12 @@ class World:
 def decide(world: World, **kw):
     args = dict(event="pull_request", action="synchronize", base_ref="main", enabled=True, head=HEAD, before=B0)
     args.update(kw)
-    return carry.decide(rows_for=world.rows_for, changed_between=world.changed_between, parent_of=world.parent_of,
+    return carry.decide(rows_for=world.rows_for, changed_between=world.changed_between,
                         integration_affected=world.integration_affected, **args)
 
 
 def simple(paths: list[str], runs: list[dict] | None = None, **kw):
-    w = World({B0: full_run() if runs is None else runs}, [B0, B1], {(B0, HEAD): paths}, **kw)
+    w = World({B0: full_run() if runs is None else runs}, {(B0, HEAD): paths}, **kw)
     return decide(w), w
 
 
@@ -100,7 +101,7 @@ def test_a_page_that_stops_short_of_total_count_is_an_error_not_a_partial_read()
 
 def test_a_pass_on_row_31_or_later_still_counts():
     rows = [row(f"filler {i}") for i in range(45)] + full_run()
-    w = World({B0: carry.collect_check_runs(_pager(rows, 30))}, [B0], {(B0, HEAD): ["CHANGELOG.md"]})
+    w = World({B0: carry.collect_check_runs(_pager(rows, 30))}, {(B0, HEAD): ["CHANGELOG.md"]})
     assert decide(w).carry is True
 
 
@@ -126,14 +127,12 @@ def test_everything_else_is_not_allowlisted(path: str):
 
 # --- the decision -------------------------------------------------------------------------------------------
 
-def test_a_changelog_only_commit_carries_every_job():
+def test_a_changelog_only_commit_carries_every_unit():
     d, _ = simple(["changelog/unreleased/nexus-1.md", "CHANGELOG.md"])
     assert d.carry is True
     assert d.rerun == ()
-    assert d.test_run is False and d.test_include == ()
-    assert len(d.test_exclude) == 12
-    assert {"shard": 3, "python-version": "3.13"} in d.test_exclude
-    assert d.lint_carry is True and d.integration_carry is True
+    assert set(d.carried) == set(EVERYTHING) and len(d.carried) == 18
+    assert d.changed_files == ()
     assert set(d.proof) == set(EVERYTHING)
     assert all(v["conclusion"] == "success" and v["sha"] == B0 for v in d.proof.values())
 
@@ -142,9 +141,7 @@ def test_a_changelog_only_commit_carries_every_job():
                                   "service/pom.xml", "docs/a.md", "scripts/x.py", "pyproject.toml"])
 def test_a_path_outside_the_allowlist_forces_a_full_run(path: str):
     d, _ = simple(["tests/test_a.py", path])
-    assert d.carry is False
-    assert d.test_exclude == () and d.test_include == () and d.test_run is True
-    assert d.lint_carry is False and d.integration_carry is False and d.proof == {}
+    assert d.carry is False and d.carried == () and d.proof == {} and d.changed_files == ()
 
 
 def test_a_failed_shard_reruns_and_only_it():
@@ -152,10 +149,8 @@ def test_a_failed_shard_reruns_and_only_it():
     d, _ = simple(["changelog/unreleased/nexus-1.md"], full_run(**{bad: "failure"}))
     assert d.carry is True
     assert d.rerun == (bad,)
-    assert len(d.test_exclude) == 11
-    assert {"shard": 4, "python-version": "3.12"} not in d.test_exclude
-    assert d.test_run is True
-    assert bad not in d.proof
+    assert bad not in d.carried and bad not in d.proof
+    assert len(d.carried) == 17
 
 
 @pytest.mark.parametrize("conclusion", ["failure", "cancelled", "timed_out", "skipped", "neutral", "action_required"])
@@ -167,33 +162,27 @@ def test_only_success_carries(conclusion: str):
 
 def test_a_failed_lint_group_reruns_the_whole_lint_family():
     d, _ = simple(["CHANGELOG.md"], full_run(**{LINT[1]: "failure"}))
-    assert d.lint_carry is False
-    assert LINT[1] in d.rerun
-    assert d.integration_carry is True and len(d.test_exclude) == 12
+    assert set(d.rerun) == set(LINT)
+    assert not set(LINT) & set(d.carried)
+    assert set(INTEG) <= set(d.carried) and len(d.carried) == 16
 
 
-def test_a_failed_integration_shard_reruns_the_family_with_its_floor():
-    d, _ = simple(["CHANGELOG.md"], full_run(**{INTEG[2]: "failure"}))
-    assert d.integration_carry is False
-    assert d.lint_carry is True
-
-
-def test_a_failed_floor_alone_reruns_the_family():
-    d, _ = simple(["CHANGELOG.md"], full_run(**{INTEG[3]: "failure"}))
-    assert d.integration_carry is False
+@pytest.mark.parametrize("bad", [INTEG[2], INTEG[3]], ids=["a shard", "the floor"])
+def test_a_failed_integration_shard_or_floor_reruns_the_family(bad: str):
+    d, _ = simple(["CHANGELOG.md"], full_run(**{bad: "failure"}))
+    assert set(d.rerun) == set(INTEG)
+    assert set(LINT) <= set(d.carried)
 
 
 def test_the_previous_run_still_in_progress_forces_a_full_run():
     runs = full_run()
     runs[3] = row(LEGS[3], None, "in_progress")
     d, _ = simple(["CHANGELOG.md"], runs)
-    assert d.carry is False and "in progress" in d.reason
-    assert d.test_exclude == () and d.test_run is True
+    assert d.carry is False and "in progress" in d.reason and d.carried == ()
 
 
 def test_a_queued_job_counts_as_in_progress():
-    runs = full_run() + [row("plugin ledger gate", None, "queued")]
-    d, _ = simple(["CHANGELOG.md"], runs)
+    d, _ = simple(["CHANGELOG.md"], full_run() + [row("plugin ledger gate", None, "queued")])
     assert d.carry is False
 
 
@@ -219,34 +208,36 @@ def test_a_failed_gate_that_a_failed_unit_explains_still_carries_the_rest():
 def test_the_latest_check_run_of_a_name_wins():
     """A rerun adds a second check run of the same name: the later id is the verdict."""
     leg = carry.leg_name("3.12", 5)
-    runs = full_run() + [row(leg, "failure")]
-    d, _ = simple(["CHANGELOG.md"], runs)
+    d, _ = simple(["CHANGELOG.md"], full_run() + [row(leg, "failure")])
     assert d.rerun == (leg,)
-    runs = [row(leg, "failure")] + full_run()
-    d, _ = simple(["CHANGELOG.md"], runs)
+    d, _ = simple(["CHANGELOG.md"], [row(leg, "failure")] + full_run())
     assert d.rerun == ()
 
 
-def test_a_changed_test_file_runs_in_one_extra_leg_and_forces_lint_to_rerun():
+def test_changed_test_files_run_in_the_changed_job_and_make_lint_rerun_but_not_the_legs():
     d, _ = simple(["tests/test_a.py", "tests/scripts/test_b.py", "CHANGELOG.md"])
     assert d.carry is True
-    assert d.test_files == ("tests/scripts/test_b.py", "tests/test_a.py")
-    assert d.test_include == ({"shard": "changed", "python-version": "3.12",
-                               "files": "tests/scripts/test_b.py tests/test_a.py"},)
-    assert d.test_run is True and len(d.test_exclude) == 12
-    assert d.lint_carry is False
-    assert d.integration_carry is True
+    assert d.changed_files == ("tests/scripts/test_b.py", "tests/test_a.py")
+    assert set(LEGS) <= set(d.carried)
+    assert set(d.rerun) == set(LINT)
+    assert set(INTEG) <= set(d.carried)
 
 
 def test_integration_reruns_when_the_selector_finds_an_affected_integration_file():
     d, _ = simple(["tests/test_a.py"], integration=True)
-    assert d.carry is True and d.integration_carry is False
+    assert d.carry is True and set(d.rerun) == set(LINT) | set(INTEG)
 
 
 def test_a_deleted_test_file_is_allowed_but_is_not_run():
-    w = World({B0: full_run()}, [B0], {(B0, HEAD): ["tests/test_gone.py"]})
+    w = World({B0: full_run()}, {(B0, HEAD): ["tests/test_gone.py"]})
     d = decide(w, exists=lambda p: False)
-    assert d.carry is True and d.test_files == () and d.test_include == () and d.test_run is False
+    assert d.carry is True and d.changed_files == ()
+
+
+def test_no_changed_job_run_when_every_leg_reruns_anyway():
+    runs = full_run(**{n: "failure" for n in LEGS})
+    d, _ = simple(["tests/test_a.py"], runs)
+    assert d.changed_files == (), "the legs that rerun run the changed files themselves"
 
 
 def test_a_test_path_with_whitespace_forces_a_full_run():
@@ -254,82 +245,62 @@ def test_a_test_path_with_whitespace_forces_a_full_run():
     assert d.carry is False
 
 
-# --- the walk back through a carry -------------------------------------------------------------------------
+# --- the previous push's changed-test run ------------------------------------------------------------------
 
-def _carry_run(extra: list[dict] | None = None) -> list[dict]:
-    """What a carry run leaves: no shard legs, only the jobs that always run and the changed-files leg."""
-    return [row("doc-only fast lane predicate"), row("service jar (pytest substrate)"), row("pytest-gate"),
-            row("pytest (Python 3.12, shard changed/6)")] + (extra or [])
-
-
-def test_two_carries_in_a_row_walk_back_to_the_last_real_run():
-    """H0 ran everything; H1 carried it all (no legs of its own); H2's before is H1: its legs are H0's."""
-    w = World({B0: _carry_run(), B1: full_run()}, [B0, B1, B2],
-              {(B0, HEAD): ["CHANGELOG.md"], (B1, HEAD): ["CHANGELOG.md", "tests/test_a.py"]})
-    d = decide(w)
-    assert d.carry is True and d.rerun == tuple(LINT), "only the lint family reruns: a test file changed since the real run"
-    assert len(d.test_exclude) == 12
-    assert {v["sha"] for v in d.proof.values()} == {B1}
-    # the changed files are counted from the real run, so H1's own test edits run again
-    assert d.test_files == ("tests/test_a.py",)
-    assert d.lint_carry is False
+@pytest.mark.parametrize("conclusion", ["success", "skipped"])
+def test_a_green_or_skipped_changed_job_on_the_previous_head_allows_a_carry(conclusion: str):
+    d, _ = simple(["CHANGELOG.md"], full_run(changed_job=conclusion))
+    assert d.carry is True
 
 
-def test_a_leg_that_failed_on_the_real_run_still_reruns_after_a_carry():
-    bad = carry.leg_name("3.12", 6)
-    w = World({B0: _carry_run(), B1: full_run(**{bad: "failure"})}, [B0, B1],
-              {(B0, HEAD): ["CHANGELOG.md"], (B1, HEAD): ["CHANGELOG.md"]})
-    d = decide(w)
-    assert d.rerun == (bad,) and len(d.test_exclude) == 11
+@pytest.mark.parametrize("conclusion", ["failure", "cancelled", "timed_out"])
+def test_a_red_changed_job_on_the_previous_head_forces_a_full_run(conclusion: str):
+    """Its files were never proven, and the next push's diff does not include them: carrying past it would lose the failure."""
+    d, _ = simple(["CHANGELOG.md"], full_run(changed_job=conclusion))
+    assert d.carry is False and "not proven" in d.reason
 
 
-def test_a_leg_the_carry_run_reran_is_judged_on_that_rerun():
-    """H0 full: shard 2 red. H1 reran only it and passed. H2 carries shard 2 from H1, the rest from H0."""
-    leg = carry.leg_name("3.12", 2)
-    w = World({B0: _carry_run([row(leg, "success")]), B1: full_run(**{leg: "failure"})}, [B0, B1],
-              {(B0, HEAD): ["CHANGELOG.md"], (B1, HEAD): ["CHANGELOG.md"]})
-    d = decide(w)
-    assert d.carry is True and d.rerun == ()
-    assert d.proof[leg]["sha"] == B0
-    assert d.proof[carry.leg_name("3.12", 1)]["sha"] == B1
-
-
-def test_the_walk_back_stops_at_a_source_change_between_the_runs():
-    w = World({B0: _carry_run(), B1: full_run()}, [B0, B1],
-              {(B0, HEAD): ["CHANGELOG.md"], (B1, HEAD): ["src/nexus/a.py", "CHANGELOG.md"]})
-    d = decide(w)
+def test_a_previous_head_without_a_changed_job_forces_a_full_run():
+    d, _ = simple(["CHANGELOG.md"], full_run(changed_job=None))
     assert d.carry is False
-    assert d.test_exclude == () and d.lint_carry is False and d.integration_carry is False
-    assert d.test_run is True and len(d.rerun) == len(EVERYTHING)
 
 
-def test_a_chain_longer_than_the_walk_limit_reruns_instead_of_guessing():
-    shas = [f"{i:040x}" for i in range(1, carry.MAX_WALK + 4)]
-    runs = {s: _carry_run() for s in shas}
-    runs[shas[-1]] = full_run()
-    changed = {(s, HEAD): ["CHANGELOG.md"] for s in shas}
-    w = World(runs, shas, changed)
-    d = decide(w, before=shas[0])
-    assert d.carry is False and d.test_exclude == () and d.test_run is True and d.lint_carry is False
-    assert w.api_calls <= carry.MAX_WALK + 1
+# --- a chain of carries: induction, no walk back -----------------------------------------------------------
+
+def test_two_carries_in_a_row_stand_on_the_previous_carried_success():
+    """H0 ran everything. H1 carried it all and ran its changed test file. H2's before is H1: H1's carried successes are the proof."""
+    h0, h1, h2 = "0" * 40, "1" * 40, "2" * 40
+    w = World({h1: full_run(changed_job="success")}, {(h1, h2): ["CHANGELOG.md", "tests/test_b.py"]})
+    d = carry.decide(event="pull_request", action="synchronize", base_ref="main", enabled=True, head=h2, before=h1,
+                     rows_for=w.rows_for, changed_between=w.changed_between, integration_affected=w.integration_affected)
+    assert d.carry is True and set(d.carried) >= set(LEGS)
+    assert {v["sha"] for v in d.proof.values()} == {h1}
+    assert d.changed_files == ("tests/test_b.py",), "only the files of the last push: H1's own ran, and passed, in H1's run"
+    assert w.api_calls == 1, "one read: the previous head, never an ancestor"
+    assert h0 not in w.runs
 
 
-def test_a_chain_that_ends_without_a_real_run_reruns():
-    w = World({B0: _carry_run()}, [B0], {(B0, HEAD): ["CHANGELOG.md"]})
+def test_a_leg_rerun_on_the_previous_carry_and_green_is_carried_again():
+    leg = carry.leg_name("3.12", 2)
+    w = World({B0: full_run(changed_job="success")}, {(B0, HEAD): ["CHANGELOG.md"]})
     d = decide(w)
-    assert d.test_exclude == () and d.test_run is True and d.lint_carry is False and d.integration_carry is False
+    assert leg in d.carried and d.rerun == ()
+
+
+def test_a_chain_where_the_previous_carry_left_a_leg_red_reruns_it():
+    bad = carry.leg_name("3.12", 6)
+    d, _ = simple(["CHANGELOG.md"], full_run(changed_job="success", **{bad: "failure"}))
+    assert d.rerun == (bad,) and bad not in d.carried
 
 
 # --- every other way to a full run -------------------------------------------------------------------------
 
 def _full(d) -> None:
-    assert d.carry is False
-    assert d.test_exclude == () and d.test_include == () and d.test_run is True
-    assert d.lint_carry is False and d.integration_carry is False and d.proof == {} and d.rerun == ()
+    assert d.carry is False and d.carried == () and d.proof == {} and d.rerun == () and d.changed_files == ()
 
 
-def test_the_kill_switch_off_is_todays_behaviour():
-    w = World({B0: full_run()}, [B0], {(B0, HEAD): ["CHANGELOG.md"]})
+def test_carry_is_off_unless_switched_on():
+    w = World({B0: full_run()}, {(B0, HEAD): ["CHANGELOG.md"]})
     d = decide(w, enabled=False)
     _full(d)
     assert w.api_calls == 0, "a switched-off carry must not even read the API"
@@ -340,41 +311,33 @@ def test_the_kill_switch_off_is_todays_behaviour():
     {"action": "edited"}, {"base_ref": "develop"}, {"base_ref": ""},
 ])
 def test_only_a_synchronize_into_main_can_carry(kw: dict):
-    w = World({B0: full_run()}, [B0], {(B0, HEAD): ["CHANGELOG.md"]})
+    w = World({B0: full_run()}, {(B0, HEAD): ["CHANGELOG.md"]})
     _full(decide(w, **kw))
     assert w.api_calls == 0
 
 
 @pytest.mark.parametrize("before", ["", carry.ZERO_SHA])
 def test_an_unusable_before_sha_is_a_full_run(before: str):
-    w = World({B0: full_run()}, [B0], {(B0, HEAD): ["CHANGELOG.md"]})
+    w = World({B0: full_run()}, {(B0, HEAD): ["CHANGELOG.md"]})
     _full(decide(w, before=before))
 
 
 def test_an_api_failure_is_a_full_run():
     def boom(sha: str):
         raise OSError("HTTP 502")
-    w = World({}, [B0], {(B0, HEAD): ["CHANGELOG.md"]})
+    w = World({}, {(B0, HEAD): ["CHANGELOG.md"]})
     d = carry.decide(event="pull_request", action="synchronize", base_ref="main", enabled=True, head=HEAD, before=B0,
-                     rows_for=boom, changed_between=w.changed_between, parent_of=w.parent_of,
-                     integration_affected=w.integration_affected)
+                     rows_for=boom, changed_between=w.changed_between, integration_affected=w.integration_affected)
     _full(d)
-    assert "502" in d.reason or "OSError" in d.reason
+    assert "OSError" in d.reason
 
 
 def test_an_unreadable_diff_is_a_full_run():
-    w = World({B0: full_run()}, [B0], {(B0, HEAD): None})
-    _full(decide(w))
+    _full(decide(World({B0: full_run()}, {(B0, HEAD): None})))
 
 
 def test_an_empty_diff_is_a_full_run():
-    w = World({B0: full_run()}, [B0], {(B0, HEAD): []})
-    _full(decide(w))
-
-
-def test_a_python_313_leg_exists_only_on_a_pull_request_into_main():
-    d, _ = simple(["CHANGELOG.md"])
-    assert {"shard": 1, "python-version": "3.13"} in d.test_exclude
+    _full(decide(World({B0: full_run()}, {(B0, HEAD): []})))
 
 
 # --- the outputs --------------------------------------------------------------------------------------------
@@ -382,33 +345,40 @@ def test_a_python_313_leg_exists_only_on_a_pull_request_into_main():
 def test_a_full_run_writes_the_neutral_outputs():
     out = carry.render_outputs(carry.Decision.full("because"))
     assert out["carry"] == "false"
-    assert out["test_run"] == "true"
-    assert out["lint_carry"] == "false" and out["integration_carry"] == "false"
-    assert json.loads(out["test_exclude"]) == [] and json.loads(out["test_include"]) == []
-    assert json.loads(out["carry_proof"]) == {}
-    assert json.loads(out["carry_rerun"]) == []
+    assert json.loads(out["carry_units"]) == [] and json.loads(out["carry_proof"]) == {} and json.loads(out["carry_rerun"]) == []
+    assert out["test_changed_files"] == ""
 
 
-def test_a_carry_writes_json_the_matrix_and_the_gate_can_read():
-    d, _ = simple(["tests/test_a.py"], full_run(**{carry.leg_name("3.12", 1): "failure"}))
+def test_a_carry_writes_what_each_unit_and_the_gate_read():
+    leg1 = carry.leg_name("3.12", 1)
+    d, _ = simple(["tests/test_a.py"], full_run(**{leg1: "failure"}))
     out = carry.render_outputs(d)
-    assert out["carry"] == "true" and out["test_run"] == "true"
-    assert {"shard": 2, "python-version": "3.13"} in json.loads(out["test_exclude"])
-    inc = json.loads(out["test_include"])
-    assert inc == [{"shard": "changed", "python-version": "3.12", "files": "tests/test_a.py"}]
+    assert out["carry"] == "true"
+    units = json.loads(out["carry_units"])
+    assert carry.leg_name("3.13", 6) in units and leg1 not in units
+    assert out["test_changed_files"] == "tests/test_a.py"
     proof = json.loads(out["carry_proof"])
     assert proof[carry.leg_name("3.13", 6)]["conclusion"] == "success"
     assert all(set(v) >= {"sha", "conclusion", "id"} for v in proof.values())
+    assert set(units) == set(proof)
     assert not any("\n" in v for v in out.values()), "a GITHUB_OUTPUT value must be one line"
 
 
-def test_the_cli_writes_a_full_run_when_switched_off(tmp_path: Path):
+def test_the_cli_is_off_by_default(tmp_path: Path):
+    out = tmp_path / "out"
+    rc = carry.main(["--repo", str(tmp_path), "--event", "pull_request", "--action", "synchronize", "--base-ref", "main",
+                     "--head", HEAD, "--before", B0, "--output", str(out)])
+    assert rc == 0
+    assert "carry=false" in out.read_text().splitlines()
+
+
+def test_the_cli_writes_a_full_run_when_off_and_a_report(tmp_path: Path):
     out, summary = tmp_path / "out", tmp_path / "summary"
     rc = carry.main(["--repo", str(tmp_path), "--event", "pull_request", "--action", "synchronize", "--base-ref", "main",
                      "--head", HEAD, "--before", B0, "--enabled", "false", "--output", str(out), "--summary", str(summary)])
     assert rc == 0
     lines = dict(line.split("=", 1) for line in out.read_text().splitlines())
-    assert lines["carry"] == "false" and lines["test_run"] == "true"
+    assert lines["carry"] == "false" and lines["carry_units"] == "[]"
     assert "carry" in summary.read_text().lower()
 
 
@@ -429,7 +399,7 @@ def _git(repo: Path, *args: str) -> str:
                           capture_output=True, text=True).stdout.strip()
 
 
-def test_git_helpers_read_the_range_the_parent_and_refuse_an_unknown_sha(tmp_path: Path):
+def test_git_helper_reads_the_range_and_refuses_an_unknown_sha(tmp_path: Path):
     repo = tmp_path / "r"
     repo.mkdir()
     _git(repo, "init", "-q")
@@ -444,5 +414,3 @@ def test_git_helpers_read_the_range_the_parent_and_refuse_an_unknown_sha(tmp_pat
     assert changed(shas[0], shas[2]) == ["CHANGELOG.md", "tests/test_a.py"]
     assert changed(shas[0], "f" * 40) is None
     assert changed(carry.ZERO_SHA, shas[2]) is None
-    parent = carry.git_parent_of(repo)
-    assert parent(shas[2]) == shas[1] and parent(shas[0]) is None

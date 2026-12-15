@@ -2,8 +2,9 @@
 """The shape of ci.yml's release-PR carry (nexus-zzbtl.9; owner: release).
 
 The behaviour is scripts/release_pr_carry.py (tests/scripts/test_release_pr_carry.py). This pins the wiring around
-it: no job or required check is renamed, a job that can be skipped as a carry is accepted by ``pytest-gate`` only on
-proof that the previous head's same job concluded ``success``, and the kill switch is read.
+it: no job or required check is renamed, no matrix block holds a carry expression, a unit that can be carried looks itself up
+first and skips every later step (so it still ends ``success``), ``pytest-gate`` accepts a carried unit only on proof that the
+previous head's same unit concluded ``success``, and the carry is off unless the repository variable says ``on``.
 """
 from __future__ import annotations
 
@@ -45,23 +46,27 @@ PINNED_NAMES: dict[str, str] = {
     "constraints-resolve-gate": "install constraints resolve gate (nexus-imhgf)",
 }
 
-#: job id -> the ``changes`` output that, when ``true``, skips it as a carry (the job-level ``if`` must read it).
-CARRY_SKIP_FLAGS: dict[str, str] = {
-    "test": "test_run",
-    "test-lint": "lint_carry",
-    "test-integration-affected": "integration_carry",
-    "integration-release-floor": "integration_carry",
+GUARD = "steps.carry.outputs.carried != 'true'"
+
+#: job id -> the check-run name its first step looks itself up under in the ``carry_units`` output.
+CARRY_UNITS: dict[str, str] = {
+    "test": "pytest (Python ${{ matrix.python-version }}, shard ${{ matrix.shard }}/6)",
+    "test-lint": "pytest (lint markers, group ${{ matrix.group }}/2)",
+    "test-integration-affected": "pytest (integration, affected, shard ${{ matrix.shard }}/${{ strategy.job-total }})",
+    "integration-release-floor": "integration release floor (all shards)",
 }
 
 
+def _gate_step() -> dict:
+    return next(s for s in JOBS["pytest-gate"]["steps"] if s.get("id") == "verdict")
+
+
 def _gate_script() -> str:
-    steps = JOBS["pytest-gate"]["steps"]
-    return next(s["run"] for s in steps if s.get("id") == "verdict")
+    return _gate_step()["run"]
 
 
 def _carry_step() -> dict:
-    steps = JOBS["changes"]["steps"]
-    found = [s for s in steps if "release_pr_carry.py" in s.get("run", "")]
+    found = [s for s in JOBS["changes"]["steps"] if "release_pr_carry.py" in s.get("run", "")]
     assert len(found) == 1, "the changes job must run scripts/release_pr_carry.py exactly once"
     return found[0]
 
@@ -71,22 +76,29 @@ def test_no_job_is_renamed_and_none_is_dropped():
     assert not (set(PINNED_NAMES) - set(JOBS)), "a pinned job went missing"
 
 
-def test_pytest_gate_still_fans_in_every_job_it_judged_before():
+def test_pytest_gate_still_fans_in_every_job_it_judged_before_and_the_changed_job():
     needs = set(JOBS["pytest-gate"]["needs"])
     assert {"changes", "test", "test-lint", "test-docs-readers", "release-ledger-gate", "test-integration-affected",
-            "integration-release-floor", "mcpb-resolve-gate", "constraints-resolve-gate", "plugin-ledger-gate"} <= needs
+            "integration-release-floor", "mcpb-resolve-gate", "constraints-resolve-gate", "plugin-ledger-gate",
+            "test-carry-changed"} <= needs
     assert JOBS["pytest-gate"]["if"] == "always()"
 
 
-def test_the_test_matrix_keeps_its_six_shards_and_its_job_name():
+def test_the_matrices_are_literal_as_before_and_carry_no_carry_expression():
     assert JOBS["test"]["strategy"]["matrix"]["shard"] == [1, 2, 3, 4, 5, 6]
     assert JOBS["test-lint"]["strategy"]["matrix"]["group"] == [1, 2]
+    assert set(JOBS["test"]["strategy"]["matrix"]) == {"shard", "python-version"}, "no exclude and no include"
+    assert set(JOBS["test-lint"]["strategy"]["matrix"]) == {"group"}
+    for job in JOBS.values():
+        matrix = (job.get("strategy") or {}).get("matrix")
+        assert not re.search(r"carry|test_exclude|test_include|changed_files", str(matrix)), matrix
 
 
-def test_the_kill_switch_is_read_and_off_means_todays_behaviour():
-    step = _carry_step()
-    assert "vars.NX_RELEASE_PR_CARRY != 'off'" in step["run"], "unset means on, the string off means today's behaviour (NX_CI_POOL's convention)"
-    assert "--enabled" in step["run"]
+def test_carry_is_off_unless_the_repository_variable_says_on():
+    run = _carry_step()["run"]
+    assert "vars.NX_RELEASE_PR_CARRY == 'on'" in run
+    assert "!= 'off'" not in run
+    assert '--enabled "${{ vars.NX_RELEASE_PR_CARRY == \'on\' }}"' in run
 
 
 def test_the_carry_step_reads_before_and_head_and_the_event_shape():
@@ -100,139 +112,164 @@ def test_the_carry_step_reads_before_and_head_and_the_event_shape():
 
 def test_the_carry_step_runs_after_the_integration_selection_and_never_continues_on_error():
     steps = JOBS["changes"]["steps"]
-    ids = [s.get("id") for s in steps]
-    assert ids.index("integration") < next(i for i, s in enumerate(steps) if "release_pr_carry.py" in s.get("run", ""))
-    assert not _carry_step().get("continue-on-error"), "a crashed carry must fail the job, never read as an empty (skip) output"
+    assert [s.get("id") for s in steps].index("integration") < steps.index(_carry_step())
+    assert not _carry_step().get("continue-on-error"), "a crashed carry must fail the job, never read as empty outputs"
 
 
-@pytest.mark.parametrize("output", ["carry", "carry_proof", "carry_rerun", "test_run", "test_exclude", "test_include",
-                                    "lint_carry", "integration_carry"])
+@pytest.mark.parametrize("output", ["carry", "carry_proof", "carry_units", "carry_rerun", "test_changed_files"])
 def test_every_carry_output_is_declared_on_the_changes_job(output: str):
     declared = JOBS["changes"]["outputs"]
-    assert output in declared, output
-    assert declared[output].endswith(f"{output} }}}}"), declared[output]
+    assert declared[output] == f"${{{{ steps.carry.outputs.{output} }}}}"
 
 
-@pytest.mark.parametrize("job,flag", sorted(CARRY_SKIP_FLAGS.items()))
-def test_a_job_that_can_carry_skip_reads_its_flag_in_its_if(job: str, flag: str):
-    cond = JOBS[job]["if"]
-    assert f"needs.changes.outputs.{flag}" in cond, (job, cond)
-    assert "changes" in JOBS[job]["needs"], "the flag is a `changes` output, so the job must need it"
+# --- a carried unit starts, finds its name, skips every later step and ends success ------------------------
+
+@pytest.mark.parametrize("job,unit", sorted(CARRY_UNITS.items()))
+def test_a_carry_capable_job_looks_itself_up_first_and_guards_every_later_step(job: str, unit: str):
+    steps = JOBS[job]["steps"]
+    first = steps[0]
+    assert first["id"] == "carry" and first["env"]["NX_UNIT"] == unit
+    assert first["env"]["NX_CARRY_UNITS"] == "${{ needs.changes.outputs.carry_units }}"
+    assert "changes" in JOBS[job]["needs"]
+    unguarded = [str(s.get("name") or s.get("uses")) for s in steps[1:] if GUARD not in str(s.get("if", ""))]
+    assert not unguarded, f"{job}: steps that would run on a carried unit: {unguarded}"
 
 
-def test_the_test_matrix_takes_its_excluded_and_extra_legs_from_changes():
-    m = JOBS["test"]["strategy"]["matrix"]
-    assert "needs.changes.outputs.test_exclude" in str(m["exclude"])
-    assert "needs.changes.outputs.test_include" in str(m["include"])
-    assert JOBS["test"]["strategy"]["fail-fast"] is False
+@pytest.mark.parametrize("job", sorted(CARRY_UNITS))
+def test_the_first_step_names_itself_by_the_job_name_so_the_proof_lookup_matches(job: str):
+    """The unit name a step looks up is the check-run name the script's proof is keyed by."""
+    name = JOBS[job]["name"]
+    unit = CARRY_UNITS[job]
+    if job == "test-integration-affected":
+        assert "format('pytest (integration, affected, shard {0}/{1})'" in name
+    else:
+        assert unit == name
 
 
-def test_the_changed_files_leg_runs_only_those_files_and_skips_the_shard_floor():
-    steps = JOBS["test"]["steps"]
-    run = next(s for s in steps if str(s.get("name", "")).startswith("Run tests (shard"))
-    assert "NX_CARRY_FILES" in run["env"] and "matrix.files" in run["env"]["NX_CARRY_FILES"]
-    assert 'if [ -n "${NX_CARRY_FILES:-}" ]' in run["run"]
-    floor = next(s for s in steps if "Executed-count floor" in str(s.get("name", "")))
-    assert "matrix.shard != 'changed'" in floor["if"]
+@pytest.mark.parametrize("units,unit,expected", [
+    ('["pytest (Python 3.12, shard 1/6)"]', "pytest (Python 3.12, shard 1/6)", "carried=true"),
+    ('["pytest (Python 3.12, shard 1/6)"]', "pytest (Python 3.12, shard 2/6)", "carried=false"),
+    ("", "pytest (Python 3.12, shard 1/6)", "carried=false"),
+    ("[]", "pytest (Python 3.12, shard 1/6)", "carried=false"),
+])
+def test_the_lookup_step_answers_true_only_for_a_named_unit(units: str, unit: str, expected: str):
+    env = dict(os.environ, NX_CARRY_UNITS=units, NX_UNIT=unit)
+    out = subprocess.run(["bash", "-c", JOBS["test"]["steps"][0]["run"].replace("| tee -a \"$GITHUB_OUTPUT\"", "")],
+                         env=env, capture_output=True, text=True)
+    assert out.returncode == 0, out.stderr
+    assert out.stdout.strip() == expected
 
 
-def test_the_whole_run_fan_in_is_skipped_when_shards_were_carried():
-    step = next(s for s in JOBS["pytest-gate"]["steps"] if str(s.get("name", "")).startswith("Whole-run gate"))
-    assert "needs.changes.outputs.carry != 'true'" in step["if"]
+def test_the_whole_run_fan_in_and_its_download_are_skipped_when_shards_were_carried():
+    steps = JOBS["pytest-gate"]["steps"]
+    fan = next(s for s in steps if str(s.get("name", "")).startswith("Whole-run gate"))
+    dl = next(s for s in steps if str(s.get("name", "")).startswith("Fetch every shard's DDL report"))
+    assert "needs.changes.outputs.carry != 'true'" in fan["if"]
+    assert "needs.changes.outputs.carry != 'true'" in dl["if"]
 
 
-# --- pytest-gate's non-vacuity on a carry skip --------------------------------------------------------------
+# --- the changed-test-files job -----------------------------------------------------------------------------
+
+def test_the_changed_files_job_runs_only_on_a_carry_with_files_and_is_not_a_required_name():
+    job = JOBS["test-carry-changed"]
+    assert "test-carry-changed" not in PINNED_NAMES
+    assert job["name"] == "pytest (carry: changed test files)"
+    assert "needs.changes.outputs.carry == 'true'" in job["if"] and "needs.changes.outputs.test_changed_files != ''" in job["if"]
+    assert set(job["needs"]) == {"changes", "service-jar"}
+    assert job["env"]["NX_CARRY_FILES"] == "${{ needs.changes.outputs.test_changed_files }}"
+    assert job["env"]["NX_T2_SUBSTRATE_EXPECTED"] == "1"
+    steps = job["steps"]
+    assert any("download-artifact" in str(s.get("uses")) and s["with"]["name"] == "service-jar" for s in steps)
+    run = steps[-1]["run"]
+    assert "pytest $NX_CARRY_FILES" in run and '"$rc" -eq 5' in run
+
+
+# --- pytest-gate's non-vacuity on a carry -------------------------------------------------------------------
 
 def test_the_gate_reads_the_carry_proof_and_demands_success_on_the_previous_head():
-    step = next(s for s in JOBS["pytest-gate"]["steps"] if s.get("id") == "verdict")
-    assert "needs.changes.outputs.carry_proof" in step["env"]["NX_CARRY_PROOF"]
-    assert "needs.changes.outputs.test_exclude" in step["env"]["NX_CARRY_EXCLUDE"]
-    script = _gate_script()
-    assert '.get("conclusion") != "success"' in script
-    assert "carry" in script and "NX_CARRY_PROOF" in script
+    env = _gate_step()["env"]
+    assert env["NX_CARRY_PROOF"] == "${{ needs.changes.outputs.carry_proof }}"
+    assert env["NX_CARRY_UNITS"] == "${{ needs.changes.outputs.carry_units }}"
+    assert '.get("conclusion") != "success"' in _gate_script()
 
 
-@pytest.mark.parametrize("job,flag", sorted(CARRY_SKIP_FLAGS.items()))
-def test_the_gate_accepts_a_skipped_result_for_a_carry_job_only_under_its_flag(job: str, flag: str):
-    step = next(s for s in JOBS["pytest-gate"]["steps"] if s.get("id") == "verdict")
-    assert f"needs.changes.outputs.{flag}" in _gate_script() or f"needs.changes.outputs.{flag}" in str(step.get("env")), (job, flag)
-
-
-def test_the_gate_has_no_default_pass_for_a_carry_skip():
-    """An unproven skip must reach an ``exit 1``: the assert block is a Python snippet that exits nonzero."""
-    script = _gate_script()
-    m = re.search(r"python3 - <<'PY'(.*?)\nPY\n", script, re.S)
+def test_the_gate_has_no_default_pass_for_a_carry():
+    """An unproven carry must reach an ``exit 1``: the check is a Python snippet that exits nonzero."""
+    m = re.search(r"python3 - <<'PY'(.*?)\nPY\n", _gate_script(), re.S)
     assert m, "the gate carries its proof check as an inline python3 snippet"
     body = m.group(1)
-    assert "sys.exit(1)" in body or "raise SystemExit(1)" in body
-    assert "success" in body
-    # the legs a carry excluded, and the lint and integration families, are each looked up in the proof
-    for needle in ("NX_CARRY_EXCLUDE", "lint markers", "integration, affected", "integration release floor"):
-        assert needle in body, needle
+    assert "sys.exit(1)" in body and "NX_CARRY_UNITS" in body and "NX_CARRY_PROOF" in body
 
 
-def test_the_changes_job_header_names_the_owner_and_the_kill_switch():
+def test_the_changes_job_header_names_the_owner_and_the_switch():
     assert re.search(r"owner:? release", TEXT, re.I)
     assert "NX_RELEASE_PR_CARRY" in TEXT
 
 
 # --- the verdict step, executed -----------------------------------------------------------------------------
 
+UNITS = list(CARRY_UNITS.values())
+ALL_NAMES = ([f"pytest (Python {py}, shard {s}/6)" for py in ("3.12", "3.13") for s in range(1, 7)]
+             + [f"pytest (lint markers, group {g}/2)" for g in (1, 2)]
+             + [f"pytest (integration, affected, shard {s}/3)" for s in (1, 2, 3)] + ["integration release floor (all shards)"])
+
+
 def _run_gate(**over: str) -> tuple[int, str]:
     """Run pytest-gate's verdict step under bash with its ``${{ }}`` references filled from ``vals``."""
-    legs = [{"shard": s, "python-version": py} for py in ("3.12", "3.13") for s in range(1, 7)]
-    names = [f"pytest (Python {leg['python-version']}, shard {leg['shard']}/6)" for leg in legs]
-    names += [f"pytest (lint markers, group {g}/2)" for g in (1, 2)]
-    names += [f"pytest (integration, affected, shard {s}/3)" for s in (1, 2, 3)] + ["integration release floor (all shards)"]
-    proof = {n: {"sha": "a" * 40, "conclusion": "success", "id": 1} for n in names}
+    proof = {n: {"sha": "a" * 40, "conclusion": "success", "id": 1} for n in ALL_NAMES}
     vals = {
         "needs.changes.result": "success", "needs.changes.outputs.code": "true", "needs.changes.outputs.carry": "true",
-        "needs.changes.outputs.test_run": "false", "needs.changes.outputs.lint_carry": "true",
-        "needs.changes.outputs.integration_carry": "true", "needs.changes.outputs.integration_any": "true",
-        "needs.changes.outputs.integration_shards": "[1,2,3]", "needs.changes.outputs.plugin": "false",
-        "needs.test.result": "skipped", "needs.test-lint.result": "skipped", "needs.test-docs-readers.result": "skipped",
-        "needs.release-ledger-gate.result": "success", "needs.test-integration-affected.result": "skipped",
-        "needs.integration-release-floor.result": "skipped", "needs.mcpb-resolve-gate.result": "success",
-        "needs.constraints-resolve-gate.result": "success", "needs.plugin-ledger-gate.result": "success",
-        "github.event_name": "pull_request", "github.base_ref": "main",
+        "needs.changes.outputs.test_changed_files": "tests/test_a.py", "needs.test-carry-changed.result": "success",
+        "needs.changes.outputs.integration_any": "true", "needs.changes.outputs.integration_shards": "[1,2,3]",
+        "needs.changes.outputs.plugin": "false", "needs.test.result": "success", "needs.test-lint.result": "success",
+        "needs.test-docs-readers.result": "skipped", "needs.release-ledger-gate.result": "success",
+        "needs.test-integration-affected.result": "success", "needs.integration-release-floor.result": "success",
+        "needs.mcpb-resolve-gate.result": "success", "needs.constraints-resolve-gate.result": "success",
+        "needs.plugin-ledger-gate.result": "success", "github.event_name": "pull_request", "github.base_ref": "main",
     }
-    vals.update({k.replace("__", "."): v for k, v in over.items()})
+    vals.update({k.replace("__", "."): v for k, v in over.items() if not k.startswith("NX_")})
     script = re.sub(r"\$\{\{\s*([\w.\-]+)\s*\}\}", lambda m: vals[m.group(1)], _gate_script())
-    env = dict(os.environ, NX_CARRY_PROOF=json.dumps(proof), NX_CARRY_EXCLUDE=json.dumps(legs), NX_CARRY_LINT="true",
-               NX_CARRY_INTEGRATION="true")
+    env = dict(os.environ, NX_CARRY_PROOF=json.dumps(proof), NX_CARRY_UNITS=json.dumps(ALL_NAMES))
     env.update({k: v for k, v in over.items() if k.startswith("NX_")})
     r = subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True)
     return r.returncode, r.stdout + r.stderr
 
 
-def test_the_gate_passes_a_release_pr_that_carried_everything_with_proof():
+def test_the_gate_passes_a_carry_with_proof_and_a_green_changed_job():
     rc, out = _run_gate()
     assert rc == 0, out
-    assert "carry proven: 18 skipped job(s)" in out
+    assert "carry proven: 18 carried unit(s)" in out
+
+
+def test_the_gate_passes_a_carry_with_no_changed_files_when_the_changed_job_skipped():
+    rc, out = _run_gate(**{"needs__changes__outputs__test_changed_files": "", "needs__test-carry-changed__result": "skipped"})
+    assert rc == 0, out
 
 
 def test_the_gate_fails_a_carry_whose_proof_is_missing_or_not_success():
     rc, out = _run_gate(NX_CARRY_PROOF="{}")
     assert rc == 1 and "carry claimed but not proven" in out
-    rc, out = _run_gate(NX_CARRY_PROOF=json.dumps({"pytest (lint markers, group 1/2)": {"sha": "a", "conclusion": "failure"}}))
+    rc, out = _run_gate(NX_CARRY_PROOF=json.dumps({n: {"sha": "a", "conclusion": "failure"} for n in ALL_NAMES}))
+    assert rc == 1
+    rc, out = _run_gate(NX_CARRY_PROOF=json.dumps({n: {"sha": "a", "conclusion": "success"} for n in ALL_NAMES[1:]}))
+    assert rc == 1 and ALL_NAMES[0] in out, "a carried unit with no proof entry fails"
+
+
+@pytest.mark.parametrize("result", ["skipped", "failure", "cancelled"])
+def test_the_gate_fails_a_carry_whose_changed_test_files_did_not_pass(result: str):
+    rc, out = _run_gate(**{"needs__test-carry-changed__result": result})
+    assert rc == 1 and "test-carry-changed" in out
+
+
+def test_the_gate_fails_a_changed_job_that_ran_when_nothing_was_carried():
+    rc, out = _run_gate(**{"needs__changes__outputs__carry": "false", "needs__test-carry-changed__result": "success"})
     assert rc == 1
 
 
-@pytest.mark.parametrize("over", [
-    {"needs__changes__outputs__carry": "false"},
-    {"needs__changes__outputs__test_run": "true"},
-    {"needs__changes__outputs__lint_carry": "false"},
-    {"needs__changes__outputs__integration_carry": "false"},
-], ids=["no-carry", "legs-should-have-run", "lint-not-carried", "integration-not-carried"])
-def test_the_gate_fails_a_skipped_job_that_no_carry_covers(over: dict):
-    rc, out = _run_gate(**over)
-    assert rc == 1, out
-
-
 def test_the_gate_still_demands_success_when_nothing_is_carried():
-    rc, out = _run_gate(**{"needs__changes__outputs__carry": "false", "needs__changes__outputs__test_run": "true",
-                          "needs__changes__outputs__lint_carry": "false", "needs__changes__outputs__integration_carry": "false",
-                          "needs__test__result": "success", "needs__test-lint__result": "success",
-                          "needs__test-integration-affected__result": "success",
-                          "needs__integration-release-floor__result": "success"})
+    rc, out = _run_gate(**{"needs__changes__outputs__carry": "false", "needs__changes__outputs__test_changed_files": "",
+                          "needs__test-carry-changed__result": "skipped"})
     assert rc == 0, out
+    rc, out = _run_gate(**{"needs__changes__outputs__carry": "false", "needs__changes__outputs__test_changed_files": "",
+                          "needs__test-carry-changed__result": "skipped", "needs__test__result": "skipped"})
+    assert rc == 1

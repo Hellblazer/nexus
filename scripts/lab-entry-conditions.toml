@@ -347,7 +347,7 @@ reason = "The decision script that gates the native trip-wire job (does the diff
 script = "scripts/release_pr_carry.py"
 ci_workflow = "ci.yml"
 ci_job = "changes"
-ci_step = "Release-PR carry (nexus-zzbtl.9; owner release; kill switch vars.NX_RELEASE_PR_CARRY=off)"
+ci_step = "Release-PR carry (nexus-zzbtl.9; owner release; off unless vars.NX_RELEASE_PR_CARRY is on)"
 reason = "The decision script that says which jobs of a release-PR push are carried from the previous head (it reads GitHub check runs). It checks no lane work; its verdict is which CI jobs run."
 
 [[excluded]]

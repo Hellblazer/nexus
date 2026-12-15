@@ -144,4 +144,5 @@ def test_every_workflow_ripgrep_install_goes_through_the_script() -> None:
     assert not bare, f"a bare apt install of ripgrep is back: {bare}"
     # ci.yml x3 (test, docs readers, integration) + the nightly's gate and slow jobs (the slow job runs
     # test_doctor_search.py, whose doctor sweep asserts rg is present) + the quarantine nightly's pytest job
-    assert via_script == 6, via_script
+    # + ci.yml's test-carry-changed (nexus-zzbtl.9), which runs the files a release-PR carry changed
+    assert via_script == 7, via_script
