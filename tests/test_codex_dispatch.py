@@ -111,3 +111,11 @@ def test_no_rendered_text_says_wait_agent_returns_the_reply() -> None:
 def test_the_child_is_told_to_open_the_role_skill_because_spawn_does_not_inject_it() -> None:
     text = _skill_text("conexus", "review-code")
     assert "role skill" in text and "reads no `$skill` mention" in text
+
+
+def test_the_guidance_every_skill_carries_says_to_end_the_turn_after_asking_the_user() -> None:
+    """request_user_input_async returns {"accepted":true} at once (handlers/request_user_input_async.rs): a skill written
+    for a blocking question needs to be told the answer comes in the next turn."""
+    text = _skill_text("conexus", "review-code")
+    assert '`request_user_input_async` returns `{"accepted":true}` at once' in text
+    assert "end your turn and wait" in text

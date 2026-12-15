@@ -21,6 +21,11 @@ full brief and states the role's tool restrictions as text (the child has all
 your tools). Then call `wait_agent`: it sleeps until a message arrives or its
 timeout passes and returns no content; the child's final answer comes to you
 as a message.
+
+`request_user_input_async` returns `{"accepted":true}` at once, before the user
+has answered. After you ask a question with it, end your turn and wait: the answer
+arrives as the user's next message. Do not go on as if you had an answer.
+
 At most four children run at once. Preserve independent review requirements
 and report missing capabilities. Claude permissions, Claude model names,
 hook events, channels and automatic session cleanup do not apply here.
