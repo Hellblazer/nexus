@@ -1,4 +1,0 @@
-### Fixed
-
-- **A search that runs past the engine's statement bound fails once and says why, instead of being resent and fanned out.** The engine answers a cross-collection search that hits its per-statement timeout with 503 and the reason `search_statement_timeout`. The client now raises `SearchStatementTimeout` (a `VectorServiceError`) carrying `bound_ms`, `collection_count` and `route` at once. The 2/5/10 s gateway retry does not resend it and it sets no machine-wide gateway hold. `search_cross_corpus` reports every collection of the timed-out batch as failed and no longer reissues the search one collection at a time, up to eight at once (search-503).
-- **The start-of-work protocol read in a dispatched agent's brief names `corpus="knowledge"`.** Agents search prior work there and reach code through Serena and grep, so a dispatch no longer searches every `code__` collection (search-503).

@@ -12,6 +12,7 @@ import httpx
 import pytest
 
 import nexus.retry as retry_mod
+from nexus.db.engine_errors.vector_errors import search_statement_timeout_from_body
 from nexus.db.http_vector_client import VectorServiceError
 from nexus.rate_brake import RateLimitBrake, reset_brake
 from nexus.retry import (
@@ -160,6 +161,17 @@ def test_retryable_real_vector_service_error_shape(status: int, expected: bool) 
     # classifier must recognise it authoritatively by status code, not by
     # accidentally string-matching digits in the message.
     assert _is_retryable_vector_error(_make_vector_service_error(status)) is expected
+
+
+def test_a_search_statement_timeout_503_is_not_retryable() -> None:
+    """The engine's 503 ``search_statement_timeout`` runs the same statement to the same bound on a resend, so a
+    ``_vector_with_retry`` wrapped around a search must not retry it (search-503). A bare 503 stays retryable."""
+    exc = search_statement_timeout_from_body(
+        "/v1/vectors/search", 503, {"reason": "search_statement_timeout", "bound_ms": 30000, "collection_count": 41},
+    )
+    assert exc is not None and exc.code == 503
+    assert _is_retryable_vector_error(exc) is False
+    assert _is_retryable_vector_error(_make_vector_service_error(503)) is True
 
 
 # ── nexus-cy9u7 round-3 CRITICAL C1 ──────────────────────────────────────────

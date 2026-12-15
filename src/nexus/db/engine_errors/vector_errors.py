@@ -92,10 +92,12 @@ def search_statement_timeout_from_body(
 
     route = body.get("route") if isinstance(body.get("route"), str) else None
     bound_ms, count = _int("bound_ms"), _int("collection_count")
-    over = f" over {count} collections" if count is not None else ""
+    over = f" over {count} collection{'' if count == 1 else 's'}" if count is not None else ""
     bound = f" ({bound_ms / 1000:g} s)" if bound_ms is not None else ""
+    engine_said = body.get("error")
+    said = f" Engine: {engine_said.strip()}" if isinstance(engine_said, str) and engine_said.strip() else ""
     message = (
-        f"POST {path} -> HTTP 503: the search ran past the engine's statement bound{bound}{over}. "
+        f"POST {path} -> HTTP 503: the search ran past the engine's statement bound{bound}{over}.{said} "
         "Sending it again runs the same statement to the same bound: narrow the search (fewer collections, a filter, a smaller n_results)."
     )
     return SearchStatementTimeout(

@@ -19,6 +19,8 @@ import pytest
 
 import nexus.search_engine as se
 from nexus.db import http_vector_client as hvc
+from nexus.db.engine_errors.vector_errors import search_statement_timeout_from_body
+from nexus.mcp.core import _grouped_combined_query
 from nexus.search_engine import search_cross_corpus
 
 pytestmark = pytest.mark.usefixtures("cloud_mode", "named_collection_rows")  # RDR-229 P2.9: prefix-named fixtures get a catalog row, so no tenant
@@ -98,12 +100,130 @@ def test_every_batch_timing_out_is_one_request_per_batch_and_a_loud_failure(monk
     assert engine.search_calls == [cols]
 
 
+def test_every_collection_timing_out_raises_one_typed_error_with_the_sentence_once(monkeypatch) -> None:
+    cols = [f"knowledge__c{i}__voyage-context-3__v1" for i in range(41)]
+    engine = _Engine(monkeypatch, slow=set(cols))
+
+    with pytest.raises(hvc.SearchStatementTimeout) as caught:
+        _run(engine, cols)
+
+    exc = caught.value
+    assert isinstance(exc, hvc.VectorServiceError), "a caller that catches VectorServiceError still catches it"
+    assert (exc.code, exc.reason, exc.bound_ms, exc.route) == (503, "search_statement_timeout", 30000, "plain_search")
+    assert exc.collection_count == 3, "the engine's own figure for its one statement"
+    assert str(exc).startswith("all 41 collections failed: ")
+    assert str(exc).count("narrow the search") == 1, "the sentence is stated once, not once per collection"
+    assert len(str(exc)) < 600
+    assert engine.search_calls == [cols]
+
+
+def test_a_mix_of_timeout_and_other_failures_stays_a_generic_all_failed_error(monkeypatch) -> None:
+    """Control: the typed error is only for a call in which every collection timed out."""
+    slow = "knowledge__c0__voyage-context-3__v1"
+    bad = "code__c1__voyage-code-3__v1"
+    engine = _Engine(monkeypatch, slow={slow})
+    real = hvc._request
+
+    def _mixed(method, path, *, tenant, timeout, body):
+        if method == "POST" and path == "/v1/vectors/search" and bad in body["collections"]:
+            raise _http_error(path, 400, {"error": "boom"})
+        return real(method, path, tenant=tenant, timeout=timeout, body=body)
+
+    monkeypatch.setattr(hvc, "_request", _mixed)
+
+    with pytest.raises(hvc.VectorServiceError, match="all 2 collections failed") as caught:
+        _run(engine, [slow, bad])
+
+    assert not isinstance(caught.value, hvc.SearchStatementTimeout)
+
+
+def test_the_message_says_the_collection_count_in_the_singular_and_carries_the_engine_text() -> None:
+    one = search_statement_timeout_from_body("/v1/vectors/search", 503, {**_TIMEOUT, "collection_count": 1})
+    many = search_statement_timeout_from_body("/v1/vectors/search", 503, _TIMEOUT)
+    bare = search_statement_timeout_from_body("/v1/vectors/search", 503, {"reason": "search_statement_timeout"})
+    assert "over 1 collection." in str(one) and "1 collections" not in str(one)
+    assert "over 3 collections." in str(many)
+    assert "Engine: search ran past the statement timeout" in str(many)
+    assert "Engine:" not in str(bare) and "over" not in str(bare)
+
+
+# ── the other routes: one request, a typed error ───────────────────────────────────────────────────
+
+
+class _Recorder:
+    """A transport that answers every request with the statement-timeout 503 and records (path) of each."""
+
+    def __init__(self, monkeypatch):
+        self.paths: list[str] = []
+        self.client = hvc.HttpVectorClient()
+
+        def _fake_request(method, path, *, tenant, timeout, body):
+            self.paths.append(path)
+            raise _http_error(path, 503, _TIMEOUT)
+
+        monkeypatch.setattr(hvc, "_request", _fake_request)
+
+
+def test_the_per_collection_route_group_timeout_is_one_request_and_no_batched_requery(monkeypatch) -> None:
+    """``NX_SEARCH_PER_COLLECTION=1``: the group's one ``/search-per-collection`` request times out. The route is not
+    written off and the batched ``/search`` path is not tried: every collection of the group is failed, once."""
+    monkeypatch.setenv("NX_SEARCH_PER_COLLECTION", "1")
+    cols = [f"knowledge__c{i}__voyage-context-3__v1" for i in range(3)]
+    rec = _Recorder(monkeypatch)
+    diagnostics: list = []
+
+    with pytest.raises(hvc.SearchStatementTimeout) as caught:
+        _run(rec, cols, diagnostics)
+
+    assert rec.paths == ["/v1/vectors/search-per-collection"], rec.paths
+    assert str(caught.value).startswith("all 3 collections failed: ")
+    assert rec.client._per_collection_written_off() is False, "a timeout says nothing about the route's presence"
+
+
+def test_a_scoped_route_timeout_is_one_request_and_the_typed_error_reaches_the_tool(monkeypatch) -> None:
+    """``search_metadata_scoped`` runs through ``_grouped_combined_query``: the typed error propagates unchanged, one request."""
+    rec = _Recorder(monkeypatch)
+    cols = [f"knowledge__c{i}__voyage-context-3__v1" for i in range(3)]
+
+    with pytest.raises(hvc.SearchStatementTimeout):
+        _grouped_combined_query(
+            cols, lambda group: rec.client.search_metadata_scoped("q", group, n_results=5, sensitivity="include"), t3=rec.client,
+        )
+
+    assert rec.paths == ["/v1/vectors/search-metadata-scoped"], rec.paths
+
+
+def test_a_hybrid_search_timeout_is_one_request_and_typed(monkeypatch) -> None:
+    rec = _Recorder(monkeypatch)
+    cols = [f"knowledge__c{i}__voyage-context-3__v1" for i in range(3)]
+
+    with pytest.raises(hvc.SearchStatementTimeout):
+        rec.client.hybrid_search("q", cols, 5, sensitivity="include")
+
+    assert rec.paths == ["/v1/vectors/hybrid-search"], rec.paths
+
+
+_DIM_TIMEOUT = {**_TIMEOUT, "error": "statement timeout while the embedder compared a 768-dim query vector"}
+
+
 def test_a_timeout_does_not_poison_a_collection_for_the_process(monkeypatch) -> None:
-    col = "knowledge__c0__voyage-context-3__v1"
-    engine = _Engine(monkeypatch, slow={col})
-    with pytest.raises(hvc.VectorServiceError):
+    """The engine's own text may say "dim" (the dimension-mismatch heuristic reads the message for it), and a collection's
+    name can too. A timeout is about this request, so the collection stays servable on the next call."""
+    col = "knowledge__dim-notes__voyage-context-3__v1"
+    engine = _Engine(monkeypatch, slow={col}, slow_error=lambda: _http_error("/v1/vectors/search", 503, _DIM_TIMEOUT))
+    with pytest.raises(hvc.SearchStatementTimeout) as caught:
         _run(engine, [col])
+    assert "dim" in str(caught.value).lower(), "the text would read as a dimension mismatch"
     assert col not in se._poisoned_collections
+
+
+def test_a_timeout_whose_text_says_dim_is_not_a_permanent_poisoning_error() -> None:
+    """The classifier itself, with no early return in front of it: a retired collection and a timeout are both
+    excluded, whatever their text says."""
+    exc = hvc.SearchStatementTimeout("the embedder compared a 768-dim query vector over dim-notes")
+    assert "dim" in str(exc).lower()
+    assert se._is_permanent_poisoning_error(exc) is False
+    assert se._is_permanent_poisoning_error(hvc.VectorServiceError("query embedder produced a 768-dim vector", code=400)) is True
 
 
 def test_any_other_service_error_keeps_the_per_collection_fallback(monkeypatch) -> None:

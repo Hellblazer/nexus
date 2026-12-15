@@ -84,9 +84,10 @@ def test_a_body_opens_with_the_three_start_of_work_reads(path: Path) -> None:
 @pytest.mark.parametrize("path", SOURCES + COPIES, ids=lambda p: p.name)
 def test_a_body_names_the_knowledge_corpus_for_its_t3_read(path: Path) -> None:
     """A T3 read with no corpus searches every ``code__`` collection of the tenant; prior work is in ``knowledge`` and code is
-    reached through Serena and grep (search-503)."""
+    read with Read and Grep (the read says "code: Read, Grep"); every conexus agent disallows Serena, so the read must not point at it (search-503)."""
     read = _opening(path).split("T3 `mcp__plugin_conexus_nexus__search`", 1)[1].split("T2 `", 1)[0]
     assert 'corpus="knowledge"' in read, f"{path.name}: the T3 start-of-work read names no corpus"
+    assert "Serena" not in read, f"{path.name}: the T3 start-of-work read points at Serena, which the agent has disallowed"
 
 
 @pytest.mark.parametrize("path", SOURCES + COPIES, ids=lambda p: p.name)

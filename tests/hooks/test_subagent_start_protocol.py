@@ -410,9 +410,11 @@ def test_the_protocol_keeps_the_pre_flight_reads_mandatory_and_names_the_only_va
 def test_the_dispatched_start_of_work_t3_read_names_the_knowledge_corpus(tmp_path, agent_type) -> None:
     """The T3 read before work is for prior work, which lives in ``knowledge``. ``search`` with no corpus covers every ``code__``
     collection of the tenant, and a dispatch that does it ran a statement over dozens of collections to the engine's 30 s bound
-    (search-503). Agents reach code through Serena and grep."""
+    (search-503). Agents read code with Read and Grep ("code: Read, Grep"); every conexus agent has Serena disallowed, so
+    the sentence must not point at it."""
     ctx = context(emit(home=tmp_path / "home", cwd=_repo(tmp_path, "r", None), agent_type=agent_type))
     sentence = ctx.split("Before substantive work", 1)[1].split("T2 `mcp__plugin_conexus_nexus__memory_search`", 1)[0]
     assert "`mcp__plugin_conexus_nexus__search`" in sentence
     assert 'corpus="knowledge"' in sentence, sentence
-    assert "Serena" in sentence and "grep" in sentence, "the sentence says where code is read instead"
+    assert "code: Read, Grep" in sentence, "the sentence says where code is read instead"
+    assert "Serena" not in sentence, "every conexus agent disallows Serena"
