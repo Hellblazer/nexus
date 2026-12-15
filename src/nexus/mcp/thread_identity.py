@@ -188,8 +188,8 @@ class ThreadIdentities:
         with self._lock:
             if lease is not None and self._leases.get(thread_id) is lease:
                 self._leases.move_to_end(thread_id)
-            forgotten, dropped, outgoing = self._over_threads_locked() if not self._closed else ([], [], [])
-        self._release(forgotten, dropped, outgoing)
+            forgotten, dropped = self._over_threads_locked() if not self._closed else ([], [])
+        self._release(forgotten, dropped)
         if lease is None:
             return None
         lease.ensure_live()
@@ -231,19 +231,19 @@ class ThreadIdentities:
             self._busy[thread_id] -= 1
             if self._busy[thread_id] <= 0:
                 del self._busy[thread_id]
-            forgotten, dropped, outgoing = self._over_threads_locked() if not self._closed else ([], [], [])
-        self._release(forgotten, dropped, outgoing, background=True)
+            forgotten, dropped = self._over_threads_locked() if not self._closed else ([], [])
+        self._release(forgotten, dropped, background=True)
 
-    def _over_threads_locked(self) -> tuple[list[str], list[tuple[str, Any]], list[tuple[str, Any]]]:
+    def _over_threads_locked(self) -> tuple[list[str], list[tuple[str, Any]]]:
         """The subscription sets and leases beyond :data:`MAX_THREADS`, least recently used first. Never the most recently
-        used one, and never a thread with a call in flight: it is let go when its last call ends. The third item is the
-        cached subscription set of each thread let go, taken out of the cache now: the release runs later, and a thread
-        that comes back in between must load a set of its own, which that release never touches."""
+        used one, and never a thread with a call in flight: it is let go when its last call ends. Only the registry's own
+        books are touched here: the subscription cache is reached by :meth:`_release`, with this lock released, because a
+        set that is loading holds the cache lock and reaches :meth:`lease` for the token header."""
         forgotten = self._least_used(self._served)
         for thread_id in forgotten:
             del self._served[thread_id]
         dropped = [(t, self._leases.pop(t)) for t in self._least_used(self._leases)]
-        return forgotten, dropped, self._detach_subscription_sets(forgotten + [t for t, _old in dropped])
+        return forgotten, dropped
 
     def _least_used(self, held: OrderedDict[str, Any]) -> list[str]:
         victims: list[str] = []
@@ -254,9 +254,13 @@ class ThreadIdentities:
                 victims.append(candidate)
         return victims
 
-    def _release(self, forgotten: list[str], dropped: list[tuple[str, Any]], outgoing: list[tuple[str, Any]], *,
-                 background: bool = False) -> None:
+    def _release(self, forgotten: list[str], dropped: list[tuple[str, Any]], *, background: bool = False) -> None:
+        """Let go of the threads :meth:`_over_threads_locked` named, with no registry lock held. Each cached subscription
+        set is taken out of the cache first, so a thread that comes back during the shutdowns loads a set of its own,
+        which the teardown at the end never touches. A *background* release (:meth:`unpin`, on the event loop) does all
+        of it on a thread of its own: taking the cache lock can wait for a set's T1 round trip."""
         def run() -> None:
+            outgoing = self._detach_subscription_sets(self._gone(forgotten, [t for t, _old in dropped]))
             for _old_thread, old in dropped:
                 old.shutdown(wait_for_claude=False)
             if outgoing:
@@ -269,6 +273,13 @@ class ThreadIdentities:
             threading.Thread(target=run, name="nx-thread-lease-release", daemon=True).start()
         else:
             run()
+
+    def _gone(self, forgotten: list[str], dropped: list[str]) -> list[str]:
+        """The threads of both lists that are still let go: one served again since the decision (a record in the served
+        list, or a lease, that was not there when it was named) keeps the set its call is using."""
+        with self._lock:
+            return [t for t in dict.fromkeys(forgotten + dropped)
+                    if not (t in forgotten and t in self._served) and not (t in dropped and t in self._leases)]
 
     @staticmethod
     def _detach_subscription_sets(thread_ids: list[str]) -> list[tuple[str, Any]]:
