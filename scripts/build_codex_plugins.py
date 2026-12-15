@@ -66,9 +66,9 @@ def _skill(path: Path, name: str, role: bool) -> str:
     return f"---\nname: {name}\ndescription: {header}\n---\n\n{guidance}\n{_adapt(body.lstrip())}"
 
 
-def _servers(plugin: str) -> dict:
+def _servers(plugin: str, root: Path = ROOT) -> dict:
     if plugin == "sn":
-        source = json.loads((ROOT / "sn/.mcp.json").read_text(encoding="utf-8"))
+        source = json.loads((root / "sn/.mcp.json").read_text(encoding="utf-8"))
         serena = source["serena"]
         pin = serena["args"][serena["args"].index("--from") + 1]
         return {
@@ -88,12 +88,41 @@ def _servers(plugin: str) -> dict:
             "sequential-thinking": script("mcp/sequential_thinking.py")}
 
 
-def build(output: Path) -> None:
-    """Write a complete, relocatable marketplace under output."""
-    version = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
-    market = json.loads((ROOT / ".claude-plugin/marketplace.json").read_text(encoding="utf-8"))
+def _verify_ref(root: Path, ref: str, names: list[str]) -> None:
+    """Refuse a marketplace whose ref exists but holds no Codex package.
+
+    A ref that does not exist yet is the normal state while preparing a release:
+    the tag is cut from the tree this build renders. Only local refs are read.
+    """
+    def git(*args: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True)
+
+    if git("rev-parse", "-q", "--verify", f"{ref}^{{commit}}").returncode != 0:
+        return
+    missing = [f"codex/{name}/plugin.json" for name in names
+               if git("cat-file", "-e", f"{ref}:codex/{name}/plugin.json").returncode != 0]
+    if missing:
+        raise ValueError(
+            f"ref {ref} already exists and does not contain {', '.join(missing)}, so a marketplace that "
+            f"names it cannot install. The ref predates the Codex packages: bump the version, then "
+            f"render again (--local renders a preview marketplace, --skip-ref-check skips this check)")
+
+
+def build(output: Path, *, root: Path = ROOT, local: bool = False, verify_ref: bool = True) -> None:
+    """Write a complete, relocatable marketplace under output.
+
+    The default marketplace names the git ref of the client release and is checked
+    against it. local=True writes a preview marketplace whose plugins are the
+    rendered directories themselves; it names no ref and checks none.
+    """
+    version = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
+    market = json.loads((root / ".claude-plugin/marketplace.json").read_text(encoding="utf-8"))
     entries = []
     written: set[Path] = set()
+    if verify_ref and not local:
+        wanted = [e for e in market["plugins"] if e["name"] in DESCRIPTIONS]
+        for ref in sorted({e["source"]["ref"] for e in wanted}):
+            _verify_ref(root, ref, [e["name"] for e in wanted])
 
     def write(dest: Path, content: str, executable: bool = False) -> None:
         if dest in written:
@@ -112,8 +141,9 @@ def build(output: Path) -> None:
         if entry["version"] != version or source["ref"] != "v" + version:
             raise ValueError(f"bump the Claude marketplace to v{version} first")
         package = output / "codex" / name
-        entries.append({"name": name, "source": {"source": "git-subdir", "url": source["url"],
-                                                "ref": source["ref"], "path": f"./codex/{name}"},
+        where = ({"source": "local", "path": f"./codex/{name}"} if local else
+                 {"source": "git-subdir", "url": source["url"], "ref": source["ref"], "path": f"./codex/{name}"})
+        entries.append({"name": name, "source": where,
                         "policy": {"installation": "AVAILABLE", "authentication": "ON_INSTALL"},
                         "category": "Productivity"})
         write(package / "plugin.json", _json({
@@ -124,14 +154,14 @@ def build(output: Path) -> None:
         if name in {"conexus", "sn"}:
             write(package / "mcp.json", _json({
                 "$schema": "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",
-                "mcpServers": _servers(name),
+                "mcpServers": _servers(name, root),
             }))
         if name == "sn":
             write(package / "skills/symbol-and-docs/SKILL.md", (ADAPTERS / "symbol-and-docs.md").read_text())
             continue
         if name == "conexus":
             write(package / "launch/codex_session.py", (ADAPTERS / "codex_session.py").read_text())
-        base = ROOT / source["path"]
+        base = root / source["path"]
         files = subprocess.check_output(
             ["git", "ls-files", "-z", "--", "skills", "commands", "agents", "resources", "mcp", "registry.yaml"],
             cwd=base, text=True,
@@ -164,7 +194,8 @@ def build(output: Path) -> None:
 
     if {e["name"] for e in entries} != DESCRIPTIONS.keys():
         raise ValueError("missing Claude marketplace entry for a Codex package")
-    write(output / CATALOG, _json({"name": market["name"], "interface": {"displayName": "Nexus Plugins"},
+    title = ("nexus-local", "Nexus Local") if local else (market["name"], "Nexus Plugins")
+    write(output / CATALOG, _json({"name": title[0], "interface": {"displayName": title[1]},
                                   "plugins": entries}))
     stale = [str(p) for p in (output / "codex").rglob("*")
              if p.is_file() and p not in written and "__pycache__" not in p.parts]
@@ -175,4 +206,9 @@ def build(output: Path) -> None:
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, default=ROOT)
-    build(parser.parse_args().output.resolve())
+    parser.add_argument("--local", action="store_true",
+                        help="write a preview marketplace of local sources (name nexus-local) with no git ref")
+    parser.add_argument("--skip-ref-check", action="store_true",
+                        help="do not check that the named ref already contains the Codex packages")
+    args = parser.parse_args()
+    build(args.output.resolve(), local=args.local, verify_ref=not args.skip_ref_check)
