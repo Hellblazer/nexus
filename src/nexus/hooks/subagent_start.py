@@ -209,7 +209,7 @@ _RELAY = (
 #: target and condition differ, so each body keeps its own.
 _PROTOCOL_HEAD = (
     "\n## Agent protocol\n\n"
-    "Before substantive work, read the tiers, widest first: T3 `mcp__plugin_conexus_nexus__search` (all projects), T2 "
+    "Before substantive work, read the tiers, widest first: T3 `mcp__plugin_conexus_nexus__search` corpus=\"knowledge\" (prior work; code: Serena, grep), T2 "
     "`mcp__plugin_conexus_nexus__memory_search` (this project), T1 `mcp__plugin_conexus_nexus__scratch` with "
     'action="search" (sibling agents in this session may have done the work; not independent reviewers) and '
     "`mcp__plugin_conexus_nexus__answer_plan_search` (saved retrieval plans). These reads are mandatory even when the "
