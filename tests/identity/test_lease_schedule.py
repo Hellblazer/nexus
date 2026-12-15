@@ -309,15 +309,15 @@ def test_the_swap_never_regresses_the_session_id_the_hook_wrote(tmp_path: Path) 
     assert read_token_file(path).session_id == "branch"
 
 
-@pytest.mark.parametrize("loss", ["expiry", "lapse", "superseded", "shutdown", "shutdown_offline"])
+# An expired or refused token no longer ends a process lease for good: it is taken up again (tests/identity/
+# test_codex_thread_identity.py). What still drops the mailbox for good is a supersession and the lease's own shutdown.
+@pytest.mark.parametrize("loss", ["superseded", "shutdown", "shutdown_offline"])
 def test_process_lease_refreshes_in_memory_then_drops_its_mailbox(tmp_path: Path, loss: str) -> None:
     class Engine(_Engine):
         def create_ephemeral(self, **kwargs: Any) -> dict:
             return self.bind("i10", "create", 1)
 
         def bind(self, identity: str, event: str, generation: int, evidence: Any = None, **kwargs: Any) -> dict:
-            if loss == "lapse" and event == "refresh" and len(self.calls) > 4:
-                raise IdentityApiError(403, "identity_token_required", "expired", {})
             result = super().bind(identity, event, generation, **kwargs)
             if loss == "shutdown_offline" and event == "end":
                 raise IdentityUnavailableError("engine offline")
@@ -343,14 +343,14 @@ def test_process_lease_refreshes_in_memory_then_drops_its_mailbox(tmp_path: Path
             lease.shutdown()
             assert engine.calls[-1] == ("end", ("i10", 1))
         else:
-            now[0] += 4000 if loss == "expiry" else 2400
+            now[0] += 2400
             lease.tick()
         count = len(engine.calls)
         now[0] += 60
         lease.tick()
         assert not lease.bound and lease.process_record() is None
         assert got == ["i10", None]
-        assert len(engine.calls) == count == (4 if loss == "expiry" else 5)
+        assert len(engine.calls) == count == 5
     finally:
         identity_lease.remove_identity_listener(got.append)
 

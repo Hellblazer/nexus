@@ -46,7 +46,7 @@ import structlog
 from nexus.identity import token_contract
 from nexus.identity.bind_client import IdentityApiError, IdentityClient, IdentityUnavailableError, evidence_body
 from nexus.identity.binder import LaunchFacts, SessionBinder
-from nexus.identity.holder import Processes, epoch_seconds, normalise_instant, read_registry_entry
+from nexus.identity.holder import GONE, Processes, check_holder, epoch_seconds, holder_process, normalise_instant, read_registry_entry
 from nexus.identity.pending import delete_pending, take_pending
 from nexus.identity.token_file import (
     TokenFile, ancestor_token_path, delete_token_file, identity_dir, read_token_file, update_token_file,
@@ -86,6 +86,9 @@ class ProcessSession:
     pid: int
     started_at: int
     proc_start: str
+    #: The host session outlives this process (a Codex thread): its identity stays open at exit, and the next process
+    #: for the same session id takes it up again (:meth:`IdentityLease._resume_process`).
+    resumable: bool = False
 
 
 @dataclass
@@ -174,6 +177,7 @@ class IdentityLease:
         self._wake_pending = False
         self._wake_failures = 0                   # failed attempts at the refresh a wake owes: the retry backs off by them
         self._token_lapsed = False
+        self._closed = False                      # shutdown ran: a process-owned lease neither binds nor recovers again
         self._last_wall: float | None = None      # the wall clock at the last tick, to see a step backwards
         self._fork_sid: str | None = None         # the session id of the fork row in flight, for a once-per-id warning
         self._unknown_sid: str | None = None      # an unknown registry session id seen once: it gets one renewal of grace
@@ -258,14 +262,21 @@ class IdentityLease:
             self._observe_wake(now)
             try:
                 if self._process_session is not None:
-                    if self.identity is None:
+                    if self._closed:
+                        pass
+                    elif self.identity is None:
                         report.pending_bound = self._bind_process()
+                    elif self._token_lapsed and not self.superseded:
+                        report.pending_bound = self._recover_lapse()
                 else:
                     report.adopted = self._reread()
                     if self.identity is None:
                         report.pending_bound = self._pending_bind()
                 if self.bound:
                     self._maintain(now, report)
+                    if (self._process_session is not None and self._token_lapsed and not self.superseded
+                            and not self._closed):
+                        report.pending_bound = self._recover_lapse()
                 else:
                     self._wake_done()                    # nothing to refresh: a later bind brings its own fresh token
             except IdentityUnavailableError as exc:
@@ -552,17 +563,99 @@ class IdentityLease:
         """No SessionStart hook. Bind on the lease thread so engine I/O never blocks initialization."""
         facts = self._process_session
         assert facts is not None
-        view = self._engine().create_ephemeral(
-            display_name=facts.name, created_by="session",
-            evidence=evidence_body(session_id=facts.session_id, lease="leased", client_version=self._version,
-                                   **self._process_evidence()))
+        view = self._resume_process(facts) if facts.resumable else None
+        if view is None:
+            view = self._engine().create_ephemeral(
+                display_name=facts.name, created_by="session",
+                evidence=evidence_body(session_id=facts.session_id, lease="leased", client_version=self._version,
+                                       **self._process_evidence()))
+        return self._adopt_process_view(facts, view)
+
+    def _adopt_process_view(self, facts: ProcessSession, view: dict[str, Any]) -> bool:
         token, life = token_contract.token_from_response(view)
         expires = token_contract.expires_at(life, now=self._clock())
         if life:
             self.token_life_s = life
         if not token_contract.usable(token, expires, now=self._clock()):
             self._token_lapsed = True  # retain the identity for shutdown, never mint another on a retry
+        else:
+            self._token_lapsed = False
         return self._adopt(self._record(facts, view["id"], int(view["generation"]), token, expires))
+
+    def _holder_gone(self, view: dict[str, Any], facts: ProcessSession) -> dict[str, Any] | None:
+        """The ``holder_gone`` evidence for *view*'s holder when it is on this host and the check finds it gone."""
+        holder = view.get("holder")
+        if not isinstance(holder, dict) or view.get("state") not in ("live", "lapsed"):
+            return None
+        verdict = check_holder(holder, procs=self._procs, host=facts.host, identity_dir=self._idir)
+        return holder_process(holder) if verdict.state == GONE else None
+
+    def _resume_process(self, facts: ProcessSession) -> dict[str, Any] | None:
+        """Take up the identity this session id was last bound to, for a session that outlives its process. None when
+        there is none to take: the id is in no index, its identity ended or is not an ephemeral one, or another live
+        process holds it (the caller then mints a new one). A holder on this host that the check finds gone is
+        taken over with that verdict, as the SessionStart hook does."""
+        client = self._engine()
+        try:
+            indexed = client.session(facts.session_id)
+        except IdentityApiError as exc:
+            if exc.status == 404:
+                return None
+            raise
+        target = indexed["identity"]
+        view = client.show(target)
+        if view.get("kind") != "ephemeral" or view.get("state") == "ended":
+            return None
+        for attempt in (1, 2):
+            evidence = evidence_body(session_id=facts.session_id, lease="leased", client_version=self._version,
+                                     holder_gone=self._holder_gone(view, facts), **self._process_evidence())
+            try:
+                return client.bind(target, "resume", int(view["generation"]), evidence)
+            except IdentityApiError as exc:
+                if exc.status == 409 and exc.code == "generation_conflict" and attempt == 1:
+                    view = client.show(target)
+                    continue
+                if exc.status in (404, 409):
+                    return None
+                raise
+        return None
+
+    def _recover_lapse(self) -> bool:
+        """A process-owned token ran out (a sleep over its life) and a refresh needs a live token. Start the same
+        identity again from this same process: the engine reads the same host, pid and ``startedAt`` as the holder,
+        keeps the generation and answers a fresh token, with no token sent. When the engine will not (the identity
+        was superseded, ended or reaped meanwhile) a new identity is bound in its place and listeners hear of it.
+        An engine that cannot be reached leaves the lease lapsed for the next heartbeat. True when bound again."""
+        facts = self._process_session
+        assert facts is not None
+        with self._lock:
+            identity, generation = self.identity, self.generation
+        if identity is None or generation is None:
+            return False
+        try:
+            view = self._engine().bind(identity, "start", generation, evidence_body(
+                session_id=facts.session_id, lease="leased", client_version=self._version, **self._process_evidence()))
+        except IdentityApiError as exc:
+            if exc.status not in (404, 409):
+                raise
+            _log.warning("identity_lapse_not_recovered", identity=identity, error=str(exc))
+            with self._lock:
+                self.identity = self.generation = self.token = self.token_expires_at = None
+                self.superseded = False
+            return self._bind_process()
+        self._adopt_process_view(facts, view)
+        if not self._token_lapsed:
+            _log.info("identity_lapse_recovered", identity=identity)
+            _notify_identity(identity)
+        return not self._token_lapsed
+
+    def ensure_live(self) -> None:
+        """Make a process-owned lease ready for a call: bind one that is not bound, recover one whose token lapsed.
+        The work of a heartbeat, done now so a call after a sleep does not wait for the next one."""
+        if self._process_session is None or self.superseded or self._closed:
+            return
+        if self.identity is None or self._token_lapsed or self._live_token() is None:
+            self.tick()
 
     def _pending_bind(self) -> bool:
         """Bind from the hook's pending file, when it names exactly this Claude process (pid and OS start time)."""
@@ -612,7 +705,8 @@ class IdentityLease:
                 return
             with self._lock:
                 identity, generation, superseded = self.identity, self.generation, self.superseded
-            if identity is not None and generation is not None and not superseded:
+            keep_open = self._process_session is not None and self._process_session.resumable
+            if identity is not None and generation is not None and not superseded and not keep_open:
                 try:
                     self._engine().bind(identity, "end", generation,
                                         evidence_body(client_version=self._version, **self._process_evidence()))
@@ -628,6 +722,7 @@ class IdentityLease:
             _log.warning("identity_shutdown_failed", error=f"{type(exc).__name__}: {exc}")
         finally:
             if self._process_session is not None:
+                self._closed = True
                 self._token_lapsed = True
                 _notify_identity(None)
             self._drop_engine()
@@ -675,6 +770,27 @@ def _session_uuid(value: str) -> bool:
         return False
 
 
+_STARTED_LAST: list[int] = [0]
+_STARTED_LOCK = threading.Lock()
+
+
+def process_session(host: str, session_id: str, *, name: str, resumable: bool = False) -> ProcessSession | None:
+    """This process as the holder of a host session: its pid and OS start time, and a ``started_at`` no other session of
+    this process shares (the engine reads host, pid and ``started_at`` as one holder). None when the OS will not say when
+    the process started."""
+    pid = os.getpid()
+    procs = Processes()
+    start = procs.os_start(pid)
+    if not start:
+        _log.warning("identity_mcp_start_unknown")
+        return None
+    with _STARTED_LOCK:
+        started = max(time.time_ns() // 1_000_000, _STARTED_LAST[0] + 1)
+        _STARTED_LAST[0] = started
+    return ProcessSession(session_id=session_id, host=procs.host, pid=pid, started_at=started, proc_start=start,
+                          name=name, resumable=resumable)
+
+
 def start() -> IdentityLease | None:
     """Start the thread for a Claude ancestor or a standalone MCP process that explicitly opts in.
     No lease when neither applies, or identity is switched off with ``NX_IDENTITY_LEASE=0`` or ``NX_IDENTITY_BIND=0``."""
@@ -698,15 +814,9 @@ def start() -> IdentityLease | None:
             if not re.fullmatch(r"[a-zA-Z0-9_-]{1,40}", host) or not _session_uuid(sid):
                 _log.warning("identity_invalid_mcp_session")
                 return None
-            pid = os.getpid()
-            procs = Processes()
-            start = procs.os_start(pid)
-            if not start:
-                _log.warning("identity_mcp_start_unknown")
+            process = process_session(host, sid, name=f"{host}-{sid[:8]}")
+            if process is None:
                 return None
-            process = ProcessSession(session_id=sid, host=procs.host, pid=pid,
-                                     started_at=time.time_ns() // 1_000_000, proc_start=start,
-                                     name=f"{host}-{sid[:8]}")
         else:
             pid = find_immediate_claude_pid(start_pid=os.getpid())
             if pid <= 0 or not _command_name_of(pid).lower().startswith("claude"):
@@ -717,7 +827,10 @@ def start() -> IdentityLease | None:
         _STOP.clear()
         from nexus.identity import token_header  # noqa: PLC0415 — deferred: server start cost
 
-        token_header.set_lease_owner(True, process_record=lease.process_record if process else None)
+        from nexus.mcp import thread_identity  # noqa: PLC0415 — deferred: only a Codex host installs thread identities
+
+        token_header.set_lease_owner(
+            True, process_record=thread_identity.dispatch(lease.process_record if process else None))
         _THREAD = threading.Thread(target=_run, args=(lease,), name="nx-identity-lease", daemon=True)
         _LEASE = lease
         _THREAD.start()
@@ -747,6 +860,9 @@ def shutdown() -> None:
     _STOP.set()
     if thread is not None and thread is not threading.current_thread():
         thread.join(timeout=1.0)
+    from nexus.mcp import thread_identity  # noqa: PLC0415 — deferred: only a Codex host installs thread identities
+
+    thread_identity.shutdown()
     if lease is not None:
         lease.shutdown()
         from nexus.identity import token_header  # noqa: PLC0415
