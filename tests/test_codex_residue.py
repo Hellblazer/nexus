@@ -69,16 +69,16 @@ ROLES = {"developer": ("conexus", "do not call the Serena tools (`mcp__serena__*
          "line-editor": ("conexus-prose-edit", "use only the read, search and file-listing tools and change nothing")}
 
 
-def _lines() -> list[tuple[str, int, str]]:
+def _lines(tree: Path = TREE) -> list[tuple[str, int, str]]:
     found = []
-    for path in sorted(TREE.rglob("*")):
+    for path in sorted(tree.rglob("*")):
         if not path.is_file() or "__pycache__" in path.parts:
             continue
         try:
             text = path.read_text(encoding="utf-8")
         except UnicodeDecodeError:
             continue
-        rel = str(path.relative_to(TREE))
+        rel = str(path.relative_to(tree))
         found.extend((rel, number, line) for number, line in enumerate(text.splitlines(), 1))
     return found
 
@@ -89,8 +89,17 @@ def test_each_denylist_pattern_matches_its_sample(name: str) -> None:
     assert re.search(pattern, sample), name
 
 
-def test_rendered_tree_carries_no_untranslated_claude_construct() -> None:
-    lines = _lines()
+@pytest.fixture(scope="module")
+def fresh_render(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """The tree as the table renders it now, not as it was last committed: a stale ``codex/`` cannot hide a gap."""
+    out = tmp_path_factory.mktemp("render")
+    builder.build(out, verify_ref=False)
+    return out / "codex"
+
+
+@pytest.mark.parametrize("which", ["committed", "fresh"])
+def test_rendered_tree_carries_no_untranslated_claude_construct(which: str, fresh_render: Path) -> None:
+    lines = _lines(TREE if which == "committed" else fresh_render)
     assert len({rel for rel, _, _ in lines}) > 100 and len(lines) > 5000  # the scan examined the real tree
     used = set()
     unexplained = []
@@ -109,8 +118,29 @@ def test_rendered_tree_carries_no_untranslated_claude_construct() -> None:
         [ALLOW[i][:3] for i in range(len(ALLOW)) if i not in used])
 
 
+def test_the_fresh_render_is_the_committed_tree(fresh_render: Path) -> None:
+    def files(tree: Path) -> dict[str, bytes]:
+        return {str(p.relative_to(tree)): p.read_bytes() for p in tree.rglob("*") if p.is_file() and "__pycache__" not in p.parts}
+
+    assert files(fresh_render) == files(TREE), "codex/ is stale: run scripts/build_codex_plugins.py and stage it"
+
+
 def test_every_allowlist_entry_gives_a_reason() -> None:
-    assert all(len(reason) > 20 for *_, reason in ALLOW)
+    """An entry names a rule, a file, a line that exists and trips the rule, and says in a sentence why leaving it is harmless;
+    two entries do not share a reason."""
+    reasons = set()
+    for path, rule, needle, reason in ALLOW:
+        where = f"{path} [{rule}]"
+        assert rule in DENYLIST, f"{where}: no such denylist rule"
+        file = TREE / path
+        assert file.is_file(), f"{where}: no such file"
+        tripped = [line for line in file.read_text(encoding="utf-8").splitlines()
+                   if re.search(DENYLIST[rule][0], line) and re.search(needle, line)]
+        assert tripped, f"{where}: no line of the file trips the rule and matches {needle!r}"
+        words = reason.split()
+        assert len(words) >= 8, f"{where}: a reason is a sentence, not a label ({reason!r})"
+        assert reason not in reasons, f"{where}: the reason repeats another entry's"
+        reasons.add(reason)
 
 
 # --- the table, as behaviour --------------------------------------------------

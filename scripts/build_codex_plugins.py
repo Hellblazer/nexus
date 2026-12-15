@@ -195,7 +195,6 @@ RULES: list[tuple[str, str, object]] = [
     ("handback-developer",
      r"through SubagentHandback where you have it \(plain final text is not delivered there\), else SendMessage, else your final message",
      "through your final message (Codex returns a child's last message to its caller)"),
-    ("handback-bare", r"SubagentHandback", "your final message"),
     ("send-message", r"`?SendMessage`?", "`send_message`"),
     ("background-verification",
      r"Never `run_in_background`, never `Monitor`\. A dispatched subagent cannot receive Monitor events or "
@@ -218,7 +217,6 @@ RULES: list[tuple[str, str, object]] = [
      "dispatch it into the same worktree and relay the old one's last-known state (branch, file list, what it had done) in the brief. "
      "Read the worktree's state with `git -C <worktree-path> diff` and `git -C <worktree-path> status --short`, never a bare "
      "`git diff` from another directory. If the coordinator must commit for it, commit pathspec-limited after reading that diff.\n\n"),
-    ("background-flag", r", `run_in_background` false", ""),
     # -- tool discovery
     ("toolsearch-block",
      r"(?s)\*\*Tool names vary by backend \(JetBrains vs LSP\)\.\*\* Load with both variants.*?```\n\n"
@@ -232,7 +230,6 @@ RULES: list[tuple[str, str, object]] = [
     ("toolsearch-parenthetical", r" \(search for (?:it|them|the tools) with ToolSearch when (?:it is|they are) not (?:loaded|listed)\)", ""),
     ("toolsearch-registry", r"\[ToolSearch, ", "["),
     ("jetbrains-names", r"mcp__serena__jet_brains_\w+,\s*", ""),
-    ("jetbrains-names-last", r",\s*mcp__serena__jet_brains_\w+", ""),
     ("serena-not-exposed", r"\(its (pattern|file) search is not exposed under Claude Code\)",
      r"(its \1 search is not part of the Codex Serena context)"),
     # -- project instructions, paths and invocations
