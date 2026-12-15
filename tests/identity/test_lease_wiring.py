@@ -34,6 +34,7 @@ from nexus.identity.holder import os_start_time
 from nexus.identity.token_file import token_path
 from nexus.mcp import identity_lease, subscriptions
 from nexus.tuple_directory import DirectoryResolutionError, check_from_address_is_own, resolve_default_sender
+from tests._settle import settle
 from tests.identity.conftest import World
 from tests.identity.fakes import ps_style
 
@@ -319,14 +320,13 @@ def row_codex_thread_with_no_launcher_session_has_its_own_scratch_subscriptions_
     assert me_child not in (me_a, me_b) and json.loads(seen["subs_child"][0])["subspace"] == f"mailbox/{me_child}", (
         "the child keeps its own identity and mailbox")
     memory = HttpMemoryStore(base_url=world.base_url, tenant="default", _token=os.environ["NX_SERVICE_TOKEN"])
-    deadline = time.monotonic() + 15
-    drained: list[str] = []
-    while not drained and time.monotonic() < deadline:       # the server drains its tree's flagged rows as it exits
+    def drained() -> list[str]:                              # the server drains its tree's flagged rows as it exits
         titles = [row["title"] for row in memory.list_entries("scratch_sessions")
                   if row["title"].startswith(thread_session_id(thread_a))]
-        drained = [t for t in titles if flagged in (memory.get("scratch_sessions", t) or {}).get("content", "")]
-        time.sleep(0.5)
-    assert drained, "the flagged note of the tree reached T2 when the server shut down"
+        return [t for t in titles if flagged in (memory.get("scratch_sessions", t) or {}).get("content", "")]
+
+    settle(lambda: "" if drained() else "no T2 row with the flagged note yet", 15, interval=0.25, what="the tree's flagged-row drain")
+    assert drained(), "the flagged note of the tree reached T2 when the server shut down"
     store = HttpTupleStore(base_url=world.base_url, tenant="default", _token=os.environ["NX_SERVICE_TOKEN"])
     mail = store.rd(f"mailbox/{me_b}", {"to": me_b}, n=1)[0]
     assert mail.body == "thread mail" and mail.sender_session == thread_session_id(thread_a)

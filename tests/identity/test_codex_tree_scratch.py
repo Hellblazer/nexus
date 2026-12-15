@@ -25,8 +25,9 @@ import pytest
 from mcp import Client
 from mcp.server.mcpserver import MCPServer
 
-from nexus.mcp import subscriptions, thread_identity
+from nexus.mcp import identity_lease, subscriptions, thread_identity
 from tests._mcp_inproc import call_tool
+from tests._settle import settle
 from tests.identity.codex_machine import THREAD_A, THREAD_B, THREAD_C, FakeScratch, Machine, release
 
 sid = thread_identity.thread_session_id
@@ -198,9 +199,7 @@ def test_a_call_in_flight_keeps_its_store_until_it_ends(machine: Machine, monkey
             return json.loads((await held).content[0].text)
 
     assert asyncio.run(go()) == {"closed_while_in_use": False}
-    deadline = time.monotonic() + 3
-    while not machine.drained and time.monotonic() < deadline:  # the call's own end runs just after its reply
-        time.sleep(0.02)
+    settle(lambda: "" if machine.drained else "not dropped yet", 3, what="the call's own end, which runs just after its reply")
     _registry().wait_drains()
     assert machine.scratch_built[0].closed and machine.drained == [(sid(THREAD_A), [])], "dropped once the call ended"
 
@@ -297,9 +296,33 @@ def test_a_thread_store_re_mints_when_the_engine_refuses_its_token_and_never_wri
     assert "NX_T1_SESSION" not in os.environ and "NX_T1_SESSION_ID" not in os.environ
 
 
-def test_calls_that_arrive_together_make_one_store_per_tree() -> None:
+class _WaiterCount:
+    """Counts the calls that block on another caller's mint (``Future.result``), so a test releases the mint only once
+    they are all waiting, and not after a guess of how long that takes."""
+
+    def __init__(self) -> None:
+        self.waiting = 0
+        self._lock = threading.Lock()
+
+    def install(self, monkeypatch) -> None:
+        import concurrent.futures as futures  # noqa: PLC0415
+
+        outer = self
+
+        class CountingFuture(futures.Future):
+            def result(self, timeout=None):
+                with outer._lock:
+                    outer.waiting += 1
+                return super().result(timeout)
+
+        monkeypatch.setattr(futures, "Future", CountingFuture)
+
+
+def test_calls_that_arrive_together_make_one_store_per_tree(monkeypatch) -> None:
     builds: list[str] = []
     gate = threading.Event()
+    waiters = _WaiterCount()
+    waiters.install(monkeypatch)
 
     def build(session_id: str) -> FakeScratch:
         builds.append(session_id)
@@ -311,7 +334,7 @@ def test_calls_that_arrive_together_make_one_store_per_tree() -> None:
     workers = [threading.Thread(target=lambda: got.append(identities.scratch(THREAD_A))) for _ in range(8)]
     for worker in workers:
         worker.start()
-    time.sleep(0.2)
+    settle(lambda: "" if waiters.waiting >= 7 else f"{waiters.waiting} of 7 waiting", 5, what="the callers that wait on the mint")
     gate.set()
     for worker in workers:
         worker.join(5)
@@ -319,17 +342,18 @@ def test_calls_that_arrive_together_make_one_store_per_tree() -> None:
 
 
 def test_a_slow_mint_for_one_tree_does_not_stall_another_tree() -> None:
-    release_a = threading.Event()
+    release_a, a_is_minting = threading.Event(), threading.Event()
 
     def build(session_id: str) -> FakeScratch:
         if session_id == sid(THREAD_A):
+            a_is_minting.set()
             release_a.wait(5)
         return FakeScratch(session_id)
 
     identities = thread_identity.ThreadIdentities(lambda _t: None, host="codex", build_scratch=build, drain=lambda s, st: st.close())
     slow = threading.Thread(target=lambda: identities.scratch(THREAD_A))
     slow.start()
-    time.sleep(0.1)
+    assert a_is_minting.wait(5)
     done: list[FakeScratch] = []
     other = threading.Thread(target=lambda: done.append(identities.scratch(THREAD_B)))
     other.start()
@@ -340,13 +364,16 @@ def test_a_slow_mint_for_one_tree_does_not_stall_another_tree() -> None:
     assert not stalled and done and done[0].session_id == sid(THREAD_B)
 
 
-def test_a_mint_that_failed_reaches_every_caller_waiting_on_it_and_is_tried_again() -> None:
+def test_a_mint_that_failed_reaches_every_caller_waiting_on_it_and_is_tried_again(monkeypatch) -> None:
     attempts = [0]
+    gate = threading.Event()
+    waiters = _WaiterCount()
+    waiters.install(monkeypatch)
 
     def build(session_id: str) -> FakeScratch:
         attempts[0] += 1
         if attempts[0] == 1:
-            time.sleep(0.2)
+            gate.wait(5)  # the first caller holds the mint until the other two are waiting on it
             raise RuntimeError("engine down")
         return FakeScratch(session_id)
 
@@ -362,6 +389,8 @@ def test_a_mint_that_failed_reaches_every_caller_waiting_on_it_and_is_tried_agai
     workers = [threading.Thread(target=call) for _ in range(3)]
     for worker in workers:
         worker.start()
+    settle(lambda: "" if waiters.waiting >= 2 else f"{waiters.waiting} of 2 waiting", 5, what="the callers that wait on the mint")
+    gate.set()
     for worker in workers:
         worker.join(5)
     assert errors == ["engine down"] * 3 and attempts[0] == 1, "one attempt, its failure to every waiter"
@@ -449,3 +478,131 @@ def test_no_thread_scope_is_installed_off_the_codex_host(monkeypatch) -> None:
     from nexus import mcp_infra  # noqa: PLC0415
 
     assert mcp_infra._t1_call_provider is None  # noqa: SLF001
+
+
+# ── fix round 6: the exit, the subscription sets of dropped threads, and a store made after shutdown ────────────────────
+
+
+def _record_resets(monkeypatch) -> list[str | None]:
+    resets: list[str | None] = []
+    monkeypatch.setattr(subscriptions, "reset_cache", lambda session_id=None: resets.append(session_id))
+    return resets
+
+
+def test_the_drains_start_before_the_lease_shutdowns_so_a_slow_lease_does_not_eat_their_time(machine: Machine, monkeypatch) -> None:
+    drain_started = threading.Event()
+    real_drain = Machine.drain
+
+    def drain(session_id: str, store: FakeScratch) -> None:
+        drain_started.set()
+        real_drain(machine, session_id, store)
+
+    monkeypatch.setattr(machine, "drain", drain)
+    server = machine.process()
+    _scope(server, THREAD_A, THREAD_A)
+    seen_at_lease_shutdown: list[bool] = []
+    real_shutdown = identity_lease.IdentityLease.shutdown
+
+    def spying_shutdown(self, *args, **kwargs):
+        seen_at_lease_shutdown.append(drain_started.wait(1.0))
+        return real_shutdown(self, *args, **kwargs)
+
+    monkeypatch.setattr(identity_lease.IdentityLease, "shutdown", spying_shutdown)
+    machine.exit()
+    assert seen_at_lease_shutdown == [True], "the store's drain was under way before the lease was shut down"
+    assert machine.drained == [(sid(THREAD_A), [])]
+
+
+def test_a_drain_that_hangs_is_waited_for_less_than_the_identity_exit_budget(monkeypatch) -> None:
+    assert thread_identity.SHUTDOWN_DRAIN_S < identity_lease.SHUTDOWN_BUDGET_S, "the drain fits inside the exit's budget"
+    hang = threading.Event()
+    identities = thread_identity.ThreadIdentities(None, host="codex", build_scratch=FakeScratch,
+                                                  drain=lambda session_id, store: hang.wait(30))
+    identities.scratch(THREAD_A)
+    monkeypatch.setattr(thread_identity, "SHUTDOWN_DRAIN_S", 0.3)
+    started = time.monotonic()
+    try:
+        identities.shutdown()
+        assert time.monotonic() - started < 3.0, "shutdown returns once the drain bound is up"
+    finally:
+        hang.set()
+
+
+def test_a_lease_let_go_at_the_cap_drops_the_threads_subscription_set(machine: Machine, monkeypatch) -> None:
+    monkeypatch.setattr(thread_identity, "MAX_THREADS", 1)
+    resets = _record_resets(monkeypatch)
+    server = machine.process()
+    _scope(server, THREAD_A, THREAD_A)
+    assert resets == []
+    _scope(server, THREAD_B, THREAD_B)
+    assert resets == [sid(THREAD_A)]
+
+
+def test_every_threads_subscription_set_is_dropped_when_the_server_shuts_down(machine: Machine, monkeypatch) -> None:
+    resets = _record_resets(monkeypatch)
+    server = machine.process()
+    _scope(server, THREAD_A, THREAD_A)
+    _scope(server, THREAD_B, THREAD_B)
+    machine.exit()
+    assert sorted(resets) == sorted([sid(THREAD_A), sid(THREAD_B)])
+
+
+@pytest.mark.parametrize("build", [None, lambda thread_id: None], ids=["identity off", "lease build returned none"])
+def test_a_thread_that_holds_no_lease_still_has_its_subscription_set_dropped(build, monkeypatch) -> None:
+    """The set is made for the thread's session whether or not the thread has a lease, so it is dropped on the same
+    terms: when the thread is let go at the cap, and at shutdown."""
+    monkeypatch.setattr(thread_identity, "MAX_THREADS", 1)
+    resets = _record_resets(monkeypatch)
+    identities = thread_identity.ThreadIdentities(build, host="codex")
+    assert identities.ensure(THREAD_A) is None
+    assert identities.ensure(THREAD_A) is None and resets == [], "the same thread again drops nothing"
+    identities.ensure(THREAD_B)
+    assert resets == [sid(THREAD_A)]
+    identities.shutdown()
+    assert resets == [sid(THREAD_A), sid(THREAD_B)]
+
+
+def test_scratch_asked_for_after_shutdown_is_refused_and_makes_no_store() -> None:
+    builds: list[str] = []
+    identities = thread_identity.ThreadIdentities(None, host="codex", build_scratch=lambda s: builds.append(s) or FakeScratch(s),
+                                                  drain=lambda session_id, store: store.close())
+    identities.shutdown()
+    with pytest.raises(RuntimeError, match="shut"):
+        identities.scratch(THREAD_A)
+    assert builds == []
+
+
+def test_a_mint_that_finishes_after_shutdown_is_drained_and_not_kept() -> None:
+    started, gate = threading.Event(), threading.Event()
+    made: list[FakeScratch] = []
+    drained: list[str] = []
+
+    def build(session_id: str) -> FakeScratch:
+        started.set()
+        gate.wait(5)
+        made.append(FakeScratch(session_id))
+        return made[-1]
+
+    def drain(session_id: str, store: FakeScratch) -> None:
+        drained.append(session_id)
+        store.close()
+
+    identities = thread_identity.ThreadIdentities(None, host="codex", build_scratch=build, drain=drain)
+    errors: list[BaseException] = []
+
+    def call() -> None:
+        try:
+            identities.scratch(THREAD_A)
+        except RuntimeError as exc:
+            errors.append(exc)
+
+    worker = threading.Thread(target=call)
+    worker.start()
+    assert started.wait(2)
+    identities.shutdown()
+    gate.set()
+    worker.join(5)
+    identities.wait_drains()
+    assert len(errors) == 1, "the call that was waiting on the mint is refused"
+    assert drained == [sid(THREAD_A)] and made[0].closed, "the store it made is drained, not left behind"
+    assert not identities._scratch  # noqa: SLF001 — nothing is held after shutdown

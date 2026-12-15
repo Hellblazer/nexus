@@ -60,8 +60,10 @@ MAX_THREADS = 16
 #: T1 stores kept at once, one per thread tree; the least recently used one that no call is using is drained and closed.
 MAX_TREES = 16
 POLL_S = 1.0
-#: Bound on the whole drain of a shutdown (each store's flush is bounded again by ``core._TEARDOWN_FLUSH_TIMEOUT_S``).
-SHUTDOWN_DRAIN_S = 6.0
+#: Bound on the wait for the drains of a shutdown, which inside the exit path must fit the identity shutdown's own budget
+#: (``identity_lease.SHUTDOWN_BUDGET_S``, 5 s, after which the exit goes on without it); each store's flush is bounded
+#: again by ``core._TEARDOWN_FLUSH_TIMEOUT_S``. The drains start before the leases are shut down, so this is their time.
+SHUTDOWN_DRAIN_S = 4.0
 
 _THREAD: contextvars.ContextVar[str | None] = contextvars.ContextVar("nx_mcp_client_thread", default=None)
 #: The tree of the call being served: the root thread's id (``_meta.sessionId``), else the thread's own.
@@ -134,6 +136,10 @@ class ThreadIdentities:
         #: True once :func:`install` has wired the identity into the token header and the subscription set.
         self.identity_wired = False
         self._leases: OrderedDict[str, Any] = OrderedDict()
+        #: The threads whose subscription set this process holds, least recently used first: a thread has one whether or
+        #: not it has a lease (identity binding off, or no lease could be made), so it is dropped on the same terms.
+        self._served: OrderedDict[str, None] = OrderedDict()
+        self._closed = False
         self._lock = threading.Lock()
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
@@ -149,36 +155,54 @@ class ThreadIdentities:
             return self._leases.get(thread_id)
 
     def ensure(self, thread_id: str) -> Any | None:
-        """The lease of *thread_id*, made and bound on first use, and made ready again when its token lapsed.
-        Blocks on the engine, so a caller on the event loop runs it in a thread."""
-        if self._build is None:
-            return None
+        """The lease of *thread_id*, made and bound on first use, and made ready again when its token lapsed. A thread
+        let go to keep the cap has its lease shut down and its subscription set dropped. Blocks on the engine, so a caller
+        on the event loop runs it in a thread."""
         with self._lock:
-            lease = self._leases.get(thread_id)
-            if lease is None:
-                lease = self._build(thread_id)
+            if self._closed:
+                return None
+            self._served[thread_id] = None
+            self._served.move_to_end(thread_id)
+            forgotten = [self._served.popitem(last=False)[0] for _ in range(max(0, len(self._served) - MAX_THREADS))]
+            lease, dropped = None, []
+            if self._build is not None:
+                lease = self._leases.get(thread_id)
                 if lease is None:
-                    return None
-                self._leases[thread_id] = lease
-                self._start_thread()
-            self._leases.move_to_end(thread_id)
-            dropped = [self._leases.popitem(last=False) for _ in range(max(0, len(self._leases) - MAX_THREADS))]
-        if dropped:
-            from nexus.mcp import subscriptions  # noqa: PLC0415 — deferred: the subscription module is not paid at server load
-
-            for old_thread, old in dropped:
-                old.shutdown(wait_for_claude=False)
-                subscriptions.reset_cache(thread_session_id(old_thread))
+                    lease = self._build(thread_id)
+                    if lease is not None:
+                        self._leases[thread_id] = lease
+                        self._start_thread()
+                if lease is not None:
+                    self._leases.move_to_end(thread_id)
+                    dropped = [self._leases.popitem(last=False) for _ in range(max(0, len(self._leases) - MAX_THREADS))]
+        for _old_thread, old in dropped:
+            old.shutdown(wait_for_claude=False)
+        self._drop_subscription_sets(forgotten + [old_thread for old_thread, _old in dropped])
+        if lease is None:
+            return None
         lease.ensure_live()
         return lease
+
+    @staticmethod
+    def _drop_subscription_sets(thread_ids: list[str]) -> None:
+        """Drop each thread's cached subscription set and the identity listener it registered, once per thread."""
+        if not thread_ids:
+            return
+        from nexus.mcp import subscriptions  # noqa: PLC0415 — deferred: the subscription module is not paid at server load
+
+        for thread_id in dict.fromkeys(thread_ids):
+            subscriptions.reset_cache(thread_session_id(thread_id))
 
     # ── T1: one store per thread tree ────────────────────────────────────────────────────────────────────────────────
 
     def scratch(self, tree_id: str) -> Any:
         """The T1 store of *tree_id*'s session, made on first use: one mint per tree however many calls arrive together,
         and a slow mint stalls no other tree. A store that cannot be made raises for every call waiting on it and is tried
-        again on the next; nothing is cached."""
+        again on the next; nothing is cached. After :meth:`shutdown` nothing is made, and a store whose mint was still
+        running at shutdown is drained, not kept."""
         with self._scratch_lock:
+            if self._closed:
+                raise RuntimeError("thread scratch is unavailable: the server is shutting down")
             store = self._scratch.get(tree_id)
             if store is not None:
                 self._scratch.move_to_end(tree_id)
@@ -197,11 +221,18 @@ class ThreadIdentities:
             making.set_exception(exc)
             raise
         with self._scratch_lock:
-            self._scratch[tree_id] = store
             self._making.pop(tree_id, None)
-            over = self._over_cap_locked()
+            closed = self._closed
+            if not closed:
+                self._scratch[tree_id] = store
+                over = self._over_cap_locked()
+        if closed:  # the server shut down while this store was being made: nobody will drain it later
+            error = RuntimeError("thread scratch is unavailable: the server is shutting down")
+            making.set_exception(error)
+            self._let_go([(tree_id, store)])
+            raise error
         making.set_result(store)
-        self._let_go(over, wait=False)
+        self._let_go(over)
         return store
 
     def enter(self, tree_id: str) -> None:
@@ -216,7 +247,7 @@ class ThreadIdentities:
             if self._active[tree_id] <= 0:
                 del self._active[tree_id]
             over = self._over_cap_locked()
-        self._let_go(over, wait=False)
+        self._let_go(over)
 
     def _over_cap_locked(self) -> list[tuple[str, Any]]:
         """The stores beyond :data:`MAX_TREES`, least recently used first. Never the most recently used one, and never one
@@ -229,9 +260,9 @@ class ThreadIdentities:
             out.append((victim, self._scratch.pop(victim)))
         return out
 
-    def _let_go(self, items: list[tuple[str, Any]], *, wait: bool) -> None:
-        """Drain and close *items* (tree id, store), each on its own thread so none delays a call; with *wait* up to
-        :data:`SHUTDOWN_DRAIN_S` for them all."""
+    def _let_go(self, items: list[tuple[str, Any]]) -> None:
+        """Drain and close *items* (tree id, store), each on its own thread so none delays a call. :meth:`wait_drains`
+        waits for them."""
         for tree_id, store in items:
             worker = threading.Thread(target=self._drain_one, args=(thread_session_id(tree_id), store),
                                       name="nx-thread-scratch-drain", daemon=True)
@@ -239,8 +270,6 @@ class ThreadIdentities:
                 self._drains = [d for d in self._drains if d.is_alive()]
                 self._drains.append(worker)
             worker.start()
-        if wait:
-            self.wait_drains(SHUTDOWN_DRAIN_S)
 
     def _drain_one(self, session_id: str, store: Any) -> None:
         try:
@@ -282,20 +311,20 @@ class ThreadIdentities:
                     lease.tick()
 
     def shutdown(self) -> None:
-        """Let every lease go and drain every store, bounded: the server is exiting."""
+        """Let every lease go and drain every store, bounded: the server is exiting. The drains start first and are waited
+        for last, so the leases' own shutdowns (each may wait on its tick lock) do not use up the drains' time."""
         self._stop.set()
         with self._lock:
+            self._closed = True
             held, self._leases = list(self._leases.items()), OrderedDict()
-        for _thread_id, lease in held:
-            lease.shutdown(wait_for_claude=False)
+            served, self._served = list(self._served), OrderedDict()
         with self._scratch_lock:
             stores, self._scratch = list(self._scratch.items()), OrderedDict()
-        if held:
-            from nexus.mcp import subscriptions  # noqa: PLC0415 — deferred: the subscription module is not paid at server load
-
-            for thread_id, _lease in held:
-                subscriptions.reset_cache(thread_session_id(thread_id))
-        self._let_go(stores, wait=True)
+        self._let_go(stores)
+        for _thread_id, lease in held:
+            lease.shutdown(wait_for_claude=False)
+        self._drop_subscription_sets(served + [thread_id for thread_id, _lease in held])
+        self.wait_drains(SHUTDOWN_DRAIN_S)
 
 
 _IDENTITIES: ThreadIdentities | None = None
