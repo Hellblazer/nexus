@@ -80,8 +80,8 @@ public final class PendingSweep {
      * For a write whose previous manifest could not be read, so the chashes it dropped are unknown: records the keys the manifest
      * statements of THIS transaction dropped, which the orphaning triggers (vectors-021-3) have already written to
      * {@code chunk_orphaned_at} stamped with the transaction's own time. Keys a manifest row names again (the document's new rows, or
-     * another document's) are left out. The triggers skip a chunk written within the hour, so such a chunk is not recorded here and
-     * keeps the reaper's ordinary 30 day rule.
+     * another document's) are left out. The triggers do not refresh a stamp written less than an hour earlier, so a key whose stamp
+     * was that young keeps its older stamp, is not recorded here, and keeps the reaper's ordinary 30 day rule.
      *
      * @return the number of keys written
      */

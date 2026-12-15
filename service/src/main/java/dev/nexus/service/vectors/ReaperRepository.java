@@ -247,7 +247,8 @@ public class ReaperRepository {   // not final: ChunkReaperIntegrationTest raise
                 .and(IdOnly.collectionIs(tenant, CHUNK_PENDING_SWEEP.COLLECTION_ID, collection));
             if (!ctx.fetchExists(CHUNK_PENDING_SWEEP, mine)) return new PendingDrain(0, 0);
             int cleared = deleteMootPendingSweep(ctx, mine);
-            // The chunks to age, locked in chash order (the reaper's own victim order) so two drains, or a drain and a move, take row locks in one order.
+            // The chunks to age, selected in chash order (the reaper's own victim order) and updated in batches of that order. Postgres does not
+            // promise the UPDATE's lock order within a batch; a deadlock aborts the drain, which fails open to the 30 day rule.
             Condition inCollection = CHUNKS.TENANT_ID.eq(tenant).and(IdOnly.collectionIs(tenant, CHUNKS.COLLECTION_ID, collection));
             List<byte[]> aged = ctx.selectDistinct(CHUNKS.CHASH).from(CHUNKS).join(CHUNK_PENDING_SWEEP)
                 .on(CHUNKS.TENANT_ID.eq(CHUNK_PENDING_SWEEP.TENANT_ID))
@@ -260,19 +261,34 @@ public class ReaperRepository {   // not final: ChunkReaperIntegrationTest raise
                 .and(DSL.notExists(orphanedAfter()))
                 .orderBy(CHUNKS.CHASH)
                 .fetch(CHUNKS.CHASH);
+            int agedCount = 0;
             for (int from = 0; from < aged.size(); from += AGE_BATCH) {
                 List<byte[]> batch = aged.subList(from, Math.min(aged.size(), from + AGE_BATCH));
-                ctx.update(CHUNKS).set(CHUNKS.LAST_WRITTEN_AT, dev.nexus.service.db.PendingSweep.AGED)
-                    .where(inCollection).and(CHUNKS.CHASH.in(batch)).execute();
+                // The UPDATE repeats the select's guards against the row it locks, so a manifest row, a rewrite or a new orphaning that
+                // committed between the select and this statement leaves the chunk's clock alone.
+                agedCount += ctx.update(CHUNKS).set(CHUNKS.LAST_WRITTEN_AT, dev.nexus.service.db.PendingSweep.AGED)
+                    .where(inCollection).and(CHUNKS.CHASH.in(batch))
+                    .and(DSL.exists(DSL.selectOne().from(CHUNK_PENDING_SWEEP)
+                        .where(mine)
+                        .and(CHUNK_PENDING_SWEEP.CHASH.eq(CHUNKS.CHASH))
+                        .and(CHUNKS.LAST_WRITTEN_AT.le(CHUNK_PENDING_SWEEP.RECORDED_AT))
+                        .and(DSL.notExists(manifestRowOf(CHUNK_PENDING_SWEEP.TENANT_ID, CHUNK_PENDING_SWEEP.COLLECTION_ID, CHUNK_PENDING_SWEEP.CHASH)))
+                        .and(DSL.notExists(orphanedAfter()))))
+                    .execute();
                 // The orphaning record is the other clock of the predicate (GREATEST of the two). A chunk with no record has nothing to age.
+                // Only the chunks the statement above aged are touched.
                 ctx.update(CHUNK_ORPHANED_AT).set(CHUNK_ORPHANED_AT.ORPHANED_AT, dev.nexus.service.db.PendingSweep.AGED)
                     .where(CHUNK_ORPHANED_AT.TENANT_ID.eq(tenant))
                     .and(IdOnly.collectionIs(tenant, CHUNK_ORPHANED_AT.COLLECTION_ID, collection))
                     .and(CHUNK_ORPHANED_AT.CHASH.in(batch))
                     .and(CHUNK_ORPHANED_AT.ORPHANED_AT.gt(dev.nexus.service.db.PendingSweep.AGED))
+                    .and(DSL.exists(DSL.selectOne().from(CHUNKS)
+                        .where(inCollection)
+                        .and(CHUNKS.CHASH.eq(CHUNK_ORPHANED_AT.CHASH))
+                        .and(CHUNKS.LAST_WRITTEN_AT.eq(dev.nexus.service.db.PendingSweep.AGED))))
                     .execute();
             }
-            return new PendingDrain(cleared, aged.size());
+            return new PendingDrain(cleared, agedCount);
         });
     }
 
