@@ -25,18 +25,23 @@ PRs #1375/#1376):
   self-hosted runners on owned hardware carry no per-minute charge and are the
   exception; see § Self-hosted runners and fork PRs.
 - **Every workflow has a concurrency group; superseded runs cancel.**
-  Service CI cancels on develop pushes too (Sam, 2026-12-15), behind
-  the repository variable `NX_SERVICE_CI_DEVELOP_CANCEL` (`off` restores no cancel),
-  because a cut's run that queued behind a superseded develop run cost 48 minutes.
-  This is the exception to the develop no-cancel rule, and only for
+  Service CI may cancel on develop pushes too (Sam, 2026-12-15), behind the
+  repository variable `NX_SERVICE_CI_DEVELOP_CANCEL`, which ships off: only `on`
+  (any case) turns it on, and unset or anything else keeps develop's no-cancel.
+  The reason is a cut's run that queued behind a superseded develop run for 48
+  minutes. GitHub fires a `workflow_dispatch` only when the workflow file on the
+  default branch (main) declares it, so the cut's immune run cannot exist until a
+  release merges this change to main; turning the switch on is Sam's decision
+  after that. This is the exception to the develop no-cancel rule, and only for
   `service-ci.yml`: its push trigger has a `service/**` paths filter, and `ci.yml`
   keeps its no-cancel develop slots (cancelling there livelocked under continuous
   pushes). A main or tag run is never cancelled. The cut dispatches Service CI on
   `TAG_SHA` (`workflow_dispatch`, group `service-ci-cut-<sha>`, never cancelled and
-  never cancelled by a develop push) and accepts only that run's verdict. A
-  cancelled run is no verdict, neither red nor green. Livelock alarm, report mode,
-  owner release: no completed develop Service CI verdict for 4 hours while runs
-  wanted one, printed by stage-0 (`nexus.ci_service_verdict.livelock_line`).
+  never cancelled by a develop push) and accepts only that run's verdict; while
+  main lacks the trigger it accepts the develop push run of `TAG_SHA`. A cancelled
+  run is no verdict, neither red nor green. Livelock alarm, report mode, owner
+  release: no completed develop Service CI verdict for 4 hours while runs wanted
+  one, printed by stage-0 (`nexus.ci_service_verdict.livelock_line`).
 - **Full matrix breadth only at merge boundaries.** PRs run the full
   matrix; interior branch pushes run the minimal representative.
 - **Tag cadence is a cost decision.** Batch related work into one cut.

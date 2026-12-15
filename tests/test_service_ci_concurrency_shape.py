@@ -4,8 +4,10 @@ push after the engine freeze cannot cancel the cut's run.
 
 What this pins, in ``.github/workflows/service-ci.yml``:
 
-* the exact ``cancel-in-progress`` expression: a pull request cancels, a develop push cancels unless the repository variable
-  ``NX_SERVICE_CI_DEVELOP_CANCEL`` is ``off``, and nothing else does (main pushes, any other ref, a dispatched run);
+* the exact ``cancel-in-progress`` expression: a pull request cancels, a develop push cancels only when the repository variable
+  ``NX_SERVICE_CI_DEVELOP_CANCEL`` is ``on`` (unset, or anything else, keeps develop's no-cancel: GitHub fires a dispatch only
+  when the workflow file on the default branch declares it, so the switch stays off until this change is on main), and nothing
+  else does (main pushes, any other ref, a dispatched run);
 * a ``workflow_dispatch`` run has its own per-sha group, distinct from the develop group, and never cancels. The cut
   dispatches Service CI on ``TAG_SHA``; develop pushes landing after the freeze cannot reach that run;
 * a dispatched run tests the tree (the paths filter is not consulted) and refuses to run on a sha other than the one it
@@ -32,7 +34,7 @@ SERVICE_CI = ROOT / ".github" / "workflows" / "service-ci.yml"
 CI = ROOT / ".github" / "workflows" / "ci.yml"
 
 CANCEL = ("${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/develop' "
-          "&& vars.NX_SERVICE_CI_DEVELOP_CANCEL != 'off') }}")
+          "&& vars.NX_SERVICE_CI_DEVELOP_CANCEL == 'on') }}")
 GROUP = ("${{ github.event_name == 'workflow_dispatch' && format('service-ci-cut-{0}', github.sha) "
          "|| format('service-ci-{0}', github.ref) }}")
 
@@ -166,7 +168,7 @@ def svc() -> dict[str, Any]:
 
 def test_the_cancel_expression_is_pinned_with_its_kill_switch(svc: dict[str, Any]) -> None:
     assert svc["concurrency"]["cancel-in-progress"] == CANCEL
-    assert "NX_SERVICE_CI_DEVELOP_CANCEL" in CANCEL and "!= 'off'" in CANCEL
+    assert "NX_SERVICE_CI_DEVELOP_CANCEL" in CANCEL and "== 'on'" in CANCEL and "!= 'off'" not in CANCEL
 
 
 def test_the_group_expression_is_pinned(svc: dict[str, Any]) -> None:
@@ -176,16 +178,19 @@ def test_the_group_expression_is_pinned(svc: dict[str, Any]) -> None:
 @pytest.mark.parametrize(("event", "ref", "variables", "cancels"), [
     ("pull_request", "refs/pull/12/merge", {}, True),
     ("pull_request", "refs/pull/12/merge", {"NX_SERVICE_CI_DEVELOP_CANCEL": "off"}, True),   # the switch is a develop switch only
-    ("push", "refs/heads/develop", {}, True),
-    ("push", "refs/heads/develop", {"NX_SERVICE_CI_DEVELOP_CANCEL": "on"}, True),
+    ("push", "refs/heads/develop", {}, False),         # unset: develop keeps its no-cancel (the default)
+    ("push", "refs/heads/develop", {"NX_SERVICE_CI_DEVELOP_CANCEL": ""}, False),
     ("push", "refs/heads/develop", {"NX_SERVICE_CI_DEVELOP_CANCEL": "off"}, False),
-    ("push", "refs/heads/develop", {"NX_SERVICE_CI_DEVELOP_CANCEL": "OFF"}, False),          # Actions compares strings without case
+    ("push", "refs/heads/develop", {"NX_SERVICE_CI_DEVELOP_CANCEL": "true"}, False),         # only the word `on` turns it on
+    ("push", "refs/heads/develop", {"NX_SERVICE_CI_DEVELOP_CANCEL": "on"}, True),
+    ("push", "refs/heads/develop", {"NX_SERVICE_CI_DEVELOP_CANCEL": "ON"}, True),            # Actions compares strings without case
     ("push", "refs/heads/main", {}, False),            # a main push is never cancelled
     ("push", "refs/heads/main", {"NX_SERVICE_CI_DEVELOP_CANCEL": "on"}, False),
     ("push", "refs/tags/engine-service-v0.1.213", {}, False),   # a tag run is never cancelled
-    ("push", "refs/heads/release/8.9.1", {}, False),   # nor is a release-branch run
+    ("push", "refs/tags/engine-service-v0.1.213", {"NX_SERVICE_CI_DEVELOP_CANCEL": "on"}, False),
+    ("push", "refs/heads/release/8.9.1", {"NX_SERVICE_CI_DEVELOP_CANCEL": "on"}, False),   # nor is a release-branch run
     ("workflow_dispatch", "refs/heads/develop", {}, False),
-    ("workflow_dispatch", "refs/heads/cut/engine-service-v0.1.213", {}, False),
+    ("workflow_dispatch", "refs/heads/cut/engine-service-v0.1.213", {"NX_SERVICE_CI_DEVELOP_CANCEL": "on"}, False),
     ("workflow_dispatch", "refs/heads/develop", {"NX_SERVICE_CI_DEVELOP_CANCEL": "on"}, False),
 ])
 def test_what_cancels_what(svc: dict[str, Any], event: str, ref: str, variables: dict[str, str], cancels: bool) -> None:
@@ -196,16 +201,17 @@ def test_what_cancels_what(svc: dict[str, Any], event: str, ref: str, variables:
 def test_a_develop_push_after_the_freeze_cannot_cancel_the_cut_run(svc: dict[str, Any]) -> None:
     """Three runs: develop push at sha A, the cut's dispatch on the frozen sha T, a later develop push at sha B."""
     group, cancel = svc["concurrency"]["group"], svc["concurrency"]["cancel-in-progress"]
-    a = _ctx("push", "refs/heads/develop", "a" * 40)
-    t = _ctx("workflow_dispatch", "refs/heads/cut/engine-service-v0.1.213", "t" * 40)
-    b = _ctx("push", "refs/heads/develop", "b" * 40)
+    on = {"NX_SERVICE_CI_DEVELOP_CANCEL": "on"}   # the worst case: develop cancels
+    a = _ctx("push", "refs/heads/develop", "a" * 40, **on)
+    t = _ctx("workflow_dispatch", "refs/heads/cut/engine-service-v0.1.213", "t" * 40, **on)
+    b = _ctx("push", "refs/heads/develop", "b" * 40, **on)
     g_a, g_t, g_b = (evaluate(group, **c) for c in (a, t, b))
     assert g_a == g_b, "develop pushes still share one group, so a newer push supersedes an older one"
     assert g_t != g_b and g_t != g_a, "the cut's run is in no develop group: B's run cannot cancel it"
     assert g_t == "service-ci-cut-" + "t" * 40, "the cut's group is per sha"
     assert evaluate(cancel, **t) is False, "and a dispatched run never cancels anything in its own group"
     assert evaluate(cancel, **b) is True and g_b == g_a, "B does cancel A, which is the point of the change"
-    other = _ctx("workflow_dispatch", "refs/heads/cut/engine-service-v0.1.214", "u" * 40)
+    other = _ctx("workflow_dispatch", "refs/heads/cut/engine-service-v0.1.214", "u" * 40, **on)
     assert evaluate(group, **other) != g_t, "two cuts never share a group"
 
 

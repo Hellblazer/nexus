@@ -10,6 +10,7 @@ find it, where the push-run listing (``ci_wait.gh_push_runs``, ``event=push``) d
 """
 from __future__ import annotations
 
+import base64
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from typing import Any
@@ -236,3 +237,79 @@ def test_an_unreadable_cut_lookup_is_no_verdict(monkeypatch: pytest.MonkeyPatch)
     monkeypatch.setattr(ci_wait, "_gh_json", lambda path, jq: None)
     got = sv.fetch_cut_verdict("Hellblazer/nexus", TAG)
     assert got.state == "none" and "could not be read" in got.detail
+
+
+# ---- the verdict the cutter reads, whether or not dispatch is available -------------------------------------------------
+#
+# GitHub fires workflow_dispatch only when the workflow file on the default branch (main) declares it. Until a release
+# merges service-ci.yml's dispatch trigger to main, the cut has no dispatched run to read and accepts the push run on
+# TAG_SHA, as it did before.
+
+def test_with_dispatch_available_only_the_dispatched_run_answers() -> None:
+    runs = _runs(
+        _run(1, conclusion="failure", sha=TAG, event="push", created=3.0),          # a push run of the same sha does not answer
+        _run(2, conclusion="success", sha=TAG, event="workflow_dispatch", branch="cut/x", created=2.0),
+    )
+    got = sv.tag_sha_verdict(runs, TAG, dispatch_available=True)
+    assert (got.state, got.run_id, got.event) == ("green", 2, "workflow_dispatch")
+    only_push = _runs(_run(1, conclusion="success", sha=TAG, event="push"))
+    assert sv.tag_sha_verdict(only_push, TAG, dispatch_available=True).state == "none"
+
+
+def test_without_dispatch_the_push_run_on_the_sha_answers() -> None:
+    runs = _runs(
+        _run(1, conclusion="success", sha=TAG, event="push", branch="develop", created=2.0),
+        _run(2, conclusion="failure", sha=TAG, event="workflow_dispatch", branch="cut/x", created=1.0),   # not the gate here
+    )
+    got = sv.tag_sha_verdict(runs, TAG, dispatch_available=False)
+    assert (got.state, got.run_id, got.event) == ("green", 1, "push")
+
+
+def test_a_cancelled_run_is_no_verdict_on_either_branch() -> None:
+    push = _runs(_run(1, conclusion="cancelled", sha=TAG, event="push"))
+    disp = _runs(_run(2, conclusion="cancelled", sha=TAG, event="workflow_dispatch"))
+    for runs, available in ((push, False), (disp, True)):
+        got = sv.tag_sha_verdict(runs, TAG, dispatch_available=available)
+        assert got.state == "none" and "cancelled" in got.detail
+
+
+def test_a_red_push_run_is_red_without_dispatch() -> None:
+    assert sv.tag_sha_verdict(_runs(_run(1, conclusion="failure", sha=TAG, event="push")), TAG, dispatch_available=False).state == "red"
+
+
+def test_the_push_run_must_be_on_develop() -> None:
+    other_branch = _runs(_run(1, conclusion="success", sha=TAG, event="push", branch="feature/x"))
+    # a push run of the same sha on another branch (a feature branch) is not the develop push run the cut waited for
+    assert sv.tag_sha_verdict(other_branch, TAG, dispatch_available=False).state == "none"
+
+
+def _contents(text: str) -> str:
+    return base64.b64encode(text.encode()).decode()
+
+
+@pytest.mark.parametrize(("workflow_text", "expected"), [
+    ("on:\n  push:\n  workflow_dispatch:\n    inputs: {}\n", True),
+    ("on:\n  push:\n  pull_request:\n", False),
+    ("# workflow_dispatch is planned\non:\n  push:\n", False),     # a comment is not a trigger
+])
+def test_dispatch_is_available_when_mains_file_declares_it(monkeypatch: pytest.MonkeyPatch, workflow_text: str, expected: bool) -> None:
+    asked: list[str] = []
+    monkeypatch.setattr(ci_wait, "_gh_json", lambda path, jq: asked.append(path) or _contents(workflow_text))
+    assert sv.main_declares_dispatch("Hellblazer/nexus", ref="main") is expected
+    assert asked == ["repos/Hellblazer/nexus/contents/.github/workflows/service-ci.yml?ref=main"]
+
+
+def test_an_unreadable_main_file_means_no_dispatch(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(ci_wait, "_gh_json", lambda path, jq: None)
+    assert sv.main_declares_dispatch("Hellblazer/nexus") is False
+
+
+def test_the_reader_picks_the_run_by_what_main_declares(monkeypatch: pytest.MonkeyPatch) -> None:
+    runs = [_run(1, conclusion="success", sha=TAG, event="push", branch="develop")]
+
+    def fake(path: str, jq: str) -> object:
+        return _contents("on:\n  workflow_dispatch:\n") if "/contents/" in path else runs
+
+    monkeypatch.setattr(ci_wait, "_gh_json", fake)
+    assert sv.fetch_tag_sha_verdict("Hellblazer/nexus", TAG).state == "none"                              # main declares it: push run is not the gate
+    assert sv.fetch_tag_sha_verdict("Hellblazer/nexus", TAG, dispatch_available=False).state == "green"  # forced: the push run

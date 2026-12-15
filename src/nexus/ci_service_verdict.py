@@ -12,10 +12,12 @@ cancelled run does not open; ``tests/test_ci_service_verdict.py`` pins both.
 **The cut's run.** A develop push after the engine freeze would cancel the Service CI run on the frozen ``TAG_SHA``, and that
 run is the cut's gate (engine-release Step 2). The cut therefore dispatches Service CI (``workflow_dispatch``) on ``TAG_SHA``:
 that run has its own per-sha concurrency group and is never cancelled. :func:`cut_verdict` is the lookup that accepts only
-that run's verdict. The push-run listing ``ci_wait.gh_push_runs`` reads (``event=push``) does not list a dispatched run, so
+that run's verdict. GitHub fires a dispatch only when the workflow file on the default branch (main) declares it, so until a
+release merges that trigger to main the cut has no dispatched run: :func:`tag_sha_verdict` picks the dispatched run or, without
+dispatch (:func:`main_declares_dispatch` says which), the develop push run of that sha. The push-run listing ``ci_wait.gh_push_runs`` reads (``event=push``) does not list a dispatched run, so
 this module reads the workflow's own run list.
 
-**The livelock alarm** (report mode, owner release). With cancel on develop pushes, continuous pushes could cancel every run
+**The livelock alarm** (report mode, owner release). With cancel on develop pushes (repository variable ``NX_SERVICE_CI_DEVELOP_CANCEL`` = ``on``; it ships off), continuous pushes could cancel every run
 before it finishes. :func:`livelock` fires when the newest completed develop Service CI verdict is more than 4 hours old
 while runs have been wanting one since (a develop that has seen no service/ push in that time is idle, not livelocked), or,
 with no verdict in the listing at all, when the oldest run in it is more than 4 hours old. Stage-0 (``scripts/stage0_checks.py``,
@@ -24,6 +26,8 @@ decision.
 """
 from __future__ import annotations
 
+import base64
+import binascii
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -134,6 +138,16 @@ def cut_verdict(runs: Iterable[RunRecord], sha: str) -> ShaVerdict:
     return verdict_for_sha(runs, sha, events=(DISPATCH,))
 
 
+def tag_sha_verdict(runs: Iterable[RunRecord], sha: str, *, dispatch_available: bool) -> ShaVerdict:
+    """The verdict the cut reads for *sha* (engine-release Step 2). With dispatch available, the dispatched run's, and no other.
+    Without it (main's ``service-ci.yml`` does not declare ``workflow_dispatch`` yet, so GitHub would not fire one), the
+    develop push run of that sha. A cancelled run is no verdict on either branch."""
+    if dispatch_available:
+        return cut_verdict(runs, sha)
+    return verdict_for_sha(
+        (r for r in runs if r.head_branch == "develop"), sha, events=(PUSH,))
+
+
 def livelock(runs: Iterable[RunRecord], now: datetime, window: timedelta = LIVELOCK_WINDOW) -> Livelock:
     """Whether develop's Service CI has gone *window* with no completed verdict while runs wanted one. Only develop push runs
     of Service CI count: the cut's dispatched run and a pull request's run are neither a develop verdict nor a develop push."""
@@ -167,8 +181,32 @@ def fetch_runs(gh_repo: str, *, branch: str | None = None, head_sha: str | None 
     return parse_runs(got) if isinstance(got, list) else None
 
 
+def main_declares_dispatch(gh_repo: str, ref: str = "main") -> bool:
+    """Whether *ref*'s ``service-ci.yml`` declares ``workflow_dispatch``. GitHub fires a dispatch only when the workflow file
+    on the default branch declares it, so until a release merges that trigger to main, the cut has no dispatched run. A file
+    that cannot be read is no dispatch (the cut then reads the push run)."""
+    got = ci_wait._gh_json(  # noqa: SLF001 -- the one bounded ``gh api`` reader of this package
+        f"repos/{gh_repo}/contents/.github/workflows/{WORKFLOW_FILE}?ref={ref}", ".content")
+    if not isinstance(got, str):
+        return False
+    try:
+        text = base64.b64decode(got).decode()
+    except (binascii.Error, UnicodeDecodeError):
+        return False
+    return any(line.split("#", 1)[0].strip().startswith("workflow_dispatch:") for line in text.splitlines())
+
+
 def fetch_develop_runs(gh_repo: str) -> list[RunRecord] | None:
     return fetch_runs(gh_repo, branch="develop")
+
+
+def fetch_tag_sha_verdict(gh_repo: str, sha: str, dispatch_available: bool | None = None) -> ShaVerdict:
+    """:func:`tag_sha_verdict` over the runs GitHub lists for *sha*. *dispatch_available* None reads main's workflow file."""
+    available = main_declares_dispatch(gh_repo) if dispatch_available is None else dispatch_available
+    runs = fetch_runs(gh_repo, head_sha=sha)
+    if runs is None:
+        return ShaVerdict("none", detail="GitHub's Service CI run list could not be read")
+    return tag_sha_verdict(runs, sha, dispatch_available=available)
 
 
 def livelock_line(gh_repo: str, now: datetime, fetch: Callable[[str], list[RunRecord] | None] = fetch_develop_runs) -> str:
@@ -190,6 +228,6 @@ def fetch_cut_verdict(gh_repo: str, sha: str, fetch: Callable[..., list[RunRecor
 
 __all__ = [
     "ALARM_MARKER", "ALARM_MODE", "ALARM_OWNER", "LIVELOCK_WINDOW", "Livelock", "RunRecord", "ShaVerdict", "WORKFLOW_FILE",
-    "WORKFLOW_NAME", "cut_verdict", "fetch_cut_verdict", "fetch_develop_runs", "fetch_runs", "livelock", "livelock_line",
-    "parse_runs", "verdict", "verdict_for_sha",
+    "WORKFLOW_NAME", "cut_verdict", "fetch_cut_verdict", "fetch_develop_runs", "fetch_runs", "fetch_tag_sha_verdict", "livelock",
+    "livelock_line", "main_declares_dispatch", "parse_runs", "tag_sha_verdict", "verdict", "verdict_for_sha",
 ]

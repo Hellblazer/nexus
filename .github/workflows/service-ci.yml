@@ -52,11 +52,17 @@ permissions:
 #
 # Who cancels, and who never does:
 #   pull_request                    cancels a superseded run (the 2026-07-06 CI-cost rule, unchanged).
-#   push to develop                 cancels a superseded run, unless the repository variable NX_SERVICE_CI_DEVELOP_CANCEL is
-#                                   'off' (the kill switch: set it and develop is back to no cancel). A run that queued
-#                                   behind a superseded develop run cost the 0.1.212 cut 48 minutes. This workflow's push
-#                                   trigger has a paths filter (service/**), so the continuous-push livelock that made
-#                                   ci.yml stop cancelling on develop has far less to feed on here. A livelock alarm
+#   push to develop                 cancels a superseded run only when the repository variable
+#                                   NX_SERVICE_CI_DEVELOP_CANCEL is 'on' (Actions compares strings without case, so 'ON'
+#                                   also turns it on). Unset, or any other value, keeps develop's no-cancel. It ships OFF:
+#                                   GitHub fires a workflow_dispatch only when the workflow file on the DEFAULT branch
+#                                   (main) declares it, so the cut's immune run below cannot exist until a release merges
+#                                   this file to main, and cancelling develop runs before then would let a develop push
+#                                   cancel the cut's own push run with nothing to replace it. Turning it on is Sam's
+#                                   decision once this change is on main. The reason for it: a run that queued behind a
+#                                   superseded develop run cost the 0.1.212 cut 48 minutes. This workflow's push trigger has
+#                                   a paths filter (service/**), so the continuous-push livelock that made ci.yml stop
+#                                   cancelling on develop has far less to feed on here. A livelock alarm
 #                                   (nexus.ci_service_verdict.livelock, report mode, owner release) reports 4 h of develop
 #                                   with no completed verdict. ci.yml keeps its no-cancel develop slots.
 #   push to main, any other ref     never cancelled. A main run or a tag's run is a verdict someone will read; nothing here
@@ -70,7 +76,7 @@ permissions:
 # tests/test_service_ci_concurrency_shape.py.
 concurrency:
   group: ${{ github.event_name == 'workflow_dispatch' && format('service-ci-cut-{0}', github.sha) || format('service-ci-{0}', github.ref) }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/develop' && vars.NX_SERVICE_CI_DEVELOP_CANCEL != 'off') }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/develop' && vars.NX_SERVICE_CI_DEVELOP_CANCEL == 'on') }}
 
 jobs:
   changes:
