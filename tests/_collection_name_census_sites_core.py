@@ -149,7 +149,7 @@ SITES: tuple[S, ...] = (
       ('return', 'ensure_collection_registered(collection_name, registrar=registrar)'),
       'primitive_call', 'mint', MINT_NOROW),
     S('src/nexus/doctor_search.py',
-      ('from nexus.corpus import voyage_model_for_collection  # noqa: PLC0415 — deferred import; diagnostic dep only needed in this probe', 'return voyage_model_for_collection(col)'),
+      ('from nexus.corpus import CONTENT_TYPES, candidate_content_type, resolve_read_embedding_model  # noqa: PLC0415 — deferred import; diagnostic dep only needed in this probe', 'content_type = candidate_content_type(col) or ""'),
       'primitive_call', 'diagnostic', DIAG_DRIFT),
     # RDR-229 P3.8: a minted label (c19) is matched by the conformant name its registry row renders.
     S('src/nexus/entity_keys.py',

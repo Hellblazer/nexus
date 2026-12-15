@@ -171,10 +171,11 @@ def test_a_row_with_no_content_type_is_judged_by_its_label(monkeypatch, capsys) 
 
 @_cloud
 def test_an_unknown_content_type_falls_back_to_the_label_rather_than_raising() -> None:
+    # The label names no canonical type either, so there is no model to expect: "" is "no basis", not a guess (GH #1702).
     from nexus.doctor_search import _model_for_rows
 
     model_for = _model_for_rows([{"name": "weird__x", "content_type": "not-a-type", "owner_id": "1-1"}])
-    assert model_for("weird__x") == "voyage-code-3"  # the label rule, as before
+    assert model_for("weird__x") == ""
 
 
 # ── one listing, and rows the engine could send malformed ────────────────────────────────────────────────────────────────

@@ -26,9 +26,11 @@ query; classifies each as:
   threshold-drop). A WARNING, not an exit-2 failure; see below.
 - ``model_drift``    — a row-consistency check: the registered
   ``embedding_model`` disagrees with the model the same catalog row's
-  ``content_type`` calls for (:func:`corpus.canonical_embedding_model`).
-  The label is consulted only for a collection whose row has no content
-  type (:func:`corpus.voyage_model_for_collection`). It does not compare the
+  ``content_type`` calls for on this install
+  (:func:`corpus.resolve_read_embedding_model`: bge-768 in local mode,
+  Voyage on the voyage profile and in cloud mode). The label is consulted
+  only for a collection whose row has no content type; a label that names
+  none either (a ``c<id>``) is not judged. It does not compare the
   label's model token: once the one-row rename is live (8.5.6 and later,
   after the engine's restart), a rename changes only the label (RDR-229), so a
   label's model token is not authority. Regression.
@@ -156,16 +158,18 @@ _QUARANTINE_ORIGIN_TYPE: dict[str, str] = {
 def _model_for_rows(rows: list[dict[str, Any]]) -> Callable[[str], str]:
     """``model_for`` for the retrieval probe: the expected model from the collection's catalog row, else from its label.
 
-    This makes ``model_drift`` a row-consistency check: the model the row's ``content_type`` calls for
-    (:func:`nexus.corpus.canonical_embedding_model`, the one place that maps a content type to its model) against the
+    This makes ``model_drift`` a row-consistency check: the model this install embeds the row's ``content_type`` with
+    (:func:`nexus.corpus.resolve_read_embedding_model`: bge-768 in local mode, Voyage on the voyage profile and in cloud
+    mode, so a local bge install's own collections pass, GH #1702) against the
     ``embedding_model`` the same row registers. It is not a name-versus-row compare, on purpose: once the one-row rename
     is live (8.5.6 and later, after the engine's restart), a rename changes only the label (RDR-229), so a label's model
     token is not authority. The label also names no content type for the engine-minted ``c<id>`` labels
     every new knowledge subject gets, which the old label rule read as voyage-code-3 (nexus-p2m1x.48).
 
     A quarantine twin's row carries its origin's content type; a content type that spells the ``quarantine-`` lead
-    (``quarantine-docs``) means its origin's type. A collection whose row has no content type, or one that function does not know, is
-    judged by its label as before.
+    (``quarantine-docs``) means its origin's type. A collection whose row has no content type, or one outside the
+    canonical four, is judged by its label; a label that names no content type either gets ``""``, which the probe reads
+    as no basis to judge, never as drift.
     """
     # RDR-229 P4.1 A8: a label reads its live row's content type, never a tombstone's that shares it
     from nexus.db.rows.registry_rows import label_rows_map  # noqa: PLC0415 — deferred, as the other imports in this module
@@ -177,12 +181,11 @@ def _model_for_rows(rows: list[dict[str, Any]]) -> Callable[[str], str]:
     def model_for(col: str) -> str:
         ct = content_type.get(col)
         if ct:
-            from nexus.corpus import canonical_embedding_model  # noqa: PLC0415 — deferred import; diagnostic dep only needed in this probe
+            from nexus.corpus import CONTENT_TYPES, resolve_read_embedding_model  # noqa: PLC0415 — deferred import; diagnostic dep only needed in this probe
 
-            try:
-                return canonical_embedding_model(_QUARANTINE_ORIGIN_TYPE.get(ct, ct))
-            except ValueError:
-                pass  # a content type outside the canonical four (a fixture or legacy row): the label rule decides
+            origin = _QUARANTINE_ORIGIN_TYPE.get(ct, ct)
+            if origin in CONTENT_TYPES:  # outside the canonical four (a fixture or legacy row): the label decides
+                return resolve_read_embedding_model(origin)
         return _default_model_for(col)
 
     return model_for
@@ -257,9 +260,17 @@ def _default_search_fn(*args, **kwargs):
 
 
 def _default_model_for(col: str) -> str:
-    from nexus.corpus import voyage_model_for_collection  # noqa: PLC0415 — deferred import; diagnostic dep only needed in this probe
+    """The model this install embeds with for the content type *col*'s label names, ``""`` when the label names none.
 
-    return voyage_model_for_collection(col)
+    The install's own posture decides (:func:`nexus.corpus.resolve_read_embedding_model`): bge-768 in local mode, Voyage
+    when the local profile is voyage and in cloud mode (RDR-210). ``""`` is "no basis to judge", for a label that names
+    no content type (an engine-minted ``c<id>``) on a row that carries none either (GH #1702).
+    """
+    from nexus.corpus import CONTENT_TYPES, candidate_content_type, resolve_read_embedding_model  # noqa: PLC0415 — deferred import; diagnostic dep only needed in this probe
+
+    content_type = candidate_content_type(col) or ""
+    content_type = _QUARANTINE_ORIGIN_TYPE.get(content_type, content_type)
+    return resolve_read_embedding_model(content_type) if content_type in CONTENT_TYPES else ""
 
 
 #: Probe text drawn from a chunk is cut to this many characters. The whole
@@ -466,7 +477,7 @@ def run_retrieval_quality_probe(
             )
             continue
 
-        if actual and actual != expected:
+        if actual and expected and actual != expected:
             out.append(
                 ProbeResult(
                     name=col,
