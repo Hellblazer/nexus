@@ -96,7 +96,7 @@ with no VM, `tart run`, run directory, deadman or lease left.
 
 | What | Where |
 |---|---|
-| tart 2.32.1 | Homebrew, from the local tap `nexus/local` (formula in `host/hellmini/tart/tart.rb` in Hellblazer/labrun) |
+| tart 2.43.0 | Homebrew, from the local tap `nexus/local` (formula in `host/hellmini/tart/tart.rb` in Hellblazer/labrun) |
 | `TART_HOME` | `/Volumes/Bulk/tart/home` (owned by `nxmvv`); hhildebrand's `~/.zshenv` exports it too (`export TART_HOME=/Volumes/Bulk/tart/home`) |
 | source image | `ghcr.io/cirruslabs/macos-golden-gate-base:latest` (macOS 27; account `admin`, auto-login, Remote Login, passwordless sudo, FileVault off) |
 | clean image | `nexus-mac-clean`: the source plus uv and Claude Code in `~/.local/bin`, the guest key authorized, new ssh host keys, password ssh off, no nx; 4 CPU, 6 GB |
