@@ -460,8 +460,10 @@ class SubscriptionSet:
 
 #: Marks the one T1 entry per session that holds the serialized
 #: subscription set. T1 has no upsert-by-title (unlike T2's memory_put),
-#: so :func:`persist` deletes any prior tagged entry before writing a
-#: fresh one -- at most one such row per session at any time.
+#: so :func:`persist` deletes the prior tagged entry of its session before
+#: writing a fresh one -- at most one such row per session at any time. Sessions
+#: that share a T1 (a Codex thread and the threads it spawned, nexus-hxa24) each
+#: keep their own entry: a write never removes another session's.
 _TAG = "rdr211-subscriptions"
 
 
@@ -506,7 +508,13 @@ def persist(t1: Any, subs: "SubscriptionSet") -> None:
     for its session (delete-then-put — T1 has no upsert-by-title)."""
     for entry in t1.list_entries():
         tags = (entry.get("tags") or "").split(",")
-        if _TAG in tags:
+        if _TAG not in tags:
+            continue
+        try:
+            owner = json.loads(entry["content"]).get("session_id")
+        except (TypeError, ValueError, KeyError, AttributeError):
+            owner = None  # unreadable: nobody's entry, replaced as before
+        if owner in (None, subs.session_id):
             t1.delete(entry["id"])
     t1.put(content=json.dumps(subs.to_json()), tags=_TAG)
 

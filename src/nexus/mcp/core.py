@@ -2668,12 +2668,15 @@ def _open_t1_for_flush(session_id: str, session_token: str | None = None) -> Any
 
 def _flush_flagged_t1_entries(
     session_id: str, *, session_token: str | None = None, op: str = "t1_teardown_flush",
+    open_store: Callable[[], Any] | None = None,
 ) -> int:
     """Write the flagged T1 scratch entries of session *session_id* to T2;
     return how many are in T2 as a result. Never raises: a teardown step must
     not stop the lease clear and token revoke that follow it (nexus-mgu1k).
     *op* names the caller's write in the T2 write log: the teardown by default,
-    ``t1_handoff_flush`` for the session handoff (nexus-mtheb.1).
+    ``t1_handoff_flush`` for the session handoff (nexus-mtheb.1). *open_store*
+    hands over the store to read instead of opening one (a Codex thread tree's
+    own, nexus-hxa24): it is read and closed here like an opened one.
 
     Reads the session it is given, never the T1 singleton (nexus-mtheb.9): a
     store is built for *session_id* with *session_token* (see
@@ -2707,7 +2710,7 @@ def _flush_flagged_t1_entries(
         try:
             from nexus.mcp_infra import flush_rows_to_t2, t2_index_write  # noqa: PLC0415 — deferred for startup cost (heavy nexus submodule, rare/branch-local)
 
-            store = _open_t1_for_flush(session_id, session_token)
+            store = open_store() if open_store is not None else _open_t1_for_flush(session_id, session_token)
             try:
                 entries = list(store.flagged_entries())
             finally:
@@ -3188,9 +3191,9 @@ def _record_tier_write(
         from nexus.mcp_infra import t2_ctx  # noqa: PLC0415 — circular-dep avoidance (mcp package import deferred)
         from nexus.session import resolve_session_id  # noqa: PLC0415 — circular-dep avoidance (lifecycle module imports mcp at top)
 
-        from nexus.mcp.thread_identity import call_session_id  # noqa: PLC0415 — a Codex thread's own session
+        from nexus.mcp.thread_identity import call_tree_session_id  # noqa: PLC0415 — a Codex thread tree's session
 
-        session_id = call_session_id() or resolve_session_id() or "unknown"
+        session_id = call_tree_session_id() or resolve_session_id() or "unknown"
         ts = datetime.now(timezone.utc).isoformat()
         with t2_ctx() as t2:
             # nexus-pyzk7: route through the telemetry store, which persists

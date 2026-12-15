@@ -14,10 +14,17 @@ from it, on the first call of each thread:
 * one lease per thread, so a server that several threads share keeps each thread's identity apart: the call's thread is
   carried in a context variable, and the token header and the mailbox listing (:func:`call_identity`) read the identity
   of that thread. Lease notifications are process-wide and move no call's mailbox;
-* each thread has its own session scope: :func:`call_session_id` is the thread's session id, which the subscription
-  tools scope their set by, and :func:`call_scratch` is a T1 store minted for that session id, which
-  ``mcp_infra.get_t1`` hands a thread call in place of the process's store. Codex starts the server with no
-  ``NX_SESSION_ID``, so the process itself has no T1 session to fall back to, and one thread must never read another's.
+* each thread has its own subscription set: :func:`call_session_id` is the thread's session id, which the subscription
+  tools scope their set by. T1 scratch is the *tree's*: :func:`call_scratch` is a T1 store minted for the session id
+  of the call's ``_meta.sessionId`` (the root thread's id, which every ``spawn_agent`` descendant carries; for a root
+  thread it equals its ``threadId``), which ``mcp_infra.get_t1`` hands a thread call in place of the process's store. A
+  spawned child therefore reads and writes the notes of its parent, as an Agent-tool sub-agent does under Claude
+  (``docs/agents/t1-sub-agent-contract.md``), and two unrelated conversations never share one. A call that carries no
+  ``sessionId`` (the hook-initiated path sends ``threadId`` only) is scoped by its ``threadId``. Codex starts the server with
+  no ``NX_SESSION_ID``, so the process itself has no T1 session to fall back to;
+* a tree's store is let go when more than :data:`MAX_TREES` trees are held (and no call of the tree is in flight), and
+  at shutdown. Its flagged rows are written to T2 first (:func:`_drain_store`), so ``scratch_manage flag`` is kept past
+  the engine's idle sweep.
 
 A call with no ``_meta.threadId`` (another client) runs under the launcher's lease, when there is one. Nothing here runs
 for any other host. The lapse recovery (a sleep past the token's life) is the lease's own
@@ -26,12 +33,14 @@ for any other host. The lapse recovery (a sleep past the token's life) is the le
 from __future__ import annotations
 
 import asyncio
+import concurrent.futures
 import contextvars
 import os
 import re
 import threading
+import time
 import uuid
-from collections import OrderedDict
+from collections import Counter, OrderedDict
 from collections.abc import Callable, Mapping
 from typing import Any
 
@@ -48,9 +57,15 @@ _THREAD_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{5,127}")
 #: process; a thread that comes back to this process after it was let go binds a new identity, since this process
 #: still holds the old one.
 MAX_THREADS = 16
+#: T1 stores kept at once, one per thread tree; the least recently used one that no call is using is drained and closed.
+MAX_TREES = 16
 POLL_S = 1.0
+#: Bound on the whole drain of a shutdown (each store's flush is bounded again by ``core._TEARDOWN_FLUSH_TIMEOUT_S``).
+SHUTDOWN_DRAIN_S = 6.0
 
 _THREAD: contextvars.ContextVar[str | None] = contextvars.ContextVar("nx_mcp_client_thread", default=None)
+#: The tree of the call being served: the root thread's id (``_meta.sessionId``), else the thread's own.
+_TREE: contextvars.ContextVar[str | None] = contextvars.ContextVar("nx_mcp_client_tree", default=None)
 #: True while a ``tools/call`` that names no client thread is served: its identity is the launcher's or none, never the
 #: set's own, which follows whichever thread bound last.
 _NO_THREAD_CALL: contextvars.ContextVar[bool] = contextvars.ContextVar("nx_mcp_no_thread_call", default=False)
@@ -66,6 +81,20 @@ def thread_of(params: Any) -> str | None:
     meta = params.get("_meta") if isinstance(params, Mapping) else None
     value = meta.get("threadId") if isinstance(meta, Mapping) else None
     return value if isinstance(value, str) and _THREAD_ID.fullmatch(value) else None
+
+
+def session_of(params: Any) -> str | None:
+    """The valid ``_meta.sessionId`` of a ``tools/call`` request's params (the root thread's id), else None."""
+    meta = params.get("_meta") if isinstance(params, Mapping) else None
+    value = meta.get("sessionId") if isinstance(meta, Mapping) else None
+    return value if isinstance(value, str) and _THREAD_ID.fullmatch(value) else None
+
+
+def tree_of(params: Any) -> str | None:
+    """The thread tree a ``tools/call`` belongs to: its ``_meta.sessionId``, else (the hook-initiated path sends no
+    ``sessionId``) its ``threadId``; None for a call that names no thread."""
+    thread_id = thread_of(params)
+    return (session_of(params) or thread_id) if thread_id is not None else None
 
 
 def current_thread() -> str | None:
@@ -90,20 +119,30 @@ def call_identity() -> Any:
 
 
 class ThreadIdentities:
-    """One resumable lease per client thread. *build* makes the lease of a thread id (None when this process cannot hold
-    one); a test passes its own."""
+    """One resumable lease per client thread, and one T1 store per thread tree. *build* makes the lease of a thread id
+    (None when this process cannot hold one; ``build=None`` holds no leases at all, for a server whose identity binding
+    is off); *build_scratch* makes the T1 store of a session id and *drain* writes a store's flagged rows to T2 and
+    closes it. A test passes its own."""
 
-    def __init__(self, build: Callable[[str], Any], *, host: str,
-                 build_scratch: Callable[[str], Any] | None = None) -> None:
+    def __init__(self, build: Callable[[str], Any] | None, *, host: str,
+                 build_scratch: Callable[[str], Any] | None = None,
+                 drain: Callable[[str, Any], None] | None = None) -> None:
         self._build = build
         self._build_scratch = build_scratch or _build_scratch
+        self._drain = drain or _drain_store
         self.host = host
+        #: True once :func:`install` has wired the identity into the token header and the subscription set.
+        self.identity_wired = False
         self._leases: OrderedDict[str, Any] = OrderedDict()
-        self._scratch: dict[str, Any] = {}
         self._lock = threading.Lock()
-        self._scratch_lock = threading.Lock()
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
+        #: tree id -> its T1 store, least recently used first; and what each of the lock's users is doing.
+        self._scratch: OrderedDict[str, Any] = OrderedDict()
+        self._making: dict[str, concurrent.futures.Future] = {}
+        self._active: Counter[str] = Counter()
+        self._drains: list[threading.Thread] = []
+        self._scratch_lock = threading.Lock()
 
     def lease(self, thread_id: str) -> Any | None:
         with self._lock:
@@ -112,6 +151,8 @@ class ThreadIdentities:
     def ensure(self, thread_id: str) -> Any | None:
         """The lease of *thread_id*, made and bound on first use, and made ready again when its token lapsed.
         Blocks on the engine, so a caller on the event loop runs it in a thread."""
+        if self._build is None:
+            return None
         with self._lock:
             lease = self._leases.get(thread_id)
             if lease is None:
@@ -121,38 +162,102 @@ class ThreadIdentities:
                 self._leases[thread_id] = lease
                 self._start_thread()
             self._leases.move_to_end(thread_id)
-            dropped = [self._leases.popitem(last=False)[1] for _ in range(max(0, len(self._leases) - MAX_THREADS))]
-        for old in dropped:
-            old.shutdown(wait_for_claude=False)
-        with self._lock:
-            held = set(self._leases)
-        self._drop_scratch(lambda thread_id: thread_id not in held)
+            dropped = [self._leases.popitem(last=False) for _ in range(max(0, len(self._leases) - MAX_THREADS))]
+        if dropped:
+            from nexus.mcp import subscriptions  # noqa: PLC0415 — deferred: the subscription module is not paid at server load
+
+            for old_thread, old in dropped:
+                old.shutdown(wait_for_claude=False)
+                subscriptions.reset_cache(thread_session_id(old_thread))
         lease.ensure_live()
         return lease
 
-    def scratch(self, thread_id: str) -> Any:
-        """The T1 store of *thread_id*'s session, made on first use. A store that cannot be made raises for this call
-        and is tried again on the next; nothing is cached."""
-        with self._scratch_lock:
-            store = self._scratch.get(thread_id)
-            if store is None:
-                store = self._build_scratch(thread_session_id(thread_id))
-                self._scratch[thread_id] = store
-            return store
+    # ── T1: one store per thread tree ────────────────────────────────────────────────────────────────────────────────
 
-    def _drop_scratch(self, drop: Callable[[str], bool]) -> None:
-        """Close the scratch stores of the threads *drop* names (their session stays on the engine for a resume)."""
-        from nexus.mcp import subscriptions  # noqa: PLC0415 — deferred: the subscription module is not paid at server load
-
+    def scratch(self, tree_id: str) -> Any:
+        """The T1 store of *tree_id*'s session, made on first use: one mint per tree however many calls arrive together,
+        and a slow mint stalls no other tree. A store that cannot be made raises for every call waiting on it and is tried
+        again on the next; nothing is cached."""
         with self._scratch_lock:
-            gone = [thread_id for thread_id in self._scratch if drop(thread_id)]
-            stores = [self._scratch.pop(thread_id) for thread_id in gone]
-        for thread_id in gone:
-            subscriptions.reset_cache(thread_session_id(thread_id))
-        for store in stores:
+            store = self._scratch.get(tree_id)
+            if store is not None:
+                self._scratch.move_to_end(tree_id)
+                return store
+            making = self._making.get(tree_id)
+            owner = making is None
+            if owner:
+                making = self._making[tree_id] = concurrent.futures.Future()
+        if not owner:
+            return making.result()
+        try:
+            store = self._build_scratch(thread_session_id(tree_id))
+        except BaseException as exc:
+            with self._scratch_lock:
+                self._making.pop(tree_id, None)
+            making.set_exception(exc)
+            raise
+        with self._scratch_lock:
+            self._scratch[tree_id] = store
+            self._making.pop(tree_id, None)
+            over = self._over_cap_locked()
+        making.set_result(store)
+        self._let_go(over, wait=False)
+        return store
+
+    def enter(self, tree_id: str) -> None:
+        """A call of *tree_id* starts: its store is not let go while the call runs."""
+        with self._scratch_lock:
+            self._active[tree_id] += 1
+
+    def leave(self, tree_id: str) -> None:
+        """A call of *tree_id* ends; a store that was over the cap and kept for it is let go now."""
+        with self._scratch_lock:
+            self._active[tree_id] -= 1
+            if self._active[tree_id] <= 0:
+                del self._active[tree_id]
+            over = self._over_cap_locked()
+        self._let_go(over, wait=False)
+
+    def _over_cap_locked(self) -> list[tuple[str, Any]]:
+        """The stores beyond :data:`MAX_TREES`, least recently used first. Never the most recently used one, and never one
+        a call is using: a tree over the cap while its calls run is let go when the last of them ends."""
+        out: list[tuple[str, Any]] = []
+        while len(self._scratch) > MAX_TREES:
+            victim = next((t for t in list(self._scratch)[:-1] if not self._active.get(t)), None)
+            if victim is None:
+                break
+            out.append((victim, self._scratch.pop(victim)))
+        return out
+
+    def _let_go(self, items: list[tuple[str, Any]], *, wait: bool) -> None:
+        """Drain and close *items* (tree id, store), each on its own thread so none delays a call; with *wait* up to
+        :data:`SHUTDOWN_DRAIN_S` for them all."""
+        for tree_id, store in items:
+            worker = threading.Thread(target=self._drain_one, args=(thread_session_id(tree_id), store),
+                                      name="nx-thread-scratch-drain", daemon=True)
+            with self._scratch_lock:
+                self._drains = [d for d in self._drains if d.is_alive()]
+                self._drains.append(worker)
+            worker.start()
+        if wait:
+            self.wait_drains(SHUTDOWN_DRAIN_S)
+
+    def _drain_one(self, session_id: str, store: Any) -> None:
+        try:
+            self._drain(session_id, store)
+        except Exception as exc:  # noqa: BLE001 — a drain never fails the call or the shutdown that let the store go
+            _log.warning("thread_scratch_drain_failed", session_id=session_id, error=f"{type(exc).__name__}: {exc}")
             close = getattr(store, "close", None)
             if callable(close):
                 close()
+
+    def wait_drains(self, timeout: float = 10.0) -> None:
+        """Wait for the drains in flight, up to *timeout* seconds in all."""
+        deadline = time.monotonic() + timeout
+        with self._scratch_lock:
+            workers = list(self._drains)
+        for worker in workers:
+            worker.join(max(0.0, deadline - time.monotonic()))
 
     def record(self) -> Any | None:
         """The token-file record of the call's thread; None when the call has no thread or that thread has no live
@@ -177,33 +282,46 @@ class ThreadIdentities:
                     lease.tick()
 
     def shutdown(self) -> None:
+        """Let every lease go and drain every store, bounded: the server is exiting."""
         self._stop.set()
         with self._lock:
-            leases, self._leases = list(self._leases.values()), OrderedDict()
-        for lease in leases:
+            held, self._leases = list(self._leases.items()), OrderedDict()
+        for _thread_id, lease in held:
             lease.shutdown(wait_for_claude=False)
-        self._drop_scratch(lambda _thread_id: True)
+        with self._scratch_lock:
+            stores, self._scratch = list(self._scratch.items()), OrderedDict()
+        if held:
+            from nexus.mcp import subscriptions  # noqa: PLC0415 — deferred: the subscription module is not paid at server load
+
+            for thread_id, _lease in held:
+                subscriptions.reset_cache(thread_session_id(thread_id))
+        self._let_go(stores, wait=True)
 
 
 _IDENTITIES: ThreadIdentities | None = None
 
 
 def call_session_id() -> str | None:
-    """The session id of the call's own thread; None for a call that names no thread, outside a call, and when thread
-    identities are not installed (any host but Codex)."""
+    """The session id of the call's own thread, which its subscription set is scoped by; None for a call that names no
+    thread, outside a call, and when thread identities are not installed (any host but Codex)."""
     thread_id = _THREAD.get()
-    if _NO_THREAD_CALL.get() or thread_id is None or _IDENTITIES is None:
-        return None
-    return thread_session_id(thread_id)
+    return None if thread_id is None or _IDENTITIES is None else thread_session_id(thread_id)
+
+
+def call_tree_session_id() -> str | None:
+    """The session id of the call's thread tree (the root thread's, for a spawned child), which T1 scratch and the
+    tier-write telemetry are scoped by; None where :func:`call_session_id` is."""
+    tree_id = _TREE.get()
+    return None if tree_id is None or _IDENTITIES is None else thread_session_id(tree_id)
 
 
 def call_scratch() -> Any | None:
-    """The T1 store of the call's own thread (``mcp_infra.get_t1``'s per-call provider); None when the call has no
-    thread, so the process's store stands. Raises when the thread's store cannot be made."""
-    identities, thread_id = _IDENTITIES, _THREAD.get()
-    if _NO_THREAD_CALL.get() or thread_id is None or identities is None:
+    """The T1 store of the call's own thread tree (``mcp_infra.get_t1``'s per-call provider); None when the call has no
+    thread, so the process's store stands. Raises when the tree's store cannot be made."""
+    identities, tree_id = _IDENTITIES, _TREE.get()
+    if tree_id is None or identities is None:
         return None
-    return identities.scratch(thread_id)
+    return identities.scratch(tree_id)
 
 
 _SCRATCH_MINT_CONTEXT = "Codex thread session token mint"
@@ -228,6 +346,22 @@ def _build_scratch(session_id: str) -> Any:
                              export_adopted_token=False)
     store.session_recovery = lambda sid, _dead: _mint_scratch_token(sid)
     return store
+
+
+def _drain_store(session_id: str, store: Any) -> None:
+    """Write the flagged rows of *store* (session *session_id*) to T2, then close it: the same bounded drain the server's
+    own exit makes for the session it owns (``core._flush_flagged_t1_entries``), over the store the thread tree already
+    holds. Never raises."""
+    try:
+        from nexus.mcp import core  # noqa: PLC0415 — deferred: server start cost
+
+        core._flush_flagged_t1_entries(session_id, op="t1_thread_flush", open_store=lambda: store)  # noqa: SLF001
+    except Exception as exc:  # noqa: BLE001 — a drain never fails the shutdown or the call that let the store go
+        _log.warning("thread_scratch_drain_failed", session_id=session_id, error=f"{type(exc).__name__}: {exc}")
+    finally:
+        close = getattr(store, "close", None)
+        if callable(close):
+            close()
 
 
 def dispatch(fallback: Callable[[], Any] | None) -> Callable[[], Any] | None:
@@ -266,7 +400,7 @@ def _build_lease(host: str) -> Callable[[str], Any]:
 
 
 async def _bound_call(identities: ThreadIdentities, ctx: Any, call_next: Callable[[Any], Any]) -> Any:
-    """A ``tools/call`` under the identity of its thread."""
+    """A ``tools/call`` under the identity of its thread and the T1 scope of its tree."""
     thread_id = thread_of(ctx.params)
     if thread_id is None:
         from nexus.mcp import identity_lease  # noqa: PLC0415
@@ -279,28 +413,35 @@ async def _bound_call(identities: ThreadIdentities, ctx: Any, call_next: Callabl
             return await call_next(ctx)
         finally:
             _NO_THREAD_CALL.reset(flag)
+    tree_id = tree_of(ctx.params) or thread_id
     try:
         lease = await asyncio.to_thread(identities.ensure, thread_id)
     except Exception as exc:  # noqa: BLE001 — identity is additive: a call goes on without one
         _log.warning("thread_identity_bind_failed", error=f"{type(exc).__name__}: {exc}")
         lease = None
-    token = _THREAD.set(thread_id)
+    token, tree_token = _THREAD.set(thread_id), _TREE.set(tree_id)
+    identities.enter(tree_id)
     try:
         return await call_next(ctx)
     finally:
+        identities.leave(tree_id)
+        _TREE.reset(tree_token)
         _THREAD.reset(token)
 
 
 def install(server: Any, *, host: str, build: Callable[[str], Any] | None = None,
-            build_scratch: Callable[[str], Any] | None = None) -> ThreadIdentities:
+            build_scratch: Callable[[str], Any] | None = None, drain: Callable[[str, Any], None] | None = None,
+            identity: bool = True) -> ThreadIdentities:
     """Bind the identity and the T1 scope of each client thread for *server*'s tool calls: one middleware entry, the token
     header's record provider and ``mcp_infra``'s T1 provider. Returns the registry (a test keeps it to read the
-    leases). *build* makes a thread's lease and *build_scratch* a session's T1 store; a test passes its own."""
+    leases). *build* makes a thread's lease, *build_scratch* a session's T1 store and *drain* lets a store go; a test passes
+    its own. With ``identity=False`` (identity binding is switched off) no lease is made and no identity is wired, and
+    the T1 scope and the thread's subscription session are installed all the same."""
     global _IDENTITIES
     from nexus import mcp_infra  # noqa: PLC0415 — deferred: server start cost
-    from nexus.identity import token_header  # noqa: PLC0415 — deferred: server start cost
 
-    identities = ThreadIdentities(build or _build_lease(host), host=host, build_scratch=build_scratch)
+    identities = ThreadIdentities((build or _build_lease(host)) if identity else None, host=host,
+                                  build_scratch=build_scratch, drain=drain)
     _IDENTITIES = identities
     mcp_infra.set_t1_call_provider(call_scratch)
 
@@ -311,6 +452,9 @@ def install(server: Any, *, host: str, build: Callable[[str], Any] | None = None
 
     _thread_identity._nx_thread_identity = True  # type: ignore[attr-defined]
     server.middleware.append(_thread_identity)
+    if not identity:
+        return identities
+    from nexus.identity import token_header  # noqa: PLC0415 — deferred: server start cost
     from nexus.mcp import identity_lease  # noqa: PLC0415
 
     launcher = identity_lease.current()
@@ -318,26 +462,28 @@ def install(server: Any, *, host: str, build: Callable[[str], Any] | None = None
     from nexus.mcp import subscriptions  # noqa: PLC0415
 
     subscriptions.set_call_identity(call_identity)
+    identities.identity_wired = True
     return identities
 
 
 def install_if_codex(server: Any) -> ThreadIdentities | None:
-    """:func:`install` for the Codex host (``NX_MCP_HOST=codex``) unless identity is switched off; None otherwise."""
+    """:func:`install` for the Codex host (``NX_MCP_HOST=codex``); None otherwise. The identity is bound per thread unless
+    it is switched off (``NX_IDENTITY_LEASE=0``, ``NX_IDENTITY_BIND=0``, a delegated child's ``NX_IDENTITY_TOKEN``); the
+    T1 scope is installed either way, since Codex gives the server no session of its own."""
     if not codex_profile.is_codex_host():
         return None
-    if os.environ.get("NX_IDENTITY_LEASE", "1") == "0" or (os.environ.get("NX_IDENTITY_BIND") or "").strip() == "0":
-        return None
-    if os.environ.get("NX_IDENTITY_TOKEN", "").strip():
-        return None  # a delegated child
+    identity = not (os.environ.get("NX_IDENTITY_LEASE", "1") == "0" or (os.environ.get("NX_IDENTITY_BIND") or "").strip() == "0"
+                    or os.environ.get("NX_IDENTITY_TOKEN", "").strip())
     try:
-        return install(server, host=codex_profile.CODEX_HOST)
+        return install(server, host=codex_profile.CODEX_HOST, identity=identity)
     except Exception as exc:  # noqa: BLE001 — identity is additive; the server starts without it
         _log.warning("thread_identity_install_failed", error=f"{type(exc).__name__}: {exc}")
         return None
 
 
 def shutdown() -> None:
-    """Let every thread lease go (their identities stay open for a resume) and drop the provider. Idempotent."""
+    """Let every thread lease go (their identities stay open for a resume), drain and close every T1 store, and drop the
+    providers. Idempotent."""
     global _IDENTITIES
     identities, _IDENTITIES = _IDENTITIES, None
     if identities is None:
@@ -346,9 +492,10 @@ def shutdown() -> None:
 
     mcp_infra.set_t1_call_provider(None)
     identities.shutdown()
-    from nexus.identity import token_header  # noqa: PLC0415
-    from nexus.mcp import subscriptions  # noqa: PLC0415
+    if identities.identity_wired:
+        from nexus.identity import token_header  # noqa: PLC0415
+        from nexus.mcp import subscriptions  # noqa: PLC0415
 
-    subscriptions.set_call_identity(None)
+        subscriptions.set_call_identity(None)
 
-    token_header.set_lease_owner(False)
+        token_header.set_lease_owner(False)
