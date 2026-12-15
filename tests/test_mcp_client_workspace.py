@@ -106,7 +106,51 @@ def test_a_workspace_that_is_not_an_existing_absolute_directory_is_ignored(serve
     assert _where(server, meta)["project"] == "plugin-root"
 
 
-def test_the_workspace_is_installed_only_under_the_codex_host(monkeypatch: pytest.MonkeyPatch) -> None:
-    for host, expected in (("", False), ("claude", False), ("codex", True)):
-        monkeypatch.setenv("NX_MCP_HOST", host)
-        assert client_workspace.install_if_codex(MCPServer("probe")) is expected
+def _probe_server(monkeypatch: pytest.MonkeyPatch, host: str, plugin_dir: Path) -> tuple[MCPServer, bool]:
+    monkeypatch.setenv("NX_MCP_HOST", host)
+    monkeypatch.chdir(plugin_dir)
+    monkeypatch.setattr(client_workspace, "_LAST", client_workspace.OrderedDict())
+    server = MCPServer("probe")
+
+    @server.tool()
+    def where() -> str:
+        return json.dumps({"project": _nx_answer_session_project()})
+
+    before = len(server.middleware)
+    installed = client_workspace.install_if_codex(server)
+    assert len(server.middleware) == before + (1 if installed else 0), "the return value and the middleware disagree"
+    return server, installed
+
+
+@pytest.mark.parametrize(("host", "expected"), [("", False), ("claude", False), ("codex", True)])
+def test_the_workspace_is_installed_only_under_the_codex_host(
+        monkeypatch: pytest.MonkeyPatch, tmp_path: Path, host: str, expected: bool) -> None:
+    plugin_dir, repo = tmp_path / "plugin-root", tmp_path / "the-repo"
+    plugin_dir.mkdir()
+    repo.mkdir()
+    server, installed = _probe_server(monkeypatch, host, plugin_dir)
+    assert installed is expected
+    # what the install does to a call: under Codex the thread's repository is the project, anywhere else the directory is
+    assert _where(server, _meta(THREAD, repo))["project"] == ("the-repo" if expected else "plugin-root")
+
+
+@pytest.mark.parametrize("workspaces", [None, [], "/a/path", 7, {}])
+def test_turn_metadata_that_names_no_workspace_map_is_ignored(server: MCPServer, workspaces: object) -> None:
+    meta = {"threadId": THREAD, "x-codex-turn-metadata": {"workspaces": workspaces}}
+    assert _where(server, meta)["project"] == "plugin-root"
+    assert client_workspace.workspace_of({"_meta": {"x-codex-turn-metadata": "not a map"}}) is None
+    assert client_workspace.workspace_of({"_meta": "not a map"}) is None
+    assert client_workspace.workspace_of(None) is None
+
+
+def test_only_the_most_recent_threads_are_remembered(server: MCPServer, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(client_workspace, "MAX_THREADS", 2)
+    threads = [f"019e0000-{n:04x}-7000-8000-{n:012x}" for n in (1, 2, 3)]
+    roots = [tmp_path / name for name in ("r1", "r2", "r3")]
+    for thread, root in zip(threads, roots):
+        root.mkdir()
+        assert _where(server, _meta(thread, root))["project"] == root.name
+    assert _where(server, _meta(threads[2], empty=True))["project"] == "r3"
+    assert _where(server, _meta(threads[1], empty=True))["project"] == "r2"
+    assert _where(server, _meta(threads[0], empty=True))["project"] == "plugin-root", "the oldest thread was forgotten"
+    assert len(client_workspace._LAST) <= 2  # noqa: SLF001
