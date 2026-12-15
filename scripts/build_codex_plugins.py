@@ -306,7 +306,9 @@ def _servers(plugin: str, root: Path = ROOT) -> dict:
                 "args": ["run", "--no-config", "--no-project", "--python", ">=3.12",
                          "${PLUGIN_ROOT}/" + path]}
 
-    return {"nexus": script("launch/codex_session.py"),
+    # nx-mcp-codex is a console script of the conexus wheel: it needs no uv, no network and no version check of its
+    # own, and a wheel that predates Codex support does not have it. It sets NX_MCP_HOST=codex itself.
+    return {"nexus": {"type": "stdio", "command": "nx-mcp-codex", "args": []},
             "nexus-catalog": {"type": "stdio", "command": "nx-mcp-catalog", "args": [],
                               # Codex rejects other keys here; the catalog server reads its host profile from env.
                               "env": {"NX_MCP_HOST": "codex"}},
@@ -385,8 +387,6 @@ def build(output: Path, *, root: Path = ROOT, local: bool = False, verify_ref: b
         if name == "sn":
             write(package / "skills/symbol-and-docs/SKILL.md", (ADAPTERS / "symbol-and-docs.md").read_text())
             continue
-        if name == "conexus":
-            write(package / "launch/codex_session.py", (ADAPTERS / "codex_session.py").read_text())
         base = root / source["path"]
         files = subprocess.check_output(
             ["git", "ls-files", "-z", "--", "skills", "commands", "agents", "resources", "mcp", "registry.yaml"],

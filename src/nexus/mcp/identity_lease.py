@@ -811,6 +811,8 @@ def start() -> IdentityLease | None:
             if os.environ.get("NX_IDENTITY_TOKEN", "").strip():
                 return None  # delegated child
             sid = os.environ.get("NX_SESSION_ID", "").strip()
+            if not sid and host == "codex":
+                return None  # a Codex server binds each thread from _meta.threadId (thread_identity); no process session
             if not re.fullmatch(r"[a-zA-Z0-9_-]{1,40}", host) or not _session_uuid(sid):
                 _log.warning("identity_invalid_mcp_session")
                 return None

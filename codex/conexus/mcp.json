@@ -3,15 +3,8 @@
   "mcpServers": {
     "nexus": {
       "type": "stdio",
-      "command": "uv",
-      "args": [
-        "run",
-        "--no-config",
-        "--no-project",
-        "--python",
-        ">=3.12",
-        "${PLUGIN_ROOT}/launch/codex_session.py"
-      ]
+      "command": "nx-mcp-codex",
+      "args": []
     },
     "nexus-catalog": {
       "type": "stdio",
