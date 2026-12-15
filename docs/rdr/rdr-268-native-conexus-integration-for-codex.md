@@ -347,7 +347,7 @@ What Codex does send on every MCP `tools/call` is `_meta.threadId` (the calling
 thread) and `_meta.sessionId` (the root thread's id, shared by every
 `spawn_agent` descendant and equal to `threadId` for a root thread). A call a
 hook starts sends `threadId` only (`mcp_tool_call.rs:1544-1546,1725-1740`;
-`session.rs:729,1027,1107`; `hook_mcp_executor.rs:41-44`). `nx-mcp-codex`
+`core/src/session/session.rs:729,1027,1107`; `hook_mcp_executor.rs:41-44`). `nx-mcp-codex`
 derives a session id from each id with `uuid5` (a UUID computed from a fixed
 namespace and a name, here `'codex:' + id`) and scopes identity, mailbox and
 subscription set by `threadId`, and T1 scratch by `sessionId`, else `threadId`
@@ -505,14 +505,14 @@ checkout. Server-side enforcement was not tested.
 
 Codex counts the tools of a plugin's MCP servers against an agent-plugin budget
 of 64,000 bytes in all and 8,000 bytes for one tool, and hides what is over it
-(`mcp_tool_exposure.rs:21-22,205-226`). The skills and MCP package stays inside
+(`mcp_tool_exposure.rs:21-22,215-235`). The skills and MCP package stays inside
 the budget only under these conditions, which the install gate checks
 (`scripts/codex/install_gate.py`):
 
 - the Codex profile of `nx-mcp`, which has no hook tools and short descriptions;
 - servers with no `instructions`, because Codex copies a server's instructions
   into each tool's namespace description, capped at 1,000 bytes, and counts the
-  copy (`mcp.rs:58,154,724-752`);
+  copy (`core/src/tools/handlers/mcp.rs:58,154,724-752`);
 - the conexus plugin at 55,546 of the 64,000 bytes shared by the plugin's tools;
 - the user-level block that `nx codex install-servers` writes for serena and
   for the 600 second `nx_answer` timeout (a user-level entry of the same name
@@ -1123,7 +1123,7 @@ reviewer verdicts. Status: open.
 | Dedicated owner-only engine read | Nexus engine (disposable build) | Spike (268-research-7, 268-research-8) |
 | `SessionStart`, including source `compact` | Codex 0.177.4 hooks | Unverified. The fixture registered no `SessionStart` handler (`evidence/rdr-268/continuity.md:86`). The `compact` source value is (inferred, not read). Step 7 |
 | `_meta.threadId` on an MCP `tools/call` (the calling thread) | Codex 0.177.4 | Verified by source and the live Codex run of round 5 (`mcp_tool_call.rs:1544-1546,1725-1740`). Not run on a desktop thread. `CODEX_THREAD_ID` is not in an MCP child's environment (268-research-3). Open Question 2 |
-| `_meta.sessionId` on a `tools/call` (the root thread's id, shared by every descendant) | Codex 0.177.4 | Verified by source at rust-v0.177.4 and the live Codex run of round 5 (`session.rs:729,1107`) |
+| `_meta.sessionId` on a `tools/call` (the root thread's id, shared by every descendant) | Codex 0.177.4 | Verified by source at rust-v0.177.4 and the live Codex run of round 5 (`core/src/session/session.rs:729,1107`) |
 | `_meta.sessionId` on a hook-initiated call | Codex 0.177.4 | Absent, by source (`hook_mcp_executor.rs:41-44`); only `threadId` is sent |
 | `sessionId` of a thread that Codex starts as a new root (a user-level fork) | Codex 0.177.4 | Unverified |
 | Continuation hook for a missing required review | Codex 0.177.4 hooks | Unverified. No research record. Step 7 |
